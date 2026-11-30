@@ -6,6 +6,7 @@ import {useWorld} from './WorldProvider';
 import {activeReward,defaultRewardPreferences,matchesReward} from './worldModel';
 import WorldRewards from './WorldRewards';
 import WorldRewardPreferences from './WorldRewardPreferences';
+import {useEscapeHandler} from './escapeStack';
 
 /** worldTimers.html reward summary; full mission rows live in its hover/click popover. */
 export default function WorldRewardSummary({now}:{now:number}){
@@ -15,7 +16,8 @@ export default function WorldRewardSummary({now}:{now:number}){
  const [open,setOpen]=useState<'missions'|'preferences'|null>(null),[position,setPosition]=useState({left:0,top:0,width:320,maxHeight:400});
  const root=useRef<HTMLElement>(null),panel=useRef<HTMLDivElement>(null),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined),pinned=useRef(false);
  const cancel=()=>clearTimeout(timer.current),leave=()=>{cancel();if(!pinned.current)timer.current=setTimeout(()=>setOpen(null),200);};
- useEffect(()=>{if(!open)return;const place=()=>{const box=root.current?.getBoundingClientRect();if(!box)return;const width=Math.min(460,innerWidth-16),below=innerHeight-box.bottom;setPosition({width,left:Math.max(8,Math.min(box.right-width,innerWidth-width-8)),top:below>=250?box.bottom+6:Math.max(8,box.top-Math.min(500,box.top-16)),maxHeight:below>=250?below-14:Math.max(100,box.top-24)});};place();const close=(e:PointerEvent)=>{if(e.target instanceof Node&&!root.current?.contains(e.target)&&!panel.current?.contains(e.target)){pinned.current=false;setOpen(null);}};const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){pinned.current=false;setOpen(null);root.current?.querySelector('button')?.focus();}};window.addEventListener('resize',place);document.addEventListener('scroll',place,true);document.addEventListener('pointerdown',close);document.addEventListener('keydown',key);return()=>{cancel();window.removeEventListener('resize',place);document.removeEventListener('scroll',place,true);document.removeEventListener('pointerdown',close);document.removeEventListener('keydown',key);};},[open]);
+ useEscapeHandler(open!==null,()=>{pinned.current=false;setOpen(null);root.current?.querySelector('button')?.focus();});
+ useEffect(()=>{if(!open)return;const place=()=>{const box=root.current?.getBoundingClientRect();if(!box)return;const width=Math.min(460,innerWidth-16),below=innerHeight-box.bottom;setPosition({width,left:Math.max(8,Math.min(box.right-width,innerWidth-width-8)),top:below>=250?box.bottom+6:Math.max(8,box.top-Math.min(500,box.top-16)),maxHeight:below>=250?below-14:Math.max(100,box.top-24)});};place();const close=(e:PointerEvent)=>{if(e.target instanceof Node&&!root.current?.contains(e.target)&&!panel.current?.contains(e.target)){pinned.current=false;setOpen(null);}};window.addEventListener('resize',place);document.addEventListener('scroll',place,true);document.addEventListener('pointerdown',close);return()=>{cancel();window.removeEventListener('resize',place);document.removeEventListener('scroll',place,true);document.removeEventListener('pointerdown',close);};},[open]);
  useEffect(()=>()=>cancel(),[]);
  const choose=(next:'missions'|'preferences')=>{cancel();pinned.current=open===next?!pinned.current:true;setOpen(pinned.current?next:null);};
  const names=rows.slice(0,2).flatMap(row=>row.rewards.slice(0,1).map(reward=>reward.name));

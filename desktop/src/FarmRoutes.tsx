@@ -1,5 +1,8 @@
 import {useEffect,useMemo,useState} from 'react';
 import Artwork from './Artwork';
+import ThemeSelect from './ThemeSelect';
+import SearchInput from './SearchInput';
+import {useEscapeHandler} from './escapeStack';
 import {itemName} from './itemNames';
 import {searchText} from './searchText';
 import {useDropLocation} from './useDropLocation';
@@ -121,6 +124,7 @@ export default function FarmRoutes({
  const [focusedTarget,setFocusedTarget]=useState('');
  const [limit,setLimit]=useState(40);
  const [pickerOpen,setPickerOpen]=useState(false);
+ useEscapeHandler(pickerOpen,()=>{setPickerOpen(false);});
  const [pickerSearch,setPickerSearch]=useState('');
  const [notice,setNotice]=useState('');
  const [extra,setExtra]=useState<ExtraData>(EMPTY_EXTRA);
@@ -472,19 +476,29 @@ export default function FarmRoutes({
     </section>
 
     <div className="modPlanTools">
-     <input value={search} onChange={e=>setSearch(e.target.value)} placeholder={L('搜索节点、星球或目标物品','Search nodes, planets, or target items')} aria-label={L('搜索刷取路线','Search farm routes')}/>
-     <select aria-label={L('来源筛选','Source filter')} value={sourceKind} onChange={e=>setSourceKind(e.target.value as ''|FarmSourceKind)}>
-      <option value="">{L('全部来源','All sources')}</option>
-      <option value="activity">{L('任务与活动','Missions & activities')}</option>
-      <option value="relic">{L('遗物','Relics')}</option>
-      <option value="region">{L('星球资源区','Resource regions')}</option>
-      <option value="other">{L('敌人与商人','Enemies & vendors')}</option>
-     </select>
-     <select aria-label={L('路线排序','Route ordering')} value={ordering} onChange={e=>setOrdering(e.target.value as FarmRoutesOrdering)}>
-      <option value="overlap">{L('重叠目标最多','Most overlapping targets')}</option>
-      <option value="chance">{L('综合掉率最高','Highest drop chance')}</option>
-      <option value="name">{L('节点名称','Location name')}</option>
-     </select>
+     <SearchInput value={search} onChange={setSearch} placeholder={L('搜索节点、星球或目标物品','Search nodes, planets, or target items')} ariaLabel={L('搜索刷取路线','Search farm routes')} clearLabel={L('清空搜索','Clear search')}/>
+     <ThemeSelect
+      label={L('来源筛选','Source filter')}
+      value={sourceKind}
+      onChange={value=>setSourceKind(value as ''|FarmSourceKind)}
+      options={[
+       ['',L('全部来源','All sources')],
+       ['activity',L('任务与活动','Missions & activities')],
+       ['relic',L('遗物','Relics')],
+       ['region',L('星球资源区','Resource regions')],
+       ['other',L('敌人与商人','Enemies & vendors')],
+      ]}
+     />
+     <ThemeSelect
+      label={L('路线排序','Route ordering')}
+      value={ordering}
+      onChange={value=>setOrdering(value as FarmRoutesOrdering)}
+      options={[
+       ['overlap',L('重叠目标最多','Most overlapping targets')],
+       ['chance',L('综合掉率最高','Highest drop chance')],
+       ['name',L('节点名称','Location name')],
+      ]}
+     />
     </div>
 
     {focusedTarget&&<div className="farmRoutesHeader"><small>{L('当前仅显示目标：','Filtered for target: ')}<strong>{displayName(focusedTarget)}</strong></small><button type="button" className="farmRoutesBtn" onClick={()=>setFocusedTarget('')}>{L('显示全部目标','Show all targets')}</button></div>}
@@ -527,7 +541,7 @@ export default function FarmRoutes({
    <section className="modPlanDetails" role="dialog" aria-modal="true" aria-label={L('添加刷取目标','Add farm target')}>
     <header><h3>{L('添加刷取目标','Add farm target')}</h3><button type="button" onClick={()=>setPickerOpen(false)}>×</button></header>
     <div>
-     <input autoFocus value={pickerSearch} onChange={e=>setPickerSearch(e.target.value)} placeholder={L('搜索 MOD、资源或物品名称','Search mods, resources, or items')} aria-label={L('搜索目标物品','Search target items')}/>
+     <SearchInput autoFocus value={pickerSearch} onChange={setPickerSearch} placeholder={L('搜索 MOD、资源或物品名称','Search mods, resources, or items')} ariaLabel={L('搜索目标物品','Search target items')} clearLabel={L('清空搜索','Clear search')}/>
      <div className="farmRoutesPickerList">
       {pickerRows.map(item=><button key={item.id} type="button" className="farmRoutesPickerRow" onClick={()=>addManualGoal(item.id)}>
        <span className="farmRouteRewardId">{artFor(item.id)}<span><strong>{displayName(item.id)}</strong> <small className="farmRouteTag">{item.category}</small></span></span>

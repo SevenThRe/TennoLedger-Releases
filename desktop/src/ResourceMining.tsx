@@ -25,6 +25,7 @@ import {
  type MiningTargetScope,
  type ZoneMiningPlan,
 } from './miningPlannerModel';
+import {useEscapeHandler} from './escapeStack';
 import './resourceMining.css';
 
 type Props={
@@ -171,14 +172,11 @@ export default function ResourceMining({catalog,items,snapshot,en,busy,canFavori
   setOpenedMineralId(id);
  };
 
+ useEscapeHandler(Boolean(openedMineralId),closeModal);
+
  useEffect(()=>{
   if(!openedMineralId)return;
   closeBtnRef.current?.focus();
-  const onKey=(e:KeyboardEvent)=>{
-   if(e.key==='Escape')closeModal();
-  };
-  window.addEventListener('keydown',onKey);
-  return ()=>window.removeEventListener('keydown',onKey);
  },[openedMineralId]);
 
  const masteryProgress=useMemo(()=>{

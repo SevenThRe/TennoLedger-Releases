@@ -5,7 +5,7 @@
 .themeSelectMenu[data-scrolling="true"]{padding:5px 1px 5px 5px}
 .themeSelectMenu>button{display:flex;align-items:center;justify-content:space-between;gap:12px;box-sizing:border-box;width:100%;min-height:34px;padding:7px 10px;border:1px solid transparent;border-radius:6px;text-align:left;font:inherit;font-size:13px;color:inherit;background:transparent;cursor:pointer}
 .themeSelectMenu>button>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.themeSelectMenu>button:hover,.themeSelectMenu>button:focus-visible{background:var(--color-card-hover,var(--color-card-active));outline:none}.themeSelectMenu>button[aria-checked=true]{background:var(--color-card-active);border-color:var(--ui-line-strong);font-weight:600}.themeSelectMenu svg{flex:none;width:15px;height:15px;color:var(--color-tab-lighter)}
+.themeSelectMenu>button:hover{background:var(--color-card-hover,var(--color-card-active));outline:none}.themeSelectMenu>button:focus-visible{background:var(--color-card-hover,var(--color-card-active));border-color:var(--color-tab-lighter);outline:none}.themeSelectMenu>button[aria-checked=true]{background:var(--color-card-active);border-color:var(--ui-line-strong);font-weight:600}.themeSelectMenu svg{flex:none;width:15px;height:15px;color:var(--color-tab-lighter)}
 @supports selector(::-webkit-scrollbar){
  .themeSelectMenu{scrollbar-width:auto;scrollbar-color:auto}
  .themeSelectMenu::-webkit-scrollbar{width:6px}

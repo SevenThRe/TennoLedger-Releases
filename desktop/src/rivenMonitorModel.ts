@@ -1,8 +1,34 @@
-import {evaluate,fromAuction,type Auction,type Wanted} from './rivenModel.ts';
+import {evaluate,fromAuction,type Auction,type Riven,type Wanted} from './rivenModel.ts';
 export type MonitorConfig={id:string;name:string;wanted:Wanted;enabled:boolean;intervalSeconds:number;createdAt:string;notifySystem?:boolean};
-export type MonitorReceipt={id:string;configId:string;configName:string;listingId:string;weaponSlug:string;price:number|null;at:string;read:boolean;link:string;deliveryStatus?:'disabled'|'pending'|'accepted'|'failed';deliveryError?:string};
+export type MonitorReceipt={id:string;configId:string;configName:string;listingId:string;weaponSlug:string;price:number|null;at:string;read:boolean;link:string;similarity?:number;deliveryStatus?:'disabled'|'pending'|'accepted'|'failed';deliveryError?:string};
 export type MonitorState={seen:string[];initialised:boolean;lastChecked:string|null;nextCheck:number;error:string};
 export type MonitorData={configs:MonitorConfig[];receipts:MonitorReceipt[];states:Record<string,MonitorState>};
+export function computeRivenSimilarity(riven:Pick<Riven,'attributes'>,wanted:Wanted):number{
+ const pos=new Set(riven.attributes.filter(a=>a.positive).map(a=>a.slug));
+ const neg=new Set(riven.attributes.filter(a=>!a.positive).map(a=>a.slug));
+ const requiredPos=[...new Set(wanted.required.map(s=>s.trim()).filter(Boolean))];
+ const requiredSet=new Set(requiredPos);
+ const optionalPos=[...new Set(wanted.optional.map(s=>s.trim()).filter(s=>s&&!requiredSet.has(s)))];
+ const wantedNeg=wanted.negative.trim();
+ const wantAnyNeg=Boolean(wanted.negativeRequired)&&!wantedNeg;
+ const requiredWeight=3;
+ const optionalWeight=1.5;
+ const negWeight=wantedNeg?(wanted.negativeOptional?1:2):wantAnyNeg?1:0;
+ const totalWeight=requiredPos.length*requiredWeight+optionalPos.length*optionalWeight+negWeight;
+ if(totalWeight<=0)return 100;
+ let earned=0;
+ for(const slug of requiredPos)if(pos.has(slug))earned+=requiredWeight;
+ for(const slug of optionalPos)if(pos.has(slug))earned+=optionalWeight;
+ if(wantedNeg){if(neg.has(wantedNeg))earned+=negWeight;}else if(wantAnyNeg&&neg.size>0){earned+=negWeight;}
+ return Math.max(0,Math.min(100,Math.round((earned/totalWeight)*100)));
+}
+export function evaluateMonitorMatch(auction:Auction,wanted:Wanted):{match:boolean;similarity:number}{
+ const riven=fromAuction(auction);
+ const base=evaluate(riven,{...wanted,minSimilarity:null},auction.buyout_price);
+ const similarity=computeRivenSimilarity(riven,wanted);
+ const minSimilarity=wanted.minSimilarity??0;
+ return {match:base.match&&similarity>=minSimilarity,similarity};
+}
 type Storage={getItem:(key:string)=>string|null;setItem:(key:string,value:string)=>void};
 export function rivenMonitorScope(name:string|null|undefined,platform:string|undefined):string|null{
  return name?.trim()&&['pc','ps4','xbox','switch'].includes(platform??'')?JSON.stringify([platform,name.trim().toLowerCase()]):null;
@@ -24,7 +50,7 @@ export function parseMonitorData(input:string|null):MonitorData{
  if(!value||!Array.isArray(value.configs)||value.configs.length>20||!value.configs.every(validConfig)||new Set(value.configs.map(c=>c.id)).size!==value.configs.length||!Array.isArray(value.receipts)||value.receipts.length>200||!value.states||typeof value.states!=='object')throw Error('监控配置格式无效；原始配置保留');
  const data=empty();data.configs=value.configs;
  for(const c of data.configs){const s=value.states[c.id];if(s&&Array.isArray(s.seen)&&s.seen.length<=2000&&s.seen.every(x=>typeof x==='string'&&x.length<=180)&&typeof s.initialised==='boolean'&&Number.isFinite(s.nextCheck)&&(s.lastChecked===null||Number.isFinite(Date.parse(s.lastChecked)))&&typeof s.error==='string')data.states[c.id]=s;}
- data.receipts=value.receipts.filter(r=>r&&typeof r.id==='string'&&typeof r.configId==='string'&&typeof r.configName==='string'&&typeof r.listingId==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(r.listingId)&&r.link===`https://warframe.market/auction/${r.listingId}`&&typeof r.weaponSlug==='string'&&(r.price===null||Number.isFinite(r.price)&&r.price>0)&&Number.isFinite(Date.parse(r.at))&&typeof r.read==='boolean');
+ data.receipts=value.receipts.filter(r=>r&&typeof r.id==='string'&&typeof r.configId==='string'&&typeof r.configName==='string'&&typeof r.listingId==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(r.listingId)&&r.link===`https://warframe.market/auction/${r.listingId}`&&typeof r.weaponSlug==='string'&&(r.price===null||Number.isFinite(r.price)&&r.price>0)&&(r.similarity===undefined||typeof r.similarity==='number'&&Number.isFinite(r.similarity)&&r.similarity>=0&&r.similarity<=100)&&Number.isFinite(Date.parse(r.at))&&typeof r.read==='boolean');
  return data;
 }
 export class RivenMonitorEngine{
@@ -56,9 +82,12 @@ export class RivenMonitorEngine{
      const key=auction.id+':'+String(auction.buyout_price);if(seen.has(key))continue;seen.add(key);
      // The first successful sample establishes a baseline. Existing listings
      // are not retrospectively presented as newly listed alerts.
-     if(!state.initialised||!evaluate(fromAuction(auction),config.wanted,auction.buyout_price).match)continue;
-     receipts.push({id:config.id+':'+key,configId:config.id,configName:config.name,listingId:auction.id,weaponSlug:config.wanted.weaponSlug,price:auction.buyout_price,at:new Date(this.now()).toISOString(),read:false,link:`https://warframe.market/auction/${auction.id}`,deliveryStatus:config.notifySystem?'pending':'disabled'});
+     if(!state.initialised)continue;
+     const evaluation=evaluateMonitorMatch(auction,config.wanted);
+     if(!evaluation.match)continue;
+     receipts.push({id:config.id+':'+key,configId:config.id,configName:config.name,listingId:auction.id,weaponSlug:config.wanted.weaponSlug,price:auction.buyout_price,similarity:evaluation.similarity,at:new Date(this.now()).toISOString(),read:false,link:`https://warframe.market/auction/${auction.id}`,deliveryStatus:config.notifySystem?'pending':'disabled'});
     }
+    receipts.sort((a,b)=>(b.similarity??0)-(a.similarity??0)||(a.price??Number.POSITIVE_INFINITY)-(b.price??Number.POSITIVE_INFINITY));
     const previous=this.data;
     this.data={...this.data,receipts:[...receipts,...this.data.receipts].slice(0,200),states:{...this.data.states,[config.id]:{seen:[...seen].slice(-2000),initialised:true,lastChecked:new Date(this.now()).toISOString(),nextCheck:this.now()+config.intervalSeconds*1000,error:''}}};
     try{this.persist();}catch(error){this.data=previous;throw error;}

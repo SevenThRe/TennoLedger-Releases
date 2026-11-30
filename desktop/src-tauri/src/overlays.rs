@@ -41,6 +41,8 @@ pub struct Preferences {
     pub click_through: bool,
     pub scale: u32,
     pub relic_timeout_seconds: u32,
+    #[serde(default)]
+    pub positions: BTreeMap<String, [i32; 2]>,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -56,7 +58,8 @@ impl Default for Preferences {
             copy_rewards: false,
             click_through: false,
             scale: 100,
-            relic_timeout_seconds: 8,
+            relic_timeout_seconds: 15,
+            positions: BTreeMap::new(),
         }
     }
 }
@@ -74,13 +77,94 @@ impl Preferences {
             }
     }
     fn validate(&self) -> Result<(), String> {
-        if !(1..=60).contains(&self.relic_timeout_seconds){return Err("自动隐藏应为1至60秒".into());}
+        if !(1..=60).contains(&self.relic_timeout_seconds) {
+            return Err("自动隐藏应为1至60秒".into());
+        }
         if !(70..=150).contains(&self.scale) {
-            Err("覆盖层缩放应为70至150".into())
-        } else {
-            Ok(())
+            return Err("覆盖层缩放应为70至150".into());
+        }
+        for (kind, [x, y]) in &self.positions {
+            if !KINDS.contains(&kind.as_str()) {
+                return Err("覆盖层位置类型无效".into());
+            }
+            if !(-32768..=32768).contains(x) || !(-32768..=32768).contains(y) {
+                return Err("覆盖层位置超出范围".into());
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AppliedLayout {
+    bounds: Option<(i32, i32, i32, i32)>,
+    scale: u32,
+    custom_offset: Option<[i32; 2]>,
+}
+fn clamp_position(
+    pos: (i32, i32),
+    bounds: (i32, i32, i32, i32),
+    win_size: (i32, i32),
+) -> (i32, i32) {
+    let (bx, by, bw, bh) = bounds;
+    let (ww, wh) = win_size;
+    let max_x = bx + (bw - ww).max(0);
+    let max_y = by + (bh - wh).max(0);
+    (pos.0.clamp(bx, max_x), pos.1.clamp(by, max_y))
+}
+fn default_position(
+    kind: &str,
+    bounds: (i32, i32, i32, i32),
+    win_size: (i32, i32),
+) -> (i32, i32) {
+    let (x, y, gw, gh) = bounds;
+    let (pw, ph) = win_size;
+    let raw = if kind == "relic-rewards" {
+        (
+            x + (gw - pw).max(0) / 2,
+            y + ((gh as f64 * 0.58) as i32).min((gh - ph).max(0)),
+        )
+    } else {
+        (x + (gw - pw - 24).max(0), y + 50.min((gh - ph).max(0)))
+    };
+    clamp_position(raw, bounds, win_size)
+}
+fn resolve_position(
+    kind: &str,
+    bounds: (i32, i32, i32, i32),
+    win_size: (i32, i32),
+    custom_offset: Option<[i32; 2]>,
+) -> (i32, i32) {
+    if let Some([dx, dy]) = custom_offset {
+        clamp_position((bounds.0 + dx, bounds.1 + dy), bounds, win_size)
+    } else {
+        default_position(kind, bounds, win_size)
+    }
+}
+fn should_reposition(
+    last: Option<&AppliedLayout>,
+    bounds: Option<(i32, i32, i32, i32)>,
+    scale: u32,
+    custom_offset: Option<[i32; 2]>,
+    was_visible: bool,
+) -> bool {
+    if !was_visible {
+        return true;
+    }
+    match last {
+        None => true,
+        Some(prev) => {
+            prev.bounds != bounds || prev.scale != scale || prev.custom_offset != custom_offset
         }
     }
+}
+fn persist_preferences(db: &rusqlite::Connection, preferences: &Preferences) -> Result<(), String> {
+    preferences.validate()?;
+    db.execute(
+        "INSERT INTO settings(key,value)VALUES('overlay_preferences',?1)ON CONFLICT(key)DO UPDATE SET value=excluded.value",
+        [serde_json::to_string(preferences).map_err(|e| e.to_string())?],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 #[derive(Clone)]
 struct Content {
@@ -105,7 +189,10 @@ pub struct Service {
     stopped: AtomicBool,
     errors: Mutex<BTreeMap<String, String>>,
     relic_selection: Mutex<RelicSelection>,
-    relic_deadlines: Mutex<BTreeMap<String,(String,String,Instant)>>,
+    relic_deadlines: Mutex<BTreeMap<String, (String, String, Instant)>>,
+    applied_layouts: Mutex<BTreeMap<String, AppliedLayout>>,
+    programmatic_positions: Mutex<BTreeMap<String, (i32, i32)>>,
+    pending_positions: Mutex<BTreeMap<String, [i32; 2]>>,
 }
 fn read(db: &rusqlite::Connection) -> Result<Preferences, String> {
     let s: Option<String> = db
@@ -131,7 +218,49 @@ impl Service {
             errors: Mutex::new(BTreeMap::new()),
             relic_selection: Mutex::new(Default::default()),
             relic_deadlines: Mutex::new(Default::default()),
+            applied_layouts: Mutex::new(BTreeMap::new()),
+            programmatic_positions: Mutex::new(BTreeMap::new()),
+            pending_positions: Mutex::new(BTreeMap::new()),
         })
+    }
+    #[allow(dead_code)]
+    pub fn save_position(
+        &self,
+        db: &rusqlite::Connection,
+        kind: &str,
+        offset: Option<[i32; 2]>,
+    ) -> Result<Preferences, String> {
+        if !KINDS.contains(&kind) {
+            return Err("未知覆盖层".into());
+        }
+        let mut next = self
+            .preferences
+            .lock()
+            .map_err(|_| "覆盖层设置锁错误")?
+            .clone();
+        match offset {
+            Some(pos) => {
+                next.positions.insert(kind.to_string(), pos);
+            }
+            None => {
+                next.positions.remove(kind);
+            }
+        }
+        persist_preferences(db, &next)?;
+        *self.preferences.lock().map_err(|_| "覆盖层设置锁错误")? = next.clone();
+        Ok(next)
+    }
+    #[allow(dead_code)]
+    pub fn reset_positions(&self, db: &rusqlite::Connection) -> Result<Preferences, String> {
+        let mut next = self
+            .preferences
+            .lock()
+            .map_err(|_| "覆盖层设置锁错误")?
+            .clone();
+        next.positions.clear();
+        persist_preferences(db, &next)?;
+        *self.preferences.lock().map_err(|_| "覆盖层设置锁错误")? = next.clone();
+        Ok(next)
     }
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
@@ -197,6 +326,12 @@ impl Service {
         if let Ok(mut contents) = self.content.lock() {
             contents.remove(kind);
         }
+        if let Ok(mut layouts) = self.applied_layouts.lock() {
+            layouts.remove(kind);
+        }
+        if let Ok(mut positions) = self.programmatic_positions.lock() {
+            positions.remove(kind);
+        }
         if let Some(window) = app.get_webview_window(&format!("overlay-{kind}")) {
             if window.label() == "overlay-trade-finished" && window.is_visible().unwrap_or(false) {
                 let _ = window.emit("trade-auto-cancel", ());
@@ -209,6 +344,7 @@ impl Service {
         if selection.scope!=scope||selection.session!=session{return;}
         *selection=RelicSelection::default();
         if let Ok(mut contents)=self.content.lock(){contents.remove("relic-recommendations");}
+        if let Ok(mut layouts)=self.applied_layouts.lock(){layouts.remove("relic-recommendations");}
         drop(selection);
         if let Some(window)=app.get_webview_window("overlay-relic-recommendations"){let _=window.hide();}
     }
@@ -219,6 +355,42 @@ impl Service {
                 std::thread::sleep(Duration::from_millis(400));
                 if service.stopped.load(Ordering::SeqCst) {
                     break;
+                }
+                let drained_positions = {
+                    let mut pending = service
+                        .pending_positions
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    std::mem::take(&mut *pending)
+                };
+                if !drained_positions.is_empty() {
+                    let mut next = service
+                        .preferences
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clone();
+                    let mut changed = false;
+                    for (kind, offset) in drained_positions {
+                        if next.positions.get(&kind).copied() != Some(offset) {
+                            next.positions.insert(kind.clone(), offset);
+                            if let Ok(mut layouts) = service.applied_layouts.lock() {
+                                if let Some(layout) = layouts.get_mut(&kind) {
+                                    layout.custom_offset = Some(offset);
+                                }
+                            }
+                            changed = true;
+                        }
+                    }
+                    if changed && next.validate().is_ok() {
+                        if let Ok(db) = app.state::<AppState>().0.lock() {
+                            if persist_preferences(&db.db, &next).is_ok() {
+                                *service
+                                    .preferences
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner()) = next;
+                            }
+                        }
+                    }
                 }
                 let active = app
                     .state::<AppState>()
@@ -252,6 +424,7 @@ impl Service {
                 let app_handle = app.clone();
                 let service_main = Arc::clone(&service);
                 let _ = app.run_on_main_thread(move || {
+                    let bounds = game_bounds();
                     for kind in KINDS {
                         let label = format!("overlay-{kind}");
                         let content = service_main
@@ -264,6 +437,16 @@ impl Service {
                             .as_ref()
                             .is_some_and(|c| c.created.elapsed()<lifetime(kind,&preferences) && (c.preview || foreground && preferences.allows(kind)));
                         if !show {
+                            service_main
+                                .applied_layouts
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(*kind);
+                            service_main
+                                .programmatic_positions
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(*kind);
                             if let Some(w) = app_handle.get_webview_window(&label) {
                                 if w.label() == "overlay-trade-finished"
                                     && w.is_visible().unwrap_or(false)
@@ -292,7 +475,7 @@ impl Service {
                             .title("TennoLedger · 游戏覆盖层")
                             .inner_size(width * scale, height * scale)
                             .decorations(false)
-                            .transparent(*kind == "game-notification")
+                            .transparent(true)
                             .always_on_top(true)
                             .skip_taskbar(true)
                             .resizable(false)
@@ -301,21 +484,80 @@ impl Service {
                             {
                                 Ok(window) => {
                                     let weak = Arc::downgrade(&service_main);
-                                    let dismissed_kind = kind.to_string();
-                                    window.on_window_event(move |event| {
-                                        if matches!(
-                                            event,
-                                            tauri::WindowEvent::CloseRequested { .. }
-                                        ) {
+                                    let event_kind = kind.to_string();
+                                    let tracked_window = window.clone();
+                                    window.on_window_event(move |event| match event {
+                                        tauri::WindowEvent::CloseRequested { .. } => {
                                             if let Some(service) = weak.upgrade() {
-                                                if dismissed_kind=="relic-recommendations"{if let Ok(mut selection)=service.relic_selection.lock(){selection.dismissed=true;}}
+                                                if event_kind=="relic-recommendations"{if let Ok(mut selection)=service.relic_selection.lock(){selection.dismissed=true;}}
                                                 service
                                                     .content
                                                     .lock()
                                                     .unwrap_or_else(|e| e.into_inner())
-                                                    .remove(&dismissed_kind);
+                                                    .remove(&event_kind);
+                                                service
+                                                    .applied_layouts
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner())
+                                                    .remove(&event_kind);
                                             }
                                         }
+                                        tauri::WindowEvent::Moved(pos) => {
+                                            if !tracked_window.is_visible().unwrap_or(false) {
+                                                return;
+                                            }
+                                            if let Some(service) = weak.upgrade() {
+                                                let programmatic = service
+                                                    .programmatic_positions
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner())
+                                                    .get(&event_kind)
+                                                    .copied();
+                                                if programmatic == Some((pos.x, pos.y)) {
+                                                    return;
+                                                }
+                                                let ref_bounds = service
+                                                    .applied_layouts
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner())
+                                                    .get(&event_kind)
+                                                    .and_then(|layout| layout.bounds)
+                                                    .or_else(|| {
+                                                        tracked_window
+                                                            .current_monitor()
+                                                            .ok()
+                                                            .flatten()
+                                                            .map(|m| {
+                                                                (
+                                                                    m.position().x,
+                                                                    m.position().y,
+                                                                    m.size().width as i32,
+                                                                    m.size().height as i32,
+                                                                )
+                                                            })
+                                                    });
+                                                if let Some(rb) = ref_bounds {
+                                                    let win_size = tracked_window
+                                                        .outer_size()
+                                                        .map_or((0, 0), |s| {
+                                                            (s.width as i32, s.height as i32)
+                                                        });
+                                                    let clamped = clamp_position(
+                                                        (pos.x, pos.y),
+                                                        rb,
+                                                        win_size,
+                                                    );
+                                                    let offset =
+                                                        [clamped.0 - rb.0, clamped.1 - rb.1];
+                                                    service
+                                                        .pending_positions
+                                                        .lock()
+                                                        .unwrap_or_else(|e| e.into_inner())
+                                                        .insert(event_kind.clone(), offset);
+                                                }
+                                            }
+                                        }
+                                        _ => {}
                                     });
                                     service_main
                                         .errors
@@ -339,51 +581,102 @@ impl Service {
                             }
                         }
                         if let Some(w) = app_handle.get_webview_window(&label) {
-                            let mut target = tauri::LogicalSize {
-                                width: width * scale,
-                                height: height * scale,
-                            };
-                            let bounds = game_bounds();
-                            if let Some((_, _, gw, gh)) = bounds {
-                                let dpi = w.scale_factor().unwrap_or(1.);
-                                target.width = target.width.min((gw as f64 / dpi - 16.).max(160.));
-                                target.height =
-                                    target.height.min((gh as f64 / dpi - 16.).max(100.));
-                            }
-                            let _ = w.set_size(target);
                             let _ = w.set_ignore_cursor_events(
                                 (preferences.click_through || *kind=="game-notification")
                                     && !content.as_ref().is_some_and(|c| c.preview),
                             );
-                            if let Some((x, y, gw, gh)) = bounds {
-                                let physical_width = w
-                                    .outer_size()
-                                    .map_or((width * scale) as i32, |s| s.width as i32);
-                                let physical_height = w
-                                    .outer_size()
-                                    .map_or((height * scale) as i32, |s| s.height as i32);
-                                let (px, py) = if *kind == "relic-rewards" {
-                                    (
-                                        x + (gw - physical_width).max(0) / 2,
-                                        y + ((gh as f64 * 0.58) as i32)
-                                            .min((gh - physical_height).max(0)),
-                                    )
+                            let was_visible = w.is_visible().unwrap_or(false);
+                            let custom_offset = preferences.positions.get(*kind).copied();
+                            let last_layout = service_main
+                                .applied_layouts
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .get(*kind)
+                                .cloned();
+                            let effective_bounds = bounds.or_else(|| {
+                                if custom_offset.is_some() {
+                                    w.current_monitor().ok().flatten().map(|m| {
+                                        (
+                                            m.position().x,
+                                            m.position().y,
+                                            m.size().width as i32,
+                                            m.size().height as i32,
+                                        )
+                                    })
                                 } else {
-                                    (
-                                        x + (gw - physical_width - 24).max(0),
-                                        y + 50.min((gh - physical_height).max(0)),
-                                    )
+                                    None
+                                }
+                            });
+                            if should_reposition(
+                                last_layout.as_ref(),
+                                effective_bounds,
+                                preferences.scale,
+                                custom_offset,
+                                was_visible,
+                            ) {
+                                let mut target = tauri::LogicalSize {
+                                    width: width * scale,
+                                    height: height * scale,
                                 };
-                                let _ = w.set_position(tauri::PhysicalPosition { x: px, y: py });
-                            } else if content.as_ref().is_some_and(|c| c.preview) {
-                                let _ = w.center();
-                            }
-                            if let Err(error) = w.show() {
+                                if let Some((_, _, gw, gh)) = effective_bounds {
+                                    let dpi = w.scale_factor().unwrap_or(1.);
+                                    target.width =
+                                        target.width.min((gw as f64 / dpi - 16.).max(160.));
+                                    target.height =
+                                        target.height.min((gh as f64 / dpi - 16.).max(100.));
+                                }
+                                let _ = w.set_size(target);
+                                if let Some(rb) = effective_bounds {
+                                    let physical_width = w
+                                        .outer_size()
+                                        .map_or((width * scale) as i32, |s| s.width as i32);
+                                    let physical_height = w
+                                        .outer_size()
+                                        .map_or((height * scale) as i32, |s| s.height as i32);
+                                    let (px, py) = resolve_position(
+                                        kind,
+                                        rb,
+                                        (physical_width, physical_height),
+                                        custom_offset,
+                                    );
+                                    service_main
+                                        .programmatic_positions
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .insert((*kind).to_string(), (px, py));
+                                    let _ =
+                                        w.set_position(tauri::PhysicalPosition { x: px, y: py });
+                                } else if content.as_ref().is_some_and(|c| c.preview) {
+                                    let _ = w.center();
+                                    if let Ok(pos) = w.outer_position() {
+                                        service_main
+                                            .programmatic_positions
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner())
+                                            .insert((*kind).to_string(), (pos.x, pos.y));
+                                    }
+                                }
                                 service_main
-                                    .errors
+                                    .applied_layouts
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .insert(kind.to_string(), error.to_string());
+                                    .insert(
+                                        (*kind).to_string(),
+                                        AppliedLayout {
+                                            bounds: effective_bounds,
+                                            scale: preferences.scale,
+                                            custom_offset,
+                                        },
+                                    );
+                            }
+                            if !was_visible {
+                                if let Err(error) = w.show() {
+                                    service_main
+                                        .errors
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .insert(kind.to_string(), error.to_string());
+                                }
                             }
                         }
                     }
@@ -440,9 +733,8 @@ pub fn overlay_set_preferences(
     state: tauri::State<AppState>,
     service: tauri::State<Arc<Service>>,
 ) -> Result<Preferences, String> {
-    preferences.validate()?;
     let db = state.0.lock().map_err(|_| "数据库锁错误")?;
-    db.db.execute("INSERT INTO settings(key,value)VALUES('overlay_preferences',?1)ON CONFLICT(key)DO UPDATE SET value=excluded.value",[serde_json::to_string(&preferences).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
+    persist_preferences(&db.db, &preferences)?;
     *service.preferences.lock().map_err(|_| "覆盖层设置锁错误")? = preferences.clone();
     Ok(preferences)
 }
@@ -573,16 +865,77 @@ mod tests {
         assert!(s.accept("b","visit2","Meso"));
     }
     #[test]
-    fn relic_deadline_does_not_extend_on_ocr_refresh_and_old_settings_default_to_eight(){
+    fn relic_deadline_does_not_extend_on_ocr_refresh_and_old_settings_default_to_fifteen(){
         let p:Preferences=serde_json::from_str("{}").unwrap();
-        assert_eq!(lifetime("relic-rewards",&p),Duration::from_secs(8));
-        assert_eq!(lifetime("relic-recommendations",&p),Duration::from_secs(8));
+        assert_eq!(lifetime("relic-rewards",&p),Duration::from_secs(15));
+        assert_eq!(lifetime("relic-recommendations",&p),Duration::from_secs(15));
+        assert!(p.positions.is_empty());
         let start=Instant::now();let mut entries=BTreeMap::new();
         assert_eq!(session_start(&mut entries,"relic-rewards","account","round1",start),start);
         assert_eq!(session_start(&mut entries,"relic-rewards","account","round1",start+Duration::from_secs(9)),start);
         assert_eq!(session_start(&mut entries,"relic-rewards","account","round2",start+Duration::from_secs(10)),start+Duration::from_secs(10));
         let mut custom=p;custom.relic_timeout_seconds=12;assert!(custom.validate().is_ok());
         assert_eq!(lifetime("relic-rewards",&custom),Duration::from_secs(12));custom.relic_timeout_seconds=0;assert!(custom.validate().is_err());
+        custom.relic_timeout_seconds=61;assert!(custom.validate().is_err());
+    }
+    #[test]
+    fn overlay_reposition_only_runs_on_initial_show_bounds_scale_or_offset_change() {
+        let bounds = Some((100, 50, 1920, 1080));
+        let layout = AppliedLayout {
+            bounds,
+            scale: 100,
+            custom_offset: None,
+        };
+        assert!(should_reposition(None, bounds, 100, None, false));
+        assert!(should_reposition(Some(&layout), bounds, 100, None, false));
+        assert!(!should_reposition(Some(&layout), bounds, 100, None, true));
+        assert!(should_reposition(
+            Some(&layout),
+            Some((120, 50, 1920, 1080)),
+            100,
+            None,
+            true
+        ));
+        assert!(should_reposition(Some(&layout), bounds, 110, None, true));
+        assert!(should_reposition(
+            Some(&layout),
+            bounds,
+            100,
+            Some([200, 150]),
+            true
+        ));
+    }
+    #[test]
+    fn custom_overlay_positions_clamp_inside_bounds_and_persist() {
+        let bounds = (100, 50, 1920, 1080);
+        let size = (450, 480);
+        assert_eq!(
+            resolve_position("riven-chat", bounds, size, Some([300, 200])),
+            (400, 250)
+        );
+        assert_eq!(
+            resolve_position("riven-chat", bounds, size, Some([-500, 5000])),
+            (100, 50 + 1080 - 480)
+        );
+        assert_eq!(
+            resolve_position("riven-chat", bounds, size, Some([5000, -100])),
+            (100 + 1920 - 450, 50)
+        );
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);")
+            .unwrap();
+        let service = Service::new(&db).unwrap();
+        let saved = service
+            .save_position(&db, "riven-chat", Some([120, 80]))
+            .unwrap();
+        assert_eq!(saved.positions.get("riven-chat"), Some(&[120, 80]));
+        assert_eq!(read(&db).unwrap().positions.get("riven-chat"), Some(&[120, 80]));
+        assert!(service
+            .save_position(&db, "unknown-kind", Some([10, 10]))
+            .is_err());
+        let reset = service.reset_positions(&db).unwrap();
+        assert!(reset.positions.is_empty());
+        assert!(read(&db).unwrap().positions.is_empty());
     }
     #[test]
     fn notices_have_a_fixed_short_deadline() {

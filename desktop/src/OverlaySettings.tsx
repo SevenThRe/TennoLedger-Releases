@@ -1,10 +1,30 @@
 import MenuScaleSettings from './MenuScaleSettings';
-import {useEffect,useState} from 'react';import {invoke} from '@tauri-apps/api/core';import {useTranslation} from 'react-i18next';import {native} from './api';import {overlayDefaults,parseOverlayPreferences,type OverlayPreferences,type OverlayKind} from './overlayModel';
-export default function OverlaySettings(){const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a;const [preferences,setPreferences]=useState(overlayDefaults),[loaded,setLoaded]=useState(!native),[busy,setBusy]=useState(false),[error,setError]=useState('');
- useEffect(()=>{let live=true;if(native)void invoke<OverlayPreferences>('overlay_preferences').then(v=>{if(live){setPreferences(parseOverlayPreferences(v));setLoaded(true);}}).catch(e=>{if(live)setError(String(e));});return()=>{live=false;};},[]);
- async function save(next:OverlayPreferences){setBusy(true);setError('');try{setPreferences(await invoke<OverlayPreferences>('overlay_set_preferences',{preferences:next}));}catch(e){setError(String(e));}finally{setBusy(false);}}
+import {useEffect,useState} from 'react';import {invoke} from '@tauri-apps/api/core';import {useTranslation} from 'react-i18next';import {native} from './api';import {overlayDefaults,overlayKind,parseOverlayPreferences,type OverlayPreferences,type OverlayKind} from './overlayModel';
+type OverlayPositions=Partial<Record<OverlayKind,[number,number]>>;
+type OverlaySettingsState=OverlayPreferences&{positions?:OverlayPositions};
+const ALL_KINDS:OverlayKind[]=['relic-rewards','relic-recommendations','trade-finished','riven-chat','riven-reroll','game-notification'];
+function parsePositions(raw:unknown):OverlayPositions{
+ if(!raw||typeof raw!=='object'||Array.isArray(raw))return {};
+ const next:OverlayPositions={};
+ for(const [key,value] of Object.entries(raw as Record<string,unknown>)){
+  const kind=overlayKind(key);
+  if(!kind||!Array.isArray(value)||value.length!==2)continue;
+  const [x,y]=value;
+  if(typeof x==='number'&&Number.isInteger(x)&&x>=-32768&&x<=32768&&typeof y==='number'&&Number.isInteger(y)&&y>=-32768&&y<=32768)next[kind]=[x,y];
+ }
+ return next;
+}
+function parseState(raw:unknown):OverlaySettingsState{
+ const base=parseOverlayPreferences(raw);
+ const positions=raw&&typeof raw==='object'&&!Array.isArray(raw)?parsePositions((raw as Record<string,unknown>).positions):{};
+ return {...base,positions};
+}
+export default function OverlaySettings(){const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a;const [preferences,setPreferences]=useState<OverlaySettingsState>(()=>({...overlayDefaults,relicTimeoutSeconds:15,positions:{}})),[loaded,setLoaded]=useState(!native),[busy,setBusy]=useState(false),[error,setError]=useState('');
+ useEffect(()=>{let live=true;if(native)void invoke<OverlaySettingsState>('overlay_preferences').then(v=>{if(live){setPreferences(parseState(v));setLoaded(true);}}).catch(e=>{if(live)setError(String(e));});return()=>{live=false;};},[]);
+ async function save(next:OverlaySettingsState){setBusy(true);setError('');try{setPreferences(parseState(await invoke<OverlaySettingsState>('overlay_set_preferences',{preferences:next})));}catch(e){setError(String(e));}finally{setBusy(false);}}
  useEffect(()=>{if(!native)return;let live=true;const poll=()=>void invoke<Record<string,string>>('overlay_status').then(errors=>{if(live&&Object.keys(errors).length)setError(Object.entries(errors).map(([kind,message])=>kind+': '+message).join(' · '));}).catch(()=>{});const timer=setInterval(poll,1500);return()=>{live=false;clearInterval(timer);};},[]);
  const row=(key:keyof Omit<OverlayPreferences,'scale'|'relicTimeoutSeconds'>,zh:string,eng:string)=><label className="settingRow"><span>{L(zh,eng)}</span><input type="checkbox" role="switch" checked={preferences[key]} disabled={!native||!loaded||busy} onChange={e=>void save({...preferences,[key]:e.target.checked})}/></label>;
+ const customCount=Object.keys(preferences.positions??{}).length;
  return <>
   <section className="settingGroup"><h2>{L('遗物','Relics')}</h2>
    {row('relicRewards','启用遗物奖励覆盖层','Enable relic rewards overlay')}
@@ -21,7 +41,8 @@ export default function OverlaySettings(){const {i18n}=useTranslation(),en=i18n.
   <details className="settingsMaintenance"><summary>{L('覆盖层控制','Overlay controls')}</summary><section className="settingGroup">
    {row('enabled','启用游戏覆盖层','Enable game overlays')}{row('gameNotifications','游戏内通知','In-game notifications')}{row('clickThrough','鼠标穿透','Pass mouse input through')}
    <label className="settingRow"><span>{L('覆盖层缩放','Overlay scale')}</span><select value={preferences.scale} disabled={!native||!loaded||busy} onChange={e=>void save({...preferences,scale:Number(e.target.value)})}>{Array.from({length:9},(_,i)=>70+i*10).map(n=><option key={n} value={n}>{n}%</option>)}</select></label>
-   <div className="settingsActions">{(['relic-rewards','relic-recommendations','trade-finished','riven-chat','riven-reroll','game-notification'] as OverlayKind[]).map((kind,index)=><button key={kind} disabled={!native||busy} onClick={()=>void invoke('overlay_preview',{kind}).catch(e=>setError(String(e)))}>{L(['奖励预览','推荐预览','成交预览','紫卡预览','洗练预览','通知预览'][index],['Rewards preview','Recommendation preview','Trade preview','Riven preview','Reroll preview','Notification preview'][index])}</button>)}</div>
+   <div className="settingRow"><span>{L('自定义覆盖层位置','Custom overlay positions')}{customCount>0?` (${customCount})`:''}</span><button type="button" disabled={!native||!loaded||busy||customCount===0} onClick={()=>void save({...preferences,positions:{}})}>{L('重置覆盖层位置','Reset overlay positions')}</button></div>
+   <div className="settingsActions">{ALL_KINDS.map((kind,index)=><button key={kind} disabled={!native||busy} onClick={()=>void invoke('overlay_preview',{kind}).catch(e=>setError(String(e)))}>{L(['奖励预览','推荐预览','成交预览','紫卡预览','洗练预览','通知预览'][index],['Rewards preview','Recommendation preview','Trade preview','Riven preview','Reroll preview','Notification preview'][index])}</button>)}</div>
   </section></details>
   {error&&<p role="alert">{error}</p>}
  </>;

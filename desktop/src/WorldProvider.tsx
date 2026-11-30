@@ -31,6 +31,7 @@ import {
  type WorldStatus,
 } from './worldModel';
 import {installNotificationAudioUnlock,playNotificationChime,shouldPlayInAppSound} from './notificationSound';
+import {WORLD_FALLBACK_POLL_MS,WORLD_UPDATED_EVENT,mergeWorldStatusUpdate} from './marketEvents';
 export const worldQA=worldPreviewEnabled(import.meta.env.DEV,location.search);
 const Context=createContext<{status:WorldStatus;loaded:boolean;busy:boolean;testing:boolean;testNotice:()=>Promise<WorldNotice>;testBountyNotice:()=>Promise<WorldNotice>;save:(settings:Subscriptions)=>Promise<void>}>({status:emptyWorld(),loaded:false,busy:false,testing:false,testNotice:async()=>{throw Error('通知尚未就绪');},testBountyNotice:async()=>{throw Error('赏金通知尚未就绪');},save:async()=>{}});
 export function useWorld(){return useContext(Context);}
@@ -84,7 +85,7 @@ export default function WorldProvider({children}:{children:ReactNode}){
  const [loaded,setLoaded]=useState(false),[status,setStatus]=useState(emptyWorld),[busy,setBusy]=useState(false),[testing,setTesting]=useState(false),[queue,setQueue]=useState<WorldNotice[]>([]),[visible,setVisible]=useState(!document.hidden),[focused,setFocused]=useState(document.hasFocus());
  const [toastHovered,setToastHovered]=useState(false),[toastFocused,setToastFocused]=useState(false);
  const toastTimerRef=useRef<NoticeTimerState>(createNoticeTimer(null));
- const settingsRevision=useRef(0);
+ const settingsRevision=useRef(0),savingRef=useRef(false),lastSaveAtRef=useRef(0);
  const subscriptionsRef=useRef(status.subscriptions);subscriptionsRef.current=status.subscriptions;
  const seen=useRef(new Set<string>()),testPending=useRef(false);
  const toast=queue[0];
@@ -104,12 +105,13 @@ export default function WorldProvider({children}:{children:ReactNode}){
   }
   setQueue(q=>enqueueNotice(q,notice));
  }
- useEffect(()=>{let live=true,pending=false;const refresh=async()=>{if(pending)return;pending=true;const revision=settingsRevision.current,requestScope=scopeRef.current;try{const next=native?await invoke<WorldStatus>('world_status'):worldQA?await fetch(new URLSearchParams(location.search).get('worldRewardsFixture')==='1'?'/qa/world-with-rewards-synthetic.json':'/qa/world-snapshot.json').then(r=>{if(!r.ok)throw Error('公共接口快照尚未生成');return r.json();}).then(previewWorldStatus):null;if(live&&next&&requestScope===scopeRef.current){const qaMode=new URLSearchParams(location.search).get('qa');if(!native&&(qaMode==='arbitrations'||qaMode==='bounties')){try{const storageKey=qaMode==='bounties'?'myframe.qa.bountySubscriptions':'myframe.qa.arbitrationSubscriptions';const saved=JSON.parse(localStorage.getItem(storageKey)||'null');if(saved)next.subscriptions=saved;}catch{}}setStatus(current=>({...scoped(next),subscriptions:revision===settingsRevision.current?next.subscriptions:current.subscriptions}));setLoaded(true);}}catch(e){if(live)setStatus(s=>({...s,error:String(e),stale:true}));}finally{pending=false;}};
+ useEffect(()=>{let live=true,pending=false;const filterNotices=(notifications:readonly WorldNotice[])=>notifications.filter(notice=>noticeForScope(notice,scopeRef.current));const refresh=async()=>{if(pending)return;pending=true;const revision=settingsRevision.current,requestScope=scopeRef.current;try{const next=native?await invoke<WorldStatus>('world_status'):worldQA?await fetch(new URLSearchParams(location.search).get('worldRewardsFixture')==='1'?'/qa/world-with-rewards-synthetic.json':'/qa/world-snapshot.json').then(r=>{if(!r.ok)throw Error('公共接口快照尚未生成');return r.json();}).then(previewWorldStatus):null;if(live&&next&&requestScope===scopeRef.current){const qaMode=new URLSearchParams(location.search).get('qa');if(!native&&(qaMode==='arbitrations'||qaMode==='bounties')){try{const storageKey=qaMode==='bounties'?'myframe.qa.bountySubscriptions':'myframe.qa.arbitrationSubscriptions';const saved=JSON.parse(localStorage.getItem(storageKey)||'null');if(saved)next.subscriptions=saved;}catch{}}setStatus(current=>mergeWorldStatusUpdate(current,next,filterNotices,revision!==settingsRevision.current));setLoaded(true);}}catch(e){if(live)setStatus(s=>({...s,error:String(e),stale:true}));}finally{pending=false;}};
  const off=native?listen<WorldNotice>('world-notification',e=>{if(live){receive(e.payload);void refresh();}}):null;
  const updates=native?listen<WorldNotice>('world-notification-update',e=>{if(live){setQueue(q=>q.map(n=>n.id===e.payload.id?e.payload:n));void refresh();}}):null;if(updates)void updates.catch(()=>{});
+ const worldUpdated=native?listen<WorldStatus>(WORLD_UPDATED_EVENT,e=>{if(!live||!e.payload||typeof e.payload!=='object'||!Array.isArray(e.payload.notifications))return;const revision=settingsRevision.current,preserve=savingRef.current||Date.now()-lastSaveAtRef.current<1500;setStatus(current=>mergeWorldStatusUpdate(current,e.payload,filterNotices,preserve||revision!==settingsRevision.current));setLoaded(true);}):null;if(worldUpdated)void worldUpdated.catch(()=>{});
  if(off)void off.then(()=>{if(live)trace('ready');}).catch(()=>{if(live)setStatus(s=>({...s,error:'应用内通知监听失败'}));});
- void refresh();const timer=native?setInterval(()=>void refresh(),3000):null;
- return()=>{live=false;if(timer)clearInterval(timer);if(off)void off.then(f=>f()).catch(()=>{});if(updates)void updates.then(f=>f()).catch(()=>{});};},[]);
+ void refresh();const timer=native?setInterval(()=>void refresh(),WORLD_FALLBACK_POLL_MS):null;
+ return()=>{live=false;if(timer)clearInterval(timer);if(off)void off.then(f=>f()).catch(()=>{});if(updates)void updates.then(f=>f()).catch(()=>{});if(worldUpdated)void worldUpdated.then(f=>f()).catch(()=>{});};},[]);
  useEffect(()=>{setQueue([]);toastTimerRef.current=createNoticeTimer(null);seen.current.clear();setStatus(current=>scoped(current));},[scope]);
  useEffect(()=>{const change=()=>{setVisible(!document.hidden);setFocused(document.hasFocus());};document.addEventListener('visibilitychange',change);window.addEventListener('focus',change);window.addEventListener('blur',change);return()=>{document.removeEventListener('visibilitychange',change);window.removeEventListener('focus',change);window.removeEventListener('blur',change);};},[]);
  useEffect(()=>{
@@ -129,7 +131,7 @@ export default function WorldProvider({children}:{children:ReactNode}){
   const timer=setTimeout(()=>setQueue(q=>dismissNoticeById(q,id)),remainingMs);
   return()=>{clearTimeout(timer);};
  },[toast?.id,toast?.kind,visible,focused,toastPaused]);
- async function save(settings:Subscriptions){if(!native&&(settings.delivery?.webhookUrl||settings.delivery?.clearWebhook))throw Error('请在桌面程序安全保存或移除 Webhook');settingsRevision.current++;setBusy(true);try{if(native){const next=await invoke<WorldStatus>('world_set_subscriptions',{settings});settingsRevision.current++;setStatus(scoped(next));}else if(worldQA){const qaMode=new URLSearchParams(location.search).get('qa');if(qaMode==='arbitrations')localStorage.setItem('myframe.qa.arbitrationSubscriptions',JSON.stringify(settings));if(qaMode==='bounties')localStorage.setItem('myframe.qa.bountySubscriptions',JSON.stringify(settings));setStatus(s=>({...s,subscriptions:settings}));}else throw Error('请在桌面程序中设置提醒');}finally{settingsRevision.current++;setBusy(false);}}
+ async function save(settings:Subscriptions){if(!native&&(settings.delivery?.webhookUrl||settings.delivery?.clearWebhook))throw Error('请在桌面程序安全保存或移除 Webhook');savingRef.current=true;settingsRevision.current++;setBusy(true);try{if(native){const next=await invoke<WorldStatus>('world_set_subscriptions',{settings});lastSaveAtRef.current=Date.now();settingsRevision.current++;setStatus(scoped(next));}else if(worldQA){const qaMode=new URLSearchParams(location.search).get('qa');if(qaMode==='arbitrations')localStorage.setItem('myframe.qa.arbitrationSubscriptions',JSON.stringify(settings));if(qaMode==='bounties')localStorage.setItem('myframe.qa.bountySubscriptions',JSON.stringify(settings));setStatus(s=>({...s,subscriptions:settings}));}else throw Error('请在桌面程序中设置提醒');}finally{savingRef.current=false;settingsRevision.current++;setBusy(false);}}
  async function testNotice(){if(testPending.current)throw Error('测试提醒正在等待发送');testPending.current=true;setTesting(true);try{
  let notice:WorldNotice;
  if(native){notice=await invoke<WorldNotice>('world_test_notification');receive(notice);setStatus(scoped(await invoke<WorldStatus>('world_status')));}

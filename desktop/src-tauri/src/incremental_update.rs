@@ -122,6 +122,23 @@ fn verify(raw:&[u8],sig:&str,key:&str)->Result<Manifest,String>{
  }
  #[cfg(not(windows))] {let _=app;Err("当前平台不支持增量安装".into())}
 }
+#[cfg(windows)]
+fn acquire_ack_lock(dir:&Path)->Result<fs::File,String>{
+ use std::os::windows::fs::OpenOptionsExt;
+ let path=dir.join("ack.lock");no_links(&path)?;
+ let deadline=Instant::now()+std::time::Duration::from_secs(5);
+ loop{
+  match fs::OpenOptions::new().read(true).write(true).create(true).share_mode(0).open(&path){
+   Ok(file)=>return Ok(file),
+   Err(_)=>if Instant::now()>=deadline{return Err("更新确认锁繁忙".into());}else{std::thread::sleep(std::time::Duration::from_millis(50));}
+  }
+ }
+}
+#[cfg(not(windows))]
+fn acquire_ack_lock(dir:&Path)->Result<fs::File,String>{
+ let path=dir.join("ack.lock");no_links(&path)?;
+ fs::OpenOptions::new().read(true).write(true).create(true).open(&path).map_err(|e|e.to_string())
+}
 // Recover an interrupted file transaction before opening the database or single-instance lock.
 pub fn recover_if_needed()->Result<bool,String>{
  #[cfg(windows)] {
@@ -129,11 +146,23 @@ pub fn recover_if_needed()->Result<bool,String>{
   if std::env::var_os("TENNOLEDGER_UPDATE_ACK").is_some(){return Ok(false);}
   let exe=std::env::current_exe().map_err(|e|e.to_string())?;let base=exe.parent().ok_or("安装路径无效")?.join(".tennoledger-update");no_links(&base)?;
   let pending=base.join("pending");let Ok(token)=fs::read_to_string(&pending)else{return Ok(false);};
+  let token=token.trim();
   if token.len()<8||token.len()>80||!token.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("更新恢复标记无效".into());}
   let stage=base.join(token);no_links(&stage)?;let state=fs::read_to_string(stage.join("state")).map_err(|e|e.to_string())?;
   if state=="committed"||state=="rolled-back"{let _=fs::remove_file(pending);return Ok(false);}
+  if state=="starting"&&stage.join("ready").exists(){
+   let _ack=acquire_ack_lock(&stage)?;
+   let current=fs::read_to_string(stage.join("state")).map_err(|e|e.to_string())?;
+   if current=="committed"||current=="rolled-back"{let _=fs::remove_file(&pending);return Ok(false);}
+   if current=="starting"&&stage.join("ready").exists(){
+    fs::write(stage.join("state"),b"committed").map_err(|e|e.to_string())?;
+    let _=fs::remove_file(&pending);
+    return Ok(false);
+   }
+  }
+  if state=="starting"&&crate::single_instance::is_running(){return Ok(false);}
   let runner=stage.join("TennoLedger.Recovery.exe");fs::write(&runner,include_bytes!(concat!(env!("OUT_DIR"),"/TennoLedger.Update.exe"))).map_err(|e|e.to_string())?;
-  std::process::Command::new(runner).arg(stage).arg("--recover").creation_flags(0x08000000).spawn().map_err(|e|e.to_string())?;
+  std::process::Command::new(runner).arg(stage).arg("--recover").arg("--caller").arg(std::process::id().to_string()).creation_flags(0x08000000).spawn().map_err(|e|e.to_string())?;
   Ok(true)
  }
  #[cfg(not(windows))] {Ok(false)}
@@ -143,8 +172,16 @@ pub fn recover_if_needed()->Result<bool,String>{
  let Ok(token)=std::env::var("TENNOLEDGER_UPDATE_ACK")else{return Ok(());};
  if token.len()<8||token.len()>80||!token.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("更新启动标记无效".into());}
  let exe=std::env::current_exe().map_err(|e|e.to_string())?;let dir=exe.parent().ok_or("安装路径无效")?.join(".tennoledger-update").join(token);no_links(&dir)?;
- if fs::read_to_string(dir.join("state")).ok().as_deref()==Some("starting"){
-  fs::write(dir.join("ready"),b"ready").map_err(|e|e.to_string())?;
+ let confirmed={
+  let _ack=acquire_ack_lock(&dir)?;
+  match fs::read_to_string(dir.join("state")).ok().as_deref(){
+   Some("starting")=>{fs::write(dir.join("ready"),b"ready").map_err(|e|e.to_string())?;true}
+   Some("committed")=>false,
+   Some("rolling-back")|Some("rolled-back")=>return Err("更新启动超时，正在恢复旧版。".into()),
+   _=>false,
+  }
+ };
+ if confirmed{
   app.state::<crate::collector::Collector>().watch_account(&app);
   let _=crate::updates::update_resume(app);
  }Ok(())

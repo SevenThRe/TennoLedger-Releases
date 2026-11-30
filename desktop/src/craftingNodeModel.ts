@@ -1,5 +1,5 @@
 import type {TreeNode} from './craftingDisplay.ts';
-export type CraftingItem={id:string;name:string;zh:string;image:string;imageUrl:string;recipe?:{output:number;credits?:number;seconds?:number;parts:{itemId:string;quantity:number;reusable?:boolean}[]}};
+export type CraftingItem={id:string;name:string;zh:string;category?:string;image:string;imageUrl:string;recipe?:{output:number;credits?:number;seconds?:number;parts:{itemId:string;quantity:number;reusable?:boolean}[]}};
 export const craftingState=(n:TreeNode)=>n.status==='owned'?'owned':n.status==='craft'||n.status==='craftable'?'craftable':n.status==='unknown'||n.status==='covered'?'unknown':'missing';
 export function craftableQuantity(node:TreeNode,items:ReadonlyMap<string,CraftingItem>):number|null{
  if(node.missing===null||node.status==='covered')return null;

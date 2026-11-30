@@ -1,4 +1,5 @@
 /** Observed OCR only. Unknown metadata stays null; no inventory or quality inference. */
+import {alecaRivenTag} from './rivenMergedModel.ts';
 export type CaptureBounds = [number, number, number, number];
 export type CaptureBlock = {text:string;x:number;y:number;w:number;h:number;confidence:number};
 export type CaptureAttribute = {slug:string;name:string;nameZh:string|null;value:number;signedValue:number;printedSign:'+'|'-'|'×';unit:'%'|'x'|'m'|'s'|'';rawText:string;confidence:number};
@@ -55,12 +56,49 @@ export function parseRivenCapture(v:unknown):RivenCapture|null {
 export function capturedWeaponName(card:CapturedRiven,language:string):string {
   return language.startsWith('zh') ? card.weaponNameZh||card.weaponName : card.weaponName;
 }
-/** Raw deltas only at explicitly equal ranks. This does not label a roll good/bad. */
-export function captureComparisonRows(capture:RivenCapture) {
+/** Raw deltas at explicitly equal ranks, or assumed equal rank when both sides omit rank dots. */
+export type CaptureComparisonRow = {slug:string;before:CaptureAttribute|null;after:CaptureAttribute|null;delta:number|null;rankAssumed:boolean};
+export function captureComparisonRows(capture:RivenCapture):CaptureComparisonRow[] {
   if(capture.mode!=='comparison') return [];
   const [left,right]=capture.cards;
+  const sameRankKnown=left.rank!==null&&left.rank===right.rank;
+  const bothRanksUnknown=left.rank===null&&right.rank===null;
   return [...new Set([...left.attributes,...right.attributes].map(a=>a.slug))].map(slug=>{
     const before=left.attributes.find(a=>a.slug===slug)??null,after=right.attributes.find(a=>a.slug===slug)??null;
-    return {slug,before,after,delta:before&&after&&before.unit===after.unit&&left.rank!==null&&left.rank===right.rank ? after.signedValue-before.signedValue : null};
+    const comparable=!!before&&!!after&&before.unit===after.unit&&(sameRankKnown||bothRanksUnknown);
+    return {slug,before,after,delta:comparable?after.signedValue-before.signedValue:null,rankAssumed:comparable&&bothRanksUnknown};
   });
+}
+export type CaptureWeaponCatalogEntry = {id?:string;slug:string|null;name:string;category?:string};
+export type CaptureSimilarRequest = {weaponSlug:string;melee:boolean;attrs:{name:string;positive:boolean;required:boolean}[];filters:{minPrice:number;maxPrice:number;minSimilarity:number;minRerolls:number;maxRerolls:number;negativeRequired:boolean}};
+export function capturePrimaryCard(capture:RivenCapture|null):CapturedRiven|null {
+  if(!capture||!capture.cards.length) return null;
+  return capture.cards.find(c=>c.side==='right')??capture.cards[0]??null;
+}
+export function captureCardSignature(card:CapturedRiven|null):string {
+  if(!card) return '';
+  return `${card.weaponId}|${card.attributes.map(a=>`${a.slug}:${a.printedSign}${a.value}`).join(',')}`;
+}
+export function captureAttributePositive(attr:CaptureAttribute):boolean {
+  if(attr.unit==='x') return attr.value>=1;
+  if(attr.slug==='recoil'||attr.slug==='weapon_recoil') return attr.printedSign==='-';
+  return attr.printedSign!=='-';
+}
+export function captureSimilarRequest(card:CapturedRiven|null,weapons:readonly CaptureWeaponCatalogEntry[]):CaptureSimilarRequest|null {
+  if(!card) return null;
+  const lowerName=card.weaponName.trim().toLowerCase();
+  const entry=weapons.find(w=>w.id===card.weaponId)??weapons.find(w=>w.name.trim().toLowerCase()===lowerName);
+  const weaponSlug=entry?.slug??'';
+  if(!/^[a-z0-9_]{1,100}$/.test(weaponSlug)) return null;
+  const melee=['melee','zaw'].includes((entry?.category??'').toLowerCase());
+  const attrs:{name:string;positive:boolean;required:boolean}[]=[];
+  const seen=new Set<string>();
+  for(const attr of card.attributes){
+    const name=alecaRivenTag(attr.slug,melee);
+    if(!name||seen.has(name)) continue;
+    seen.add(name);
+    attrs.push({name,positive:captureAttributePositive(attr),required:false});
+    if(attrs.length>=4) break;
+  }
+  return {weaponSlug,melee,attrs,filters:{minPrice:0,maxPrice:10000000,minSimilarity:0,minRerolls:0,maxRerolls:10000000,negativeRequired:false}};
 }

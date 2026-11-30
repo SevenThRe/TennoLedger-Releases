@@ -19,7 +19,7 @@
 .app aside.navigationV3 .navBranch.is-open>.navItem:not(.active){background:var(--color-card-active);border-color:var(--ui-line-strong);box-shadow:none;color:var(--color-text)}
 .app aside.navigationV3 .navItem.premium>.navIcon{background-color:#d9bd85;opacity:1}
 .navigationV3 .menuPremiumLabel{align-self:flex-start;padding:0 6px;border:1px solid #d9bd853d;border-radius:4px;background:#d9bd8514;color:#d9bd85;font-size:var(--ui-font-caption,12px);font-weight:500;line-height:var(--ui-line-caption,16px);letter-spacing:.7px;text-transform:uppercase}
-.navigationV3 .navigationFooter{flex:none;margin-top:auto;padding:0;border:0}
+.navigationV3 .navigationFooter{display:flex;flex-direction:column;gap:4px;flex:none;margin-top:auto;padding:0;border:0}
 .app aside.navigationV3 .navigationFooter .navItem{border-color:var(--ui-line);background:var(--color-bg-2)}
 .app aside.navigationV3 button:focus-visible,.navFlyout button:focus-visible{outline:2px solid var(--color-tab-lighter);outline-offset:-2px}
 .navFlyout{box-sizing:border-box;position:fixed;z-index:550;display:flex;flex-direction:column;gap:4px;width:244px;max-width:calc(100vw - 16px);padding:6px;border:1px solid var(--ui-line-strong);border-radius:0 12px 12px 12px;background:var(--color-card-active);box-shadow:8px 12px 28px #00000047;overflow:auto;color:var(--color-text);font-family:Roboto,'Microsoft YaHei',sans-serif}

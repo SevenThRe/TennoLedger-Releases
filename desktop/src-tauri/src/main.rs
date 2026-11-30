@@ -52,6 +52,7 @@ mod arbitration_analyzer;
 mod inventory_data;
 mod riven_inventory;
 mod account_mastery;
+mod assistant_proxy;
 use std::sync::{Arc,Mutex};
 use tauri::{Emitter,Manager};
 struct AppState(Mutex<store::Store>);
@@ -245,12 +246,6 @@ mod riven_export_url_tests {
     }
 }
 #[tauri::command]
-fn open_help_link(url:String)->Result<(),String>{
-    if !["https://docs.alecaframe.com/","https://docs.alecaframe.com/faq","https://discord.gg/Bc7PNNnnEZ"].contains(&url.as_str()){return Err("Unsupported help URL".into());}
-    open_browser_url(&reqwest::Url::parse(&url).map_err(|e|e.to_string())?)
-}
-
-#[tauri::command]
 fn open_market_account_link(url:String)->Result<(),String>{
     if !["https://warframe.market/auth/signin","https://warframe.market/auth/registration","https://warframe.market/settings/account"].contains(&url.as_str()){return Err("Unsupported market account URL".into());}
     open_browser_url(&reqwest::Url::parse(&url).map_err(|e|e.to_string())?)
@@ -324,6 +319,7 @@ fn main() {
         .setup(move |app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
+            menu_scale::ensure_initialized(app.handle());
             diagnostics::initialize(&dir);
             let prices=price_engine::PriceEngine::open(&dir.join("market-prices.sqlite3")).map_err(std::io::Error::other)?;
             prices.start();app.manage(prices);
@@ -413,7 +409,6 @@ fn main() {
             world_notify_riven,
             world_notify::world_notification_trace,
             open_wiki,
-            open_help_link,
             open_market_account_link,
             open_riven_market,
             open_riven_source,
@@ -469,13 +464,16 @@ fn main() {
             market_analytics::market_price_quote,
             market_analytics::market_price_warm,
             market::market_login,
-            market::market_connect,
             market::market_session,
             market::market_refresh_session,
             market::market_logout,
             collector::collector_status,
             collector::collector_request_refresh,
-            collector::collector_set_enabled
+            collector::collector_set_enabled,
+            assistant_proxy::assistant_save_api_key,
+            assistant_proxy::assistant_has_api_key,
+            assistant_proxy::assistant_clear_api_key,
+            assistant_proxy::assistant_http_request
         ])
         .build(context)
         .expect("MyFrame desktop startup failed")

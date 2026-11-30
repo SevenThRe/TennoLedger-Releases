@@ -19,7 +19,7 @@ function parseState(raw:unknown):OverlaySettingsState{
  const positions=raw&&typeof raw==='object'&&!Array.isArray(raw)?parsePositions((raw as Record<string,unknown>).positions):{};
  return {...base,positions};
 }
-export default function OverlaySettings(){const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a;const [preferences,setPreferences]=useState<OverlaySettingsState>(()=>({...overlayDefaults,relicTimeoutSeconds:15,positions:{}})),[loaded,setLoaded]=useState(!native),[busy,setBusy]=useState(false),[error,setError]=useState('');
+export default function OverlaySettings(){const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a;const [preferences,setPreferences]=useState<OverlaySettingsState>(()=>({...overlayDefaults,positions:{}})),[loaded,setLoaded]=useState(!native),[busy,setBusy]=useState(false),[error,setError]=useState('');
  useEffect(()=>{let live=true;if(native)void invoke<OverlaySettingsState>('overlay_preferences').then(v=>{if(live){setPreferences(parseState(v));setLoaded(true);}}).catch(e=>{if(live)setError(String(e));});return()=>{live=false;};},[]);
  async function save(next:OverlaySettingsState){setBusy(true);setError('');try{setPreferences(parseState(await invoke<OverlaySettingsState>('overlay_set_preferences',{preferences:next})));}catch(e){setError(String(e));}finally{setBusy(false);}}
  useEffect(()=>{if(!native)return;let live=true;const poll=()=>void invoke<Record<string,string>>('overlay_status').then(errors=>{if(live&&Object.keys(errors).length)setError(Object.entries(errors).map(([kind,message])=>kind+': '+message).join(' · '));}).catch(()=>{});const timer=setInterval(poll,1500);return()=>{live=false;clearInterval(timer);};},[]);
@@ -35,7 +35,8 @@ export default function OverlaySettings(){const {i18n}=useTranslation(),en=i18n.
   </section>
   <section className="settingGroup"><h2>{L('交易与紫卡','Trading & rivens')}</h2>
    {row('tradeFinished','启用交易完成检测与覆盖层','Enable trade finished detection/overlay')}
-   <label className="settingRow"><span>{L('启用紫卡覆盖层','Enable riven overlays')}</span><input type="checkbox" role="switch" checked={preferences.rivenChat&&preferences.rivenReroll} disabled={!native||!loaded||busy} onChange={e=>void save({...preferences,rivenChat:e.target.checked,rivenReroll:e.target.checked})}/></label>
+   {row('rivenChat','启用聊天紫卡覆盖层','Enable chat Riven overlay')}
+   {row('rivenReroll','启用洗练对比覆盖层','Enable reroll comparison overlay')}
   </section>
   <MenuScaleSettings/>
   <details className="settingsMaintenance"><summary>{L('覆盖层控制','Overlay controls')}</summary><section className="settingGroup">

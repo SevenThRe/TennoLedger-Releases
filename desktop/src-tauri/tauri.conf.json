@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "TennoLedger",
-  "version": "0.1.13",
+  "version": "0.1.14",
   "identifier": "org.myframe.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "TennoLedger · 天诺手账",
+        "title": "TennoLedger 路 澶╄鎵嬭处",
         "width": 1400,
         "height": 900,
         "minWidth": 1000,
@@ -51,7 +51,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEIzQkEyQzRFNjBDQjhENTQKUldSVWpjdGdUaXk2czdsUlVSNkNaR0JROVdZdHQ5b25QL3gwSXBaL090eVFMTGthTFRqejM0UFMK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZDQzMzNDM1MzBDQzI3MEUKUldRT0o4d3dOVFREL000clQ1UkN0dTF6QlRZQ1pOWmdCU0tUVk9uZjZXOHBtUXVlSG93Z21UWXUK",
       "windows": {
         "installMode": "passive"
       },

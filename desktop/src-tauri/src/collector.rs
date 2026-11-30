@@ -1,6 +1,6 @@
 use crate::{collection, AppState};
 use serde::{Deserialize, Serialize};
-use std::{collections::{BTreeSet,BTreeMap}, io::{BufRead, BufReader}, path::PathBuf, process::{Child, Command, Stdio}, sync::{Arc, Mutex}};
+use std::{collections::{BTreeSet,BTreeMap}, io::{BufRead, BufReader, Write}, path::{Path, PathBuf}, process::{Child, ChildStdin, Command, Stdio}, sync::{Arc, Mutex}};
 use tauri::{Emitter, Manager};
 
 #[derive(Clone, Serialize)]
@@ -9,6 +9,7 @@ pub struct Status {
     pub enabled: bool,
     pub running: bool,
     pub code: String,
+    pub ocr_gate: String,
     pub account_code: String,
     pub inventory_source: Option<String>,
     pub scan_code: String,
@@ -26,8 +27,26 @@ pub struct ArbitrationState {
 }
 #[derive(Clone)]
 struct CaptureBinding { scope:String, epoch:u64, started_at:String }
-struct Runtime { refresh_requested:bool, manual_refresh_requested:bool, child: Option<Child>, helper_active:bool, game_exiting:bool, generation: u64, account_generation:u64, scope_epoch:u64, live_scope:Option<String>, captures:BTreeMap<String,CaptureBinding>, last_live_read: Option<std::time::Instant>, status: Status }
+struct Runtime { refresh_requested:bool, manual_refresh_requested:bool, child: Option<Child>, child_stdin: Option<ChildStdin>, helper_active:bool, game_exiting:bool, generation: u64, account_generation:u64, scope_epoch:u64, live_scope:Option<String>, captures:BTreeMap<String,CaptureBinding>, last_live_read: Option<std::time::Instant>, status: Status }
 impl Runtime {
+ fn compute_ocr_gate(enabled: bool, live_scope: Option<&str>) -> &'static str {
+  if !enabled {
+   "stopped"
+  } else if live_scope.is_some() {
+   "ready"
+  } else {
+   "waiting-live-sync"
+  }
+ }
+ fn sync_ocr_gate(&mut self) -> bool {
+  let next = Self::compute_ocr_gate(self.status.enabled, self.live_scope.as_deref());
+  if self.status.ocr_gate != next {
+   self.status.ocr_gate = next.into();
+   true
+  } else {
+   false
+  }
+ }
  fn reject(&mut self,reason:&str)->bool{self.status.scan_code=format!("helper-invalid-inventory:{reason}");false}
  fn token(&self)->(u64,u64){(self.generation,self.account_generation)}
  fn request_current(&self,token:(u64,u64))->bool{self.status.enabled&&self.token()==token}
@@ -37,7 +56,7 @@ impl Runtime {
   if self.status.scan_code=="helper-fetching"{self.status.scan_code=if self.status.enabled{"waiting-data"}else{"stopped"}.into();return true;}
   false
  }
- fn invalidate_account(&mut self){self.account_generation+=1;self.scope_epoch+=1;self.game_exiting=false;self.live_scope=None;self.captures.clear();self.last_live_read=None;self.status.last_read_at=None;self.status.last_inventory_at=None;self.status.inventory_source=None;self.status.last_relic=None;self.status.observed_items=0;self.status.account_code="waiting-data".into();self.status.scan_code="waiting-data".into();self.refresh_requested=true;self.manual_refresh_requested=true;}
+ fn invalidate_account(&mut self){self.account_generation+=1;self.scope_epoch+=1;self.game_exiting=false;self.live_scope=None;self.captures.clear();self.last_live_read=None;self.status.last_read_at=None;self.status.last_inventory_at=None;self.status.inventory_source=None;self.status.last_relic=None;self.status.observed_items=0;self.status.account_code="waiting-data".into();self.status.scan_code="waiting-data".into();self.refresh_requested=true;self.manual_refresh_requested=true;self.sync_ocr_gate();}
  fn begin_game_exit(&mut self) -> bool {
   if self.live_scope.is_some() && !self.game_exiting {
    self.game_exiting = true;
@@ -62,8 +81,10 @@ impl Runtime {
   } else {
    "game-not-running"
   };
-  let changed =
-   self.status.scan_code != next_scan_code || self.status.account_code != next_account_code;
+  let gate_changed = self.sync_ocr_gate();
+  let changed = gate_changed
+   || self.status.scan_code != next_scan_code
+   || self.status.account_code != next_account_code;
   if self.status.scan_code != next_scan_code {
    self.status.scan_code = next_scan_code.into();
   }
@@ -94,7 +115,7 @@ impl Runtime {
 #[derive(Clone)]
 pub struct Collector(Arc<Mutex<Runtime>>);
 impl Default for Collector {
-    fn default() -> Self { Self(Arc::new(Mutex::new(Runtime { refresh_requested:false, manual_refresh_requested:false, child: None, helper_active:false, game_exiting:false, generation: 0, account_generation:0,scope_epoch:0,live_scope:None,captures:BTreeMap::new(),last_live_read:None, status: Status {enabled:false,running:false,code:"stopped".into(),account_code:"waiting-data".into(),inventory_source:None,scan_code:"waiting-data".into(),last_read_at:None,scan:serde_json::json!({}),last_inventory_at:None,observed_items:0,last_relic:None} }))) }
+    fn default() -> Self { Self(Arc::new(Mutex::new(Runtime { refresh_requested:false, manual_refresh_requested:false, child: None, child_stdin: None, helper_active:false, game_exiting:false, generation: 0, account_generation:0,scope_epoch:0,live_scope:None,captures:BTreeMap::new(),last_live_read:None, status: Status {enabled:false,running:false,code:"stopped".into(),ocr_gate:"stopped".into(),account_code:"waiting-data".into(),inventory_source:None,scan_code:"waiting-data".into(),last_read_at:None,scan:serde_json::json!({}),last_inventory_at:None,observed_items:0,last_relic:None} }))) }
 }
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
@@ -399,17 +420,32 @@ impl Collector {
         } else if (decision!=crate::acquisition::Decision::Unchanged||switched) && db.save_collection(&snapshot).is_err(){return runtime.reject("storage-save");}
         if switched{runtime.scope_epoch+=1;runtime.game_exiting=false;runtime.captures.clear();runtime.live_scope=None;runtime.last_live_read=None;runtime.status.last_read_at=None;runtime.status.last_relic=None;let _=app.emit("ledger-updated",());}
         if live {runtime.game_exiting=false;runtime.live_scope=snapshot.account_scope.clone();runtime.last_live_read=Some(std::time::Instant::now());runtime.status.last_read_at=Some(chrono::Utc::now().to_rfc3339());}
+        runtime.sync_ocr_gate();
         runtime.status.account_code=if live{"synced"}else{"cached"}.into();
         runtime.status.inventory_source=Some(source.into());runtime.status.last_inventory_at=Some(snapshot.captured_at);runtime.status.observed_items=snapshot.counts.len();
         if should_emit_collection_updated(switched,decision) {let _=app.emit("collection-updated",());}
         let _=app.emit("collector-updated",&runtime.status);true
     }
     pub fn status(&self)->Status { self.0.lock().unwrap_or_else(|e|e.into_inner()).status.clone() }
+    pub fn send_control(&self, payload: serde_json::Value) {
+        let Ok(mut line) = serde_json::to_string(&payload) else {
+            return;
+        };
+        line.push('\n');
+        let mut r = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(stdin) = r.child_stdin.as_mut() {
+            if stdin.write_all(line.as_bytes()).is_err() || stdin.flush().is_err() {
+                r.child_stdin = None;
+            }
+        }
+    }
     pub fn stop(&self) {
         let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());
         r.generation+=1;r.game_exiting=false;r.last_live_read=None;r.live_scope=None;r.captures.clear();r.scope_epoch+=1;
+        r.child_stdin=None;
         if let Some(mut child)=r.child.take() { let _=child.kill(); let _=child.wait(); }
         r.status.enabled=false;r.status.running=false;r.status.code="stopped".into();r.status.scan_code="stopped".into();
+        r.sync_ocr_gate();
         drop(r);
         // Give the cancelled helper thread time to kill/wait and remove raw output.
         let until=std::time::Instant::now()+std::time::Duration::from_secs(2);
@@ -421,6 +457,7 @@ impl Collector {
     pub fn start(&self, app:&tauri::AppHandle)->Result<(),String> {
         {
             let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());
+            r.child_stdin=None;
             if let Some(mut child)=r.child.take() {
                 let _=child.kill();
                 let _=child.wait();
@@ -436,23 +473,25 @@ impl Collector {
             }
             r.status.running=false;
             r.status.code="starting".into();
+            r.sync_ocr_gate();
         }
         let catalog_path=app.path().app_data_dir().map_err(|e|{self.fail("worker-start-failed");e.to_string()})?.join("collector-catalog.json");
         std::fs::write(&catalog_path,include_bytes!("../../public/catalog.json")).map_err(|e|{self.fail("worker-start-failed");e.to_string()})?;
         let riven_catalog_path=catalog_path.with_file_name("riven-capture-catalog.json");std::fs::write(&riven_catalog_path,include_bytes!("../../public/riven-capture-catalog.json")).map_err(|e|{self.fail("worker-start-failed");e.to_string()})?;
         let exe=std::env::current_exe().map_err(|e|{self.fail("worker-start-failed");e.to_string()})?;
-        let sidecar=exe.parent().ok_or_else(||{self.fail("worker-start-failed");"missing-exe-directory".to_string()})?.join("collector/myframe-collector.exe");
-        let mut cmd=if sidecar.is_file() { Command::new(sidecar) } else {
+        let resource_dir=app.path().resource_dir().ok();
+        let mut cmd=if let Some(sidecar)=resolve_sidecar(&exe,resource_dir.as_deref()) { Command::new(sidecar) } else {
             let manifest=PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             if !cfg!(debug_assertions) || !exe.starts_with(manifest.join("target")) { self.fail("worker-missing");return Err("worker-missing".into()); }
             let mut c=Command::new(manifest.join("../../.venv/Scripts/python.exe"));
             c.arg(manifest.join("../../collector/auto.py"));c
         };
-        cmd.arg("--menu-scale-config").arg(crate::menu_scale::path(app).inspect_err(|_|self.fail("worker-start-failed"))?).arg("--catalog").arg(catalog_path).arg("--riven-catalog").arg(riven_catalog_path).arg("--parent-pid").arg(std::process::id().to_string()).stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::null());
+        cmd.arg("--menu-scale-config").arg(crate::menu_scale::path(app).inspect_err(|_|self.fail("worker-start-failed"))?).arg("--catalog").arg(catalog_path).arg("--riven-catalog").arg(riven_catalog_path).arg("--parent-pid").arg(std::process::id().to_string()).stdout(Stdio::piped()).stderr(Stdio::null()).stdin(Stdio::piped());
         #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x08000000); }
         let mut child=cmd.spawn().map_err(|_|{self.fail("worker-start-failed");"worker-start-failed".to_string()})?;
         let stdout=child.stdout.take().ok_or_else(||{self.fail("worker-start-failed");"missing-worker-output".to_string()})?;
-        let generation={let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());r.status.enabled=true;r.status.running=true;r.status.code="starting".into();r.child=Some(child);r.generation};
+        let child_stdin=child.stdin.take();
+        let generation={let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());r.status.enabled=true;r.status.running=true;r.status.code="starting".into();r.sync_ocr_gate();r.child_stdin=child_stdin;r.child=Some(child);r.generation};
         let this=self.clone();let handle=app.clone();
         std::thread::spawn(move||{
             let catalog=match collection::catalog(){Ok(c)=>c,Err(_)=>{this.fail("catalog-error");return;}};
@@ -529,11 +568,20 @@ impl Collector {
                 let _=handle.emit("collector-updated",&r.status);
             }
             let mut r=this.0.lock().unwrap_or_else(|e|e.into_inner());
-            if r.generation==generation {if let Some(mut c)=r.child.take(){let _=c.kill();let _=c.wait();}r.status.running=false;r.status.code="worker-exited".into();let _=handle.emit("collector-updated",&r.status);}
+            if r.generation==generation {r.child_stdin=None;if let Some(mut c)=r.child.take(){let _=c.kill();let _=c.wait();}r.status.running=false;r.status.code="worker-exited".into();let _=handle.emit("collector-updated",&r.status);}
         });
         Ok(())
     }
-    fn fail(&self,code:&str){let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());r.status.enabled=true;r.status.running=false;r.status.code=code.into();}
+    fn fail(&self,code:&str){let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());r.child_stdin=None;r.status.enabled=true;r.status.running=false;r.status.code=code.into();r.sync_ocr_gate();}
+}
+fn resolve_sidecar(exe: &Path, resource_dir: Option<&Path>) -> Option<PathBuf> {
+    [
+        exe.parent().map(|p| p.join("collector/myframe-collector.exe")),
+        resource_dir.map(|p| p.join("collector/myframe-collector.exe")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|p| p.is_file())
 }
 #[tauri::command]
 pub fn collector_status(state:tauri::State<Collector>)->Status {state.status()}
@@ -545,6 +593,7 @@ pub fn collector_set_enabled(enabled:bool,state:tauri::State<Collector>,app:taur
             let mut r=state.0.lock().unwrap_or_else(|e|e.into_inner());
             let was_enabled=r.status.enabled;
             r.status.enabled=true;
+            r.sync_ocr_gate();
             if r.status.scan_code=="stopped"{r.status.scan_code="waiting-data".into();}
             if !was_enabled{r.refresh_requested=true;r.manual_refresh_requested=true;}
             was_enabled&&r.status.running&&r.child.is_some()
@@ -732,6 +781,74 @@ pub fn collector_request_refresh(state:tauri::State<Collector>)->bool {
         assert_eq!(cleaned[2]["matchStatus"], "unresolved");
         assert_eq!(cleaned[2]["quantity"], 2);
         assert!(cleaned[3].get("quantity").is_none());
+    }
+
+    #[test]
+    fn ocr_gate_transitions_across_enabled_live_sync_exit_and_stop() {
+        let collector = Collector::default();
+        assert_eq!(collector.status().ocr_gate, "stopped");
+        let serialized = serde_json::to_value(collector.status()).unwrap();
+        assert_eq!(serialized["ocrGate"], "stopped");
+
+        {
+            let mut r = collector.0.lock().unwrap();
+            r.status.enabled = true;
+            assert!(r.sync_ocr_gate());
+            assert_eq!(r.status.ocr_gate, "waiting-live-sync");
+
+            r.live_scope = Some("acct-v1-a".into());
+            assert!(r.sync_ocr_gate());
+            assert_eq!(r.status.ocr_gate, "ready");
+
+            r.invalidate_account();
+            assert_eq!(r.status.ocr_gate, "waiting-live-sync");
+            assert!(r.live_scope.is_none());
+
+            r.live_scope = Some("acct-v1-a".into());
+            r.sync_ocr_gate();
+            assert_eq!(r.status.ocr_gate, "ready");
+
+            assert!(r.finish_game_exit());
+            assert_eq!(r.status.ocr_gate, "waiting-live-sync");
+        }
+
+        collector.stop();
+        assert_eq!(collector.status().ocr_gate, "stopped");
+        // Best-effort control channel when no worker stdin is attached must not panic.
+        collector.send_control(serde_json::json!({"type": "reward-close"}));
+    }
+
+    #[test]
+    fn resolve_sidecar_checks_exe_parent_and_resource_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "myframe-sidecar-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let exe_dir = dir.join("bin");
+        let res_dir = dir.join("resources");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        std::fs::create_dir_all(res_dir.join("collector")).unwrap();
+        let exe = exe_dir.join("myframe-desktop.exe");
+
+        assert!(resolve_sidecar(&exe, Some(&res_dir)).is_none());
+
+        let res_sidecar = res_dir.join("collector/myframe-collector.exe");
+        std::fs::write(&res_sidecar, b"stub").unwrap();
+        assert_eq!(
+            resolve_sidecar(&exe, Some(&res_dir)).as_deref(),
+            Some(res_sidecar.as_path())
+        );
+
+        std::fs::create_dir_all(exe_dir.join("collector")).unwrap();
+        let exe_sidecar = exe_dir.join("collector/myframe-collector.exe");
+        std::fs::write(&exe_sidecar, b"stub").unwrap();
+        assert_eq!(
+            resolve_sidecar(&exe, Some(&res_dir)).as_deref(),
+            Some(exe_sidecar.as_path())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

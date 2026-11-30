@@ -38,6 +38,7 @@ import {useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
 import {native} from './api';
+import {notifyMarketOrdersChanged,subscribeMarketOrdersChanged,type TradeFinishFocus} from './marketEvents';
 import MarketAccount,{useMarketSession,sessionChanged} from './MarketAccount';
 import './market.css';
 import {marketGoodPrices,marketSuggestedPrice,marketCatalogResolver,marketTradeQuotes,marketDisplayName,orderOwned,displayOrderOwned,orderQuoteKey,loadOrderQuotes,marketWhisper,orderUnitPrice,ordersValue} from './marketModel';
@@ -48,7 +49,7 @@ const icon=(name:string)=>'/reference/ui/'+name+'.png';
 function Icon({name}:{name:string}){return <img src={icon(name)} alt=""/>;}
 function Artwork({item}:{item?:Row}){const [fallback,setFallback]=useState(false);useEffect(()=>setFallback(false),[item?.id]);const src=fallback?icon(item?.category==='mod'?'mods':'misc'):item?.image||item?.imageUrl||icon('misc');return <img src={src} alt="" onError={()=>setFallback(true)}/>;}
 function orders(data:any):OrderRow[]{if(Array.isArray(data))return data;if(data&&Array.isArray(data.sell)&&Array.isArray(data.buy))return [...data.sell,...data.buy];throw Error('订单响应格式变化，请刷新后重试');}
-export default function Market({rail,fissures,onContracts}:{rail?:ReactNode;fissures?:ReactNode;onContracts?:()=>void}={}){
+export default function Market({rail,fissures,onContracts,focusTradeFinish}:{rail?:ReactNode;fissures?:ReactNode;onContracts?:()=>void;focusTradeFinish?:TradeFinishFocus|null}={}){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh;
  const [appPreferences]=useAppPreferences();
  const {preferences:marketPreferences}=useMarketPreferences();
@@ -65,6 +66,9 @@ export default function Market({rail,fissures,onContracts}:{rail?:ReactNode;fiss
  const [accountLoading,setAccountLoading]=useState(false);
  const [filterOpen,setFilterOpen]=useState(false),[visibility,setVisibility]=useState(''),[orderType,setOrderType]=useState(''),[missingOnly,setMissingOnly]=useState(false),[missingNo,setMissingNo]=useState(false),[reverse,setReverse]=useState(true),[newOrderOpen,setNewOrderOpen]=useState(false),[confirmation,setConfirmation]=useState<{id:string;action:'delete'|'fix'}|null>(null);
  const [bulkRunning,setBulkRunning]=useState(false);
+ const [tradeFinishDetailsOpen,setTradeFinishDetailsOpen]=useState(Boolean(focusTradeFinish));
+ const tradeFinishDetailsRef=useRef<HTMLDetailsElement>(null);
+ useEffect(()=>{if(!focusTradeFinish)return;setTradeFinishDetailsOpen(true);tradeFinishDetailsRef.current?.scrollIntoView?.({block:'nearest'});},[focusTradeFinish?.seq]);
  const [queueState,setQueueState]=useState<OrderQueueState>(emptyOrderQueueState);
  const [selectedIds,setSelectedIds]=useState<Set<string>>(()=>new Set()),[lastSelectedId,setLastSelectedId]=useState<string|null>(null),[batchDeleteConfirm,setBatchDeleteConfirm]=useState(false);
  const effectivePlatform=session.platform??platform;
@@ -103,7 +107,8 @@ export default function Market({rail,fissures,onContracts}:{rail?:ReactNode;fiss
  }
  async function runSide(fn:()=>Promise<void>){if(accountLoading||bulkRunning)return;await actionGate.current.run(async()=>{setSideBusy(true);setMessage('');try{await fn();}catch(e){setMessage(String(e));}finally{setSideBusy(false);}});}
  async function runRefresh(){if(accountLoading||bulkRunning||refreshing)return;setRefreshing(true);setMessage('');try{await refresh();}catch(e){setMessage(String(e));}finally{if(aliveRef.current)setRefreshing(false);}}
- async function refresh(){if(!current())return;const id=++orderRead.current,r=await request('mine');if(current()&&id===orderRead.current){setRows(orders(r.data));setStamp(r.fetchedAt);window.dispatchEvent(new Event('market-orders-changed'));}}
+ const runRefreshRef=useRef(runRefresh);runRefreshRef.current=runRefresh;
+ async function refresh(){if(!current())return;const id=++orderRead.current,r=await request('mine');if(current()&&id===orderRead.current){setRows(orders(r.data));setStamp(r.fetchedAt);void notifyMarketOrdersChanged({kind:'synced',source:'market-refresh'});}}
  async function loadItems(){if(!current())return;const id=++catalogRead.current,r=await request('items');if(!current()||id!==catalogRead.current)return;if(!Array.isArray(r.data))throw Error('物品目录格式变化');setItems(r.data);}
  const queueHandlersRef=useRef<{
   execute:(task:OrderMutationTask)=>Promise<unknown>;
@@ -151,7 +156,7 @@ export default function Market({rail,fissures,onContracts}:{rail?:ReactNode;fiss
   onConfirmed:(task,responseData)=>{
    if(!current())return;
    setRows(prev=>applyConfirmedOrderMutation(prev,task,responseData));
-   window.dispatchEvent(new Event('market-orders-changed'));
+   void notifyMarketOrdersChanged({kind:'synced',source:'market-queue'});
   },
   onDrain:async()=>{
    if(!current())return;
@@ -324,7 +329,7 @@ export default function Market({rail,fissures,onContracts}:{rail?:ReactNode;fiss
  }
  function edit(r:Row){setConfirmation(null);setBatchDeleteConfirm(false);setEditing(r);setEditPrice(r.platinum);setEditQuantity(r.quantity);setTimeout(()=>{const node=document.querySelector<HTMLElement>('[data-order-id="'+CSS.escape(r.id)+'"] .marketEditForm');node?.querySelector<HTMLInputElement>('input')?.focus({preventScroll:true});node?.scrollIntoView({block:'nearest'});},0);}
  const Price=({value}:{value:number|null|undefined})=><span className="marketPrice">{value==null?'—':value.toLocaleString(i18n.language,{maximumFractionDigits:2})}<span className="marketPlatinum"/></span>;
- useEffect(()=>{const update=()=>{if(native&&session.connected&&!queueActiveRef.current)void runRefresh();};window.addEventListener('market-orders-updated',update);return()=>window.removeEventListener('market-orders-updated',update);},[context]);
+ useEffect(()=>subscribeMarketOrdersChanged(()=>{if(native&&session.connected&&!queueActiveRef.current)void runRefreshRef.current();},{includeSynced:false}),[context]);
  const queueActionLabel=(kind:OrderMutationKind)=>({update:L('更新','Update'),update_group:L('整组显隐','Group visibility'),close:L('成交','Close'),delete:L('删除','Delete'),fix:L('修正','Adjust')})[kind];
  const groupFailure=queueState.failed.find(f=>f.orderId===GROUP_ALL_ORDER_ID);
  const queueTitle=queueState.runningTask?`${queueState.runningTask.label} (${queueActionLabel(queueState.runningTask.kind)})${queueState.queuedCount?` · ${L('待发送','Queued')}: ${queueState.queuedCount}`:''}`:'';
@@ -388,7 +393,7 @@ export default function Market({rail,fissures,onContracts}:{rail?:ReactNode;fiss
     {!filtered.length&&<div className="marketEmpty"><MarketIcon name={hasFilters?'search':'box'}/><h3>{accountLoading?L('正在加载订单…','Loading your orders…'):hasFilters?L('没有匹配的订单','No matching orders'):L('还没有订单','No orders yet')}</h3><p>{hasFilters?L('尝试其他搜索或清空筛选','Try another search or clear your filters.'):L('创建订单，开始购买或出售物品','Create an order to start buying or selling items.')}</p><button className="itemDetailsButton marketPrimary" disabled={accountLoading||refreshing||bulkRunning} onClick={()=>{if(hasFilters)resetView();else setNewOrderOpen(true);}}>{hasFilters?L('重置搜索与筛选','Reset search & filters'):L('新建订单','New order')}</button></div>}
    </div></div>
    {qa&&<MarketQA/>}
-   <div className="marketConnectionTools"><select className="marketPlatform" aria-label={L('交易平台','Trading platform')} value={platform} disabled={session.connected||accountLoading||refreshing||sideBusy||bulkRunning||queueState.active} onChange={e=>{setPlatform(e.target.value);setRows([]);setBook([]);setLowest({});}}>{['pc','ps4','xbox','switch'].map(p=><option key={p}>{p}</option>)}</select><MarketAccount platform={platform}/><details><summary>{L('成交记录','Trade completion')}</summary><TradeFinishPanel session={session} platform={effectivePlatform} market={items as any} disabled={accountLoading||bulkRunning||queueState.active} onRunning={setBulkRunning} onRefresh={refresh}/></details>{inventoryLoading&&<span role="status">{L('库存读取中','Reading inventory')}</span>}{inventoryError&&<span role="alert" title={inventoryError}>{L('库存读取失败','Inventory unavailable')}</span>}</div>
+   <div className="marketConnectionTools"><select className="marketPlatform" aria-label={L('交易平台','Trading platform')} value={platform} disabled={session.connected||accountLoading||refreshing||sideBusy||bulkRunning||queueState.active} onChange={e=>{setPlatform(e.target.value);setRows([]);setBook([]);setLowest({});}}>{['pc','ps4','xbox','switch'].map(p=><option key={p}>{p}</option>)}</select><MarketAccount platform={platform}/><details ref={tradeFinishDetailsRef} open={tradeFinishDetailsOpen} onToggle={e=>setTradeFinishDetailsOpen(e.currentTarget.open)}><summary>{L('成交记录','Trade completion')}</summary><TradeFinishPanel focusEvent={focusTradeFinish??null} session={session} platform={effectivePlatform} market={items as any} disabled={accountLoading||bulkRunning||queueState.active} onRunning={setBulkRunning} onRefresh={refresh}/></details>{inventoryLoading&&<span role="status">{L('库存读取中','Reading inventory')}</span>}{inventoryError&&<span role="alert" title={inventoryError}>{L('库存读取失败','Inventory unavailable')}</span>}</div>
    </div>
   </section>
   {rail!=null?<TradeSidebar fissures={fissures} >{rail}</TradeSidebar>:marketSide}

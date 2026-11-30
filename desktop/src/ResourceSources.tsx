@@ -13,6 +13,9 @@ import {searchText} from './searchText';
 import {relicImage} from './relicImage';
 import Artwork from './Artwork';
 import WikiLinks from './WikiLinks';
+import {resolveWikiParent} from './wiki';
+import {useOfficialWiki} from './useOfficialWiki';
+import {buildParentIndex} from './craftingUpstreamModel';
 import RelicOverview from './RelicOverview';
 import './resourceSources.css';
 import {loadResourceSourceData} from './craftingSources';
@@ -58,6 +61,11 @@ export default function ResourceSources({item:initialItem,items,catalog,snapshot
  const filteredConsumers=useMemo(()=>{const q=consumerSearch.trim();if(!q)return consumers;return consumers.filter(c=>searchText(q,name(c.id),items.get(c.id)?.name??'',items.get(c.id)?.zh??'',c.id));},[consumers,consumerSearch,items,name]);
  const visibleConsumers=consumerExpanded?filteredConsumers:filteredConsumers.slice(0,8);
  const isFavoritesScope=scope==='favorites'&&(hasScopeTabs||!remainingPlan);
+ const parentIndex=useMemo(()=>buildParentIndex(items.values()),[items]);
+ const rawWikiParent=useMemo(()=>resolveWikiParent(item.id,items,parentIndex),[item.id,items,parentIndex]);
+ const officialWiki=useOfficialWiki(item.category!=='resource'?item.id:undefined,item.detail?.wiki);
+ const parentOfficialWiki=useOfficialWiki(rawWikiParent?.id,rawWikiParent?.officialWiki);
+ const wikiParent=rawWikiParent?{...rawWikiParent,officialWiki:parentOfficialWiki}:undefined;
  return createPortal(<div className="resourceSourceShade" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><section className="resourceSourceDialog" role="dialog" aria-modal="true" aria-label={L('来源与详情','Sources & details')} onKeyDown={e=>{if(opened)return;if(e.key==='Escape'){e.stopPropagation();onClose();}if(e.key==='Tab'){const nodes=[...e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),input,a[href]')];const first=nodes[0],last=nodes.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}}}}>
   <header><Artwork item={item}/><h3>{name(item.id)}</h3><button ref={close} aria-label={L('关闭来源详情','Close source details')} onClick={onClose}>×</button></header>
   <div className="resourceSourceBody" ref={scroll}>
@@ -111,7 +119,7 @@ export default function ResourceSources({item:initialItem,items,catalog,snapshot
     {currentRequirement?.reusable&&<p>{L('可重复使用的蓝图，仅保留一份','Reusable blueprint, one copy needed')}</p>}
    </section>}
    {(()=>{const mining=RAW_MINERAL_BY_ID.get(item.id);if(!mining)return null;const zone=MINING_ZONE_LABELS[mining.zone],vendor=MINING_VENDOR_LABELS[mining.vendor],veinColor=mining.vein==='gem'?'blue':zone.oreColor;return <section className="resourceMiningOrigin" aria-label={L('采矿来源','Mining origin')}><h4>{L('采矿点与精炼商人','Mining vein & vendor')}</h4><div className="resourceMiningBadges"><span>{en?zone.en:zone.zh}</span><span><i className={'veinDot '+veinColor}/>{mining.vein==='gem'?L('蓝色宝石脉','Blue gem vein'):veinColor==='yellow'?L('黄色矿脉','Yellow ore vein'):L('红色矿脉','Red ore vein')}</span>{mining.drillTier==='sunpoint'&&<span className="sunpoint">{L('需阳点等离子钻头','Sunpoint Plasma Drill')}</span>}<span>{L('商人','Vendor')}: {en?vendor.en:vendor.zh}</span>{mining.altSources.map(src=><span key={src}>{en?MINING_ALT_SOURCE_LABELS[src].en:MINING_ALT_SOURCE_LABELS[src].zh}</span>)}</div></section>;})()}
-   <h4>{L('已知掉落来源','Known drop sources')}</h4>{catalog.ids.includes(item.id)&&<WikiLinks name={item.name} zh={item.zh}/>}
+   <h4>{L('已知掉落来源','Known drop sources')}</h4>{catalog.ids.includes(item.id)&&<WikiLinks name={item.name} zh={item.zh} en={en} itemId={item.id} category={item.category} officialWiki={officialWiki} parent={wikiParent}/>}
    {!data&&!error&&<p role="status">{L('正在读取来源…','Loading sources…')}</p>}{error&&<p role="alert">{L('部分来源未能读取，保留已知来源','Some sources could not be loaded; known sources are shown')} <button onClick={()=>setRetry(n=>n+1)}>{L('重试','Retry')}</button></p>}
    {data&&<><input className="resourceSourceSearch" aria-label={L('搜索来源','Search sources')} placeholder={L('搜索任务、敌人或遗物','Search missions, enemies, or relics')} value={search} onChange={e=>setSearch(e.target.value)}/><div className="resourceSourceRows">{filtered.slice(0,limit).map((row,index)=>row.relic?<button className={(row.owned??0)>0?'owned':''} key={row.relic.id} onClick={()=>setOpened(row.relic!)}><img src={relicImage(row.relic.era,'Intact')} alt=""/><span><strong>{row.location}</strong><small>{row.owned==null?L('库存未知','Ownership unavailable'):`${count(row.owned)} ${L('已拥有','owned')}`} · {row.relic.vaulted===null?L('入库状态未知','Vault status unknown'):row.relic.vaulted?L('已入库','Vaulted'):L('未入库','Available')}</small>{row.reward&&<small>{rewardText(row.reward)}</small>}</span><span>›</span></button>:<div key={`${row.location}-${index}`}><span className="resourceDropIdentity"><strong>{location(row.location)}</strong>{row.reward&&<small>{rewardText(row.reward)}</small>}{row.rotation&&!row.location.includes(`Rotation ${row.rotation}`)&&<small>{L('轮次','Rotation')} {row.rotation}</small>}</span><span>{row.chance==null?'—':`${+row.chance.toFixed(2)}%`}</span></div>)}{!filtered.length&&<p>{rows.length?L('没有匹配的来源','No sources match your search'):L('未列出掉落来源','No drop sources listed')}</p>}<div ref={end}/></div></>}
   </div>

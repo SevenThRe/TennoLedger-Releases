@@ -22,12 +22,62 @@ class UpdateHost {
   return dest;
  }
  static void State(string stage,string value) {File.WriteAllText(Path.Combine(stage,"state"),value);}
+ static FileStream AcquireAckLock(string stage) {
+  var path=Path.Combine(stage,"ack.lock");
+  var until=DateTime.UtcNow.AddSeconds(5);
+  while(true) {
+   try {return new FileStream(path,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
+   catch(IOException) {if(DateTime.UtcNow>=until)throw;Thread.Sleep(50);}
+  }
+ }
+ static void TryDeletePending(string root,string token) {
+  try {
+   var pending=Path.Combine(root,".tennoledger-update","pending");
+   if(File.Exists(pending)&&File.ReadAllText(pending).Trim()==token)File.Delete(pending);
+  }catch{}
+ }
+ static void TryWritePid(string stage,int pid) {
+  try {File.WriteAllText(Path.Combine(stage,"launched.pid"),pid.ToString());}catch{}
+ }
+ static int ReadLaunchedPid(string stage) {
+  try {
+   var path=Path.Combine(stage,"launched.pid");
+   int pid;
+   if(File.Exists(path)&&Int32.TryParse(File.ReadAllText(path).Trim(),out pid)&&pid>0)return pid;
+  }catch{}
+  return 0;
+ }
+ static bool IsAppRunning(string root,string stage,int excludePid) {
+  var targetExe=Path.GetFullPath(Path.Combine(root,"myframe-desktop.exe"));
+  var launchedPid=ReadLaunchedPid(stage);
+  if(launchedPid>0&&launchedPid!=excludePid) {
+   try {
+    using(var p=Process.GetProcessById(launchedPid)) {
+     if(!p.HasExited&&String.Equals(p.ProcessName,"myframe-desktop",StringComparison.OrdinalIgnoreCase))return true;
+    }
+   }catch{}
+  }
+  foreach(var p in Process.GetProcessesByName("myframe-desktop")) {
+   try {
+    if(p.Id==excludePid||p.HasExited)continue;
+    var path=Path.GetFullPath(p.MainModule.FileName);
+    if(String.Equals(path,targetExe,StringComparison.OrdinalIgnoreCase))return true;
+   }catch{}finally{p.Dispose();}
+  }
+  return false;
+ }
  static Process Launch(string root,string token) {
   var p=new ProcessStartInfo(Path.Combine(root,"myframe-desktop.exe"));p.WorkingDirectory=root;p.UseShellExecute=false;
   p.EnvironmentVariables.Remove("TENNOLEDGER_UPDATE_ACK");
   p.EnvironmentVariables.Remove("TENNOLEDGER_UPDATE_ROLLBACK");
   if(token!=null)p.EnvironmentVariables["TENNOLEDGER_UPDATE_ACK"]=token;
   else p.EnvironmentVariables["TENNOLEDGER_UPDATE_ROLLBACK"]="1";
+  return Process.Start(p);
+ }
+ static Process LaunchNormal(string root) {
+  var p=new ProcessStartInfo(Path.Combine(root,"myframe-desktop.exe"));p.WorkingDirectory=root;p.UseShellExecute=false;
+  p.EnvironmentVariables.Remove("TENNOLEDGER_UPDATE_ACK");
+  p.EnvironmentVariables.Remove("TENNOLEDGER_UPDATE_ROLLBACK");
   return Process.Start(p);
  }
  static void CheckTree(string dir) {
@@ -45,21 +95,48 @@ class UpdateHost {
    CheckTree(full);Directory.Delete(full,true);
   }catch{}
  }
+ static void FinishCommit(string root,string stage,Plan plan) {
+  CleanOldStages(root,stage);
+  TryDeletePending(root,plan.token);
+  // Update only the existing per-user registration for this exact install root.
+  try {using(var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\TennoLedger",true)){
+   if(key!=null&&String.Equals(Convert.ToString(key.GetValue("InstallLocation")).TrimEnd('\\'),root,StringComparison.OrdinalIgnoreCase)&&!String.IsNullOrEmpty(plan.version))key.SetValue("DisplayVersion",plan.version);
+  }}catch(Exception e){File.WriteAllText(Path.Combine(stage,"metadata-error.txt"),e.Message);}
+ }
+ static void RestoreFile(string backup,string dest,string expectedBefore) {
+  if(!File.Exists(backup)||Hash(backup)!=expectedBefore)throw new IOException("Backup hash mismatch");
+  var dir=Path.GetDirectoryName(dest);
+  Directory.CreateDirectory(dir);
+  NoLinks(dir);
+  var tmp=dest+".tennoledger-restore.tmp";
+  if(File.Exists(tmp)&&(File.GetAttributes(tmp)&FileAttributes.ReparsePoint)!=0)throw new IOException("Linked restore temp file");
+  try {
+   File.Copy(backup,tmp,true);
+   if(Hash(tmp)!=expectedBefore)throw new IOException("Restored temp hash mismatch");
+   if(File.Exists(dest))File.Replace(tmp,dest,null);
+   else File.Move(tmp,dest);
+  } catch {
+   try{if(File.Exists(tmp))File.Delete(tmp);}catch{}
+   throw;
+  }
+ }
  static bool Rollback(Plan plan,string stage) {
   var failures=new List<string>();
   foreach(var e in (plan.remove??new Entry[0]).Reverse())try {
    var dest=Target(plan.root,e.path);var backup=Target(Path.Combine(stage,"backup"),e.path);
    var current=File.Exists(dest)?Hash(dest):null;if(current==e.before)continue;
-   if(current!=null||!File.Exists(backup)||Hash(backup)!=e.before)throw new IOException("Removed file backup mismatch");
-   Directory.CreateDirectory(Path.GetDirectoryName(dest));File.Copy(backup,dest,true);
+   RestoreFile(backup,dest,e.before);
   }catch(Exception ex){failures.Add(e.path+": "+ex.Message);}
   foreach(var e in plan.files.Reverse())try {
    var dest=Target(plan.root,e.path);var backup=Target(Path.Combine(stage,"backup"),e.path);
    var current=File.Exists(dest)?Hash(dest):null;
    if(current==e.before)continue;
-   if(current!=e.sha256)throw new IOException("Installed file changed after update");
-   if(e.before==null)File.Delete(dest);
-   else {if(!File.Exists(backup)||Hash(backup)!=e.before)throw new IOException("Backup hash mismatch");File.Copy(backup,dest,true);}
+   if(e.before==null) {
+    if(current!=e.sha256)throw new IOException("Installed file changed after update");
+    File.Delete(dest);
+   } else {
+    RestoreFile(backup,dest,e.before);
+   }
   }catch(Exception ex){failures.Add(e.path+": "+ex.Message);}
   State(stage,failures.Count==0?"rolled-back":"rollback-failed");
   if(failures.Count>0)File.AppendAllText(Path.Combine(stage,"error.txt"),"\n"+String.Join("\n",failures));
@@ -68,7 +145,9 @@ class UpdateHost {
  static int Main(string[] args) {
   string stage=null;Plan plan=null;bool trusted=false,locked=false,mutating=false;Process launched=null;FileStream guard=null;
   try {
-   bool recover=args.Length==2&&args[1]=="--recover";
+   bool recover=(args.Length==2&&args[1]=="--recover")||(args.Length==4&&args[1]=="--recover"&&args[2]=="--caller");
+   int callerPid=0;
+   if(args.Length==4&&recover&&!Int32.TryParse(args[3],out callerPid))throw new IOException("Invalid caller pid");
    if(args.Length!=1&&!recover)throw new IOException("Expected update stage");
    stage=Path.GetFullPath(args[0]);NoLinks(stage);
    plan=new JavaScriptSerializer().Deserialize<Plan>(File.ReadAllText(Path.Combine(stage,"plan.json")));
@@ -81,11 +160,26 @@ class UpdateHost {
    foreach(var e in plan.files) {if(!unique.Add(e.path))throw new IOException("Duplicate file");Target(root,e.path);}
    foreach(var e in plan.remove??new Entry[0]){if(!unique.Add(e.path))throw new IOException("Duplicate removed file");Target(root,e.path);}
    if(recover) {
-    var state=File.ReadAllText(Path.Combine(stage,"state"));
-    if(state=="committed"||state=="rolled-back")return 0;
+    if(callerPid>0){try{using(var caller=Process.GetProcessById(callerPid)){caller.WaitForExit(5000);}}catch(ArgumentException){}}
+    var ready=Path.Combine(stage,"ready");
+    bool commitNow=false;
+    using(var ack=AcquireAckLock(stage)) {
+     var state=File.ReadAllText(Path.Combine(stage,"state"));
+     if(state=="committed"||state=="rolled-back"){TryDeletePending(root,plan.token);return 0;}
+     if(state=="starting"&&File.Exists(ready)){State(stage,"committed");commitNow=true;}
+     else if(IsAppRunning(root,stage,callerPid)){return 2;}
+     else {State(stage,"rolling-back");}
+    }
+    if(commitNow) {
+     FinishCommit(root,stage,plan);
+     if(!IsAppRunning(root,stage,callerPid))LaunchNormal(root);
+     return 0;
+    }
     if(!Rollback(plan,stage))return 1;
+    TryDeletePending(root,plan.token);
     Launch(root,null);return 0;
    }
+   if(File.ReadAllText(Path.Combine(stage,"state"))!="prepared")return 0;
    foreach(var e in plan.files) {
     var dest=Target(root,e.path);var incoming=Target(Path.Combine(stage,"files"),e.path);
     if(!File.Exists(incoming)||new FileInfo(incoming).Length!=e.size||Hash(incoming)!=e.sha256)throw new IOException("Staged file verification failed");
@@ -100,24 +194,34 @@ class UpdateHost {
     if(File.Exists(dest))File.Replace(incoming,dest,backup);else File.Move(incoming,dest);
    }
    foreach(var e in plan.remove??new Entry[0]){var dest=Target(root,e.path);var backup=Target(Path.Combine(stage,"backup"),e.path);Directory.CreateDirectory(Path.GetDirectoryName(backup));File.Move(dest,backup);}
-   State(stage,"starting");launched=Launch(root,plan.token);
-   var until=DateTime.UtcNow.AddSeconds(60);var ready=Path.Combine(stage,"ready");
-   while(DateTime.UtcNow<until&&!File.Exists(ready)&&!launched.HasExited)Thread.Sleep(200);
-   if(!File.Exists(ready))throw new IOException("Updated application did not confirm startup");
-   State(stage,"committed");CleanOldStages(root,stage);
-   // Update only the existing per-user registration for this exact install root.
-   try {using(var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\TennoLedger",true)){
-    if(key!=null&&String.Equals(Convert.ToString(key.GetValue("InstallLocation")).TrimEnd('\\'),root,StringComparison.OrdinalIgnoreCase)&&!String.IsNullOrEmpty(plan.version))key.SetValue("DisplayVersion",plan.version);
-   }}catch(Exception e){File.WriteAllText(Path.Combine(stage,"metadata-error.txt"),e.Message);}
+   State(stage,"starting");launched=Launch(root,plan.token);TryWritePid(stage,launched.Id);
+   var until=DateTime.UtcNow.AddSeconds(60);var readyPath=Path.Combine(stage,"ready");
+   while(DateTime.UtcNow<until&&!File.Exists(readyPath)&&!launched.HasExited)Thread.Sleep(200);
+   bool confirmed=false;
+   using(var ack=AcquireAckLock(stage)) {
+    if(File.Exists(readyPath)){State(stage,"committed");confirmed=true;}
+    else {State(stage,"rolling-back");}
+   }
+   if(!confirmed)throw new IOException("Updated application did not confirm startup");
+   FinishCommit(root,stage,plan);
    return 0;
   } catch(Exception error) {
    try {
-    if(launched!=null&&!launched.HasExited){launched.Kill();launched.WaitForExit(10000);}
+    if(launched!=null&&!launched.HasExited){
+     try{launched.Kill();}catch{}
+     if(!launched.WaitForExit(10000)&&!launched.HasExited){
+      if(trusted&&locked)File.WriteAllText(Path.Combine(stage,"error.txt"),error.Message+"\nLaunched application did not exit before rollback");
+      return 1;
+     }
+    }
     if(trusted&&locked) {
      File.WriteAllText(Path.Combine(stage,"error.txt"),error.Message);
      bool restored=!mutating||Rollback(plan,stage);
      if(!mutating)State(stage,"rolled-back");
-     if(restored){bool alive=false;try{alive=!Process.GetProcessById(plan.parent).HasExited;}catch{}if(!alive)Launch(plan.root,null);}
+     if(restored){
+      TryDeletePending(plan.root,plan.token);
+      bool alive=false;try{alive=!Process.GetProcessById(plan.parent).HasExited;}catch{}if(!alive)Launch(plan.root,null);
+     }
     }
    }catch{}
    return 1;

@@ -106,3 +106,107 @@ export function collectorScanStatus(scanCode:string,en:boolean,fresh=false):Coll
   hint:specificHint??entry.hint[idx],
  };
 }
+
+export type CollectorWorkerDiagnostic={
+ healthy:boolean;
+ degraded:boolean;
+ label:string;
+ hint:string;
+};
+
+const WORKER_STATUS_TABLE:Record<string,{degraded:boolean;label:LocalizedPair;hint:LocalizedPair}>={
+ 'worker-missing':{
+  degraded:true,
+  label:['画面识别组件缺失','Screen recognition component missing'],
+  hint:['未找到内置画面识别程序，请保留完整安装包中的 collector 目录并重新安装。','Bundled screen recognition worker is missing; retain the full collector directory from the package.'],
+ },
+ 'worker-start-failed':{
+  degraded:true,
+  label:['画面识别启动失败','Screen recognition failed to start'],
+  hint:['无法启动画面识别进程，请检查安全软件拦截或重启应用。','Could not start the screen recognition worker; check security software or restart the app.'],
+ },
+ 'worker-exited':{
+  degraded:true,
+  label:['画面识别进程已意外退出','Screen recognition worker exited'],
+  hint:['画面识别工作进程已停止，覆盖层将暂停触发；请重新启用自动同步或重启应用。','The screen recognition worker stopped unexpectedly; re-enable automatic sync or restart the app.'],
+ },
+ 'worker-protocol-error':{
+  degraded:true,
+  label:['画面识别通信异常','Screen recognition protocol error'],
+  hint:['画面识别输出校验失败并已停止，请重启应用或检查安装包完整性。','Screen recognition worker output failed validation and stopped; restart the app or verify the installation.'],
+ },
+ 'ocr-error':{
+  degraded:true,
+  label:['画面识别运行异常','Screen recognition error'],
+  hint:['画面识别引擎返回错误，请确认游戏使用无边框窗口模式且与本应用同权限运行。','OCR engine reported an error; ensure Warframe uses borderless windowed mode under matching privileges.'],
+ },
+ 'catalog-error':{
+  degraded:true,
+  label:['识别目录加载失败','Recognition catalog failed to load'],
+  hint:['无法加载画面识别物品目录，请重新安装或更新应用。','Could not load the item catalog for screen recognition; reinstall or update the app.'],
+ },
+ 'waiting-live-sync':{
+  degraded:false,
+  label:['等待实时同步绑定账号','Waiting for live account sync'],
+  hint:['画面识别组件已就绪，将在完成一次实时游戏同步后启用覆盖层。','Screen recognition is ready; overlays activate once live game sync binds your active account.'],
+ },
+ 'watching':{
+  degraded:false,
+  label:['正在监测游戏画面','Watching game screen'],
+  hint:['画面识别组件运行正常，检测到遗物或紫卡界面时将自动显示覆盖层。','Screen recognition is running normally and will show overlays for relic and Riven screens.'],
+ },
+ 'waiting-game':{
+  degraded:false,
+  label:['等待启动 Warframe','Waiting for Warframe'],
+  hint:['画面识别组件已待命，启动游戏并登录后将自动开始监测。','Screen recognition is standing by and will begin watching once Warframe is running.'],
+ },
+ 'waiting-log':{
+  degraded:false,
+  label:['等待游戏日志就绪','Waiting for game log'],
+  hint:['正在等待 Warframe 写入 EE.log，进入游戏后将自动开始监测。','Waiting for Warframe to initialize EE.log; monitoring will begin once in game.'],
+ },
+ 'relic-detected':{
+  degraded:false,
+  label:['已识别遗物奖励界面','Relic reward screen detected'],
+  hint:['画面识别组件已捕获当前遗物奖励界面并更新覆盖层。','Screen recognition captured the current relic reward screen and updated the overlay.'],
+ },
+ 'stopped':{
+  degraded:false,
+  label:['画面识别已暂停','Screen recognition paused'],
+  hint:['启用自动同步后将自动启动画面识别与游戏内覆盖层。','Enable automatic sync to start screen recognition and in-game overlays.'],
+ },
+ 'starting':{
+  degraded:false,
+  label:['正在启动画面识别…','Starting screen recognition…'],
+  hint:['正在初始化本地画面识别工作进程，请稍候。','Initializing the local screen recognition worker.'],
+ },
+};
+
+export const KNOWN_WORKER_CODES=Object.freeze(Object.keys(WORKER_STATUS_TABLE));
+
+export function collectorWorkerStatus(
+ code:string,
+ ocrGate:string|undefined,
+ enabled:boolean,
+ en:boolean,
+):CollectorWorkerDiagnostic{
+ const idx=en?1:0;
+ const direct=WORKER_STATUS_TABLE[code];
+ if(direct?.degraded){
+  return {healthy:false,degraded:true,label:direct.label[idx],hint:direct.hint[idx]};
+ }
+ if(!enabled||code==='stopped'){
+  const entry=WORKER_STATUS_TABLE['stopped'];
+  return {healthy:true,degraded:false,label:entry.label[idx],hint:entry.hint[idx]};
+ }
+ if(code==='starting'||code==='waiting-game'||code==='waiting-log'){
+  const entry=WORKER_STATUS_TABLE[code];
+  return {healthy:true,degraded:false,label:entry.label[idx],hint:entry.hint[idx]};
+ }
+ if(code==='waiting-live-sync'||ocrGate==='waiting-live-sync'){
+  const entry=WORKER_STATUS_TABLE['waiting-live-sync'];
+  return {healthy:true,degraded:false,label:entry.label[idx],hint:entry.hint[idx]};
+ }
+ const entry=direct??WORKER_STATUS_TABLE['watching'];
+ return {healthy:!entry.degraded,degraded:entry.degraded,label:entry.label[idx],hint:entry.hint[idx]};
+}

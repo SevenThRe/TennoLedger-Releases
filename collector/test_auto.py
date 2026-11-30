@@ -1,3 +1,4 @@
+import io
 import sys
 import tempfile
 from pathlib import Path
@@ -8,16 +9,24 @@ from auto import (
     Aliases,
     CaptureRecord,
     Confirmation,
+    ControlInbox,
     OcrScheduler,
+    RIVEN_REROLL_MARKERS,
     RelicSelectionSession,
     Signals,
     Tail,
+    alternate_reward_scale,
+    crop_riven_region,
+    hud_viewport,
     inventory_observations,
     is_dark_frame,
+    recognize_reward_frame,
     relic_selection_era,
     reward_cards,
     reward_screen_closed,
     reward_screen_visible,
+    riven_ocr,
+    riven_screen_closed,
     selection_title_ocr,
 )
 
@@ -338,5 +347,263 @@ class AutoTests(unittest.TestCase):
         self.assertEqual(cropped, [(0, 0, 480, 237)])
         self.assertEqual(len(seen_inputs), 1)
         self.assertEqual(relic_selection_era(lines, 1920, 1080), 'Axi')
+
+    def test_control_inbox_reads_jsonl_ignores_malformed_and_handles_eof(self):
+        oversized = '{"type":"reward-open","pad":"' + ('x' * 70000) + '"}\n'
+        payload = (
+            '\n'
+            '{"type":"mission-era","era":"Axi","requiem":false}\n'
+            'not-json\n'
+            '[1, 2, 3]\n'
+            + oversized
+            + '{"type":"reward-open","era":"Axi"}\n'
+            '{"type":"riven-close"}\n'
+        )
+        inbox = ControlInbox(stream=io.StringIO(payload), start=True)
+        inbox._thread.join(timeout=2.0)
+        self.assertTrue(inbox.closed)
+        self.assertEqual(inbox.poll(), [
+            {'type': 'mission-era', 'era': 'Axi', 'requiem': False},
+            {'type': 'reward-open', 'era': 'Axi'},
+            {'type': 'riven-close'},
+        ])
+        self.assertEqual(inbox.poll(), [])
+        empty_inbox = ControlInbox(stream=None, start=True)
+        self.assertEqual(empty_inbox.poll(), [])
+
+    def test_ocr_scheduler_on_control_handles_all_rust_messages(self):
+        signals = Signals()
+        sched = OcrScheduler(now=0.0)
+        session = RelicSelectionSession()
+
+        # Mission era + requiem guard.
+        sched.on_control({'type': 'mission-era', 'era': 'Requiem', 'requiem': True}, 1.0, signals)
+        self.assertTrue(signals.requiem)
+        self.assertIsNone(sched.last_era)
+        sched.on_control({'type': 'reward-open', 'era': None}, 2.0, signals)
+        self.assertIsNone(sched.reward_due)
+
+        sched.on_control({'type': 'mission-era', 'era': 'Axi', 'requiem': False}, 3.0, signals)
+        self.assertFalse(signals.requiem)
+        self.assertEqual(sched.last_era, 'Axi')
+
+        # reward-open respects 2.0s dedup window and records era.
+        sched.on_control({'type': 'reward-open', 'era': 'Meso'}, 10.0, signals)
+        self.assertEqual(sched.last_era, 'Meso')
+        first_session = sched.reward_session
+        self.assertAlmostEqual(sched.reward_due, 10.65)
+        sched.on_control({'type': 'reward-open', 'era': 'Meso'}, 11.0, signals)
+        self.assertEqual(sched.reward_session, first_session)
+
+        # reward-close clears reward and returns relic-rewards-ended.
+        self.assertEqual(sched.on_control({'type': 'reward-close'}, 12.0, signals), 'relic-rewards-ended')
+        self.assertIsNone(sched.reward_session)
+        self.assertEqual(sched.reward_until, 0.0)
+
+        # selection-open respects console debounce, records era, and falls back afterReward when OCR misses.
+        sched.last_console = 19.5
+        sched.on_control({'type': 'selection-open', 'era': 'Neo', 'afterReward': True}, 20.0, signals)
+        self.assertIsNone(sched.selection_due)
+        self.assertEqual(sched.last_era, 'Neo')
+        sched.on_control({'type': 'selection-open', 'era': None, 'afterReward': True}, 22.0, signals)
+        self.assertAlmostEqual(sched.selection_due, 22.75)
+        self.assertEqual(sched.pending_selection_era, 'Neo')
+        effective = sched.resolve_selection_era(None)
+        self.assertEqual(effective, 'Neo')
+        # One-shot fallback is consumed so subsequent misses still let RelicSelectionSession close cleanly.
+        self.assertIsNone(sched.resolve_selection_era(None))
+        started = session.observe(effective, 22.75)
+        self.assertEqual(started[0], 'relic-selection')
+        self.assertEqual(started[1]['era'], 'Neo')
+
+        # selection-close clears pending selection and closes active RelicSelectionSession.
+        sched.selection_due = 25.0
+        self.assertEqual(sched.on_control({'type': 'selection-close'}, 23.0, signals), 'relic-selection-ended')
+        self.assertIsNone(sched.selection_due)
+        ended = session.close()
+        self.assertEqual(ended[0], 'relic-selection-ended')
+        self.assertIsNone(session.close())
+
+        # riven-open (chat & reroll) and riven-close.
+        sched.on_control({'type': 'riven-open', 'mode': 'chat'}, 30.0, signals)
+        self.assertEqual(sched.riven_mode, 'chat')
+        self.assertAlmostEqual(sched.riven_due, 30.45)
+        self.assertAlmostEqual(sched.riven_until, 38.0)
+        sched.on_control({'type': 'riven-close'}, 31.0, signals)
+        self.assertIsNone(sched.riven_mode)
+        self.assertEqual(sched.riven_until, 0.0)
+
+        sched.on_control({'type': 'riven-open', 'mode': 'reroll'}, 40.0, signals)
+        self.assertEqual(sched.riven_mode, 'reroll')
+        self.assertAlmostEqual(sched.riven_due, 40.6)
+        self.assertAlmostEqual(sched.riven_until, 60.0)
+        sched.on_control({'type': 'riven-close'}, 41.0, signals)
+        self.assertIsNone(sched.riven_mode)
+
+    def test_riven_reroll_localized_markers_and_close_detection(self):
+        signals = Signals()
+        for marker in (
+            'Are you sure you want to cycle',
+            '循环裂罅',
+            '循環裂罅',
+            '洗练裂罅',
+            '洗練裂罅',
+            '重洗裂罅',
+            '你确定要循环',
+            '你確定要循環',
+            '/Lotus/Language/Mods/CycleRiven',
+            '/Lotus/Language/Menu/CycleRiven',
+        ):
+            self.assertIn(marker, RIVEN_REROLL_MARKERS)
+            sched = OcrScheduler(now=0.0)
+            sched.on_log_line(f'Dialog::CreateOkCancel(description={marker})', 10.0, signals)
+            self.assertEqual(sched.riven_mode, 'reroll', msg=marker)
+            self.assertAlmostEqual(sched.riven_due, 10.6)
+
+        # Chat HudVis drop clears active riven window immediately.
+        sched = OcrScheduler(now=0.0)
+        sched.on_log_line('ThemedDetailedPurchaseDialog.lua: PopulateInfo->/Lotus/StoreItems/Upgrades/Mods/Randomized/Foo', 10.0, signals)
+        sched.on_log_line('ThemedDetailedPurchaseDialog.lua: DBG: HudVis 1', 10.1, signals)
+        self.assertEqual(sched.riven_mode, 'chat')
+        sched.on_log_line('ThemedDetailedPurchaseDialog.lua: DBG: HudVis 0', 10.5, signals)
+        self.assertIsNone(sched.riven_mode)
+        self.assertEqual(sched.riven_until, 0.0)
+
+        # Reroll teardown markers close only when reroll is active.
+        state = {}
+        self.assertFalse(riven_screen_closed('123456 bytes of recycled effects', state))
+        self.assertFalse(riven_screen_closed('NpcManager::ClearAgents() ReadyToCreateAgents = false', state))
+        sched.on_log_line('OmegaRerollSelection.lua: Diorama setup', 20.0, signals)
+        self.assertEqual(sched.riven_mode, 'reroll')
+        sched.on_log_line('Sys [Info]: 4096 bytes of recycled effects', 21.0, signals)
+        self.assertIsNone(sched.riven_mode)
+
+        sched.on_log_line('Dialog::CreateOkCancel(description=循环裂罅)', 30.0, signals)
+        self.assertEqual(sched.riven_mode, 'reroll')
+        sched.on_log_line('NpcManager::ClearAgents() ReadyToCreateAgents = false', 31.0, signals)
+        self.assertIsNone(sched.riven_mode)
+
+    def test_hud_viewport_and_ultrawide_selection_and_reward_clustering(self):
+        self.assertEqual(hud_viewport(1920, 1080), (0, 0, 1920, 1080))
+        self.assertEqual(hud_viewport(1920, 1200), (0, 0, 1920, 1200))
+        self.assertEqual(hud_viewport(1280, 960), (0, 0, 1280, 960))
+        self.assertEqual(hud_viewport(1000, 1000), (0, 0, 1000, 1000))
+        self.assertEqual(hud_viewport(3440, 1440), (440, 0, 2560, 1440))
+        self.assertEqual(hud_viewport(5120, 1440), (1280, 0, 2560, 1440))
+
+        # Ultrawide selection_title_ocr crops inside centered 16:9 HUD and maps coordinates back.
+        cropped = []
+
+        class FakeArray:
+            def __getitem__(self, _key):
+                return self
+            def copy(self):
+                return self
+
+        class FakeUltrawideImage:
+            width = 3440
+            height = 1440
+            def crop(self, box):
+                cropped.append(box)
+                return self
+            def convert(self, _mode):
+                return self
+
+        fake_np = SimpleNamespace(asarray=lambda _img: FakeArray())
+        def fake_engine(_arr):
+            return [([[30, 50], [210, 50], [210, 95], [30, 95]], 'AXI RELICS', 0.97)], None
+
+        with patch.dict(sys.modules, {'numpy': fake_np}):
+            lines = selection_title_ocr(fake_engine, FakeUltrawideImage())
+
+        self.assertEqual(cropped, [(440, 0, 1080, 316)])
+        self.assertEqual(lines[0]['x'], 470)
+        self.assertEqual(lines[0]['y'], 50)
+        self.assertEqual(relic_selection_era(lines, 3440, 1440), 'Axi')
+        # List item outside HUD top-left title region stays rejected on ultrawide.
+        self.assertIsNone(relic_selection_era([line('Lith L1', x=1100, y=500, w=120, h=30)], 3440, 1440))
+
+        # On 32:9 (5120x1440), adjacent reward cards separated by 180px stay distinct (vw=2560 -> 0.045*vw=115px).
+        aliases = Aliases([
+            dict(id='a', name='Fang Prime Handle'),
+            dict(id='b', name='Forma Blueprint'),
+        ])
+        rows = [
+            line('Fang Prime Handle', x=2100, y=500, w=140, h=28),
+            line('Forma Blueprint', x=2280, y=505, w=140, h=28),
+        ]
+        cards = reward_cards(rows, aliases, 5120, 1440, menu_scale={'mode': 'full', 'percent': 100})
+        self.assertEqual([c['itemId'] for c in cards], ['a', 'b'])
+
+    def test_recognize_reward_frame_falls_back_to_alternate_scale(self):
+        self.assertEqual(alternate_reward_scale({'mode': 'full', 'percent': 100}), {'mode': 'legacy', 'percent': 100})
+        self.assertEqual(alternate_reward_scale({'mode': 'legacy', 'percent': 100}), {'mode': 'full', 'percent': 100})
+        self.assertEqual(alternate_reward_scale({'mode': 'custom', 'percent': 80}), {'mode': 'full', 'percent': 100})
+
+        aliases = Aliases([dict(id='forma', name='Forma Blueprint')])
+        fake_image = SimpleNamespace(size=(2560, 1440), width=2560, height=1440)
+        seen_modes = []
+
+        def fake_reward_ocr(_engine, _img, settings):
+            seen_modes.append(settings['mode'])
+            if settings['mode'] == 'legacy':
+                return [line('Forma Blueprint', x=900, y=600, w=180, h=30)]
+            return []
+
+        with patch('auto.reward_ocr', side_effect=fake_reward_ocr):
+            lines, cards, used = recognize_reward_frame(None, fake_image, aliases, {'mode': 'full', 'percent': 100})
+        self.assertEqual(seen_modes, ['full', 'legacy'])
+        self.assertEqual([c['itemId'] for c in cards], ['forma'])
+        self.assertEqual(used['mode'], 'legacy')
+        self.assertEqual(len(lines), 1)
+
+        # When primary pass succeeds, no fallback OCR pass runs.
+        seen_modes.clear()
+        with patch('auto.reward_ocr', side_effect=fake_reward_ocr):
+            _, cards, used = recognize_reward_frame(None, fake_image, aliases, {'mode': 'legacy', 'percent': 100})
+        self.assertEqual(seen_modes, ['legacy'])
+        self.assertEqual([c['itemId'] for c in cards], ['forma'])
+        self.assertEqual(used['mode'], 'legacy')
+
+    def test_crop_riven_region_and_riven_ocr_maps_offsets_back(self):
+        cropped_boxes = []
+
+        class FakeArray:
+            def __getitem__(self, _key):
+                return self
+            def copy(self):
+                return self
+
+        class FakeImage:
+            def __init__(self, w, h):
+                self.width, self.height = w, h
+            def crop(self, box):
+                cropped_boxes.append(box)
+                return self
+            def convert(self, _mode):
+                return self
+
+        _, ox, oy = crop_riven_region(FakeImage(1920, 1080), 'chat')
+        self.assertEqual((ox, oy), (422, 64))
+        self.assertEqual(cropped_boxes[-1], (422, 64, 1497, 1015))
+
+        _, ox, oy = crop_riven_region(FakeImage(3440, 1440), 'reroll')
+        self.assertEqual((ox, oy), (440 + int(0.06 * 2560), int(0.06 * 1440)))
+        self.assertLessEqual(cropped_boxes[-1][2], 3440)
+        self.assertLessEqual(cropped_boxes[-1][3], 1440)
+
+        img = FakeImage(1920, 1080)
+        same, ox, oy = crop_riven_region(img, None)
+        self.assertIs(same, img)
+        self.assertEqual((ox, oy), (0, 0))
+
+        fake_np = SimpleNamespace(asarray=lambda _img: FakeArray())
+        def fake_engine(_arr):
+            return [([[10, 20], [210, 20], [210, 50], [10, 50]], 'Torid Visi-crita', 0.98)], None
+
+        with patch.dict(sys.modules, {'numpy': fake_np}):
+            lines = riven_ocr(fake_engine, FakeImage(1920, 1080), 'chat')
+        self.assertEqual(lines[0]['x'], 432)
+        self.assertEqual(lines[0]['y'], 84)
 
 if __name__=='__main__': unittest.main()

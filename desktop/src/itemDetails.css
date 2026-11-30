@@ -39,7 +39,9 @@
 .foundryUsedChip small{color:var(--color-navigation-hover);font-size:11px}
 .itemDetailsModal .wikiLinks{display:flex;gap:8px;margin:0;font-size:var(--ui-font-small,13px)}
 .itemDetailsModal .wikiLinks a{display:inline-flex;align-items:center;justify-content:center;height:34px;padding:0 12px;border:1px solid var(--ui-line);border-radius:7px;background:var(--color-bg-1);color:var(--color-text);text-decoration:none}
-.itemDetailsModal .wikiLinks a:hover{background:var(--color-card-hover);border-color:var(--ui-line-strong)}
+.itemDetailsModal .wikiLinks a.primary{border-color:var(--color-tab-lighter);background:var(--color-card-active)}
+.itemDetailsModal .wikiLinks a.secondary{color:var(--color-navigation-hover)}
+.itemDetailsModal .wikiLinks a:hover{background:var(--color-card-hover);border-color:var(--ui-line-strong);color:var(--color-text)}
 .foundryItemAcquisition{display:grid;grid-template-columns:300px minmax(0,1fr);gap:12px;align-items:stretch}
 .foundryItemAcquisition.single{grid-template-columns:minmax(0,1fr)}
 .foundryComponentList{display:flex;flex-direction:column;gap:5px;max-height:410px;overflow-y:auto}

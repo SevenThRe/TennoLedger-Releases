@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {collectorScanStatus,KNOWN_SCAN_CODES} from '../src/collectorStatusModel.ts';
+import {collectorScanStatus,collectorWorkerStatus,KNOWN_SCAN_CODES,KNOWN_WORKER_CODES} from '../src/collectorStatusModel.ts';
 
 const REQUIRED_CODES=[
  'helper-fetching',
@@ -45,4 +45,68 @@ test('waiting-data reflects fresh live state when already synced and falls back 
  assert.equal(collectorScanStatus('waiting-data',true,true).status,'Game data synced');
  assert.equal(collectorScanStatus('unknown-code',true,false).status,'Waiting for game data');
  assert.equal(collectorScanStatus('unknown-code',false,true).status,'游戏数据已同步');
+});
+
+const DEGRADED_WORKER_CODES=[
+ 'worker-missing',
+ 'worker-start-failed',
+ 'worker-exited',
+ 'worker-protocol-error',
+ 'ocr-error',
+];
+
+const HEALTHY_WORKER_CODES=[
+ 'waiting-live-sync',
+ 'watching',
+ 'waiting-game',
+ 'waiting-log',
+ 'relic-detected',
+ 'stopped',
+ 'starting',
+];
+
+test('collectorWorkerStatus maps all degraded and healthy worker states in zh and en',()=>{
+ for(const code of DEGRADED_WORKER_CODES){
+  const zh=collectorWorkerStatus(code,'ready',true,false);
+  const en=collectorWorkerStatus(code,'ready',true,true);
+  assert.equal(zh.healthy,false,`expected unhealthy for ${code}`);
+  assert.equal(zh.degraded,true,`expected degraded for ${code}`);
+  assert.equal(en.healthy,false);
+  assert.equal(en.degraded,true);
+  assert.ok(zh.label.length>0&&zh.hint.length>0);
+  assert.ok(en.label.length>0&&en.hint.length>0);
+  assert.notEqual(zh.label,en.label);
+  assert.notEqual(zh.hint,en.hint);
+ }
+ for(const code of HEALTHY_WORKER_CODES){
+  const enabled=code!=='stopped';
+  const gate=code==='waiting-live-sync'?'waiting-live-sync':'ready';
+  const zh=collectorWorkerStatus(code,gate,enabled,false);
+  const en=collectorWorkerStatus(code,gate,enabled,true);
+  assert.equal(zh.healthy,true,`expected healthy for ${code}`);
+  assert.equal(zh.degraded,false,`expected non-degraded for ${code}`);
+  assert.equal(en.healthy,true);
+  assert.equal(en.degraded,false);
+  assert.ok(zh.label.length>0&&zh.hint.length>0);
+  assert.ok(en.label.length>0&&en.hint.length>0);
+  assert.notEqual(zh.label,en.label);
+  assert.notEqual(zh.hint,en.hint);
+ }
+ assert.ok(KNOWN_WORKER_CODES.length>=12);
+});
+
+test('collectorWorkerStatus surfaces waiting-live-sync gate and prioritizes failure codes over gate',()=>{
+ const gated=collectorWorkerStatus('watching','waiting-live-sync',true,true);
+ assert.equal(gated.healthy,true);
+ assert.equal(gated.degraded,false);
+ assert.equal(gated.label,'Waiting for live account sync');
+
+ const failedWhileGated=collectorWorkerStatus('worker-exited','waiting-live-sync',true,true);
+ assert.equal(failedWhileGated.healthy,false);
+ assert.equal(failedWhileGated.degraded,true);
+
+ const disabled=collectorWorkerStatus('watching','ready',false,true);
+ assert.equal(disabled.healthy,true);
+ assert.equal(disabled.degraded,false);
+ assert.equal(disabled.label,'Screen recognition paused');
 });

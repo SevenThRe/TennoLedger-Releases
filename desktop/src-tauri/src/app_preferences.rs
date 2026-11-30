@@ -225,6 +225,20 @@ pub fn place_window(app: &tauri::AppHandle, preferences: &Preferences) {
         }
     }
 }
+fn ocr_healthy(ocr_available: bool, status: &crate::collector::Status) -> bool {
+    ocr_available
+        && (!status.enabled
+            || (status.running
+                && !matches!(
+                    status.code.as_str(),
+                    "worker-missing"
+                        | "worker-start-failed"
+                        | "worker-exited"
+                        | "worker-protocol-error"
+                        | "ocr-error"
+                )))
+}
+
 #[tauri::command]
 pub fn app_diagnostics(
     app: tauri::AppHandle,
@@ -251,8 +265,10 @@ pub fn app_diagnostics(
                 )
                 .is_file()
     };
+    let ocr_available = available("collector/myframe-collector.exe");
+    let ocr_is_healthy = ocr_healthy(ocr_available, &status);
     Ok(
-        serde_json::json!({"appVersion":app.package_info().version.to_string(),"collectorEnabled":status.enabled,"collectorRunning":status.running,"collectorCode":status.code,"accountCode":status.account_code,"gameDetected":crate::helper_inventory::game_pid().is_some(),"inventoryFailureStage":status.scan_code.strip_prefix("helper-invalid-inventory:"),"attemptInventoryComplete":status.scan.get("attemptInventoryComplete"),"missingInventoryGroups":status.scan.get("missingInventoryGroups"),"scanCode":status.scan_code,"lastReadAt":status.last_read_at,"inventoryPresent":snapshot.is_some(),"inventoryComplete":snapshot.as_ref().map(|s|s.complete),"inventoryAvailable":snapshot.as_ref().map(|s|s.inventory_available()),"inventoryCapturedAt":snapshot.as_ref().map(|s|&s.captured_at),"recordedPoints":dataset.general_data_points.len(),"recordedTrades":dataset.trades.len(),"helperAvailable":available("helper/warframe-api-helper.exe"),"ocrAvailable":available("collector/myframe-collector.exe")}),
+        serde_json::json!({"appVersion":app.package_info().version.to_string(),"collectorEnabled":status.enabled,"collectorRunning":status.running,"collectorCode":status.code,"ocrGate":status.ocr_gate,"ocrHealthy":ocr_is_healthy,"accountCode":status.account_code,"gameDetected":crate::helper_inventory::game_pid().is_some(),"inventoryFailureStage":status.scan_code.strip_prefix("helper-invalid-inventory:"),"attemptInventoryComplete":status.scan.get("attemptInventoryComplete"),"missingInventoryGroups":status.scan.get("missingInventoryGroups"),"scanCode":status.scan_code,"lastReadAt":status.last_read_at,"inventoryPresent":snapshot.is_some(),"inventoryComplete":snapshot.as_ref().map(|s|s.complete),"inventoryAvailable":snapshot.as_ref().map(|s|s.inventory_available()),"inventoryCapturedAt":snapshot.as_ref().map(|s|&s.captured_at),"recordedPoints":dataset.general_data_points.len(),"recordedTrades":dataset.trades.len(),"helperAvailable":available("helper/warframe-api-helper.exe"),"ocrAvailable":ocr_available}),
     )
 }
 #[cfg(test)]
@@ -303,5 +319,33 @@ mod tests {
         assert_eq!(cached_close_action(), CloseAction::Close);
         sync_cached(&Preferences::default());
         assert_eq!(cached_close_action(), CloseAction::Ask);
+    }
+
+    #[test]
+    fn ocr_healthy_checks_binary_availability_and_runtime_worker_health() {
+        let mut status = crate::collector::Collector::default().status();
+        assert!(!ocr_healthy(false, &status));
+        assert!(ocr_healthy(true, &status));
+
+        status.enabled = true;
+        status.running = false;
+        status.code = "starting".into();
+        assert!(!ocr_healthy(true, &status));
+
+        status.running = true;
+        status.code = "watching".into();
+        assert!(ocr_healthy(true, &status));
+        assert!(!ocr_healthy(false, &status));
+
+        for error_code in [
+            "worker-missing",
+            "worker-start-failed",
+            "worker-exited",
+            "worker-protocol-error",
+            "ocr-error",
+        ] {
+            status.code = error_code.into();
+            assert!(!ocr_healthy(true, &status), "expected unhealthy for {error_code}");
+        }
     }
 }

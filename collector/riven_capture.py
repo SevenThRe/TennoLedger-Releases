@@ -11,6 +11,7 @@ import math
 from pathlib import Path
 import re
 import unicodedata
+from relic import fuzzy_match_aliases
 
 MAX_BLOCKS = 512
 MAX_TEXT = 180
@@ -18,6 +19,14 @@ MIN_CONFIDENCE = .85
 _PRIVATE = re.compile(r'https?://|www\.|\b(?:session|token|authorization|bearer|cookie|password|accountid|whisper|wts|wtb)\b|[\w.+-]+@[\w.-]+', re.I)
 _NUMBER = r'(?:\d+(?:[.,]\d+)?)'
 _STAT = re.compile(r'^([+\-−]|[x×])\s*(' + _NUMBER + r')\s*(%|[ms](?=\s))?\s*(.+)$', re.I)
+_STAT_NUMERIC_G_PCT = re.compile(r'^([+\-x×]\s*\d*(?:[.,]\d*)?)g(%)')
+_STAT_NUMERIC_L_PCT = re.compile(r'^([+\-x×]\s*\d*(?:[.,]\d*)?)l(%)')
+_STAT_LABEL_T0 = re.compile(r'\bt0(?=\s)', re.I)
+_PRIME_ONLY_RIVEN_BASES = (
+    ('reaperprime', ('Reaper', '收割者')),
+    ('euphonaprime', ('Euphona', '悦音')),
+    ('gotvaprime', ('Gotva', '骨葬')),
+)
 _METADATA = {
     'masteryLevel': [r'(?:\bMR|Mastery(?:\s*Rank)?|段位(?:需求|要求)?|需求段位)\s*[:：]?\s*(\d{1,3})', r'^(\d{1,3})\s*MR\b'],
     'rank': [r'(?:MOD\s*Rank|Rank|Level|等级)\s*[:：]?\s*(\d{1,2})(?:\s*/\s*8)?\b'],
@@ -82,6 +91,17 @@ class CaptureCatalog:
             for alias in [name, zh, *(source.get('aliases') or [])]:
                 if isinstance(alias, str) and 2 <= len(alias) <= 180:
                     self.weapon_aliases.setdefault(normalized(alias), set()).add(key)
+        for prime_key, base_aliases in _PRIME_ONLY_RIVEN_BASES:
+            ids = self.weapon_aliases.get(prime_key)
+            if ids and len(ids) == 1:
+                weapon_id = next(iter(ids))
+                weapon_zh = self.weapons[weapon_id].get('zh') or ''
+                for base_alias in base_aliases:
+                    if not base_alias.isascii() and base_alias not in weapon_zh:
+                        continue
+                    base_key = normalized(base_alias)
+                    if base_key and base_key not in self.weapon_aliases:
+                        self.weapon_aliases[base_key] = {weapon_id}
         for source in attributes:
             slug, name = source.get('slug'), source.get('name')
             if not isinstance(slug, str) or not re.fullmatch(r'[a-z0-9_/-]{1,80}', slug) or not isinstance(name, str):
@@ -210,8 +230,18 @@ def _title(line, catalog):
     return dict(weaponId=next(iter(best[1])), suffix=best[2] or None)
 
 
+def _normalize_stat_text(text):
+    clean = unicodedata.normalize('NFKC', text).strip()
+    clean = clean.replace('−', '-').replace('–', '-').replace('—', '-')
+    clean = _STAT_NUMERIC_G_PCT.sub(r'\g<1>9\2', clean)
+    clean = _STAT_NUMERIC_L_PCT.sub(r'\g<1>1\2', clean)
+    if clean and clean[0] in '+-xX×':
+        clean = _STAT_LABEL_T0.sub('to', clean)
+    return clean
+
+
 def _attribute(line, catalog):
-    text = unicodedata.normalize('NFKC', line.text).replace('−', '-').strip()
+    text = _normalize_stat_text(line.text)
     found = _STAT.fullmatch(text)
     if not found:
         return None
@@ -223,10 +253,17 @@ def _attribute(line, catalog):
     if not math.isfinite(value) or value > 100000:
         return dict(error='invalid-stat-value')
     label = _STAT_SUFFIX_NOTE.sub('', label)
-    ids = catalog.attribute_aliases.get(normalized(label), set())
-    if len(ids) != 1:
-        return dict(error='unknown-stat' if not ids else 'ambiguous-stat')
-    slug = next(iter(ids))
+    norm_label = normalized(label)
+    ids = catalog.attribute_aliases.get(norm_label, set())
+    if len(ids) == 1:
+        slug = next(iter(ids))
+    elif len(ids) > 1:
+        return dict(error='ambiguous-stat')
+    else:
+        fuzzy = fuzzy_match_aliases(norm_label, catalog.attribute_aliases, threshold=0.88, margin=0.06)
+        if fuzzy is None:
+            return dict(error='unknown-stat')
+        slug, _ = fuzzy
     signed = -value if sign == '-' else value
     return {**catalog.attributes[slug], 'value': value, 'signedValue': signed, 'printedSign': '×' if sign.lower() == 'x' or sign == '×' else sign, 'unit': 'x' if sign.lower() == 'x' or sign == '×' else unit or '', 'rawText': line.text, 'confidence': line.confidence}
 

@@ -36,6 +36,13 @@ mod platform {
   }
   Ok(None)
  }
+ pub fn is_running()->bool{unsafe{
+  let Ok(handle)=CreateMutexW(None,false,w!("Local\\TennoLedger.Desktop.Singleton.v1"))else{return false;};
+  if GetLastError()!=ERROR_ALREADY_EXISTS{let _=CloseHandle(handle);return false;}
+  let result=WaitForSingleObject(handle,0);
+  if result==WAIT_OBJECT_0||result==WAIT_ABANDONED{let _=ReleaseMutex(handle);let _=CloseHandle(handle);return false;}
+  let _=CloseHandle(handle);true
+ }}
  #[cfg(test)]mod tests{
   use super::*;
   #[test]fn same_title_non_tauri_window_cannot_block_desktop_startup(){
@@ -52,5 +59,6 @@ mod platform {
   }
  }
 }
-#[cfg(windows)]pub use platform::acquire;
+#[cfg(windows)]pub use platform::{acquire,is_running};
 #[cfg(not(windows))]pub fn acquire()->Result<Option<()>,String>{Ok(Some(()))}
+#[cfg(not(windows))]pub fn is_running()->bool{false}

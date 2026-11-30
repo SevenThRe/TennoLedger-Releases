@@ -7,6 +7,7 @@ import {inMarketContext} from './marketRequestContext';
 import {native} from './api';
 import {defaultMarketExtras,specialNumbers,marketSubtypeLabel,type MarketExtras} from './marketSpecial';
 import {quoteOrderPayload,type QuoteMarketItem} from './quoteOrderModel';
+import {notifyMarketOrdersChanged} from './marketEvents';
 import type {InventoryTradeTarget} from './inventoryTrade';
 
 /** One composer shared by Inventory, Analytics and the Market order workspace. */
@@ -34,7 +35,7 @@ export default function QuoteOrderComposer({target,mode,suggested,en,onPosted,on
    const body=quoteOrderPayload(item,mode,quantity,price,rank,extra);sent=true;
    const response=await inMarketContext(current,()=>invoke<{data:{id?:string}}>('market_request',{action:'create',key:'',platform:target.platform??session.platform??'pc',token:'',body}));
    if(typeof response.data?.id!=='string'||!response.data.id)throw Error(en?'Receipt missing; check My orders before retrying':'未收到订单回执，请先核对“我的订单”');
-   setReceipt('posted');window.dispatchEvent(new Event('market-orders-updated'));onPosted();
+   setReceipt('posted');void notifyMarketOrdersChanged({kind:'mutated',source:'quote-composer'});onPosted();
   }catch(e){if(current()){setError(String(e));if(sent&&!marketWriteDefinitelyRejected(e))setReceipt('uncertain');}}finally{if(current())setBusy(false);}});}
  const fieldsDisabled=busy||receipt!=='idle';
  async function refreshAccount(){await gate.run(async()=>{setBusy(true);try{const state=await invoke<{verified?:boolean}>('market_refresh_session');sessionChanged();if(active.current===context){setReceipt('idle');setError(state.verified===true?'':state.verified===false?(en?'Verify your game account on warframe.market':'WM 账号尚未完成游戏账号验证'):(en?'WM did not confirm account verification':'WM 未返回可确认的账号验证状态'));}}catch(e){if(active.current===context)setError(String(e));}finally{if(active.current===context)setBusy(false);}});}

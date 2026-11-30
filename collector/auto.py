@@ -8,8 +8,10 @@ import json
 import itertools
 import os
 from pathlib import Path
+import queue
 import re
 import sys
+import threading
 import time
 from relic import fuzzy_match_aliases, normalize, parse_quantity_prefix
 from trade_chat import candidates
@@ -82,14 +84,105 @@ class Tail:
         return [line.decode('utf-8', errors='replace').rstrip('\r') for line in records if len(line) <= 65536]
 
 
+_VOID_TIER_ERAS = {
+    'VoidT1': 'Lith',
+    'VoidT2': 'Meso',
+    'VoidT3': 'Neo',
+    'VoidT4': 'Axi',
+}
+VALID_FISSURE_ERAS = frozenset(_VOID_TIER_ERAS.values())
+
+
+def _normalize_era(era):
+    if not isinstance(era, str):
+        return None
+    cleaned = era.strip().capitalize()
+    return cleaned if cleaned in VALID_FISSURE_ERAS else None
+
+
+class ControlInbox:
+    """Non-blocking daemon stdin JSONL reader for Rust -> Python control messages."""
+    MAX_LINE = 65536
+    MAX_QUEUE = 256
+
+    def __init__(self, stream=None, start=True):
+        self._stream = sys.stdin if stream is None else stream
+        self._queue = queue.Queue(maxsize=self.MAX_QUEUE)
+        self._closed = False
+        self._thread = None
+        if start and self._stream is not None:
+            self._thread = threading.Thread(target=self._run, name='control-inbox', daemon=True)
+            self._thread.start()
+
+    def _run(self):
+        try:
+            while True:
+                raw = self._stream.readline(self.MAX_LINE + 1)
+                if not raw:
+                    break
+                if isinstance(raw, bytes):
+                    raw = raw.decode('utf-8', errors='replace')
+                if len(raw) > self.MAX_LINE:
+                    if not raw.endswith('\n'):
+                        while True:
+                            extra = self._stream.readline(self.MAX_LINE)
+                            if not extra:
+                                break
+                            if isinstance(extra, bytes):
+                                if extra.endswith(b'\n'):
+                                    break
+                            elif extra.endswith('\n'):
+                                break
+                    continue
+                line = raw.strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                try:
+                    self._queue.put_nowait(msg)
+                except queue.Full:
+                    try:
+                        self._queue.get_nowait()
+                    except queue.Empty:
+                        pass
+                    try:
+                        self._queue.put_nowait(msg)
+                    except queue.Full:
+                        pass
+        except Exception:
+            pass
+        finally:
+            self._closed = True
+
+    def poll(self):
+        messages = []
+        while True:
+            try:
+                messages.append(self._queue.get_nowait())
+            except queue.Empty:
+                break
+        return messages
+
+    @property
+    def closed(self):
+        return self._closed
+
+
 class Signals:
     def __init__(self):
         self.requiem = False
+        self.era = None
 
     def accept(self, line):
         if '"activeMissionTag" : "' in line or 'activeMissionTag=' in line:
             tail = line.split('"activeMissionTag" : "', 1)[-1] if '"activeMissionTag" : "' in line else line.split('activeMissionTag=', 1)[1]
             self.requiem = 'VoidT5' in tail
+            self.era = None if self.requiem else next((era for tag, era in _VOID_TIER_ERAS.items() if tag in tail), None)
             return False
         return ('Got rewards' in line or 'Created /Lotus/Interface/ProjectionRewardChoice.swf' in line) and not self.requiem
 
@@ -270,14 +363,80 @@ def is_dark_frame(image, threshold=18.0):
     return (sum(pixels) / len(pixels)) < threshold
 
 
+def hud_viewport(width, height):
+    """Return (left, top, vw, vh) for Warframe's centered 16:9 HUD on ultrawide displays."""
+    if width <= 0 or height <= 0:
+        return 0, 0, max(0, width), max(0, height)
+    if width / height > 16 / 9 + 0.05:
+        vw = int(round(height * 16 / 9))
+        left = max(0, (width - vw) // 2)
+        return left, 0, vw, height
+    return 0, 0, width, height
+
+
+def alternate_reward_scale(settings):
+    mode = settings.get('mode', 'full')
+    return dict(mode='legacy' if mode == 'full' else 'full', percent=100)
+
+
+def recognize_reward_frame(engine, image, aliases, settings):
+    """Run reward OCR with one alternate-scale fallback when 0 cards match on a live frame."""
+    lines = reward_ocr(engine, image, settings)
+    cards = reward_cards(lines, aliases, *image.size, menu_scale=settings)
+    if cards:
+        return lines, cards, settings
+    alt = alternate_reward_scale(settings)
+    alt_lines = reward_ocr(engine, image, alt)
+    alt_cards = reward_cards(alt_lines, aliases, *image.size, menu_scale=alt)
+    if alt_cards:
+        return alt_lines, alt_cards, alt
+    return lines, cards, settings
+
+
 def selection_title_ocr(engine, image):
-    """Read only the top-left relic selection title ROI (x < 0.25*w, y < 0.22*h)."""
+    """Read only the top-left relic selection title ROI inside the HUD viewport, mapping coords back."""
     import numpy as np
-    crop_w = max(1, int(.25 * image.width))
-    crop_h = max(1, int(.22 * image.height))
-    crop = image.crop((0, 0, crop_w, crop_h)).convert('RGB')
+    left, top, vw, vh = hud_viewport(image.width, image.height)
+    crop_w = max(1, int(.25 * vw))
+    crop_h = max(1, int(.22 * vh))
+    crop = image.crop((left, top, min(image.width, left + crop_w), min(image.height, top + crop_h))).convert('RGB')
     result, _ = engine(np.asarray(crop)[:, :, ::-1].copy())
-    return lines_from_ocr(result)
+    lines = lines_from_ocr(result)
+    if left or top:
+        for line in lines:
+            line['x'] += left
+            line['y'] += top
+    return lines
+
+
+def crop_riven_region(image, mode_hint):
+    """Crop bounded Riven card ROI inside HUD viewport, returning (cropped, offset_x, offset_y)."""
+    width, height = image.width, image.height
+    left, top, vw, vh = hud_viewport(width, height)
+    if mode_hint in ('chat', 'chat-riven'):
+        rx0, ry0, rx1, ry1 = 0.22, 0.06, 0.78, 0.94
+    elif mode_hint in ('reroll', 'riven-reroll', 'comparison'):
+        rx0, ry0, rx1, ry1 = 0.06, 0.06, 0.94, 0.94
+    else:
+        return image, 0, 0
+    x0 = max(0, min(width - 1, left + int(rx0 * vw)))
+    y0 = max(0, min(height - 1, top + int(ry0 * vh)))
+    x1 = max(x0 + 1, min(width, left + int(rx1 * vw)))
+    y1 = max(y0 + 1, min(height, top + int(ry1 * vh)))
+    return image.crop((x0, y0, x1, y1)), x0, y0
+
+
+def riven_ocr(engine, image, mode_hint):
+    """Run OCR on the bounded Riven ROI and map line coordinates back to full-frame space."""
+    import numpy as np
+    cropped, offset_x, offset_y = crop_riven_region(image, mode_hint)
+    result, _ = engine(np.asarray(cropped.convert('RGB'))[:, :, ::-1].copy())
+    lines = lines_from_ocr(result)
+    if offset_x or offset_y:
+        for line in lines:
+            line['x'] += offset_x
+            line['y'] += offset_y
+    return lines
 
 
 def full_ocr(engine, image):
@@ -300,12 +459,13 @@ def warm_reward_ocr(engine):
 
 def reward_cards(lines, aliases, width, height, menu_scale=None):
     # Reward names occupy the central strip; cluster aligned wrapped lines before matching.
+    _, _, vw, _ = hud_viewport(width, height)
     top, bottom = reward_scale_bounds(height, menu_scale) if menu_scale is not None else (.18, .55)
-    candidates = [l for l in lines if top*height < l['y'] < min(.6,bottom+.035)*height and l['w'] < .44*width]
+    candidates = [l for l in lines if top*height < l['y'] < min(.6,bottom+.035)*height and l['w'] < .44*vw]
     groups = []
     for line in sorted(candidates, key=lambda l: l['y']):
         cx = line['x'] + line['w']/2
-        group = next((g for g in groups if abs(cx-(g[0]['x']+g[0]['w']/2)) < .045*width and -.01*height <= line['y']-(g[-1]['y']+g[-1]['h']) < .045*height), None)
+        group = next((g for g in groups if abs(cx-(g[0]['x']+g[0]['w']/2)) < .045*vw and -.01*height <= line['y']-(g[-1]['y']+g[-1]['h']) < .045*height), None)
         if group is None:
             groups.append([line])
         else:
@@ -463,9 +623,12 @@ def parent_alive(pid):
 def relic_selection_era(lines,width,height):
     """Only the explicit tier heading inside the selection title crop, never list entries."""
     aliases={'Lith':('lith','古纪','古世纪','古世紀'),'Meso':('meso','前纪','前世纪','前世紀'),'Neo':('neo','中纪','中世纪','中世紀'),'Axi':('axi','后纪','后世纪','後世紀'),'Requiem':('requiem','安魂')}
+    left,top,vw,vh=hud_viewport(width,height)
     found=set()
     for row in lines:
-        if row.get('confidence',0)<.85 or row.get('x',-1)<0 or row.get('y',-1)<0 or row['x']+row['w']>width*.21 or row['y']+row['h']>height*.21:
+        rel_x=row.get('x',-1)-left
+        rel_y=row.get('y',-1)-top
+        if row.get('confidence',0)<.85 or rel_x<0 or rel_y<0 or rel_x+row['w']>vw*.21 or rel_y+row['h']>vh*.21:
             continue
         value=row.get('text','').strip().casefold()
         for era,words in aliases.items():
@@ -482,6 +645,13 @@ class RelicSelectionSession:
         self.misses = 0
         self.last_emit = -100
         self.serial = 0
+
+    def close(self):
+        if self.session_id is None:
+            return None
+        result = ('relic-selection-ended', dict(selectionSession=self.session_id))
+        self.session_id, self.era, self.misses = None, None, 0
+        return result
 
     def observe(self, era, now):
         if era is None:
@@ -508,8 +678,46 @@ RIVEN_CHAT_MARKER = 'ThemedDetailedPurchaseDialog.lua: PopulateInfo->/Lotus/Stor
 RIVEN_REROLL_MARKERS = (
     'OmegaRerollSelection.lua: Diorama setup',
     'Dialog::CreateOkCancel(description=Cycle Riven',
+    'Are you sure you want to cycle',
+    '循环裂罅',
+    '循環裂罅',
+    '洗练裂罅',
+    '洗練裂罅',
+    '重洗裂罅',
+    '你确定要循环',
+    '你確定要循環',
+    '/Lotus/Language/Mods/CycleRiven',
+    '/Lotus/Language/Menu/CycleRiven',
+)
+RIVEN_HUD_VIS_MARKER = 'ThemedDetailedPurchaseDialog.lua: DBG: HudVis '
+RIVEN_REROLL_CLOSE_MARKERS = (
+    'ytes of recycled effects',
+    'NpcManager::ClearAgents() ReadyToCreateAgents = false',
 )
 SELECTION_OPEN_MARKER = 'ThemedProjectionManager.lua: LoadingCompleteEnd'
+
+
+def riven_screen_closed(line, state):
+    """Track Riven chat HudVis drop and reroll teardown markers to stop OCR immediately."""
+    closed = False
+    if any(marker in line for marker in RIVEN_REROLL_MARKERS):
+        state['reroll_active'] = True
+    elif state.get('reroll_active') and any(marker in line for marker in RIVEN_REROLL_CLOSE_MARKERS):
+        state['reroll_active'] = False
+        closed = True
+    if RIVEN_HUD_VIS_MARKER in line:
+        tail = line.split(RIVEN_HUD_VIS_MARKER, 1)[1].strip()
+        token = tail.split(None, 1)[0] if tail else ''
+        try:
+            value = int(token)
+        except ValueError:
+            value = None
+        if value is not None:
+            prev = state.get('hud_vis', 0)
+            if value < prev:
+                closed = True
+            state['hud_vis'] = value
+    return closed
 
 
 class OcrScheduler:
@@ -530,6 +738,7 @@ class OcrScheduler:
     def __init__(self, now=0.0):
         self.last_console = -100.0
         self.last_reward = -100.0
+        self.last_era = None
         self.reward_due = None
         self.reward_until = 0.0
         self.reward_next = 0.0
@@ -538,13 +747,91 @@ class OcrScheduler:
         self.reward_misses = 0
         self.selection_due = None
         self.selection_next = now + self.SELECTION_IDLE_INTERVAL
+        self.pending_selection_era = None
+        self.pending_selection_after_reward = False
         self.riven_due = None
         self.riven_until = 0.0
         self.riven_next = 0.0
         self.riven_mode = None
         self.riven_seen = False
         self.riven_misses = 0
+        self._riven_close_state = {'hud_vis': 0, 'reroll_active': False}
         self.inventory_next = now
+
+    def open_riven(self, now, mode):
+        if mode == 'chat':
+            delay, window = self.RIVEN_CHAT_DELAY, self.RIVEN_CHAT_WINDOW
+        elif mode == 'reroll':
+            delay, window = self.RIVEN_REROLL_DELAY, self.RIVEN_REROLL_WINDOW
+            self._riven_close_state['reroll_active'] = True
+        else:
+            return
+        self.riven_due = now + delay
+        self.riven_next = self.riven_due
+        self.riven_until = max(self.riven_until, now + window)
+        self.riven_mode = mode
+        self.riven_seen = False
+        self.riven_misses = 0
+
+    def on_control(self, msg, now, signals):
+        if not isinstance(msg, dict):
+            return None
+        kind = msg.get('type')
+        if kind == 'reward-open':
+            era = _normalize_era(msg.get('era'))
+            if era is not None:
+                self.last_era = era
+            if not signals.requiem and now - self.last_reward > 2.0:
+                self.open_reward(now)
+            return None
+        if kind == 'reward-close':
+            self.clear_reward()
+            return 'relic-rewards-ended'
+        if kind == 'selection-open':
+            era = _normalize_era(msg.get('era'))
+            if era is not None:
+                self.last_era = era
+            after_reward = bool(msg.get('afterReward'))
+            if now - self.last_console > 1.0:
+                self.selection_due = now + self.SELECTION_DELAY
+                self.pending_selection_era = era or (self.last_era if after_reward else None)
+                self.pending_selection_after_reward = after_reward
+            return None
+        if kind == 'selection-close':
+            self.selection_due = None
+            self.pending_selection_era = None
+            self.pending_selection_after_reward = False
+            return 'relic-selection-ended'
+        if kind == 'riven-open':
+            mode = msg.get('mode')
+            if mode in ('chat', 'reroll'):
+                self.open_riven(now, mode)
+            return None
+        if kind == 'riven-close':
+            self.clear_riven()
+            return None
+        if kind == 'mission-era':
+            if 'requiem' in msg:
+                signals.requiem = bool(msg.get('requiem'))
+            era = _normalize_era(msg.get('era'))
+            if signals.requiem:
+                self.last_era = None
+            elif era is not None:
+                self.last_era = era
+            elif 'era' in msg and msg['era'] is None:
+                self.last_era = None
+            return None
+        return None
+
+    def resolve_selection_era(self, detected_era):
+        if detected_era in VALID_FISSURE_ERAS:
+            self.last_era = detected_era
+        fallback = None
+        if detected_era is None and self.pending_selection_after_reward:
+            fallback = self.pending_selection_era or self.last_era
+        self.pending_selection_era = None
+        self.pending_selection_after_reward = False
+        return detected_era or fallback
 
     def on_log_line(self, line, now, signals):
         closed = False
@@ -554,22 +841,20 @@ class OcrScheduler:
         if 'UIConsoleTrigger::Open()' in line:
             self.last_console = now
         if SELECTION_OPEN_MARKER in line and now - self.last_console > 1.0:
+            after_reward = now - self.last_reward < 23.0
             self.selection_due = now + self.SELECTION_DELAY
+            self.pending_selection_after_reward = after_reward
+            self.pending_selection_era = self.last_era if after_reward else None
         if RIVEN_CHAT_MARKER in line:
-            self.riven_due = now + self.RIVEN_CHAT_DELAY
-            self.riven_next = self.riven_due
-            self.riven_until = max(self.riven_until, now + self.RIVEN_CHAT_WINDOW)
-            self.riven_mode = 'chat'
-            self.riven_seen = False
-            self.riven_misses = 0
+            self.open_riven(now, 'chat')
         elif any(marker in line for marker in RIVEN_REROLL_MARKERS):
-            self.riven_due = now + self.RIVEN_REROLL_DELAY
-            self.riven_next = self.riven_due
-            self.riven_until = max(self.riven_until, now + self.RIVEN_REROLL_WINDOW)
-            self.riven_mode = 'reroll'
-            self.riven_seen = False
-            self.riven_misses = 0
-        if signals.accept(line) and now - self.last_reward > 2.0:
+            self.open_riven(now, 'reroll')
+        if riven_screen_closed(line, self._riven_close_state):
+            self.clear_riven()
+        if '"activeMissionTag" : "' in line or 'activeMissionTag=' in line:
+            signals.accept(line)
+            self.last_era = None if signals.requiem else getattr(signals, 'era', None)
+        elif signals.accept(line) and now - self.last_reward > 2.0:
             self.open_reward(now)
         return 'relic-rewards-ended' if closed else None
 
@@ -595,6 +880,7 @@ class OcrScheduler:
         self.riven_mode = None
         self.riven_seen = False
         self.riven_misses = 0
+        self._riven_close_state['reroll_active'] = False
 
     def next_action(self, now, selection_active=False, inventory_ocr=False):
         reward_window = self.reward_due is not None or now < self.reward_until
@@ -713,8 +999,22 @@ def main():
                 capture.emit('riven-capture', capturedAt=timestamp(), **fields)
         return True
 
+    inbox = None if args.once_image else ControlInbox()
+
     while parent_alive(args.parent_pid):
         now = time.monotonic()
+        if inbox is not None:
+            for msg in inbox.poll():
+                control_event = scheduler.on_control(msg, now, signals)
+                if control_event == 'relic-rewards-ended':
+                    with CaptureRecord() as capture:
+                        capture.emit('relic-rewards-ended', capturedAt=timestamp(), evidence='game-log')
+                elif control_event == 'relic-selection-ended':
+                    ended = selection_session.close()
+                    if ended:
+                        kind, fields = ended
+                        with CaptureRecord() as capture:
+                            capture.emit(kind, capturedAt=timestamp(), evidence='ocr', **fields)
         for line in tail.poll():
             if scheduler.on_log_line(line, now, signals) == 'relic-rewards-ended':
                 with CaptureRecord() as capture:
@@ -747,8 +1047,7 @@ def main():
                             scheduler.record_reward_result(False, time.monotonic(), dark=True)
                             status('watching' if args.log.exists() else 'waiting-log')
                             continue
-                        lines = reward_ocr(engine, image, settings)
-                        cards = reward_cards(lines, aliases, *image.size, menu_scale=settings)
+                        lines, cards, _ = recognize_reward_frame(engine, image, aliases, settings)
                         matched = bool(cards and relic_selection_era(lines, *image.size) is None)
                         if matched:
                             capture.emit('relic', rewardSession=scheduler.reward_session, capturedAt=timestamp(), status='matched' if all(c.get('itemId') for c in cards) else 'partial', cards=cards)
@@ -756,26 +1055,31 @@ def main():
                             capture.emit('relic-rewards-ended', capturedAt=timestamp(), evidence='ocr')
                     elif action == 'selection':
                         lines = selection_title_ocr(engine, image)
-                        if reward_screen_visible(lines, image.height) and not signals.requiem:
+                        reward_visible = reward_screen_visible(lines, image.height) and not signals.requiem
+                        if reward_visible:
                             if scheduler.reward_session is None:
                                 scheduler.open_reward(time.monotonic(), immediate=True)
                             if not is_dark_frame(image):
-                                reward_lines = reward_ocr(engine, image, settings)
-                                cards = reward_cards(reward_lines, aliases, *image.size, menu_scale=settings)
+                                reward_lines, cards, _ = recognize_reward_frame(engine, image, aliases, settings)
                                 matched = bool(cards and relic_selection_era(reward_lines, *image.size) is None)
                                 if matched:
                                     capture.emit('relic', rewardSession=scheduler.reward_session, capturedAt=timestamp(), status='matched' if all(c.get('itemId') for c in cards) else 'partial', cards=cards)
                                 if scheduler.record_reward_result(matched, time.monotonic(), dark=False):
                                     capture.emit('relic-rewards-ended', capturedAt=timestamp(), evidence='ocr')
-                        selection = selection_session.observe(relic_selection_era(lines, *image.size), time.monotonic())
+                        detected_era = relic_selection_era(lines, *image.size)
+                        effective_era = detected_era if reward_visible else scheduler.resolve_selection_era(detected_era)
+                        selection = selection_session.observe(effective_era, time.monotonic())
                         if selection_session.session_id is not None:
                             scheduler.selection_next = min(scheduler.selection_next, time.monotonic() + scheduler.SELECTION_ACTIVE_INTERVAL)
                         if selection:
                             kind, fields = selection
                             capture.emit(kind, capturedAt=timestamp(), evidence='ocr', **fields)
                     elif action == 'riven':
-                        lines = full_ocr(engine, image)
+                        lines = riven_ocr(engine, image, scheduler.riven_mode)
                         found = emit_riven_events(capture, lines, image.size, scheduler.riven_mode)
+                        if not found and scheduler.riven_mode in ('chat', 'chat-riven', 'reroll', 'riven-reroll', 'comparison'):
+                            lines = full_ocr(engine, image)
+                            found = emit_riven_events(capture, lines, image.size, scheduler.riven_mode)
                         scheduler.record_riven_result(found, time.monotonic())
                         for candidate in candidates(' '.join(line['text'] for line in lines)):
                             capture.emit('trade-candidate', capturedAt=timestamp(), candidate=candidate)

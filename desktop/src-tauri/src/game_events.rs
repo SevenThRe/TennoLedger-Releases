@@ -58,7 +58,9 @@ impl RivenMode {
 #[derive(Debug)]
 enum Event {
     Relic { offset: u64 },
-    Recommendation,
+    RelicClosed,
+    MissionEra { era: Option<String>, requiem: bool },
+    Recommendation { offset: u64, after_reward: bool },
     RecommendationClosed,
     Trade { offset: u64, lines: Vec<String> },
     Conversation { offset: u64, player: String },
@@ -128,10 +130,19 @@ impl Parser {
             .iter()
             .find(|(tag, _)| line.contains(tag))
             .map(|(_, era)| era.to_string());
+            out.push(Event::MissionEra {
+                era: self.era.clone(),
+                requiem: self.requiem,
+            });
         }
         if line.contains("Got rewards") && !self.requiem {
             self.last_relic = Some(now);
             out.push(Event::Relic { offset });
+        }
+        if line.contains("ProjectionRewardChoice.lua: Reward choice force closed")
+            || line.contains("ProjectionRewardChoice.lua: Relic reward screen shut down")
+        {
+            out.push(Event::RelicClosed);
         }
         if line.contains("UIConsoleTrigger::Open()") {
             self.last_console = Some(now);
@@ -141,12 +152,14 @@ impl Parser {
                 .last_console
                 .is_none_or(|at| now.signed_duration_since(at).num_milliseconds() > 1000)
         {
-            self.recommendation = Some((
-                now,
-                self.last_relic
-                    .is_some_and(|at| now.signed_duration_since(at).num_seconds() < 23),
-            ));
-            out.push(Event::Recommendation);
+            let after_reward = self
+                .last_relic
+                .is_some_and(|at| now.signed_duration_since(at).num_seconds() < 23);
+            self.recommendation = Some((now, after_reward));
+            out.push(Event::Recommendation {
+                offset,
+                after_reward,
+            });
         }
         if line.contains("InitMapping for all devices with bindings")
             && self.recommendation.is_some_and(|(started, after_reward)| {
@@ -693,6 +706,26 @@ fn record(
     tx.commit().map_err(|e| e.to_string())?;
     Ok(true)
 }
+fn recommendation_payload(
+    scope: &str,
+    stamp: u128,
+    offset: u64,
+    era: Option<&str>,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Value {
+    json!({
+        "accountScope": scope,
+        "capturedAt": at.to_rfc3339(),
+        "era": era,
+        "selectionSession": format!("log-{stamp}-{offset}"),
+        "eraEvidence": "game-log",
+    })
+}
+
+fn should_show_recommendation_overlay(era: Option<&str>) -> bool {
+    matches!(era, Some("Lith" | "Meso" | "Neo" | "Axi"))
+}
+
 fn dispatch_events(
     app: &tauri::AppHandle,
     scope: &str,
@@ -703,9 +736,13 @@ fn dispatch_events(
     at: chrono::DateTime<chrono::Utc>,
 ) {
     let state = app.state::<AppState>();
+    let collector = app.try_state::<crate::collector::Collector>();
     for event in events {
         match event {
             Event::Relic { offset: position } => {
+                if let Some(collector) = &collector {
+                    collector.send_control(json!({"type": "reward-open", "era": era}));
+                }
                 let id = format!(
                     "game-{:x}",
                     Sha256::digest(format!("{scope}:{stamp}:{position}:relic").as_bytes())
@@ -723,6 +760,26 @@ fn dispatch_events(
                     {
                         let _ = app.emit("ledger-updated", ());
                     }
+                }
+            }
+            Event::RelicClosed => {
+                if let Some(collector) = &collector {
+                    collector.send_control(json!({"type": "reward-close"}));
+                }
+                if let Some(overlays) = app.try_state::<Arc<crate::overlays::Service>>() {
+                    overlays.dismiss(app, "relic-rewards");
+                }
+            }
+            Event::MissionEra {
+                era: mission_era,
+                requiem,
+            } => {
+                if let Some(collector) = &collector {
+                    collector.send_control(json!({
+                        "type": "mission-era",
+                        "era": mission_era,
+                        "requiem": requiem,
+                    }));
                 }
             }
             Event::Trade {
@@ -757,18 +814,29 @@ fn dispatch_events(
                     }
                 }
             }
-            Event::Recommendation => {
-                let payload = json!({
-                    "accountScope": scope,
-                    "capturedAt": at.to_rfc3339(),
-                    "era": era,
-                });
+            Event::Recommendation {
+                offset,
+                after_reward,
+            } => {
+                if let Some(collector) = &collector {
+                    collector.send_control(json!({
+                        "type": "selection-open",
+                        "era": era,
+                        "afterReward": after_reward,
+                    }));
+                }
+                let payload = recommendation_payload(scope, stamp, offset, era, at);
                 let _ = app.emit("game-relic-selection", &payload);
-                if let Some(overlays) = app.try_state::<Arc<crate::overlays::Service>>() {
-                    let _ = overlays.show(app, "relic-recommendations", payload, false);
+                if should_show_recommendation_overlay(era) {
+                    if let Some(overlays) = app.try_state::<Arc<crate::overlays::Service>>() {
+                        let _ = overlays.show(app, "relic-recommendations", payload, false);
+                    }
                 }
             }
             Event::RecommendationClosed => {
+                if let Some(collector) = &collector {
+                    collector.send_control(json!({"type": "selection-close"}));
+                }
                 if let Some(overlays) = app.try_state::<Arc<crate::overlays::Service>>() {
                     overlays.dismiss(app, "relic-recommendations");
                 }
@@ -786,6 +854,12 @@ fn dispatch_events(
                 }
             }
             Event::RivenOpened { mode } => {
+                if let Some(collector) = &collector {
+                    collector.send_control(json!({
+                        "type": "riven-open",
+                        "mode": mode.as_str(),
+                    }));
+                }
                 let _ = app.emit(
                     "game-riven-opened",
                     json!({
@@ -796,6 +870,9 @@ fn dispatch_events(
                 );
             }
             Event::RivenClosed => {
+                if let Some(collector) = &collector {
+                    collector.send_control(json!({"type": "riven-close"}));
+                }
                 let _ = app.emit("game-riven-closed", ());
                 if let Some(overlays) = app.try_state::<Arc<crate::overlays::Service>>() {
                     overlays.dismiss(app, "riven-chat");
@@ -1076,7 +1153,10 @@ mod tests {
                 2,
                 now + chrono::Duration::seconds(2)
             )[0],
-            Event::Recommendation
+            Event::Recommendation {
+                offset: 2,
+                after_reward: false
+            }
         ));
         assert!(p
             .line(
@@ -1484,5 +1564,89 @@ mod tests {
         );
         assert_eq!(fallback.len(), 1);
         assert!(matches!(fallback[0], Event::Relic { offset: 200 }));
+    }
+
+    #[test]
+    fn recommendation_payload_has_valid_selection_session_and_era_gate() {
+        let now = chrono::Utc::now();
+        let mut p = Parser::default();
+        assert!(matches!(
+            p.line("Got rewards", 10, now).as_slice(),
+            [Event::Relic { offset: 10 }]
+        ));
+        let rec = p.line(
+            "ThemedProjectionManager.lua: LoadingCompleteEnd",
+            42,
+            now + chrono::Duration::seconds(5),
+        );
+        assert!(matches!(
+            rec.as_slice(),
+            [Event::Recommendation {
+                offset: 42,
+                after_reward: true
+            }]
+        ));
+
+        let payload = recommendation_payload("acct-v1-a", 123456789, 42, Some("Neo"), now);
+        let session = payload["selectionSession"].as_str().unwrap();
+        assert_eq!(session, "log-123456789-42");
+        assert!(!session.is_empty() && session.len() <= 100);
+        assert!(session
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-'));
+        assert_eq!(payload["eraEvidence"], "game-log");
+        assert_eq!(payload["accountScope"], "acct-v1-a");
+        assert_eq!(payload["era"], "Neo");
+
+        for era in ["Lith", "Meso", "Neo", "Axi"] {
+            assert!(should_show_recommendation_overlay(Some(era)));
+        }
+        assert!(!should_show_recommendation_overlay(None));
+        assert!(!should_show_recommendation_overlay(Some("Requiem")));
+        assert!(!should_show_recommendation_overlay(Some("Unknown")));
+    }
+
+    #[test]
+    fn relic_closed_and_mission_era_events_match_log_markers() {
+        let now = chrono::Utc::now();
+        let mut p = Parser::default();
+
+        let m1 = p.line("activeMissionTag=VoidT5", 1, now);
+        assert!(matches!(
+            m1.as_slice(),
+            [Event::MissionEra {
+                era: Some(era),
+                requiem: true
+            }] if era == "Requiem"
+        ));
+        let m2 = p.line(r#""activeMissionTag" : "VoidT2""#, 2, now);
+        assert!(matches!(
+            m2.as_slice(),
+            [Event::MissionEra {
+                era: Some(era),
+                requiem: false
+            }] if era == "Meso"
+        ));
+        let m3 = p.line("activeMissionTag=NormalExterminate", 3, now);
+        assert!(matches!(
+            m3.as_slice(),
+            [Event::MissionEra {
+                era: None,
+                requiem: false
+            }]
+        ));
+
+        let c1 = p.line(
+            "Script [Info]: ProjectionRewardChoice.lua: Reward choice force closed",
+            4,
+            now,
+        );
+        assert!(matches!(c1.as_slice(), [Event::RelicClosed]));
+        let c2 = p.line(
+            "Script [Info]: ProjectionRewardChoice.lua: Relic reward screen shut down",
+            5,
+            now,
+        );
+        assert!(matches!(c2.as_slice(), [Event::RelicClosed]));
     }
 }

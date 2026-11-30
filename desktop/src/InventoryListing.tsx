@@ -7,6 +7,7 @@ import {useMarketSession,type MarketSession} from './MarketAccount';
 import {allocateListings,defaultListingOptions,InventoryListingRunner,listingOrdersFingerprint,validateListingOptions,type ListingOptions,type ListingQuote,type ListingResult,type ListingRow,type ListingOrder} from './inventoryListingModel';
 import {assertListingSession,assertListingSnapshot,decodeListingOrders,listingContext,listingRequest,loadListingInputs,loadListingQuote,type ListingCatalogItem,type ListingInputs} from './inventoryListingService';
 import type {LiveCollection} from './useCollectionSnapshot';
+import {notifyMarketOrdersChanged} from './marketEvents';
 import './inventoryListing.css';
 const delay=()=>new Promise<void>(resolve=>setTimeout(resolve,500));
 export default function InventoryListing({items,filteredIds,en}:{items:ListingCatalogItem[];filteredIds?:string[];en:boolean}){
@@ -45,7 +46,7 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
    const response=await listingRequest(ctx,existing.length?'update':'create',existing[0]?.id??'',body,{inventory:frozen.snapshot,orders:expected});const value=response.data as {id?:string};if(!value?.id||existing[0]&&value.id!==existing[0].id)throw Error('订单回执无效 / Invalid receipt');
    const baseline=expected.filter(o=>o.id!==value.id);if(!existing.length&&baseline.length!==expected.length)throw Error('重复回执 / Duplicate receipt');
    const next={...existing[0],id:value.id,itemId:row.candidate.itemId,type:'sell',quantity,platinum:row.price!,visible:existing[0]?.visible??true},observed=await read();
-   if(listingOrdersFingerprint(observed)!==listingOrdersFingerprint([...baseline,next]))throw Error('回执后订单核对不一致 / Post-write mismatch');expected=observed;window.dispatchEvent(new Event('market-orders-changed'));return {id:value.id};
+   if(listingOrdersFingerprint(observed)!==listingOrdersFingerprint([...baseline,next]))throw Error('回执后订单核对不一致 / Post-write mismatch');expected=observed;void notifyMarketOrdersChanged({kind:'mutated',source:'inventory-listing'});return {id:value.id};
   }});}catch(e){setError(String(e));}finally{latch.current=false;if(alive.current)setRunning(false);}
  }
  const close=()=>{if(!running&&!busy){setOpen(false);invalidate();}};

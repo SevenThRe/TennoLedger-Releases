@@ -10,6 +10,7 @@ import {parseFinishAuctions,finishAuctionFingerprint,revalidateFinishAuction} fr
 import {fromAuction,type Auction,type RivenCatalog} from './rivenModel';
 import {rivenTitles,rivenWeaponResolver,type RivenWeapon} from './rivenPresentation';
 import {rivenAttributeName} from './rivenLocalization';
+import {notifyMarketOrdersChanged} from './marketEvents';
 import Artwork from './Artwork';
 export default function TradeFinishAuction({candidate,context,disabled,onBusy,onRefresh,onAccepted,canWrite}:{candidate:FinishCandidate;context:BulkContext;disabled:boolean;canWrite:boolean;onBusy:(v:boolean)=>void;onRefresh:()=>Promise<void>;onAccepted:()=>void}){
  const {i18n}=useTranslation(),L=(zh:string,en:string)=>i18n.language.startsWith('en')?en:zh;
@@ -36,7 +37,7 @@ export default function TradeFinishAuction({candidate,context,disabled,onBusy,on
    if(!alive.current||run!==generation.current||!sameBulkContext(actor,ctx.current)){try{await invoke('trade_completion_result',{...fields,outcome:'uncertain',error:L("会话变化，未发送挂售完成请求","The session changed; no contract completion was sent")});}catch{}return;}
    try{await request('auction_close',planned.id);}catch(e){try{await invoke('trade_completion_result',{...fields,outcome:'uncertain',error:String(e)});}catch{}if(alive.current&&run===generation.current)setFinished(true);throw e;}
    await invoke('trade_completion_result',{...fields,outcome:'accepted',error:null});
-   if(alive.current&&run===generation.current){setFinished(true);setMessage(L("市场已确认结束该紫卡挂售","The market confirmed this Riven contract is complete"));onAccepted();await onRefresh();window.dispatchEvent(new Event('market-orders-changed'));}
+   if(alive.current&&run===generation.current){setFinished(true);setMessage(L("市场已确认结束该紫卡挂售","The market confirmed this Riven contract is complete"));onAccepted();await onRefresh();await notifyMarketOrdersChanged({kind:'synced',source:'trade-finish-auction'});}
   }catch(e){if(alive.current&&run===generation.current)setMessage(String(e)+L("；未自动重试","; no automatic retry was made"));}finally{lock.current=false;if(alive.current){setBusy(false);onBusy(false);}}
  }
  if(candidate.side!=='sale')return null;

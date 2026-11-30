@@ -15,6 +15,7 @@ import type {DemandSnapshot} from './resourceDemand';
 import type {SaleRecipe,CraftReservation} from './saleCrafting';
 import type {ListingReservation} from './saleListings';
 import type {SaleMarketItem,SaleMarketOrder} from './saleOrderParts';
+import {subscribeMarketOrdersChanged} from './marketEvents';
 import './inventorySale.css';
 type Safety=CraftReservation&ListingReservation&{owned?:number};
 export const InventoryTradeContext=createContext<Readonly<Record<string,string>>>({});
@@ -45,7 +46,7 @@ export function useInventorySale({enabled,items,snapshot,en}:{enabled:boolean;it
   void Promise.all([json('/sale-crafting-index.json'),json('/mastery-sources.json')]).then(([index,sources])=>{if(live)setData({recipes:index.recipes,sources,ducats:index.ducats??{}});}).catch(e=>{if(live)setError(String(e));});
   return()=>{live=false;};
  },[enabled,en]);
- useEffect(()=>{if(!enabled)return;const refresh=()=>setRevision(n=>n+1);window.addEventListener('focus',refresh);window.addEventListener('market-orders-changed',refresh);return()=>{window.removeEventListener('focus',refresh);window.removeEventListener('market-orders-changed',refresh);};},[enabled]);
+ useEffect(()=>{if(!enabled)return;const refresh=()=>setRevision(n=>n+1);window.addEventListener('focus',refresh);const offOrders=subscribeMarketOrdersChanged(refresh);return()=>{window.removeEventListener('focus',refresh);offOrders();};},[enabled]);
  useEffect(()=>{
   setAccount(null);setBusy(false);if(!enabled||!native||!session.connected)return;
   let live=true;setBusy(true);setError('');

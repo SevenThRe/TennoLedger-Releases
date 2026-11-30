@@ -194,6 +194,132 @@ class RivenCaptureTests(unittest.TestCase):
             self.assertEqual(attr['slug'], expected_slug, msg=stat_text)
             self.assertEqual(attr['signedValue'], expected_val, msg=stat_text)
 
+    def test_stat_ocr_typo_normalization_in_numeric_and_label_slots(self):
+        cat = CaptureCatalog([
+            dict(id=TORID, name='Torid', zh='托里德'),
+        ], [
+            dict(slug='base_damage_/_melee_damage', name='Damage', zh='伤害'),
+            dict(slug='critical_chance', name='Critical Chance', zh='暴击几率'),
+            dict(slug='multishot', name='Multishot', zh='多重射击'),
+            dict(slug='zoom', name='Zoom', zh='变焦'),
+            dict(slug='damage_vs_grineer', name='Damage to Grineer', zh='对 Grineer 伤害'),
+        ])
+        words = [
+            block('Torid Visi-crita', 200, 100),
+            block('+12g% Damage', 200, 180),
+            block('+85.l% Critical Chance', 200, 220),
+            block('x1.45 Damage t0 Grineer', 200, 260),
+            block('–20.2% Zoom', 200, 300),
+        ]
+        events = capture_events(words, 1600, 900, cat, 'chat', True)
+        self.assertEqual(len(events), 1)
+        attrs = {a['slug']: a['signedValue'] for a in events[0]['cards'][0]['attributes']}
+        self.assertEqual(attrs, {
+            'base_damage_/_melee_damage': 129.0,
+            'critical_chance': 85.1,
+            'damage_vs_grineer': 1.45,
+            'zoom': -20.2,
+        })
+        # Em-dash works too, and thousands-separator numbers remain rejected.
+        em_words = [
+            block('Torid Visi-crita', 200, 100),
+            block('+100% Damage', 200, 180),
+            block('—15% Zoom', 200, 220),
+        ]
+        em_events = capture_events(em_words, 1600, 900, cat, 'chat', True)
+        self.assertEqual(em_events[0]['cards'][0]['attributes'][1]['signedValue'], -15.0)
+        bad_thousands = [
+            block('Torid Visi-crita', 200, 100),
+            block('+1,234% Damage', 200, 180),
+            block('-10% Zoom', 200, 220),
+        ]
+        self.assertEqual(capture_events(bad_thousands, 1600, 900, cat, 'chat', True), [])
+
+    def test_prime_only_weapon_edge_aliases_respect_catalog_and_ambiguity(self):
+        reaper_id = '/Lotus/Weapons/Tenno/Melee/Scythe/ReaperWeapon'
+        euphona_id = '/Lotus/Weapons/Tenno/Pistols/AllNew1hSG/AllNew1hSG'
+        gotva_id = '/Lotus/Weapons/Grineer/LongGuns/GrnOrokinRifle/GrnOrokinRifleWeapon'
+        attrs = [
+            dict(slug='base_damage_/_melee_damage', name='Damage', zh='伤害'),
+            dict(slug='critical_chance', name='Critical Chance', zh='暴击几率'),
+        ]
+        cat = CaptureCatalog([
+            dict(id=reaper_id, name='Reaper Prime', zh='收割者 Prime'),
+            dict(id=euphona_id, name='Euphona Prime', zh='悦音 Prime'),
+            dict(id=gotva_id, name='Gotva Prime', zh='骨葬 Prime'),
+        ], attrs)
+        for title, expected_id in [
+            ('Reaper Visi-crita', reaper_id),
+            ('收割者 维斯塔', reaper_id),
+            ('Euphona Crita-sati', euphona_id),
+            ('Gotva Visi-acri', gotva_id),
+        ]:
+            words = [block(title, 200, 100), block('+100% Damage', 200, 180), block('+80% Critical Chance', 200, 220)]
+            events = capture_events(words, 1600, 900, cat, 'chat', True)
+            self.assertEqual(len(events), 1, msg=title)
+            self.assertEqual(events[0]['cards'][0]['weaponId'], expected_id, msg=title)
+
+        # Without those weapons in catalog, aliases are not invented.
+        absent = CaptureCatalog([dict(id=TORID, name='Torid')], attrs)
+        words = [block('Reaper Visi-crita', 200, 100), block('+100% Damage', 200, 180), block('+80% Critical Chance', 200, 220)]
+        self.assertEqual(capture_events(words, 1600, 900, absent, 'chat', True), [])
+
+        # Ambiguous Prime entries do not register a base alias.
+        ambiguous = CaptureCatalog([
+            dict(id=reaper_id, name='Reaper Prime'),
+            dict(id=gotva_id, name='Reaper Prime'),
+        ], attrs)
+        self.assertEqual(capture_events(words, 1600, 900, ambiguous, 'chat', True), [])
+
+        # Existing explicit base weapon alias is never overwritten.
+        explicit_base_id = '/Lotus/Weapons/Tenno/Melee/Scythe/CustomReaper'
+        with_base = CaptureCatalog([
+            dict(id=reaper_id, name='Reaper Prime'),
+            dict(id=explicit_base_id, name='Reaper'),
+        ], attrs)
+        events = capture_events(words, 1600, 900, with_base, 'chat', True)
+        self.assertEqual(events[0]['cards'][0]['weaponId'], explicit_base_id)
+
+    def test_bounded_fuzzy_attribute_matching_never_fuzzy_substitutes_weapons(self):
+        cat = CaptureCatalog([
+            dict(id=TORID, name='Torid', zh='托里德'),
+        ], [
+            dict(slug='base_damage_/_melee_damage', name='Damage', zh='伤害'),
+            dict(slug='critical_chance', name='Critical Chance', zh='暴击几率'),
+            dict(slug='critical_damage', name='Critical Damage', zh='暴击伤害'),
+            dict(slug='multishot', name='Multishot', zh='多重射击'),
+            dict(slug='damage_vs_grineer', name='Damage to Grineer', zh='对 Grineer 伤害'),
+            dict(slug='zoom', name='Zoom', zh='变焦'),
+        ])
+        fuzzy_stats = [
+            block('Torid Visi-crita', 200, 100),
+            block('+120% Critlcal Chance', 200, 180),
+            block('+80% Multlshot', 200, 220),
+            block('+45% Damage to Grlneer', 200, 260),
+        ]
+        events = capture_events(fuzzy_stats, 1600, 900, cat, 'chat', True)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(
+            [a['slug'] for a in events[0]['cards'][0]['attributes']],
+            ['critical_chance', 'multishot', 'damage_vs_grineer'],
+        )
+
+        # Short or low-similarity stat typos stay rejected.
+        bad_stat = [
+            block('Torid Visi-crita', 200, 100),
+            block('+120% Damage', 200, 180),
+            block('-20% Zoon', 200, 220),
+        ]
+        self.assertEqual(capture_events(bad_stat, 1600, 900, cat, 'chat', True), [])
+
+        # Misspelled weapons are NEVER fuzzy-substituted.
+        bad_weapon = [
+            block('Toriid Visi-crita', 200, 100),
+            block('+120% Damage', 200, 180),
+            block('+80% Critical Chance', 200, 220),
+        ]
+        self.assertEqual(capture_events(bad_weapon, 1600, 900, cat, 'chat', True), [])
+
 
 if __name__ == '__main__':
     unittest.main()

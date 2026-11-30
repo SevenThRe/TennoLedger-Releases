@@ -982,20 +982,6 @@ pub async fn market_refresh_session(app: tauri::AppHandle) -> Result<Value, Stri
     outcome
 }
 #[tauri::command]
-pub async fn market_connect(token: String, platform: String, remember: Option<bool>, app: tauri::AppHandle) -> Result<Value, String> {
-    let path = crate::market_credentials::path(&app.path().app_data_dir().map_err(|_| "登录存储位置不可用")?);
-    let outcome = tauri::async_runtime::spawn_blocking(move || {
-        let mut g = gate().lock().map_err(|_| "网络队列锁错误")?;
-        connect_inner(&mut g, token, platform).map_err(ProfileFetchError::into_message)?;
-        remember_session(&mut g, path, remember.unwrap_or(true));
-        Ok(session_status(&g))
-    })
-    .await
-    .map_err(|_| "账户任务失败")?;
-    emit_session_changed();
-    outcome
-}
-#[tauri::command]
 pub async fn market_login(
     email: String,
     password: String,

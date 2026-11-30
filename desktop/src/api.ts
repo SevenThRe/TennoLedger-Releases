@@ -8,7 +8,7 @@ export type Analytics={revenue:number;expenses:number;netFlow:number;count:numbe
 export const native=isTauri();
 export const empty:Dataset={generalDataPoints:[],trades:[]};
 export async function load():Promise<Dataset>{return native?invoke('load_data'):empty;}
-export async function save(input:string,expectedScope?:string):Promise<Dataset>{if(!native)throw new Error('请在 MyFrame 桌面程序中导入数据 / Open the desktop app to import');return invoke('import_data',{input,expectedScope});}
+export async function save(input:string,expectedScope?:string):Promise<Dataset>{if(!native)throw new Error('请在 TennoLedger 桌面程序中导入数据 / Open the desktop app to import');return invoke('import_data',{input,expectedScope});}
 export async function analyze():Promise<Analytics>{return native?invoke('analytics'):{revenue:0,expenses:0,netFlow:0,count:0,items:[]};}
 export type Ledger={data:Dataset;stats:Analytics};
 export const ledgerQA=import.meta.env.DEV&&!native&&new URLSearchParams(location.search).get('qa')==='ledger'||import.meta.env.DEV&&!native&&new URLSearchParams(location.search).get('qa')==='stats';

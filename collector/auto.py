@@ -3,6 +3,7 @@ import argparse
 import ctypes
 from ctypes import wintypes
 from datetime import datetime, timezone
+import difflib
 import json
 import itertools
 import os
@@ -10,7 +11,7 @@ from pathlib import Path
 import re
 import sys
 import time
-from relic import normalize
+from relic import fuzzy_match_aliases, normalize, parse_quantity_prefix
 from trade_chat import candidates
 from riven_capture import CaptureCatalog, capture_events
 
@@ -110,6 +111,41 @@ def reward_screen_visible(lines, height):
                 'voidfissure' in title and 'reward' in title)
 
 
+_PRIME_GARBLED = re.compile(r'pr[i1l]m[e3]|pr[i1l]rne|pnme|pr[i1l]ne|prme')
+_CJK_REWARD_PARTS = (
+    '蓝图', '藍圖', '总图', '總圖', '头部神经光元', '頭部神經光元',
+    '机体', '機體', '系统', '系統', '枪管', '槍管', '枪机', '槍機',
+    '枪托', '槍托', '握柄', '刀刃', '弓臂', '弓弦', '饰物', '飾物',
+    '外壳', '外殼', '连接器', '連接器', '镖袋', '鏢袋',
+)
+
+
+def _has_prime_token(norm):
+    return 'prime' in norm or bool(_PRIME_GARBLED.search(norm))
+
+
+def _is_reward_candidate_text(text):
+    _, stripped = parse_quantity_prefix(text)
+    norm = normalize(stripped)
+    if not norm:
+        return False
+    if _has_prime_token(norm) or any(tok in norm for tok in ('blueprint', 'forma', '蓝图', '藍圖')):
+        return True
+    return not norm.isascii() and any(part in norm for part in _CJK_REWARD_PARTS)
+
+
+def _is_unresolved_reward_text(text):
+    qty, stripped = parse_quantity_prefix(text)
+    norm = normalize(stripped)
+    if not norm:
+        return False
+    if _has_prime_token(norm):
+        return True
+    if norm.startswith('forma') and (qty > 1 or len(norm) > 5):
+        return True
+    return not norm.isascii() and any(part in norm for part in _CJK_REWARD_PARTS)
+
+
 class Aliases:
     def __init__(self, items):
         self.aliases = {}
@@ -133,10 +169,45 @@ class Aliases:
                     if normalize(name) and name.strip() not in (parent.get('zh'), parent.get('name')):
                         self.aliases.setdefault(normalize(name), set()).add(child['id'])
 
+        self.reward_aliases = {
+            key: ids
+            for key, ids in self.aliases.items()
+            if any(tok in key for tok in ('prime', 'forma', 'blueprint', '蓝图', '藍圖'))
+        }
+        self.reward_ids = {item_id for ids in self.reward_aliases.values() for item_id in ids}
+
     def exact(self, text):
-        text = re.sub(r'^\s*\d+\s*[xX×]\s*', '', text)
-        ids = self.aliases.get(normalize(text), set())
+        _, stripped = parse_quantity_prefix(text)
+        ids = self.aliases.get(normalize(stripped), set())
         return next(iter(ids)) if len(ids) == 1 else None
+
+    def _unique_of(self, keys):
+        for key in keys:
+            ids = self.aliases.get(key)
+            if ids:
+                return next(iter(ids)) if len(ids) == 1 else None
+        return None
+
+    def forma_reward(self, text):
+        _, stripped = parse_quantity_prefix(text)
+        norm = normalize(stripped)
+        if not norm.startswith('forma'):
+            return None
+        tail = norm[5:]
+        if not tail:
+            return self._unique_of(('formablueprint', 'forma蓝图', 'forma藍圖'))
+        if tail in ('蓝', '藍', '蓝图', '藍圖'):
+            return self._unique_of(('forma蓝图', 'forma藍圖', 'formablueprint'))
+        if len(tail) <= 11 and (
+            'blueprint'.startswith(tail)
+            or difflib.SequenceMatcher(None, tail, 'blueprint').ratio() >= 0.72
+        ):
+            return self._unique_of(('formablueprint', 'forma蓝图', 'forma藍圖'))
+        return None
+
+    def fuzzy_reward(self, text, threshold=0.86, margin=0.05):
+        _, stripped = parse_quantity_prefix(text)
+        return fuzzy_match_aliases(stripped, self.reward_aliases, threshold=threshold, margin=margin)
 
 
 def lines_from_ocr(result):
@@ -190,6 +261,32 @@ def reward_ocr(engine, image, settings):
     return lines
 
 
+def is_dark_frame(image, threshold=18.0):
+    """Detect black/fade-in loading frames so reward retries skip without burning misses."""
+    thumb = image.convert('L').resize((64, 36))
+    pixels = list(thumb.getdata())
+    if not pixels:
+        return True
+    return (sum(pixels) / len(pixels)) < threshold
+
+
+def selection_title_ocr(engine, image):
+    """Read only the top-left relic selection title ROI (x < 0.25*w, y < 0.22*h)."""
+    import numpy as np
+    crop_w = max(1, int(.25 * image.width))
+    crop_h = max(1, int(.22 * image.height))
+    crop = image.crop((0, 0, crop_w, crop_h)).convert('RGB')
+    result, _ = engine(np.asarray(crop)[:, :, ::-1].copy())
+    return lines_from_ocr(result)
+
+
+def full_ocr(engine, image):
+    """Full-frame OCR reserved for event-triggered Riven windows, --once-image, or --inventory-ocr."""
+    import numpy as np
+    result, _ = engine(np.asarray(image.convert('RGB'))[:, :, ::-1].copy())
+    return lines_from_ocr(result)
+
+
 def warm_reward_ocr(engine):
     # Pay lazy inference setup at worker startup, before a timed reward screen.
     from PIL import Image, ImageDraw
@@ -220,24 +317,41 @@ def reward_cards(lines, aliases, width, height, menu_scale=None):
         for start in range(len(group)):
             for end in range(start+1, min(start+4, len(group))+1):
                 text = ' '.join(l['text'] for l in group[start:end])
-                item = aliases.exact(text)
-                if item:
-                    matches.append((end-start, item, text, group[start:end]))
+                qty, _ = parse_quantity_prefix(text)
+                item = aliases.forma_reward(text)
+                exact = True
+                score = 1.0
+                if item is None:
+                    item = aliases.exact(text)
+                    if item is not None and item not in aliases.reward_ids and not _is_reward_candidate_text(text):
+                        item = None
+                if item is None and _is_reward_candidate_text(text):
+                    fuzzy = aliases.fuzzy_reward(text)
+                    if fuzzy is not None:
+                        item, score = fuzzy
+                        exact = False
+                if item is not None:
+                    matches.append((end-start, exact, score, item, qty, text, group[start:end]))
+        exact_items = {m[3] for m in matches if m[1]}
+        matches = [m for m in matches if m[1] or m[3] not in exact_items]
         if not matches:
             text = ' '.join(l['text'] for l in group)
-            if 'prime' in normalize(text):
-                x,y=min(l['x'] for l in group),min(l['y'] for l in group)
-                cards.append(dict(itemId=None,text=text,matchStatus='unresolved',box=[x,y,max(l['x']+l['w'] for l in group)-x,max(l['y']+l['h'] for l in group)-y]))
+            if _is_unresolved_reward_text(text):
+                qty, _ = parse_quantity_prefix(text)
+                x, y = min(l['x'] for l in group), min(l['y'] for l in group)
+                cards.append(dict(itemId=None, text=text, quantity=qty, matchStatus='unresolved', box=[x, y, max(l['x']+l['w'] for l in group)-x, max(l['y']+l['h'] for l in group)-y]))
             continue
         longest = max(m[0] for m in matches)
         matches = [m for m in matches if m[0] == longest]
-        if len({m[1] for m in matches}) != 1:
+        if any(m[1] for m in matches):
+            matches = [m for m in matches if m[1]]
+        if len({m[3] for m in matches}) != 1:
             continue
-        _, item, text, used = matches[0]
-        if not any(token in normalize(text) for token in ('prime','blueprint','蓝图')):
+        _, _, _, item, qty, text, used = max(matches, key=lambda m: m[2])
+        if item not in aliases.reward_ids and not _is_reward_candidate_text(text):
             continue
-        x,y = min(l['x'] for l in used), min(l['y'] for l in used)
-        cards.append(dict(itemId=item,text=text,matchStatus='matched',ocrConfidence=min(l['confidence'] for l in used),box=[x,y,max(l['x']+l['w'] for l in used)-x,max(l['y']+l['h'] for l in used)-y]))
+        x, y = min(l['x'] for l in used), min(l['y'] for l in used)
+        cards.append(dict(itemId=item, text=text, quantity=qty, matchStatus='matched', ocrConfidence=min(l['confidence'] for l in used), box=[x, y, max(l['x']+l['w'] for l in used)-x, max(l['y']+l['h'] for l in used)-y]))
     cards.sort(key=lambda c: c['box'][0])
     # More than four matching groups is not the reward selection screen.
     return cards if 1 <= len(cards) <= 4 else []
@@ -390,6 +504,159 @@ class RelicSelectionSession:
         return None
 
 
+RIVEN_CHAT_MARKER = 'ThemedDetailedPurchaseDialog.lua: PopulateInfo->/Lotus/StoreItems/Upgrades/Mods/Randomized/'
+RIVEN_REROLL_MARKERS = (
+    'OmegaRerollSelection.lua: Diorama setup',
+    'Dialog::CreateOkCancel(description=Cycle Riven',
+)
+SELECTION_OPEN_MARKER = 'ThemedProjectionManager.lua: LoadingCompleteEnd'
+
+
+class OcrScheduler:
+    """Event-driven OCR trigger scheduler; avoids continuous 1 FPS full-screen scans."""
+    SELECTION_IDLE_INTERVAL = 4.0
+    SELECTION_ACTIVE_INTERVAL = 1.0
+    REWARD_DELAY = .65
+    REWARD_INTERVAL = .5
+    REWARD_WINDOW = 18.0
+    SELECTION_DELAY = .75
+    RIVEN_CHAT_DELAY = .45
+    RIVEN_CHAT_WINDOW = 8.0
+    RIVEN_REROLL_DELAY = .6
+    RIVEN_REROLL_WINDOW = 20.0
+    RIVEN_INTERVAL = .75
+    INVENTORY_INTERVAL = 1.0
+
+    def __init__(self, now=0.0):
+        self.last_console = -100.0
+        self.last_reward = -100.0
+        self.reward_due = None
+        self.reward_until = 0.0
+        self.reward_next = 0.0
+        self.reward_session = None
+        self.reward_seen = False
+        self.reward_misses = 0
+        self.selection_due = None
+        self.selection_next = now + self.SELECTION_IDLE_INTERVAL
+        self.riven_due = None
+        self.riven_until = 0.0
+        self.riven_next = 0.0
+        self.riven_mode = None
+        self.riven_seen = False
+        self.riven_misses = 0
+        self.inventory_next = now
+
+    def on_log_line(self, line, now, signals):
+        closed = False
+        if reward_screen_closed(line):
+            self.clear_reward()
+            closed = True
+        if 'UIConsoleTrigger::Open()' in line:
+            self.last_console = now
+        if SELECTION_OPEN_MARKER in line and now - self.last_console > 1.0:
+            self.selection_due = now + self.SELECTION_DELAY
+        if RIVEN_CHAT_MARKER in line:
+            self.riven_due = now + self.RIVEN_CHAT_DELAY
+            self.riven_next = self.riven_due
+            self.riven_until = max(self.riven_until, now + self.RIVEN_CHAT_WINDOW)
+            self.riven_mode = 'chat'
+            self.riven_seen = False
+            self.riven_misses = 0
+        elif any(marker in line for marker in RIVEN_REROLL_MARKERS):
+            self.riven_due = now + self.RIVEN_REROLL_DELAY
+            self.riven_next = self.riven_due
+            self.riven_until = max(self.riven_until, now + self.RIVEN_REROLL_WINDOW)
+            self.riven_mode = 'reroll'
+            self.riven_seen = False
+            self.riven_misses = 0
+        if signals.accept(line) and now - self.last_reward > 2.0:
+            self.open_reward(now)
+        return 'relic-rewards-ended' if closed else None
+
+    def open_reward(self, now, immediate=False):
+        self.last_reward = now
+        self.reward_due = None if immediate else now + self.REWARD_DELAY
+        self.reward_session = f'{os.getpid()}-{time.monotonic_ns()}'
+        self.reward_until = now + self.REWARD_WINDOW
+        self.reward_next = now + self.REWARD_INTERVAL if immediate else self.reward_due
+        self.reward_misses = 0
+        self.reward_seen = False
+
+    def clear_reward(self):
+        self.reward_due = None
+        self.reward_until = 0.0
+        self.reward_session = None
+        self.reward_seen = False
+        self.reward_misses = 0
+
+    def clear_riven(self):
+        self.riven_due = None
+        self.riven_until = 0.0
+        self.riven_mode = None
+        self.riven_seen = False
+        self.riven_misses = 0
+
+    def next_action(self, now, selection_active=False, inventory_ocr=False):
+        reward_window = self.reward_due is not None or now < self.reward_until
+        if self.reward_due is not None:
+            if now >= self.reward_due:
+                return 'reward'
+        elif now < self.reward_until and now >= self.reward_next:
+            return 'reward'
+        riven_window = self.riven_due is not None or now < self.riven_until
+        if self.riven_due is not None:
+            if now >= self.riven_due:
+                return 'riven'
+        elif now < self.riven_until and now >= self.riven_next:
+            return 'riven'
+        if reward_window or riven_window:
+            return None
+        if (self.selection_due is not None and now >= self.selection_due) or now >= self.selection_next:
+            return 'selection'
+        if inventory_ocr and now >= self.inventory_next:
+            return 'inventory'
+        return None
+
+    def mark_ran(self, action, now, selection_active=False):
+        if action == 'reward':
+            self.reward_due = None
+            self.reward_next = now + self.REWARD_INTERVAL
+        elif action == 'riven':
+            self.riven_due = None
+            self.riven_next = now + self.RIVEN_INTERVAL
+        elif action == 'selection':
+            self.selection_due = None
+            interval = self.SELECTION_ACTIVE_INTERVAL if selection_active else self.SELECTION_IDLE_INTERVAL
+            self.selection_next = now + interval
+        elif action == 'inventory':
+            self.inventory_next = now + self.INVENTORY_INTERVAL
+
+    def record_reward_result(self, matched, now, dark=False):
+        if matched:
+            self.reward_misses = 0
+            self.reward_seen = True
+            self.reward_until = max(self.reward_until, now + 3.0)
+            return False
+        if dark:
+            return False
+        self.reward_misses += 1
+        # Loading/animation frames before the first match must not cancel the 18s retry window.
+        if self.reward_seen and self.reward_misses >= 3:
+            self.clear_reward()
+            return True
+        return False
+
+    def record_riven_result(self, found, now):
+        if found:
+            self.riven_misses = 0
+            self.riven_seen = True
+            self.riven_until = max(self.riven_until, now + 4.0)
+            return
+        self.riven_misses += 1
+        if self.riven_seen and self.riven_misses >= 3:
+            self.clear_riven()
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--catalog', type=Path)
@@ -411,52 +678,54 @@ def main():
     aliases = Aliases(json.loads(args.catalog.read_text(encoding='utf-8-sig'))['items'])
     riven_catalog = CaptureCatalog.from_files(args.riven_catalog) if args.riven_catalog else None
     last_riven = None
-    last_console = -100
     selection_session = RelicSelectionSession()
     from rapidocr_onnxruntime import RapidOCR
-    import numpy as np
     engine = RapidOCR(intra_op_num_threads=2, inter_op_num_threads=1)
     warm_reward_ocr(engine)
-    tail, signals, confirm = Tail(args.log,args.replay_log), Signals(), Confirmation()
-    last_status, due, next_scan, last_reward = None, None, 0, -100
-    reward_until, reward_misses = 0, 0
-    reward_session = None
-    reward_seen = False
+    tail, signals, confirm = Tail(args.log, args.replay_log), Signals(), Confirmation()
+    scheduler = OcrScheduler(now=time.monotonic())
+    last_status = None
+
     def status(code):
         nonlocal last_status
         if code != last_status:
-            emit('status',code=code)
+            emit('status', code=code)
             last_status = code
+
+    def emit_riven_events(capture, lines, image_size, mode_hint):
+        nonlocal last_riven
+        if riven_catalog is None:
+            return False
+        events = capture_events(lines, *image_size, riven_catalog, mode_hint=mode_hint, synthetic=bool(args.once_image))
+        if not events:
+            last_riven = None
+            return False
+        for event in events:
+            semantic = [
+                {key: card.get(key) for key in ('weaponId', 'rivenName', 'masteryLevel', 'rank', 'rerolls')}
+                | {'attributes': [(a.get('slug'), a.get('signedValue'), a.get('unit')) for a in card.get('attributes', [])]}
+                for card in event.get('cards', [])
+            ]
+            signature = json.dumps([event.get('mode'), semantic], sort_keys=True, ensure_ascii=True)
+            if signature != last_riven:
+                last_riven = signature
+                fields = {key: value for key, value in event.items() if key not in ('type', 'schemaVersion')}
+                capture.emit('riven-capture', capturedAt=timestamp(), **fields)
+        return True
+
     while parent_alive(args.parent_pid):
+        now = time.monotonic()
         for line in tail.poll():
-            if reward_screen_closed(line):
-                due=None
-                reward_until=0
-                reward_session=None
-                reward_seen=False
+            if scheduler.on_log_line(line, now, signals) == 'relic-rewards-ended':
                 with CaptureRecord() as capture:
-                    capture.emit('relic-rewards-ended',capturedAt=timestamp(),evidence='game-log')
-            if 'UIConsoleTrigger::Open()' in line:
-                last_console=time.monotonic()
-            if 'ThemedProjectionManager.lua: LoadingCompleteEnd' in line and time.monotonic()-last_console>1:
-                next_scan=time.monotonic()+.75
-            if 'ThemedDetailedPurchaseDialog.lua: PopulateInfo->/Lotus/StoreItems/Upgrades/Mods/Randomized/' in line:
-                next_scan = time.monotonic()+.45
-            if signals.accept(line) and time.monotonic()-last_reward > 2:
-                last_reward = time.monotonic()
-                due = last_reward+.65
-                reward_session=f'{os.getpid()}-{time.monotonic_ns()}'
-                reward_until = last_reward+18
-                reward_misses = 0
-                reward_seen = False
-        if not args.inventory_ocr and due is None:
+                    capture.emit('relic-rewards-ended', capturedAt=timestamp(), evidence='game-log')
+        if not args.inventory_ocr and scheduler.reward_due is None:
             status('watching' if args.log.exists() else 'waiting-log')
-        reward = due is not None and time.monotonic() >= due
-        if args.once_image or reward or time.monotonic() >= next_scan:
-            reward_scan = bool(reward or args.once_image or time.monotonic()<reward_until)
-            next_scan = time.monotonic()+(.5 if time.monotonic()<reward_until else 1)
-            if reward:
-                due = None
+        selection_active = selection_session.session_id is not None
+        action = 'once' if args.once_image else scheduler.next_action(now, selection_active=selection_active, inventory_ocr=args.inventory_ocr)
+        if action is not None:
+            if action != 'once':
+                scheduler.mark_ran(action, now, selection_active=selection_active)
             with CaptureRecord() as capture:
                 try:
                     if args.once_image:
@@ -472,59 +741,68 @@ def main():
                     time.sleep(.2)
                     continue
                 try:
-                    settings=reward_scale_settings(args.menu_scale_config)
-                    lines=reward_ocr(engine,image,settings)
-                    title_visible=reward_screen_visible(lines,image.height)
-                    if not reward_scan and not title_visible:
-                        result,_ = engine(np.asarray(image.convert('RGB'))[:,:,::-1].copy())
-                        lines = lines_from_ocr(result)
-                    if reward_screen_visible(lines, image.height) and not signals.requiem:
-                        reward_scan = True
-                        if reward_session is None:
-                            reward_session=f'{os.getpid()}-{time.monotonic_ns()}'
-                            reward_until=time.monotonic()+18
-                            reward_seen=False
-                            reward_misses=0
-                    # Observe the explicit heading continuously. A log event can
-                    # be missed on startup and the player may stay here >30s.
-                    selection = selection_session.observe(relic_selection_era(lines,*image.size),time.monotonic())
-                    if selection:
-                        kind, fields = selection
-                        capture.emit(kind,capturedAt=timestamp(),evidence='synthetic-ocr' if args.once_image else 'ocr',**fields)
-                    if riven_catalog is not None:
-                        events = capture_events(lines, *image.size, riven_catalog, synthetic=bool(args.once_image))
-                        if not events:
-                            last_riven = None
-                        for event in events:
-                            semantic = [{key:card.get(key) for key in ('weaponId','rivenName','masteryLevel','rank','rerolls')} | {'attributes':[(a.get('slug'),a.get('signedValue'),a.get('unit')) for a in card.get('attributes',[])]} for card in event.get('cards',[])]
-                            signature = json.dumps([event.get('mode'), semantic], sort_keys=True, ensure_ascii=True)
-                            if signature != last_riven:
-                                last_riven = signature
-                                fields = {key:value for key,value in event.items() if key not in ('type','schemaVersion')}
-                                capture.emit('riven-capture', capturedAt=timestamp(), **fields)
-                    for candidate in candidates(' '.join(line['text'] for line in lines)):
-                        capture.emit('trade-candidate', capturedAt=timestamp(), candidate=candidate)
-                    status('watching' if args.log.exists() else 'waiting-log')
-                    if reward_scan:
+                    settings = reward_scale_settings(args.menu_scale_config)
+                    if action == 'reward':
+                        if is_dark_frame(image):
+                            scheduler.record_reward_result(False, time.monotonic(), dark=True)
+                            status('watching' if args.log.exists() else 'waiting-log')
+                            continue
+                        lines = reward_ocr(engine, image, settings)
                         cards = reward_cards(lines, aliases, *image.size, menu_scale=settings)
-                        if cards and relic_selection_era(lines,*image.size) is None:
-                            reward_misses=0
-                            reward_seen=True
-                            reward_until=max(reward_until,time.monotonic()+3)
-                            capture.emit('relic', rewardSession=reward_session,capturedAt=timestamp(),status='matched' if all(c.get('itemId') for c in cards) else 'partial',cards=cards)
-                        else:
-                            reward_misses+=1
-                            # Loading/animation frames before the first match
-                            # must not cancel the original 18-second retry window.
-                            if reward_seen and reward_misses>=3:
-                                capture.emit('relic-rewards-ended',capturedAt=timestamp(),evidence='ocr')
-                                reward_until=0
-                                reward_session=None
-                                reward_seen=False
-                    if args.inventory_ocr and not reward and not args.once_image:
-                        observations = inventory_observations(lines,aliases,*image.size)
+                        matched = bool(cards and relic_selection_era(lines, *image.size) is None)
+                        if matched:
+                            capture.emit('relic', rewardSession=scheduler.reward_session, capturedAt=timestamp(), status='matched' if all(c.get('itemId') for c in cards) else 'partial', cards=cards)
+                        if scheduler.record_reward_result(matched, time.monotonic(), dark=False):
+                            capture.emit('relic-rewards-ended', capturedAt=timestamp(), evidence='ocr')
+                    elif action == 'selection':
+                        lines = selection_title_ocr(engine, image)
+                        if reward_screen_visible(lines, image.height) and not signals.requiem:
+                            if scheduler.reward_session is None:
+                                scheduler.open_reward(time.monotonic(), immediate=True)
+                            if not is_dark_frame(image):
+                                reward_lines = reward_ocr(engine, image, settings)
+                                cards = reward_cards(reward_lines, aliases, *image.size, menu_scale=settings)
+                                matched = bool(cards and relic_selection_era(reward_lines, *image.size) is None)
+                                if matched:
+                                    capture.emit('relic', rewardSession=scheduler.reward_session, capturedAt=timestamp(), status='matched' if all(c.get('itemId') for c in cards) else 'partial', cards=cards)
+                                if scheduler.record_reward_result(matched, time.monotonic(), dark=False):
+                                    capture.emit('relic-rewards-ended', capturedAt=timestamp(), evidence='ocr')
+                        selection = selection_session.observe(relic_selection_era(lines, *image.size), time.monotonic())
+                        if selection_session.session_id is not None:
+                            scheduler.selection_next = min(scheduler.selection_next, time.monotonic() + scheduler.SELECTION_ACTIVE_INTERVAL)
+                        if selection:
+                            kind, fields = selection
+                            capture.emit(kind, capturedAt=timestamp(), evidence='ocr', **fields)
+                    elif action == 'riven':
+                        lines = full_ocr(engine, image)
+                        found = emit_riven_events(capture, lines, image.size, scheduler.riven_mode)
+                        scheduler.record_riven_result(found, time.monotonic())
+                        for candidate in candidates(' '.join(line['text'] for line in lines)):
+                            capture.emit('trade-candidate', capturedAt=timestamp(), candidate=candidate)
+                    elif action == 'inventory':
+                        lines = full_ocr(engine, image)
+                        observations = inventory_observations(lines, aliases, *image.size)
                         if confirm.accept(observations):
-                            capture.emit('inventory',capturedAt=timestamp(),source='screen-ocr',observations=observations)
+                            capture.emit('inventory', capturedAt=timestamp(), source='screen-ocr', observations=observations)
+                        for candidate in candidates(' '.join(line['text'] for line in lines)):
+                            capture.emit('trade-candidate', capturedAt=timestamp(), candidate=candidate)
+                    elif action == 'once':
+                        lines = reward_ocr(engine, image, settings)
+                        title_visible = reward_screen_visible(lines, image.height)
+                        cards = reward_cards(lines, aliases, *image.size, menu_scale=settings)
+                        if not title_visible and not cards:
+                            lines = full_ocr(engine, image)
+                            cards = reward_cards(lines, aliases, *image.size, menu_scale=settings)
+                        selection = selection_session.observe(relic_selection_era(lines, *image.size), time.monotonic())
+                        if selection:
+                            kind, fields = selection
+                            capture.emit(kind, capturedAt=timestamp(), evidence='synthetic-ocr', **fields)
+                        emit_riven_events(capture, lines, image.size, None)
+                        for candidate in candidates(' '.join(line['text'] for line in lines)):
+                            capture.emit('trade-candidate', capturedAt=timestamp(), candidate=candidate)
+                        if cards and relic_selection_era(lines, *image.size) is None:
+                            capture.emit('relic', rewardSession=f'{os.getpid()}-{time.monotonic_ns()}', capturedAt=timestamp(), status='matched' if all(c.get('itemId') for c in cards) else 'partial', cards=cards)
+                    status('watching' if args.log.exists() else 'waiting-log')
                 except Exception:
                     confirm.previous = []
                     status('ocr-error')

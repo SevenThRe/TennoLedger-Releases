@@ -24,6 +24,33 @@ _METADATA = {
     'rerolls': [r'(?:Re[- ]?rolls?|Rolls|洗练次数|洗炼次数|重构次数|重洗次数)\s*[:：]?\s*(\d{1,7})'],
 }
 _BOUNDS = {'masteryLevel': 100, 'rank': 8, 'rerolls': 1000000}
+_UI_JUNK_SUFFIXES = {
+    'keep', 'accept', 'cycle', 'reroll', 'rank', 'level', 'equipped', 'owned', 'mod', 'riven',
+    '保留', '接受', '保留旧属性', '接受新属性', '保留舊屬性', '接受新屬性',
+    '洗练', '洗炼', '重洗', '重构', '已装备', '已擁有', '已拥有', '段位', '等级', '等級', '裂罅', '紫卡',
+}
+_STAT_SUFFIX_NOTE = re.compile(
+    r'\s*[(（]\s*(?:'
+    r'[x×]\s*2\s+for\s+(?:heavy\s+attacks|bows)'
+    r'|(?:重[击擊](?:[时時])?|[对對]?弓(?:箭|[类類]武器)?(?:[时時])?)[为為]\s*2\s*倍'
+    r')\s*[)）]\s*$',
+    re.I,
+)
+
+
+def _valid_suffix(text, allow_spaces=True):
+    s = unicodedata.normalize('NFKC', text).strip()
+    if not s or len(s) > 80:
+        return False
+    min_len = 3 if s.isascii() else 2
+    if len(s) < min_len:
+        return False
+    if not s[0].isalpha() or not s[-1].isalpha():
+        return False
+    allowed_sep = {'-', ' '} if allow_spaces else {'-'}
+    if not all(c.isalpha() or c in allowed_sep for c in s):
+        return False
+    return normalized(s) not in _UI_JUNK_SUFFIXES
 
 
 def normalized(text):
@@ -172,7 +199,7 @@ def _title(line, catalog):
             if end < len(text) and text[end].isalnum() and text[end - 1].isascii():
                 continue
             suffix = text[end:].strip(' :-–—')
-            if suffix and not re.fullmatch(r'[A-Za-z][A-Za-z -]{2,79}', suffix):
+            if suffix and not _valid_suffix(suffix, allow_spaces=True):
                 continue
             hits.append((len(alias), ids, suffix))
     if not hits:
@@ -195,7 +222,7 @@ def _attribute(line, catalog):
     value = float(digits.replace(',', '.'))
     if not math.isfinite(value) or value > 100000:
         return dict(error='invalid-stat-value')
-    label = re.sub(r'\s*\(x2\s+for\s+heavy\s+attacks\)\s*$', '', label, flags=re.I)
+    label = _STAT_SUFFIX_NOTE.sub('', label)
     ids = catalog.attribute_aliases.get(normalized(label), set())
     if len(ids) != 1:
         return dict(error='unknown-stat' if not ids else 'ambiguous-stat')
@@ -253,7 +280,7 @@ def _card(anchor, title, rows, anchors, catalog, width, height):
                         used += line.blocks
                     else:
                         warnings.append('invalid-' + key)
-        if suffix is None and line.y <= anchor.y + anchor.h * 3 and abs(line.cx - anchor.cx) < width * .08 and re.fullmatch(r'[A-Za-z][A-Za-z-]{3,79}', line.text):
+        if suffix is None and line.y <= anchor.y + anchor.h * 3 and abs(line.cx - anchor.cx) < width * .08 and _valid_suffix(line.text, allow_spaces=False):
             suffix = line.text
             used += line.blocks
     unique = {}

@@ -45,7 +45,7 @@ impl Runtime {
   }
   false
  }
- fn finish_game_exit(&mut self) {
+ fn finish_game_exit(&mut self) -> bool {
   let was_live = self.live_scope.is_some() || !self.captures.is_empty() || self.game_exiting;
   self.game_exiting = false;
   self.last_live_read = None;
@@ -54,15 +54,23 @@ impl Runtime {
   if was_live {
    self.scope_epoch += 1;
   }
-  self.status.scan_code = "game-not-running".into();
-  self.status.account_code = if self.status.inventory_source.as_deref() == Some("alecaframe-cache") {
+  let next_scan_code = "game-not-running";
+  let next_account_code = if self.status.inventory_source.as_deref() == Some("alecaframe-cache") {
    "cached"
   } else if self.status.inventory_source.is_some() {
    "saved"
   } else {
    "game-not-running"
+  };
+  let changed =
+   self.status.scan_code != next_scan_code || self.status.account_code != next_account_code;
+  if self.status.scan_code != next_scan_code {
+   self.status.scan_code = next_scan_code.into();
   }
-  .into();
+  if self.status.account_code != next_account_code {
+   self.status.account_code = next_account_code.into();
+  }
+  changed
  }
  fn invalidate_if_epoch(&mut self, expected_epoch: u64) -> bool {
   if !self.status.enabled || self.scope_epoch != expected_epoch {
@@ -141,6 +149,27 @@ fn retain_known_player_name(old:Option<&collection::Snapshot>,snapshot:&mut coll
     let Some(name)=old.player_profile.as_ref().and_then(|profile|profile.name.as_ref()).filter(|name|!name.trim().is_empty()) else{return;};
     let profile=snapshot.player_profile.get_or_insert_with(Default::default);
     if profile.name.as_ref().is_none_or(|value|value.trim().is_empty()){profile.name=Some(name.clone());}
+}
+
+fn clean_relic_cards(cards: &[serde_json::Value], catalog: &collection::Catalog) -> Vec<serde_json::Value> {
+    cards
+        .iter()
+        .map(|c| {
+            let id = c["itemId"]
+                .as_str()
+                .filter(|id| catalog.items.iter().any(|i| i.id == *id));
+            let text: String = c["text"].as_str().unwrap_or("").chars().take(160).collect();
+            let mut card = serde_json::json!({
+                "itemId": id,
+                "text": text,
+                "matchStatus": if id.is_some() { "matched" } else { "unresolved" }
+            });
+            if let Some(qty) = c["quantity"].as_u64().filter(|&q| (1..=99).contains(&q)) {
+                card["quantity"] = serde_json::json!(qty);
+            }
+            card
+        })
+        .collect()
 }
 
 // Screen observations are absolute counts, never deltas or a complete inventory.
@@ -273,8 +302,10 @@ impl Collector {
                     if r.begin_game_exit() {
                         let _=app.emit("collector-updated",&r.status);continue;
                     }
-                    r.finish_game_exit();
-                    let _=app.emit("collector-updated",&r.status);continue;
+                    if r.finish_game_exit() {
+                        let _=app.emit("collector-updated",&r.status);
+                    }
+                    continue;
                 }
                 this.0.lock().unwrap_or_else(|e|e.into_inner()).game_exiting=false;
                 if std::time::Instant::now()<due {continue;}
@@ -488,11 +519,7 @@ impl Collector {
                         let Some(binding)=v["captureId"].as_str().and_then(|id|active.as_deref().and_then(|scope|r.capture_result(id,scope))) else{continue;};
                         // Persist only catalogue IDs, recognised labels and scalar confidence.
                         if let Some(cards)=v["cards"].as_array().filter(|a|a.len()<=4) {
-                            let clean:Vec<_>=cards.iter().map(|c|{
-                                let id=c["itemId"].as_str().filter(|id|catalog.items.iter().any(|i|i.id==*id));
-                                let text:String=c["text"].as_str().unwrap_or("").chars().take(160).collect();
-                                serde_json::json!({"itemId":id,"text":text,"matchStatus":if id.is_some(){"matched"}else{"unresolved"}})
-                            }).collect();
+                            let clean=clean_relic_cards(cards,&catalog);
                             r.status.last_relic=Some(serde_json::json!({"capturedAt":v["capturedAt"].as_str(),"captureId":v["captureId"].as_str(),"captureStartedAt":binding.started_at,"accountScope":binding.scope,"cards":clean,"rewardSession":v["rewardSession"].as_str()}));r.status.code="relic-detected".into();
                             if let (Some(overlays),Some(payload))=(handle.try_state::<Arc<crate::overlays::Service>>(),r.status.last_relic.clone()){let _=overlays.show(&handle,"relic-rewards",payload,false);}
                         }
@@ -657,14 +684,54 @@ pub fn collector_request_refresh(state:tauri::State<Collector>)->bool {
         {
             let mut r = collector.0.lock().unwrap();
             assert!(!r.begin_game_exit());
-            r.finish_game_exit();
+            assert!(r.finish_game_exit());
             assert!(!r.game_exiting);
             assert_eq!(r.scope_epoch, 3);
             assert!(r.live_scope.is_none());
-            // Subsequent finish_game_exit while closed does not spin scope_epoch.
-            r.finish_game_exit();
+            // Subsequent finish_game_exit while closed does not spin scope_epoch or report a change.
+            assert!(!r.finish_game_exit());
             assert_eq!(r.scope_epoch, 3);
         }
+    }
+
+    #[test]
+    fn finish_game_exit_reports_changed_only_on_status_transition() {
+        let collector = Collector::default();
+        let mut r = collector.0.lock().unwrap();
+        // First closed tick transitions waiting-data -> game-not-running.
+        assert!(r.finish_game_exit());
+        assert_eq!(r.status.scan_code, "game-not-running");
+        assert_eq!(r.status.account_code, "game-not-running");
+        // Repeated idle ticks while Warframe is closed produce no status diff (no IPC spam).
+        assert!(!r.finish_game_exit());
+        assert!(!r.finish_game_exit());
+
+        // Cached/saved inventory source updates account_code once, then stays quiet.
+        r.status.inventory_source = Some("alecaframe-cache".into());
+        assert!(r.finish_game_exit());
+        assert_eq!(r.status.account_code, "cached");
+        assert!(!r.finish_game_exit());
+    }
+
+    #[test]
+    fn clean_relic_cards_preserves_valid_quantity_and_filters_unknown_ids() {
+        let c = catalog();
+        let raw = vec![
+            serde_json::json!({"itemId": "a", "text": "2x Forma Blueprint", "quantity": 2}),
+            serde_json::json!({"itemId": "a", "text": "Forma Blueprint"}),
+            serde_json::json!({"itemId": "unknown", "text": "2x Unknown Prime", "quantity": 2}),
+            serde_json::json!({"itemId": "a", "text": "Bad qty", "quantity": 0}),
+        ];
+        let cleaned = clean_relic_cards(&raw, &c);
+        assert_eq!(cleaned[0]["itemId"], "a");
+        assert_eq!(cleaned[0]["matchStatus"], "matched");
+        assert_eq!(cleaned[0]["quantity"], 2);
+        assert_eq!(cleaned[1]["matchStatus"], "matched");
+        assert!(cleaned[1].get("quantity").is_none());
+        assert!(cleaned[2]["itemId"].is_null());
+        assert_eq!(cleaned[2]["matchStatus"], "unresolved");
+        assert_eq!(cleaned[2]["quantity"], 2);
+        assert!(cleaned[3].get("quantity").is_none());
     }
 
 }

@@ -1,5 +1,5 @@
 import unittest
-from relic import match_item, normalize
+from relic import fuzzy_match_aliases, match_item, normalize, parse_quantity_prefix
 
 class MatchingTests(unittest.TestCase):
     def test_multilingual_stable_id(self):
@@ -13,6 +13,28 @@ class MatchingTests(unittest.TestCase):
         self.assertIsNone(match_item('unrelated', catalog)['itemId'])
     def test_unicode(self):
         self.assertEqual(normalize('ＰＲＩＭＥ 蓝图'), 'prime蓝图')
+    def test_quantity_prefix_and_match_item_preserves_quantity(self):
+        self.assertEqual(parse_quantity_prefix('2x Forma Blueprint'), (2, 'Forma Blueprint'))
+        self.assertEqual(parse_quantity_prefix('2 x Forma 蓝图'), (2, 'Forma 蓝图'))
+        self.assertEqual(parse_quantity_prefix('2 × Forma Blueprint'), (2, 'Forma Blueprint'))
+        self.assertEqual(parse_quantity_prefix('Forma Blueprint'), (1, 'Forma Blueprint'))
+        catalog = [{'id': 'forma', 'names': {'en': ['Forma Blueprint'], 'zh-CN': ['Forma 蓝图']}}]
+        matched = match_item('2x Forma Blueprint', catalog)
+        self.assertEqual(matched['itemId'], 'forma')
+        self.assertEqual(matched['quantity'], 2)
+    def test_fuzzy_match_aliases_handles_typos_and_ambiguity_margin(self):
+        alias_map = {
+            'fangprimeblueprint': {'fang_bp'},
+            'fangprimeblade': {'fang_blade'},
+            'fangprimehandle': {'fang_handle'},
+        }
+        hit = fuzzy_match_aliases('Fanq Prime Blueprlnt', alias_map)
+        self.assertIsNotNone(hit)
+        self.assertEqual(hit[0], 'fang_bp')
+        self.assertGreaterEqual(hit[1], 0.86)
+        self.assertIsNone(fuzzy_match_aliases('Completely Unknown Item', alias_map))
+        ambiguous = {'sameprimeblueprint': {'a', 'b'}}
+        self.assertIsNone(fuzzy_match_aliases('Same Prime Blueprlnt', ambiguous))
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,17 +1,18 @@
 import type {BountyPreferences,BountySyndicate} from './bountyModel.ts';
 import {defaultBountyPreferences} from './bountyModel.ts';
+import type {FissureMode} from './fissureModes.ts';
 export type {BountyPreferences,BountySyndicate};
 export type WorldEvent={id:string;kind:string;nodeId:string;node:string;planet:string;missionType:string;faction:string;tier?:string|null;steelPath:boolean;voidStorm?:boolean;activation:string;expiry:string;rewards:string[];rating?:string|null;predicted:boolean};
 export type Cycle={id:string;name:string;state:string;nextState:string;expiry:string};
 export type FissureRule={id:string;type:string;mode:string;location:string;steelPath:string};
-export type RewardPreferences={enabled:boolean;catalyst:boolean;reactor:boolean;exilus:boolean;weaponParts:string[]};
+export type RewardPreferences={enabled:boolean;catalyst:boolean;reactor:boolean;exilus:boolean;anyWeaponPart?:boolean;weaponParts:string[]};
 export type DeliverySettings={windowsEnabled:boolean;soundEnabled:boolean;onlyBackgroundGame:boolean;webhookEnabled:boolean;webhookConfigured:boolean;messageTemplate:string;conversationEnabled?:boolean;conversationTemplate?:string;wfmMessageTemplate?:string;webhookUrl?:string;clearWebhook?:boolean};
 export type WorldReward={id:string;name:string;quantity:number;category:'catalyst'|'reactor'|'exilus'|'weapon'|'other'};
 export type RewardMission={id:string;kind:'invasion'|'alert'|'event';nodeId:string;node:string;planet:string;missionType:string;activation:string;expiry:string|null;side:'attacker'|'defender'|null;faction:string;progressPercent:number|null;requiredCompletions:number|null;eventTarget:number|null;rewards:WorldReward[]};
-export const defaultRewardPreferences=():RewardPreferences=>({enabled:false,catalyst:true,reactor:true,exilus:true,weaponParts:[]});
+export const defaultRewardPreferences=():RewardPreferences=>({enabled:false,catalyst:true,reactor:true,exilus:true,anyWeaponPart:false,weaponParts:[]});
 export const defaultDelivery=():DeliverySettings=>({windowsEnabled:true,soundEnabled:true,onlyBackgroundGame:true,webhookEnabled:false,webhookConfigured:false,messageTemplate:'{body}',conversationEnabled:true,conversationTemplate:'收到来自 <PLAYER_NAME> 的新游戏会话',wfmMessageTemplate:'新 Warframe.market 消息：<WFM_MESSAGE>'});
 export const activeReward=(row:RewardMission,now=Date.now())=>Date.parse(row.activation)<=now&&(!row.expiry||Date.parse(row.expiry)>now);
-export function matchesReward(reward:WorldReward,p:RewardPreferences){return reward.category==='weapon'?p.weaponParts.includes(reward.id):reward.category==='catalyst'?p.catalyst:reward.category==='reactor'?p.reactor:reward.category==='exilus'?p.exilus:false;}
+export function matchesReward(reward:WorldReward,p:RewardPreferences){return reward.category==='weapon'?(Boolean(p.anyWeaponPart)||p.weaponParts.includes(reward.id)):reward.category==='catalyst'?p.catalyst:reward.category==='reactor'?p.reactor:reward.category==='exilus'?p.exilus:false;}
 export function rewardOwned(counts:Record<string,number>|undefined,complete:boolean|undefined,id:string):number|null{return counts&&Object.hasOwn(counts,id)?counts[id]:complete?0:null;}
 export function rewardDisplayName(reward:Pick<WorldReward,'id'|'name'|'category'>,item:{name:string;zh?:string;category?:string}|undefined,parents:readonly {name:string;zh?:string}[],en=false){
  if(reward.id==='@credits')return en?'Credits':'现金';
@@ -49,7 +50,70 @@ export function matchesFissure(event:WorldEvent,rule:FissureRule){return (rule.t
 export const highValue=(event:WorldEvent)=>event.rating==='S'||event.rating==='A';
 export const toggleValue=(values:string[],value:string)=>values.includes(value)?values.filter(x=>x!==value):[...values,value];
 export const missionZh:Record<string,string>={Extermination:'歼灭',Capture:'捕获',Defense:'防御','Mirror Defense':'镜像防御','Mobile Defense':'移动防御',Survival:'生存',Excavation:'挖掘',Interception:'拦截',Spy:'间谍',Rescue:'救援',Sabotage:'破坏',Assassination:'刺杀',Disruption:'中断',Alchemy:'炼金',Skirmish:'前哨战',Volatile:'易变',Orphix:'奥影',Assault:'强袭',Hijack:'劫持',Hive:'清巢','Infested Salvage':'清巢回收',Defection:'叛逃','Void Flood':'虚空洪流','Void Cascade':'虚空覆涌','Void Armageddon':'虚空大决战',Unknown:'未知任务'};
-export const stateZh:Record<string,string>={day:'昼',night:'夜',warm:'暖',cold:'冷',fass:'Fass',vome:'Vome',fear:'恐惧',joy:'喜悦',anger:'愤怒',envy:'嫉妒',sorrow:'悲伤'};
+export const stateZh:Record<string,string>={day:'昼',night:'夜',warm:'暖',cold:'冷',fass:'Fass',vome:'Vome',corpus:'Corpus',grineer:'Grineer',fear:'恐惧',joy:'喜悦',anger:'愤怒',envy:'嫉妒',sorrow:'悲伤'};
+
+export const DEFAULT_NOTICE_DISPLAY_MS=6500;
+export type NoticeTimerState={id:string|null;remainingMs:number;startedAt:number|null;paused:boolean};
+export function createNoticeTimer(noticeId:string|null,durationMs=DEFAULT_NOTICE_DISPLAY_MS):NoticeTimerState{
+ return {id:noticeId,remainingMs:noticeId?Math.max(0,durationMs):0,startedAt:null,paused:false};
+}
+export function syncNoticeTimerHead(timer:NoticeTimerState,headId:string|null,durationMs=DEFAULT_NOTICE_DISPLAY_MS):NoticeTimerState{
+ if(headId===timer.id)return timer;
+ return createNoticeTimer(headId,durationMs);
+}
+export function startNoticeTimer(timer:NoticeTimerState,now:number):NoticeTimerState{
+ if(!timer.id||timer.paused||timer.startedAt!==null)return timer;
+ return {...timer,startedAt:now};
+}
+export function pauseNoticeTimer(timer:NoticeTimerState,now:number):NoticeTimerState{
+ if(!timer.id)return timer;
+ const elapsed=timer.startedAt!==null?Math.max(0,now-timer.startedAt):0;
+ return {...timer,remainingMs:Math.max(0,timer.remainingMs-elapsed),startedAt:null,paused:true};
+}
+export function resumeNoticeTimer(timer:NoticeTimerState,now:number):NoticeTimerState{
+ if(!timer.id)return timer;
+ if(!timer.paused&&timer.startedAt!==null)return timer;
+ return {...timer,paused:false,startedAt:now};
+}
+export function dismissHeadNotice(queue:readonly WorldNotice[]):WorldNotice[]{return queue.length<=1?[]:queue.slice(1);}
+export function dismissNoticeById(queue:readonly WorldNotice[],id:string):WorldNotice[]{return queue.filter(n=>n.id!==id);}
+export function dismissAllNotices():WorldNotice[]{return [];}
+
+export const fissureTiers=['lith','meso','neo','axi','requiem','omnia'] as const;
+export type FissureTierFilter='all'|typeof fissureTiers[number];
+const fissureTierZh:Record<string,string>={lith:'古纪',meso:'前纪',neo:'中纪',axi:'后纪',requiem:'安魂',omnia:'全能'};
+const fissureTierEn:Record<string,string>={lith:'Lith',meso:'Meso',neo:'Neo',axi:'Axi',requiem:'Requiem',omnia:'Omnia'};
+export function fissureTierLabel(tier:string,en=false):string{
+ const key=tier.toLowerCase();
+ if(key==='all')return en?'All relics':'所有遗物';
+ return (en?fissureTierEn[key]:fissureTierZh[key])??tier;
+}
+export const FISSURE_MODE_STORAGE_KEY='tennoledger.worldFissureMode';
+export const FISSURE_TIER_STORAGE_KEY='tennoledger.worldFissureTier';
+const validFissureModes=new Set<string>(['all','normal','hard','storm','any']);
+const validFissureTiers=new Set<string>(['all',...fissureTiers]);
+export function loadFissureMode(storage:Pick<Storage,'getItem'>|null|undefined=typeof localStorage!=='undefined'?localStorage:null):FissureMode{
+ try{
+  const saved=storage?.getItem(FISSURE_MODE_STORAGE_KEY)??storage?.getItem('worldFissureMode');
+  if(saved&&validFissureModes.has(saved))return saved as FissureMode;
+ }catch{}
+ return 'all';
+}
+export function saveFissureMode(mode:FissureMode,storage:Pick<Storage,'setItem'>|null|undefined=typeof localStorage!=='undefined'?localStorage:null):void{
+ try{storage?.setItem(FISSURE_MODE_STORAGE_KEY,mode);}catch{}
+}
+export function loadFissureTier(storage:Pick<Storage,'getItem'>|null|undefined=typeof localStorage!=='undefined'?localStorage:null):FissureTierFilter{
+ try{
+  const saved=storage?.getItem(FISSURE_TIER_STORAGE_KEY)?.toLowerCase();
+  if(saved&&validFissureTiers.has(saved))return saved as FissureTierFilter;
+ }catch{}
+ return 'all';
+}
+export function saveFissureTier(tier:string,storage:Pick<Storage,'setItem'>|null|undefined=typeof localStorage!=='undefined'?localStorage:null):void{
+ const normalized=tier.toLowerCase();
+ if(!validFissureTiers.has(normalized))return;
+ try{storage?.setItem(FISSURE_TIER_STORAGE_KEY,normalized);}catch{}
+}
 
 export function enqueueNotice(queue:WorldNotice[],notice:WorldNotice):WorldNotice[]{return queue.some(n=>n.id===notice.id)?queue:[...queue,notice];}
 
@@ -60,5 +124,5 @@ export function notificationStateHint(state?:string|null,en=false){
  if(state==='game-unavailable-suppressed')return en?'Waiting for Warframe to run in the background.':'等待游戏在后台运行，当前不发送提醒。';
  if(state==='in-app-only')return en?'In-app notification only; external channels are off.':'仅应用内提醒，外部渠道已关闭。';
  const suppressed=['busy','d3d-fullscreen','presentation','quiet-time','not-present','windows-store-app'].includes(state??'');
- return suppressed?(en?'Windows is busy or suppressing banners; the message remains in MyFrame.':'Windows 正忙或正在限制横幅，消息已保留在 MyFrame。'):'';
+ return suppressed?(en?'Windows is busy or suppressing banners; the message remains in TennoLedger.':'Windows 正忙或正在限制横幅，消息已保留在 TennoLedger。'):'';
 }

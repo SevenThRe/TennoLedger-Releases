@@ -4,8 +4,8 @@ use serde_json::Value;
 use std::collections::{BTreeMap,BTreeSet};
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(rename_all="camelCase",default)]
-pub struct Preferences{pub enabled:bool,pub catalyst:bool,pub reactor:bool,pub exilus:bool,pub weapon_parts:Vec<String>}
-impl Default for Preferences{fn default()->Self{Self{enabled:false,catalyst:true,reactor:true,exilus:true,weapon_parts:vec![]}}}
+pub struct Preferences{pub enabled:bool,pub catalyst:bool,pub reactor:bool,pub exilus:bool,#[serde(rename="anyWeaponPart",default)]pub any_weapon_part:bool,pub weapon_parts:Vec<String>}
+impl Default for Preferences{fn default()->Self{Self{enabled:false,catalyst:true,reactor:true,exilus:true,any_weapon_part:false,weapon_parts:vec![]}}}
 #[derive(Clone,Debug,Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
 pub struct Reward{pub id:String,pub name:String,pub quantity:u64,pub category:String}
@@ -17,7 +17,7 @@ pub fn category(id:&str)->&'static str{
  if !id.starts_with("/Lotus/Types/Items/MiscItems/")&&!id.starts_with("/Lotus/Types/Recipes/Components/"){return if id.starts_with("/Lotus/Types/Recipes/Weapons/"){"weapon"}else{"other"};}
  match tail{"OrokinCatalyst"=>"catalyst","OrokinReactor"=>"reactor","UtilityUnlocker"|"WeaponUtilityUnlocker"=>"exilus",_ if id.starts_with("/Lotus/Types/Recipes/Weapons/")=>"weapon",_=>"other"}
 }
-pub fn selected(reward:&Reward,p:&Preferences)->bool{p.enabled&&match reward.category.as_str(){"catalyst"=>p.catalyst,"reactor"=>p.reactor,"exilus"=>p.exilus,"weapon"=>p.weapon_parts.contains(&reward.id),_=>false}}
+pub fn selected(reward:&Reward,p:&Preferences)->bool{p.enabled&&match reward.category.as_str(){"catalyst"=>p.catalyst,"reactor"=>p.reactor,"exilus"=>p.exilus,"weapon"=>p.any_weapon_part||p.weapon_parts.contains(&reward.id),_=>false}}
 fn items(raw:&Value)->Vec<Reward>{
  let mut quantities=BTreeMap::new();
  for field in ["items","Items"]{for item in raw[field].as_array().into_iter().flatten(){if let Some(id)=item.as_str(){quantities.insert(id.replace("/Lotus/StoreItems/","/Lotus/"),1u64);}}}
@@ -67,5 +67,17 @@ pub fn parse(raw:&Value,now:i64)->Vec<RewardMission>{
  #[test]fn preferences_never_treat_similar_filename_as_a_special_reward(){assert_eq!(category("/Lotus/Unknown/OrokinCatalyst"),"other");let mut p=Preferences::default();let item=Reward{id:"/Lotus/Types/Recipes/Weapons/Part".into(),name:"Part".into(),quantity:1,category:"weapon".into()};assert!(!selected(&item,&p));p.enabled=true;p.weapon_parts.push(item.id.clone());assert!(selected(&item,&p));p.enabled=false;assert!(!selected(&item,&p));}
  #[test]fn retained_public_snapshot_keeps_invasion_sides_and_goal_rewards(){let raw:Value=serde_json::from_str(include_str!("../../tests/fixtures/world-api.json")).unwrap();let rows=parse(&raw,raw["Time"].as_i64().unwrap());assert!(rows.iter().any(|r|r.kind=="invasion"&&r.side.as_deref()==Some("attacker")));assert!(rows.iter().any(|r|r.kind=="invasion"&&r.side.as_deref()==Some("defender")));assert!(rows.iter().any(|r|r.kind=="event"));}
  #[test]fn infestation_starts_at_full_attacker_control_instead_of_half(){let mut invasion=invasion();invasion["Faction"]=json!("FC_INFESTATION");invasion["DefenderMissionInfo"]=json!({"faction":"FC_INFESTATION"});invasion["Count"]=json!(-50);let rows=parse(&json!({"Invasions":[invasion]}),1000);assert!(rows.iter().all(|r|r.progress_percent==Some(50.0)));}
-
+ #[test]fn any_weapon_part_defaults_false_for_legacy_json_and_matches_any_weapon_reward(){
+  let legacy:Preferences=serde_json::from_value(json!({"enabled":true,"catalyst":false,"reactor":false,"exilus":false,"weaponParts":[]})).unwrap();
+  assert!(!legacy.any_weapon_part);
+  let weapon=Reward{id:"/Lotus/Types/Recipes/Weapons/WeaponParts/DeraVandalBarrel".into(),name:"Barrel".into(),quantity:1,category:"weapon".into()};
+  let other=Reward{id:"@credits".into(),name:"现金".into(),quantity:25000,category:"other".into()};
+  assert!(!selected(&weapon,&legacy));
+  let mut enabled_any=legacy;
+  enabled_any.any_weapon_part=true;
+  assert!(selected(&weapon,&enabled_any));
+  assert!(!selected(&other,&enabled_any));
+  enabled_any.enabled=false;
+  assert!(!selected(&weapon,&enabled_any));
+ }
 }

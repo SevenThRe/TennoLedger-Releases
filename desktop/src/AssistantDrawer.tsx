@@ -35,6 +35,7 @@ import {
   type LiveCollectionWithUpgrades,
 } from './assistantRuntime';
 import { useEscapeHandler } from './escapeStack';
+import ThemeSelect from './ThemeSelect';
 import { useCollectionSnapshot } from './useCollectionSnapshot';
 import { useWorld } from './WorldProvider';
 import './assistantDrawer.css';
@@ -495,41 +496,37 @@ export default function AssistantDrawer({
           <div className="assistantSettings">
             <div className="assistantSettingsGrid">
               <div className="assistantField">
-                <label htmlFor="assistant-preset">{L('服务商预设', 'Provider preset')}</label>
-                <select
-                  id="assistant-preset"
+                <label>{L('服务商预设', 'Provider preset')}</label>
+                <ThemeSelect
+                  label={L('服务商预设', 'Provider preset')}
                   value={config.presetId}
-                  onChange={e => {
-                    const nextId = e.target.value as AssistantPresetId;
+                  onChange={value => {
+                    const nextId = value as AssistantPresetId;
                     setConfig(prev => applyPresetToConfig(prev, nextId));
                     setSettingsNotice(null);
                   }}
-                >
-                  {ASSISTANT_PROVIDER_PRESETS.map(preset => (
-                    <option key={preset.id} value={preset.id}>
-                      {en ? preset.nameEn : preset.nameZh}
-                    </option>
-                  ))}
-                </select>
+                  options={ASSISTANT_PROVIDER_PRESETS.map(preset => [
+                    preset.id,
+                    en ? preset.nameEn : preset.nameZh,
+                  ])}
+                />
               </div>
 
               <div className="assistantField">
-                <label htmlFor="assistant-protocol">{L('接口协议', 'Protocol')}</label>
-                <select
-                  id="assistant-protocol"
+                <label>{L('接口协议', 'Protocol')}</label>
+                <ThemeSelect
+                  label={L('接口协议', 'Protocol')}
                   value={config.protocol}
-                  onChange={e => {
-                    const protocol = e.target.value as AssistantProtocol;
+                  onChange={value => {
+                    const protocol = value as AssistantProtocol;
                     setConfig(prev => ({ ...prev, protocol }));
                     setSettingsNotice(null);
                   }}
-                >
-                  {ASSISTANT_PROTOCOLS.map(p => (
-                    <option key={p.id} value={p.id}>
-                      {en ? p.labelEn : p.labelZh}
-                    </option>
-                  ))}
-                </select>
+                  options={ASSISTANT_PROTOCOLS.map(p => [
+                    p.id,
+                    en ? p.labelEn : p.labelZh,
+                  ])}
+                />
               </div>
 
               <div className="assistantField full">

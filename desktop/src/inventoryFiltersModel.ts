@@ -32,3 +32,10 @@ export function inventoryCategoryFilters(filters:InventoryFilters,category:strin
 export function inventoryCategoryOrder(order:string,category:string){
  return (['name','platPrice','amount',...(category==='component'?['ducats','ducanator']:[]),...(category==='sets'?['complete']:[])]).includes(order)?order:'amount';
 }
+/** Resolve a mod's equipped state from snapshot telemetry without turning unread snapshots into false. */
+export function modEquippedState(itemId:string,modUsedBy:Record<string,string[]>|null|undefined,inventoryComplete:boolean):boolean|null{
+ if(modUsedBy==null)return null;
+ const users=modUsedBy[itemId];
+ if(Array.isArray(users)&&users.some(Boolean))return true;
+ return inventoryComplete?false:null;
+}

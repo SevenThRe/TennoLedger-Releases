@@ -4,20 +4,20 @@ import {inventoryMarketSlugs} from './inventoryMarketModel';
 import {endoPrices as itemPrices} from './endoPrices';
 import type {MarketRankingRow} from './marketRankingModel';
 import {saleAccountResponse} from './saleAccountResponse';
-import {createContext,useContext,useEffect,useMemo,useState} from 'react';
+import {createContext,useCallback,useContext,useEffect,useId,useMemo,useRef,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {native} from './api';
 import {useMarketSession} from './MarketAccount';
 import {saleAvailability} from './saleAvailability';
 import {buildListedBySlug,countOverlisted,resolveListedForItem,type SaleFilterMode} from './saleFilter';
 import ThemeSelect from './ThemeSelect';
+import InventorySaleTooltip,{SALE_TOOLTIP_CLOSE_GRACE_MS,type SaleSafetyData} from './InventorySaleTooltip';
 import type {DemandSnapshot} from './resourceDemand';
-import type {SaleRecipe,CraftReservation} from './saleCrafting';
-import type {ListingReservation} from './saleListings';
+import type {SaleRecipe} from './saleCrafting';
 import type {SaleMarketItem,SaleMarketOrder} from './saleOrderParts';
 import {subscribeMarketOrdersChanged} from './marketEvents';
 import './inventorySale.css';
-type Safety=CraftReservation&ListingReservation&{owned?:number};
+type Safety=SaleSafetyData;
 export const InventoryTradeContext=createContext<Readonly<Record<string,string>>>({});
 export const InventoryDucatContext=createContext<Readonly<Record<string,number>>>({});
 export const InventoryPriceMetadataContext=createContext<Readonly<Record<string,PriceMetadata>>>({});
@@ -63,7 +63,7 @@ export function useInventorySale({enabled,items,snapshot,en}:{enabled:boolean;it
  const safety=useMemo(()=>{
   if(!enabled)return new Map<string,Safety>();
   const rows=items.filter(i=>i.category==='component'&&!!data?.sources?.marketSlugs[i.id]).map(i=>({id:i.id,owned:snapshot?.counts[i.id]??0}));
-  return new Map(saleAvailability(rows,items,data?.recipes??null,data?.sources??null,snapshot,currentAccount?.market??null,currentAccount?.orders??null,onlyFavorites).map(r=>[r.id,r]));
+  return new Map(saleAvailability(rows,items,data?.recipes??null,data?.sources??null,snapshot,currentAccount?.market??null,currentAccount?.orders??null,onlyFavorites).map(r=>[r.id,{...r,onlyFavorites}]));
  },[enabled,items,snapshot,data,currentAccount,onlyFavorites]);
  const listedBySlug=useMemo(()=>enabled&&currentAccount?buildListedBySlug(currentAccount.market,currentAccount.orders):null,[enabled,currentAccount]);
  const listedForItem=useMemo(()=>(id:string,explicitSlug?:string):number|null=>resolveListedForItem(id,safety,listedBySlug,tradeSlugs,explicitSlug),[safety,listedBySlug,tradeSlugs]);
@@ -73,9 +73,70 @@ export function useInventorySale({enabled,items,snapshot,en}:{enabled:boolean;it
  return {safety,safeOnly,saleMode,setSaleMode,overlistedCount,listedBySlug,listedForItem,marketConnected:session.connected,controls,prices,priceMetadata,platform:pricePlatform,tradeSlugs,ducats:data?.ducats??{},priceState:publicPrices,canValue:!!snapshot?.complete&&(saleMode==='all'||account?.key===key)};
 }
 export function InventorySaleSummary({id,en}:{id:string;en:boolean}){
- const row=useContext(InventorySaleContext).get(id);if(!row)return null;
+ const row=useContext(InventorySaleContext).get(id);
+ const tooltipId=useId();
+ const anchorRef=useRef<HTMLDivElement>(null);
+ const closeTimerRef=useRef<ReturnType<typeof setTimeout>|null>(null);
+ const [open,setOpen]=useState(false);
+
+ const cancelClose=useCallback(()=>{
+  if(closeTimerRef.current!==null){
+   clearTimeout(closeTimerRef.current);
+   closeTimerRef.current=null;
+  }
+ },[]);
+
+ const openTooltip=useCallback(()=>{
+  cancelClose();
+  setOpen(true);
+ },[cancelClose]);
+
+ const scheduleClose=useCallback(()=>{
+  cancelClose();
+  closeTimerRef.current=setTimeout(()=>{
+   closeTimerRef.current=null;
+   setOpen(false);
+  },SALE_TOOLTIP_CLOSE_GRACE_MS);
+ },[cancelClose]);
+
+ const dismiss=useCallback(()=>{
+  cancelClose();
+  setOpen(false);
+ },[cancelClose]);
+
+ useEffect(()=>()=>{
+  if(closeTimerRef.current!==null)clearTimeout(closeTimerRef.current);
+ },[]);
+
+ if(!row)return null;
  const known=row.safeToSell!==null,listed=row.listedForSale!==null;
  const conflict=known&&listed?Math.max(0,row.listedForSale!-row.safeToSell!):0;
- const title=!known?(en?'Crafting requirements could not be verified':'制造需求尚未核实'):!listed?(en?'Sign in to warframe.market and sync orders':'请登录 warframe.market 并同步订单'):conflict?(en?'Reduce sell orders to protect crafting reserves':'请减少卖单数量，以保留制造所需部件'):(en?'Crafting reserves and existing sell orders have been subtracted':'已扣除制造预留与已有卖单');
- return <div className={'inventorySaleSafety'+(conflict?' conflict':'')} title={title}><div className={'inventoryListable'+(!conflict&&(row.safeToList??0)>0?' spare':'')}><strong>{conflict||(row.safeToList??'—')}</strong><span>{conflict?(en?'Over-listed':'超额挂单'):(en?'More to list':'可再挂单')}</span></div><dl><div><dt>{en?'Already listed':'已挂单'}</dt><dd>{row.listedForSale??'—'}</dd></div><div title={row.neededForItems.join(', ')}><dt>{known?(en?'Keep for crafting':'制造预留'):(en?'Crafting unknown':'制造需求未知')}</dt>{known&&<dd>{row.keepForCrafting}</dd>}</div></dl>{known&&!listed&&<small>{en?'Listings unverified':'卖单未核实'}</small>}</div>;
+ const fallbackLabel=!known
+  ?(en?'Crafting unknown':'制造需求未知')
+  :!listed
+   ?(en?'Listings unverified':'卖单未核实')
+   :conflict
+    ?(en?`Over-listed by ${conflict}`:`超额挂单 ${conflict}`)
+    :(en?`Safe to list: ${row.safeToList??'—'}`:`可再挂单 ${row.safeToList??'—'}`);
+ return <>
+  <div
+   ref={anchorRef}
+   className={'inventorySaleSafety'+(conflict?' conflict':'')}
+   tabIndex={0}
+   aria-label={fallbackLabel}
+   aria-describedby={open?tooltipId:undefined}
+   title={open?undefined:fallbackLabel}
+   onMouseEnter={openTooltip}
+   onMouseLeave={scheduleClose}
+   onFocus={openTooltip}
+   onBlur={event=>{
+    if(!anchorRef.current?.contains(event.relatedTarget as Node|null))scheduleClose();
+   }}
+  >
+   <div className={'inventoryListable'+(!conflict&&(row.safeToList??0)>0?' spare':'')}><strong>{conflict||(row.safeToList??'—')}</strong><span>{conflict?(en?'Over-listed':'超额挂单'):(en?'More to list':'可再挂单')}</span></div>
+   <dl><div><dt>{en?'Already listed':'已挂单'}</dt><dd>{row.listedForSale??'—'}</dd></div><div><dt>{known?(en?'Keep for crafting':'制造预留'):(en?'Crafting unknown':'制造需求未知')}</dt>{known&&<dd>{row.keepForCrafting}</dd>}</div></dl>
+   {known&&!listed&&<small>{en?'Listings unverified':'卖单未核实'}</small>}
+  </div>
+  {open&&<InventorySaleTooltip id={tooltipId} anchor={anchorRef.current} row={row} en={en} onKeepOpen={openTooltip} onScheduleClose={scheduleClose} onDismiss={dismiss}/>}
+ </>;
 }

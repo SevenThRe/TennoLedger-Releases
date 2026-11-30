@@ -283,6 +283,7 @@ test('InventorySale exposes 3-state controls, ThemeSelect, Favorites-only warnin
   './saleFilter':{buildListedBySlug,countOverlisted,resolveListedForItem},
   './marketEvents':{subscribeMarketOrdersChanged:()=>()=>{}},
   './ThemeSelect':{default:({label,value,options}:{label:string;value:string;options:readonly (readonly string[])[]})=>React.createElement('button',{'data-theme-select':'true','aria-label':label},options.find(o=>o[0]===value)?.[1]??value),__esModule:true},
+  './InventorySaleTooltip':{default:()=>null,SALE_TOOLTIP_CLOSE_GRACE_MS:160,__esModule:true},
  });
 
  let captured:any=null;

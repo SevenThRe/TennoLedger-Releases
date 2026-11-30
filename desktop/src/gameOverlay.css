@@ -8,3 +8,23 @@ html[data-overlay=true] .gameOverlay>header{display:flex;flex-direction:row;alig
 html[data-overlay=true] .gameOverlay.compactGameNotice{box-sizing:border-box;display:flex;align-items:center;gap:14px;height:100%;padding:16px 24px 16px 14px;overflow:hidden;border-radius:8px;background:#101622;border:1px solid #4a536d}.compactGameNotice>img{width:48px;height:48px;flex:none}.compactGameNotice>div{min-width:0;flex:1}.compactGameNotice strong{display:block;font-size:14px;color:#c9b4fb}.compactGameNotice p{margin:7px 0 0;font-size:13px;line-height:1.5;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.compactGameNotice .noticeClose{position:absolute;right:4px;top:3px;border:0;background:transparent;font-size:16px;padding:0 4px}
 
 html[data-overlay=true],html[data-overlay=true] body,html[data-overlay=true] #root{background:transparent}.compactGameNotice{animation:noticeEnter .18s ease-out}.compactGameNotice .noticeClose{opacity:.6}.compactGameNotice strong{font-size:13px;color:#e9e4fa}.compactGameNotice>img{width:38px;height:38px}.compactGameNotice p{color:#c3ccdf;font-size:12px}@keyframes noticeEnter{from{opacity:0;transform:translateX(12px)}to{opacity:1;transform:translateX(0)}}@media(prefers-reduced-motion:reduce){.compactGameNotice{animation:none}}
+
+/* Relic rewards parity: vaulted badge, favorite stars, component sufficiency, full set price. */
+.gameOverlay.relic-rewards .overlayRewards .overlayRewardPrices .overlayRewardVaulted{display:inline-flex;align-items:center;justify-content:center;padding:3px 6px;border-radius:10px;background:var(--color-bg-1,#101623);box-shadow:inset 0 0 0 1px var(--ui-line,rgba(255,255,255,.12))}
+.gameOverlay.relic-rewards .overlayRewards .overlayRewardPrices .overlayRewardVaulted img{width:18px;height:18px;object-fit:contain;opacity:.88}
+.gameOverlay.relic-rewards .overlayRewards .overlayRewardPrices .overlayRewardFav{display:inline-flex;align-items:center;justify-content:center}
+.gameOverlay.relic-rewards .overlayRewards .overlayRewardPrices .overlayRewardFav img{width:22px;height:22px;object-fit:contain}
+.gameOverlay.relic-rewards .overlayRewardFoundry{grid-column:1/3;grid-row:4;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;width:100%;min-width:0;height:100%}
+.gameOverlay.relic-rewards .overlayRewardFoundry .overlayRewardComponents{grid-column:auto;grid-row:auto;width:100%;height:auto;gap:4px}
+.gameOverlay.relic-rewards .overlayRewards .overlayRewardComponents>div.sufficient,
+.gameOverlay.relic-rewards .overlayRewards .overlayRewardComponents>div.gotNeccessaryComponents{border-color:#78c9ad88;background-color:#78c9ad1c;box-shadow:inset 0 0 0 1px #78c9ad55}
+.gameOverlay.relic-rewards .overlayRewards .overlayRewardComponents>div.highlighted{border-color:#edc867;box-shadow:inset 0 0 0 1px #edc867}
+.gameOverlay.relic-rewards .overlayRewards .overlayRewardComponents>div.sufficient.highlighted{border-color:#edc867;background-color:#78c9ad28;box-shadow:inset 0 0 0 1px #edc867}
+.gameOverlay.relic-rewards .overlayRewards .overlayRewardComponents>div>span.overlayComponentFav{position:absolute;top:-4px;right:-4px;bottom:auto;left:auto;width:16px;height:16px;padding:2px;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;border:1px solid var(--ui-line-strong,rgba(255,255,255,.22));background:var(--color-bg-1,#101623);line-height:1}
+.gameOverlay.relic-rewards .overlayRewards .overlayRewardComponents>div>span.overlayComponentFav img{width:11px;height:11px;object-fit:contain}
+.gameOverlay.relic-rewards .overlayRewardSetPrice{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:68%;padding:1px 8px 0;font-size:14px;color:var(--color-navigation-hover,#c8d2e8);font-variant-numeric:tabular-nums}
+.gameOverlay.relic-rewards .overlayRewardSetPrice::before{content:"";position:absolute;top:-7px;left:0;right:0;height:5px;border:1px solid var(--ui-line-strong,rgba(255,255,255,.22));border-top:none;border-radius:0 0 4px 4px}
+.gameOverlay.relic-rewards .overlayRewardSetPrice::after{content:"";position:absolute;top:-2px;left:50%;width:1px;height:3px;transform:translateX(-50%);background:var(--ui-line-strong,rgba(255,255,255,.22))}
+.gameOverlay.relic-rewards .overlayRewardSetPrice span{font-size:11px;opacity:.8}
+.gameOverlay.relic-rewards .overlayRewardSetPrice strong{font-size:15px;font-weight:500;color:var(--color-text,#f0f3fc)}
+.gameOverlay.relic-rewards .overlayRewards .overlayRewardSetPrice img{width:17px;height:17px;object-fit:contain}

@@ -2,6 +2,7 @@
 use crate::{
     arbitration_history as history,
     arbitration_run::{Metadata, Parser, Run},
+    game_events::dbwin_log,
     player_identity::LoginIdentity,
     AppState,
 };
@@ -241,6 +242,95 @@ impl Tail {
         ))
     }
 }
+#[derive(Default)]
+struct DiskLineSplitter {
+    pending: Vec<u8>,
+    discard: bool,
+}
+
+impl DiskLineSplitter {
+    fn clear(&mut self) {
+        self.pending.clear();
+        self.discard = false;
+    }
+
+    fn feed_bytes(
+        &mut self,
+        bytes: &[u8],
+        dedup: &mut dbwin_log::LineDeduplicator,
+        parser: &mut Parser,
+    ) -> usize {
+        let mut fed = 0usize;
+        for &b in bytes {
+            if b == b'\n' {
+                if !self.discard {
+                    let line = String::from_utf8_lossy(&self.pending).into_owned();
+                    let trimmed = line.trim_end_matches('\r');
+                    if !dedup.consume_disk_echo(trimmed) {
+                        parser.line(trimmed);
+                        fed += 1;
+                    }
+                }
+                self.pending.clear();
+                self.discard = false;
+            } else if !self.discard {
+                if self.pending.len() < 1024 * 1024 {
+                    self.pending.push(b);
+                } else {
+                    self.pending.clear();
+                    self.discard = true;
+                    if let Some(r) = &mut parser.active {
+                        r.gap("日志单行超限，已跳过");
+                    }
+                }
+            }
+        }
+        fed
+    }
+}
+
+fn feed_live_lines(
+    lines: &[dbwin_log::LiveLine],
+    dedup: &mut dbwin_log::LineDeduplicator,
+    parser: &mut Parser,
+) -> usize {
+    for entry in lines {
+        dedup.record_live(&entry.text);
+        parser.line(&entry.text);
+    }
+    lines.len()
+}
+
+struct StreamState {
+    tail: Tail,
+    live: dbwin_log::Subscription,
+    dedup: dbwin_log::LineDeduplicator,
+    disk_lines: DiskLineSplitter,
+    last_pid: Option<u32>,
+    last_disk_poll: Option<Instant>,
+}
+
+impl StreamState {
+    fn new() -> Self {
+        Self {
+            tail: Tail::default(),
+            live: dbwin_log::subscribe(),
+            dedup: dbwin_log::LineDeduplicator::new(4096),
+            disk_lines: DiskLineSplitter::default(),
+            last_pid: None,
+            last_disk_poll: None,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.tail = Tail::default();
+        self.dedup.clear();
+        self.disk_lines.clear();
+        self.live.skip_to_latest();
+        self.last_disk_poll = None;
+    }
+}
+
 impl Capture {
     pub fn new() -> Self {
         Self(Mutex::new(Runtime {
@@ -260,14 +350,22 @@ impl Capture {
         std::thread::spawn(move || {
             let path = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
                 .join("Warframe/EE.log");
-            let mut tail = Tail::default();
+            let mut stream = StreamState::new();
             let mut last_save = Instant::now();
             let mut last_emit = Instant::now();
             let mut dirty = false;
             let mut last_auto_opened_id: Option<String> = None;
             let mut previous_status = String::new();
             loop {
-                std::thread::sleep(Duration::from_millis(500));
+                let wait = if stream.live.is_active() {
+                    Duration::from_millis(200)
+                } else {
+                    Duration::from_millis(500)
+                };
+                stream.live.wait_timeout(wait);
+                let batch = stream.live.poll();
+                let pid_changed = batch.warframe_pid != stream.last_pid;
+                stream.last_pid = batch.warframe_pid;
                 let arb_state = app
                     .state::<crate::collector::Collector>()
                     .arbitration_state();
@@ -279,7 +377,7 @@ impl Capture {
                 if rt.binding.is_none() && binding.is_some() {
                     let current_login = crate::player_identity::read(&path);
                     if can_promote_unlinked(
-                        tail.initialized,
+                        stream.tail.initialized,
                         rt.parser.account_boundary,
                         rt.unlinked_login.as_ref(),
                         current_login.as_ref(),
@@ -297,7 +395,7 @@ impl Capture {
                         rt.unlinked_scope = None;
                         rt.unlinked_login = None;
                         rt.observed_epoch = arb_state.scope_epoch;
-                        tail = Tail::default();
+                        stream.reset();
                         dirty = false;
                         last_auto_opened_id = None;
                         changed = true;
@@ -313,19 +411,40 @@ impl Capture {
                     rt.unlinked_scope = None;
                     rt.unlinked_login = None;
                     rt.observed_epoch = arb_state.scope_epoch;
-                    tail = Tail::default();
+                    stream.reset();
                     dirty = false;
                     last_auto_opened_id = None;
                     changed = true;
                 }
-                match tail.poll_with_bootstrap(&path) {
+                let was_initialized = stream.tail.initialized;
+                let do_disk_poll = !was_initialized
+                    || !batch.active
+                    || batch.dropped > 0
+                    || pid_changed
+                    || arb_state.game_exiting
+                    || stream
+                        .last_disk_poll
+                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(500));
+                let poll_result = if do_disk_poll {
+                    stream.last_disk_poll = Some(Instant::now());
+                    stream.tail.poll_with_bootstrap(&path)
+                } else {
+                    Ok((false, Vec::new(), Vec::new(), Vec::new()))
+                };
+                match poll_result {
                     Ok((reset, header, bootstrap, bytes)) => {
+                        let just_initialized = !was_initialized || reset;
                         if reset {
                             rt.parser.reset("日志被截断或轮换");
                             rt.unlinked_login = None;
                             dirty = true;
                             last_auto_opened_id = None;
                             changed = true;
+                        }
+                        if just_initialized {
+                            stream.dedup.clear();
+                            stream.disk_lines.clear();
+                            stream.live.skip_to_latest();
                         }
                         if !bootstrap.is_empty() {
                             if feed_bootstrap(&mut rt.parser, &header, &bootstrap) {
@@ -338,12 +457,22 @@ impl Capture {
                         let before = rt.parser.active.as_ref().map(|r| {
                             (r.id.clone(), r.status.clone(), r.gameplay_start.is_some())
                         });
-                        rt.parser.feed(&bytes);
+                        let live_fed = if just_initialized {
+                            0
+                        } else {
+                            feed_live_lines(&batch.lines, &mut stream.dedup, &mut rt.parser)
+                        };
+                        let disk_fed = stream.disk_lines.feed_bytes(
+                            &bytes,
+                            &mut stream.dedup,
+                            &mut rt.parser,
+                        );
+                        let had_input = live_fed > 0 || disk_fed > 0;
                         let after = rt.parser.active.as_ref().map(|r| {
                             (r.id.clone(), r.status.clone(), r.gameplay_start.is_some())
                         });
                         changed |= before != after;
-                        if !bytes.is_empty()
+                        if had_input
                             && (rt.parser.active.is_some()
                                 || !rt.parser.finished.is_empty()
                                 || changed)
@@ -352,7 +481,8 @@ impl Capture {
                         }
                         if let Some((scope, epoch)) = binding.clone() {
                             if arb_state.game_exiting
-                                && bytes.is_empty()
+                                && !had_input
+                                && do_disk_poll
                                 && rt
                                     .parser
                                     .active
@@ -371,7 +501,7 @@ impl Capture {
                                 rt.unlinked_login = None;
                                 rt.code = "waiting-account".into();
                                 rt.error = None;
-                                tail = Tail::default();
+                                stream.reset();
                                 dirty = false;
                                 last_auto_opened_id = None;
                                 previous_status = format!("{}:{:?}", rt.code, rt.error);
@@ -403,7 +533,7 @@ impl Capture {
                                     rt.unlinked_login = None;
                                     rt.code = "waiting-account".into();
                                     rt.error = None;
-                                    tail = Tail::default();
+                                    stream.reset();
                                     dirty = false;
                                     last_auto_opened_id = None;
                                 } else {
@@ -452,7 +582,7 @@ impl Capture {
                                             rt.unlinked_login = None;
                                             rt.code = "waiting-account".into();
                                             rt.error = None;
-                                            tail = Tail::default();
+                                            stream.reset();
                                             dirty = false;
                                             last_auto_opened_id = None;
                                         }
@@ -484,7 +614,7 @@ impl Capture {
                                 rt.parser = Parser::new("live-ee-log", &UtcNow::key());
                                 rt.latest = None;
                                 rt.unlinked_login = None;
-                                tail = Tail::default();
+                                stream.reset();
                                 dirty = false;
                                 last_auto_opened_id = None;
                                 changed = true;
@@ -1230,5 +1360,69 @@ mod tests {
         assert!(!visible_for_scope(None, Some("acct-a"), false, 3, 3, "acct-b"));
         assert!(!visible_for_scope(None, Some("acct-a"), true, 3, 3, "acct-a"));
         assert!(!visible_for_scope(None, Some("acct-a"), false, 3, 4, "acct-a"));
+    }
+
+    #[test]
+    fn live_dbwin_and_disk_fallback_never_double_count_arbitration_telemetry() {
+        let mut parser = Parser::new("live-ee-log", "dbwin-dedup");
+        let mut dedup = dbwin_log::LineDeduplicator::new(128);
+        let mut splitter = DiskLineSplitter::default();
+
+        let live_lines = vec![
+            dbwin_log::LiveLine {
+                seq: 1,
+                pid: 4321,
+                text: "10 Script [Info]: Mission name: Hyf (Deimos) - Arbitration".into(),
+            },
+            dbwin_log::LiveLine {
+                seq: 2,
+                pid: 4321,
+                text: "10 Script [Info]: Host loading SolNode707_EliteAlert".into(),
+            },
+            dbwin_log::LiveLine {
+                seq: 3,
+                pid: 4321,
+                text: "11 Game [Info]: OnStateStarted, mission type=MT_DEFENSE".into(),
+            },
+            dbwin_log::LiveLine {
+                seq: 4,
+                pid: 4321,
+                text: "12 Script [Info]: WaveDefend.lua: Defense wave: 1".into(),
+            },
+            dbwin_log::LiveLine {
+                seq: 5,
+                pid: 4321,
+                text: "13 AI [Info]: OnAgentCreated /Npc/CorpusEliteShieldDroneAgent1 Live 3 Spawned 1".into(),
+            },
+        ];
+        assert_eq!(feed_live_lines(&live_lines, &mut dedup, &mut parser), 5);
+        assert_eq!(parser.active.as_ref().unwrap().drone_spawns, 1);
+
+        // Disk flush echoes the 5 live lines (with CRLF) plus 2 new lines split across chunks.
+        let disk_chunk_1 = concat!(
+            "10 Script [Info]: Mission name: Hyf (Deimos) - Arbitration\r\n",
+            "10 Script [Info]: Host loading SolNode707_EliteAlert\r\n",
+            "11 Game [Info]: OnStateStarted, mission type=MT_DEFENSE\r\n",
+            "12 Script [Info]: WaveDefend.lua: Defense wave: 1\r\n",
+            "13 AI [Info]: OnAgentCreated /Npc/CorpusEliteShieldDroneAgent1 Live 3 Spawned 1\r\n",
+            "15 AI [Info]: OnAgentCreated /Npc/CorpusEliteShieldDroneAgent1 ",
+        );
+        let disk_chunk_2 = concat!(
+            "Live 4 Spawned 2\r\n",
+            "20 Script [Info]: WaveDefend.lua: _SleepBetweenWaves(3)\r\n",
+        );
+
+        assert_eq!(
+            splitter.feed_bytes(disk_chunk_1.as_bytes(), &mut dedup, &mut parser),
+            0
+        );
+        assert_eq!(
+            splitter.feed_bytes(disk_chunk_2.as_bytes(), &mut dedup, &mut parser),
+            2
+        );
+
+        let run = parser.active.as_ref().unwrap();
+        assert_eq!(run.drone_spawns, 2);
+        assert_eq!(run.waves_completed, 1);
     }
 }

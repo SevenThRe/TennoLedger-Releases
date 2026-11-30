@@ -1,4 +1,7 @@
 //! Incremental, account-bound EE.log events. OCR is never evidence of a completed trade/relic opening.
+#[path = "dbwin_log.rs"]
+pub mod dbwin_log;
+
 use crate::{
     collection,
     domain::{Exchange, ExchangeItem},
@@ -14,7 +17,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 use tauri::{Emitter, Manager};
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -39,6 +42,19 @@ pub struct Finished {
     pub complete: bool,
     pub platinum: Option<u64>,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RivenMode {
+    Chat,
+    Reroll,
+}
+impl RivenMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Reroll => "reroll",
+        }
+    }
+}
 #[derive(Debug)]
 enum Event {
     Relic { offset: u64 },
@@ -46,7 +62,7 @@ enum Event {
     RecommendationClosed,
     Trade { offset: u64, lines: Vec<String> },
     Conversation { offset: u64, player: String },
-    RivenOpened,
+    RivenOpened { mode: RivenMode },
     RivenClosed,
 }
 #[derive(Default)]
@@ -55,9 +71,36 @@ struct Parser {
     era: Option<String>,
     trade: Option<(u64, chrono::DateTime<chrono::Utc>, Vec<String>)>,
     riven_hud: i32,
+    riven_reroll: bool,
     last_console: Option<chrono::DateTime<chrono::Utc>>,
     last_relic: Option<chrono::DateTime<chrono::Utc>>,
     recommendation: Option<(chrono::DateTime<chrono::Utc>, bool)>,
+}
+fn is_trade_confirm_start(line: &str) -> bool {
+    line.contains("Are you sure you want to accept this trade? You are offering")
+        || line.contains("你确定要接受这次交易")
+        || line.contains("你确定要接受该交易")
+        || line.contains("你确定要接受此交易")
+        || line.contains("您确定要接受这次交易")
+        || line.contains("你確定要接受這次交易")
+        || line.contains("你確定要接受該交易")
+        || line.contains("你確定要接受此交易")
+        || line.contains("您確定要接受這次交易")
+        || line.contains("是否接受此次交易")
+}
+fn is_riven_cycle_dialog(line: &str) -> bool {
+    line.contains("Dialog::CreateOkCancel(description=")
+        && (line.contains("Cycle Riven")
+            || line.contains("Are you sure you want to cycle")
+            || line.contains("循环裂罅")
+            || line.contains("循環裂罅")
+            || line.contains("洗练裂罅")
+            || line.contains("洗練裂罅")
+            || line.contains("重洗裂罅")
+            || line.contains("你确定要循环")
+            || line.contains("你確定要循環")
+            || line.contains("/Lotus/Language/Mods/CycleRiven")
+            || line.contains("/Lotus/Language/Menu/CycleRiven"))
 }
 impl Parser {
     fn line(&mut self, line: &str, offset: u64, now: chrono::DateTime<chrono::Utc>) -> Vec<Event> {
@@ -134,21 +177,20 @@ impl Parser {
                 player: player.to_owned(),
             });
         }
-        let dialog = line.contains("Dialog.lua: Dialog::CreateOkCancel(description=");
-        let begins = dialog
-            && (line.contains("Are you sure you want to accept this trade? You are offering")
-                || line.contains("你确定要接受这次交易")
-                || line.contains("你确定要接受该交易")
-                || line.contains("是否接受此次交易"));
+        let ok_cancel = line.contains("Dialog::CreateOkCancel(description=");
+        let ok_dialog = ok_cancel || line.contains("Dialog::CreateOk(description=");
+        let begins = ok_cancel && is_trade_confirm_start(line);
         if begins {
             self.trade = Some((offset, now, vec![line.into()]));
         } else if line.contains("The trade was successful!, ")
-            || dialog
-                && (line.contains("交易成功") || line.contains("/Lotus/Language/Menu/TradeSuccess"))
+            || (ok_dialog
+                && (line.contains("交易成功") || line.contains("/Lotus/Language/Menu/TradeSuccess")))
         {
             if let Some((offset, _, lines)) = self.trade.take() {
                 out.push(Event::Trade { offset, lines });
             }
+        } else if line.contains("Dialog.lua: Dialog::SendResult(4)") {
+            self.trade = None;
         } else if let Some((_, _, lines)) = &mut self.trade {
             if lines.len() < 100
                 && lines.iter().map(String::len).sum::<usize>() + line.len() < 65536
@@ -158,7 +200,25 @@ impl Parser {
                 self.trade = None;
             }
         }
-        if line.contains("ThemedDetailedPurchaseDialog.lua: PopulateInfo->/Lotus/StoreItems/Upgrades/Mods/Randomized/"){out.push(Event::RivenOpened);}
+        if line.contains(
+            "ThemedDetailedPurchaseDialog.lua: PopulateInfo->/Lotus/StoreItems/Upgrades/Mods/Randomized/",
+        ) {
+            out.push(Event::RivenOpened {
+                mode: RivenMode::Chat,
+            });
+        }
+        if line.contains("OmegaRerollSelection.lua: Diorama setup") || is_riven_cycle_dialog(line) {
+            self.riven_reroll = true;
+            out.push(Event::RivenOpened {
+                mode: RivenMode::Reroll,
+            });
+        } else if self.riven_reroll
+            && (line.contains("ytes of recycled effects")
+                || line.contains("NpcManager::ClearAgents() ReadyToCreateAgents = false"))
+        {
+            self.riven_reroll = false;
+            out.push(Event::RivenClosed);
+        }
         if let Some(value) = line
             .split("ThemedDetailedPurchaseDialog.lua: DBG: HudVis ")
             .nth(1)
@@ -210,6 +270,129 @@ fn lookup(catalog: &collection::Catalog) -> BTreeMap<String, BTreeSet<String>> {
     }
     names
 }
+fn trim_header_sep(text: &str) -> &str {
+    text.trim().trim_start_matches([':', '：']).trim()
+}
+fn strip_dialog_tail(line: &str) -> &str {
+    if let Some((head, _)) = line.split_once(", title= leftItem=/") {
+        return head;
+    }
+    if let Some((head, tail)) = line.split_once(", title=") {
+        if tail.contains("leftItem=") || tail.contains("rightItem=") {
+            return head;
+        }
+    }
+    line
+}
+fn clean_partner(raw: &str) -> String {
+    clean(raw)
+        .trim_matches(|c: char| matches!(c, ':' | '：' | ',' | '，' | '。'))
+        .trim()
+        .to_owned()
+}
+fn strip_trade_offer_header(line: &str) -> Option<&str> {
+    if let Some((_, rest)) =
+        line.split_once("Are you sure you want to accept this trade? You are offering")
+    {
+        return Some(trim_header_sep(rest));
+    }
+    const ZH_STARTS: &[&str] = &[
+        "你确定要接受",
+        "你確定要接受",
+        "您确定要接受",
+        "您確定要接受",
+        "是否接受此次交易",
+    ];
+    let marker = ZH_STARTS.iter().copied().find(|m| line.contains(m))?;
+    const OFFER_PHRASES: &[&str] = &[
+        "你将提供以下物品",
+        "你將提供以下物品",
+        "你将提供如下物品",
+        "你將提供如下物品",
+        "你将提供",
+        "你將提供",
+        "将提供以下物品",
+        "將提供以下物品",
+        "将提供",
+        "將提供",
+    ];
+    for phrase in OFFER_PHRASES {
+        if let Some((_, rest)) = line.split_once(phrase) {
+            return Some(trim_header_sep(rest));
+        }
+    }
+    if let Some((_, rest)) = line.split_once('？').or_else(|| line.split_once('?')) {
+        return Some(trim_header_sep(rest));
+    }
+    line.split_once(marker).map(|(_, rest)| trim_header_sep(rest))
+}
+enum ReceiveHeader<'a> {
+    Matched { partner: String, rest: &'a str },
+    Malformed,
+    None,
+}
+fn parse_trade_receive_header(line: &str) -> ReceiveHeader<'_> {
+    if let Some((_, rest)) = line.split_once("and will receive from ") {
+        if let Some((name, tail)) = rest
+            .split_once(" the following:")
+            .or_else(|| rest.split_once(" the following"))
+        {
+            return ReceiveHeader::Matched {
+                partner: clean_partner(name),
+                rest: trim_header_sep(tail),
+            };
+        }
+        return ReceiveHeader::Malformed;
+    }
+    const ZH_PREFIXES: &[&str] = &[
+        "并且将从",
+        "並且將從",
+        "并将从",
+        "並將從",
+        "并且从",
+        "並且從",
+        "并从",
+        "並從",
+    ];
+    const ZH_SUFFIXES: &[&str] = &[
+        "处收到以下物品",
+        "處收到以下物品",
+        "处获得以下物品",
+        "處獲得以下物品",
+        "处收到如下物品",
+        "處收到如下物品",
+        "收到以下物品",
+        "獲得以下物品",
+        "获得以下物品",
+        "收到如下物品",
+        "处收到",
+        "處收到",
+        "处获得",
+        "處獲得",
+        "收到",
+        "获得",
+        "獲得",
+    ];
+    for prefix in ZH_PREFIXES {
+        if let Some((_, after_prefix)) = line.split_once(prefix) {
+            for suffix in ZH_SUFFIXES {
+                if let Some((raw_partner, tail)) = after_prefix.split_once(suffix) {
+                    return ReceiveHeader::Matched {
+                        partner: clean_partner(raw_partner),
+                        rest: trim_header_sep(tail),
+                    };
+                }
+            }
+            return ReceiveHeader::Malformed;
+        }
+    }
+    ReceiveHeader::None
+}
+fn split_quantity(value: &str) -> Option<(&str, &str)> {
+    value
+        .rsplit_once(" x ")
+        .or_else(|| value.rsplit_once(" × "))
+}
 fn parse_trade(
     id: String,
     scope: String,
@@ -228,41 +411,49 @@ fn parse_trade(
         .iter()
         .flat_map(|s| s.split("\\n").flat_map(|s| s.split('\n')))
     {
-        let mut line = text.trim();
+        let mut line = strip_dialog_tail(text.trim());
         if let Some((_, rest)) = line.split_once("description=") {
+            line = rest.trim();
+        }
+        if let Some(rest) = strip_trade_offer_header(line) {
+            opened = true;
             line = rest;
-        }
-        if line.contains("Are you sure you want to accept this trade? You are offering") {
-            opened = true;
-            line = line.split_once("You are offering").map_or("", |(_, s)| s);
-        }
-        if line.contains("你确定要接受") || line.contains("是否接受此次交易") {
-            opened = true;
-            complete = false;
-            continue;
         }
         if !opened {
             continue;
         }
-        if let Some((_, rest)) = line.split_once("and will receive from ") {
-            if let Some((name, _)) = rest.split_once(" the following:") {
-                partner = clean(name);
+        match parse_trade_receive_header(line) {
+            ReceiveHeader::Matched {
+                partner: parsed_partner,
+                rest,
+            } => {
+                partner = parsed_partner;
                 receive = true;
+                line = rest;
+            }
+            ReceiveHeader::Malformed => {
+                complete = false;
                 continue;
             }
-            complete = false;
-        }
-        if let Some((head, _)) = line.split_once(", title= leftItem=/") {
-            line = head;
+            ReceiveHeader::None => {}
         }
         let value = clean(line);
-        if value.is_empty() {
+        if value.is_empty()
+            || matches!(
+                value.as_str(),
+                ":" | "：" | "以下物品" | "以下物品：" | "以下物品:"
+            )
+        {
             continue;
         }
-        if value.contains("Dialog.lua:") || value.contains("Sys [") || value.contains(" [Info]: ") {
+        if value.contains("Dialog.lua:")
+            || value.contains("Sys [")
+            || value.contains(" [Info]: ")
+            || value.contains(" [Warning]: ")
+        {
             continue;
         }
-        let (name, quantity) = if let Some((name, count)) = value.rsplit_once(" x ") {
+        let (name, quantity) = if let Some((name, count)) = split_quantity(&value) {
             match count.trim().parse::<u64>() {
                 Ok(n) if (1..=1_000_000_000).contains(&n) => (name.trim().to_owned(), n),
                 _ => {
@@ -502,6 +693,146 @@ fn record(
     tx.commit().map_err(|e| e.to_string())?;
     Ok(true)
 }
+fn dispatch_events(
+    app: &tauri::AppHandle,
+    scope: &str,
+    stamp: u128,
+    era: Option<&str>,
+    catalog: &collection::Catalog,
+    events: Vec<Event>,
+    at: chrono::DateTime<chrono::Utc>,
+) {
+    let state = app.state::<AppState>();
+    for event in events {
+        match event {
+            Event::Relic { offset: position } => {
+                let id = format!(
+                    "game-{:x}",
+                    Sha256::digest(format!("{scope}:{stamp}:{position}:relic").as_bytes())
+                );
+                if let Ok(db) = state.0.lock() {
+                    if record(
+                        &db,
+                        scope,
+                        &id,
+                        "relic",
+                        &json!({"id": id, "accountScope": scope}),
+                        &at.to_rfc3339(),
+                    )
+                    .unwrap_or(false)
+                    {
+                        let _ = app.emit("ledger-updated", ());
+                    }
+                }
+            }
+            Event::Trade {
+                offset: position,
+                lines,
+            } => {
+                let id = format!(
+                    "game-{:x}",
+                    Sha256::digest(format!("{scope}:{stamp}:{position}:trade").as_bytes())
+                );
+                let finished = parse_trade(
+                    id.clone(),
+                    scope.to_owned(),
+                    &lines,
+                    catalog,
+                    at.to_rfc3339(),
+                );
+                let payload = serde_json::to_value(&finished).unwrap_or(Value::Null);
+                let accepted = state
+                    .0
+                    .lock()
+                    .ok()
+                    .and_then(|db| {
+                        record(&db, scope, &id, "trade", &payload, &at.to_rfc3339()).ok()
+                    })
+                    .unwrap_or(false);
+                if accepted {
+                    let _ = app.emit("ledger-updated", ());
+                    let _ = app.emit("game-trade-finished", &finished);
+                    if let Some(overlays) = app.try_state::<Arc<crate::overlays::Service>>() {
+                        let _ = overlays.show(app, "trade-finished", payload.clone(), false);
+                    }
+                }
+            }
+            Event::Recommendation => {
+                let payload = json!({
+                    "accountScope": scope,
+                    "capturedAt": at.to_rfc3339(),
+                    "era": era,
+                });
+                let _ = app.emit("game-relic-selection", &payload);
+                if let Some(overlays) = app.try_state::<Arc<crate::overlays::Service>>() {
+                    let _ = overlays.show(app, "relic-recommendations", payload, false);
+                }
+            }
+            Event::RecommendationClosed => {
+                if let Some(overlays) = app.try_state::<Arc<crate::overlays::Service>>() {
+                    overlays.dismiss(app, "relic-recommendations");
+                }
+            }
+            Event::Conversation {
+                offset: position,
+                player,
+            } => {
+                let id = format!(
+                    "conversation-{:x}",
+                    Sha256::digest(format!("{scope}:{stamp}:{position}:conversation").as_bytes())
+                );
+                if let Some(world) = app.try_state::<Arc<crate::world::WorldService>>() {
+                    let _ = world.publish_conversation(app, id, scope, &player);
+                }
+            }
+            Event::RivenOpened { mode } => {
+                let _ = app.emit(
+                    "game-riven-opened",
+                    json!({
+                        "accountScope": scope,
+                        "capturedAt": at.to_rfc3339(),
+                        "mode": mode.as_str(),
+                    }),
+                );
+            }
+            Event::RivenClosed => {
+                let _ = app.emit("game-riven-closed", ());
+                if let Some(overlays) = app.try_state::<Arc<crate::overlays::Service>>() {
+                    overlays.dismiss(app, "riven-chat");
+                    overlays.dismiss(app, "riven-reroll");
+                }
+            }
+        }
+    }
+}
+
+fn feed_live_lines(
+    parser: &mut Parser,
+    dedup: &mut dbwin_log::LineDeduplicator,
+    lines: &[dbwin_log::LiveLine],
+    at: chrono::DateTime<chrono::Utc>,
+) -> Vec<Event> {
+    let mut out = Vec::new();
+    for entry in lines {
+        dedup.record_live(&entry.text);
+        out.extend(parser.line(&entry.text, dbwin_log::live_event_offset(entry.seq), at));
+    }
+    out
+}
+
+fn feed_disk_line(
+    parser: &mut Parser,
+    dedup: &mut dbwin_log::LineDeduplicator,
+    line: &str,
+    line_offset: u64,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Vec<Event> {
+    if dedup.consume_disk_echo(line) {
+        return Vec::new();
+    }
+    parser.line(line, line_offset, at)
+}
+
 #[derive(Clone)]
 pub struct Watcher(Arc<AtomicBool>);
 impl Watcher {
@@ -522,6 +853,8 @@ impl Watcher {
             let Ok(catalog) = collection::catalog() else {
                 return;
             };
+            let mut live = dbwin_log::subscribe();
+            let mut dedup = dbwin_log::LineDeduplicator::new(4096);
             let mut binding = None;
             let mut creation = None;
             let mut offset = 0u64;
@@ -529,194 +862,151 @@ impl Watcher {
             let mut discard = false;
             let mut line_offset = 0;
             let mut parser = Parser::default();
+            let mut initialized = false;
+            let mut last_pid = None;
+            let mut last_disk_poll: Option<Instant> = None;
             while !stopped.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(500));
+                let wait = if live.is_active() {
+                    Duration::from_millis(250)
+                } else {
+                    Duration::from_millis(500)
+                };
+                live.wait_timeout(wait);
                 if stopped.load(Ordering::SeqCst) {
                     break;
                 }
                 let current = app
                     .state::<crate::collector::Collector>()
                     .arbitration_binding();
-                let Ok(mut file) = std::fs::File::open(&path) else {
-                    continue;
-                };
-                let Ok(meta) = file.metadata() else {
-                    continue;
-                };
-                let changed =
-                    current != binding || creation != meta.created().ok() || meta.len() < offset;
-                if changed {
-                    binding = current;
-                    creation = meta.created().ok();
-                    offset = meta.len();
-                    line_offset = offset;
-                    pending.clear();
-                    discard = false;
-                    parser = Parser::default();
-                    continue;
-                }
-                let Some((scope, _)) = &binding else {
-                    offset = meta.len();
-                    pending.clear();
-                    continue;
-                };
-                if file.seek(SeekFrom::Start(offset)).is_err() {
-                    continue;
-                }
-                let mut bytes = vec![];
-                if file.take(262144).read_to_end(&mut bytes).is_err() {
-                    continue;
-                }
-                for byte in bytes {
-                    offset += 1;
-                    if byte != b'\n' {
-                        if !discard {
-                            if pending.len() < 65536 {
-                                pending.push(byte);
-                            } else {
-                                pending.clear();
-                                parser.trade = None;
-                                discard = true;
-                            }
-                        }
+                let batch = live.poll();
+                let pid_changed = batch.warframe_pid != last_pid;
+                last_pid = batch.warframe_pid;
+                let check_disk = !initialized
+                    || current != binding
+                    || !batch.active
+                    || batch.dropped > 0
+                    || pid_changed
+                    || last_disk_poll.is_none_or(|t| t.elapsed() >= Duration::from_millis(500));
+                if check_disk {
+                    let Ok(mut file) = std::fs::File::open(&path) else {
+                        last_disk_poll = Some(Instant::now());
                         continue;
-                    }
-                    if discard {
-                        discard = false;
-                        pending.clear();
+                    };
+                    let Ok(meta) = file.metadata() else {
+                        last_disk_poll = Some(Instant::now());
+                        continue;
+                    };
+                    let changed = !initialized
+                        || current != binding
+                        || creation != meta.created().ok()
+                        || meta.len() < offset;
+                    if changed {
+                        initialized = true;
+                        binding = current;
+                        creation = meta.created().ok();
+                        offset = meta.len();
                         line_offset = offset;
+                        pending.clear();
+                        discard = false;
+                        parser = Parser::default();
+                        dedup.clear();
+                        live.skip_to_latest();
+                        last_disk_poll = Some(Instant::now());
                         continue;
                     }
-                    let line = String::from_utf8_lossy(&pending).into_owned();
-                    pending.clear();
-                    let at = chrono::Utc::now();
-                    for event in parser.line(&line, line_offset, at) {
+                    let Some((scope, _)) = &binding else {
+                        offset = meta.len();
+                        pending.clear();
+                        dedup.clear();
+                        live.skip_to_latest();
+                        last_disk_poll = Some(Instant::now());
+                        continue;
+                    };
+                    let stamp = creation
+                        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+                        .map_or(0, |d| d.as_nanos());
+                    if !batch.lines.is_empty() {
+                        let at = chrono::Utc::now();
+                        let events = feed_live_lines(&mut parser, &mut dedup, &batch.lines, at);
+                        if !events.is_empty() {
+                            dispatch_events(
+                                &app,
+                                scope,
+                                stamp,
+                                parser.era.as_deref(),
+                                &catalog,
+                                events,
+                                at,
+                            );
+                        }
+                    }
+                    if file.seek(SeekFrom::Start(offset)).is_err() {
+                        last_disk_poll = Some(Instant::now());
+                        continue;
+                    }
+                    let mut bytes = vec![];
+                    if file.take(262144).read_to_end(&mut bytes).is_err() {
+                        last_disk_poll = Some(Instant::now());
+                        continue;
+                    }
+                    for byte in bytes {
+                        offset += 1;
+                        if byte != b'\n' {
+                            if !discard {
+                                if pending.len() < 65536 {
+                                    pending.push(byte);
+                                } else {
+                                    pending.clear();
+                                    parser.trade = None;
+                                    discard = true;
+                                }
+                            }
+                            continue;
+                        }
+                        if discard {
+                            discard = false;
+                            pending.clear();
+                            line_offset = offset;
+                            continue;
+                        }
+                        let line = String::from_utf8_lossy(&pending).into_owned();
+                        pending.clear();
+                        let at = chrono::Utc::now();
+                        let events =
+                            feed_disk_line(&mut parser, &mut dedup, &line, line_offset, at);
+                        if !events.is_empty() {
+                            dispatch_events(
+                                &app,
+                                scope,
+                                stamp,
+                                parser.era.as_deref(),
+                                &catalog,
+                                events,
+                                at,
+                            );
+                        }
+                        line_offset = offset;
+                    }
+                    last_disk_poll = Some(Instant::now());
+                } else if let Some((scope, _)) = &binding {
+                    if !batch.lines.is_empty() {
                         let stamp = creation
                             .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
                             .map_or(0, |d| d.as_nanos());
-                        let state = app.state::<AppState>();
-                        match event {
-                            Event::Relic { offset: position } => {
-                                let id = format!(
-                                    "game-{:x}",
-                                    Sha256::digest(
-                                        format!("{scope}:{stamp}:{position}:relic").as_bytes()
-                                    )
-                                );
-                                if let Ok(db) = state.0.lock() {
-                                    if record(
-                                        &db,
-                                        scope,
-                                        &id,
-                                        "relic",
-                                        &json!({"id":id,"accountScope":scope}),
-                                        &at.to_rfc3339(),
-                                    )
-                                    .unwrap_or(false)
-                                    {
-                                        let _ = app.emit("ledger-updated", ());
-                                    }
-                                }
-                            }
-                            Event::Trade {
-                                offset: position,
-                                lines,
-                            } => {
-                                let id = format!(
-                                    "game-{:x}",
-                                    Sha256::digest(
-                                        format!("{scope}:{stamp}:{position}:trade").as_bytes()
-                                    )
-                                );
-                                let finished = parse_trade(
-                                    id.clone(),
-                                    scope.clone(),
-                                    &lines,
-                                    &catalog,
-                                    at.to_rfc3339(),
-                                );
-                                let payload =
-                                    serde_json::to_value(&finished).unwrap_or(Value::Null);
-                                let accepted = state
-                                    .0
-                                    .lock()
-                                    .ok()
-                                    .and_then(|db| {
-                                        record(&db, scope, &id, "trade", &payload, &at.to_rfc3339())
-                                            .ok()
-                                    })
-                                    .unwrap_or(false);
-                                if accepted {
-                                    let _ = app.emit("ledger-updated", ());
-                                    let _ = app.emit("game-trade-finished", &finished);
-                                    if let Some(overlays) =
-                                        app.try_state::<Arc<crate::overlays::Service>>()
-                                    {
-                                        let _ = overlays.show(
-                                            &app,
-                                            "trade-finished",
-                                            payload.clone(),
-                                            false,
-                                        );
-                                    }
-                                }
-                            }
-                            Event::Recommendation => {
-                                let payload = json!({"accountScope":scope,"capturedAt":at.to_rfc3339(),"era":parser.era});
-                                let _ = app.emit("game-relic-selection", &payload);
-                                if let Some(overlays) =
-                                    app.try_state::<Arc<crate::overlays::Service>>()
-                                {
-                                    let _ = overlays.show(
-                                        &app,
-                                        "relic-recommendations",
-                                        payload,
-                                        false,
-                                    );
-                                }
-                            }
-                            Event::RecommendationClosed => {
-                                if let Some(overlays) =
-                                    app.try_state::<Arc<crate::overlays::Service>>()
-                                {
-                                    overlays.dismiss(&app, "relic-recommendations");
-                                }
-                            }
-                            Event::Conversation {
-                                offset: position,
-                                player,
-                            } => {
-                                let id = format!(
-                                    "conversation-{:x}",
-                                    Sha256::digest(
-                                        format!("{scope}:{stamp}:{position}:conversation")
-                                            .as_bytes()
-                                    )
-                                );
-                                if let Some(world) =
-                                    app.try_state::<Arc<crate::world::WorldService>>()
-                                {
-                                    let _ = world.publish_conversation(&app, id, scope, &player);
-                                }
-                            }
-                            Event::RivenOpened => {
-                                let _ = app.emit(
-                                    "game-riven-opened",
-                                    json!({"accountScope":scope,"capturedAt":at.to_rfc3339()}),
-                                );
-                            }
-                            Event::RivenClosed => {
-                                let _ = app.emit("game-riven-closed", ());
-                                if let Some(overlays) =
-                                    app.try_state::<Arc<crate::overlays::Service>>()
-                                {
-                                    overlays.dismiss(&app, "riven-chat");
-                                    overlays.dismiss(&app, "riven-reroll");
-                                }
-                            }
+                        let at = chrono::Utc::now();
+                        let events = feed_live_lines(&mut parser, &mut dedup, &batch.lines, at);
+                        if !events.is_empty() {
+                            dispatch_events(
+                                &app,
+                                scope,
+                                stamp,
+                                parser.era.as_deref(),
+                                &catalog,
+                                events,
+                                at,
+                            );
                         }
                     }
-                    line_offset = offset;
                 }
             }
         });
@@ -889,5 +1179,310 @@ mod tests {
             &now
         )
         .is_err());
+    }
+
+    fn tradable_pair(catalog: &collection::Catalog) -> (collection::Item, collection::Item) {
+        let tradables: BTreeMap<String, String> =
+            serde_json::from_str(include_str!("../../public/inventory-tradables.json"))
+                .unwrap_or_default();
+        let names = lookup(catalog);
+        let unique_zh = |item: &collection::Item| {
+            tradables.contains_key(&item.id)
+                && !item.zh.is_empty()
+                && !item.zh.contains('\u{fffd}')
+                && names
+                    .get(&clean(&item.zh).to_lowercase())
+                    .is_some_and(|ids| ids.len() == 1)
+                && names
+                    .get(&clean(&item.name).to_lowercase())
+                    .is_some_and(|ids| ids.len() == 1)
+        };
+        let first = catalog
+            .items
+            .iter()
+            .find(|i| i.name == "Serration" && unique_zh(i))
+            .or_else(|| catalog.items.iter().find(|i| unique_zh(i)))
+            .cloned()
+            .expect("at least one tradable item with unique zh name");
+        let second = catalog
+            .items
+            .iter()
+            .find(|i| i.id != first.id && unique_zh(i))
+            .cloned()
+            .expect("second tradable item with unique zh name");
+        (first, second)
+    }
+
+    #[test]
+    fn dialog_send_result_4_clears_stale_pending_trade_and_zh_success_emits_trade() {
+        let now = chrono::Utc::now();
+        let mut p = Parser::default();
+        p.line(
+            "Dialog.lua: Dialog::CreateOkCancel(description=你确定要接受这次交易吗？你将提供",
+            10,
+            now,
+        );
+        p.line("白金 x 25", 11, now);
+        p.line("并从 PartnerA 处收到以下物品：", 12, now);
+        p.line("Dialog.lua: Dialog::SendResult(4)", 13, now);
+        assert!(p
+            .line("Dialog.lua: Dialog::CreateOk(description=交易成功！, ", 14, now)
+            .is_empty());
+
+        p.line(
+            "Dialog.lua: Dialog::CreateOkCancel(description=你確定要接受這次交易嗎？你將提供",
+            20,
+            now,
+        );
+        p.line("白金 x 30", 21, now);
+        p.line("並從 PartnerB 收到以下物品：", 22, now);
+        let events = p.line("Dialog.lua: Dialog::CreateOk(description=交易成功！, ", 23, now);
+        assert!(matches!(events.as_slice(), [Event::Trade { offset: 20, .. }]));
+    }
+
+    #[test]
+    fn parse_trade_supports_simplified_chinese_variants_and_multi_item_trades() {
+        let catalog = collection::catalog().unwrap();
+        let (item_a, item_b) = tradable_pair(&catalog);
+
+        // Variant 1: 你确定要接受这次交易吗？你将提供 + 并从 <partner> 处收到以下物品： (sale)
+        let lines_sc1 = vec![
+            "Dialog.lua: Dialog::CreateOkCancel(description=你确定要接受这次交易吗？你将提供".into(),
+            format!("{} x 2", item_a.zh),
+            "并从 <FFAA00>交易伙伴A</> 处收到以下物品：".into(),
+            "白金 x 45, title= leftItem=/Menu/Confirm_Item_Ok".into(),
+        ];
+        let sale = parse_trade(
+            "sc-sale".into(),
+            "scope".into(),
+            &lines_sc1,
+            &catalog,
+            chrono::Utc::now().to_rfc3339(),
+        );
+        assert!(sale.complete);
+        assert_eq!(sale.partner, "交易伙伴A");
+        assert_eq!(sale.kind, "sale");
+        assert_eq!(sale.platinum, Some(45));
+        assert_eq!(sale.sent.len(), 1);
+        assert_eq!(sale.sent[0].item_id.as_deref(), Some(item_a.id.as_str()));
+        assert_eq!(sale.sent[0].quantity, 2);
+
+        // Variant 2: 你确定要接受该交易吗？你将提供 + 并将从 <partner> 收到以下物品： (purchase with ×)
+        let lines_sc2 = vec![
+            "Dialog.lua: Dialog::CreateOkCancel(description=你确定要接受该交易吗？你将提供：".into(),
+            "<PLATINUM>白金 × 80".into(),
+            "并将从 Tenno_CN 收到以下物品：".into(),
+            format!("{} x 1", item_a.zh),
+            format!("{} x 3, title=交易, leftItem=/Menu/Confirm_Item_Ok", item_b.zh),
+        ];
+        let purchase = parse_trade(
+            "sc-buy".into(),
+            "scope".into(),
+            &lines_sc2,
+            &catalog,
+            chrono::Utc::now().to_rfc3339(),
+        );
+        assert!(purchase.complete);
+        assert_eq!(purchase.partner, "Tenno_CN");
+        assert_eq!(purchase.kind, "purchase");
+        assert_eq!(purchase.platinum, Some(80));
+        assert_eq!(purchase.received.len(), 2);
+        assert_eq!(purchase.received[0].quantity, 1);
+        assert_eq!(purchase.received[1].quantity, 3);
+
+        // Variant 3: 是否接受此次交易 + 并且将从 <partner> 获得以下物品： (multi-item exchange)
+        let lines_sc3 = vec![
+            "Dialog.lua: Dialog::CreateOkCancel(description=是否接受此次交易？你将提供：".into(),
+            format!("{} x 1", item_a.zh),
+            "并且将从 Buyer_SC： 获得以下物品：".into(),
+            format!("{} x 2", item_b.zh),
+            "白金 x 10, title= leftItem=/Menu/Confirm_Item_Ok".into(),
+        ];
+        let exchange = parse_trade(
+            "sc-exchange".into(),
+            "scope".into(),
+            &lines_sc3,
+            &catalog,
+            chrono::Utc::now().to_rfc3339(),
+        );
+        assert!(exchange.complete);
+        assert_eq!(exchange.partner, "Buyer_SC");
+        assert_eq!(exchange.kind, "exchange");
+        assert_eq!(exchange.platinum, None);
+        assert_eq!(exchange.sent.len(), 1);
+        assert_eq!(exchange.received.len(), 2);
+    }
+
+    #[test]
+    fn parse_trade_supports_traditional_chinese_variants() {
+        let base_catalog = collection::catalog().unwrap();
+        let (mut item_a, mut item_b) = tradable_pair(&base_catalog);
+        item_a.zh = "膛線測試甲".into();
+        item_b.zh = "生命力測試乙".into();
+        let tc_catalog = collection::Catalog {
+            items: vec![item_a.clone(), item_b.clone()],
+        };
+
+        let lines_tc1 = vec![
+            "Dialog.lua: Dialog::CreateOkCancel(description=你確定要接受這次交易嗎？你將提供".into(),
+            "膛線測試甲 x 2".into(),
+            "並從 <COLOR>玩家甲</> 收到以下物品：".into(),
+            "白金 x 60, title= leftItem=/Menu/Confirm_Item_Ok".into(),
+        ];
+        let sale = parse_trade(
+            "tc-sale".into(),
+            "scope".into(),
+            &lines_tc1,
+            &tc_catalog,
+            chrono::Utc::now().to_rfc3339(),
+        );
+        assert!(sale.complete);
+        assert_eq!(sale.partner, "玩家甲");
+        assert_eq!(sale.kind, "sale");
+        assert_eq!(sale.platinum, Some(60));
+        assert_eq!(sale.sent[0].item_id.as_deref(), Some(item_a.id.as_str()));
+
+        let lines_tc2 = vec![
+            "Dialog.lua: Dialog::CreateOkCancel(description=你確定要接受該交易嗎？你將提供：白金 x 120".into(),
+            "並且將從 Tenno_TW 處獲得以下物品：生命力測試乙 x 1, title= leftItem=/Menu/Confirm_Item_Ok".into(),
+        ];
+        let purchase = parse_trade(
+            "tc-buy".into(),
+            "scope".into(),
+            &lines_tc2,
+            &tc_catalog,
+            chrono::Utc::now().to_rfc3339(),
+        );
+        assert!(purchase.complete);
+        assert_eq!(purchase.partner, "Tenno_TW");
+        assert_eq!(purchase.kind, "purchase");
+        assert_eq!(purchase.platinum, Some(120));
+        assert_eq!(purchase.received[0].item_id.as_deref(), Some(item_b.id.as_str()));
+    }
+
+    #[test]
+    fn parse_trade_handles_english_multi_item_purchase_and_inline_escapes() {
+        let catalog = collection::catalog().unwrap();
+        let (item_a, item_b) = tradable_pair(&catalog);
+
+        let lines = vec![format!(
+            "Dialog.lua: Dialog::CreateOkCancel(description=Are you sure you want to accept this trade? You are offering\\nPlatinum x 35\\nand will receive from <ICON>Trader_EN\u{e001}</> the following:\\n{} x 1\\n{} x 2, title= leftItem=/Menu/Confirm_Item_Ok",
+            item_a.name, item_b.name
+        )];
+        let purchase = parse_trade(
+            "en-buy".into(),
+            "scope".into(),
+            &lines,
+            &catalog,
+            chrono::Utc::now().to_rfc3339(),
+        );
+        assert!(purchase.complete);
+        assert_eq!(purchase.partner, "Trader_EN");
+        assert_eq!(purchase.kind, "purchase");
+        assert_eq!(purchase.platinum, Some(35));
+        assert_eq!(purchase.received.len(), 2);
+        assert_eq!(purchase.received[0].item_id.as_deref(), Some(item_a.id.as_str()));
+        assert_eq!(purchase.received[1].item_id.as_deref(), Some(item_b.id.as_str()));
+    }
+
+    #[test]
+    fn riven_reroll_and_chat_triggers_emit_expected_modes_and_close_cleanly() {
+        let now = chrono::Utc::now();
+        let mut p = Parser::default();
+
+        let chat = p.line(
+            "ThemedDetailedPurchaseDialog.lua: PopulateInfo->/Lotus/StoreItems/Upgrades/Mods/Randomized/LotusRifleRandomModRare",
+            1,
+            now,
+        );
+        assert!(matches!(
+            chat.as_slice(),
+            [Event::RivenOpened {
+                mode: RivenMode::Chat
+            }]
+        ));
+
+        let diorama = p.line("Script [Info]: OmegaRerollSelection.lua: Diorama setup", 2, now);
+        assert!(matches!(
+            diorama.as_slice(),
+            [Event::RivenOpened {
+                mode: RivenMode::Reroll
+            }]
+        ));
+
+        let closed = p.line("Sys [Info]: 12345 bytes of recycled effects", 3, now);
+        assert!(matches!(closed.as_slice(), [Event::RivenClosed]));
+        // Duplicate recycled effects after already closed does not re-emit.
+        assert!(p
+            .line("Sys [Info]: 12345 bytes of recycled effects", 4, now)
+            .is_empty());
+
+        let cycle_en = p.line(
+            "Dialog.lua: Dialog::CreateOkCancel(description=Cycle Riven into current selection?, title=",
+            5,
+            now,
+        );
+        assert!(matches!(
+            cycle_en.as_slice(),
+            [Event::RivenOpened {
+                mode: RivenMode::Reroll
+            }]
+        ));
+
+        let cycle_zh = p.line(
+            "Dialog.lua: Dialog::CreateOkCancel(description=确定要循环裂罅振幅晶体吗？, title=",
+            6,
+            now,
+        );
+        assert!(matches!(
+            cycle_zh.as_slice(),
+            [Event::RivenOpened {
+                mode: RivenMode::Reroll
+            }]
+        ));
+
+        let closed_agents = p.line(
+            "AI [Info]: NpcManager::ClearAgents() ReadyToCreateAgents = false",
+            7,
+            now,
+        );
+        assert!(matches!(closed_agents.as_slice(), [Event::RivenClosed]));
+    }
+
+    #[test]
+    fn live_dbwin_and_disk_handoff_does_not_double_count_events() {
+        let now = chrono::Utc::now();
+        let mut parser = Parser::default();
+        let mut dedup = dbwin_log::LineDeduplicator::new(64);
+
+        let live = vec![dbwin_log::LiveLine {
+            seq: 1,
+            pid: 1234,
+            text: "10.5 Script [Info]: Got rewards".into(),
+        }];
+        let first = feed_live_lines(&mut parser, &mut dedup, &live, now);
+        assert_eq!(first.len(), 1);
+        assert!(matches!(first[0], Event::Relic { .. }));
+
+        // Delayed EE.log flush of the same line must be suppressed.
+        let echo = feed_disk_line(
+            &mut parser,
+            &mut dedup,
+            "10.5 Script [Info]: Got rewards\r",
+            100,
+            now,
+        );
+        assert!(echo.is_empty());
+
+        // Subsequent line missed by live stream must still be processed from disk.
+        let fallback = feed_disk_line(
+            &mut parser,
+            &mut dedup,
+            "25.0 Script [Info]: Got rewards",
+            200,
+            now,
+        );
+        assert_eq!(fallback.len(), 1);
+        assert!(matches!(fallback[0], Event::Relic { offset: 200 }));
     }
 }

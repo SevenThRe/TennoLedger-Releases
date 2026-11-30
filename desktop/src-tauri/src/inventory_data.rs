@@ -1,5 +1,7 @@
 //! Normalize account inventory without retaining private account identifiers or raw payloads.
-use crate::collection::{Catalog, MasteryAccount, MasteryProgress, PlayerProfile, Snapshot};
+use crate::collection::{
+    Catalog, MasteryAccount, MasteryProgress, PlayerProfile, ProgenitorBonus, Snapshot,
+};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
 const LIMIT: usize = 16 * 1024 * 1024;
@@ -196,6 +198,90 @@ fn intrinsic_progress(value: &Value, keys: &[&str]) -> Result<Option<MasteryProg
         max: keys.len() as u32 * 10,
     }))
 }
+const INNATE_PROGENITOR_UPGRADE_TYPE: &str =
+    "/Lotus/Weapons/Grineer/KuvaLich/Upgrades/InnateDamageRandomMod";
+const PROGENITOR_MAX_ROLL: f64 = 1_073_741_823.0; // 0x3FFFFFFF
+const PROGENITOR_UPPER_BOUND: f64 = 1_073_741_824.0; // 0x40000000
+
+fn progenitor_element(tag: &str) -> Option<&'static str> {
+    match tag {
+        "InnateImpactDamage" => Some("Impact"),
+        "InnateHeatDamage" => Some("Heat"),
+        "InnateFreezeDamage" => Some("Cold"),
+        "InnateElectricityDamage" => Some("Electricity"),
+        "InnateToxinDamage" => Some("Toxin"),
+        "InnateMagDamage" => Some("Magnetic"),
+        "InnateRadDamage" => Some("Radiation"),
+        _ => None,
+    }
+}
+
+fn parse_progenitor_bonus(entry: &Value, item_id: &str) -> Option<ProgenitorBonus> {
+    if let Some(upgrade_type) = entry.get("UpgradeType").filter(|v| !v.is_null()) {
+        if upgrade_type.as_str() != Some(INNATE_PROGENITOR_UPGRADE_TYPE) {
+            return None;
+        }
+    }
+    let fp_str = entry.get("UpgradeFingerprint")?.as_str()?;
+    if fp_str.trim().is_empty() || fp_str.len() > 16_384 {
+        return None;
+    }
+    let fp: Value = serde_json::from_str(fp_str).ok()?;
+    let fp_obj = fp.as_object()?;
+    if let Some(compat) = fp_obj.get("compat").filter(|v| !v.is_null()) {
+        if compat.as_str() != Some(item_id) {
+            return None;
+        }
+    }
+    let buffs = fp_obj.get("buffs")?.as_array()?;
+    if buffs.len() != 1 {
+        return None;
+    }
+    let buff = buffs[0].as_object()?;
+    let element = progenitor_element(buff.get("Tag")?.as_str()?)?;
+    let raw_value = buff.get("Value")?.as_f64()?;
+    if !raw_value.is_finite()
+        || !(0.0..=PROGENITOR_UPPER_BOUND).contains(&raw_value)
+        || raw_value.fract() != 0.0
+    {
+        return None;
+    }
+    let pct = (25.0 + 35.0 * raw_value / PROGENITOR_MAX_ROLL).min(60.0);
+    let rounded = ((pct * 10.0).round() / 10.0).clamp(25.0, 60.0);
+    Some(ProgenitorBonus {
+        element: element.to_owned(),
+        percent: rounded,
+    })
+}
+
+fn progenitor_bonuses(value: &Value) -> BTreeMap<String, Vec<ProgenitorBonus>> {
+    let mut out: BTreeMap<String, Vec<ProgenitorBonus>> = BTreeMap::new();
+    for group in ["LongGuns", "Pistols", "Melee", "SpaceGuns"] {
+        let Some(rows) = value.get(group).and_then(Value::as_array) else {
+            continue;
+        };
+        for entry in rows {
+            let Some(id) = entry.get("ItemType").and_then(Value::as_str) else {
+                continue;
+            };
+            if !id.starts_with("/Lotus/") || id.len() > 512 {
+                continue;
+            }
+            if let Some(bonus) = parse_progenitor_bonus(entry, id) {
+                out.entry(id.to_owned()).or_default().push(bonus);
+            }
+        }
+    }
+    for rows in out.values_mut() {
+        rows.sort_by(|a, b| {
+            b.percent
+                .total_cmp(&a.percent)
+                .then_with(|| a.element.cmp(&b.element))
+        });
+    }
+    out
+}
+
 fn sync_time(value: &Value) -> Option<String> {
     let sync = &value["LastInventorySync"];
     let oid = sync
@@ -321,6 +407,8 @@ pub fn from_value(
     crate::account_mastery::complete(value, out.mastery_account.as_mut().unwrap());
     out.upgrade_counts_by_rank = upgrade_counts_by_rank(value)?;
     out.loose_unranked_mods = crate::collection::loose_mod_inventory::parse(value, out.upgrade_counts_by_rank.as_ref());
+    out.mod_used_by = crate::collection::loose_mod_inventory::parse_used_by(value);
+    out.progenitor_bonuses = Some(progenitor_bonuses(value));
     if let Some(old) = previous.filter(|old|old.account_scope==out.account_scope) {
         out.favorites = old.favorites.clone();
     }
@@ -939,5 +1027,149 @@ mod tradable_equipment_tests {
         assert_eq!(absent.get(id), Some(&Some(0)));
         let suit_id = catalog.items.iter().find(|i| i.category == "warframe").unwrap().id.as_str();
         assert!(!absent.contains_key(suit_id));
+    }
+}
+
+#[cfg(test)]
+mod progenitor_bonus_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn decodes_all_seven_elements_exact_roll_formula_and_strips_private_ids() {
+        let cat = crate::collection::catalog().unwrap();
+        let bramma = "/Lotus/Weapons/Grineer/KuvaLich/LongGuns/Bramma/KuvaBramma";
+        let nukor = "/Lotus/Weapons/Grineer/KuvaLich/Secondary/KuvaNukor";
+        let livia = "/Lotus/Weapons/Corpus/BoardExec/Melee/TenetLivia";
+        let ayanga = "/Lotus/Weapons/Grineer/KuvaLich/SpaceGuns/KuvaAyanga";
+        let fp = |compat: &str, tag: &str, val: i64| {
+            json!({"compat": compat, "buffs": [{"Tag": tag, "Value": val}]}).to_string()
+        };
+        let raw = json!({
+            "LastInventorySync": {"$oid": "650000000000000000000000"},
+            "MiscItems": [],
+            "XPInfo": [],
+            "Suits": [],
+            "LongGuns": [
+                {
+                    "ItemType": bramma,
+                    "ItemId": {"$oid": "private-bramma-low"},
+                    "ItemName": "SECRET_LICH_NAME|Kuva Bramma",
+                    "UpgradeType": INNATE_PROGENITOR_UPGRADE_TYPE,
+                    "UpgradeFingerprint": fp(bramma, "InnateHeatDamage", 0)
+                },
+                {
+                    "ItemType": bramma,
+                    "ItemId": {"$oid": "private-bramma-max"},
+                    "UpgradeType": INNATE_PROGENITOR_UPGRADE_TYPE,
+                    "UpgradeFingerprint": fp(bramma, "InnateToxinDamage", 1_073_741_823)
+                },
+                {
+                    "ItemType": "/Lotus/Weapons/Test/Elec",
+                    "UpgradeFingerprint": fp("/Lotus/Weapons/Test/Elec", "InnateElectricityDamage", 536_870_912)
+                },
+                {
+                    "ItemType": "/Lotus/Weapons/Test/Cold",
+                    "UpgradeFingerprint": fp("/Lotus/Weapons/Test/Cold", "InnateFreezeDamage", 1_073_741_824)
+                }
+            ],
+            "Pistols": [
+                {
+                    "ItemType": nukor,
+                    "UpgradeType": INNATE_PROGENITOR_UPGRADE_TYPE,
+                    "UpgradeFingerprint": fp(nukor, "InnateMagDamage", 1_000_000_000)
+                },
+                {
+                    "ItemType": "/Lotus/Weapons/Test/Rad",
+                    "UpgradeType": INNATE_PROGENITOR_UPGRADE_TYPE,
+                    "UpgradeFingerprint": fp("/Lotus/Weapons/Test/Rad", "InnateRadDamage", 0)
+                }
+            ],
+            "Melee": [
+                {
+                    "ItemType": livia,
+                    "UpgradeType": INNATE_PROGENITOR_UPGRADE_TYPE,
+                    "UpgradeFingerprint": fp(livia, "InnateImpactDamage", 1_073_741_823)
+                }
+            ],
+            "SpaceGuns": [
+                {
+                    "ItemType": ayanga,
+                    "UpgradeType": INNATE_PROGENITOR_UPGRADE_TYPE,
+                    "UpgradeFingerprint": fp(ayanga, "InnateHeatDamage", 536_870_912)
+                }
+            ]
+        });
+
+        let snapshot = from_value(&raw, &cat, None, "test", "2026-10-24T00:00:00Z").unwrap();
+        let bonuses = snapshot.progenitor_bonuses.as_ref().unwrap();
+
+        // Multiple copies sorted descending by percent
+        assert_eq!(
+            bonuses[bramma],
+            vec![
+                ProgenitorBonus { element: "Toxin".into(), percent: 60.0 },
+                ProgenitorBonus { element: "Heat".into(), percent: 25.0 },
+            ]
+        );
+        assert_eq!(
+            bonuses["/Lotus/Weapons/Test/Elec"],
+            vec![ProgenitorBonus { element: "Electricity".into(), percent: 42.5 }]
+        );
+        assert_eq!(
+            bonuses["/Lotus/Weapons/Test/Cold"],
+            vec![ProgenitorBonus { element: "Cold".into(), percent: 60.0 }]
+        );
+        assert_eq!(
+            bonuses[nukor],
+            vec![ProgenitorBonus { element: "Magnetic".into(), percent: 57.6 }]
+        );
+        assert_eq!(
+            bonuses["/Lotus/Weapons/Test/Rad"],
+            vec![ProgenitorBonus { element: "Radiation".into(), percent: 25.0 }]
+        );
+        assert_eq!(
+            bonuses[livia],
+            vec![ProgenitorBonus { element: "Impact".into(), percent: 60.0 }]
+        );
+        assert_eq!(
+            bonuses[ayanga],
+            vec![ProgenitorBonus { element: "Heat".into(), percent: 42.5 }]
+        );
+
+        let serialized = serde_json::to_string(&snapshot).unwrap();
+        assert!(serialized.contains("progenitorBonuses"));
+        assert!(!serialized.contains("private-bramma-low"));
+        assert!(!serialized.contains("private-bramma-max"));
+        assert!(!serialized.contains("SECRET_LICH_NAME"));
+
+        let restored = crate::collection::parse(&serialized).unwrap();
+        assert_eq!(restored.progenitor_bonuses, snapshot.progenitor_bonuses);
+    }
+
+    #[test]
+    fn ignores_malformed_mismatched_or_out_of_range_progenitor_fingerprints() {
+        let weapon = "/Lotus/Weapons/Grineer/KuvaLich/LongGuns/Bramma/KuvaBramma";
+        let raw = json!({
+            "LongGuns": [
+                // Wrong UpgradeType
+                {"ItemType": weapon, "UpgradeType": "/Lotus/Other", "UpgradeFingerprint": json!({"buffs":[{"Tag":"InnateHeatDamage","Value":0}]}).to_string()},
+                // Mismatched compat
+                {"ItemType": weapon, "UpgradeFingerprint": json!({"compat":"/Lotus/Other","buffs":[{"Tag":"InnateHeatDamage","Value":0}]}).to_string()},
+                // Negative roll
+                {"ItemType": weapon, "UpgradeFingerprint": json!({"buffs":[{"Tag":"InnateHeatDamage","Value":-1}]}).to_string()},
+                // Above 0x40000000
+                {"ItemType": weapon, "UpgradeFingerprint": json!({"buffs":[{"Tag":"InnateHeatDamage","Value":1_073_741_825}]}).to_string()},
+                // Fractional value
+                {"ItemType": weapon, "UpgradeFingerprint": json!({"buffs":[{"Tag":"InnateHeatDamage","Value":0.5}]}).to_string()},
+                // Unknown tag
+                {"ItemType": weapon, "UpgradeFingerprint": json!({"buffs":[{"Tag":"InnateVoidDamage","Value":0}]}).to_string()},
+                // Multiple buffs
+                {"ItemType": weapon, "UpgradeFingerprint": json!({"buffs":[{"Tag":"InnateHeatDamage","Value":0},{"Tag":"InnateToxinDamage","Value":0}]}).to_string()},
+                // Malformed JSON
+                {"ItemType": weapon, "UpgradeFingerprint": "{broken"}
+            ]
+        });
+        assert!(progenitor_bonuses(&raw).is_empty());
     }
 }

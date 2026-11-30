@@ -1,3 +1,5 @@
+#[path = "catalog_cache.rs"]
+pub mod catalog_cache;
 #[path = "loose_mod_inventory.rs"]
 pub mod loose_mod_inventory;
 #[path = "archon_inventory.rs"]
@@ -104,6 +106,21 @@ pub struct MasteryAccount {
     pub railjack: Option<MasteryProgress>,
     pub duviri: Option<MasteryProgress>,
 }
+pub const PROGENITOR_ELEMENTS: &[&str] = &[
+    "Impact",
+    "Heat",
+    "Cold",
+    "Electricity",
+    "Toxin",
+    "Magnetic",
+    "Radiation",
+];
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgenitorBonus {
+    pub element: String,
+    pub percent: f64,
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -152,6 +169,10 @@ pub struct Snapshot {
     pub archon_shard_frames: Option<Vec<archon_inventory::ShardFrame>>,
     #[serde(default)]
     pub incarnon: Option<BTreeSet<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progenitor_bonuses: Option<BTreeMap<String, Vec<ProgenitorBonus>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mod_used_by: Option<BTreeMap<String, Vec<String>>>,
 }
 /// Owned inventory arrays Warframe's API omits until the account acquires an item in that group.
 pub const OPTIONAL_PROGRESSION_OWNED_GROUPS: &[&str] = &[
@@ -182,7 +203,7 @@ impl Snapshot {
     }
 }
 pub fn catalog() -> Result<Catalog, String> {
-    serde_json::from_str(include_str!("../../public/catalog.json")).map_err(|e| e.to_string())
+    catalog_cache::load_catalog()
 }
 pub fn parse(input: &str) -> Result<Snapshot, String> {
     if input.len() > 10 * 1024 * 1024 {
@@ -227,6 +248,23 @@ pub fn validate(s: &Snapshot, c: &Catalog) -> Result<(), String> {
     }
     if let Some(items)=&s.unranked_equipment_counts {if items.len()>100000||items.iter().any(|(id,n)|!id.starts_with("/Lotus/")||id.len()>512||n.is_some_and(|n|n>1_000_000_000)){return Err("未升级装备实例数量无效".into());}}
     if let Some(items) = &s.loose_unranked_mods { loose_mod_inventory::validate(items)?; }
+    if let Some(used_by) = &s.mod_used_by { loose_mod_inventory::validate_used_by(used_by)?; }
+    if let Some(bonuses) = &s.progenitor_bonuses {
+        if bonuses.len() > 10_000
+            || bonuses.iter().any(|(id, rows)| {
+                !id.starts_with("/Lotus/")
+                    || id.len() > 512
+                    || rows.len() > 100
+                    || rows.iter().any(|b| {
+                        !PROGENITOR_ELEMENTS.contains(&b.element.as_str())
+                            || !b.percent.is_finite()
+                            || !(25.0..=60.0).contains(&b.percent)
+                    })
+            })
+        {
+            return Err("先驱元素加成数据无效".into());
+        }
+    }
     if let Some(items) = &s.upgrade_counts_by_rank {
         for (id, ranks) in items {
             if !id.starts_with("/Lotus/") || id.len() > 512
@@ -527,5 +565,68 @@ mod tests {
             .items
             .iter()
             .any(|i| i.recipe.is_some() && i.name == "Ash"));
+    }
+    #[test]
+    fn progenitor_bonuses_and_mod_used_by_validate_and_stay_optional() {
+        let legacy = parse(r#"{"schemaVersion":1,"capturedAt":"2026-10-23T00:00:00Z","source":"legacy","complete":true,"masteryRank":12,"credits":8000,"counts":{},"ranks":{}}"#).unwrap();
+        assert!(legacy.progenitor_bonuses.is_none());
+        assert!(legacy.mod_used_by.is_none());
+        let serialized = serde_json::to_string(&legacy).unwrap();
+        assert!(!serialized.contains("progenitorBonuses"));
+        assert!(!serialized.contains("modUsedBy"));
+
+        let mut s = legacy;
+        s.progenitor_bonuses = Some(BTreeMap::from([(
+            "/Lotus/Weapons/Grineer/KuvaLich/LongGuns/Bramma/KuvaBramma".into(),
+            vec![ProgenitorBonus {
+                element: "Toxin".into(),
+                percent: 60.0,
+            }],
+        )]));
+        s.mod_used_by = Some(BTreeMap::from([(
+            "/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod".into(),
+            vec!["/Lotus/Weapons/Grineer/KuvaLich/LongGuns/Bramma/KuvaBramma".into()],
+        )]));
+        assert!(validate(&s, &c()).is_ok());
+
+        // Invalid element
+        s.progenitor_bonuses = Some(BTreeMap::from([(
+            "/Lotus/Weapons/Test".into(),
+            vec![ProgenitorBonus {
+                element: "Void".into(),
+                percent: 40.0,
+            }],
+        )]));
+        assert!(validate(&s, &c()).is_err());
+
+        // Out-of-range percent
+        for bad_pct in [24.9, 60.1, f64::NAN, f64::INFINITY] {
+            s.progenitor_bonuses = Some(BTreeMap::from([(
+                "/Lotus/Weapons/Test".into(),
+                vec![ProgenitorBonus {
+                    element: "Heat".into(),
+                    percent: bad_pct,
+                }],
+            )]));
+            assert!(validate(&s, &c()).is_err());
+        }
+
+        // Non-Lotus weapon ID
+        s.progenitor_bonuses = Some(BTreeMap::from([(
+            "5f0000000000000000000001".into(),
+            vec![ProgenitorBonus {
+                element: "Heat".into(),
+                percent: 40.0,
+            }],
+        )]));
+        assert!(validate(&s, &c()).is_err());
+
+        // Invalid mod_used_by ID rejected by snapshot validate
+        s.progenitor_bonuses = None;
+        s.mod_used_by = Some(BTreeMap::from([(
+            "/Lotus/Upgrades/Mods/Test".into(),
+            vec!["5f0000000000000000000001".into()],
+        )]));
+        assert!(validate(&s, &c()).is_err());
     }
 }

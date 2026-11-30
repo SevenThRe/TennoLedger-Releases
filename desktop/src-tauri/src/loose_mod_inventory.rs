@@ -1,6 +1,107 @@
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 pub type LooseMods = BTreeMap<String, Option<u64>>;
+pub type ModUsedBy = BTreeMap<String, Vec<String>>;
+
+const MODDABLE_EQUIPMENT_GROUPS: &[&str] = &[
+    "Suits",
+    "LongGuns",
+    "Pistols",
+    "Melee",
+    "Sentinels",
+    "SentinelWeapons",
+    "SpaceSuits",
+    "SpaceGuns",
+    "SpaceMelee",
+    "KubrowPets",
+    "MoaPets",
+    "Hoverboards",
+    "MechSuits",
+    "CrewShipHarnesses",
+];
+
+fn extract_oid(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .or_else(|| value.get("$oid").and_then(Value::as_str))
+        .or_else(|| value.get("oid").and_then(Value::as_str))
+        .or_else(|| value.get("OID").and_then(Value::as_str))
+        .filter(|s| !s.is_empty())
+}
+
+fn valid_lotus_id(id: &str) -> bool {
+    id.starts_with("/Lotus/") && id.len() <= 512
+}
+
+/// Map each equipped mod instance transiently in memory (never persisting ItemId)
+/// to the deduplicated, sorted list of equipment ItemTypes that equip that mod.
+pub fn parse_used_by(value: &Value) -> Option<ModUsedBy> {
+    let upgrades = value.get("Upgrades")?.as_array()?;
+    let mut instance_to_mod: HashMap<&str, &str> = HashMap::with_capacity(upgrades.len());
+    for entry in upgrades {
+        let Some(mod_type) = entry.get("ItemType").and_then(Value::as_str) else {
+            continue;
+        };
+        if !valid_lotus_id(mod_type) {
+            continue;
+        }
+        if let Some(oid) = entry.get("ItemId").and_then(extract_oid) {
+            instance_to_mod.insert(oid, mod_type);
+        }
+    }
+    let mut used_by: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for group in MODDABLE_EQUIPMENT_GROUPS {
+        let Some(rows) = value.get(*group).and_then(Value::as_array) else {
+            continue;
+        };
+        for item in rows {
+            let Some(equip_type) = item.get("ItemType").and_then(Value::as_str) else {
+                continue;
+            };
+            if !valid_lotus_id(equip_type) {
+                continue;
+            }
+            let Some(configs) = item.get("Configs").and_then(Value::as_array) else {
+                continue;
+            };
+            for config in configs {
+                let Some(slots) = config.get("Upgrades").and_then(Value::as_array) else {
+                    continue;
+                };
+                for slot in slots {
+                    let Some(oid) = extract_oid(slot) else {
+                        continue;
+                    };
+                    if let Some(&mod_type) = instance_to_mod.get(oid) {
+                        used_by
+                            .entry(mod_type.to_owned())
+                            .or_default()
+                            .insert(equip_type.to_owned());
+                    }
+                }
+            }
+        }
+    }
+    Some(
+        used_by
+            .into_iter()
+            .map(|(mod_id, equips)| (mod_id, equips.into_iter().collect()))
+            .collect(),
+    )
+}
+
+pub fn validate_used_by(items: &ModUsedBy) -> Result<(), String> {
+    if items.len() > 100_000
+        || items.iter().any(|(mod_id, equips)| {
+            !valid_lotus_id(mod_id)
+                || equips.len() > 10_000
+                || equips.iter().any(|equip_id| !valid_lotus_id(equip_id))
+        })
+    {
+        return Err("模组装备去向数据无效".into());
+    }
+    Ok(())
+}
 
 /// Preserve only anonymous rank-zero stacks; upgraded instances never qualify.
 pub fn parse(value: &Value, ranks: Option<&BTreeMap<String, Option<BTreeMap<u32,u64>>>>) -> Option<LooseMods> {
@@ -75,5 +176,74 @@ mod tests {
   assert_eq!(restored.loose_unranked_mods,snapshot.loose_unranked_mods);
   let mut old=serde_json::to_value(&snapshot).unwrap();old.as_object_mut().unwrap().remove("looseUnrankedMods");
   assert!(serde_json::from_value::<crate::collection::Snapshot>(old).unwrap().loose_unranked_mods.is_none());
+ }
+ #[test]
+ fn mod_used_by_maps_across_equipment_deduplicates_and_drops_item_ids(){
+  let raw=json!({
+   "LastInventorySync":{"$oid":"650000000000000000000000"},
+   "MiscItems":[],"XPInfo":[],"PlayerLevel":12,"RegularCredits":8000,
+   "Upgrades":[
+    {"ItemType":"/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod","ItemId":{"$oid":"5f0000000000000000000001"}},
+    {"ItemType":"/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod","ItemId":{"$oid":"5f0000000000000000000002"}},
+    {"ItemType":"/Lotus/Upgrades/Mods/Warframe/AvatarHealthMaxMod","ItemId":"5f0000000000000000000003"},
+    {"ItemType":"/Lotus/Upgrades/Mods/Railjack/PlexusMod","ItemId":{"oid":"5f0000000000000000000004"}}
+   ],
+   "Suits":[
+    {"ItemType":"/Lotus/Powersuits/Excalibur/Excalibur","Configs":[
+     {"Upgrades":["",null,"5f0000000000000000000003"]},
+     {"Upgrades":["5f0000000000000000000003"]}
+    ]}
+   ],
+   "LongGuns":[
+    {"ItemType":"/Lotus/Weapons/Tenno/Rifle/SomaPrime","Configs":[{"Upgrades":["5f0000000000000000000001","unknown-oid"]}]},
+    {"ItemType":"/Lotus/Weapons/Tenno/Rifle/BratonPrime","Configs":[{"Upgrades":[{"$oid":"5f0000000000000000000002"}]}]}
+   ],
+   "Pistols":[],
+   "Melee":[],
+   "SentinelWeapons":[
+    {"ItemType":"/Lotus/Types/Sentinels/SentinelWeapons/LaserRifle","Configs":[{"Upgrades":["5f0000000000000000000001"]}]}
+   ],
+   "CrewShipHarnesses":[
+    {"ItemType":"/Lotus/Types/Game/CrewShip/RailJack/DefaultHarness","Configs":[{"Upgrades":["5f0000000000000000000004"]}]}
+   ]
+  });
+  let snapshot=crate::inventory_data::from_value(&raw,&crate::collection::catalog().unwrap(),None,"test","2026-10-24T00:00:00Z").unwrap();
+  let used_by=snapshot.mod_used_by.as_ref().unwrap();
+  assert_eq!(
+   used_by["/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod"],
+   vec![
+    "/Lotus/Types/Sentinels/SentinelWeapons/LaserRifle",
+    "/Lotus/Weapons/Tenno/Rifle/BratonPrime",
+    "/Lotus/Weapons/Tenno/Rifle/SomaPrime"
+   ]
+  );
+  assert_eq!(
+   used_by["/Lotus/Upgrades/Mods/Warframe/AvatarHealthMaxMod"],
+   vec!["/Lotus/Powersuits/Excalibur/Excalibur"]
+  );
+  assert_eq!(
+   used_by["/Lotus/Upgrades/Mods/Railjack/PlexusMod"],
+   vec!["/Lotus/Types/Game/CrewShip/RailJack/DefaultHarness"]
+  );
+  let serialized=serde_json::to_string(&snapshot).unwrap();
+  assert!(serialized.contains("modUsedBy"));
+  for private_oid in [
+   "5f0000000000000000000001",
+   "5f0000000000000000000002",
+   "5f0000000000000000000003",
+   "5f0000000000000000000004",
+   "unknown-oid"
+  ] {
+   assert!(!serialized.contains(private_oid), "private ItemId leaked: {private_oid}");
+  }
+  let restored=crate::collection::parse(&serialized).unwrap();
+  assert_eq!(restored.mod_used_by,snapshot.mod_used_by);
+ }
+ #[test]
+ fn mod_used_by_absent_without_upgrades_and_rejects_non_lotus_ids(){
+  assert!(parse_used_by(&json!({"Suits":[]})).is_none());
+  assert_eq!(parse_used_by(&json!({"Upgrades":[],"Suits":[]})).unwrap(),BTreeMap::new());
+  assert!(validate_used_by(&BTreeMap::from([("5f0000000000000000000001".into(),vec!["/Lotus/Suits/A".into()])])).is_err());
+  assert!(validate_used_by(&BTreeMap::from([("/Lotus/Mod".into(),vec!["5f0000000000000000000001".into()])])).is_err());
  }
 }

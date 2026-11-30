@@ -9,3 +9,21 @@
 .railCircuitGroup{position:relative}.railResets>.railTools{position:static;display:flex;margin:0}.railResets{padding-right:2px;gap:8px}.railResets>button{margin-left:auto}.railCircuitGroup>.circuitPanel{position:absolute;left:0;right:0;top:100%;z-index:30;max-height:440px;overflow:auto;background:#191f30;border:1px solid #4c5874;border-radius:10px;box-shadow:0 8px 24px #0007;margin:0;padding:10px}
 .railBountyCard{cursor:pointer}.railBountyCard:hover{border-color:#5a678a}.railBountyCard .railIconButton{margin-left:auto}.railBountySummary{display:flex;flex-direction:column;gap:3px;padding:7px 9px;border-radius:8px;background:#191f30;border:1px solid #353e52}.railBountySummary strong{font-size:12px;font-weight:600}.railBountySummary small{font-size:11px;color:#b7cbe9;font-variant-numeric:tabular-nums}
 .railArbLiveBtn{position:relative;flex:none}.railArbLiveBtn svg{width:14px;height:14px}.railArbLiveBtn:hover:not(:disabled){background:#252f48;color:#fff;border-color:#495676}.railArbLiveBtn:disabled{opacity:.4;cursor:default}.railArbLiveBtn.active{color:#aef0e6;background:rgba(45,112,104,.28);border-color:rgba(141,222,209,.45)}.railArbLiveBtn.recording{color:#9eeac0;background:rgba(52,105,73,.28);border-color:rgba(87,217,139,.45)}.railLiveDot{position:absolute;top:2px;right:2px;width:5px;height:5px;border-radius:50%;background:#57d98b;box-shadow:0 0 5px rgba(87,217,139,.8)}
+.railPanelHeader{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:0 2px 6px}
+.railPanelTitle{font-size:11px;font-weight:600;color:#b8c7e0;letter-spacing:.02em}
+.railHistoryToggle{gap:4px;padding:3px 6px;border-color:#333c50;background:#101522;font-size:11px}
+.railHistoryToggle:hover{border-color:#53607c;color:#eaf0ff}
+.railHistoryCount{font-size:10px;line-height:1;padding:2px 5px;border-radius:999px;background:#593499;color:#f3eeff;font-variant-numeric:tabular-nums}
+.railHistoryDrawer{margin:0 0 8px;border:1px solid #44506b;border-radius:10px;background:#101522;overflow:hidden}
+.railHistoryHeader{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 9px;border-bottom:1px solid #2b3346;background:#151c2d}
+.railHistoryHeader strong{display:inline-flex;align-items:center;gap:6px;font-size:12px}
+.railHistoryList{max-height:240px;overflow-y:auto;overscroll-behavior:contain;padding:6px 8px;display:flex;flex-direction:column;gap:6px}
+.railHistoryItem{padding:7px 8px;border:1px solid #2d3548;border-radius:8px;background:#191f30;font-size:11px}
+.railHistoryItemHead{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+.railHistoryItemHead b{font-size:11px;color:#edf2ff;overflow-wrap:anywhere}
+.railHistoryItemHead time{font-size:10px;color:#9eb0cc;flex:none;font-variant-numeric:tabular-nums}
+.railHistoryItem p{margin:4px 0 0;color:#c9d6ec;overflow-wrap:anywhere;line-height:1.4}
+.railHistoryItem small{display:block;margin-top:4px;font-size:10px;color:#e1b980}
+.railFissureHeading .themeSelectTrigger{min-width:0;padding:4px 6px;gap:4px;font-size:11px;border-radius:6px;background:#101522;border-color:#364056}
+.railFissurePreferences .themeSelectTrigger{min-width:0;width:100%;padding:4px 6px;gap:4px;font-size:10px;border-radius:6px;background:#101522;border-color:#364056}
+@container rail-fissures (max-width:387px){.windowContent .railFissureHeading>.themeSelectTrigger{grid-row:2}.windowContent .railFissureHeading>.themeSelectTrigger:nth-of-type(2){grid-column:2/-1}}

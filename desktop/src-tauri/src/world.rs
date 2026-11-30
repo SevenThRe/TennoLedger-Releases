@@ -23,6 +23,8 @@ use tauri::{Emitter,Manager};
 const WORLD_URL: &str = "https://api.warframe.com/cdn/worldState.php";
 const ARBY_URL: &str = "https://browse.wf/arbys.txt";
 const BOUNTY_CYCLE_URL: &str = "https://oracle.browse.wf/bounty-cycle";
+const ZARIMAN_CYCLE_SECS: i64 = 9000;
+const ZARIMAN_CORPUS_ANCHOR: i64 = 1_655_182_800;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Event {
@@ -263,6 +265,7 @@ impl WorldService {
                         ("cetus", "night") | ("cambion", "vome") => 3000,
                         ("vallis", "warm") => 400,
                         ("vallis", "cold") => 1200,
+                        ("zariman", "corpus" | "grineer") => ZARIMAN_CYCLE_SECS,
                         _ => 0,
                     };
                     let a = duration(&c.next_state);
@@ -562,6 +565,13 @@ impl WorldService {
             }
         }
         if let Some(ref raw) = raw_world {
+            if let Some(zariman) = parse_zariman_cycle(raw, cycle_json.as_ref(), now) {
+                if let Some(existing) = current.cycles.iter_mut().find(|c| c.id == "zariman") {
+                    *existing = zariman;
+                } else {
+                    current.cycles.push(zariman);
+                }
+            }
             current.bounties = bounties::parse(raw, cycle_json.as_ref(), &nodes(), now);
         }
         let cached: Option<(String, i64)> = connection
@@ -731,7 +741,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), String> {
     if s.fissure_rules.len() > 32
         || s.alert_rewards.len() > 100
         || s.arbitration_nodes.len() > 100
-        || s.cycle_states.len() > 8
+        || s.cycle_states.len() > 10
         || s.arbitration_tiers.len() > 6
     {
         return Err("订阅条件过多".into());
@@ -781,6 +791,8 @@ pub fn validate_settings(s: &Settings) -> Result<(), String> {
                     "vallis:cold",
                     "cambion:fass",
                     "cambion:vome",
+                    "zariman:corpus",
+                    "zariman:grineer",
                 ],
             )
         })
@@ -1042,6 +1054,81 @@ fn phase(now: i64, anchor: i64, states: &[(&str, i64)], id: &str, name: &str) ->
     }
     unreachable!()
 }
+fn zariman_cycle_from_faction(faction: &str, expiry: i64, now: i64) -> Option<Cycle> {
+    let (state, next_state) = match faction.to_ascii_lowercase().as_str() {
+        "corpus" | "fc_corpus" => ("corpus", "grineer"),
+        "grineer" | "fc_grineer" => ("grineer", "corpus"),
+        _ => return None,
+    };
+    if expiry > now {
+        Some(Cycle {
+            id: "zariman".into(),
+            name: "扎里曼".into(),
+            state: state.into(),
+            next_state: next_state.into(),
+            expiry: iso(expiry),
+        })
+    } else {
+        Some(phase(
+            now,
+            expiry,
+            &[(next_state, ZARIMAN_CYCLE_SECS), (state, ZARIMAN_CYCLE_SECS)],
+            "zariman",
+            "扎里曼",
+        ))
+    }
+}
+
+fn parse_zariman_cycle(raw: &Value, bounty_cycle: Option<&Value>, now: i64) -> Option<Cycle> {
+    let syndicate_expiry = raw["SyndicateMissions"]
+        .as_array()
+        .and_then(|ms| ms.iter().find(|m| m["Tag"].as_str() == Some("ZarimanSyndicate")))
+        .and_then(|m| {
+            date(&m["Expiry"])
+                .or_else(|| date(&m["Activation"]).map(|start| start + ZARIMAN_CYCLE_SECS))
+        });
+
+    if let Some(zc) = raw.get("zarimanCycle").filter(|v| v.is_object()) {
+        let state = zc["state"]
+            .as_str()
+            .or_else(|| {
+                zc["isCorpus"]
+                    .as_bool()
+                    .map(|is_corpus| if is_corpus { "corpus" } else { "grineer" })
+            });
+        let expiry = date(&zc["expiry"]).or(syndicate_expiry);
+        if let (Some(state), Some(expiry)) = (state, expiry) {
+            if let Some(cycle) = zariman_cycle_from_faction(state, expiry, now) {
+                return Some(cycle);
+            }
+        }
+    }
+
+    if let Some(bc) = bounty_cycle.filter(|v| v.is_object()) {
+        if let Some(faction) = bc["zarimanFaction"].as_str() {
+            let expiry = bc["expiry"]
+                .as_i64()
+                .map(|ms| ms / 1000)
+                .or(syndicate_expiry);
+            if let Some(expiry) = expiry {
+                if let Some(cycle) = zariman_cycle_from_faction(faction, expiry, now) {
+                    return Some(cycle);
+                }
+            }
+        }
+    }
+
+    let expiry = syndicate_expiry?;
+    let midpoint = expiry - ZARIMAN_CYCLE_SECS / 2;
+    let slot = (midpoint - ZARIMAN_CORPUS_ANCHOR).div_euclid(ZARIMAN_CYCLE_SECS);
+    let state = if slot.rem_euclid(2) == 0 {
+        "corpus"
+    } else {
+        "grineer"
+    };
+    zariman_cycle_from_faction(state, expiry, now)
+}
+
 fn cycles(raw: &Value, now: i64) -> Vec<Cycle> {
     let mut result = vec![phase(
         now,
@@ -1083,6 +1170,9 @@ fn cycles(raw: &Value, now: i64) -> Vec<Cycle> {
         "vallis",
         "奥布山谷",
     ));
+    if let Some(zariman) = parse_zariman_cycle(raw, None, now) {
+        result.push(zariman);
+    }
     result
 }
 pub fn parse_schedule(text: &str, now: i64) -> Result<Vec<Event>, String> {
@@ -1338,6 +1428,7 @@ fn observe(
                     ("cetus", "night") | ("cambion", "vome") => 3000,
                     ("vallis", "warm") => 400,
                     ("vallis", "cold") => 1200,
+                    ("zariman", "corpus" | "grineer") => ZARIMAN_CYCLE_SECS,
                     _ => 0,
                 };
                 let started_at = expiry.timestamp() - duration;
@@ -1490,7 +1581,10 @@ mod tests {
             parse_official(&raw, raw["Time"].as_i64().unwrap()).unwrap();
         assert!(!fissures.is_empty());
         assert!(!alerts.is_empty());
-        assert_eq!(cycles.len(), 4);
+        assert_eq!(cycles.len(), 5);
+        let zariman = cycles.iter().find(|c| c.id == "zariman").expect("zariman cycle");
+        assert!(matches!(zariman.state.as_str(), "corpus" | "grineer"));
+        assert_ne!(zariman.state, zariman.next_state);
         assert!(alerts.iter().all(|e| !e.mission_type.starts_with("MT_")
             && !e.rewards.iter().any(|r| r.starts_with("/Lotus/"))));
         assert!(fissures.iter().all(|e| e.tier.is_some()));
@@ -2096,6 +2190,117 @@ mod tests {
         assert!(!overlay_notice_allowed("wfm-message", &notice.id, &s));
         drop(reopened);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn zariman_cycle_parses_upstream_sources_rolls_over_and_triggers_alerts() {
+        let empty = json!({"SyndicateMissions": []});
+        assert!(parse_zariman_cycle(&empty, None, NOW).is_none());
+
+        let from_bounty = parse_zariman_cycle(
+            &empty,
+            Some(&json!({"zarimanFaction": "FC_GRINEER", "expiry": (NOW + 3000) * 1000})),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(from_bounty.id, "zariman");
+        assert_eq!(from_bounty.state, "grineer");
+        assert_eq!(from_bounty.next_state, "corpus");
+        assert_eq!(from_bounty.expiry, iso(NOW + 3000));
+
+        // Past expiry rolls deterministically by 9000s into the opposite faction.
+        let rolled = parse_zariman_cycle(
+            &empty,
+            Some(&json!({"zarimanFaction": "FC_GRINEER", "expiry": (NOW - 10) * 1000})),
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(rolled.state, "corpus");
+        assert_eq!(rolled.next_state, "grineer");
+        assert_eq!(rolled.expiry, iso(NOW - 10 + ZARIMAN_CYCLE_SECS));
+
+        // Explicit zarimanCycle in worldState takes precedence.
+        let explicit = parse_zariman_cycle(
+            &json!({"zarimanCycle": {"state": "corpus", "expiry": iso(NOW + 1200)}}),
+            None,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(explicit.state, "corpus");
+        assert_eq!(explicit.next_state, "grineer");
+
+        // Validation accepts all 10 cycle states including zariman:corpus and zariman:grineer.
+        let mut settings = Settings::default();
+        settings.cycle_states = vec![
+            "earth:day".into(),
+            "earth:night".into(),
+            "cetus:day".into(),
+            "cetus:night".into(),
+            "vallis:warm".into(),
+            "vallis:cold".into(),
+            "cambion:fass".into(),
+            "cambion:vome".into(),
+            "zariman:corpus".into(),
+            "zariman:grineer".into(),
+        ];
+        assert!(validate_settings(&settings).is_ok());
+
+        // Cycle notification fires for zariman:corpus when approaching transition.
+        let mut c = database();
+        let mut s = status();
+        s.fissures.clear();
+        s.alerts.clear();
+        s.arbitrations.clear();
+        s.subscriptions.timer_lead_minutes = 5;
+        s.subscriptions.cycle_states = vec!["zariman:corpus".into()];
+        s.cycles = vec![Cycle {
+            id: "zariman".into(),
+            name: "扎里曼".into(),
+            state: "grineer".into(),
+            next_state: "corpus".into(),
+            expiry: iso(NOW + 120),
+        }];
+        let mut initialized = BTreeSet::from(["cycle".into()]);
+        let notices = observe(&mut c, &s, NOW, &mut initialized).unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, "cycle");
+        assert!(notices[0].id.starts_with("cycle:zariman:corpus:"));
+        assert!(overlay_notice_allowed("cycle", &notices[0].id, &s));
+    }
+
+    #[test]
+    fn any_weapon_part_preference_triggers_reward_notice_without_explicit_part_list() {
+        let mut c = database();
+        let mut s = status();
+        s.fissures.clear();
+        s.alerts.clear();
+        s.arbitrations.clear();
+        s.cycles.clear();
+        s.subscriptions.reward_preferences.enabled = true;
+        s.subscriptions.reward_preferences.catalyst = false;
+        s.subscriptions.reward_preferences.reactor = false;
+        s.subscriptions.reward_preferences.exilus = false;
+        s.subscriptions.reward_preferences.any_weapon_part = true;
+        s.subscriptions.reward_preferences.weapon_parts.clear();
+
+        let raw = json!({
+            "Invasions": [{
+                "_id": {"$oid": "inv-weapon"},
+                "Activation": {"$date": {"$numberLong": ((NOW - 10) * 1000).to_string()}},
+                "Completed": false,
+                "Node": "SolNode25",
+                "Faction": "FC_CORPUS",
+                "DefenderFaction": "FC_GRINEER",
+                "AttackerReward": {"items": ["/Lotus/Types/Recipes/Weapons/WeaponParts/DeraVandalBarrel"]},
+                "DefenderReward": {"credits": 25000}
+            }]
+        });
+        s.reward_missions = rewards::parse(&raw, NOW);
+        let mut initialized = BTreeSet::from(["reward".into()]);
+        let notices = observe(&mut c, &s, NOW, &mut initialized).unwrap();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].kind, "reward");
+        assert!(overlay_notice_allowed("reward", &notices[0].id, &s));
     }
 
 }

@@ -1,0 +1,145 @@
+.appToastHost {
+  position: fixed;
+  top: 44px;
+  right: 16px;
+  z-index: 2147483646;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(390px, calc(100vw - 24px));
+  pointer-events: none;
+  isolation: isolate;
+}
+
+.appToast {
+  --toast-accent: #c7b4f5;
+  --toast-tint: #302b43;
+  --toast-border: #b69bed55;
+  pointer-events: auto;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 26px;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 50px;
+  padding: 11px 13px;
+  border: 1px solid var(--toast-border);
+  border-radius: 12px;
+  background: var(--color-bg-2, #1a2031);
+  color: var(--color-text, #f0f2fa);
+  box-shadow: 0 8px 24px #0006, 0 1px 3px #0003;
+  font-size: 13px;
+  line-height: 19px;
+  text-align: left;
+  animation: appToastEnter 160ms ease;
+}
+
+.appToast:focus-visible {
+  outline: 2px solid var(--toast-accent);
+  outline-offset: 2px;
+}
+
+.appToast-success {
+  --toast-accent: #99dfc1;
+  --toast-tint: #213b35;
+  --toast-border: #78c9ad55;
+}
+
+.appToast-error {
+  --toast-accent: #f1abb5;
+  --toast-tint: #422b38;
+  --toast-border: #e3869966;
+}
+
+.appToastIcon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--toast-tint);
+  color: var(--toast-accent);
+  flex: none;
+}
+
+.appToastIcon svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+.appToastBody {
+  min-width: 0;
+  max-height: clamp(40px, calc(100vh - 140px), 180px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.appToastTitle {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 2px;
+  color: var(--color-text, #f0f2fa);
+}
+
+.appToastMessage {
+  display: block;
+  font-size: 12px;
+  color: #dce4f5;
+}
+
+.appToastDismiss {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #bcc4d5;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.appToastDismiss:hover {
+  background: var(--color-card-hover, #283147);
+  color: var(--color-text, #f0f2fa);
+}
+
+.appToastDismiss:focus-visible {
+  outline: 2px solid var(--toast-accent);
+  outline-offset: 1px;
+}
+
+@keyframes appToastEnter {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .appToast {
+    animation: none;
+  }
+}

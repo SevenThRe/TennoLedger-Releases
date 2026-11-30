@@ -1,5 +1,7 @@
 import {loadMarketPrices,useMarketPrices} from './useMarketPrices';
 import RelicPlannerFilterPanel from './RelicPlannerFilterPanel';
+import ThemeSelect from './ThemeSelect';
+import {showErrorToast,showInfoToast,showSuccessToast} from './appToast';
 import {relicFamilyCount,matchesRelicTenCopies,plannerRefinementRows,plannerOverlayKey,plannerOverlayEvent,type PlannerOverlayFilters} from './relicPlannerFilters';
 import {useAccounts} from './AccountProvider';
 import {accountStorageKey} from './accountScopeModel';
@@ -93,14 +95,28 @@ export default function RelicPlanner(){
    const notices=[];
    if(result.errors.length)notices.push(L(`${result.errors.length} 项报价查询失败`,`${result.errors.length} quote requests failed`));
    if(result.stale)notices.push(L('部分使用缓存价格','Some cached prices used'));
-   setPriceNotice(notices.join(' · '));
-  }catch(e){if(current())setPriceNotice(String(e));}finally{if(current())setPricing('');}
+   const summary=notices.join(' · ');
+   setPriceNotice(summary);
+   if(result.errors.length)showErrorToast(summary);
+   else if(result.stale)showInfoToast(summary);
+   else showSuccessToast(L(`已刷新 ${rewards.length} 项遗物奖励行情`,`Refreshed ${rewards.length} relic reward quotes`));
+  }catch(e){if(current()){const msg=String(e);setPriceNotice(msg);showErrorToast(msg);}}finally{if(current())setPricing('');}
  }
 
  const filterCount=[rewardFilter!=='all',parentFilter!=='all',favoriteMode!=='all',!!level,stock!=='all',vault!=='all',!!tenCopies].filter(Boolean).length;const hasFilters=filterCount>0;
  function clearFilters(){setRewardFilter('all');setParentFilter('all');setFavoriteMode('all');setTenCopies('');setLevel('');setStock('all');setVault('all');setMinimum(1);}
  useEffect(()=>{if(!filtersOpen)return;const close=(event:PointerEvent)=>{if(!(event.target instanceof Element)||!event.target.closest('.relicFilterPopover'))setFiltersOpen(false);};document.addEventListener('pointerdown',close);return()=>document.removeEventListener('pointerdown',close);},[filtersOpen]);
- async function pushToOverlay(){try{const filters:PlannerOverlayFilters={era,refinement:level,vault,favorites:favoriteMode as PlannerOverlayFilters['favorites'],sort,descending,players,search:q.slice(0,500),rewardFilter,parentFilter,tenCopies};localStorage.setItem(accountStorageKey(plannerOverlayKey,scope),JSON.stringify(filters));if(native)await emit(plannerOverlayEvent,{scope,filters});else window.dispatchEvent(new CustomEvent(plannerOverlayEvent,{detail:{scope,filters}}));setPriceNotice(L('已应用到遗物推荐浮层，仅显示已拥有遗物','Filters applied to the relic recommendation overlay, owned relics only'));}catch(e){setPriceNotice(String(e));}}
+ async function pushToOverlay(){try{const filters:PlannerOverlayFilters={era,refinement:level,vault,favorites:favoriteMode as PlannerOverlayFilters['favorites'],sort,descending,players,search:q.slice(0,500),rewardFilter,parentFilter,tenCopies};localStorage.setItem(accountStorageKey(plannerOverlayKey,scope),JSON.stringify(filters));if(native)await emit(plannerOverlayEvent,{scope,filters});else window.dispatchEvent(new CustomEvent(plannerOverlayEvent,{detail:{scope,filters}}));const msg=L('已应用到遗物推荐浮层，仅显示已拥有遗物','Filters applied to the relic recommendation overlay, owned relics only');setPriceNotice(msg);showSuccessToast(msg);}catch(e){const msg=String(e);setPriceNotice(msg);showErrorToast(msg);}}
+ const sortOptions=[
+  ['name',L('名称排序','Name')],
+  ['stock',L('库存排序','Quantity')],
+  ['plat',L('白金收益','Platinum value')],
+  ['ducats',L('杜卡德收益','Ducat value')],
+  ['platEfficiency',L('最佳升级，白金','Best upgrade, platinum')],
+  ['efficiency',L('最佳升级，杜卡德','Best upgrade, ducats')],
+  ['missing',L('缺少且成品未拥有','Missing rewards and parents')],
+ ] as const;
+ const squadOptions=[1,2,3,4].map(n=>[String(n),`${n} ${L('名玩家',n===1?'player':'players')}`] as const);
  const active=items.find(r=>r.id===selected);const choose=(r:Relic)=>{setSelected(r.id);setWanted(new Set());setOverview(r);};
  return <><section className="panel relicPlanner">{(error||favoriteError)&&<p role="alert">{error||favoriteError}</p>}
 <header className="relicPageHeading"><h1>{L('遗物规划','Relic Planner')}</h1><div className="relicTraceBalance" title={L('可用于精炼的虚空光体','Void traces available for refining relics')}><img src="/reference/ui/trace.webp" alt={L('虚空光体','Void traces')}/><strong>{owned(snapshot,voidTraceId)??'—'}</strong></div></header><div className="relicToolbar">
@@ -110,12 +126,12 @@ export default function RelicPlanner(){
  <div className="relicToolbarActions">
  <div className="relicSearch"><img src="/reference/ui/search.png" alt=""/><input aria-label={L('搜索遗物或奖励','Search relics or rewards')} placeholder={L('搜索遗物 / 奖励','Search relics / rewards')} value={q} onChange={e=>setQ(e.target.value)}/>{q&&<button aria-label={L('清空遗物搜索','Clear relic search')} onClick={()=>setQ('')}>×</button>}</div>
  <div className="relicFilterPopover" onKeyDown={e=>{if(e.key==='Escape'){closeFilters();e.currentTarget.querySelector<HTMLButtonElement>('.relicFilterToggle')?.focus();e.stopPropagation();}}}><button className={'relicFilterToggle '+(hasFilters?'active':'')} aria-label={L('遗物筛选','Relic filters')} aria-expanded={filtersOpen} aria-controls="relic-filter-panel" onClick={()=>setFiltersOpen(v=>!v)}><img src="/reference/ui/filter.png" alt=""/><span>{L('筛选','Filters')}</span>{filterCount>0&&<b>{filterCount}</b>}</button>{filtersOpen&&<RelicPlannerFilterPanel en={en} value={{vault,rewards:rewardFilter,parents:parentFilter,tenCopies,refinement:level,favorite:favoriteMode}} onChange={(key,value)=>{({vault:setVault,rewards:setRewardFilter,parents:setParentFilter,tenCopies:setTenCopies,refinement:setLevel,favorite:setFavoriteMode})[key](value);}}/>}</div>
- <button className="relicSortDirection" aria-label={L(descending?'降序，点击升序':'升序，点击降序',descending?'Descending, switch to ascending':'Ascending, switch to descending')} title={L(descending?'降序':'升序',descending?'Descending':'Ascending')} onClick={()=>setDescending(v=>!v)}><img src={'/reference/ui/'+(descending?'ordering.png':'orderingReverse.png')} alt=""/></button><select aria-label={L('排序','Sort')} value={sort} onChange={e=>setSort(e.target.value)}><option value="name">{L('名称排序','Name')}</option><option value="stock">{L('库存排序','Quantity')}</option><option value="plat">{L('白金收益','Platinum value')}</option><option value="ducats">{L('杜卡德收益','Ducat value')}</option><option value="platEfficiency">{L('最佳升级，白金','Best upgrade, platinum')}</option><option value="efficiency">{L('最佳升级，杜卡德','Best upgrade, ducats')}</option><option value="missing">{L('缺少且成品未拥有','Missing rewards and parents')}</option></select>
+ <button className="relicSortDirection" aria-label={L(descending?'降序，点击升序':'升序，点击降序',descending?'Descending, switch to ascending':'Ascending, switch to descending')} title={L(descending?'降序':'升序',descending?'Descending':'Ascending')} onClick={()=>setDescending(v=>!v)}><img src={'/reference/ui/'+(descending?'ordering.png':'orderingReverse.png')} alt=""/></button><ThemeSelect label={L('排序','Sort')} value={sort} options={sortOptions} onChange={setSort}/>
 
  </div>
 </div>
 
-<div className="relicPlannerOptions"><div className="relicOwnershipQuick" role="group" aria-label={L('遗物拥有状态','Relic ownership')}>{[['all',L('所有遗物','All relics')],['owned',L('已拥有','Owned')],['missing',L('缺少','Missing')]].map(([key,label])=><button key={key} aria-pressed={stock===key} className={stock===key?'selected':''} onClick={()=>{setStock(key);setMinimum(1);}}>{label}</button>)}</div> <label className="relicSquad">{L('开启此遗物的玩家数','Players opening this relic')}<select aria-label={L('规划小队人数','Planner squad size')} value={players} onChange={e=>setPlayers(Number(e.target.value))}>{[1,2,3,4].map(n=><option key={n} value={n}>{n} {L('名玩家',n===1?'player':'players')}</option>)}</select></label><span className="relicValueAssumption">{players===1?L('数值按开启一个遗物计算','Values for opening one relic'):L(`数值按 ${players} 个相同遗物计算`,`Values assume ${players} matching relics`)}</span><button className="relicApplyFilters" onClick={()=>void pushToOverlay()}><img src="/reference/ui/link.png" alt=""/>{L('应用筛选到浮层','Apply filters to overlay')}</button></div>
+<div className="relicPlannerOptions"><div className="relicOwnershipQuick" role="group" aria-label={L('遗物拥有状态','Relic ownership')}>{[['all',L('所有遗物','All relics')],['owned',L('已拥有','Owned')],['missing',L('缺少','Missing')]].map(([key,label])=><button key={key} aria-pressed={stock===key} className={stock===key?'selected':''} onClick={()=>{setStock(key);setMinimum(1);}}>{label}</button>)}</div> <label className="relicSquad">{L('开启此遗物的玩家数','Players opening this relic')}<ThemeSelect label={L('规划小队人数','Planner squad size')} value={String(players)} options={squadOptions} onChange={value=>setPlayers(Number(value))}/></label><span className="relicValueAssumption">{players===1?L('数值按开启一个遗物计算','Values for opening one relic'):L(`数值按 ${players} 个相同遗物计算`,`Values assume ${players} matching relics`)}</span><button className="relicApplyFilters" onClick={()=>void pushToOverlay()}><img src="/reference/ui/link.png" alt=""/>{L('应用筛选到浮层','Apply filters to overlay')}</button></div>
 {hasFilters&&<div className="relicPlannerFilterChips">{[
  [vault!=='all',L(vault==='yes'?'已入库':'未入库',vault==='yes'?'Vaulted':'Unvaulted'),()=>setVault('all')],
  [rewardFilter!=='all',L(rewardFilter==='yes'?'奖励全部已拥有':'缺少奖励',rewardFilter==='yes'?'All rewards owned':'Missing rewards'),()=>setRewardFilter('all')],

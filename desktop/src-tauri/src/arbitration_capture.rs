@@ -1405,7 +1405,7 @@ mod tests {
             "11 Game [Info]: OnStateStarted, mission type=MT_DEFENSE\r\n",
             "12 Script [Info]: WaveDefend.lua: Defense wave: 1\r\n",
             "13 AI [Info]: OnAgentCreated /Npc/CorpusEliteShieldDroneAgent1 Live 3 Spawned 1\r\n",
-            "15 AI [Info]: OnAgentCreated /Npc/CorpusEliteShieldDroneAgent1 ",
+            "15 AI [Info]: OnAgentCreated /Npc/CorpusEliteShieldDroneAgent2 ",
         );
         let disk_chunk_2 = concat!(
             "Live 4 Spawned 2\r\n",

@@ -10,12 +10,56 @@ import sys
 import unicodedata
 
 
+_QTY_PREFIX = re.compile(r'^\s*(\d+)\s*[xX×]\s*')
+
+
+def parse_quantity_prefix(text):
+    """Extract leading '2x ' / '2 × ' multiplier prefix while preserving the count."""
+    match = _QTY_PREFIX.match(text)
+    if not match:
+        return 1, text
+    qty = int(match.group(1))
+    return (qty if 1 <= qty <= 99 else 1), text[match.end():]
+
+
 def normalize(text):
     return re.sub(r'[^\w]', '', unicodedata.normalize('NFKC', text).casefold())
 
 
-def match_item(text, catalog, threshold=0.85):
+def fuzzy_match_aliases(text, alias_map, threshold=0.86, margin=0.05):
+    """Bounded fuzzy match against normalized alias->ids map with ambiguity margin."""
     query = normalize(text)
+    q_len = len(query)
+    if q_len < 4 or not alias_map:
+        return None
+    min_ratio = max(0.0, threshold - margin)
+    matcher = difflib.SequenceMatcher(None, '', query)
+    best_by_id = {}
+    for alias_key, ids in alias_map.items():
+        a_len = len(alias_key)
+        if a_len == 0 or 2 * min(q_len, a_len) < min_ratio * (q_len + a_len):
+            continue
+        matcher.set_seq1(alias_key)
+        if matcher.quick_ratio() < min_ratio:
+            continue
+        score = matcher.ratio()
+        if score < min_ratio:
+            continue
+        for item_id in ids:
+            if score > best_by_id.get(item_id, 0.0):
+                best_by_id[item_id] = score
+    if not best_by_id:
+        return None
+    ranked = sorted(best_by_id.items(), key=lambda x: (-x[1], x[0]))
+    best_id, best_score = ranked[0]
+    if best_score >= threshold and (len(ranked) < 2 or best_score - ranked[1][1] >= margin):
+        return best_id, best_score
+    return None
+
+
+def match_item(text, catalog, threshold=0.85):
+    quantity, stripped = parse_quantity_prefix(text)
+    query = normalize(stripped)
     candidates = []
     for item in catalog:
         names = [name for names in item['names'].values() for name in names]
@@ -26,7 +70,8 @@ def match_item(text, catalog, threshold=0.85):
     # Ambiguous names must remain unresolved, even with a high similarity.
     accepted = bool(query and best and best['similarity'] >= threshold and
                     (len(candidates) < 2 or best['similarity'] - candidates[1]['similarity'] >= 0.05))
-    return {'itemId': best['id'] if accepted else None, 'matchStatus': 'matched' if accepted else 'unresolved', 'candidates': candidates[:3]}
+    return {'itemId': best['id'] if accepted else None, 'matchStatus': 'matched' if accepted else 'unresolved',
+            'quantity': quantity, 'candidates': candidates[:3]}
 
 
 def load_catalog(path):

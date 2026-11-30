@@ -18,6 +18,7 @@ def catalog():
         dict(slug='critical_chance', name='Critical Chance', zh='暴击几率'),
         dict(slug='zoom', name='Zoom', zh='变焦'),
         dict(slug='multishot', name='Multishot', zh='多重射击'),
+        dict(slug='fire_rate_/_attack_speed', name='Fire Rate / Attack Speed', zh='射速 / 攻击速度'),
     ])
 
 
@@ -132,6 +133,66 @@ class RivenCaptureTests(unittest.TestCase):
             restored = CaptureCatalog.from_files(path)
             result = capture_events(card(chinese=True), 1600, 900, restored, 'chat', True)[0]
             self.assertEqual(result['cards'][0]['weaponId'], TORID)
+
+    def test_chinese_and_unicode_riven_suffixes_inline_and_wrapped_reject_noise(self):
+        # Inline Chinese hyphenated suffix
+        inline = [
+            block('托里德 维斯-克里塔', 200, 100),
+            block('+120% 伤害', 200, 180),
+            block('+80% 暴击几率', 200, 220),
+        ]
+        event = capture_events(inline, 1600, 900, catalog(), 'chat', True)[0]
+        self.assertEqual(event['cards'][0]['weaponId'], TORID)
+        self.assertEqual(event['cards'][0]['rivenName'], '维斯-克里塔')
+
+        # No-space Chinese weapon + suffix
+        compact = [
+            block('托里德维斯塔', 200, 100),
+            block('+120% 伤害', 200, 180),
+            block('+80% 暴击几率', 200, 220),
+        ]
+        event = capture_events(compact, 1600, 900, catalog(), 'chat', True)[0]
+        self.assertEqual(event['cards'][0]['rivenName'], '维斯塔')
+
+        # Wrapped Chinese suffix on second line
+        wrapped = [
+            block('托里德', 200, 100),
+            block('维斯-克里塔', 200, 130),
+            block('+120% 伤害', 200, 180),
+            block('+80% 暴击几率', 200, 220),
+        ]
+        event = capture_events(wrapped, 1600, 900, catalog(), 'chat', True)[0]
+        self.assertEqual(event['cards'][0]['rivenName'], '维斯-克里塔')
+
+        # Digits, punctuation noise, and UI junk are rejected as suffixes
+        for bad_title in ['托里德 1234', '托里德 Visi-123', '托里德 保留', '托里德 !!!']:
+            bad = [
+                block(bad_title, 200, 100),
+                block('+120% 伤害', 200, 180),
+                block('+80% 暴击几率', 200, 220),
+            ]
+            self.assertEqual(capture_events(bad, 1600, 900, catalog(), 'chat', True), [])
+
+    def test_attribute_strips_bow_and_chinese_2x_multiplier_notes(self):
+        cases = [
+            ('+60% Fire Rate (x2 for bows)', 'fire_rate_/_attack_speed', 60.0),
+            ('+150% Critical Chance (x2 for heavy attacks)', 'critical_chance', 150.0),
+            ('+150% 暴击几率（重击时为2倍）', 'critical_chance', 150.0),
+            ('+150% 暴击几率 (重击为2倍)', 'critical_chance', 150.0),
+            ('+60% 射速（弓箭为2倍）', 'fire_rate_/_attack_speed', 60.0),
+            ('+60% 射速 (弓箭为2倍)', 'fire_rate_/_attack_speed', 60.0),
+        ]
+        for stat_text, expected_slug, expected_val in cases:
+            words = [
+                block('Torid Visi-crita', 200, 100),
+                block(stat_text, 200, 180),
+                block('-20% Zoom', 200, 220),
+            ]
+            events = capture_events(words, 1600, 900, catalog(), 'chat', True)
+            self.assertEqual(len(events), 1, msg=stat_text)
+            attr = events[0]['cards'][0]['attributes'][0]
+            self.assertEqual(attr['slug'], expected_slug, msg=stat_text)
+            self.assertEqual(attr['signedValue'], expected_val, msg=stat_text)
 
 
 if __name__ == '__main__':

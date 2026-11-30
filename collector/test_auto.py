@@ -1,8 +1,25 @@
+import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from auto import reward_screen_visible, reward_screen_closed, Tail, Signals, Aliases, reward_cards, inventory_observations, Confirmation, CaptureRecord, relic_selection_era, RelicSelectionSession
+from auto import (
+    Aliases,
+    CaptureRecord,
+    Confirmation,
+    OcrScheduler,
+    RelicSelectionSession,
+    Signals,
+    Tail,
+    inventory_observations,
+    is_dark_frame,
+    relic_selection_era,
+    reward_cards,
+    reward_screen_closed,
+    reward_screen_visible,
+    selection_title_ocr,
+)
 
 
 def line(text,x=100,y=300,w=100,h=20):
@@ -143,5 +160,183 @@ class AutoTests(unittest.TestCase):
         self.assertFalse(confirm.accept(obs));self.assertFalse(confirm.accept(obs))
         changed=[dict(itemId='a',quantity=3)]
         self.assertFalse(confirm.accept(changed));self.assertTrue(confirm.accept(changed))
+
+    def test_reward_cards_fuzzy_matches_single_char_typos_without_false_positives(self):
+        aliases = Aliases([
+            dict(id='fang_weapon', name='Fang Prime', zh='狼牙 Prime', recipe={'parts': [{'itemId': 'fang_bp'}, {'itemId': 'fang_handle'}, {'itemId': 'fang_blade'}]}),
+            dict(id='fang_bp', name='Blueprint', zh=''),
+            dict(id='fang_handle', name='Handle', zh='握柄'),
+            dict(id='fang_blade', name='Blade', zh='刀刃'),
+            dict(id='pet', name='铁甲狐帕菲拉'),
+        ])
+        rows = [
+            line('Fanq Prime Handle', x=50, y=420),
+            line('Fang Prime', x=350, y=405, w=120, h=20),
+            line('Blueprlnt', x=360, y=430, w=100, h=20),
+            line('狼牙 Prlme 刀刃', x=650, y=420),
+            line('铁甲狐帕菲拉', x=850, y=420),
+        ]
+        cards = reward_cards(rows, aliases, 1000, 1000, menu_scale={'mode': 'full', 'percent': 100})
+        self.assertEqual([c['itemId'] for c in cards], ['fang_handle', 'fang_bp', 'fang_blade'])
+        self.assertEqual([c['quantity'] for c in cards], [1, 1, 1])
+
+        ambiguous = Aliases([
+            dict(id='a', name='Alpha Prime Blade'),
+            dict(id='b', name='Alpha Prime Blade'),
+        ])
+        cards = reward_cards([line('Alpha Prime Blad3', x=100, y=420)], ambiguous, 1000, 1000)
+        self.assertEqual([(c['itemId'], c['matchStatus']) for c in cards], [(None, 'unresolved')])
+
+    def test_reward_cards_preserves_double_forma_quantity_and_partial_blueprint_drops(self):
+        aliases = Aliases([
+            dict(id='forma_built', name='Forma', zh='Forma'),
+            dict(id='forma_bp', name='Forma Blueprint', zh='Forma 蓝图'),
+        ])
+        rows = [
+            line('2x Forma Blueprint', x=50, y=420),
+            line('2 x Forma 蓝图', x=300, y=420),
+            line('Forma Bluepr', x=550, y=420),
+            line('2x Forma 蓝', x=800, y=420),
+        ]
+        cards = reward_cards(rows, aliases, 1000, 1000)
+        self.assertEqual([(c['itemId'], c['quantity']) for c in cards], [
+            ('forma_bp', 2), ('forma_bp', 2), ('forma_bp', 1), ('forma_bp', 2),
+        ])
+        bare = reward_cards([line('2x Forma', x=100, y=420)], aliases, 1000, 1000)
+        self.assertEqual([(c['itemId'], c['quantity']) for c in bare], [('forma_bp', 2)])
+
+    def test_reward_cards_keeps_unresolved_garbled_prime_and_non_ascii_rewards(self):
+        aliases = Aliases([
+            dict(id='bp', name='Test Prime Blueprint', zh='Test Prime 蓝图'),
+            dict(id='pet', name='铁甲狐帕菲拉'),
+        ])
+        rows = [
+            line('未知战甲 Prlme 蓝图', x=50, y=420),
+            line('未知战甲 头部神经光元 蓝图', x=400, y=420),
+            line('铁甲狐帕菲拉', x=750, y=420),
+        ]
+        cards = reward_cards(rows, aliases, 1000, 1000)
+        self.assertEqual([(c['itemId'], c['matchStatus']) for c in cards], [
+            (None, 'unresolved'), (None, 'unresolved'),
+        ])
+
+    def test_dark_frame_guard_does_not_burn_reward_misses(self):
+        class FakeImage:
+            def __init__(self, luma):
+                self._luma = luma
+            def convert(self, _mode):
+                return self
+            def resize(self, _size):
+                return self
+            def getdata(self):
+                return [self._luma] * (64 * 36)
+
+        self.assertTrue(is_dark_frame(FakeImage(0)))
+        self.assertTrue(is_dark_frame(FakeImage(12)))
+        self.assertFalse(is_dark_frame(FakeImage(64)))
+
+        sched = OcrScheduler(now=0.0)
+        sched.open_reward(10.0)
+        self.assertFalse(sched.record_reward_result(True, 11.0, dark=False))
+        self.assertTrue(sched.reward_seen)
+        for t in (11.5, 12.0, 12.5, 13.0):
+            self.assertFalse(sched.record_reward_result(False, t, dark=True))
+        self.assertEqual(sched.reward_misses, 0)
+        self.assertFalse(sched.record_reward_result(False, 13.5, dark=False))
+        self.assertFalse(sched.record_reward_result(False, 14.0, dark=False))
+        self.assertTrue(sched.record_reward_result(False, 14.5, dark=False))
+        self.assertIsNone(sched.reward_session)
+
+    def test_ocr_scheduler_event_driven_and_idle_heartbeat_only(self):
+        signals = Signals()
+        sched = OcrScheduler(now=0.0)
+        # Idle combat/orbiter: nothing fires at 1s/2s/3s; only lightweight selection heartbeat at 4s.
+        self.assertIsNone(sched.next_action(1.0))
+        self.assertIsNone(sched.next_action(3.9))
+        self.assertEqual(sched.next_action(4.0), 'selection')
+        sched.mark_ran('selection', 4.0, selection_active=False)
+        self.assertIsNone(sched.next_action(5.0))
+        self.assertEqual(sched.next_action(8.0), 'selection')
+
+        # Active relic selection polls every 1s.
+        sched.mark_ran('selection', 8.0, selection_active=True)
+        self.assertIsNone(sched.next_action(8.5, selection_active=True))
+        self.assertEqual(sched.next_action(9.0, selection_active=True), 'selection')
+
+        # Selection open EE.log trigger (debounced against UIConsoleTrigger::Open).
+        sched.on_log_line('UIConsoleTrigger::Open()', 10.0, signals)
+        sched.on_log_line('ThemedProjectionManager.lua: LoadingCompleteEnd', 10.5, signals)
+        self.assertIsNone(sched.selection_due)
+        sched.on_log_line('ThemedProjectionManager.lua: LoadingCompleteEnd', 12.0, signals)
+        self.assertAlmostEqual(sched.selection_due, 12.75)
+        self.assertEqual(sched.next_action(12.75), 'selection')
+        sched.mark_ran('selection', 12.75, selection_active=False)
+
+        # Riven triggers: chat link, reroll diorama, and Cycle Riven dialog.
+        sched.on_log_line('ThemedDetailedPurchaseDialog.lua: PopulateInfo->/Lotus/StoreItems/Upgrades/Mods/Randomized/Foo', 20.0, signals)
+        self.assertIsNone(sched.next_action(20.1))
+        self.assertEqual(sched.next_action(20.45), 'riven')
+        self.assertEqual(sched.riven_mode, 'chat')
+        sched.mark_ran('riven', 20.45)
+        sched.record_riven_result(True, 20.45)
+        for t in (21.2, 22.0, 22.8):
+            sched.record_riven_result(False, t)
+        self.assertEqual(sched.riven_until, 0.0)
+
+        sched.on_log_line('OmegaRerollSelection.lua: Diorama setup', 30.0, signals)
+        self.assertEqual(sched.next_action(30.6), 'riven')
+        self.assertEqual(sched.riven_mode, 'reroll')
+        sched.clear_riven()
+
+        sched.on_log_line('Dialog::CreateOkCancel(description=Cycle Riven', 40.0, signals)
+        self.assertEqual(sched.next_action(40.6), 'riven')
+        self.assertEqual(sched.riven_mode, 'reroll')
+        sched.clear_riven()
+
+        # Reward trigger + close marker.
+        sched.on_log_line('Script [Info]: Got rewards', 50.0, signals)
+        self.assertIsNone(sched.next_action(50.2))
+        self.assertEqual(sched.next_action(50.65), 'reward')
+        self.assertEqual(
+            sched.on_log_line('ProjectionRewardChoice.lua: Relic reward screen shut down', 51.0, signals),
+            'relic-rewards-ended',
+        )
+        self.assertNotEqual(sched.next_action(51.5), 'reward')
+
+        # Opt-in inventory OCR remains schedulable when requested.
+        sched_inv = OcrScheduler(now=0.0)
+        self.assertEqual(sched_inv.next_action(0.5, inventory_ocr=True), 'inventory')
+
+    def test_selection_title_ocr_crops_only_top_left_roi(self):
+        cropped = []
+
+        class FakeArray:
+            def __getitem__(self, _key):
+                return self
+            def copy(self):
+                return self
+
+        class FakeImage:
+            width = 1920
+            height = 1080
+            def crop(self, box):
+                cropped.append(box)
+                return self
+            def convert(self, _mode):
+                return self
+
+        fake_np = SimpleNamespace(asarray=lambda _img: FakeArray())
+        seen_inputs = []
+
+        def fake_engine(arr):
+            seen_inputs.append(arr)
+            return [([[20, 40], [160, 40], [160, 80], [20, 80]], 'AXI RELICS', 0.98)], None
+
+        with patch.dict(sys.modules, {'numpy': fake_np}):
+            lines = selection_title_ocr(fake_engine, FakeImage())
+
+        self.assertEqual(cropped, [(0, 0, 480, 237)])
+        self.assertEqual(len(seen_inputs), 1)
+        self.assertEqual(relic_selection_era(lines, 1920, 1080), 'Axi')
 
 if __name__=='__main__': unittest.main()

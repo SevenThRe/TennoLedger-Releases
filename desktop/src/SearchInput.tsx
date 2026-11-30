@@ -1,5 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import MarketIcon from './MarketIcon';
+import './searchInput.css';
 
 export const DEFAULT_SEARCH_DEBOUNCE_MS=180;
 

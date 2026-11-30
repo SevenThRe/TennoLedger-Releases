@@ -18,6 +18,7 @@ function loadSearchInputModule(){
   require:(name:string)=>{
    if(name==='react')return React;
    if(name==='react/jsx-runtime')return jsx;
+   if(name.endsWith('.css'))return{};
    if(name==='./MarketIcon')return{__esModule:true,default:({name:iconName}:{name:string})=>React.createElement('svg',{'data-icon':iconName})};
    throw new Error(`Unexpected import: ${name}`);
   },
@@ -272,4 +273,16 @@ test('SearchInput renders expected accessible markup and clear button disabled s
  }));
  assert.ok(filledHtml.includes('value="ash"'));
  assert.doesNotMatch(filledHtml,/<button[^>]*disabled=""/);
+});
+
+test('MarketIcon sets explicit SVG size and stroke defaults so search icons never render as filled black blobs',()=>{
+ const marketIconSource=readFileSync(new URL('../src/MarketIcon.tsx',import.meta.url),'utf8');
+ assert.match(marketIconSource,/fill="none"/);
+ assert.match(marketIconSource,/stroke="currentColor"/);
+ assert.match(marketIconSource,/width=\{16\}/);
+ assert.match(marketIconSource,/height=\{16\}/);
+ assert.match(marketIconSource,/\.\/marketIcon\.css/);
+
+ const searchSource=readFileSync(new URL('../src/SearchInput.tsx',import.meta.url),'utf8');
+ assert.match(searchSource,/\.\/searchInput\.css/);
 });

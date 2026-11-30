@@ -1,0 +1,35 @@
+.foundryPartTooltip{position:fixed;z-index:9500;width:308px;max-width:calc(100vw - 16px);padding:10px;border:1px solid var(--ui-line-strong,rgba(255,255,255,.22));border-radius:10px;background:var(--color-bg-2,#171e30);color:var(--color-text,#fff);box-shadow:0 12px 32px #0009;font-size:12px;line-height:17px;box-sizing:border-box;animation:foundryPartTooltipEnter 100ms ease-out}
+.foundryPartTooltipHeader{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:8px;border-bottom:1px solid var(--ui-line,rgba(255,255,255,.12))}
+.foundryPartTooltipHeader strong{flex:1;min-width:0;font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.foundryPartStock{flex:none;padding:2px 7px;border:1px solid var(--ui-line,rgba(255,255,255,.12));border-radius:999px;background:var(--color-bg-1,#101623);color:var(--color-navigation-hover,#ccccce);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.foundryPartStock.sufficient{border-color:#6bc9998c;background:#58a27a29;color:#a7dfcc}
+.foundryPartStock.unknown{border-style:dashed}
+
+.foundryPartRelicSection{margin-top:8px}
+.foundryPartRelicCaption{margin-bottom:5px;font-size:11px;color:var(--color-navigation-hover,#ccccce)}
+.foundryPartRelicList{display:flex;flex-direction:column;gap:4px;max-height:210px;overflow-y:auto;padding-right:2px;scrollbar-width:thin;scrollbar-color:#555b70 transparent}
+.foundryPartRelicRow{display:flex;align-items:center;gap:8px;padding:5px 7px;border:1px solid var(--ui-line,rgba(255,255,255,.12));border-radius:7px;background:var(--color-bg-1,#101623)}
+.foundryPartRelicImg{width:22px;height:22px;object-fit:contain;flex:none}
+.foundryPartRelicMeta{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.foundryPartRelicTitle{display:flex;align-items:center;gap:5px;min-width:0}
+.foundryPartRelicTitle>span:first-child{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.foundryPartRelicMeta small{font-size:10px;color:var(--color-navigation-hover,#ccccce)}
+
+.foundryPartVault{flex:none;padding:0 4px;border-radius:4px;font-size:10px;line-height:15px;font-weight:500;white-space:nowrap}
+.foundryPartVault.vaulted{background:#d98b3826;color:#f0c27b;border:1px solid #d98b3866}
+.foundryPartVault.unvaulted{background:#46b58622;color:#97d9bc;border:1px solid #46b58655}
+
+.foundryPartRelicOwned{flex:none;padding:1px 6px;border-radius:5px;background:var(--color-card-active,#313a58);color:var(--color-text,#fff);font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.foundryPartRelicChance{flex:none;min-width:42px;text-align:right;font-size:11px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--color-text,#fff)}
+.foundryPartRelicChance.common{color:#d49e6a}
+.foundryPartRelicChance.uncommon{color:#cdd8ea}
+.foundryPartRelicChance.rare{color:#f0cf6b}
+
+.foundryPartEmpty{margin:8px 0 0;font-size:11px;color:var(--color-navigation-hover,#ccccce)}
+.foundryPartTooltipFooter{display:flex;justify-content:flex-end;margin-top:8px;padding-top:8px;border-top:1px solid var(--ui-line,rgba(255,255,255,.12))}
+.foundryPartDetailsBtn{padding:4px 10px;border:1px solid var(--ui-line-strong,rgba(255,255,255,.22));border-radius:6px;background:var(--color-card-active,#313a58);color:var(--color-text,#fff);font:inherit;font-size:12px;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease}
+.foundryPartDetailsBtn:hover{background:var(--color-tab-active,#5923cb);border-color:var(--color-tab-lighter,#b59dff)}
+.foundryPartDetailsBtn:focus-visible{outline:2px solid var(--color-tab-lighter,#b59dff);outline-offset:1px}
+
+@keyframes foundryPartTooltipEnter{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.foundryPartTooltip{animation:none}.foundryPartDetailsBtn{transition:none}}

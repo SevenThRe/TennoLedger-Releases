@@ -1,4 +1,6 @@
 import {marketLoginEvent} from './marketLoginNavigation';
+import ThemeSelect from './ThemeSelect';
+import {useEscapeHandler} from './escapeStack';
 import {marketAuthViewMode,marketDialogError,shouldCloseAuthDialogAfterAction} from './marketAccountModel';
 import {createPortal} from 'react-dom';
 import {visibleBounds} from './viewportBounds';
@@ -50,8 +52,9 @@ export default function MarketAccount({platform:marketPlatform,initiallyOpen=tru
  }
  const [authBounds,setAuthBounds]=useState({left:0,top:48,width:innerWidth,height:innerHeight-48});
  useEffect(()=>{if(!open)return;const before=document.activeElement as HTMLElement|null;const place=()=>{const root=document.querySelector('.marketBoard')??document.querySelector('.app>main');if(root)setAuthBounds(visibleBounds(root.getBoundingClientRect(),{width:innerWidth,height:innerHeight},document.querySelector('.windowContent')?.getBoundingClientRect()));};place();window.addEventListener('resize',place);document.addEventListener('scroll',place,true);return()=>{window.removeEventListener('resize',place);document.removeEventListener('scroll',place,true);before?.focus();};},[open]);
- useEffect(()=>{if(!open)return;const close=(e:KeyboardEvent)=>{if(e.key==='Tab'){const nodes=[...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),a[href],summary')??[])].filter(node=>node.getClientRects().length>0);if(nodes.length){const index=nodes.indexOf(document.activeElement as HTMLElement);if(e.shiftKey&&index<=0){e.preventDefault();nodes[nodes.length-1].focus();}else if(!e.shiftKey&&(index===nodes.length-1||index===-1)){e.preventDefault();nodes[0].focus();}}}if(e.key==='Escape'&&!busy){setPassword('');setOpen(false);}};window.addEventListener('keydown',close);return()=>window.removeEventListener('keydown',close);},[open,busy]);
  const dialogVisible=!session.connected&&!session.restoring&&open;
+ useEscapeHandler(dialogVisible&&!busy,()=>{setPassword('');setOpen(false);});
+ useEffect(()=>{if(!open)return;const onKeyDown=(e:KeyboardEvent)=>{if(e.key==='Tab'){const nodes=[...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),a[href],summary')??[])].filter(node=>node.getClientRects().length>0);if(nodes.length){const index=nodes.indexOf(document.activeElement as HTMLElement);if(e.shiftKey&&index<=0){e.preventDefault();nodes[nodes.length-1].focus();}else if(!e.shiftKey&&(index===nodes.length-1||index===-1)){e.preventDefault();nodes[0].focus();}}}};window.addEventListener('keydown',onKeyDown);return()=>window.removeEventListener('keydown',onKeyDown);},[open]);
  const viewMode=marketAuthViewMode(session,native,forceCredentials);
  const dialogError=marketDialogError(error,session.sessionError);
  return <div className="marketAccount" onClick={event=>{const link=event.target instanceof Element?event.target.closest<HTMLAnchorElement>('a[href]'):null;if(native&&link){event.preventDefault();void invoke('open_market_account_link',{url:link.href}).catch(e=>setError(String(e)));}}}>
@@ -64,7 +67,7 @@ export default function MarketAccount({platform:marketPlatform,initiallyOpen=tru
     <button className="marketLoginSubmit" type="button" disabled={busy} onClick={()=>void auth('refresh')}>{busy?L('恢复中…','Restoring…'):L('重试恢复','Retry restore')}</button>
     <button className="marketRecoverySwitch" type="button" disabled={busy} onClick={()=>{setForceCredentials(true);setError('');}}>{L('改用密码登录','Use password')}</button>
    </div>:native?<form onSubmit={e=>{e.preventDefault();void auth('login');}}>
-    {marketPlatform===undefined&&<label>{L('平台','Platform')}<select value={platform} disabled={busy} onChange={e=>setPlatform(e.target.value)}>{['pc','ps4','xbox','switch'].map(x=><option key={x}>{x}</option>)}</select></label>}
+    {marketPlatform===undefined&&<label>{L('平台','Platform')}<ThemeSelect label={L('平台','Platform')} value={platform} disabled={busy} onChange={setPlatform} options={['pc','ps4','xbox','switch'].map(x=>[x,x])}/></label>}
     <label>{L('电子邮箱','Email')}<input type="email" autoComplete="username" value={email} disabled={busy} onChange={e=>setEmail(e.target.value)} required autoFocus/></label>
     <label>{L('密码','Password')}<input type="password" autoComplete="off" value={password} disabled={busy} onChange={e=>setPassword(e.target.value)} required/></label>
     <label className="marketRemember" title={L('使用 Windows 用户加密保存会话，不保存密码','Store the session with Windows user encryption; never store your password')}><input type="checkbox" checked={remember} disabled={busy} onChange={e=>setRemember(e.target.checked)}/>{L('记住登录','Remember me')}</label>

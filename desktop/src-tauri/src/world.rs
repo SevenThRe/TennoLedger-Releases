@@ -301,10 +301,16 @@ impl WorldService {
         let settings=self.status().subscriptions.delivery;let Some(notice)=conversation_notice(&id,scope,player,&settings)?else{return Ok(());};
         self.publish_notice_with(notice,|notice,settings,endpoint|crate::world_notify::deliver_configured(app,notice,settings,endpoint,false)).map(|_|())
     }
+    pub fn publish_wfm_message(&self,app:&tauri::AppHandle,id:String,account_id:&str,sender:Option<&str>,message:&str)->Result<Option<Notice>,String>{
+        let settings=self.status().subscriptions.delivery;
+        let Some(notice)=wfm_message_notice(&id,account_id,sender,message,&settings)?else{return Ok(None);};
+        self.publish_notice_with(notice,|notice,settings,endpoint|crate::world_notify::deliver_configured(app,notice,settings,endpoint,false)).map(Some)
+    }
     fn publish_notice_with(&self,mut notice:Notice,deliver:impl FnOnce(&Notice,&crate::world_notify::DeliverySettings,Option<&str>)->Result<(),String>)->Result<Notice,String>{
-        if !(notice.kind=="riven-monitor"&&notice.id.starts_with("riven-monitor:")||notice.kind=="conversation"&&notice.id.starts_with("conversation:"))||notice.id.len()>256||notice.id.chars().any(char::is_control)||notice.title.is_empty()||notice.title.len()>500||notice.body.len()>6000||notice.title.chars().any(char::is_control)||notice.body.chars().any(|c|c.is_control()&&c!='\n'&&c!='\t'){return Err("通知回执字段无效".into());}
+        if !(notice.kind=="riven-monitor"&&notice.id.starts_with("riven-monitor:")||notice.kind=="conversation"&&notice.id.starts_with("conversation:")||notice.kind=="wfm-message"&&notice.id.starts_with("wfm-message:"))||notice.id.len()>256||notice.id.chars().any(char::is_control)||notice.title.is_empty()||notice.title.len()>500||notice.body.len()>6000||notice.title.chars().any(char::is_control)||notice.body.chars().any(|c|c.is_control()&&c!='\n'&&c!='\t'){return Err("通知回执字段无效".into());}
         let mut shared=self.status.lock().map_err(|_|"世界状态锁失败")?;
         if notice.kind=="conversation"&&(!shared.subscriptions.delivery.conversation_enabled||shared.subscriptions.delivery.conversation_template.is_empty()){return Err("游戏会话提醒已关闭".into());}
+        if notice.kind=="wfm-message"&&shared.subscriptions.delivery.wfm_message_template.trim().is_empty(){return Err("WFM 消息提醒已关闭".into());}
         let c=db(&self.path)?;
         let previous:Option<String>=c.query_row("SELECT payload FROM world_external_receipts WHERE id=?",[&notice.id],|row|row.get(0)).optional().map_err(|e|e.to_string())?;
         if let Some(previous)=previous{return serde_json::from_str(&previous).map_err(|_|"通知回执损坏".into());}
@@ -1141,6 +1147,29 @@ fn conversation_notice(id:&str,scope:&str,player:&str,settings:&crate::world_not
  if !settings.conversation_enabled||settings.conversation_template.is_empty(){return Ok(None);}
  Ok(Some(Notice{id:format!("conversation:{scope}:{id}"),title:"新的游戏会话".into(),body:settings.conversation_template.replace("<PLAYER_NAME>",player),kind:"conversation".into(),created_at:String::new(),delivery_error:None,system_state:None}))
 }
+fn truncate_utf8_bytes(s:&str,max_bytes:usize)->String{
+ if s.len()<=max_bytes{return s.to_owned();}
+ let mut end=max_bytes;
+ while end>0&&!s.is_char_boundary(end){end-=1;}
+ s[..end].to_owned()
+}
+fn wfm_message_notice(id:&str,account_id:&str,sender:Option<&str>,message:&str,settings:&crate::world_notify::DeliverySettings)->Result<Option<Notice>,String>{
+ if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-.:".contains(&b))||account_id.is_empty()||account_id.len()>100||!account_id.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-.".contains(&b)){return Err("WFM 消息事件字段无效".into());}
+ if settings.wfm_message_template.trim().is_empty(){return Ok(None);}
+ let clean_message:String=message.trim().chars().filter(|c|!c.is_control()||*c=='\n'||*c=='\t').take(1000).collect();
+ if clean_message.is_empty(){return Ok(None);}
+ let clean_sender=sender.map(|s|s.trim().chars().filter(|c|!c.is_control()).take(64).collect::<String>()).filter(|s|!s.is_empty());
+ let payload_text=match clean_sender.as_deref(){
+  Some(name) if !clean_message.starts_with(&format!("{name}:"))=>format!("{name}: {clean_message}"),
+  _=>clean_message,
+ };
+ let body=truncate_utf8_bytes(&settings.wfm_message_template.replace("<WFM_MESSAGE>",&payload_text),5800);
+ let title=match clean_sender.as_deref(){
+  Some(name)=>format!("Warframe.market 消息 · {name}"),
+  None=>"Warframe.market 新消息".into(),
+ };
+ Ok(Some(Notice{id:format!("wfm-message:{account_id}:{id}"),title,body,created_at:String::new(),kind:"wfm-message".into(),delivery_error:None,system_state:None}))
+}
 fn matches_rule(e: &Event, r: &Rule) -> bool {
     (r.r#type == "all"
         || e.tier
@@ -1173,6 +1202,7 @@ pub fn overlay_notice_allowed(kind:&str,id:&str,status:&Status)->bool {
         "reward"=>status.reward_missions.iter().any(|mission|mission.rewards.iter().any(|reward|id==format!("reward:{}:{}",mission.id,reward.id) && rewards::selected(reward,&status.subscriptions.reward_preferences))),
         "bounty"=>status.subscriptions.bounty_preferences.enabled && id.strip_prefix("bounty:").and_then(|rest|rest.split(':').next()).is_some_and(|sub_id|status.subscriptions.bounty_preferences.subscriptions.iter().any(|s|s.enabled&&s.id==sub_id)),
         "conversation"=>status.subscriptions.delivery.conversation_enabled && !status.subscriptions.delivery.conversation_template.is_empty(),
+        "wfm-message"=>id.starts_with("wfm-message:") && !status.subscriptions.delivery.wfm_message_template.trim().is_empty(),
         "riven-monitor"=>id.starts_with("riven-monitor:"),
         _=>false,
     }
@@ -1985,6 +2015,87 @@ mod tests {
             &format!("{event_id}:start"),
             &s
         ));
+    }
+
+    #[test]
+    fn wfm_message_template_substitutes_placeholder_and_deduplicates_across_restart() {
+        let mut settings = crate::world_notify::DeliverySettings::default();
+        let notice = wfm_message_notice(
+            "msg-42",
+            "acc-1",
+            Some("TennoBuyer"),
+            "WTB Torid Riven 500p",
+            &settings,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(notice.id, "wfm-message:acc-1:msg-42");
+        assert_eq!(notice.kind, "wfm-message");
+        assert_eq!(notice.title, "Warframe.market 消息 · TennoBuyer");
+        assert_eq!(
+            notice.body,
+            "新 Warframe.market 消息：TennoBuyer: WTB Torid Riven 500p"
+        );
+
+        settings.wfm_message_template = "[WFM] <WFM_MESSAGE>".into();
+        let custom = wfm_message_notice("msg-43", "acc-1", None, "Hi, still online?", &settings)
+            .unwrap()
+            .unwrap();
+        assert_eq!(custom.body, "[WFM] Hi, still online?");
+        assert_eq!(custom.title, "Warframe.market 新消息");
+
+        settings.wfm_message_template = "   ".into();
+        assert!(wfm_message_notice("msg-44", "acc-1", None, "hello", &settings)
+            .unwrap()
+            .is_none());
+
+        settings.wfm_message_template = "新 Warframe.market 消息：<WFM_MESSAGE>".into();
+        assert!(wfm_message_notice("msg-45", "acc-1", None, "   ", &settings)
+            .unwrap()
+            .is_none());
+        assert!(wfm_message_notice("../bad", "acc-1", None, "hello", &settings).is_err());
+
+        let path = std::env::temp_dir().join(format!(
+            "myframe-wfm-msg-{}-{}.sqlite3",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        {
+            let service = WorldService::new(path.clone()).unwrap();
+            let mut delivered = 0usize;
+            service
+                .publish_notice_with(notice.clone(), |outgoing, delivery, _| {
+                    delivered += 1;
+                    assert!(delivery.only_background_game);
+                    assert!(delivery.windows_enabled);
+                    assert!(!delivery.webhook_enabled);
+                    assert_eq!(outgoing.kind, "wfm-message");
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(delivered, 1);
+            service
+                .publish_notice_with(notice.clone(), |_, _, _| {
+                    panic!("duplicate WFM message ID must not redeliver")
+                })
+                .unwrap();
+            assert!(overlay_notice_allowed(
+                "wfm-message",
+                &notice.id,
+                &service.status()
+            ));
+        }
+        let reopened = WorldService::new(path.clone()).unwrap();
+        reopened
+            .publish_notice_with(notice.clone(), |_, _, _| {
+                panic!("duplicate WFM message ID must not redeliver after restart")
+            })
+            .unwrap();
+        let mut s = reopened.status();
+        s.subscriptions.delivery.wfm_message_template.clear();
+        assert!(!overlay_notice_allowed("wfm-message", &notice.id, &s));
+        drop(reopened);
+        let _ = std::fs::remove_file(path);
     }
 
 }

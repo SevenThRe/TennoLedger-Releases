@@ -32,6 +32,9 @@ fn emit_session_changed() {
         let _ = app.emit("market-session-changed", ());
     }
 }
+pub(crate) fn app_handle() -> Option<&'static tauri::AppHandle> {
+    APP_HANDLE.get()
+}
 
 fn segment(s: &str) -> Result<&str, String> {
     if s.is_empty()
@@ -44,65 +47,22 @@ fn segment(s: &str) -> Result<&str, String> {
     }
     Ok(s)
 }
-// Exact public v2 attribute dictionary snapshot; these are values, never path segments.
+// Strict format validation for WFM riven attribute slugs so future game updates
+// never break searches/auctions while still preventing path/query injection.
 fn attribute_slug(s: &str) -> Result<&str, String> {
-    const SLUGS: &[&str] = &[
-        "punch_through",
-        "slash_damage",
-        "impact_damage",
-        "toxin_damage",
-        "status_duration",
-        "ammo_maximum",
-        "recoil",
-        "zoom",
-        "channeling_damage",
-        "channeling_efficiency",
-        "critical_chance",
-        "critical_damage",
-        "base_damage_/_melee_damage",
-        "heat_damage",
-        "multishot",
-        "reload_speed",
-        "range",
-        "damage_vs_corpus",
-        "damage_vs_grineer",
-        "puncture_damage",
-        "damage_vs_infested",
-        "electric_damage",
-        "finisher_damage",
-        "fire_rate_/_attack_speed",
-        "projectile_speed",
-        "magazine_capacity",
-        "status_chance",
-        "cold_damage",
-        "combo_duration",
-        "critical_chance_on_slide_attack",
-        "chance_to_gain_extra_combo_count",
-        "chance_to_gain_combo_count",
-        "ammo_efficiency",
-        "blast",
-        "corrosive",
-        "damage_to_orokin",
-        "damage_to_scaldra",
-        "damage_to_techrot",
-        "gas",
-        "heavy_attack_wind_up_speed",
-        "magazine_reloaded_s_when_holstered",
-        "magnetic",
-        "melee_damage_on_heavy_attack",
-        "parry_angle",
-        "radiation",
-        "slam_attack_damage",
-        "status_damage",
-        "viral",
-        "weak_point_critical_chance",
-        "weak_point_damage",
-    ];
-    if SLUGS.contains(&s) {
-        Ok(s)
-    } else {
-        Err("未知紫卡词条标识，请更新词条目录".into())
+    if s.is_empty()
+        || s.len() > 80
+        || s.contains("..")
+        || s.starts_with('/')
+        || s.ends_with('/')
+        || s.contains("//")
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'/' | b'-'))
+    {
+        return Err("无效紫卡词条标识".into());
     }
+    Ok(s)
 }
 fn verification(profile: &Value) -> Option<bool> {
     profile.get("verification").and_then(Value::as_bool)
@@ -360,7 +320,7 @@ fn new_gateway()->Gateway {
 }
 fn gate() -> &'static Mutex<Gateway> {GATE.get_or_init(||Mutex::new(new_gateway()))}
 fn platform_check(p: &str) -> Result<(), String> {
-    if ["pc", "ps4", "xbox", "switch"].contains(&p) {
+    if ["pc", "ps4", "xbox", "switch", "mobile"].contains(&p) {
         Ok(())
     } else {
         Err("不支持的平台".into())
@@ -417,8 +377,8 @@ fn session_view(s: Option<&Session>) -> Value {
         None => json!({"connected":false}),
     }
 }
-fn pace(g: &mut Gateway, riven: bool) {
-    crate::wm_rate::wait();
+fn pace(g: &mut Gateway, riven: bool) -> Result<(), String> {
+    crate::wm_rate::wait_interactive()?;
     if riven {
         if let Some(at) = g.last_riven {
             let d = Duration::from_millis(6100);
@@ -428,6 +388,7 @@ fn pace(g: &mut Gateway, riven: bool) {
         }
         g.last_riven = Some(Instant::now());
     }
+    Ok(())
 }
 fn retry_after_seconds(headers: &reqwest::header::HeaderMap) -> u64 {
     headers
@@ -629,7 +590,7 @@ fn expire_session(g: &mut Gateway) {
     }
 }
 fn fetch_profile(g: &mut Gateway, token: &str, platform: &str) -> Result<(Value, Option<String>), ProfileFetchError> {
-    pace(g, false);
+    pace(g, false).map_err(ProfileFetchError::Transient)?;
     let mut trace = crate::diagnostics::RequestTrace::begin("session_validate", platform, true, None, &Value::Null);
     let r = g
         .client
@@ -645,6 +606,9 @@ fn fetch_profile(g: &mut Gateway, token: &str, platform: &str) -> Result<(Value,
             ProfileFetchError::Transient(format!("账户校验连接失败 [诊断编号 {}]", trace.id()))
         })?;
     let status = r.status().as_u16();
+    if status == 429 {
+        crate::wm_rate::backoff(retry_after_seconds(r.headers()));
+    }
     let html = is_html_response(&r);
     let rotated = if (200..300).contains(&status) {
         extract_rotated_token(r.headers())
@@ -1047,7 +1011,7 @@ pub async fn market_login(
             return Err("请输入有效邮箱和密码".into());
         }
         let mut g = gate().lock().map_err(|_| "网络队列锁错误")?;
-        pace(&mut g, false);
+        pace(&mut g, false)?;
         let mut trace=crate::diagnostics::RequestTrace::begin("signin",&platform,false,None,&Value::Null);
         let r = g
             .client
@@ -1069,6 +1033,9 @@ pub async fn market_login(
             .and_then(|v| v.to_str().ok())
             .map(str::to_owned);
         let status = r.status().as_u16();
+        if status == 429 {
+            crate::wm_rate::backoff(retry_after_seconds(r.headers()));
+        }
         let body = r.json::<Value>().ok();
         let validation=validate_login_response(status,body.as_ref());
         trace.response(status,false,&validation.as_ref().map(|_|Value::Null).map_err(|_|"authentication_rejected".to_string()));
@@ -1381,7 +1348,7 @@ fn request_scoped(
     if let Some((_, _, expected_orders)) = guards.as_ref() {
         if !matches!(action.as_str(), "create"|"update") || expected.as_ref().and_then(|v|v.2).is_none() { return Err("批量任务验证参数无效".into()); }
         let wanted=listing_order_state(expected_orders)?;
-        pace(&mut g, false);
+        pace(&mut g, false)?;
         let response=g.client.get("https://api.warframe.market/v2/orders/my").header("Platform",&platform)
             .bearer_auth(&g.session.as_ref().ok_or("请先登录")?.token).send().map_err(|_|"上架前订单核对失败；未发送变更")?;
         if !response.status().is_success(){return Err("上架前订单核对被拒绝；未发送变更".into());}
@@ -1406,7 +1373,12 @@ fn request_scoped(
         }
         g.writes.insert(fingerprint.clone(), Instant::now());
     }
-    pace(&mut g, action == "rivens");
+    if let Err(error) = pace(&mut g, action == "rivens") {
+        if write {
+            g.writes.remove(&fingerprint);
+        }
+        return Err(error);
+    }
     if let Some((app, expected_inventory, _))=guards.as_ref(){
         let current=app.state::<crate::AppState>().0.lock().map_err(|_|"库存繁忙")?.load_collection()?.ok_or("库存不可用")?;
         let current=serde_json::to_value(current).map_err(|_|"库存校验失败")?;
@@ -1646,14 +1618,37 @@ mod permission_tests {
     use super::*;
     #[test]
     fn real_slash_attributes_are_values_not_paths() {
-        for slug in ["base_damage_/_melee_damage", "fire_rate_/_attack_speed"] {
-            assert!(attribute_slug(slug).is_ok());
-            assert!(segment(slug).is_err());
-            let p = search_path("torid", &json!({"positive_stats":[slug]})).unwrap();
-            assert!(p.contains("%2F"));
+        for slug in [
+            "base_damage_/_melee_damage",
+            "fire_rate_/_attack_speed",
+            "future_new_stat",
+            "damage-to-murmur_2",
+        ] {
+            assert!(attribute_slug(slug).is_ok(), "expected valid slug: {slug}");
+            if slug.contains('/') {
+                assert!(segment(slug).is_err());
+                let p = search_path("torid", &json!({"positive_stats":[slug]})).unwrap();
+                assert!(p.contains("%2F"));
+            }
         }
-        assert!(attribute_slug("../../auth").is_err());
-        assert!(attribute_slug("invented_stat").is_err());
+        let too_long = "a".repeat(81);
+        for bad in [
+            "",
+            "../../auth",
+            "/leading",
+            "trailing/",
+            "double//slash",
+            "UpperCase",
+            "has space",
+            "has,comma",
+            "ctrl\nchar",
+            "中文",
+            too_long.as_str(),
+        ] {
+            assert!(attribute_slug(bad).is_err(), "expected invalid slug: {bad:?}");
+        }
+        assert!(platform_check("mobile").is_ok());
+        assert!(platform_check("invalid").is_err());
     }
     #[test]
     fn read_permission_does_not_require_verification() {

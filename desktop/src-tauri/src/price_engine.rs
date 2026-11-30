@@ -359,7 +359,7 @@ impl PriceEngine {
         }))
     }
     pub fn request(&self, slug: &str, platform: &str) -> Result<(), String> {
-        if !["pc", "ps4", "xbox", "switch"].contains(&platform) {
+        if !["pc", "ps4", "xbox", "switch", "mobile"].contains(&platform) {
             return Err("Invalid platform".into());
         }
         let db = self.db.lock().map_err(err)?;
@@ -430,7 +430,9 @@ impl PriceEngine {
         db.commit().map_err(err)
     }
     fn fetch(&self, slug: &str, platform: &str) -> Result<Value, String> {
-        crate::wm_rate::wait();
+        if !crate::wm_rate::wait_background_cancellable(&self.stop) {
+            return Err("Price engine stopped".into());
+        }
         let response = self
             .client
             .get(format!("https://api.warframe.market/v2/orders/item/{slug}"))
@@ -507,13 +509,27 @@ impl PriceEngine {
         });
     }
     fn refresh_catalog(&self) -> Result<(), String> {
-        crate::wm_rate::wait();
-        let body: Value = self
+        if !crate::wm_rate::wait_background_cancellable(&self.stop) {
+            return Err("Price engine stopped".into());
+        }
+        let response = self
             .client
             .get("https://api.warframe.market/v2/items")
             .header("Language", "zh-hans")
             .send()
-            .and_then(|r| r.error_for_status())
+            .map_err(err)?;
+        if response.status().as_u16() == 429 {
+            let retry = response
+                .headers()
+                .get("Retry-After")
+                .and_then(|h| h.to_str().ok())
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(60);
+            crate::wm_rate::backoff(retry);
+            return Err(format!("HTTP 429; retry after {retry}s"));
+        }
+        let body: Value = response
+            .error_for_status()
             .map_err(err)?
             .json()
             .map_err(err)?;

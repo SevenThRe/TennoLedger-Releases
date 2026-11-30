@@ -1,4 +1,5 @@
 import {useEffect,useId,useRef,useState} from 'react';
+import {useEscapeHandler} from './escapeStack';
 import {
  activeFilterEntries,
  clearFilters,
@@ -43,23 +44,19 @@ export default function FoundryFilterPanel({
   if(hidden)setOpen(false);
  },[hidden]);
 
+ useEscapeHandler(open,()=>{
+  setOpen(false);
+  triggerRef.current?.focus();
+ });
+
  useEffect(()=>{
   if(!open)return;
   const onPointerDown=(event:PointerEvent)=>{
    if(!rootRef.current?.contains(event.target as Node))setOpen(false);
   };
-  const onKeyDown=(event:KeyboardEvent)=>{
-   if(event.key!=='Escape')return;
-   event.preventDefault();
-   event.stopPropagation();
-   setOpen(false);
-   triggerRef.current?.focus();
-  };
   document.addEventListener('pointerdown',onPointerDown);
-  document.addEventListener('keydown',onKeyDown,true);
   return()=>{
    document.removeEventListener('pointerdown',onPointerDown);
-   document.removeEventListener('keydown',onKeyDown,true);
   };
  },[open]);
 

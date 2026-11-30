@@ -181,6 +181,8 @@ test('InventoryToolbar unlocks equipped filter and shows warframe.market login h
  const mod=loadTsx('../src/InventoryToolbar.tsx',{
   './inventoryFiltersModel':{availableInventoryGroups},
   './ThemeSelect':{default:({label,value}:{label:string;value:string})=>React.createElement('button',{'aria-label':label},value),__esModule:true},
+  './SearchInput':{default:({ariaLabel,value}:{ariaLabel?:string;value:string})=>React.createElement('input',{'aria-label':ariaLabel,defaultValue:value}),__esModule:true},
+  './escapeStack':{useEscapeHandler:()=>{}},
   '@radix-ui/react-icons':{HamburgerMenuIcon:()=>React.createElement('span',null,'≡')},
   './MarketIcon':{default:({name}:{name:string})=>React.createElement('span',null,name),__esModule:true},
  });

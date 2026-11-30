@@ -6,11 +6,13 @@ import {useWorld,worldQA} from './WorldProvider';
 import {native} from './api';
 import {duviriCycle} from './arbitrationModel';
 import {stateZh,toggleValue} from './worldModel';
+import {useEscapeHandler} from './escapeStack';
 import './worldCycles.css';
 export default function WorldCycles({now}:{now:number}){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh,world=useWorld(),[open,setOpen]=useState<string|null>(null),[error,setError]=useState('');
  const root=useRef<HTMLElement>(null);
- useEffect(()=>{const key=(event:KeyboardEvent)=>{if(event.key==='Escape')setOpen(null);};const outside=(event:PointerEvent)=>{if(event.target instanceof Node&&!root.current?.contains(event.target))setOpen(null);};window.addEventListener('keydown',key);window.addEventListener('pointerdown',outside);return()=>{window.removeEventListener('keydown',key);window.removeEventListener('pointerdown',outside);};},[]);
+ useEscapeHandler(open!==null,()=>setOpen(null));
+ useEffect(()=>{const outside=(event:PointerEvent)=>{if(event.target instanceof Node&&!root.current?.contains(event.target))setOpen(null);};window.addEventListener('pointerdown',outside);return()=>{window.removeEventListener('pointerdown',outside);};},[]);
  const p=world.status.subscriptions,order=['earth','cetus','vallis','cambion','zariman'],names:Record<string,string>=en?{earth:'Earth',cetus:'Cetus',vallis:'Orb Vallis',cambion:'Cambion Drift',zariman:'Zariman'}:{earth:'地球',cetus:'希图斯',vallis:'奥布山谷',cambion:'魔胎之境',zariman:'扎里曼'},locations:Record<string,string>=en?{earth:'Earth',cetus:'Plains of Eidolon',vallis:'Venus',cambion:'Deimos',zariman:'Faction control'}:{earth:'地球',cetus:'夜灵平野',vallis:'金星',cambion:'火卫二',zariman:'阵营控制'},duviri=duviriCycle(now);
  const label=(state:string)=>en?state.charAt(0).toUpperCase()+state.slice(1):stateZh[state]??state;
  const time=(end:string)=>railTime(end,now);

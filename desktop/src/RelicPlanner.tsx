@@ -1,6 +1,8 @@
 import {loadMarketPrices,useMarketPrices} from './useMarketPrices';
 import RelicPlannerFilterPanel from './RelicPlannerFilterPanel';
 import ThemeSelect from './ThemeSelect';
+import SearchInput from './SearchInput';
+import {useEscapeHandler} from './escapeStack';
 import {showErrorToast,showInfoToast,showSuccessToast} from './appToast';
 import {relicFamilyCount,matchesRelicTenCopies,plannerRefinementRows,plannerOverlayKey,plannerOverlayEvent,type PlannerOverlayFilters} from './relicPlannerFilters';
 import {useAccounts} from './AccountProvider';
@@ -105,6 +107,7 @@ export default function RelicPlanner(){
 
  const filterCount=[rewardFilter!=='all',parentFilter!=='all',favoriteMode!=='all',!!level,stock!=='all',vault!=='all',!!tenCopies].filter(Boolean).length;const hasFilters=filterCount>0;
  function clearFilters(){setRewardFilter('all');setParentFilter('all');setFavoriteMode('all');setTenCopies('');setLevel('');setStock('all');setVault('all');setMinimum(1);}
+ useEscapeHandler(filtersOpen,()=>setFiltersOpen(false));
  useEffect(()=>{if(!filtersOpen)return;const close=(event:PointerEvent)=>{if(!(event.target instanceof Element)||!event.target.closest('.relicFilterPopover'))setFiltersOpen(false);};document.addEventListener('pointerdown',close);return()=>document.removeEventListener('pointerdown',close);},[filtersOpen]);
  async function pushToOverlay(){try{const filters:PlannerOverlayFilters={era,refinement:level,vault,favorites:favoriteMode as PlannerOverlayFilters['favorites'],sort,descending,players,search:q.slice(0,500),rewardFilter,parentFilter,tenCopies};localStorage.setItem(accountStorageKey(plannerOverlayKey,scope),JSON.stringify(filters));if(native)await emit(plannerOverlayEvent,{scope,filters});else window.dispatchEvent(new CustomEvent(plannerOverlayEvent,{detail:{scope,filters}}));const msg=L('已应用到遗物推荐浮层，仅显示已拥有遗物','Filters applied to the relic recommendation overlay, owned relics only');setPriceNotice(msg);showSuccessToast(msg);}catch(e){const msg=String(e);setPriceNotice(msg);showErrorToast(msg);}}
  const sortOptions=[
@@ -124,8 +127,8 @@ export default function RelicPlanner(){
  {['','Lith','Meso','Neo','Axi'].map(x=><button key={x} className={era===x?'active':''} aria-pressed={era===x} aria-label={x||L('全部纪元','All eras')} onClick={()=>setEra(x)} title={x||L('全部纪元','All eras')}>{x?<img src={relicImage(x)} alt=""/>:<img src="/reference/ui/infinity.png" alt=""/>}<span>{x||L('全部','All')}</span></button>)}
  </div>
  <div className="relicToolbarActions">
- <div className="relicSearch"><img src="/reference/ui/search.png" alt=""/><input aria-label={L('搜索遗物或奖励','Search relics or rewards')} placeholder={L('搜索遗物 / 奖励','Search relics / rewards')} value={q} onChange={e=>setQ(e.target.value)}/>{q&&<button aria-label={L('清空遗物搜索','Clear relic search')} onClick={()=>setQ('')}>×</button>}</div>
- <div className="relicFilterPopover" onKeyDown={e=>{if(e.key==='Escape'){closeFilters();e.currentTarget.querySelector<HTMLButtonElement>('.relicFilterToggle')?.focus();e.stopPropagation();}}}><button className={'relicFilterToggle '+(hasFilters?'active':'')} aria-label={L('遗物筛选','Relic filters')} aria-expanded={filtersOpen} aria-controls="relic-filter-panel" onClick={()=>setFiltersOpen(v=>!v)}><img src="/reference/ui/filter.png" alt=""/><span>{L('筛选','Filters')}</span>{filterCount>0&&<b>{filterCount}</b>}</button>{filtersOpen&&<RelicPlannerFilterPanel en={en} value={{vault,rewards:rewardFilter,parents:parentFilter,tenCopies,refinement:level,favorite:favoriteMode}} onChange={(key,value)=>{({vault:setVault,rewards:setRewardFilter,parents:setParentFilter,tenCopies:setTenCopies,refinement:setLevel,favorite:setFavoriteMode})[key](value);}}/>}</div>
+ <SearchInput className="relicSearch" ariaLabel={L('搜索遗物或奖励','Search relics or rewards')} clearLabel={L('清空遗物搜索','Clear relic search')} placeholder={L('搜索遗物 / 奖励','Search relics / rewards')} value={q} onChange={setQ}/>
+ <div className="relicFilterPopover"><button className={'relicFilterToggle '+(hasFilters?'active':'')} aria-label={L('遗物筛选','Relic filters')} aria-expanded={filtersOpen} aria-controls="relic-filter-panel" onClick={()=>setFiltersOpen(v=>!v)}><img src="/reference/ui/filter.png" alt=""/><span>{L('筛选','Filters')}</span>{filterCount>0&&<b>{filterCount}</b>}</button>{filtersOpen&&<RelicPlannerFilterPanel en={en} value={{vault,rewards:rewardFilter,parents:parentFilter,tenCopies,refinement:level,favorite:favoriteMode}} onChange={(key,value)=>{({vault:setVault,rewards:setRewardFilter,parents:setParentFilter,tenCopies:setTenCopies,refinement:setLevel,favorite:setFavoriteMode})[key](value);}}/>}</div>
  <button className="relicSortDirection" aria-label={L(descending?'降序，点击升序':'升序，点击降序',descending?'Descending, switch to ascending':'Ascending, switch to descending')} title={L(descending?'降序':'升序',descending?'Descending':'Ascending')} onClick={()=>setDescending(v=>!v)}><img src={'/reference/ui/'+(descending?'ordering.png':'orderingReverse.png')} alt=""/></button><ThemeSelect label={L('排序','Sort')} value={sort} options={sortOptions} onChange={setSort}/>
 
  </div>

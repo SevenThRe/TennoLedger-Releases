@@ -1,5 +1,6 @@
 import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
+import {useEscapeHandler} from './escapeStack';
 import {computeTooltipPosition,type RelicRarity} from './filterModel';
 import type {RelicSource} from './ownedRelicRewards';
 import {relicImage} from './relicImage';
@@ -106,6 +107,8 @@ export default function FoundryPartTooltip({
   place();
  },[target,onDismiss]);
 
+ useEscapeHandler(!!target,onDismiss);
+
  useEffect(()=>{
   if(!target)return;
   const onScroll=(event:Event)=>{
@@ -113,24 +116,16 @@ export default function FoundryPartTooltip({
    onDismiss();
   };
   const onResize=()=>onDismiss();
-  const onKeyDown=(event:KeyboardEvent)=>{
-   if(event.key!=='Escape')return;
-   event.preventDefault();
-   event.stopPropagation();
-   onDismiss();
-  };
   const onPointerDown=(event:PointerEvent)=>{
    const node=event.target as Node;
    if(!cardRef.current?.contains(node)&&!target.anchor.contains(node))onDismiss();
   };
   window.addEventListener('scroll',onScroll,true);
   window.addEventListener('resize',onResize);
-  document.addEventListener('keydown',onKeyDown,true);
   document.addEventListener('pointerdown',onPointerDown);
   return()=>{
    window.removeEventListener('scroll',onScroll,true);
    window.removeEventListener('resize',onResize);
-   document.removeEventListener('keydown',onKeyDown,true);
    document.removeEventListener('pointerdown',onPointerDown);
   };
  },[target,onDismiss]);

@@ -25,6 +25,7 @@ import {
 import {defaultBountyPreferences,findActiveBountyMatches} from './bountyModel';
 import {matchesFissureMode,fissureModes,fissureModeLabel,type FissureMode} from './fissureModes';
 import ThemeSelect from './ThemeSelect';
+import {useEscapeHandler} from './escapeStack';
 import TradeSidebar from './TradeSidebar';
 import BaroPanel from './BaroPanel';
 import ResurgencePanel from './ResurgencePanel';
@@ -41,7 +42,8 @@ function TimersRail({onNavigate}:{onNavigate?:WorldRailProps['onNavigate']}){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh,a=useArbitrations(),live=useArbitrationLiveWindow(),nodes=useWorldNodes(),[popup,setPopup]=useState<'resets'|'circuit'|null>(null),[historyOpen,setHistoryOpen]=useState(false);
  const popupRoot=useRef<HTMLDivElement>(null),popupPinned=useRef<'resets'|'circuit'|null>(null);
  const togglePopup=(next:'resets'|'circuit')=>{popupPinned.current=popupPinned.current===next?null:next;setPopup(popupPinned.current);};
- useEffect(()=>{const close=(event:PointerEvent)=>{if(event.target instanceof Node&&!popupRoot.current?.contains(event.target)){popupPinned.current=null;setPopup(null);}};const key=(event:KeyboardEvent)=>{if(event.key==='Escape'){popupPinned.current=null;setPopup(null);setHistoryOpen(false);}};document.addEventListener('pointerdown',close);document.addEventListener('keydown',key);return()=>{document.removeEventListener('pointerdown',close);document.removeEventListener('keydown',key);};},[]);
+ useEscapeHandler(popup!==null||historyOpen,()=>{if(popup!==null){popupPinned.current=null;setPopup(null);}else setHistoryOpen(false);});
+ useEffect(()=>{const close=(event:PointerEvent)=>{if(event.target instanceof Node&&!popupRoot.current?.contains(event.target)){popupPinned.current=null;setPopup(null);}};document.addEventListener('pointerdown',close);return()=>{document.removeEventListener('pointerdown',close);};},[]);
  const resets=worldResetTimes(a.now),upcoming=a.nextMatch&&a.nextMatch.id!==a.next?.id?a.nextMatch:a.next,matched=upcoming===a.nextMatch&&upcoming!==a.next;
  const location=(event:WorldEvent)=>`${en?nodes[event.nodeId]?.name||event.node:nodes[event.nodeId]?.zh||event.node}, ${en?event.planet:nodes[event.nodeId]?.planetZh||event.planet}`;
  const mission=(event:WorldEvent)=>en?event.missionType:missionZh[event.missionType]??event.missionType;
@@ -87,7 +89,8 @@ function TimersRail({onNavigate}:{onNavigate?:WorldRailProps['onNavigate']}){
 function FissureRail(){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh,a=useArbitrations(),nodes=useWorldNodes(),world=useWorld(),p=a.status.subscriptions;
  const [tier,setTier]=useState<string>(()=>loadFissureTier()),[mode,setMode]=useState<FissureMode>(()=>loadFissureMode()),[preferencesOpen,setPreferencesOpen]=useState(false),[error,setError]=useState('');
- useEffect(()=>{if(!preferencesOpen)return;const close=(event:PointerEvent)=>{if(!(event.target instanceof Element)||!event.target.closest('.railFissurePreferences,.railFissureHeading>.railIconButton,.themeSelectMenu'))setPreferencesOpen(false);};const key=(event:KeyboardEvent)=>{if(event.key==='Escape')setPreferencesOpen(false);};document.addEventListener('pointerdown',close);document.addEventListener('keydown',key);return()=>{document.removeEventListener('pointerdown',close);document.removeEventListener('keydown',key);};},[preferencesOpen]);
+ useEscapeHandler(preferencesOpen,()=>setPreferencesOpen(false));
+ useEffect(()=>{if(!preferencesOpen)return;const close=(event:PointerEvent)=>{if(!(event.target instanceof Element)||!event.target.closest('.railFissurePreferences,.railFissureHeading>.railIconButton,.themeSelectMenu'))setPreferencesOpen(false);};document.addEventListener('pointerdown',close);return()=>{document.removeEventListener('pointerdown',close);};},[preferencesOpen]);
  const updateMode=(next:string)=>{const value=next as FissureMode;setMode(value);saveFissureMode(value);};
  const updateTier=(next:string)=>{setTier(next);saveFissureTier(next);};
  const rows=a.status.fissures.filter(event=>active(event,a.now)&&(tier==='all'||event.tier?.toLowerCase()===tier)&&matchesFissureMode(event,mode));

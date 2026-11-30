@@ -20,3 +20,24 @@ export function nextRewardAutoCopy(previous:RewardAutoCopyState|null,sessionKey:
  if(!previous.settled&&pricesReady)return {copy:text!==previous.text,next:{session:sessionKey,text,settled:true}};
  return {copy:false,next:previous};
 }
+export function isOverlayRewardVaulted(item?:{vaulted?:boolean|null}|null,parent?:{vaulted?:boolean|null}|null):boolean{
+ return item?.vaulted===true||parent?.vaulted===true;
+}
+export function isOverlayItemFavorited(favorites:readonly string[]|null|undefined,itemId:string|null|undefined,parentId?:string|null):boolean{
+ if(!favorites?.length)return false;
+ return Boolean((itemId&&favorites.includes(itemId))||(parentId&&favorites.includes(parentId)));
+}
+export function isOverlayComponentSufficient(owned:number|null|undefined,quantity:number):boolean{
+ return typeof owned==='number'&&Number.isSafeInteger(owned)&&Number.isSafeInteger(quantity)&&quantity>0&&owned>=quantity;
+}
+export function resolveOverlaySetPrice(
+ setSlug:string|null|undefined,
+ referencePrices:Readonly<Record<string,number|null>>,
+ livePrices:Readonly<Record<string,number|null>>,
+ previewPrices?:Readonly<Record<string,number|null>>|null,
+ preview=false
+):number|null{
+ if(!setSlug)return null;
+ const raw=preview?previewPrices?.[setSlug]:(referencePrices[setSlug]??livePrices[setSlug]);
+ return typeof raw==='number'&&Number.isFinite(raw)&&raw>0?raw:null;
+}

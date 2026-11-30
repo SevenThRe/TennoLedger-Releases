@@ -1,0 +1,40 @@
+.inventorySaleTooltip{position:fixed;z-index:9500;width:360px;max-width:calc(100vw - 16px);padding:10px 12px;border:1px solid var(--ui-line-strong,rgba(255,255,255,.22));border-radius:10px;background:var(--color-bg-2,#171e30);color:var(--color-text,#fff);box-shadow:0 12px 32px #0009;font-size:12px;line-height:17px;box-sizing:border-box;animation:inventorySaleTooltipEnter 100ms ease-out}
+.inventorySaleTooltip.tone-conflict{border-color:rgba(244,162,156,.5)}
+.inventorySaleTooltip.tone-spare{border-color:rgba(156,220,204,.45)}
+
+.inventorySaleTipHeader{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px}
+.inventorySaleTipHeader strong{font-size:12px;font-weight:600;color:var(--color-text,#fff)}
+.inventorySaleTipFavBadge{display:inline-flex;align-items:center;gap:4px;padding:1px 6px;border:1px solid rgba(237,187,124,.5);border-radius:999px;background:rgba(237,187,124,.14);color:#fbdba9;font-size:10px;font-weight:600;white-space:nowrap}
+.inventorySaleTipFavBadge img{width:11px;height:11px;object-fit:contain}
+
+.inventorySaleTipEquation{display:flex;align-items:stretch;justify-content:space-between;gap:4px;padding:8px;border:1px solid var(--ui-line,rgba(255,255,255,.12));border-radius:8px;background:var(--color-bg-1,#101623)}
+.inventorySaleTipEquationGroup{display:flex;align-items:center;gap:4px;min-width:0;flex:1 1 0}
+.inventorySaleTipEquationGroup:first-child{flex:0.85 1 0}
+.inventorySaleTipOperator{flex:none;color:var(--color-navigation-hover,#aeb8cf);font-size:14px;font-weight:600;line-height:1}
+.inventorySaleTipTerm{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:4px 3px;border-radius:6px;text-align:center}
+.inventorySaleTipTerm strong{font-size:16px;line-height:1.15;font-weight:600;font-variant-numeric:tabular-nums;color:var(--color-text,#fff);white-space:nowrap}
+.inventorySaleTipEquation.dense .inventorySaleTipTerm strong{font-size:13px}
+.inventorySaleTipLabel{display:inline-flex;align-items:center;justify-content:center;gap:3px;max-width:100%;font-size:10px;line-height:13px;color:var(--color-navigation-hover,#b8c3dc);white-space:nowrap}
+.inventorySaleTipLabel img{width:12px;height:12px;object-fit:contain;flex:none;opacity:.88}
+.inventorySaleTipLabel span{overflow:hidden;text-overflow:ellipsis}
+
+.inventorySaleTipTerm.isResult{border:1px solid var(--ui-line,rgba(255,255,255,.12));background:var(--color-bg-2,#171e30)}
+.inventorySaleTipTerm.isResult.tone-spare{border-color:rgba(156,220,204,.55);background:rgba(120,201,173,.14)}
+.inventorySaleTipTerm.isResult.tone-spare strong{color:#9cdccc}
+.inventorySaleTipTerm.isResult.tone-conflict{border-color:rgba(244,162,156,.6);background:rgba(244,162,156,.16)}
+.inventorySaleTipTerm.isResult.tone-conflict strong{color:#f4a29c}
+.inventorySaleTipTerm.isResult.tone-balanced{border-color:rgba(181,157,255,.4);background:rgba(181,157,255,.1)}
+.inventorySaleTipTerm.isResult.tone-unknown{border-style:dashed;opacity:.88}
+
+.inventorySaleTipNote{margin:7px 0 0;font-size:11px;line-height:16px;color:var(--color-navigation-hover,#c4cee3)}
+.inventorySaleTipNote.tone-conflict{color:#f4b8b2}
+.inventorySaleTipNote.tone-spare{color:#a9e2d2}
+
+.inventorySaleTipNeeded{margin-top:8px;padding-top:8px;border-top:1px solid var(--ui-line,rgba(255,255,255,.12))}
+.inventorySaleTipNeededLabel{margin-bottom:5px;font-size:11px;color:var(--color-navigation-hover,#b8c3dc)}
+.inventorySaleTipChips{display:flex;flex-wrap:wrap;gap:4px}
+.inventorySaleTipChip{display:inline-flex;align-items:center;max-width:100%;padding:2px 7px;border:1px solid var(--ui-line,rgba(255,255,255,.12));border-radius:999px;background:var(--color-bg-1,#101623);color:var(--color-text,#eef2ff);font-size:11px;line-height:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.inventorySaleTipChip.isMore{border-color:var(--color-tab-lighter,#b59dff);background:var(--color-card-active,#313a58);color:var(--color-tab-lighter,#b59dff);font-weight:600}
+
+@keyframes inventorySaleTooltipEnter{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.inventorySaleTooltip{animation:none}}

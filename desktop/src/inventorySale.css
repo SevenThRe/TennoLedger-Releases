@@ -6,3 +6,4 @@
 .inventoryUnitQuote{display:flex;flex-direction:column;gap:4px;font-size:12px}.inventoryUnitQuote strong{font-size:16px;display:flex;align-items:center;gap:4px}.inventoryUnitQuote img,.inventoryValueBar img{width:18px;height:18px;object-fit:contain}.inventoryValueBar{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:5px 0 10px;font-size:12px;color:#c9d3e8}.inventoryValueBar>span:last-child{margin-left:auto;display:flex;align-items:center;gap:5px}.inventoryValueBar button{padding:5px 9px;font-size:12px}
 
 .inventoryCardValues{display:flex;gap:20px;flex-wrap:wrap}.ducatQuote strong{color:#d7b569}
+.inventorySaleSafety{cursor:help;border-radius:6px}.inventorySaleSafety:focus-visible{outline:2px solid var(--color-tab-lighter,#b59dff);outline-offset:2px}

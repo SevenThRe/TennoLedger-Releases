@@ -19,6 +19,21 @@
 .inventoryChangesModal .inventoryChangeViewSwitch button[aria-pressed=true]{background:var(--color-card-active,#313a58);color:var(--color-tab-lighter,#b59dff)}
 .inventoryChangesModal .inventoryChangeHeaderActions button:hover{background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
 .inventoryChangesBody{display:flex;flex-direction:column;min-height:0;gap:14px;padding:14px 16px;background:var(--color-bg-1,#101623);overflow:hidden}
+.inventoryChangesToolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;flex:none}
+.inventoryChangesTabs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:3px;border:1px solid var(--ui-line,#ffffff1f);border-radius:8px;background:var(--color-bg-2,#171e30)}
+.inventoryChangesModal .inventoryChangesTabs button{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 10px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--color-navigation-hover,#ccccce);font-size:12px;line-height:18px;white-space:nowrap}
+.inventoryChangesModal .inventoryChangesTabs button:hover{background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
+.inventoryChangesModal .inventoryChangesTabs button[aria-pressed=true]{background:var(--color-card-active,#313a58);border-color:var(--color-tab-lighter,#b59dff);color:var(--color-text,#fff)}
+.inventoryChangesTabs button small{padding:0 5px;border-radius:999px;background:var(--color-bg-1,#101623);color:var(--color-navigation-hover,#ccccce);font-size:11px;line-height:16px;font-variant-numeric:tabular-nums}
+.inventoryChangesTabs button[aria-pressed=true] small{color:var(--color-tab-lighter,#b59dff)}
+.inventoryChangesSearch{display:flex;align-items:center;gap:6px;flex:1 1 220px;max-width:300px;height:36px;padding:0 6px 0 10px;border:1px solid var(--ui-line,#ffffff1f);border-radius:8px;background:var(--color-bg-2,#171e30);color:var(--color-text,#fff);box-sizing:border-box}
+.inventoryChangesSearch:focus-within{border-color:var(--color-tab-lighter,#b59dff)}
+.inventoryChangesSearch svg{width:15px;height:15px;flex:none;color:var(--color-navigation-hover,#ccccce)}
+.inventoryChangesSearch input{flex:1;min-width:0;border:0;outline:none;background:transparent;color:inherit;font:inherit;font-size:13px}
+.inventoryChangesSearch input::placeholder{color:var(--color-navigation,#8a8c95)}
+.inventoryChangesModal .inventoryChangesSearch .searchInputClear{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--color-navigation-hover,#ccccce)}
+.inventoryChangesModal .inventoryChangesSearch .searchInputClear:hover:not(:disabled){background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
+.inventoryChangesModal .inventoryChangesSearch .searchInputClear:disabled{visibility:hidden;opacity:0;pointer-events:none}
 .inventoryChangesOverview{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px 20px;flex:none;padding:0 2px}
 .inventoryChangesOverview>div:first-child{display:flex;flex-direction:column;gap:3px;font-size:12px;line-height:18px;color:var(--color-navigation-hover,#ccccce)}
 .inventoryChangesOverview>div:first-child>strong{font-size:16px;line-height:22px;font-weight:500;color:var(--color-text,#fff)}

@@ -16,7 +16,6 @@ pub struct MasteryCoverage {
     #[serde(default)]
     pub unknown_equipment_ids: Vec<String>,
 }
-const TABLE: &str = include_str!("../../public/mastery-account-sources.json");
 fn n(v: &Value) -> Option<u64> {
     v.as_u64().or_else(|| v.as_str()?.parse().ok())
 }
@@ -28,9 +27,12 @@ fn rank(xp: u64, per: u64, cap: u64) -> u64 {
         .unwrap_or(0)
 }
 pub fn complete(value: &Value, account: &mut MasteryAccount) {
-    let table: Value = serde_json::from_str(TABLE).expect("bundled mastery rules");
+    let table = crate::collection::catalog_cache::load_mastery_sources();
+    complete_with_table(value, account, &table);
+}
+pub fn complete_with_table(value: &Value, account: &mut MasteryAccount, table: &Value) {
     let mut ledger = BTreeMap::<String, u64>::new();
-    let mut known = value["XPInfo"].is_array();
+    let mut xp_info_valid = value["XPInfo"].is_array();
     let mut unknown_equipment = 0;
     let mut unknown_missions = 0;
     let mut unknown_mission_ids = BTreeSet::new();
@@ -43,7 +45,7 @@ pub fn complete(value: &Value, account: &mut MasteryAccount) {
                     .and_modify(|n| *n = (*n).max(xp))
                     .or_insert(xp);
             }
-            _ => known = false,
+            _ => xp_info_valid = false,
         }
     }
     // Plexus lives in owned harnesses, not reliably in XPInfo. Merge by type,
@@ -64,11 +66,11 @@ pub fn complete(value: &Value, account: &mut MasteryAccount) {
                         .and_modify(|n| *n = (*n).max(xp))
                         .or_insert(xp);
                 } else {
-                    known = false;
+                    xp_info_valid = false;
                 }
             }
         }
-        Some(_) => known = false,
+        Some(_) => xp_info_valid = false,
     }
     let mut equipment_xp = 0;
     for (id, xp) in &ledger {
@@ -84,7 +86,7 @@ pub fn complete(value: &Value, account: &mut MasteryAccount) {
         if let Some((per, cap)) = fields {
             equipment_xp += rank(*xp, per, cap) * per;
         } else {
-            known = false;
+            // Unmapped newly released equipment degrades coverage rather than erasing known mastery XP.
             unknown_equipment += 1;
             unknown_equipment_ids.insert(id.clone());
         }
@@ -94,11 +96,11 @@ pub fn complete(value: &Value, account: &mut MasteryAccount) {
     let mut steel = BTreeSet::new();
     let mut junctions = BTreeSet::new();
     let mut steel_junctions = BTreeSet::new();
-    let mut missions_known = true;
+    let mut missions_valid = true;
     if let Some(rows) = value["Missions"].as_array() {
         for row in rows {
             let Some(tag) = row["Tag"].as_str() else {
-                missions_known = false;
+                missions_valid = false;
                 unknown_missions += 1;
                 continue;
             };
@@ -106,7 +108,7 @@ pub fn complete(value: &Value, account: &mut MasteryAccount) {
                 Some(n(&row["Completes"]).unwrap_or(0)),
                 Some(n(&row["Tier"]).unwrap_or(0)),
             ) else {
-                missions_known = false;
+                missions_valid = false;
                 unknown_missions += 1;
                 continue;
             };
@@ -126,9 +128,8 @@ pub fn complete(value: &Value, account: &mut MasteryAccount) {
                 }
             } else if !table["knownNodes"]
                 .as_array()
-                .unwrap()
-                .iter()
-                .any(|v| v.as_str() == Some(tag))
+                .map(|rows| rows.iter().any(|v| v.as_str() == Some(tag)))
+                .unwrap_or(false)
             {
                 // Original GetCompletionXP uses nodeXP.GetOrDefault(Tag):
                 // unmapped mission tags contribute zero, not an unknown total.
@@ -137,11 +138,11 @@ pub fn complete(value: &Value, account: &mut MasteryAccount) {
             }
         }
         for tag in normal.iter().chain(steel.iter()) {
-            node_xp += n(&table["nodeXp"][*tag]).unwrap();
+            node_xp += n(&table["nodeXp"][*tag]).unwrap_or(0);
         }
         node_xp += 1000 * (junctions.len() + steel_junctions.len()) as u64;
         {
-            // These counters are projections onto the bundled 168-node catalogue.
+            // These counters are projections onto the active node catalogue.
             // Unmapped mission records remain visible in coverage and contribute zero.
             let progress = |current: usize, max: u32| {
                 Some(MasteryProgress {
@@ -149,23 +150,26 @@ pub fn complete(value: &Value, account: &mut MasteryAccount) {
                     max,
                 })
             };
-            let max = n(&table["normalNodeCount"]).unwrap() as u32;
+            let max = n(&table["normalNodeCount"]).unwrap_or(168) as u32;
             account.star_normal = progress(normal.len(), max);
             account.star_steel = progress(steel.len(), max);
             account.junctions = progress(junctions.len(), 13);
             account.steel_junctions = progress(steel_junctions.len(), 13);
         }
     } else {
-        missions_known = false;
+        missions_valid = false;
     }
-    account.total_xp = if known && missions_known {
+    let known_xp = equipment_xp
+        + node_xp
+        + 1500
+            * (account.railjack.as_ref().map(|p| p.current).unwrap_or(0)
+                + account.duviri.as_ref().map(|p| p.current).unwrap_or(0)) as u64;
+    account.total_xp = if xp_info_valid && missions_valid {
         account
             .railjack
             .as_ref()
             .zip(account.duviri.as_ref())
-            .map(|(rail, duviri)| {
-                equipment_xp + node_xp + 1500 * (rail.current + duviri.current) as u64
-            })
+            .map(|_| known_xp)
     } else {
         None
     };
@@ -175,14 +179,9 @@ pub fn complete(value: &Value, account: &mut MasteryAccount) {
         equipment_records: ledger.len() as u32,
         unknown_equipment_records: unknown_equipment,
         unknown_mission_records: unknown_missions,
-        source_sha256: table["sourceSha256"].as_str().unwrap().into(),
-        known_xp: equipment_xp
-            + node_xp
-            + 1500
-                * (account.railjack.as_ref().map(|p| p.current).unwrap_or(0)
-                    + account.duviri.as_ref().map(|p| p.current).unwrap_or(0))
-                    as u64,
-        complete: account.total_xp.is_some(),
+        source_sha256: table["sourceSha256"].as_str().unwrap_or("").into(),
+        known_xp,
+        complete: account.total_xp.is_some() && unknown_equipment == 0,
     });
 }
 #[cfg(test)]
@@ -219,13 +218,110 @@ mod tests {
         assert_eq!(a.star_normal.unwrap().max, 168);
     }
     #[test]
-    fn unknown_never_becomes_zero() {
+    fn unknown_equipment_degrades_coverage_but_preserves_known_total_xp() {
+        let table = crate::collection::catalog_cache::load_mastery_sources_from_dir(None);
+        let (known_id, known_rule) = table["equipment"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(_, r)| r["xpPerRank"] == 200 && r["maxRank"] == 30)
+            .unwrap();
+        assert_eq!(known_rule["xpPerRank"], 200);
+
+        let mut a = account();
+        complete(
+            &json!({
+                "XPInfo": [
+                    {"ItemType": known_id, "XP": 900000},
+                    {"ItemType": "/Lotus/Powersuits/NewlyReleased/FutureFrame", "XP": 900000}
+                ],
+                "Missions": [{"Tag": "SolNode4", "Completes": 1}],
+                "CrewShipHarnesses": []
+            }),
+            &mut a,
+        );
+        // 4500 (intrinsics) + 6000 (known rank 30 frame) + 51 (SolNode4)
+        assert_eq!(a.total_xp, Some(10551));
+        let cov = a.coverage.unwrap();
+        assert!(!cov.complete);
+        assert_eq!(cov.known_xp, 10551);
+        assert_eq!(cov.unknown_equipment_records, 1);
+        assert_eq!(
+            cov.unknown_equipment_ids,
+            vec!["/Lotus/Powersuits/NewlyReleased/FutureFrame"]
+        );
+    }
+    #[test]
+    fn unknown_equipment_alone_still_reports_known_intrinsics_with_incomplete_coverage() {
         let mut a = account();
         complete(
             &json!({"XPInfo":[{"ItemType":"/Lotus/Unknown","XP":1000}],"Missions":[],"CrewShipHarnesses":[]}),
             &mut a,
         );
-        assert!(a.total_xp.is_none());
+        assert_eq!(a.total_xp, Some(4500));
+        let cov = a.coverage.unwrap();
+        assert!(!cov.complete);
+        assert_eq!(cov.known_xp, 4500);
+        assert_eq!(cov.unknown_equipment_records, 1);
+        assert_eq!(cov.unknown_equipment_ids, vec!["/Lotus/Unknown"]);
+    }
+    #[test]
+    fn malformed_xp_or_missions_still_rejects_total_xp() {
+        let mut bad_xp_row = account();
+        complete(
+            &json!({"XPInfo":[{"ItemType":"/Lotus/Unknown","XP":"bad"}],"Missions":[],"CrewShipHarnesses":[]}),
+            &mut bad_xp_row,
+        );
+        assert!(bad_xp_row.total_xp.is_none());
+        assert!(!bad_xp_row.coverage.unwrap().complete);
+
+        let mut missing_missions = account();
+        complete(&json!({"XPInfo":[],"CrewShipHarnesses":[]}), &mut missing_missions);
+        assert!(missing_missions.total_xp.is_none());
+        assert!(!missing_missions.coverage.unwrap().complete);
+
+        let mut malformed_mission_row = account();
+        complete(
+            &json!({"XPInfo":[],"Missions":[{"Completes":1}],"CrewShipHarnesses":[]}),
+            &mut malformed_mission_row,
+        );
+        assert!(malformed_mission_row.total_xp.is_none());
+        assert!(!malformed_mission_row.coverage.unwrap().complete);
+
+        let mut missing_intrinsics = MasteryAccount::default();
+        complete(
+            &json!({"XPInfo":[],"Missions":[],"CrewShipHarnesses":[]}),
+            &mut missing_intrinsics,
+        );
+        assert!(missing_intrinsics.total_xp.is_none());
+        assert!(!missing_intrinsics.coverage.unwrap().complete);
+    }
+    #[test]
+    fn runtime_override_table_resolves_new_equipment_without_rebuild() {
+        let override_table = json!({
+            "equipment": {
+                "/Lotus/Powersuits/NewlyReleased/FutureFrame": { "xpPerRank": 200, "maxRank": 30 }
+            },
+            "nodeXp": {},
+            "knownNodes": [],
+            "normalNodeCount": 168,
+            "sourceSha256": "hot-override-sha"
+        });
+        let mut a = account();
+        complete_with_table(
+            &json!({
+                "XPInfo": [{"ItemType": "/Lotus/Powersuits/NewlyReleased/FutureFrame", "XP": 900000}],
+                "Missions": [],
+                "CrewShipHarnesses": []
+            }),
+            &mut a,
+            &override_table,
+        );
+        assert_eq!(a.total_xp, Some(10500));
+        let cov = a.coverage.unwrap();
+        assert!(cov.complete);
+        assert_eq!(cov.source_sha256, "hot-override-sha");
+        assert!(cov.unknown_equipment_ids.is_empty());
     }
     #[test]
     fn missing_tier_defaults_like_csharp() {
@@ -277,7 +373,7 @@ mod tests {
 
     #[test]
     fn kdrive_decks_grant_six_thousand_at_rank_thirty() {
-        let table: Value = serde_json::from_str(TABLE).unwrap();
+        let table = crate::collection::catalog_cache::load_mastery_sources_from_dir(None);
         let decks: Vec<_> = table["equipment"].as_object().unwrap().iter()
             .filter(|(id, _)| id.contains("Hoverboard") && id.ends_with("Deck")).collect();
         assert!(!decks.is_empty());

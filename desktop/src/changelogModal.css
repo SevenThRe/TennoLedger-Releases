@@ -1,0 +1,191 @@
+.changelogModalShade {
+  position: fixed;
+  inset: 48px 0 0;
+  z-index: 560;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: #000b;
+  box-sizing: border-box;
+}
+
+.changelogModal {
+  width: 720px;
+  max-width: 100%;
+  max-height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--ui-line-strong, #ffffff24);
+  border-radius: 12px;
+  background: var(--color-bg-1, #101623);
+  color: var(--color-text, #fff);
+  font: inherit;
+  font-size: 14px;
+  box-shadow: 0 18px 48px #0009;
+}
+
+.changelogModalHeader,
+.changelogModalFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  flex: none;
+  background: var(--color-bg-2, #171e30);
+}
+
+.changelogModalHeader {
+  border-bottom: 1px solid var(--ui-line, #ffffff18);
+}
+
+.changelogModalHeader h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.changelogModalSub {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--color-navigation-hover, #ccccce);
+}
+
+.changelogModalClose {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.changelogModalClose:hover {
+  background: var(--color-card-hover, #272f47);
+}
+
+.changelogModalBody {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  padding: 16px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overscroll-behavior: contain;
+}
+
+.changelogRelease {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.changelogReleaseHead {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.changelogReleaseHead p {
+  margin: 0;
+  color: var(--color-navigation-hover, #ccccce);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.changelogVersionBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border: 1px solid var(--color-tab-lighter, #b6a3e7);
+  border-radius: 999px;
+  background: var(--color-card-active, #313a58);
+  color: var(--color-text, #fff);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+}
+
+.changelogSections {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.changelogSection {
+  padding: 12px 14px;
+  border: 1px solid var(--ui-line, #ffffff18);
+  border-radius: 10px;
+  background: var(--color-bg-2, #171e30);
+}
+
+.changelogSection h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text, #fff);
+}
+
+.changelogSection ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--color-navigation-hover, #ccccce);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.changelogSection li::marker {
+  color: var(--color-tab-lighter, #b6a3e7);
+}
+
+.changelogModalFooter {
+  border-top: 1px solid var(--ui-line, #ffffff18);
+  font-size: 12px;
+  color: var(--color-navigation-hover, #ccccce);
+}
+
+.changelogModalDone {
+  padding: 8px 18px;
+  border: 1px solid var(--ui-line-strong, #ffffff24);
+  border-radius: 7px;
+  background: var(--color-tab, #432289);
+  color: var(--color-text, #fff);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.changelogModalDone:hover {
+  background: var(--color-tab-hover, #5e44af);
+}
+
+.changelogModal :is(button, a):focus-visible {
+  outline: 2px solid var(--color-tab-lighter, #b6a3e7);
+  outline-offset: 2px;
+}
+
+@media (max-width: 650px) {
+  .changelogModalShade {
+    padding: 12px;
+  }
+
+  .changelogModalFooter {
+    flex-wrap: wrap;
+  }
+}

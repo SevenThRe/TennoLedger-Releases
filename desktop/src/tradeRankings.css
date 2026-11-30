@@ -90,6 +90,9 @@
 .app .analyticsOrdering > span { color: var(--color-navigation-hover); font-size: var(--ui-font-caption, 11px); white-space: nowrap; }
 .app .analyticsOrdering .topSetting2 { margin: 0; min-width: 0; }
 .app .analyticsOrdering select { min-width: 0; width: auto; }
+.app .analyticsOrdering .themeSelectTrigger { min-width: 0; width: auto; }
+.analyticsSearch .searchInputClear { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; background: transparent; color: inherit; }
+.analyticsSearch .searchInputClear:disabled { visibility: hidden; }
 .app .analyticsCategoryControls { display: flex; flex-direction: column; align-items: flex-end; gap: 7px; }
 .app .analyticsCategoryName { width: 22%; }
 .app col.analyticsComparisonColumn { width: 24%; }

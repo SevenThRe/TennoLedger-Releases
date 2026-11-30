@@ -123,3 +123,6 @@
 .quoteComposer .quotePostFields{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
 .quoteComposer .quotePostFields>button{grid-column:1/-1;height:34px}
 .quoteComposer>button.quoteCreateAnother{align-self:flex-end;min-height:32px;margin:0;padding:6px 12px;border:1px solid var(--ui-line-strong);border-radius:6px;background:var(--color-bg-2);color:var(--color-text);font:inherit}
+.quoteComposer .themeSelectTrigger{box-sizing:border-box;width:100%;min-width:0;height:32px;padding:0 9px;border:1px solid var(--ui-line);border-radius:6px;background:var(--color-bg-2);font:inherit;color:var(--color-text)}
+.windowContent .tradingPage .rivenToolbar>.themeSelectTrigger{width:150px;min-width:100px;height:38px;font-size:13px;margin:0}
+.windowContent .tradingPage .marketSortTools>button.themeSelectTrigger{width:auto;min-width:92px;height:38px;padding:0 10px;border:1px solid var(--ui-line);border-radius:7px;background:var(--color-bg-1);font-size:13px}

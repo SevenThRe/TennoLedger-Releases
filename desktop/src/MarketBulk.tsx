@@ -1,4 +1,5 @@
 import {createPortal} from 'react-dom';
+import {useEscapeHandler} from './escapeStack';
 import {alecaBulkPrice,alecaCacheableSlug,type AlecaPublicPrice} from './marketAlecaModel';
 import {useMarketPreferences} from './MarketPreferences';
 import {readMarketBook,saveMarketBook} from './marketPreferencesModel';
@@ -21,7 +22,8 @@ export default function MarketBulk({session,platform,rows,filtered,marketFor,lab
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh;
  const hasFilteredSubset=filtered.length!==rows.length;
  const [menuOpen,setMenuOpen]=useState(false),[menuAction,setMenuAction]=useState<BulkAction|null>(null);const menuRoot=useRef<HTMLDivElement>(null),menuToggle=useRef<HTMLButtonElement>(null);
- useEffect(()=>{if(!menuOpen)return;const outside=(e:PointerEvent)=>{if(!menuRoot.current?.contains(e.target as Node))setMenuOpen(false);};const escape=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.stopPropagation();setMenuOpen(false);menuToggle.current?.focus();}};document.addEventListener('pointerdown',outside);document.addEventListener('keydown',escape);return()=>{document.removeEventListener('pointerdown',outside);document.removeEventListener('keydown',escape);};},[menuOpen]);
+ useEscapeHandler(menuOpen,()=>{setMenuOpen(false);menuToggle.current?.focus();});
+ useEffect(()=>{if(!menuOpen)return;const outside=(e:PointerEvent)=>{if(!menuRoot.current?.contains(e.target as Node))setMenuOpen(false);};document.addEventListener('pointerdown',outside);return()=>{document.removeEventListener('pointerdown',outside);};},[menuOpen]);
  const [priceSource,setPriceSource]=useState('');
  const [action,setAction]=useState<BulkAction>('prices'),[scope,setScope]=useState<'all'|'filtered'>('all'),[plan,setPlan]=useState<BulkPlan|null>(null),[results,setResults]=useState<BulkResult[]>([]),[preparing,setPreparing]=useState(false),[cancellingPrepare,setCancellingPrepare]=useState(false),[running,setRunning]=useState(false),[cancelling,setCancelling]=useState(false),[historyView,setHistoryView]=useState(false),[error,setError]=useState(''),[prepared,setPrepared]=useState(0);
  const activeScope:'all'|'filtered'=hasFilteredSubset?scope:'all',targetRows=activeScope==='filtered'?filtered:rows;

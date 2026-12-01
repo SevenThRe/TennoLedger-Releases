@@ -15,7 +15,8 @@ if(-not $env:VSCMD_VER){
 }
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $folder=if($Directory){(Resolve-Path -LiteralPath $Directory).Path}else{Join-Path $root "builds/updates/$Version"}
-$manifest=Join-Path $folder 'latest.json';$value=Get-Content -LiteralPath $manifest -Raw|ConvertFrom-Json
+$utf8=[Text.UTF8Encoding]::new($false)
+$manifest=Join-Path $folder 'latest.json';$value=[IO.File]::ReadAllText($manifest,$utf8)|ConvertFrom-Json
 $repo='SevenThRe/TennoLedger-Releases';$name="TennoLedger_${Version}_x64-setup.exe";$portable="TennoLedger_${Version}_x64-portable.zip"
 $expected="https://github.com/$repo/releases/download/v$Version/$name"
 if($value.version -ne $Version -or $value.platforms.'windows-x86_64'.url -ne $expected){throw 'Manifest version/destination mismatch'}
@@ -33,7 +34,7 @@ foreach($required in @($name,"$name.sig",$portable,'latest.json','incremental.js
 if($LASTEXITCODE -ne 0){throw 'Candidate signature verification failed'}
 $remoteCommit=& gh api "repos/$repo/commits/$SourceCommit" --jq '.sha'
 if($LASTEXITCODE -ne 0 -or $remoteCommit -ne $SourceCommit){throw 'Push the reviewed source commit before creating its release'}
-$notes=Join-Path $folder 'release-notes.md';[IO.File]::WriteAllText($notes,[string]$value.notes)
+$notes=Join-Path $folder 'release-notes.md';[IO.File]::WriteAllText($notes,[string]$value.notes,$utf8)
 $assets=@($files|ForEach-Object {Join-Path $folder $_})+(Join-Path $folder 'SHA256SUMS.txt')
 & gh release create "v$Version" @assets --repo $repo --target $SourceCommit --draft --title "TennoLedger $Version" --notes-file $notes
 if($LASTEXITCODE -ne 0){throw 'Draft creation failed; inspect existing tag/draft before retrying. Assets are never overwritten.'}

@@ -1,0 +1,351 @@
+/* TennoLedger Three-Tier Motion System (M-00)
+ * Tier 0: Structural & A11y (focus rings, keyboard nav, @dnd-kit drag) - untouched
+ * Tier 1: Functional micro-feedback (hover, switch, crisp opacity fades) - preserved & accelerated when reduced
+ * Tier 2: Expressive choreography (springs, layoutId pills, staggers, glows, rolling digits) - disabled when reduced
+ */
+
+:root {
+  --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
+  --ease-in-out-sine: cubic-bezier(0.37, 0, 0.63, 1);
+
+  /* Tier 1 — Functional micro-feedback */
+  --motion-t1-fast: 110ms;
+  --motion-t1-base: 150ms;
+  --motion-t1-fade: 120ms;
+
+  /* Tier 2 — Expressive / spatial / decorative */
+  --motion-t2-enter: 220ms;
+  --motion-t2-exit: 150ms;
+  --motion-t2-panel: 280ms;
+  --motion-t2-sweep: 900ms;
+  --motion-t2-distance: 10px;
+  --motion-t2-lift: -2px;
+  --motion-t2-scale-from: 0.97;
+  --motion-t2-blur: 4px;
+}
+
+:root[data-motion-tier='reduced'],
+:root[data-reduced-motion='true'] {
+  --motion-t1-fast: 80ms;
+  --motion-t1-base: 100ms;
+  --motion-t1-fade: 90ms;
+
+  --motion-t2-enter: 0ms;
+  --motion-t2-exit: 0ms;
+  --motion-t2-panel: 0ms;
+  --motion-t2-sweep: 0ms;
+  --motion-t2-distance: 0px;
+  --motion-t2-lift: 0px;
+  --motion-t2-scale-from: 1;
+  --motion-t2-blur: 0px;
+  scroll-behavior: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion-tier='full']) {
+    --motion-t1-fast: 80ms;
+    --motion-t1-base: 100ms;
+    --motion-t1-fade: 90ms;
+
+    --motion-t2-enter: 0ms;
+    --motion-t2-exit: 0ms;
+    --motion-t2-panel: 0ms;
+    --motion-t2-sweep: 0ms;
+    --motion-t2-distance: 0px;
+    --motion-t2-lift: 0px;
+    --motion-t2-scale-from: 1;
+    --motion-t2-blur: 0px;
+  }
+}
+
+.motionNumber {
+  display: inline-flex;
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Shared-element pill & underline primitives */
+.motionTabBtn {
+  position: relative;
+  isolation: isolate;
+}
+
+.motionTabBtn > .motionTabLabel,
+.motionTabBtn > span:not(.motionTabPill):not(.motionTabUnderline):not(.motionTierRail),
+.motionTabBtn > svg,
+.motionTabBtn > img,
+.motionTabBtn > small {
+  position: relative;
+  z-index: 1;
+}
+
+.motionTabPill {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    color-mix(in srgb, var(--color-tab, #432289) 92%, transparent),
+    color-mix(in srgb, var(--color-tab-active, #5923cb) 95%, transparent)
+  );
+  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 38%, var(--ui-line-strong, #ffffff24));
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.22);
+}
+
+.motionTabUnderline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  z-index: 2;
+  border-radius: 2px;
+  pointer-events: none;
+  background: var(--color-tab-lighter, #a68df2);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--color-tab-lighter, #a68df2) 45%, transparent);
+}
+
+.motionTierRail {
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  z-index: 2;
+  border-radius: 0 3px 3px 0;
+  pointer-events: none;
+  background: var(--color-tab-lighter, #a68df2);
+}
+
+/* Favorite star pop (M-07 / M-16) */
+@keyframes motionStarPop {
+  0% { transform: scale(0.78); }
+  55% { transform: scale(1.22); filter: drop-shadow(0 0 6px color-mix(in srgb, #f2cf7e 65%, transparent)); }
+  100% { transform: scale(1); filter: none; }
+}
+
+.motionStarPop {
+  animation: motionStarPop 280ms var(--ease-out-expo);
+}
+
+:root[data-motion-tier='reduced'] .motionStarPop {
+  animation: none;
+}
+
+/* Single-shot highlight pulse (M-06 Todo / M-10 TradeFinish) */
+@keyframes motionFocusPulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-tab-lighter, #e6c27a) 55%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-tab-lighter, #e6c27a) 22%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.motionFocusPulse {
+  animation: motionFocusPulse 620ms var(--ease-out-expo) 1;
+}
+
+:root[data-motion-tier='reduced'] .motionFocusPulse {
+  animation: none;
+}
+
+/* Copy confirmation micro-flash (M-10) */
+@keyframes motionCopyFlash {
+  0% { background-color: color-mix(in srgb, #6ee7b7 22%, transparent); }
+  100% { background-color: transparent; }
+}
+
+.motionCopyFlash {
+  animation: motionCopyFlash 320ms ease-out 1;
+}
+
+/* Toast remaining-duration bar (M-04) */
+@keyframes motionToastCountdown {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+
+.appToastProgress {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--toast-accent, #c7b4f5) 72%, transparent);
+  transform-origin: left center;
+  animation: motionToastCountdown var(--toast-duration, 4500ms) linear forwards;
+  pointer-events: none;
+}
+
+.appToast:hover .appToastProgress,
+.appToast:focus-within .appToastProgress {
+  animation-play-state: paused;
+}
+
+:root[data-motion-tier='reduced'] .appToastProgress {
+  display: none;
+}
+
+/* Main page transition container (M-03) */
+.motionPageFrame {
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+
+/* Disable Tier 2 hover lifts/glows when reduced */
+:root[data-motion-tier='reduced'] .motionTabUnderline {
+  box-shadow: none;
+}
+
+/* Smooth theme preset swap (transient 190ms root class, #5) */
+:root.motionThemeSwap,
+:root.motionThemeSwap body,
+:root.motionThemeSwap .windowShell,
+:root.motionThemeSwap .windowTitlebar,
+:root.motionThemeSwap .navigationV3,
+:root.motionThemeSwap main,
+:root.motionThemeSwap .settingsPage,
+:root.motionThemeSwap .settingGroup,
+:root.motionThemeSwap .itemCard,
+:root.motionThemeSwap .inventoryCard,
+:root.motionThemeSwap .panel {
+  transition:
+    background-color 190ms ease,
+    border-color 190ms ease,
+    color 160ms ease !important;
+}
+
+/* Shimmer skeleton placeholder (#2) */
+@keyframes motionSkeletonSweep {
+  0% { background-position: 180% 0; }
+  100% { background-position: -80% 0; }
+}
+
+.motionSkeleton {
+  border-radius: 7px;
+  background: linear-gradient(
+    100deg,
+    color-mix(in srgb, var(--color-bg-3, #1e263b) 88%, transparent) 25%,
+    color-mix(in srgb, var(--color-card-hover, #2b3550) 95%, #ffffff0d) 50%,
+    color-mix(in srgb, var(--color-bg-3, #1e263b) 88%, transparent) 75%
+  );
+  background-size: 240% 100%;
+  animation: motionSkeletonSweep 1.35s ease-in-out infinite;
+}
+
+:root[data-motion-tier='reduced'] .motionSkeleton,
+:root[data-reduced-motion='true'] .motionSkeleton {
+  animation: none;
+  background: color-mix(in srgb, var(--color-bg-3, #1e263b) 90%, transparent);
+}
+
+/* Warframe Orokin milestone gleam (#4, Tier 2) */
+@keyframes motionRankGleam {
+  0% { transform: translateX(-110%); opacity: 0; }
+  30% { opacity: 0.9; }
+  100% { transform: translateX(220%); opacity: 0; }
+}
+
+.motionRankGleam::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    transparent 0%,
+    rgba(245, 217, 146, 0.55) 48%,
+    rgba(255, 246, 214, 0.72) 52%,
+    transparent 100%
+  );
+  animation: motionRankGleam 950ms var(--ease-out-expo) 1 forwards;
+}
+
+:root[data-motion-tier='reduced'] .motionRankGleam::after,
+:root[data-reduced-motion='true'] .motionRankGleam::after {
+  display: none;
+}
+
+/* Emerald single-shot success ripple (#4: trade completion / set complete) */
+@keyframes motionSuccessRipple {
+  0% {
+    box-shadow: 0 0 0 0 rgba(110, 231, 183, 0.52);
+    border-color: rgba(110, 231, 183, 0.75);
+  }
+  65% {
+    box-shadow: 0 0 0 5px rgba(110, 231, 183, 0.14);
+  }
+  100% {
+    box-shadow: 0 0 0 8px rgba(110, 231, 183, 0);
+  }
+}
+
+.motionSuccessRipple {
+  animation: motionSuccessRipple 680ms var(--ease-out-expo) 1;
+}
+
+:root[data-motion-tier='reduced'] .motionSuccessRipple,
+:root[data-reduced-motion='true'] .motionSuccessRipple {
+  animation: none;
+}
+
+/* Subtle sync completion heartbeat (#4: PlayerCard / Collector) */
+@keyframes motionSyncPulse {
+  0% { box-shadow: 0 0 0 0 rgba(159, 227, 194, 0.55); }
+  70% { box-shadow: 0 0 0 6px rgba(159, 227, 194, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(159, 227, 194, 0); }
+}
+
+.motionSyncPulse {
+  animation: motionSyncPulse 780ms var(--ease-out-expo) 1;
+}
+
+:root[data-motion-tier='reduced'] .motionSyncPulse,
+:root[data-reduced-motion='true'] .motionSyncPulse {
+  animation: none;
+}
+
+/* Scroll-aware toolbar elevation (#3) */
+.motionScrollHeader {
+  position: relative;
+  z-index: 6;
+  transition: box-shadow var(--motion-t1-base, 140ms) ease, border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.motionScrollHeader[data-scrolled='true'] {
+  box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.62);
+}
+
+/* Unified copy confirmation button micro-feedback (#6) */
+.motionCopyBtn {
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease,
+    transform var(--motion-t1-fast, 110ms) var(--ease-out-expo, ease);
+}
+
+.motionCopyBtn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.motionCopyBtn.is-copied {
+  color: #8ee5be !important;
+  border-color: color-mix(in srgb, #6ee7b7 52%, var(--ui-line-strong)) !important;
+}
+
+:root[data-motion-tier='reduced'] .motionCopyBtn:active:not(:disabled) {
+  transform: none;
+}
+

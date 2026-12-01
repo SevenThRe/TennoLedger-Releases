@@ -211,3 +211,7 @@
 .tradeInboxDisclosure{font-size:12px;color:var(--color-navigation-hover,#ccccce);margin:8px 0}.tradeInboxDisclosure>summary{cursor:pointer;padding:4px}.tradeInboxDisclosure .panel{padding:12px}
 
 .app .marketRanking{position:relative;min-height:160px}.app .marketRanking>.analyticsLoading{position:absolute;inset:0;z-index:3;display:flex;justify-content:center;align-items:flex-start;padding-top:72px;background:#0d1224a6;border-radius:12px}.app .analyticsLoadingPanel{display:flex;align-items:center;gap:12px;padding:18px 22px;border:1px solid var(--ui-line,#ffffff14);border-radius:10px;background:var(--color-bg-1,#101623)}.app .analyticsNotice{padding:12px;border:1px solid #d2926366;border-radius:8px}.app .analyticsNotice small{display:block;opacity:.7;margin-top:6px}
+.analyticsDetailTabs button.motionTabBtn[aria-selected="true"],
+.app .analyticsDetailTabs button.motionTabBtn[aria-selected="true"]{background:transparent;border-color:transparent;color:var(--color-text,#fff)}
+.analyticsComparison i,
+.app .analyticsComparison i{width:100%;transform-origin:left}

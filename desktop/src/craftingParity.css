@@ -47,6 +47,7 @@
 .craftingCanvas { position: relative; min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--ui-line); border-radius: 10px; background: var(--color-bg-2); cursor: grab; touch-action: none; user-select: none; }
 .craftingCanvas.dragging, .craftingCanvas.dragging button { cursor: grabbing; }
 .craftingTreeDiagram { position: absolute; left: 0; top: 0; width: max-content; padding: 16px; transform-origin: 0 0; transition: none; }
+.craftingTreeDiagram.smoothCamera { transition: transform 260ms var(--ease-out-expo); will-change: transform; }
 .craftingCanvasHint { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 12px; border-top: 1px solid var(--ui-line); background: var(--color-bg-2); color: var(--color-navigation-hover); font-size: var(--ui-font-caption, 10px); line-height: 16px; pointer-events: none; }
 .craftingCanvasEmpty { position: absolute; inset: 0; min-height: 0; cursor: default; }
 .craftingCanvasEmpty > svg { width: 36px; height: 36px; color: var(--color-tab-lighter); }

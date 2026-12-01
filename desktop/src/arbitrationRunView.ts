@@ -1,4 +1,4 @@
-import {intervalStats,runEstimate,expectedVitus} from './arbitrationRunModel.ts';
+import {intervalStats,missionSeconds,observedVitus,runEstimate,expectedVitus} from './arbitrationRunModel.ts';
 import type {ArbitrationRun,RunPage} from './arbitrationRunModel';
 export type DroneHistory=Pick<ArbitrationRun,'droneTelemetry'|'gameplayStart'|'gameplayEnd'|'startLogSeconds'|'lastLogSeconds'|'droneTimes'>;
 export type DroneTrendPoint={seconds:number;rate:number};
@@ -22,20 +22,185 @@ export function droneTrend(run:DroneHistory,windowSeconds:number):DroneTrendPoin
 export type RunOrder='newest'|'oldest'|'duration'|'intervals'|'pace'|'vitus'|'vitusRate';
 export type LibraryFilters={nodeId?:string;missionType?:string;status?:string;captureQuality?:string;perspective?:string;favorite?:string;date?:string};
 export const captureSeconds=(r:ArbitrationRun)=>Math.max(0,r.lastLogSeconds-r.startLogSeconds);
-export function filterRunLibrary(runs:readonly ArbitrationRun[],search:string,filters:LibraryFilters,order:RunOrder,now=Date.now(),localized:Readonly<Record<string,string>>={}){
+export function filterRunLibrary(runs:readonly ArbitrationRun[],search:string,filters:LibraryFilters,order:RunOrder,now=Date.now(),localized:Readonly<Record<string,string>>={},nodeNotes:Readonly<Record<string,string>>={}){
  const query=search.trim().normalize('NFKC').toLocaleLowerCase(),cutoff=filters.date?now-Number(filters.date)*86400000:0,date=(r:ArbitrationRun)=>Date.parse(r.startUtc??r.endUtc??'')||0;
- const values=runs.filter(r=>r.status!=='recording'&&(!query||[r.node,r.nodeId,r.planet,r.missionType,r.metadata.role,r.metadata.notes,localized[r.nodeId]??''].join(' ').normalize('NFKC').toLocaleLowerCase().includes(query))&&(!filters.nodeId||r.nodeId===filters.nodeId)&&(!filters.missionType||r.missionType===filters.missionType)&&(!filters.status||r.status===filters.status)&&(!filters.captureQuality||filters.captureQuality===(r.hasGap?'partial':'complete'))&&(!filters.perspective||filters.perspective===(r.isHost===true?'host':r.isHost===false?'client':'unknown'))&&(filters.favorite!=='yes'||r.metadata.favorite)&&(!cutoff||date(r)>=cutoff));
+ const values=runs.filter(r=>r.status!=='recording'&&(!query||[r.node,r.nodeId,r.planet,r.missionType,r.metadata.role,r.metadata.notes,localized[r.nodeId]??'',nodeNotes[r.nodeId]??''].join(' ').normalize('NFKC').toLocaleLowerCase().includes(query))&&(!filters.nodeId||r.nodeId===filters.nodeId)&&(!filters.missionType||r.missionType===filters.missionType)&&(!filters.status||r.status===filters.status)&&(!filters.captureQuality||filters.captureQuality===(r.hasGap?'partial':'complete'))&&(!filters.perspective||filters.perspective===(r.isHost===true?'host':r.isHost===false?'client':'unknown'))&&(filters.favorite!=='yes'||r.metadata.favorite)&&(!cutoff||date(r)>=cutoff));
  const estimates=new Map(values.map(r=>[r.id,runEstimate(r)]));
+ const actuals=new Map(values.map(r=>[r.id,observedVitus(r)]));
  return values.slice().sort((left,right)=>{
   const time=date(right)-date(left),tie=time||left.id.localeCompare(right.id);
   if(order==='oldest')return -time||left.id.localeCompare(right.id);
   if(order==='duration')return captureSeconds(right)-captureSeconds(left)||tie;
   if(order==='intervals')return (right.wavesCompleted||right.rewardCycles||0)-(left.wavesCompleted||left.rewardCycles||0)||tie;
   if(order==='pace')return (intervalStats(left)?.median??Infinity)-(intervalStats(right)?.median??Infinity)||tie;
-  if(order==='vitus'||order==='vitusRate'){const key=order==='vitus'?'low':'lowRate';return (estimates.get(right.id)?.[key]??-Infinity)-(estimates.get(left.id)?.[key]??-Infinity)||tie;}
+  if(order==='vitus'){
+   const lv=actuals.get(left.id)?.value??estimates.get(left.id)?.low??-Infinity;
+   const rv=actuals.get(right.id)?.value??estimates.get(right.id)?.low??-Infinity;
+   return rv-lv||tie;
+  }
+  if(order==='vitusRate'){
+   const le=estimates.get(left.id),re=estimates.get(right.id);
+   const lr=actuals.get(left.id)?.ratePerHour??(le?.lowRate!=null?le.lowRate*60:-Infinity);
+   const rr=actuals.get(right.id)?.ratePerHour??(re?.lowRate!=null?re.lowRate*60:-Infinity);
+   return rr-lr||tie;
+  }
   return tie;
  });
 }
+
+export type LibrarySummary={
+ runCount:number;
+ totalSeconds:number;
+ actualRunCount:number;
+ totalActualVitus:number;
+ avgActualVitusPerHour:number|null;
+ droneRunCount:number;
+ totalDrones:number;
+ avgDroneRate:number|null;
+ bestVitusRun:{id:string;nodeId:string;node:string;value:number;ratePerHour:number|null}|null;
+};
+
+export type NodePersonalStats={
+ nodeId:string;
+ node:string;
+ planet:string;
+ missionType:string;
+ runCount:number;
+ totalSeconds:number;
+ actualRunCount:number;
+ totalActualVitus:number;
+ avgActualVitusPerHour:number|null;
+ bestActualVitusPerHour:number|null;
+ bestActualVitus:number|null;
+ avgEstimatedVitusPerHour:number|null;
+ medianIntervalSeconds:number|null;
+ avgDroneRate:number|null;
+ lastRunUtc:string|null;
+};
+
+function runDuration(r:ArbitrationRun):number{
+ const m=missionSeconds(r);
+ return m!==null&&m>0?m:captureSeconds(r);
+}
+
+export function summarizeRunLibrary(runs:readonly ArbitrationRun[]):LibrarySummary{
+ let runCount=0,totalSeconds=0,actualRunCount=0,totalActualVitus=0,actualDurationSeconds=0,droneRunCount=0,totalDrones=0,droneDurationSeconds=0;
+ let bestVitusRun:LibrarySummary['bestVitusRun']=null;
+ for(const r of runs){
+  if(r.status==='recording')continue;
+  runCount++;
+  const sec=runDuration(r);
+  if(Number.isFinite(sec)&&sec>0)totalSeconds+=sec;
+  const actual=observedVitus(r);
+  if(actual){
+   actualRunCount++;
+   totalActualVitus+=actual.value;
+   if(sec>0)actualDurationSeconds+=sec;
+   if(!bestVitusRun||actual.value>bestVitusRun.value||(actual.value===bestVitusRun.value&&(actual.ratePerHour??-1)>(bestVitusRun.ratePerHour??-1))){
+    bestVitusRun={id:r.id,nodeId:r.nodeId,node:r.node||r.nodeId,value:actual.value,ratePerHour:actual.ratePerHour};
+   }
+  }
+  if(r.droneTelemetry){
+   droneRunCount++;
+   totalDrones+=r.droneSpawns;
+   if(sec>0)droneDurationSeconds+=sec;
+  }
+ }
+ return {
+  runCount,
+  totalSeconds,
+  actualRunCount,
+  totalActualVitus,
+  avgActualVitusPerHour:actualDurationSeconds>0?totalActualVitus*3600/actualDurationSeconds:null,
+  droneRunCount,
+  totalDrones,
+  avgDroneRate:droneDurationSeconds>0?totalDrones*60/droneDurationSeconds:null,
+  bestVitusRun,
+ };
+}
+
+export function summarizeNodeStats(runs:readonly ArbitrationRun[]):Record<string,NodePersonalStats>{
+ type Acc={
+  nodeId:string;node:string;planet:string;missionType:string;runCount:number;totalSeconds:number;
+  actualRunCount:number;totalActualVitus:number;actualDuration:number;bestActualRate:number|null;bestActualVitus:number|null;
+  estRateSum:number;estRateCount:number;medians:number[];drones:number;droneDuration:number;lastRunMs:number;lastRunUtc:string|null;
+ };
+ const map=new Map<string,Acc>();
+ for(const r of runs){
+  if(r.status==='recording'||!r.nodeId)continue;
+  const ts=Date.parse(r.startUtc??r.endUtc??'')||0;
+  let acc=map.get(r.nodeId);
+  if(!acc){
+   acc={nodeId:r.nodeId,node:r.node||r.nodeId,planet:r.planet,missionType:r.missionType,runCount:0,totalSeconds:0,actualRunCount:0,totalActualVitus:0,actualDuration:0,bestActualRate:null,bestActualVitus:null,estRateSum:0,estRateCount:0,medians:[],drones:0,droneDuration:0,lastRunMs:-1,lastRunUtc:null};
+   map.set(r.nodeId,acc);
+  }
+  acc.runCount++;
+  if(ts>=acc.lastRunMs){
+   acc.lastRunMs=ts;
+   acc.lastRunUtc=r.startUtc??r.endUtc??acc.lastRunUtc;
+   if(r.node)acc.node=r.node;
+   if(r.planet)acc.planet=r.planet;
+   if(r.missionType)acc.missionType=r.missionType;
+  }
+  const sec=runDuration(r);
+  if(Number.isFinite(sec)&&sec>0)acc.totalSeconds+=sec;
+  const actual=observedVitus(r);
+  if(actual){
+   acc.actualRunCount++;
+   acc.totalActualVitus+=actual.value;
+   if(sec>0)acc.actualDuration+=sec;
+   if(acc.bestActualVitus===null||actual.value>acc.bestActualVitus)acc.bestActualVitus=actual.value;
+   if(actual.ratePerHour!==null&&(acc.bestActualRate===null||actual.ratePerHour>acc.bestActualRate))acc.bestActualRate=actual.ratePerHour;
+  }
+  const est=runEstimate(r);
+  if(est?.lowRate!=null){
+   acc.estRateSum+=est.lowRate*60;
+   acc.estRateCount++;
+  }
+  const iv=intervalStats(r);
+  if(iv?.median!=null)acc.medians.push(iv.median);
+  if(r.droneTelemetry&&sec>0){
+   acc.drones+=r.droneSpawns;
+   acc.droneDuration+=sec;
+  }
+ }
+ const out:Record<string,NodePersonalStats>={};
+ for(const [nodeId,acc] of map){
+  out[nodeId]={
+   nodeId,
+   node:acc.node,
+   planet:acc.planet,
+   missionType:acc.missionType,
+   runCount:acc.runCount,
+   totalSeconds:acc.totalSeconds,
+   actualRunCount:acc.actualRunCount,
+   totalActualVitus:acc.totalActualVitus,
+   avgActualVitusPerHour:acc.actualDuration>0?acc.totalActualVitus*3600/acc.actualDuration:null,
+   bestActualVitusPerHour:acc.bestActualRate,
+   bestActualVitus:acc.bestActualVitus,
+   avgEstimatedVitusPerHour:acc.estRateCount>0?acc.estRateSum/acc.estRateCount:null,
+   medianIntervalSeconds:median(acc.medians),
+   avgDroneRate:acc.droneDuration>0?acc.drones*60/acc.droneDuration:null,
+   lastRunUtc:acc.lastRunUtc,
+  };
+ }
+ return out;
+}
+
+export function rankedNodeStats(runs:readonly ArbitrationRun[]):NodePersonalStats[]{
+ return Object.values(summarizeNodeStats(runs)).sort((a,b)=>{
+  const aRate=a.avgActualVitusPerHour??-1,bRate=b.avgActualVitusPerHour??-1;
+  if(aRate!==bRate)return bRate-aRate;
+  if(a.runCount!==b.runCount)return b.runCount-a.runCount;
+  const aEst=a.avgEstimatedVitusPerHour??-1,bEst=b.avgEstimatedVitusPerHour??-1;
+  if(aEst!==bEst)return bEst-aEst;
+  return (Date.parse(b.lastRunUtc??'')||0)-(Date.parse(a.lastRunUtc??'')||0)||a.nodeId.localeCompare(b.nodeId);
+ });
+}
+
+let pendingHistoryNodeId:string|null=null;
+export function setPendingHistoryNodeFilter(nodeId:string|null){pendingHistoryNodeId=nodeId;}
+export function consumePendingHistoryNodeFilter():string|null{const value=pendingHistoryNodeId;pendingHistoryNodeId=null;return value;}
 /** Read all existing 50-record pages without presenting a partially sorted library. */
 export async function readRunLibrary(read:(offset:number)=>Promise<RunPage>,current:()=>boolean):Promise<ArbitrationRun[]|null>{
  for(let attempt=0;attempt<2;attempt++){

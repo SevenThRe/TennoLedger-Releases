@@ -1,0 +1,152 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  ORDIS_LIVE_REACTION_EVENT,
+  ORDIS_QUIP_PACK_EVENT,
+  ORDIS_QUIP_PACK_KEY,
+  ORDIS_REACTION_PREFS_EVENT,
+  ORDIS_REACTION_PREFS_KEY,
+  defaultOrdisReactionPreferences,
+  normalizeOrdisReactionPreferences,
+  parseOrdisQuipPack,
+  parseOrdisReactionPreferences,
+  serializeOrdisQuipPack,
+  serializeOrdisReactionPreferences,
+  type OrdisQuipPack,
+  type OrdisReactionEvent,
+  type OrdisReactionPreferences,
+} from './ordisReactionModel';
+
+export function readOrdisReactionPrefs(): OrdisReactionPreferences {
+  try {
+    return parseOrdisReactionPreferences(localStorage.getItem(ORDIS_REACTION_PREFS_KEY));
+  } catch {
+    return defaultOrdisReactionPreferences();
+  }
+}
+
+export function writeOrdisReactionPrefs(prefs: OrdisReactionPreferences): OrdisReactionPreferences {
+  const normalized = normalizeOrdisReactionPreferences(prefs);
+  try {
+    localStorage.setItem(ORDIS_REACTION_PREFS_KEY, serializeOrdisReactionPreferences(normalized));
+    window.dispatchEvent(new Event(ORDIS_REACTION_PREFS_EVENT));
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+  return normalized;
+}
+
+export function useOrdisReactionPrefs() {
+  const [prefs, setPrefs] = useState<OrdisReactionPreferences>(readOrdisReactionPrefs);
+
+  useEffect(() => {
+    const reload = () => setPrefs(readOrdisReactionPrefs());
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === ORDIS_REACTION_PREFS_KEY || e.key === null) reload();
+    };
+    window.addEventListener(ORDIS_REACTION_PREFS_EVENT, reload);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(ORDIS_REACTION_PREFS_EVENT, reload);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const update = useCallback((patch: Partial<OrdisReactionPreferences>) => {
+    const next = writeOrdisReactionPrefs({ ...readOrdisReactionPrefs(), ...patch });
+    setPrefs(next);
+  }, []);
+
+  const reset = useCallback(() => {
+    const next = writeOrdisReactionPrefs(defaultOrdisReactionPreferences());
+    setPrefs(next);
+  }, []);
+
+  return { prefs, update, reset };
+}
+
+export function readOrdisQuipPack(): OrdisQuipPack | null {
+  try {
+    return parseOrdisQuipPack(localStorage.getItem(ORDIS_QUIP_PACK_KEY));
+  } catch {
+    return null;
+  }
+}
+
+export function writeOrdisQuipPack(pack: OrdisQuipPack | null): OrdisQuipPack | null {
+  try {
+    if (!pack) {
+      localStorage.removeItem(ORDIS_QUIP_PACK_KEY);
+      window.dispatchEvent(new Event(ORDIS_QUIP_PACK_EVENT));
+      return null;
+    }
+    const serialized = serializeOrdisQuipPack(pack);
+    const parsed = parseOrdisQuipPack(serialized);
+    if (!parsed) {
+      localStorage.removeItem(ORDIS_QUIP_PACK_KEY);
+      window.dispatchEvent(new Event(ORDIS_QUIP_PACK_EVENT));
+      return null;
+    }
+    localStorage.setItem(ORDIS_QUIP_PACK_KEY, serialized);
+    window.dispatchEvent(new Event(ORDIS_QUIP_PACK_EVENT));
+    return parsed;
+  } catch {
+    return pack;
+  }
+}
+
+export function useOrdisQuipPack() {
+  const [pack, setPack] = useState<OrdisQuipPack | null>(readOrdisQuipPack);
+
+  useEffect(() => {
+    const reload = () => setPack(readOrdisQuipPack());
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === ORDIS_QUIP_PACK_KEY || e.key === null) reload();
+    };
+    window.addEventListener(ORDIS_QUIP_PACK_EVENT, reload);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(ORDIS_QUIP_PACK_EVENT, reload);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  const savePack = useCallback((next: OrdisQuipPack) => {
+    const persisted = writeOrdisQuipPack(next);
+    setPack(persisted);
+    return persisted;
+  }, []);
+
+  const clearPack = useCallback(() => {
+    writeOrdisQuipPack(null);
+    setPack(null);
+  }, []);
+
+  return { pack, savePack, clearPack };
+}
+
+let currentLiveReaction: OrdisReactionEvent | null = null;
+
+export function broadcastOrdisLiveReaction(reaction: OrdisReactionEvent | null): void {
+  currentLiveReaction = reaction;
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent<{ reaction: OrdisReactionEvent | null }>(ORDIS_LIVE_REACTION_EVENT, {
+      detail: { reaction },
+    }),
+  );
+}
+
+export function useOrdisLiveReaction(): OrdisReactionEvent | null {
+  const [reaction, setReaction] = useState<OrdisReactionEvent | null>(() => currentLiveReaction);
+
+  useEffect(() => {
+    const onLive = (e: Event) => {
+      const detail = (e as CustomEvent<{ reaction: OrdisReactionEvent | null }>).detail;
+      setReaction(detail?.reaction ?? null);
+    };
+    window.addEventListener(ORDIS_LIVE_REACTION_EVENT, onLive);
+    return () => window.removeEventListener(ORDIS_LIVE_REACTION_EVENT, onLive);
+  }, []);
+
+  return reaction;
+}

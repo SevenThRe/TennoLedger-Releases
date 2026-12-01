@@ -194,6 +194,15 @@ test('TradeStatement and TradePartners render ThemeSelect and SearchInput with z
     './analyticsNumber': {analyticsNumber: (n: number) => String(n), analyticsNumberTitle: (n: number) => String(n)},
     './tradeStatementModel': {tradeStatement: () => []},
     './analyticsViewModel': {comparisonWidth: () => 0},
+    'motion/react': {
+      m: new Proxy({}, {get: (_t, tag: string) => ({children, initial: _i, animate: _a, exit: _e, transition: _tr, ...rest}: Record<string, unknown>) => React.createElement(tag, rest, children as React.ReactNode)}),
+    },
+    './MotionProvider': {
+      useMotion: () => ({tier: 'full', reduced: false, userReduced: false, systemReduced: false}),
+    },
+    './motionModel': {
+      MOTION_EASE: {outExpo: [0.16, 1, 0.3, 1], outQuart: [0.25, 1, 0.5, 1]},
+    },
   });
   const statementHtml = renderToStaticMarkup(
     React.createElement(statementMod.default, {trades: [], catalog: new Map()}),

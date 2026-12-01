@@ -146,6 +146,7 @@ test('Settings, OverlaySettings, MenuScaleSettings, and AccountProfiles use Them
   './i18n':{currentLanguagePreference:()=>'auto'},
   './useArbitrationRuns':{useArbitrationRuns:()=>({status:{autoOpen:false},canEdit:true,loading:false,refresh:()=>{}})},
   './MarketPreferences':{__esModule:true,default:()=>null},
+  './OrdisReactionSettings':{__esModule:true,default:()=>null},
   './OverlaySettings':{__esModule:true,default:()=>null},
   './StatsSharing':{__esModule:true,default:()=>null},
   './ThemeSettings':{__esModule:true,default:()=>null},
@@ -170,6 +171,16 @@ test('Settings, OverlaySettings, MenuScaleSettings, and AccountProfiles use Them
   './ThemeSelect':createThemeSelectMock(settingsSelects),
   './escapeStack':{useEscapeHandler:()=>{}},
   './appToast':{showErrorToast:()=>{},showSuccessToast:()=>{}},
+  'motion/react':{
+   AnimatePresence:({children}:{children:React.ReactNode})=>children,
+   m:new Proxy({},{get:(_t,tag:string)=>({children,initial:_i,animate:_a,exit:_e,transition:_tr,layoutId:_l,...rest}:Record<string,unknown>)=>React.createElement(tag,rest,children as React.ReactNode)}),
+  },
+  './MotionProvider':{
+   useMotion:()=>({tier:'full',reduced:false,userReduced:false,systemReduced:false}),
+   modalBackdropProps:()=>({}),
+   modalPanelProps:()=>({}),
+   TabPill:({className}:{className?:string})=>React.createElement('span',{className,'aria-hidden':'true'}),
+  },
  });
  const settingsHtml=renderToStaticMarkup(
   React.createElement(
@@ -184,17 +195,20 @@ test('Settings, OverlaySettings, MenuScaleSettings, and AccountProfiles use Them
   ),
  );
  assert.equal(settingsHtml.includes('<select'),false);
- assert.equal(settingsSelects.length,2);
+ assert.equal(settingsSelects.length,3);
  assert.equal(settingsSelects[0].label,'When closing window');
  assert.equal(settingsSelects[0].value,'ask');
  assert.deepEqual(Array.from(settingsSelects[0].options,o=>o[0]),['ask','minimize','close']);
  settingsSelects[0].onChange('minimize');
  assert.equal(updatedCloseAction,'minimize');
- assert.equal(settingsSelects[1].label,'Interface language');
- assert.equal(settingsSelects[1].value,'auto');
- assert.deepEqual(Array.from(settingsSelects[1].options,o=>o[0]),['auto','zh-CN','en']);
- settingsSelects[1].onChange('zh-CN');
+ assert.equal(settingsSelects[1].label,'Interface scale');
+ assert.equal(settingsSelects[1].value,'100');
+ assert.equal(settingsSelects[2].label,'Interface language');
+ assert.equal(settingsSelects[2].value,'auto');
+ assert.deepEqual(Array.from(settingsSelects[2].options,o=>o[0]),['auto','zh-CN','en']);
+ settingsSelects[2].onChange('zh-CN');
  assert.equal(changedLanguage,'zh-CN');
+ assert.match(settingsHtml,/Reduce motion/);
 });
 
 test('Settings, WindowShell, Help, Navigation, and PlayerCard delegate Escape to useEscapeHandler',()=>{
@@ -276,6 +290,14 @@ test('ChangelogModal renders offline localized dialog with Escape support and He
     escapeCallback=cb;
    },
   },
+  'motion/react':{
+   m:new Proxy({},{get:(_t,tag:string)=>({children,initial:_i,animate:_a,exit:_e,transition:_tr,...rest}:Record<string,unknown>)=>React.createElement(tag,rest,children as React.ReactNode)}),
+  },
+  './MotionProvider':{
+   useMotion:()=>({tier:'full',reduced:false,userReduced:false,systemReduced:false}),
+   modalBackdropProps:()=>({}),
+   modalPanelProps:()=>({}),
+  },
  });
  const ChangelogModal=changelogMod.default;
  let closed=0;
@@ -312,6 +334,21 @@ test('ChangelogModal renders offline localized dialog with Escape support and He
   './LocalGuide':{__esModule:true,default:()=>null},
   './ChangelogModal':{__esModule:true,default:()=>null},
   './escapeStack':{useEscapeHandler:()=>{}},
+  'motion/react':{
+   AnimatePresence:({children}:{children:React.ReactNode})=>children,
+   m:new Proxy({},{get:(_t,tag:string)=>({children,initial:_i,animate:_a,exit:_e,transition:_tr,layoutId:_l,...rest}:Record<string,unknown>)=>React.createElement(tag,rest,children as React.ReactNode)}),
+  },
+  './MotionProvider':{
+   useMotion:()=>({tier:'full',reduced:false,userReduced:false,systemReduced:false}),
+   modalBackdropProps:()=>({}),
+   modalPanelProps:()=>({}),
+   MotionNumber:({value,prefix='',suffix=''}:{value:number;prefix?:string;suffix?:string})=>React.createElement('span',null,`${prefix}${value}${suffix}`),
+   TabPill:({className}:{className?:string})=>React.createElement('span',{className,'aria-hidden':'true'}),
+  },
+  './motionModel':{
+   MOTION_DURATIONS:{t1Fast:0.09,t1Base:0.14,t1Fade:0.095,t2Enter:0.18,t2Exit:0.13,t2Panel:0.24,t2Page:0.17},
+   MOTION_EASE:{outExpo:[0.16,1,0.3,1],outQuart:[0.25,1,0.5,1]},
+  },
   'react-i18next':{useTranslation:()=>({i18n:{language:'en'}})},
   '@tauri-apps/api/core':{invoke:async()=>({configured:false})},
   '@tauri-apps/api/app':{getVersion:async()=>'0.1.14'},

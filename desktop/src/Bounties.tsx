@@ -1,5 +1,8 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
+import {AnimatePresence,m} from 'motion/react';
 import {useTranslation} from 'react-i18next';
+import {TabPill,popoverMotionProps,useMotion} from './MotionProvider';
+import {MOTION_DURATIONS,MOTION_EASE} from './motionModel';
 import {native} from './api';
 import {
  BellIcon,
@@ -282,6 +285,7 @@ export default function Bounties({
  const {i18n}=useTranslation();
  const en=i18n.language.startsWith('en');
  const L=(zh:string,eng:string)=>en?eng:zh;
+ const {reduced}=useMotion();
  const b=useBounties();
  const bountyPrices=useBountyPriceRows();
  const snapshot=useCollectionSnapshot();
@@ -740,19 +744,21 @@ export default function Bounties({
        type="button"
        role="tab"
        aria-selected={view==='active'}
-       className={view==='active'?'selected':''}
+       className={'motionTabBtn'+(view==='active'?' selected':'')}
        onClick={()=>onView('active')}
       >
-       {L('当前','Active')}
+       {view==='active'&&<TabPill layoutId="bounty-view-tabs"/>}
+       <span className="motionTabLabel">{L('当前','Active')}</span>
       </button>
       <button
        type="button"
        role="tab"
        aria-selected={view==='subscriptions'}
-       className={view==='subscriptions'?'selected':''}
+       className={'motionTabBtn'+(view==='subscriptions'?' selected':'')}
        onClick={()=>onView('subscriptions')}
       >
-       {L('追踪','Tracked')}
+       {view==='subscriptions'&&<TabPill layoutId="bounty-view-tabs"/>}
+       <span className="motionTabLabel">{L('追踪','Tracked')}</span>
        {(b.preferences.subscriptions.length>0||b.activeMatches.length>0)&&(
         <small className={b.activeMatches.length>0?'hit':''}>
          {b.activeMatches.length>0?`${b.activeMatches.length}/${b.preferences.subscriptions.length}`:b.preferences.subscriptions.length}
@@ -775,57 +781,66 @@ export default function Bounties({
     </div>
    </header>
 
-   {controlsOpen&&(
-    <div className="bountyControlDrawer">
-     <label title={L('开启轮换提醒','Enable rotation alerts')}>
-      <span>{L('提醒','Alerts')}</span>
-      <input
-       type="checkbox"
-       role="switch"
-       disabled={!b.canEdit}
-       checked={b.preferences.enabled}
-       onChange={()=>void b.toggleEnabled()}
-      />
-     </label>
-     <label title={L('命中时播放提示音','Play sound on match')}>
-      <span>{L('提示音','Sound')}</span>
-      <input
-       type="checkbox"
-       role="switch"
-       disabled={!b.canEdit}
-       checked={b.preferences.soundEnabled}
-       onChange={()=>void b.toggleSound()}
-      />
-     </label>
-     <button type="button" className="bountyBtn sm" title={soundFeedback||L('试听提示音','Preview sound')} onClick={()=>void handlePreviewSound()}>
-      <SpeakerIcon/>
-      {L('试听','Sound')}
-     </button>
-     <button type="button" className="bountyBtn sm primary" title={testNoticeText||L('发送测试提醒','Send test alert')} disabled={!b.canEdit||b.testing} onClick={()=>void handleTestBounty()}>
-      <BellIcon/>
-      {b.testing?L('发送中','Sending'):L('测试','Test')}
-     </button>
-     <button type="button" className="bountyBtn sm" title={L('全局通知设置','Global notification settings')} onClick={onSettings}>
-      <MixerHorizontalIcon/>
-      {L('设置','Settings')}
-     </button>
-     {(testNoticeText||soundFeedback)&&(
-      <span className="bountyStatusBadge live" role="status" title={testNoticeText||soundFeedback}>
-       <span className="bountyDot live"/>
-       {soundFeedback&&!testNoticeText?L('已播放','Played'):L('已触发','Sent')}
+   <AnimatePresence>
+    {controlsOpen&&(
+     <m.div key="bounty-control-drawer" className="bountyControlDrawer" {...popoverMotionProps(reduced,'bottom')}>
+      <label title={L('开启轮换提醒','Enable rotation alerts')}>
+       <span>{L('提醒','Alerts')}</span>
+       <input
+        type="checkbox"
+        role="switch"
+        disabled={!b.canEdit}
+        checked={b.preferences.enabled}
+        onChange={()=>void b.toggleEnabled()}
+       />
+      </label>
+      <label title={L('命中时播放提示音','Play sound on match')}>
+       <span>{L('提示音','Sound')}</span>
+       <input
+        type="checkbox"
+        role="switch"
+        disabled={!b.canEdit}
+        checked={b.preferences.soundEnabled}
+        onChange={()=>void b.toggleSound()}
+       />
+      </label>
+      <button type="button" className="bountyBtn sm" title={soundFeedback||L('试听提示音','Preview sound')} onClick={()=>void handlePreviewSound()}>
+       <SpeakerIcon/>
+       {L('试听','Sound')}
+      </button>
+      <button type="button" className="bountyBtn sm primary" title={testNoticeText||L('发送测试提醒','Send test alert')} disabled={!b.canEdit||b.testing} onClick={()=>void handleTestBounty()}>
+       <BellIcon/>
+       {b.testing?L('发送中','Sending'):L('测试','Test')}
+      </button>
+      <button type="button" className="bountyBtn sm" title={L('全局通知设置','Global notification settings')} onClick={onSettings}>
+       <MixerHorizontalIcon/>
+       {L('设置','Settings')}
+      </button>
+      {(testNoticeText||soundFeedback)&&(
+       <span className="bountyStatusBadge live" role="status" title={testNoticeText||soundFeedback}>
+        <span className="bountyDot live"/>
+        {soundFeedback&&!testNoticeText?L('已播放','Played'):L('已触发','Sent')}
+       </span>
+      )}
+      <span className="bountyTelemetry" title={L('数据来源：Warframe worldState.php 与 browse.wf','Sources: Warframe worldState.php & browse.wf')}>
+       worldState{worldSource?.fetchedAt?` · ${new Date(worldSource.fetchedAt).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit'})}`:''}
       </span>
-     )}
-     <span className="bountyTelemetry" title={L('数据来源：Warframe worldState.php 与 browse.wf','Sources: Warframe worldState.php & browse.wf')}>
-      worldState{worldSource?.fetchedAt?` · ${new Date(worldSource.fetchedAt).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit'})}`:''}
-     </span>
-    </div>
-   )}
+     </m.div>
+    )}
+   </AnimatePresence>
 
    <div className="bountyScroll" ref={scrollRef}>
     {view==='active'?(
-     <>
+     <AnimatePresence mode="wait" initial={false}>
       {selectedHub===null?(
-       <div className="bountyOverviewWrap">
+       <m.div
+        key="bounty-overview"
+        className="bountyOverviewWrap"
+        initial={reduced?false:{opacity:0,x:-12}}
+        animate={{opacity:1,x:0}}
+        exit={reduced?{opacity:0}:{opacity:0,x:-12}}
+        transition={reduced?{duration:0}:{duration:MOTION_DURATIONS.t2Page,ease:MOTION_EASE.outExpo}}
+       >
         <div className="bountyRotationToolbar">
          <div className="bountyRotationTabs" role="group" aria-label={L('轮换表','Rotation tables')}>
           {(['A','B','C'] as const).map(rot=>{
@@ -835,12 +850,13 @@ export default function Bounties({
             <button
              key={rot}
              type="button"
-             className={isSelected?'selected':''}
+             className={'motionTabBtn'+(isSelected?' selected':'')}
              title={isLiveTable?L('当前实时轮换表','Current live rotation'):L('切换查看奖励表','Inspect reward table')}
              onClick={()=>setRotationView(isLiveTable?'live':rot)}
             >
+             {isSelected&&<TabPill layoutId="bounty-rot-tabs"/>}
              {isLiveTable&&<span className="bountyDot live"/>}
-             {L(`表 ${rot}`,`Table ${rot}`)}
+             <span className="motionTabLabel">{L(`表 ${rot}`,`Table ${rot}`)}</span>
             </button>
            );
           })}
@@ -1018,9 +1034,16 @@ export default function Bounties({
           );
          })}
         </div>
-       </div>
+       </m.div>
       ):(
-       <>
+       <m.div
+        key="bounty-detail"
+        className="bountyDetailWrap"
+        initial={reduced?false:{opacity:0,x:12}}
+        animate={{opacity:1,x:0}}
+        exit={reduced?{opacity:0}:{opacity:0,x:12}}
+        transition={reduced?{duration:0}:{duration:MOTION_DURATIONS.t2Page,ease:MOTION_EASE.outExpo}}
+       >
         <div className="bountyDrillNav">
          <button type="button" className="bountyBackBtn" onClick={()=>setSelectedHub(null)}>
           ‹ {L('一览','Overview')}
@@ -1059,12 +1082,13 @@ export default function Bounties({
              <button
               key={rot}
               type="button"
-              className={isSelected?'selected':''}
+              className={'motionTabBtn'+(isSelected?' selected':'')}
               title={isLiveTable?L('当前实时轮换表','Current live rotation'):L('切换查看奖励表','Inspect reward table')}
               onClick={()=>setRotationView(isLiveTable?'live':rot)}
              >
+              {isSelected&&<TabPill layoutId="bounty-rot-tabs"/>}
               {isLiveTable&&<span className="bountyDot live"/>}
-              {L(`表 ${rot}`,`Table ${rot}`)}
+              <span className="motionTabLabel">{L(`表 ${rot}`,`Table ${rot}`)}</span>
              </button>
             );
            })}
@@ -1100,9 +1124,10 @@ export default function Bounties({
               type="button"
               role="tab"
               aria-selected={isSelected}
-              className={'bountyTierItem'+(isSelected?' selected':'')+(jobHit?' matched':'')}
+              className={'bountyTierItem motionTabBtn'+(isSelected?' selected':'')+(jobHit?' matched':'')}
               onClick={()=>setSelectedTierKey(job.tierKey)}
              >
+              {isSelected&&<TabPill layoutId="bounty-tier-indicator" className="motionTierRail"/>}
               <TierMedal job={job}/>
               <div className="bountyTierInfo">
                <div className="bountyTierTop">
@@ -1305,9 +1330,9 @@ export default function Bounties({
           <h3>{L('暂无赏金','No bounty data')}</h3>
          </div>
         )}
-       </>
+       </m.div>
       )}
-     </>
+     </AnimatePresence>
     ):(
      <div className="bountyTrackerStack">
       <section className="bountyTrackedPanel">

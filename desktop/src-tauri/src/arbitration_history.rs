@@ -83,11 +83,40 @@ pub fn save(db: &Store, scope: &str, input: &Run) -> Result<bool, String> {
         if r.retained_log.is_empty() {r.retained_log=old.retained_log.clone();r.log_truncated=old.log_truncated;}
         if r.positions.is_empty() {r.positions=old.positions.clone();}
         if r.agent_types.is_empty() {r.agent_types=old.agent_types.clone();}
+        if r.vitus_start.is_none() {r.vitus_start=old.vitus_start;}
+        if r.vitus_end.is_none() {r.vitus_end=old.vitus_end;}
+        if r.actual_vitus.is_none() {r.actual_vitus=old.actual_vitus;}
     }
     let started = r.start_utc.as_deref().unwrap_or("");
     let payload = serde_json::to_string(&r).map_err(|e| e.to_string())?;
     db.db.execute("INSERT INTO arbitration_runs(scope,id,started,status,node,payload) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(scope,id) DO UPDATE SET started=excluded.started,status=excluded.status,node=excluded.node,payload=excluded.payload",params![scope,r.id,started,r.status,r.node_id,payload]).map_err(|e|e.to_string())?;
     Ok(old.is_none())
+}
+pub fn record_actual_vitus(
+    db: &Store,
+    scope: &str,
+    id: &str,
+    vitus_end: u32,
+) -> Result<Option<Run>, String> {
+    let Some(mut r) = get(db, scope, id)? else {
+        return Ok(None);
+    };
+    let Some(before) = r.vitus_start else {
+        return Ok(None);
+    };
+    if vitus_end < before {
+        return Ok(None);
+    }
+    r.vitus_end = Some(vitus_end);
+    r.actual_vitus = Some(vitus_end - before);
+    let payload = serde_json::to_string(&r).map_err(|e| e.to_string())?;
+    db.db
+        .execute(
+            "UPDATE arbitration_runs SET payload=?1 WHERE scope=?2 AND id=?3",
+            params![payload, scope, id],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(Some(r))
 }
 pub fn recover(db: &Store) -> Result<(), String> {
     let mut q = db
@@ -282,5 +311,33 @@ mod tests {
         assert!(get(&db, crate::account_scope::LEGACY, &r.id)
             .unwrap()
             .is_some());
+    }
+    #[test]
+    fn record_actual_vitus_computes_inventory_delta_and_rejects_negative_spend() {
+        let db = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let mut r = run();
+        r.vitus_start = Some(120);
+        save(&db, "scope-a", &r).unwrap();
+
+        // Spending Vitus before post-mission sync must not record a negative delta.
+        assert!(record_actual_vitus(&db, "scope-a", &r.id, 100).unwrap().is_none());
+
+        // Normal post-mission increase records exact delta and survives subsequent saves.
+        let updated = record_actual_vitus(&db, "scope-a", &r.id, 122)
+            .unwrap()
+            .unwrap();
+        assert_eq!(updated.vitus_start, Some(120));
+        assert_eq!(updated.vitus_end, Some(122));
+        assert_eq!(updated.actual_vitus, Some(2));
+
+        let mut resave = run();
+        resave.vitus_start = None;
+        resave.vitus_end = None;
+        resave.actual_vitus = None;
+        save(&db, "scope-a", &resave).unwrap();
+        let loaded = get(&db, "scope-a", &r.id).unwrap().unwrap();
+        assert_eq!(loaded.actual_vitus, Some(2));
+        assert_eq!(loaded.vitus_start, Some(120));
+        assert_eq!(loaded.vitus_end, Some(122));
     }
 }

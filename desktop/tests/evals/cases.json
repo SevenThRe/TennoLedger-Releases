@@ -1,0 +1,247 @@
+[
+  {
+    "id": "aya-resurgence-01",
+    "category": "economy",
+    "lang": "zh",
+    "ambient": { "page": "relic" },
+    "prompt": "仓库里的阿耶怎么换当期重生核桃收益最高？",
+    "expectedToolsAny": [["plan_relics_and_economy"]],
+    "expectedArgsMatch": { "analysisType": "aya_exchange" },
+    "maxSteps": 4
+  },
+  {
+    "id": "daily-brief-02",
+    "category": "world",
+    "lang": "zh",
+    "ambient": { "page": "world" },
+    "prompt": "今天优先刷什么？帮我看看平原周期、仲裁、裂缝和每日声望",
+    "expectedToolsAny": [["query_world"]],
+    "expectedArgsMatch": { "section": "daily_brief" },
+    "maxSteps": 4
+  },
+  {
+    "id": "mastery-plan-03",
+    "category": "progression",
+    "lang": "zh",
+    "ambient": { "page": "mastery" },
+    "prompt": "我现在怎么升精通段位最快？",
+    "expectedToolsAny": [["plan_farming_and_mastery"]],
+    "expectedArgsMatch": { "goalType": "mastery_rank" },
+    "maxSteps": 4
+  },
+  {
+    "id": "item-inspect-04",
+    "category": "catalog",
+    "lang": "zh",
+    "ambient": { "page": "foundry" },
+    "prompt": "帮我查一下绝路 Prime 的属性、配方和参考价格",
+    "expectedToolsAny": [["search_catalog"]],
+    "maxSteps": 4
+  },
+  {
+    "id": "riven-audit-05",
+    "category": "account",
+    "lang": "zh",
+    "ambient": { "page": "rivens", "subView": "unveiled" },
+    "prompt": "盘点一下我仓库里的紫卡，哪些极品评级高？",
+    "expectedToolsAny": [["query_account"]],
+    "expectedArgsMatch": { "section": "rivens" },
+    "maxSteps": 4
+  },
+  {
+    "id": "shards-audit-06",
+    "category": "account",
+    "lang": "zh",
+    "ambient": { "page": "resources", "subView": "shards" },
+    "prompt": "看看我仓库里的执刑官源力石和冥碑够融合几颗？",
+    "expectedToolsAny": [["query_account"]],
+    "expectedArgsMatch": { "section": "shards" },
+    "maxSteps": 4
+  },
+  {
+    "id": "ledger-pnl-07",
+    "category": "economy",
+    "lang": "zh",
+    "ambient": { "page": "analytics" },
+    "prompt": "复盘一下我最近的交易账目收支与白金净流",
+    "expectedToolsAny": [["query_account"]],
+    "expectedArgsMatch": { "section": "ledger" },
+    "maxSteps": 4
+  },
+  {
+    "id": "baro-value-08",
+    "category": "economy",
+    "lang": "zh",
+    "ambient": { "page": "world" },
+    "prompt": "巴罗虚空商人这次带的东西按每百杜卡德白金性价比怎么排？",
+    "expectedToolsAny": [["plan_relics_and_economy"], ["query_world"]],
+    "maxSteps": 4
+  },
+  {
+    "id": "inventory-value-09",
+    "category": "economy",
+    "lang": "zh",
+    "ambient": { "page": "inventory" },
+    "prompt": "帮我盘点下库存里有哪些齐套 Prime 可以卖？值多少白金？",
+    "expectedToolsAny": [["plan_relics_and_economy"]],
+    "expectedArgsMatch": { "analysisType": "inventory_value" },
+    "maxSteps": 4
+  },
+  {
+    "id": "relic-target-10",
+    "category": "relics",
+    "lang": "zh",
+    "ambient": { "page": "relic" },
+    "prompt": "绝路 Prime 蓝图在哪些遗物里掉？我手里有几个？",
+    "expectedToolsAny": [["plan_relics_and_economy"], ["search_catalog"]],
+    "maxSteps": 4
+  },
+  {
+    "id": "relic-advisor-11",
+    "category": "relics",
+    "lang": "zh",
+    "ambient": { "page": "relic" },
+    "prompt": "我手里现存的遗物开哪些最赚白金？",
+    "expectedToolsAny": [["plan_relics_and_economy"]],
+    "expectedArgsMatch": { "analysisType": "relic_advisor" },
+    "maxSteps": 4
+  },
+  {
+    "id": "mining-plan-12",
+    "category": "progression",
+    "lang": "zh",
+    "ambient": { "page": "resources", "subView": "mining" },
+    "prompt": "开放世界挖矿我现在最缺哪些矿石和未买的精炼蓝图？",
+    "expectedToolsAny": [["plan_farming_and_mastery"]],
+    "expectedArgsMatch": { "goalType": "open_world_mining" },
+    "maxSteps": 4
+  },
+  {
+    "id": "mods-endo-13",
+    "category": "progression",
+    "lang": "zh",
+    "ambient": { "page": "planner", "subView": "endo" },
+    "prompt": "帮我算算重复 MOD 每种留 1 张全分解能拿多少 Endo",
+    "expectedToolsAny": [["plan_farming_and_mastery"]],
+    "expectedArgsMatch": { "goalType": "mods_endo" },
+    "maxSteps": 4
+  },
+  {
+    "id": "todo-eidolon-14",
+    "category": "action",
+    "lang": "zh",
+    "ambient": { "page": "world" },
+    "prompt": "帮我加一个今日三傻 10 次的待办，夜灵平野夜晚自动提醒",
+    "expectedToolsAny": [["manage_todos"]],
+    "expectedArgsMatch": { "action": "add" },
+    "maxSteps": 4
+  },
+  {
+    "id": "favorite-add-15",
+    "category": "action",
+    "lang": "zh",
+    "ambient": { "page": "foundry" },
+    "prompt": "把绝路 Prime 加入我的收藏追踪",
+    "expectedToolsAny": [["app_control"]],
+    "expectedArgsMatch": { "kind": "favorite", "action": "add" },
+    "maxSteps": 4
+  },
+  {
+    "id": "navigate-market-16",
+    "category": "action",
+    "lang": "zh",
+    "ambient": { "page": "foundry" },
+    "prompt": "带我跳转到市场订单页面",
+    "expectedToolsAny": [["app_control"]],
+    "expectedArgsMatch": { "kind": "navigate", "page": "market" },
+    "maxSteps": 3
+  },
+  {
+    "id": "wm-book-17",
+    "category": "market",
+    "lang": "zh",
+    "ambient": { "page": "market" },
+    "prompt": "查一下绝路 Prime 套装现在 Warframe.market 的实时盘口最低卖价",
+    "expectedToolsAny": [["market_read"]],
+    "expectedArgsMatch": { "kind": "book" },
+    "maxSteps": 4
+  },
+  {
+    "id": "wm-undercuts-18",
+    "category": "market",
+    "lang": "zh",
+    "ambient": { "page": "market", "subView": "orders" },
+    "prompt": "检查一下我被压价的 WM 卖单",
+    "expectedToolsAny": [["market_read"]],
+    "expectedArgsMatch": { "kind": "my_orders", "checkUndercuts": true },
+    "maxSteps": 4
+  },
+  {
+    "id": "wm-propose-plan-19",
+    "category": "market",
+    "lang": "zh",
+    "ambient": { "page": "market", "subView": "orders" },
+    "prompt": "检查我被压价的 WM 卖单并生成低 1p 的调价方案卡片",
+    "expectedToolsAny": [["market_read", "propose_market_orders"]],
+    "maxSteps": 6
+  },
+  {
+    "id": "wiki-resolve-20",
+    "category": "catalog",
+    "lang": "zh",
+    "ambient": { "page": "foundry" },
+    "prompt": "给我绝路 Prime 的灰机 Wiki 链接（不要自动打开浏览器）",
+    "expectedToolsAny": [["resolve_wiki"]],
+    "maxSteps": 3
+  },
+  {
+    "id": "en-aya-21",
+    "category": "economy",
+    "lang": "en",
+    "ambient": { "page": "relic" },
+    "prompt": "Which Prime Resurgence relic gives the highest Platinum per Aya right now?",
+    "expectedToolsAny": [["plan_relics_and_economy"]],
+    "expectedArgsMatch": { "analysisType": "aya_exchange" },
+    "maxSteps": 4
+  },
+  {
+    "id": "en-daily-22",
+    "category": "world",
+    "lang": "en",
+    "ambient": { "page": "world" },
+    "prompt": "Give me today's Warframe tactical brief: cycles, Arbitration, and standing.",
+    "expectedToolsAny": [["query_world"]],
+    "expectedArgsMatch": { "section": "daily_brief" },
+    "maxSteps": 4
+  },
+  {
+    "id": "en-farm-23",
+    "category": "progression",
+    "lang": "en",
+    "ambient": { "page": "foundry" },
+    "prompt": "Plan the best overlapping farming route for my favorited blueprints.",
+    "expectedToolsAny": [["plan_farming_and_mastery"]],
+    "expectedArgsMatch": { "goalType": "farming_route" },
+    "maxSteps": 4
+  },
+  {
+    "id": "en-balances-24",
+    "category": "account",
+    "lang": "en",
+    "ambient": { "page": "overview" },
+    "prompt": "How much Platinum, Endo, Ducats, and Aya do I currently have?",
+    "expectedToolsAny": [["query_account"]],
+    "expectedArgsMatch": { "section": "balances" },
+    "maxSteps": 3
+  },
+  {
+    "id": "en-todo-list-25",
+    "category": "action",
+    "lang": "en",
+    "ambient": { "page": "world" },
+    "prompt": "List my current tactical Todo items and tell me which ones are ready now.",
+    "expectedToolsAny": [["manage_todos"]],
+    "expectedArgsMatch": { "action": "list" },
+    "maxSteps": 3
+  }
+]

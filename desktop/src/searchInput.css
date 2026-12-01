@@ -42,7 +42,9 @@
   background: transparent;
   color: inherit;
   opacity: 0.72;
+  transform: scale(1);
   cursor: pointer;
+  transition: opacity var(--motion-t1-fast, 110ms) ease, transform var(--motion-t1-fast, 110ms) var(--ease-out-expo, ease), background-color var(--motion-t1-fast, 110ms) ease;
 }
 
 .searchInput > .searchInputClear:hover:not(:disabled) {
@@ -51,7 +53,15 @@
 }
 
 .searchInput > .searchInputClear:disabled {
-  display: none;
+  opacity: 0;
+  transform: scale(0.85);
+  pointer-events: none;
+  width: 0;
+  overflow: hidden;
+}
+
+:root[data-motion-tier='reduced'] .searchInput > .searchInputClear:disabled {
+  transform: none;
 }
 
 .searchInput > .searchInputClear > svg.marketIcon {

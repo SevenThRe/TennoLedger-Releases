@@ -1,6 +1,8 @@
 import {useEffect,useRef} from 'react';
 import {createPortal} from 'react-dom';
+import {m} from 'motion/react';
 import {useEscapeHandler} from './escapeStack';
+import {modalBackdropProps,modalPanelProps,useMotion} from './MotionProvider';
 import './changelogModal.css';
 
 export type ChangelogCopy={zh:string;en:string};
@@ -18,6 +20,67 @@ export type ChangelogRelease={
 };
 
 export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
+ {
+  version:'0.1.15',
+  subtitle:{
+   zh:'便携版支持、AI 指挥台全面升级、战术待办与置顶 HUD、奥迪斯伴侣、命令面板与分层动效',
+   en:'Portable edition, AI Command Center overhaul, Tactical TodoList & HUD, Ordis Companion, Command Palette, and Motion System',
+  },
+  sections:[
+   {
+    id:'portable-edition',
+    title:{zh:'Windows 便携版支持',en:'Windows Portable Edition'},
+    items:[
+     {
+      zh:'新增免安装便携版压缩包（TennoLedger_0.1.15_x64-portable.zip），通过同级 portable 标记或 --portable 参数启用自包含模式，所有数据库、日志、主题、通知组件与 WebView2 缓存均保存在同级 data/ 目录中，不写入 AppData。',
+      en:'Added a self-contained portable archive (TennoLedger_0.1.15_x64-portable.zip) storing all databases, logs, themes, notification host, and WebView2 state under ./data without touching AppData.',
+     },
+     {
+      zh:'便携版支持原地签名增量更新（自动保留 portable 标记与 data/ 数据）且禁用 NSIS 安装包回退，诊断区域新增「打开数据目录」快捷入口。',
+      en:'Portable builds support in-place signed incremental updates while preserving ./data and disabling NSIS installer fallback, plus an "Open data folder" shortcut in Diagnostics.',
+     },
+    ],
+   },
+   {
+    id:'ai-command-center',
+    title:{zh:'AI 指挥台与多服务商支持',en:'AI Command Center & Multi-Provider Engine'},
+    items:[
+     {
+      zh:'全面升级 AI 指挥台：支持 OpenAI / Anthropic / Google Gemini / DeepSeek / Ollama / LM Studio 等多服务商独立配置与 DPAPI 加密密钥隔离、流式输出与实时取消、持久化多会话管理及上下文窗口管理。',
+      en:'Upgraded AI Command Center with isolated multi-provider profiles and DPAPI-encrypted keys (OpenAI, Anthropic, Gemini, DeepSeek, Ollama, LM Studio), cancellable streaming, persistent sessions, and context windowing.',
+     },
+     {
+      zh:'内置本地战术工具调用（库存、铸造厂、遗物、市场规划、紫卡与待办联动）及结构化结果卡片展示。',
+      en:'Integrated local tactical tools (inventory, foundry, relics, market planning, rivens, and todo management) with rich structured result cards.',
+     },
+    ],
+   },
+   {
+    id:'todo-ordis-palette',
+    title:{zh:'战术待办 HUD、奥迪斯伴侣与快捷命令面板',en:'Tactical Todo HUD, Ordis Companion & Command Palette'},
+    items:[
+     {
+      zh:'新增战术待办列表与置顶透明 HUD 窗口（支持全局热键 Alt+Shift+T 呼出、世界状态触发提醒及每日/每周 UTC 自动重置）。',
+      en:'Added Tactical TodoList with an always-on-top HUD (global Alt+Shift+T hotkey, world-state trigger alerts, and UTC daily/weekly auto-resets).',
+     },
+     {
+      zh:'新增奥迪斯伴侣与经济/游戏事件反应系统、Ctrl+K 快捷命令面板（支持中文拼音搜索战甲/武器/MOD 与快捷操作），以及分层动效系统与减少动效模式。',
+      en:'Added Ordis Companion with live economy reactions, Ctrl+K Command Palette with Pinyin search, and a tiered Motion System with Reduce Motion support.',
+     },
+    ],
+   },
+   {
+    id:'details-stability',
+    title:{zh:'中文化补全与稳定性加固',en:'Localization & Stability Hardening'},
+    items:[
+     {
+      zh:'补全物品详情中文描述、被动与技能数据；强化仲裁实得生息精华自动对账、跨账号状态隔离、AI 代理防重定向与密钥脱敏等安全修复。',
+      en:'Added Chinese item descriptions, passives, and abilities; hardened live Arbitration Vitus reconciliation, cross-account isolation, AI proxy redirect/redaction safety, and lock ordering.',
+     },
+    ],
+   },
+  ],
+ },
  {
   version:'0.1.14',
   subtitle:{
@@ -101,6 +164,7 @@ export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
 
 export default function ChangelogModal({en,version,onClose}:{en:boolean;version?:string;onClose:()=>void}){
  const L=(zh:string,english:string)=>en?english:zh;
+ const {reduced}=useMotion();
  const root=useRef<HTMLElement>(null);
  useEscapeHandler(true,onClose);
  useEffect(()=>{
@@ -110,12 +174,13 @@ export default function ChangelogModal({en,version,onClose}:{en:boolean;version?
    if(before?.isConnected)before.focus();
   };
  },[]);
- const activeVersion=version?.trim()||CHANGELOG_RELEASES[0]?.version||'0.1.14';
+ const activeVersion=version?.trim()||CHANGELOG_RELEASES[0]?.version||'0.1.15';
  return createPortal(
-  <div className="changelogModalShade" onMouseDown={event=>{if(event.target===event.currentTarget)onClose();}}>
-   <section
+  <m.div className="changelogModalShade" {...modalBackdropProps(reduced)} onMouseDown={event=>{if(event.target===event.currentTarget)onClose();}}>
+   <m.section
     ref={root}
     className="changelogModal"
+    {...modalPanelProps(reduced)}
     role="dialog"
     aria-modal="true"
     aria-labelledby="changelogModalTitle"
@@ -158,8 +223,8 @@ export default function ChangelogModal({en,version,onClose}:{en:boolean;version?
      <span>{L('内置离线更新说明 · 无需联网即可查阅','Built-in offline release notes · Available without network access')}</span>
      <button type="button" className="changelogModalDone" onClick={onClose}>{L('知道了','Close')}</button>
     </footer>
-   </section>
-  </div>,
+   </m.section>
+  </m.div>,
   document.body,
  );
 }

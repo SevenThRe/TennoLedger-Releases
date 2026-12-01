@@ -1,7 +1,27 @@
+#![allow(dead_code)]
 #[cfg(windows)] #[path="../toolkit_toast.rs"] mod toolkit_toast;
 #[path="../world.rs"] mod world;
 #[path="../world_notify.rs"] mod world_notify;
 #[cfg(windows)] #[path="../win_toast.rs"] mod win_toast;
+
+// CLI probe never invokes Tauri AppHandle notification delivery; minimal shims satisfy crate-root references.
+pub struct AppState(pub std::sync::Mutex<ProbeStore>);
+pub struct ProbeStore;
+impl ProbeStore {
+    pub fn active_scope(&self) -> Result<String, String> { Ok(String::new()) }
+    pub fn require_expected_scope(&self, _expected: Option<&str>) -> Result<String, String> { Ok(String::new()) }
+}
+mod helper_inventory {
+    pub fn game_pid() -> Option<u32> { None }
+}
+mod overlays {
+    pub struct Service;
+    impl Service {
+        pub fn show(&self, _app: &tauri::AppHandle, _kind: &str, _payload: serde_json::Value, _preview: bool) -> Result<(), String> {
+            Ok(())
+        }
+    }
+}
 fn main()->Result<(),String>{
     let output=std::env::args().nth(1).ok_or("Pass a public-world-status JSON output path")?;
     let path=std::env::temp_dir().join(format!("myframe-world-probe-{}-{}.sqlite3",std::process::id(),chrono::Utc::now().timestamp_millis()));

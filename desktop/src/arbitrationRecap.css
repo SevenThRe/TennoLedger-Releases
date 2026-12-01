@@ -45,7 +45,24 @@
 .arbLiveTrends .liveRecapBars { animation-delay: .15s; }
 .arbLiveTrends .liveRecapStats { animation-delay: .22s; }
 .arbLiveTrends .liveRecapFooter { animation-delay: .3s; }
-@media (prefers-reduced-motion: reduce) { .arbLiveTrends .liveRecapOverlay, .arbLiveTrends .liveRecapOverlay::before, .arbLiveTrends .liveRecapOverlay::after, .arbLiveTrends .liveRecapContent > *, .arbLiveTrends .liveRecapTrack > i { animation: none; transition: none; } }
+@media (prefers-reduced-motion: reduce) {
+    .arbLiveTrends .liveRecapOverlay, .arbLiveTrends .liveRecapOverlay::before, .arbLiveTrends .liveRecapOverlay::after, .arbLiveTrends .liveRecapContent > *, .arbLiveTrends .liveRecapTrack > i { animation: none; animation-delay: 0s; transition: none; filter: none; }
+    .arbLiveTrends .liveRecapOverlay::before, .arbLiveTrends .liveRecapOverlay::after { display: none; }
+}
+:root[data-motion-tier='reduced'] .arbLiveTrends .liveRecapOverlay,
+:root[data-motion-tier='reduced'] .arbLiveTrends .liveRecapOverlay::before,
+:root[data-motion-tier='reduced'] .arbLiveTrends .liveRecapOverlay::after,
+:root[data-motion-tier='reduced'] .arbLiveTrends .liveRecapContent > *,
+:root[data-motion-tier='reduced'] .arbLiveTrends .liveRecapTrack > i {
+    animation: none;
+    animation-delay: 0s;
+    transition: none;
+    filter: none;
+}
+:root[data-motion-tier='reduced'] .arbLiveTrends .liveRecapOverlay::before,
+:root[data-motion-tier='reduced'] .arbLiveTrends .liveRecapOverlay::after {
+    display: none;
+}
 @media (max-width: 1099px) {
     .arbLiveTrends .liveRecapOverlay { padding: 14px; } }
 @media (max-width: 1099px) {

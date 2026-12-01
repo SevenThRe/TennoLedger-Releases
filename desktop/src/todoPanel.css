@@ -1,0 +1,1024 @@
+/* Tactical TodoList Panel — Orokin Tactical Glass */
+
+.todoPanel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  color: var(--cmd-text, #eef2f9);
+}
+
+.todoPanel button,
+.todoPanel input,
+.todoPanel select {
+  font-family: inherit;
+  box-sizing: border-box;
+}
+
+/* 1. Summary Filter Strip */
+.todoFilterBar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 14px 9px;
+  border-bottom: 1px solid var(--cmd-line-subtle);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.todoFilterBar::-webkit-scrollbar {
+  display: none;
+}
+
+.todoPanel button.todoFilterChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 9px;
+  border-radius: var(--cmd-radius-pill);
+  border: 1px solid var(--cmd-line-subtle);
+  background: var(--cmd-surface-panel);
+  color: var(--cmd-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.todoPanel button.todoFilterChip:hover {
+  background: var(--cmd-surface-elevated);
+  border-color: var(--cmd-line-strong);
+  color: var(--cmd-text);
+}
+
+.todoPanel button.todoFilterChip.is-active {
+  background: var(--cmd-surface-elevated);
+  border-color: var(--cmd-gold-border);
+  color: var(--cmd-text);
+  box-shadow: var(--cmd-specular);
+}
+
+.todoPanel button.todoFilterChip.is-ready.has-triggered {
+  border-color: var(--cmd-mint-border);
+  background: var(--cmd-mint-bg);
+  color: var(--cmd-mint);
+}
+
+.todoPanel button.todoFilterChip.is-ready.is-active {
+  border-color: var(--cmd-mint-border);
+  background: var(--cmd-mint-bg);
+  color: var(--cmd-mint);
+}
+
+.todoFilterCount {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+/* 2. Quick-Add & Preset Strip */
+.todoComposerWrap {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 14px 9px;
+  border-bottom: 1px solid var(--cmd-line-subtle);
+}
+
+.todoQuickAddRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 38px;
+  padding: 0 6px 0 11px;
+  border-radius: 10px;
+  background: var(--cmd-surface-input);
+  border: 1px solid var(--cmd-line);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.todoQuickAddRow:focus-within {
+  border-color: var(--cmd-gold-border);
+  box-shadow: 0 0 0 2px rgba(230, 194, 122, 0.12);
+}
+
+.todoQuickPlusIcon {
+  flex: none;
+  color: var(--cmd-text-muted);
+}
+
+.todoPanel input.todoQuickInput {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--cmd-text);
+  font-size: 13px;
+  padding: 0;
+  outline: none;
+}
+
+.todoPanel input.todoQuickInput::placeholder {
+  color: var(--cmd-text-muted);
+}
+
+.todoPanel button.todoBuilderToggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--cmd-line-subtle);
+  background: var(--cmd-surface-panel);
+  color: var(--cmd-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.todoPanel button.todoBuilderToggle:hover {
+  background: var(--cmd-surface-hover);
+  color: var(--cmd-text);
+}
+
+.todoPanel button.todoBuilderToggle.is-configured {
+  background: var(--cmd-gold-bg);
+  border-color: var(--cmd-gold-border);
+  color: var(--cmd-gold-bright);
+}
+
+.todoPanel button.todoAddSubmitBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: var(--cmd-gold);
+  color: #12151e;
+  cursor: pointer;
+  transition: transform 120ms ease, opacity 140ms ease, background-color 140ms ease;
+}
+
+.todoPanel button.todoAddSubmitBtn:hover:not(:disabled) {
+  background: var(--cmd-gold-bright);
+}
+
+.todoPanel button.todoAddSubmitBtn:disabled {
+  background: var(--cmd-surface-elevated);
+  color: var(--cmd-text-muted);
+  opacity: 0.4;
+  cursor: default;
+}
+
+.todoPresetStrip {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.todoPanel button.todoPresetPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 23px;
+  padding: 0 8px;
+  border-radius: var(--cmd-radius-pill);
+  border: 1px solid var(--cmd-line-subtle);
+  background: var(--cmd-surface-panel);
+  color: var(--cmd-text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.todoPanel button.todoPresetPill:hover {
+  border-color: var(--cmd-gold-border);
+  background: var(--cmd-gold-bg);
+  color: var(--cmd-gold-bright);
+}
+
+/* Expandable Tactical Trigger Builder */
+.todoBuilderCard {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px 11px;
+  border-radius: var(--cmd-radius-card);
+  background: var(--cmd-surface-panel);
+  border: 1px solid var(--cmd-line);
+  box-shadow: var(--cmd-specular);
+}
+
+.todoBuilderTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.todoBuilderHeading {
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--cmd-gold);
+}
+
+.todoBuilderSubLabel {
+  font-size: 11px;
+  color: var(--cmd-text-muted);
+}
+
+.todoTriggerEditor {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.todoKindPills,
+.todoInlineChips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.todoPanel button.todoSubChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--cmd-line-subtle);
+  background: var(--cmd-surface-input);
+  color: var(--cmd-text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.todoPanel button.todoSubChip:hover {
+  border-color: var(--cmd-line-strong);
+  color: var(--cmd-text);
+}
+
+.todoPanel button.todoSubChip.is-active {
+  background: var(--cmd-surface-elevated);
+  border-color: var(--cmd-mint-border);
+  color: var(--cmd-mint);
+}
+
+.todoPanel button.todoSubChip.is-active-gold {
+  background: var(--cmd-gold-bg);
+  border-color: var(--cmd-gold-border);
+  color: var(--cmd-gold-bright);
+}
+
+.todoParamRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.todoParamRow.todoParamWrap {
+  flex-wrap: wrap;
+}
+
+.todoPanel input.todoCompactInput,
+.todoPanel select.todoCompactSelect,
+.todoPanel button.themeSelectTrigger {
+  height: 29px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--cmd-line);
+  background: var(--cmd-surface-input);
+  color: var(--cmd-text);
+  font-size: 12px;
+  outline: none;
+  min-width: 0;
+}
+
+.todoPanel button.themeSelectTrigger {
+  width: auto;
+  flex: none;
+  gap: 8px;
+}
+
+.todoPanel input.todoCompactInput {
+  flex: 1;
+}
+
+.todoPanel select.todoCompactSelect {
+  flex: none;
+  cursor: pointer;
+}
+
+.todoPanel input.todoCompactInput:focus,
+.todoPanel select.todoCompactSelect:focus {
+  border-color: var(--cmd-gold-border);
+}
+
+.todoBuilderFooterRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.todoCountGroup,
+.todoCountLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--cmd-text-secondary);
+}
+
+.todoPanel input.todoCountInput {
+  width: 52px;
+  height: 25px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--cmd-line);
+  background: var(--cmd-surface-input);
+  color: var(--cmd-text);
+  font-size: 12px;
+  text-align: center;
+}
+
+.todoMiniSeg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--cmd-surface-input);
+  border: 1px solid var(--cmd-line-subtle);
+}
+
+.todoPanel .todoMiniSeg button {
+  height: 21px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--cmd-text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.todoPanel .todoMiniSeg button.is-active {
+  background: var(--cmd-surface-elevated);
+  color: var(--cmd-text);
+  font-weight: 500;
+}
+
+.todoErrorBanner {
+  margin: 8px 14px 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--cmd-crimson-bg);
+  border: 1px solid var(--cmd-crimson-border);
+  color: var(--cmd-crimson);
+  font-size: 12px;
+}
+
+/* 3. Scrollable Priority List */
+.todoScrollList {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.todoSection {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.todoSectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+  color: var(--cmd-text-muted);
+}
+
+.todoSectionHeader.is-mint {
+  color: var(--cmd-mint);
+}
+
+.todoSectionTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.todoSectionCount {
+  font-size: 11px;
+  opacity: 0.85;
+}
+
+.todoCardStack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.todoSortableWrap {
+  position: relative;
+}
+
+/* 4. Tactical Todo Card */
+.todoCard {
+  position: relative;
+  border-radius: var(--cmd-radius-card);
+  background: var(--cmd-surface-panel);
+  border: 1px solid var(--cmd-line);
+  box-shadow: var(--cmd-specular);
+  overflow: hidden;
+  transition:
+    border-color var(--motion-t1-base, 150ms) ease,
+    background-color var(--motion-t1-base, 150ms) ease,
+    box-shadow var(--motion-t1-base, 150ms) ease,
+    opacity var(--motion-t1-base, 150ms) ease;
+}
+
+.todoPanel:not(.is-drag-active) .todoCard:hover:not(.is-dragging):not(.is-overlay) {
+  border-color: var(--cmd-line-strong);
+  background: var(--cmd-surface-elevated);
+}
+
+.todoCard.is-triggered {
+  background: linear-gradient(90deg, rgba(110, 231, 183, 0.09), var(--cmd-surface-panel) 48%);
+  border-color: var(--cmd-mint-border);
+}
+
+.todoCard.is-urgent {
+  background: linear-gradient(90deg, rgba(230, 194, 122, 0.11), var(--cmd-surface-panel) 50%);
+  border-color: var(--cmd-gold-border);
+}
+
+.todoCard.is-done {
+  opacity: 0.62;
+  background: color-mix(in srgb, var(--cmd-surface-panel) 72%, transparent);
+}
+
+.todoCard.is-done .todoTitle {
+  text-decoration: line-through;
+  color: var(--cmd-text-muted);
+}
+
+.todoCard.is-highlighted {
+  border-color: var(--cmd-gold);
+  box-shadow: 0 0 0 2px rgba(230, 194, 122, 0.25);
+}
+
+:root[data-motion-tier='reduced'] .todoCard.is-highlighted,
+:root[data-reduced-motion='true'] .todoCard.is-highlighted {
+  animation: none;
+  box-shadow: 0 0 0 1px var(--cmd-gold-border);
+}
+
+.todoCard.is-dragging {
+  opacity: 0.34;
+  border-style: dashed;
+  border-color: var(--cmd-gold-border);
+}
+
+.todoCard.is-overlay {
+  transform: scale(1.015);
+  box-shadow: var(--cmd-shadow-drag);
+  border-color: var(--cmd-gold-border);
+  opacity: 0.96;
+  background: var(--cmd-surface-elevated);
+}
+
+.todoCardEdge {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--cmd-line-strong);
+}
+
+.todoCard.is-triggered .todoCardEdge {
+  background: var(--cmd-mint);
+  box-shadow: 0 0 10px rgba(110, 231, 183, 0.5);
+}
+
+.todoCard.is-urgent .todoCardEdge {
+  background: var(--cmd-gold);
+  box-shadow: 0 0 10px rgba(230, 194, 122, 0.55);
+}
+
+.todoCard.is-waiting .todoCardEdge {
+  background: var(--cmd-slate);
+}
+
+.todoCard.is-done .todoCardEdge {
+  background: transparent;
+}
+
+.todoCardMain {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px 9px 9px;
+}
+
+.todoCardTopRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+
+.todoPanel button.todoDragHandle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--cmd-text-muted);
+  opacity: 0.35;
+  cursor: grab;
+  touch-action: none;
+  transition: opacity 140ms ease, color 140ms ease;
+}
+
+.todoCard:hover .todoDragHandle,
+.todoCard:focus-within .todoDragHandle,
+.todoCard.is-overlay .todoDragHandle {
+  opacity: 0.95;
+}
+
+.todoPanel button.todoDragHandle:active {
+  cursor: grabbing;
+  color: var(--cmd-gold);
+}
+
+.todoDragSpacer {
+  flex: none;
+  width: 6px;
+}
+
+.todoPanel button.todoCheckBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1.5px solid var(--cmd-line-strong);
+  background: var(--cmd-surface-input);
+  color: #101623;
+  cursor: pointer;
+  transition:
+    border-color var(--motion-t1-fast, 110ms) ease,
+    background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.todoCheckSvg {
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.todoPanel button.todoCheckBtn:hover {
+  border-color: var(--cmd-mint);
+}
+
+.todoPanel button.todoCheckBtn.is-checked {
+  background: var(--cmd-mint);
+  border-color: var(--cmd-mint);
+  color: #091314;
+}
+
+.todoTitleWrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.todoTitle {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--cmd-text);
+  overflow-wrap: anywhere;
+}
+
+.todoNoteLine {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--cmd-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.todoRightControls {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* Counter Stepper */
+.todoStepper {
+  display: inline-flex;
+  align-items: center;
+  height: 25px;
+  border-radius: 7px;
+  background: var(--cmd-surface-input);
+  border: 1px solid var(--cmd-line);
+  overflow: hidden;
+}
+
+.todoPanel button.todoStepBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--cmd-text-secondary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.todoPanel button.todoStepBtn:hover:not(:disabled) {
+  background: var(--cmd-surface-hover);
+  color: var(--cmd-text);
+}
+
+.todoPanel button.todoStepBtn.is-plus:hover:not(:disabled) {
+  background: var(--cmd-mint-bg);
+  color: var(--cmd-mint);
+}
+
+.todoPanel button.todoStepBtn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+.todoStepCount {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--cmd-text);
+  border-left: 1px solid var(--cmd-line-subtle);
+  border-right: 1px solid var(--cmd-line-subtle);
+  line-height: 23px;
+}
+
+.todoStepCountValue {
+  display: inline-block;
+  will-change: transform, opacity;
+}
+
+/* Metadata Row */
+.todoCardMetaRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-left: 42px;
+}
+
+.todoMetaPills {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.todoTriggerPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 7px;
+  border-radius: var(--cmd-radius-pill);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.todoTriggerPill.is-triggered {
+  background: var(--cmd-mint-bg);
+  border: 1px solid var(--cmd-mint-border);
+  color: var(--cmd-mint);
+}
+
+.todoTriggerPill.is-urgent {
+  background: var(--cmd-gold-bg);
+  border: 1px solid var(--cmd-gold-border);
+  color: var(--cmd-gold-bright);
+}
+
+.todoTriggerPill.is-waiting {
+  background: var(--cmd-slate-bg);
+  border: 1px solid var(--cmd-slate-border);
+  color: var(--cmd-text-secondary);
+}
+
+.todoTriggerPill.is-anytime,
+.todoTriggerPill.is-done {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--cmd-line-subtle);
+  color: var(--cmd-text-muted);
+}
+
+.todoPillTime {
+  margin-left: 2px;
+  padding-left: 5px;
+  border-left: 1px solid currentColor;
+  opacity: 0.9;
+}
+
+.todoMicroMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: var(--cmd-radius-pill);
+  border: 1px solid var(--cmd-line-subtle);
+  color: var(--cmd-text-muted);
+  font-size: 10.5px;
+}
+
+.todoAiTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: var(--cmd-radius-pill);
+  background: var(--cmd-gold-bg);
+  border: 1px solid var(--cmd-gold-border);
+  color: var(--cmd-gold);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.todoDetailHint {
+  font-size: 11px;
+  color: var(--cmd-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 240px;
+}
+
+.todoHoverActions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0.25;
+  transition: opacity 140ms ease;
+}
+
+.todoCard:hover .todoHoverActions,
+.todoCard:focus-within .todoHoverActions {
+  opacity: 1;
+}
+
+.todoPanel button.todoMiniIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--cmd-text-muted);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.todoPanel button.todoMiniIconBtn:hover {
+  background: var(--cmd-surface-hover);
+  color: var(--cmd-text);
+}
+
+.todoPanel button.todoMiniIconBtn.is-bell-on {
+  color: var(--cmd-gold);
+}
+
+.todoPanel button.todoMiniIconBtn.is-danger:hover {
+  background: var(--cmd-crimson-bg);
+  color: var(--cmd-crimson);
+}
+
+/* Inline Editor inside Card */
+.todoInlineEdit {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--cmd-line-subtle);
+}
+
+.todoEditCommitBtns {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.todoPanel button.todoGhostBtn {
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--cmd-line);
+  background: transparent;
+  color: var(--cmd-text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.todoPanel button.todoGhostBtn:hover {
+  background: var(--cmd-surface-hover);
+  color: var(--cmd-text);
+}
+
+.todoPanel button.todoPrimaryMiniBtn {
+  height: 25px;
+  padding: 0 11px;
+  border-radius: 6px;
+  border: 0;
+  background: var(--cmd-gold);
+  color: #12151e;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.todoPanel button.todoPrimaryMiniBtn:hover {
+  background: var(--cmd-gold-bright);
+}
+
+/* Bottom Hairline Progress Track */
+.todoProgressTrack {
+  position: absolute;
+  left: 3px;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.todoProgressFill {
+  width: 100%;
+  height: 100%;
+  transform-origin: left center;
+  background: linear-gradient(90deg, var(--cmd-gold), var(--cmd-mint));
+  transition: transform var(--motion-t1-base, 150ms) var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+/* Completed Disclosure */
+.todoCompletedBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.todoPanel button.todoCompletedToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--cmd-text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.todoPanel button.todoCompletedToggle:hover {
+  background: var(--cmd-surface-panel);
+  color: var(--cmd-text-secondary);
+}
+
+.todoPanel button.todoClearDoneBtn {
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--cmd-line-subtle);
+  background: transparent;
+  color: var(--cmd-text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.todoPanel button.todoClearDoneBtn:hover {
+  border-color: var(--cmd-crimson-border);
+  background: var(--cmd-crimson-bg);
+  color: var(--cmd-crimson);
+}
+
+/* Empty States */
+.todoEmptyState {
+  margin: auto;
+  max-width: 320px;
+  padding: 28px 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.todoEmptyIcon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: var(--cmd-gold-bg);
+  border: 1px solid var(--cmd-gold-border);
+  color: var(--cmd-gold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.todoEmptyState h4 {
+  margin: 2px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--cmd-text);
+}
+
+.todoEmptyState p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--cmd-text-muted);
+}
+
+.todoFilterEmpty {
+  padding: 32px 14px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--cmd-text-muted);
+}
+
+.todoPanel button:focus-visible,
+.todoPanel input:focus-visible,
+.todoPanel select:focus-visible {
+  outline: 2px solid var(--cmd-gold);
+  outline-offset: 1px;
+}
+
+:root[data-motion-tier='reduced'] .todoCard.is-overlay,
+:root[data-reduced-motion='true'] .todoCard.is-overlay {
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion-tier='full']) .todoCard.is-overlay {
+    transform: none;
+  }
+
+  :root:not([data-motion-tier='full']) .todoCard.is-highlighted {
+    animation: none;
+    box-shadow: 0 0 0 1px var(--cmd-gold-border);
+  }
+}

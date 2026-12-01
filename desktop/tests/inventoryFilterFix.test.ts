@@ -183,8 +183,22 @@ test('InventoryToolbar unlocks equipped filter and shows warframe.market login h
   './ThemeSelect':{default:({label,value}:{label:string;value:string})=>React.createElement('button',{'aria-label':label},value),__esModule:true},
   './SearchInput':{default:({ariaLabel,value}:{ariaLabel?:string;value:string})=>React.createElement('input',{'aria-label':ariaLabel,defaultValue:value}),__esModule:true},
   './escapeStack':{useEscapeHandler:()=>{}},
-  '@radix-ui/react-icons':{HamburgerMenuIcon:()=>React.createElement('span',null,'≡')},
+  '@radix-ui/react-icons':{HamburgerMenuIcon:()=>React.createElement('span',null,'≡'),ChevronDownIcon:()=>React.createElement('span',null,'⌄')},
   './MarketIcon':{default:({name}:{name:string})=>React.createElement('span',null,name),__esModule:true},
+  'motion/react':{
+   AnimatePresence:({children}:{children:React.ReactNode})=>children,
+   m:new Proxy({},{get:(_t,tag:string)=>({children,initial:_i,animate:_a,exit:_e,transition:_tr,layoutId:_l,...rest}:Record<string,unknown>)=>React.createElement(tag,rest,children as React.ReactNode)}),
+  },
+  './motionModel':{
+   MOTION_DURATIONS:{t1Fast:0.09,t1Base:0.14,t1Fade:0.095,t2Enter:0.18,t2Exit:0.13,t2Panel:0.24,t2Page:0.17},
+   MOTION_EASE:{outExpo:[0.16,1,0.3,1],outQuart:[0.25,1,0.5,1]},
+  },
+  './MotionProvider':{
+   useMotion:()=>({tier:'full',reduced:false,userReduced:false,systemReduced:false}),
+   popoverMotionProps:()=>({}),
+   TabPill:({className}:{className?:string})=>React.createElement('span',{className,'aria-hidden':'true'}),
+   MotionNumber:({value,prefix='',suffix=''}:{value:number;prefix?:string;suffix?:string})=>React.createElement('span',null,`${prefix}${value}${suffix}`),
+  },
  });
  const Toolbar=mod.default;
 
@@ -284,6 +298,7 @@ test('InventorySale exposes 3-state controls, ThemeSelect, Favorites-only warnin
   './marketEvents':{subscribeMarketOrdersChanged:()=>()=>{}},
   './ThemeSelect':{default:({label,value,options}:{label:string;value:string;options:readonly (readonly string[])[]})=>React.createElement('button',{'data-theme-select':'true','aria-label':label},options.find(o=>o[0]===value)?.[1]??value),__esModule:true},
   './InventorySaleTooltip':{default:()=>null,SALE_TOOLTIP_CLOSE_GRACE_MS:160,__esModule:true},
+  './MotionProvider':{TabPill:({className}:{className?:string})=>React.createElement('span',{className,'aria-hidden':'true'})},
  });
 
  let captured:any=null;

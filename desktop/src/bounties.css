@@ -29,7 +29,7 @@
 
 .bountyViewTabs{display:inline-flex;gap:4px;background:var(--color-bg-1,#101522);padding:3px;border-radius:8px;border:1px solid var(--ui-line,#353c4f)}
 .bountyViewTabs button{display:inline-flex;align-items:center;gap:5px;border:0;border-radius:6px;padding:4px 10px;background:transparent;color:var(--bounty-muted);font:inherit;font-size:12px;font-weight:500;cursor:pointer;white-space:nowrap}
-.bountyViewTabs button.selected{background:var(--color-tab-active,#5923cb);color:var(--color-text-bg,#fff)}
+.bountyViewTabs button.selected{background:transparent;color:var(--color-text-bg,#fff)}
 .bountyViewTabs small{padding:1px 6px;border-radius:9px;font-size:10px;background:rgba(255,255,255,.12)}
 .bountyViewTabs small.hit{background:#e6c568;color:#141824;font-weight:700}
 
@@ -61,7 +61,9 @@
 .bountyRotationToolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
 .bountyRotationTabs{display:inline-flex;gap:4px;background:var(--color-bg-1,#101522);padding:3px;border-radius:8px;border:1px solid var(--ui-line)}
 .bountyRotationTabs button{display:inline-flex;align-items:center;gap:5px;border:0;border-radius:6px;padding:4px 10px;background:transparent;color:var(--bounty-muted);font:inherit;font-size:12px;cursor:pointer}
-.bountyRotationTabs button.selected{background:var(--color-bg-3,#2b3554);color:#fff;font-weight:600}
+.bountyRotationTabs button.selected{background:transparent;color:#fff;font-weight:600}
+.bountyRotationTabs .motionTabPill{background:var(--color-bg-3,#2b3554);border:1px solid var(--ui-line-strong,#46506b);box-shadow:none}
+.bountyDetailWrap{display:flex;flex-direction:column;min-width:0}
 
 /* Overview Grid (当前一览) */
 .bountyOverviewWrap{display:flex;flex-direction:column;gap:10px}
@@ -139,11 +141,12 @@
 /* Master-Detail Tier Board */
 .bountyBoard{display:grid;grid-template-columns:238px minmax(0,1fr);gap:11px;align-items:start}
 .bountyTierRail{display:flex;flex-direction:column;gap:6px;min-width:0}
-.bountyTierItem{display:flex;align-items:center;gap:9px;padding:8px 9px;border-radius:9px;border:1px solid var(--ui-line,#31394c);background:var(--color-bg-1,#101522);color:var(--color-text);text-align:left;font:inherit;cursor:pointer;min-width:0;transition:background .12s ease,border-color .12s ease}
+.bountyTierItem{position:relative;overflow:hidden;display:flex;align-items:center;gap:9px;padding:8px 9px;border-radius:9px;border:1px solid var(--ui-line,#31394c);background:var(--color-bg-1,#101522);color:var(--color-text);text-align:left;font:inherit;cursor:pointer;min-width:0;transition:background .12s ease,border-color .12s ease}
 .bountyTierItem:hover{background:var(--color-card-hover,#1e263b)}
-.bountyTierItem.selected{background:var(--color-bg-3,#222b44);border-color:var(--bounty-accent);box-shadow:inset 3px 0 0 var(--bounty-accent)}
+.bountyTierItem.selected{background:var(--color-bg-3,#222b44);border-color:var(--bounty-accent)}
 .bountyTierItem.matched{border-color:color-mix(in srgb,var(--bounty-rare) 58%,var(--ui-line))}
-.bountyTierItem.matched.selected{box-shadow:inset 3px 0 0 var(--bounty-rare)}
+.bountyTierItem.matched.selected .motionTierRail{background:var(--bounty-rare)}
+.bountyTierItem>.bountyTierInfo{position:relative;z-index:1}
 
 .bountyTierMedal{--medal:#7a93c7;display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:8px;flex:none;font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;color:#f7f9ff;background:color-mix(in srgb,var(--medal) 18%,#111624);border:1px solid color-mix(in srgb,var(--medal) 55%,#2b3347)}
 .bountyTierMedal img{width:20px;height:20px;object-fit:contain}

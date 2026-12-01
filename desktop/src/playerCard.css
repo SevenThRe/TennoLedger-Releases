@@ -24,16 +24,17 @@
 .accountCard:not(.hasData) .accountIdentity{grid-template-columns:minmax(0,1fr) 14px;grid-template-areas:'status more' 'status more'}
 .accountCard:not(.hasData) .accountCompactStatus{grid-row:1/-1;align-self:center;height:auto;gap:8px;font-size:14px}
 .accountCard:not(.hasData) .accountCompactStatus>svg{width:24px;height:24px}
-.accountChevron{grid-area:more;align-self:center;justify-self:end;width:14px;height:14px;color:var(--color-navigation-hover)}
+.accountChevron{grid-area:more;align-self:center;justify-self:end;width:14px;height:14px;color:var(--color-navigation-hover);transition:transform var(--motion-t1-base,140ms) var(--ease-out-expo,ease),color var(--motion-t1-fast,110ms) ease}
 .accountOpen .accountChevron{transform:rotate(90deg);color:var(--color-tab-lighter)}
-.accountPopover{position:fixed;z-index:500;display:flex;flex-direction:column;gap:8px;transform-origin:top left;box-sizing:border-box;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:16px;border:1px solid var(--ui-line-strong);border-radius:12px;background:var(--color-bg-1);box-shadow:0 12px 32px #00000052;color:var(--color-text);font:14px/1.4 Roboto,'Microsoft YaHei',sans-serif}
+.accountPopoverShell{position:fixed;z-index:500;transform-origin:top left}
+.accountPopover{display:flex;flex-direction:column;gap:8px;box-sizing:border-box;width:100%;max-height:inherit;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:16px;border:1px solid var(--ui-line-strong);border-radius:12px;background:var(--color-bg-1);box-shadow:0 12px 32px #00000052;color:var(--color-text);font:14px/1.4 Roboto,'Microsoft YaHei',sans-serif}
 .accountPopoverName{display:block;min-width:0;overflow-wrap:anywhere;font-size:16px;font-weight:600;line-height:20px;margin:0}
 .accountPrime{margin:0 0 8px}
 .accountPrime>div:first-child{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin-bottom:6px}
 .accountPrime>div>span{font-size:var(--ui-font-small,13px);font-weight:400}
 .accountPrime b{font-size:20px;line-height:24px;font-weight:600;color:var(--color-tab-lighter);font-variant-numeric:tabular-nums}
 .accountPrimeTrack{height:5px;overflow:hidden;border-radius:5px;background:var(--color-bg-3)}
-.accountPrimeTrack>span{display:block;height:100%;background:var(--color-tab-lighter);border-radius:inherit}
+.accountPrimeTrack>span{display:block;width:100%;height:100%;transform-origin:left center;background:var(--color-tab-lighter);border-radius:inherit}
 .accountAssets{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px;margin:0}
 .accountAsset{display:grid;grid-template-columns:26px minmax(0,1fr);gap:3px 8px;min-width:0;padding:10px;border:1px solid var(--ui-line);border-radius:8px;background:transparent}
 .accountAsset>img{grid-row:span 2;flex:none;width:26px;height:36px;object-fit:contain;align-self:center}

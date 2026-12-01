@@ -1,49 +1,48 @@
 .foundryFilterPopover{position:relative;order:4;z-index:50;flex:none}
 .foundryFilterPopover[hidden]{display:none}
-.foundryFilterTrigger{display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 10px;border:1px solid var(--ui-line);border-radius:6px;background:var(--color-bg-1);color:var(--color-text);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease}
+.foundryFilterTrigger{display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 10px;border:1px solid var(--ui-line);border-radius:7px;background:var(--color-bg-1);color:var(--color-text);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease}
 .foundryFilterTrigger:hover{background:var(--color-card-hover);border-color:var(--ui-line-strong)}
-.foundryFilterTrigger.active{background:var(--color-card-active);border-color:var(--color-tab-lighter)}
+.foundryFilterTrigger.active,.foundryFilterTrigger.open{background:color-mix(in srgb,var(--color-tab-active,#5923cb) 18%,var(--color-bg-2));border-color:var(--color-tab-lighter)}
 .foundryFilterTrigger:focus-visible{outline:2px solid var(--color-tab-lighter);outline-offset:1px}
 .foundryFilterTrigger img{width:18px;height:18px;object-fit:contain;flex:none}
-.foundryFilterCount{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:4px;background:var(--color-tab-active,#5923cb);color:var(--color-text-bg,#fff);font-size:11px;font-weight:600;line-height:1}
+.foundryFilterCount{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:color-mix(in srgb,var(--color-tab-lighter,#a68df2) 24%,transparent);color:var(--color-text);font-size:11px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
 
-.foundryFilterBody{position:absolute;right:0;top:calc(100% + 6px);z-index:60;width:276px;max-width:calc(100vw - 24px);max-height:min(66vh,540px);display:flex;flex-direction:column;border:1px solid var(--ui-line-strong);border-radius:10px;background:var(--color-bg-2,#171e30);color:var(--color-text,#fff);box-shadow:0 14px 36px #0008;animation:foundryFilterEnter 100ms ease-out}
-.foundryFilterHeader{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px 8px;border-bottom:1px solid var(--ui-line);flex:none}
-.foundryFilterHeader strong{font-size:13px;font-weight:600;letter-spacing:.1px}
-.foundryFilterHeaderActions{display:flex;align-items:center;gap:6px}
-.foundryFilterHeaderClear{padding:3px 8px;border:1px solid var(--ui-line);border-radius:5px;background:transparent;color:var(--color-navigation-hover);font:inherit;font-size:11px;cursor:pointer}
+.foundryFilterBody{position:absolute;right:0;top:calc(100% + 6px);z-index:60;width:292px;max-width:calc(100vw - 24px);max-height:min(68vh,580px);display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--ui-line-strong);border-radius:11px;background:var(--color-bg-2,#171e30);color:var(--color-text,#fff);box-shadow:0 16px 42px #0008;transform-origin:top right}
+.foundryFilterHeader{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ui-line);background:color-mix(in srgb,var(--color-bg-1) 65%,var(--color-bg-2));flex:none}
+.foundryFilterHeader strong{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;letter-spacing:.1px;color:var(--color-text)}
+.foundryFilterHeader strong>span{min-width:18px;padding:0 5px;border-radius:999px;background:color-mix(in srgb,var(--color-tab-lighter,#a68df2) 22%,transparent);color:var(--color-tab-lighter);font-size:11px;line-height:17px;text-align:center;font-variant-numeric:tabular-nums}
+.foundryFilterHeaderActions{display:flex;align-items:center;gap:4px}
+.foundryFilterHeaderClear{height:24px;padding:0 8px;border:1px solid var(--ui-line);border-radius:5px;background:transparent;color:var(--color-navigation-hover);font:inherit;font-size:11px;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
 .foundryFilterHeaderClear:hover{background:var(--color-card-hover);color:var(--color-text);border-color:var(--ui-line-strong)}
-.foundryFilterClose{display:grid;place-items:center;width:24px;height:24px;padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--color-navigation-hover);font-size:16px;line-height:1;cursor:pointer}
-.foundryFilterClose:hover{background:var(--color-card-hover);color:var(--color-text);border-color:var(--ui-line)}
+.foundryFilterClose{display:grid;place-items:center;width:24px;height:24px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--color-navigation-hover);font-size:16px;line-height:1;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
+.foundryFilterClose:hover{background:var(--color-card-hover);color:var(--color-text)}
 .foundryFilterClose:focus-visible,.foundryFilterHeaderClear:focus-visible{outline:2px solid var(--color-tab-lighter);outline-offset:1px}
 
-.foundryFilterGroups{overflow-y:auto;padding:8px 12px 12px;display:grid;gap:8px;scrollbar-width:thin;scrollbar-color:#555b70 transparent}
-.foundryFilterGroups fieldset{margin:0;padding:0 0 8px;border:0;border-bottom:1px solid var(--ui-line)}
-.foundryFilterGroups fieldset:last-child{padding-bottom:0;border-bottom:0}
-.foundryFilterGroups legend{padding:0;margin-bottom:5px;font-size:12px;color:var(--color-navigation-hover)}
+.foundryFilterGroups{overflow-y:auto;overscroll-behavior:contain;padding:6px 12px 10px;display:grid;gap:8px;scrollbar-width:thin;scrollbar-color:#555b70 transparent}
+.foundryFilterGroups fieldset{margin:0;padding:2px 0 8px;border:0;border-bottom:1px solid var(--ui-line)}
+.foundryFilterGroups fieldset:last-child{padding-bottom:2px;border-bottom:0}
+.foundryFilterGroups legend{padding:0;margin-bottom:6px;font-size:11px;font-weight:600;letter-spacing:.2px;color:var(--color-navigation-hover)}
 .foundryFilterGroups fieldset>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-.foundryFilterGroups fieldset button{padding:6px 8px;border:1px solid var(--ui-line);border-radius:6px;background:var(--color-bg-1);color:var(--color-text);font:inherit;font-size:12px;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease}
-.foundryFilterGroups fieldset button:hover{background:var(--color-card-hover);border-color:var(--color-tab-lighter)}
-.foundryFilterGroups fieldset button.chosen{background:var(--color-tab-active,#5923cb);border-color:var(--color-tab-lighter);color:var(--color-text-bg,#fff);font-weight:500}
+.foundryFilterGroups fieldset button{padding:5px 10px;border:1px solid var(--ui-line);border-radius:6px;background:var(--color-bg-1);color:var(--color-navigation-hover);font:inherit;font-size:12px;line-height:16px;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
+.foundryFilterGroups fieldset button:hover{background:var(--color-card-hover);border-color:var(--ui-line-strong);color:var(--color-text)}
+.foundryFilterGroups fieldset button.chosen{background:color-mix(in srgb,var(--color-tab-active,#5923cb) 32%,var(--color-card-active));border-color:var(--color-tab-lighter);color:var(--color-text);font-weight:500}
 .foundryFilterGroups fieldset button:focus-visible{outline:2px solid var(--color-tab-lighter);outline-offset:1px}
 
 .foundryFilterSummary{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px}
-.foundryFilterChip{display:inline-flex;align-items:center;gap:6px;min-height:26px;padding:3px 8px;border:1px solid var(--ui-line-strong);border-radius:5px;background:var(--color-card-active);color:var(--color-text);font:inherit;font-size:12px;line-height:16px;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease}
-.foundryFilterChip:hover{background:var(--color-card-hover);border-color:var(--color-tab-lighter)}
+.foundryFilterChip{display:inline-flex;align-items:center;gap:5px;min-height:26px;padding:3px 9px;border:1px solid color-mix(in srgb,var(--color-tab-lighter,#a68df2) 45%,var(--ui-line));border-radius:999px;background:color-mix(in srgb,var(--color-tab-active,#5923cb) 18%,var(--color-bg-2));color:var(--color-text);font:inherit;font-size:11px;line-height:16px;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease}
+.foundryFilterChip:hover{background:color-mix(in srgb,var(--color-tab-active,#5923cb) 28%,var(--color-bg-2));border-color:var(--color-tab-lighter)}
 .foundryFilterChip:focus-visible{outline:2px solid var(--color-tab-lighter);outline-offset:1px}
-.foundryFilterChipClose{font-size:14px;line-height:1;opacity:.8}
+.foundryFilterChip small{color:var(--color-navigation-hover);font-size:11px}
+.foundryFilterChipClose{font-size:13px;line-height:1;opacity:.7;margin-left:1px}
 .foundryFilterChip:hover .foundryFilterChipClose{opacity:1}
-.foundryFilterClear{padding:4px 8px;min-height:26px;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--color-navigation-hover);font:inherit;font-size:12px;cursor:pointer;transition:color 120ms ease,background-color 120ms ease}
-.foundryFilterClear:hover{color:var(--color-text);background:var(--color-card-hover)}
+.foundryFilterClear{padding:3px 6px;min-height:26px;border:1px solid transparent;border-radius:999px;background:transparent;color:var(--color-navigation-hover);font:inherit;font-size:11px;cursor:pointer;transition:color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease}
+.foundryFilterClear:hover{color:var(--color-text);background:var(--color-card-hover);border-color:var(--ui-line)}
 .foundryFilterClear:focus-visible{outline:2px solid var(--color-tab-lighter);outline-offset:1px}
 
 .foundryOrdering{order:3;display:inline-flex;align-items:center;height:38px;border:1px solid var(--ui-line);border-radius:6px;background:var(--color-bg-1);min-width:148px;flex:none}
 .foundryOrderingDir{display:grid;place-items:center;width:32px;height:100%;padding:0;border:0;border-right:1px solid var(--ui-line);border-radius:5px 0 0 5px;background:transparent;color:var(--color-text);cursor:pointer;transition:background-color 120ms ease}
 .foundryOrderingDir:hover{background:var(--color-card-hover)}
 .foundryOrderingDir:focus-visible{outline:2px solid var(--color-tab-lighter);outline-offset:-2px}
-.foundryOrderingDir svg{width:16px;height:16px;transition:transform 120ms ease}
+.foundryOrderingDir svg{width:16px;height:16px;transition:transform var(--motion-t1-fast,110ms) var(--ease-out-expo)}
 .foundryOrdering>.themeSelectTrigger{flex:1;height:100%;border:0;border-radius:0 5px 5px 0;background:transparent;padding:0 8px 0 6px;font-size:13px}
 .foundryOrdering>.themeSelectTrigger:hover{background:var(--color-card-hover)}
-
-@keyframes foundryFilterEnter{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
-@media(prefers-reduced-motion:reduce){.foundryFilterBody{animation:none}.foundryFilterTrigger,.foundryFilterGroups fieldset button,.foundryFilterChip,.foundryFilterClear,.foundryOrderingDir,.foundryOrderingDir svg{transition:none}}

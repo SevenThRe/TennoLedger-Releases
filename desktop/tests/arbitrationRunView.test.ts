@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {droneTrend,filterRunLibrary,readRunLibrary,reportIntervals,firstIntervalsRange,observationSeries,droneCadence,waveRecap,runPhases,type DroneHistory} from '../src/arbitrationRunView.ts';
+import {consumePendingHistoryNodeFilter,droneTrend,filterRunLibrary,rankedNodeStats,readRunLibrary,reportIntervals,firstIntervalsRange,observationSeries,droneCadence,setPendingHistoryNodeFilter,summarizeNodeStats,summarizeRunLibrary,waveRecap,runPhases,type DroneHistory} from '../src/arbitrationRunView.ts';
 import type {ArbitrationRun} from '../src/arbitrationRunModel.ts';
 const run:DroneHistory={droneTelemetry:true,gameplayStart:100,gameplayEnd:null,startLogSeconds:80,lastLogSeconds:220,droneTimes:[90,100,115,160,190,220,230]};
 test('spawn rate measures before view clipping and excludes preparation/extraction observations',()=>{
@@ -52,4 +52,47 @@ test('wave recap only appears after an observed completion with no newer active 
  const r={...complete(),status:'recording',gameplayEnd:null};const recap=waveRecap(r)!;assert.equal(recap.index,2);assert.equal(recap.drones,2);assert.equal(recap.seconds,60);assert.equal(recap.averageRate,2.4);
  r.intervals.push({index:3,kind:'wave',start:280,end:null,complete:false,drones:0});assert.equal(waveRecap(r),null);
  assert.ok(runPhases(complete()).reduce((n,p)=>n+p.seconds,0)<=200);
+});
+
+test('library summary, node stats, actual-first vitus sort, node note search, and schedule-to-history handoff',()=>{
+ // runA: 180s gameplay, actualVitus 6 (120 VE/h), 4 drones
+ const runA:ArbitrationRun={...complete(),id:'a',nodeId:'SolNode1',node:'Seimeni',planet:'Ceres',actualVitus:6,vitusStart:10,vitusEnd:16};
+ // runB: 360s gameplay, manualVitus 6 (60 VE/h), 12 drones, same node SolNode1
+ const runB:ArbitrationRun={...complete(),id:'b',nodeId:'SolNode1',node:'Seimeni',planet:'Ceres',startUtc:'2026-10-26T00:00:00Z',gameplayStart:100,gameplayEnd:460,lastLogSeconds:470,droneSpawns:12,droneTimes:Array.from({length:12},(_,i)=>110+i*25),metadata:{notes:'',role:'',favorite:false,manualVitus:6}};
+ // runC: 180s gameplay, no actual vitus, 10 drones + 1 rotation -> estimated ~4.04 VE (~80.8 VE/h) on SolNode2
+ const runC:ArbitrationRun={...complete(),id:'c',nodeId:'SolNode2',node:'Hydron',planet:'Sedna',droneSpawns:10,droneTimes:Array.from({length:10},(_,i)=>115+i*15),rewardCycles:1,metadata:{notes:'',role:'',favorite:false,manualVitus:null}};
+ // recording run must be ignored by summaries
+ const liveRun:ArbitrationRun={...complete(),id:'live',nodeId:'SolNode1',status:'recording',actualVitus:99};
+
+ const all=[runA,runB,runC,liveRun];
+ const summary=summarizeRunLibrary(all);
+ assert.equal(summary.runCount,3);
+ assert.equal(summary.actualRunCount,2);
+ assert.equal(summary.totalActualVitus,12);
+ // Time-weighted average over 180s + 360s = 540s -> 12 * 3600 / 540 = 80 VE/h
+ assert.ok(Math.abs((summary.avgActualVitusPerHour??0)-80)<1e-6);
+ assert.equal(summary.totalDrones,26);
+ assert.equal(summary.bestVitusRun?.id,'a');
+
+ const byNode=summarizeNodeStats(all);
+ assert.equal(byNode['SolNode1'].runCount,2);
+ assert.equal(byNode['SolNode1'].totalActualVitus,12);
+ assert.ok(Math.abs((byNode['SolNode1'].avgActualVitusPerHour??0)-80)<1e-6);
+ assert.equal(byNode['SolNode2'].actualRunCount,0);
+ assert.equal(byNode['SolNode2'].avgActualVitusPerHour,null);
+ assert.ok((byNode['SolNode2'].avgEstimatedVitusPerHour??0)>0);
+
+ const ranked=rankedNodeStats(all);
+ assert.deepEqual(ranked.map(n=>n.nodeId),['SolNode1','SolNode2']);
+
+ // Actual-first vitus & vitusRate sort use observed actual values over lower drone-only estimates
+ assert.deepEqual(filterRunLibrary([runC,runB,runA],'',{},'vitusRate').map(r=>r.id),['a','c','b']);
+ assert.deepEqual(filterRunLibrary([runC,runB,runA],'',{},'vitus').map(r=>r.id),['b','a','c']);
+ // Node note search matches runs on that node
+ assert.deepEqual(filterRunLibrary([runA,runC],'khora',{},'newest',Date.now(),{},{SolNode1:'Khora 4技能站高台'}).map(r=>r.id),['a']);
+
+ // Schedule -> History one-shot node filter handoff
+ setPendingHistoryNodeFilter('SolNode1');
+ assert.equal(consumePendingHistoryNodeFilter(),'SolNode1');
+ assert.equal(consumePendingHistoryNodeFilter(),null);
 });

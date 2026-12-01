@@ -1,647 +1,2767 @@
-.assistantBackdrop {
+/* TennoLedger Tactical Command Center — Orokin Tactical Glass */
+
+.cmdSheet,
+.todoHudRoot {
+  /* Layered Tactical Glass Surfaces (theme-adaptive via ThemeRuntime variables) */
+  --cmd-surface-base: color-mix(in srgb, var(--color-bg-1, #101623) 95%, #060911);
+  --cmd-surface-panel: color-mix(in srgb, var(--color-bg-2, #171e30) 92%, transparent);
+  --cmd-surface-elevated: color-mix(in srgb, var(--color-bg-3, #20283e) 88%, transparent);
+  --cmd-surface-hover: color-mix(in srgb, var(--color-card-hover, #272f47) 92%, transparent);
+  --cmd-surface-active: color-mix(in srgb, var(--color-card-active, #313a58) 94%, transparent);
+  --cmd-surface-input: color-mix(in srgb, var(--color-bg-1, #101623) 82%, #050810);
+
+  /* Hairline Borders & Specular Highlights */
+  --cmd-line: var(--ui-line, rgba(255, 255, 255, 0.1));
+  --cmd-line-subtle: rgba(255, 255, 255, 0.065);
+  --cmd-line-strong: var(--ui-line-strong, rgba(255, 255, 255, 0.2));
+  --cmd-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  /* Typography */
+  --cmd-text: var(--color-text, #eef2f9);
+  --cmd-text-secondary: var(--color-navigation-hover, #b8c2d6);
+  --cmd-text-muted: var(--color-navigation, #7e899f);
+  --cmd-font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, ui-monospace, monospace;
+
+  /* Semantic Tactical Accents */
+  --cmd-mint: #6ee7b7;
+  --cmd-mint-soft: #78c9ad;
+  --cmd-mint-bg: rgba(110, 231, 183, 0.11);
+  --cmd-mint-border: rgba(110, 231, 183, 0.34);
+
+  --cmd-gold: #e6c27a;
+  --cmd-gold-bright: #f2d594;
+  --cmd-gold-bg: rgba(230, 194, 122, 0.11);
+  --cmd-gold-border: rgba(230, 194, 122, 0.36);
+
+  --cmd-slate: #8a96ad;
+  --cmd-slate-bg: rgba(138, 150, 173, 0.1);
+  --cmd-slate-border: rgba(138, 150, 173, 0.24);
+
+  --cmd-crimson: #ef8a8a;
+  --cmd-crimson-bg: rgba(239, 138, 138, 0.12);
+  --cmd-crimson-border: rgba(239, 138, 138, 0.36);
+
+  /* Theme Accent Bridge */
+  --cmd-accent: var(--color-tab-active, #5923cb);
+  --cmd-accent-soft: var(--color-tab-lighter, #b59dff);
+
+  /* Radii & Elevation */
+  --cmd-radius-sheet: 14px;
+  --cmd-radius-card: 10px;
+  --cmd-radius-control: 8px;
+  --cmd-radius-pill: 999px;
+  --cmd-shadow-sheet: -16px 0 48px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--cmd-line-strong);
+  --cmd-shadow-overlay: 0 20px 60px rgba(0, 0, 0, 0.65);
+  --cmd-shadow-drag: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--cmd-gold-border);
+}
+
+/* Critical CSS Cascade Safeguards against global style.css & theme.css */
+html[data-custom-theme='true'] .cmdSheet svg,
+html[data-custom-theme='true'] .todoHudRoot svg {
+  color: inherit;
+}
+
+html[data-custom-theme='true'] .cmdSheet :is(input, textarea, select),
+html[data-custom-theme='true'] .todoHudRoot :is(input, textarea, select) {
+  background-color: var(--cmd-surface-input);
+  color: var(--cmd-text);
+  border-color: var(--cmd-line);
+}
+
+html[data-custom-theme='true'] .cmdSheet textarea.cmdComposerTextarea,
+html[data-custom-theme='true'] .cmdSheet input.todoQuickInput,
+html[data-custom-theme='true'] .cmdSheet input.cmdModelSearchInput {
+  background-color: transparent;
+  border-color: transparent;
+}
+
+/* Backdrop & Sheet Geometry */
+.cmdBackdrop {
   position: fixed;
   inset: 0;
   z-index: 620;
-  background: rgba(5, 8, 15, 0.54);
+  background: rgba(5, 8, 15, 0.5);
+  backdrop-filter: blur(4px);
   display: flex;
   justify-content: flex-end;
-  animation: assistantFadeIn 140ms ease-out;
+  align-items: center;
 }
 
-.assistantDrawer {
-  box-sizing: border-box;
-  width: min(500px, calc(100vw - 24px));
-  height: 100%;
+.cmdSheet {
+  position: relative;
+  width: min(620px, calc(100vw - 24px));
+  height: calc(100vh - 20px);
+  margin: 10px 10px 10px 0;
+  border-radius: var(--cmd-radius-sheet);
+  background: var(--cmd-surface-base);
+  backdrop-filter: blur(20px) saturate(130%);
+  box-shadow: var(--cmd-shadow-sheet), var(--cmd-specular);
+  color: var(--cmd-text);
   display: flex;
   flex-direction: column;
-  background: var(--color-bg-1, #101623);
-  color: var(--color-text, #fff);
-  border-left: 1px solid var(--ui-line-strong, rgba(255, 255, 255, 0.22));
-  box-shadow: -12px 0 36px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
   font-family: inherit;
-  animation: assistantSlideIn 170ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  transition: width var(--motion-t2-panel, 220ms) var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
 }
 
-@keyframes assistantFadeIn {
-  from { opacity: 0; }
-  to { opacity: 1; }
+.cmdSheet.is-split {
+  width: min(960px, calc(100vw - 32px));
 }
 
-@keyframes assistantSlideIn {
-  from { transform: translateX(28px); opacity: 0.7; }
-  to { transform: translateX(0); opacity: 1; }
+.cmdSheet * {
+  box-sizing: border-box;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .assistantBackdrop,
-  .assistantDrawer {
-    animation: none;
-  }
+.cmdTabular {
+  font-variant-numeric: tabular-nums;
 }
 
-.assistantHeader {
+.cmdMono {
+  font-family: var(--cmd-font-mono);
+}
+
+.cmdMintIcon {
+  color: var(--cmd-mint);
   flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
-  background: var(--color-bg-2, #171e30);
 }
 
-.assistantTitleWrap {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
+.cmdGoldIcon {
+  color: var(--cmd-gold);
+  flex: none;
 }
 
-.assistantBrandIcon {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
+.cmdCrimsonIcon {
+  color: var(--cmd-crimson);
+  flex: none;
+}
+
+.cmdMutedIcon {
+  color: var(--cmd-text-muted);
+  flex: none;
+}
+
+.cmdRot180 {
+  transform: rotate(180deg);
+}
+
+.cmdSpin {
+  animation: cmdSpinAnim 950ms linear infinite;
+}
+
+.cmdPulseDot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--cmd-mint);
+  box-shadow: 0 0 8px rgba(110, 231, 183, 0.7);
+  flex: none;
+  animation: cmdPulse 2.4s ease-in-out infinite;
+}
+
+:root[data-motion-tier='reduced'] .cmdPulseDot,
+:root[data-reduced-motion='true'] .cmdPulseDot {
+  animation: none;
+  box-shadow: none;
+}
+
+/* 52px Top Command Bar */
+.cmdTopBar {
+  flex: none;
+  height: 52px;
+  padding: 0 12px 0 14px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--cmd-line-subtle);
+  background: color-mix(in srgb, var(--cmd-surface-panel) 72%, transparent);
+}
+
+.cmdBrand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.cmdEmblem {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--cmd-surface-elevated) 84%, transparent);
+  border: 1px solid var(--cmd-gold-border);
+  color: var(--cmd-gold);
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: linear-gradient(135deg, var(--color-tab, #432289), var(--color-tab-active, #5923cb));
-  color: var(--color-text, #fff);
   flex: none;
+  overflow: visible;
 }
 
-.assistantBrandIcon svg {
-  width: 16px;
-  height: 16px;
-}
-
-.assistantTitleText {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.assistantTitleText strong {
+.cmdBrandTitle {
+  margin: 0;
   font-size: 14px;
   font-weight: 600;
-  line-height: 18px;
+  letter-spacing: -0.01em;
+  color: var(--cmd-text);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
-.assistantTitleText small {
-  font-size: 11px;
-  line-height: 15px;
-  color: var(--color-navigation-hover, #ccccce);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.assistantHeaderActions {
-  display: flex;
+.cmdSheet button.cmdReadyPill {
+  display: inline-flex;
   align-items: center;
   gap: 6px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: var(--cmd-radius-pill);
+  border: 1px solid var(--cmd-line-subtle);
+  background: var(--cmd-surface-elevated);
+  color: var(--cmd-text-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.cmdSheet button.cmdReadyPill.is-live {
+  background: var(--cmd-mint-bg);
+  border-color: var(--cmd-mint-border);
+  color: var(--cmd-mint);
+}
+
+.cmdSheet button.cmdReadyPill:hover {
+  border-color: var(--cmd-mint);
+}
+
+.cmdSheet button.cmdModelPill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  max-width: 225px;
+  min-width: 0;
+  padding: 0 9px;
+  border-radius: var(--cmd-radius-pill);
+  border: 1px solid var(--cmd-line);
+  background: var(--cmd-surface-elevated);
+  color: var(--cmd-text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.cmdSheet button.cmdModelPill:hover {
+  border-color: var(--cmd-gold-border);
+  background: var(--cmd-surface-hover);
+  color: var(--cmd-text);
+}
+
+.cmdModelDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
   flex: none;
 }
 
-.assistantIconBtn {
+.cmdModelDot.is-ok {
+  background: var(--cmd-mint);
+}
+
+.cmdModelDot.is-warn {
+  background: var(--cmd-gold);
+}
+
+.cmdModelPillText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--cmd-font-mono);
+  font-size: 11px;
+}
+
+.cmdTopActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+}
+
+.cmdSheet button.cmdIconBtn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  width: 30px;
   height: 30px;
-  padding: 0 9px;
+  padding: 0;
   border-radius: 7px;
-  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
-  background: var(--color-bg-1, #101623);
-  color: var(--color-navigation-hover, #ccccce);
-  font-size: 12px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--cmd-text-secondary);
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
-.assistantIconBtn:hover:not(:disabled) {
-  background: var(--color-card-hover, #272f47);
-  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
-  color: var(--color-text, #fff);
+.cmdSheet button.cmdIconBtn:hover:not(:disabled) {
+  background: var(--cmd-surface-hover);
+  border-color: var(--cmd-line-subtle);
+  color: var(--cmd-text);
 }
 
-.assistantIconBtn[aria-expanded='true'] {
-  background: var(--color-tab, #432289);
-  border-color: var(--color-tab-lighter, #b59dff);
-  color: var(--color-text, #fff);
+.cmdSheet button.cmdIconBtn:disabled {
+  opacity: 0.32;
+  cursor: default;
 }
 
-.assistantIconBtn:focus-visible,
-.assistantDrawer input:focus-visible,
-.assistantDrawer select:focus-visible,
-.assistantDrawer textarea:focus-visible,
-.assistantDrawer button:focus-visible {
-  outline: 2px solid var(--color-tab-lighter, #b59dff);
-  outline-offset: 1px;
+.cmdSheet button.cmdIconBtn.is-mint-active {
+  background: var(--cmd-mint-bg);
+  border-color: var(--cmd-mint-border);
+  color: var(--cmd-mint);
 }
 
-.assistantSettings {
+.cmdSheet button.cmdIconBtn.is-gold-active {
+  background: var(--cmd-gold-bg);
+  border-color: var(--cmd-gold-border);
+  color: var(--cmd-gold);
+}
+
+/* Standard-Mode Segmented Control */
+.cmdReactionBanner {
   flex: none;
-  padding: 12px 14px;
-  border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
-  background: var(--color-bg-2, #171e30);
   display: flex;
-  flex-direction: column;
-  gap: 9px;
-  max-height: 55vh;
-  overflow-y: auto;
-}
-
-.assistantSettingsGrid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: center;
   gap: 8px;
-}
-
-.assistantField {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--cmd-line-subtle);
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--cmd-surface-elevated) 88%, rgba(94, 234, 212, 0.08)),
+    color-mix(in srgb, var(--cmd-surface-panel) 94%, transparent)
+  );
+  font-size: 12px;
   min-width: 0;
 }
 
-.assistantField.full {
-  grid-column: 1 / -1;
+.cmdReactionBanner.is-plat_gain {
+  border-bottom-color: rgba(230, 194, 122, 0.34);
 }
 
-.assistantField label {
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--color-navigation-hover, #ccccce);
-  display: flex;
+.cmdReactionBanner.is-kuva_spend {
+  border-bottom-color: rgba(225, 29, 72, 0.4);
+}
+
+.cmdReactionBanner.is-aya_exchange {
+  border-bottom-color: rgba(167, 139, 250, 0.4);
+}
+
+.cmdReactionIcon {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  justify-content: center;
+  flex: none;
 }
 
-.assistantField input,
-.assistantField select {
-  box-sizing: border-box;
-  width: 100%;
-  height: 32px;
-  padding: 0 9px;
-  border-radius: 7px;
-  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
-  background: var(--color-bg-1, #101623);
-  color: var(--color-text, #fff);
-  font-size: 12.5px;
-}
-
-.assistantKeyRow {
-  display: flex;
-  gap: 6px;
+.cmdReactionNumbers {
+  display: inline-flex;
   align-items: center;
+  gap: 6px;
+  flex: none;
 }
 
-.assistantKeyRow input {
+.cmdReactionBalance {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--cmd-text);
+}
+
+.cmdReactionQuip {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--cmd-text-secondary);
+  font-size: 11.5px;
 }
 
-.assistantSmallBtn {
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
-  background: var(--color-bg-3, #20283e);
-  color: var(--color-text, #fff);
-  font-size: 12px;
-  white-space: nowrap;
+.cmdSheet button.cmdReactionDismiss {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--cmd-text-muted);
   cursor: pointer;
 }
 
-.assistantSmallBtn:hover:not(:disabled) {
-  background: var(--color-card-hover, #272f47);
-  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+.cmdSheet button.cmdReactionDismiss:hover {
+  background: var(--cmd-surface-hover);
+  color: var(--cmd-text);
 }
 
-.assistantSmallBtn.primary {
-  background: var(--color-tab, #432289);
-  border-color: var(--color-tab-hover, #5e44af);
-  color: var(--color-text, #fff);
+.cmdSegBar {
+  flex: none;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--cmd-line-subtle);
 }
 
-.assistantSmallBtn.primary:hover:not(:disabled) {
-  background: var(--color-tab-hover, #5e44af);
+.cmdSegTrough {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--cmd-surface-input);
+  border: 1px solid var(--cmd-line-subtle);
 }
 
-.assistantSmallBtn.danger {
-  background: var(--color-sell, #512939);
-  border-color: var(--color-sell-hover, #75314c);
-}
-
-.assistantSmallBtn.danger:hover:not(:disabled) {
-  background: var(--color-sell-hover, #75314c);
-}
-
-.assistantKeyBadge {
-  font-size: 10.5px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
-  color: var(--color-navigation-hover, #ccccce);
-}
-
-.assistantKeyBadge.saved {
-  border-color: rgba(117, 214, 189, 0.45);
-  background: rgba(28, 77, 70, 0.45);
-  color: #8ee6ce;
-}
-
-.assistantKeyBadge.local {
-  border-color: rgba(181, 157, 255, 0.4);
-  background: rgba(67, 34, 137, 0.35);
-  color: var(--color-tab-lighter, #b59dff);
-}
-
-.assistantSettingsFooter {
-  display: flex;
+.cmdSheet button.cmdSegBtn {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--cmd-text-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color var(--motion-t1-base, 140ms) ease;
 }
 
-.assistantStatusNote {
-  font-size: 11.5px;
-  line-height: 16px;
-  color: var(--color-navigation-hover, #ccccce);
+.cmdSheet button.cmdSegBtn:hover:not(.is-active) {
+  color: var(--cmd-text-secondary);
 }
 
-.assistantStatusNote.ok {
-  color: #8ee6ce;
+.cmdSheet button.cmdSegBtn.is-active {
+  background: transparent;
+  border-color: transparent;
+  color: var(--cmd-text);
+  box-shadow: none;
 }
 
-.assistantStatusNote.error {
-  color: #f4a4a4;
+.cmdSheet button.cmdSegBtn .motionTabPill {
+  background: var(--cmd-surface-elevated);
+  border: 1px solid var(--cmd-line);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.32), var(--cmd-specular);
 }
 
-.assistantMessages {
+.cmdSegBadge {
+  padding: 0 6px;
+  height: 17px;
+  line-height: 17px;
+  border-radius: var(--cmd-radius-pill);
+  background: var(--cmd-surface-panel);
+  border: 1px solid var(--cmd-line);
+  color: var(--cmd-text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.cmdSegBadge.is-mint {
+  background: var(--cmd-mint-bg);
+  border-color: var(--cmd-mint-border);
+  color: var(--cmd-mint);
+}
+
+/* Main Workspace (Single or Split) */
+.cmdWorkspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.cmdWorkspace.is-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.22fr) 1px 390px;
+}
+
+.cmdSplitDivider {
+  background: var(--cmd-line-subtle);
+  height: 100%;
+}
+
+.cmdCopilotPane,
+.cmdTodoPane {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+}
+
+/* Messages Stream */
+.cmdMessagesScroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px;
+  padding: 16px 16px 12px;
   display: flex;
   flex-direction: column;
   gap: 12px;
 }
 
-.assistantEmpty {
-  margin: auto 0;
+.cmdAlertBanner {
   display: flex;
-  flex-direction: column;
-  gap: 14px;
-  padding: 12px 4px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  font-size: 12px;
 }
 
-.assistantEmptyHero {
+.cmdAlertBanner.is-error {
+  background: var(--cmd-crimson-bg);
+  border: 1px solid var(--cmd-crimson-border);
+  color: var(--cmd-crimson);
+}
+
+.cmdAlertBanner.is-info {
+  background: var(--cmd-gold-bg);
+  border: 1px solid var(--cmd-gold-border);
+  color: var(--cmd-gold-bright);
+}
+
+/* Empty Briefing Launchpad */
+.cmdEmptyBriefing {
+  margin: auto;
+  width: 100%;
+  max-width: 500px;
+  padding: 12px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.cmdSetupCallout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: var(--cmd-gold-bg);
+  border: 1px solid var(--cmd-gold-border);
+}
+
+.cmdSetupCalloutText {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--cmd-gold-bright);
+}
+
+.cmdSheet button.cmdSetupCalloutBtn {
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 0;
+  background: var(--cmd-gold);
+  color: #12151e;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cmdBriefHeader {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.assistantEmptyHero h3 {
-  margin: 0;
-  font-size: 16px;
+.cmdEyebrow {
+  font-size: 10px;
   font-weight: 600;
+  letter-spacing: 0.14em;
+  color: var(--cmd-gold);
+  text-transform: uppercase;
 }
 
-.assistantEmptyHero p {
+.cmdBriefHeader h3 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--cmd-text);
+}
+
+.cmdBriefHeader p {
   margin: 0;
   font-size: 12.5px;
-  line-height: 18px;
-  color: var(--color-navigation-hover, #ccccce);
+  line-height: 1.55;
+  color: var(--cmd-text-muted);
 }
 
-.assistantStarterList {
+.cmdStarterGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 440px) {
+  .cmdStarterGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cmdSheet button.cmdStarterCard {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 12px;
+  border-radius: var(--cmd-radius-card);
+  border: 1px solid var(--cmd-line-subtle);
+  background: var(--cmd-surface-panel);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: var(--cmd-specular);
+  transition: border-color 150ms ease, background-color 150ms ease, transform 150ms ease;
+}
+
+.cmdSheet button.cmdStarterCard:hover {
+  border-color: var(--cmd-gold-border);
+  background: var(--cmd-surface-elevated);
+  transform: translateY(-1px);
+}
+
+.cmdStarterTop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.cmdStarterIcon {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.cmdStarterIcon.is-mint {
+  background: var(--cmd-mint-bg);
+  color: var(--cmd-mint);
+}
+
+.cmdStarterIcon.is-gold {
+  background: var(--cmd-gold-bg);
+  color: var(--cmd-gold);
+}
+
+.cmdStarterIcon.is-accent {
+  background: color-mix(in srgb, var(--cmd-accent-soft) 15%, transparent);
+  color: var(--cmd-accent-soft);
+}
+
+.cmdStarterTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--cmd-text);
+}
+
+.cmdStarterCaption {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--cmd-text-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Editorial Conversation Turns */
+.cmdTurnList {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.cmdUserTurn {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.cmdUserPromptCard {
+  max-width: 82%;
+  padding: 9px 13px;
+  border-radius: 14px 14px 4px 14px;
+  background: color-mix(in srgb, var(--cmd-surface-elevated) 88%, var(--cmd-gold) 7%);
+  border: 1px solid var(--cmd-line);
+  color: var(--cmd-text);
+  font-size: 13.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.cmdAssistantTurn {
+  position: relative;
+  width: 100%;
+  padding: 2px 2px 2px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cmdAssistantTurn::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 4px;
+  bottom: 4px;
+  width: 2px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, var(--cmd-gold-border), transparent 92%);
+}
+
+.cmdAssistantTurn.is-error::before {
+  background: var(--cmd-crimson);
+}
+
+.cmdTurnMetaRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+
+.cmdSheet button.cmdCopyTurnBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--cmd-line-subtle);
+  background: var(--cmd-surface-panel);
+  color: var(--cmd-text-muted);
+  font-size: 11px;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.cmdAssistantTurn:hover .cmdCopyTurnBtn,
+.cmdAssistantTurn:focus-within .cmdCopyTurnBtn {
+  opacity: 0.9;
+}
+
+.cmdSheet button.cmdCopyTurnBtn:hover {
+  color: var(--cmd-text);
+  border-color: var(--cmd-line-strong);
+}
+
+.cmdErrorProse {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  background: var(--cmd-crimson-bg);
+  border: 1px solid var(--cmd-crimson-border);
+  color: var(--cmd-crimson);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* Tool Execution Pills */
+.cmdLiveToolPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  align-self: flex-start;
+  padding: 5px 11px;
+  border-radius: var(--cmd-radius-pill);
+  background: var(--cmd-surface-panel);
+  border: 1px solid var(--cmd-mint-border);
+  color: var(--cmd-mint);
+  font-size: 12px;
+}
+
+.cmdLiveToolCount {
+  opacity: 0.8;
+}
+
+.cmdToolSummary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+}
+
+.cmdSheet button.cmdToolSummaryPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 23px;
+  padding: 0 9px;
+  border-radius: var(--cmd-radius-pill);
+  border: 1px solid var(--cmd-line-subtle);
+  background: var(--cmd-surface-panel);
+  color: var(--cmd-text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color var(--motion-t1-base, 140ms) ease, color var(--motion-t1-base, 140ms) ease;
+}
+
+.cmdSheet button.cmdToolSummaryPill svg {
+  transition: transform var(--motion-t1-base, 150ms) var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.cmdSheet button.cmdToolSummaryPill:hover {
+  border-color: var(--cmd-line-strong);
+  color: var(--cmd-text-secondary);
+}
+
+.cmdSheet button.cmdToolSummaryPill.has-error {
+  border-color: var(--cmd-crimson-border);
+  color: var(--cmd-crimson);
+}
+
+.cmdToolSummaryList {
+  margin: 0;
+  padding: 6px 10px;
+  list-style: none;
+  border-radius: 8px;
+  background: var(--cmd-surface-panel);
+  border: 1px solid var(--cmd-line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cmdToolSummaryItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--cmd-text-secondary);
+}
+
+/* Rich Markdown Typography */
+.cmdMarkdown {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--cmd-text);
+  overflow-wrap: anywhere;
+}
+
+.cmdMarkdown p {
+  margin: 0 0 9px;
+}
+
+.cmdMarkdown p:last-child {
+  margin-bottom: 0;
+}
+
+.cmdMarkdown h1,
+.cmdMarkdown h2 {
+  font-size: 15px;
+  font-weight: 600;
+  margin: 14px 0 6px;
+  color: var(--cmd-text);
+}
+
+.cmdMarkdown h3,
+.cmdMarkdown h4 {
+  font-size: 13.5px;
+  font-weight: 600;
+  margin: 11px 0 4px;
+  color: var(--cmd-gold-bright);
+}
+
+.cmdMarkdown ul,
+.cmdMarkdown ol {
+  margin: 4px 0 10px;
+  padding-left: 19px;
+}
+
+.cmdMarkdown li + li {
+  margin-top: 3px;
+}
+
+.cmdMarkdown li::marker {
+  color: var(--cmd-gold);
+}
+
+.cmdMarkdown strong {
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.cmdMarkdown .cmdMdInlineCode {
+  font-family: var(--cmd-font-mono);
+  font-size: 12px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--cmd-surface-elevated);
+  border: 1px solid var(--cmd-line-subtle);
+  color: var(--cmd-gold-bright);
+}
+
+.cmdMarkdown pre {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--cmd-surface-input);
+  border: 1px solid var(--cmd-line);
+  overflow-x: auto;
+  font-family: var(--cmd-font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.cmdMarkdown pre code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--cmd-text);
+}
+
+.cmdMarkdown .cmdTableWrap {
+  overflow-x: auto;
+  margin: 8px 0;
+  border-radius: 8px;
+  border: 1px solid var(--cmd-line);
+}
+
+.cmdMarkdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cmdMarkdown th {
+  background: var(--cmd-surface-panel);
+  color: var(--cmd-text-secondary);
+  font-weight: 500;
+  text-align: left;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--cmd-line);
+  white-space: nowrap;
+}
+
+.cmdMarkdown td {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--cmd-line-subtle);
+}
+
+.cmdMarkdown tr:last-child td {
+  border-bottom: 0;
+}
+
+.cmdMarkdown blockquote {
+  margin: 8px 0;
+  padding: 6px 12px;
+  border-left: 2px solid var(--cmd-gold);
+  background: var(--cmd-gold-bg);
+  border-radius: 0 6px 6px 0;
+  color: var(--cmd-text-secondary);
+}
+
+.cmdMarkdown hr {
+  border: 0;
+  height: 1px;
+  background: var(--cmd-line);
+  margin: 12px 0;
+}
+
+.cmdMarkdown .cmdMdLink {
+  color: var(--cmd-mint);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.cmdMarkdown .cmdMdLink:hover {
+  color: var(--cmd-gold-bright);
+}
+
+/* Bento Result Cards */
+.cmdBentoStackWrap {
   display: flex;
   flex-direction: column;
   gap: 7px;
+  margin-top: 2px;
 }
 
-.assistantStarterChip {
-  text-align: left;
+.cmdBentoItemMotion {
+  width: 100%;
+  min-width: 0;
+}
+
+.cmdBentoCard {
+  background: var(--cmd-surface-panel);
+  border: 1px solid var(--cmd-line);
+  border-left: 3px solid var(--cmd-line-strong);
+  border-radius: var(--cmd-radius-card);
   padding: 9px 11px;
-  border-radius: 9px;
-  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
-  background: var(--color-bg-2, #171e30);
-  color: var(--color-text, #fff);
-  font-size: 12.5px;
-  line-height: 17px;
-  cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  box-shadow: var(--cmd-specular);
 }
 
-.assistantStarterChip:hover:not(:disabled) {
-  background: var(--color-card-hover, #272f47);
-  border-color: var(--color-tab-lighter, #b59dff);
+.cmdBentoCard.is-mint {
+  border-left-color: var(--cmd-mint);
 }
 
-.assistantConfigBanner {
-  padding: 9px 11px;
-  border-radius: 8px;
-  border: 1px solid rgba(217, 189, 133, 0.35);
-  background: rgba(217, 189, 133, 0.1);
-  color: #f0d7a2;
-  font-size: 12px;
-  line-height: 17px;
+.cmdBentoCard.is-gold {
+  border-left-color: var(--cmd-gold);
+}
+
+.cmdBentoCard.is-accent {
+  border-left-color: var(--cmd-accent-soft);
+}
+
+.cmdBentoCard.is-slate {
+  border-left-color: var(--cmd-slate);
+}
+
+.cmdBentoStack {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cmdBentoRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
 }
 
-.assistantBubble {
+.cmdBentoMain {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  max-width: 94%;
+  gap: 2px;
 }
 
-.assistantBubble.user {
-  align-self: flex-end;
+.cmdBentoTitleLine {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
-.assistantBubble.assistant {
-  align-self: flex-start;
-  width: 100%;
-  max-width: 100%;
+.cmdBentoTitleLine strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--cmd-text);
+  overflow-wrap: anywhere;
 }
 
-.assistantBubbleBody {
-  padding: 10px 12px;
-  border-radius: 10px;
-  font-size: 13px;
-  line-height: 19px;
-  white-space: pre-wrap;
-  word-break: break-word;
+.cmdBentoSub {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--cmd-text-muted);
+  line-height: 1.4;
 }
 
-.assistantBubble.user .assistantBubbleBody {
-  background: linear-gradient(125deg, var(--color-tab, #432289), var(--color-tab-active, #5923cb));
-  color: var(--color-text, #fff);
-  border: 1px solid rgba(181, 157, 255, 0.35);
+.cmdBentoActions,
+.cmdPillRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
 }
 
-.assistantBubble.assistant .assistantBubbleBody {
-  background: var(--color-bg-2, #171e30);
-  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
-  color: var(--color-text, #fff);
+.cmdPillMicro {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--cmd-radius-pill);
+  font-size: 10.5px;
+  font-weight: 600;
 }
 
-.assistantBubble.assistant.error .assistantBubbleBody {
-  border-color: rgba(240, 132, 132, 0.45);
-  background: rgba(81, 41, 57, 0.45);
-  color: #ffd7d7;
+.cmdPillMicro.is-mint {
+  background: var(--cmd-mint-bg);
+  border: 1px solid var(--cmd-mint-border);
+  color: var(--cmd-mint);
 }
 
-.assistantToolPills {
+.cmdPillMicro.is-gold {
+  background: var(--cmd-gold-bg);
+  border: 1px solid var(--cmd-gold-border);
+  color: var(--cmd-gold-bright);
+}
+
+.cmdPillMicro.is-slate {
+  background: var(--cmd-slate-bg);
+  border: 1px solid var(--cmd-slate-border);
+  color: var(--cmd-text-secondary);
+}
+
+.cmdPillMicro.is-muted {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--cmd-line-subtle);
+  color: var(--cmd-text-muted);
+}
+
+.cmdChipWrap {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
 }
 
-.assistantToolPill {
+.cmdRewardChip {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--cmd-surface-input);
+  border: 1px solid var(--cmd-line-subtle);
+  color: var(--cmd-text-secondary);
+  font-size: 11px;
+}
+
+.cmdKpiTrack {
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  overflow: hidden;
+}
+
+.cmdKpiFill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--cmd-gold), var(--cmd-mint));
+}
+
+.cmdSheet button.cmdGhostCardBtn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11px;
-  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
-  background: var(--color-bg-3, #20283e);
-  color: var(--color-navigation-hover, #ccccce);
+  gap: 4px;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--cmd-line);
+  background: var(--cmd-surface-elevated);
+  color: var(--cmd-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
 }
 
-.assistantToolPill.running {
-  border-color: var(--color-tab-lighter, #b59dff);
-  color: var(--color-tab-lighter, #b59dff);
+.cmdSheet button.cmdGhostCardBtn:hover {
+  border-color: var(--cmd-line-strong);
+  color: var(--cmd-text);
+  background: var(--cmd-surface-hover);
 }
 
-.assistantToolPill.done {
-  border-color: rgba(117, 214, 189, 0.35);
-  color: #9be8d2;
+.cmdSheet button.cmdGhostCardBtn.is-gold {
+  border-color: var(--cmd-gold-border);
+  background: var(--cmd-gold-bg);
+  color: var(--cmd-gold-bright);
 }
 
-.assistantToolPill.error {
-  border-color: rgba(240, 132, 132, 0.4);
-  color: #f4a4a4;
+/* Floating Glass Pill Composer */
+.cmdComposerDock {
+  flex: none;
+  padding: 8px 14px 14px;
+  background: linear-gradient(180deg, transparent, var(--cmd-surface-base) 26%);
 }
 
-.assistantCards {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+.cmdComposerBox {
+  border-radius: 14px;
+  background: var(--cmd-surface-panel);
+  border: 1px solid var(--cmd-line-strong);
+  padding: 10px 10px 8px 13px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32), var(--cmd-specular);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
-.assistantWikiCard {
+.cmdComposerBox:focus-within {
+  border-color: var(--cmd-gold-border);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.38), 0 0 0 2px rgba(230, 194, 122, 0.14);
+}
+
+.cmdSheet textarea.cmdComposerTextarea {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  resize: none;
+  outline: none;
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.5;
+  min-height: 24px;
+  max-height: 132px;
+  overflow-y: auto;
+  color: var(--cmd-text);
+}
+
+.cmdSheet textarea.cmdComposerTextarea::placeholder {
+  color: var(--cmd-text-muted);
+}
+
+.cmdComposerFooter {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
-  background: var(--color-bg-3, #20283e);
-  color: var(--color-text, #fff);
-  text-align: left;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.cmdComposerMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--cmd-text-muted);
+  cursor: default;
+}
+
+.cmdEngineDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.cmdEngineDot.is-mint {
+  background: var(--cmd-mint);
+}
+
+.cmdEngineDot.is-gold {
+  background: var(--cmd-gold);
+}
+
+.cmdSheet button.cmdSendBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid transparent;
+  background: var(--cmd-gold);
+  color: #12151e;
   cursor: pointer;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color 140ms ease, transform 120ms ease, opacity 140ms ease;
 }
 
-.assistantWikiCard:hover {
-  background: var(--color-card-hover, #272f47);
-  border-color: var(--color-tab-lighter, #b59dff);
+.cmdSheet button.cmdSendBtn:hover:not(:disabled) {
+  background: var(--cmd-gold-bright);
+  transform: translateY(-1px);
 }
 
-.assistantWikiMeta {
+.cmdSheet button.cmdSendBtn:disabled {
+  background: var(--cmd-surface-elevated);
+  color: var(--cmd-text-muted);
+  opacity: 0.32;
+  cursor: default;
+}
+
+.cmdSheet button.cmdSendBtn.is-stop {
+  background: var(--cmd-crimson-bg);
+  border-color: var(--cmd-crimson-border);
+  color: var(--cmd-crimson);
+}
+
+/* Provider & Model Settings Overlay Modal */
+.cmdModalBackdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  background: rgba(6, 9, 16, 0.74);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: cmdFadeIn 140ms ease;
+}
+
+.cmdModalCard {
+  width: min(510px, 100%);
+  max-height: calc(100% - 16px);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  border-radius: 14px;
+  background: var(--cmd-surface-base);
+  border: 1px solid var(--cmd-line-strong);
+  box-shadow: var(--cmd-shadow-overlay), var(--cmd-specular);
+  overflow: hidden;
+}
+
+.cmdModalHeader {
+  flex: none;
+  height: 48px;
+  padding: 0 12px 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--cmd-line-subtle);
+}
+
+.cmdModalTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--cmd-gold);
+}
+
+.cmdModalTitle h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--cmd-text);
+}
+
+.cmdModalBody {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.cmdFieldGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
   min-width: 0;
 }
 
-.assistantWikiMeta strong {
-  font-size: 12.5px;
+.cmdFieldHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cmdFieldLabel {
+  font-size: 12px;
   font-weight: 500;
+  color: var(--cmd-text-secondary);
+}
+
+.cmdFieldHint {
+  font-size: 11px;
+  color: var(--cmd-text-muted);
+}
+
+.cmdPresetGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 5px;
+}
+
+.cmdSheet button.cmdPresetChip {
+  height: 29px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--cmd-line-subtle);
+  background: var(--cmd-surface-panel);
+  color: var(--cmd-text-secondary);
+  font-size: 11.5px;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 130ms ease, background-color 130ms ease, color 130ms ease;
+}
+
+.cmdSheet button.cmdPresetChip:hover {
+  border-color: var(--cmd-line-strong);
+  color: var(--cmd-text);
+}
+
+.cmdSheet button.cmdPresetChip.is-active {
+  background: var(--cmd-gold-bg);
+  border-color: var(--cmd-gold-border);
+  color: var(--cmd-gold-bright);
+  font-weight: 600;
+}
+
+.cmdFieldRow2 {
+  display: grid;
+  grid-template-columns: 165px minmax(0, 1fr);
+  gap: 10px;
+}
+
+@media (max-width: 480px) {
+  .cmdFieldRow2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.cmdSheet input.cmdInput,
+.cmdSheet select.cmdSelect,
+.cmdSheet button.themeSelectTrigger {
+  width: 100%;
+  height: 33px;
+  padding: 0 10px;
+  border-radius: var(--cmd-radius-control);
+  border: 1px solid var(--cmd-line);
+  background: var(--cmd-surface-input);
+  color: var(--cmd-text);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.cmdSheet input.cmdInput:focus,
+.cmdSheet select.cmdSelect:focus,
+.cmdSheet button.themeSelectTrigger:focus-visible,
+.cmdSheet button.themeSelectTrigger[aria-expanded='true'] {
+  border-color: var(--cmd-gold-border);
+  outline: 1px solid var(--cmd-gold-border);
+}
+
+.cmdModelComboRow,
+.cmdKeyRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cmdModelInputWrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.cmdModelInputWrap input.cmdInput {
+  padding-right: 30px;
+}
+
+.cmdSheet button.cmdModelDropToggle {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--cmd-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.cmdSheet button.cmdModelDropToggle:hover {
+  color: var(--cmd-text);
+  background: var(--cmd-surface-hover);
+}
+
+.cmdCountBadgeMint {
+  padding: 0 5px;
+  border-radius: var(--cmd-radius-pill);
+  background: var(--cmd-mint-bg);
+  color: var(--cmd-mint);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.cmdModelPopover {
+  border-radius: 9px;
+  background: var(--cmd-surface-panel);
+  border: 1px solid var(--cmd-line-strong);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.cmdModelSearchBar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--cmd-line-subtle);
+  color: var(--cmd-text-muted);
+}
+
+.cmdSheet input.cmdModelSearchInput {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--cmd-text);
+  font-size: 12px;
+  padding: 0;
+  outline: none;
+}
+
+.cmdModelOptions {
+  max-height: 196px;
+  overflow-y: auto;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cmdSheet button.cmdModelOption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--cmd-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cmdSheet button.cmdModelOption:hover {
+  background: var(--cmd-surface-hover);
+}
+
+.cmdSheet button.cmdModelOption.is-selected {
+  background: var(--cmd-gold-bg);
+  border-color: var(--cmd-gold-border);
+}
+
+.cmdModelOptionMain {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.cmdModelOptionId {
+  font-family: var(--cmd-font-mono);
+  font-size: 12px;
+  color: var(--cmd-text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.assistantWikiMeta small {
+.cmdModelOptionLabel {
   font-size: 11px;
-  color: var(--color-navigation-hover, #ccccce);
-}
-
-.assistantWikiAction {
-  flex: none;
-  font-size: 11px;
-  padding: 2px 7px;
-  border-radius: 6px;
-  background: rgba(67, 34, 137, 0.45);
-  border: 1px solid rgba(181, 157, 255, 0.35);
-  color: var(--color-tab-lighter, #b59dff);
-}
-
-.assistantRouteCard {
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
-  background: var(--color-bg-3, #20283e);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.assistantRouteCard.suggested {
-  border-color: rgba(117, 214, 189, 0.4);
-}
-
-.assistantRouteHead {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.assistantRouteHead strong {
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.assistantRouteBadges {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-}
-
-.assistantBadge {
-  font-size: 10.5px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--color-bg-1, #101623);
-  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
-  color: var(--color-navigation-hover, #ccccce);
-}
-
-.assistantBadge.chance {
-  color: #8ee6ce;
-  border-color: rgba(117, 214, 189, 0.35);
-}
-
-.assistantBadge.high {
-  color: #ffd38c;
-  border-color: rgba(240, 196, 114, 0.45);
-}
-
-.assistantRouteRewards {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.assistantRouteRewardTag {
-  font-size: 11px;
-  padding: 2px 6px;
-  border-radius: 5px;
-  background: var(--color-bg-2, #171e30);
-  color: var(--color-navigation-hover, #ccccce);
-}
-
-.assistantPriorityCard {
-  padding: 7px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
-  background: var(--color-bg-3, #20283e);
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-}
-
-.assistantPriorityCard small {
-  color: var(--color-navigation-hover, #ccccce);
-  flex: none;
-}
-
-.assistantComposer {
-  flex: none;
-  padding: 10px 14px 12px;
-  border-top: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
-  background: var(--color-bg-2, #171e30);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.assistantComposerRow {
-  display: flex;
-  align-items: flex-end;
-  gap: 8px;
-}
-
-.assistantComposer textarea {
-  flex: 1;
-  min-width: 0;
-  min-height: 40px;
-  max-height: 120px;
-  resize: vertical;
-  padding: 9px 10px;
-  border-radius: 9px;
-  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
-  background: var(--color-bg-1, #101623);
-  color: var(--color-text, #fff);
-  font-size: 13px;
-  line-height: 18px;
-}
-
-.assistantSendBtn {
-  height: 40px;
-  padding: 0 14px;
-  border-radius: 9px;
-  border: 1px solid var(--color-tab-hover, #5e44af);
-  background: linear-gradient(120deg, var(--color-tab, #432289), var(--color-tab-active, #5923cb));
-  color: var(--color-text, #fff);
-  font-size: 13px;
-  font-weight: 500;
-  cursor: pointer;
+  color: var(--cmd-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.assistantSendBtn:hover:not(:disabled) {
-  background: var(--color-tab-hover, #5e44af);
+.cmdModelOptionMeta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
 }
 
-.assistantSendBtn:disabled {
-  opacity: 0.45;
+.cmdMicroTag {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--cmd-surface-input);
+  border: 1px solid var(--cmd-line-subtle);
+  color: var(--cmd-text-muted);
+  font-size: 10px;
+}
+
+.cmdModelEmpty {
+  padding: 12px 8px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--cmd-text-muted);
+}
+
+.cmdInlineError {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--cmd-crimson);
+}
+
+.cmdShieldBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 7px;
+  border-radius: var(--cmd-radius-pill);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.cmdShieldBadge.is-mint {
+  background: var(--cmd-mint-bg);
+  border: 1px solid var(--cmd-mint-border);
+  color: var(--cmd-mint);
+}
+
+.cmdShieldBadge.is-gold {
+  background: var(--cmd-gold-bg);
+  border: 1px solid var(--cmd-gold-border);
+  color: var(--cmd-gold);
+}
+
+.cmdShieldBadge.is-muted {
+  background: var(--cmd-surface-panel);
+  border: 1px solid var(--cmd-line-subtle);
+  color: var(--cmd-text-muted);
+}
+
+.cmdFieldNote {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--cmd-text-muted);
+}
+
+/* Modal Buttons & Footer */
+.cmdSheet button.cmdBtnSecondary,
+.cmdSheet button.cmdBtnGoldSubtle,
+.cmdSheet button.cmdBtnCrimsonGhost,
+.cmdSheet button.cmdBtnPrimaryGold {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: var(--cmd-radius-control);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.cmdSheet button.cmdBtnSecondary {
+  border: 1px solid var(--cmd-line);
+  background: var(--cmd-surface-elevated);
+  color: var(--cmd-text-secondary);
+}
+
+.cmdSheet button.cmdBtnSecondary:hover:not(:disabled) {
+  border-color: var(--cmd-line-strong);
+  color: var(--cmd-text);
+  background: var(--cmd-surface-hover);
+}
+
+.cmdSheet button.cmdBtnGoldSubtle {
+  border: 1px solid var(--cmd-gold-border);
+  background: var(--cmd-gold-bg);
+  color: var(--cmd-gold-bright);
+}
+
+.cmdSheet button.cmdBtnGoldSubtle:hover:not(:disabled) {
+  background: rgba(230, 194, 122, 0.2);
+}
+
+.cmdSheet button.cmdBtnCrimsonGhost {
+  border: 1px solid var(--cmd-crimson-border);
+  background: transparent;
+  color: var(--cmd-crimson);
+}
+
+.cmdSheet button.cmdBtnCrimsonGhost:hover:not(:disabled) {
+  background: var(--cmd-crimson-bg);
+}
+
+.cmdSheet button.cmdBtnPrimaryGold {
+  border: 0;
+  padding: 0 16px;
+  background: var(--cmd-gold);
+  color: #12151e;
+  font-weight: 600;
+}
+
+.cmdSheet button.cmdBtnPrimaryGold:hover {
+  background: var(--cmd-gold-bright);
+}
+
+.cmdSheet button.cmdMiniClearBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+
+.cmdSheet button:disabled {
+  opacity: 0.42;
   cursor: default;
 }
 
-.assistantSendBtn.stop {
-  background: var(--color-sell, #512939);
-  border-color: var(--color-sell-hover, #75314c);
+.cmdModalFooter {
+  flex: none;
+  min-height: 52px;
+  padding: 8px 16px;
+  border-top: 1px solid var(--cmd-line-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
-.assistantSendBtn.stop:hover {
-  background: var(--color-sell-hover, #75314c);
+.cmdModalTestWrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
-.assistantComposerMeta {
+.cmdTestPill {
+  font-size: 11.5px;
+  padding: 3px 8px;
+  border-radius: var(--cmd-radius-pill);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.cmdTestPill.is-ok {
+  background: var(--cmd-mint-bg);
+  border: 1px solid var(--cmd-mint-border);
+  color: var(--cmd-mint);
+}
+
+.cmdTestPill.is-error {
+  background: var(--cmd-crimson-bg);
+  border: 1px solid var(--cmd-crimson-border);
+  color: var(--cmd-crimson);
+}
+
+.cmdTestPill.is-neutral {
+  background: var(--cmd-surface-panel);
+  border: 1px solid var(--cmd-line);
+  color: var(--cmd-text-secondary);
+}
+
+.cmdSheet button:focus-visible,
+.cmdSheet input:focus-visible,
+.cmdSheet select:focus-visible,
+.cmdSheet textarea:focus-visible {
+  outline: 2px solid var(--cmd-gold);
+  outline-offset: 1px;
+}
+
+@keyframes cmdFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes cmdSpinAnim {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes cmdPulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+:root[data-motion-tier='reduced'] .cmdSheet button.cmdStarterCard:hover,
+:root[data-motion-tier='reduced'] .cmdSheet button.cmdSendBtn:hover:not(:disabled),
+:root[data-motion-tier='reduced'] .cmdSheet button.cmdMarketPrimaryBtn:hover:not(:disabled),
+:root[data-reduced-motion='true'] .cmdSheet button.cmdStarterCard:hover,
+:root[data-reduced-motion='true'] .cmdSheet button.cmdSendBtn:hover:not(:disabled),
+:root[data-reduced-motion='true'] .cmdSheet button.cmdMarketPrimaryBtn:hover:not(:disabled) {
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion-tier='full']) .cmdPulseDot {
+    animation: none;
+    box-shadow: none;
+  }
+
+  :root:not([data-motion-tier='full']) .cmdSheet button.cmdStarterCard:hover,
+  :root:not([data-motion-tier='full']) .cmdSheet button.cmdSendBtn:hover:not(:disabled),
+  :root:not([data-motion-tier='full']) .cmdSheet button.cmdMarketPrimaryBtn:hover:not(:disabled) {
+    transform: none;
+  }
+}
+
+/* Wide Starter Card & Warframe.market Action Plan Cards */
+.cmdSheet button.cmdStarterCard.is-wide {
+  grid-column: 1 / -1;
+}
+
+.cmdBentoCard.is-crimson {
+  border-left-color: var(--cmd-crimson);
+}
+
+.cmdPillMicro.is-crimson {
+  background: var(--cmd-crimson-bg);
+  border: 1px solid var(--cmd-crimson-border);
+  color: var(--cmd-crimson);
+}
+
+.cmdPillMicro.is-accent {
+  background: color-mix(in srgb, var(--cmd-accent-soft) 15%, transparent);
+  border: 1px solid color-mix(in srgb, var(--cmd-accent-soft) 40%, transparent);
+  color: var(--cmd-accent-soft);
+}
+
+.cmdMarketPlanCard {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px 12px;
+}
+
+.cmdMarketPlanHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cmdMarketOpList {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.cmdMarketOpRow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--cmd-surface-input);
+  border: 1px solid var(--cmd-line-subtle);
+  transition: border-color 140ms ease, opacity 140ms ease;
+}
+
+.cmdMarketOpRow.is-unchecked {
+  opacity: 0.54;
+}
+
+.cmdMarketOpRow.is-succeeded {
+  border-color: var(--cmd-mint-border);
+  background: color-mix(in srgb, var(--cmd-surface-input) 88%, var(--cmd-mint) 6%);
+}
+
+.cmdMarketOpRow.is-failed {
+  border-color: var(--cmd-crimson-border);
+  background: color-mix(in srgb, var(--cmd-surface-input) 88%, var(--cmd-crimson) 6%);
+}
+
+.cmdMarketOpTop {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.cmdMarketCheckWrap {
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  flex: none;
+}
+
+.cmdMarketCheckWrap input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--cmd-gold);
+  cursor: pointer;
+}
+
+.cmdMarketOpPill {
+  flex: none;
+  letter-spacing: 0.02em;
+}
+
+.cmdMarketOpIdentity {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.cmdMarketOpName {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--cmd-text);
+  overflow-wrap: anywhere;
+}
+
+.cmdMarketOpSub {
   font-size: 11px;
-  color: var(--color-navigation, #8a8c95);
+  color: var(--cmd-text-muted);
+}
+
+.cmdMarketReceipt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: var(--cmd-radius-pill);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.cmdMarketReceipt.is-running {
+  background: var(--cmd-gold-bg);
+  border: 1px solid var(--cmd-gold-border);
+  color: var(--cmd-gold-bright);
+}
+
+.cmdMarketReceipt.is-succeeded {
+  background: var(--cmd-mint-bg);
+  border: 1px solid var(--cmd-mint-border);
+  color: var(--cmd-mint);
+}
+
+.cmdMarketReceipt.is-failed,
+.cmdMarketReceipt.is-uncertain {
+  background: var(--cmd-crimson-bg);
+  border: 1px solid var(--cmd-crimson-border);
+  color: var(--cmd-crimson);
+}
+
+.cmdMarketReceipt.is-skipped {
+  background: var(--cmd-slate-bg);
+  border: 1px solid var(--cmd-slate-border);
+  color: var(--cmd-text-muted);
+}
+
+.cmdMarketOpControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-left: 21px;
+}
+
+.cmdMarketFieldGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cmdMarketBefore {
+  font-size: 11.5px;
+  color: var(--cmd-text-muted);
+  text-decoration: line-through;
+}
+
+.cmdMarketInlineField {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 25px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--cmd-surface-panel);
+  border: 1px solid var(--cmd-line);
+  color: var(--cmd-gold-bright);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cmdMarketInlineField:focus-within {
+  border-color: var(--cmd-gold-border);
+}
+
+.cmdSheet .cmdMarketInlineField input[type='number'],
+html[data-custom-theme='true'] .cmdSheet .cmdMarketInlineField input[type='number'] {
+  width: 56px;
+  border: 0;
+  background: transparent;
+  color: var(--cmd-text);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  padding: 0;
+  outline: none;
+}
+
+.cmdSheet .cmdMarketInlineField.is-qty input[type='number'],
+html[data-custom-theme='true'] .cmdSheet .cmdMarketInlineField.is-qty input[type='number'] {
+  width: 38px;
+  text-align: center;
+}
+
+.cmdSheet button.cmdMarketVisToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--cmd-line);
+  background: var(--cmd-surface-panel);
+  color: var(--cmd-text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.cmdSheet button.cmdMarketVisToggle.is-visible {
+  border-color: var(--cmd-mint-border);
+  background: var(--cmd-mint-bg);
+  color: var(--cmd-mint);
+}
+
+.cmdSheet button.cmdMarketVisToggle.is-hidden {
+  border-color: var(--cmd-slate-border);
+  background: var(--cmd-slate-bg);
+  color: var(--cmd-text-muted);
+}
+
+.cmdSheet button.cmdMarketVisToggle:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.cmdMarketDeleteMeta {
+  font-size: 12px;
+  color: var(--cmd-crimson);
+  text-decoration: line-through;
+}
+
+.cmdMarketRefRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.cmdMarketRefChip {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--cmd-line-subtle);
+  color: var(--cmd-text-muted);
+  font-size: 11px;
+}
+
+.cmdMarketRefChip.is-gold {
+  border-color: var(--cmd-gold-border);
+  color: var(--cmd-gold);
+}
+
+.cmdMarketOpReason {
+  margin: 0;
+  padding-left: 21px;
+  font-size: 11.5px;
+  color: var(--cmd-text-muted);
+  line-height: 1.4;
+}
+
+.cmdMarketWarnList,
+.cmdMarketRejectedBox {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 21px;
+}
+
+.cmdMarketRejectedBox {
+  padding-left: 0;
+}
+
+.cmdMarketWarnBanner {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.cmdMarketWarnBanner svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.cmdMarketWarnBanner.is-warn {
+  background: var(--cmd-gold-bg);
+  border: 1px solid var(--cmd-gold-border);
+  color: var(--cmd-gold-bright);
+}
+
+.cmdMarketWarnBanner.is-danger {
+  background: var(--cmd-crimson-bg);
+  border: 1px solid var(--cmd-crimson-border);
+  color: var(--cmd-crimson);
+}
+
+.cmdMarketPlanFooter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding-top: 4px;
+  border-top: 1px solid var(--cmd-line-subtle);
+}
+
+.cmdSheet button.cmdMarketPrimaryBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid var(--cmd-gold-border);
+  background: linear-gradient(135deg, var(--cmd-gold), var(--cmd-gold-bright));
+  color: #11151f;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 140ms ease, transform 120ms ease, opacity 140ms ease;
+}
+
+.cmdSheet button.cmdMarketPrimaryBtn:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+
+.cmdSheet button.cmdMarketPrimaryBtn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.cmdMarketPhaseStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.cmdMarketPhaseStatus.is-running {
+  color: var(--cmd-gold-bright);
+}
+
+.cmdMarketPhaseStatus.is-done {
+  color: var(--cmd-mint);
+}
+
+.cmdMarketPhaseStatus.is-cancelled {
+  color: var(--cmd-text-muted);
+}
+
+
+/* ============================================================================
+ * Ordis AI Upgrade: Streaming, Reasoning, Trace, Sessions, Errors & Follow-ups
+ * ============================================================================ */
+
+.cmdTopBar {
+  position: relative;
+}
+
+.cmdPresetChip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.cmdPresetKeyDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--cmd-mint);
+  box-shadow: 0 0 6px var(--cmd-mint);
+  flex: none;
+}
+
+.cmdCapBadge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: var(--cmd-radius-pill);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.cmdCapBadge.is-mint {
+  background: var(--cmd-mint-bg);
+  color: var(--cmd-mint);
+}
+
+.cmdCapBadge.is-warn {
+  background: rgba(244, 63, 94, 0.14);
+  color: var(--cmd-crimson);
+}
+
+.cmdPersonaRow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.cmdTraceToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--cmd-line-subtle);
+  background: var(--cmd-surface-input);
+  color: var(--cmd-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cmdTraceToggle input {
+  accent-color: var(--cmd-gold);
+}
+
+/* Streaming cursor & sticky scroll-to-bottom */
+.cmdStreamMarkdownWrap {
+  position: relative;
+}
+
+.cmdStreamCursor {
+  display: inline-block;
+  width: 6px;
+  height: 14px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  border-radius: 2px;
+  background: var(--cmd-gold);
+  animation: cmdCursorBlink 1s steps(2, start) infinite;
+}
+
+@keyframes cmdCursorBlink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.15; }
+}
+
+.cmdScrollBottomBtn {
+  position: absolute;
+  left: 50%;
+  bottom: 92px;
+  transform: translateX(-50%);
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: var(--cmd-radius-pill);
+  border: 1px solid var(--cmd-gold-border);
+  background: var(--cmd-surface-panel);
+  color: var(--cmd-text);
+  font-size: 11.5px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}
+
+.cmdScrollBottomBtn:hover {
+  border-color: var(--cmd-gold);
+  color: var(--cmd-gold);
+}
+
+/* Reasoning Accordion */
+.cmdReasoningBox {
+  margin-bottom: 8px;
+  border-radius: 8px;
+  border: 1px solid var(--cmd-line-subtle);
+  background: rgba(255, 255, 255, 0.025);
+  overflow: hidden;
+}
+
+.cmdSheet button.cmdReasoningToggle {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--cmd-text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.cmdSheet button.cmdReasoningToggle:hover {
+  color: var(--cmd-text);
+}
+
+.cmdReasoningBody {
+  padding: 6px 10px 9px;
+  border-top: 1px solid var(--cmd-line-subtle);
+  color: var(--cmd-text-muted);
+  font-size: 11.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+/* Tool Summary & Developer Trace Panel */
+.cmdToolSummaryPanel {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cmdTraceMs {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--cmd-text-muted);
+}
+
+.cmdTraceBox {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px dashed var(--cmd-line-strong);
+  background: rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cmdTraceMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--cmd-gold);
+  font-family: var(--cmd-font-mono);
+}
+
+.cmdTraceSteps {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cmdTraceStep {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 4px;
+  border-top: 1px solid var(--cmd-line-subtle);
+}
+
+.cmdTraceStepHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--cmd-text-secondary);
+}
+
+.cmdTraceArgs {
+  display: block;
+  font-family: var(--cmd-font-mono);
+  font-size: 10.5px;
+  color: var(--cmd-text-muted);
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.cmdTraceErr {
+  font-size: 11px;
+  color: var(--cmd-crimson);
+}
+
+/* Turn actions & User edit button */
+.cmdTurnMetaActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cmdUserPromptCard {
+  position: relative;
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.cmdSheet button.cmdUserEditBtn {
+  opacity: 0;
+  flex: none;
+  padding: 3px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--cmd-text-muted);
+  cursor: pointer;
+  transition: opacity 120ms ease, color 120ms ease;
+}
+
+.cmdUserTurn:hover button.cmdUserEditBtn,
+.cmdUserTurn:focus-within button.cmdUserEditBtn {
+  opacity: 1;
+}
+
+.cmdSheet button.cmdUserEditBtn:hover {
+  color: var(--cmd-gold);
+}
+
+/* Structured Diagnostic Error Card */
+.cmdErrorCard {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(244, 63, 94, 0.36);
+  background: rgba(244, 63, 94, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.cmdErrorCardHead {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--cmd-text);
+}
+
+.cmdErrorCardDesc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--cmd-text-secondary);
+}
+
+.cmdErrorCardActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Follow-up Chips */
+.cmdFollowUpRow {
+  margin-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cmdSheet button.cmdFollowUpChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--cmd-radius-pill);
+  border: 1px solid var(--cmd-line-strong);
+  background: var(--cmd-surface-card);
+  color: var(--cmd-text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 120ms ease, color 120ms ease, background-color 120ms ease;
+}
+
+.cmdSheet button.cmdFollowUpChip:hover {
+  border-color: var(--cmd-gold-border);
+  background: var(--cmd-gold-bg);
+  color: var(--cmd-text);
+}
+
+/* Session History Popover */
+.cmdSessionPopover {
+  position: absolute;
+  top: 50px;
+  right: 12px;
+  z-index: 40;
+  width: 310px;
+  max-height: 410px;
+  border-radius: 12px;
+  border: 1px solid var(--cmd-line-strong);
+  background: var(--cmd-surface-panel);
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.62);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.cmdSessionPopHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 11px;
+  border-bottom: 1px solid var(--cmd-line-subtle);
+}
+
+.cmdSessionPopTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--cmd-text);
+}
+
+.cmdSessionSearch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--cmd-line-subtle);
+  color: var(--cmd-text-muted);
+}
+
+.cmdSessionSearch input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--cmd-text);
+  font-size: 12px;
+  outline: none;
+}
+
+.cmdSessionList {
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.cmdSessionEmpty {
+  padding: 18px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--cmd-text-muted);
+}
+
+.cmdSessionItem {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 7px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+}
+
+.cmdSessionItem:hover {
+  background: var(--cmd-surface-hover);
+}
+
+.cmdSessionItem.is-active {
+  background: var(--cmd-gold-bg);
+  border-color: var(--cmd-gold-border);
+}
+
+.cmdSheet button.cmdSessionSelectBtn {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cmdSessionTitleRow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.cmdSessionName {
+  font-size: 12px;
+  color: var(--cmd-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cmdSessionMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--cmd-text-muted);
+}
+
+.cmdSessionRowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.cmdSessionEditRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+}
+
+.cmdSessionEditInput {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--cmd-gold-border);
+  background: var(--cmd-surface-input);
+  color: var(--cmd-text);
+  font-size: 12px;
+}
+
+
+/* ==========================================================================
+   Ordis Composer Image Paste & Collapsible Web Search Settings
+   ========================================================================== */
+.ordisHiddenFileInput {
+  display: none;
+}
+
+.ordisComposerImages {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 2px;
+  flex-wrap: wrap;
+}
+
+.ordisComposerImgChip {
+  position: relative;
+  width: 56px;
+  height: 40px;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1px solid var(--cmd-line-strong);
+  background: var(--cmd-surface-input);
+}
+
+.ordisComposerImgThumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.ordisComposerImgRemove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(12, 16, 24, 0.85);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.ordisAttachImgBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--cmd-line-subtle);
+  background: transparent;
+  color: var(--cmd-text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    border-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease,
+    background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.ordisAttachImgBtn:hover:not(:disabled) {
+  border-color: var(--cmd-gold);
+  color: var(--cmd-text);
+  background: color-mix(in srgb, var(--cmd-gold) 12%, transparent);
+}
+
+.ordisAttachImgBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cmdWebSearchDetails {
+  border: 1px solid var(--cmd-line-subtle);
+  border-radius: 10px;
+  padding: 9px 11px;
+  background: var(--cmd-surface-input);
+}
+
+.cmdWebSearchDetails > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.cmdWebSearchDetails > summary::-webkit-details-marker {
+  display: none;
+}
+
+.cmdWebSearchChevron {
+  margin-left: auto;
+  color: var(--cmd-text-secondary);
+  transition: transform var(--motion-t1-base, 150ms) var(--ease-out-expo, ease);
+}
+
+.cmdWebSearchDetails[open] .cmdWebSearchChevron {
+  transform: rotate(180deg);
+}
+
+.cmdWebSearchBody {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }

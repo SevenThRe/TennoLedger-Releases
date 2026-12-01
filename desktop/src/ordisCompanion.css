@@ -1,0 +1,1303 @@
+/* TennoLedger Interactive Cephalon Ordis Companion & Articulated Procedural Rig
+ * Strictly GPU-composited animations (transform & opacity only).
+ * Tier 2 idle loops pause completely when Reduce Motion is enabled.
+ */
+
+/* ============================================================================
+ * 1. Articulated Ordis SVG Rig (shared by Floating Pet & Command Center Header)
+ * ============================================================================ */
+
+.ordisAvatarSvg {
+  display: block;
+  overflow: visible;
+  user-select: none;
+  pointer-events: none;
+}
+
+/* Shield Ordis vector rig from custom theme global svg color overrides */
+html[data-custom-theme='true'] .ordisAvatarSvg,
+html[data-custom-theme='true'] .ordisPetRoot svg,
+html[data-custom-theme='true'] .ordisMenu svg,
+html[data-custom-theme='true'] .ordisBubble svg {
+  color: inherit;
+}
+
+.ordisAvatarSvg .ordisLayerOrbit {
+  transform-box: view-box;
+  transform-origin: 48px 48px;
+}
+
+.ordisAvatarSvg .ordisShellTiltGroup {
+  transform-box: view-box;
+  transform-origin: 48px 48px;
+  transition: transform 170ms var(--ease-out-quart, cubic-bezier(0.25, 1, 0.5, 1));
+}
+
+.ordisAvatarSvg .ordisEyeLookGroup {
+  transition: transform 110ms var(--ease-out-quart, cubic-bezier(0.25, 1, 0.5, 1));
+}
+
+.ordisAvatarSvg .ordisEyeBlinkGroup {
+  transform-box: view-box;
+  transform-origin: 48px 48px;
+  transition: transform 85ms ease-out;
+}
+
+.ordisAvatarSvg .ordisFacet {
+  transform-box: view-box;
+  transform-origin: 48px 48px;
+  transition: transform 200ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.ordisAvatarSvg .ordisLayerThrusters {
+  transform-box: view-box;
+  transform-origin: 48px 76px;
+}
+
+.ordisAvatarSvg .ordisThinkingReticleOuter,
+.ordisAvatarSvg .ordisThinkingReticleInner {
+  transform-box: view-box;
+  transform-origin: 48px 48px;
+}
+
+/* Expressive Tier 2 animations (disabled when .is-reduced or data-motion-tier=reduced) */
+@keyframes ordisOrbitSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes ordisOrbitSpinReverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes ordisThrusterShimmer {
+  0%,
+  100% {
+    opacity: 0.58;
+    transform: scaleY(0.92);
+  }
+  50% {
+    opacity: 0.96;
+    transform: scaleY(1.09);
+  }
+}
+
+@keyframes ordisHaloBreath {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(0.97);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+}
+
+@keyframes ordisFacetBreathTop {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -1.25px, 0);
+  }
+}
+
+@keyframes ordisFacetBreathLeft {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(-1.35px, 0, 0);
+  }
+}
+
+@keyframes ordisFacetBreathRight {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(1.35px, 0, 0);
+  }
+}
+
+@keyframes ordisFacetBreathBottom {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, 1.25px, 0);
+  }
+}
+
+@keyframes ordisGlitchFacetTop {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  25% {
+    transform: translate3d(-2.5px, -2.5px, 0);
+  }
+  50% {
+    transform: translate3d(2.5px, -1px, 0);
+  }
+  75% {
+    transform: translate3d(-1.5px, -2px, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ordisGlitchFacetLeft {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  30% {
+    transform: translate3d(-3.2px, 1.4px, 0);
+  }
+  65% {
+    transform: translate3d(1.2px, -1.6px, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ordisGlitchFacetRight {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  30% {
+    transform: translate3d(3.2px, -1.4px, 0);
+  }
+  65% {
+    transform: translate3d(-1.2px, 1.6px, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ordisGlitchCyanGhost {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: translate3d(-3px, -1px, 0);
+  }
+  45% {
+    opacity: 0.35;
+    transform: translate3d(-5px, 1.5px, 0);
+  }
+  75% {
+    opacity: 0.85;
+    transform: translate3d(-2px, -2px, 0);
+  }
+}
+
+@keyframes ordisGlitchCrimsonGhost {
+  0%,
+  100% {
+    opacity: 0.82;
+    transform: translate3d(3px, 1px, 0);
+  }
+  45% {
+    opacity: 0.45;
+    transform: translate3d(5px, -1.5px, 0);
+  }
+  75% {
+    opacity: 0.92;
+    transform: translate3d(2px, 2px, 0);
+  }
+}
+
+.ordisAvatarSvg.is-expressive .ordisLayerOrbit {
+  animation: ordisOrbitSpin 22s linear infinite;
+}
+
+.ordisAvatarSvg.is-expressive.is-thinking .ordisLayerOrbit {
+  animation: ordisOrbitSpin 3.4s linear infinite;
+}
+
+.ordisAvatarSvg.is-expressive.is-ready .ordisLayerOrbit {
+  animation: ordisOrbitSpin 12s linear infinite;
+}
+
+.ordisAvatarSvg.is-expressive.is-docked .ordisLayerOrbit {
+  animation-duration: 36s;
+  opacity: 0.65;
+}
+
+.ordisAvatarSvg.is-expressive .ordisLayerHalo {
+  transform-box: view-box;
+  transform-origin: 48px 48px;
+  animation: ordisHaloBreath 4.2s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+.ordisAvatarSvg.is-expressive .ordisLayerThrusters {
+  animation: ordisThrusterShimmer 2.1s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+.ordisAvatarSvg.is-expressive.is-idle .ordisFacetTop,
+.ordisAvatarSvg.is-expressive.is-happy .ordisFacetTop {
+  animation: ordisFacetBreathTop 3.6s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+.ordisAvatarSvg.is-expressive.is-idle .ordisFacetLeft,
+.ordisAvatarSvg.is-expressive.is-happy .ordisFacetLeft {
+  animation: ordisFacetBreathLeft 3.6s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+.ordisAvatarSvg.is-expressive.is-idle .ordisFacetRight,
+.ordisAvatarSvg.is-expressive.is-happy .ordisFacetRight {
+  animation: ordisFacetBreathRight 3.6s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+.ordisAvatarSvg.is-expressive.is-idle .ordisFacetBottom,
+.ordisAvatarSvg.is-expressive.is-happy .ordisFacetBottom {
+  animation: ordisFacetBreathBottom 3.6s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+/* Curious / Ready: facets flare crisply open */
+.ordisAvatarSvg.is-expressive.is-curious .ordisFacetTop,
+.ordisAvatarSvg.is-expressive.is-ready .ordisFacetTop {
+  transform: translate3d(0, -2.4px, 0);
+}
+.ordisAvatarSvg.is-expressive.is-curious .ordisFacetLeft,
+.ordisAvatarSvg.is-expressive.is-ready .ordisFacetLeft {
+  transform: translate3d(-2.4px, 0, 0);
+}
+.ordisAvatarSvg.is-expressive.is-curious .ordisFacetRight,
+.ordisAvatarSvg.is-expressive.is-ready .ordisFacetRight {
+  transform: translate3d(2.4px, 0, 0);
+}
+.ordisAvatarSvg.is-expressive.is-curious .ordisFacetBottom,
+.ordisAvatarSvg.is-expressive.is-ready .ordisFacetBottom {
+  transform: translate3d(0, 2.2px, 0);
+}
+
+/* Thinking: dual counter-rotating scanning reticles */
+.ordisAvatarSvg.is-expressive.is-thinking .ordisThinkingReticleOuter {
+  animation: ordisOrbitSpin 2.2s linear infinite;
+}
+.ordisAvatarSvg.is-expressive.is-thinking .ordisThinkingReticleInner {
+  animation: ordisOrbitSpinReverse 1.5s linear infinite;
+}
+
+/* Glitch: crisp split jitter + chromatic ghosts */
+.ordisAvatarSvg.is-expressive.is-glitch .ordisFacetTop {
+  animation: ordisGlitchFacetTop 220ms steps(2, end) infinite;
+}
+.ordisAvatarSvg.is-expressive.is-glitch .ordisFacetLeft {
+  animation: ordisGlitchFacetLeft 220ms steps(2, end) infinite;
+}
+.ordisAvatarSvg.is-expressive.is-glitch .ordisFacetRight {
+  animation: ordisGlitchFacetRight 220ms steps(2, end) infinite;
+}
+.ordisAvatarSvg.is-expressive.is-glitch .ordisGlitchCyan {
+  animation: ordisGlitchCyanGhost 160ms steps(2, end) infinite;
+}
+.ordisAvatarSvg.is-expressive.is-glitch .ordisGlitchCrimson {
+  animation: ordisGlitchCrimsonGhost 160ms steps(2, end) infinite;
+}
+
+/* Strict Reduce Motion stop for every Tier 2 idle/glitch/orbit loop */
+.ordisAvatarSvg.is-reduced *,
+:root[data-motion-tier='reduced'] .ordisAvatarSvg *,
+:root[data-reduced-motion='true'] .ordisAvatarSvg * {
+  animation: none !important;
+}
+
+.ordisAvatarSvg.is-reduced .ordisShellTiltGroup,
+.ordisAvatarSvg.is-reduced .ordisEyeLookGroup,
+.ordisAvatarSvg.is-reduced .ordisEyeBlinkGroup,
+.ordisAvatarSvg.is-reduced .ordisFacet {
+  transition: none;
+}
+
+/* ============================================================================
+ * 2. Floating Desktop-Pet Companion Portal Root
+ * ============================================================================ */
+
+.ordisPetRoot {
+  --ordis-glass-bg: color-mix(in srgb, var(--color-bg-1, #0e1522) 90%, #050811);
+  --ordis-glass-elev: color-mix(in srgb, var(--color-bg-2, #172034) 94%, #080d18);
+  --ordis-glass-hover: color-mix(in srgb, var(--color-card-hover, #24314a) 94%, transparent);
+  --ordis-line: var(--ui-line, rgba(255, 255, 255, 0.12));
+  --ordis-line-strong: var(--ui-line-strong, rgba(255, 255, 255, 0.24));
+  --ordis-text: var(--color-text, #eef2f9);
+  --ordis-text-muted: var(--color-navigation-hover, #a8b5cb);
+  --ordis-gold: #e6c27a;
+  --ordis-mint: #6ee7b7;
+  --ordis-cyan: #5eead4;
+  --ordis-crimson: #ff6b81;
+
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 590;
+  width: 68px;
+  height: 68px;
+  pointer-events: none;
+  user-select: none;
+  will-change: transform;
+  font-family: Inter, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+}
+
+.ordisPetRoot * {
+  box-sizing: border-box;
+}
+
+.ordisPetRoot.is-dragging {
+  z-index: 640;
+}
+
+.ordisPetRoot.is-drawer-open {
+  opacity: 0.48;
+  transition: opacity var(--motion-t1-base, 140ms) ease;
+}
+
+.ordisPetRoot.is-drawer-open:hover {
+  opacity: 0.96;
+}
+
+/* Inner dock peek wrapper: smoothly half-tucks when docked to left/right edge */
+.ordisDockSlide {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transition: transform 220ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
+}
+
+.ordisPetRoot.is-docked-left:not(.is-hovered):not(.is-dragging):not(.is-menu-open):not(.has-bubble):not(.has-reaction)
+  .ordisDockSlide {
+  transform: translate3d(-22px, 0, 0);
+}
+
+.ordisPetRoot.is-docked-right:not(.is-hovered):not(.is-dragging):not(.is-menu-open):not(.has-bubble):not(.has-reaction)
+  .ordisDockSlide {
+  transform: translate3d(22px, 0, 0);
+}
+
+:root[data-motion-tier='reduced'] .ordisDockSlide,
+:root[data-reduced-motion='true'] .ordisDockSlide {
+  transition: transform var(--motion-t1-fast, 80ms) ease;
+}
+
+/* Harmonic floating levitation (Tier 2 — separate wrapper so drag translate3d never collides) */
+@keyframes ordisFloatBob {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -4.5px, 0);
+  }
+}
+
+.ordisFloatBody {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  animation: ordisFloatBob 3.8s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+.ordisPetRoot.is-dragging .ordisFloatBody,
+.ordisPetRoot.is-reduced .ordisFloatBody,
+.ordisPetRoot.is-docked-left:not(.is-hovered) .ordisFloatBody,
+.ordisPetRoot.is-docked-right:not(.is-hovered) .ordisFloatBody,
+:root[data-motion-tier='reduced'] .ordisFloatBody,
+:root[data-reduced-motion='true'] .ordisFloatBody {
+  animation: none;
+}
+
+/* Interactive Trigger Button (shielded from global style.css button rules) */
+.ordisPetRoot button.ordisTriggerBtn {
+  pointer-events: auto;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 68px;
+  height: 68px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(13, 24, 39, 0.56) 0%,
+    rgba(10, 17, 29, 0.24) 62%,
+    transparent 74%
+  );
+  color: var(--ordis-text);
+  cursor: grab;
+  touch-action: none;
+  box-shadow: none;
+  transition:
+    transform var(--motion-t1-fast, 110ms) var(--ease-out-expo, ease-out),
+    border-color var(--motion-t1-fast, 110ms) ease,
+    background-color var(--motion-t1-fast, 110ms) ease,
+    opacity var(--motion-t1-fast, 110ms) ease;
+}
+
+html[data-custom-theme='true'] .ordisPetRoot button.ordisTriggerBtn {
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(13, 24, 39, 0.56) 0%,
+    rgba(10, 17, 29, 0.24) 62%,
+    transparent 74%
+  );
+  border-color: transparent;
+  color: var(--ordis-text);
+}
+
+.ordisPetRoot button.ordisTriggerBtn:hover {
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(18, 34, 54, 0.72) 0%,
+    rgba(12, 22, 37, 0.34) 64%,
+    transparent 78%
+  );
+  border-color: rgba(94, 234, 212, 0.26);
+}
+
+.ordisPetRoot:not(.is-reduced) button.ordisTriggerBtn:hover {
+  transform: scale(1.045);
+}
+
+.ordisPetRoot:not(.is-reduced) button.ordisTriggerBtn:active {
+  transform: scale(0.95);
+}
+
+.ordisPetRoot.is-dragging button.ordisTriggerBtn {
+  cursor: grabbing;
+  transform: scale(1.06);
+}
+
+.ordisPetRoot button.ordisTriggerBtn:focus-visible {
+  outline: 2px solid var(--ordis-cyan);
+  outline-offset: 2px;
+}
+
+/* Ready-Now Pulsing Count Badge */
+@keyframes ordisBadgePulse {
+  0%,
+  100% {
+    opacity: 0.78;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.2;
+    transform: scale(1.45);
+  }
+}
+
+.ordisReadyBadge {
+  pointer-events: none;
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #10b981, #e6c27a);
+  color: #061816;
+  border: 1.5px solid #09131f;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+}
+
+.ordisReadyBadge::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  border: 1.5px solid #6ee7b7;
+  animation: ordisBadgePulse 2.2s ease-out infinite;
+  pointer-events: none;
+}
+
+.ordisPetRoot.is-reduced .ordisReadyBadge::after,
+:root[data-motion-tier='reduced'] .ordisReadyBadge::after,
+:root[data-reduced-motion='true'] .ordisReadyBadge::after {
+  animation: none;
+  display: none;
+}
+
+/* ============================================================================
+ * 3. Hover Status Chip & Quick Mini-Actions Pill
+ * ============================================================================ */
+
+.ordisHoverDock {
+  pointer-events: auto;
+  position: absolute;
+  top: 50%;
+  transform: translate3d(0, -50%, 0);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px 5px 11px;
+  border-radius: 999px;
+  background: var(--ordis-glass-bg);
+  border: 1px solid var(--ordis-line-strong);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.46), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(14px) saturate(135%);
+  white-space: nowrap;
+  z-index: 4;
+}
+
+.ordisHoverDock.is-left {
+  right: calc(100% + 8px);
+}
+
+.ordisHoverDock.is-right {
+  left: calc(100% + 8px);
+}
+
+.ordisHoverStatusText {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ordis-text);
+  letter-spacing: 0.01em;
+}
+
+.ordisStatusDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--ordis-cyan);
+}
+
+.ordisStatusDot.is-ready {
+  background: var(--ordis-mint);
+}
+
+.ordisStatusDot.is-thinking {
+  background: #60a5fa;
+}
+
+.ordisStatusDot.is-glitch {
+  background: var(--ordis-crimson);
+}
+
+.ordisQuickBtns {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding-left: 6px;
+  border-left: 1px solid var(--ordis-line);
+}
+
+.ordisPetRoot button.ordisMiniBtn {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ordis-text-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease;
+}
+
+html[data-custom-theme='true'] .ordisPetRoot button.ordisMiniBtn {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ordis-text-muted);
+}
+
+.ordisPetRoot button.ordisMiniBtn:hover {
+  background: var(--ordis-glass-hover);
+  border-color: var(--ordis-line-strong);
+  color: var(--ordis-text);
+}
+
+.ordisPetRoot button.ordisMiniBtn.is-active {
+  background: rgba(110, 231, 183, 0.14);
+  border-color: rgba(110, 231, 183, 0.42);
+  color: var(--ordis-mint);
+}
+
+/* ============================================================================
+ * 4. Holographic Comms Speech Bubble
+ * ============================================================================ */
+
+.ordisBubble {
+  pointer-events: auto;
+  position: absolute;
+  bottom: calc(100% + 10px);
+  width: max-content;
+  max-width: 276px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--ordis-glass-elev) 96%, #0b1829),
+    color-mix(in srgb, var(--ordis-glass-bg) 96%, #060c16)
+  );
+  border: 1px solid rgba(94, 234, 212, 0.32);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(16px) saturate(140%);
+  color: var(--ordis-text);
+  font-size: 12.5px;
+  line-height: 1.48;
+  z-index: 6;
+}
+
+.ordisBubble.is-align-right {
+  right: 0;
+}
+
+.ordisBubble.is-align-left {
+  left: 0;
+}
+
+.ordisBubble.is-below {
+  bottom: auto;
+  top: calc(100% + 10px);
+}
+
+.ordisBubble.is-ready {
+  border-color: rgba(110, 231, 183, 0.46);
+  cursor: pointer;
+}
+
+.ordisBubble.is-glitch {
+  border-color: rgba(255, 77, 109, 0.5);
+}
+
+.ordisBubbleHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.ordisBubbleTag {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ordis-cyan);
+}
+
+.ordisBubble.is-ready .ordisBubbleTag {
+  color: var(--ordis-mint);
+}
+
+.ordisBubble.is-glitch .ordisBubbleTag {
+  color: var(--ordis-crimson);
+}
+
+.ordisPetRoot button.ordisBubbleClose {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ordis-text-muted);
+  cursor: pointer;
+}
+
+html[data-custom-theme='true'] .ordisPetRoot button.ordisBubbleClose {
+  background: transparent;
+  border: 0;
+  color: var(--ordis-text-muted);
+}
+
+.ordisPetRoot button.ordisBubbleClose:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--ordis-text);
+}
+
+.ordisBubbleBody {
+  margin: 0;
+  color: var(--ordis-text);
+  word-break: break-word;
+}
+
+.ordisGlitchInline {
+  display: inline-block;
+  margin: 0 3px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(255, 77, 109, 0.18);
+  border: 1px solid rgba(255, 77, 109, 0.42);
+  color: #fda4af;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-shadow: -1px 0 rgba(34, 211, 238, 0.6), 1px 0 rgba(255, 77, 109, 0.6);
+}
+
+.ordisBubbleActionHint {
+  margin-top: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ordis-gold);
+}
+
+/* ============================================================================
+ * 5. Right-Click Orokin Glass Context Menu
+ * ============================================================================ */
+
+.ordisMenu {
+  position: fixed;
+  z-index: 660;
+  min-width: 224px;
+  padding: 6px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--color-bg-1, #0f1625) 95%, #050811);
+  border: 1px solid var(--ui-line-strong, rgba(255, 255, 255, 0.2));
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(18px) saturate(140%);
+  color: var(--color-text, #eef2f9);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: Inter, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+}
+
+.ordisMenu * {
+  box-sizing: border-box;
+}
+
+.ordisMenuHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px 7px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #e6c27a;
+}
+
+.ordisMenu button.ordisMenuItem {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-height: 32px;
+  margin: 0;
+  padding: 6px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-text, #eef2f9);
+  font-size: 12.5px;
+  font-weight: 450;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease;
+}
+
+html[data-custom-theme='true'] .ordisMenu button.ordisMenuItem {
+  background: transparent;
+  border-color: transparent;
+  color: var(--color-text, #eef2f9);
+}
+
+.ordisMenu button.ordisMenuItem:hover {
+  background: color-mix(in srgb, var(--color-card-hover, #25334d) 92%, transparent);
+  border-color: var(--ui-line, rgba(255, 255, 255, 0.12));
+}
+
+.ordisMenu button.ordisMenuItem:focus-visible {
+  outline: 2px solid #5eead4;
+  outline-offset: -2px;
+}
+
+.ordisMenu button.ordisMenuItem.is-muted {
+  color: var(--color-navigation-hover, #a8b5cb);
+}
+
+.ordisMenuShortcut {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--color-navigation, #7e899f);
+  font-family: 'JetBrains Mono', Consolas, ui-monospace, monospace;
+}
+
+.ordisMenuDivider {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--ui-line, rgba(255, 255, 255, 0.1));
+}
+
+/* ============================================================================
+ * 6. Real-Time Economy Reactions: Warframe Artwork Sprites & Orokin Holo Rings
+ * Strictly GPU-composited (transform & opacity only); disabled in Reduce Motion.
+ * ============================================================================ */
+
+@keyframes ordisCoreReactPulse {
+  0% {
+    transform: scale(1);
+  }
+  38% {
+    transform: scale(1.07);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.ordisAvatarSvg.is-expressive.is-reacting .ordisLayerCore {
+  transform-box: view-box;
+  transform-origin: 48px 48px;
+  animation: ordisCoreReactPulse 520ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1)) 1;
+}
+
+.ordisAvatarSvg.is-expressive.is-reacting .ordisLayerOrbit {
+  animation-duration: 5.5s;
+}
+
+.ordisResourceImg {
+  display: block;
+  object-fit: contain;
+  flex: none;
+  user-select: none;
+  pointer-events: none;
+}
+
+.ordisResourceImg.is-kuva_spend {
+  filter: drop-shadow(0 0 3px rgba(225, 29, 72, 0.45));
+}
+
+.ordisResourceImg.is-aya_exchange {
+  filter: drop-shadow(0 0 3px rgba(56, 189, 248, 0.45));
+}
+
+.ordisReactionFxLayer {
+  pointer-events: none;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 0;
+  height: 0;
+  z-index: 3;
+  overflow: visible;
+}
+
+.ordisFxRing {
+  position: absolute;
+  top: -36px;
+  left: -36px;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.ordisFxRing.is-plat-core {
+  border: 1.5px solid rgba(230, 194, 122, 0.92);
+  box-shadow: inset 0 0 12px rgba(94, 234, 212, 0.34);
+}
+
+.ordisFxRing.is-plat-shock-a {
+  border: 1.5px solid rgba(245, 222, 158, 0.88);
+}
+
+.ordisFxRing.is-plat-shock-b {
+  border: 1px dashed rgba(94, 234, 212, 0.72);
+}
+
+.ordisFxRing.is-plat-spend {
+  border: 1.25px dashed rgba(245, 158, 11, 0.65);
+}
+
+.ordisFxRing.is-endo-forge {
+  border: 1.75px dashed rgba(56, 189, 248, 0.9);
+}
+
+.ordisFxRing.is-endo-flash {
+  border: 1.5px solid rgba(186, 230, 253, 0.92);
+}
+
+.ordisFxRing.is-kuva-vortex {
+  border: 2px dashed rgba(225, 29, 72, 0.9);
+}
+
+.ordisFxRing.is-kuva-cyan-flicker {
+  border: 1px solid rgba(34, 211, 238, 0.72);
+}
+
+.ordisFxRing.is-ducat-shimmer {
+  border: 1.5px solid rgba(230, 194, 122, 0.85);
+}
+
+.ordisFxRing.is-aya-transmute-outer {
+  border: 1.5px solid rgba(230, 194, 122, 0.9);
+}
+
+.ordisFxRing.is-aya-transmute-inner {
+  border: 1.5px dashed rgba(167, 139, 250, 0.88);
+}
+
+/* Authentic Warframe item artwork sprites animated purely via transform + opacity */
+.ordisFxSprite {
+  position: absolute;
+  top: 0;
+  left: 0;
+  margin-top: -9px;
+  margin-left: -9px;
+  object-fit: contain;
+  pointer-events: none;
+  user-select: none;
+  will-change: transform, opacity;
+}
+
+.ordisFxSprite.is-plat_gain {
+  filter: drop-shadow(0 0 4px rgba(230, 194, 122, 0.55));
+}
+
+.ordisFxSprite.is-plat_spend {
+  filter: drop-shadow(0 0 3px rgba(245, 158, 11, 0.4));
+}
+
+.ordisFxSprite.is-endo_spend {
+  filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.6));
+}
+
+.ordisFxSprite.is-kuva_spend {
+  filter: drop-shadow(0 0 5px rgba(225, 29, 72, 0.65));
+}
+
+.ordisFxSprite.is-ducat_spend {
+  filter: drop-shadow(0 0 4px rgba(230, 194, 122, 0.58));
+}
+
+.ordisFxSprite.is-aya_exchange {
+  filter: drop-shadow(0 0 5px rgba(56, 189, 248, 0.68));
+}
+
+/* Phase B: Real Warframe Void Relic levitation above Ordis */
+.ordisFxRelicStage {
+  position: absolute;
+  top: -24px;
+  left: -24px;
+  width: 48px;
+  height: 48px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.ordisFxRelicHalo {
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 1.25px solid rgba(230, 194, 122, 0.72);
+  background: radial-gradient(
+    circle,
+    rgba(167, 139, 250, 0.34) 0%,
+    rgba(230, 194, 122, 0.14) 52%,
+    transparent 74%
+  );
+  pointer-events: none;
+}
+
+.ordisFxRelicImg {
+  position: relative;
+  z-index: 1;
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  user-select: none;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 8px rgba(167, 139, 250, 0.55));
+}
+
+.ordisFxRelicGlint {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
+  width: 11px;
+  height: 11px;
+  background: #fef3c7;
+  clip-path: polygon(50% 0%, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0% 50%, 38% 38%);
+  pointer-events: none;
+}
+
+.ordisFxRelicBadge {
+  position: absolute;
+  bottom: -6px;
+  right: -10px;
+  z-index: 3;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(124, 58, 237, 0.94), rgba(217, 169, 78, 0.94));
+  border: 1px solid rgba(254, 243, 199, 0.78);
+  color: #fffdf5;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.52);
+}
+
+/* ============================================================================
+ * 7. Rolling Balance Reaction Capsule (Floating above/below Ordis)
+ * ============================================================================ */
+
+.ordisReactionCapsule {
+  pointer-events: auto;
+  position: absolute;
+  bottom: calc(100% + 14px);
+  width: max-content;
+  min-width: 224px;
+  max-width: 296px;
+  padding: 9px 12px 10px;
+  border-radius: 12px;
+  background: linear-gradient(
+    150deg,
+    color-mix(in srgb, var(--ordis-glass-elev) 96%, #0c1728),
+    color-mix(in srgb, var(--ordis-glass-bg) 97%, #060b14)
+  );
+  border: 1px solid rgba(94, 234, 212, 0.36);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(16px) saturate(140%);
+  color: var(--ordis-text);
+  cursor: pointer;
+  z-index: 7;
+}
+
+.ordisReactionCapsule.is-align-right {
+  right: 0;
+}
+
+.ordisReactionCapsule.is-align-left {
+  left: 0;
+}
+
+.ordisReactionCapsule.is-below {
+  bottom: auto;
+  top: calc(100% + 14px);
+}
+
+.ordisReactionCapsule.is-plat_gain {
+  border-color: rgba(230, 194, 122, 0.52);
+}
+
+.ordisReactionCapsule.is-plat_spend {
+  border-color: rgba(245, 158, 11, 0.44);
+}
+
+.ordisReactionCapsule.is-endo_spend {
+  border-color: rgba(56, 189, 248, 0.48);
+}
+
+.ordisReactionCapsule.is-kuva_spend {
+  border-color: rgba(225, 29, 72, 0.56);
+}
+
+.ordisReactionCapsule.is-ducat_spend {
+  border-color: rgba(230, 194, 122, 0.48);
+}
+
+.ordisReactionCapsule.is-aya_exchange {
+  border-color: rgba(167, 139, 250, 0.54);
+}
+
+.ordisReactionTopRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.ordisReactionTag {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ordis-cyan);
+}
+
+.ordisReactionCapsule.is-plat_gain .ordisReactionTag,
+.ordisReactionCapsule.is-ducat_spend .ordisReactionTag {
+  color: var(--ordis-gold);
+}
+
+.ordisReactionCapsule.is-plat_spend .ordisReactionTag {
+  color: #fbbf24;
+}
+
+.ordisReactionCapsule.is-endo_spend .ordisReactionTag {
+  color: #7dd3fc;
+}
+
+.ordisReactionCapsule.is-kuva_spend .ordisReactionTag {
+  color: #fb7185;
+}
+
+.ordisReactionCapsule.is-aya_exchange .ordisReactionTag {
+  color: #c4b5fd;
+}
+
+.ordisReactionMetricRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  margin-bottom: 7px;
+  border-radius: 8px;
+  background: rgba(6, 11, 20, 0.48);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.ordisReactionIconWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  flex: none;
+}
+
+.ordisReactionBalance {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.01em;
+  color: var(--ordis-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.ordisReactionDeltaPill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 15px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid transparent;
+}
+
+.ordisReactionDeltaPill.is-plat_gain {
+  background: rgba(110, 231, 183, 0.14);
+  border-color: rgba(110, 231, 183, 0.42);
+  color: #6ee7b7;
+}
+
+.ordisReactionDeltaPill.is-plat_spend {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.42);
+  color: #fcd34d;
+}
+
+.ordisReactionDeltaPill.is-endo_spend {
+  background: rgba(56, 189, 248, 0.14);
+  border-color: rgba(56, 189, 248, 0.42);
+  color: #7dd3fc;
+}
+
+.ordisReactionDeltaPill.is-kuva_spend {
+  background: rgba(225, 29, 72, 0.16);
+  border-color: rgba(251, 113, 133, 0.44);
+  color: #fda4af;
+}
+
+.ordisReactionDeltaPill.is-ducat_spend {
+  background: rgba(230, 194, 122, 0.15);
+  border-color: rgba(230, 194, 122, 0.44);
+  color: #f5de9e;
+}
+
+.ordisReactionDeltaPill.is-aya_exchange {
+  background: rgba(167, 139, 250, 0.16);
+  border-color: rgba(196, 181, 253, 0.46);
+  color: #ddd6fe;
+}
+
+.ordisReactionQuip {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--ordis-text);
+  word-break: break-word;
+}
+
+:root[data-motion-tier='reduced'] .ordisReactionFxLayer,
+:root[data-reduced-motion='true'] .ordisReactionFxLayer {
+  display: none;
+}
+
+
+/* Reaction Capsule AI Follow-up CTA */
+.ordisReactionCtaRow {
+  margin-top: 8px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ordisReactionCapsule button.ordisReactionCtaBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(230, 194, 122, 0.45);
+  background: rgba(230, 194, 122, 0.14);
+  color: #f3d796;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.ordisReactionCapsule button.ordisReactionCtaBtn:hover {
+  background: rgba(230, 194, 122, 0.26);
+  border-color: rgba(230, 194, 122, 0.8);
+}

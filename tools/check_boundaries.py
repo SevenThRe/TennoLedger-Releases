@@ -8,9 +8,9 @@ Enforces:
    outside #[cfg(test)] blocks.
 3. No silent lint/type suppression: no @ts-ignore, @ts-nocheck, #[allow(clippy::all)],
    or bare # noqa without explicit rule codes.
-4. No raw credential leakage in serialized diagnostics: helper_inventory.rs,
-   market_presence.rs, account_scope.rs structs deriving Serialize must not expose
-   nonce, token, password, or secret fields.
+4. No raw credential leakage in serialized diagnostics: structs deriving Serialize
+   across desktop/src-tauri/src/*.rs must not expose nonce, token, password, or
+   secret fields (outside the explicit DPAPI-only allowlist or #[serde(skip)]).
 5. Skill hygiene: every .agents/skills/*/SKILL.md must have valid YAML frontmatter
    (name: and description:) and stay under 24,000 bytes.
 """
@@ -59,7 +59,9 @@ def check_pure_model_boundaries(root: pathlib.Path) -> List[Violation]:
     if not src_dir.is_dir():
         return violations
 
-    for p in src_dir.glob("*.ts"):
+    for p in src_dir.rglob("*.ts"):
+        if "node_modules" in p.parts or "dist" in p.parts:
+            continue
         if not RE_MODEL_FILE.match(p.name):
             continue
         try:
@@ -159,11 +161,12 @@ def check_rust_no_proxy(root: pathlib.Path) -> List[Violation]:
 def check_lint_suppressions(root: pathlib.Path) -> List[Violation]:
     violations: List[Violation] = []
 
-    # 1. Desktop frontend files (desktop/src)
-    desktop_src = root / "desktop" / "src"
-    if desktop_src.is_dir():
+    # 1. Desktop frontend files (desktop/src and desktop/tests)
+    for ts_dir in (root / "desktop" / "src", root / "desktop" / "tests"):
+        if not ts_dir.is_dir():
+            continue
         for ext in ("*.ts", "*.tsx"):
-            for p in desktop_src.rglob(ext):
+            for p in ts_dir.rglob(ext):
                 if "node_modules" in p.parts or "dist" in p.parts:
                     continue
                 try:
@@ -240,16 +243,20 @@ def check_lint_suppressions(root: pathlib.Path) -> List[Violation]:
     return violations
 
 
+ALLOWED_CREDENTIAL_SERIALIZE_FIELDS = {
+    # Persisted strictly inside DPAPI-encrypted ciphertext (wm-session.dpapi), never returned via IPC or logs.
+    ("market_credentials.rs", "SavedSession", "token"),
+}
+
+
 def check_credential_leakage(root: pathlib.Path) -> List[Violation]:
     violations: List[Violation] = []
-    target_files = [
-        root / "desktop" / "src-tauri" / "src" / "helper_inventory.rs",
-        root / "desktop" / "src-tauri" / "src" / "market_presence.rs",
-        root / "desktop" / "src-tauri" / "src" / "account_scope.rs",
-    ]
+    rust_dir = root / "desktop" / "src-tauri" / "src"
+    if not rust_dir.is_dir():
+        return violations
 
-    for p in target_files:
-        if not p.is_file():
+    for p in sorted(rust_dir.rglob("*.rs")):
+        if "target" in p.parts:
             continue
         try:
             content = p.read_text(encoding="utf-8")
@@ -260,47 +267,103 @@ def check_credential_leakage(root: pathlib.Path) -> List[Violation]:
         in_serialize_derive = False
         in_struct = False
         struct_name = ""
+        struct_brace_depth = 0
+        skip_next_field = False
 
         for idx, line in enumerate(lines, 1):
             trimmed = line.strip()
-
-            if "#[derive(" in trimmed and "Serialize" in trimmed:
-                in_serialize_derive = True
+            if not trimmed or trimmed.startswith("//"):
                 continue
 
-            if in_serialize_derive:
-                if trimmed.startswith("#"):
+            if not in_struct and "#[derive(" in trimmed and "Serialize" in trimmed:
+                in_serialize_derive = True
+                # Handle single-line `#[derive(Serialize)] struct Foo { ... }` on the same line.
+                after_derive = trimmed[trimmed.find("]") + 1 :].strip() if "]" in trimmed else ""
+                if not after_derive:
                     continue
+                trimmed = after_derive
+
+            if in_serialize_derive and not in_struct:
+                if trimmed.startswith("#["):
+                    # Handle attribute + struct on the same line, e.g. `#[serde(rename_all = "...")] struct Foo {`
+                    close_bracket = trimmed.rfind("]")
+                    after_attr = trimmed[close_bracket + 1 :].strip() if close_bracket != -1 else ""
+                    if not after_attr:
+                        continue
+                    trimmed = after_attr
                 m_struct = re.search(r"\bstruct\s+([A-Za-z0-9_]+)", trimmed)
                 if m_struct:
                     struct_name = m_struct.group(1)
-                    in_struct = True
                     in_serialize_derive = False
-                elif trimmed.startswith("enum ") or trimmed.startswith("pub enum "):
+                    if "{" in trimmed:
+                        in_struct = True
+                        struct_brace_depth = 0
+                        skip_next_field = False
+                    elif ";" in trimmed:
+                        # Tuple/unit struct: no named fields.
+                        struct_name = ""
+                        continue
+                    else:
+                        in_struct = True
+                        struct_brace_depth = 0
+                        skip_next_field = False
+                elif re.search(r"\b(?:enum|fn|mod|impl|trait|type|const|static)\b", trimmed):
                     in_serialize_derive = False
                     continue
 
             if in_struct:
-                tokens = re.split(r"[,;]", trimmed)
-                for token in tokens:
-                    field_match = re.search(r"(?:pub\s+)?([A-Za-z0-9_]+)\s*:", token)
-                    if field_match:
-                        field_name = field_match.group(1).lower()
-                        for cred_token in FORBIDDEN_CREDENTIAL_FIELDS:
-                            if cred_token in field_name:
-                                violations.append(
-                                    Violation(
-                                        file_path=str(p.as_posix()),
-                                        line_number=idx,
-                                        rule_id="ARCH004_NO_RAW_CREDENTIAL_SERIALIZATION",
-                                        message=f"Struct '{struct_name}' deriving Serialize exposes credential field '{field_match.group(1)}'",
-                                        fix=f"Remove raw credential field '{field_match.group(1)}' from serialized view/diagnostic struct '{struct_name}', or annotate it with #[serde(skip)].",
-                                    )
-                                )
+                body_part = trimmed
+                if struct_brace_depth == 0:
+                    brace_pos = trimmed.find("{")
+                    if brace_pos != -1:
+                        body_part = trimmed[brace_pos + 1 :]
+                        struct_brace_depth += trimmed.count("{") - trimmed.count("}")
+                    else:
+                        continue
+                else:
+                    struct_brace_depth += trimmed.count("{") - trimmed.count("}")
 
-                if "}" in trimmed:
+                if "#[serde(skip" in body_part:
+                    skip_next_field = True
+                    # If field is on the same line after `#[serde(skip...)]`, strip it from inspection.
+                    body_part = re.sub(r"#\[serde\(skip[^\]]*\)\]\s*(?:pub(?:\([^)]*\))?\s+)?[A-Za-z0-9_]+\s*:[^,}]+", "", body_part)
+                    if not re.search(r"(?:pub(?:\([^)]*\))?\s+)?[A-Za-z0-9_]+\s*:", body_part):
+                        if struct_brace_depth <= 0:
+                            in_struct = False
+                            struct_name = ""
+                            skip_next_field = False
+                        continue
+
+                if skip_next_field and body_part.startswith("#["):
+                    continue
+
+                if not skip_next_field:
+                    for token in re.split(r"[,;]", body_part.replace("}", "")):
+                        field_match = re.search(r"(?:pub(?:\([^)]*\))?\s+)?([A-Za-z0-9_]+)\s*:", token)
+                        if field_match:
+                            raw_field = field_match.group(1)
+                            field_name = raw_field.lower()
+                            if (p.name, struct_name, raw_field) in ALLOWED_CREDENTIAL_SERIALIZE_FIELDS:
+                                continue
+                            for cred_token in FORBIDDEN_CREDENTIAL_FIELDS:
+                                if cred_token in field_name:
+                                    violations.append(
+                                        Violation(
+                                            file_path=str(p.as_posix()),
+                                            line_number=idx,
+                                            rule_id="ARCH004_NO_RAW_CREDENTIAL_SERIALIZATION",
+                                            message=f"Struct '{struct_name}' deriving Serialize exposes credential field '{raw_field}'",
+                                            fix=f"Remove raw credential field '{raw_field}' from serialized view/diagnostic struct '{struct_name}', or annotate it with #[serde(skip)].",
+                                        )
+                                    )
+                else:
+                    if re.search(r"(?:pub(?:\([^)]*\))?\s+)?([A-Za-z0-9_]+)\s*:", body_part):
+                        skip_next_field = False
+
+                if struct_brace_depth <= 0:
                     in_struct = False
                     struct_name = ""
+                    skip_next_field = False
 
     return violations
 

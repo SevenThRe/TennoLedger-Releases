@@ -5,7 +5,7 @@ import {listen} from '@tauri-apps/api/event';
 import {getCurrentWindow,LogicalSize} from '@tauri-apps/api/window';
 import {DrawingPinIcon,Cross2Icon,ChevronDownIcon,DragHandleDots2Icon,OpenInNewWindowIcon} from '@radix-ui/react-icons';
 import {native} from './api';
-import {durationLabel,missionSeconds,rangeLabel,runEstimate,type ArbitrationRun} from './arbitrationRunModel';
+import {durationLabel,missionSeconds,observedVitus,rangeLabel,runEstimate,type ArbitrationRun} from './arbitrationRunModel';
 import {MINI_WIDTH,miniPhaseLabel,miniStatusBadge,miniWindowHeight} from './arbitrationWindowModel';
 import {livePhase} from './arbitrationLiveModel';
 import {useWorldNodes} from './useArbitrations';
@@ -118,6 +118,7 @@ export default function ArbitrationMini({
 
  const phase=run?livePhase(run,clock):null;
  const estimate=run?runEstimate(run):null;
+ const actual=run?observedVitus(run,clock):null;
  const last=run?.droneTimes.at(-1);
  const ended=!!run&&run.status!=='recording';
  const intervalKind=run?.intervals.at(-1)?.kind;
@@ -221,13 +222,15 @@ export default function ArbitrationMini({
        <span>{L('任务时长','Mission time')}</span>
        <strong>{durationLabel(run?missionSeconds(run,clock):null)}</strong>
       </article>
-      <article title={run?.isHost===false&&!run.droneTelemetry?L('队员视角：游戏仅在房主端记录无人机生成','Client view: Warframe logs drone spawns on the Host only'):L('距上次仲裁无人机生成已过时间','Elapsed since last Arbitration drone')}>
-       <span>{L('无人机间隔','Drone gap')}</span>
-       <strong>{durationLabel(run?.droneTelemetry&&last!=null?Math.max(0,clock-last):null)}</strong>
+      <article title={run?.isHost===false&&!run.droneTelemetry?L('队员视角：游戏仅在房主端记录无人机生成','Client view: Warframe logs drone spawns on the Host only'):L('本局已观测到的仲裁无人机生成总数及距上次间隔','Total observed Arbitration drone spawns and gap since last spawn')}>
+       <span>{L('无人机总数','Total drones')}</span>
+       <strong>{run?.droneTelemetry?run.droneSpawns.toLocaleString():'—'}</strong>
+       <small>{run?.droneTelemetry&&last!=null?`${L('间隔','Gap')} ${durationLabel(Math.max(0,clock-last))}`:run?.isHost===false?L('仅房主记录','Host only'):''}</small>
       </article>
-      <article className="arbMiniMetricVitus" title={run?.isHost===false&&!run.droneTelemetry?L('队员视角：游戏仅在房主端记录无人机生成，无法估算精华','Client view: Warframe logs drone spawns on the Host only'):undefined}>
-       <span>{L('预估精华','Expected VE')}</span>
-       <strong>{estimate?rangeLabel(estimate.low,estimate.high):'—'}</strong>
+      <article className="arbMiniMetricVitus" title={actual?L('本局实得 Vitus 精华','Actual Vitus Essence earned this run'):run?.isHost===false&&!run.droneTelemetry?L('队员视角：游戏仅在房主端记录无人机生成，无法估算精华','Client view: Warframe logs drone spawns on the Host only'):L('按满加成（双倍+掉落+寻回兽）估算；实得将在撤离同步后统计','Booster-assumed estimate; actual Vitus syncs after extraction')}>
+       <span>{actual?L('实得精华','Actual VE'):L('满加成预估','Boosted est.')}</span>
+       <strong>{actual?actual.value.toLocaleString():estimate?rangeLabel(estimate.low,estimate.high):'—'}</strong>
+       {!actual&&estimate&&<small>{L('无加成','Base')} ~{estimate.base.toFixed(1)}</small>}
       </article>
      </div>
 

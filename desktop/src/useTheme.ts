@@ -8,7 +8,45 @@ export function useTheme(){const [theme,setTheme]=useState<Theme|null>(()=>{try{
  useEffect(()=>{const reload=()=>{try{setTheme(readTheme(localStorage.getItem(themeKey)));}catch(e){setError(String(e));}};const storage=(e:StorageEvent)=>{if(e.key===themeKey||e.key===null)reload();};window.addEventListener(themeKey,reload);window.addEventListener('storage',storage);let live=true;const off=native?listen<Theme|null>('theme-updated',event=>{if(live){try{setTheme(event.payload===null?null:parseTheme(event.payload));}catch{setError('收到的主题无效');}}}):null;return()=>{live=false;window.removeEventListener(themeKey,reload);window.removeEventListener('storage',storage);void off?.then(f=>f()).catch(()=>{});};},[]);
  return [theme,(next:Theme|null)=>{try{const canonical=next?parseTheme(next):null;if(canonical)localStorage.setItem(themeKey,JSON.stringify(canonical));else localStorage.removeItem(themeKey);setTheme(canonical);setError('');window.dispatchEvent(new Event(themeKey));if(native)void emit('theme-updated',canonical).catch(()=>setError('主题已保存，覆盖层同步暂不可用'));}catch(e){setError(String(e));throw e;}},error] as const;
 }
-export function ThemeRuntime({overlay=false}:{overlay?:boolean}){const [theme]=useTheme();useEffect(()=>{const properties=themeProperties(theme,overlay);document.documentElement.dataset.customTheme=String(Object.keys(properties).length>0);for(const name of propertyNames){if(properties[name])document.documentElement.style.setProperty(name,properties[name]);else document.documentElement.style.removeProperty(name);}},[theme,overlay]);return null;}
+export function ThemeRuntime({overlay=false}:{overlay?:boolean}){
+ const [theme]=useTheme();
+ const mountedRef=useRef(false);
+ const prevThemeRef=useRef<Theme|null>(theme);
+ const swapTimerRef=useRef<ReturnType<typeof setTimeout>|null>(null);
+ useEffect(()=>{
+  const root=document.documentElement;
+  const properties=themeProperties(theme,overlay);
+  const changed=mountedRef.current&&prevThemeRef.current!==theme;
+  const shouldSwap=changed&&root.dataset.motionTier!=='reduced'&&root.dataset.reducedMotion!=='true';
+  mountedRef.current=true;
+  prevThemeRef.current=theme;
+  if(swapTimerRef.current!==null){
+   clearTimeout(swapTimerRef.current);
+   swapTimerRef.current=null;
+  }
+  if(shouldSwap)root.classList.add('motionThemeSwap');
+  else root.classList.remove('motionThemeSwap');
+  root.dataset.customTheme=String(Object.keys(properties).length>0);
+  for(const name of propertyNames){
+   if(properties[name])root.style.setProperty(name,properties[name]);
+   else root.style.removeProperty(name);
+  }
+  if(shouldSwap){
+   swapTimerRef.current=setTimeout(()=>{
+    swapTimerRef.current=null;
+    root.classList.remove('motionThemeSwap');
+   },210);
+  }
+  return()=>{
+   if(swapTimerRef.current!==null){
+    clearTimeout(swapTimerRef.current);
+    swapTimerRef.current=null;
+   }
+   root.classList.remove('motionThemeSwap');
+  };
+ },[theme,overlay]);
+ return null;
+}
 const migratedKey='myframe.theme.native-library.migrated.v1';
 type NativeLibrary={files:{fileName:string;content:string}[];errors:{fileName:string;error:string}[]};
 export function useThemeLibrary(){

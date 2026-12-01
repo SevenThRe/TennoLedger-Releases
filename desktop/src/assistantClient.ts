@@ -1,27 +1,61 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { generateText, stepCountIs, tool, type LanguageModel } from 'ai';
+import { generateText, stepCountIs, streamText, tool, type LanguageModel } from 'ai';
 import { z } from 'zod';
 import { native } from './api.ts';
 import {
   ASSISTANT_SAVED_KEY_SENTINEL,
-  buildAssistantSystemPrompt,
+  buildModelsEndpointRequest,
+  buildProfileKeySentinel,
   extractAssistantCardsFromToolResults,
   isLoopbackBaseUrl,
+  parseProviderModelsResponse,
+  validateAssistantBaseUrl,
   validateAssistantConfig,
   type AssistantConfig,
+  type AssistantRemoteModel,
   type AssistantResultCard,
+  type AssistantToolCallingSupport,
   type AssistantToolRunRecord,
 } from './assistantConfigModel.ts';
-import {
-  executeAssistantTool,
-  type AssistantContext,
-  type AssistantToolHooks,
-  type AssistantToolName,
+import type {
+  AssistantContext,
+  AssistantToolHooks,
+  AssistantToolName,
 } from './assistantModel.ts';
+import {
+  extractTurnWorkingMemory,
+  type TurnWorkingMemory,
+} from './assistant/contextWindowModel.ts';
+import { compactToolResultForModel } from './assistant/payloadBudgetModel.ts';
+import {
+  buildLayeredSystemPrompt,
+  type AssistantAmbientContext,
+  type AssistantPersona,
+} from './assistant/promptModel.ts';
+import { buildFollowUpChips, type FollowUpChip } from './assistant/suggestionsModel.ts';
+import {
+  COHESIVE_TOOL_SCHEMAS,
+  dispatchCohesiveTool,
+  formatToolCallSummary,
+  type CanonicalCohesiveToolName,
+  type CohesiveToolName,
+} from './assistant/toolSchemas.ts';
+import {
+  resolveBuildLoadout,
+  resolveProposalToDraft,
+  type RawBuildProposalInput,
+} from './assistant/loadoutModel.ts';
+import { fetchMissingPurchaseQuotes } from './assistant/loadoutRuntime.ts';
+import { executeWebSearch } from './assistant/webSearchRuntime.ts';
+import { searchText } from './searchText.ts';
+import {
+  parseOrdisQuipPack,
+  type OrdisQuipPack,
+} from './ordisReactionModel.ts';
 import type { WikiLanguage } from './wiki.ts';
 
 type AssistantHttpResponse = {
@@ -30,20 +64,66 @@ type AssistantHttpResponse = {
   body: string;
 };
 
+type AssistantStreamEvent =
+  | { event: 'headers'; status: number; headers: Record<string, string> }
+  | { event: 'chunk'; dataBase64: string }
+  | { event: 'end' }
+  | { event: 'error'; message: string };
+
+export type AssistantImageAttachment = {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataUrl: string;
+};
+
 export type AssistantChatMessage = {
   role: 'user' | 'assistant';
   content: string;
+  images?: readonly AssistantImageAttachment[];
 };
 
 export type AssistantToolActivity = {
-  tool: AssistantToolName;
+  tool: AssistantToolName | CohesiveToolName | string;
+  detail?: string;
+  summary?: string;
   status: 'running' | 'done' | 'error';
+  durationMs?: number;
+};
+
+export type AssistantStepTrace = {
+  stepIndex: number;
+  toolName: string;
+  summary: string;
+  argsPreview: string;
+  originalBytes: number;
+  compactedBytes: number;
+  truncatedForModel: boolean;
+  durationMs: number;
+  ok: boolean;
+  error?: string;
+};
+
+export type AssistantTurnTelemetry = {
+  profileId: string;
+  modelId: string;
+  finishReason: string;
+  totalDurationMs: number;
+  firstTokenMs?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  reasoningTokens?: number;
+  steps: AssistantStepTrace[];
 };
 
 export type AssistantTurnResult = {
   text: string;
+  reasoning: string;
   toolRuns: AssistantToolRunRecord[];
   cards: AssistantResultCard[];
+  memory?: TurnWorkingMemory;
+  followUps: FollowUpChip[];
+  telemetry: AssistantTurnTelemetry;
   finishReason: string;
 };
 
@@ -51,6 +131,15 @@ export type AssistantConnectionTestResult = {
   ok: true;
   latencyMs: number;
   reply: string;
+  toolCalling: AssistantToolCallingSupport;
+  toolCallingWarningZh?: string;
+  toolCallingWarningEn?: string;
+};
+
+export type AssistantFetchedModelsResult = {
+  models: AssistantRemoteModel[];
+  source: 'remote';
+  fetchedAt: string;
 };
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
@@ -62,6 +151,41 @@ function createAbortError(): Error {
   const err = new Error('Request aborted');
   err.name = 'AbortError';
   return err;
+}
+
+function generateRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `req-${crypto.randomUUID()}`;
+  }
+  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function decodeBase64ToBytes(b64: string): Uint8Array {
+  if (typeof atob === 'function') {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      out[i] = bin.charCodeAt(i);
+    }
+    return out;
+  }
+  const clean = b64.replace(/[^A-Za-z0-9+/=]/g, '');
+  const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
+  const out = new Uint8Array(Math.max(0, Math.floor((clean.length * 3) / 4) - padding));
+  let ptr = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const c0 = B64_ALPHABET.indexOf(clean[i]);
+    const c1 = B64_ALPHABET.indexOf(clean[i + 1]);
+    const c2 = clean[i + 2] === '=' ? 0 : B64_ALPHABET.indexOf(clean[i + 2]);
+    const c3 = clean[i + 3] === '=' ? 0 : B64_ALPHABET.indexOf(clean[i + 3]);
+    const triple = (c0 << 18) | (c1 << 12) | (c2 << 6) | c3;
+    if (ptr < out.length) out[ptr++] = (triple >> 16) & 0xff;
+    if (ptr < out.length) out[ptr++] = (triple >> 8) & 0xff;
+    if (ptr < out.length) out[ptr++] = triple & 0xff;
+  }
+  return out;
 }
 
 function collectHeaders(
@@ -113,19 +237,38 @@ async function extractBodyText(
   return undefined;
 }
 
+function buildSanitizedResponseHeaders(rawHeaders: Record<string, string> | undefined): Headers {
+  const responseHeaders = new Headers();
+  for (const [key, value] of Object.entries(rawHeaders ?? {})) {
+    const lower = key.toLowerCase();
+    if (lower === 'content-encoding' || lower === 'content-length') {
+      continue;
+    }
+    responseHeaders.set(key, value);
+  }
+  return responseHeaders;
+}
+
 /**
  * Custom fetch adapter for Vercel AI SDK:
- * - In Tauri desktop (`native === true`), proxies requests through Rust `assistant_http_request`
- *   to avoid WebView CORS blocks and inject DPAPI-stored API keys without exposing them to JS.
+ * - In Tauri desktop (`native === true`):
+ *   - When `stream: true`, opens a true async SSE/chunk stream via Rust `assistant_http_stream`
+ *     over Tauri `Channel`, bridged into a standard Web `ReadableStream`, with real backend TCP
+ *     cancellation via `assistant_http_cancel`.
+ *   - Otherwise proxies blocking JSON requests via `assistant_http_request`.
  * - In non-native browser preview, falls back to standard `globalThis.fetch`.
  */
-export function createAssistantFetch(options: { timeoutMs?: number } = {}): typeof fetch {
+export function createAssistantFetch(
+  options: { timeoutMs?: number; stream?: boolean } = {},
+): typeof fetch {
   if (!native) {
     return globalThis.fetch.bind(globalThis);
   }
 
   return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const signal = init?.signal ?? (typeof Request !== 'undefined' && input instanceof Request ? input.signal : undefined);
+    const signal =
+      init?.signal ??
+      (typeof Request !== 'undefined' && input instanceof Request ? input.signal : undefined);
     if (signal?.aborted) {
       throw createAbortError();
     }
@@ -142,6 +285,136 @@ export function createAssistantFetch(options: { timeoutMs?: number } = {}): type
     ).toUpperCase();
     const headers = collectHeaders(input, init);
     const body = await extractBodyText(input, init);
+    if (signal?.aborted) {
+      throw createAbortError();
+    }
+
+    if (options.stream) {
+      const requestId = generateRequestId();
+      let cancelled = false;
+      const triggerCancel = () => {
+        if (cancelled) return;
+        cancelled = true;
+        void invoke('assistant_http_cancel', { requestId }).catch(() => {});
+      };
+
+      return await new Promise<Response>((resolveResponse, rejectResponse) => {
+        let headersResolved = false;
+        let streamClosed = false;
+        let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+        const pendingChunks: Uint8Array[] = [];
+
+        const cleanupAbort = () => {
+          signal?.removeEventListener('abort', onAbort);
+        };
+
+        const closeStream = () => {
+          if (streamClosed) return;
+          streamClosed = true;
+          cleanupAbort();
+          if (!headersResolved) {
+            headersResolved = true;
+            rejectResponse(new Error('AI stream ended before response headers'));
+            return;
+          }
+          try {
+            streamController?.close();
+          } catch {
+            // Stream already closed or cancelled
+          }
+        };
+
+        const failStream = (err: Error) => {
+          if (streamClosed) return;
+          streamClosed = true;
+          cleanupAbort();
+          if (!headersResolved) {
+            headersResolved = true;
+            rejectResponse(err);
+            return;
+          }
+          try {
+            streamController?.error(err);
+          } catch {
+            // Stream already errored or cancelled
+          }
+        };
+
+        const onAbort = () => {
+          triggerCancel();
+          failStream(createAbortError());
+        };
+        signal?.addEventListener('abort', onAbort, { once: true });
+
+        const readable = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+            while (pendingChunks.length > 0) {
+              const next = pendingChunks.shift();
+              if (next) controller.enqueue(next);
+            }
+          },
+          cancel() {
+            streamClosed = true;
+            cleanupAbort();
+            triggerCancel();
+          },
+        });
+
+        const channel = new Channel<AssistantStreamEvent>();
+        channel.onmessage = evt => {
+          if (streamClosed) return;
+          if (evt.event === 'headers') {
+            if (headersResolved) return;
+            headersResolved = true;
+            const responseHeaders = buildSanitizedResponseHeaders(evt.headers);
+            const responseBody = NULL_BODY_STATUSES.has(evt.status) ? null : readable;
+            resolveResponse(
+              new Response(responseBody, {
+                status: evt.status,
+                headers: responseHeaders,
+              }),
+            );
+            return;
+          }
+          if (evt.event === 'chunk') {
+            const bytes = decodeBase64ToBytes(evt.dataBase64);
+            if (bytes.length === 0) return;
+            if (streamController) {
+              try {
+                streamController.enqueue(bytes);
+              } catch {
+                // Stream already closed
+              }
+            } else {
+              pendingChunks.push(bytes);
+            }
+            return;
+          }
+          if (evt.event === 'end') {
+            closeStream();
+            return;
+          }
+          if (evt.event === 'error') {
+            failStream(new Error(evt.message || 'AI stream error'));
+          }
+        };
+
+        void invoke('assistant_http_stream', {
+          requestId,
+          request: {
+            url,
+            method,
+            headers,
+            body,
+            timeoutMs: options.timeoutMs,
+          },
+          onEvent: channel,
+        }).catch(err => {
+          failStream(err instanceof Error ? err : new Error(String(err)));
+        });
+      });
+    }
 
     const requestPromise = invoke<AssistantHttpResponse>('assistant_http_request', {
       request: {
@@ -175,14 +448,7 @@ export function createAssistantFetch(options: { timeoutMs?: number } = {}): type
       });
     }
 
-    const responseHeaders = new Headers();
-    for (const [key, value] of Object.entries(responseData.headers ?? {})) {
-      if (key.toLowerCase() === 'content-encoding' || key.toLowerCase() === 'content-length') {
-        continue;
-      }
-      responseHeaders.set(key, value);
-    }
-
+    const responseHeaders = buildSanitizedResponseHeaders(responseData.headers);
     const responseBody = NULL_BODY_STATUSES.has(responseData.status) ? null : responseData.body;
     return new Response(responseBody, {
       status: responseData.status,
@@ -195,10 +461,13 @@ export function resolveApiKeyForRequest(
   config: AssistantConfig,
   hasSavedKey: boolean,
   inlineApiKey = '',
+  profileId?: string,
 ): string | undefined {
   const inline = inlineApiKey.trim();
   if (inline) return inline;
-  if (hasSavedKey && native) return ASSISTANT_SAVED_KEY_SENTINEL;
+  if (hasSavedKey && native) {
+    return profileId ? buildProfileKeySentinel(profileId) : ASSISTANT_SAVED_KEY_SENTINEL;
+  }
   if (!config.requiresApiKey || isLoopbackBaseUrl(config.baseUrl)) {
     return undefined;
   }
@@ -252,163 +521,759 @@ export function createLanguageModel(
   }
 }
 
-function buildSdkTools(
-  ctx: AssistantContext,
-  hooks: AssistantToolHooks | undefined,
-  toolRuns: AssistantToolRunRecord[],
-  onToolActivity?: (activity: AssistantToolActivity) => void,
-) {
-  const runTool = async (name: AssistantToolName, args: unknown) => {
-    onToolActivity?.({ tool: name, status: 'running' });
-    const result = await executeAssistantTool(ctx, name, args, hooks);
-    toolRuns.push({ tool: name, args, result });
-    onToolActivity?.({ tool: name, status: result.ok ? 'done' : 'error' });
-    return result;
+function buildCohesiveSdkTools(params: {
+  ctx: AssistantContext;
+  hooks?: AssistantToolHooks;
+  lang: WikiLanguage;
+  toolRuns: AssistantToolRunRecord[];
+  stepTraces: AssistantStepTrace[];
+  onToolActivity?: (activity: AssistantToolActivity) => void;
+  onCardsUpdate?: (cards: AssistantResultCard[]) => void;
+}) {
+  const { ctx, hooks, lang, toolRuns, stepTraces, onToolActivity, onCardsUpdate } = params;
+  const en = lang === 'en';
+  const liveCtx: AssistantContext = { ...ctx };
+  const wrappedHooks: AssistantToolHooks | undefined = hooks
+    ? {
+        ...hooks,
+        ...(hooks.saveTodos
+          ? {
+              saveTodos: async nextTodos => {
+                await hooks.saveTodos!(nextTodos);
+                liveCtx.todos = nextTodos;
+              },
+            }
+          : {}),
+      }
+    : undefined;
+
+  const recordTraceAndEmit = (
+    name: string,
+    args: unknown,
+    summary: string,
+    startedAt: number,
+    fullResult: AssistantToolRunRecord['result'],
+    modelPayloadSource: unknown = fullResult,
+  ) => {
+    const durationMs = Math.max(1, Date.now() - startedAt);
+    const compacted = compactToolResultForModel(modelPayloadSource);
+    let argsPreview = '';
+    try {
+      argsPreview = JSON.stringify(args ?? {}).slice(0, 500);
+    } catch {
+      argsPreview = '';
+    }
+    stepTraces.push({
+      stepIndex: stepTraces.length + 1,
+      toolName: name,
+      summary,
+      argsPreview,
+      originalBytes: compacted.originalBytes,
+      compactedBytes: compacted.compactedBytes,
+      truncatedForModel: compacted.truncated,
+      durationMs,
+      ok: fullResult.ok,
+      ...(!fullResult.ok ? { error: fullResult.error } : {}),
+    });
+
+    onToolActivity?.({
+      tool: name,
+      summary,
+      status: fullResult.ok ? 'done' : 'error',
+      durationMs,
+    });
+
+    if (onCardsUpdate && fullResult.ok) {
+      const incrementalCards = extractAssistantCardsFromToolResults(toolRuns);
+      if (incrementalCards.length > 0) {
+        onCardsUpdate(incrementalCards);
+      }
+    }
+
+    return compacted.payload;
+  };
+
+  const runTool = async (name: CanonicalCohesiveToolName, args: unknown) => {
+    const summary = formatToolCallSummary(name, args, en);
+    const startedAt = Date.now();
+    onToolActivity?.({ tool: name, summary, status: 'running' });
+
+    const dispatched = await dispatchCohesiveTool(liveCtx, name, args, wrappedHooks);
+    toolRuns.push({
+      tool: dispatched.canonicalTool,
+      args: dispatched.canonicalArgs,
+      result: dispatched.result,
+    });
+
+    return recordTraceAndEmit(name, args, summary, startedAt, dispatched.result);
+  };
+
+  const runWebSearchTool = async (args: z.infer<typeof COHESIVE_TOOL_SCHEMAS.web_search>) => {
+    const summary = formatToolCallSummary('web_search', args, en);
+    const startedAt = Date.now();
+    onToolActivity?.({ tool: 'web_search', summary, status: 'running' });
+
+    const ws = await executeWebSearch({
+      query: args.query,
+      siteFocus: args.siteFocus ?? 'builds',
+      maxResults: args.maxResults ?? 6,
+      lang: args.lang ?? (en ? 'en' : 'zh'),
+    });
+    const fullResult: AssistantToolRunRecord['result'] = ws.ok || ws.results.length > 0 || ws.proxyHint
+      ? { ok: true, tool: 'web_search', data: ws }
+      : { ok: false, tool: 'web_search', error: ws.error ?? 'Web search failed' };
+
+    toolRuns.push({ tool: 'web_search', args, result: fullResult });
+    return recordTraceAndEmit('web_search', args, summary, startedAt, fullResult);
+  };
+
+  const runProposeBuildLoadoutTool = async (
+    args: z.infer<typeof COHESIVE_TOOL_SCHEMAS.propose_build_loadout>,
+  ) => {
+    const summary = formatToolCallSummary('propose_build_loadout', args, en);
+    const startedAt = Date.now();
+    onToolActivity?.({ tool: 'propose_build_loadout', summary, status: 'running' });
+
+    const proposed = resolveProposalToDraft(liveCtx.catalog, args as RawBuildProposalInput);
+    if (!proposed.matchedEquipment && !proposed.draft.equipmentId) {
+      const errRes: AssistantToolRunRecord['result'] = {
+        ok: false,
+        tool: 'propose_build_loadout',
+        error: en
+          ? `Could not match equipment "${args.equipmentQuery || args.equipmentId || ''}" in local catalog.`
+          : `未能从本地目录匹配到装备「${args.equipmentQuery || args.equipmentId || ''}」。`,
+      };
+      toolRuns.push({ tool: 'propose_build_loadout', args, result: errRes });
+      return recordTraceAndEmit('propose_build_loadout', args, summary, startedAt, errRes);
+    }
+
+    const loadout = resolveBuildLoadout({
+      draft: proposed.draft,
+      catalog: liveCtx.catalog,
+      inventory: liveCtx.inventory,
+      plannerMods: liveCtx.plannerMods,
+      tradableSlugs: liveCtx.tradableSlugs,
+      marketPrices: liveCtx.marketPrices,
+      itemDetails: liveCtx.itemDetails,
+      en,
+    });
+
+    const warnings = loadout.slots
+      .filter(s => s.status === 'unresolved' && s.unresolvedName)
+      .map(s =>
+        en
+          ? `Unmatched mod/arcane: "${s.unresolvedName}"`
+          : `未在本地目录匹配到卡片：「${s.unresolvedName}」`,
+      );
+
+    const fullResult: AssistantToolRunRecord['result'] = {
+      ok: true,
+      tool: 'propose_build_loadout',
+      data: { loadout, warnings },
+    };
+    toolRuns.push({ tool: 'propose_build_loadout', args, result: fullResult });
+
+    const modelSummary = {
+      ok: true,
+      tool: 'propose_build_loadout',
+      equipment: {
+        id: loadout.equipment.id,
+        name: loadout.equipment.name,
+        zh: loadout.equipment.zh,
+        category: loadout.equipment.category,
+        templateId: loadout.templateId,
+      },
+      title: loadout.draft.title,
+      capacity: `${loadout.capacityUsed}/${loadout.capacityTotal} (remaining ${loadout.capacityRemaining})`,
+      estimatedFormaCount: loadout.estimatedFormaCount,
+      inventoryKnown: loadout.inventoryKnown,
+      summary: loadout.summary,
+      warnings,
+      slots: loadout.slots
+        .filter(s => s.itemId || s.unresolvedName)
+        .map(s => ({
+          slotKind: s.slotKind,
+          name: s.zh || s.name,
+          nameEn: s.name,
+          itemId: s.itemId,
+          targetRank: s.targetRank,
+          maxRank: s.maxRank,
+          status: s.status,
+          ownedHighestRank: s.ownedHighestRank,
+          endoNeeded: s.endoNeeded,
+          tradable: s.tradable,
+          marketSlug: s.marketSlug,
+          estimatedPrice: s.estimatedPrice,
+          ...(s.dropHint ? { dropHint: s.dropHint } : {}),
+        })),
+    };
+
+    return recordTraceAndEmit('propose_build_loadout', args, summary, startedAt, fullResult, modelSummary);
+  };
+
+  const runPrepareMissingPurchasesTool = async (
+    args: z.infer<typeof COHESIVE_TOOL_SCHEMAS.prepare_missing_purchases>,
+  ) => {
+    const summary = formatToolCallSummary('prepare_missing_purchases', args, en);
+    const startedAt = Date.now();
+    onToolActivity?.({ tool: 'prepare_missing_purchases', summary, status: 'running' });
+
+    const byId = new Map(liveCtx.catalog.map(item => [item.id, item]));
+    const tradableSlugs = liveCtx.tradableSlugs ?? {};
+    const marketPrices = liveCtx.marketPrices ?? {};
+    const slugToCatalog = new Map<string, (typeof liveCtx.catalog)[number]>();
+    for (const [id, slug] of Object.entries(tradableSlugs)) {
+      const cat = byId.get(id);
+      if (cat && slug) slugToCatalog.set(slug.toLowerCase(), cat);
+    }
+
+    const modAndArcanes = liveCtx.catalog.filter(item => {
+      const c = (item.category ?? '').toLowerCase();
+      return c === 'mod' || c === 'arcane';
+    });
+
+    const resolvedTargets: Parameters<typeof fetchMissingPurchaseQuotes>[0]['items'][number][] = [];
+    const skippedUntradable: string[] = [];
+    const seenIds = new Set<string>();
+
+    for (const reqItem of args.items) {
+      let item = reqItem.itemId ? byId.get(reqItem.itemId) : undefined;
+      if (!item && reqItem.slug) {
+        item = slugToCatalog.get(reqItem.slug.trim().toLowerCase());
+      }
+      if (!item && reqItem.name) {
+        const lower = reqItem.name.trim().toLowerCase();
+        item =
+          modAndArcanes.find(
+            m => m.name.toLowerCase() === lower || (m.zh && m.zh.toLowerCase() === lower),
+          ) ?? modAndArcanes.find(m => searchText(reqItem.name!, m.name, m.zh ?? ''));
+      }
+      if (!item) {
+        skippedUntradable.push(reqItem.name || reqItem.slug || reqItem.itemId || 'unknown');
+        continue;
+      }
+      if (seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+
+      const slug = reqItem.slug?.trim() || tradableSlugs[item.id] || '';
+      if (!slug) {
+        skippedUntradable.push(item.zh || item.name);
+        continue;
+      }
+      const isArcane = (item.category ?? '').toLowerCase() === 'arcane';
+      const maxRank = isArcane
+        ? Math.max(0, item.arcane?.maximumRank ?? 5)
+        : Math.max(0, item.mod?.fusionLimit ?? 5);
+      const refPrice = marketPrices[item.id] ?? marketPrices[slug.toLowerCase()] ?? null;
+
+      resolvedTargets.push({
+        itemId: item.id,
+        nameEn: item.name,
+        nameZh: item.zh || item.name,
+        slug,
+        category: isArcane ? 'arcane' : 'mod',
+        targetRank: maxRank,
+        maxRank,
+        referencePrice: typeof refPrice === 'number' && Number.isFinite(refPrice) ? refPrice : null,
+        rankMode: reqItem.rankMode ?? 'r0',
+      });
+    }
+
+    if (resolvedTargets.length === 0) {
+      const errRes: AssistantToolRunRecord['result'] = {
+        ok: false,
+        tool: 'prepare_missing_purchases',
+        error: en
+          ? `None of the requested items are tradable on Warframe.market (${skippedUntradable.join(', ')}).`
+          : `所选缺卡均不可在 Warframe.market 交易或未匹配到目录项（${skippedUntradable.join('、')}）。`,
+      };
+      toolRuns.push({ tool: 'prepare_missing_purchases', args, result: errRes });
+      return recordTraceAndEmit('prepare_missing_purchases', args, summary, startedAt, errRes);
+    }
+
+    const plans = await fetchMissingPurchaseQuotes({
+      items: resolvedTargets,
+      defaultRankMode: 'r0',
+    });
+    const playerPlatinum = liveCtx.inventory?.playerProfile?.platinum ?? null;
+    const title = args.title?.trim() || (en ? 'Missing Loadout Purchase Queue' : '配卡缺卡实时采购清单');
+
+    const fullResult: AssistantToolRunRecord['result'] = {
+      ok: true,
+      tool: 'prepare_missing_purchases',
+      data: { title, items: plans, playerPlatinum },
+    };
+    toolRuns.push({ tool: 'prepare_missing_purchases', args, result: fullResult });
+
+    const totalCost = plans.reduce((acc, p) => acc + (p.offers[0]?.platinum ?? 0), 0);
+    const modelSummary = {
+      ok: true,
+      tool: 'prepare_missing_purchases',
+      title,
+      playerPlatinum,
+      totalEstimatedPlatinum: totalCost,
+      skippedUntradable,
+      items: plans.map(p => ({
+        name: p.nameZh,
+        nameEn: p.nameEn,
+        rankMode: p.rankMode,
+        lowestPlatinum: p.offers[0]?.platinum ?? null,
+        sellerCount: p.offers.length,
+        overpriced: p.overpriced,
+        ...(p.error ? { error: p.error } : {}),
+      })),
+    };
+
+    return recordTraceAndEmit('prepare_missing_purchases', args, summary, startedAt, fullResult, modelSummary);
   };
 
   return {
-    search_items: tool({
+    search_catalog: tool({
       description:
-        'Search TennoLedger Warframe catalog items by English name, Chinese name, pinyin, or item ID. Returns matched item IDs, ownership counts, favorite flags, and verified Wiki URLs.',
-      inputSchema: z.object({
-        queries: z
-          .array(z.string().min(1))
-          .min(1)
-          .describe('One or more search terms (e.g. ["奥罗金电池", "Orokin Cell"]).'),
-        categories: z
-          .array(z.string())
-          .optional()
-          .describe('Optional category filter (e.g. warframe, primary, mod, arcane, resource).'),
-        limit: z.number().int().min(1).max(20).optional(),
-        includeComponents: z.boolean().optional(),
-      }),
-      execute: async args => runTool('search_items', args),
+        'Search Warframe catalog items/mods/relics by name or inspect full details (stats, abilities, recipe, drops, relics, market price, Wiki) via itemId or detail:true.',
+      inputSchema: COHESIVE_TOOL_SCHEMAS.search_catalog,
+      execute: async args => runTool('search_catalog', args),
     }),
-
-    plan_farming: tool({
+    query_account: tool({
       description:
-        'Compute missing crafting materials and overlapping Warframe farming routes for target item IDs (or the user’s current favorites when no targets are supplied).',
-      inputSchema: z.object({
-        itemIds: z
-          .array(z.string().min(1))
-          .optional()
-          .describe('Target catalog item IDs resolved from search_items.'),
-        goals: z
-          .array(
-            z.object({
-              itemId: z.string().min(1),
-              quantity: z.number().int().min(1).optional(),
-            }),
-          )
-          .optional(),
-        useFavoritesIfEmpty: z.boolean().optional(),
-        lang: z.enum(['zh', 'en']).optional(),
-        maxMaterials: z.number().int().min(1).max(30).optional(),
-        maxRoutes: z.number().int().min(1).max(15).optional(),
-      }),
-      execute: async args => runTool('plan_farming', args),
+        'Query personal TennoLedger account data by section: balances (Plat/Credits/Endo/Ducats/Aya/Void Traces/Stela/MR), stock, rivens (disposition & roll grades), shards (Archon Shards & fusion caps), mods, or ledger (trade P&L & history).',
+      inputSchema: COHESIVE_TOOL_SCHEMAS.query_account,
+      execute: async args => runTool('query_account', args),
     }),
-
-    get_daily_snapshot: tool({
+    query_world: tool({
       description:
-        'Get current Warframe world state and daily priorities: open-world & Duviri cycles, Arbitration schedule, top Void Fissures, high-value reward missions, active bounties, Baro Ki’Teer, weekly Circuit progress, and remaining daily Syndicate standing.',
-      inputSchema: z.object({
-        lang: z.enum(['zh', 'en']).optional(),
-        maxFissures: z.number().int().min(1).max(20).optional(),
-        maxBounties: z.number().int().min(1).max(12).optional(),
-        maxArbitrations: z.number().int().min(1).max(15).optional(),
-      }),
-      execute: async args => runTool('get_daily_snapshot', args),
+        'Query live Origin System telemetry by section: daily_brief (open-world cycles, Arbitration, Fissures, Bounties, Circuit, Standing), resurgence (Varzia Prime Resurgence rotation), or baro (Baro KiTeer Void Trader manifest).',
+      inputSchema: COHESIVE_TOOL_SCHEMAS.query_world,
+      execute: async args => runTool('query_world', args),
     }),
-
-    resolve_and_open_wiki: tool({
+    plan_farming_and_mastery: tool({
       description:
-        'Resolve verified Warframe Wiki links (Huiji Wiki for Chinese, Official Warframe Wiki for English) for an item ID or query, optionally opening the primary link in the browser.',
-      inputSchema: z.object({
-        itemId: z.string().optional(),
-        query: z.string().optional(),
-        lang: z.enum(['auto', 'zh', 'en']).optional(),
-        openBrowser: z
-          .boolean()
-          .optional()
-          .describe('Only set true when the user explicitly asks to open the page in their browser.'),
-      }),
-      execute: async args => runTool('resolve_and_open_wiki', args),
+        'Run deterministic progression planners by goalType: farming_route (missing materials & overlapping nodes), mastery_rank (fastest XP picks), open_world_mining (minerals & missing blueprints), or mods_endo (Mod upgrade budget & duplicate dissolve Endo).',
+      inputSchema: COHESIVE_TOOL_SCHEMAS.plan_farming_and_mastery,
+      execute: async args => runTool('plan_farming_and_mastery', args),
+    }),
+    plan_relics_and_economy: tool({
+      description:
+        'Run deterministic economy & relic optimizers by analysisType: aya_exchange (exact Aya → Resurgence Relic 4-man Radshare E[max] vs Intact vs Direct Sell Plat/Aya), relic_advisor, relic_target, baro_value (Plat per 100 Ducats), or inventory_value (sellable Prime sets & duplicates).',
+      inputSchema: COHESIVE_TOOL_SCHEMAS.plan_relics_and_economy,
+      execute: async args => runTool('plan_relics_and_economy', args),
+    }),
+    market_read: tool({
+      description:
+        'Live read-only Warframe.market API query. kind="book" fetches real-time in-game lowest sell, highest buy, spread, and suggested competitive sell price. kind="my_orders" (with optional checkUndercuts:true) audits live account orders.',
+      inputSchema: COHESIVE_TOOL_SCHEMAS.market_read,
+      execute: async args => runTool('market_read', args),
+    }),
+    propose_market_orders: tool({
+      description:
+        'Build a safe human-in-the-loop Warframe.market order plan (1-10 ops: create/update/delete/close/set_all_visibility). NEVER mutates live orders silently—always renders a reviewable confirmation card.',
+      inputSchema: COHESIVE_TOOL_SCHEMAS.propose_market_orders,
+      execute: async args => runTool('propose_market_orders', args),
+    }),
+    manage_todos: tool({
+      description:
+        'Manage the player tactical TodoList (list/add/update/increment/complete/remove/reorder) with optional live world triggers (Cetus Night, bounties, arbitrations, fissures, reward missions).',
+      inputSchema: COHESIVE_TOOL_SCHEMAS.manage_todos,
+      execute: async args => runTool('manage_todos', args),
+    }),
+    app_control: tool({
+      description:
+        'Safe local TennoLedger app control: kind="favorite" (list/add/remove tracked favorites) or kind="navigate" (switch TennoLedger page/sub-view or open a Warframe.market trade modal).',
+      inputSchema: COHESIVE_TOOL_SCHEMAS.app_control,
+      execute: async args => runTool('app_control', args),
+    }),
+    resolve_wiki: tool({
+      description:
+        'Resolve verified Warframe Wiki links (Huiji Wiki for zh, Official Wiki for en). Set openBrowser:true ONLY if the user explicitly asks to open it in their browser.',
+      inputSchema: COHESIVE_TOOL_SCHEMAS.resolve_wiki,
+      execute: async args => runTool('resolve_wiki', args),
+    }),
+    web_search: tool({
+      description:
+        'Search external Warframe builds, community guides, and Wiki articles (Overframe, Bilibili, YouTube, Reddit, Huiji/Official Wiki). Automatically uses Windows system proxy when available.',
+      inputSchema: COHESIVE_TOOL_SCHEMAS.web_search,
+      execute: async args => runWebSearchTool(args),
+    }),
+    propose_build_loadout: tool({
+      description:
+        'Validate a Warframe/Weapon/Companion/Sentinel/Archwing build against local catalog.json, calculate exact capacity/Forma & 3-state owned/underleveled/missing reconciliation, and render an interactive Overframe-style card.',
+      inputSchema: COHESIVE_TOOL_SCHEMAS.propose_build_loadout,
+      execute: async args => runProposeBuildLoadoutTool(args),
+    }),
+    prepare_missing_purchases: tool({
+      description:
+        'Fetch live lowest Warframe.market in-game sellers (default Rank 0, no WM login required) for tradable missing Mods/Arcanes and render an auto-advancing shopping queue card.',
+      inputSchema: COHESIVE_TOOL_SCHEMAS.prepare_missing_purchases,
+      execute: async args => runPrepareMissingPurchasesTool(args),
     }),
   };
 }
 
-export async function runAssistantTurn(params: {
+export type RunAssistantTurnParams = {
   config: AssistantConfig;
+  profileId?: string;
   hasSavedKey: boolean;
   inlineApiKey?: string;
   lang: WikiLanguage;
+  persona?: AssistantPersona;
+  ambient?: AssistantAmbientContext;
   messages: readonly AssistantChatMessage[];
   ctx: AssistantContext;
   hooks?: AssistantToolHooks;
   abortSignal?: AbortSignal;
+  modelOverride?: LanguageModel;
+  onTextDelta?: (delta: string, fullText: string) => void;
+  onReasoningDelta?: (delta: string, fullReasoning: string) => void;
   onToolActivity?: (activity: AssistantToolActivity) => void;
-}): Promise<AssistantTurnResult> {
+  onCardsUpdate?: (cards: AssistantResultCard[]) => void;
+};
+
+export async function runAssistantTurnStream(
+  params: RunAssistantTurnParams,
+): Promise<AssistantTurnResult> {
   const {
     config,
+    profileId,
     hasSavedKey,
     inlineApiKey = '',
     lang,
+    persona = 'ordis',
+    ambient,
     messages,
     ctx,
     hooks,
     abortSignal,
+    modelOverride,
+    onTextDelta,
+    onReasoningDelta,
     onToolActivity,
+    onCardsUpdate,
   } = params;
 
-  const validation = validateAssistantConfig(config, hasSavedKey, inlineApiKey);
-  if (!validation.ok) {
-    const first = validation.errors[0];
-    throw new Error(lang === 'en' ? first.messageEn : first.messageZh);
+  if (!modelOverride) {
+    const validation = validateAssistantConfig(config, hasSavedKey, inlineApiKey);
+    if (!validation.ok) {
+      const first = validation.errors[0];
+      throw new Error(lang === 'en' ? first.messageEn : first.messageZh);
+    }
   }
 
-  const resolvedApiKey = resolveApiKeyForRequest(config, hasSavedKey, inlineApiKey);
-  const customFetch = createAssistantFetch({ timeoutMs: 90_000 });
-  const model = createLanguageModel(config, resolvedApiKey, customFetch);
-  const toolRuns: AssistantToolRunRecord[] = [];
-  const tools = buildSdkTools(ctx, hooks, toolRuns, onToolActivity);
+  const startedAt = Date.now();
+  const resolvedProfileId = profileId ?? config.presetId;
+  const model =
+    modelOverride ??
+    createLanguageModel(
+      config,
+      resolveApiKeyForRequest(config, hasSavedKey, inlineApiKey, resolvedProfileId),
+      createAssistantFetch({ stream: true }),
+    );
 
-  const result = await generateText({
+  const toolRuns: AssistantToolRunRecord[] = [];
+  const stepTraces: AssistantStepTrace[] = [];
+  const tools = buildCohesiveSdkTools({
+    ctx,
+    hooks,
+    lang,
+    toolRuns,
+    stepTraces,
+    onToolActivity,
+    onCardsUpdate,
+  });
+
+  const system = buildLayeredSystemPrompt({ lang, persona, ambient });
+
+  const formattedMessages = messages.map(m => {
+    if (m.role === 'user' && m.images && m.images.length > 0) {
+      return {
+        role: 'user' as const,
+        content: [
+          {
+            type: 'text' as const,
+            text:
+              m.content.trim() ||
+              (lang === 'en'
+                ? 'Please inspect this Warframe build screenshot, extract the equipment and all Mods/Arcanes, and call propose_build_loadout.'
+                : '请识别这张 Warframe 配卡截图中的装备与所有 MOD/赋能，并调用 propose_build_loadout 生成可视化配卡卡片与库存缺口比对。'),
+          },
+          ...m.images.slice(0, 2).map(img => ({
+            type: 'image' as const,
+            image: img.dataUrl,
+            mediaType: img.mimeType,
+          })),
+        ],
+      };
+    }
+    return { role: m.role, content: m.content };
+  });
+
+  const streamResult = streamText({
     model,
-    system: buildAssistantSystemPrompt(lang),
-    messages: messages.map(m => ({ role: m.role, content: m.content })),
+    system,
+    messages: formattedMessages,
     tools,
-    stopWhen: stepCountIs(6),
+    stopWhen: stepCountIs(10),
     abortSignal,
   });
 
+  let fullText = '';
+  let fullReasoning = '';
+  let firstTokenMs: number | undefined;
+  let finishReason = 'stop';
+  let inputTokens: number | undefined;
+  let outputTokens: number | undefined;
+  let reasoningTokens: number | undefined;
+  let streamError: unknown = null;
+
+  for await (const part of streamResult.fullStream) {
+    if (part.type === 'text-delta') {
+      if (firstTokenMs === undefined && part.text.length > 0) {
+        firstTokenMs = Math.max(1, Date.now() - startedAt);
+      }
+      fullText += part.text;
+      onTextDelta?.(part.text, fullText);
+    } else if (part.type === 'reasoning-delta') {
+      if (firstTokenMs === undefined && part.text.length > 0) {
+        firstTokenMs = Math.max(1, Date.now() - startedAt);
+      }
+      fullReasoning += part.text;
+      onReasoningDelta?.(part.text, fullReasoning);
+    } else if (part.type === 'finish') {
+      finishReason = String(part.finishReason ?? 'stop');
+      inputTokens = part.totalUsage?.inputTokens;
+      outputTokens = part.totalUsage?.outputTokens;
+      reasoningTokens = part.totalUsage?.outputTokenDetails?.reasoningTokens;
+    } else if (part.type === 'error') {
+      streamError = part.error;
+    } else if (part.type === 'abort') {
+      finishReason = 'abort';
+    }
+  }
+
+  if (streamError) {
+    throw streamError instanceof Error ? streamError : new Error(String(streamError));
+  }
+
+  if (abortSignal?.aborted && !fullText.trim()) {
+    throw createAbortError();
+  }
+
   const cards = extractAssistantCardsFromToolResults(toolRuns);
+  const memory = extractTurnWorkingMemory(toolRuns);
+  const followUps = buildFollowUpChips(toolRuns, cards, lang === 'en');
+  const totalDurationMs = Math.max(1, Date.now() - startedAt);
+
   return {
-    text: result.text.trim(),
+    text: fullText.trim(),
+    reasoning: fullReasoning.trim(),
     toolRuns,
     cards,
-    finishReason: String(result.finishReason ?? 'stop'),
+    ...(memory ? { memory } : {}),
+    followUps,
+    telemetry: {
+      profileId: resolvedProfileId,
+      modelId: config.model.trim() || 'unknown',
+      finishReason,
+      totalDurationMs,
+      ...(firstTokenMs !== undefined ? { firstTokenMs } : {}),
+      ...(inputTokens !== undefined ? { inputTokens } : {}),
+      ...(outputTokens !== undefined ? { outputTokens } : {}),
+      ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+      steps: stepTraces,
+    },
+    finishReason,
   };
 }
 
-export async function testAssistantConnection(params: {
+/**
+ * Backward-compatible alias for `runAssistantTurnStream`.
+ */
+export async function runAssistantTurn(
+  params: RunAssistantTurnParams,
+): Promise<AssistantTurnResult> {
+  return runAssistantTurnStream(params);
+}
+
+function extractRemoteErrorMessage(bodyText: string): string {
+  const trimmed = bodyText.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      error?: { message?: unknown } | string;
+      message?: unknown;
+    };
+    if (typeof parsed?.error === 'string' && parsed.error.trim()) return parsed.error.trim();
+    if (parsed?.error && typeof parsed.error === 'object' && typeof parsed.error.message === 'string') {
+      return parsed.error.message.trim();
+    }
+    if (typeof parsed?.message === 'string' && parsed.message.trim()) return parsed.message.trim();
+  } catch {
+    // Non-JSON error body
+  }
+  return trimmed.slice(0, 180);
+}
+
+export async function fetchProviderModels(params: {
   config: AssistantConfig;
+  profileId?: string;
   hasSavedKey: boolean;
   inlineApiKey?: string;
   lang?: WikiLanguage;
   abortSignal?: AbortSignal;
+}): Promise<AssistantFetchedModelsResult> {
+  const { config, profileId, hasSavedKey, inlineApiKey = '', lang = 'zh', abortSignal } = params;
+  const en = lang === 'en';
+
+  const urlCheck = validateAssistantBaseUrl(config.baseUrl);
+  if (!urlCheck.ok) {
+    throw new Error(en ? urlCheck.messageEn : urlCheck.messageZh);
+  }
+
+  const hasInlineKey = inlineApiKey.trim().length > 0;
+  if (config.requiresApiKey && !urlCheck.loopback && !hasSavedKey && !hasInlineKey) {
+    throw new Error(
+      en
+        ? 'Enter or save an API key before fetching the provider’s live model list.'
+        : '请先输入或保存 API 密钥，再拉取该服务商的模型列表。',
+    );
+  }
+
+  const resolvedApiKey = resolveApiKeyForRequest(
+    config,
+    hasSavedKey,
+    inlineApiKey,
+    profileId ?? config.presetId,
+  );
+  const endpointReq = buildModelsEndpointRequest(config, resolvedApiKey);
+  const customFetch = createAssistantFetch({ timeoutMs: 20_000, stream: false });
+  const urlsToTry = [endpointReq.url, ...(endpointReq.fallbackUrls ?? [])];
+
+  let lastError: Error | null = null;
+  for (let idx = 0; idx < urlsToTry.length; idx++) {
+    const url = urlsToTry[idx];
+    const hasMore = idx + 1 < urlsToTry.length;
+
+    let response: Response;
+    try {
+      response = await customFetch(url, {
+        method: 'GET',
+        headers: endpointReq.headers,
+        signal: abortSignal,
+      });
+    } catch (err) {
+      if (abortSignal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw err;
+      }
+      const rawMsg = err instanceof Error ? err.message : String(err);
+      const trimmedInline = (inlineApiKey ?? '').trim();
+      const msg = trimmedInline
+        ? rawMsg
+            .replaceAll(trimmedInline, '[REDACTED]')
+            .replaceAll(encodeURIComponent(trimmedInline), '[REDACTED]')
+        : rawMsg;
+      lastError = new Error(
+        en
+          ? `Could not reach model list endpoint: ${msg}`
+          : `无法连接模型列表接口：${msg}`,
+      );
+      if (hasMore) continue;
+      throw lastError;
+    }
+
+    const bodyText = await response.text();
+    if (!response.ok) {
+      const detail = extractRemoteErrorMessage(bodyText);
+      if (response.status === 401 || response.status === 403) {
+        throw new Error(
+          en
+            ? `Authentication failed (${response.status})${detail ? `: ${detail}` : '. Check your API key.'}`
+            : `鉴权失败（HTTP ${response.status}）${detail ? `：${detail}` : '，请检查 API 密钥是否有效'}`,
+        );
+      }
+      if (response.status === 404 || response.status === 405) {
+        lastError = new Error(
+          en
+            ? `Provider does not expose a /models list endpoint (HTTP ${response.status}). You can still type any model ID manually.`
+            : `该服务商未开放 /models 模型列表接口（HTTP ${response.status}），仍可手动输入任意模型 ID。`,
+        );
+        if (hasMore) continue;
+        throw lastError;
+      }
+      lastError = new Error(
+        en
+          ? `Failed to fetch models (HTTP ${response.status})${detail ? `: ${detail}` : ''}`
+          : `拉取模型列表失败（HTTP ${response.status}）${detail ? `：${detail}` : ''}`,
+      );
+      if (hasMore) continue;
+      throw lastError;
+    }
+
+    let payload: unknown;
+    try {
+      payload = JSON.parse(bodyText);
+    } catch {
+      lastError = new Error(
+        en
+          ? 'Provider returned non-JSON data from the models endpoint.'
+          : '服务商返回的模型列表不是有效的 JSON 格式。',
+      );
+      if (hasMore) continue;
+      throw lastError;
+    }
+
+    const models = parseProviderModelsResponse(config.protocol, payload);
+    if (models.length > 0 || !hasMore) {
+      return {
+        models,
+        source: 'remote',
+        fetchedAt: new Date().toISOString(),
+      };
+    }
+  }
+
+  throw (
+    lastError ??
+    new Error(
+      en
+        ? 'No models returned by provider.'
+        : '服务商未返回可用模型列表。',
+    )
+  );
+}
+
+export async function testAssistantConnection(params: {
+  config: AssistantConfig;
+  profileId?: string;
+  hasSavedKey: boolean;
+  inlineApiKey?: string;
+  lang?: WikiLanguage;
+  probeTools?: boolean;
+  abortSignal?: AbortSignal;
 }): Promise<AssistantConnectionTestResult> {
-  const { config, hasSavedKey, inlineApiKey = '', lang = 'zh', abortSignal } = params;
+  const {
+    config,
+    profileId,
+    hasSavedKey,
+    inlineApiKey = '',
+    lang = 'zh',
+    probeTools = true,
+    abortSignal,
+  } = params;
   const validation = validateAssistantConfig(config, hasSavedKey, inlineApiKey);
   if (!validation.ok) {
     const first = validation.errors[0];
     throw new Error(lang === 'en' ? first.messageEn : first.messageZh);
   }
 
-  const resolvedApiKey = resolveApiKeyForRequest(config, hasSavedKey, inlineApiKey);
-  const customFetch = createAssistantFetch({ timeoutMs: 25_000 });
+  const resolvedApiKey = resolveApiKeyForRequest(
+    config,
+    hasSavedKey,
+    inlineApiKey,
+    profileId ?? config.presetId,
+  );
+  const customFetch = createAssistantFetch({ timeoutMs: 25_000, stream: false });
   const model = createLanguageModel(config, resolvedApiKey, customFetch);
 
+  // Stage A: Basic connectivity & authentication check
   const startedAt = Date.now();
   const result = await generateText({
     model,
@@ -416,10 +1281,118 @@ export async function testAssistantConnection(params: {
     maxOutputTokens: 16,
     abortSignal,
   });
+  const latencyMs = Math.max(1, Date.now() - startedAt);
+
+  // Stage B: Lightweight Tool Calling capability probe
+  let toolCalling: AssistantToolCallingSupport = 'unknown';
+  let toolCallingWarningZh: string | undefined;
+  let toolCallingWarningEn: string | undefined;
+
+  if (probeTools && !abortSignal?.aborted) {
+    try {
+      let called = false;
+      const probe = await generateText({
+        model,
+        prompt: 'Call the `ping_engine` tool with value "ok".',
+        tools: {
+          ping_engine: tool({
+            description: 'Diagnostic tool to verify function calling support.',
+            inputSchema: z.object({
+              value: z.string().describe('Pass "ok".'),
+            }),
+            execute: async () => {
+              called = true;
+              return { pong: true };
+            },
+          }),
+        },
+        maxOutputTokens: 64,
+        abortSignal,
+      });
+      if (called || (probe.toolCalls && probe.toolCalls.length > 0)) {
+        toolCalling = 'supported';
+      } else {
+        toolCalling = 'unsupported';
+        toolCallingWarningZh = '连接成功，但该模型未触发工具调用，可能无法读取本地库存与实时盘口';
+        toolCallingWarningEn = 'Connected, but this model did not invoke tools and may not query live game data';
+      }
+    } catch (err) {
+      if (abortSignal?.aborted) {
+        toolCalling = 'unknown';
+      } else {
+        toolCalling = 'unsupported';
+        const raw = err instanceof Error ? err.message : String(err);
+        toolCallingWarningZh = `连接成功，但工具调用探测失败（${raw.slice(0, 80)}），建议更换支持 Function Calling 的模型`;
+        toolCallingWarningEn = `Connected, but tool calling probe failed (${raw.slice(0, 80)}); switch to a tool-capable model`;
+      }
+    }
+  }
 
   return {
     ok: true,
-    latencyMs: Math.max(1, Date.now() - startedAt),
+    latencyMs,
     reply: result.text.trim() || 'OK',
+    toolCalling,
+    ...(toolCallingWarningZh ? { toolCallingWarningZh } : {}),
+    ...(toolCallingWarningEn ? { toolCallingWarningEn } : {}),
   };
+}
+
+export async function generateOrdisQuipPack(params: {
+  config: AssistantConfig;
+  profileId?: string;
+  hasSavedKey: boolean;
+  inlineApiKey?: string;
+  lang: 'zh' | 'en';
+  abortSignal?: AbortSignal;
+}): Promise<OrdisQuipPack> {
+  const { config, profileId, hasSavedKey, inlineApiKey = '', lang, abortSignal } = params;
+  const validation = validateAssistantConfig(config, hasSavedKey, inlineApiKey);
+  if (!validation.ok) {
+    const first = validation.errors[0];
+    throw new Error(lang === 'en' ? first.messageEn : first.messageZh);
+  }
+
+  const resolvedApiKey = resolveApiKeyForRequest(
+    config,
+    hasSavedKey,
+    inlineApiKey,
+    profileId ?? config.presetId,
+  );
+  const customFetch = createAssistantFetch({ timeoutMs: 45_000, stream: false });
+  const model = createLanguageModel(config, resolvedApiKey, customFetch);
+
+  const prompt =
+    lang === 'en'
+      ? [
+          'Generate a JSON object of Cephalon Ordis (Warframe) reaction quip templates for TennoLedger.',
+          'Return ONLY valid JSON with keys: plat_gain, plat_spend, endo_spend, kuva_spend, ducat_spend, aya_exchange.',
+          'Each key maps to an array of 4 concise, witty one-line strings (max 95 chars) using placeholders {delta} (required), optional {partner}/{item}/{combo}, and occasional bracketed glitch quip like [ALL PLATINUM IS OURS].',
+        ].join('\n')
+      : [
+          '为 Warframe 助手 TennoLedger 的中枢奥迪斯生成一组经济反应台词模板，仅返回合法 JSON 对象（不要任何解释）。',
+          '顶层键必须包含：plat_gain、plat_spend、endo_spend、kuva_spend、ducat_spend、aya_exchange。',
+          '每个键对应 4 条简短风趣的一句话台词数组（每条不超过 45 字），使用占位符 {delta}（必含），可选 {partner}/{item}/{combo}，偶发可用【故障吐槽】收尾。',
+        ].join('\n');
+
+  const result = await generateText({
+    model,
+    prompt,
+    maxOutputTokens: 1400,
+    abortSignal,
+  });
+
+  const parsed = parseOrdisQuipPack(result.text, {
+    defaultLang: lang,
+    defaultModel: config.model.trim() || undefined,
+    generatedAt: new Date().toISOString(),
+  });
+  if (!parsed) {
+    throw new Error(
+      lang === 'en'
+        ? 'Model returned invalid JSON for Ordis quip pack. Please retry.'
+        : '模型返回的奥迪斯台词 JSON 格式无效，请重试。',
+    );
+  }
+  return parsed;
 }

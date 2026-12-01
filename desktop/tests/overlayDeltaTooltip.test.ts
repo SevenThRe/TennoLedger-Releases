@@ -103,6 +103,7 @@ test('RelicRecommendationsOverlay, InventoryListing, and InventorySets have zero
   './searchText':{searchText},
   './inventoryTrade':{openInventoryTrade:()=>{}},
   './ThemeSelect':{default:themeSelectStub,__esModule:true},
+  './MotionProvider':{useMotion:()=>({tier:'full',reduced:false,userReduced:false,systemReduced:false})},
   './inventorySetsModel':{
    compareInventorySets:()=>0,
    inventorySetQuotes:()=>({}),
@@ -242,6 +243,7 @@ test('InventorySaleSummary renders focusable trigger without nested raw title ov
   './marketEvents':{subscribeMarketOrdersChanged:()=>()=>{}},
   './ThemeSelect':{default:()=>null,__esModule:true},
   './InventorySaleTooltip':{default:()=>null,SALE_TOOLTIP_CLOSE_GRACE_MS:160,__esModule:true},
+  './MotionProvider':{TabPill:()=>null},
  });
 
  const map=new Map([['/part/a',{

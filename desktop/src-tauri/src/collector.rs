@@ -422,9 +422,26 @@ impl Collector {
         if live {runtime.game_exiting=false;runtime.live_scope=snapshot.account_scope.clone();runtime.last_live_read=Some(std::time::Instant::now());runtime.status.last_read_at=Some(chrono::Utc::now().to_rfc3339());}
         runtime.sync_ocr_gate();
         runtime.status.account_code=if live{"synced"}else{"cached"}.into();
+        let live_vitus=if live {crate::arbitration_run::vitus_from_snapshot(&snapshot)} else {None};
         runtime.status.inventory_source=Some(source.into());runtime.status.last_inventory_at=Some(snapshot.captured_at);runtime.status.observed_items=snapshot.counts.len();
+        let target_scope=target.to_string();
         if should_emit_collection_updated(switched,decision) {let _=app.emit("collection-updated",());}
-        let _=app.emit("collector-updated",&runtime.status);true
+        let _=app.emit("collector-updated",&runtime.status);
+        drop(db);
+        drop(runtime);
+        if live {
+            if let Some(after)=live_vitus {
+                if let Some(cap)=app.try_state::<std::sync::Arc<crate::arbitration_capture::Capture>>() {
+                    cap.on_live_vitus_snapshot(app,&target_scope,after);
+                }
+            }
+        }
+        true
+    }
+    pub fn request_refresh(&self)->bool {
+        let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());
+        if !r.status.enabled{return false;}
+        r.refresh_requested=true;r.manual_refresh_requested=true;true
     }
     pub fn status(&self)->Status { self.0.lock().unwrap_or_else(|e|e.into_inner()).status.clone() }
     pub fn send_control(&self, payload: serde_json::Value) {
@@ -529,7 +546,7 @@ impl Collector {
                     }
                     Some("relic-rewards-ended")=>{
                         let Some(_binding)=v["captureId"].as_str().and_then(|id|active.as_deref().and_then(|scope|r.capture_result(id,scope)))else{continue;};
-                        if matches!(v["evidence"].as_str(),Some("ocr"|"game-log")){if let Some(overlays)=handle.try_state::<Arc<crate::overlays::Service>>(){overlays.dismiss(&handle,"relic-rewards");}}
+                        if matches!(v["evidence"].as_str(),Some("ocr"|"game-log")){if let Some(overlays)=handle.try_state::<Arc<crate::overlays::Service>>(){overlays.dismiss(&handle,"relic-rewards");}let _=handle.emit("game-relic-rewards-ended",());}
                     }
                     Some("relic-selection")=>{
                         let Some(binding)=v["captureId"].as_str().and_then(|id|active.as_deref().and_then(|scope|r.capture_result(id,scope)))else{continue;};
@@ -560,7 +577,7 @@ impl Collector {
                         if let Some(cards)=v["cards"].as_array().filter(|a|a.len()<=4) {
                             let clean=clean_relic_cards(cards,&catalog);
                             r.status.last_relic=Some(serde_json::json!({"capturedAt":v["capturedAt"].as_str(),"captureId":v["captureId"].as_str(),"captureStartedAt":binding.started_at,"accountScope":binding.scope,"cards":clean,"rewardSession":v["rewardSession"].as_str()}));r.status.code="relic-detected".into();
-                            if let (Some(overlays),Some(payload))=(handle.try_state::<Arc<crate::overlays::Service>>(),r.status.last_relic.clone()){let _=overlays.show(&handle,"relic-rewards",payload,false);}
+                            if let Some(payload)=r.status.last_relic.clone(){let _=handle.emit("game-relic-rewards",&payload);if let Some(overlays)=handle.try_state::<Arc<crate::overlays::Service>>(){let _=overlays.show(&handle,"relic-rewards",payload,false);}}
                         }
                     }
                     _=>{}
@@ -605,9 +622,7 @@ pub fn collector_set_enabled(enabled:bool,state:tauri::State<Collector>,app:taur
 
 #[tauri::command]
 pub fn collector_request_refresh(state:tauri::State<Collector>)->bool {
- let mut r=state.0.lock().unwrap_or_else(|e|e.into_inner());
- if !r.status.enabled{return false;}
- r.refresh_requested=true;r.manual_refresh_requested=true;true
+ state.request_refresh()
 }
 
 #[cfg(test)] mod tests {

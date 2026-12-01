@@ -8,7 +8,7 @@ test('navigation only exposes implemented module views',()=>{
  assert.deepEqual(navigationChildren.bounties.map(child=>child.detail.view),['active','subscriptions']);
  assert.deepEqual(navigationChildren.market.map(child=>child.detail.view),['orders','contracts']);
  assert.deepEqual(navigationChildren.resources.map(child=>child.detail.view),['inventory','plan','mining','shards']);
- assert.deepEqual(navigationChildren.planner.map(child=>child.detail.view),['mods','endo']);
+ assert.deepEqual(navigationChildren.planner.map(child=>child.detail.view),['mods','endo','loadout']);
  assert.deepEqual(navigationChildren.rivens.map(child=>child.detail.view),['unveiled','veiled','finder','sniper']);
  for(const children of Object.values(navigationChildren))for(const child of children){assert.equal(navigationChild(child.detail),child);assert.ok(child.zh);assert.ok(child.en);}
 });

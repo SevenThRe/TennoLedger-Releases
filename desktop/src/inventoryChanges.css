@@ -13,17 +13,19 @@
 .inventoryChangesModal h2{margin:0;min-width:0;font-size:20px;line-height:26px;font-weight:500;color:var(--color-text,#fff);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .inventoryChangeHeaderActions,.inventoryChangeViewSwitch{display:flex;align-items:center;gap:8px;flex-shrink:0}
 .inventoryChangeViewSwitch{gap:3px;padding:3px;border:1px solid var(--ui-line,#ffffff1f);border-radius:8px;background:var(--color-bg-1,#101623)}
-.inventoryChangesModal button{font:inherit;color:var(--color-text,#fff);cursor:pointer;box-sizing:border-box;margin:0;transition:background-color 140ms ease,border-color 140ms ease,color 140ms ease}
+.inventoryChangesModal button{font:inherit;color:var(--color-text,#fff);cursor:pointer;box-sizing:border-box;margin:0;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
 .inventoryChangesModal .inventoryChangeHeaderActions button{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;min-width:0;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--color-navigation-hover,#ccccce)}
 .inventoryChangeHeaderActions svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.inventoryChangesModal .inventoryChangeViewSwitch button[aria-pressed=true]{background:var(--color-card-active,#313a58);color:var(--color-tab-lighter,#b59dff)}
-.inventoryChangesModal .inventoryChangeHeaderActions button:hover{background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
+.inventoryChangesModal .inventoryChangeViewSwitch button[aria-pressed=true]{background:transparent;color:var(--color-tab-lighter,#b59dff)}
+.inventoryChangesModal .inventoryChangeHeaderActions button:not([aria-pressed=true]):hover{background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
+.inventoryChangeTabPill{background:var(--color-card-active,#313a58);border:1px solid color-mix(in srgb,var(--color-tab-lighter,#b59dff) 36%,var(--ui-line-strong,#ffffff38));box-shadow:none}
 .inventoryChangesBody{display:flex;flex-direction:column;min-height:0;gap:14px;padding:14px 16px;background:var(--color-bg-1,#101623);overflow:hidden}
 .inventoryChangesToolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;flex:none}
 .inventoryChangesTabs{display:flex;align-items:center;flex-wrap:wrap;gap:4px;padding:3px;border:1px solid var(--ui-line,#ffffff1f);border-radius:8px;background:var(--color-bg-2,#171e30)}
 .inventoryChangesModal .inventoryChangesTabs button{display:inline-flex;align-items:center;gap:5px;height:30px;padding:0 10px;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--color-navigation-hover,#ccccce);font-size:12px;line-height:18px;white-space:nowrap}
-.inventoryChangesModal .inventoryChangesTabs button:hover{background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
-.inventoryChangesModal .inventoryChangesTabs button[aria-pressed=true]{background:var(--color-card-active,#313a58);border-color:var(--color-tab-lighter,#b59dff);color:var(--color-text,#fff)}
+.inventoryChangesModal .inventoryChangesTabs button:not([aria-pressed=true]):hover{background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
+.inventoryChangesModal .inventoryChangesTabs button[aria-pressed=true]{background:transparent;border-color:transparent;color:var(--color-text,#fff)}
+.inventoryChangeCatPill{background:var(--color-card-active,#313a58);border:1px solid var(--color-tab-lighter,#b59dff);box-shadow:none}
 .inventoryChangesTabs button small{padding:0 5px;border-radius:999px;background:var(--color-bg-1,#101623);color:var(--color-navigation-hover,#ccccce);font-size:11px;line-height:16px;font-variant-numeric:tabular-nums}
 .inventoryChangesTabs button[aria-pressed=true] small{color:var(--color-tab-lighter,#b59dff)}
 .inventoryChangesSearch{display:flex;align-items:center;gap:6px;flex:1 1 220px;max-width:300px;height:36px;padding:0 6px 0 10px;border:1px solid var(--ui-line,#ffffff1f);border-radius:8px;background:var(--color-bg-2,#171e30);color:var(--color-text,#fff);box-sizing:border-box}
@@ -76,7 +78,6 @@
 .inventoryChangeFooterActions svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .inventoryChangesModal button:focus-visible{outline:2px solid var(--color-tab-lighter,#b59dff);outline-offset:2px}
 @media(max-width:600px){.inventoryChangesRows.compact article{grid-template-columns:40px minmax(0,1fr)}.inventoryChangesRows.compact .inventoryChangeCardFooter{grid-column:1/-1;grid-row:auto}.inventoryChangesTotals{gap:12px}.inventoryChangesOverview{gap:10px}.inventoryChangeIdentity>strong{font-size:14px}}
-@media(prefers-reduced-motion:reduce){.inventoryChangesModal button{transition:none}}
 
 @media(min-width:1350px){.inventoryChangesNotice{left:238px}}
 

@@ -1,7 +1,9 @@
 import {useEffect,useId,useLayoutEffect,useRef,useState,type KeyboardEvent as ReactKeyboardEvent} from 'react';
 import {createPortal} from 'react-dom';
 import {CheckIcon,ChevronDownIcon} from '@radix-ui/react-icons';
+import {AnimatePresence,m} from 'motion/react';
 import {useEscapeHandler} from './escapeStack';
+import {popoverMotionProps,useMotion} from './MotionProvider';
 import './themeSelect.css';
 
 export const TYPEAHEAD_RESET_MS=600;
@@ -107,7 +109,8 @@ export default function ThemeSelect({label,value,options,onChange,disabled=false
  const pendingFocusIndex=useRef<number|null>(null);
  const typeaheadRef=useRef<TypeaheadBuffer|null>(null);
  if(!typeaheadRef.current)typeaheadRef.current=createTypeaheadBuffer();
- const [open,setOpen]=useState(false),[position,setPosition]=useState({left:0,top:0,minWidth:120,maxWidth:320,maxHeight:320});
+ const [open,setOpen]=useState(false),[position,setPosition]=useState({left:0,top:0,minWidth:120,maxWidth:320,maxHeight:320,up:false});
+ const {reduced}=useMotion();
 
  const focusOption=(index:number)=>{
   const buttons=Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('button')??[]);
@@ -155,7 +158,7 @@ export default function ThemeSelect({label,value,options,onChange,disabled=false
    const preferredLeft=r.left+menuWidth<=window.innerWidth-8?r.left:r.right-menuWidth;
    const left=Math.max(8,Math.min(preferredLeft,Math.max(8,window.innerWidth-menuWidth-8)));
    const top=up?Math.max(8,r.top-menuHeight-5):r.bottom+5;
-   setPosition({left,top,minWidth,maxWidth,maxHeight});
+   setPosition({left,top,minWidth,maxWidth,maxHeight,up});
   };
   place();
   window.addEventListener('resize',place);
@@ -219,7 +222,7 @@ export default function ThemeSelect({label,value,options,onChange,disabled=false
    if(!open)setOpen(true);
    else if(match>=0)focusOption(match);
   }
- }}><span>{options.find(o=>o[0]===value)?.[1]??value}</span><ChevronDownIcon/></button>{open&&!disabled&&createPortal(<div ref={menu} id={id} className="themeSelectMenu" role="menu" aria-label={label} style={position} onKeyDown={e=>{
+ }}><span>{options.find(o=>o[0]===value)?.[1]??value}</span><ChevronDownIcon/></button>{typeof document!=='undefined'&&createPortal(<AnimatePresence>{open&&!disabled&&<m.div key={id} ref={menu} id={id} className="themeSelectMenu" role="menu" aria-label={label} style={{left:position.left,top:position.top,minWidth:position.minWidth,maxWidth:position.maxWidth,maxHeight:position.maxHeight}} {...popoverMotionProps(reduced,position.up?'top':'bottom')} onKeyDown={e=>{
   const buttons=Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('button')??[]),index=buttons.indexOf(document.activeElement as HTMLButtonElement);
   if(e.key==='Tab'){
    e.preventDefault();
@@ -235,5 +238,5 @@ export default function ThemeSelect({label,value,options,onChange,disabled=false
    const match=typeaheadRef.current!.push(e.key,options,index);
    if(match>=0)focusOption(match);
   }
- }}>{options.map(([key,text])=><button type="button" role="menuitemradio" aria-checked={value===key} key={key} onClick={()=>{onChange(key);close(true);}}><span>{text}</span>{value===key&&<CheckIcon/>}</button>)}</div>,document.body)}</>;
+ }}>{options.map(([key,text])=><button type="button" role="menuitemradio" aria-checked={value===key} key={key} onClick={()=>{onChange(key);close(true);}}><span>{text}</span>{value===key&&<CheckIcon/>}</button>)}</m.div>}</AnimatePresence>,document.body)}</>;
 }

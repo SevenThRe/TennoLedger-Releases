@@ -22,21 +22,41 @@ if (Test-Path "$ROOT_DIR\.venv\Scripts\python.exe") {
     $PYTHON = "$ROOT_DIR\.venv\Scripts\python.exe"
 }
 
-# Resolve Ruff executable
-$RUFF = "ruff"
+# Resolve Ruff executable (fail loudly if missing; never silently pass)
+$RUFF_MODE = $null
+$RUFF_BIN = $null
 if (Test-Path "$ROOT_DIR\.venv\Scripts\ruff.exe") {
-    $RUFF = "$ROOT_DIR\.venv\Scripts\ruff.exe"
+    $RUFF_MODE = "direct"
+    $RUFF_BIN = "$ROOT_DIR\.venv\Scripts\ruff.exe"
+} elseif (Get-Command ruff -ErrorAction SilentlyContinue) {
+    $RUFF_MODE = "direct"
+    $RUFF_BIN = (Get-Command ruff).Source
+} elseif (Get-Command uvx -ErrorAction SilentlyContinue) {
+    $RUFF_MODE = "uvx"
+    $RUFF_BIN = (Get-Command uvx).Source
+} else {
+    Fail-WithFix "Python Static Lint (ruff)" "Install ruff in .venv or PATH (or install uv/uvx) so Stage 3 can run Python static linting."
+}
+
+# Verify Node.js >= 22.6 (required for node:test and --experimental-strip-types)
+if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+    Fail-WithFix "Node.js Toolchain" "Install Node.js >= 22.6 (or switch nvm to a v22.6+/v24+ release) before running verify.ps1."
+}
+$nodeVersionRaw = (& node -v).Trim()
+if ($nodeVersionRaw -match '^v(\d+)\.(\d+)\.') {
+    $nodeMajor = [int]$matches[1]
+    $nodeMinor = [int]$matches[2]
+    if ($nodeMajor -lt 22 -or ($nodeMajor -eq 22 -and $nodeMinor -lt 6)) {
+        Fail-WithFix "Node.js Toolchain" "Found Node $nodeVersionRaw, but TennoLedger requires Node >= 22.6 for node:test and --experimental-strip-types. Switch nvm or prepend Node 22.6+/24+ to PATH."
+    }
+} else {
+    Fail-WithFix "Node.js Toolchain" "Could not parse 'node -v' output: $nodeVersionRaw"
 }
 
 Write-Host "=== [1/7] Hard Architectural Boundaries & Lint Checks ===" -ForegroundColor Cyan
 & $PYTHON "$ROOT_DIR\tools\check_boundaries.py" "$ROOT_DIR"
 if ($LASTEXITCODE -ne 0) {
     Fail-WithFix "Hard Architectural Boundaries" "Fix boundary violations reported above by tools/check_boundaries.py (pure model isolation, no .no_proxy() in production, no silent lint suppressions, no raw credential leaks, valid skill hygiene)."
-}
-
-& $PYTHON -m unittest "$ROOT_DIR\tools\test_check_boundaries.py"
-if ($LASTEXITCODE -ne 0) {
-    Fail-WithFix "Boundary Checker Unit Tests" "Boundary checker unit tests in tools/test_check_boundaries.py failed. Ensure boundary rules and their test fixtures match."
 }
 
 # Pure domain module & strict TS check (bounty and navigation modules)
@@ -145,8 +165,12 @@ if ($LASTEXITCODE -ne 0) {
     Fail-WithFix "Bounty Catalog Reference Integrity" "Run 'python tools/build_bounty_reference.py' to regenerate desktop/public/bounty-catalog.json and verify all 6 syndicates, >= 70 decks, valid rarities, and zero unresolved /Lotus/ strings."
 }
 
-Write-Host "=== [3/7] Python Static Lint & Unit Tests ===" -ForegroundColor Cyan
-& $RUFF check "$ROOT_DIR\collector" "$ROOT_DIR\tools"
+Write-Host "=== [3/7] Python Static Lint, Unit Tests & Services Tests ===" -ForegroundColor Cyan
+if ($RUFF_MODE -eq "uvx") {
+    & $RUFF_BIN ruff check "$ROOT_DIR\collector" "$ROOT_DIR\tools"
+} else {
+    & $RUFF_BIN check "$ROOT_DIR\collector" "$ROOT_DIR\tools"
+}
 if ($LASTEXITCODE -ne 0) {
     Fail-WithFix "Python Static Lint (ruff)" "Fix Python syntax, undefined variables, or correctness errors in collector/ and tools/ reported by ruff check."
 }
@@ -156,8 +180,14 @@ if ($LASTEXITCODE -ne 0) {
     Fail-WithFix "Collector Unit Tests" "Fix failing Python test assertions in collector/test_*.py."
 }
 
-& $PYTHON -m unittest discover -s "$ROOT_DIR\tools" -p "test_*.py"
-if ($LASTEXITCODE -ne 0) {
+Push-Location "$ROOT_DIR"
+try {
+    & $PYTHON -m unittest discover -s "$ROOT_DIR\tools" -p "test_*.py"
+    $toolsExit = $LASTEXITCODE
+} finally {
+    Pop-Location
+}
+if ($toolsExit -ne 0) {
     Fail-WithFix "Tools Unit Tests" "Fix failing Python test assertions in tools/test_*.py."
 }
 
@@ -168,92 +198,107 @@ if (Test-Path "$ROOT_DIR\services\stats-share\test.mjs") {
     }
 }
 
-Write-Host "=== [4/7] TypeScript Typecheck & Vite Build ===" -ForegroundColor Cyan
+Write-Host "=== [4/7] TypeScript Typecheck, Unit & Mounted Tests, Vite Build ===" -ForegroundColor Cyan
 Push-Location "$ROOT_DIR\desktop"
 try {
     npx tsc --noEmit
     if ($LASTEXITCODE -ne 0) { throw "TypeScript typecheck failed" }
     npm test
     if ($LASTEXITCODE -ne 0) { throw "Frontend unit tests failed" }
+    npm run test:mounted
+    if ($LASTEXITCODE -ne 0) { throw "Frontend mounted React DOM tests failed (run 'npm ci' inside desktop/tests/mounted if jsdom is missing)" }
+    npm run test:evals:mock
+    if ($LASTEXITCODE -ne 0) { throw "Assistant mock eval suite failed" }
     npm run build
     if ($LASTEXITCODE -ne 0) { throw "Vite production build failed" }
 } catch {
     Pop-Location
-    Fail-WithFix "Frontend TypeScript / Tests / Build" "Resolve TypeScript compile errors, failing unit tests in desktop/tests/, or Vite build bundle errors without using any or suppression comments."
+    Fail-WithFix "Frontend TypeScript / Tests / Mounted / Build" "Resolve TypeScript compile errors, failing unit/mounted tests in desktop/tests/, or Vite build bundle errors without using any or suppression comments."
 }
 Pop-Location
 
-Write-Host "=== [5/7] Rust Backend Unit Tests & Clippy Correctness ===" -ForegroundColor Cyan
+Write-Host "=== [5/7] Rust Backend Unit Tests, Clippy & Diagnostic Bins ===" -ForegroundColor Cyan
+if (-not $env:VSCMD_VER) {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+    if (Test-Path -LiteralPath $vswhere) {
+        $vsInstall = & $vswhere -latest -products "*" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        $vsdev = Join-Path ([string]$vsInstall) "Common7\Tools\VsDevCmd.bat"
+        if (Test-Path -LiteralPath $vsdev) {
+            $vsVars = & cmd.exe /d /c ('call "' + $vsdev + '" -arch=x64 -host_arch=x64 >nul && set')
+            if ($LASTEXITCODE -eq 0) {
+                foreach ($line in $vsVars) {
+                    if ($line -match '^([^=]+)=(.*)$') {
+                        [Environment]::SetEnvironmentVariable($matches[1], $matches[2], "Process")
+                    }
+                }
+            }
+        }
+    }
+}
 Push-Location "$ROOT_DIR\desktop\src-tauri"
 try {
-    cargo test --bin myframe-desktop
-    if ($LASTEXITCODE -ne 0) { throw "Cargo test failed" }
-    cargo clippy --bin myframe-desktop -- -D clippy::correctness
-    if ($LASTEXITCODE -ne 0) { throw "Cargo clippy correctness failed" }
-    cargo test --features diagnostics --bin helper-probe
-    if ($LASTEXITCODE -ne 0) { throw "Helper-probe test failed" }
-    cargo clippy --features diagnostics --bin helper-probe -- -D clippy::correctness
-    if ($LASTEXITCODE -ne 0) { throw "Helper-probe clippy correctness failed" }
+    & cargo test --bin myframe-desktop
+    if ($LASTEXITCODE -ne 0) { throw "cargo test --bin myframe-desktop failed" }
+    & cargo clippy --bin myframe-desktop -- -D clippy::correctness
+    if ($LASTEXITCODE -ne 0) { throw "cargo clippy --bin myframe-desktop failed" }
+    & cargo test --features diagnostics --bin helper-probe
+    if ($LASTEXITCODE -ne 0) { throw "cargo test --features diagnostics --bin helper-probe failed" }
+    & cargo clippy --features diagnostics --bin helper-probe -- -D clippy::correctness
+    if ($LASTEXITCODE -ne 0) { throw "cargo clippy --features diagnostics --bin helper-probe failed" }
+    & cargo check --features diagnostics --bins
+    if ($LASTEXITCODE -ne 0) { throw "cargo check --features diagnostics --bins failed" }
 } catch {
     Pop-Location
-    Fail-WithFix "Rust Backend Tests & Clippy" "Fix failing cargo test assertions or clippy::correctness errors in desktop/src-tauri/src/ with CARGO_INCREMENTAL=0."
+    Fail-WithFix "Rust Backend Tests & Clippy" "Fix failing cargo test assertions, clippy::correctness errors, or broken diagnostic binaries in desktop/src-tauri/src/ with CARGO_INCREMENTAL=0. Error: $_"
 }
 Pop-Location
 
-Write-Host "=== [6/7] Windows C# Update Host Syntax Verification ===" -ForegroundColor Cyan
-$csharpCheckCode = @'
-import os, pathlib, subprocess, sys
-
-root = pathlib.Path(sys.argv[1])
-update_host_cs = root / "desktop" / "src-tauri" / "update-host" / "Program.cs"
-if not update_host_cs.is_file():
-    print(f"Skipping C# check (file not present: {update_host_cs})")
-    sys.exit(0)
-
-windir = os.environ.get("WINDIR", r"C:\Windows")
-csc = pathlib.Path(windir) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
-if not csc.is_file():
-    print(f"Skipping C# check (csc.exe compiler not found at {csc})")
-    sys.exit(0)
-
-temp_out = root / "desktop" / "src-tauri" / "update-host" / "temp_check.exe"
-try:
-    cmd = [
-        str(csc),
-        "/nologo",
-        "/nowarn:0649",
-        "/target:winexe",
-        "/reference:System.Web.Extensions.dll",
-        f"/out:{temp_out}",
-        str(update_host_cs).replace("/", "\\"),
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        print(res.stderr or res.stdout, file=sys.stderr)
-        sys.exit(res.returncode)
-    print("OK: C# update-host/Program.cs syntax compiled successfully.")
-finally:
-    if temp_out.is_file():
-        try:
-            temp_out.unlink()
-        except OSError:
-            pass
-'@
-$csharpCheckCode | & $PYTHON - "$ROOT_DIR"
-if ($LASTEXITCODE -ne 0) {
-    Fail-WithFix "C# Update Host Syntax Verification" "Fix C# compilation errors in desktop/src-tauri/update-host/Program.cs."
+Write-Host "=== [6/7] Windows C# Hosts Compilation & Incremental Updater Acceptance ===" -ForegroundColor Cyan
+$cscPath = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if (-not (Test-Path -LiteralPath $cscPath)) {
+    Fail-WithFix "Windows C# Hosts & Updater Acceptance" "Missing .NET Framework csc.exe at $cscPath. Windows C# verification cannot silently skip."
 }
 
-Write-Host "=== [7/7] Formal Verification TLC Check (Account Scope Sync) ===" -ForegroundColor Cyan
+$stage6Temp = Join-Path ([IO.Path]::GetTempPath()) ("tennoledger-verify-stage6-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $stage6Temp -Force | Out-Null
+try {
+    $updateHostCs = "$ROOT_DIR\desktop\src-tauri\update-host\Program.cs"
+    if (-not (Test-Path -LiteralPath $updateHostCs)) {
+        throw "Missing update-host source: $updateHostCs"
+    }
+    $updateOut = Join-Path $stage6Temp "TennoLedger.Update.check.exe"
+    & $cscPath /nologo /nowarn:0649 /target:winexe /reference:System.Web.Extensions.dll "/out:$updateOut" $updateHostCs
+    if ($LASTEXITCODE -ne 0) { throw "update-host/Program.cs compilation failed" }
+    Write-Host "OK: C# update-host/Program.cs compiled cleanly."
+
+    $notifyTemp = Join-Path $stage6Temp "notification-host"
+    & powershell -NoProfile -ExecutionPolicy Bypass -File "$ROOT_DIR\tools\notifications\build-host.ps1" -OutputDirectory $notifyTemp
+    if ($LASTEXITCODE -ne 0) { throw "notification-host/Program.cs compilation failed" }
+    Write-Host "OK: C# notification-host/Program.cs compiled cleanly."
+
+    $updaterAcceptOut = Join-Path $stage6Temp "updater-acceptance"
+    & $PYTHON "$ROOT_DIR\tools\test_incremental_update.py" --output $updaterAcceptOut
+    if ($LASTEXITCODE -ne 0) { throw "tools/test_incremental_update.py failed" }
+    Write-Host "OK: Incremental updater acceptance suite (8 real C# scenarios) passed."
+} catch {
+    Fail-WithFix "Windows C# Hosts & Updater Acceptance" "Fix C# compilation errors in update-host/notification-host or failing incremental updater scenarios in tools/test_incremental_update.py. Error: $_"
+} finally {
+    if (Test-Path -LiteralPath $stage6Temp) {
+        Remove-Item -LiteralPath $stage6Temp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+Write-Host "=== [7/7] Formal Verification TLC Check (Incremental Update Protocol) ===" -ForegroundColor Cyan
+$tlcRunner = "$ROOT_DIR\tools\formal\incremental-update\run-check.ps1"
 if ($env:SKIP_TLC -eq "1") {
-    Write-Host "INFO: SKIP_TLC=1 set; skipping TLC model check." -ForegroundColor Yellow
-} elseif (Test-Path "$ROOT_DIR\.agents\skills\account-scope-sync\scripts\run-tlc.mjs") {
-    node "$ROOT_DIR\.agents\skills\account-scope-sync\scripts\run-tlc.mjs"
+    Write-Host "WARNING: SKIP_TLC=1 set; skipping TLC model check (non-authoritative run)." -ForegroundColor Yellow
+} elseif (Test-Path -LiteralPath $tlcRunner) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $tlcRunner
     if ($LASTEXITCODE -ne 0) {
-        Fail-WithFix "Formal Verification (Account Scope Sync)" "AccountScopeSync TLA+ specification violated safety or liveness invariants. Inspect counterexamples with /statechart and align state machine transitions in Rust/TS with .agents/skills/account-scope-sync/SKILL.md."
+        Fail-WithFix "Formal Verification (Incremental Update)" "IncrementalUpdate.tla violated safety invariants. Inspect counterexamples with /statechart and align Rust/C# transitions with .agents/skills/verify-incremental-update/SKILL.md."
     }
 } else {
-    Fail-WithFix "Formal Verification (Account Scope Sync)" "Missing formal verification runner at .agents/skills/account-scope-sync/scripts/run-tlc.mjs. Coordinate with @fv-modeler to generate the TLA+ spec and run-tlc.mjs script."
+    Fail-WithFix "Formal Verification (Incremental Update)" "Missing formal verification runner at tools/formal/incremental-update/run-check.ps1."
 }
 
 Write-Host ""

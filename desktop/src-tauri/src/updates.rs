@@ -1,14 +1,31 @@
 use tauri::Manager;
 
+fn is_updater_configured(
+    identifier: &str,
+    updater_config: Option<&serde_json::Value>,
+    fixture: bool,
+) -> bool {
+    (!identifier.starts_with("org.myframe.acceptance.") || fixture)
+        && updater_config.is_some_and(|v| {
+            v["pubkey"].as_str().is_some_and(|s| !s.trim().is_empty())
+                && v["endpoints"].as_array().is_some_and(|a| !a.is_empty())
+        })
+}
+
 #[tauri::command]
 pub fn update_configuration(app: tauri::AppHandle) -> serde_json::Value {
     #[cfg(feature="diagnostics")] let fixture=crate::update_fixture::enabled(app.config());
     #[cfg(not(feature="diagnostics"))] let fixture=false;
-    let configured = (!app.config().identifier.starts_with("org.myframe.acceptance.")||fixture) && app.config().plugins.0.get("updater").is_some_and(|v| {
-        v["pubkey"].as_str().is_some_and(|s| !s.trim().is_empty())
-            && v["endpoints"].as_array().is_some_and(|a| !a.is_empty())
-    });
-    serde_json::json!({"configured": configured, "version": app.package_info().version.to_string()})
+    let configured = is_updater_configured(
+        &app.config().identifier,
+        app.config().plugins.0.get("updater"),
+        fixture,
+    );
+    serde_json::json!({
+        "configured": configured,
+        "version": app.package_info().version.to_string(),
+        "portable": crate::portable::is_portable()
+    })
 }
 
 // Called only after download and signature verification. Keep settings unchanged.
@@ -37,7 +54,46 @@ pub fn update_resume(app: tauri::AppHandle) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::is_updater_configured;
     use base64::Engine;
+
+    #[test]
+    fn updater_configuration_gates_acceptance_profiles_and_requires_pubkey_and_endpoints() {
+        let valid = serde_json::json!({
+            "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ=",
+            "endpoints": ["https://github.com/SevenThRe/TennoLedger-Releases/releases/latest/download/latest.json"]
+        });
+        assert!(is_updater_configured("org.myframe.desktop", Some(&valid), false));
+        assert!(!is_updater_configured("org.myframe.acceptance.e2e", Some(&valid), false));
+        assert!(is_updater_configured("org.myframe.acceptance.e2e", Some(&valid), true));
+        assert!(!is_updater_configured("org.myframe.desktop", None, false));
+
+        let blank_key = serde_json::json!({"pubkey": "   ", "endpoints": ["https://example.com/latest.json"]});
+        assert!(!is_updater_configured("org.myframe.desktop", Some(&blank_key), false));
+
+        let no_endpoints = serde_json::json!({"pubkey": "abc", "endpoints": []});
+        assert!(!is_updater_configured("org.myframe.desktop", Some(&no_endpoints), false));
+    }
+
+    #[test]
+    fn bundled_tauri_conf_has_valid_minisign_pubkey_and_https_endpoints() {
+        let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let updater = &config["plugins"]["updater"];
+        let identifier = config["identifier"].as_str().unwrap_or("");
+        assert!(is_updater_configured(identifier, Some(updater), false));
+
+        let raw_key = updater["pubkey"].as_str().unwrap().trim();
+        let decoded = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(raw_key).unwrap()).unwrap();
+        minisign_verify::PublicKey::decode(&decoded).expect("bundled updater pubkey must be valid minisign key");
+
+        let endpoints = updater["endpoints"].as_array().unwrap();
+        assert!(!endpoints.is_empty());
+        for ep in endpoints {
+            let url = reqwest::Url::parse(ep.as_str().unwrap()).unwrap();
+            assert_eq!(url.scheme(), "https");
+        }
+    }
+
     #[test]
     #[ignore = "requires MYFRAME_UPDATE_MANIFEST pointing to a signed local build"]
     fn actual_signed_installer_accepts_original_and_rejects_tampering() {

@@ -1,0 +1,449 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  AYA_ITEM_ID,
+  COMBO_WINDOW_MS,
+  KUVA_ITEM_ID,
+  MAX_AI_QUIPS_PER_KIND,
+  MAX_AI_QUIP_LINE_LENGTH,
+  MAX_REACTION_PARTICLES,
+  ORDIS_REACTION_THRESHOLD_BOUNDS,
+  PLATINUM_TRADE_ITEM_ID,
+  TRADE_DEDUPE_TOLERANCE_PLAT,
+  TRADE_DEDUPE_WINDOW_MS,
+  countOrdisQuipPackLines,
+  createPreviewReaction,
+  defaultOrdisReactionPreferences,
+  evaluateTradeFinishedReaction,
+  extractEconomyBaseline,
+  normalizeOrdisReactionPreferences,
+  parseGameTradeFinishedEvent,
+  parseOrdisQuipPack,
+  parseOrdisReactionPreferences,
+  pickEconomyReactionQuip,
+  reconcileEconomySnapshot,
+  serializeOrdisQuipPack,
+  serializeOrdisReactionPreferences,
+  splitOrdisGlitchLine,
+  type EconomySnapshotBaseline,
+  type OrdisPreviewPreset,
+} from '../src/ordisReactionModel.ts';
+
+function makeBaseline(overrides: Partial<EconomySnapshotBaseline> = {}): EconomySnapshotBaseline {
+  return {
+    scope: 'acc-1',
+    platinum: 1000,
+    endo: 50_000,
+    kuva: 30_000,
+    ducats: 2000,
+    aya: 20,
+    capturedAtMs: 1_000,
+    ...overrides,
+  };
+}
+
+test('Ordis reaction preferences parse, clamp bounds, and round-trip cleanly', () => {
+  const defaults = defaultOrdisReactionPreferences();
+  assert.deepEqual(parseOrdisReactionPreferences(null), defaults);
+  assert.deepEqual(parseOrdisReactionPreferences('{bad json'), defaults);
+  assert.deepEqual(parseOrdisReactionPreferences('[]'), defaults);
+
+  const clamped = normalizeOrdisReactionPreferences({
+    enabled: false,
+    platGainMin: -50,
+    platSpendMin: 999_999,
+    endoSpendMin: Number.NaN,
+    kuvaSpendMin: 50,
+    ducatSpendMin: 999_999,
+    ayaSpendMin: 0,
+  });
+  assert.equal(clamped.enabled, false);
+  assert.equal(clamped.platGainMin, ORDIS_REACTION_THRESHOLD_BOUNDS.platGainMin.min);
+  assert.equal(clamped.platSpendMin, ORDIS_REACTION_THRESHOLD_BOUNDS.platSpendMin.max);
+  assert.equal(clamped.endoSpendMin, defaults.endoSpendMin);
+  assert.equal(clamped.kuvaSpendMin, ORDIS_REACTION_THRESHOLD_BOUNDS.kuvaSpendMin.min);
+  assert.equal(clamped.ducatSpendMin, ORDIS_REACTION_THRESHOLD_BOUNDS.ducatSpendMin.max);
+  assert.equal(clamped.ayaSpendMin, ORDIS_REACTION_THRESHOLD_BOUNDS.ayaSpendMin.min);
+
+  const encoded = serializeOrdisReactionPreferences(clamped);
+  assert.deepEqual(parseOrdisReactionPreferences(encoded), clamped);
+});
+
+test('extractEconomyBaseline resolves scope fallback and filters invalid balances', () => {
+  const baseline = extractEconomyBaseline(
+    '   ',
+    {
+      accountScope: 'tenno-alpha',
+      counts: {
+        [KUVA_ITEM_ID]: 12_345.6,
+        [AYA_ITEM_ID]: -3,
+      },
+      playerProfile: {
+        platinum: 420.4,
+        endo: Number.POSITIVE_INFINITY,
+        ducats: 0,
+      },
+    },
+    9876.5,
+  );
+
+  assert.equal(baseline.scope, 'tenno-alpha');
+  assert.equal(baseline.platinum, 420);
+  assert.equal(baseline.endo, null);
+  assert.equal(baseline.kuva, 12_346);
+  assert.equal(baseline.ducats, 0);
+  assert.equal(baseline.aya, null);
+  assert.equal(baseline.capturedAtMs, 9877);
+
+  const empty = extractEconomyBaseline('', null, Number.NaN);
+  assert.equal(empty.scope, 'default');
+  assert.equal(empty.capturedAtMs, 0);
+});
+
+test('parseGameTradeFinishedEvent handles sale, purchase, localized names, and invalid payloads', () => {
+  assert.equal(parseGameTradeFinishedEvent(null), null);
+  assert.equal(parseGameTradeFinishedEvent([]), null);
+  assert.equal(parseGameTradeFinishedEvent({ kind: 'sale', platinum: 0 }), null);
+
+  const sale = parseGameTradeFinishedEvent({
+    kind: 'sale',
+    partner: '  LotusBroker  ',
+    received: [{ item_id: PLATINUM_TRADE_ITEM_ID, quantity: 145 }],
+  });
+  assert.deepEqual(sale, { direction: 'sale', platinum: 145, partner: 'LotusBroker' });
+
+  const purchaseZh = parseGameTradeFinishedEvent({
+    kind: 'purchase',
+    partner: 'A'.repeat(90),
+    sent: [{ rawDisplayName: '白金', quantity: 60 }],
+  });
+  assert.equal(purchaseZh?.direction, 'purchase');
+  assert.equal(purchaseZh?.platinum, 60);
+  assert.equal(purchaseZh?.partner?.length, 64);
+
+  const fallbackExplicit = parseGameTradeFinishedEvent({
+    kind: 'sale',
+    platinum: 25,
+    received: [{ raw_display_name: 'Forma', quantity: 1 }],
+  });
+  assert.deepEqual(fallbackExplicit, { direction: 'sale', platinum: 25, partner: undefined });
+});
+
+test('evaluateTradeFinishedReaction enforces thresholds, disabled flag, and emits dedupe window', () => {
+  const prefs = defaultOrdisReactionPreferences();
+  const baseline = makeBaseline({ platinum: 50 });
+
+  assert.deepEqual(
+    evaluateTradeFinishedReaction({
+      baseline,
+      trade: { direction: 'sale', platinum: 100 },
+      prefs: { ...prefs, enabled: false },
+      nowMs: 5000,
+      en: false,
+    }),
+    { reaction: null, pendingDedupe: null },
+  );
+
+  // Below platGainMin (5)
+  assert.deepEqual(
+    evaluateTradeFinishedReaction({
+      baseline,
+      trade: { direction: 'sale', platinum: 4 },
+      prefs,
+      nowMs: 5000,
+      en: true,
+    }),
+    { reaction: null, pendingDedupe: null },
+  );
+
+  // Purchase exceeding current balance clamps newValue to 0 and creates dedupe window
+  const spend = evaluateTradeFinishedReaction({
+    baseline,
+    trade: { direction: 'purchase', platinum: 80, partner: 'Darvo' },
+    prefs,
+    nowMs: 10_000,
+    en: true,
+    seed: 1,
+  });
+  assert.equal(spend.reaction?.kind, 'plat_spend');
+  assert.equal(spend.reaction?.delta, -80);
+  assert.equal(spend.reaction?.oldValue, 50);
+  assert.equal(spend.reaction?.newValue, 0);
+  assert.equal(spend.reaction?.partner, 'Darvo');
+  assert.deepEqual(spend.pendingDedupe, {
+    deltaPlatinum: -80,
+    expiresAtMs: 10_000 + TRADE_DEDUPE_WINDOW_MS,
+  });
+});
+
+test('reconcileEconomySnapshot isolates account scopes and suppresses duplicate trade reactions', () => {
+  const prefs = defaultOrdisReactionPreferences();
+  const prev = makeBaseline({ scope: 'acc-1', platinum: 1000 });
+
+  // Initial startup (null prev) and account switch never fire false reactions
+  const first = reconcileEconomySnapshot({
+    prevBaseline: null,
+    nextBaseline: prev,
+    pendingDedupe: null,
+    activeCombo: null,
+    prefs,
+    nowMs: 2000,
+    en: false,
+  });
+  assert.equal(first.reaction, null);
+
+  const switched = reconcileEconomySnapshot({
+    prevBaseline: prev,
+    nextBaseline: makeBaseline({ scope: 'acc-2', platinum: 5000 }),
+    pendingDedupe: { deltaPlatinum: 4000, expiresAtMs: 99_000 },
+    activeCombo: null,
+    prefs,
+    nowMs: 3000,
+    en: false,
+  });
+  assert.equal(switched.reaction, null);
+  assert.equal(switched.pendingDedupe, null);
+  assert.equal(switched.nextCombo, null);
+
+  // Within dedupe window & tolerance => suppressed and consumes pendingDedupe
+  const deduped = reconcileEconomySnapshot({
+    prevBaseline: prev,
+    nextBaseline: makeBaseline({ platinum: 1000 + 100 + TRADE_DEDUPE_TOLERANCE_PLAT }),
+    pendingDedupe: { deltaPlatinum: 100, expiresAtMs: 15_000 },
+    activeCombo: null,
+    prefs,
+    nowMs: 10_000,
+    en: false,
+  });
+  assert.equal(deduped.reaction, null);
+  assert.equal(deduped.pendingDedupe, null);
+
+  // Expired dedupe window => reaction fires normally
+  const expired = reconcileEconomySnapshot({
+    prevBaseline: prev,
+    nextBaseline: makeBaseline({ platinum: 1100 }),
+    pendingDedupe: { deltaPlatinum: 100, expiresAtMs: 9999 },
+    activeCombo: null,
+    prefs,
+    nowMs: 10_000,
+    en: true,
+  });
+  assert.equal(expired.reaction?.kind, 'plat_gain');
+  assert.equal(expired.reaction?.delta, 100);
+});
+
+test('reconcileEconomySnapshot enforces reaction priority and accumulates Kuva/Aya combos', () => {
+  const prefs = defaultOrdisReactionPreferences();
+  const base = makeBaseline({ platinum: 1000, aya: 20, kuva: 30_000, endo: 50_000, ducats: 2000 });
+
+  // Multiple simultaneous changes: plat_gain beats aya_exchange/kuva_spend/endo_spend/ducat_spend
+  const priority = reconcileEconomySnapshot({
+    prevBaseline: base,
+    nextBaseline: makeBaseline({ platinum: 1050, aya: 15, kuva: 25_000, endo: 40_000, ducats: 1000 }),
+    pendingDedupe: null,
+    activeCombo: null,
+    prefs,
+    nowMs: 10_000,
+    en: false,
+  });
+  assert.equal(priority.reaction?.kind, 'plat_gain');
+
+  // Kuva combo across two rapid rolls within COMBO_WINDOW_MS
+  const roll1 = reconcileEconomySnapshot({
+    prevBaseline: base,
+    nextBaseline: makeBaseline({ kuva: 26_500 }),
+    pendingDedupe: null,
+    activeCombo: null,
+    prefs,
+    nowMs: 20_000,
+    en: true,
+  });
+  assert.equal(roll1.reaction?.kind, 'kuva_spend');
+  assert.equal(roll1.reaction?.comboCount, undefined);
+  assert.equal(roll1.nextCombo?.count, 1);
+
+  const roll2 = reconcileEconomySnapshot({
+    prevBaseline: roll1.nextBaseline,
+    nextBaseline: makeBaseline({ kuva: 23_000 }),
+    pendingDedupe: null,
+    activeCombo: roll1.nextCombo,
+    prefs,
+    nowMs: 20_000 + COMBO_WINDOW_MS - 1000,
+    en: true,
+  });
+  assert.equal(roll2.reaction?.kind, 'kuva_spend');
+  assert.equal(roll2.reaction?.comboCount, 2);
+  assert.equal(roll2.reaction?.delta, -7000);
+  assert.equal(roll2.reaction?.oldValue, 30_000);
+  assert.equal(roll2.reaction?.newValue, 23_000);
+
+  // After combo expiry, counter resets back to 1
+  const roll3 = reconcileEconomySnapshot({
+    prevBaseline: roll2.nextBaseline,
+    nextBaseline: makeBaseline({ kuva: 19_500 }),
+    pendingDedupe: null,
+    activeCombo: roll2.nextCombo,
+    prefs,
+    nowMs: 20_000 + COMBO_WINDOW_MS * 3,
+    en: false,
+  });
+  assert.equal(roll3.reaction?.comboCount, undefined);
+  assert.equal(roll3.reaction?.delta, -3500);
+  assert.equal(roll3.nextCombo?.count, 1);
+});
+
+test('createPreviewReaction builds valid bounded reactions for all presets in zh and en', () => {
+  const presets: OrdisPreviewPreset[] = [
+    'plat_gain',
+    'plat_gain_large',
+    'plat_spend',
+    'endo_spend',
+    'kuva_spend',
+    'aya_exchange',
+    'ducat_spend',
+  ];
+  for (const preset of presets) {
+    for (const en of [false, true]) {
+      const evt = createPreviewReaction(preset, en, 123_456, 2);
+      assert.ok(evt.id.length > 0);
+      assert.ok(evt.quip.text.trim().length > 0, `${preset} (${en}) quip should be non-empty`);
+      assert.ok(evt.particleCount >= 1 && evt.particleCount <= MAX_REACTION_PARTICLES);
+      assert.ok(evt.durationMs > 0);
+    }
+  }
+});
+
+test('parseGameTradeFinishedEvent extracts traded itemName and interpolates it into Ordis quips', () => {
+  const saleWithItem = parseGameTradeFinishedEvent({
+    kind: 'sale',
+    partner: 'TennoVault',
+    sent: [{ itemId: '/Lotus/Part/GaussSystems', rawDisplayName: 'Gauss Prime Systems', quantity: 1 }],
+    received: [{ itemId: PLATINUM_TRADE_ITEM_ID, quantity: 95 }],
+  });
+  assert.deepEqual(saleWithItem, {
+    direction: 'sale',
+    platinum: 95,
+    partner: 'TennoVault',
+    itemName: 'Gauss Prime Systems',
+  });
+
+  const purchaseWithItem = parseGameTradeFinishedEvent({
+    kind: 'purchase',
+    partner: 'PrimeShop',
+    sent: [{ itemId: PLATINUM_TRADE_ITEM_ID, quantity: 120 }],
+    received: [{ raw_display_name: '高斯 Prime 系统', quantity: 1 }],
+  });
+  assert.equal(purchaseWithItem?.itemName, '高斯 Prime 系统');
+
+  const tradeResult = evaluateTradeFinishedReaction({
+    baseline: makeBaseline({ platinum: 500 }),
+    trade: saleWithItem,
+    prefs: defaultOrdisReactionPreferences(),
+    nowMs: 25_000,
+    en: true,
+    seed: 0,
+  });
+  assert.equal(tradeResult.reaction?.itemName, 'Gauss Prime Systems');
+  assert.ok(tradeResult.reaction?.quip.text.includes('Gauss Prime Systems'));
+  assert.ok(tradeResult.reaction?.quip.text.includes('95'));
+});
+
+test('pickEconomyReactionQuip avoids repeating recentHistory keys and wraps cleanly when exhausted', () => {
+  const history: string[] = [];
+  const seenKeys: string[] = [];
+  for (let i = 0; i < 6; i++) {
+    const q = pickEconomyReactionQuip('endo_spend', 'small', -3000, false, {}, 0, {
+      recentHistory: history,
+    });
+    assert.ok(q.templateKey);
+    if (seenKeys.length > 0) {
+      assert.notEqual(q.templateKey, seenKeys[seenKeys.length - 1]);
+    }
+    seenKeys.push(q.templateKey);
+    history.push(q.templateKey);
+  }
+  // Built-in endo_spend/small has 5 distinct templates, so first 5 must all be unique
+  assert.equal(new Set(seenKeys.slice(0, 5)).size, 5);
+  // 6th wraps cleanly without matching the 5th
+  assert.notEqual(seenKeys[5], seenKeys[4]);
+});
+
+test('parseOrdisQuipPack validates, sanitizes, splits glitch spans, and prioritizes AI pack with safe fallback', () => {
+  assert.equal(parseOrdisQuipPack(null), null);
+  assert.equal(parseOrdisQuipPack('not json'), null);
+  assert.equal(parseOrdisQuipPack('{}', { defaultLang: 'zh' }), null);
+
+  const longLine = 'A'.repeat(120);
+  const rawLlmResponse = [
+    '```json',
+    JSON.stringify({
+      plat_gain: [
+        '入账 +{delta}p！\u0007奥迪斯为您鼓掌【买下中继站！】',
+        '入账 +{delta}p！奥迪斯为您鼓掌【买下中继站！】', // duplicate after sanitize
+        ...Array.from({ length: 15 }, (_, i) => `台词 ${i + 1} +{delta}p`),
+      ],
+      kuva_spend: [
+        '连洗 ×{combo} 消耗 {delta} 赤毒',
+        longLine,
+      ],
+    }),
+    '```',
+  ].join('\n');
+
+  const pack = parseOrdisQuipPack(rawLlmResponse, {
+    defaultLang: 'zh',
+    defaultModel: 'deepseek-chat',
+    generatedAt: '2026-12-01T00:00:00Z',
+  });
+  assert.ok(pack);
+  assert.equal(pack.lang, 'zh');
+  assert.equal(pack.model, 'deepseek-chat');
+  assert.equal(pack.lines.plat_gain?.length, MAX_AI_QUIPS_PER_KIND);
+  assert.equal(pack.lines.kuva_spend?.length, 2);
+  assert.equal(pack.lines.kuva_spend?.[1].length, MAX_AI_QUIP_LINE_LENGTH);
+  assert.equal(countOrdisQuipPackLines(pack), MAX_AI_QUIPS_PER_KIND + 2);
+
+  // Round-trip serialization
+  const roundTripped = parseOrdisQuipPack(serializeOrdisQuipPack(pack));
+  assert.deepEqual(roundTripped, pack);
+
+  // Glitch span splitting
+  assert.deepEqual(splitOrdisGlitchLine('稳健入账 +100p 【虚空暴富！】'), {
+    text: '稳健入账 +100p',
+    glitchText: '【虚空暴富！】',
+  });
+  assert.deepEqual(splitOrdisGlitchLine('Vault topped up +100p [CORNER MARKET]'), {
+    text: 'Vault topped up +100p',
+    glitchText: '[CORNER MARKET]',
+  });
+
+  // AI pack priority when enabled & language matches
+  const fromAi = pickEconomyReactionQuip('plat_gain', 'medium', 250, false, {}, 0, {
+    aiQuipPack: pack,
+    useAiQuipPack: true,
+  });
+  assert.equal(fromAi.text, '入账 +250p！ 奥迪斯为您鼓掌');
+  assert.equal(fromAi.glitchText, '【买下中继站！】');
+  assert.ok(fromAi.templateKey?.startsWith('ai:zh:plat_gain:'));
+
+  // Combo placeholder interpolation in AI pack
+  const comboAi = pickEconomyReactionQuip('kuva_spend', 'medium', -7000, false, { comboCount: 3 }, 0, {
+    aiQuipPack: pack,
+    useAiQuipPack: true,
+  });
+  assert.equal(comboAi.text, '连洗 ×3 消耗 7,000 赤毒');
+
+  // Fallback to built-in when useAiQuipPack is false
+  const fallbackDisabled = pickEconomyReactionQuip('plat_gain', 'medium', 250, false, {}, 0, {
+    aiQuipPack: pack,
+    useAiQuipPack: false,
+  });
+  assert.ok(fallbackDisabled.templateKey?.startsWith('builtin:zh:plat_gain:'));
+
+  // Fallback to built-in when UI language mismatches pack language
+  const fallbackLang = pickEconomyReactionQuip('plat_gain', 'medium', 250, true, {}, 0, {
+    aiQuipPack: pack,
+    useAiQuipPack: true,
+  });
+  assert.ok(fallbackLang.templateKey?.startsWith('builtin:en:plat_gain:'));
+});

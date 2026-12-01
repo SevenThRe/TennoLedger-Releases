@@ -1,0 +1,603 @@
+/* Pinned Always-On-Top Tactical Todo HUD (?todoHud=1) */
+
+.windowShell:has(.todoHudRoot) > .windowTitlebar {
+  display: none;
+}
+
+.windowShell:has(.todoHudRoot) > .windowContent {
+  inset: 0;
+  padding: 0;
+  overflow: hidden;
+  zoom: 1;
+}
+
+.windowShell:has(.todoHudRoot) {
+  --ui-scale: 1 !important;
+  border: 0;
+  background: transparent;
+}
+
+/* Scoped Tokens & Cascade Safeguards */
+.todoHudRoot {
+  --cmd-text: var(--color-text, #eef2f9);
+  --cmd-text-secondary: var(--color-navigation-hover, #b8c2d6);
+  --cmd-text-muted: var(--color-navigation, #7e899f);
+  --cmd-line: var(--ui-line, rgba(255, 255, 255, 0.11));
+  --cmd-line-subtle: rgba(255, 255, 255, 0.07);
+  --cmd-line-strong: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+  --cmd-mint: #6ee7b7;
+  --cmd-mint-bg: rgba(110, 231, 183, 0.13);
+  --cmd-mint-border: rgba(110, 231, 183, 0.38);
+  --cmd-gold: #e6c27a;
+  --cmd-gold-bright: #f2d594;
+  --cmd-gold-bg: rgba(230, 194, 122, 0.14);
+  --cmd-gold-border: rgba(230, 194, 122, 0.4);
+  --cmd-slate: #8a96ad;
+  --cmd-crimson: #ef8a8a;
+  --hud-bg-alpha: 0.92;
+
+  width: 100%;
+  height: 100%;
+  min-height: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  border: 1px solid var(--cmd-line-strong);
+  background: color-mix(
+    in srgb,
+    var(--color-bg-1, #0f1522) calc(var(--hud-bg-alpha) * 100%),
+    transparent
+  );
+  backdrop-filter: blur(16px) saturate(125%);
+  color: var(--cmd-text);
+  overflow: hidden;
+  font-family: inherit;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.todoHudRoot * {
+  box-sizing: border-box;
+}
+
+html[data-custom-theme='true'] .todoHudRoot svg {
+  color: inherit;
+}
+
+.todoHudRoot.todoHudWakePulse {
+  border-color: var(--cmd-mint);
+  box-shadow: 0 0 0 2px rgba(110, 231, 183, 0.34);
+}
+
+.todoHudRoot .cmdTabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.todoHudRoot .cmdRot180 {
+  transform: rotate(180deg);
+}
+
+/* Slim 38px Draggable Header */
+.todoHudHeader {
+  flex: none;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px 0 5px;
+  border-bottom: 1px solid var(--cmd-line-subtle);
+  background: color-mix(in srgb, var(--color-bg-2, #171e30) 76%, transparent);
+}
+
+.todoHudRoot.is-collapsed .todoHudHeader {
+  height: 40px;
+  border-bottom-color: transparent;
+}
+
+.todoHudRoot button.todoHudDragRegion {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--cmd-text);
+  cursor: move;
+  text-align: left;
+}
+
+.todoHudGrip {
+  flex: none;
+  color: var(--cmd-text-muted);
+  opacity: 0.7;
+}
+
+.todoHudStatusPill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--cmd-line);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--cmd-text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.todoHudStatusPill.is-live {
+  background: var(--cmd-mint-bg);
+  border-color: var(--cmd-mint-border);
+  color: var(--cmd-mint);
+}
+
+.todoHudDot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--cmd-slate);
+}
+
+.todoHudDot.is-mint {
+  background: var(--cmd-mint);
+  box-shadow: 0 0 6px rgba(110, 231, 183, 0.75);
+}
+
+.todoHudDot.is-gold {
+  background: var(--cmd-gold);
+}
+
+.todoHudTitle {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--cmd-text);
+}
+
+.todoHudTicker {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--cmd-text-secondary);
+}
+
+.todoHudHeaderActions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.todoHudRoot button.todoHudIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--cmd-text-secondary);
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease, border-color 130ms ease;
+}
+
+.todoHudRoot button.todoHudIconBtn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--cmd-text);
+}
+
+.todoHudRoot button.todoHudIconBtn.is-pinned {
+  background: var(--cmd-gold-bg);
+  border-color: var(--cmd-gold-border);
+  color: var(--cmd-gold-bright);
+}
+
+.todoHudError {
+  padding: 5px 10px;
+  font-size: 11px;
+  color: var(--cmd-crimson);
+  background: rgba(239, 138, 138, 0.12);
+}
+
+/* READY NOW Spotlight */
+.todoHudSpotlight {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.todoHudSectionLabel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--cmd-mint);
+}
+
+.todoHudCardList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.todoHudCard {
+  position: relative;
+  border-radius: 8px;
+  border: 1px solid var(--cmd-line);
+  background: color-mix(in srgb, var(--color-bg-2, #171e30) 86%, transparent);
+  overflow: hidden;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+.todoHudCard.is-triggered {
+  border-color: var(--cmd-mint-border);
+  background: linear-gradient(
+    90deg,
+    rgba(110, 231, 183, 0.1),
+    color-mix(in srgb, var(--color-bg-2, #171e30) 88%, transparent) 52%
+  );
+}
+
+.todoHudCard.is-urgent {
+  border-color: var(--cmd-gold-border);
+  background: linear-gradient(
+    90deg,
+    rgba(230, 194, 122, 0.12),
+    color-mix(in srgb, var(--color-bg-2, #171e30) 88%, transparent) 52%
+  );
+}
+
+.todoHudCard.is-flash {
+  border-color: var(--cmd-mint);
+  box-shadow: 0 0 0 2px rgba(110, 231, 183, 0.35);
+}
+
+.todoHudCardEdge {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--cmd-line-strong);
+}
+
+.todoHudCard.is-triggered .todoHudCardEdge {
+  background: var(--cmd-mint);
+  box-shadow: 0 0 8px rgba(110, 231, 183, 0.55);
+}
+
+.todoHudCard.is-urgent .todoHudCardEdge {
+  background: var(--cmd-gold);
+  box-shadow: 0 0 8px rgba(230, 194, 122, 0.55);
+}
+
+.todoHudCardContent {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px 8px 10px;
+}
+
+.todoHudCardLeft {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.todoHudCardTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--cmd-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.todoHudCardBadgeRow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.todoHudTriggerTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--cmd-line-subtle);
+  color: var(--cmd-text-secondary);
+}
+
+.todoHudTriggerTag.is-mint {
+  background: var(--cmd-mint-bg);
+  border-color: var(--cmd-mint-border);
+  color: var(--cmd-mint);
+}
+
+.todoHudTriggerTag.is-urgent {
+  background: var(--cmd-gold-bg);
+  border-color: var(--cmd-gold-border);
+  color: var(--cmd-gold-bright);
+}
+
+.todoHudTagTime {
+  padding-left: 4px;
+  border-left: 1px solid currentColor;
+}
+
+.todoHudCardRight {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.todoHudFraction {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--cmd-text-secondary);
+}
+
+.todoHudRoot button.todoHudHitBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--cmd-mint-border);
+  background: var(--cmd-mint-bg);
+  color: var(--cmd-mint);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease, transform 100ms ease;
+}
+
+.todoHudRoot button.todoHudHitBtn:hover {
+  background: var(--cmd-mint);
+  color: #0b1416;
+}
+
+.todoHudRoot button.todoHudHitBtn:active {
+  transform: scale(0.95);
+}
+
+.todoHudProgressTrack {
+  position: absolute;
+  left: 3px;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.todoHudProgressFill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--cmd-gold), var(--cmd-mint));
+  transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.todoHudCalmEmpty {
+  padding: 10px 8px;
+  border-radius: 8px;
+  border: 1px dashed var(--cmd-line);
+  background: rgba(255, 255, 255, 0.02);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.todoHudCalmTitle {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--cmd-text-secondary);
+}
+
+.todoHudCalmSub {
+  font-size: 11px;
+  color: var(--cmd-text-muted);
+}
+
+/* Collapsible Waiting / Anytime Drawer */
+.todoHudDrawer {
+  flex: none;
+  border-top: 1px solid var(--cmd-line-subtle);
+  background: color-mix(in srgb, var(--color-bg-1, #0e1420) 72%, transparent);
+}
+
+.todoHudRoot button.todoHudDrawerToggle {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--cmd-text-secondary);
+  font-size: 11.5px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.todoHudRoot button.todoHudDrawerToggle:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--cmd-text);
+}
+
+.todoHudDrawerLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.todoHudRot90 {
+  transform: rotate(90deg);
+}
+
+.todoHudDrawerHint {
+  font-size: 10.5px;
+  color: var(--cmd-text-muted);
+}
+
+.todoHudDrawerList {
+  max-height: 185px;
+  overflow-y: auto;
+  padding: 4px 8px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.todoHudDenseRow {
+  height: 32px;
+  padding: 0 6px 0 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid var(--cmd-line-subtle);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.todoHudDenseTitle {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--cmd-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.todoHudDenseMeta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10.5px;
+  color: var(--cmd-text-muted);
+}
+
+.todoHudRoot button.todoHudDenseBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--cmd-line);
+  background: transparent;
+  color: var(--cmd-text-secondary);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.todoHudRoot button.todoHudDenseBtn:hover {
+  border-color: var(--cmd-mint-border);
+  background: var(--cmd-mint-bg);
+  color: var(--cmd-mint);
+}
+
+/* Footer Hint */
+.todoHudFooter {
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border-top: 1px solid var(--cmd-line-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 10.5px;
+  color: var(--cmd-text-muted);
+  background: color-mix(in srgb, var(--color-bg-1, #0b101b) 80%, transparent);
+}
+
+.todoHudShortcutHint kbd {
+  font-family: inherit;
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--cmd-line);
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 10px;
+  color: var(--cmd-text-secondary);
+}
+
+.todoHudRoot button.todoHudFooterHide {
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--cmd-text-muted);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.todoHudRoot button.todoHudFooterHide:hover {
+  color: var(--cmd-text);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.todoHudRoot button:focus-visible {
+  outline: 2px solid var(--cmd-gold);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .todoHudRoot,
+  .todoHudCard,
+  .todoHudProgressFill,
+  .todoHudRoot button {
+    animation: none !important;
+    transition: none !important;
+  }
+  .todoHudRoot.todoHudWakePulse,
+  .todoHudCard.is-flash {
+    box-shadow: none;
+  }
+}
+
+:root[data-motion-tier='reduced'] .todoHudRoot.todoHudWakePulse,
+:root[data-motion-tier='reduced'] .todoHudCard.is-flash {
+  box-shadow: none;
+}
+
+:root[data-motion-tier='reduced'] .todoHudRoot,
+:root[data-motion-tier='reduced'] .todoHudCard,
+:root[data-motion-tier='reduced'] .todoHudProgressFill,
+:root[data-motion-tier='reduced'] .todoHudRoot button {
+  animation: none;
+  transition-duration: var(--motion-t1-fast, 80ms);
+}
+
+:root[data-motion-tier='reduced'] .todoHudRoot button.todoHudHitBtn:active {
+  transform: none;
+}

@@ -46,3 +46,61 @@ pub fn summarize(snapshot: &Snapshot) -> Result<Value, String> {
     }
     Ok(json!({"known":true,"roundtrip":roundtrip,"blueprintKinds":queue.len(),"resolvedKinds":resolved,"unresolvedKinds":unresolved,"unresolvedCatalogLabels":unresolved_labels,"outputUnits":output_units,"reusableBlueprintJobs":reusable_jobs}))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::summarize;
+    use crate::collection::Snapshot;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn summarize_handles_missing_queue_known_blueprints_and_unresolved_ids() {
+        let mut snap = Snapshot::default();
+        let none_res = summarize(&snap).unwrap();
+        assert_eq!(none_res["known"], false);
+        assert_eq!(none_res["roundtrip"], true);
+
+        // Pick a real blueprint ID from bundled resource-index.json so test tracks live data.
+        let index: serde_json::Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../public/resource-index.json"
+        )))
+        .unwrap();
+        let sample_bp = index["blueprintIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .find(|bp| {
+                index["recipes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .filter(|r| {
+                        r["parts"]
+                            .as_array()
+                            .is_some_and(|parts| parts.iter().any(|p| p["itemId"].as_str() == Some(*bp)))
+                    })
+                    .count()
+                    == 1
+            })
+            .expect("resource-index.json should have at least one uniquely matched blueprint");
+
+        let mut queue = BTreeMap::new();
+        queue.insert(sample_bp.to_string(), 2);
+        queue.insert("/Lotus/Synthetic/UnknownBlueprint".to_string(), 1);
+        snap.pending_recipes = Some(queue);
+
+        let res = summarize(&snap).unwrap();
+        assert_eq!(res["known"], true);
+        assert_eq!(res["roundtrip"], true);
+        assert_eq!(res["blueprintKinds"], 2);
+        assert_eq!(res["resolvedKinds"], 1);
+        assert_eq!(res["unresolvedKinds"], 1);
+        assert!(res["outputUnits"].as_u64().unwrap() >= 2);
+        assert_eq!(
+            res["unresolvedCatalogLabels"][0]["catalogName"],
+            "Not in public catalog"
+        );
+    }
+}

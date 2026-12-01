@@ -127,6 +127,22 @@ pub struct Run {
     pub log_truncated: bool,
     #[serde(default)]
     pub metadata: Metadata,
+    #[serde(default)]
+    pub vitus_start: Option<u32>,
+    #[serde(default)]
+    pub vitus_end: Option<u32>,
+    #[serde(default)]
+    pub actual_vitus: Option<u32>,
+}
+pub const VITUS_ITEM_ID: &str = "/Lotus/Types/Items/MiscItems/Elitium";
+pub fn vitus_from_snapshot(s: &crate::collection::Snapshot) -> Option<u32> {
+    if let Some(&count) = s.counts.get(VITUS_ITEM_ID) {
+        u32::try_from(count).ok()
+    } else if s.complete {
+        Some(0)
+    } else {
+        None
+    }
 }
 impl Run {
     pub fn event(&mut self, t: f64, kind: &str, label: &str) {

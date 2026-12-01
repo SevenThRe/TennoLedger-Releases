@@ -68,6 +68,13 @@ fn visible_for_scope(
         !account_boundary && unlinked_scope == Some(expected_scope)
     }
 }
+struct PendingVitus {
+    scope: String,
+    run_id: String,
+    vitus_start: u32,
+    ended_at: Instant,
+    refresh_sent: bool,
+}
 struct Runtime {
     parser: Parser,
     latest: Option<Run>,
@@ -78,6 +85,7 @@ struct Runtime {
     error: Option<String>,
     code: String,
     import: Option<Import>,
+    pending_vitus: Option<PendingVitus>,
 }
 pub struct Capture(Mutex<Runtime>);
 #[derive(Serialize)]
@@ -343,7 +351,52 @@ impl Capture {
             error: None,
             code: "waiting-account".into(),
             import: None,
+            pending_vitus: None,
         }))
+    }
+    pub fn on_live_vitus_snapshot(&self, app: &tauri::AppHandle, scope: &str, after: u32) {
+        let matched = {
+            let Ok(mut rt) = self.0.lock() else {
+                return;
+            };
+            let Some(pending) = rt.pending_vitus.as_ref() else {
+                return;
+            };
+            if pending.ended_at.elapsed() > Duration::from_secs(180) {
+                rt.pending_vitus = None;
+                return;
+            }
+            if pending.scope != scope {
+                return;
+            }
+            if after < pending.vitus_start {
+                // Player spent Vitus Essence before post-mission sync; never record negative delta.
+                rt.pending_vitus = None;
+                return;
+            }
+            // Wait at least 8s before locking in a 0-delta so a pre-extraction snapshot doesn't prematurely record 0.
+            if after == pending.vitus_start && pending.ended_at.elapsed() < Duration::from_secs(8) {
+                return;
+            }
+            let info = (pending.scope.clone(), pending.run_id.clone());
+            rt.pending_vitus = None;
+            info
+        };
+        let state = app.state::<AppState>();
+        let updated = {
+            let Ok(db) = state.0.lock() else {
+                return;
+            };
+            history::record_actual_vitus(&db, &matched.0, &matched.1, after).ok().flatten()
+        };
+        if let Some(run) = updated {
+            if let Ok(mut rt) = self.0.lock() {
+                if rt.latest.as_ref().is_some_and(|r| r.id == run.id) {
+                    rt.latest = Some(run);
+                }
+            }
+            let _ = app.emit("arbitration-updated", ());
+        }
     }
     pub fn start(self: &Arc<Self>, app: tauri::AppHandle) {
         let this = Arc::clone(self);
@@ -391,6 +444,7 @@ impl Capture {
                     } else {
                         rt.parser = Parser::new("live-ee-log", &UtcNow::key());
                         rt.latest = None;
+                        rt.pending_vitus = None;
                         rt.binding = binding.clone();
                         rt.unlinked_scope = None;
                         rt.unlinked_login = None;
@@ -407,6 +461,7 @@ impl Capture {
                 {
                     rt.parser = Parser::new("live-ee-log", &UtcNow::key());
                     rt.latest = None;
+                    rt.pending_vitus = None;
                     rt.binding = binding.clone();
                     rt.unlinked_scope = None;
                     rt.unlinked_login = None;
@@ -496,6 +551,7 @@ impl Capture {
                             if rt.parser.account_boundary {
                                 rt.parser = Parser::new("live-ee-log", &UtcNow::key());
                                 rt.latest = None;
+                                rt.pending_vitus = None;
                                 rt.binding = None;
                                 rt.unlinked_scope = None;
                                 rt.unlinked_login = None;
@@ -528,6 +584,7 @@ impl Capture {
                                 ) {
                                     rt.parser = Parser::new("live-ee-log", &UtcNow::key());
                                     rt.latest = None;
+                                    rt.pending_vitus = None;
                                     rt.binding = None;
                                     rt.unlinked_scope = None;
                                     rt.unlinked_login = None;
@@ -537,11 +594,25 @@ impl Capture {
                                     dirty = false;
                                     last_auto_opened_id = None;
                                 } else {
+                                    let mut trigger_refresh = false;
                                     let result = collector.with_arbitration_binding(
                                         &app,
                                         &expected_binding,
                                         |db| {
-                                            for r in &rt.parser.finished {
+                                            let current_vitus = db
+                                                .load_collection_for_scope(Some(&scope))
+                                                .ok()
+                                                .flatten()
+                                                .and_then(|s| crate::arbitration_run::vitus_from_snapshot(&s));
+                                            if let Some(r) = rt.parser.active.as_mut() {
+                                                if r.vitus_start.is_none() {
+                                                    r.vitus_start = current_vitus;
+                                                }
+                                            }
+                                            for r in &mut rt.parser.finished {
+                                                if r.vitus_start.is_none() {
+                                                    r.vitus_start = current_vitus;
+                                                }
                                                 history::save(db, &scope, r)?;
                                             }
                                             if let Some(r) = &rt.parser.active {
@@ -561,10 +632,39 @@ impl Capture {
                                                 .is_some_and(|r| r.status == "recording")
                                             {
                                                 rt.latest = None;
+                                                rt.pending_vitus = None;
                                             } else if let Some(ended) =
                                                 summary_candidate(&rt.parser)
                                             {
+                                                if ended.actual_vitus.is_none()
+                                                    && matches!(ended.status.as_str(), "completed" | "ended")
+                                                {
+                                                    if let Some(vitus_start) = ended.vitus_start {
+                                                        let same_pending = rt
+                                                            .pending_vitus
+                                                            .as_ref()
+                                                            .is_some_and(|p| p.run_id == ended.id);
+                                                        if !same_pending {
+                                                            rt.pending_vitus = Some(PendingVitus {
+                                                                scope: scope.clone(),
+                                                                run_id: ended.id.clone(),
+                                                                vitus_start,
+                                                                ended_at: Instant::now(),
+                                                                refresh_sent: false,
+                                                            });
+                                                        }
+                                                    }
+                                                }
                                                 rt.latest = Some(ended);
+                                            }
+                                            if let Some(pending) = rt.pending_vitus.as_mut() {
+                                                if !pending.refresh_sent
+                                                    && pending.ended_at.elapsed()
+                                                        >= Duration::from_secs(4)
+                                                {
+                                                    pending.refresh_sent = true;
+                                                    trigger_refresh = true;
+                                                }
                                             }
                                             rt.parser.finished.clear();
                                             rt.error = None;
@@ -572,11 +672,15 @@ impl Capture {
                                             last_save = Instant::now();
                                             last_emit = Instant::now();
                                             let _ = app.emit("arbitration-updated", ());
+                                            if trigger_refresh {
+                                                let _ = collector.request_refresh();
+                                            }
                                         }
                                         Ok(None) => {
                                             rt.parser =
                                                 Parser::new("live-ee-log", &UtcNow::key());
                                             rt.latest = None;
+                                            rt.pending_vitus = None;
                                             rt.binding = None;
                                             rt.unlinked_scope = None;
                                             rt.unlinked_login = None;
@@ -599,6 +703,17 @@ impl Capture {
                                 dirty = false;
                                 last_emit = Instant::now();
                                 let _ = app.emit("arbitration-updated", ());
+                            } else if let Some(pending) = rt.pending_vitus.as_mut() {
+                                if pending.ended_at.elapsed() > Duration::from_secs(180) {
+                                    rt.pending_vitus = None;
+                                } else if !pending.refresh_sent
+                                    && pending.ended_at.elapsed() >= Duration::from_secs(4)
+                                {
+                                    pending.refresh_sent = true;
+                                    let _ = app
+                                        .state::<crate::collector::Collector>()
+                                        .request_refresh();
+                                }
                             }
                         } else {
                             if rt.unlinked_scope.is_none() {
@@ -906,6 +1021,7 @@ pub fn arbitration_metadata(
     id: String,
     metadata: Metadata,
     state: tauri::State<AppState>,
+    capture: tauri::State<Arc<Capture>>,
     app: tauri::AppHandle,
 ) -> Result<Run, String> {
     history::validate_metadata(&metadata)?;
@@ -923,6 +1039,12 @@ pub fn arbitration_metadata(
             ],
         )
         .map_err(|e| e.to_string())?;
+    drop(db);
+    if let Ok(mut rt) = capture.0.lock() {
+        if rt.latest.as_ref().is_some_and(|latest| latest.id == r.id) {
+            rt.latest = Some(r.clone());
+        }
+    }
     let _ = app.emit("arbitration-updated", ());
     Ok(r)
 }
@@ -976,13 +1098,25 @@ pub fn arbitration_save_node_note(
     node: String,
     note: String,
     state: tauri::State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
     if node.len() > 128 || note.chars().count() > 4000 {
         return Err("节点备注超限".into());
     }
     let db = state.0.lock().map_err(|_| "数据库锁错误")?;
     db.require_expected_scope(Some(&expected_scope))?;
-    db.db.execute("INSERT INTO arbitration_node_notes(scope,node,note) VALUES(?1,?2,?3) ON CONFLICT(scope,node) DO UPDATE SET note=excluded.note",rusqlite::params![expected_scope,node,note]).map_err(|e|e.to_string())?;
+    if note.trim().is_empty() {
+        db.db
+            .execute(
+                "DELETE FROM arbitration_node_notes WHERE scope=?1 AND node=?2",
+                rusqlite::params![expected_scope, node],
+            )
+            .map_err(|e| e.to_string())?;
+    } else {
+        db.db.execute("INSERT INTO arbitration_node_notes(scope,node,note) VALUES(?1,?2,?3) ON CONFLICT(scope,node) DO UPDATE SET note=excluded.note",rusqlite::params![expected_scope,node,note]).map_err(|e|e.to_string())?;
+    }
+    drop(db);
+    let _ = app.emit("arbitration-updated", ());
     Ok(())
 }
 #[tauri::command]

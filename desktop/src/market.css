@@ -316,3 +316,6 @@
 .marketPickerControls .itemDetailsSearch input{flex:1;min-width:0;border:0;background:transparent;padding:4px 0}
 .marketPickerControls .itemDetailsSearch .searchInputClear{display:grid;place-items:center;width:22px;height:22px;padding:0;border:0;background:transparent;color:inherit}
 .marketPickerControls .itemDetailsSearch .searchInputClear:disabled{visibility:hidden}
+.marketWorkspace .marketSelectionBar,
+.marketWorkspace .marketEditForm,
+.marketWorkspace .marketInlineConfirm { transform-origin: top center; }

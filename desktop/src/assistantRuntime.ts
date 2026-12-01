@@ -1,17 +1,29 @@
 import { invoke } from '@tauri-apps/api/core';
 import { native } from './api.ts';
+import { createTauriMarketProvider } from './assistantMarketRuntime.ts';
 import type {
   AssistantCatalogItem,
   AssistantContext,
+  AssistantInventorySet,
   AssistantInventorySnapshot,
+  AssistantItemDetail,
+  AssistantLedgerSnapshot,
+  AssistantMarketTradeTarget,
+  AssistantNavigateTarget,
   AssistantToolHooks,
 } from './assistantModel.ts';
 import { buildFarmCatalog, type FarmCatalogItem } from './farmRoutesModel.ts';
+import { inventoryTradeTarget, openInventoryTrade } from './inventoryTrade.ts';
+import type { Sources } from './masteryModel.ts';
 import type { PlannerMod } from './modPlannerModel.ts';
 import type { Relic } from './relicModel.ts';
 import type { DemandCatalog } from './resourceDemand.ts';
+import type { RivenCatalog } from './rivenModel.ts';
 import type { SyndicateMeta } from './standingModel.ts';
+import type { TodoItem } from './todoModel.ts';
+import { saveTodos as persistTodos } from './todoRuntime.ts';
 import type { LiveCollection } from './useCollectionSnapshot.ts';
+import type { VendorItem } from './vendorCatalogModel.ts';
 import { isSupportedWikiUrl, validateWikiUrl, type WikiLanguage } from './wiki.ts';
 import type { WorldStatus } from './worldModel.ts';
 
@@ -19,31 +31,63 @@ export type AssistantStaticData = {
   catalog: readonly AssistantCatalogItem[];
   officialWikis: Readonly<Record<string, string>>;
   farmCatalog: readonly FarmCatalogItem[];
+  itemDetails: Readonly<Record<string, AssistantItemDetail>>;
+  relics: readonly Relic[];
+  masterySources: Sources | null;
+  marketPrices: Readonly<Record<string, number>>;
+  tradableSlugs: Readonly<Record<string, string>>;
+  inventorySets: readonly AssistantInventorySet[];
   syndicates: readonly SyndicateMeta[];
+  plannerMods: readonly PlannerMod[];
+  demandCatalog: DemandCatalog | null;
+  rivenCatalog: RivenCatalog | null;
+  vendorCatalog: readonly VendorItem[];
 };
 
 export type LiveCollectionWithUpgrades = LiveCollection & {
   upgradeCountsByRank?: AssistantInventorySnapshot['upgradeCountsByRank'];
+  looseUnrankedMods?: AssistantInventorySnapshot['looseUnrankedMods'];
+  rivens?: AssistantInventorySnapshot['rivens'];
+};
+
+export type LiveMarketPriceRow = {
+  slug?: string | null;
+  gameRef?: string | null;
+  unitPrice?: number | null;
 };
 
 type ItemDetailsFile = {
   items?: Record<
     string,
     {
+      description?: unknown;
+      passive?: unknown;
+      abilities?: unknown;
       wiki?: unknown;
-      drops?: { location: string; chance: number; type?: string }[];
+      stats?: unknown;
+      drops?: { location: string; chance: number; type?: string; rarity?: string }[];
+      components?: unknown;
     }
   >;
+};
+
+type PriceRowsFile = {
+  rows?: LiveMarketPriceRow[];
 };
 
 let cachedStaticData: AssistantStaticData | null = null;
 let pendingStaticData: Promise<AssistantStaticData> | null = null;
 
 /**
- * Runtime hook bridge for executing assistant side-effects (opening validated Wiki URLs).
+ * Runtime hook bridge for executing assistant side-effects (opening validated Wiki URLs,
+ * toggling favorites, navigating TennoLedger views, and opening Warframe.market trade modals).
  * Kept outside `*Model.ts` to preserve pure-model architectural boundaries.
  */
-export function createTauriAssistantHooks(): AssistantToolHooks {
+export function createTauriAssistantHooks(options: {
+  accountScope?: string;
+  onNavigate?: (target: AssistantNavigateTarget) => void;
+  onSaveTodos?: (nextTodos: TodoItem[]) => Promise<void> | void;
+} = {}): AssistantToolHooks {
   return {
     async openWikiUrl(url: string): Promise<void> {
       const safeUrl = validateWikiUrl(url);
@@ -60,6 +104,49 @@ export function createTauriAssistantHooks(): AssistantToolHooks {
       }
       throw new Error('Browser open is unavailable in this environment');
     },
+
+    async setFavorite(itemId: string, enabled: boolean): Promise<void> {
+      if (!native) {
+        throw new Error('收藏同步仅在桌面客户端中可用');
+      }
+      await invoke('set_collection_favorite', {
+        id: itemId,
+        enabled,
+        ...(options.accountScope ? { expectedScope: options.accountScope } : {}),
+      });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('myframe-collection-updated'));
+      }
+    },
+
+    async navigateApp(target: AssistantNavigateTarget): Promise<void> {
+      if (!options.onNavigate) {
+        throw new Error('Navigation handler is unavailable');
+      }
+      options.onNavigate(target);
+    },
+
+    async openMarketTrade(target: AssistantMarketTradeTarget): Promise<void> {
+      const valid = inventoryTradeTarget(target);
+      if (!valid) {
+        throw new Error('Invalid Warframe.market trade target');
+      }
+      if (typeof window === 'undefined') {
+        throw new Error('Market trade modal is unavailable in this environment');
+      }
+      // Dispatch app-level event so main.tsx switches to inventory page when needed and opens trade modal.
+      window.dispatchEvent(new CustomEvent('myframe-open-market', { detail: valid }));
+      if (!options.onNavigate) {
+        openInventoryTrade(valid);
+      }
+    },
+
+    async saveTodos(nextTodos: TodoItem[]): Promise<void> {
+      await persistTodos(options.accountScope, nextTodos);
+      await options.onSaveTodos?.(nextTodos);
+    },
+
+    market: createTauriMarketProvider(),
   };
 }
 
@@ -80,6 +167,28 @@ export async function clearAssistantApiKey(): Promise<void> {
   await invoke('assistant_clear_api_key');
 }
 
+export async function saveAssistantProfileKey(profileId: string, key: string): Promise<void> {
+  if (!native) {
+    throw new Error('安全密钥存储仅在桌面客户端中可用（浏览器预览可直接临时填入当前会话使用）');
+  }
+  await invoke('assistant_save_profile_key', { profileId, key });
+}
+
+export async function clearAssistantProfileKey(profileId: string): Promise<void> {
+  if (!native) return;
+  await invoke('assistant_clear_profile_key', { profileId });
+}
+
+export async function listSavedAssistantKeyProfiles(): Promise<string[]> {
+  if (!native) return [];
+  return invoke<string[]>('assistant_list_saved_key_profiles');
+}
+
+export async function migrateLegacyAssistantKey(profileId: string): Promise<boolean> {
+  if (!native) return false;
+  return invoke<boolean>('assistant_migrate_legacy_key', { profileId });
+}
+
 async function fetchJsonSafe<T>(url: string): Promise<T | null> {
   if (typeof fetch !== 'function') return null;
   try {
@@ -91,8 +200,69 @@ async function fetchJsonSafe<T>(url: string): Promise<T | null> {
   }
 }
 
+function mergePriceRows(
+  target: Record<string, number>,
+  rows: readonly LiveMarketPriceRow[] | null | undefined,
+): void {
+  if (!Array.isArray(rows)) return;
+  for (const row of rows) {
+    if (!row || typeof row.unitPrice !== 'number' || !Number.isFinite(row.unitPrice) || row.unitPrice <= 0) {
+      continue;
+    }
+    if (typeof row.slug === 'string' && row.slug.trim()) {
+      target[row.slug.trim().toLowerCase()] = row.unitPrice;
+    }
+    if (typeof row.gameRef === 'string' && row.gameRef.trim()) {
+      target[row.gameRef.trim()] = row.unitPrice;
+    }
+  }
+}
+
+function parseItemDetailEntry(
+  raw: NonNullable<ItemDetailsFile['items']>[string],
+): AssistantItemDetail {
+  const detail: AssistantItemDetail = {};
+  if (typeof raw.description === 'string' && raw.description.trim()) {
+    detail.description = raw.description.trim();
+  }
+  if (typeof raw.passive === 'string' && raw.passive.trim()) {
+    detail.passive = raw.passive.trim();
+  }
+  if (typeof raw.wiki === 'string' && raw.wiki.trim()) {
+    detail.wiki = raw.wiki.trim();
+  }
+  if (Array.isArray(raw.abilities) && raw.abilities.length > 0) {
+    const abilities = raw.abilities
+      .filter(
+        (a): a is { name: string; description: string } =>
+          Boolean(a) &&
+          typeof a === 'object' &&
+          typeof (a as { name?: unknown }).name === 'string' &&
+          typeof (a as { description?: unknown }).description === 'string',
+      )
+      .map(a => ({ name: a.name, description: a.description }));
+    if (abilities.length > 0) detail.abilities = abilities;
+  }
+  if (raw.stats && typeof raw.stats === 'object' && !Array.isArray(raw.stats)) {
+    const stats: Record<string, number> = {};
+    for (const [k, v] of Object.entries(raw.stats as Record<string, unknown>)) {
+      if (typeof v === 'number' && Number.isFinite(v)) stats[k] = v;
+    }
+    if (Object.keys(stats).length > 0) detail.stats = stats;
+  }
+  if (Array.isArray(raw.drops) && raw.drops.length > 0) {
+    detail.drops = raw.drops;
+  }
+  if (Array.isArray(raw.components)) {
+    const comps = raw.components.filter((c): c is string => typeof c === 'string');
+    if (comps.length > 0) detail.components = comps;
+  }
+  return detail;
+}
+
 /**
- * Lazily loads static catalog, item details, drop tables, relics, mods, and syndicates
+ * Lazily loads static catalog, item details, drop tables, relics, mastery sources,
+ * inventory sets, tradables, static price baselines, mods, and syndicates
  * ONLY when the AI Assistant Drawer is opened for the first time (zero app-startup impact).
  */
 export function loadAssistantStaticData(): Promise<AssistantStaticData> {
@@ -105,67 +275,167 @@ export function loadAssistantStaticData(): Promise<AssistantStaticData> {
       fetchJsonSafe<{ items?: Relic[] }>('/relic-catalog.json'),
       fetchJsonSafe<{ items?: PlannerMod[] }>('/mod-planner-index.json'),
       fetchJsonSafe<{ items?: SyndicateMeta[] }>('/syndicate-catalog.json'),
+      fetchJsonSafe<Sources>('/mastery-sources.json'),
+      fetchJsonSafe<{ sets?: AssistantInventorySet[] }>('/inventory-sets.json'),
+      fetchJsonSafe<Record<string, string>>('/inventory-tradables.json'),
+      fetchJsonSafe<PriceRowsFile>('/market-prices.json'),
+      fetchJsonSafe<PriceRowsFile>('/wm-prices.json'),
+      fetchJsonSafe<RivenCatalog>('/riven-catalog.json'),
+      fetchJsonSafe<{ items?: VendorItem[] }>('/vendor-catalog.json'),
     ])
-      .then(([catalogJson, detailsJson, resourceIndex, relicsJson, modsJson, syndicatesJson]) => {
-        const mergedMap = new Map<string, AssistantCatalogItem>();
-        for (const item of catalogJson?.items ?? []) {
-          if (item && typeof item.id === 'string') {
-            mergedMap.set(item.id, item);
-          }
-        }
-        for (const item of resourceIndex?.items ?? []) {
-          if (item && typeof item.id === 'string' && !mergedMap.has(item.id)) {
-            mergedMap.set(item.id, item);
-          }
-        }
-        const catalog = [...mergedMap.values()];
-
-        const officialWikis: Record<string, string> = {};
-        const itemDetailsForFarm: Record<
-          string,
-          { drops?: { location: string; chance: number; type?: string }[] }
-        > = {};
-
-        if (detailsJson?.items && typeof detailsJson.items === 'object') {
-          for (const [id, entry] of Object.entries(detailsJson.items)) {
-            if (!entry || typeof entry !== 'object') continue;
-            if (typeof entry.wiki === 'string' && entry.wiki.trim()) {
-              officialWikis[id] = entry.wiki.trim();
-            }
-            if (Array.isArray(entry.drops) && entry.drops.length > 0) {
-              itemDetailsForFarm[id] = { drops: entry.drops };
+      .then(
+        ([
+          catalogJson,
+          detailsJson,
+          resourceIndex,
+          relicsJson,
+          modsJson,
+          syndicatesJson,
+          masterySourcesJson,
+          inventorySetsJson,
+          tradablesJson,
+          marketPricesJson,
+          wmPricesJson,
+          rivenCatalogJson,
+          vendorCatalogJson,
+        ]) => {
+          const mergedMap = new Map<string, AssistantCatalogItem>();
+          for (const item of catalogJson?.items ?? []) {
+            if (item && typeof item.id === 'string') {
+              mergedMap.set(item.id, item);
             }
           }
-        }
+          for (const item of resourceIndex?.items ?? []) {
+            if (item && typeof item.id === 'string' && !mergedMap.has(item.id)) {
+              mergedMap.set(item.id, item);
+            }
+          }
+          const catalog = [...mergedMap.values()];
 
-        const farmCatalog = buildFarmCatalog({
-          mods: Array.isArray(modsJson?.items) ? modsJson.items : [],
-          items: catalog.map(item => ({
-            id: item.id,
-            name: item.name,
-            zh: item.zh,
-            category: item.category ?? '',
-          })),
-          itemDetails: itemDetailsForFarm,
-          resourceDropSources: resourceIndex?.dropSources,
-          relics: Array.isArray(relicsJson?.items) ? relicsJson.items : [],
-        });
+          const officialWikis: Record<string, string> = {};
+          const itemDetails: Record<string, AssistantItemDetail> = {};
+          const itemDetailsForFarm: Record<
+            string,
+            { drops?: { location: string; chance: number; type?: string }[] }
+          > = {};
 
-        const syndicates = Array.isArray(syndicatesJson?.items) ? syndicatesJson.items : [];
+          if (detailsJson?.items && typeof detailsJson.items === 'object') {
+            for (const [id, entry] of Object.entries(detailsJson.items)) {
+              if (!entry || typeof entry !== 'object') continue;
+              const parsed = parseItemDetailEntry(entry);
+              itemDetails[id] = parsed;
+              if (parsed.wiki) {
+                officialWikis[id] = parsed.wiki;
+              }
+              if (Array.isArray(entry.drops) && entry.drops.length > 0) {
+                itemDetailsForFarm[id] = { drops: entry.drops };
+              }
+            }
+          }
 
-        const data: AssistantStaticData = {
-          catalog,
-          officialWikis,
-          farmCatalog,
-          syndicates,
-        };
-        if (catalog.length > 0) {
-          cachedStaticData = data;
-        } else {
-          pendingStaticData = null;
-        }
-        return data;
-      })
+          const relics = Array.isArray(relicsJson?.items) ? relicsJson.items : [];
+          const farmCatalog = buildFarmCatalog({
+            mods: Array.isArray(modsJson?.items) ? modsJson.items : [],
+            items: catalog.map(item => ({
+              id: item.id,
+              name: item.name,
+              zh: item.zh,
+              category: item.category ?? '',
+            })),
+            itemDetails: itemDetailsForFarm,
+            resourceDropSources: resourceIndex?.dropSources,
+            relics,
+          });
+
+          const syndicates = Array.isArray(syndicatesJson?.items) ? syndicatesJson.items : [];
+          const masterySources: Sources | null =
+            masterySourcesJson &&
+            typeof masterySourcesJson === 'object' &&
+            masterySourcesJson.items &&
+            typeof masterySourcesJson.items === 'object'
+              ? {
+                  items: masterySourcesJson.items,
+                  marketSlugs:
+                    masterySourcesJson.marketSlugs && typeof masterySourcesJson.marketSlugs === 'object'
+                      ? masterySourcesJson.marketSlugs
+                      : {},
+                }
+              : null;
+
+          const tradableSlugs: Record<string, string> = {};
+          if (masterySources?.marketSlugs) {
+            for (const [id, slug] of Object.entries(masterySources.marketSlugs)) {
+              if (typeof slug === 'string' && slug.trim()) {
+                tradableSlugs[id] = slug.trim().toLowerCase();
+              }
+            }
+          }
+          if (tradablesJson && typeof tradablesJson === 'object' && !Array.isArray(tradablesJson)) {
+            for (const [id, slug] of Object.entries(tradablesJson)) {
+              if (typeof slug === 'string' && slug.trim()) {
+                tradableSlugs[id] = slug.trim().toLowerCase();
+              }
+            }
+          }
+
+          const marketPrices: Record<string, number> = {};
+          mergePriceRows(marketPrices, marketPricesJson?.rows);
+          mergePriceRows(marketPrices, wmPricesJson?.rows);
+
+          const inventorySets = Array.isArray(inventorySetsJson?.sets) ? inventorySetsJson.sets : [];
+          const plannerMods = Array.isArray(modsJson?.items) ? modsJson.items : [];
+          const demandCatalog: DemandCatalog | null =
+            resourceIndex &&
+            typeof resourceIndex === 'object' &&
+            Array.isArray(resourceIndex.ids) &&
+            Array.isArray(resourceIndex.blueprintIds) &&
+            Array.isArray(resourceIndex.goalIds) &&
+            resourceIndex.recipes &&
+            typeof resourceIndex.recipes === 'object'
+              ? {
+                  descriptionsZh: resourceIndex.descriptionsZh,
+                  dropSources: resourceIndex.dropSources,
+                  ids: resourceIndex.ids,
+                  resourceIds: resourceIndex.resourceIds,
+                  blueprintIds: resourceIndex.blueprintIds,
+                  goalIds: resourceIndex.goalIds,
+                  recipes: resourceIndex.recipes,
+                  pendingRecipeOutputs: resourceIndex.pendingRecipeOutputs,
+                }
+              : null;
+          const rivenCatalog: RivenCatalog | null =
+            rivenCatalogJson &&
+            typeof rivenCatalogJson === 'object' &&
+            Array.isArray(rivenCatalogJson.weapons) &&
+            Array.isArray(rivenCatalogJson.attributes)
+              ? rivenCatalogJson
+              : null;
+          const vendorCatalog = Array.isArray(vendorCatalogJson?.items) ? vendorCatalogJson.items : [];
+
+          const data: AssistantStaticData = {
+            catalog,
+            officialWikis,
+            farmCatalog,
+            itemDetails,
+            relics,
+            masterySources,
+            marketPrices,
+            tradableSlugs,
+            inventorySets,
+            syndicates,
+            plannerMods,
+            demandCatalog,
+            rivenCatalog,
+            vendorCatalog,
+          };
+          if (catalog.length > 0) {
+            cachedStaticData = data;
+          } else {
+            pendingStaticData = null;
+          }
+          return data;
+        },
+      )
       .catch(err => {
         pendingStaticData = null;
         throw err;
@@ -179,28 +449,59 @@ export function buildLiveAssistantContext(
   snapshot: LiveCollectionWithUpgrades | null,
   worldStatus: WorldStatus | null,
   defaultLang: WikiLanguage,
+  liveMarketRows?: readonly LiveMarketPriceRow[] | null,
+  todos?: readonly TodoItem[],
+  ledger?: AssistantLedgerSnapshot | null,
 ): AssistantContext {
   const inventory: AssistantInventorySnapshot | null = snapshot
     ? {
         complete: snapshot.complete,
+        missingOwnedGroups: snapshot.missingOwnedGroups ?? undefined,
         counts: snapshot.counts,
         pending: snapshot.pendingRecipes ?? undefined,
         upgradeCountsByRank: snapshot.upgradeCountsByRank ?? undefined,
+        looseUnrankedMods: snapshot.looseUnrankedMods ?? undefined,
+        unrankedEquipmentCounts: snapshot.unrankedEquipmentCounts ?? undefined,
         favorites: snapshot.favorites,
         ranks: snapshot.ranks,
         helminth: snapshot.helminth,
         incarnonInstalled: snapshot.incarnon,
+        archonShardFrames: snapshot.archonShardFrames ?? undefined,
+        rivens: snapshot.rivens ?? undefined,
+        masteryRank: snapshot.masteryRank ?? null,
+        credits: snapshot.credits ?? null,
+        playerProfile: snapshot.playerProfile ?? null,
+        masteryAccount: snapshot.masteryAccount ?? null,
       }
     : null;
+
+  let mergedPrices: Readonly<Record<string, number>> = staticData.marketPrices;
+  if (Array.isArray(liveMarketRows) && liveMarketRows.length > 0) {
+    const nextPrices: Record<string, number> = { ...staticData.marketPrices };
+    mergePriceRows(nextPrices, liveMarketRows);
+    mergedPrices = nextPrices;
+  }
 
   return {
     catalog: staticData.catalog,
     officialWikis: staticData.officialWikis,
     farmCatalog: staticData.farmCatalog,
+    itemDetails: staticData.itemDetails,
+    relics: staticData.relics,
+    masterySources: staticData.masterySources,
+    marketPrices: mergedPrices,
+    tradableSlugs: staticData.tradableSlugs,
+    inventorySets: staticData.inventorySets,
+    plannerMods: staticData.plannerMods,
+    demandCatalog: staticData.demandCatalog,
+    rivenCatalog: staticData.rivenCatalog,
+    vendorCatalog: staticData.vendorCatalog,
     inventory,
     world: worldStatus,
     standing: snapshot?.standing ?? null,
     syndicates: staticData.syndicates,
+    ...(todos ? { todos } : {}),
+    ...(ledger !== undefined ? { ledger } : {}),
     defaultLang,
   };
 }

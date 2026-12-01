@@ -9,6 +9,7 @@ mod collection;
 mod favorites;
 mod asset_history;
 mod acceptance_profile;
+mod portable;
 mod single_instance;
 mod app_preferences;
 mod launcher_language;
@@ -53,6 +54,8 @@ mod inventory_data;
 mod riven_inventory;
 mod account_mastery;
 mod assistant_proxy;
+mod assistant_sessions;
+mod todo_hud;
 use std::sync::{Arc,Mutex};
 use tauri::{Emitter,Manager};
 struct AppState(Mutex<store::Store>);
@@ -276,9 +279,27 @@ fn main() {
         context.config_mut().plugins.0.insert("updater".into(),serde_json::json!({"pubkey":"","endpoints":[]}));
         for window in &mut context.config_mut().app.windows {window.title.push_str(" [验收]");}
     }
+    match portable::apply(&mut context,isolated,&args){
+        Ok(true)=>{
+            if let Some(cache_dir)=portable::catalog_cache_dir(){
+                collection::catalog_cache::set_override_dir(cache_dir);
+            }
+            #[cfg(windows)]
+            if let Some(notifications_dir)=portable::notifications_dir(){
+                toolkit_toast::set_notifications_dir(notifications_dir);
+            }
+        }
+        Ok(false)=>{}
+        Err(error)=>{
+            portable::show_startup_error(&error);
+            eprintln!("{error}");
+            std::process::exit(3);
+        }
+    }
     #[cfg(feature="diagnostics")] update_fixture::apply(&mut context).expect("invalid updater acceptance fixture");
     tauri::Builder::default()
         .manage(incremental_update::Service::default())
+        .manage(assistant_proxy::AssistantProxyState::new().expect("assistant proxy client init failed"))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
             // A confirmed main-window close ends synchronization and auxiliary
@@ -314,6 +335,22 @@ fn main() {
                     }
                     _ => {}
                 }
+            } else if window.label() == todo_hud::HUD_WINDOW_LABEL {
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        let _ = window
+                            .app_handle()
+                            .emit("todo-hud-state", serde_json::json!({ "open": false }));
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        let _ = window
+                            .app_handle()
+                            .emit("todo-hud-state", serde_json::json!({ "open": false }));
+                    }
+                    _ => {}
+                }
             }
         })
         .setup(move |app| {
@@ -323,6 +360,8 @@ fn main() {
             diagnostics::initialize(&dir);
             let prices=price_engine::PriceEngine::open(&dir.join("market-prices.sqlite3")).map_err(std::io::Error::other)?;
             prices.start();app.manage(prices);
+            let assistant_sessions = assistant_sessions::AssistantSessionStore::open_in_dir(&dir).map_err(std::io::Error::other)?;
+            app.manage(assistant_sessions);
             let db =
                 store::Store::open(&dir.join("myframe.sqlite3")).map_err(std::io::Error::other)?;
             if isolated {db.set_auto_collect(false).map_err(std::io::Error::other)?;}
@@ -334,6 +373,7 @@ fn main() {
             if let Ok(Some(snapshot))=db.load_collection(){collector.restore(&snapshot);}
             app.manage(world_notify::ClientDiagnostics::new(&dir));
             world_notify::initialize(app.handle());
+            todo_hud::initialize(app.handle());
             let overlays=Arc::new(overlays::Service::new(&db.db).map_err(std::io::Error::other)?);
             app.manage(AppState(Mutex::new(db)));
             app.manage(Arc::clone(&overlays));overlays.start(app.handle().clone());
@@ -445,6 +485,7 @@ fn main() {
             diagnostics::diagnostics_client_event,
             diagnostics::diagnostics_export_report,
             diagnostics::diagnostics_open_logs,
+            portable::app_open_data_dir,
             stats_share::stats_share,
             game_events::game_recent_trade_finishes,
             overlays::overlay_preferences,
@@ -473,9 +514,33 @@ fn main() {
             assistant_proxy::assistant_save_api_key,
             assistant_proxy::assistant_has_api_key,
             assistant_proxy::assistant_clear_api_key,
-            assistant_proxy::assistant_http_request
+            assistant_proxy::assistant_save_profile_key,
+            assistant_proxy::assistant_clear_profile_key,
+            assistant_proxy::assistant_list_saved_key_profiles,
+            assistant_proxy::assistant_migrate_legacy_key,
+            assistant_proxy::assistant_http_request,
+            assistant_proxy::assistant_http_stream,
+            assistant_proxy::assistant_http_cancel,
+            assistant_sessions::assistant_session_list,
+            assistant_sessions::assistant_session_load,
+            assistant_sessions::assistant_session_upsert_turn,
+            assistant_sessions::assistant_session_update_cards,
+            assistant_sessions::assistant_session_rename,
+            assistant_sessions::assistant_session_pin,
+            assistant_sessions::assistant_session_delete,
+            assistant_sessions::assistant_session_truncate_from,
+            assistant_sessions::assistant_loadout_list,
+            assistant_sessions::assistant_loadout_save,
+            assistant_sessions::assistant_loadout_delete,
+            todo_hud::todo_load,
+            todo_hud::todo_save,
+            todo_hud::todo_emit_notice,
+            todo_hud::todo_hud_toggle,
+            todo_hud::todo_hud_open,
+            todo_hud::todo_hud_hide,
+            todo_hud::todo_hud_is_open
         ])
         .build(context)
         .expect("MyFrame desktop startup failed")
-        .run(|app,event|{if matches!(event,tauri::RunEvent::ExitRequested{..}|tauri::RunEvent::Exit){market::stop_background_session_service();market_presence::shutdown();app.state::<Arc<overlays::Service>>().stop();app.state::<game_events::Watcher>().stop();app.state::<collector::Collector>().stop();app.state::<Arc<world::WorldService>>().stop();world_notify::cleanup(app);}});
+        .run(|app,event|{if matches!(event,tauri::RunEvent::ExitRequested{..}|tauri::RunEvent::Exit){todo_hud::shutdown();market::stop_background_session_service();market_presence::shutdown();app.state::<Arc<overlays::Service>>().stop();app.state::<game_events::Watcher>().stop();app.state::<collector::Collector>().stop();app.state::<Arc<world::WorldService>>().stop();world_notify::cleanup(app);}});
 }

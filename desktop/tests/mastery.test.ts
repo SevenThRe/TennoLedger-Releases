@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {knownCount,progress,summary,candidates,recommend,previewWidths,copyProbability,type MasterySnapshot,type MasteryItem} from '../src/masteryModel.ts';
+import {knownCount,progress,summary,candidates,recommend,previewWidths,copyProbability,masteryCardMetrics,type MasterySnapshot,type MasteryItem} from '../src/masteryModel.ts';
 const item:MasteryItem={id:'frame',name:'Frame Prime',zh:'Frame',prime:true,category:'warframe',maxRank:30,xpPerRank:200,recipe:{parts:[{itemId:'blueprint',quantity:1}]}};
 const snapshot=():MasterySnapshot=>({masteryRank:35,credits:0,complete:false,counts:{},ranks:{},favorites:[],masteryAccount:{totalXp:3047038,ranksComplete:false}});
 test('screenshot XP and preview never exceed next rank',()=>{const p=progress(snapshot())!;assert.equal(p.current,59538);assert.equal(p.needed,147500);assert.equal(p.remaining,87962);assert.equal(p.percent,40);assert.equal(p.approximate,false);assert.deepEqual(previewWidths(95,100,10,20),{fav:5,hover:0});assert.equal(progress({...snapshot(),masteryAccount:null}),null);});
@@ -53,4 +53,41 @@ test('optional progression groups make knownCount and prime percentage resolved 
  const nonOptional={...optional,missingOwnedGroups:['Recipes']};
  assert.equal(knownCount(nonOptional,'frame'),null);
  assert.equal(summary([item],nonOptional).prime,null);
+});
+test('masteryCardMetrics hides relic and platinum placeholders for non-relic and untradable items',()=>{
+ const nonPrime:MasteryItem={id:'braton',name:'Braton',zh:'布莱顿',prime:false,category:'primary',maxRank:30,xpPerRank:100,recipe:{parts:[{itemId:'bp',quantity:1}]}};
+ const baroPrime:MasteryItem={id:'gotva',name:'Gotva Prime',zh:'高特瓦 Prime',prime:true,category:'primary',maxRank:30,xpPerRank:100,recipe:{parts:[{itemId:'gotva-bp',quantity:1}]}};
+ const s=snapshot();s.complete=true;s.masteryAccount!.ranksComplete=true;s.counts.bp=1;
+ const sources={
+  items:{
+   frame:{parts:[{itemId:'blueprint',quantity:1,drops:[{relicId:'relic',chance:.1}]}]},
+  },
+  marketSlugs:{blueprint:'frame_prime_blueprint'},
+ };
+
+ const nonPrimeRec=candidates([nonPrime],s,sources,{})[0];
+ assert.deepEqual(masteryCardMetrics(nonPrimeRec,sources),{
+  fromRelics:false,showRelic:false,tradable:false,showPlatinum:false,showReadyBadge:true,
+ });
+
+ const baroPrimeRec=candidates([baroPrime],s,sources,{})[0];
+ assert.deepEqual(masteryCardMetrics(baroPrimeRec,sources),{
+  fromRelics:false,showRelic:false,tradable:false,showPlatinum:false,showReadyBadge:false,
+ });
+
+ const primeMissingUnquoted=candidates([item],s,sources,{})[0];
+ assert.deepEqual(masteryCardMetrics(primeMissingUnquoted,sources),{
+  fromRelics:true,showRelic:true,tradable:true,showPlatinum:true,showReadyBadge:false,
+ });
+
+ const primeMissingQuoted=candidates([item],s,sources,{blueprint:50})[0];
+ assert.deepEqual(masteryCardMetrics(primeMissingQuoted,sources),{
+  fromRelics:true,showRelic:true,tradable:true,showPlatinum:true,showReadyBadge:false,
+ });
+
+ s.counts.blueprint=1;
+ const primeReady=candidates([item],s,sources,{blueprint:50})[0];
+ assert.deepEqual(masteryCardMetrics(primeReady,sources),{
+  fromRelics:true,showRelic:true,tradable:false,showPlatinum:false,showReadyBadge:true,
+ });
 });

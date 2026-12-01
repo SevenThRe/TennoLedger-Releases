@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-// @ts-ignore JavaScript CLI is also used by release packaging.
 import {manifest} from '../../tools/update-manifest.mjs';
 test('release manifest has Tauri platform, inline signature and versioned URL',()=>{
  const m=manifest('0.2.0','https://example.com/v0.2.0/setup.exe','YWJjZA==\n','fixes');

@@ -1,5 +1,6 @@
 import type {ReactNode} from 'react';
 import {OpenInNewWindowIcon} from '@radix-ui/react-icons';
+import {TabPill} from './MotionProvider';
 import {CalendarIcon,CounterClockwiseClockIcon,Cross2Icon,MixerHorizontalIcon} from './arbitrationIcons';
 import {native} from './api';
 import type {ArbitrationView} from './arbitrationRunModel';
@@ -80,9 +81,10 @@ export default function ArbitrationHeader({
        type="button"
        role="tab"
        aria-selected={view===t.key}
-       className={view===t.key?'selected':''}
+       className={'motionTabBtn'+(view===t.key?' selected':'')}
        onClick={()=>onView(t.key)}
       >
+       {view===t.key&&<TabPill layoutId="arb-view-pill"/>}
        {t.icon}
        <span>{t.label}</span>
       </button>

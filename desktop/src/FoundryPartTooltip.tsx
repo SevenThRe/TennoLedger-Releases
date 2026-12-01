@@ -1,6 +1,8 @@
 import {useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
+import {AnimatePresence,m} from 'motion/react';
 import {useEscapeHandler} from './escapeStack';
+import {popoverMotionProps,useMotion} from './MotionProvider';
 import {computeTooltipPosition,type RelicRarity} from './filterModel';
 import type {RelicSource} from './ownedRelicRewards';
 import {relicImage} from './relicImage';
@@ -85,6 +87,7 @@ export default function FoundryPartTooltip({
  onViewDetails,
 }:FoundryPartTooltipProps){
  const L=(zh:string,english:string)=>en?english:zh;
+ const {reduced}=useMotion();
  const cardRef=useRef<HTMLDivElement>(null);
  const [position,setPosition]=useState<{left:number;top:number;placement:'top'|'bottom'}>({left:8,top:8,placement:'top'});
 
@@ -130,87 +133,94 @@ export default function FoundryPartTooltip({
   };
  },[target,onDismiss]);
 
- if(!target||!target.anchor.isConnected)return null;
-
- const sufficient=target.owned!==null&&target.owned>=target.required;
- const stockText=target.owned===null
-  ?`${L('未知','Unknown')} / ${target.required}`
-  :`${target.owned} / ${target.required}`;
+ const visible=Boolean(target&&target.anchor.isConnected);
 
  return createPortal(
-  <div
-   ref={cardRef}
-   className="foundryPartTooltip"
-   role="dialog"
-   aria-label={target.partName}
-   data-placement={position.placement}
-   style={{left:position.left,top:position.top}}
-   onMouseEnter={onKeepOpen}
-   onMouseLeave={onScheduleClose}
-   onFocus={onKeepOpen}
-   onBlur={event=>{
-    const next=event.relatedTarget as Node|null;
-    if(!cardRef.current?.contains(next)&&!target.anchor.contains(next))onScheduleClose();
-   }}
-  >
-   <div className="foundryPartTooltipHeader">
-    <strong title={target.partName}>{target.partName}</strong>
-    <span className={'foundryPartStock'+(sufficient?' sufficient':target.owned===null?' unknown':'')}>
-     {L('拥有','Owned')} {stockText}
-    </span>
-   </div>
-   {target.relics.length>0?(
-    <div className="foundryPartRelicSection">
-     <div className="foundryPartRelicCaption">
-      {L(`库存遗物来源 (${target.relics.length})`,`Owned relic sources (${target.relics.length})`)}
-     </div>
-     <div className="foundryPartRelicList">
-      {target.relics.map(relic=>{
-       const rarity=rarityText(relic.rarity,en);
-       return (
-        <div className="foundryPartRelicRow" key={relic.id}>
-         <img className="foundryPartRelicImg" src={relicImage(relic.era,relic.refinement)} alt=""/>
-         <div className="foundryPartRelicMeta">
-          <div className="foundryPartRelicTitle">
-           <span>{relic.name}</span>
-           {relic.vaulted===true&&<span className="foundryPartVault vaulted">{L('已入库','Vaulted')}</span>}
-           {relic.vaulted===false&&<span className="foundryPartVault unvaulted">{L('未入库','Unvaulted')}</span>}
-          </div>
-          <small>
-           {refinementLabel(relic.refinement,en)}
-           {rarity?` · ${rarity}`:''}
-          </small>
-         </div>
-         <span
-          className="foundryPartRelicOwned"
-          title={relic.countComplete===false?L('至少拥有此数量，其他别名库存尚未采集','At least this many owned; other aliases have not been collected'):undefined}
-         >
-          {relic.countComplete===false?'≥':'×'}{relic.count}
-         </span>
-         <span className={'foundryPartRelicChance'+(relic.rarity?' '+relic.rarity:'')}>
-          {Number(relic.chance.toFixed(2))}%
-         </span>
+  <AnimatePresence>
+   {visible&&target&&(()=>{
+    const sufficient=target.owned!==null&&target.owned>=target.required;
+    const stockText=target.owned===null
+     ?`${L('未知','Unknown')} / ${target.required}`
+     :`${target.owned} / ${target.required}`;
+    return (
+     <m.div
+      key="foundry-part-tooltip"
+      ref={cardRef}
+      className="foundryPartTooltip"
+      role="dialog"
+      aria-label={target.partName}
+      data-placement={position.placement}
+      style={{left:position.left,top:position.top}}
+      {...popoverMotionProps(reduced,position.placement)}
+      onMouseEnter={onKeepOpen}
+      onMouseLeave={onScheduleClose}
+      onFocus={onKeepOpen}
+      onBlur={event=>{
+       const next=event.relatedTarget as Node|null;
+       if(!cardRef.current?.contains(next)&&!target.anchor.contains(next))onScheduleClose();
+      }}
+     >
+      <div className="foundryPartTooltipHeader">
+       <strong title={target.partName}>{target.partName}</strong>
+       <span className={'foundryPartStock'+(sufficient?' sufficient':target.owned===null?' unknown':'')}>
+        {L('拥有','Owned')} {stockText}
+       </span>
+      </div>
+      {target.relics.length>0?(
+       <div className="foundryPartRelicSection">
+        <div className="foundryPartRelicCaption">
+         {L(`库存遗物来源 (${target.relics.length})`,`Owned relic sources (${target.relics.length})`)}
         </div>
-       );
-      })}
-     </div>
-    </div>
-   ):(
-    <p className="foundryPartEmpty">{L('库存中暂无可开出此配件的遗物','No owned relics drop this part')}</p>
-   )}
-   <div className="foundryPartTooltipFooter">
-    <button
-     type="button"
-     className="foundryPartDetailsBtn"
-     onClick={()=>{
-      onDismiss();
-      onViewDetails(target.parentId,target.partId);
-     }}
-    >
-     {L('查看详情','View details')}
-    </button>
-   </div>
-  </div>,
+        <div className="foundryPartRelicList">
+         {target.relics.map(relic=>{
+          const rarity=rarityText(relic.rarity,en);
+          return (
+           <div className="foundryPartRelicRow" key={relic.id}>
+            <img className="foundryPartRelicImg" src={relicImage(relic.era,relic.refinement)} alt=""/>
+            <div className="foundryPartRelicMeta">
+             <div className="foundryPartRelicTitle">
+              <span>{relic.name}</span>
+              {relic.vaulted===true&&<span className="foundryPartVault vaulted">{L('已入库','Vaulted')}</span>}
+              {relic.vaulted===false&&<span className="foundryPartVault unvaulted">{L('未入库','Unvaulted')}</span>}
+             </div>
+             <small>
+              {refinementLabel(relic.refinement,en)}
+              {rarity?` · ${rarity}`:''}
+             </small>
+            </div>
+            <span
+             className="foundryPartRelicOwned"
+             title={relic.countComplete===false?L('至少拥有此数量，其他别名库存尚未采集','At least this many owned; other aliases have not been collected'):undefined}
+            >
+             {relic.countComplete===false?'≥':'×'}{relic.count}
+            </span>
+            <span className={'foundryPartRelicChance'+(relic.rarity?' '+relic.rarity:'')}>
+             {Number(relic.chance.toFixed(2))}%
+            </span>
+           </div>
+          );
+         })}
+        </div>
+       </div>
+      ):(
+       <p className="foundryPartEmpty">{L('库存中暂无可开出此配件的遗物','No owned relics drop this part')}</p>
+      )}
+      <div className="foundryPartTooltipFooter">
+       <button
+        type="button"
+        className="foundryPartDetailsBtn"
+        onClick={()=>{
+         onDismiss();
+         onViewDetails(target.parentId,target.partId);
+        }}
+       >
+        {L('查看详情','View details')}
+       </button>
+      </div>
+     </m.div>
+    );
+   })()}
+  </AnimatePresence>,
   document.body
  );
 }

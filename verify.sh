@@ -16,7 +16,7 @@ fail_with_fix() {
 
 # Resolve Python executable
 if [ -x "$ROOT_DIR/.venv/Scripts/python.exe" ]; then
-  PYTHON="$WIN_ROOT_DIR/.venv/Scripts/python.exe"
+  PYTHON="$ROOT_DIR/.venv/Scripts/python.exe"
 elif command -v python3 >/dev/null 2>&1; then
   PYTHON="python3"
 elif command -v python >/dev/null 2>&1; then
@@ -25,19 +25,28 @@ else
   fail_with_fix "Python Environment" "Ensure Python 3 is installed and added to PATH or virtual environment exists at .venv/."
 fi
 
-# Resolve Ruff executable
-if command -v ruff >/dev/null 2>&1; then
-  RUFF="ruff"
-elif [ -x "$ROOT_DIR/.venv/Scripts/ruff.exe" ]; then
-  RUFF="$WIN_ROOT_DIR/.venv/Scripts/ruff.exe"
+# Resolve Ruff executable (fail loudly if missing)
+if [ -x "$ROOT_DIR/.venv/Scripts/ruff.exe" ]; then
+  RUFF=("$ROOT_DIR/.venv/Scripts/ruff.exe")
+elif command -v ruff >/dev/null 2>&1; then
+  RUFF=("ruff")
+elif command -v uvx >/dev/null 2>&1; then
+  RUFF=("uvx" "ruff")
 else
-  RUFF="$PYTHON -m ruff"
+  fail_with_fix "Python Static Lint (ruff)" "Install ruff in .venv or PATH (or install uv/uvx) so Stage 3 can run Python static linting."
+fi
+
+# Verify Node.js >= 22.6
+if ! command -v node >/dev/null 2>&1; then
+  fail_with_fix "Node.js Toolchain" "Install Node.js >= 22.6 before running verify.sh."
+fi
+NODE_VER="$(node -v | tr -d '\r\n')"
+if ! node -e 'const [maj, min] = process.versions.node.split(".").map(Number); process.exit(maj > 22 || (maj === 22 && min >= 6) ? 0 : 1);'; then
+  fail_with_fix "Node.js Toolchain" "Found Node $NODE_VER, but TennoLedger requires Node >= 22.6 for node:test and --experimental-strip-types."
 fi
 
 echo "=== [1/7] Hard Architectural Boundaries & Lint Checks ==="
 "$PYTHON" "$WIN_ROOT_DIR/tools/check_boundaries.py" "$WIN_ROOT_DIR" || fail_with_fix "Hard Architectural Boundaries" "Fix boundary violations reported above by tools/check_boundaries.py (pure model isolation, no .no_proxy() in production, no silent lint suppressions, no raw credential leaks, valid skill hygiene)."
-
-(cd "$ROOT_DIR" && "$PYTHON" -m unittest discover -s "$WIN_ROOT_DIR/tools" -p "test_check_boundaries.py") || fail_with_fix "Boundary Checker Unit Tests" "Boundary checker unit tests in tools/test_check_boundaries.py failed. Ensure boundary rules and their test fixtures match."
 
 # Pure domain module & strict TS check (bounty and navigation modules)
 "$PYTHON" - "$WIN_ROOT_DIR" <<'PY' || fail_with_fix "Pure Domain Boundaries & Strict TS" "Move UI/framework imports (react, react-dom, @tauri-apps, .css) out of pure domain modules and remove any @ts-ignore/@ts-nocheck/@ts-expect-error/any usages from bounty modules."
@@ -137,95 +146,85 @@ if bad:
 print(f"OK: Verified {len(syndicates)} syndicates and {len(decks)} decks in bounty-catalog.json.")
 PY
 
-echo "=== [3/7] Python Static Lint & Unit Tests ==="
-$RUFF check "$WIN_ROOT_DIR/collector" "$WIN_ROOT_DIR/tools" || fail_with_fix "Python Static Lint (ruff)" "Fix Python syntax, undefined variables, or correctness errors in collector/ and tools/ reported by ruff check."
+echo "=== [3/7] Python Static Lint, Unit Tests & Services Tests ==="
+"${RUFF[@]}" check "$WIN_ROOT_DIR/collector" "$WIN_ROOT_DIR/tools" || fail_with_fix "Python Static Lint (ruff)" "Fix Python syntax, undefined variables, or correctness errors in collector/ and tools/ reported by ruff check."
 
 "$PYTHON" -m unittest discover -s "$WIN_ROOT_DIR/collector" -p "test_*.py" || fail_with_fix "Collector Unit Tests" "Fix failing Python test assertions in collector/test_*.py."
 
-"$PYTHON" -m unittest discover -s "$WIN_ROOT_DIR/tools" -p "test_*.py" || fail_with_fix "Tools Unit Tests" "Fix failing Python test assertions in tools/test_*.py."
+(cd "$ROOT_DIR" && "$PYTHON" -m unittest discover -s "$WIN_ROOT_DIR/tools" -p "test_*.py") || fail_with_fix "Tools Unit Tests" "Fix failing Python test assertions in tools/test_*.py."
 
 if [ -f "$ROOT_DIR/services/stats-share/test.mjs" ]; then
   node "$ROOT_DIR/services/stats-share/test.mjs" || fail_with_fix "Stats Share Service Tests" "Fix failing Node.js assertions in services/stats-share/test.mjs."
 fi
 
-echo "=== [4/7] TypeScript Typecheck & Vite Build ==="
+echo "=== [4/7] TypeScript Typecheck, Unit & Mounted Tests, Vite Build ==="
 (
   cd "$ROOT_DIR/desktop" &&
   npx tsc --noEmit &&
   npm test &&
+  npm run test:mounted &&
+  npm run test:evals:mock &&
   npm run build
-) || fail_with_fix "Frontend TypeScript / Tests / Build" "Resolve TypeScript compile errors, failing unit tests in desktop/tests/, or Vite build bundle errors without using any or suppression comments."
+) || fail_with_fix "Frontend TypeScript / Tests / Mounted / Build" "Resolve TypeScript compile errors, failing unit/mounted tests in desktop/tests/, or Vite build bundle errors without using any or suppression comments."
 
-echo "=== [5/7] Rust Backend Unit Tests & Clippy Correctness ==="
+echo "=== [5/7] Rust Backend Unit Tests, Clippy & Diagnostic Bins ==="
 (
   cd "$ROOT_DIR/desktop/src-tauri"
-  MSVC_BIN="$(printf '%s' "$PATH" | tr ':' '\n' | grep -E 'VC/Tools/MSVC/.*/bin/HostX64/x64' | head -n1 || true)"
-  if [ -n "$MSVC_BIN" ]; then
-    export PATH="$MSVC_BIN:$PATH" &&
+  if [ -n "${VSCMD_VER:-}" ]; then
     cargo test --bin myframe-desktop &&
     cargo clippy --bin myframe-desktop -- -D clippy::correctness &&
     cargo test --features diagnostics --bin helper-probe &&
-    cargo clippy --features diagnostics --bin helper-probe -- -D clippy::correctness
+    cargo clippy --features diagnostics --bin helper-probe -- -D clippy::correctness &&
+    cargo check --features diagnostics --bins
   elif command -v powershell.exe >/dev/null 2>&1; then
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ROOT_DIR/tools/with-msvc.ps1" cargo test --bin myframe-desktop &&
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ROOT_DIR/tools/with-msvc.ps1" cargo clippy --bin myframe-desktop -- -D clippy::correctness &&
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ROOT_DIR/tools/with-msvc.ps1" cargo test --features diagnostics --bin helper-probe &&
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ROOT_DIR/tools/with-msvc.ps1" cargo clippy --features diagnostics --bin helper-probe -- -D clippy::correctness
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo test --bin myframe-desktop &&
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo clippy --bin myframe-desktop -- -D clippy::correctness &&
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo test --features diagnostics --bin helper-probe &&
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo clippy --features diagnostics --bin helper-probe -- -D clippy::correctness &&
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/with-msvc.ps1" cargo check --features diagnostics --bins
   else
     cargo test --bin myframe-desktop &&
     cargo clippy --bin myframe-desktop -- -D clippy::correctness &&
     cargo test --features diagnostics --bin helper-probe &&
-    cargo clippy --features diagnostics --bin helper-probe -- -D clippy::correctness
+    cargo clippy --features diagnostics --bin helper-probe -- -D clippy::correctness &&
+    cargo check --features diagnostics --bins
   fi
-) || fail_with_fix "Rust Backend Tests & Clippy" "Fix failing cargo test assertions or clippy::correctness errors in desktop/src-tauri/src/ with CARGO_INCREMENTAL=0."
+) || fail_with_fix "Rust Backend Tests & Clippy" "Fix failing cargo test assertions, clippy::correctness errors, or broken diagnostic binaries in desktop/src-tauri/src/ with CARGO_INCREMENTAL=0."
 
-echo "=== [6/7] Windows C# Update Host Syntax Verification ==="
-"$PYTHON" - "$WIN_ROOT_DIR" <<'PY' || fail_with_fix "C# Update Host Syntax Verification" "Fix C# compilation errors in desktop/src-tauri/update-host/Program.cs."
-import os, pathlib, subprocess, sys
-
-root = pathlib.Path(sys.argv[1])
-update_host_cs = root / "desktop" / "src-tauri" / "update-host" / "Program.cs"
-if not update_host_cs.is_file():
-    print(f"Skipping C# check (file not present: {update_host_cs})")
-    sys.exit(0)
-
-windir = os.environ.get("WINDIR", r"C:\Windows")
-csc = pathlib.Path(windir) / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe"
-if not csc.is_file():
-    print(f"Skipping C# check (csc.exe compiler not found at {csc})")
-    sys.exit(0)
-
-temp_out = root / "desktop" / "src-tauri" / "update-host" / "temp_check.exe"
-try:
-    cmd = [
-        str(csc),
-        "/nologo",
-        "/nowarn:0649",
-        "/target:winexe",
-        "/reference:System.Web.Extensions.dll",
-        f"/out:{temp_out}",
-        str(update_host_cs).replace("/", "\\"),
-    ]
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
-        print(res.stderr or res.stdout, file=sys.stderr)
-        sys.exit(res.returncode)
-    print("OK: C# update-host/Program.cs syntax compiled successfully.")
-finally:
-    if temp_out.is_file():
-        try:
-            temp_out.unlink()
-        except OSError:
-            pass
-PY
-
-echo "=== [7/7] Formal Verification TLC Check (Account Scope Sync) ==="
-if [ "${SKIP_TLC:-0}" = "1" ]; then
-  echo "INFO: SKIP_TLC=1 set; skipping TLC model check."
-elif [ -f "$ROOT_DIR/.agents/skills/account-scope-sync/scripts/run-tlc.mjs" ]; then
-  node "$ROOT_DIR/.agents/skills/account-scope-sync/scripts/run-tlc.mjs" || fail_with_fix "Formal Verification (Account Scope Sync)" "AccountScopeSync TLA+ specification violated safety or liveness invariants. Inspect counterexamples with /statechart and align state machine transitions in Rust/TS with .agents/skills/account-scope-sync/SKILL.md."
+echo "=== [6/7] Windows C# Hosts Compilation & Incremental Updater Acceptance ==="
+if command -v powershell.exe >/dev/null 2>&1; then
+  STAGE6_TEMP="$(mktemp -d)"
+  trap 'rm -rf "$STAGE6_TEMP"' EXIT
+  WIN_STAGE6_TEMP="$( (command -v cygpath >/dev/null 2>&1 && cygpath -w "$STAGE6_TEMP") || (command -v wslpath >/dev/null 2>&1 && wslpath -w "$STAGE6_TEMP") || printf '%s' "$STAGE6_TEMP" )"
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "
+    \$ErrorActionPreference = 'Stop'
+    \$csc = Join-Path \$env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (-not (Test-Path -LiteralPath \$csc)) { throw \"Missing csc.exe at \$csc\" }
+    & \$csc /nologo /nowarn:0649 /target:winexe /reference:System.Web.Extensions.dll \"/out:$WIN_STAGE6_TEMP\TennoLedger.Update.check.exe\" \"$WIN_ROOT_DIR\desktop\src-tauri\update-host\Program.cs\"
+    if (\$LASTEXITCODE -ne 0) { throw 'update-host compilation failed' }
+    & powershell -NoProfile -ExecutionPolicy Bypass -File \"$WIN_ROOT_DIR\tools\notifications\build-host.ps1\" -OutputDirectory \"$WIN_STAGE6_TEMP\notification-host\"
+    if (\$LASTEXITCODE -ne 0) { throw 'notification-host compilation failed' }
+  " || fail_with_fix "Windows C# Hosts Compilation" "Fix C# compilation errors in update-host/Program.cs or notification-host/Program.cs."
+  "$PYTHON" "$WIN_ROOT_DIR/tools/test_incremental_update.py" --output "$WIN_STAGE6_TEMP/updater-acceptance" || fail_with_fix "Incremental Updater Acceptance" "Fix failing scenarios in tools/test_incremental_update.py."
+  rm -rf "$STAGE6_TEMP"
+  trap - EXIT
 else
-  fail_with_fix "Formal Verification (Account Scope Sync)" "Missing formal verification runner at .agents/skills/account-scope-sync/scripts/run-tlc.mjs. Coordinate with @fv-modeler to generate the TLA+ spec and run-tlc.mjs script."
+  echo "INFO: Non-Windows environment without powershell.exe; skipping Windows-only C# host & updater acceptance."
+fi
+
+echo "=== [7/7] Formal Verification TLC Check (Incremental Update Protocol) ==="
+if [ "${SKIP_TLC:-0}" = "1" ]; then
+  echo "WARNING: SKIP_TLC=1 set; skipping TLC model check (non-authoritative run)."
+elif [ -f "$ROOT_DIR/tools/formal/incremental-update/run-check.ps1" ]; then
+  if command -v powershell.exe >/dev/null 2>&1; then
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WIN_ROOT_DIR/tools/formal/incremental-update/run-check.ps1" || fail_with_fix "Formal Verification (Incremental Update)" "IncrementalUpdate.tla violated safety invariants. Inspect counterexamples with /statechart."
+  elif command -v pwsh >/dev/null 2>&1; then
+    pwsh -NoProfile -File "$ROOT_DIR/tools/formal/incremental-update/run-check.ps1" || fail_with_fix "Formal Verification (Incremental Update)" "IncrementalUpdate.tla violated safety invariants. Inspect counterexamples with /statechart."
+  else
+    fail_with_fix "Formal Verification (Incremental Update)" "PowerShell (powershell.exe or pwsh) is required to run tools/formal/incremental-update/run-check.ps1."
+  fi
+else
+  fail_with_fix "Formal Verification (Incremental Update)" "Missing formal verification runner at tools/formal/incremental-update/run-check.ps1."
 fi
 
 echo ""

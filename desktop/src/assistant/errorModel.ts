@@ -1,0 +1,292 @@
+/**
+ * Pure error classification model for the AI assistant.
+ * Translates raw provider/network/SDK errors into actionable bilingual diagnostics.
+ * Zero React/Tauri/DOM dependencies (ARCH001 pure model).
+ */
+
+export type AssistantErrorCategory =
+  | 'auth_invalid'
+  | 'quota_exceeded'
+  | 'rate_limited'
+  | 'model_not_found'
+  | 'tools_unsupported'
+  | 'image_input_unsupported'
+  | 'context_too_long'
+  | 'local_unreachable'
+  | 'timeout'
+  | 'aborted'
+  | 'unknown';
+
+export type AssistantErrorAction =
+  | 'retry'
+  | 'open_settings'
+  | 'new_session'
+  | 'none';
+
+export type ClassifiedAssistantError = {
+  category: AssistantErrorCategory;
+  statusCode?: number;
+  titleZh: string;
+  titleEn: string;
+  detailZh: string;
+  detailEn: string;
+  action: AssistantErrorAction;
+  rawMessage: string;
+};
+
+function extractStatusCode(err: unknown, rawMessage: string): number | undefined {
+  if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    if (typeof rec.statusCode === 'number' && Number.isFinite(rec.statusCode)) {
+      return rec.statusCode;
+    }
+    if (typeof rec.status === 'number' && Number.isFinite(rec.status)) {
+      return rec.status;
+    }
+    const cause = rec.cause;
+    if (cause && typeof cause === 'object') {
+      const causeRec = cause as Record<string, unknown>;
+      if (typeof causeRec.statusCode === 'number' && Number.isFinite(causeRec.statusCode)) {
+        return causeRec.statusCode;
+      }
+      if (typeof causeRec.status === 'number' && Number.isFinite(causeRec.status)) {
+        return causeRec.status;
+      }
+    }
+  }
+  const match = rawMessage.match(/\b(?:HTTP|status(?:\s+code)?)\s*[:(]?\s*([45]\d{2})\b/i);
+  if (match) {
+    const parsed = Number(match[1]);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return undefined;
+}
+
+function extractRawMessage(err: unknown): string {
+  if (typeof err === 'string') return err.trim();
+  if (err instanceof Error) {
+    const rec = err as Error & { responseBody?: unknown; cause?: unknown };
+    if (typeof rec.responseBody === 'string' && rec.responseBody.trim()) {
+      try {
+        const parsed = JSON.parse(rec.responseBody) as {
+          error?: { message?: unknown } | string;
+          message?: unknown;
+        };
+        const apiMsg =
+          typeof parsed?.error === 'string'
+            ? parsed.error
+            : parsed?.error && typeof parsed.error === 'object' && typeof parsed.error.message === 'string'
+              ? parsed.error.message
+              : typeof parsed?.message === 'string'
+                ? parsed.message
+                : '';
+        if (apiMsg.trim()) {
+          return `${err.message}: ${apiMsg.trim()}`;
+        }
+      } catch {
+        // Non-JSON response body
+      }
+    }
+    return err.message.trim();
+  }
+  if (err && typeof err === 'object' && 'message' in err) {
+    return String((err as { message?: unknown }).message ?? '').trim();
+  }
+  return String(err ?? '').trim();
+}
+
+export function isAbortError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof Error && err.name === 'AbortError') return true;
+  if (typeof err === 'object' && 'name' in err && (err as { name?: unknown }).name === 'AbortError') {
+    return true;
+  }
+  return false;
+}
+
+export function classifyAssistantError(
+  err: unknown,
+  options: { isLocalEndpoint?: boolean } = {},
+): ClassifiedAssistantError {
+  const rawMessage = extractRawMessage(err) || 'Unknown error';
+  const lower = rawMessage.toLowerCase();
+  const statusCode = extractStatusCode(err, rawMessage);
+
+  if (isAbortError(err)) {
+    return {
+      category: 'aborted',
+      titleZh: '已停止生成',
+      titleEn: 'Generation stopped',
+      detailZh: '本次请求已中止，你可以直接重新发送或继续追问。',
+      detailEn: 'The request was cancelled. You can retry or send a follow-up.',
+      action: 'retry',
+      rawMessage,
+    };
+  }
+
+  if (
+    statusCode === 401 ||
+    statusCode === 403 ||
+    /\b(invalid[_\s-]?api[_\s-]?key|unauthorized|authentication\s+failed|incorrect\s+api\s+key|未保存.*密钥|鉴权失败)\b/i.test(
+      rawMessage,
+    )
+  ) {
+    return {
+      category: 'auth_invalid',
+      statusCode,
+      titleZh: 'API 密钥无效或无访问权限',
+      titleEn: 'Invalid API key or unauthorized',
+      detailZh: '请检查当前服务商对应的 API 密钥是否正确、是否过期或是否配置了错误的服务商预设。',
+      detailEn: 'Check that the API key for this provider profile is valid and has access to the selected model.',
+      action: 'open_settings',
+      rawMessage,
+    };
+  }
+
+  if (
+    statusCode === 402 ||
+    /\b(insufficient[_\s-]?(balance|quota|funds)|credit\s+balance|billing|payment\s+required|余额不足|欠费)\b/i.test(
+      rawMessage,
+    )
+  ) {
+    return {
+      category: 'quota_exceeded',
+      statusCode,
+      titleZh: '服务商账户余额或额度不足',
+      titleEn: 'Insufficient provider balance or quota',
+      detailZh: '当前服务商返回额度耗尽或欠费提示，请充值或切换到其他已配置的服务商。',
+      detailEn: 'Your provider reported insufficient quota or balance. Top up or switch to another configured provider.',
+      action: 'open_settings',
+      rawMessage,
+    };
+  }
+
+  if (
+    /\b(does\s+not\s+support\s+(image|vision|multimodal)|image[_\s-]?url.*not\s+supported|vision.*not\s+supported|unknown\s+variant\s+`?image_url`?|unsupported\s+content\s+type.*image|multimodal\s+is\s+not\s+supported)\b/i.test(
+      rawMessage,
+    )
+  ) {
+    return {
+      category: 'image_input_unsupported',
+      statusCode,
+      titleZh: '当前模型不支持图片识别（视觉输入）',
+      titleEn: 'Current model does not support image input',
+      detailZh:
+        '你当前配置的模型（如纯文本模型 deepseek-chat）不支持解析截图。请切换至支持视觉的模型（如 GPT-4o / Claude Sonnet / Gemini 2.5 Flash / Qwen-VL），或直接粘贴文字配卡 / 分享码。',
+      detailEn:
+        'Your active model is text-only and cannot read images. Switch to a vision-capable model (GPT-4o / Claude / Gemini / Qwen-VL) or paste build text/share code instead.',
+      action: 'open_settings',
+      rawMessage,
+    };
+  }
+
+  if (
+    /\b(does\s+not\s+support\s+(tools|function)|tool[_\s-]?calling\s+is\s+not\s+supported|tools\s+are\s+not\s+supported|unsupported.*tool|function\s+calling.*not\s+supported)\b/i.test(
+      rawMessage,
+    )
+  ) {
+    return {
+      category: 'tools_unsupported',
+      statusCode,
+      titleZh: '当前模型不支持工具调用（Tool Calling）',
+      titleEn: 'Model does not support tool calling',
+      detailZh:
+        'Ordis 需要模型支持函数调用才能读取游戏库存与实时盘口。请在设置中切换为支持工具调用的对话模型（如 deepseek-chat、gpt-4.1-mini、claude-sonnet-4、gemini-2.5-flash、qwen-plus）。',
+      detailEn:
+        'Ordis requires Function / Tool Calling to query your inventory and live market. Switch to a tool-capable model in Settings.',
+      action: 'open_settings',
+      rawMessage,
+    };
+  }
+
+  if (
+    /\b(context[_\s-]?length[_\s-]?exceeded|maximum\s+context\s+length|prompt\s+is\s+too\s+long|too\s+many\s+tokens|max_tokens)\b/i.test(
+      rawMessage,
+    )
+  ) {
+    return {
+      category: 'context_too_long',
+      statusCode,
+      titleZh: '对话上下文超出模型长度上限',
+      titleEn: 'Conversation exceeded model context window',
+      detailZh: '当前对话或模型上下文上限较小（如 8k 模型），建议新建对话或切换更大上下文的模型。',
+      detailEn: 'This conversation exceeded the model context limit. Start a new conversation or select a larger-context model.',
+      action: 'new_session',
+      rawMessage,
+    };
+  }
+
+  if (
+    statusCode === 429 ||
+    /\b(rate[_\s-]?limit|too\s+many\s+requests|throttl|overloaded|rpm|tpm)\b/i.test(rawMessage)
+  ) {
+    return {
+      category: 'rate_limited',
+      statusCode,
+      titleZh: '触发服务商请求限流或服务器繁忙',
+      titleEn: 'Provider rate limit or server overloaded',
+      detailZh: '上游 API 暂时限流或过载，等待几秒后点击重试即可。',
+      detailEn: 'The provider is temporarily rate-limiting or overloaded. Wait a few seconds and retry.',
+      action: 'retry',
+      rawMessage,
+    };
+  }
+
+  if (
+    statusCode === 404 ||
+    /\b(model[_\s-]?not[_\s-]?found|does\s+not\s+exist|unknown\s+model|invalid\s+model)\b/i.test(rawMessage)
+  ) {
+    return {
+      category: 'model_not_found',
+      statusCode,
+      titleZh: '模型 ID 不存在或接口路径不匹配',
+      titleEn: 'Model ID not found or invalid endpoint',
+      detailZh: '请在配置中点击「拉取模型」选择该服务商实际支持的模型 ID，并核对 API Base URL。',
+      detailEn: 'Open Settings and click Fetch to pick a valid model ID supported by this endpoint.',
+      action: 'open_settings',
+      rawMessage,
+    };
+  }
+
+  if (
+    options.isLocalEndpoint &&
+    /\b(econnrefused|connection\s+refused|connect\s+error|failed\s+to\s+fetch|os\s+error\s+10061|积极拒绝)\b/i.test(
+      rawMessage,
+    )
+  ) {
+    return {
+      category: 'local_unreachable',
+      statusCode,
+      titleZh: '无法连接本地模型服务',
+      titleEn: 'Cannot reach local model server',
+      detailZh: '请确认 Ollama / LM Studio 已启动并监听对应端口（默认 11434 / 1234）。',
+      detailEn: 'Make sure Ollama or LM Studio is running and listening on the configured local port.',
+      action: 'retry',
+      rawMessage,
+    };
+  }
+
+  if (/\b(timed?\s*out|timeout|deadline|etimedout)\b/i.test(lower)) {
+    return {
+      category: 'timeout',
+      statusCode,
+      titleZh: '等待模型响应超时',
+      titleEn: 'Model request timed out',
+      detailZh: '上游服务响应过慢或网络波动，可点击重试，或检查系统代理与网络连通性。',
+      detailEn: 'The provider took too long to respond. Retry or check your network/proxy settings.',
+      action: 'retry',
+      rawMessage,
+    };
+  }
+
+  return {
+    category: 'unknown',
+    statusCode,
+    titleZh: 'AI 请求执行失败',
+    titleEn: 'AI request failed',
+    detailZh: rawMessage.slice(0, 260),
+    detailEn: rawMessage.slice(0, 260),
+    action: 'retry',
+    rawMessage,
+  };
+}

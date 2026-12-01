@@ -1,0 +1,232 @@
+.cmdPaletteShade {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(13vh, 110px) 16px 24px;
+  background: rgba(6, 10, 19, 0.72);
+  backdrop-filter: blur(5px);
+}
+
+.cmdPaletteDialog {
+  width: min(620px, 100%);
+  max-height: min(560px, calc(100vh - 140px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--ui-line-strong, #ffffff24);
+  border-radius: 14px;
+  background: var(--color-bg-1, #101623);
+  color: var(--color-text, #f0f2fa);
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.65);
+  font-family: Roboto, 'Microsoft YaHei', sans-serif;
+}
+
+.cmdPaletteSearchRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--ui-line, #ffffff14);
+  background: var(--color-bg-2, #171e30);
+}
+
+.cmdPaletteSearchIcon {
+  flex: none;
+  color: var(--color-tab-lighter, #a68df2);
+  opacity: 0.9;
+}
+
+.cmdPaletteSearchRow input {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text, #fff);
+  font: inherit;
+  font-size: 15px;
+  line-height: 22px;
+  outline: none;
+}
+
+.cmdPaletteSearchRow input::placeholder {
+  color: var(--color-navigation, #8a8c95);
+}
+
+.cmdPaletteEsc,
+.cmdPaletteFooter kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 6px;
+  border: 1px solid var(--ui-line-strong, #ffffff24);
+  border-radius: 5px;
+  background: var(--color-bg-1, #101623);
+  color: var(--color-navigation-hover, #b8c2d8);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 14px;
+}
+
+.cmdPaletteList {
+  flex: 1 1 auto;
+  min-height: 120px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  scrollbar-width: thin;
+}
+
+.cmdPaletteEmpty {
+  padding: 34px 16px;
+  text-align: center;
+  color: var(--color-navigation, #8a8c95);
+  font-size: 13px;
+}
+
+.cmdPaletteRow {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--color-text, #f0f2fa);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.cmdPaletteRow .cmdPaletteActiveBg {
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 24%, var(--color-card-active, #252e46));
+  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 48%, var(--ui-line-strong, #ffffff24));
+  box-shadow: none;
+}
+
+.cmdPaletteRowIcon {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: var(--color-bg-2, #171e30);
+  color: var(--color-navigation-hover, #c2cce0);
+  overflow: hidden;
+}
+
+.cmdPaletteRow.active .cmdPaletteRowIcon {
+  color: var(--color-tab-lighter, #a68df2);
+}
+
+.cmdPaletteArt {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+}
+
+.cmdPaletteArt img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.cmdPaletteRowBody {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cmdPaletteRowBody strong {
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmdPaletteRowBody small {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--color-navigation-hover, #a8b4cb);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cmdPaletteRowMeta {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cmdPaletteBadge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-line, #ffffff18);
+  background: var(--color-bg-2, #171e30);
+  color: var(--color-navigation-hover, #aeb9d0);
+  font-size: 11px;
+  line-height: 15px;
+  white-space: nowrap;
+}
+
+.cmdPaletteBadge.kind-item {
+  border-color: color-mix(in srgb, var(--color-tab-lighter, #a68df2) 38%, transparent);
+  color: var(--color-tab-lighter, #c4b2ff);
+}
+
+.cmdPaletteBadge.kind-action {
+  border-color: rgba(110, 231, 183, 0.35);
+  color: #9ae3c4;
+}
+
+.cmdPaletteArrow {
+  opacity: 0;
+  transform: translateX(-3px);
+  color: var(--color-tab-lighter, #a68df2);
+  transition: opacity var(--motion-t1-fast, 110ms) ease, transform var(--motion-t1-fast, 110ms) var(--ease-out-expo, ease);
+}
+
+.cmdPaletteRow.active .cmdPaletteArrow {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.cmdPaletteFooter {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 9px 16px;
+  border-top: 1px solid var(--ui-line, #ffffff14);
+  background: var(--color-bg-2, #171e30);
+  font-size: 11px;
+  color: var(--color-navigation, #8a8c95);
+}
+
+.cmdPaletteFooter span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+:root[data-motion-tier='reduced'] .cmdPaletteArrow {
+  transform: none;
+}

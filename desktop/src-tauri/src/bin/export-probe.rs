@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 #[cfg(test)]
 #[path="../inventory_data.rs"] mod inventory_data;
+#[cfg(test)]
+#[path="../favorites.rs"] mod favorites;
 
 #[path="../account_mastery.rs"] mod account_mastery;
 #[path="../riven_inventory.rs"] mod riven_inventory;
@@ -10,6 +12,31 @@
 #[path="../backup.rs"] mod backup;
 #[path="../store.rs"] mod store;
 #[path="../account_scope.rs"] mod account_scope;
+#[path="../account_signals.rs"] mod account_signals;
+#[path="../app_preferences.rs"] mod app_preferences;
+
+pub struct AppState(pub std::sync::Mutex<store::Store>);
+mod helper_inventory {
+    pub fn game_pid() -> Option<u32> { None }
+}
+mod collector {
+    #[derive(Default)]
+    pub struct Status {
+        pub enabled: bool,
+        pub running: bool,
+        pub code: String,
+        pub ocr_gate: String,
+        pub account_code: String,
+        pub scan_code: String,
+        pub scan: serde_json::Value,
+        pub last_read_at: Option<String>,
+    }
+    #[derive(Default)]
+    pub struct Collector;
+    impl Collector {
+        pub fn status(&self) -> Status { Status::default() }
+    }
+}
 #[path="../asset_history.rs"] mod asset_history;
 #[path="../inventory_changes.rs"] mod inventory_changes;
 #[path="../arbitration_run.rs"] mod arbitration_run;

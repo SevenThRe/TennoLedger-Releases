@@ -320,6 +320,36 @@ class RivenCaptureTests(unittest.TestCase):
         ]
         self.assertEqual(capture_events(bad_weapon, 1600, 900, cat, 'chat', True), [])
 
+    def test_synthetic_comparison_fixture_matches_expected_event_contract(self):
+        import json
+        import pathlib
+
+        repo_root = pathlib.Path(__file__).resolve().parent.parent
+        fixture_words = json.loads(
+            (repo_root / 'collector' / 'fixtures' / 'riven-capture-synthetic.json').read_text(encoding='utf-8')
+        )
+        expected = json.loads(
+            (repo_root / 'collector' / 'fixtures' / 'riven-capture-synthetic-event.json').read_text(encoding='utf-8')
+        )
+        catalog_data = json.loads(
+            (repo_root / 'desktop' / 'public' / 'riven-capture-catalog.json').read_text(encoding='utf-8')
+        )
+        cat = CaptureCatalog(catalog_data['weapons'], catalog_data['attributes'])
+        events = capture_events(fixture_words, 1600, 900, cat, 'reroll', True)
+        self.assertEqual(len(events), 1)
+        event = events[0]
+        self.assertEqual(event['type'], expected['type'])
+        self.assertEqual(event['mode'], expected['mode'])
+        self.assertEqual(len(event['cards']), len(expected['cards']))
+        for actual_card, expected_card in zip(event['cards'], expected['cards']):
+            self.assertEqual(actual_card['side'], expected_card['side'])
+            self.assertEqual(actual_card['weaponId'], expected_card['weaponId'])
+            self.assertEqual(actual_card['weaponName'], expected_card['weaponName'])
+            self.assertEqual(
+                [(a['slug'], a['signedValue']) for a in actual_card['attributes']],
+                [(a['slug'], a['signedValue']) for a in expected_card['attributes']],
+            )
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,5 +1,6 @@
 //! Read-only cached mastery breakdown; never exports account identifiers or payloads.
 #![allow(dead_code)]
+#[path="../account_scope.rs"] mod account_scope;
 #[path="../account_mastery.rs"] mod account_mastery;
 #[path="../collection.rs"] mod collection;
 #[path="../inventory_data.rs"] mod inventory_data;

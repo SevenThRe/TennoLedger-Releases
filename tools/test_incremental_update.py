@@ -21,6 +21,10 @@ def fixture(folder,kind):
 
 def case(base,name,old,new,runner,fail=None):
     root=base/name;root.mkdir();(root/'helper').mkdir();(root/'account.sqlite3').write_bytes(b'preserved account');dest=root/'myframe-desktop.exe';dest.write_bytes(old.read_bytes())
+    portable_marker=root/'portable';portable_db=root/'data/myframe.sqlite3';portable_webview=root/'data/EBWebView/Local Storage/state.bin'
+    portable_marker.write_text('portable\n',encoding='utf-8')
+    portable_db.parent.mkdir(parents=True,exist_ok=True);portable_db.write_bytes(b'preserved portable db')
+    portable_webview.parent.mkdir(parents=True,exist_ok=True);portable_webview.write_bytes(b'preserved webview storage')
     stable=root/'helper/stable.dll';stable.write_bytes(b'unchanged');stamp=stable.stat().st_mtime_ns
     locked=root/'helper/locked.dll';locked.write_bytes(b'old dependency')
     obsolete=root/'helper/obsolete.dll';obsolete.write_bytes(b'old removed file')
@@ -74,6 +78,9 @@ def case(base,name,old,new,runner,fail=None):
     assert not (root/'.tennoledger-update/pending').exists(),(name,'pending should be cleared')
     assert digest(dest)==digest(new if expected=='committed' else old),name
     assert (root/'account.sqlite3').read_bytes()==b'preserved account'
+    assert portable_marker.read_text(encoding='utf-8')=='portable\n'
+    assert portable_db.read_bytes()==b'preserved portable db'
+    assert portable_webview.read_bytes()==b'preserved webview storage'
     assert stable.read_bytes()==b'unchanged' and stable.stat().st_mtime_ns==stamp
     assert locked.read_bytes()==(b'new dependency' if expected=='committed' else b'old dependency')
     assert (not obsolete.exists()) if expected=='committed' else obsolete.read_bytes()==b'old removed file'

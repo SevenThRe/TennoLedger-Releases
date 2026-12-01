@@ -13,3 +13,8 @@
 
 /* Endo artwork has transparent side margins; preserve the orb aspect ratio. */
 .modPlanCurrencyIcon{object-fit:cover;flex-shrink:0}
+/* M-14 motion: planner tab pill & smooth metric progress bars */
+.plannerTabs button.motionTabBtn[aria-selected=true]{background:transparent;border-color:transparent;color:var(--color-text)}
+.modPlanMetrics .modPlanBar i{width:100%;transform-origin:left center;transition:transform 320ms var(--ease-out-expo),background-color var(--motion-t1-base) ease}
+:root[data-motion-tier='reduced'] .modPlanMetrics .modPlanBar i{transition:transform var(--motion-t1-base) ease-out,background-color var(--motion-t1-base) ease}
+@media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .modPlanMetrics .modPlanBar i{transition:transform var(--motion-t1-base) ease-out,background-color var(--motion-t1-base) ease}}

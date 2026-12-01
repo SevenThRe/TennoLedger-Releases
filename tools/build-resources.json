@@ -1,7 +1,7 @@
 {
-  "version": "0.1.10",
-  "url": "https://github.com/SevenThRe/TennoLedger-Releases/releases/download/v0.1.10/TennoLedger_0.1.10_build-resources.zip",
-  "sha256": "5844fa0244fcbb140ba386cdc18f1451e4b5884fe6b9eee1727a56e33884919d",
-  "files": 3598,
-  "bytes": 251692615
+  "version": "0.1.15",
+  "url": "https://github.com/SevenThRe/TennoLedger-Releases/releases/download/v0.1.15/TennoLedger_0.1.15_build-resources.zip",
+  "sha256": "08a8fc4e5414ef0fb808e4e1ef689a7005111d658dab3a1469d688194b3d984c",
+  "files": 3599,
+  "bytes": 251804629
 }

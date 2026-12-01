@@ -121,7 +121,7 @@ fn safe_status(value:&Value,keys:&[&str],platform:bool)->Value{
 fn build_report(mut events:Vec<Event>,version:&str,hash:&str,readiness:&Value,market:&Value)->Value{
     if events.len()>2000{events.drain(..events.len()-2000);}
     let events:Vec<_>=events.into_iter().map(Event::clean).collect();
-    json!({"schemaVersion":1,"generatedAt":chrono::Utc::now().to_rfc3339(),"appVersion":version,"executableSha256":hash,"os":std::env::consts::OS,"architecture":std::env::consts::ARCH,"logging":diagnostics_log_status(),"readiness":safe_status(readiness,&["collectorEnabled","helperAvailable","ocrAvailable","inventoryComplete"],false),"market":safe_status(market,&["connected","verified","remembered","hasSessionError","unavailable"],true),"events":events,"privacy":{"credentialsIncluded":false,"requestBodiesIncluded":false,"inventoryIncluded":false,"accountNamesIncluded":false,"automaticUpload":false}})
+    json!({"schemaVersion":1,"generatedAt":chrono::Utc::now().to_rfc3339(),"appVersion":version,"portable":crate::portable::is_portable(),"executableSha256":hash,"os":std::env::consts::OS,"architecture":std::env::consts::ARCH,"logging":diagnostics_log_status(),"readiness":safe_status(readiness,&["collectorEnabled","helperAvailable","ocrAvailable","inventoryComplete"],false),"market":safe_status(market,&["connected","verified","remembered","hasSessionError","unavailable"],true),"events":events,"privacy":{"credentialsIncluded":false,"requestBodiesIncluded":false,"inventoryIncluded":false,"accountNamesIncluded":false,"automaticUpload":false}})
 }
 #[cfg(test)]mod tests{
     use super::*;

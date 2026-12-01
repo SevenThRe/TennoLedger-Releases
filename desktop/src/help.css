@@ -386,5 +386,9 @@
 
 .windowCloseConfirm{position:fixed;inset:0;z-index:220;background:#060a13c0;display:grid;place-items:center}.windowCloseConfirm>section{background:#1a2235;border:1px solid #44516c;border-radius:12px;padding:24px;max-width:440px}.windowCloseConfirm button{padding:8px 16px;margin:8px;border:1px solid #48536b;border-radius:7px;background:#29334b;color:inherit}
 
+.welcomeStepPane { min-height: 100%; height: 100%; width: 100%; }
+.welcomeScreenshotFrame { position: absolute; inset: 0; display: grid; place-items: center; width: 100%; height: 100%; }
+.welcomeTabList button.selected, .welcomeInGameList button.selected { background: transparent; border-color: transparent; }
+.welcomeTabList .motionTabPill, .welcomeInGameList .motionTabPill { background: var(--color-card-active); border: 1px solid var(--ui-line-strong); box-shadow: none; }
 .welcomeRoot{position:fixed;inset:48px 0 0;z-index:500;container:welcome / size;pointer-events:auto}.welcomeRoot>.welcomeTour{position:absolute;inset:0;box-sizing:border-box}.welcomeTour .menuItemIcon{mask-repeat:no-repeat;mask-position:center;mask-size:contain}.welcomeTour .welcomeLead{white-space:normal}.welcomeTour .welcomeScreenshotCrop image{pointer-events:none}.connectionHelpDialog .helpCheckMark .marketIcon{width:18px;height:18px}.connectionHelpDialog .connectionHelpSummary>.marketIcon{width:24px;height:24px}.connectionHelpDialog .helpDataUpdate>.marketIcon{width:22px;height:22px}.welcomeTour .welcomeIntro h1{color:inherit}.welcomeRoot :is(button,a):focus-visible{outline:2px solid var(--color-tab-lighter,#b6a3e7);outline-offset:3px}
 @media(max-width:650px){.helpPage.aboutTab{padding:12px}.connectionHelpShade{padding:12px}.aboutMainLinkItem{flex-basis:100%}.aboutUpdateColumn{margin-left:0;align-items:flex-start}.aboutUpdateActions{justify-content:flex-start}.welcomeTour .welcomePrimary{width:180px;flex-basis:180px}}

@@ -1,5 +1,7 @@
+#![allow(dead_code)]
 #[cfg(test)]
 #[path="../inventory_data.rs"] mod inventory_data;
+#[path="../account_scope.rs"] mod account_scope;
 #[path="../riven_inventory.rs"] mod riven_inventory;
 #[path = "../account_mastery.rs"] mod account_mastery;
 // Explicit developer fixture exporter; never reads the user's application database.

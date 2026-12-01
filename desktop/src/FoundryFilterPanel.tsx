@@ -1,5 +1,8 @@
 import {useEffect,useId,useRef,useState} from 'react';
+import {AnimatePresence,m} from 'motion/react';
 import {useEscapeHandler} from './escapeStack';
+import {MOTION_DURATIONS,MOTION_EASE} from './motionModel';
+import {popoverMotionProps,useMotion} from './MotionProvider';
 import {
  activeFilterEntries,
  clearFilters,
@@ -30,6 +33,7 @@ export default function FoundryFilterPanel({
  allowedKeys,
 }:FoundryFilterPanelProps){
  const L=(zh:string,english:string)=>en?english:zh;
+ const {reduced}=useMotion();
  const [open,setOpen]=useState(false);
  const rootRef=useRef<HTMLDivElement>(null);
  const triggerRef=useRef<HTMLButtonElement>(null);
@@ -65,7 +69,7 @@ export default function FoundryFilterPanel({
    <button
     ref={triggerRef}
     type="button"
-    className={'foundryFilterTrigger'+(open||activeCount>0?' active':'')}
+    className={'foundryFilterTrigger'+(activeCount>0?' active':'')+(open?' open':'')}
     title={L('筛选','Filters')}
     aria-label={L('筛选','Filters')}
     aria-expanded={open}
@@ -76,62 +80,74 @@ export default function FoundryFilterPanel({
     {showLabel&&<span>{L('筛选','Filters')}</span>}
     {activeCount>0&&<b className="foundryFilterCount" aria-label={L(`已启用 ${activeCount} 项筛选`,`${activeCount} active filters`)}>{activeCount}</b>}
    </button>
-   {open&&!hidden&&(
-    <div id={panelId} className="foundryFilterBody" role="group" aria-label={L('铸造厂筛选','Foundry filters')}>
-     <div className="foundryFilterHeader">
-      <strong>{L('筛选条件','Filters')}</strong>
-      <div className="foundryFilterHeaderActions">
-       {activeCount>0&&(
-        <button type="button" className="foundryFilterHeaderClear" onClick={()=>onChange(clearFilters())}>
-         {L('清空','Clear')}
+   <AnimatePresence>
+    {open&&!hidden&&(
+     <m.div
+      key="foundry-filter-body"
+      id={panelId}
+      className="foundryFilterBody"
+      role="group"
+      aria-label={L('铸造厂筛选','Foundry filters')}
+      {...popoverMotionProps(reduced,'bottom')}
+     >
+      <div className="foundryFilterHeader">
+       <strong>
+        {L('筛选条件','Filters')}
+        {activeCount>0&&<span>{activeCount}</span>}
+       </strong>
+       <div className="foundryFilterHeaderActions">
+        {activeCount>0&&(
+         <button type="button" className="foundryFilterHeaderClear" onClick={()=>onChange(clearFilters())}>
+          {L('重置全部','Reset all')}
+         </button>
+        )}
+        <button
+         type="button"
+         className="foundryFilterClose"
+         aria-label={L('关闭筛选','Close filters')}
+         title={L('关闭筛选','Close filters')}
+         onClick={()=>{
+          setOpen(false);
+          triggerRef.current?.focus();
+         }}
+        >
+         ×
         </button>
-       )}
-       <button
-        type="button"
-        className="foundryFilterClose"
-        aria-label={L('关闭筛选','Close filters')}
-        title={L('关闭筛选','Close filters')}
-        onClick={()=>{
-         setOpen(false);
-         triggerRef.current?.focus();
-        }}
-       >
-        ×
-       </button>
+       </div>
       </div>
-     </div>
-     <div className="foundryFilterGroups">
-      {definitions.map(def=>{
-       const groupLabel=L(def.zh,def.en);
-       const yesLabel=en?(def.yesEn??'Yes'):(def.yesZh??'是');
-       const noLabel=en?(def.noEn??'No'):(def.noZh??'否');
-       return (
-        <fieldset key={def.key}>
-         <legend>{groupLabel}</legend>
-         <div>
-          {(['yes','no'] as Tri[]).map((val,idx)=>{
-           const optionLabel=idx===0?yesLabel:noLabel;
-           const chosen=filters[def.key]===val;
-           return (
-            <button
-             key={val}
-             type="button"
-             className={chosen?'chosen':''}
-             aria-label={`${groupLabel} · ${optionLabel}`}
-             aria-pressed={chosen}
-             onClick={()=>onChange({...filters,[def.key]:toggle(filters[def.key],val)})}
-            >
-             {optionLabel}
-            </button>
-           );
-          })}
-         </div>
-        </fieldset>
-       );
-      })}
-     </div>
-    </div>
-   )}
+      <div className="foundryFilterGroups">
+       {definitions.map(def=>{
+        const groupLabel=L(def.zh,def.en);
+        const yesLabel=en?(def.yesEn??'Yes'):(def.yesZh??'是');
+        const noLabel=en?(def.noEn??'No'):(def.noZh??'否');
+        return (
+         <fieldset key={def.key}>
+          <legend>{groupLabel}</legend>
+          <div>
+           {(['yes','no'] as Tri[]).map((val,idx)=>{
+            const optionLabel=idx===0?yesLabel:noLabel;
+            const chosen=filters[def.key]===val;
+            return (
+             <button
+              key={val}
+              type="button"
+              className={chosen?'chosen':''}
+              aria-label={`${groupLabel} · ${optionLabel}`}
+              aria-pressed={chosen}
+              onClick={()=>onChange({...filters,[def.key]:toggle(filters[def.key],val)})}
+             >
+              {optionLabel}
+             </button>
+            );
+           })}
+          </div>
+         </fieldset>
+        );
+       })}
+      </div>
+     </m.div>
+    )}
+   </AnimatePresence>
   </div>
  );
 }
@@ -144,33 +160,61 @@ type FoundryFilterSummaryProps={
 
 export function FoundryFilterSummary({filters,onChange,en}:FoundryFilterSummaryProps){
  const L=(zh:string,english:string)=>en?english:zh;
+ const {reduced}=useMotion();
  const entries=activeFilterEntries(filters);
- if(!entries.length)return null;
+ const chipTransition=reduced
+  ?{duration:MOTION_DURATIONS.t1Fade,ease:'easeOut' as const}
+  :{duration:0.15,ease:MOTION_EASE.outExpo};
 
  return (
-  <div className="foundryFilterSummary" role="region" aria-label={L('已启用筛选','Active filters')}>
-   {entries.map(entry=>{
-    const chipLabel=foundryFilterChipLabel(entry.key,entry.value,en);
-    return (
+  <AnimatePresence initial={false}>
+   {entries.length>0&&(
+    <m.div
+     key="foundry-filter-summary"
+     className="foundryFilterSummary"
+     role="region"
+     aria-label={L('已启用筛选','Active filters')}
+     initial={reduced?{opacity:0}:{opacity:0,y:-4}}
+     animate={{opacity:1,y:0}}
+     exit={reduced?{opacity:0}:{opacity:0,y:-4}}
+     transition={chipTransition}
+    >
+     <AnimatePresence initial={false}>
+      {entries.map(entry=>{
+       const def=FOUNDRY_FILTER_DEFINITIONS.find(item=>item.key===entry.key);
+       const chipLabel=foundryFilterChipLabel(entry.key,entry.value,en);
+       const groupPrefix=def?L(def.zh,def.en):'';
+       const valueLabel=def
+        ?(entry.value==='yes'?(en?(def.yesEn??'Yes'):(def.yesZh??'是')):(en?(def.noEn??'No'):(def.noZh??'否')))
+        :chipLabel;
+       return (
+        <m.button
+         key={entry.key}
+         type="button"
+         className="foundryFilterChip"
+         title={L('移除筛选：','Remove filter: ')+chipLabel}
+         initial={reduced?{opacity:0}:{opacity:0,scale:0.94}}
+         animate={{opacity:1,scale:1}}
+         exit={reduced?{opacity:0}:{opacity:0,scale:0.94}}
+         transition={chipTransition}
+         onClick={()=>onChange({...filters,[entry.key]:'all'})}
+        >
+         {groupPrefix&&<small>{groupPrefix}</small>}
+         <span>{valueLabel}</span>
+         <span className="foundryFilterChipClose" aria-hidden="true">×</span>
+        </m.button>
+       );
+      })}
+     </AnimatePresence>
      <button
-      key={entry.key}
       type="button"
-      className="foundryFilterChip"
-      title={L('移除筛选：','Remove filter: ')+chipLabel}
-      onClick={()=>onChange({...filters,[entry.key]:'all'})}
+      className="foundryFilterClear"
+      onClick={()=>onChange(clearFilters())}
      >
-      <span>{chipLabel}</span>
-      <span className="foundryFilterChipClose" aria-hidden="true">×</span>
+      {L('清空筛选','Clear filters')}
      </button>
-    );
-   })}
-   <button
-    type="button"
-    className="foundryFilterClear"
-    onClick={()=>onChange(clearFilters())}
-   >
-    {L('清空全部','Clear all')}
-   </button>
-  </div>
+    </m.div>
+   )}
+  </AnimatePresence>
  );
 }

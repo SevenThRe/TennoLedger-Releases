@@ -1,11 +1,14 @@
-import {createContext,useContext,useEffect,useRef,useState,useSyncExternalStore,type ReactNode} from 'react';
+import {createContext,useContext,useEffect,useRef,useState,useSyncExternalStore,type CSSProperties,type ReactNode} from 'react';
 import {createPortal} from 'react-dom';
+import {AnimatePresence,m} from 'motion/react';
 import {useTranslation} from 'react-i18next';
 import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
 import {native} from './api';
 import {useAccounts} from './AccountProvider';
 import {appToastStore,dismissAppToast,pauseAppToast,resumeAppToast,type AppToastTone} from './appToast';
+import {MOTION_DURATIONS,MOTION_SPRINGS} from './motionModel';
+import {useMotion} from './MotionProvider';
 import './appToast.css';
 import {
  DEFAULT_NOTICE_DISPLAY_MS,
@@ -43,43 +46,50 @@ function toastIcon(tone:AppToastTone){
 }
 
 export function AppToastHost(){
- const {i18n}=useTranslation(),en=i18n.language.startsWith('en');
+ const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),{reduced}=useMotion();
  const items=useSyncExternalStore(appToastStore.subscribe,appToastStore.getSnapshot,appToastStore.getSnapshot);
- if(!items.length)return null;
  return createPortal(
   <div className="appToastHost" aria-live="polite" aria-atomic="false">
-   {items.map(item=>(
-    <div
-     key={item.id}
-     className={`appToast appToast-${item.tone}`}
-     role={item.tone==='error'?'alert':'status'}
-     tabIndex={0}
-     onMouseEnter={()=>pauseAppToast(item.id)}
-     onMouseLeave={()=>resumeAppToast(item.id)}
-     onFocus={()=>pauseAppToast(item.id)}
-     onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))resumeAppToast(item.id);}}
-    >
-     <span className="appToastIcon">{toastIcon(item.tone)}</span>
-     <span className="appToastBody">
-      {item.title&&<b className="appToastTitle">{item.title}</b>}
-      <span className="appToastMessage">{item.message}</span>
-     </span>
-     <button
-      type="button"
-      className="appToastDismiss"
-      aria-label={en?'Dismiss notification':'关闭提示'}
-      title={en?'Dismiss notification':'关闭提示'}
-      onClick={e=>{e.stopPropagation();dismissAppToast(item.id);}}
-     >×</button>
-    </div>
-   ))}
+   <AnimatePresence mode="popLayout" initial={false}>
+    {items.map(item=>(
+     <m.div
+      key={item.id}
+      layout={reduced?false:'position'}
+      initial={reduced?{opacity:0}:{opacity:0,x:20,scale:0.97}}
+      animate={{opacity:1,x:0,scale:1}}
+      exit={reduced?{opacity:0}:{opacity:0,x:16,scale:0.98}}
+      transition={reduced?{duration:MOTION_DURATIONS.t1Fade,ease:'easeOut'}:MOTION_SPRINGS.panel}
+      className={`appToast appToast-${item.tone}`}
+      role={item.tone==='error'?'alert':'status'}
+      tabIndex={0}
+      onMouseEnter={()=>pauseAppToast(item.id)}
+      onMouseLeave={()=>resumeAppToast(item.id)}
+      onFocus={()=>pauseAppToast(item.id)}
+      onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))resumeAppToast(item.id);}}
+     >
+      <span className="appToastIcon">{toastIcon(item.tone)}</span>
+      <span className="appToastBody">
+       {item.title&&<b className="appToastTitle">{item.title}</b>}
+       <span className="appToastMessage">{item.message}</span>
+      </span>
+      <button
+       type="button"
+       className="appToastDismiss"
+       aria-label={en?'Dismiss notification':'关闭提示'}
+       title={en?'Dismiss notification':'关闭提示'}
+       onClick={e=>{e.stopPropagation();dismissAppToast(item.id);}}
+      >×</button>
+      {item.durationMs>0&&<span className="appToastProgress" aria-hidden="true" style={{'--toast-duration':`${item.durationMs}ms`,animationPlayState:item.paused?'paused':'running'} as CSSProperties}/>}
+     </m.div>
+    ))}
+   </AnimatePresence>
   </div>,
   document.body,
  );
 }
 
 export default function WorldProvider({children}:{children:ReactNode}){
- const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,english:string)=>en?english:zh;
+ const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,english:string)=>en?english:zh,{reduced}=useMotion();
  const {scope}=useAccounts(),scopeRef=useRef(scope);scopeRef.current=scope;
  const scoped=(next:WorldStatus)=>({...next,notifications:next.notifications.filter(notice=>noticeForScope(notice,scopeRef.current))});
  const [loaded,setLoaded]=useState(false),[status,setStatus]=useState(emptyWorld),[busy,setBusy]=useState(false),[testing,setTesting]=useState(false),[queue,setQueue]=useState<WorldNotice[]>([]),[visible,setVisible]=useState(!document.hidden),[focused,setFocused]=useState(document.hasFocus());
@@ -148,5 +158,5 @@ export default function WorldProvider({children}:{children:ReactNode}){
  }finally{testPending.current=false;setTesting(false);}}
  const dismissCurrent=()=>{if(!toast)return;trace('dismissed',toast.id);setQueue(q=>dismissHeadNotice(q));};
  const dismissAll=()=>{if(!toast)return;trace('dismissed-all',toast.id);setQueue(dismissAllNotices());if(native)void invoke('overlay_dismiss_notifications').catch(()=>{});};
- return <Context.Provider value={{status,loaded,busy,testing,testNotice,testBountyNotice,save}}>{children}<AppToastHost/>{toast&&createPortal(<div className="worldToast" role="status" tabIndex={0} onMouseEnter={()=>setToastHovered(true)} onMouseLeave={()=>setToastHovered(false)} onFocus={()=>setToastFocused(true)} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setToastFocused(false);}}><img src="/reference/ui/notification.png" alt=""/><div className="worldToastBody"><b>{toast.title}</b><p>{toast.body}</p>{toast.deliveryError&&<small>{toast.deliveryError}</small>}{notificationStateHint(toast.systemState,en)&&<small>{notificationStateHint(toast.systemState,en)}</small>}{queue.length>1&&<div className="worldToastFooter"><small className="worldToastPending">{L(`另有 ${queue.length-1} 条提醒`,`${queue.length-1} more pending`)}</small><button type="button" className="worldToastDismissAll" onClick={dismissAll}>{L('全部关闭','Dismiss all')}</button></div>}</div><button type="button" className="worldToastClose" aria-label={L('关闭此提醒','Dismiss notification')} title={L('关闭此提醒','Dismiss notification')} onClick={dismissCurrent}>×</button></div>,document.body)}</Context.Provider>;
+ return <Context.Provider value={{status,loaded,busy,testing,testNotice,testBountyNotice,save}}>{children}<AppToastHost/>{createPortal(<AnimatePresence mode="wait">{toast&&<m.div key={toast.id} className="worldToast" role="status" tabIndex={0} initial={reduced?{opacity:0}:{opacity:0,x:10}} animate={{opacity:1,x:0}} exit={reduced?{opacity:0}:{opacity:0,x:10}} transition={reduced?{duration:MOTION_DURATIONS.t1Fade,ease:'easeOut'}:MOTION_SPRINGS.panel} onMouseEnter={()=>setToastHovered(true)} onMouseLeave={()=>setToastHovered(false)} onFocus={()=>setToastFocused(true)} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setToastFocused(false);}}><img src="/reference/ui/notification.png" alt=""/><div className="worldToastBody"><b>{toast.title}</b><p>{toast.body}</p>{toast.deliveryError&&<small>{toast.deliveryError}</small>}{notificationStateHint(toast.systemState,en)&&<small>{notificationStateHint(toast.systemState,en)}</small>}{queue.length>1&&<div className="worldToastFooter"><small className="worldToastPending">{L(`另有 ${queue.length-1} 条提醒`,`${queue.length-1} more pending`)}</small><button type="button" className="worldToastDismissAll" onClick={dismissAll}>{L('全部关闭','Dismiss all')}</button></div>}</div><button type="button" className="worldToastClose" aria-label={L('关闭此提醒','Dismiss notification')} title={L('关闭此提醒','Dismiss notification')} onClick={dismissCurrent}>×</button></m.div>}</AnimatePresence>,document.body)}</Context.Provider>;
 }

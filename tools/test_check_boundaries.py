@@ -61,6 +61,19 @@ class TestCheckBoundaries(unittest.TestCase):
         self.assertIn("localStorage.", violations[0].message)
         self.assertIn("HOW TO FIX ROOT CAUSE:", violations[0].format())
 
+    def test_pure_model_boundary_scans_nested_subdirectories(self) -> None:
+        nested_dir = self.root / "desktop" / "src" / "assistant"
+        nested_dir.mkdir(parents=True)
+        bad_model = nested_dir / "nestedPromptModel.ts"
+        bad_model.write_text(
+            "import { invoke } from '@tauri-apps/api/core';\n"
+            "export const invokeRef = invoke;\n",
+            encoding="utf-8",
+        )
+        violations = check_pure_model_boundaries(self.root)
+        self.assertEqual(len(violations), 1)
+        self.assertEqual(violations[0].rule_id, "ARCH001_PURE_MODEL_BOUNDARY")
+
     def test_rust_no_proxy_catches_production_call(self) -> None:
         rust_dir = self.root / "desktop" / "src-tauri" / "src"
         rust_dir.mkdir(parents=True)
@@ -160,6 +173,16 @@ class TestCheckBoundaries(unittest.TestCase):
         self.assertIn("Bare # noqa", violations[0].message)
         self.assertIn("HOW TO FIX ROOT CAUSE:", violations[0].format())
 
+    def test_lint_suppression_catches_ts_directives_in_tests(self) -> None:
+        tests_dir = self.root / "desktop" / "tests"
+        tests_dir.mkdir(parents=True)
+        bad_test = tests_dir / "sample.test.ts"
+        bad_test.write_text("// @ts-ignore\nexport const x = 1;\n", encoding="utf-8")
+
+        violations = check_lint_suppressions(self.root)
+        self.assertEqual(len(violations), 1)
+        self.assertEqual(violations[0].rule_id, "ARCH003_NO_SILENT_LINT_SUPPRESSION")
+
     def test_credential_leakage_catches_secret_field(self) -> None:
         rust_dir = self.root / "desktop" / "src-tauri" / "src"
         rust_dir.mkdir(parents=True)
@@ -178,6 +201,32 @@ class TestCheckBoundaries(unittest.TestCase):
         self.assertEqual(violations[0].rule_id, "ARCH004_NO_RAW_CREDENTIAL_SERIALIZATION")
         self.assertIn("token", violations[0].message)
         self.assertIn("HOW TO FIX ROOT CAUSE:", violations[0].format())
+
+    def test_credential_leakage_scans_all_rust_files_and_handles_single_line_and_serde_skip(self) -> None:
+        rust_dir = self.root / "desktop" / "src-tauri" / "src"
+        rust_dir.mkdir(parents=True)
+        (rust_dir / "assistant_proxy.rs").write_text(
+            "#[derive(Serialize)] pub struct SafeView { pub id: String }\n"
+            "struct NonSerialized { token: String }\n"
+            "#[derive(Serialize)]\n"
+            "pub struct SkippedSecret {\n"
+            "    #[serde(skip)]\n"
+            "    pub api_secret: String,\n"
+            "    pub label: String,\n"
+            "}\n"
+            "#[derive(Serialize)] pub struct LeakedSingleLine { pub api_secret: String }\n",
+            encoding="utf-8",
+        )
+        (rust_dir / "market_credentials.rs").write_text(
+            "#[derive(Serialize, Deserialize)]\n"
+            "pub struct SavedSession { pub token: String, pub platform: String }\n",
+            encoding="utf-8",
+        )
+
+        violations = check_credential_leakage(self.root)
+        self.assertEqual(len(violations), 1)
+        self.assertIn("LeakedSingleLine", violations[0].message)
+        self.assertIn("api_secret", violations[0].message)
 
     def test_skill_hygiene_catches_missing_frontmatter(self) -> None:
         skill_dir = self.root / ".agents" / "skills" / "demo"

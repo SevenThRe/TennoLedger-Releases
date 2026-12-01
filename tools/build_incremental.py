@@ -10,10 +10,11 @@ def build(exe,output,version):
         root=ROOT/folder
         if not root.is_dir():raise ValueError('Missing bundled dependency '+folder)
         files.extend((prefix+'/'+p.relative_to(root).as_posix(),p) for p in sorted(root.rglob('*')) if p.is_file())
+    for rel,path in files:
+        if path.is_symlink() or path.suffix.lower() in {'.key','.db','.sqlite3','.dpapi','.log'}:raise ValueError('Unexpected dependency file '+rel)
     entries=[];seen={};output.mkdir(parents=True,exist_ok=True)
     with (output/'incremental.bin').open('xb') as archive:
         for rel,path in files:
-            if path.is_symlink() or path.suffix.lower() in {'.key','.db','.sqlite3','.dpapi','.log'}:raise ValueError('Unexpected dependency file '+rel)
             with path.open('rb') as f:digest=hashlib.file_digest(f,'sha256').hexdigest()
             if digest not in seen:
                 offset=archive.tell()

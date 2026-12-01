@@ -16,8 +16,11 @@ import './mastery.css';
 import {useMasteryPreferences} from './masteryPreferences';
 import MasteryBadge from './MasteryBadge';
 import {useEscapeHandler} from './escapeStack';
+import {AnimatePresence,m} from 'motion/react';
+import {MOTION_EASE} from './motionModel';
+import {MotionNumber,popoverMotionProps,useMotion} from './MotionProvider';
 export const masteryQA=import.meta.env.DEV&&new URLSearchParams(location.search).get('qa')==='mastery';
-export default function PlayerCard({onHelp}:{onHelp?:()=>void}){const {i18n}=useTranslation(),en=i18n.language.startsWith('en');const [s,setS]=useState<MasterySnapshot|null>(null),[items,setItems]=useState<MasteryItem[]>([]);useEffect(()=>{
+export default function PlayerCard({onHelp}:{onHelp?:()=>void}){const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),{reduced}=useMotion();const [s,setS]=useState<MasterySnapshot|null>(null),[items,setItems]=useState<MasteryItem[]>([]);useEffect(()=>{
  let live=true,request=0;
  const refresh=()=>{if(native){const sequence=++request;void invoke<MasterySnapshot|null>('load_collection').then(x=>{if(live&&sequence===request)setS(x);}).catch(()=>{});}};
  refresh();
@@ -35,8 +38,29 @@ export default function PlayerCard({onHelp}:{onHelp?:()=>void}){const {i18n}=use
 },[]);const [preferences]=useMasteryPreferences();const prime=summary(items,s,preferences.hideFounders).prime,p=s?.playerProfile;const fmt=(n:number|null|undefined)=>n==null?'—':n>=1e6?`${Math.round(n/1e4)/100}M`:n>=1e3?`${Math.round(n/10)/100}K`:String(n);
 const anchor=useRef<HTMLDivElement>(null),popover=useRef<HTMLDivElement>(null),timer=useRef<ReturnType<typeof setTimeout>|null>(null);
 const [position,setPosition]=useState<PlayerPopoverPosition|null>(null),[pinned,setPinned]=useState(false),[now,setNow]=useState(Date.now());
-const {status}=useCollector();
+const {status,hydrated}=useCollector();
 const [syncing,setSyncing]=useState(false),[syncError,setSyncError]=useState('');
+const syncTimestamp=status.lastReadAt??status.lastInventoryAt;
+const [syncPulsing,setSyncPulsing]=useState(false);
+const lastSyncMs=useRef<number|null>(null),syncPulseTimer=useRef<ReturnType<typeof setTimeout>|null>(null),syncPulseRaf=useRef<number|null>(null),syncPulsingRef=useRef(false);
+const clearSyncPulseTimers=()=>{if(syncPulseTimer.current){clearTimeout(syncPulseTimer.current);syncPulseTimer.current=null;}if(syncPulseRaf.current!==null){cancelAnimationFrame(syncPulseRaf.current);syncPulseRaf.current=null;}};
+useEffect(()=>{
+ if(!hydrated)return;
+ const parsed=syncTimestamp?Date.parse(syncTimestamp):NaN;
+ const nextMs=Number.isFinite(parsed)?parsed:0;
+ if(lastSyncMs.current===null){lastSyncMs.current=nextMs;return;}
+ if(nextMs>lastSyncMs.current){
+  lastSyncMs.current=nextMs;
+  if(reduced)return;
+  clearSyncPulseTimers();
+  const start=()=>{syncPulsingRef.current=true;setSyncPulsing(true);syncPulseTimer.current=setTimeout(()=>{syncPulseTimer.current=null;syncPulsingRef.current=false;setSyncPulsing(false);},850);};
+  if(!syncPulsingRef.current){start();return;}
+  syncPulsingRef.current=false;setSyncPulsing(false);
+  syncPulseRaf.current=requestAnimationFrame(()=>{syncPulseRaf.current=requestAnimationFrame(()=>{syncPulseRaf.current=null;start();});});
+ }
+},[hydrated,syncTimestamp,reduced]);
+useEffect(()=>{if(reduced){clearSyncPulseTimers();syncPulsingRef.current=false;setSyncPulsing(false);}},[reduced]);
+useEffect(()=>()=>clearSyncPulseTimers(),[]);
 const paused=native&&!status.enabled&&status.code!=='preview';
 async function enableSync(){if(syncing)return;setSyncing(true);setSyncError('');try{await requestGameSync(invoke);}catch(e){setSyncError(String(e));}finally{setSyncing(false);}}
 const fresh=freshAccount(status,now,Date.now()),demo=masteryQA&&!native,fetching=status.scanCode==='helper-fetching';
@@ -56,19 +80,19 @@ const open=()=>{cancel();window.dispatchEvent(new Event('myframe-player-menu-ope
 const close=()=>{cancel();timer.current=setTimeout(hide,180);};
 useEscapeHandler(position!==null,()=>{const restoreFocus=popover.current?.contains(document.activeElement);hide();if(restoreFocus)anchor.current?.querySelector<HTMLButtonElement>('.playerDisclosure')?.focus();});
 useEffect(()=>{const tick=setInterval(()=>setNow(Date.now()),1000);const outside=(e:PointerEvent)=>{if(e.target instanceof Node&&!anchor.current?.contains(e.target)&&!popover.current?.contains(e.target))hide();};const scroll=(e:Event)=>{if(e.target instanceof Node&&popover.current?.contains(e.target))return;hide();};window.addEventListener('myframe-navigation-menu-open',hide);window.addEventListener('pointerdown',outside);window.addEventListener('resize',hide);window.addEventListener('scroll',scroll,true);return()=>{cancel();clearInterval(tick);window.removeEventListener('myframe-navigation-menu-open',hide);window.removeEventListener('pointerdown',outside);window.removeEventListener('resize',hide);window.removeEventListener('scroll',scroll,true);};},[]);
-return <div ref={anchor} className={'playerCard accountCard '+state+(hasData?' hasData':'')+(position?' accountOpen':'')} onMouseEnter={open} onMouseLeave={()=>{if(!pinned)close();}} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget)&&!popover.current?.contains(e.relatedTarget)&&!popover.current?.matches(':hover'))close();}}>
+return <div ref={anchor} className={'playerCard accountCard '+state+(hasData?' hasData':'')+(position?' accountOpen':'')+(syncPulsing&&!reduced?' motionSyncPulse':'')} onMouseEnter={open} onMouseLeave={()=>{if(!pinned)close();}} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget)&&!popover.current?.contains(e.relatedTarget)&&!popover.current?.matches(':hover'))close();}}>
  <button type="button" className="playerDisclosure" onFocus={e=>{cancel();if(e.currentTarget.matches(':focus-visible'))open();}} onClick={()=>{if(pinned)hide();else{open();setPinned(true);}}} aria-expanded={!!position} aria-controls={position?'player-summary':undefined} aria-label={en?'Player summary':'玩家摘要'}>
   <span className="accountIdentity">{hasData&&<><span className="accountEmblem"><MasteryBadge rank={s?.masteryRank}/><b>{s?.masteryRank??'—'}</b></span><strong className="accountName">{name}</strong></>}<span className={'accountCompactStatus '+state} title={detail}><StatusIcon/><span className="accountStatusCopy"><span>{label}</span>{!hasData&&<small>{paused?(en?'Open account summary':'打开账户摘要'):(en?'Start playing Warframe':'开始游玩 Warframe')}</small>}</span></span><ChevronRightIcon className="accountChevron" aria-hidden="true"/></span>
  </button>
- {position&&createPortal(<div ref={popover} id="player-summary" className="accountPopover" role="region" aria-label={en?'Account summary':'账户摘要'} onMouseEnter={cancel} onMouseLeave={()=>{if(!pinned)close();}} style={{left:position.left,top:position.top,width:position.width,maxHeight:position.maxHeight,transform:`scale(${position.scale})`}}>
+ {createPortal(<AnimatePresence>{position&&<div key="player-summary-shell" ref={popover} className="accountPopoverShell" onMouseEnter={cancel} onMouseLeave={()=>{if(!pinned)close();}} style={{left:position.left,top:position.top,width:position.width,maxHeight:position.maxHeight,transform:`scale(${position.scale})`}}><m.div id="player-summary" className="accountPopover" role="region" aria-label={en?'Account summary':'账户摘要'} {...popoverMotionProps(reduced,'right')}>
   <strong className="accountPopoverName">{name}</strong>
-  {hasData&&<><div className="accountPrime"><div><span>{en?'Prime collection':'Prime 收藏进度'}</span><b>{prime==null?'—':`${prime}%`}</b></div><div className="accountPrimeTrack" role="progressbar" aria-label={en?'Prime collection':'Prime 收藏进度'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={prime??undefined}><span style={{width:`${Math.max(0,Math.min(100,prime??0))}%`}}/></div></div>
-  <div className="accountAssets">{[['platinum.png',p?.platinum,en?'Platinum':'白金'],['credits.png',s?.credits,en?'Credits':'现金'],['ducats.png',p?.ducats,en?'Ducats':'杜卡德'],['endo.png',p?.endo,en?'Endo':'内融核心']].map(([img,n,currency])=><div className="accountAsset" key={String(img)}><img src={'/reference/ui/'+img} alt=""/><div><span>{String(currency)}</span><strong>{img==='platinum.png'||img==='ducats.png'?(n??'—'):fmt(n as number|null|undefined)}</strong></div></div>)}</div>
+  {hasData&&<><div className="accountPrime"><div><span>{en?'Prime collection':'Prime 收藏进度'}</span><b>{prime==null?'—':<MotionNumber value={prime} suffix="%"/>}</b></div><div className="accountPrimeTrack" role="progressbar" aria-label={en?'Prime collection':'Prime 收藏进度'} aria-valuemin={0} aria-valuemax={100} aria-valuenow={prime??undefined}><m.span initial={reduced?false:{scaleX:0}} animate={{scaleX:Math.max(0,Math.min(100,prime??0))/100}} transition={{duration:reduced?0.09:0.32,ease:MOTION_EASE.outExpo}}/></div></div>
+  <div className="accountAssets">{([['platinum.png',p?.platinum,en?'Platinum':'白金',true],['credits.png',s?.credits,en?'Credits':'现金',false],['ducats.png',p?.ducats,en?'Ducats':'杜卡德',true],['endo.png',p?.endo,en?'Endo':'内融核心',false]] as const).map(([img,n,currency,exact])=>{const compactValue=n==null?null:n>=1e6?Math.round(n/1e4)/100:n>=1e3?Math.round(n/10)/100:n;const compactSuffix=n==null?undefined:n>=1e6?'M':n>=1e3?'K':undefined;return <div className="accountAsset" key={img}><img src={'/reference/ui/'+img} alt=""/><div><span>{currency}</span><strong>{n==null?'—':exact?<MotionNumber value={n}/>:<MotionNumber value={compactValue!} suffix={compactSuffix} format={{maximumFractionDigits:2}}/>}</strong></div></div>;})}</div>
   </>}
   <div className={'accountSync '+state}><div className="accountSyncHeading"><StatusIcon/><strong>{label}</strong></div>{state!=='current'&&<p>{paused?(en?'Automatic sync is disabled.':'自动同步尚未启用。'):`${scanDiag.status} — ${scanDiag.hint}`}</p>}{workerWarning&&<p role="alert">⚠ {workerDiag.label} — {workerDiag.hint}</p>}<div className="accountSyncTime">{en?'Last update:':'最后更新：'} <time dateTime={lastUpdated??undefined}>{date}</time></div>{state==='current'?<button type="button" className="accountSyncInfo" title={detail} aria-label={en?'Data details':'数据详情'} onClick={()=>{hide();onHelp?.();}}><InfoCircledIcon/></button>:paused?<button type="button" disabled={syncing} className="accountTroubleshoot" onClick={()=>void enableSync()}>{syncing?(en?'Starting…':'正在启动…'):(en?'Enable sync':'启用同步')}<ArrowRightIcon/></button>:<>
    <button type="button" disabled={!native||syncing||fetching} className="accountTroubleshoot" onClick={()=>void enableSync()}>{syncing||fetching?(en?'Syncing…':'正在同步…'):(en?'Sync now':'立即同步')}<ArrowRightIcon/></button>
    <button type="button" className="accountTroubleshoot" onClick={()=>{hide();onHelp?.();}}>{en?'Troubleshoot data':'排查数据问题'}<ArrowRightIcon/></button>
   </>}</div>{syncError&&<p role="alert">{syncError}</p>}
- </div>,document.body)}
+ </m.div></div>}</AnimatePresence>,document.body)}
 </div>;
 }

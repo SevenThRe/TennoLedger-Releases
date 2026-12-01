@@ -3,16 +3,19 @@ param(
  [string]$NotesFile,
  [string]$OutputDirectory,
  [string]$ResourceArchive,
- [string]$Python='python',
+ [string]$Python,
  [string]$KeyDirectory=(Join-Path $env:USERPROFILE '.tauri/TennoLedger'),
  [switch]$SkipPrepare
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$psExe=if(Get-Command pwsh -ErrorAction SilentlyContinue){'pwsh'}else{'powershell'}
+if(-not $Python){$venvPy=Join-Path $root '.venv/Scripts/python.exe';$Python=if(Test-Path -LiteralPath $venvPy){$venvPy}else{'python'}}
+elseif($Python -match '[/\\]'){$Python=[IO.Path]::GetFullPath($Python)}
 if(-not $env:VSCMD_VER){
- $rerun=@('-NoProfile','-File',$PSCommandPath)
- foreach($entry in $PSBoundParameters.GetEnumerator()){if($entry.Value -is [switch]){if($entry.Value){$rerun+=('-'+$entry.Key)}}else{$value=[string]$entry.Value;if($entry.Key -in @('ResourceArchive','NotesFile','OutputDirectory','KeyDirectory')){$value=[IO.Path]::GetFullPath($value)};$rerun+=@('-'+$entry.Key,$value)}}
- & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'with-msvc.ps1') pwsh @rerun
+ $rerun=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$PSCommandPath)
+ foreach($entry in $PSBoundParameters.GetEnumerator()){if($entry.Value -is [switch]){if($entry.Value){$rerun+=('-'+$entry.Key)}}else{$value=[string]$entry.Value;if($entry.Key -in @('ResourceArchive','NotesFile','OutputDirectory','KeyDirectory') -or ($entry.Key -eq 'Python' -and $value -match '[/\\]')){$value=[IO.Path]::GetFullPath($value)};$rerun+=@('-'+$entry.Key,$value)}}
+ & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'with-msvc.ps1') $psExe @rerun
  exit $LASTEXITCODE
 }
 $output=if($OutputDirectory){[IO.Path]::GetFullPath($OutputDirectory)}else{Join-Path $root "builds/updates/$Version"}
@@ -20,9 +23,9 @@ if(Test-Path -LiteralPath $output){throw "Preserve existing signed build: $outpu
 & node (Join-Path $PSScriptRoot 'set-version.mjs') $Version
 if($LASTEXITCODE -ne 0){throw 'Version synchronization failed'}
 if(-not $SkipPrepare){
- $prepare=@('-NoProfile','-File',(Join-Path $PSScriptRoot 'prepare-build.ps1'),'-Python',$Python)
+ $prepare=@('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'prepare-build.ps1'),'-Python',$Python)
  if($ResourceArchive){$prepare+=@('-ResourceArchive',$ResourceArchive)}
- & pwsh @prepare
+ & $psExe @prepare
  if($LASTEXITCODE -ne 0){throw 'Build preparation failed'}
 }
 if(-not(Test-Path -LiteralPath (Join-Path $root 'desktop/node_modules'))){
@@ -69,16 +72,19 @@ try {
  }
  & $Python (Join-Path $PSScriptRoot 'build_incremental.py') --exe (Join-Path $output 'acceptance/myframe-desktop.exe') --output $output --version $Version
  if($LASTEXITCODE -ne 0){throw 'Incremental range archive generation failed'}
+ & $Python (Join-Path $PSScriptRoot 'build_portable.py') --exe (Join-Path $output 'acceptance/myframe-desktop.exe') --output $output --version $Version
+ if($LASTEXITCODE -ne 0){throw 'Portable archive generation failed'}
+ $portableName="TennoLedger_${Version}_x64-portable.zip"
  $signingPath=$env:TAURI_SIGNING_PRIVATE_KEY
  try {
   $env:TAURI_SIGNING_PRIVATE_KEY=$null
   & (Join-Path $root 'desktop/node_modules/.bin/tauri.cmd') signer sign -f $key (Join-Path $output 'incremental.json') | Out-Null
   if($LASTEXITCODE -ne 0){throw 'Incremental manifest signing failed'}
  } finally {$env:TAURI_SIGNING_PRIVATE_KEY=$signingPath}
- $assets+=@('incremental.json','incremental.json.sig','incremental.bin')
+ $assets+=@($portableName,'incremental.json','incremental.json.sig','incremental.bin')
  $lines=@($assets|ForEach-Object {"$((Get-FileHash -LiteralPath (Join-Path $output $_) -Algorithm SHA256).Hash.ToLowerInvariant())  $_"})
  [IO.File]::WriteAllText((Join-Path $output 'SHA256SUMS.txt'),($lines -join "`n")+"`n")
- & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'verify-update.ps1') -Manifest (Join-Path $output 'latest.json')
+ & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'verify-update.ps1') -Manifest (Join-Path $output 'latest.json') -Python $Python
  if($LASTEXITCODE -ne 0){throw 'Signed installer failed cryptographic verification'}
- Write-Output "Signed standalone installer and updater artifacts verified: $output"
+ Write-Output "Signed standalone installer, portable archive, and updater artifacts verified: $output"
 } finally {$env:TAURI_SIGNING_PRIVATE_KEY=$oldKey;$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$oldPassword;$env:CARGO_HTTP_PROXY=$oldProxy;$password=$null}

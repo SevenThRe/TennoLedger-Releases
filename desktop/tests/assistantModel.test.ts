@@ -5,17 +5,30 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   ASSISTANT_TOOL_DEFINITIONS,
+  analyzeInventoryValue,
+  analyzeMastery,
   detectAssistantLanguage,
   executeAssistantTool,
   getDailySnapshot,
+  inspectItem,
+  manageFavorites,
+  manageTodos,
+  navigateApp,
   planFarming,
+  planRelics,
   resolveWikiAction,
   searchItems,
   type AssistantCatalogItem,
   type AssistantContext,
+  type AssistantInventorySet,
+  type AssistantMarketTradeTarget,
+  type AssistantNavigateTarget,
 } from '../src/assistantModel.ts';
 import type { FarmCatalogItem } from '../src/farmRoutesModel.ts';
+import type { Sources } from '../src/masteryModel.ts';
+import type { Relic } from '../src/relicModel.ts';
 import type { SyndicateMeta } from '../src/standingModel.ts';
+import { createTodoItem, type TodoItem } from '../src/todoModel.ts';
 import { isSupportedWikiUrl } from '../src/wiki.ts';
 import { emptyWorld, type WorldStatus } from '../src/worldModel.ts';
 
@@ -246,14 +259,16 @@ function makeBaseContext(overrides: Partial<AssistantContext> = {}): AssistantCo
   };
 }
 
-test('ASSISTANT_TOOL_DEFINITIONS exposes 4 valid MCP/OpenAI-compatible schemas', () => {
-  assert.equal(ASSISTANT_TOOL_DEFINITIONS.length, 4);
+test('ASSISTANT_TOOL_DEFINITIONS exposes 6 canonical MCP/OpenAI-compatible primitives', () => {
+  assert.equal(ASSISTANT_TOOL_DEFINITIONS.length, 6);
   const names = ASSISTANT_TOOL_DEFINITIONS.map(def => def.name);
   assert.deepEqual(names, [
-    'search_items',
-    'plan_farming',
-    'get_daily_snapshot',
-    'resolve_and_open_wiki',
+    'query_data',
+    'run_planner',
+    'market_read',
+    'propose_market_orders',
+    'app_action',
+    'resolve_wiki',
   ]);
   for (const def of ASSISTANT_TOOL_DEFINITIONS) {
     assert.ok(def.description.length > 20, `Missing description on ${def.name}`);
@@ -261,8 +276,16 @@ test('ASSISTANT_TOOL_DEFINITIONS exposes 4 valid MCP/OpenAI-compatible schemas',
     assert.equal(def.inputSchema.additionalProperties, false);
     assert.ok(typeof def.inputSchema.properties === 'object' && def.inputSchema.properties !== null);
   }
-  const searchDef = ASSISTANT_TOOL_DEFINITIONS.find(d => d.name === 'search_items');
-  assert.deepEqual(searchDef?.inputSchema.required, ['queries']);
+  const queryDef = ASSISTANT_TOOL_DEFINITIONS.find(d => d.name === 'query_data');
+  assert.deepEqual(queryDef?.inputSchema.required, ['dataset']);
+  const plannerDef = ASSISTANT_TOOL_DEFINITIONS.find(d => d.name === 'run_planner');
+  assert.deepEqual(plannerDef?.inputSchema.required, ['domain']);
+  const marketReadDef = ASSISTANT_TOOL_DEFINITIONS.find(d => d.name === 'market_read');
+  assert.deepEqual(marketReadDef?.inputSchema.required, ['kind']);
+  const marketManageDef = ASSISTANT_TOOL_DEFINITIONS.find(d => d.name === 'propose_market_orders');
+  assert.deepEqual(marketManageDef?.inputSchema.required, ['operations']);
+  const appActionDef = ASSISTANT_TOOL_DEFINITIONS.find(d => d.name === 'app_action');
+  assert.deepEqual(appActionDef?.inputSchema.required, ['kind']);
 });
 
 test('detectAssistantLanguage classifies Chinese, English, mixed, and fallback inputs', () => {
@@ -981,26 +1004,26 @@ test('resolve_and_open_wiki respects lang auto/override, parent fallback, and op
   const openedUrls: string[] = [];
   const noOpen = await executeAssistantTool(
     ctx,
-    'resolve_and_open_wiki',
+    'resolve_wiki',
     { query: 'Gauss Prime', lang: 'en', openBrowser: false },
     { openWikiUrl: url => { openedUrls.push(url); } },
   );
   assert.equal(noOpen.ok, true);
   assert.equal(openedUrls.length, 0);
-  if (noOpen.ok && noOpen.tool === 'resolve_and_open_wiki') {
+  if (noOpen.ok && noOpen.tool === 'resolve_wiki') {
     assert.equal(noOpen.data.opened, false);
   }
 
   // executeAssistantTool with openBrowser: true invokes hook with validated URL
   const withOpen = await executeAssistantTool(
     ctx,
-    'resolve_and_open_wiki',
+    'resolve_wiki',
     { query: 'Gauss Prime', lang: 'en', openBrowser: true },
     { openWikiUrl: async url => { openedUrls.push(url); } },
   );
   assert.equal(withOpen.ok, true);
   assert.deepEqual(openedUrls, ['https://wiki.warframe.com/w/Gauss/Prime']);
-  if (withOpen.ok && withOpen.tool === 'resolve_and_open_wiki') {
+  if (withOpen.ok && withOpen.tool === 'resolve_wiki') {
     assert.equal(withOpen.data.opened, true);
     assert.equal(withOpen.data.openError, undefined);
   }
@@ -1008,12 +1031,12 @@ test('resolve_and_open_wiki respects lang auto/override, parent fallback, and op
   // Hook error is caught cleanly without discarding resolved links
   const hookFail = await executeAssistantTool(
     ctx,
-    'resolve_and_open_wiki',
+    'resolve_wiki',
     { query: 'Gauss Prime', lang: 'en', openBrowser: true },
     { openWikiUrl: async () => { throw new Error('shell open denied'); } },
   );
   assert.equal(hookFail.ok, true);
-  if (hookFail.ok && hookFail.tool === 'resolve_and_open_wiki') {
+  if (hookFail.ok && hookFail.tool === 'resolve_wiki') {
     assert.equal(hookFail.data.opened, false);
     assert.equal(hookFail.data.openError, 'shell open denied');
     assert.equal(hookFail.data.primary.url, 'https://wiki.warframe.com/w/Gauss/Prime');
@@ -1027,28 +1050,698 @@ test('executeAssistantTool validates tool names and argument shapes cleanly', as
   assert.equal(unknown.ok, false);
   if (!unknown.ok) assert.match(unknown.error, /Unknown assistant tool/);
 
-  const badArgs = await executeAssistantTool(ctx, 'search_items', 'not-an-object');
+  const badArgs = await executeAssistantTool(ctx, 'query_data', 'not-an-object');
   assert.equal(badArgs.ok, false);
 
-  const emptyQueries = await executeAssistantTool(ctx, 'search_items', { queries: ['   '] });
-  assert.equal(emptyQueries.ok, false);
+  const badDataset = await executeAssistantTool(ctx, 'query_data', { dataset: 'nonexistent' });
+  assert.equal(badDataset.ok, false);
 
-  const badGoals = await executeAssistantTool(ctx, 'plan_farming', {
+  const badGoals = await executeAssistantTool(ctx, 'run_planner', {
+    domain: 'farming',
     goals: [{ itemId: '/Lotus/Powersuits/Runner/GaussPrime', quantity: 0 }],
   });
   assert.equal(badGoals.ok, false);
 
-  const badLang = await executeAssistantTool(ctx, 'get_daily_snapshot', { lang: 'jp' });
+  const badLang = await executeAssistantTool(ctx, 'query_data', { dataset: 'world', lang: 'jp' });
   assert.equal(badLang.ok, false);
 
-  const missingWikiTarget = await executeAssistantTool(ctx, 'resolve_and_open_wiki', {
+  const missingWikiTarget = await executeAssistantTool(ctx, 'resolve_wiki', {
     openBrowser: true,
   });
   assert.equal(missingWikiTarget.ok, false);
 
-  const okSearch = await executeAssistantTool(ctx, 'search_items', { queries: ['Gauss Prime'] });
+  const okSearch = await executeAssistantTool(ctx, 'query_data', {
+    dataset: 'catalog',
+    queries: ['Gauss Prime'],
+  });
   assert.equal(okSearch.ok, true);
-  if (okSearch.ok && okSearch.tool === 'search_items') {
+  if (okSearch.ok && okSearch.tool === 'query_data' && okSearch.data.dataset === 'catalog' && okSearch.data.mode === 'list') {
     assert.equal(okSearch.data.items[0].id, '/Lotus/Powersuits/Runner/GaussPrime');
   }
+});
+
+const TEST_RELICS: Relic[] = [
+  {
+    id: '/Lotus/Types/Game/Projections/T4VoidProjectionG12Bronze',
+    name: 'Axi G12 Intact',
+    base: 'Axi G12',
+    era: 'Axi',
+    refinement: 'Intact',
+    vaulted: false,
+    marketSlug: 'axi_g12_relic',
+    drops: [{ location: 'Lua/Apollo (Disruption), Rotation C', chance: 14.29 }],
+    rewards: [
+      {
+        id: '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeChassisBlueprint',
+        name: 'Gauss Prime Chassis Blueprint',
+        chance: 25.33,
+        ducats: 15,
+        marketSlug: 'gauss_prime_chassis_blueprint',
+      },
+      {
+        id: '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeSystemsBlueprint',
+        name: 'Gauss Prime Systems Blueprint',
+        chance: 2,
+        ducats: 100,
+        marketSlug: 'gauss_prime_systems_blueprint',
+      },
+      {
+        id: '/Lotus/Types/Recipes/Components/FormaBlueprint',
+        name: 'Forma Blueprint',
+        chance: 72.67,
+        ducats: null,
+      },
+    ],
+  },
+  {
+    id: '/Lotus/Types/Game/Projections/T4VoidProjectionG12Platinum',
+    name: 'Axi G12 Radiant',
+    base: 'Axi G12',
+    era: 'Axi',
+    refinement: 'Radiant',
+    vaulted: false,
+    marketSlug: 'axi_g12_relic',
+    drops: [{ location: 'Lua/Apollo (Disruption), Rotation C', chance: 14.29 }],
+    rewards: [
+      {
+        id: '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeChassisBlueprint',
+        name: 'Gauss Prime Chassis Blueprint',
+        chance: 16.67,
+        ducats: 15,
+        marketSlug: 'gauss_prime_chassis_blueprint',
+      },
+      {
+        id: '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeSystemsBlueprint',
+        name: 'Gauss Prime Systems Blueprint',
+        chance: 10,
+        ducats: 100,
+        marketSlug: 'gauss_prime_systems_blueprint',
+      },
+      {
+        id: '/Lotus/Types/Recipes/Components/FormaBlueprint',
+        name: 'Forma Blueprint',
+        chance: 73.33,
+        ducats: null,
+      },
+    ],
+  },
+  {
+    id: '/Lotus/Types/Game/Projections/T1VoidProjectionL1Bronze',
+    name: 'Lith L1 Intact',
+    base: 'Lith L1',
+    era: 'Lith',
+    refinement: 'Intact',
+    vaulted: true,
+    marketSlug: 'lith_l1_relic',
+    drops: [],
+    rewards: [
+      {
+        id: '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeChassisBlueprint',
+        name: 'Gauss Prime Chassis Blueprint',
+        chance: 50,
+        ducats: 15,
+        marketSlug: 'gauss_prime_chassis_blueprint',
+      },
+      {
+        id: '/Lotus/Types/Recipes/Components/FormaBlueprint',
+        name: 'Forma Blueprint',
+        chance: 50,
+        ducats: null,
+      },
+    ],
+  },
+];
+
+const TEST_MASTERY_SOURCES: Sources = {
+  items: {
+    '/Lotus/Powersuits/Runner/GaussPrime': {
+      parts: [
+        {
+          itemId: '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeChassisBlueprint',
+          quantity: 1,
+          ownedItemId: '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeChassisComponent',
+          drops: [
+            { relicId: '/Lotus/Types/Game/Projections/T4VoidProjectionG12Bronze', chance: 0.2533 },
+            { relicId: '/Lotus/Types/Game/Projections/T4VoidProjectionG12Platinum', chance: 0.1667 },
+          ],
+        },
+        {
+          itemId: '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeSystemsBlueprint',
+          quantity: 1,
+          ownedItemId: '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeSystemsComponent',
+          drops: [
+            { relicId: '/Lotus/Types/Game/Projections/T4VoidProjectionG12Platinum', chance: 0.1 },
+          ],
+        },
+      ],
+    },
+  },
+  marketSlugs: {
+    '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeChassisBlueprint': 'gauss_prime_chassis_blueprint',
+    '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeSystemsBlueprint': 'gauss_prime_systems_blueprint',
+  },
+};
+
+const TEST_INVENTORY_SETS: AssistantInventorySet[] = [
+  {
+    id: 'set-gauss-prime',
+    slug: 'gauss_prime_set',
+    parentId: '/Lotus/Powersuits/Runner/GaussPrime',
+    name: 'Gauss Prime Set',
+    zh: 'Gauss Prime 套装',
+    parts: [
+      {
+        itemId: '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeChassisBlueprint',
+        quantity: 1,
+        slug: 'gauss_prime_chassis_blueprint',
+        ducats: 15,
+      },
+      {
+        itemId: '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeSystemsBlueprint',
+        quantity: 1,
+        slug: 'gauss_prime_systems_blueprint',
+        ducats: 100,
+      },
+    ],
+    unverifiedReason: null,
+  },
+];
+
+function makeRichContext(overrides: Partial<AssistantContext> = {}): AssistantContext {
+  return makeBaseContext({
+    itemDetails: {
+      '/Lotus/Powersuits/Runner/GaussPrime': {
+        description: 'High-speed thermal kinetic Warframe.',
+        passive: '<DT_ELECTRICITY_COLOR>Battery charges while moving.',
+        abilities: [
+          { name: 'Mach Rush', description: 'Burst into a hyper-sprint.' },
+          { name: 'Redline', description: 'Push battery beyond the redline.' },
+        ],
+        stats: { health: 370, shield: 555, armor: 185, sprintSpeed: 1.5 },
+        wiki: 'https://wiki.warframe.com/w/Gauss/Prime',
+      },
+      '/Lotus/Types/Items/MiscItems/OrokinCell': {
+        description: 'Ancient energy cell from the Orokin era.',
+        drops: [{ location: 'Saturn/Helene (Defense)', chance: 14.5, rarity: 'Rare' }],
+      },
+    },
+    relics: TEST_RELICS,
+    masterySources: TEST_MASTERY_SOURCES,
+    inventorySets: TEST_INVENTORY_SETS,
+    tradableSlugs: {
+      '/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod': 'serration',
+      '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeChassisBlueprint': 'gauss_prime_chassis_blueprint',
+      '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeSystemsBlueprint': 'gauss_prime_systems_blueprint',
+    },
+    marketPrices: {
+      gauss_prime_set: 55,
+      gauss_prime_chassis_blueprint: 10,
+      gauss_prime_systems_blueprint: 40,
+      '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeChassisBlueprint': 10,
+      '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeSystemsBlueprint': 40,
+      serration: 12,
+    },
+    inventory: {
+      complete: true,
+      masteryRank: 15,
+      credits: 2500000,
+      playerProfile: { name: 'TennoTester', platinum: 340, endo: 28000, ducats: 615 },
+      masteryAccount: { totalXp: 600000, ranksComplete: true },
+      counts: {
+        '/Lotus/Powersuits/Runner/Runner': 1,
+        '/Lotus/Weapons/Tenno/Rifle/Braton': 1,
+        '/Lotus/Types/Items/MiscItems/OrokinCell': 2,
+        '/Lotus/Types/Items/MiscItems/AlloyPlate': 400,
+        '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeChassisBlueprint': 3,
+        '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeSystemsBlueprint': 2,
+        '/Lotus/Types/Game/Projections/T4VoidProjectionG12Bronze': 5,
+        '/Lotus/Types/Game/Projections/T4VoidProjectionG12Platinum': 2,
+        '/Lotus/Types/Game/Projections/T1VoidProjectionL1Bronze': 8,
+      },
+      upgradeCountsByRank: {
+        '/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod': { '0': 4, '10': 1 },
+      },
+      ranks: {
+        '/Lotus/Powersuits/Runner/Runner': 30,
+        '/Lotus/Weapons/Tenno/Rifle/Braton': 12,
+      },
+      pending: {
+        '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeSystemsComponent': 1,
+      },
+      favorites: ['/Lotus/Powersuits/Runner/GaussPrime'],
+    },
+    ...overrides,
+  });
+}
+
+test('Tool 5 (inspect_item): returns stats, abilities, recipe, upstream uses, drops, relics, price, and wiki links', () => {
+  const ctx = makeRichContext();
+
+  const res = inspectItem(ctx, { query: 'Gauss Prime', lang: 'en' });
+  assert.equal(res.found, true);
+  assert.ok(res.item);
+  assert.equal(res.item.id, '/Lotus/Powersuits/Runner/GaussPrime');
+  assert.equal(res.item.ownership.favorite, true);
+  assert.equal(res.item.ownership.owned, 0);
+  assert.equal(res.item.detail.stats?.sprintSpeed, 1.5);
+  assert.equal(res.item.detail.abilities?.length, 2);
+  assert.ok(!res.item.detail.passive?.includes('<DT_'));
+  assert.equal(res.item.recipe?.parts.length, 3);
+  assert.equal(res.item.market.slug, 'gauss_prime_set');
+  assert.equal(res.item.market.price, 55);
+  assert.equal(res.item.market.tradable, true);
+  assert.equal(res.item.wiki.primary.url, 'https://wiki.warframe.com/w/Gauss/Prime');
+  assert.ok(res.item.relics.length >= 2);
+  const axiEntry = res.item.relics.find(r => r.base === 'Axi G12');
+  assert.ok(axiEntry);
+  assert.equal(axiEntry.ownedTotal, 7);
+  assert.equal(axiEntry.ownedByRefinement.Intact, 5);
+  assert.equal(axiEntry.ownedByRefinement.Radiant, 2);
+
+  // Upstream uses + direct drops on Orokin Cell
+  const cellRes = inspectItem(ctx, { itemId: '/Lotus/Types/Items/MiscItems/OrokinCell' });
+  assert.equal(cellRes.found, true);
+  assert.ok(cellRes.item);
+  assert.ok(cellRes.item.usedIn.some(u => u.itemId === '/Lotus/Powersuits/Runner/GaussPrime'));
+  assert.ok(cellRes.item.drops.some(d => d.location.includes('Helene') || d.location.includes('Gabii')));
+
+  // Missing item returns found: false with suggestions
+  const missing = inspectItem(ctx, { query: 'CompletelyNonexistentXYZ123' });
+  assert.equal(missing.found, false);
+});
+
+test('Tool 6 (analyze_mastery): computes MR progress, category summary, and ready/relics/cheapest recommendations', () => {
+  const ctx = makeRichContext();
+  // Remove Gauss Prime parts from owned so relics & cheapest modes have unowned prime parts
+  const ctxForMastery = makeRichContext({
+    inventory: {
+      ...ctx.inventory!,
+      counts: {
+        '/Lotus/Powersuits/Runner/Runner': 1,
+        '/Lotus/Weapons/Tenno/Rifle/Braton': 1,
+        '/Lotus/Types/Game/Projections/T4VoidProjectionG12Bronze': 5,
+        '/Lotus/Types/Game/Projections/T4VoidProjectionG12Platinum': 4,
+      },
+    },
+  });
+
+  const res = analyzeMastery(ctxForMastery, { mode: 'all', lang: 'en' });
+  assert.equal(res.inventoryKnown, true);
+  assert.equal(res.masteryRank, 15);
+  assert.ok(res.nextRankProgress);
+  assert.equal(res.nextRankProgress.needed, 77500);
+  assert.equal(res.categoryBreakdown.length, 3);
+  assert.ok(res.ready.some(r => r.itemId === '/Lotus/Weapons/Tenno/Rifle/Braton'));
+  assert.ok(res.relics.some(r => r.itemId === '/Lotus/Powersuits/Runner/GaussPrime' && (r.probability ?? 0) > 0));
+  assert.ok(res.cheapest.some(r => r.itemId === '/Lotus/Powersuits/Runner/GaussPrime' && r.cost === 50));
+
+  // Mode + category filter
+  const onlyPrimary = analyzeMastery(ctxForMastery, { mode: 'ready', category: 'primary' });
+  assert.equal(onlyPrimary.relics.length, 0);
+  assert.equal(onlyPrimary.cheapest.length, 0);
+  assert.ok(onlyPrimary.ready.every(r => r.category === 'primary'));
+});
+
+test('Tool 7 (plan_relics): supports target lookup and cracking advisor rankings', () => {
+  const ctx = makeRichContext();
+
+  // Target lookup for Gauss Prime
+  const lookup = planRelics(ctx, { targetQuery: 'Gauss Prime' });
+  assert.equal(lookup.workflow, 'target_lookup');
+  assert.ok(lookup.targetRelics.length >= 2);
+  const axi = lookup.targetRelics.find(r => r.base === 'Axi G12');
+  assert.ok(axi);
+  assert.equal(axi.ownedTotal, 7);
+  assert.ok(axi.matchingRewards.some(r => r.radiantChance === 10 && r.intactChance === 2));
+
+  // Cracking advisor sorted by Platinum (Radiant Axi G12 beats Intact Lith L1)
+  const byPlat = planRelics(ctx, { ownedOnly: true, sortBy: 'platinum' });
+  assert.equal(byPlat.workflow, 'cracking_advisor');
+  assert.ok(byPlat.recommendedRelics.length >= 2);
+  assert.equal(byPlat.recommendedRelics[0].id, '/Lotus/Types/Game/Projections/T4VoidProjectionG12Platinum');
+  assert.ok((byPlat.recommendedRelics[0].expectedPlatinum ?? 0) > (byPlat.recommendedRelics[1].expectedPlatinum ?? 0));
+
+  // Cracking advisor sorted by Ducats and owned quantity
+  const byDucats = planRelics(ctx, { ownedOnly: true, sortBy: 'ducats', era: 'Axi' });
+  assert.ok(byDucats.recommendedRelics.every(r => r.era === 'Axi'));
+  assert.ok((byDucats.recommendedRelics[0].expectedDucats ?? 0) > 0);
+
+  const byOwned = planRelics(ctx, { ownedOnly: true, sortBy: 'owned' });
+  assert.equal(byOwned.recommendedRelics[0].base, 'Lith L1');
+  assert.equal(byOwned.recommendedRelics[0].owned, 8);
+});
+
+test('Tool 8 (analyze_inventory_value): values complete sellable sets, duplicates, and liquid Platinum', () => {
+  const ctx = makeRichContext();
+
+  const res = analyzeInventoryValue(ctx, { mode: 'overview' });
+  assert.equal(res.inventoryKnown, true);
+  assert.equal(res.balances.platinum, 340);
+  assert.equal(res.balances.credits, 2500000);
+  assert.equal(res.balances.endo, 28000);
+  assert.equal(res.balances.ducats, 615);
+
+  // Player owns 3 Chassis BP + 2 Systems BP => 2 complete Gauss Prime Sets @ 55p = 110p
+  assert.equal(res.completeSellableSets.length, 1);
+  assert.equal(res.completeSellableSets[0].readyCount, 2);
+  assert.equal(res.completeSellableSets[0].totalPrice, 110);
+  assert.equal(res.estimatedLiquidPlatinum.completeSetsTotal, 110);
+
+  // Individual tradables include Systems BP (2x40=80p), Serration (5x12=60p), Chassis BP (3x10=30p) => 170p total
+  assert.equal(res.estimatedLiquidPlatinum.sellableItemsTotal, 170);
+  // Duplicates only: Systems BP (1x40=40p), Serration (4x12=48p), Chassis BP (2x10=20p) => 108p
+  assert.equal(res.estimatedLiquidPlatinum.duplicatesOnlyTotal, 108);
+  assert.equal(res.topSellableItems[0].itemId, '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeSystemsBlueprint');
+  assert.equal(res.topSellableItems[0].isDuplicate, true);
+
+  // minPrice filter
+  const highOnly = analyzeInventoryValue(ctx, { mode: 'items', minPrice: 30 });
+  assert.equal(highOnly.completeSellableSets.length, 0);
+  assert.equal(highOnly.topSellableItems.length, 1);
+  assert.equal(highOnly.topSellableItems[0].unitPrice, 40);
+});
+
+test('Tool 9 (manage_favorites): lists, adds, removes via mock hook, rejects invalid IDs, and enforces batch cap', async () => {
+  const ctx = makeRichContext();
+
+  const listed = manageFavorites(ctx, { action: 'list' });
+  assert.equal(listed.action, 'list');
+  assert.equal(listed.totalFavorites, 1);
+  assert.equal(listed.items?.[0].id, '/Lotus/Powersuits/Runner/GaussPrime');
+
+  // Add via itemIds + queries + invalid ID + already favorited skip
+  const calls: { id: string; enabled: boolean }[] = [];
+  const addRes = await executeAssistantTool(
+    ctx,
+    'app_action',
+    {
+      kind: 'favorite',
+      action: 'add',
+      itemIds: [
+        '/Lotus/Powersuits/Runner/GaussPrime', // already favorited -> skipped
+        '/Lotus/Powersuits/Ninja/Ninja',
+        '/Lotus/Fake/InvalidId',
+      ],
+      queries: ['骨骸寡妇'],
+    },
+    {
+      setFavorite: async (id, enabled) => {
+        calls.push({ id, enabled });
+      },
+    },
+  );
+  assert.equal(addRes.ok, true);
+  if (addRes.ok && addRes.tool === 'app_action' && addRes.data.kind === 'favorite') {
+    assert.equal(addRes.data.result.updated.length, 2);
+    assert.equal(addRes.data.result.skipped.some(s => s.reason === 'already_favorited'), true);
+    assert.equal(addRes.data.result.failed.some(f => f.id === '/Lotus/Fake/InvalidId' && f.reason === 'unknown_item_id'), true);
+  }
+  assert.deepEqual(calls, [
+    { id: '/Lotus/Powersuits/Ninja/Ninja', enabled: true },
+    { id: '/Lotus/Powersuits/EntratiMech/ThanoTech', enabled: true },
+  ]);
+
+  // Remove via mock hook
+  const removeCalls: { id: string; enabled: boolean }[] = [];
+  const remRes = await executeAssistantTool(
+    ctx,
+    'app_action',
+    { kind: 'favorite', action: 'remove', itemIds: ['/Lotus/Powersuits/Runner/GaussPrime'] },
+    { setFavorite: (id, enabled) => { removeCalls.push({ id, enabled }); } },
+  );
+  assert.equal(remRes.ok, true);
+  assert.deepEqual(removeCalls, [{ id: '/Lotus/Powersuits/Runner/GaussPrime', enabled: false }]);
+
+  // Batch cap of 10
+  const manyCatalog: AssistantCatalogItem[] = Array.from({ length: 15 }, (_, idx) => ({
+    id: `/Lotus/Items/TestItem${idx}`,
+    name: `Test Item ${idx}`,
+    category: 'resource',
+  }));
+  const batchCalls: string[] = [];
+  const capRes = await executeAssistantTool(
+    makeRichContext({ catalog: manyCatalog, inventory: { complete: true, counts: {}, favorites: [] } }),
+    'app_action',
+    { kind: 'favorite', action: 'add', itemIds: manyCatalog.map(i => i.id) },
+    { setFavorite: id => { batchCalls.push(id); } },
+  );
+  assert.equal(capRes.ok, true);
+  assert.equal(batchCalls.length, 10);
+  if (capRes.ok && capRes.tool === 'app_action' && capRes.data.kind === 'favorite') {
+    assert.equal(capRes.data.result.updated.length, 10);
+    assert.equal(capRes.data.result.skipped.filter(s => s.reason === 'batch_limit_exceeded').length, 5);
+  }
+});
+
+test('Tool 10 (navigate_app): validates pages/views, rejects invalid routes, and invokes navigate + trade hooks', async () => {
+  const ctx = makeRichContext();
+
+  const navTargets: AssistantNavigateTarget[] = [];
+  const tradeTargets: AssistantMarketTradeTarget[] = [];
+
+  const okNav = await executeAssistantTool(
+    ctx,
+    'app_action',
+    { kind: 'navigate', page: 'resources', view: 'shards', openMarketQuery: 'Serration' },
+    {
+      navigateApp: target => { navTargets.push(target); },
+      openMarketTrade: target => { tradeTargets.push(target); },
+    },
+  );
+  assert.equal(okNav.ok, true);
+  assert.deepEqual(navTargets, [{ page: 'resources', view: 'shards' }]);
+  assert.equal(tradeTargets.length, 1);
+  assert.equal(tradeTargets[0].slug, 'serration');
+  if (okNav.ok && okNav.tool === 'app_action' && okNav.data.kind === 'navigate') {
+    assert.equal(okNav.data.result.navigated, true);
+    assert.equal(okNav.data.result.marketOpened, true);
+    assert.equal(okNav.data.result.viewLabelEn, 'Archon shards');
+  }
+
+  // Reject invalid page & invalid view
+  const badPage = navigateApp(ctx, { page: 'secret_admin' as unknown as 'foundry' });
+  assert.equal(badPage.ok, false);
+
+  const badView = navigateApp(ctx, { page: 'resources', view: 'nonexistent_tab' });
+  assert.equal(badView.ok, false);
+
+  const emptyCall = await executeAssistantTool(ctx, 'app_action', { kind: 'navigate' });
+  assert.equal(emptyCall.ok, false);
+});
+
+test('Real desktop/public/*.json smoke test: all 6 new tools work against live shipped datasets', async () => {
+  const pubDir = path.resolve(__dirname, '..', 'public');
+  const catalogJson = JSON.parse(fs.readFileSync(path.join(pubDir, 'catalog.json'), 'utf8')) as {
+    items: AssistantCatalogItem[];
+  };
+  const detailsJson = JSON.parse(fs.readFileSync(path.join(pubDir, 'item-details.json'), 'utf8')) as {
+    items: Record<string, { description?: string; passive?: string; abilities?: { name: string; description: string }[]; wiki?: string; stats?: Record<string, number>; drops?: { location: string; chance: number; type?: string; rarity?: string }[] }>;
+  };
+  const relicsJson = JSON.parse(fs.readFileSync(path.join(pubDir, 'relic-catalog.json'), 'utf8')) as {
+    items: Relic[];
+  };
+  const sourcesJson = JSON.parse(fs.readFileSync(path.join(pubDir, 'mastery-sources.json'), 'utf8')) as Sources;
+  const setsJson = JSON.parse(fs.readFileSync(path.join(pubDir, 'inventory-sets.json'), 'utf8')) as {
+    sets: AssistantInventorySet[];
+  };
+  const tradablesJson = JSON.parse(
+    fs.readFileSync(path.join(pubDir, 'inventory-tradables.json'), 'utf8'),
+  ) as Record<string, string>;
+  const marketPricesJson = JSON.parse(
+    fs.readFileSync(path.join(pubDir, 'market-prices.json'), 'utf8'),
+  ) as { rows: { slug?: string; gameRef?: string; unitPrice?: number | null }[] };
+
+  const marketPrices: Record<string, number> = {};
+  for (const row of marketPricesJson.rows) {
+    if (typeof row.unitPrice === 'number' && row.unitPrice > 0) {
+      if (row.slug) marketPrices[row.slug] = row.unitPrice;
+      if (row.gameRef) marketPrices[row.gameRef] = row.unitPrice;
+    }
+  }
+
+  const sampleRelic = relicsJson.items[0];
+  const sampleSet = setsJson.sets.find(s => Array.isArray(s.parts) && s.parts.length > 0)!;
+  const sampleCounts: Record<string, number> = {
+    [sampleRelic.id]: 3,
+    '/Lotus/Powersuits/Ninja/Ninja': 1,
+  };
+  for (const part of sampleSet.parts ?? []) {
+    sampleCounts[part.itemId] = part.quantity + 1;
+  }
+
+  const realCtx: AssistantContext = {
+    catalog: catalogJson.items,
+    itemDetails: detailsJson.items,
+    relics: relicsJson.items,
+    masterySources: sourcesJson,
+    inventorySets: setsJson.sets,
+    tradableSlugs: tradablesJson,
+    marketPrices,
+    inventory: {
+      complete: true,
+      masteryRank: 16,
+      credits: 1000000,
+      playerProfile: { platinum: 200, endo: 15000, ducats: 400 },
+      masteryAccount: { totalXp: 680000, ranksComplete: true },
+      counts: sampleCounts,
+      ranks: { '/Lotus/Powersuits/Ninja/Ninja': 10 },
+      favorites: ['/Lotus/Powersuits/Ninja/Ninja'],
+    },
+    defaultLang: 'zh',
+  };
+
+  const inspected = inspectItem(realCtx, { query: 'Ash', lang: 'en' });
+  assert.equal(inspected.found, true);
+  assert.ok(inspected.item && inspected.item.detail.abilities && inspected.item.detail.abilities.length > 0);
+
+  const mastery = analyzeMastery(realCtx, { mode: 'all', limit: 5 });
+  assert.equal(mastery.masteryRank, 16);
+  assert.ok(mastery.totalCandidates > 0);
+  assert.ok(mastery.ready.length > 0);
+
+  const relicAdvice = planRelics(realCtx, { ownedOnly: true, limit: 5 });
+  assert.equal(relicAdvice.workflow, 'cracking_advisor');
+  assert.ok(relicAdvice.recommendedRelics.length >= 1);
+
+  const relicLookup = planRelics(realCtx, { targetQuery: 'Frost Prime', limit: 5 });
+  assert.equal(relicLookup.workflow, 'target_lookup');
+  assert.ok(relicLookup.targetRelics.length >= 1);
+
+  const valuation = analyzeInventoryValue(realCtx, { mode: 'overview', limit: 5 });
+  assert.ok(valuation.completeSellableSets.some(s => s.setId === sampleSet.id));
+
+  const favList = manageFavorites(realCtx, { action: 'list' });
+  assert.equal(favList.totalFavorites, 1);
+
+  const navRes = navigateApp(realCtx, { page: 'relic' });
+  assert.equal(navRes.ok, true);
+});
+
+test('Tool 11 (manage_todos): lists with live world evaluation, adds Eidolon night trigger, increments, reorders, and removes', async () => {
+  const nowMs = Date.parse('2026-11-30T15:00:00.000Z');
+  const nowIso = new Date(nowMs).toISOString();
+  let persistedTodos: TodoItem[] = [
+    createTodoItem(
+      {
+        id: 'todo-existing',
+        title: '每日突击',
+        category: 'daily',
+        priority: 0,
+        resetPolicy: 'daily',
+        trigger: { kind: 'always' },
+      },
+      0,
+      nowIso,
+    ),
+  ];
+
+  const makeCtx = () =>
+    makeRichContext({
+      todos: persistedTodos,
+      world: {
+        ...emptyWorld(),
+        updatedAt: nowIso,
+        stale: false,
+        cycles: [
+          {
+            id: 'cetus',
+            name: 'Plains of Eidolon',
+            state: 'night',
+            nextState: 'day',
+            expiry: new Date(nowMs + 25 * 60_000).toISOString(),
+          },
+        ],
+      },
+    });
+
+  // 1. Add Eidolon night-trigger todo via executeAssistantTool
+  const added = await executeAssistantTool(
+    makeCtx(),
+    'app_action',
+    {
+      kind: 'todo',
+      action: 'add',
+      title: '今晚三傻 5 轮',
+      category: 'eidolon',
+      target: 5,
+      resetPolicy: 'daily',
+      notifyEnabled: true,
+      trigger: { kind: 'cycle', cycleId: 'cetus', targetState: 'night' },
+      now: nowMs,
+    },
+    {
+      saveTodos: next => {
+        persistedTodos = next;
+      },
+    },
+  );
+  assert.equal(added.ok, true);
+  assert.equal(persistedTodos.length, 2);
+  let eidolonId = '';
+  if (added.ok && added.tool === 'app_action' && added.data.kind === 'todo') {
+    assert.equal(added.data.result.saved, true);
+    assert.equal(added.data.result.totalCount, 2);
+    assert.equal(added.data.result.triggeredNowCount, 1);
+    assert.equal(added.data.result.affectedTodo?.todo.source, 'ai');
+    assert.equal(added.data.result.affectedTodo?.evaluation.isTriggeredWindow, true);
+    assert.equal(added.data.result.affectedTodo?.evaluation.badgeZh, '夜灵平野·夜晚');
+    eidolonId = added.data.result.affectedTodo!.todo.id;
+  }
+
+  // 2. List evaluates live state and ranks triggered Eidolon first
+  const listed = manageTodos(makeCtx(), { action: 'list', now: nowMs });
+  assert.equal(listed.ok, true);
+  if (listed.ok) {
+    assert.equal(listed.data.items[0].todo.id, eidolonId);
+    assert.equal(listed.data.readyNowCount, 2);
+  }
+
+  // 3. Increment progress by +2
+  const inc = await executeAssistantTool(
+    makeCtx(),
+    'app_action',
+    { kind: 'todo', action: 'increment', todoId: eidolonId, delta: 2, now: nowMs },
+    {
+      saveTodos: next => {
+        persistedTodos = next;
+      },
+    },
+  );
+  assert.equal(inc.ok, true);
+  if (inc.ok && inc.tool === 'app_action' && inc.data.kind === 'todo') {
+    assert.equal(inc.data.result.saved, true);
+    assert.equal(inc.data.result.affectedTodo?.todo.current, 2);
+    assert.equal(inc.data.result.affectedTodo?.todo.completed, false);
+  }
+
+  // 4. Reorder Eidolon todo to priority 0
+  const reordered = await executeAssistantTool(
+    makeCtx(),
+    'app_action',
+    { kind: 'todo', action: 'reorder', todoId: eidolonId, targetIndex: 0, now: nowMs },
+    {
+      saveTodos: next => {
+        persistedTodos = next;
+      },
+    },
+  );
+  assert.equal(reordered.ok, true);
+  assert.equal(persistedTodos[0].id, eidolonId);
+  assert.equal(persistedTodos[0].priority, 0);
+  assert.equal(persistedTodos[1].priority, 1);
+
+  // 5. Remove Eidolon todo
+  const removed = await executeAssistantTool(
+    makeCtx(),
+    'app_action',
+    { kind: 'todo', action: 'remove', todoId: eidolonId, now: nowMs },
+    {
+      saveTodos: next => {
+        persistedTodos = next;
+      },
+    },
+  );
+  assert.equal(removed.ok, true);
+  assert.equal(persistedTodos.length, 1);
+  assert.equal(persistedTodos[0].id, 'todo-existing');
 });

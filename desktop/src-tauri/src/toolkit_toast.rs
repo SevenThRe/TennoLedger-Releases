@@ -1,16 +1,27 @@
 //! Windows-only transport to the Microsoft Toolkit host, embedded in the app.
 use crate::{world::Notice, world_notify::ClientDiagnostics};
 use std::{collections::HashMap, io::{BufRead, BufReader, Write}, os::windows::process::CommandExt,
-    process::{Child, ChildStdin, Command, Stdio}, sync::{Arc, Mutex, mpsc}, time::Duration};
+    path::PathBuf, process::{Child, ChildStdin, Command, Stdio}, sync::{Arc, Mutex, OnceLock, mpsc}, time::Duration};
 use tauri::{Emitter, Manager};
 type Pending = Arc<Mutex<HashMap<String, mpsc::SyncSender<Result<(), String>>>>>;
 struct Host { child: Mutex<Child>, input: Mutex<ChildStdin>, pending: Pending }
 
+static CUSTOM_NOTIFICATIONS_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_notifications_dir(dir: PathBuf) {
+    let _ = CUSTOM_NOTIFICATIONS_DIR.set(dir);
+}
+
 fn install() -> Result<std::path::PathBuf, String> {
-    // A packaged launcher can virtualize LocalAppData. Toolkit then resolves a
-    // different executable identity from the LocalServer32 path used for clicks.
-    let dir = std::path::PathBuf::from(std::env::var_os("USERPROFILE").ok_or("USERPROFILE 不可用")?)
-        .join(".myframe/notifications");
+    // Portable builds keep the notification host inside `<exe_dir>/data/notifications`.
+    // Installed builds use `%USERPROFILE%\.myframe\notifications` so packaged launchers
+    // that virtualize LocalAppData do not break Toolkit's LocalServer32 click identity.
+    let dir = if let Some(custom_dir) = CUSTOM_NOTIFICATIONS_DIR.get() {
+        custom_dir.clone()
+    } else {
+        std::path::PathBuf::from(std::env::var_os("USERPROFILE").ok_or("USERPROFILE 不可用")?)
+            .join(".myframe/notifications")
+    };
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let files: &[(&str, &[u8])] = &[
         ("TennoLedger.Notifications.exe", include_bytes!(concat!(env!("OUT_DIR"), "/TennoLedger.Notifications.exe"))),
@@ -86,12 +97,16 @@ pub fn register(app: &tauri::AppHandle) -> Result<(), String> {
     app.manage(Host { child: Mutex::new(child), input: Mutex::new(input), pending });
     Ok(())
 }
+fn build_host_payload(notice: &Notice, sound: bool, icon: &str) -> serde_json::Value {
+    serde_json::json!({"id":notice.id,"title":notice.title,"body":notice.body,"icon":icon,"silent":!sound})
+}
+
 pub fn send(app: &tauri::AppHandle, notice: &Notice) -> Result<(), String> {send_with_sound(app,notice,true,crate::world_notify::notice_icon(notice))}
 pub fn send_with_sound(app: &tauri::AppHandle, notice: &Notice,sound:bool,icon:&str) -> Result<(), String> {
     let host = app.try_state::<Host>().ok_or("Windows 通知组件未就绪")?;
     let (tx, rx) = mpsc::sync_channel(1);
     host.pending.lock().unwrap().insert(notice.id.clone(), tx);
-    let payload = serde_json::json!({"id":notice.id,"title":notice.title,"body":notice.body,"icon":icon,"silent":!sound});
+    let payload = build_host_payload(notice, sound, icon);
     let write = writeln!(host.input.lock().unwrap(), "{payload}").map_err(|e| format!("通知组件通信失败：{e}"));
     let result = write.and_then(|_| rx.recv_timeout(Duration::from_secs(5))
         .map_err(|e| format!("通知组件未确认接收：{e}"))).and_then(|r| r);
@@ -101,5 +116,34 @@ pub fn send_with_sound(app: &tauri::AppHandle, notice: &Notice,sound:bool,icon:&
 pub fn shutdown(app: &tauri::AppHandle) {
     if let Some(host) = app.try_state::<Host>() {
         let mut child = host.child.lock().unwrap(); let _ = child.kill(); let _ = child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_host_payload;
+    use crate::world::Notice;
+
+    #[test]
+    fn host_payload_inverts_sound_into_silent_and_preserves_fields() {
+        let notice = Notice {
+            id: "notice-42".into(),
+            title: "Arbitration Alert".into(),
+            body: "Defense on Hyf".into(),
+            created_at: "2026-11-01T00:00:00Z".into(),
+            kind: "arbitration".into(),
+            delivery_error: None,
+            system_state: None,
+        };
+        let audible = build_host_payload(&notice, true, "vitus");
+        assert_eq!(audible["id"], "notice-42");
+        assert_eq!(audible["title"], "Arbitration Alert");
+        assert_eq!(audible["body"], "Defense on Hyf");
+        assert_eq!(audible["icon"], "vitus");
+        assert_eq!(audible["silent"], false);
+
+        let muted = build_host_payload(&notice, false, "axi");
+        assert_eq!(muted["icon"], "axi");
+        assert_eq!(muted["silent"], true);
     }
 }

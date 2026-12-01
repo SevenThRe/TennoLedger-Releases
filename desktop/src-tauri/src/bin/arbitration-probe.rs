@@ -1,4 +1,15 @@
 //! Offline parser replay. No app database or game writes.
+#![allow(dead_code)]
+#[path = "../account_mastery.rs"]
+mod account_mastery;
+#[path = "../account_scope.rs"]
+mod account_scope;
+#[path = "../account_signals.rs"]
+mod account_signals;
+#[path = "../riven_inventory.rs"]
+mod riven_inventory;
+#[path = "../collection.rs"]
+mod collection;
 #[path = "../arbitration_run.rs"]
 mod arbitration_run;
 use std::io::Read;

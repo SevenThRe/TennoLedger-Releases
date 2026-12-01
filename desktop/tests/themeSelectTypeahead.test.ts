@@ -24,6 +24,14 @@ function loadThemeSelectModule(){
     ChevronDownIcon:()=>React.createElement('svg',{'data-icon':'chevron'}),
    };
    if(name==='./escapeStack')return{useEscapeHandler:()=>{}};
+   if(name==='motion/react')return{
+    AnimatePresence:({children}:{children:React.ReactNode})=>children,
+    m:new Proxy({},{get:(_t,tag:string)=>({children,initial:_i,animate:_a,exit:_e,transition:_tr,...rest}:Record<string,unknown>)=>React.createElement(tag,rest,children as React.ReactNode)}),
+   };
+   if(name==='./MotionProvider')return{
+    useMotion:()=>({tier:'full',reduced:false,userReduced:false,systemReduced:false}),
+    popoverMotionProps:()=>({}),
+   };
    if(name.endsWith('.css'))return{};
    throw new Error(`Unexpected import: ${name}`);
   },

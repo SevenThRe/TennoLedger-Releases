@@ -19,3 +19,45 @@
 @media(max-width:800px){.arbRunRow{grid-template-columns:minmax(130px,1fr) 78px minmax(100px,.8fr)}.arbRunRow>span:last-child{display:none}.arbLivePage{padding:12px}.arbLiveMetrics{grid-template-columns:repeat(2,minmax(0,1fr))}.arbLiveDashboard{grid-template-columns:minmax(0,1fr)}.arbLivePace{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.arbLivePace h2{grid-column:1/-1}.arbLiveSummary{justify-content:flex-start;padding:24px}.arbSummaryYield{padding:18px}.arbSummaryMetrics strong{font-size:26px}}
 
 .arbLiveTrends{position:relative;isolation:isolate;overflow:hidden}.arbLiveTrendCanvas{display:flex;flex-direction:column;gap:8px;flex:1;min-height:0}.arbLiveTrendCanvas>svg{display:block;width:100%;min-height:120px;flex:1}.arbLiveTrendHeading>.arbButton{align-self:flex-end;font-size:13px}.arbLiveTrends .liveRecapOverlay{box-sizing:border-box}.arbLiveTrends .liveRecapHeader{flex-direction:row!important;padding:0;margin:0;background:transparent;height:auto;min-height:0}.arbLiveTrends .liveRecapClose>svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.65}.arbLiveTrends .liveRecapFooter{margin:0}.arbLiveTrends .liveRecapFooter>.arbButton svg{width:18px;height:18px}
+.arbSummaryYield.is-actual{border-color:#78c9ad55;background:linear-gradient(120deg,#78c9ad12,transparent 70%),var(--color-bg-1)}
+.arbSummaryYieldHead{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.arbActualTag,.arbPendingTag,.arbActualMini{font-style:normal;font-size:11px;line-height:16px;padding:2px 7px;border-radius:999px;font-weight:500}
+.arbActualTag,.arbActualMini{background:#78c9ad1f;border:1px solid #78c9ad55;color:#a7dfcc}
+.arbActualMini{margin-left:5px;font-size:10px;padding:1px 5px}
+.arbPendingTag{background:#dcca971a;border:1px solid #dcca9744;color:#e5d3a3}
+.arbSummaryEstimateRef{opacity:.88;margin-top:2px}
+.arbSummaryVitusActions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:8px}
+.arbManualVitusForm{display:inline-flex;align-items:center;gap:6px}
+.arbManualVitusForm input{width:136px;height:32px;padding:4px 9px;border:1px solid var(--ui-line);border-radius:6px;background:var(--color-bg-1);color:var(--color-text);font:inherit;font-size:12px}
+.arbSummaryVitusActions .arbButton{height:32px;padding:0 11px;font-size:12px}
+.arbHistoryOverview{display:flex;flex-direction:column;gap:8px;margin-bottom:14px;padding:12px 14px;border:1px solid var(--ui-line);border-radius:10px;background:var(--color-bg-1)}
+.arbHistoryOverviewHead{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:12px;color:var(--arb-muted)}
+.arbHistoryOverviewHead>small{color:var(--arb-warm);font-size:12px}
+.arbHistoryStatsGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+.arbHistoryStatsGrid>article{display:flex;flex-direction:column;gap:4px;min-width:0;padding:10px 12px;border:1px solid var(--ui-line);border-radius:8px;background:var(--color-bg-2)}
+.arbHistoryStatsGrid>article.is-actual{border-color:#78c9ad45;background:linear-gradient(125deg,#78c9ad10,transparent 72%),var(--color-bg-2)}
+.arbHistoryStatsGrid>article>span{font-size:11px;color:var(--arb-muted)}
+.arbHistoryStatsGrid>article>strong{display:inline-flex;align-items:center;gap:6px;font-size:21px;line-height:26px;font-weight:600;color:var(--color-text);font-variant-numeric:tabular-nums}
+.arbHistoryStatsGrid>article.is-actual>strong{color:#a7dfcc}
+.arbHistoryStatsGrid>article>strong>img{width:18px;height:18px;object-fit:contain;flex:none}
+.arbHistoryStatsGrid>article>small{font-size:11px;color:var(--arb-muted);line-height:16px}
+.arbNodeStatsSection{display:flex;flex-direction:column;gap:9px;margin-bottom:16px}
+.arbNodeStatsHead{display:flex;align-items:baseline;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.arbNodeStatsHead>div{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap}
+.arbNodeStatsHead h4{margin:0;font-size:13px;font-weight:600;color:var(--color-text)}
+.arbNodeStatsHead span{font-size:11px;color:var(--arb-muted)}
+.arbNodeStatsGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(196px,1fr));gap:8px}
+.arbNodeStatCard{display:flex;flex-direction:column;gap:5px;text-align:left;padding:10px 12px;border:1px solid var(--ui-line);border-radius:8px;background:var(--color-card);color:var(--color-text);font:inherit;cursor:pointer;min-width:0;transition:border-color .14s ease,background .14s ease}
+.arbNodeStatCard:hover{background:var(--color-card-hover);border-color:var(--ui-line-strong)}
+.arbNodeStatCard.selected{border-color:#8dded188;background:color-mix(in srgb,#8dded1 10%,var(--color-card))}
+.arbNodeStatTop{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+.arbNodeStatTop>strong{font-size:12px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.arbNodeNoteDot{display:inline-flex;align-items:center;justify-content:center;color:var(--arb-warm);flex:none}
+.arbNodeNoteDot>svg{width:14px;height:14px}
+.arbNodeStatMeta{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:11px;color:var(--arb-muted)}
+.arbNodeStatBottom{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px;font-variant-numeric:tabular-nums}
+.arbNodeStatBottom>small{font-size:11px;color:var(--arb-muted)}
+.arbNodeRate{font-style:normal;font-size:11px;font-weight:600;padding:1px 6px;border-radius:999px;border:1px solid var(--ui-line);color:var(--arb-muted)}
+.arbNodeRate.actual{border-color:#78c9ad55;background:#78c9ad1c;color:#a7dfcc}
+.arbNodeRate.est{border-color:#dcca973d;background:#dcca9712;color:#e0cd9a}
+@media(max-width:960px){.arbHistoryStatsGrid{grid-template-columns:repeat(2,minmax(0,1fr))}}

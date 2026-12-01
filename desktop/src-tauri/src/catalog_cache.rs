@@ -5,11 +5,18 @@ use crate::collection::Catalog;
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub const MAX_OVERRIDE_BYTES: usize = 32 * 1024 * 1024;
 pub const CATALOG_FILE: &str = "catalog.json";
 pub const MASTERY_SOURCES_FILE: &str = "mastery-account-sources.json";
 pub const OVERRIDE_DIR_ENV: &str = "TENNOLEDGER_CATALOG_CACHE_DIR";
+
+static CUSTOM_OVERRIDE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_override_dir(dir: PathBuf) {
+    let _ = CUSTOM_OVERRIDE_DIR.set(dir);
+}
 
 const BUNDLED_CATALOG: &str = include_str!("../../public/catalog.json");
 const BUNDLED_MASTERY_SOURCES: &str = include_str!("../../public/mastery-account-sources.json");
@@ -19,6 +26,9 @@ pub fn override_dir() -> Option<PathBuf> {
         if !explicit.is_empty() {
             return Some(PathBuf::from(explicit));
         }
+    }
+    if let Some(custom_dir) = CUSTOM_OVERRIDE_DIR.get() {
+        return Some(custom_dir.clone());
     }
     #[cfg(windows)]
     {

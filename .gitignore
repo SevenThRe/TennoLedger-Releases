@@ -8,8 +8,9 @@ docs/
 screenshots/
 .rea/
 .rea-lab/
+.agents/
 *.md
-!README.md
+!/README.md
 !desktop/tests/MARKET-REGRESSION.md
 *.log
 *.har

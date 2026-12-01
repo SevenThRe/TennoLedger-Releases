@@ -36,4 +36,6 @@ body>.worldToast{z-index:2147483647;max-width:min(420px,calc(100vw - 32px));righ
 .worldCycleOptions input:focus-visible,.worldBell input:focus-visible{outline:2px solid #b69cff;outline-offset:3px}
 .worldCycleOptions input:disabled,.worldBell input:disabled{opacity:.45;cursor:default}
 @media(prefers-reduced-motion:reduce){.worldCycleReminder,.worldCycleOptions input:before,.worldBell input:before{transition:none}}
+:root[data-motion-tier='reduced'] .worldCycleReminder{transition-duration:var(--motion-t1-fade,90ms)}
+:root[data-motion-tier='reduced'] .worldCycleOptions input:before,:root[data-motion-tier='reduced'] .worldBell input:before{transition-duration:var(--motion-t1-fast,80ms)}
 @media(hover:none){.worldCycleReminder{position:static;opacity:1;pointer-events:auto;padding:5px 0}.worldCycle{display:block}}

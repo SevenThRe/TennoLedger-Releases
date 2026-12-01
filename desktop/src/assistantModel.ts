@@ -1,10 +1,48 @@
 import {
+  queryAssistantData,
+  runAssistantPlanner,
+  type AyaExchangePlanResult,
+  type BaroValuePlanResult,
+  type MiningPlanSummaryResult,
+  type ModsEndoPlanResult,
+  type PlannerDomain,
+  type QueryDataDataset,
+  type QueryDataInput,
+  type QueryDataResult,
+  type QueryDataWhere,
+  type RunPlannerGoalInput,
+  type RunPlannerInput,
+  type RunPlannerResult,
+} from './assistantDataModel.ts';
+import type { ShardFrame } from './archonModel.ts';
+import type { PlannerMod } from './modPlannerModel.ts';
+import type { DemandCatalog } from './resourceDemand.ts';
+import type { Riven, RivenCatalog } from './rivenModel.ts';
+import type { VendorItem } from './vendorCatalogModel.ts';
+import {
   arbitrationFactionZh,
   arbitrationPreferences,
   arbitrationSummary,
   blankArbitrationPreferences,
   duviriCycle,
 } from './arbitrationModel.ts';
+import {
+  analyzeMyOrders,
+  buildMarketOrderActionPlan,
+  MAX_MARKET_PLAN_OPS,
+  MAX_UNDERCUT_CHECKS,
+  resolveWfmItem,
+  summarizeMarketBook,
+  type AssistantMarketProvider,
+  type MarketBookSummary,
+  type MarketOrderActionPlan,
+  type MarketOrderOperationKind,
+  type MyOrdersAnalysis,
+  type RawMarketOrderOperationInput,
+  type WfmItemRecord,
+  type WfmOrderRecord,
+  type WfmSessionInfo,
+} from './assistantMarketModel.ts';
 import {
   BOUNTY_SYNDICATE_ORDER,
   isBountyActive,
@@ -22,7 +60,50 @@ import {
   type FarmInventoryInput,
   type FarmSourceKind,
 } from './farmRoutesModel.ts';
+import {
+  inventorySetState,
+  type InventorySet,
+  type InventorySetSnapshot,
+} from './inventorySetsModel.ts';
+import {
+  orderOwned,
+  orderQuoteKey,
+} from './marketModel.ts';
+import {
+  candidates as masteryCandidates,
+  progress as masteryProgress,
+  recommend as masteryRecommend,
+  summary as masterySummary,
+  type MasteryAccount,
+  type MasteryItem,
+  type MasterySnapshot,
+  type PlayerProfile,
+  type Sources,
+} from './masteryModel.ts';
+import {
+  navigationChildren,
+  navigationLabels,
+} from './navigationModel.ts';
+import {
+  mergeRelicAliases,
+  relicOwned,
+} from './relicAliases.ts';
+import {
+  expectedBest,
+  rewardParentState,
+} from './relicExtrasModel.ts';
+import {
+  groupRelics,
+  type Inventory as RelicInventory,
+  type Relic,
+} from './relicModel.ts';
+import { relicDucatValues } from './relicOverviewModel.ts';
+import {
+  recommendationRows,
+  type RecommendationRow,
+} from './relicRecommendationsModel.ts';
 import { planResources, type ResourceGoal, type ResourceRecipe } from './resourcePlan.ts';
+import { inventoryEstimate } from './saleValuation.ts';
 import { searchText } from './searchText.ts';
 import {
   dailyIsCurrent,
@@ -31,6 +112,25 @@ import {
   type StandingSnapshot,
   type SyndicateMeta,
 } from './standingModel.ts';
+import {
+  applyTodoScheduledResets,
+  createTodoItem,
+  evaluateTodoAvailability,
+  moveTodoToIndex,
+  normalizeTodoPriorities,
+  sanitizeTodoTrigger,
+  sortTodosForHud,
+  stepTodoProgress,
+  toggleTodoComplete,
+  TODO_CATEGORIES,
+  TODO_CYCLE_IDS,
+  TODO_RESET_POLICIES,
+  type TodoCategory,
+  type TodoEvaluation,
+  type TodoItem,
+  type TodoResetPolicy,
+  type TodoTrigger,
+} from './todoModel.ts';
 import {
   isComponentOrBlueprint,
   isSupportedWikiUrl,
@@ -68,31 +168,143 @@ export type AssistantCatalogItem = {
   zh?: string;
   category?: string;
   prime?: boolean;
+  masteryReq?: number;
   maxRank?: number;
+  xpPerRank?: number;
+  vaulted?: boolean | null;
+  image?: string;
+  imageUrl?: string;
   recipe?: AssistantCatalogRecipe;
   displayParts?: readonly { itemId: string; quantity: number }[];
   detail?: { wiki?: string };
+  mod?: {
+    rarity?: string;
+    polarity?: string;
+    baseDrain?: number;
+    fusionLimit?: number;
+    compatName?: string;
+    type?: string;
+    cardImage?: string;
+    isExilus?: boolean;
+    isAugment?: boolean;
+    isPrime?: boolean;
+    levelStats?: readonly { stats?: readonly string[] }[];
+    levelStatsZh?: readonly { stats?: readonly string[] }[];
+  };
+  arcane?: {
+    rarity?: string;
+    maximumRank?: number;
+    category?: string;
+    levelStats?: readonly { stats?: readonly string[] }[];
+    levelStatsZh?: readonly { stats?: readonly string[] }[];
+  };
+};
+
+export type AssistantItemDetail = {
+  description?: string;
+  passive?: string;
+  abilities?: readonly { name: string; description: string }[];
+  wiki?: string;
+  stats?: Readonly<Record<string, number>>;
+  drops?: readonly { location: string; chance: number; type?: string; rarity?: string }[];
+  components?: readonly string[];
+};
+
+export type AssistantInventorySetPart = {
+  itemId: string;
+  quantity: number;
+  slug?: string;
+  ducats?: number | null;
+  countPolicy?: 'count' | 'unranked-instance';
+  name?: string | null;
+};
+
+export type AssistantInventorySet = {
+  id: string;
+  slug?: string;
+  parentId?: string | null;
+  name?: string;
+  zh?: string;
+  parts: readonly AssistantInventorySetPart[] | null;
+  unverifiedReason?: string | null;
+};
+
+export type AssistantLedgerTrade = {
+  id: string;
+  ts: string;
+  itemId: string;
+  name: string;
+  side: 'purchase' | 'sale';
+  quantity: number;
+  platinum: number;
+  partner: string;
+  category: string;
+};
+
+export type AssistantLedgerAnalyticsItem = {
+  itemId: string;
+  name: string;
+  bought: number;
+  sold: number;
+  spent: number;
+  received: number;
+};
+
+export type AssistantLedgerAnalytics = {
+  revenue: number;
+  expenses: number;
+  netFlow: number;
+  count: number;
+  items: readonly AssistantLedgerAnalyticsItem[];
+};
+
+export type AssistantLedgerSnapshot = {
+  data: {
+    trades: readonly AssistantLedgerTrade[];
+  };
+  stats: AssistantLedgerAnalytics;
 };
 
 export type AssistantInventorySnapshot = {
   complete?: boolean;
+  missingOwnedGroups?: readonly string[] | null;
   counts?: Readonly<Record<string, number>>;
   pending?: Readonly<Record<string, number>>;
   upgradeCountsByRank?: Readonly<Record<string, Readonly<Record<string, number>> | null>> | null;
+  looseUnrankedMods?: Readonly<Record<string, number | null>> | null;
+  unrankedEquipmentCounts?: Readonly<Record<string, number | null>> | null;
   favorites?: readonly string[];
   ranks?: Readonly<Record<string, number>>;
   helminth?: readonly string[] | null;
   incarnonInstalled?: readonly string[] | null;
+  archonShardFrames?: readonly ShardFrame[] | null;
+  rivens?: readonly Riven[] | null;
+  masteryRank?: number | null;
+  credits?: number | null;
+  playerProfile?: PlayerProfile | null;
+  masteryAccount?: MasteryAccount | null;
 };
 
 export type AssistantContext = {
   catalog: readonly AssistantCatalogItem[];
   officialWikis?: Readonly<Record<string, string>>;
   farmCatalog?: readonly FarmCatalogItem[];
+  itemDetails?: Readonly<Record<string, AssistantItemDetail>>;
+  relics?: readonly Relic[];
+  masterySources?: Sources | null;
+  marketPrices?: Readonly<Record<string, number>>;
+  tradableSlugs?: Readonly<Record<string, string>>;
+  inventorySets?: readonly AssistantInventorySet[];
+  plannerMods?: readonly PlannerMod[];
+  demandCatalog?: DemandCatalog | null;
+  rivenCatalog?: RivenCatalog | null;
+  vendorCatalog?: readonly VendorItem[];
   inventory?: AssistantInventorySnapshot | null;
   world?: WorldStatus | null;
   standing?: StandingSnapshot | null;
   syndicates?: readonly SyndicateMeta[];
+  todos?: readonly TodoItem[];
+  ledger?: AssistantLedgerSnapshot | null;
   defaultLang?: WikiLanguage;
   huijiMap?: Readonly<Record<string, string>>;
 };
@@ -382,11 +594,489 @@ export type ResolveWikiActionResult = {
   openError?: string;
 };
 
-export type AssistantToolName =
-  | 'search_items'
-  | 'plan_farming'
-  | 'get_daily_snapshot'
-  | 'resolve_and_open_wiki';
+export type InspectItemInput = {
+  itemId?: string;
+  query?: string;
+  lang?: 'auto' | WikiLanguage;
+};
+
+export type InspectItemRelicSource = {
+  base: string;
+  era: string;
+  vaulted: boolean | null;
+  rewardItemId: string;
+  rewardName: string;
+  rewardZh?: string;
+  intactChance: number | null;
+  radiantChance: number | null;
+  ownedTotal: number | null;
+  ownedByRefinement: Record<string, number>;
+};
+
+export type InspectItemResult = {
+  found: boolean;
+  query?: string;
+  itemId?: string;
+  suggestions?: SearchItemMatch[];
+  item?: {
+    id: string;
+    name: string;
+    zh?: string;
+    category?: string;
+    prime?: boolean;
+    masteryReq?: number;
+    maxRank?: number;
+    vaulted?: boolean | null;
+    ownership: {
+      inventoryKnown: boolean;
+      owned: number | null;
+      rank: number | null;
+      mastered: boolean | null;
+      pending: number;
+      favorite: boolean;
+    };
+    detail: {
+      description?: string;
+      passive?: string;
+      abilities?: { name: string; description: string }[];
+      stats?: Record<string, number>;
+    };
+    recipe: {
+      output: number;
+      credits?: number;
+      seconds?: number;
+      parts: {
+        itemId: string;
+        name: string;
+        zh?: string;
+        quantity: number;
+        owned: number | null;
+        missing: number | null;
+        reusable?: boolean;
+      }[];
+    } | null;
+    usedIn: {
+      itemId: string;
+      name: string;
+      zh?: string;
+      category?: string;
+      quantity: number;
+    }[];
+    drops: {
+      location: string;
+      chance: number;
+      type?: string;
+      rarity?: string;
+    }[];
+    relics: InspectItemRelicSource[];
+    market: {
+      slug: string | null;
+      price: number | null;
+      tradable: boolean;
+    };
+    wiki: {
+      primary: ResolvedWikiLink;
+      alternate: ResolvedWikiLink;
+    };
+  };
+};
+
+export type AnalyzeMasteryInput = {
+  mode?: 'all' | 'ready' | 'relics' | 'cheapest';
+  category?: string;
+  includeForma?: boolean;
+  limit?: number;
+  lang?: WikiLanguage;
+};
+
+export type MasteryRecommendationEntry = {
+  itemId: string;
+  name: string;
+  zh?: string;
+  category: string;
+  prime: boolean;
+  rank: number;
+  maxRank: number;
+  potentialXp: number;
+  owned: boolean;
+  ready: boolean;
+  probability: number | null;
+  cost: number | null;
+  xpPerPlat: number | null;
+  missingPartsCount: number | null;
+  masteryReq?: number;
+  masteryBlocked: boolean | null;
+};
+
+export type AnalyzeMasteryResult = {
+  inventoryKnown: boolean;
+  masteryRank: number | null;
+  nextRankProgress: {
+    current: number;
+    needed: number;
+    remaining: number;
+    percent: number;
+    approximate: boolean;
+  } | null;
+  categoryBreakdown: {
+    group: string;
+    label: string;
+    current: number;
+    max: number;
+    known: boolean;
+    percent: number | null;
+  }[];
+  primeCompletionPercent: number | null;
+  totalCandidates: number;
+  ready: MasteryRecommendationEntry[];
+  relics: MasteryRecommendationEntry[];
+  cheapest: MasteryRecommendationEntry[];
+};
+
+export type PlanRelicsInput = {
+  era?: 'Lith' | 'Meso' | 'Neo' | 'Axi' | 'Requiem';
+  vaulted?: 'all' | 'yes' | 'no';
+  ownedOnly?: boolean;
+  targetItemId?: string;
+  targetQuery?: string;
+  sortBy?: 'platinum' | 'ducats' | 'owned' | 'missing_favorites';
+  limit?: number;
+  lang?: WikiLanguage;
+};
+
+export type PlanRelicTargetEntry = {
+  base: string;
+  era: string;
+  vaulted: boolean | null;
+  ownedTotal: number | null;
+  ownedByRefinement: Record<string, number>;
+  matchingRewards: {
+    itemId: string;
+    name: string;
+    zh?: string;
+    intactChance: number | null;
+    radiantChance: number | null;
+    ducats: number | null;
+    price: number | null;
+  }[];
+  drops: { location: string; chance: number }[];
+};
+
+export type PlanRelicAdviceEntry = {
+  id: string;
+  base: string;
+  name: string;
+  era: string;
+  refinement: string;
+  vaulted: boolean | null;
+  owned: number | null;
+  expectedPlatinum: number | null;
+  expectedDucats: number | null;
+  missingRewardsCount: number | null;
+  favoriteMatch: boolean;
+  topRewards: {
+    itemId: string;
+    name: string;
+    zh?: string;
+    chance: number;
+    price: number | null;
+    ducats: number | null;
+    owned: number | null;
+  }[];
+};
+
+export type PlanRelicsResult = {
+  workflow: 'target_lookup' | 'cracking_advisor';
+  inventoryKnown: boolean;
+  target?: {
+    query?: string;
+    itemId?: string;
+    name?: string;
+    zh?: string;
+  };
+  totalMatched: number;
+  targetRelics: PlanRelicTargetEntry[];
+  recommendedRelics: PlanRelicAdviceEntry[];
+};
+
+export type AnalyzeInventoryValueInput = {
+  mode?: 'overview' | 'sets' | 'items';
+  category?: string;
+  minPrice?: number;
+  limit?: number;
+  lang?: WikiLanguage;
+};
+
+export type SellableSetEntry = {
+  setId: string;
+  slug: string | null;
+  parentId: string | null;
+  name: string;
+  zh?: string;
+  category?: string;
+  readyCount: number;
+  unitPrice: number | null;
+  totalPrice: number | null;
+  ducatsEach: number | null;
+  vaulted?: boolean | null;
+};
+
+export type SellableItemEntry = {
+  itemId: string;
+  slug: string | null;
+  name: string;
+  zh?: string;
+  category?: string;
+  owned: number;
+  isDuplicate: boolean;
+  spareQuantity: number;
+  unitPrice: number;
+  totalValue: number;
+  spareValue: number;
+};
+
+export type AnalyzeInventoryValueResult = {
+  inventoryKnown: boolean;
+  balances: {
+    platinum: number | null;
+    credits: number | null;
+    endo: number | null;
+    ducats: number | null;
+  };
+  completeSellableSets: SellableSetEntry[];
+  topSellableItems: SellableItemEntry[];
+  estimatedLiquidPlatinum: {
+    completeSetsTotal: number | null;
+    sellableItemsTotal: number | null;
+    duplicatesOnlyTotal: number | null;
+    unpricedSetsCount: number;
+    unpricedItemsCount: number;
+  };
+};
+
+export type ManageFavoritesInput = {
+  action: 'list' | 'add' | 'remove';
+  itemIds?: readonly string[];
+  queries?: readonly string[];
+  limit?: number;
+};
+
+export type FavoriteItemEntry = {
+  id: string;
+  name: string;
+  zh?: string;
+  category?: string;
+  owned: number | null;
+};
+
+export type ManageFavoritesResult = {
+  action: 'list' | 'add' | 'remove';
+  totalFavorites?: number;
+  items?: FavoriteItemEntry[];
+  updated: { id: string; name: string; zh?: string }[];
+  skipped: { id?: string; input?: string; name?: string; reason: string }[];
+  failed: { id?: string; input?: string; reason: string }[];
+};
+
+export type AssistantAppPage =
+  | 'foundry'
+  | 'mastery'
+  | 'inventory'
+  | 'relic'
+  | 'resources'
+  | 'planner'
+  | 'rivens'
+  | 'market'
+  | 'analytics'
+  | 'arbitrations'
+  | 'bounties'
+  | 'overview'
+  | 'world'
+  | 'help';
+
+export type AssistantNavigateTarget = {
+  page: AssistantAppPage;
+  view?: string;
+};
+
+export type AssistantMarketTradeTarget = {
+  id: string;
+  slug: string;
+  name: string;
+  englishName: string;
+};
+
+export type NavigateAppInput = {
+  page?: AssistantAppPage;
+  view?: string;
+  openMarketItemId?: string;
+  openMarketQuery?: string;
+};
+
+export type NavigateAppResult = {
+  page: AssistantAppPage | null;
+  view: string | null;
+  pageLabelZh?: string;
+  pageLabelEn?: string;
+  viewLabelZh?: string;
+  viewLabelEn?: string;
+  navigated: boolean;
+  navigateError?: string;
+  marketTarget?: AssistantMarketTradeTarget;
+  marketOpened: boolean;
+  marketError?: string;
+};
+
+export type ManageTodosAction =
+  | 'list'
+  | 'add'
+  | 'update'
+  | 'increment'
+  | 'complete'
+  | 'remove'
+  | 'reorder';
+
+export type ManageTodosInput = {
+  action: ManageTodosAction;
+  todoId?: string;
+  title?: string;
+  notes?: string;
+  category?: TodoCategory;
+  priority?: number;
+  target?: number;
+  current?: number;
+  delta?: number;
+  completed?: boolean;
+  resetPolicy?: TodoResetPolicy;
+  notifyEnabled?: boolean;
+  linkedItemId?: string;
+  trigger?: TodoTrigger;
+  targetIndex?: number;
+  lang?: WikiLanguage;
+  now?: number;
+};
+
+export type ManageTodosItemView = {
+  todo: TodoItem;
+  evaluation: TodoEvaluation;
+};
+
+export type ManageTodosResult = {
+  action: ManageTodosAction;
+  saved: boolean;
+  saveError?: string;
+  totalCount: number;
+  readyNowCount: number;
+  triggeredNowCount: number;
+  waitingCount: number;
+  completedCount: number;
+  affectedTodo?: ManageTodosItemView;
+  items: ManageTodosItemView[];
+};
+
+export type QueryMarketBookInput = {
+  query?: string;
+  slug?: string;
+  itemId?: string;
+  rank?: number;
+  subtype?: string;
+  lang?: WikiLanguage;
+};
+
+export type QueryMarketBookResult = {
+  available: boolean;
+  found: boolean;
+  platform: string;
+  authenticated: boolean;
+  error?: string;
+  item?: {
+    wfmItemId: string;
+    slug: string;
+    lotusItemId: string | null;
+    nameZh: string;
+    nameEn: string;
+    maxRank: number | null;
+    subtypes: string[];
+    bulkTradable: boolean;
+    owned: number | null;
+  };
+  filter?: {
+    rank?: number;
+    subtype?: string;
+  };
+  book?: MarketBookSummary;
+};
+
+export type GetMyMarketOrdersInput = {
+  orderType?: 'all' | 'sell' | 'buy';
+  checkUndercuts?: boolean;
+  maxUndercutChecks?: number;
+  lang?: WikiLanguage;
+};
+
+export type GetMyMarketOrdersResult = {
+  available: boolean;
+  authenticated: boolean;
+  verified: boolean;
+  needsLogin?: boolean;
+  error?: string;
+  session: WfmSessionInfo;
+  undercutsChecked: number;
+  undercutsCapped: boolean;
+  analysis?: MyOrdersAnalysis;
+};
+
+export type ManageMarketOrdersInput = {
+  operations: readonly RawMarketOrderOperationInput[];
+  lang?: WikiLanguage;
+};
+
+export type ManageMarketOrdersResult = {
+  available: boolean;
+  authenticated: boolean;
+  verified: boolean;
+  needsLogin?: boolean;
+  requiresConfirmation: true;
+  executed: false;
+  error?: string;
+  session: WfmSessionInfo;
+  plan?: MarketOrderActionPlan;
+};
+
+export type {
+  AyaExchangePlanResult,
+  BaroValuePlanResult,
+  MiningPlanSummaryResult,
+  ModsEndoPlanResult,
+  PlannerDomain,
+  QueryDataDataset,
+  QueryDataInput,
+  QueryDataResult,
+  QueryDataWhere,
+  RunPlannerGoalInput,
+  RunPlannerInput,
+  RunPlannerResult,
+};
+
+export const CANONICAL_ASSISTANT_TOOL_NAMES = [
+  'query_data',
+  'run_planner',
+  'market_read',
+  'propose_market_orders',
+  'app_action',
+  'resolve_wiki',
+] as const;
+
+export type AssistantToolName = (typeof CANONICAL_ASSISTANT_TOOL_NAMES)[number];
+
+export type MarketReadResult =
+  | { kind: 'book'; result: QueryMarketBookResult }
+  | { kind: 'my_orders'; result: GetMyMarketOrdersResult };
+
+export type AppActionResult =
+  | { kind: 'favorite'; result: ManageFavoritesResult }
+  | { kind: 'todo'; result: ManageTodosResult }
+  | { kind: 'navigate'; result: NavigateAppResult };
 
 export type AssistantToolDefinition = {
   name: AssistantToolName;
@@ -401,13 +1091,20 @@ export type AssistantToolDefinition = {
 
 export type AssistantToolHooks = {
   openWikiUrl?: (url: string) => void | Promise<void>;
+  setFavorite?: (itemId: string, enabled: boolean) => Promise<void> | void;
+  navigateApp?: (target: AssistantNavigateTarget) => Promise<void> | void;
+  openMarketTrade?: (target: AssistantMarketTradeTarget) => Promise<void> | void;
+  saveTodos?: (nextTodos: TodoItem[]) => Promise<void> | void;
+  market?: AssistantMarketProvider;
 };
 
 export type AssistantToolResultMap = {
-  search_items: SearchItemsResult;
-  plan_farming: PlanFarmingResult;
-  get_daily_snapshot: DailySnapshotResult;
-  resolve_and_open_wiki: ResolveWikiActionResult;
+  query_data: QueryDataResult;
+  run_planner: RunPlannerResult;
+  market_read: MarketReadResult;
+  propose_market_orders: ManageMarketOrdersResult;
+  app_action: AppActionResult;
+  resolve_wiki: ResolveWikiActionResult;
 };
 
 export type AssistantToolSuccess<K extends AssistantToolName = AssistantToolName> = K extends AssistantToolName
@@ -1670,55 +2367,2244 @@ export function resolveWikiAction(
   return result;
 }
 
+const FORMA_BLUEPRINT_ID = '/Lotus/Types/Recipes/Components/FormaBlueprint';
+const MAX_FAVORITE_BATCH = 10;
+const VALID_SLUG_RE = /^[a-z0-9_]+$/;
+
+const VALID_APP_PAGES: ReadonlySet<AssistantAppPage> = new Set<AssistantAppPage>([
+  'foundry',
+  'mastery',
+  'inventory',
+  'relic',
+  'resources',
+  'planner',
+  'rivens',
+  'market',
+  'analytics',
+  'arbitrations',
+  'bounties',
+  'overview',
+  'world',
+  'help',
+]);
+
+const EXTRA_PAGE_VIEWS: Readonly<Record<string, readonly { view: string; zh: string; en: string }[]>> = {
+  arbitrations: [
+    { view: 'schedule', zh: '排期', en: 'Schedule' },
+    { view: 'history', zh: '历史记录', en: 'History' },
+  ],
+  rivens: [{ view: 'mine', zh: '我的合约', en: 'My contracts' }],
+};
+
+const EXTRA_PAGE_LABELS: Readonly<Record<string, { zh: string; en: string }>> = {
+  world: { zh: '世界状态', en: 'World State' },
+};
+
+const VALID_RELIC_ERAS: ReadonlySet<string> = new Set(['Lith', 'Meso', 'Neo', 'Axi', 'Requiem']);
+
+function stripRichTags(text: string | undefined, maxLen = 360): string | undefined {
+  if (!text || typeof text !== 'string') return undefined;
+  const cleaned = text
+    .replace(/<[^>]+>/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return undefined;
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;
+}
+
+function round1(value: number): number {
+  return Math.round(value * 10) / 10;
+}
+
+function lookupMarketSlug(
+  ctx: AssistantContext,
+  itemId: string,
+  explicitSlug?: string | null,
+): string | null {
+  const candidates = [
+    explicitSlug,
+    ctx.tradableSlugs?.[itemId],
+    ctx.masterySources?.marketSlugs?.[itemId],
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim().toLowerCase();
+      if (trimmed && VALID_SLUG_RE.test(trimmed)) return trimmed;
+    }
+  }
+  return null;
+}
+
+function lookupMarketPrice(
+  ctx: AssistantContext,
+  itemId: string,
+  explicitSlug?: string | null,
+): number | null {
+  const prices = ctx.marketPrices;
+  if (!prices) return null;
+  const direct = prices[itemId];
+  if (typeof direct === 'number' && Number.isFinite(direct) && direct > 0) return direct;
+  const slug = lookupMarketSlug(ctx, itemId, explicitSlug);
+  if (slug) {
+    const bySlug = prices[slug];
+    if (typeof bySlug === 'number' && Number.isFinite(bySlug) && bySlug > 0) return bySlug;
+  }
+  return null;
+}
+
+function resolveCatalogItemByIdOrQuery(
+  ctx: AssistantContext,
+  itemId?: string,
+  query?: string,
+): { item?: AssistantCatalogItem; suggestions: SearchItemMatch[] } {
+  const trimmedId = itemId?.trim() ?? '';
+  const trimmedQuery = query?.trim() ?? '';
+  if (trimmedId) {
+    const exact = ctx.catalog.find(entry => entry.id === trimmedId);
+    if (exact) return { item: exact, suggestions: [] };
+  }
+  if (!trimmedQuery) {
+    return { suggestions: [] };
+  }
+  const ranked = rankCatalogItems(ctx.catalog, [trimmedQuery], {
+    includeComponents: COMPONENT_QUERY_HINT.test(trimmedQuery),
+  });
+  const best = ranked[0];
+  if (
+    best &&
+    (best.baseScore >= 660 ||
+      ranked.length === 1 ||
+      (best.baseScore >= 420 && best.score - (ranked[1]?.score ?? 0) >= 60))
+  ) {
+    return { item: best.item, suggestions: [] };
+  }
+  const suggestions = searchItems(ctx, { queries: [trimmedQuery], limit: 5 }).items;
+  return { suggestions };
+}
+
+function collectRelatedRewardIds(
+  ctx: AssistantContext,
+  item: AssistantCatalogItem,
+): Set<string> {
+  const ids = new Set<string>([item.id]);
+  for (const part of item.recipe?.parts ?? []) {
+    ids.add(part.itemId);
+  }
+  for (const part of item.displayParts ?? []) {
+    ids.add(part.itemId);
+  }
+  const source = ctx.masterySources?.items?.[item.id];
+  for (const part of source?.parts ?? []) {
+    ids.add(part.itemId);
+    if (part.ownedItemId) ids.add(part.ownedItemId);
+  }
+  // If inspecting a built component (ownedItemId), include its blueprint itemId too.
+  for (const parentSource of Object.values(ctx.masterySources?.items ?? {})) {
+    for (const part of parentSource.parts) {
+      if (part.ownedItemId === item.id) {
+        ids.add(part.itemId);
+      }
+    }
+  }
+  // Also expand one hop into component sub-recipes (e.g. ChassisComponent -> ChassisBlueprint).
+  const catalogById = new Map(ctx.catalog.map(c => [c.id, c]));
+  for (const candidateId of [...ids]) {
+    const sub = catalogById.get(candidateId);
+    for (const subPart of sub?.recipe?.parts ?? []) {
+      if (isComponentOrBlueprint(catalogById.get(subPart.itemId) ?? { id: subPart.itemId, name: subPart.itemId })) {
+        ids.add(subPart.itemId);
+      }
+    }
+  }
+  return ids;
+}
+
+function toRelicInventory(
+  inventory: AssistantInventorySnapshot | null | undefined,
+): RelicInventory | null {
+  if (!inventory) return null;
+  return {
+    complete: Boolean(inventory.complete),
+    counts: sanitizeCountMap(inventory.counts),
+    favorites: inventory.favorites ? [...inventory.favorites] : undefined,
+    ranks: inventory.ranks ? sanitizeCountMap(inventory.ranks) : undefined,
+    masteryAccount: inventory.masteryAccount ?? null,
+  };
+}
+
+function toMasterySnapshot(
+  inventory: AssistantInventorySnapshot | null | undefined,
+): MasterySnapshot | null {
+  if (!inventory) return null;
+  return {
+    masteryRank: inventory.masteryRank ?? null,
+    credits: inventory.credits ?? null,
+    complete: Boolean(inventory.complete),
+    counts: sanitizeCountMap(inventory.counts),
+    ranks: sanitizeCountMap(inventory.ranks),
+    favorites: [...(inventory.favorites ?? [])],
+    pendingRecipes: inventory.pending ? sanitizeCountMap(inventory.pending) : null,
+    playerProfile: inventory.playerProfile ?? null,
+    masteryAccount: inventory.masteryAccount ?? null,
+  };
+}
+
+function toMasteryItem(item: AssistantCatalogItem): MasteryItem {
+  const cat = (item.category ?? '').toLowerCase();
+  const defaultXpPerRank =
+    cat === 'warframe' || cat === 'archwing' || cat === 'pet' || cat === 'sentinel' ? 200 : 100;
+  return {
+    id: item.id,
+    name: item.name,
+    zh: cleanZh(item.zh) ?? '',
+    category: item.category ?? '',
+    maxRank: item.maxRank ?? 0,
+    xpPerRank: item.xpPerRank ?? defaultXpPerRank,
+    prime: Boolean(item.prime),
+    masteryReq: item.masteryReq,
+    displayParts: item.displayParts
+      ? item.displayParts.map(p => ({ itemId: p.itemId, quantity: p.quantity }))
+      : undefined,
+    recipe: item.recipe
+      ? {
+          parts: item.recipe.parts.map(p => ({
+            itemId: p.itemId,
+            quantity: p.quantity,
+            reusable: p.reusable,
+          })),
+        }
+      : undefined,
+  };
+}
+
+function computeRelicExpectedPlatinum(
+  ctx: AssistantContext,
+  relic: Relic,
+  players = 4,
+): number | null {
+  const prices: Record<string, number | null> = {};
+  let pricedWeight = 0;
+  let weightedSum = 0;
+  let anyPositivePrice = false;
+
+  for (const reward of relic.rewards) {
+    if (reward.id === FORMA_BLUEPRINT_ID) {
+      prices[reward.id] = 0;
+      continue;
+    }
+    const price = lookupMarketPrice(ctx, reward.id, reward.marketSlug);
+    if (price !== null) {
+      prices[reward.id] = price;
+      anyPositivePrice = true;
+      pricedWeight += reward.chance;
+      weightedSum += (reward.chance / 100) * price;
+    } else if (!reward.marketSlug && !lookupMarketSlug(ctx, reward.id)) {
+      prices[reward.id] = 0;
+    } else {
+      prices[reward.id] = null;
+    }
+  }
+
+  const exact = expectedBest(relic, prices, players);
+  if (exact !== null) return round1(exact);
+  if (anyPositivePrice && pricedWeight > 0) {
+    return round1(weightedSum);
+  }
+  return null;
+}
+
+function computeRelicExpectedDucats(relic: Relic, players = 4): number | null {
+  const values = relicDucatValues(relic);
+  const exact = expectedBest(relic, values, players);
+  if (exact !== null) return round1(exact);
+  let sum = 0;
+  let hasAny = false;
+  for (const reward of relic.rewards) {
+    const ducats = values[reward.id];
+    if (typeof ducats === 'number' && Number.isFinite(ducats) && ducats >= 0) {
+      hasAny = true;
+      sum += (reward.chance / 100) * ducats;
+    }
+  }
+  return hasAny ? round1(sum) : null;
+}
+
+/**
+ * Tool 5: Inspect a single item in depth (stats, recipe, upstream uses, drops, relics, price, wiki).
+ */
+export function inspectItem(
+  ctx: AssistantContext,
+  input: InspectItemInput,
+): InspectItemResult {
+  const trimmedId = input.itemId?.trim() ?? '';
+  const trimmedQuery = input.query?.trim() ?? '';
+  const fallbackLang = ctx.defaultLang ?? 'zh';
+  const resolvedLang: WikiLanguage =
+    input.lang === 'zh' || input.lang === 'en'
+      ? input.lang
+      : trimmedQuery
+        ? detectAssistantLanguage(trimmedQuery, fallbackLang)
+        : fallbackLang;
+
+  const { item, suggestions } = resolveCatalogItemByIdOrQuery(ctx, trimmedId, trimmedQuery);
+  if (!item) {
+    return {
+      found: false,
+      ...(trimmedId ? { itemId: trimmedId } : {}),
+      ...(trimmedQuery ? { query: trimmedQuery } : {}),
+      suggestions,
+    };
+  }
+
+  const catalogById = new Map(ctx.catalog.map(c => [c.id, c]));
+  const invKnown = isInventoryKnown(ctx.inventory);
+  const favoriteSet = new Set(ctx.inventory?.favorites ?? []);
+  const ownedCount = resolveCatalogOwned(item, ctx.inventory);
+  const rankRaw = ctx.inventory?.ranks?.[item.id];
+  const rank =
+    typeof rankRaw === 'number' && Number.isFinite(rankRaw) && rankRaw >= 0
+      ? rankRaw
+      : ctx.inventory?.masteryAccount?.ranksComplete
+        ? 0
+        : null;
+  const mastered =
+    item.maxRank && item.maxRank > 0 && rank !== null ? rank >= item.maxRank : null;
+  const pendingRaw = ctx.inventory?.pending?.[item.id];
+  const pending =
+    typeof pendingRaw === 'number' && Number.isFinite(pendingRaw) && pendingRaw > 0
+      ? Math.floor(pendingRaw)
+      : 0;
+
+  // Detail (description, passive, abilities, stats)
+  const rawDetail = ctx.itemDetails?.[item.id];
+  const detail: NonNullable<InspectItemResult['item']>['detail'] = {};
+  const description = stripRichTags(rawDetail?.description, 400);
+  if (description) detail.description = description;
+  const passive = stripRichTags(rawDetail?.passive, 260);
+  if (passive) detail.passive = passive;
+  if (Array.isArray(rawDetail?.abilities) && rawDetail.abilities.length > 0) {
+    detail.abilities = rawDetail.abilities.slice(0, 6).map(ab => ({
+      name: ab.name,
+      description: stripRichTags(ab.description, 220) ?? ab.description,
+    }));
+  }
+  if (rawDetail?.stats && typeof rawDetail.stats === 'object') {
+    const cleanStats: Record<string, number> = {};
+    for (const [k, v] of Object.entries(rawDetail.stats)) {
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        cleanStats[k] = v;
+      }
+    }
+    if (Object.keys(cleanStats).length > 0) detail.stats = cleanStats;
+  }
+
+  // Recipe parts (recipe or displayParts fallback)
+  let recipe: NonNullable<InspectItemResult['item']>['recipe'] = null;
+  const recipePartsSource =
+    item.recipe && item.recipe.parts.length > 0
+      ? {
+          output: item.recipe.output,
+          credits: item.recipe.credits,
+          seconds: item.recipe.seconds,
+          parts: item.recipe.parts,
+        }
+      : item.displayParts && item.displayParts.length > 0
+        ? {
+            output: 1,
+            credits: undefined,
+            seconds: undefined,
+            parts: item.displayParts.map(p => ({ itemId: p.itemId, quantity: p.quantity, reusable: undefined })),
+          }
+        : null;
+
+  if (recipePartsSource) {
+    recipe = {
+      output: recipePartsSource.output,
+      ...(recipePartsSource.credits !== undefined ? { credits: recipePartsSource.credits } : {}),
+      ...(recipePartsSource.seconds !== undefined ? { seconds: recipePartsSource.seconds } : {}),
+      parts: recipePartsSource.parts.map(part => {
+        const partItem = catalogById.get(part.itemId);
+        const partOwned = partItem
+          ? resolveCatalogOwned(partItem, ctx.inventory)
+          : invKnown
+            ? (ctx.inventory?.counts?.[part.itemId] ?? 0)
+            : null;
+        const missing = partOwned !== null ? Math.max(0, part.quantity - partOwned) : null;
+        const entry: NonNullable<NonNullable<InspectItemResult['item']>['recipe']>['parts'][number] = {
+          itemId: part.itemId,
+          name: partItem?.name ?? part.itemId.split('/').at(-1) ?? part.itemId,
+          quantity: part.quantity,
+          owned: partOwned,
+          missing,
+        };
+        const zh = cleanZh(partItem?.zh);
+        if (zh) entry.zh = zh;
+        if (part.reusable) entry.reusable = true;
+        return entry;
+      }),
+    };
+  }
+
+  // Upstream "used to craft" consumers
+  const parentIndex = buildParentIndex(ctx.catalog);
+  const usedIn = (parentIndex.get(item.id) ?? [])
+    .map(edge => {
+      const parent = catalogById.get(edge.itemId);
+      const entry: NonNullable<InspectItemResult['item']>['usedIn'][number] = {
+        itemId: edge.itemId,
+        name: parent?.name ?? edge.itemId.split('/').at(-1) ?? edge.itemId,
+        quantity: edge.quantity,
+      };
+      const zh = cleanZh(parent?.zh);
+      if (zh) entry.zh = zh;
+      if (parent?.category) entry.category = parent.category;
+      return entry;
+    })
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .slice(0, 10);
+
+  // Direct drops (itemDetails + farmCatalog direct drops)
+  const dropMap = new Map<string, { location: string; chance: number; type?: string; rarity?: string }>();
+  for (const drop of rawDetail?.drops ?? []) {
+    if (!drop?.location || typeof drop.chance !== 'number' || !Number.isFinite(drop.chance)) continue;
+    const key = `${drop.location}|${drop.type ?? ''}`;
+    const existing = dropMap.get(key);
+    if (!existing || drop.chance > existing.chance) {
+      dropMap.set(key, {
+        location: drop.location,
+        chance: drop.chance,
+        ...(drop.type ? { type: drop.type } : {}),
+        ...(drop.rarity ? { rarity: drop.rarity } : {}),
+      });
+    }
+  }
+  const farmEntry = (ctx.farmCatalog ?? []).find(entry => entry.id === item.id);
+  for (const drop of farmEntry?.drops ?? []) {
+    if (drop.relicName || !drop.location) continue;
+    const chance = typeof drop.chance === 'number' && Number.isFinite(drop.chance) ? drop.chance : 0;
+    const key = `${drop.location}|${drop.reward ?? ''}`;
+    const existing = dropMap.get(key);
+    if (!existing || chance > existing.chance) {
+      dropMap.set(key, {
+        location: drop.rotation ? `${drop.location}, Rotation ${drop.rotation}` : drop.location,
+        chance,
+        ...(drop.reward ? { type: drop.reward } : {}),
+      });
+    }
+  }
+  const drops = [...dropMap.values()]
+    .sort((a, b) => b.chance - a.chance || a.location.localeCompare(b.location))
+    .slice(0, 10);
+
+  // Relics containing this item or its component parts
+  const targetRewardIds = collectRelatedRewardIds(ctx, item);
+  const relicInv = toRelicInventory(ctx.inventory);
+  const mergedRelics = mergeRelicAliases(ctx.relics ?? []);
+  const matchingRelics = mergedRelics.filter(relic =>
+    relic.rewards.some(reward => targetRewardIds.has(reward.id)),
+  );
+  const relicGroups = groupRelics(matchingRelics);
+  const relics: InspectItemRelicSource[] = [];
+
+  for (const group of relicGroups) {
+    const sample = group.variants[0];
+    const ownedByRefinement: Record<string, number> = {};
+    let ownedTotal: number | null = invKnown ? 0 : null;
+    for (const variant of group.variants) {
+      const count = relicOwned(relicInv, variant);
+      if (count !== null) {
+        if (count > 0) ownedByRefinement[variant.refinement] = count;
+        ownedTotal = (ownedTotal ?? 0) + count;
+      }
+    }
+
+    const rewardIdsInGroup = new Set<string>();
+    for (const variant of group.variants) {
+      for (const reward of variant.rewards) {
+        if (targetRewardIds.has(reward.id)) rewardIdsInGroup.add(reward.id);
+      }
+    }
+
+    const intactVariant = group.variants.find(v => v.refinement === 'Intact') ?? sample;
+    const radiantVariant = group.variants.find(v => v.refinement === 'Radiant') ?? sample;
+
+    for (const rewardId of rewardIdsInGroup) {
+      const intactReward = intactVariant.rewards.find(r => r.id === rewardId);
+      const radiantReward = radiantVariant.rewards.find(r => r.id === rewardId);
+      const anyReward = intactReward ?? radiantReward;
+      if (!anyReward) continue;
+      const rewardCatalog = catalogById.get(rewardId);
+      const entry: InspectItemRelicSource = {
+        base: group.base,
+        era: sample.era,
+        vaulted: sample.vaulted,
+        rewardItemId: rewardId,
+        rewardName: rewardCatalog?.name ?? anyReward.name,
+        intactChance: intactReward ? intactReward.chance : null,
+        radiantChance: radiantReward ? radiantReward.chance : null,
+        ownedTotal,
+        ownedByRefinement,
+      };
+      const zh = cleanZh(rewardCatalog?.zh);
+      if (zh) entry.rewardZh = zh;
+      relics.push(entry);
+    }
+  }
+
+  relics.sort((a, b) => {
+    const ownedDiff = (b.ownedTotal ?? -1) - (a.ownedTotal ?? -1);
+    if (ownedDiff !== 0) return ownedDiff;
+    const vaultA = a.vaulted === false ? 0 : a.vaulted === null ? 1 : 2;
+    const vaultB = b.vaulted === false ? 0 : b.vaulted === null ? 1 : 2;
+    if (vaultA !== vaultB) return vaultA - vaultB;
+    const chanceDiff = (b.radiantChance ?? 0) - (a.radiantChance ?? 0);
+    if (chanceDiff !== 0) return chanceDiff;
+    return a.base.localeCompare(b.base, undefined, { numeric: true });
+  });
+
+  // Market info (also check set slug if item is a Prime parent with a matching inventory set)
+  const matchingSet = (ctx.inventorySets ?? []).find(s => s.parentId === item.id);
+  const slug = lookupMarketSlug(ctx, item.id, matchingSet?.slug);
+  const price = lookupMarketPrice(ctx, item.id, slug);
+
+  // Wiki links
+  const parent = isComponentOrBlueprint(item)
+    ? resolveWikiParent(
+        item.id,
+        new Map<string, WikiCatalogItem>(ctx.catalog.map(c => [c.id, c])),
+        parentIndex,
+        id => getOfficialWiki(ctx, id),
+      )
+    : undefined;
+  const [primary, alternate] = resolveWikiLinks(
+    {
+      id: item.id,
+      name: item.name,
+      zh: cleanZh(item.zh),
+      category: item.category,
+      officialWiki: getOfficialWiki(ctx, item.id, item),
+      parent,
+      huijiMap: ctx.huijiMap,
+    },
+    resolvedLang,
+  );
+
+  const zh = cleanZh(item.zh);
+  return {
+    found: true,
+    item: {
+      id: item.id,
+      name: item.name,
+      ...(zh ? { zh } : {}),
+      ...(item.category ? { category: item.category } : {}),
+      ...(item.prime !== undefined ? { prime: item.prime } : {}),
+      ...(item.masteryReq !== undefined ? { masteryReq: item.masteryReq } : {}),
+      ...(item.maxRank !== undefined ? { maxRank: item.maxRank } : {}),
+      ...(item.vaulted !== undefined ? { vaulted: item.vaulted } : {}),
+      ownership: {
+        inventoryKnown: invKnown,
+        owned: ownedCount,
+        rank,
+        mastered,
+        pending,
+        favorite: favoriteSet.has(item.id),
+      },
+      detail,
+      recipe,
+      usedIn,
+      drops,
+      relics: relics.slice(0, 12),
+      market: {
+        slug,
+        price,
+        tradable: Boolean(slug),
+      },
+      wiki: {
+        primary,
+        alternate,
+      },
+    },
+  };
+}
+
+/**
+ * Tool 6: Analyze Mastery Rank progress and recommend fastest / relic / cheapest XP gains.
+ */
+export function analyzeMastery(
+  ctx: AssistantContext,
+  input: AnalyzeMasteryInput = {},
+): AnalyzeMasteryResult {
+  const lang = input.lang ?? ctx.defaultLang ?? 'zh';
+  const en = lang === 'en';
+  const mode = input.mode ?? 'all';
+  const includeForma = Boolean(input.includeForma);
+  const limit = clampInt(input.limit, 8, 1, 20);
+  const invKnown = isInventoryKnown(ctx.inventory);
+
+  const snapshot = toMasterySnapshot(ctx.inventory);
+  const masteryItems = ctx.catalog.map(toMasteryItem);
+  const sources: Sources = ctx.masterySources ?? { items: {}, marketSlugs: {} };
+
+  // Build quotes map keyed by part itemId (as expected by masteryModel.candidates)
+  const quotesByItemId: Record<string, number> = {};
+  const partIds = new Set<string>();
+  for (const item of masteryItems) {
+    partIds.add(item.id);
+    for (const p of item.recipe?.parts ?? []) partIds.add(p.itemId);
+    for (const p of item.displayParts ?? []) partIds.add(p.itemId);
+  }
+  for (const entry of Object.values(sources.items)) {
+    for (const p of entry.parts) {
+      partIds.add(p.itemId);
+      if (p.ownedItemId) partIds.add(p.ownedItemId);
+    }
+  }
+  for (const partId of partIds) {
+    const price = lookupMarketPrice(ctx, partId);
+    if (price !== null) quotesByItemId[partId] = price;
+  }
+
+  const nextRankProgress = masteryProgress(snapshot);
+  const sum = masterySummary(masteryItems, snapshot);
+  const groupMeta = [
+    { group: 'warframes', zh: '战甲与曲翼', en: 'Warframes & Archwings' },
+    { group: 'weapons', zh: '武器', en: 'Weapons' },
+    { group: 'companions', zh: '同伴与守护', en: 'Companions & Sentinels' },
+  ];
+  const categoryBreakdown = sum.content.map((bucket, idx) => ({
+    group: groupMeta[idx]?.group ?? `group_${idx}`,
+    label: en ? (groupMeta[idx]?.en ?? `Group ${idx}`) : (groupMeta[idx]?.zh ?? `分组 ${idx}`),
+    current: bucket.current,
+    max: bucket.max,
+    known: bucket.known,
+    percent: bucket.max > 0 ? Math.floor((100 * bucket.current) / bucket.max) : null,
+  }));
+
+  let allCandidates = masteryCandidates(masteryItems, snapshot, sources, quotesByItemId);
+
+  const rawCategory = input.category?.trim().toLowerCase();
+  if (rawCategory) {
+    const groupCategories: Record<string, readonly string[]> = {
+      warframes: ['warframe', 'archwing'],
+      weapons: ['primary', 'secondary', 'melee', 'archgun', 'archmelee'],
+      weapon: ['primary', 'secondary', 'melee', 'archgun', 'archmelee'],
+      companions: ['pet', 'sentinel', 'sentinelweapon'],
+      companion: ['pet', 'sentinel', 'sentinelweapon'],
+    };
+    const allowed = groupCategories[rawCategory] ?? [rawCategory];
+    allCandidates = allCandidates.filter(c => allowed.includes(c.item.category.toLowerCase()));
+  }
+
+  const mapEntry = (rec: ReturnType<typeof masteryRecommend>[number]): MasteryRecommendationEntry => {
+    const entry: MasteryRecommendationEntry = {
+      itemId: rec.item.id,
+      name: rec.item.name,
+      category: rec.item.category,
+      prime: rec.item.prime,
+      rank: rec.rank,
+      maxRank: rec.item.maxRank,
+      potentialXp: rec.xp,
+      owned: rec.owned,
+      ready: rec.ready,
+      probability: rec.probability !== null ? Math.round(rec.probability * 1000) / 1000 : null,
+      cost: rec.cost !== null ? round1(rec.cost) : null,
+      xpPerPlat: rec.cost !== null && rec.cost > 0 ? round1(rec.xp / rec.cost) : null,
+      missingPartsCount: rec.missing ? rec.missing.length : null,
+      masteryBlocked: rec.masteryBlocked ?? null,
+    };
+    const zh = cleanZh(rec.item.zh);
+    if (zh) entry.zh = zh;
+    if (rec.item.masteryReq !== undefined) entry.masteryReq = rec.item.masteryReq;
+    return entry;
+  };
+
+  const ready =
+    mode === 'all' || mode === 'ready'
+      ? masteryRecommend(allCandidates, 'normal', includeForma).slice(0, limit).map(mapEntry)
+      : [];
+  const relics =
+    mode === 'all' || mode === 'relics'
+      ? masteryRecommend(allCandidates, 'relics', includeForma).slice(0, limit).map(mapEntry)
+      : [];
+  const cheapest =
+    mode === 'all' || mode === 'cheapest'
+      ? masteryRecommend(allCandidates, 'cheap', includeForma).slice(0, limit).map(mapEntry)
+      : [];
+
+  return {
+    inventoryKnown: invKnown,
+    masteryRank: ctx.inventory?.masteryRank ?? null,
+    nextRankProgress,
+    categoryBreakdown,
+    primeCompletionPercent: sum.prime,
+    totalCandidates: allCandidates.length,
+    ready,
+    relics,
+    cheapest,
+  };
+}
+
+/**
+ * Tool 7: Plan relic farming (target lookup) or recommend best relics to crack.
+ */
+export function planRelics(
+  ctx: AssistantContext,
+  input: PlanRelicsInput = {},
+): PlanRelicsResult {
+  const invKnown = isInventoryKnown(ctx.inventory);
+  const limit = clampInt(input.limit, 10, 1, 25);
+  const eraFilter = input.era?.trim() || '';
+  const vaultedFilter = input.vaulted ?? 'all';
+  const mergedRelics = mergeRelicAliases(ctx.relics ?? []);
+  const relicInv = toRelicInventory(ctx.inventory);
+  const catalogById = new Map(ctx.catalog.map(c => [c.id, c]));
+
+  const targetItemId = input.targetItemId?.trim() ?? '';
+  const targetQuery = input.targetQuery?.trim() ?? '';
+
+  // Workflow 1: Target lookup
+  if (targetItemId || targetQuery) {
+    const ownedOnly = input.ownedOnly ?? false;
+    const { item: resolvedItem } = resolveCatalogItemByIdOrQuery(ctx, targetItemId, targetQuery);
+    const targetIds = new Set<string>();
+    if (resolvedItem) {
+      for (const id of collectRelatedRewardIds(ctx, resolvedItem)) {
+        targetIds.add(id);
+      }
+    } else if (targetItemId) {
+      targetIds.add(targetItemId);
+    }
+
+    const qNorm = targetQuery ? normalizeQuery(targetQuery) : '';
+    const matchesReward = (reward: Relic['rewards'][number]): boolean => {
+      if (targetIds.size > 0 && targetIds.has(reward.id)) return true;
+      if (qNorm && !resolvedItem) {
+        const rewardCat = catalogById.get(reward.id);
+        const hay = `${reward.name} ${cleanZh(rewardCat?.zh) ?? ''}`.toLowerCase();
+        if (hay.includes(qNorm) || searchText(targetQuery, reward.name, cleanZh(rewardCat?.zh) ?? '')) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const filteredRelics = mergedRelics.filter(relic => {
+      if (eraFilter && relic.era.toLowerCase() !== eraFilter.toLowerCase()) return false;
+      if (vaultedFilter === 'yes' && relic.vaulted !== true) return false;
+      if (vaultedFilter === 'no' && relic.vaulted !== false) return false;
+      return relic.rewards.some(matchesReward);
+    });
+
+    const grouped = groupRelics(filteredRelics);
+    const entries: PlanRelicTargetEntry[] = [];
+
+    for (const group of grouped) {
+      const sample = group.variants[0];
+      const ownedByRefinement: Record<string, number> = {};
+      let ownedTotal: number | null = invKnown ? 0 : null;
+      for (const variant of group.variants) {
+        const count = relicOwned(relicInv, variant);
+        if (count !== null) {
+          if (count > 0) ownedByRefinement[variant.refinement] = count;
+          ownedTotal = (ownedTotal ?? 0) + count;
+        }
+      }
+      if (ownedOnly && !(ownedTotal !== null && ownedTotal > 0)) continue;
+
+      const intactVariant = group.variants.find(v => v.refinement === 'Intact') ?? sample;
+      const radiantVariant = group.variants.find(v => v.refinement === 'Radiant') ?? sample;
+      const matchedRewardIds = new Set<string>();
+      for (const variant of group.variants) {
+        for (const r of variant.rewards) {
+          if (matchesReward(r)) matchedRewardIds.add(r.id);
+        }
+      }
+
+      const matchingRewards = [...matchedRewardIds].map(rewardId => {
+        const intactR = intactVariant.rewards.find(r => r.id === rewardId);
+        const radiantR = radiantVariant.rewards.find(r => r.id === rewardId);
+        const anyR = intactR ?? radiantR!;
+        const cat = catalogById.get(rewardId);
+        const zh = cleanZh(cat?.zh);
+        return {
+          itemId: rewardId,
+          name: cat?.name ?? anyR.name,
+          ...(zh ? { zh } : {}),
+          intactChance: intactR ? intactR.chance : null,
+          radiantChance: radiantR ? radiantR.chance : null,
+          ducats: anyR.ducats ?? null,
+          price: lookupMarketPrice(ctx, rewardId, anyR.marketSlug),
+        };
+      });
+
+      const drops = (sample.drops ?? [])
+        .slice()
+        .sort((a, b) => b.chance - a.chance)
+        .slice(0, 3)
+        .map(d => ({ location: d.location, chance: d.chance }));
+
+      entries.push({
+        base: group.base,
+        era: sample.era,
+        vaulted: sample.vaulted,
+        ownedTotal,
+        ownedByRefinement,
+        matchingRewards,
+        drops,
+      });
+    }
+
+    entries.sort((a, b) => {
+      const ownedDiff = (b.ownedTotal ?? -1) - (a.ownedTotal ?? -1);
+      if (ownedDiff !== 0) return ownedDiff;
+      const vaultA = a.vaulted === false ? 0 : a.vaulted === null ? 1 : 2;
+      const vaultB = b.vaulted === false ? 0 : b.vaulted === null ? 1 : 2;
+      if (vaultA !== vaultB) return vaultA - vaultB;
+      const maxRadA = Math.max(0, ...a.matchingRewards.map(r => r.radiantChance ?? 0));
+      const maxRadB = Math.max(0, ...b.matchingRewards.map(r => r.radiantChance ?? 0));
+      if (maxRadB !== maxRadA) return maxRadB - maxRadA;
+      return a.base.localeCompare(b.base, undefined, { numeric: true });
+    });
+
+    const zh = cleanZh(resolvedItem?.zh);
+    return {
+      workflow: 'target_lookup',
+      inventoryKnown: invKnown,
+      target: {
+        ...(targetQuery ? { query: targetQuery } : {}),
+        ...(resolvedItem ? { itemId: resolvedItem.id, name: resolvedItem.name } : targetItemId ? { itemId: targetItemId } : {}),
+        ...(zh ? { zh } : {}),
+      },
+      totalMatched: entries.length,
+      targetRelics: entries.slice(0, limit),
+      recommendedRelics: [],
+    };
+  }
+
+  // Workflow 2: Relic cracking advisor
+  const ownedOnly = input.ownedOnly ?? invKnown;
+  const sortBy = input.sortBy ?? 'platinum';
+  const favoriteSet = new Set(ctx.inventory?.favorites ?? []);
+  const masteryItems = ctx.catalog.map(toMasteryItem);
+  const parentsByReward = new Map<string, MasteryItem[]>();
+  for (const item of masteryItems) {
+    if (item.maxRank <= 0) continue;
+    const partIds = new Set<string>([
+      item.id,
+      ...(ctx.masterySources?.items?.[item.id]?.parts ?? []).flatMap(p =>
+        [p.itemId, p.ownedItemId].filter((x): x is string => Boolean(x)),
+      ),
+      ...(item.recipe?.parts ?? []).map(p => p.itemId),
+      ...(item.displayParts ?? []).map(p => p.itemId),
+    ]);
+    for (const partId of partIds) {
+      const list = parentsByReward.get(partId) ?? [];
+      list.push(item);
+      parentsByReward.set(partId, list);
+    }
+  }
+
+  const allRows: RecommendationRow[] = mergedRelics.map(relic => {
+    const amount = relicOwned(relicInv, relic);
+    const platinum = computeRelicExpectedPlatinum(ctx, relic, 4);
+    const ducats = computeRelicExpectedDucats(relic, 4);
+    const favorite =
+      favoriteSet.has(relic.id) ||
+      relic.rewards.some(
+        r =>
+          favoriteSet.has(r.id) ||
+          (parentsByReward.get(r.id) ?? []).some(p => favoriteSet.has(p.id)),
+      );
+
+    let missingCount: number | null = invKnown ? 0 : null;
+    if (invKnown) {
+      let count = 0;
+      for (const reward of relic.rewards) {
+        if (reward.id === FORMA_BLUEPRINT_ID) continue;
+        const ownQty = ctx.inventory?.counts?.[reward.id] ?? 0;
+        const parentState = rewardParentState(parentsByReward.get(reward.id) ?? [], relicInv);
+        const alreadyHaveParent = parentState === 'mastered' || parentState === 'owned';
+        if (ownQty <= 0 && !alreadyHaveParent) {
+          count++;
+        }
+      }
+      missingCount = count;
+    }
+
+    return {
+      relic,
+      amount,
+      platinum,
+      ducats,
+      favorite,
+      missing: missingCount,
+    };
+  });
+
+  const recSortKey =
+    sortBy === 'ducats'
+      ? 'ducats'
+      : sortBy === 'owned'
+        ? 'quantity'
+        : sortBy === 'missing_favorites'
+          ? 'missing'
+          : 'platinum';
+
+  let rankedRows: RecommendationRow[];
+  if (ownedOnly) {
+    rankedRows = recommendationRows(allRows, {
+      era: eraFilter,
+      refinement: '',
+      vault: vaultedFilter,
+      favorites: false,
+      sort: recSortKey,
+      descending: true,
+      favoriteFirst: sortBy === 'missing_favorites',
+    });
+  } else {
+    const getVal = (row: RecommendationRow): number | null => {
+      if (sortBy === 'ducats') return row.ducats;
+      if (sortBy === 'owned') return row.amount;
+      if (sortBy === 'missing_favorites') return row.missing ?? null;
+      return row.platinum;
+    };
+    rankedRows = allRows
+      .filter(
+        r =>
+          (!eraFilter || r.relic.era.toLowerCase() === eraFilter.toLowerCase()) &&
+          (vaultedFilter === 'all' || r.relic.vaulted === (vaultedFilter === 'yes')),
+      )
+      .sort((a, b) => {
+        if (sortBy === 'missing_favorites' && a.favorite !== b.favorite) {
+          return Number(b.favorite) - Number(a.favorite);
+        }
+        const av = getVal(a);
+        const bv = getVal(b);
+        if (av === null && bv === null) return a.relic.name.localeCompare(b.relic.name, undefined, { numeric: true });
+        if (av === null) return 1;
+        if (bv === null) return -1;
+        return bv - av || a.relic.name.localeCompare(b.relic.name, undefined, { numeric: true });
+      });
+  }
+
+  const recommendedRelics: PlanRelicAdviceEntry[] = rankedRows.slice(0, limit).map(row => {
+    const topRewards = row.relic.rewards
+      .filter(r => r.id !== FORMA_BLUEPRINT_ID)
+      .map(reward => {
+        const cat = catalogById.get(reward.id);
+        const zh = cleanZh(cat?.zh);
+        const price = lookupMarketPrice(ctx, reward.id, reward.marketSlug);
+        const own = invKnown ? (ctx.inventory?.counts?.[reward.id] ?? 0) : null;
+        return {
+          itemId: reward.id,
+          name: cat?.name ?? reward.name,
+          ...(zh ? { zh } : {}),
+          chance: reward.chance,
+          price,
+          ducats: reward.ducats ?? null,
+          owned: own,
+        };
+      })
+      .sort((a, b) => (b.price ?? -1) - (a.price ?? -1) || (b.ducats ?? -1) - (a.ducats ?? -1) || a.chance - b.chance)
+      .slice(0, 3);
+
+    return {
+      id: row.relic.id,
+      base: row.relic.base,
+      name: row.relic.name,
+      era: row.relic.era,
+      refinement: row.relic.refinement,
+      vaulted: row.relic.vaulted,
+      owned: row.amount,
+      expectedPlatinum: row.platinum,
+      expectedDucats: row.ducats,
+      missingRewardsCount: row.missing ?? null,
+      favoriteMatch: row.favorite,
+      topRewards,
+    };
+  });
+
+  return {
+    workflow: 'cracking_advisor',
+    inventoryKnown: invKnown,
+    totalMatched: rankedRows.length,
+    targetRelics: [],
+    recommendedRelics,
+  };
+}
+
+/**
+ * Tool 8: Analyze sellable Prime sets, valuable tradable items/duplicates, and liquid Platinum.
+ */
+export function analyzeInventoryValue(
+  ctx: AssistantContext,
+  input: AnalyzeInventoryValueInput = {},
+): AnalyzeInventoryValueResult {
+  const mode = input.mode ?? 'overview';
+  const minPrice =
+    typeof input.minPrice === 'number' && Number.isFinite(input.minPrice) && input.minPrice > 0
+      ? input.minPrice
+      : 0;
+  const limit = clampInt(input.limit, 10, 1, 30);
+  const categoryFilter = input.category?.trim().toLowerCase() || '';
+  const invKnown = isInventoryKnown(ctx.inventory);
+  const catalogById = new Map(ctx.catalog.map(c => [c.id, c]));
+
+  const balances = {
+    platinum: ctx.inventory?.playerProfile?.platinum ?? null,
+    credits: ctx.inventory?.credits ?? null,
+    endo: ctx.inventory?.playerProfile?.endo ?? null,
+    ducats: ctx.inventory?.playerProfile?.ducats ?? null,
+  };
+
+  // 1. Complete sellable sets
+  const setSnapshot: InventorySetSnapshot | null = ctx.inventory
+    ? {
+        complete: Boolean(ctx.inventory.complete),
+        counts: sanitizeCountMap(ctx.inventory.counts),
+        unrankedEquipmentCounts: ctx.inventory.unrankedEquipmentCounts
+          ? { ...ctx.inventory.unrankedEquipmentCounts }
+          : undefined,
+      }
+    : null;
+
+  const allReadySets: SellableSetEntry[] = [];
+  for (const rawSet of ctx.inventorySets ?? []) {
+    if (!rawSet || !Array.isArray(rawSet.parts) || rawSet.parts.length === 0) continue;
+    const normalizedSet: InventorySet = {
+      id: rawSet.id,
+      slug: rawSet.slug ?? rawSet.id,
+      parentId: rawSet.parentId ?? null,
+      name: rawSet.name ?? rawSet.id,
+      parts: rawSet.parts.map(p => ({
+        itemId: p.itemId,
+        quantity: p.quantity,
+        slug: p.slug ?? '',
+        ducats: p.ducats ?? null,
+        countPolicy: p.countPolicy ?? 'count',
+        name: p.name ?? null,
+      })),
+      unverifiedReason: rawSet.unverifiedReason ?? null,
+    };
+    const state = inventorySetState(normalizedSet, setSnapshot);
+    if (state.ready === null || state.ready <= 0) continue;
+
+    const parent = rawSet.parentId ? catalogById.get(rawSet.parentId) : undefined;
+    if (categoryFilter && (parent?.category ?? '').toLowerCase() !== categoryFilter) continue;
+
+    const slug = rawSet.slug ?? lookupMarketSlug(ctx, rawSet.parentId ?? rawSet.id);
+    const unitPrice = lookupMarketPrice(ctx, rawSet.parentId ?? rawSet.id, slug);
+    if (minPrice > 0 && (unitPrice === null || unitPrice < minPrice)) continue;
+
+    const zh = cleanZh(rawSet.zh ?? parent?.zh);
+    allReadySets.push({
+      setId: rawSet.id,
+      slug,
+      parentId: rawSet.parentId ?? null,
+      name: rawSet.name ?? (parent ? `${parent.name} Set` : rawSet.id),
+      ...(zh ? { zh } : {}),
+      ...(parent?.category ? { category: parent.category } : {}),
+      readyCount: state.ready,
+      unitPrice,
+      totalPrice: unitPrice !== null ? round1(unitPrice * state.ready) : null,
+      ducatsEach: state.ducats,
+      ...(parent?.vaulted !== undefined ? { vaulted: parent.vaulted } : {}),
+    });
+  }
+
+  allReadySets.sort(
+    (a, b) =>
+      (b.totalPrice ?? -1) - (a.totalPrice ?? -1) ||
+      (b.unitPrice ?? -1) - (a.unitPrice ?? -1) ||
+      b.readyCount - a.readyCount ||
+      a.name.localeCompare(b.name),
+  );
+
+  // 2. Owned tradable individual items
+  const ownedTotals = new Map<string, number>();
+  for (const [id, count] of Object.entries(ctx.inventory?.counts ?? {})) {
+    if (typeof count === 'number' && Number.isSafeInteger(count) && count > 0) {
+      ownedTotals.set(id, count);
+    }
+  }
+  for (const [id, rankMap] of Object.entries(ctx.inventory?.upgradeCountsByRank ?? {})) {
+    if (!rankMap || typeof rankMap !== 'object') continue;
+    let total = 0;
+    for (const value of Object.values(rankMap)) {
+      if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
+        total += value;
+      }
+    }
+    if (total > 0) {
+      ownedTotals.set(id, Math.max(ownedTotals.get(id) ?? 0, total));
+    }
+  }
+
+  const allSellableItems: SellableItemEntry[] = [];
+  const itemValuationRows: { quantity: number; price: number | null }[] = [];
+  const duplicateValuationRows: { quantity: number; price: number | null }[] = [];
+
+  for (const [itemId, owned] of ownedTotals.entries()) {
+    const slug = lookupMarketSlug(ctx, itemId);
+    const directPrice = ctx.marketPrices?.[itemId];
+    const hasDirectPrice = typeof directPrice === 'number' && Number.isFinite(directPrice) && directPrice > 0;
+    if (!slug && !hasDirectPrice) continue;
+
+    const catItem = catalogById.get(itemId);
+    if (categoryFilter && (catItem?.category ?? '').toLowerCase() !== categoryFilter) continue;
+
+    const unitPrice = lookupMarketPrice(ctx, itemId, slug);
+    itemValuationRows.push({ quantity: owned, price: unitPrice });
+    const spareQuantity = Math.max(0, owned - 1);
+    if (spareQuantity > 0) {
+      duplicateValuationRows.push({ quantity: spareQuantity, price: unitPrice });
+    }
+
+    if (unitPrice === null || unitPrice < minPrice) continue;
+
+    const zh = cleanZh(catItem?.zh);
+    allSellableItems.push({
+      itemId,
+      slug,
+      name: catItem?.name ?? itemId.split('/').at(-1) ?? itemId,
+      ...(zh ? { zh } : {}),
+      ...(catItem?.category ? { category: catItem.category } : {}),
+      owned,
+      isDuplicate: owned > 1,
+      spareQuantity,
+      unitPrice,
+      totalValue: round1(unitPrice * owned),
+      spareValue: round1(unitPrice * spareQuantity),
+    });
+  }
+
+  allSellableItems.sort(
+    (a, b) =>
+      b.totalValue - a.totalValue ||
+      b.unitPrice - a.unitPrice ||
+      b.owned - a.owned ||
+      a.name.localeCompare(b.name),
+  );
+
+  const setsEstimate = inventoryEstimate(
+    allReadySets.map(s => ({ quantity: s.readyCount, price: s.unitPrice })),
+  );
+  const itemsEstimate = inventoryEstimate(itemValuationRows);
+  const duplicatesEstimate = inventoryEstimate(duplicateValuationRows);
+
+  return {
+    inventoryKnown: invKnown,
+    balances,
+    completeSellableSets: mode === 'items' ? [] : allReadySets.slice(0, limit),
+    topSellableItems: mode === 'sets' ? [] : allSellableItems.slice(0, limit),
+    estimatedLiquidPlatinum: {
+      completeSetsTotal: setsEstimate.total,
+      sellableItemsTotal: itemsEstimate.total,
+      duplicatesOnlyTotal: duplicatesEstimate.total,
+      unpricedSetsCount: setsEstimate.unknown,
+      unpricedItemsCount: itemsEstimate.unknown,
+    },
+  };
+}
+
+type PlannedFavoriteChanges = {
+  candidates: { id: string; name: string; zh?: string }[];
+  skipped: ManageFavoritesResult['skipped'];
+  failed: ManageFavoritesResult['failed'];
+};
+
+function planFavoriteChanges(
+  ctx: AssistantContext,
+  action: 'add' | 'remove',
+  itemIds: readonly string[],
+  queries: readonly string[],
+): PlannedFavoriteChanges {
+  const catalogById = new Map(ctx.catalog.map(c => [c.id, c]));
+  const currentFavorites = ctx.inventory?.favorites ? new Set(ctx.inventory.favorites) : null;
+  const seenResolvedIds = new Set<string>();
+  const candidates: { id: string; name: string; zh?: string }[] = [];
+  const skipped: ManageFavoritesResult['skipped'] = [];
+  const failed: ManageFavoritesResult['failed'] = [];
+
+  const enqueueItem = (item: AssistantCatalogItem) => {
+    if (seenResolvedIds.has(item.id)) return;
+    seenResolvedIds.add(item.id);
+    const zh = cleanZh(item.zh);
+    if (currentFavorites) {
+      if (action === 'add' && currentFavorites.has(item.id)) {
+        skipped.push({ id: item.id, name: item.name, reason: 'already_favorited' });
+        return;
+      }
+      if (action === 'remove' && !currentFavorites.has(item.id)) {
+        skipped.push({ id: item.id, name: item.name, reason: 'not_favorited' });
+        return;
+      }
+    }
+    if (candidates.length >= MAX_FAVORITE_BATCH) {
+      skipped.push({ id: item.id, name: item.name, reason: 'batch_limit_exceeded' });
+      return;
+    }
+    candidates.push({ id: item.id, name: item.name, ...(zh ? { zh } : {}) });
+  };
+
+  for (const rawId of itemIds) {
+    const id = rawId.trim();
+    if (!id) continue;
+    const item = catalogById.get(id);
+    if (!item) {
+      failed.push({ id, reason: 'unknown_item_id' });
+      continue;
+    }
+    enqueueItem(item);
+  }
+
+  for (const rawQuery of queries) {
+    const q = rawQuery.trim();
+    if (!q) continue;
+    const { item } = resolveCatalogItemByIdOrQuery(ctx, undefined, q);
+    if (!item) {
+      failed.push({ input: q, reason: 'no_confident_match' });
+      continue;
+    }
+    enqueueItem(item);
+  }
+
+  return { candidates, skipped, failed };
+}
+
+/**
+ * Tool 9 (pure planner / list): List or resolve favorite additions/removals.
+ */
+export function manageFavorites(
+  ctx: AssistantContext,
+  input: ManageFavoritesInput,
+): ManageFavoritesResult {
+  const catalogById = new Map(ctx.catalog.map(c => [c.id, c]));
+  if (input.action === 'list') {
+    const limit = clampInt(input.limit, 30, 1, 100);
+    const favIds = ctx.inventory?.favorites ?? [];
+    const items: FavoriteItemEntry[] = favIds.slice(0, limit).map(id => {
+      const catItem = catalogById.get(id);
+      const zh = cleanZh(catItem?.zh);
+      return {
+        id,
+        name: catItem?.name ?? id.split('/').at(-1) ?? id,
+        ...(zh ? { zh } : {}),
+        ...(catItem?.category ? { category: catItem.category } : {}),
+        owned: catItem ? resolveCatalogOwned(catItem, ctx.inventory) : (ctx.inventory?.counts?.[id] ?? null),
+      };
+    });
+    return {
+      action: 'list',
+      totalFavorites: favIds.length,
+      items,
+      updated: [],
+      skipped: [],
+      failed: [],
+    };
+  }
+
+  const planned = planFavoriteChanges(
+    ctx,
+    input.action,
+    input.itemIds ?? [],
+    input.queries ?? [],
+  );
+  return {
+    action: input.action,
+    updated: planned.candidates,
+    skipped: planned.skipped,
+    failed: planned.failed,
+  };
+}
+
+function getValidViewsForPage(
+  page: AssistantAppPage,
+): { view: string; zh: string; en: string }[] {
+  const fromNav = (navigationChildren[page] ?? []).map(c => ({
+    view: String(c.detail.view),
+    zh: c.zh,
+    en: c.en,
+  }));
+  const extra = EXTRA_PAGE_VIEWS[page] ?? [];
+  const seen = new Set<string>(fromNav.map(v => v.view));
+  return [...fromNav, ...extra.filter(v => !seen.has(v.view))];
+}
+
+/**
+ * Tool 10 (pure resolver): Validate in-app navigation route and/or Warframe.market trade target.
+ */
+export function navigateApp(
+  ctx: AssistantContext,
+  input: NavigateAppInput,
+): { ok: true; data: NavigateAppResult } | { ok: false; error: string } {
+  const pageRaw = input.page?.trim();
+  const viewRaw = input.view?.trim();
+  const openMarketItemId = input.openMarketItemId?.trim() ?? '';
+  const openMarketQuery = input.openMarketQuery?.trim() ?? '';
+
+  if (!pageRaw && !openMarketItemId && !openMarketQuery) {
+    return {
+      ok: false,
+      error: 'At least one of `page`, `openMarketItemId`, or `openMarketQuery` must be provided',
+    };
+  }
+
+  let validatedPage: AssistantAppPage | null = null;
+  let validatedView: string | null = null;
+  let pageLabelZh: string | undefined;
+  let pageLabelEn: string | undefined;
+  let viewLabelZh: string | undefined;
+  let viewLabelEn: string | undefined;
+
+  if (pageRaw) {
+    if (!VALID_APP_PAGES.has(pageRaw as AssistantAppPage)) {
+      return {
+        ok: false,
+        error: `Unsupported app page: ${pageRaw}. Valid pages: ${[...VALID_APP_PAGES].join(', ')}`,
+      };
+    }
+    validatedPage = pageRaw as AssistantAppPage;
+    const labels = navigationLabels[validatedPage] ?? EXTRA_PAGE_LABELS[validatedPage];
+    pageLabelZh = labels?.zh;
+    pageLabelEn = labels?.en;
+
+    if (viewRaw) {
+      const validViews = getValidViewsForPage(validatedPage);
+      const matchedView = validViews.find(v => v.view === viewRaw);
+      if (!matchedView) {
+        const hint = validViews.length
+          ? `Valid views for "${validatedPage}": ${validViews.map(v => v.view).join(', ')}`
+          : `Page "${validatedPage}" does not accept sub-views`;
+        return {
+          ok: false,
+          error: `Unsupported view "${viewRaw}" for page "${validatedPage}". ${hint}`,
+        };
+      }
+      validatedView = matchedView.view;
+      viewLabelZh = matchedView.zh;
+      viewLabelEn = matchedView.en;
+    }
+  } else if (viewRaw) {
+    return {
+      ok: false,
+      error: '`view` requires `page` to be specified',
+    };
+  }
+
+  let marketTarget: AssistantMarketTradeTarget | undefined;
+  let marketError: string | undefined;
+
+  if (openMarketItemId || openMarketQuery) {
+    const lang = ctx.defaultLang ?? 'zh';
+    const { item } = resolveCatalogItemByIdOrQuery(ctx, openMarketItemId, openMarketQuery);
+    if (item) {
+      const matchingSet = (ctx.inventorySets ?? []).find(s => s.parentId === item.id);
+      const slug = lookupMarketSlug(ctx, item.id, matchingSet?.slug);
+      if (slug) {
+        const isSetFallback = !lookupMarketSlug(ctx, item.id) && Boolean(matchingSet?.slug);
+        const zh = cleanZh(item.zh);
+        const localized = lang === 'en' ? item.name : zh ?? item.name;
+        marketTarget = {
+          id: item.id,
+          slug,
+          name: isSetFallback ? `${localized}${lang === 'en' ? ' Set' : ' 套装'}` : localized,
+          englishName: isSetFallback ? `${item.name} Set` : item.name,
+        };
+      } else {
+        marketError = `Item "${item.name}" is not tradable on Warframe.market`;
+      }
+    } else if (openMarketQuery || openMarketItemId) {
+      const qNorm = normalizeQuery(openMarketQuery || openMarketItemId);
+      const matchedSet = (ctx.inventorySets ?? []).find(
+        s =>
+          s.id === openMarketItemId ||
+          s.slug === qNorm ||
+          (s.name && normalizeQuery(s.name) === qNorm) ||
+          (s.zh && normalizeQuery(s.zh) === qNorm),
+      );
+      if (matchedSet?.slug && VALID_SLUG_RE.test(matchedSet.slug)) {
+        const name = matchedSet.name ?? matchedSet.slug;
+        marketTarget = {
+          id: matchedSet.parentId ?? matchedSet.id,
+          slug: matchedSet.slug,
+          name: cleanZh(matchedSet.zh) ?? name,
+          englishName: name,
+        };
+      } else {
+        marketError = `Could not resolve tradable Warframe.market item for "${openMarketItemId || openMarketQuery}"`;
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    data: {
+      page: validatedPage,
+      view: validatedView,
+      ...(pageLabelZh ? { pageLabelZh } : {}),
+      ...(pageLabelEn ? { pageLabelEn } : {}),
+      ...(viewLabelZh ? { viewLabelZh } : {}),
+      ...(viewLabelEn ? { viewLabelEn } : {}),
+      navigated: false,
+      ...(marketTarget ? { marketTarget } : {}),
+      marketOpened: false,
+      ...(marketError ? { marketError } : {}),
+    },
+  };
+}
+
+const VALID_MANAGE_TODO_ACTIONS = new Set<ManageTodosAction>([
+  'list',
+  'add',
+  'update',
+  'increment',
+  'complete',
+  'remove',
+  'reorder',
+]);
+
+export function manageTodos(
+  ctx: AssistantContext,
+  input: ManageTodosInput,
+):
+  | { ok: true; data: ManageTodosResult; nextTodos: TodoItem[]; mutated: boolean }
+  | { ok: false; error: string } {
+  const nowMs = typeof input.now === 'number' && Number.isFinite(input.now) ? input.now : Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const en = (input.lang ?? ctx.defaultLang ?? 'zh') === 'en';
+
+  const baseNormalized = normalizeTodoPriorities(ctx.todos ?? []);
+  const resetRes = applyTodoScheduledResets(baseNormalized, nowMs);
+  let nextTodos = resetRes.todos;
+  let mutated = false;
+  let affectedId: string | null = null;
+  let removedSnapshot: ManageTodosItemView | undefined;
+
+  const evaluateAll = (list: readonly TodoItem[]) => {
+    const evaluated = list.map(todo => ({
+      todo,
+      eval: evaluateTodoAvailability(todo, ctx.world, nowMs, en),
+    }));
+    const sorted = sortTodosForHud(evaluated);
+    let readyNowCount = 0;
+    let triggeredNowCount = 0;
+    let waitingCount = 0;
+    let completedCount = 0;
+    for (const entry of sorted) {
+      if (entry.eval.status === 'completed') {
+        completedCount++;
+      } else if (entry.eval.status === 'ready') {
+        readyNowCount++;
+        if (entry.eval.isTriggeredWindow) triggeredNowCount++;
+      } else {
+        waitingCount++;
+      }
+    }
+    const items: ManageTodosItemView[] = sorted.map(entry => ({
+      todo: entry.todo,
+      evaluation: entry.eval,
+    }));
+    return { items, readyNowCount, triggeredNowCount, waitingCount, completedCount };
+  };
+
+  switch (input.action) {
+    case 'list': {
+      break;
+    }
+
+    case 'add': {
+      const title = (input.title ?? '').trim();
+      if (!title) {
+        return { ok: false, error: '`title` must be a non-empty string for action "add"' };
+      }
+      const created = createTodoItem(
+        {
+          title,
+          notes: input.notes,
+          category: input.category,
+          priority: input.priority,
+          current: input.current,
+          target: input.target,
+          completed: input.completed,
+          resetPolicy: input.resetPolicy,
+          notifyEnabled: input.notifyEnabled,
+          linkedItemId: input.linkedItemId,
+          source: 'ai',
+          trigger: input.trigger,
+        },
+        nextTodos.length,
+        nowIso,
+      );
+      const insertAt =
+        typeof input.priority === 'number' && Number.isFinite(input.priority)
+          ? Math.max(0, Math.min(nextTodos.length, Math.floor(input.priority)))
+          : nextTodos.length;
+      const inserted = [...nextTodos];
+      inserted.splice(insertAt, 0, created);
+      nextTodos = normalizeTodoPriorities(inserted);
+      affectedId = created.id;
+      mutated = true;
+      break;
+    }
+
+    case 'update': {
+      const todoId = (input.todoId ?? '').trim();
+      if (!todoId) {
+        return { ok: false, error: '`todoId` is required for action "update"' };
+      }
+      const idx = nextTodos.findIndex(t => t.id === todoId);
+      if (idx === -1) {
+        return { ok: false, error: `Todo not found: ${todoId}` };
+      }
+      const existing = nextTodos[idx];
+      const nextTarget =
+        typeof input.target === 'number' && Number.isFinite(input.target)
+          ? Math.max(1, Math.min(9999, Math.floor(input.target)))
+          : existing.target;
+      const rawCurrent =
+        typeof input.current === 'number' && Number.isFinite(input.current)
+          ? Math.max(0, Math.min(nextTarget, Math.floor(input.current)))
+          : Math.min(existing.current, nextTarget);
+      const nextCompleted =
+        typeof input.completed === 'boolean' ? input.completed : rawCurrent >= nextTarget;
+      const finalCurrent = nextCompleted && rawCurrent < nextTarget ? nextTarget : rawCurrent;
+      const updated = createTodoItem(
+        {
+          ...existing,
+          ...(input.title !== undefined && input.title.trim() ? { title: input.title } : {}),
+          ...(input.notes !== undefined ? { notes: input.notes } : {}),
+          ...(input.category !== undefined ? { category: input.category } : {}),
+          target: nextTarget,
+          current: finalCurrent,
+          completed: nextCompleted,
+          ...(input.resetPolicy !== undefined ? { resetPolicy: input.resetPolicy } : {}),
+          ...(input.notifyEnabled !== undefined ? { notifyEnabled: input.notifyEnabled } : {}),
+          ...(input.linkedItemId !== undefined ? { linkedItemId: input.linkedItemId } : {}),
+          ...(input.trigger !== undefined ? { trigger: sanitizeTodoTrigger(input.trigger) } : {}),
+          createdAt: existing.createdAt,
+          updatedAt: nowIso,
+        },
+        idx,
+        nowIso,
+      );
+      const copy = [...nextTodos];
+      copy[idx] = updated;
+      if (typeof input.priority === 'number' && Number.isFinite(input.priority)) {
+        nextTodos = moveTodoToIndex(copy, updated.id, input.priority);
+      } else {
+        nextTodos = normalizeTodoPriorities(copy);
+      }
+      affectedId = updated.id;
+      mutated = true;
+      break;
+    }
+
+    case 'increment': {
+      const todoId = (input.todoId ?? '').trim();
+      if (!todoId) {
+        return { ok: false, error: '`todoId` is required for action "increment"' };
+      }
+      const idx = nextTodos.findIndex(t => t.id === todoId);
+      if (idx === -1) {
+        return { ok: false, error: `Todo not found: ${todoId}` };
+      }
+      const delta = typeof input.delta === 'number' && Number.isFinite(input.delta) ? input.delta : 1;
+      const copy = [...nextTodos];
+      copy[idx] = stepTodoProgress(copy[idx], delta, nowIso);
+      nextTodos = normalizeTodoPriorities(copy);
+      affectedId = todoId;
+      mutated = true;
+      break;
+    }
+
+    case 'complete': {
+      const todoId = (input.todoId ?? '').trim();
+      if (!todoId) {
+        return { ok: false, error: '`todoId` is required for action "complete"' };
+      }
+      const idx = nextTodos.findIndex(t => t.id === todoId);
+      if (idx === -1) {
+        return { ok: false, error: `Todo not found: ${todoId}` };
+      }
+      const completed = typeof input.completed === 'boolean' ? input.completed : true;
+      const copy = [...nextTodos];
+      copy[idx] = toggleTodoComplete(copy[idx], completed, nowIso);
+      nextTodos = normalizeTodoPriorities(copy);
+      affectedId = todoId;
+      mutated = true;
+      break;
+    }
+
+    case 'remove': {
+      const todoId = (input.todoId ?? '').trim();
+      if (!todoId) {
+        return { ok: false, error: '`todoId` is required for action "remove"' };
+      }
+      const existing = nextTodos.find(t => t.id === todoId);
+      if (!existing) {
+        return { ok: false, error: `Todo not found: ${todoId}` };
+      }
+      removedSnapshot = {
+        todo: existing,
+        evaluation: evaluateTodoAvailability(existing, ctx.world, nowMs, en),
+      };
+      nextTodos = normalizeTodoPriorities(nextTodos.filter(t => t.id !== todoId));
+      mutated = true;
+      break;
+    }
+
+    case 'reorder': {
+      const todoId = (input.todoId ?? '').trim();
+      if (!todoId) {
+        return { ok: false, error: '`todoId` is required for action "reorder"' };
+      }
+      if (typeof input.targetIndex !== 'number' || !Number.isFinite(input.targetIndex)) {
+        return { ok: false, error: '`targetIndex` must be a finite integer for action "reorder"' };
+      }
+      if (!nextTodos.some(t => t.id === todoId)) {
+        return { ok: false, error: `Todo not found: ${todoId}` };
+      }
+      nextTodos = moveTodoToIndex(nextTodos, todoId, input.targetIndex);
+      affectedId = todoId;
+      mutated = true;
+      break;
+    }
+  }
+
+  const summary = evaluateAll(nextTodos);
+  const affectedTodo =
+    removedSnapshot ?? (affectedId ? summary.items.find(item => item.todo.id === affectedId) : undefined);
+
+  return {
+    ok: true,
+    nextTodos,
+    mutated,
+    data: {
+      action: input.action,
+      saved: false,
+      totalCount: summary.items.length,
+      readyNowCount: summary.readyNowCount,
+      triggeredNowCount: summary.triggeredNowCount,
+      waitingCount: summary.waitingCount,
+      completedCount: summary.completedCount,
+      ...(affectedTodo ? { affectedTodo } : {}),
+      items: summary.items,
+    },
+  };
+}
+
+const VALID_MARKET_ORDER_KINDS: ReadonlySet<MarketOrderOperationKind> = new Set([
+  'create',
+  'update',
+  'delete',
+  'close',
+  'set_all_visibility',
+]);
+
+export async function queryMarketBook(
+  ctx: AssistantContext,
+  input: QueryMarketBookInput,
+  market?: AssistantMarketProvider,
+): Promise<QueryMarketBookResult> {
+  const lang = input.lang ?? ctx.defaultLang ?? 'zh';
+  const lookup =
+    (input.slug ?? '').trim() ||
+    (input.itemId ?? '').trim() ||
+    (input.query ?? '').trim();
+
+  if (!market) {
+    return {
+      available: false,
+      found: false,
+      platform: 'pc',
+      authenticated: false,
+      error:
+        lang === 'en'
+          ? 'Live Warframe.market quotes are only available in the desktop app.'
+          : 'Warframe.market 实时报价仅在桌面客户端中可用。',
+    };
+  }
+
+  let session: WfmSessionInfo;
+  try {
+    session = await market.getSession();
+  } catch (err) {
+    return {
+      available: false,
+      found: false,
+      platform: 'pc',
+      authenticated: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  let wfmItems: WfmItemRecord[];
+  try {
+    wfmItems = await market.getItems(session);
+  } catch (err) {
+    return {
+      available: true,
+      found: false,
+      platform: session.platform || 'pc',
+      authenticated: session.connected,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const resolved = resolveWfmItem(lookup, wfmItems, ctx.catalog, ctx.tradableSlugs);
+  if (!resolved) {
+    return {
+      available: true,
+      found: false,
+      platform: session.platform || 'pc',
+      authenticated: session.connected,
+      error:
+        lang === 'en'
+          ? `Could not find "${lookup}" in the Warframe.market item catalog.`
+          : `在 Warframe.market 目录中未找到「${lookup}」，请尝试英文名、slug 或补充「套装 / Set」。`,
+    };
+  }
+
+  const { wfmItem, catalogItem, nameZh, nameEn } = resolved;
+  const targetRank =
+    input.rank !== undefined
+      ? input.rank
+      : wfmItem.maxRank != null
+        ? 0
+        : undefined;
+  const targetSubtype =
+    input.subtype !== undefined
+      ? input.subtype
+      : wfmItem.subtypes?.length
+        ? wfmItem.subtypes[0]
+        : undefined;
+
+  if (
+    targetRank !== undefined &&
+    wfmItem.maxRank != null &&
+    (!Number.isInteger(targetRank) || targetRank < 0 || targetRank > wfmItem.maxRank)
+  ) {
+    return {
+      available: true,
+      found: true,
+      platform: session.platform || 'pc',
+      authenticated: session.connected,
+      error:
+        lang === 'en'
+          ? `Rank for ${nameEn} must be an integer between 0 and ${wfmItem.maxRank}.`
+          : `${nameZh} 的等级须为 0–${wfmItem.maxRank} 的整数。`,
+    };
+  }
+  if (
+    targetSubtype !== undefined &&
+    wfmItem.subtypes?.length &&
+    !wfmItem.subtypes.includes(targetSubtype)
+  ) {
+    return {
+      available: true,
+      found: true,
+      platform: session.platform || 'pc',
+      authenticated: session.connected,
+      error:
+        lang === 'en'
+          ? `Invalid subtype "${targetSubtype}" for ${nameEn}. Valid options: ${wfmItem.subtypes.join(', ')}.`
+          : `${nameZh} 的类型「${targetSubtype}」无效，可选值：${wfmItem.subtypes.join(', ')}。`,
+    };
+  }
+
+  let rows: WfmOrderRecord[];
+  try {
+    rows = await market.getBook(session, wfmItem.slug);
+  } catch (err) {
+    return {
+      available: true,
+      found: true,
+      platform: session.platform || 'pc',
+      authenticated: session.connected,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const target = {
+    ...(targetRank !== undefined ? { rank: targetRank } : {}),
+    ...(targetSubtype ? { subtype: targetSubtype } : {}),
+  };
+  const book = summarizeMarketBook(rows, target, session.connected ? session.accountId : null);
+  const owned = ctx.inventory
+    ? orderOwned(
+        wfmItem,
+        catalogItem as Record<string, unknown> | undefined,
+        ctx.inventory as Record<string, unknown>,
+        ctx.masterySources as Record<string, unknown> | null,
+        target,
+      )
+    : null;
+
+  return {
+    available: true,
+    found: true,
+    platform: session.platform || 'pc',
+    authenticated: session.connected,
+    item: {
+      wfmItemId: wfmItem.id,
+      slug: wfmItem.slug,
+      lotusItemId: wfmItem.gameRef ?? catalogItem?.id ?? null,
+      nameZh,
+      nameEn,
+      maxRank: wfmItem.maxRank ?? null,
+      subtypes: wfmItem.subtypes ?? [],
+      bulkTradable: Boolean(wfmItem.bulkTradable),
+      owned,
+    },
+    ...(targetRank !== undefined || targetSubtype ? { filter: target } : {}),
+    book,
+  };
+}
+
+export async function getMyMarketOrders(
+  ctx: AssistantContext,
+  input: GetMyMarketOrdersInput,
+  market?: AssistantMarketProvider,
+): Promise<GetMyMarketOrdersResult> {
+  const lang = input.lang ?? ctx.defaultLang ?? 'zh';
+  const fallbackSession: WfmSessionInfo = { connected: false, platform: 'pc' };
+
+  if (!market) {
+    return {
+      available: false,
+      authenticated: false,
+      verified: false,
+      needsLogin: false,
+      session: fallbackSession,
+      undercutsChecked: 0,
+      undercutsCapped: false,
+      error:
+        lang === 'en'
+          ? 'Warframe.market order management is only available in the desktop app.'
+          : 'Warframe.market 订单查询与管理仅在桌面客户端中可用。',
+    };
+  }
+
+  let session: WfmSessionInfo;
+  try {
+    session = await market.getSession();
+  } catch (err) {
+    return {
+      available: false,
+      authenticated: false,
+      verified: false,
+      needsLogin: false,
+      session: fallbackSession,
+      undercutsChecked: 0,
+      undercutsCapped: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  if (!session.connected) {
+    return {
+      available: true,
+      authenticated: false,
+      verified: false,
+      needsLogin: true,
+      session,
+      undercutsChecked: 0,
+      undercutsCapped: false,
+      error:
+        lang === 'en'
+          ? 'Not signed in to Warframe.market yet. Please sign in on the Market page first.'
+          : '尚未登录 Warframe.market 账号，请先在软件的「市场」页面登录后再查看或管理订单。',
+    };
+  }
+
+  if (session.verified !== true) {
+    return {
+      available: true,
+      authenticated: true,
+      verified: false,
+      needsLogin: false,
+      session,
+      undercutsChecked: 0,
+      undercutsCapped: false,
+      error:
+        lang === 'en'
+          ? 'Your Warframe.market account is not verified yet. Verify your in-game account on warframe.market first.'
+          : '当前 Warframe.market 账号尚未完成游戏内验证，请先前往 warframe.market 完成验证。',
+    };
+  }
+
+  let wfmItems: WfmItemRecord[];
+  let myOrders: WfmOrderRecord[];
+  try {
+    [wfmItems, myOrders] = await Promise.all([
+      market.getItems(session),
+      market.getMyOrders(session),
+    ]);
+  } catch (err) {
+    return {
+      available: true,
+      authenticated: true,
+      verified: true,
+      session,
+      undercutsChecked: 0,
+      undercutsCapped: false,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  const orderType = input.orderType ?? 'all';
+  const filtered =
+    orderType === 'all' ? myOrders : myOrders.filter(o => o.type === orderType);
+
+  const lowestByOrderKey: Record<string, number | null> = {};
+  let undercutsChecked = 0;
+  let undercutsCapped = false;
+
+  if (input.checkUndercuts === true) {
+    const byWfmId = new Map(wfmItems.map(item => [item.id, item]));
+    const checkLimit = clampInt(
+      input.maxUndercutChecks,
+      MAX_UNDERCUT_CHECKS,
+      1,
+      MAX_UNDERCUT_CHECKS,
+    );
+    const sellOrders = filtered.filter(o => o.type === 'sell' && o.visible !== false);
+    if (sellOrders.length > checkLimit) undercutsCapped = true;
+
+    const toCheck = sellOrders.slice(0, checkLimit);
+    const bookCache = new Map<string, WfmOrderRecord[]>();
+
+    for (const order of toCheck) {
+      const wfmItem = byWfmId.get(order.itemId);
+      if (!wfmItem?.slug) continue;
+      let book = bookCache.get(wfmItem.slug);
+      if (!book) {
+        try {
+          book = await market.getBook(session, wfmItem.slug);
+          bookCache.set(wfmItem.slug, book);
+        } catch {
+          continue;
+        }
+      }
+      const summary = summarizeMarketBook(book, order, session.accountId);
+      lowestByOrderKey[orderQuoteKey(order)] = summary.lowestIngameSell;
+      undercutsChecked += 1;
+    }
+  }
+
+  const analysis = analyzeMyOrders(
+    filtered,
+    wfmItems,
+    ctx.catalog,
+    lowestByOrderKey,
+    lang,
+    ctx.tradableSlugs,
+  );
+
+  return {
+    available: true,
+    authenticated: true,
+    verified: true,
+    session,
+    undercutsChecked,
+    undercutsCapped,
+    analysis,
+  };
+}
+
+export async function proposeMarketOrders(
+  ctx: AssistantContext,
+  input: ManageMarketOrdersInput,
+  market?: AssistantMarketProvider,
+): Promise<ManageMarketOrdersResult> {
+  const lang = input.lang ?? ctx.defaultLang ?? 'zh';
+  const fallbackSession: WfmSessionInfo = { connected: false, platform: 'pc' };
+
+  if (!market) {
+    return {
+      available: false,
+      authenticated: false,
+      verified: false,
+      needsLogin: false,
+      requiresConfirmation: true,
+      executed: false,
+      session: fallbackSession,
+      error:
+        lang === 'en'
+          ? 'Warframe.market order management is only available in the desktop app.'
+          : 'Warframe.market 挂单管理仅在桌面客户端中可用。',
+    };
+  }
+
+  let session: WfmSessionInfo;
+  try {
+    session = await market.getSession();
+  } catch (err) {
+    return {
+      available: false,
+      authenticated: false,
+      verified: false,
+      needsLogin: false,
+      requiresConfirmation: true,
+      executed: false,
+      session: fallbackSession,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  if (!session.connected) {
+    return {
+      available: true,
+      authenticated: false,
+      verified: false,
+      needsLogin: true,
+      requiresConfirmation: true,
+      executed: false,
+      session,
+      error:
+        lang === 'en'
+          ? 'Please sign in to Warframe.market before creating or editing orders.'
+          : '请先登录 Warframe.market 账号后再生成或提交挂单方案。',
+    };
+  }
+
+  if (session.verified !== true) {
+    return {
+      available: true,
+      authenticated: true,
+      verified: false,
+      needsLogin: false,
+      requiresConfirmation: true,
+      executed: false,
+      session,
+      error:
+        lang === 'en'
+          ? 'Your Warframe.market account must be verified in-game before modifying orders.'
+          : '当前 Warframe.market 账号尚未完成游戏内验证，暂无法挂单或改价。',
+    };
+  }
+
+  let wfmItems: WfmItemRecord[];
+  let myOrders: WfmOrderRecord[];
+  try {
+    [wfmItems, myOrders] = await Promise.all([
+      market.getItems(session),
+      market.getMyOrders(session),
+    ]);
+  } catch (err) {
+    return {
+      available: true,
+      authenticated: true,
+      verified: true,
+      requiresConfirmation: true,
+      executed: false,
+      session,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  // Fetch live lowest sell prices for up to MAX_UNDERCUT_CHECKS unique slugs referenced by create/update ops
+  // so price anomaly warnings are always grounded in real live in-game prices.
+  const byWfmId = new Map(wfmItems.map(item => [item.id, item]));
+  const myOrderById = new Map(myOrders.map(order => [order.id, order]));
+  const lowestSellByQuoteKey: Record<string, number | null> = {};
+  const lowestSellBySlug: Record<string, number | null> = {};
+  const bookCache = new Map<string, WfmOrderRecord[]>();
+
+  const loadBook = async (slug: string): Promise<WfmOrderRecord[] | null> => {
+    if (bookCache.has(slug)) return bookCache.get(slug)!;
+    if (bookCache.size >= MAX_UNDERCUT_CHECKS) return null;
+    try {
+      const book = await market.getBook(session, slug);
+      bookCache.set(slug, book);
+      return book;
+    } catch {
+      return null;
+    }
+  };
+
+  for (const op of input.operations.slice(0, MAX_MARKET_PLAN_OPS)) {
+    if (op.kind === 'create') {
+      const lookup =
+        (op.wfmItemId ?? '').trim() ||
+        (op.slug ?? '').trim() ||
+        (op.lotusItemId ?? '').trim() ||
+        (op.query ?? '').trim();
+      if (!lookup) continue;
+      const resolved = resolveWfmItem(lookup, wfmItems, ctx.catalog, ctx.tradableSlugs);
+      if (!resolved) continue;
+      const book = await loadBook(resolved.wfmItem.slug);
+      if (!book) continue;
+      const target = {
+        ...(op.rank !== undefined
+          ? { rank: op.rank }
+          : resolved.wfmItem.maxRank != null
+            ? { rank: 0 }
+            : {}),
+        ...(op.subtype
+          ? { subtype: op.subtype }
+          : resolved.wfmItem.subtypes?.length
+            ? { subtype: resolved.wfmItem.subtypes[0] }
+            : {}),
+      };
+      const summary = summarizeMarketBook(book, target, session.accountId);
+      const key = orderQuoteKey({ itemId: resolved.wfmItem.id, ...target });
+      lowestSellByQuoteKey[key] = summary.lowestIngameSell;
+      lowestSellBySlug[resolved.wfmItem.slug] = summary.lowestIngameSell;
+    } else if (op.kind === 'update' && op.orderId) {
+      const existing = myOrderById.get(op.orderId.trim());
+      if (!existing) continue;
+      const wfmItem = byWfmId.get(existing.itemId);
+      if (!wfmItem?.slug) continue;
+      const book = await loadBook(wfmItem.slug);
+      if (!book) continue;
+      const summary = summarizeMarketBook(book, existing, session.accountId);
+      lowestSellByQuoteKey[orderQuoteKey(existing)] = summary.lowestIngameSell;
+      lowestSellBySlug[wfmItem.slug] = summary.lowestIngameSell;
+    }
+  }
+
+  const plan = buildMarketOrderActionPlan({
+    session,
+    operations: input.operations,
+    wfmItems,
+    myOrders,
+    catalog: ctx.catalog,
+    tradableSlugs: ctx.tradableSlugs,
+    inventory: (ctx.inventory as Record<string, unknown> | null) ?? null,
+    masterySources: (ctx.masterySources as Record<string, unknown> | null) ?? null,
+    lowestSellByQuoteKey,
+    lowestSellBySlug,
+  });
+
+  return {
+    available: true,
+    authenticated: true,
+    verified: true,
+    requiresConfirmation: true,
+    executed: false,
+    session,
+    plan,
+  };
+}
+
+const VALID_QUERY_DATASETS = new Set<QueryDataDataset>([
+  'schema',
+  'catalog',
+  'inventory',
+  'world',
+  'resurgence',
+  'baro',
+  'relics',
+  'prices',
+  'rivens',
+  'shards',
+  'mods',
+  'ledger',
+  'todos',
+]);
+
+const VALID_PLANNER_DOMAINS = new Set<PlannerDomain>([
+  'farming',
+  'mastery',
+  'relics',
+  'aya_exchange',
+  'baro_value',
+  'inventory_value',
+  'mining',
+  'mods_endo',
+]);
+
 export const ASSISTANT_TOOL_DEFINITIONS: readonly AssistantToolDefinition[] = [
   {
-    name: 'search_items',
+    name: 'query_data',
     description:
-      'Search Warframe catalog items across English names, Chinese names, pinyin, or item IDs. Pass multiple candidate spellings/translations in `queries` to deduplicate and rank top matches with ownership, favorite status, and resolved Wiki link.',
+      'Read-only structured query across ALL TennoLedger datasets: schema, catalog (pass itemId or detail:true for deep stats/abilities/recipe/drops/relics/price/wiki), inventory (balances incl. Aya/Void Traces/Stela, MR, stock), world (live daily snapshot), resurgence (Varzia rotation & Aya offers), baro (Void Trader manifest), relics, prices, rivens (disposition & good-roll grades), shards (Archon Shards & fusion capacities), mods, ledger (trade P&L & history), and todos.',
     inputSchema: {
       type: 'object',
       properties: {
+        dataset: {
+          type: 'string',
+          enum: [
+            'schema',
+            'catalog',
+            'inventory',
+            'world',
+            'resurgence',
+            'baro',
+            'relics',
+            'prices',
+            'rivens',
+            'shards',
+            'mods',
+            'ledger',
+            'todos',
+          ],
+          description: 'Target dataset to query.',
+        },
+        itemId: {
+          type: 'string',
+          description: 'Exact catalog/relic/riven/todo ID (on catalog returns full deep inspection).',
+        },
         queries: {
           type: 'array',
           items: { type: 'string' },
-          minItems: 1,
-          description:
-            'Candidate search strings (e.g. ["Gauss Prime", "高斯 Prime"] or pinyin).',
+          description: 'Multi-candidate EN/ZH/pinyin search terms.',
         },
-        categories: {
-          type: 'array',
-          items: { type: 'string' },
-          description:
-            'Optional category filter (e.g. ["warframe", "primary", "mod", "resource"]).',
+        where: {
+          type: 'object',
+          properties: {
+            category: { type: 'string' },
+            ownedOnly: { type: 'boolean' },
+            favoriteOnly: { type: 'boolean' },
+            unmasteredOnly: { type: 'boolean' },
+            vaulted: { type: 'string', enum: ['all', 'yes', 'no'] },
+            era: { type: 'string' },
+            veiled: { type: 'boolean' },
+            tradeableOnly: { type: 'boolean' },
+            minPrice: { type: 'number', minimum: 0 },
+            maxPrice: { type: 'number', minimum: 0 },
+            status: { type: 'string' },
+          },
+          additionalProperties: false,
         },
-        limit: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 20,
-          description: 'Maximum results to return (default 8, max 20).',
-        },
-        includeComponents: {
+        sortBy: { type: 'string' },
+        sortDir: { type: 'string', enum: ['asc', 'desc'] },
+        limit: { type: 'integer', minimum: 1, maximum: 30 },
+        detail: {
           type: 'boolean',
-          description:
-            'Set true to rank component/blueprint parts equally alongside finished items.',
+          description: 'When true on catalog/relics with a single query, returns deep item inspection or target relic lookup.',
         },
+        lang: { type: 'string', enum: ['auto', 'zh', 'en'] },
+        now: { type: 'number' },
       },
-      required: ['queries'],
+      required: ['dataset'],
       additionalProperties: false,
     },
   },
   {
-    name: 'plan_farming',
+    name: 'run_planner',
     description:
-      'Plan crafting requirements and overlapping farming routes for one or more Warframe item goals (or current favorites if empty). Accounts for owned inventory stock and pending foundry crafts.',
+      'Run TennoLedger’s deterministic math & optimization engines: farming (missing crafting materials & overlapping farm routes), mastery (MR progress & fastest XP targets), relics (relic reverse-lookup or cracking advisor), aya_exchange (exact Aya → Prime Resurgence Relic 4-man Radshare E[max] vs Intact vs Direct Sell profit optimizer), baro_value (Ducat-to-Plat ranking), inventory_value (complete Prime sets & liquid Plat audit), mining (open-world ore/gem routes & missing blueprints), mods_endo (Mod upgrade Endo/Credit budget & duplicate Mod dissolve Endo calculator).',
     inputSchema: {
       type: 'object',
       properties: {
-        itemIds: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Catalog item IDs to craft or farm (quantity 1 each).',
+        domain: {
+          type: 'string',
+          enum: [
+            'farming',
+            'mastery',
+            'relics',
+            'aya_exchange',
+            'baro_value',
+            'inventory_value',
+            'mining',
+            'mods_endo',
+          ],
+          description: 'Deterministic planner engine to run.',
         },
+        itemIds: { type: 'array', items: { type: 'string' } },
         goals: {
           type: 'array',
           items: {
@@ -1726,102 +4612,188 @@ export const ASSISTANT_TOOL_DEFINITIONS: readonly AssistantToolDefinition[] = [
             properties: {
               itemId: { type: 'string' },
               quantity: { type: 'integer', minimum: 1 },
+              targetRank: { type: 'integer', minimum: 0, maximum: 20 },
             },
             required: ['itemId'],
             additionalProperties: false,
           },
-          description: 'Explicit goals with itemId and optional target quantity.',
         },
-        useFavoritesIfEmpty: {
-          type: 'boolean',
-          description:
-            'When no itemIds/goals are provided, fall back to the user favorites list (defaults to true).',
-        },
-        lang: {
-          type: 'string',
-          enum: ['zh', 'en'],
-          description: 'Preferred language for display labels.',
-        },
-        maxMaterials: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 30,
-          description: 'Cap on returned missing materials (default 15, max 30).',
-        },
-        maxRoutes: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 15,
-          description: 'Cap on recommended farming routes (default 8, max 15).',
-        },
+        useFavoritesIfEmpty: { type: 'boolean' },
+        mode: { type: 'string' },
+        era: { type: 'string', enum: ['Lith', 'Meso', 'Neo', 'Axi', 'Requiem'] },
+        vaulted: { type: 'string', enum: ['all', 'yes', 'no'] },
+        ownedOnly: { type: 'boolean' },
+        targetItemId: { type: 'string' },
+        targetQuery: { type: 'string' },
+        sortBy: { type: 'string' },
+        keepDuplicates: { type: 'integer', minimum: 1, maximum: 100 },
+        protectFavorites: { type: 'boolean' },
+        includeForma: { type: 'boolean' },
+        category: { type: 'string' },
+        minPrice: { type: 'number', minimum: 0 },
+        limit: { type: 'integer', minimum: 1, maximum: 30 },
+        lang: { type: 'string', enum: ['zh', 'en'] },
+        now: { type: 'number' },
       },
+      required: ['domain'],
       additionalProperties: false,
     },
   },
   {
-    name: 'get_daily_snapshot',
+    name: 'market_read',
     description:
-      'Get a concise snapshot of current Warframe world state and daily priorities: open-world & Duviri cycles, Arbitration schedule, top Void Fissures, high-value reward missions, active bounties, Baro Ki’Teer, weekly Circuit progress, remaining daily syndicate standing, and prioritized action highlights.',
+      'Live read-only Warframe.market API query. Use kind="book" to fetch live in-game lowest sell, highest buy, spread, and suggested competitive sell price for an item (always call before pricing or listing). Use kind="my_orders" (optionally checkUndercuts:true) to inspect the player’s live WM account orders and undercut status.',
     inputSchema: {
       type: 'object',
       properties: {
-        lang: {
-          type: 'string',
-          enum: ['zh', 'en'],
-          description: 'Language for localized labels and suggested priorities.',
-        },
-        now: {
-          type: 'number',
-          description: 'Optional Unix epoch milliseconds timestamp override.',
-        },
-        maxFissures: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 20,
-          description: 'Max active fissures to include (default 8, max 20).',
-        },
-        maxBounties: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 12,
-          description: 'Max active bounty syndicates to include (default 6, max 12).',
-        },
-        maxArbitrations: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 15,
-          description: 'Max upcoming arbitration slots to include (default 5, max 15).',
-        },
+        kind: { type: 'string', enum: ['book', 'my_orders'] },
+        query: { type: 'string' },
+        slug: { type: 'string' },
+        itemId: { type: 'string' },
+        rank: { type: 'integer', minimum: 0, maximum: 100 },
+        subtype: { type: 'string' },
+        orderType: { type: 'string', enum: ['all', 'sell', 'buy'] },
+        checkUndercuts: { type: 'boolean' },
+        maxUndercutChecks: { type: 'integer', minimum: 1, maximum: MAX_UNDERCUT_CHECKS },
+        lang: { type: 'string', enum: ['zh', 'en'] },
       },
+      required: ['kind'],
       additionalProperties: false,
     },
   },
   {
-    name: 'resolve_and_open_wiki',
+    name: 'propose_market_orders',
     description:
-      'Resolve verified Warframe Wiki links (Huiji Wiki for Chinese, Official Warframe Wiki for English) for an item ID or search query, optionally opening the primary validated link in the user browser.',
+      'Build a safe, human-in-the-loop Warframe.market order action plan (create, update, delete, close, or set_all_visibility; up to 10 ops). NEVER mutates live orders directly—emits an interactive confirmation card for the user to review and click Confirm.',
     inputSchema: {
       type: 'object',
       properties: {
-        itemId: {
+        operations: {
+          type: 'array',
+          minItems: 1,
+          maxItems: MAX_MARKET_PLAN_OPS,
+          items: {
+            type: 'object',
+            properties: {
+              kind: {
+                type: 'string',
+                enum: ['create', 'update', 'delete', 'close', 'set_all_visibility'],
+              },
+              orderId: { type: 'string' },
+              wfmItemId: { type: 'string' },
+              slug: { type: 'string' },
+              lotusItemId: { type: 'string' },
+              query: { type: 'string' },
+              orderType: { type: 'string', enum: ['sell', 'buy'] },
+              platinum: { type: 'integer', minimum: 1, maximum: 800000 },
+              quantity: { type: 'integer', minimum: 1, maximum: 9998 },
+              visible: { type: 'boolean' },
+              rank: { type: 'integer', minimum: 0, maximum: 100 },
+              subtype: { type: 'string' },
+              charges: { type: 'integer', minimum: 0, maximum: 100 },
+              amberStars: { type: 'integer', minimum: 0, maximum: 100 },
+              cyanStars: { type: 'integer', minimum: 0, maximum: 100 },
+              perTrade: { type: 'integer', minimum: 1, maximum: 6 },
+              reason: { type: 'string' },
+            },
+            required: ['kind'],
+          },
+        },
+        lang: { type: 'string', enum: ['zh', 'en'] },
+      },
+      required: ['operations'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'app_action',
+    description:
+      'Safe local TennoLedger app control: kind="favorite" (list/add/remove tracked favorites), kind="todo" (list/add/update/increment/complete/remove/reorder tactical TodoList tasks with live world triggers like cycle/bounty_reward/arbitration/fissure/reward_mission), or kind="navigate" (switch TennoLedger page/sub-view or open a Warframe.market trade modal).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['favorite', 'todo', 'navigate'] },
+        action: { type: 'string' },
+        itemIds: { type: 'array', items: { type: 'string' } },
+        queries: { type: 'array', items: { type: 'string' } },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+        todoId: { type: 'string' },
+        title: { type: 'string' },
+        notes: { type: 'string' },
+        category: { type: 'string', enum: [...TODO_CATEGORIES] },
+        priority: { type: 'integer', minimum: 0, maximum: 200 },
+        target: { type: 'integer', minimum: 1, maximum: 9999 },
+        current: { type: 'integer', minimum: 0, maximum: 9999 },
+        delta: { type: 'integer' },
+        completed: { type: 'boolean' },
+        resetPolicy: { type: 'string', enum: [...TODO_RESET_POLICIES] },
+        notifyEnabled: { type: 'boolean' },
+        linkedItemId: { type: 'string' },
+        trigger: {
+          type: 'object',
+          properties: {
+            kind: {
+              type: 'string',
+              enum: ['always', 'cycle', 'bounty_reward', 'arbitration', 'fissure', 'reward_mission'],
+            },
+            cycleId: { type: 'string', enum: [...TODO_CYCLE_IDS] },
+            targetState: { type: 'string' },
+            query: { type: 'string' },
+            itemId: { type: 'string' },
+            syndicateTag: { type: 'string' },
+            tiers: { type: 'array', items: { type: 'string' } },
+            nodeQuery: { type: 'string' },
+            tier: { type: 'string' },
+            steelPath: { type: 'boolean' },
+            missionType: { type: 'string' },
+            rewardCategory: {
+              type: 'string',
+              enum: ['catalyst', 'reactor', 'exilus', 'weapon', 'any'],
+            },
+          },
+          required: ['kind'],
+        },
+        targetIndex: { type: 'integer', minimum: 0, maximum: 200 },
+        page: {
           type: 'string',
-          description: 'Exact catalog item ID if known.',
+          enum: [
+            'foundry',
+            'mastery',
+            'inventory',
+            'relic',
+            'resources',
+            'planner',
+            'rivens',
+            'market',
+            'analytics',
+            'arbitrations',
+            'bounties',
+            'overview',
+            'world',
+            'help',
+          ],
         },
-        query: {
-          type: 'string',
-          description: 'Item name or topic query in Chinese or English.',
-        },
-        lang: {
-          type: 'string',
-          enum: ['auto', 'zh', 'en'],
-          description:
-            'Wiki language preference: "auto" detects Chinese vs English from query (default), or force "zh"/"en".',
-        },
-        openBrowser: {
-          type: 'boolean',
-          description:
-            'If true, open the resolved primary Wiki URL in the browser (only when validated against whitelisted hosts).',
-        },
+        view: { type: 'string' },
+        openMarketItemId: { type: 'string' },
+        openMarketQuery: { type: 'string' },
+        lang: { type: 'string', enum: ['zh', 'en'] },
+        now: { type: 'number' },
+      },
+      required: ['kind'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'resolve_wiki',
+    description:
+      'Resolve verified Warframe Wiki links (Huiji Wiki for Chinese, Official Warframe Wiki for English) for an item ID or search query. Only set openBrowser:true when the user explicitly asks to open the page in their browser.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        itemId: { type: 'string' },
+        query: { type: 'string' },
+        lang: { type: 'string', enum: ['auto', 'zh', 'en'] },
+        openBrowser: { type: 'boolean' },
       },
       additionalProperties: false,
     },
@@ -1856,159 +4828,570 @@ export async function executeAssistantTool(
   }
 
   switch (name) {
-    case 'search_items': {
-      if (!isStringArray(rawArgs.queries)) {
+    case 'query_data': {
+      if (
+        typeof rawArgs.dataset !== 'string' ||
+        !VALID_QUERY_DATASETS.has(rawArgs.dataset as QueryDataDataset)
+      ) {
         return {
           ok: false,
           tool: name,
-          error: '`queries` must be a non-empty array of strings',
+          error:
+            '`dataset` must be one of schema, catalog, inventory, world, resurgence, baro, relics, prices, rivens, shards, mods, ledger, todos',
         };
       }
-      const normalized = normalizeQueryList(rawArgs.queries);
-      if (normalized.length === 0) {
-        return {
-          ok: false,
-          tool: name,
-          error: '`queries` must contain at least one non-empty string',
-        };
+      if (rawArgs.itemId !== undefined && typeof rawArgs.itemId !== 'string') {
+        return { ok: false, tool: name, error: '`itemId` must be a string' };
       }
-      if (rawArgs.categories !== undefined && !isStringArray(rawArgs.categories)) {
-        return {
-          ok: false,
-          tool: name,
-          error: '`categories` must be an array of strings',
-        };
+      if (rawArgs.queries !== undefined && !isStringArray(rawArgs.queries)) {
+        return { ok: false, tool: name, error: '`queries` must be an array of strings' };
+      }
+      if (rawArgs.where !== undefined && !isPlainObject(rawArgs.where)) {
+        return { ok: false, tool: name, error: '`where` must be an object' };
+      }
+      if (rawArgs.sortBy !== undefined && typeof rawArgs.sortBy !== 'string') {
+        return { ok: false, tool: name, error: '`sortBy` must be a string' };
+      }
+      if (rawArgs.sortDir !== undefined && rawArgs.sortDir !== 'asc' && rawArgs.sortDir !== 'desc') {
+        return { ok: false, tool: name, error: '`sortDir` must be "asc" or "desc"' };
       }
       if (rawArgs.limit !== undefined && (typeof rawArgs.limit !== 'number' || !Number.isFinite(rawArgs.limit))) {
-        return {
-          ok: false,
-          tool: name,
-          error: '`limit` must be a finite number',
-        };
+        return { ok: false, tool: name, error: '`limit` must be a finite number' };
       }
-      if (rawArgs.includeComponents !== undefined && typeof rawArgs.includeComponents !== 'boolean') {
-        return {
-          ok: false,
-          tool: name,
-          error: '`includeComponents` must be a boolean',
-        };
+      if (rawArgs.detail !== undefined && typeof rawArgs.detail !== 'boolean') {
+        return { ok: false, tool: name, error: '`detail` must be a boolean' };
       }
-      const data = searchItems(ctx, {
-        queries: normalized,
-        categories: rawArgs.categories,
+      if (
+        rawArgs.lang !== undefined &&
+        rawArgs.lang !== 'auto' &&
+        rawArgs.lang !== 'zh' &&
+        rawArgs.lang !== 'en'
+      ) {
+        return { ok: false, tool: name, error: '`lang` must be "auto", "zh", or "en"' };
+      }
+      if (rawArgs.now !== undefined && (typeof rawArgs.now !== 'number' || !Number.isFinite(rawArgs.now))) {
+        return { ok: false, tool: name, error: '`now` must be a finite timestamp in milliseconds' };
+      }
+
+      const rawWhere = isPlainObject(rawArgs.where) ? rawArgs.where : undefined;
+      const where: QueryDataWhere | undefined = rawWhere
+        ? {
+            ...(typeof rawWhere.category === 'string' ? { category: rawWhere.category } : {}),
+            ...(typeof rawWhere.ownedOnly === 'boolean' ? { ownedOnly: rawWhere.ownedOnly } : {}),
+            ...(typeof rawWhere.favoriteOnly === 'boolean' ? { favoriteOnly: rawWhere.favoriteOnly } : {}),
+            ...(typeof rawWhere.unmasteredOnly === 'boolean' ? { unmasteredOnly: rawWhere.unmasteredOnly } : {}),
+            ...(rawWhere.vaulted === 'all' || rawWhere.vaulted === 'yes' || rawWhere.vaulted === 'no'
+              ? { vaulted: rawWhere.vaulted }
+              : {}),
+            ...(typeof rawWhere.era === 'string' ? { era: rawWhere.era } : {}),
+            ...(typeof rawWhere.veiled === 'boolean' ? { veiled: rawWhere.veiled } : {}),
+            ...(typeof rawWhere.tradeableOnly === 'boolean' ? { tradeableOnly: rawWhere.tradeableOnly } : {}),
+            ...(typeof rawWhere.minPrice === 'number' && Number.isFinite(rawWhere.minPrice) && rawWhere.minPrice >= 0
+              ? { minPrice: rawWhere.minPrice }
+              : {}),
+            ...(typeof rawWhere.maxPrice === 'number' && Number.isFinite(rawWhere.maxPrice) && rawWhere.maxPrice >= 0
+              ? { maxPrice: rawWhere.maxPrice }
+              : {}),
+            ...(typeof rawWhere.status === 'string' ? { status: rawWhere.status } : {}),
+          }
+        : undefined;
+
+      const data = queryAssistantData(ctx, {
+        dataset: rawArgs.dataset as QueryDataDataset,
+        itemId: rawArgs.itemId,
+        queries: rawArgs.queries,
+        where,
+        sortBy: rawArgs.sortBy,
+        sortDir: rawArgs.sortDir,
         limit: rawArgs.limit,
-        includeComponents: rawArgs.includeComponents,
+        detail: rawArgs.detail,
+        lang: rawArgs.lang,
+        now: rawArgs.now,
       });
       return { ok: true, tool: name, data };
     }
 
-    case 'plan_farming': {
-      if (rawArgs.itemIds !== undefined && !isStringArray(rawArgs.itemIds)) {
+    case 'run_planner': {
+      if (
+        typeof rawArgs.domain !== 'string' ||
+        !VALID_PLANNER_DOMAINS.has(rawArgs.domain as PlannerDomain)
+      ) {
         return {
           ok: false,
           tool: name,
-          error: '`itemIds` must be an array of strings',
+          error:
+            '`domain` must be one of farming, mastery, relics, aya_exchange, baro_value, inventory_value, mining, mods_endo',
         };
       }
-      let goals: PlanFarmingGoalInput[] | undefined;
+      if (rawArgs.itemIds !== undefined && !isStringArray(rawArgs.itemIds)) {
+        return { ok: false, tool: name, error: '`itemIds` must be an array of strings' };
+      }
+      let goals: RunPlannerGoalInput[] | undefined;
       if (rawArgs.goals !== undefined) {
         if (!Array.isArray(rawArgs.goals)) {
-          return {
-            ok: false,
-            tool: name,
-            error: '`goals` must be an array of { itemId, quantity? } objects',
-          };
+          return { ok: false, tool: name, error: '`goals` must be an array of { itemId, quantity?, targetRank? }' };
         }
         goals = [];
         for (const entry of rawArgs.goals) {
           if (!isPlainObject(entry) || typeof entry.itemId !== 'string' || !entry.itemId.trim()) {
-            return {
-              ok: false,
-              tool: name,
-              error: 'Each entry in `goals` must have a non-empty string `itemId`',
-            };
+            return { ok: false, tool: name, error: 'Each entry in `goals` must have a non-empty string `itemId`' };
           }
           if (
             entry.quantity !== undefined &&
             (typeof entry.quantity !== 'number' || !Number.isFinite(entry.quantity) || entry.quantity < 1)
           ) {
-            return {
-              ok: false,
-              tool: name,
-              error: 'Each goal `quantity` must be a positive number',
-            };
+            return { ok: false, tool: name, error: 'Each goal `quantity` must be a positive number' };
+          }
+          if (
+            entry.targetRank !== undefined &&
+            (typeof entry.targetRank !== 'number' || !Number.isInteger(entry.targetRank) || entry.targetRank < 0)
+          ) {
+            return { ok: false, tool: name, error: 'Each goal `targetRank` must be a non-negative integer' };
           }
           goals.push({
             itemId: entry.itemId,
-            quantity: entry.quantity,
+            ...(entry.quantity !== undefined ? { quantity: entry.quantity } : {}),
+            ...(entry.targetRank !== undefined ? { targetRank: entry.targetRank } : {}),
           });
         }
       }
-      if (rawArgs.useFavoritesIfEmpty !== undefined && typeof rawArgs.useFavoritesIfEmpty !== 'boolean') {
-        return {
-          ok: false,
-          tool: name,
-          error: '`useFavoritesIfEmpty` must be a boolean',
-        };
+      if (rawArgs.era !== undefined) {
+        if (typeof rawArgs.era !== 'string' || !VALID_RELIC_ERAS.has(rawArgs.era)) {
+          return { ok: false, tool: name, error: '`era` must be one of Lith, Meso, Neo, Axi, Requiem' };
+        }
+      }
+      if (
+        rawArgs.vaulted !== undefined &&
+        rawArgs.vaulted !== 'all' &&
+        rawArgs.vaulted !== 'yes' &&
+        rawArgs.vaulted !== 'no'
+      ) {
+        return { ok: false, tool: name, error: '`vaulted` must be "all", "yes", or "no"' };
       }
       if (rawArgs.lang !== undefined && !isValidLang(rawArgs.lang)) {
-        return {
-          ok: false,
-          tool: name,
-          error: '`lang` must be "zh" or "en"',
-        };
+        return { ok: false, tool: name, error: '`lang` must be "zh" or "en"' };
       }
-      const data = planFarming(ctx, {
-        itemIds: rawArgs.itemIds,
-        goals,
-        useFavoritesIfEmpty: rawArgs.useFavoritesIfEmpty,
-        lang: rawArgs.lang,
-        maxMaterials: typeof rawArgs.maxMaterials === 'number' ? rawArgs.maxMaterials : undefined,
-        maxRoutes: typeof rawArgs.maxRoutes === 'number' ? rawArgs.maxRoutes : undefined,
-      });
-      return { ok: true, tool: name, data };
-    }
-
-    case 'get_daily_snapshot': {
-      if (rawArgs.lang !== undefined && !isValidLang(rawArgs.lang)) {
-        return {
-          ok: false,
-          tool: name,
-          error: '`lang` must be "zh" or "en"',
-        };
+      if (rawArgs.limit !== undefined && (typeof rawArgs.limit !== 'number' || !Number.isFinite(rawArgs.limit))) {
+        return { ok: false, tool: name, error: '`limit` must be a finite number' };
       }
       if (rawArgs.now !== undefined && (typeof rawArgs.now !== 'number' || !Number.isFinite(rawArgs.now))) {
-        return {
-          ok: false,
-          tool: name,
-          error: '`now` must be a finite timestamp in milliseconds',
-        };
+        return { ok: false, tool: name, error: '`now` must be a finite timestamp in milliseconds' };
       }
-      const data = getDailySnapshot(ctx, {
+
+      const data = runAssistantPlanner(ctx, {
+        domain: rawArgs.domain as PlannerDomain,
+        itemIds: rawArgs.itemIds,
+        goals,
+        useFavoritesIfEmpty: typeof rawArgs.useFavoritesIfEmpty === 'boolean' ? rawArgs.useFavoritesIfEmpty : undefined,
+        mode: typeof rawArgs.mode === 'string' ? rawArgs.mode : undefined,
+        era: rawArgs.era as RunPlannerInput['era'],
+        vaulted: rawArgs.vaulted,
+        ownedOnly: typeof rawArgs.ownedOnly === 'boolean' ? rawArgs.ownedOnly : undefined,
+        targetItemId: typeof rawArgs.targetItemId === 'string' ? rawArgs.targetItemId : undefined,
+        targetQuery: typeof rawArgs.targetQuery === 'string' ? rawArgs.targetQuery : undefined,
+        sortBy: typeof rawArgs.sortBy === 'string' ? rawArgs.sortBy : undefined,
+        keepDuplicates: typeof rawArgs.keepDuplicates === 'number' ? rawArgs.keepDuplicates : undefined,
+        protectFavorites: typeof rawArgs.protectFavorites === 'boolean' ? rawArgs.protectFavorites : undefined,
+        includeForma: typeof rawArgs.includeForma === 'boolean' ? rawArgs.includeForma : undefined,
+        category: typeof rawArgs.category === 'string' ? rawArgs.category : undefined,
+        minPrice: typeof rawArgs.minPrice === 'number' && rawArgs.minPrice >= 0 ? rawArgs.minPrice : undefined,
+        limit: rawArgs.limit,
         lang: rawArgs.lang,
         now: rawArgs.now,
-        maxFissures: typeof rawArgs.maxFissures === 'number' ? rawArgs.maxFissures : undefined,
-        maxBounties: typeof rawArgs.maxBounties === 'number' ? rawArgs.maxBounties : undefined,
-        maxArbitrations:
-          typeof rawArgs.maxArbitrations === 'number' ? rawArgs.maxArbitrations : undefined,
       });
       return { ok: true, tool: name, data };
     }
 
-    case 'resolve_and_open_wiki': {
-      if (rawArgs.itemId !== undefined && typeof rawArgs.itemId !== 'string') {
+    case 'market_read': {
+      if (rawArgs.kind !== 'book' && rawArgs.kind !== 'my_orders') {
+        return { ok: false, tool: name, error: '`kind` must be "book" or "my_orders"' };
+      }
+      if (rawArgs.lang !== undefined && !isValidLang(rawArgs.lang)) {
+        return { ok: false, tool: name, error: '`lang` must be "zh" or "en"' };
+      }
+
+      if (rawArgs.kind === 'book') {
+        if (rawArgs.query !== undefined && typeof rawArgs.query !== 'string') {
+          return { ok: false, tool: name, error: '`query` must be a string' };
+        }
+        if (rawArgs.slug !== undefined && typeof rawArgs.slug !== 'string') {
+          return { ok: false, tool: name, error: '`slug` must be a string' };
+        }
+        if (rawArgs.itemId !== undefined && typeof rawArgs.itemId !== 'string') {
+          return { ok: false, tool: name, error: '`itemId` must be a string' };
+        }
+        const hasLookup =
+          (typeof rawArgs.query === 'string' && rawArgs.query.trim().length > 0) ||
+          (typeof rawArgs.slug === 'string' && rawArgs.slug.trim().length > 0) ||
+          (typeof rawArgs.itemId === 'string' && rawArgs.itemId.trim().length > 0);
+        if (!hasLookup) {
+          return {
+            ok: false,
+            tool: name,
+            error: 'At least one of `query`, `slug`, or `itemId` must be a non-empty string for kind="book"',
+          };
+        }
+        if (
+          rawArgs.rank !== undefined &&
+          (typeof rawArgs.rank !== 'number' || !Number.isInteger(rawArgs.rank) || rawArgs.rank < 0)
+        ) {
+          return { ok: false, tool: name, error: '`rank` must be a non-negative integer' };
+        }
+        if (rawArgs.subtype !== undefined && typeof rawArgs.subtype !== 'string') {
+          return { ok: false, tool: name, error: '`subtype` must be a string' };
+        }
+        const result = await queryMarketBook(
+          ctx,
+          {
+            query: rawArgs.query,
+            slug: rawArgs.slug,
+            itemId: rawArgs.itemId,
+            rank: rawArgs.rank,
+            subtype: rawArgs.subtype,
+            lang: rawArgs.lang,
+          },
+          hooks?.market,
+        );
+        return { ok: true, tool: name, data: { kind: 'book', result } };
+      }
+
+      if (
+        rawArgs.orderType !== undefined &&
+        rawArgs.orderType !== 'all' &&
+        rawArgs.orderType !== 'sell' &&
+        rawArgs.orderType !== 'buy'
+      ) {
+        return { ok: false, tool: name, error: '`orderType` must be "all", "sell", or "buy"' };
+      }
+      if (rawArgs.checkUndercuts !== undefined && typeof rawArgs.checkUndercuts !== 'boolean') {
+        return { ok: false, tool: name, error: '`checkUndercuts` must be a boolean' };
+      }
+      if (
+        rawArgs.maxUndercutChecks !== undefined &&
+        (typeof rawArgs.maxUndercutChecks !== 'number' ||
+          !Number.isFinite(rawArgs.maxUndercutChecks) ||
+          rawArgs.maxUndercutChecks < 1)
+      ) {
+        return { ok: false, tool: name, error: '`maxUndercutChecks` must be a positive integer' };
+      }
+      const result = await getMyMarketOrders(
+        ctx,
+        {
+          orderType: rawArgs.orderType,
+          checkUndercuts: rawArgs.checkUndercuts,
+          maxUndercutChecks: rawArgs.maxUndercutChecks,
+          lang: rawArgs.lang,
+        },
+        hooks?.market,
+      );
+      return { ok: true, tool: name, data: { kind: 'my_orders', result } };
+    }
+
+    case 'propose_market_orders': {
+      if (!Array.isArray(rawArgs.operations) || rawArgs.operations.length === 0) {
         return {
           ok: false,
           tool: name,
-          error: '`itemId` must be a string',
+          error: '`operations` must be a non-empty array of market order operations',
         };
       }
-      if (rawArgs.query !== undefined && typeof rawArgs.query !== 'string') {
+      if (rawArgs.lang !== undefined && !isValidLang(rawArgs.lang)) {
+        return { ok: false, tool: name, error: '`lang` must be "zh" or "en"' };
+      }
+
+      const sanitizedOps: RawMarketOrderOperationInput[] = [];
+      for (const entry of rawArgs.operations) {
+        if (
+          !isPlainObject(entry) ||
+          typeof entry.kind !== 'string' ||
+          !VALID_MARKET_ORDER_KINDS.has(entry.kind as MarketOrderOperationKind)
+        ) {
+          return {
+            ok: false,
+            tool: name,
+            error:
+              'Each operation must have `kind` in create, update, delete, close, or set_all_visibility',
+          };
+        }
+        sanitizedOps.push({
+          kind: entry.kind as MarketOrderOperationKind,
+          ...(typeof entry.orderId === 'string' ? { orderId: entry.orderId } : {}),
+          ...(typeof entry.wfmItemId === 'string' ? { wfmItemId: entry.wfmItemId } : {}),
+          ...(typeof entry.slug === 'string' ? { slug: entry.slug } : {}),
+          ...(typeof entry.lotusItemId === 'string' ? { lotusItemId: entry.lotusItemId } : {}),
+          ...(typeof entry.query === 'string' ? { query: entry.query } : {}),
+          ...(entry.orderType === 'sell' || entry.orderType === 'buy'
+            ? { orderType: entry.orderType }
+            : {}),
+          ...(typeof entry.platinum === 'number' && Number.isFinite(entry.platinum)
+            ? { platinum: entry.platinum }
+            : {}),
+          ...(typeof entry.quantity === 'number' && Number.isFinite(entry.quantity)
+            ? { quantity: entry.quantity }
+            : {}),
+          ...(typeof entry.visible === 'boolean' ? { visible: entry.visible } : {}),
+          ...(typeof entry.rank === 'number' && Number.isFinite(entry.rank)
+            ? { rank: entry.rank }
+            : {}),
+          ...(typeof entry.subtype === 'string' ? { subtype: entry.subtype } : {}),
+          ...(typeof entry.charges === 'number' && Number.isFinite(entry.charges)
+            ? { charges: entry.charges }
+            : {}),
+          ...(typeof entry.amberStars === 'number' && Number.isFinite(entry.amberStars)
+            ? { amberStars: entry.amberStars }
+            : {}),
+          ...(typeof entry.cyanStars === 'number' && Number.isFinite(entry.cyanStars)
+            ? { cyanStars: entry.cyanStars }
+            : {}),
+          ...(typeof entry.perTrade === 'number' && Number.isFinite(entry.perTrade)
+            ? { perTrade: entry.perTrade }
+            : {}),
+          ...(typeof entry.reason === 'string' ? { reason: entry.reason } : {}),
+        });
+      }
+
+      const data = await proposeMarketOrders(
+        ctx,
+        {
+          operations: sanitizedOps,
+          lang: rawArgs.lang,
+        },
+        hooks?.market,
+      );
+      return { ok: true, tool: name, data };
+    }
+
+    case 'app_action': {
+      if (rawArgs.kind !== 'favorite' && rawArgs.kind !== 'todo' && rawArgs.kind !== 'navigate') {
+        return { ok: false, tool: name, error: '`kind` must be "favorite", "todo", or "navigate"' };
+      }
+
+      if (rawArgs.kind === 'favorite') {
+        if (rawArgs.action !== 'list' && rawArgs.action !== 'add' && rawArgs.action !== 'remove') {
+          return { ok: false, tool: name, error: '`action` must be "list", "add", or "remove"' };
+        }
+        if (rawArgs.itemIds !== undefined && !isStringArray(rawArgs.itemIds)) {
+          return { ok: false, tool: name, error: '`itemIds` must be an array of strings' };
+        }
+        if (rawArgs.queries !== undefined && !isStringArray(rawArgs.queries)) {
+          return { ok: false, tool: name, error: '`queries` must be an array of strings' };
+        }
+        if (rawArgs.limit !== undefined && (typeof rawArgs.limit !== 'number' || !Number.isFinite(rawArgs.limit))) {
+          return { ok: false, tool: name, error: '`limit` must be a finite number' };
+        }
+
+        if (rawArgs.action === 'list') {
+          const result = manageFavorites(ctx, { action: 'list', limit: rawArgs.limit });
+          return { ok: true, tool: name, data: { kind: 'favorite', result } };
+        }
+
+        const itemIds = rawArgs.itemIds ?? [];
+        const queries = rawArgs.queries ?? [];
+        if (itemIds.length === 0 && queries.length === 0) {
+          return {
+            ok: false,
+            tool: name,
+            error: 'At least one of `itemIds` or `queries` must be provided for add/remove',
+          };
+        }
+
+        const planned = planFavoriteChanges(ctx, rawArgs.action, itemIds, queries);
+        const updated: ManageFavoritesResult['updated'] = [];
+        const failed: ManageFavoritesResult['failed'] = [...planned.failed];
+        const enabled = rawArgs.action === 'add';
+
+        if (planned.candidates.length > 0 && !hooks?.setFavorite) {
+          for (const candidate of planned.candidates) {
+            failed.push({ id: candidate.id, reason: 'favorite_hook_unavailable' });
+          }
+        } else if (hooks?.setFavorite) {
+          for (const candidate of planned.candidates) {
+            try {
+              await hooks.setFavorite(candidate.id, enabled);
+              updated.push(candidate);
+            } catch (err) {
+              failed.push({
+                id: candidate.id,
+                reason: err instanceof Error ? err.message : String(err),
+              });
+            }
+          }
+        }
+
+        return {
+          ok: true,
+          tool: name,
+          data: {
+            kind: 'favorite',
+            result: {
+              action: rawArgs.action,
+              updated,
+              skipped: planned.skipped,
+              failed,
+            },
+          },
+        };
+      }
+
+      if (rawArgs.kind === 'navigate') {
+        if (rawArgs.page !== undefined && typeof rawArgs.page !== 'string') {
+          return { ok: false, tool: name, error: '`page` must be a string' };
+        }
+        if (rawArgs.view !== undefined && typeof rawArgs.view !== 'string') {
+          return { ok: false, tool: name, error: '`view` must be a string' };
+        }
+        if (rawArgs.openMarketItemId !== undefined && typeof rawArgs.openMarketItemId !== 'string') {
+          return { ok: false, tool: name, error: '`openMarketItemId` must be a string' };
+        }
+        if (rawArgs.openMarketQuery !== undefined && typeof rawArgs.openMarketQuery !== 'string') {
+          return { ok: false, tool: name, error: '`openMarketQuery` must be a string' };
+        }
+
+        const resolved = navigateApp(ctx, {
+          page: rawArgs.page as AssistantAppPage | undefined,
+          view: rawArgs.view,
+          openMarketItemId: rawArgs.openMarketItemId,
+          openMarketQuery: rawArgs.openMarketQuery,
+        });
+        if (!resolved.ok) {
+          return { ok: false, tool: name, error: resolved.error };
+        }
+
+        const result = resolved.data;
+        if (result.page && hooks?.navigateApp) {
+          try {
+            await hooks.navigateApp({
+              page: result.page,
+              ...(result.view ? { view: result.view } : {}),
+            });
+            result.navigated = true;
+          } catch (err) {
+            result.navigated = false;
+            result.navigateError = err instanceof Error ? err.message : String(err);
+          }
+        }
+        if (result.marketTarget && hooks?.openMarketTrade) {
+          try {
+            await hooks.openMarketTrade(result.marketTarget);
+            result.marketOpened = true;
+          } catch (err) {
+            result.marketOpened = false;
+            result.marketError = err instanceof Error ? err.message : String(err);
+          }
+        }
+
+        return { ok: true, tool: name, data: { kind: 'navigate', result } };
+      }
+
+      // kind === 'todo'
+      if (
+        typeof rawArgs.action !== 'string' ||
+        !VALID_MANAGE_TODO_ACTIONS.has(rawArgs.action as ManageTodosAction)
+      ) {
         return {
           ok: false,
           tool: name,
-          error: '`query` must be a string',
+          error: '`action` must be one of list, add, update, increment, complete, remove, reorder',
         };
+      }
+      if (rawArgs.todoId !== undefined && typeof rawArgs.todoId !== 'string') {
+        return { ok: false, tool: name, error: '`todoId` must be a string' };
+      }
+      if (rawArgs.title !== undefined && typeof rawArgs.title !== 'string') {
+        return { ok: false, tool: name, error: '`title` must be a string' };
+      }
+      if (rawArgs.notes !== undefined && typeof rawArgs.notes !== 'string') {
+        return { ok: false, tool: name, error: '`notes` must be a string' };
+      }
+      if (rawArgs.category !== undefined && typeof rawArgs.category !== 'string') {
+        return { ok: false, tool: name, error: '`category` must be a string' };
+      }
+      if (rawArgs.priority !== undefined && (typeof rawArgs.priority !== 'number' || !Number.isFinite(rawArgs.priority))) {
+        return { ok: false, tool: name, error: '`priority` must be a finite number' };
+      }
+      if (rawArgs.target !== undefined && (typeof rawArgs.target !== 'number' || !Number.isFinite(rawArgs.target) || rawArgs.target < 1)) {
+        return { ok: false, tool: name, error: '`target` must be a positive integer' };
+      }
+      if (rawArgs.current !== undefined && (typeof rawArgs.current !== 'number' || !Number.isFinite(rawArgs.current) || rawArgs.current < 0)) {
+        return { ok: false, tool: name, error: '`current` must be a non-negative integer' };
+      }
+      if (rawArgs.delta !== undefined && (typeof rawArgs.delta !== 'number' || !Number.isFinite(rawArgs.delta))) {
+        return { ok: false, tool: name, error: '`delta` must be a finite number' };
+      }
+      if (rawArgs.completed !== undefined && typeof rawArgs.completed !== 'boolean') {
+        return { ok: false, tool: name, error: '`completed` must be a boolean' };
+      }
+      if (rawArgs.resetPolicy !== undefined && typeof rawArgs.resetPolicy !== 'string') {
+        return { ok: false, tool: name, error: '`resetPolicy` must be a string' };
+      }
+      if (rawArgs.notifyEnabled !== undefined && typeof rawArgs.notifyEnabled !== 'boolean') {
+        return { ok: false, tool: name, error: '`notifyEnabled` must be a boolean' };
+      }
+      if (rawArgs.linkedItemId !== undefined && typeof rawArgs.linkedItemId !== 'string') {
+        return { ok: false, tool: name, error: '`linkedItemId` must be a string' };
+      }
+      if (rawArgs.trigger !== undefined && !isPlainObject(rawArgs.trigger)) {
+        return { ok: false, tool: name, error: '`trigger` must be an object' };
+      }
+      if (rawArgs.targetIndex !== undefined && (typeof rawArgs.targetIndex !== 'number' || !Number.isFinite(rawArgs.targetIndex))) {
+        return { ok: false, tool: name, error: '`targetIndex` must be a finite number' };
+      }
+      if (rawArgs.lang !== undefined && !isValidLang(rawArgs.lang)) {
+        return { ok: false, tool: name, error: '`lang` must be "zh" or "en"' };
+      }
+      if (rawArgs.now !== undefined && (typeof rawArgs.now !== 'number' || !Number.isFinite(rawArgs.now))) {
+        return { ok: false, tool: name, error: '`now` must be a finite timestamp in milliseconds' };
+      }
+
+      const planned = manageTodos(ctx, {
+        action: rawArgs.action as ManageTodosAction,
+        todoId: rawArgs.todoId,
+        title: rawArgs.title,
+        notes: rawArgs.notes,
+        category: rawArgs.category as TodoCategory | undefined,
+        priority: rawArgs.priority,
+        target: rawArgs.target,
+        current: rawArgs.current,
+        delta: rawArgs.delta,
+        completed: rawArgs.completed,
+        resetPolicy: rawArgs.resetPolicy as TodoResetPolicy | undefined,
+        notifyEnabled: rawArgs.notifyEnabled,
+        linkedItemId: rawArgs.linkedItemId,
+        trigger: rawArgs.trigger ? sanitizeTodoTrigger(rawArgs.trigger) : undefined,
+        targetIndex: rawArgs.targetIndex,
+        lang: rawArgs.lang,
+        now: rawArgs.now,
+      });
+
+      if (!planned.ok) {
+        return { ok: false, tool: name, error: planned.error };
+      }
+
+      const result = planned.data;
+      if (planned.mutated) {
+        if (!hooks?.saveTodos) {
+          result.saved = false;
+          result.saveError = 'todo_save_hook_unavailable';
+        } else {
+          try {
+            await hooks.saveTodos(planned.nextTodos);
+            result.saved = true;
+          } catch (err) {
+            result.saved = false;
+            result.saveError = err instanceof Error ? err.message : String(err);
+          }
+        }
+      }
+
+      return { ok: true, tool: name, data: { kind: 'todo', result } };
+    }
+
+    case 'resolve_wiki': {
+      if (rawArgs.itemId !== undefined && typeof rawArgs.itemId !== 'string') {
+        return { ok: false, tool: name, error: '`itemId` must be a string' };
+      }
+      if (rawArgs.query !== undefined && typeof rawArgs.query !== 'string') {
+        return { ok: false, tool: name, error: '`query` must be a string' };
       }
       const hasItemId = typeof rawArgs.itemId === 'string' && rawArgs.itemId.trim().length > 0;
       const hasQuery = typeof rawArgs.query === 'string' && rawArgs.query.trim().length > 0;
@@ -2025,18 +5408,10 @@ export async function executeAssistantTool(
         rawArgs.lang !== 'zh' &&
         rawArgs.lang !== 'en'
       ) {
-        return {
-          ok: false,
-          tool: name,
-          error: '`lang` must be "auto", "zh", or "en"',
-        };
+        return { ok: false, tool: name, error: '`lang` must be "auto", "zh", or "en"' };
       }
       if (rawArgs.openBrowser !== undefined && typeof rawArgs.openBrowser !== 'boolean') {
-        return {
-          ok: false,
-          tool: name,
-          error: '`openBrowser` must be a boolean',
-        };
+        return { ok: false, tool: name, error: '`openBrowser` must be a boolean' };
       }
 
       const data = resolveWikiAction(ctx, {

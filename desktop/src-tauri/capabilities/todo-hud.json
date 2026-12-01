@@ -1,0 +1,14 @@
+{
+  "identifier": "todo-hud",
+  "description": "Always-on-top Tactical Todo HUD window permissions",
+  "windows": ["todo-hud"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-set-size",
+    "core:window:allow-set-position",
+    "core:window:allow-available-monitors",
+    "core:window:allow-hide"
+  ]
+}

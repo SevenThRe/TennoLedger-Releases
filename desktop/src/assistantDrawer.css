@@ -1,26 +1,32 @@
-/* TennoLedger Tactical Command Center — Orokin Tactical Glass */
+/* TennoLedger Ordis — Warframe Cephalon Transmission Glass */
 
 .cmdSheet,
 .todoHudRoot {
-  /* Layered Tactical Glass Surfaces (theme-adaptive via ThemeRuntime variables) */
-  --cmd-surface-base: color-mix(in srgb, var(--color-bg-1, #101623) 95%, #060911);
-  --cmd-surface-panel: color-mix(in srgb, var(--color-bg-2, #171e30) 92%, transparent);
-  --cmd-surface-elevated: color-mix(in srgb, var(--color-bg-3, #20283e) 88%, transparent);
-  --cmd-surface-hover: color-mix(in srgb, var(--color-card-hover, #272f47) 92%, transparent);
-  --cmd-surface-active: color-mix(in srgb, var(--color-card-active, #313a58) 94%, transparent);
-  --cmd-surface-input: color-mix(in srgb, var(--color-bg-1, #101623) 82%, #050810);
+  /* Layered Obsidian-Blue Cephalon Glass Surfaces (theme-adaptive via ThemeRuntime variables) */
+  --cmd-surface-base: color-mix(in srgb, var(--color-bg-1, #0c1424) 94%, #040915);
+  --cmd-surface-panel: color-mix(in srgb, var(--color-bg-2, #131f34) 92%, #060f1f);
+  --cmd-surface-elevated: color-mix(in srgb, var(--color-bg-3, #1b2a44) 88%, #09162a);
+  --cmd-surface-hover: color-mix(in srgb, var(--color-card-hover, #223552) 92%, transparent);
+  --cmd-surface-active: color-mix(in srgb, var(--color-card-active, #2b4062) 94%, transparent);
+  --cmd-surface-input: color-mix(in srgb, var(--color-bg-1, #0b1221) 84%, #030711);
 
   /* Hairline Borders & Specular Highlights */
   --cmd-line: var(--ui-line, rgba(255, 255, 255, 0.1));
-  --cmd-line-subtle: rgba(255, 255, 255, 0.065);
-  --cmd-line-strong: var(--ui-line-strong, rgba(255, 255, 255, 0.2));
-  --cmd-specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --cmd-line-subtle: rgba(140, 224, 255, 0.09);
+  --cmd-line-strong: var(--ui-line-strong, rgba(126, 232, 255, 0.22));
+  --cmd-specular: inset 0 1px 0 rgba(168, 244, 255, 0.14);
 
   /* Typography */
   --cmd-text: var(--color-text, #eef2f9);
   --cmd-text-secondary: var(--color-navigation-hover, #b8c2d6);
   --cmd-text-muted: var(--color-navigation, #7e899f);
   --cmd-font-mono: 'JetBrains Mono', 'Cascadia Code', Consolas, ui-monospace, monospace;
+
+  /* Cephalon Ordis Ice-Cyan Primary Accent */
+  --cmd-cyan: #38d9ff;
+  --cmd-cyan-soft: #8beeff;
+  --cmd-cyan-bg: rgba(56, 217, 255, 0.11);
+  --cmd-cyan-border: rgba(56, 217, 255, 0.34);
 
   /* Semantic Tactical Accents */
   --cmd-mint: #6ee7b7;
@@ -50,9 +56,12 @@
   --cmd-radius-card: 10px;
   --cmd-radius-control: 8px;
   --cmd-radius-pill: 999px;
-  --cmd-shadow-sheet: -16px 0 48px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--cmd-line-strong);
+  --cmd-shadow-sheet:
+    -16px 0 48px rgba(0, 0, 0, 0.58),
+    0 0 0 1px color-mix(in srgb, var(--cmd-cyan) 28%, var(--cmd-line-strong)),
+    inset 1px 0 0 rgba(56, 217, 255, 0.16);
   --cmd-shadow-overlay: 0 20px 60px rgba(0, 0, 0, 0.65);
-  --cmd-shadow-drag: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--cmd-gold-border);
+  --cmd-shadow-drag: 0 14px 36px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--cmd-cyan-border);
 }
 
 /* Critical CSS Cascade Safeguards against global style.css & theme.css */
@@ -165,32 +174,41 @@ html[data-custom-theme='true'] .cmdSheet input.cmdModelSearchInput {
   box-shadow: none;
 }
 
-/* 52px Top Command Bar */
+/* 52px Top Cephalon Transmission Bar */
 .cmdTopBar {
   flex: none;
-  height: 52px;
+  height: 54px;
   padding: 0 12px 0 14px;
   display: flex;
   align-items: center;
   gap: 8px;
-  border-bottom: 1px solid var(--cmd-line-subtle);
-  background: color-mix(in srgb, var(--cmd-surface-panel) 72%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--cmd-cyan) 20%, var(--cmd-line-subtle));
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--cmd-surface-panel) 84%, rgba(56, 217, 255, 0.08)),
+    color-mix(in srgb, var(--cmd-surface-panel) 78%, transparent) 46%
+  );
 }
 
 .cmdBrand {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   flex: none;
 }
 
 .cmdEmblem {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--cmd-surface-elevated) 84%, transparent);
-  border: 1px solid var(--cmd-gold-border);
-  color: var(--cmd-gold);
+  position: relative;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  background: radial-gradient(
+    circle at 50% 48%,
+    rgba(56, 217, 255, 0.14) 0%,
+    color-mix(in srgb, var(--cmd-surface-input) 88%, #040c1a) 78%
+  );
+  border: 1px solid rgba(56, 217, 255, 0.34);
+  color: var(--cmd-cyan-soft);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -198,13 +216,123 @@ html[data-custom-theme='true'] .cmdSheet input.cmdModelSearchInput {
   overflow: visible;
 }
 
+/* Subtle Warframe Cephalon transmission corner brackets */
+.cmdEmblem::before,
+.cmdEmblem::after {
+  content: '';
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  pointer-events: none;
+  border-color: var(--cmd-cyan-soft);
+  border-style: solid;
+  opacity: 0.82;
+}
+
+.cmdEmblem::before {
+  top: -1px;
+  left: -1px;
+  border-width: 1.5px 0 0 1.5px;
+  border-top-left-radius: 3px;
+}
+
+.cmdEmblem::after {
+  right: -1px;
+  bottom: -1px;
+  border-width: 0 1.5px 1.5px 0;
+  border-bottom-right-radius: 3px;
+}
+
+.cmdEmblem.is-speaking {
+  border-color: rgba(126, 232, 255, 0.65);
+}
+
+.cmdBrandText {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+}
+
+.cmdBrandNameRow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
 .cmdBrandTitle {
   margin: 0;
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: 14.5px;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  line-height: 1.15;
   color: var(--cmd-text);
   white-space: nowrap;
+}
+
+.cmdBrandSubtitle {
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: 0.03em;
+  color: var(--cmd-cyan-soft);
+  opacity: 0.84;
+  white-space: nowrap;
+}
+
+/* Live Warframe Cephalon Audio-Waveform Bars (GPU scaleY only) */
+@keyframes cmdVoiceBarPulse {
+  0%,
+  100% {
+    transform: scaleY(0.28);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+}
+
+.cmdVoiceWave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 12px;
+}
+
+.cmdVoiceWave i {
+  display: block;
+  width: 2px;
+  height: 11px;
+  border-radius: 2px;
+  background: var(--cmd-cyan);
+  transform-origin: center;
+  animation: cmdVoiceBarPulse 720ms ease-in-out infinite;
+}
+
+.cmdVoiceWave i:nth-child(1) {
+  animation-delay: 0ms;
+}
+
+.cmdVoiceWave i:nth-child(2) {
+  animation-delay: 140ms;
+}
+
+.cmdVoiceWave i:nth-child(3) {
+  animation-delay: 280ms;
+}
+
+.cmdVoiceWave i:nth-child(4) {
+  animation-delay: 90ms;
+}
+
+.cmdVoiceWave.is-reduced i,
+:root[data-motion-tier='reduced'] .cmdVoiceWave i,
+:root[data-reduced-motion='true'] .cmdVoiceWave i {
+  animation: none;
+  transform: scaleY(0.65);
+  opacity: 0.8;
 }
 
 .cmdSheet button.cmdReadyPill {
@@ -253,7 +381,7 @@ html[data-custom-theme='true'] .cmdSheet input.cmdModelSearchInput {
 }
 
 .cmdSheet button.cmdModelPill:hover {
-  border-color: var(--cmd-gold-border);
+  border-color: var(--cmd-cyan-border);
   background: var(--cmd-surface-hover);
   color: var(--cmd-text);
 }
@@ -585,7 +713,7 @@ html[data-custom-theme='true'] .cmdSheet input.cmdModelSearchInput {
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.14em;
-  color: var(--cmd-gold);
+  color: var(--cmd-cyan-soft);
   text-transform: uppercase;
 }
 
@@ -599,8 +727,21 @@ html[data-custom-theme='true'] .cmdSheet input.cmdModelSearchInput {
 
 .cmdBriefHeader p {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.55;
+  color: var(--cmd-text-secondary);
+}
+
+.cmdContextHint {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 3px 9px;
+  border-radius: var(--cmd-radius-pill);
+  border: 1px solid var(--cmd-line-subtle);
+  background: color-mix(in srgb, var(--cmd-surface-panel) 84%, transparent);
+  font-size: 11px;
   color: var(--cmd-text-muted);
 }
 
@@ -631,7 +772,7 @@ html[data-custom-theme='true'] .cmdSheet input.cmdModelSearchInput {
 }
 
 .cmdSheet button.cmdStarterCard:hover {
-  border-color: var(--cmd-gold-border);
+  border-color: var(--cmd-cyan-border);
   background: var(--cmd-surface-elevated);
   transform: translateY(-1px);
 }
@@ -725,7 +866,7 @@ html[data-custom-theme='true'] .cmdSheet input.cmdModelSearchInput {
   bottom: 4px;
   width: 2px;
   border-radius: 2px;
-  background: linear-gradient(180deg, var(--cmd-gold-border), transparent 92%);
+  background: linear-gradient(180deg, var(--cmd-cyan-border), transparent 92%);
 }
 
 .cmdAssistantTurn.is-error::before {
@@ -2270,7 +2411,7 @@ html[data-custom-theme='true'] .cmdSheet .cmdMarketInlineField.is-qty input[type
   margin-left: 3px;
   vertical-align: -2px;
   border-radius: 2px;
-  background: var(--cmd-gold);
+  background: var(--cmd-cyan);
   animation: cmdCursorBlink 1s steps(2, start) infinite;
 }
 

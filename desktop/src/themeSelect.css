@@ -14,4 +14,5 @@
  .themeSelectMenu::-webkit-scrollbar-thumb{background:rgba(154,172,210,.38);border-radius:999px;border-right:2px solid transparent;background-clip:padding-box}
  .themeSelectMenu::-webkit-scrollbar-thumb:hover{background:rgba(154,172,210,.62);border-right:2px solid transparent;background-clip:padding-box}
 }
-@keyframes themeSelectEnter{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}@media(prefers-reduced-motion:reduce){.themeSelectMenu{animation:none}.themeSelectTrigger svg{transition:none}}
+@media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .themeSelectTrigger svg{transition-duration:var(--motion-t1-fast,80ms)}}
+:root[data-motion-tier='reduced'] .themeSelectTrigger svg{transition-duration:var(--motion-t1-fast,80ms)}

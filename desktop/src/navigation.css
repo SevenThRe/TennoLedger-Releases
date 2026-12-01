@@ -60,8 +60,10 @@
 .app aside.navigationV3 .navCmdBadge.is-gold{background:rgba(230,194,122,.13);border:1px solid rgba(230,194,122,.36);color:#e6c27a}
 .navigationV3 .navAssistantRow{flex-direction:row;align-items:center;gap:4px}
 .navigationV3 .navAssistantRow>.navAssistantItem{flex:1;min-width:0}
+.app aside.navigationV3 .navOrdisIcon{position:relative;z-index:1;flex:0 0 20px;width:20px;height:20px;opacity:1}
+.app aside.navigationV3 button.navAssistantItem:hover,.app aside.navigationV3 button.navAssistantItem.active{border-color:rgba(56,217,255,.38)}
 .app aside.navigationV3 button.navOrdisRestoreBtn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;width:36px;height:40px;min-height:40px;flex:none;margin:0;padding:0;border:1px solid var(--ui-line);border-radius:9px;background:var(--color-bg-2);cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease}
-.app aside.navigationV3 button.navOrdisRestoreBtn:hover{background:var(--color-bg-3);border-color:rgba(94,234,212,.45)}
+.app aside.navigationV3 button.navOrdisRestoreBtn:hover{background:var(--color-bg-3);border-color:rgba(56,217,255,.5)}
 @media(max-width:950px){
  .app aside.navigationV3:not(:hover):not(:has(:focus-visible)):not(:has(.accountOpen)):not(.navigationMenuOpen) .navCmdBadge,
  .app aside.navigationV3:not(:hover):not(:has(:focus-visible)):not(:has(.accountOpen)):not(.navigationMenuOpen) .navOrdisRestoreBtn,

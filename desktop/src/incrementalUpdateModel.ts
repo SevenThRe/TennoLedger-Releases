@@ -1,5 +1,5 @@
 import type {PackageUpdate} from './updateFlow.ts';
-export type IncrementalOffer={version:string;files:number;bytes:number};
+export type IncrementalOffer={version:string;files:number;bytes:number;mirror?:'github'|'gitlab'};
 export type UpdateCheckOptions={portable?:boolean};
 export function incrementalPackage(offer:IncrementalOffer,rpc:(command:string)=>Promise<void>,subscribe:(receive:(downloaded:number)=>void)=>Promise<()=>void>):PackageUpdate{
  return {version:offer.version,async download(report){let previous=0;report({event:'Started',data:{contentLength:offer.bytes}});

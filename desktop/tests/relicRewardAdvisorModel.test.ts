@@ -345,3 +345,64 @@ test('buildIntactChanceMap averages Intact relic chances and ignores non-Intact 
   assert.equal(map['/part/b'], 18.17);
   assert.equal(map[FORMA_BLUEPRINT_ID], undefined);
 });
+
+test('all-owned ducat tie-break prefers 65/100 ducats over 15 ducats when prices are within 1p, and screenshot scenario picks Baza Prime BP', () => {
+  // Exact screenshot scenario once Athodai Prime Blueprint is accurately priced (4.5p instead of 17p)
+  const screenshotAdvice = rankRelicRewardChoices([
+    makeCandidate(0, {
+      label: '苍鹰 Prime 蓝图',
+      parentOwnedCount: 0,
+      partOwnedCount: 1,
+      partNeededCount: 1,
+      vaulted: true,
+      price: 7,
+      ducats: 65,
+      intactChance: 4,
+    }),
+    makeCandidate(1, {
+      label: '逐电 Prime 枪机',
+      parentOwnedCount: 1,
+      partOwnedCount: 1,
+      vaulted: true,
+      price: 5,
+      ducats: 15,
+      intactChance: 25.33,
+    }),
+    makeCandidate(2, {
+      label: '阿索代 Prime 蓝图',
+      parentOwnedCount: 1,
+      partOwnedCount: 0,
+      vaulted: false,
+      price: 4.5,
+      ducats: 15,
+      intactChance: 25.33,
+    }),
+    makeCandidate(3, {
+      label: '布莱顿 Prime 蓝图',
+      parentOwnedCount: 1,
+      partOwnedCount: 0,
+      vaulted: false,
+      price: 2,
+      ducats: 25,
+      intactChance: 25.33,
+    }),
+  ]);
+  assert.equal(screenshotAdvice.bestIndex, 0);
+  assert.equal(screenshotAdvice.best?.label, '苍鹰 Prime 蓝图');
+
+  // Same vaulted status, 1p apart: 65 ducats at 7p beats 15 ducats at 8p
+  const ducatTieBreak = rankRelicRewardChoices([
+    makeCandidate(0, { label: 'Bronze 8p', vaulted: false, price: 8, ducats: 15, intactChance: 25.33 }),
+    makeCandidate(1, { label: 'Silver-65 7p', vaulted: false, price: 7, ducats: 65, intactChance: 11 }),
+  ]);
+  assert.equal(ducatTieBreak.bestIndex, 1);
+  assert.match(ducatTieBreak.bestReasonZh, /同价高杜卡德/);
+  assert.match(ducatTieBreak.bestReasonEn, /Ducat tie-break/);
+
+  // Larger gap (2p apart): higher price still wins over 65 ducats
+  const clearPriceWins = rankRelicRewardChoices([
+    makeCandidate(0, { label: 'Bronze 9p', vaulted: false, price: 9, ducats: 15, intactChance: 25.33 }),
+    makeCandidate(1, { label: 'Silver-65 7p', vaulted: false, price: 7, ducats: 65, intactChance: 11 }),
+  ]);
+  assert.equal(clearPriceWins.bestIndex, 0);
+});

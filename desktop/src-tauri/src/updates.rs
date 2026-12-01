@@ -24,8 +24,19 @@ pub fn update_configuration(app: tauri::AppHandle) -> serde_json::Value {
     serde_json::json!({
         "configured": configured,
         "version": app.package_info().version.to_string(),
-        "portable": crate::portable::is_portable()
+        "portable": crate::portable::is_portable(),
+        "mirrors": crate::update_mirrors::MirrorId::ALL
+            .iter()
+            .map(|id| serde_json::json!({"id": id.as_str(), "releaseUrl": id.release_page_url()}))
+            .collect::<Vec<_>>()
     })
+}
+
+#[tauri::command]
+pub async fn update_network_check() -> Result<crate::update_mirrors::NetworkCheckReport, String> {
+    tauri::async_runtime::spawn_blocking(crate::update_mirrors::probe_all)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 // Called only after download and signature verification. Keep settings unchanged.
@@ -87,11 +98,17 @@ mod tests {
         minisign_verify::PublicKey::decode(&decoded).expect("bundled updater pubkey must be valid minisign key");
 
         let endpoints = updater["endpoints"].as_array().unwrap();
-        assert!(!endpoints.is_empty());
+        assert!(endpoints.len() >= 2);
+        let mut hosts = Vec::new();
         for ep in endpoints {
             let url = reqwest::Url::parse(ep.as_str().unwrap()).unwrap();
             assert_eq!(url.scheme(), "https");
+            if let Some(host) = url.host_str() {
+                hosts.push(host.to_string());
+            }
         }
+        assert!(hosts.iter().any(|h| h == "github.com"));
+        assert!(hosts.iter().any(|h| h == "gitlab.com"));
     }
 
     #[test]

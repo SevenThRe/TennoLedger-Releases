@@ -1,10 +1,19 @@
-export type AppToastTone = 'success' | 'info' | 'error';
+export type AppToastTone = 'success' | 'info' | 'warning' | 'error';
+
+export type AppToastAction = {
+  label: string;
+  onClick: () => void;
+  dismissOnClick?: boolean;
+};
 
 export type AppToastInput = {
   tone: AppToastTone;
   message: string;
   title?: string;
   durationMs?: number;
+  dedupeKey?: string;
+  action?: AppToastAction;
+  silentHistory?: boolean;
 };
 
 export type AppToastItem = {
@@ -17,18 +26,39 @@ export type AppToastItem = {
   paused: boolean;
   startedAt: number | null;
   createdAt: number;
+  count: number;
+  revision: number;
+  dedupeKey?: string;
+  action?: AppToastAction;
+};
+
+export type AppToastHistorySource = 'app' | 'world';
+
+export type AppToastHistoryItem = {
+  id: string;
+  tone: AppToastTone;
+  title?: string;
+  message: string;
+  count: number;
+  createdAt: number;
+  updatedAt: number;
+  read: boolean;
+  source: AppToastHistorySource;
+  meta?: string;
 };
 
 export const DEFAULT_APP_TOAST_DURATION_MS: Record<AppToastTone, number> = {
-  success: 5000,
   info: 3000,
-  error: 4000,
+  success: 3500,
+  warning: 5000,
+  error: 6500,
 };
 
 type TimerHandle = ReturnType<typeof setTimeout>;
 
 export type AppToastStoreOptions = {
   maxItems?: number;
+  maxHistory?: number;
   now?: () => number;
   setTimer?: (fn: () => void, ms: number) => TimerHandle;
   clearTimer?: (handle: TimerHandle) => void;
@@ -41,17 +71,33 @@ export type AppToastStore = {
   resume: (id: string) => void;
   clear: () => void;
   getSnapshot: () => readonly AppToastItem[];
+  getHistory: () => readonly AppToastHistoryItem[];
+  getUnreadCount: () => number;
+  recordHistory: (entry: {
+    id?: string;
+    tone: AppToastTone;
+    title?: string;
+    message: string;
+    source?: AppToastHistorySource;
+    meta?: string;
+    createdAt?: number;
+  }) => void;
+  markHistoryRead: () => void;
+  removeHistoryItem: (id: string) => void;
+  clearHistory: () => void;
   subscribe: (listener: () => void) => () => void;
 };
 
 export function createAppToastStore(options: AppToastStoreOptions = {}): AppToastStore {
   const maxItems = Math.max(1, options.maxItems ?? 5);
+  const maxHistory = Math.max(5, options.maxHistory ?? 40);
   const now = options.now ?? (() => Date.now());
   const setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle));
 
   let seq = 0;
   let items: AppToastItem[] = [];
+  let history: AppToastHistoryItem[] = [];
   const timers = new Map<string, TimerHandle>();
   const listeners = new Set<() => void>();
 
@@ -80,6 +126,56 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
     timers.set(id, handle);
   };
 
+  const pushHistory = (entry: {
+    id?: string;
+    tone: AppToastTone;
+    title?: string;
+    message: string;
+    source?: AppToastHistorySource;
+    meta?: string;
+    createdAt?: number;
+    incrementTargetId?: string;
+  }) => {
+    const ts = entry.createdAt ?? now();
+    const source = entry.source ?? 'app';
+
+    if (entry.incrementTargetId) {
+      const idx = history.findIndex((h) => h.id === entry.incrementTargetId);
+      if (idx >= 0) {
+        const target = history[idx];
+        const updated: AppToastHistoryItem = {
+          ...target,
+          tone: entry.tone,
+          title: entry.title,
+          message: entry.message,
+          count: target.count + 1,
+          updatedAt: ts,
+          read: false,
+        };
+        history = [updated, ...history.slice(0, idx), ...history.slice(idx + 1)].slice(0, maxHistory);
+        return;
+      }
+    }
+
+    if (entry.id && history.some((h) => h.id === entry.id)) {
+      return;
+    }
+
+    const record: AppToastHistoryItem = {
+      id: entry.id ?? `app-hist-${++seq}-${ts}`,
+      tone: entry.tone,
+      title: entry.title,
+      message: entry.message,
+      count: 1,
+      createdAt: ts,
+      updatedAt: ts,
+      read: false,
+      source,
+      meta: entry.meta,
+    };
+    history = [record, ...history].slice(0, maxHistory);
+  };
+
   const dismiss = (id: string) => {
     stopTimer(id);
     const next = items.filter((item) => item.id !== id);
@@ -90,20 +186,69 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
 
   const show = (input: AppToastInput): AppToastItem => {
     const createdAt = now();
+    const message = String(input.message ?? '');
+    const title = input.title ? String(input.title) : undefined;
     const durationMs =
       typeof input.durationMs === 'number' && Number.isFinite(input.durationMs)
         ? Math.max(0, input.durationMs)
         : DEFAULT_APP_TOAST_DURATION_MS[input.tone];
+
+    const existingIndex = items.findIndex((existing) =>
+      input.dedupeKey
+        ? existing.dedupeKey === input.dedupeKey
+        : !existing.dedupeKey &&
+          existing.tone === input.tone &&
+          existing.title === title &&
+          existing.message === message,
+    );
+
+    if (existingIndex >= 0) {
+      const existing = items[existingIndex];
+      const updated: AppToastItem = {
+        ...existing,
+        tone: input.tone,
+        message,
+        title,
+        durationMs,
+        remainingMs: durationMs,
+        startedAt: !existing.paused && durationMs > 0 ? createdAt : null,
+        count: existing.count + 1,
+        revision: existing.revision + 1,
+        action: input.action ?? existing.action,
+      };
+      items = items.map((item, idx) => (idx === existingIndex ? updated : item));
+      if (!input.silentHistory) {
+        pushHistory({
+          tone: input.tone,
+          title,
+          message,
+          createdAt,
+          incrementTargetId: existing.id,
+        });
+      }
+      emit();
+      if (!updated.paused && durationMs > 0) {
+        armTimer(updated.id, durationMs);
+      } else if (durationMs === 0) {
+        stopTimer(updated.id);
+      }
+      return updated;
+    }
+
     const item: AppToastItem = {
       id: `app-toast-${++seq}-${createdAt}`,
       tone: input.tone,
-      message: String(input.message ?? ''),
-      title: input.title ? String(input.title) : undefined,
+      message,
+      title,
       durationMs,
       remainingMs: durationMs,
       paused: false,
       startedAt: durationMs > 0 ? createdAt : null,
       createdAt,
+      count: 1,
+      revision: 1,
+      dedupeKey: input.dedupeKey,
+      action: input.action,
     };
 
     const next = [...items, item];
@@ -112,6 +257,15 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
       if (evicted) stopTimer(evicted.id);
     }
     items = next;
+    if (!input.silentHistory) {
+      pushHistory({
+        id: item.id,
+        tone: item.tone,
+        title: item.title,
+        message: item.message,
+        createdAt,
+      });
+    }
     emit();
 
     if (durationMs > 0) {
@@ -170,6 +324,38 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
 
   const getSnapshot = (): readonly AppToastItem[] => items;
 
+  const getHistory = (): readonly AppToastHistoryItem[] => history;
+
+  const getUnreadCount = (): number => history.reduce((sum, h) => sum + (h.read ? 0 : 1), 0);
+
+  const recordHistory: AppToastStore['recordHistory'] = (entry) => {
+    const prevLen = history.length;
+    const prevHead = history[0];
+    pushHistory(entry);
+    if (history.length !== prevLen || history[0] !== prevHead) {
+      emit();
+    }
+  };
+
+  const markHistoryRead = () => {
+    if (!history.some((h) => !h.read)) return;
+    history = history.map((h) => (h.read ? h : { ...h, read: true }));
+    emit();
+  };
+
+  const removeHistoryItem = (id: string) => {
+    const next = history.filter((h) => h.id !== id);
+    if (next.length === history.length) return;
+    history = next;
+    emit();
+  };
+
+  const clearHistory = () => {
+    if (!history.length) return;
+    history = [];
+    emit();
+  };
+
   const subscribe = (listener: () => void): (() => void) => {
     listeners.add(listener);
     return () => {
@@ -177,7 +363,21 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
     };
   };
 
-  return { show, dismiss, pause, resume, clear, getSnapshot, subscribe };
+  return {
+    show,
+    dismiss,
+    pause,
+    resume,
+    clear,
+    getSnapshot,
+    getHistory,
+    getUnreadCount,
+    recordHistory,
+    markHistoryRead,
+    removeHistoryItem,
+    clearHistory,
+    subscribe,
+  };
 }
 
 export const appToastStore = createAppToastStore();
@@ -190,24 +390,36 @@ export function showSuccessToast(
   message: string,
   title?: string,
   durationMs?: number,
+  options?: Pick<AppToastInput, 'dedupeKey' | 'action' | 'silentHistory'>,
 ): AppToastItem {
-  return appToastStore.show({ tone: 'success', message, title, durationMs });
+  return appToastStore.show({ tone: 'success', message, title, durationMs, ...options });
 }
 
 export function showInfoToast(
   message: string,
   title?: string,
   durationMs?: number,
+  options?: Pick<AppToastInput, 'dedupeKey' | 'action' | 'silentHistory'>,
 ): AppToastItem {
-  return appToastStore.show({ tone: 'info', message, title, durationMs });
+  return appToastStore.show({ tone: 'info', message, title, durationMs, ...options });
+}
+
+export function showWarningToast(
+  message: string,
+  title?: string,
+  durationMs?: number,
+  options?: Pick<AppToastInput, 'dedupeKey' | 'action' | 'silentHistory'>,
+): AppToastItem {
+  return appToastStore.show({ tone: 'warning', message, title, durationMs, ...options });
 }
 
 export function showErrorToast(
   message: string,
   title?: string,
   durationMs?: number,
+  options?: Pick<AppToastInput, 'dedupeKey' | 'action' | 'silentHistory'>,
 ): AppToastItem {
-  return appToastStore.show({ tone: 'error', message, title, durationMs });
+  return appToastStore.show({ tone: 'error', message, title, durationMs, ...options });
 }
 
 export function dismissAppToast(id: string): void {
@@ -224,4 +436,16 @@ export function resumeAppToast(id: string): void {
 
 export function clearAppToasts(): void {
   appToastStore.clear();
+}
+
+export function markAppToastHistoryRead(): void {
+  appToastStore.markHistoryRead();
+}
+
+export function clearAppToastHistory(): void {
+  appToastStore.clearHistory();
+}
+
+export function removeAppToastHistoryItem(id: string): void {
+  appToastStore.removeHistoryItem(id);
 }

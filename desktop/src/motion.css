@@ -349,3 +349,31 @@
   transform: none;
 }
 
+/* Structured skeleton layout helpers */
+.motionSkeletonGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+  padding: 6px 0;
+}
+
+.motionSkeletonCard {
+  height: 82px;
+  border-radius: 10px;
+}
+
+.motionSkeletonBanner {
+  height: 44px;
+  border-radius: 9px;
+  margin: 0 0 10px;
+}
+
+/* Pause decorative infinite CSS loops when TennoLedger is unfocused/backgrounded to protect game frame pacing */
+:root[data-window-inactive='true'] .ordisAvatarSvg *,
+:root[data-window-inactive='true'] .ordisFloatBody,
+:root[data-window-inactive='true'] .ordisReadyBadge::after,
+:root[data-window-inactive='true'] .shardVariantStack > .shardGem,
+:root[data-window-inactive='true'] .motionSkeleton {
+  animation-play-state: paused !important;
+}
+

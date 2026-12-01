@@ -7,6 +7,8 @@ import {listen} from '@tauri-apps/api/event';
 import {native} from './api';
 import {useAccounts} from './AccountProvider';
 import {appToastStore,dismissAppToast,pauseAppToast,resumeAppToast,type AppToastTone} from './appToast';
+import {useEscapeHandler} from './escapeStack';
+import {useCopyFeedback} from './useCopyFeedback';
 import {MOTION_DURATIONS,MOTION_SPRINGS} from './motionModel';
 import {useMotion} from './MotionProvider';
 import './appToast.css';
@@ -41,17 +43,28 @@ export function useWorld(){return useContext(Context);}
 
 function toastIcon(tone:AppToastTone){
  if(tone==='success')return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>;
+ if(tone==='warning')return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9v4m0 3.5v.1M10.3 4.6 2.8 17.5a2 2 0 0 0 1.7 3h15a2 2 0 0 0 1.7-3L13.7 4.6a2 2 0 0 0-3.4 0Z"/></svg>;
  if(tone==='error')return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8v5m0 3v.1"/><circle cx="12" cy="12" r="9"/></svg>;
  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 11v6m0-10v.1"/><circle cx="12" cy="12" r="9"/></svg>;
 }
 
 export function AppToastHost(){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),{reduced}=useMotion();
+ const [focusedId,setFocusedId]=useState<string|null>(null);
+ const {isCopied,markCopied}=useCopyFeedback(1400);
  const items=useSyncExternalStore(appToastStore.subscribe,appToastStore.getSnapshot,appToastStore.getSnapshot);
+ useEscapeHandler(focusedId!==null&&items.some(i=>i.id===focusedId),()=>{
+  if(!focusedId)return false;
+  dismissAppToast(focusedId);
+  setFocusedId(null);
+  return true;
+ });
  return createPortal(
   <div className="appToastHost" aria-live="polite" aria-atomic="false">
    <AnimatePresence mode="popLayout" initial={false}>
-    {items.map(item=>(
+    {items.map(item=>{
+     const copied=isCopied(item.id);
+     return (
      <m.div
       key={item.id}
       layout={reduced?false:'position'}
@@ -64,24 +77,60 @@ export function AppToastHost(){
       tabIndex={0}
       onMouseEnter={()=>pauseAppToast(item.id)}
       onMouseLeave={()=>resumeAppToast(item.id)}
-      onFocus={()=>pauseAppToast(item.id)}
-      onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))resumeAppToast(item.id);}}
+      onFocus={()=>{setFocusedId(item.id);pauseAppToast(item.id);}}
+      onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null)){setFocusedId(cur=>cur===item.id?null:cur);resumeAppToast(item.id);}}}
      >
       <span className="appToastIcon">{toastIcon(item.tone)}</span>
       <span className="appToastBody">
-       {item.title&&<b className="appToastTitle">{item.title}</b>}
-       <span className="appToastMessage">{item.message}</span>
+       {item.title&&(
+        <span className="appToastHeaderRow">
+         <b className="appToastTitle">{item.title}</b>
+         {item.count>1&&(reduced?<span className="appToastCount">×{item.count}</span>:<m.span key={item.count} initial={{scale:0.8}} animate={{scale:1}} transition={MOTION_SPRINGS.tactile} className="appToastCount">×{item.count}</m.span>)}
+        </span>
+       )}
+       <span className="appToastMessageRow">
+        <span className="appToastMessage">{item.message}</span>
+        {!item.title&&item.count>1&&(reduced?<span className="appToastCount">×{item.count}</span>:<m.span key={item.count} initial={{scale:0.8}} animate={{scale:1}} transition={MOTION_SPRINGS.tactile} className="appToastCount">×{item.count}</m.span>)}
+       </span>
+       {(item.action||item.tone==='error')&&(
+        <span className="appToastActions">
+         {item.action&&(
+          <button
+           type="button"
+           className="appToastActionBtn"
+           onClick={e=>{
+            e.stopPropagation();
+            item.action?.onClick();
+            if(item.action?.dismissOnClick!==false)dismissAppToast(item.id);
+           }}
+          >{item.action.label}</button>
+         )}
+         {item.tone==='error'&&typeof navigator!=='undefined'&&navigator.clipboard?.writeText&&(
+          <button
+           type="button"
+           className={'appToastActionBtn is-subtle motionCopyBtn'+(copied?' is-copied':'')}
+           onClick={e=>{
+            e.stopPropagation();
+            const payload=item.title?`${item.title}: ${item.message}`:item.message;
+            void navigator.clipboard.writeText(payload).then(()=>markCopied(item.id)).catch(()=>{});
+           }}
+          >{copied?(en?'Copied':'已复制'):(en?'Copy error':'复制错误')}</button>
+         )}
+        </span>
+       )}
       </span>
-      <button
-       type="button"
-       className="appToastDismiss"
-       aria-label={en?'Dismiss notification':'关闭提示'}
-       title={en?'Dismiss notification':'关闭提示'}
-       onClick={e=>{e.stopPropagation();dismissAppToast(item.id);}}
-      >×</button>
-      {item.durationMs>0&&<span className="appToastProgress" aria-hidden="true" style={{'--toast-duration':`${item.durationMs}ms`,animationPlayState:item.paused?'paused':'running'} as CSSProperties}/>}
+      <span className="appToastControls">
+       <button
+        type="button"
+        className="appToastDismiss"
+        aria-label={en?'Dismiss notification':'关闭提示'}
+        title={en?'Dismiss notification':'关闭提示'}
+        onClick={e=>{e.stopPropagation();dismissAppToast(item.id);}}
+       >×</button>
+      </span>
+      {item.durationMs>0&&<span key={item.revision} className="appToastProgress" aria-hidden="true" style={{'--toast-duration':`${item.durationMs}ms`,animationPlayState:item.paused?'paused':'running'} as CSSProperties}/>}
      </m.div>
-    ))}
+    );})}
    </AnimatePresence>
   </div>,
   document.body,
@@ -113,6 +162,14 @@ export default function WorldProvider({children}:{children:ReactNode}){
   if(shouldPlayInAppSound(notice,delivery,bountySound,native)){
    void playNotificationChime(notice.kind==='bounty'?'bounty':'world');
   }
+  appToastStore.recordHistory({
+   id:`world:${notice.id}`,
+   tone:notice.deliveryError?'warning':'info',
+   title:notice.title,
+   message:notice.body,
+   source:'world',
+   createdAt:Date.parse(notice.createdAt)||Date.now(),
+  });
   setQueue(q=>enqueueNotice(q,notice));
  }
  useEffect(()=>{let live=true,pending=false;const filterNotices=(notifications:readonly WorldNotice[])=>notifications.filter(notice=>noticeForScope(notice,scopeRef.current));const refresh=async()=>{if(pending)return;pending=true;const revision=settingsRevision.current,requestScope=scopeRef.current;try{const next=native?await invoke<WorldStatus>('world_status'):worldQA?await fetch(new URLSearchParams(location.search).get('worldRewardsFixture')==='1'?'/qa/world-with-rewards-synthetic.json':'/qa/world-snapshot.json').then(r=>{if(!r.ok)throw Error('公共接口快照尚未生成');return r.json();}).then(previewWorldStatus):null;if(live&&next&&requestScope===scopeRef.current){const qaMode=new URLSearchParams(location.search).get('qa');if(!native&&(qaMode==='arbitrations'||qaMode==='bounties')){try{const storageKey=qaMode==='bounties'?'myframe.qa.bountySubscriptions':'myframe.qa.arbitrationSubscriptions';const saved=JSON.parse(localStorage.getItem(storageKey)||'null');if(saved)next.subscriptions=saved;}catch{}}setStatus(current=>mergeWorldStatusUpdate(current,next,filterNotices,revision!==settingsRevision.current));setLoaded(true);}}catch(e){if(live)setStatus(s=>({...s,error:String(e),stale:true}));}finally{pending=false;}};
@@ -158,5 +215,12 @@ export default function WorldProvider({children}:{children:ReactNode}){
  }finally{testPending.current=false;setTesting(false);}}
  const dismissCurrent=()=>{if(!toast)return;trace('dismissed',toast.id);setQueue(q=>dismissHeadNotice(q));};
  const dismissAll=()=>{if(!toast)return;trace('dismissed-all',toast.id);setQueue(dismissAllNotices());if(native)void invoke('overlay_dismiss_notifications').catch(()=>{});};
- return <Context.Provider value={{status,loaded,busy,testing,testNotice,testBountyNotice,save}}>{children}<AppToastHost/>{createPortal(<AnimatePresence mode="wait">{toast&&<m.div key={toast.id} className="worldToast" role="status" tabIndex={0} initial={reduced?{opacity:0}:{opacity:0,x:10}} animate={{opacity:1,x:0}} exit={reduced?{opacity:0}:{opacity:0,x:10}} transition={reduced?{duration:MOTION_DURATIONS.t1Fade,ease:'easeOut'}:MOTION_SPRINGS.panel} onMouseEnter={()=>setToastHovered(true)} onMouseLeave={()=>setToastHovered(false)} onFocus={()=>setToastFocused(true)} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setToastFocused(false);}}><img src="/reference/ui/notification.png" alt=""/><div className="worldToastBody"><b>{toast.title}</b><p>{toast.body}</p>{toast.deliveryError&&<small>{toast.deliveryError}</small>}{notificationStateHint(toast.systemState,en)&&<small>{notificationStateHint(toast.systemState,en)}</small>}{queue.length>1&&<div className="worldToastFooter"><small className="worldToastPending">{L(`另有 ${queue.length-1} 条提醒`,`${queue.length-1} more pending`)}</small><button type="button" className="worldToastDismissAll" onClick={dismissAll}>{L('全部关闭','Dismiss all')}</button></div>}</div><button type="button" className="worldToastClose" aria-label={L('关闭此提醒','Dismiss notification')} title={L('关闭此提醒','Dismiss notification')} onClick={dismissCurrent}>×</button></m.div>}</AnimatePresence>,document.body)}</Context.Provider>;
+ useEscapeHandler(toastFocused&&!!toast,()=>{dismissCurrent();return true;});
+ const openNoticeTarget=(kind:string)=>{
+  if(typeof window!=='undefined'){
+   window.dispatchEvent(new CustomEvent('tennoledger-world-notice-open',{detail:{kind}}));
+  }
+  dismissCurrent();
+ };
+ return <Context.Provider value={{status,loaded,busy,testing,testNotice,testBountyNotice,save}}>{children}<AppToastHost/>{createPortal(<AnimatePresence mode="wait">{toast&&<m.div key={toast.id} className="worldToast" role="status" tabIndex={0} initial={reduced?{opacity:0}:{opacity:0,x:10}} animate={{opacity:1,x:0}} exit={reduced?{opacity:0}:{opacity:0,x:10}} transition={reduced?{duration:MOTION_DURATIONS.t1Fade,ease:'easeOut'}:MOTION_SPRINGS.panel} onMouseEnter={()=>setToastHovered(true)} onMouseLeave={()=>setToastHovered(false)} onFocus={()=>setToastFocused(true)} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setToastFocused(false);}}><img src="/reference/ui/notification.png" alt=""/><div className="worldToastBody"><b>{toast.title}</b><p>{toast.body}</p>{toast.deliveryError&&<small>{toast.deliveryError}</small>}{notificationStateHint(toast.systemState,en)&&<small>{notificationStateHint(toast.systemState,en)}</small>}<div className="worldToastFooter">{toast.kind!=='test'&&<button type="button" className="worldToastJump" onClick={()=>openNoticeTarget(toast.kind)}>{L('查看详情','View details')}</button>}{queue.length>1&&<small className="worldToastPending">{L(`另有 ${queue.length-1} 条提醒`,`${queue.length-1} more pending`)}</small>}{queue.length>1&&<button type="button" className="worldToastDismissAll" onClick={dismissAll}>{L('全部关闭','Dismiss all')}</button>}</div></div><button type="button" className="worldToastClose" aria-label={L('关闭此提醒','Dismiss notification')} title={L('关闭此提醒','Dismiss notification')} onClick={dismissCurrent}>×</button>{canAutoDismissNotice(toast,visible,focused)&&<span className="worldToastProgress" aria-hidden="true" style={{'--toast-duration':`${DEFAULT_NOTICE_DISPLAY_MS}ms`,animationPlayState:toastPaused?'paused':'running'} as CSSProperties}/>}</m.div>}</AnimatePresence>,document.body)}</Context.Provider>;
 }

@@ -26,6 +26,7 @@ mod domain;
 mod store;
 mod inventory_changes;
 mod updates;
+mod update_mirrors;
 mod incremental_update;
 #[cfg(feature="diagnostics")] mod update_fixture;
 mod workshop;
@@ -440,6 +441,7 @@ fn main() {
             incremental_update::incremental_install,
             incremental_update::incremental_ready,
             updates::update_configuration,
+            updates::update_network_check,
             updates::update_prepare,
             updates::update_resume,
             world_status,

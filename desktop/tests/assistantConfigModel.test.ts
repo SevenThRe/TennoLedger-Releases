@@ -172,9 +172,11 @@ test('buildAssistantSystemPrompt returns localized tool-grounded instructions fo
   ]) {
     assert.ok(zh.includes(toolName), `zh prompt missing ${toolName}`);
   }
+  assert.ok(zh.includes('Ordis'));
   assert.ok(zh.includes('aya_exchange'));
 
   const en = buildAssistantSystemPrompt('en');
+  assert.ok(en.includes('Ordis'));
   assert.ok(en.includes('TennoLedger Assistant'));
   assert.ok(en.includes('openBrowser: true'));
   for (const toolName of [

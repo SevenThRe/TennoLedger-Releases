@@ -2,8 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, m } from 'motion/react';
 import { useTranslation } from 'react-i18next';
-import { Search, ArrowRight, Sparkles, Compass, SlidersHorizontal, RefreshCw, Layers } from 'lucide-react';
+import { Search, ArrowRight, Sparkles, Compass, SlidersHorizontal, RefreshCw, Layers, Bell, PictureInPicture2 } from 'lucide-react';
 import { useEscapeHandler } from './escapeStack';
+import { useFocusTrap } from './useFocusTrap';
 import { modalBackdropProps, modalPanelProps, TabPill, useMotion } from './MotionProvider';
 import { queryCommandPalette, type PaletteCatalogItem, type PaletteEntry, type PaletteRouteTarget } from './commandPaletteModel';
 import Artwork from './Artwork';
@@ -33,6 +34,31 @@ function loadPaletteCatalog(): Promise<FullCatalogItem[]> {
   return catalogPromise;
 }
 
+const RECENT_STORAGE_KEY = 'tennoledger.palette.recent.v1';
+
+function readRecentIds(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, 6)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function recordRecentId(id: string): string[] {
+  const next = [id, ...readRecentIds().filter((existing) => existing !== id)].slice(0, 6);
+  try {
+    localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // Ignore storage failures.
+  }
+  return next;
+}
+
 export default function CommandPalette({
   open,
   statsTabEnabled,
@@ -40,9 +66,12 @@ export default function CommandPalette({
   onClose,
   onNavigate,
   onOpenItem,
+  onAskItem,
   onToggleAssistant,
   onToggleReducedMotion,
   onSyncGame,
+  onOpenNotifications,
+  onOpenArbLive,
 }: {
   open: boolean;
   statsTabEnabled: boolean;
@@ -50,9 +79,12 @@ export default function CommandPalette({
   onClose: () => void;
   onNavigate: (target: PaletteRouteTarget) => void;
   onOpenItem: (item: DetailItem, catalogMap: Map<string, DetailItem>) => void;
+  onAskItem?: (item: DetailItem) => void;
   onToggleAssistant: () => void;
   onToggleReducedMotion: () => void;
   onSyncGame: () => void;
+  onOpenNotifications?: () => void;
+  onOpenArbLive?: () => void;
 }) {
   const { i18n } = useTranslation();
   const en = i18n.language.startsWith('en');
@@ -62,15 +94,19 @@ export default function CommandPalette({
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const [catalog, setCatalog] = useState<FullCatalogItem[]>(() => cachedCatalog ?? []);
+  const [recentIds, setRecentIds] = useState<string[]>(() => readRecentIds());
+  const dialogRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
 
   useEscapeHandler(open, onClose);
+  useFocusTrap(open, dialogRef, { autoFocus: false, restoreFocus: true });
 
   useEffect(() => {
     if (!open) return;
     setQuery('');
     setActiveIndex(0);
+    setRecentIds(readRecentIds());
     let active = true;
     void loadPaletteCatalog().then((list) => {
       if (active) setCatalog(list);
@@ -87,9 +123,11 @@ export default function CommandPalette({
     [catalog],
   );
 
+  const recentSet = useMemo(() => new Set(recentIds), [recentIds]);
+
   const results = useMemo(
-    () => queryCommandPalette(query, catalog, { statsTabEnabled, maxItems: 12 }),
-    [query, catalog, statsTabEnabled],
+    () => queryCommandPalette(query, catalog, { statsTabEnabled, maxItems: 12, recentIds }),
+    [query, catalog, statsTabEnabled, recentIds],
   );
 
   useEffect(() => {
@@ -99,7 +137,8 @@ export default function CommandPalette({
   const clampedIndex = results.length ? Math.min(activeIndex, results.length - 1) : -1;
 
   const execute = useCallback(
-    (entry: PaletteEntry) => {
+    (entry: PaletteEntry, secondary = false) => {
+      setRecentIds(recordRecentId(entry.id));
       onClose();
       if (entry.kind === 'page') {
         onNavigate(entry.target);
@@ -107,15 +146,31 @@ export default function CommandPalette({
       }
       if (entry.kind === 'item') {
         const full = catalogMap.get(entry.item.id);
-        if (full) onOpenItem(full, catalogMap);
+        if (full) {
+          if (secondary && onAskItem) onAskItem(full);
+          else onOpenItem(full, catalogMap);
+        }
         return;
       }
       if (entry.id === 'toggle-assistant') onToggleAssistant();
       else if (entry.id === 'toggle-reduced-motion') onToggleReducedMotion();
       else if (entry.id === 'sync-game') onSyncGame();
       else if (entry.id === 'open-settings') onNavigate({ page: 'settings' });
+      else if (entry.id === 'open-notifications') onOpenNotifications?.();
+      else if (entry.id === 'open-arb-live') onOpenArbLive?.();
     },
-    [catalogMap, onClose, onNavigate, onOpenItem, onSyncGame, onToggleAssistant, onToggleReducedMotion],
+    [
+      catalogMap,
+      onAskItem,
+      onClose,
+      onNavigate,
+      onOpenArbLive,
+      onOpenItem,
+      onOpenNotifications,
+      onSyncGame,
+      onToggleAssistant,
+      onToggleReducedMotion,
+    ],
   );
 
   useEffect(() => {
@@ -136,6 +191,8 @@ export default function CommandPalette({
       if (entry.id === 'toggle-assistant') return <Compass size={16} aria-hidden="true" />;
       if (entry.id === 'sync-game') return <RefreshCw size={16} aria-hidden="true" />;
       if (entry.id === 'toggle-reduced-motion') return <Sparkles size={16} aria-hidden="true" />;
+      if (entry.id === 'open-notifications') return <Bell size={16} aria-hidden="true" />;
+      if (entry.id === 'open-arb-live') return <PictureInPicture2 size={16} aria-hidden="true" />;
       return <SlidersHorizontal size={16} aria-hidden="true" />;
     }
     return <Layers size={16} aria-hidden="true" />;
@@ -155,6 +212,7 @@ export default function CommandPalette({
           }}
         >
           <m.section
+            ref={dialogRef}
             role="dialog"
             aria-modal="true"
             aria-label={L('快捷命令面板', 'Quick Command Palette')}
@@ -171,7 +229,7 @@ export default function CommandPalette({
                 setActiveIndex((idx) => (idx - 1 + results.length) % results.length);
               } else if (e.key === 'Enter' && clampedIndex >= 0) {
                 e.preventDefault();
-                execute(results[clampedIndex]);
+                execute(results[clampedIndex], e.ctrlKey || e.metaKey);
               }
             }}
           >
@@ -212,8 +270,10 @@ export default function CommandPalette({
                         : en
                           ? entry.subtitleEn
                           : entry.subtitleZh;
-                  const badge =
-                    entry.kind === 'item'
+                  const isRecent = !query.trim() && recentSet.has(entry.id);
+                  const badge = isRecent
+                    ? L('最近', 'Recent')
+                    : entry.kind === 'item'
                       ? L('详情', 'Details')
                       : entry.kind === 'action'
                         ? entry.shortcut ?? L('操作', 'Action')
@@ -253,6 +313,11 @@ export default function CommandPalette({
               <span>
                 <kbd>Enter</kbd> {L('打开', 'Open')}
               </span>
+              {onAskItem && (
+                <span>
+                  <kbd>Ctrl</kbd>+<kbd>Enter</kbd> {L('问 AI 助手', 'Ask AI')}
+                </span>
+              )}
               <span>
                 <kbd>Ctrl</kbd>+<kbd>K</kbd> {L('呼出 / 关闭', 'Toggle')}
               </span>

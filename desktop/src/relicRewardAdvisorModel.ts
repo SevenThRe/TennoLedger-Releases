@@ -68,6 +68,16 @@ const OVERWHELMING_PRICE_DIFF = 25;
 const OVERWHELMING_PRICE_RATIO = 2;
 const PROGRESSION_VAULTED_BONUS_PLAT = 4;
 const OWNED_VAULTED_TIE_BAND_PLAT = 3;
+const OWNED_DUCATS_PLAT_WEIGHT = 0.02;
+const OWNED_DUCATS_MAX_BONUS_PLAT = 1.5;
+
+function ownedDucatAdjustedScore(price: number, ducats: number | null): number {
+  const bonus =
+    ducats !== null && ducats > 0
+      ? Math.min(OWNED_DUCATS_MAX_BONUS_PLAT, ducats * OWNED_DUCATS_PLAT_WEIGHT)
+      : 0;
+  return price + bonus;
+}
 
 function finitePositiveNumber(value: number | null | undefined): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
@@ -295,6 +305,12 @@ function compareOwnedOrFallback(a: EvaluatedRelicReward, b: EvaluatedRelicReward
     if (Math.abs(pA - pB) <= OWNED_VAULTED_TIE_BAND_PLAT && a.vaulted !== b.vaulted) {
       return a.vaulted ? -1 : 1;
     }
+    const scoreA = ownedDucatAdjustedScore(pA, a.effectiveDucats);
+    const scoreB = ownedDucatAdjustedScore(pB, b.effectiveDucats);
+    if (Math.abs(scoreA - scoreB) > 1e-9) return scoreB - scoreA;
+    const dA = a.effectiveDucats ?? 0;
+    const dB = b.effectiveDucats ?? 0;
+    if (dA !== dB) return dB - dA;
     if (pA !== pB) return pB - pA;
   } else if (pA !== null || pB !== null) {
     return pA !== null ? -1 : 1;
@@ -363,6 +379,9 @@ function buildReasonTags(
       if (item.vaulted && topPrice - item.effectivePrice > 0 && topPrice - item.effectivePrice <= OWNED_VAULTED_TIE_BAND_PLAT) {
         zh.push('同价入库优先');
         en.push('Vaulted tie-break');
+      } else if (topPrice - item.effectivePrice > 0 && topPrice - item.effectivePrice <= OWNED_DUCATS_MAX_BONUS_PLAT) {
+        zh.push('同价高杜卡德');
+        en.push('Ducat tie-break');
       } else {
         zh.push('最高价');
         en.push('Top price');

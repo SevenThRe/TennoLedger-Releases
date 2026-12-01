@@ -343,7 +343,7 @@ export default function TodoHud() {
         (prefs.collapsed ? ' is-collapsed' : '')
       }
       style={{ '--hud-bg-alpha': String(opacityValue) } as React.CSSProperties}
-      aria-label={L('战术目标置顶 HUD', 'Tactical Todo HUD')}
+      aria-label={L('Ordis 目标浮窗', 'Ordis Todo HUD')}
     >
       {/* Slim 38px Draggable Header */}
       <header className="todoHudHeader">
@@ -352,7 +352,7 @@ export default function TodoHud() {
           className="todoHudDragRegion"
           data-tauri-drag-region
           aria-label={L('按住拖动浮窗', 'Drag HUD window')}
-          title={L('按住拖动战术目标浮窗', 'Drag Tactical Todo HUD')}
+          title={L('按住拖动 Ordis 目标浮窗', 'Drag Ordis Todo HUD')}
           onMouseDown={e => {
             if (native && e.button === 0) {
               void getCurrentWindow()
@@ -373,7 +373,7 @@ export default function TodoHud() {
             </span>
           </span>
           {!prefs.collapsed ? (
-            <strong className="todoHudTitle">{L('战术目标', 'Tactical Goals')}</strong>
+            <strong className="todoHudTitle">{L('Ordis · 目标', 'Ordis · Todo')}</strong>
           ) : (
             <span className="todoHudTicker" title={collapsedTicker}>
               {collapsedTicker}
@@ -419,8 +419,8 @@ export default function TodoHud() {
           <button
             type="button"
             className="todoHudIconBtn"
-            aria-label={L('打开主指挥台', 'Open Command Center')}
-            title={L('打开主窗口战术指挥台', 'Open Command Center in main window')}
+            aria-label={L('打开 Ordis', 'Open Ordis')}
+            title={L('打开 Ordis', 'Open Ordis')}
             onClick={() => void handleOpenMainCommandCenter()}
           >
             <ExternalLink size={13} />
@@ -540,7 +540,7 @@ export default function TodoHud() {
                         `下个窗口：${nextUpcoming.eval.badgeZh} · ${nextUpcoming.eval.countdownZh ?? ''} 后`,
                         `Next: ${nextUpcoming.eval.badgeEn} in ${nextUpcoming.eval.countdownEn ?? ''}`,
                       )
-                    : L('在主窗口指挥台添加带世界条件的战术目标', 'Add triggered goals in the Command Center')}
+                    : L('在 Ordis 中添加带世界条件的目标', 'Add triggered goals in Ordis')}
                 </span>
               </div>
             )}

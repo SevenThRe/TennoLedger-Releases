@@ -21,6 +21,57 @@ export type ChangelogRelease={
 
 export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
  {
+  version:'0.1.16',
+  subtitle:{
+   zh:'行情离群值抗污染与整套价加速、弓臂等 28 个 Prime 部件 OCR 识别修复、更新镜像加速、奥迪斯形态切换与通知中心',
+   en:'Outlier-resistant pricing & set-price priority, bow limb & 28 Prime part OCR fixes, update mirror fallback, Ordis appearance toggle, and Notification Center',
+  },
+  sections:[
+   {
+    id:'relic-ocr-bow-limbs',
+    title:{zh:'遗物奖励 OCR 识别与展示补全',en:'Relic Reward OCR & Display Name Fixes'},
+    items:[
+     {
+      zh:'补齐上/下弓臂（布里斯提卡/大久和弓/帕里斯/西诺斯 Prime）、守护外壳/头部、战刃圆盘、凯旋之爪爪刃、握柄/护手/链条等 28 个 Prime 遗物部件的 OCR 词典与前端完整名称展示。',
+      en:'Added OCR aliases and full display names for 28 previously missing Prime relic parts including Upper/Lower Limbs, Sentinel Carapace/Cerebrum, Disc, Blades, Hilt, Guard, and Chain.',
+     },
+     {
+      zh:'禁止遗物卡片误匹配成品母体或非遗物单行碎片（修复「布里斯提卡 Prime 上弓臂」误匹配为非遗物「弓臂」的问题），并新增唯一截断前缀恢复，兼容换行尾字漏读场景。',
+      en:'Restricted relic card matching strictly to valid relic rewards (preventing non-relic fragment hijacks such as bare "Limbs") and added unique truncated-prefix recovery for wrapped OCR lines.',
+     },
+    ],
+   },
+   {
+    id:'price-outlier-advisor',
+    title:{zh:'行情引擎抗离群值污染与推荐策略加固',en:'Outlier-Resistant Pricing & Relic Advisor'},
+    items:[
+     {
+      zh:'价格引擎新增上尾离群值截断与 72 小时历史基线毛刺阻尼，根治薄流动性部件（如阿索代 Prime 蓝图）被高价机器人单拉高导致遗物推荐错误的问题。',
+      en:'Added upper-tail outlier trimming and 72h historical spike damping to prevent 24/7 overpriced anchor listings from inflating thin-liquidity parts and skewing relic recommendations.',
+     },
+     {
+      zh:'修复后台行情出队优先级并预热 Prime 整套报价，覆盖层整套价格不再长时间显示“—”；全员已有/已精通场景新增同价高杜卡德细分权重。',
+      en:'Fixed on-demand priority queue ordering and background set warming so overlay set prices populate promptly, plus added a Ducat tie-break within close prices.',
+     },
+    ],
+   },
+   {
+    id:'mirrors-ordis-notifications',
+    title:{zh:'更新镜像源、奥迪斯外观与交互打磨',en:'Update Mirrors, Ordis Appearance & UI Polish'},
+    items:[
+     {
+      zh:'新增 GitLab 更新镜像源与镜像连通性检测，提升更新下载成功率。',
+      en:'Added GitLab release mirror support and mirror connectivity diagnostics for more reliable updates.',
+     },
+     {
+      zh:'新增奥迪斯伴侣外观形态切换（守护 / 中枢）、应用内通知中心与弹窗焦点无障碍优化。',
+      en:'Added Ordis Companion appearance switching (Sentinel / Cephalon), in-app Notification Center, and dialog focus-trap polish.',
+     },
+    ],
+   },
+  ],
+ },
+ {
   version:'0.1.15',
   subtitle:{
    zh:'便携版支持、AI 指挥台全面升级、战术待办与置顶 HUD、奥迪斯伴侣、命令面板与分层动效',

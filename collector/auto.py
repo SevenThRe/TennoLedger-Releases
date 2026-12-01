@@ -208,8 +208,10 @@ _PRIME_GARBLED = re.compile(r'pr[i1l]m[e3]|pr[i1l]rne|pnme|pr[i1l]ne|prme')
 _CJK_REWARD_PARTS = (
     '蓝图', '藍圖', '总图', '總圖', '头部神经光元', '頭部神經光元',
     '机体', '機體', '系统', '系統', '枪管', '槍管', '枪机', '槍機',
-    '枪托', '槍托', '握柄', '刀刃', '弓臂', '弓弦', '饰物', '飾物',
-    '外壳', '外殼', '连接器', '連接器', '镖袋', '鏢袋',
+    '枪托', '槍托', '握柄', '刀刃', '爪刃', '弓臂', '弓弦', '饰物', '飾物',
+    '外壳', '外殼', '头部', '頭部', '连接器', '連接器', '镖袋', '鏢袋',
+    '护手', '護手', '圆盘', '圓盤', '链条', '鏈條', '外甲', '机翼', '機翼',
+    '靴子', '拳套', '锤头', '錘頭',
 )
 
 
@@ -252,21 +254,44 @@ class Aliases:
                     self.aliases.setdefault(key, set()).add(item['id'])
 
         by_id = {item['id']: item for item in items}
-        generic = {'Blueprint', 'Handle', 'Blade', 'Barrel', 'Stock', 'Receiver', 'Chassis', 'Neuroptics', 'Systems', 'Ornament', 'String', 'Grip', 'Link', 'Pouch', 'Stars', 'Boot', 'Gauntlet', 'Head'}
+        generic = {
+            'Blueprint', 'Handle', 'Hilt', 'Blade', 'Blades', 'Barrel', 'Stock',
+            'Receiver', 'Chassis', 'Neuroptics', 'Systems', 'Ornament', 'String',
+            'Grip', 'Link', 'Pouch', 'Stars', 'Boot', 'Gauntlet', 'Head',
+            'Upper Limb', 'Lower Limb', 'Carapace', 'Cerebrum', 'Guard', 'Disc', 'Chain',
+        }
+        generic_nested_bp = {'Harness Blueprint', 'Wings Blueprint', 'Systems Blueprint'}
         for parent in items:
+            parent_en = (parent.get('name') or '').strip()
+            parent_zh = re.sub(r'<[^>]+>', '', parent.get('zh') or '').strip()
             for part in (parent.get('recipe') or {}).get('parts', []):
                 child = by_id.get(part['itemId'], {})
-                if child.get('name') not in generic:
-                    continue
-                for name in (parent.get('name','') + ' ' + child['name'], parent.get('zh','') + ' ' + (child.get('zh') or {'Blueprint':'蓝图'}.get(child.get('name'),''))):
-                    if normalize(name) and name.strip() not in (parent.get('zh'), parent.get('name')):
-                        self.aliases.setdefault(normalize(name), set()).add(child['id'])
+                if child.get('name') in generic:
+                    for name in (
+                        parent_en + ' ' + child['name'],
+                        parent_zh + ' ' + (child.get('zh') or {'Blueprint': '蓝图'}.get(child.get('name'), '')),
+                    ):
+                        if normalize(name) and name.strip() not in (parent_zh, parent_en):
+                            self.aliases.setdefault(normalize(name), set()).add(child['id'])
+                for sub in (child.get('recipe') or {}).get('parts', []):
+                    bp = by_id.get(sub['itemId'], {})
+                    if bp.get('name') not in generic_nested_bp:
+                        continue
+                    for name in (
+                        parent_en + ' ' + bp['name'],
+                        parent_zh + ' ' + re.sub(r'<[^>]+>', '', bp.get('zh') or '').strip(),
+                    ):
+                        if normalize(name) and name.strip() not in (parent_zh, parent_en):
+                            self.aliases.setdefault(normalize(name), set()).add(bp['id'])
 
-        self.reward_aliases = {
-            key: ids
-            for key, ids in self.aliases.items()
-            if any(tok in key for tok in ('prime', 'forma', 'blueprint', '蓝图', '藍圖'))
-        }
+        crafted_ids = {item['id'] for item in items if item.get('recipe')}
+        self.reward_aliases = {}
+        for key, ids in self.aliases.items():
+            if not any(tok in key for tok in ('prime', 'forma', 'blueprint', '蓝图', '藍圖')):
+                continue
+            reward_only = ids - crafted_ids
+            if reward_only:
+                self.reward_aliases[key] = reward_only
         self.reward_ids = {item_id for ids in self.reward_aliases.values() for item_id in ids}
 
     def exact(self, text):
@@ -274,9 +299,14 @@ class Aliases:
         ids = self.aliases.get(normalize(stripped), set())
         return next(iter(ids)) if len(ids) == 1 else None
 
+    def exact_reward(self, text):
+        _, stripped = parse_quantity_prefix(text)
+        ids = self.reward_aliases.get(normalize(stripped), set())
+        return next(iter(ids)) if len(ids) == 1 else None
+
     def _unique_of(self, keys):
         for key in keys:
-            ids = self.aliases.get(key)
+            ids = self.reward_aliases.get(key) or self.aliases.get(key)
             if ids:
                 return next(iter(ids)) if len(ids) == 1 else None
         return None
@@ -301,6 +331,23 @@ class Aliases:
     def fuzzy_reward(self, text, threshold=0.86, margin=0.05):
         _, stripped = parse_quantity_prefix(text)
         return fuzzy_match_aliases(stripped, self.reward_aliases, threshold=threshold, margin=margin)
+
+    def prefix_reward(self, text, max_missing=3):
+        """Recover a wrapped reward line whose trailing 1-3 chars were dropped by OCR, only when unique."""
+        _, stripped = parse_quantity_prefix(text)
+        query = normalize(stripped)
+        if len(query) < 6 or query in self.aliases:
+            return None
+        all_ids = set()
+        close_ids = set()
+        for key, k_ids in self.reward_aliases.items():
+            if key.startswith(query):
+                all_ids.update(k_ids)
+                if len(all_ids) > 1:
+                    return None
+                if 1 <= len(key) - len(query) <= max_missing:
+                    close_ids.update(k_ids)
+        return next(iter(close_ids)) if len(all_ids) == 1 and len(close_ids) == 1 else None
 
 
 def lines_from_ocr(result):
@@ -482,13 +529,17 @@ def reward_cards(lines, aliases, width, height, menu_scale=None):
                 exact = True
                 score = 1.0
                 if item is None:
-                    item = aliases.exact(text)
-                    if item is not None and item not in aliases.reward_ids and not _is_reward_candidate_text(text):
-                        item = None
+                    item = aliases.exact_reward(text)
                 if item is None and _is_reward_candidate_text(text):
                     fuzzy = aliases.fuzzy_reward(text)
                     if fuzzy is not None:
                         item, score = fuzzy
+                        exact = False
+                if item is None and _is_reward_candidate_text(text):
+                    prefixed = aliases.prefix_reward(text)
+                    if prefixed is not None:
+                        item = prefixed
+                        score = 0.95
                         exact = False
                 if item is not None:
                     matches.append((end-start, exact, score, item, qty, text, group[start:end]))
@@ -508,7 +559,7 @@ def reward_cards(lines, aliases, width, height, menu_scale=None):
         if len({m[3] for m in matches}) != 1:
             continue
         _, _, _, item, qty, text, used = max(matches, key=lambda m: m[2])
-        if item not in aliases.reward_ids and not _is_reward_candidate_text(text):
+        if item not in aliases.reward_ids:
             continue
         x, y = min(l['x'] for l in used), min(l['y'] for l in used)
         cards.append(dict(itemId=item, text=text, quantity=qty, matchStatus='matched', ocrConfidence=min(l['confidence'] for l in used), box=[x, y, max(l['x']+l['w'] for l in used)-x, max(l['y']+l['h'] for l in used)-y]))

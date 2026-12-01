@@ -16,8 +16,22 @@ vm.runInNewContext(ts.transpileModule(readFileSync(new URL('../src/UpdateFailure
 test('actual update error component renders Chinese stages, safe diagnostics and fixed official recovery',()=>{
  for(const stage of ['manifest','signature','archive'])for(const kind of ['timeout','connect','tls','http','parse','signature','hash']){
   const html=renderToStaticMarkup(React.createElement(exports.default,{error:diagnostic(kind,stage),en:false}));
-  assert.ok(html.includes('15001 ms'));assert.ok(html.includes('复制诊断'));assert.ok(html.includes(diagnostics.manualUpdateUrl));assert.ok(html.includes('0.1.8'));assert.ok(!html.includes('更新成功'));
+  assert.ok(html.includes('15001 ms'));assert.ok(html.includes('复制诊断'));assert.ok(html.includes(diagnostics.manualUpdateUrl));assert.ok(html.includes(diagnostics.gitlabUpdateUrl));assert.ok(html.includes('0.1.8'));assert.ok(!html.includes('更新成功'));
  }
+});
+test('network check report formatting summarizes recommended mirror and probe status',()=>{
+ const report:diagnostics.NetworkCheckReport={
+  checkedAt:'2026-12-01T00:00:00Z',
+  recommended:'gitlab',
+  mirrors:[
+   {id:'github',reachable:false,latencyMs:4001,status:null,errorKind:'timeout',releaseUrl:diagnostics.manualUpdateUrl},
+   {id:'gitlab',reachable:true,latencyMs:215,status:200,errorKind:null,releaseUrl:diagnostics.gitlabUpdateUrl},
+  ],
+ };
+ assert.ok(diagnostics.networkCheckSummary(report,false).includes('GitLab'));
+ assert.ok(diagnostics.mirrorProbeSummary(report.mirrors[0],false).includes('超时'));
+ assert.ok(diagnostics.mirrorProbeSummary(report.mirrors[1],false).includes('215 ms'));
+ assert.ok(diagnostics.networkCheckSummary({...report,recommended:null},true).includes('No update mirror'));
 });
 test('untrusted nested strings, URLs, headers and diagnostic fields cannot escape into UI or exported diagnostics',()=>{
  for(const error of [malicious,Error(malicious),JSON.stringify({type:'update-diagnostic',schema:1,stage:malicious,kind:malicious,elapsedMs:malicious,status:malicious,causes:[malicious,{cause:malicious}],url:malicious}),{cause:Error(malicious)}]){

@@ -105,6 +105,7 @@ import { useEscapeHandler } from './escapeStack';
 import MarkdownMessage from './MarkdownMessage';
 import OrdisAvatar from './OrdisAvatar';
 import { OrdisReactionInlineBanner } from './OrdisReactionFx';
+import { useOrdisAppearance } from './useOrdisAppearance';
 import { broadcastOrdisLiveReaction, useOrdisLiveReaction } from './useOrdisReactionPrefs';
 import ProviderSettingsModal, { type SettingsNotice } from './ProviderSettingsModal';
 import TodoPanel, { type TodoFilter } from './TodoPanel';
@@ -217,6 +218,7 @@ export default function AssistantDrawer({
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== 'undefined' ? window.innerWidth : 1280,
   );
+  const [ordisAppearance] = useOrdisAppearance();
   const [hudOpen, setHudOpen] = useState(false);
 
   // Multi-profile configuration store & DPAPI key index
@@ -1405,9 +1407,7 @@ export default function AssistantDrawer({
     : undefined;
   const runningStatusText = runningTool
     ? runningTool.summary || runningTool.tool
-    : configStore.persona === 'ordis'
-      ? L('奥迪斯正在推演中…', 'Ordis synthesizing…')
-      : L('战术指挥台思考中…', 'Synthesizing tactical plan…');
+    : L('Ordis 正在思考…', 'Ordis is thinking…');
 
   const engineTelemetryTooltip = loadingContext
     ? L('正在加载本地星际战甲索引…', 'Loading local Warframe engine data…')
@@ -1469,22 +1469,22 @@ export default function AssistantDrawer({
             )}
 
             <div className="cmdBriefHeader">
-              <span className="cmdEyebrow">
-                {configStore.persona === 'ordis'
-                  ? 'CEPHALON ORDIS · TACTICAL COPILOT'
-                  : 'OROKIN TACTICAL COPILOT'}
-              </span>
+              <span className="cmdEyebrow">CEPHALON ORDIS · ORBITER ASSISTANT</span>
               <h3>
-                {configStore.persona === 'ordis'
-                  ? L('指挥官，今天想推进什么目标？', 'Operator, what are we targeting today?')
-                  : L('今天想推进什么目标？', 'What are we targeting today?')}
+                {L('指挥官，Ordis 随时为您效劳。', 'Operator, Ordis is at your service.')}
               </h3>
               <p>
                 {L(
-                  `已感知当前页面（${activePage}${activeSubView ? ` · ${activeSubView}` : ''}）· 接入 10 项本地确定性引擎与实时盘口`,
-                  `Context-aware (${activePage}${activeSubView ? ` · ${activeSubView}` : ''}) · 10 deterministic engines & live market`,
+                  '今天想查什么材料、规划刷图、还是看看市场行情？',
+                  'What can I help with today — crafting materials, farming routes, builds, or market prices?',
                 )}
               </p>
+              <span className="cmdContextHint">
+                {L(
+                  `当前页面：${activePage}${activeSubView ? ` · ${activeSubView}` : ''} · 已接入本地目录、库存与实时盘口`,
+                  `Context: ${activePage}${activeSubView ? ` · ${activeSubView}` : ''} · Local catalog, inventory & live market`,
+                )}
+              </span>
             </div>
 
             <div className="cmdStarterGrid">
@@ -1810,8 +1810,8 @@ export default function AssistantDrawer({
             className="cmdComposerTextarea"
             rows={1}
             placeholder={L(
-              '问配卡/刷图/行情，或 Ctrl+V 直接粘贴配卡截图让奥迪斯识别…',
-              'Ask about builds, farming, market, or press Ctrl+V to paste a build screenshot…',
+              '问 Ordis 配卡、刷图、行情，或 Ctrl+V 直接粘贴配卡截图…',
+              'Ask Ordis about builds, farming, market, or press Ctrl+V to paste a screenshot…',
             )}
             value={input}
             onChange={e => setInput(e.target.value)}
@@ -1922,7 +1922,7 @@ export default function AssistantDrawer({
             className={'cmdSheet' + (splitMode ? ' is-split' : '')}
             role="dialog"
             aria-modal="true"
-            aria-label={L('战术指挥台', 'Tactical Command Center')}
+            aria-label={L('Ordis · 中枢助手', 'Ordis · Cephalon Assistant')}
             initial={reduced ? { opacity: 0 } : { x: 40, opacity: 0.6 }}
             animate={reduced ? { opacity: 1 } : { x: 0, opacity: 1 }}
             exit={
@@ -1935,9 +1935,9 @@ export default function AssistantDrawer({
             {/* 52px Persistent Top Command Bar */}
             <header className="cmdTopBar">
               <div className="cmdBrand">
-                <span className="cmdEmblem" aria-hidden="true">
+                <span className={'cmdEmblem' + (generating ? ' is-speaking' : '')} aria-hidden="true">
                   <OrdisAvatar
-                    size={30}
+                    size={28}
                     mood={
                       generating
                         ? 'thinking'
@@ -1948,11 +1948,30 @@ export default function AssistantDrawer({
                             ? 'ready'
                             : 'idle'
                     }
+                    appearance={ordisAppearance}
                     reactionKind={liveReaction?.kind ?? null}
                     reduced={reduced}
                   />
                 </span>
-                <h2 className="cmdBrandTitle">{L('战术指挥台', 'Command Center')}</h2>
+                <div className="cmdBrandText">
+                  <div className="cmdBrandNameRow">
+                    <h2 className="cmdBrandTitle">Ordis</h2>
+                    {generating && (
+                      <span
+                        className={'cmdVoiceWave' + (reduced ? ' is-reduced' : '')}
+                        aria-hidden="true"
+                      >
+                        <i />
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    )}
+                  </div>
+                  <span className="cmdBrandSubtitle">
+                    {L('中枢助手', 'Cephalon Assistant')}
+                  </span>
+                </div>
               </div>
 
               <button
@@ -1962,7 +1981,7 @@ export default function AssistantDrawer({
                   (todosState.counts.readyNowCount > 0 ? ' is-live' : '') +
                   (todosState.counts.triggeredNowCount > 0 ? ' is-triggered' : '')
                 }
-                title={L('查看当前可执行的战术目标', 'Jump to actionable goals')}
+                title={L('查看当前可执行的目标', 'Jump to actionable goals')}
                 onClick={() => focusTodoInPanel(undefined, todosState.counts.readyNowCount > 0)}
               >
                 {todosState.counts.readyNowCount > 0 && (
@@ -1987,8 +2006,8 @@ export default function AssistantDrawer({
                 type="button"
                 className="cmdModelPill"
                 title={L(
-                  '点击配置多服务商模型、独立加密密钥与奥迪斯风格',
-                  'Configure provider profiles, isolated API keys & Ordis voice',
+                  '点击配置模型服务商、独立加密密钥与 Ordis 风格',
+                  'Configure provider profiles, encrypted keys & Ordis voice',
                 )}
                 onClick={() => setSettingsOpen(true)}
               >
@@ -2019,8 +2038,8 @@ export default function AssistantDrawer({
                   type="button"
                   className={'cmdIconBtn' + (hudOpen ? ' is-mint-active' : '')}
                   aria-pressed={hudOpen}
-                  aria-label={L('置顶战术 HUD', 'Toggle Pinned Todo HUD')}
-                  title={L('置顶战术 HUD (Alt+Shift+T)', 'Pin Tactical Todo HUD (Alt+Shift+T)')}
+                  aria-label={L('置顶 Todo 浮窗', 'Toggle Pinned Todo HUD')}
+                  title={L('置顶 Todo 浮窗 (Alt+Shift+T)', 'Pin Todo HUD (Alt+Shift+T)')}
                   onClick={() => void handleToggleHud()}
                 >
                   <PictureInPicture2 size={15} />
@@ -2033,8 +2052,8 @@ export default function AssistantDrawer({
                     aria-pressed={splitMode}
                     aria-label={L('分屏并排显示', 'Toggle Split View')}
                     title={L(
-                      '分屏并排显示（AI + 目标清单）',
-                      'Side-by-side Split View (AI + TodoList)',
+                      '分屏并排显示（对话 + 目标）',
+                      'Side-by-side Split View (Chat + Todo)',
                     )}
                     onClick={() => setSplitPref(v => !v)}
                   >
@@ -2056,7 +2075,7 @@ export default function AssistantDrawer({
                 <button
                   type="button"
                   className="cmdIconBtn"
-                  aria-label={L('关闭指挥台', 'Close Command Center')}
+                  aria-label={L('关闭 Ordis', 'Close Ordis')}
                   title={L('关闭 (Esc)', 'Close (Esc)')}
                   onClick={onClose}
                 >
@@ -2091,7 +2110,7 @@ export default function AssistantDrawer({
                 <div
                   className="cmdSegTrough"
                   role="tablist"
-                  aria-label={L('指挥台视图', 'Command views')}
+                  aria-label={L('Ordis 视图', 'Ordis views')}
                 >
                   <button
                     type="button"
@@ -2104,7 +2123,7 @@ export default function AssistantDrawer({
                   >
                     {activeTab === 'copilot' && <TabPill layoutId="cmd-seg-pill" />}
                     <Sparkles size={13} />
-                    <span>{L('对话 Copilot', 'AI Copilot')}</span>
+                    <span>{L('对话', 'Chat')}</span>
                   </button>
 
                   <button
@@ -2118,7 +2137,7 @@ export default function AssistantDrawer({
                   >
                     {activeTab === 'todo' && <TabPill layoutId="cmd-seg-pill" />}
                     <ListChecks size={13} />
-                    <span>{L('目标清单 Todo', 'Tactical Todo')}</span>
+                    <span>{L('目标', 'Todo')}</span>
                     {todosState.counts.readyNowCount > 0 && (
                       <span
                         className={

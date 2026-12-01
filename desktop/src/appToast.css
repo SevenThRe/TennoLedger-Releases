@@ -1,39 +1,40 @@
 .appToastHost {
   position: fixed;
-  top: 44px;
+  top: calc(var(--window-titlebar-height, 48px) + 10px);
   right: 16px;
   z-index: 2147483646;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  width: min(390px, calc(100vw - 24px));
+  width: min(400px, calc(100vw - 24px));
   pointer-events: none;
   isolation: isolate;
 }
 
 .appToast {
-  --toast-accent: #c7b4f5;
-  --toast-tint: #302b43;
-  --toast-border: #b69bed55;
+  --toast-accent: var(--color-tab-lighter, #c7b4f5);
+  --toast-tint: color-mix(in srgb, var(--toast-accent) 18%, var(--color-bg-2, #1a2031));
+  --toast-border: color-mix(in srgb, var(--toast-accent) 44%, var(--ui-line-strong, #ffffff24));
   position: relative;
   overflow: hidden;
   pointer-events: auto;
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr) 26px;
-  align-items: center;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: start;
   gap: 10px;
   box-sizing: border-box;
   width: 100%;
-  min-height: 50px;
-  padding: 11px 13px;
+  min-height: 48px;
+  padding: 11px 12px;
   border: 1px solid var(--toast-border);
   border-radius: 12px;
-  background: var(--color-bg-2, #1a2031);
+  background: color-mix(in srgb, var(--color-bg-2, #1a2031) 96%, var(--color-bg-1, #101623));
   color: var(--color-text, #f0f2fa);
-  box-shadow: 0 8px 24px #0006, 0 1px 3px #0003;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), 0 1px 3px rgba(0, 0, 0, 0.24);
   font-size: 13px;
   line-height: 19px;
   text-align: left;
+  backdrop-filter: blur(8px);
 }
 
 .appToast:focus-visible {
@@ -42,15 +43,15 @@
 }
 
 .appToast-success {
-  --toast-accent: #99dfc1;
-  --toast-tint: #213b35;
-  --toast-border: #78c9ad55;
+  --toast-accent: #74dfa9;
+}
+
+.appToast-warning {
+  --toast-accent: #f0c36d;
 }
 
 .appToast-error {
-  --toast-accent: #f1abb5;
-  --toast-tint: #422b38;
-  --toast-border: #e3869966;
+  --toast-accent: #f38ba0;
 }
 
 .appToastIcon {
@@ -59,6 +60,7 @@
   justify-content: center;
   width: 28px;
   height: 28px;
+  margin-top: 1px;
   border-radius: 50%;
   background: var(--toast-tint);
   color: var(--toast-accent);
@@ -66,11 +68,11 @@
 }
 
 .appToastIcon svg {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.8;
+  stroke-width: 1.9;
   stroke-linecap: round;
   stroke-linejoin: round;
   pointer-events: none;
@@ -85,6 +87,13 @@
   user-select: text;
 }
 
+.appToastHeaderRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .appToastTitle {
   display: block;
   font-size: 13px;
@@ -93,10 +102,93 @@
   color: var(--color-text, #f0f2fa);
 }
 
+.appToastMessageRow {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
 .appToastMessage {
   display: block;
-  font-size: 12px;
-  color: #dce4f5;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  color: color-mix(in srgb, var(--color-text, #f0f2fa) 86%, transparent);
+}
+
+.appToastCount {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--toast-accent) 45%, transparent);
+  background: var(--toast-tint);
+  color: var(--toast-accent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.appToastActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.appToastActionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 25px;
+  padding: 0 9px;
+  border: 1px solid color-mix(in srgb, var(--toast-accent) 48%, var(--ui-line-strong, #ffffff24));
+  border-radius: 6px;
+  background: var(--toast-tint);
+  color: var(--color-text, #f0f2fa);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease;
+}
+
+.appToastActionBtn:hover {
+  background: color-mix(in srgb, var(--toast-accent) 30%, var(--color-bg-2, #1a2031));
+  border-color: var(--toast-accent);
+}
+
+.appToastActionBtn:focus-visible {
+  outline: 2px solid var(--toast-accent);
+  outline-offset: 1px;
+}
+
+.appToastActionBtn.is-subtle {
+  border-color: var(--ui-line, #ffffff18);
+  background: transparent;
+  color: color-mix(in srgb, var(--color-text, #f0f2fa) 74%, transparent);
+}
+
+.appToastActionBtn.is-subtle:hover {
+  background: var(--color-card-hover, #283147);
+  color: var(--color-text, #f0f2fa);
+}
+
+.appToastControls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
 }
 
 .appToastDismiss {
@@ -111,11 +203,13 @@
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
-  color: #bcc4d5;
+  color: color-mix(in srgb, var(--color-text, #f0f2fa) 66%, transparent);
   font-size: 16px;
   line-height: 1;
   cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease;
 }
 
 .appToastDismiss:hover {
@@ -128,19 +222,273 @@
   outline-offset: 1px;
 }
 
-@keyframes appToastEnter {
-  from {
-    opacity: 0;
-    transform: translateY(-6px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+/* Titlebar notification center trigger & popover */
+.notifCenterTrigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-navigation-hover, #b8c2d8);
+  cursor: pointer;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .appToast {
-    animation: none;
-  }
+.notifCenterTrigger:hover,
+.notifCenterTrigger[aria-expanded='true'] {
+  background: var(--color-bg-2, #1a2031);
+  border-color: var(--ui-line, #ffffff18);
+  color: var(--color-text, #f0f2fa);
+}
+
+.notifCenterTrigger:focus-visible {
+  outline: 2px solid var(--color-tab-lighter, #a68df2);
+  outline-offset: -1px;
+}
+
+.notifCenterBadge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 999px;
+  background: var(--color-tab-active, #5923cb);
+  color: var(--color-text-bg, #fff);
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 14px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  box-shadow: 0 0 0 1.5px var(--color-bg-1, #101623);
+}
+
+.notifCenterBadge.has-error {
+  background: #d9536f;
+  color: #fff;
+}
+
+.notifCenterPanel {
+  position: fixed;
+  top: calc(var(--window-titlebar-height, 48px) + 8px);
+  right: 14px;
+  z-index: 2147483645;
+  width: min(390px, calc(100vw - 24px));
+  max-height: min(520px, calc(100vh - 76px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--ui-line-strong, #ffffff24);
+  border-radius: 13px;
+  background: var(--color-bg-1, #101623);
+  color: var(--color-text, #f0f2fa);
+  box-shadow: 0 20px 56px rgba(0, 0, 0, 0.56);
+  font-family: Roboto, 'Microsoft YaHei', sans-serif;
+}
+
+.notifCenterHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 13px;
+  border-bottom: 1px solid var(--ui-line, #ffffff18);
+  background: var(--color-bg-2, #171e30);
+}
+
+.notifCenterHeader h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-text, #f0f2fa);
+}
+
+.notifCenterHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.notifCenterHeaderActions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--ui-line, #ffffff18);
+  border-radius: 6px;
+  background: transparent;
+  color: color-mix(in srgb, var(--color-text, #f0f2fa) 78%, transparent);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease;
+}
+
+.notifCenterHeaderActions button:hover:not(:disabled) {
+  background: var(--color-card-hover, #283147);
+  color: var(--color-text, #f0f2fa);
+}
+
+.notifCenterHeaderActions button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.notifCenterTabs {
+  display: flex;
+  gap: 4px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--ui-line, #ffffff14);
+  background: var(--color-bg-2, #171e30);
+}
+
+.notifCenterTabs button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: color-mix(in srgb, var(--color-text, #f0f2fa) 72%, transparent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.notifCenterTabs button[aria-selected='true'] {
+  color: var(--color-text, #f0f2fa);
+  font-weight: 500;
+}
+
+.notifCenterTabs button small {
+  font-size: 10.5px;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
+}
+
+.notifCenterList {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  scrollbar-width: thin;
+}
+
+.notifCenterEmpty {
+  padding: 36px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: color-mix(in srgb, var(--color-text, #f0f2fa) 55%, transparent);
+}
+
+.notifCenterItem {
+  --toast-accent: var(--color-tab-lighter, #c7b4f5);
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 9px;
+  padding: 9px 10px;
+  border: 1px solid var(--ui-line, #ffffff16);
+  border-radius: 9px;
+  background: var(--color-bg-2, #171e30);
+  transition: border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.notifCenterItem.is-unread {
+  border-color: color-mix(in srgb, var(--toast-accent) 44%, var(--ui-line-strong, #ffffff24));
+}
+
+.notifCenterItem.tone-success {
+  --toast-accent: #74dfa9;
+}
+
+.notifCenterItem.tone-warning {
+  --toast-accent: #f0c36d;
+}
+
+.notifCenterItem.tone-error {
+  --toast-accent: #f38ba0;
+}
+
+.notifCenterDot {
+  width: 7px;
+  height: 7px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: var(--toast-accent);
+}
+
+.notifCenterContent {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.notifCenterMeta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: color-mix(in srgb, var(--color-text, #f0f2fa) 56%, transparent);
+}
+
+.notifCenterContent strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--color-text, #f0f2fa);
+  overflow-wrap: anywhere;
+}
+
+.notifCenterContent p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: color-mix(in srgb, var(--color-text, #f0f2fa) 82%, transparent);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.notifCenterItemBtns {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.notifCenterItemBtns button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: color-mix(in srgb, var(--color-text, #f0f2fa) 62%, transparent);
+  cursor: pointer;
+}
+
+.notifCenterItemBtns button:hover {
+  background: var(--color-card-hover, #283147);
+  color: var(--color-text, #f0f2fa);
 }

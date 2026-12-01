@@ -790,9 +790,9 @@ function TodoCardView({
             )}
 
             {todo.source === 'ai' && (
-              <span className="todoAiTag" title={L('由 AI 指挥台创建', 'Created by AI Copilot')}>
+              <span className="todoAiTag" title={L('由 Ordis 创建', 'Created by Ordis')}>
                 <Sparkles size={10} />
-                AI
+                Ordis
               </span>
             )}
 
@@ -1413,11 +1413,11 @@ export default function TodoPanel({
             <div className="todoEmptyIcon">
               <ListChecks size={20} strokeWidth={1.7} />
             </div>
-            <h4>{L('尚未建立战术目标', 'No tactical goals yet')}</h4>
+            <h4>{L('暂无目标清单', 'No goals yet')}</h4>
             <p>
               {L(
-                '添加带世界条件触发器的目标（如地球夜晚打三傻、赏金刷新、S/A 仲裁），条件满足时自动置顶并弹窗提醒；也可以直接让左侧 AI 帮你规划写入。',
-                'Create goals with live world triggers (Cetus Night, Bounty drops, S/A Arbitrations) to get spotlighted and alerted automatically—or ask the AI Copilot to build your plan.',
+                '添加带世界条件触发器的目标（如地球夜晚打三傻、赏金刷新、S/A 仲裁），条件满足时自动置顶并弹窗提醒；也可以直接让 Ordis 帮你规划写入。',
+                'Create goals with live world triggers (Cetus Night, Bounty drops, S/A Arbitrations) to get spotlighted and alerted automatically—or ask Ordis to build your plan.',
               )}
             </p>
           </div>

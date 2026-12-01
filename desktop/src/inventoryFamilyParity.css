@@ -122,7 +122,8 @@
 .resourceWorkspace .shardDetailsShade{position:absolute;inset:0;padding:16px;border-radius:inherit;overflow:hidden}
 .resourceWorkspace .shardDetails{max-height:100%;width:100%;max-width:830px}
 @container relic-details (max-width:650px){.relicDetailColumns{grid-template-columns:1fr}.relicRefinementChoices{grid-template-columns:repeat(2,minmax(0,1fr))}.relicInfoPanel{display:grid;grid-template-columns:1fr 1fr}.referenceRelicBody{padding:10px}.referenceRelicHeader h2{font-size:22px}}
-@media(prefers-reduced-motion:reduce){.referenceRelicDialog *{transition:none!important}}
+@media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .referenceRelicDialog *{transition-duration:var(--motion-t1-fast,80ms)}}
+:root[data-motion-tier='reduced'] .referenceRelicDialog *{transition-duration:var(--motion-t1-fast,80ms)}
 
 .referenceRelicDialog>.referenceRelicHeader h2{font-size:25px;line-height:30px;font-weight:500}
 .relicPlannerFilterChips{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:4px 0 10px}

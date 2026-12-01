@@ -12,6 +12,7 @@ def main():
     parser.add_argument('--version', required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--repo', default='SevenThRe/TennoLedger-Releases')
+    parser.add_argument('--gitlab-repo', default='SevenThRe/TennoLedger-Releases')
     args = parser.parse_args()
     if args.output.exists(): raise SystemExit('Preserve existing resource archive; choose a fresh output')
     paths = {p for name in ROOTS for p in (ROOT / name).rglob('*') if p.is_file()}
@@ -25,8 +26,10 @@ def main():
     with zipfile.ZipFile(args.output, 'x', compression=zipfile.ZIP_DEFLATED) as archive:
         for path in sorted(paths): archive.write(path, path.relative_to(ROOT).as_posix())
     with args.output.open('rb') as stream: digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    gitlab_encoded = args.gitlab_repo.replace('/', '%2F')
     manifest = {'version': args.version,
                 'url': f'https://github.com/{args.repo}/releases/download/v{args.version}/TennoLedger_{args.version}_build-resources.zip',
+                'mirrors': [f'https://gitlab.com/api/v4/projects/{gitlab_encoded}/packages/generic/tennoledger/{args.version}/TennoLedger_{args.version}_build-resources.zip'],
                 'sha256': digest, 'files': len(paths), 'bytes': args.output.stat().st_size}
     (ROOT / 'tools/build-resources.json').write_text(json.dumps(manifest, indent=2)+'\n', encoding='utf-8')
     print(json.dumps(manifest))

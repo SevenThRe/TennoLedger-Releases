@@ -550,8 +550,8 @@ export default function ProviderSettingsModal({
           {/* 5. Ordis Persona & Developer Diagnostics */}
           <div className="cmdFieldRow2">
             <div className="cmdFieldGroup">
-              <span className="cmdFieldLabel">{L('奥迪斯回复风格', 'Copilot Voice')}</span>
-              <div className="cmdPersonaRow" role="radiogroup" aria-label={L('回复风格', 'Copilot Voice')}>
+              <span className="cmdFieldLabel">{L('Ordis 回复风格', 'Ordis Voice')}</span>
+              <div className="cmdPersonaRow" role="radiogroup" aria-label={L('回复风格', 'Ordis Voice')}>
                 <button
                   type="button"
                   role="radio"
@@ -559,7 +559,7 @@ export default function ProviderSettingsModal({
                   className={'cmdPresetChip' + (persona === 'ordis' ? ' is-active' : '')}
                   onClick={() => onPersonaChange('ordis')}
                 >
-                  {L('奥迪斯中枢风', 'Cephalon Ordis')}
+                  {L('中枢 Ordis', 'Cephalon Ordis')}
                 </button>
                 <button
                   type="button"
@@ -568,7 +568,7 @@ export default function ProviderSettingsModal({
                   className={'cmdPresetChip' + (persona === 'concise' ? ' is-active' : '')}
                   onClick={() => onPersonaChange('concise')}
                 >
-                  {L('极简战术风', 'Concise Tactical')}
+                  {L('极简精炼', 'Concise')}
                 </button>
               </div>
             </div>

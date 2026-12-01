@@ -22,6 +22,45 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+fn trim_upper_outliers(values: &mut Vec<(f64, Value)>) {
+    let n = values.len();
+    if n <= 1 {
+        return;
+    }
+    // Truncate an overpriced upper tail (e.g. 24/7 anchor bots on thin-liquidity parts:
+    // [4, 5, 29, 30] -> [4, 5]) once at least two distinct sellers form a lower cluster.
+    // Starting at index 2 preserves resistance against a single lowball bait order
+    // like [1, 10, 11, 12, 13].
+    for i in 2..n {
+        let prev = values[i - 1].0;
+        let curr = values[i].0;
+        if curr >= prev * 2.0 && curr - prev >= 8.0 {
+            values.truncate(i);
+            return;
+        }
+    }
+    // With only two sellers separated by a wide cliff (e.g. [5, 29] or [8, 67]),
+    // averaging produces a phantom midpoint nobody listed; keep the lower ask.
+    if n == 2 && values[1].0 >= values[0].0 * 2.0 && values[1].0 - values[0].0 >= 8.0 {
+        values.truncate(1);
+    }
+}
+
+fn median_f64(sorted: &[f64]) -> Option<f64> {
+    let n = sorted.len();
+    if n == 0 {
+        None
+    } else if n % 2 == 1 {
+        Some(sorted[n / 2])
+    } else {
+        Some((sorted[n / 2 - 1] + sorted[n / 2]) / 2.)
+    }
+}
+
+fn round_price(price: f64) -> f64 {
+    (price * 100.).round() / 100.
+}
+
 // Explicit base variant: unranked, intact requiem mods, empty stars, no subtype.
 // Other variants stay in the existing interactive order composer, never pollute base valuations.
 pub fn calculate(data: &Value) -> Result<Value, String> {
@@ -87,16 +126,12 @@ pub fn calculate(data: &Value) -> Result<Value, String> {
     let mut values: Vec<_> = sell.into_values().collect();
     values.sort_by(|a, b| a.0.total_cmp(&b.0));
     values.truncate(5);
+    trim_upper_outliers(&mut values);
     let count = values.len();
-    let median = if count == 0 {
-        None
-    } else if count % 2 == 1 {
-        Some(values[count / 2].0)
-    } else {
-        Some((values[count / 2 - 1].0 + values[count / 2].0) / 2.)
-    };
+    let unit_prices: Vec<f64> = values.iter().map(|v| v.0).collect();
+    let median = median_f64(&unit_prices);
     Ok(
-        json!({"price":median.map(|p|(p*100.).round()/100.),"minimumSell":values.first().map(|v|v.0),"maximumBuy":buy.into_iter().max_by(f64::total_cmp),"sampleCount":count,"samples":values.iter().map(|v|v.1.clone()).collect::<Vec<_>>(),"algorithm":ALGORITHM,"source":SOURCE}),
+        json!({"price":median.map(round_price),"minimumSell":values.first().map(|v|v.0),"maximumBuy":buy.into_iter().max_by(f64::total_cmp),"sampleCount":count,"samples":values.iter().map(|v|v.1.clone()).collect::<Vec<_>>(),"algorithm":ALGORITHM,"source":SOURCE}),
     )
 }
 
@@ -285,6 +320,207 @@ mod tests {
         drop(service);
         let _ = std::fs::remove_file(&path);
     }
+    #[test]
+    fn upper_tail_bot_outliers_are_trimmed_without_breaking_lowball_resistance() {
+        // Exact Athodai Prime Blueprint regression: [4, 5, 29(Slide), 30(Yuna.)] used to compute (5+29)/2 = 17p.
+        let athodai = calculate(&json!([
+            order("s1", 4.),
+            order("s2", 5.),
+            order("slide", 29.),
+            order("yuna", 30.),
+        ]))
+        .unwrap();
+        assert_eq!(athodai["price"], 4.5);
+        assert_eq!(athodai["sampleCount"], 2);
+        assert_eq!(athodai["minimumSell"], 4.);
+
+        // Two-seller cliff [5, 29] and [8, 67] must not invent phantom midpoints (17p / 37.5p).
+        let two_athodai = calculate(&json!([order("s1", 5.), order("slide", 29.)])).unwrap();
+        assert_eq!(two_athodai["price"], 5.);
+        assert_eq!(two_athodai["sampleCount"], 1);
+
+        let pressure = calculate(&json!([order("s1", 8.), order("bot", 67.)])).unwrap();
+        assert_eq!(pressure["price"], 8.);
+        assert_eq!(pressure["sampleCount"], 1);
+
+        // Bronco Prime Blueprint [4, 5, 15, 19] -> lower cluster [4, 5] -> 4.5p.
+        let bronco = calculate(&json!([
+            order("s1", 4.),
+            order("s2", 5.),
+            order("s3", 15.),
+            order("s4", 19.),
+        ]))
+        .unwrap();
+        assert_eq!(bronco["price"], 4.5);
+        assert_eq!(bronco["sampleCount"], 2);
+
+        // 4 real sellers + 1 overpriced bot [4, 4, 4, 5, 29] -> trims bot, keeps 4p.
+        let five = calculate(&json!([
+            order("s1", 4.),
+            order("s2", 4.),
+            order("s3", 4.),
+            order("s4", 5.),
+            order("slide", 29.),
+        ]))
+        .unwrap();
+        assert_eq!(five["price"], 4.);
+        assert_eq!(five["sampleCount"], 4);
+
+        // Single lowball bait [1, 10, 11, 12, 13] still resolves to 11p.
+        let lowball = calculate(&json!([
+            order("bait", 1.),
+            order("s1", 10.),
+            order("s2", 11.),
+            order("s3", 12.),
+            order("s4", 13.),
+        ]))
+        .unwrap();
+        assert_eq!(lowball["price"], 11.);
+        assert_eq!(lowball["sampleCount"], 5);
+    }
+    #[test]
+    fn historical_spike_guard_blocks_thin_bot_spikes_and_allows_sustained_or_liquid_shifts() {
+        let path = std::env::temp_dir().join(format!(
+            "tenno-price-spike-{}-{}.sqlite",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let service = PriceEngine::open(&path).unwrap();
+        let slug = "athodai_prime_blueprint";
+        let base_t = now() - 3600;
+        for i in 0..4 {
+            service
+                .record(
+                    slug,
+                    "pc",
+                    Ok(calculate(&json!([
+                        order("a", 4.),
+                        order("b", 4.),
+                        order("c", 4.),
+                        order("d", 5.),
+                    ]))
+                    .unwrap()),
+                    base_t + i * 600,
+                )
+                .unwrap();
+        }
+        assert_eq!(service.quote(slug, "pc").unwrap()["price"], 4.);
+
+        // Case A: 1 real seller (4p) outvoted by 2 bots (29p, 30p) -> anchored to 4p.
+        service
+            .record(
+                slug,
+                "pc",
+                Ok(calculate(&json!([
+                    order("real", 4.),
+                    order("slide", 29.),
+                    order("yuna", 30.),
+                ]))
+                .unwrap()),
+                base_t + 2400,
+            )
+            .unwrap();
+        assert_eq!(service.quote(slug, "pc").unwrap()["price"], 4.);
+
+        // Case B: single 9999p seller -> retains prior 4p quote.
+        service
+            .record(
+                slug,
+                "pc",
+                Ok(calculate(&json!([order("troll", 9999.)])).unwrap()),
+                base_t + 2500,
+            )
+            .unwrap();
+        assert_eq!(service.quote(slug, "pc").unwrap()["price"], 4.);
+
+        // Case B2: off-peak 2 bots [29, 30] — first time is still blocked (only 1 high prior obs before it? wait: troll+29.5 are 2 high obs).
+        // Record a fresh normal 4p tick first, then verify 2 consecutive [29, 30] ticks are blocked and the 3rd sustained tick transitions.
+        service
+            .record(
+                slug,
+                "pc",
+                Ok(calculate(&json!([order("a", 4.), order("b", 4.), order("c", 5.)])).unwrap()),
+                base_t + 2600,
+            )
+            .unwrap();
+        for step in 1..=2 {
+            service
+                .record(
+                    slug,
+                    "pc",
+                    Ok(calculate(&json!([order("slide", 29.), order("yuna", 30.)])).unwrap()),
+                    base_t + 2600 + step * 100,
+                )
+                .unwrap();
+            assert_eq!(
+                service.quote(slug, "pc").unwrap()["price"],
+                4.,
+                "unsustained 2-bot spike step {step} must retain healthy quote"
+            );
+        }
+        // 3rd consecutive high observation is sustained -> transitions to 29.5p.
+        service
+            .record(
+                slug,
+                "pc",
+                Ok(calculate(&json!([order("slide", 29.), order("yuna", 30.)])).unwrap()),
+                base_t + 2900,
+            )
+            .unwrap();
+        assert_eq!(service.quote(slug, "pc").unwrap()["price"], 29.5);
+
+        // High-liquidity (>= 4 sellers) genuine jump transitions immediately.
+        let slug2 = "baza_prime_blueprint";
+        for i in 0..3 {
+            service
+                .record(
+                    slug2,
+                    "pc",
+                    Ok(calculate(&json!([order("a", 7.), order("b", 7.), order("c", 8.)])).unwrap()),
+                    base_t + i * 600,
+                )
+                .unwrap();
+        }
+        service
+            .record(
+                slug2,
+                "pc",
+                Ok(calculate(&json!([
+                    order("a", 40.),
+                    order("b", 42.),
+                    order("c", 45.),
+                    order("d", 48.),
+                    order("e", 50.),
+                ]))
+                .unwrap()),
+                base_t + 2000,
+            )
+            .unwrap();
+        assert_eq!(service.quote(slug2, "pc").unwrap()["price"], 45.);
+
+        drop(service);
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn priority_request_outranks_due_required_background_jobs() {
+        let path = std::env::temp_dir().join(format!(
+            "tenno-price-prio-{}-{}.sqlite",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let service = PriceEngine::open(&path).unwrap();
+        // Mark all required=1 items due now, then submit an on-demand priority request for a set (required=0).
+        {
+            let db = service.db.lock().unwrap();
+            db.execute("UPDATE price_quotes SET next_due=0, priority=0", [])
+                .unwrap();
+        }
+        service.request("baza_prime_set", "pc").unwrap();
+        let next = service.job().unwrap().unwrap();
+        assert_eq!(next, ("baza_prime_set".to_string(), "pc".to_string()));
+        drop(service);
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 pub struct PriceEngine {
@@ -321,6 +557,22 @@ impl PriceEngine {
                 }
             }
         }
+        // Pre-register Prime sets as low-priority background targets (required=0)
+        // so overlay set prices warm naturally without inflating coverage.required.
+        let sets: Value =
+            serde_json::from_str(include_str!("../../public/inventory-sets.json")).map_err(err)?;
+        if let Some(set_rows) = sets["sets"].as_array() {
+            for set in set_rows {
+                if let Some(slug) = set["slug"].as_str() {
+                    transaction
+                        .execute(
+                            "INSERT OR IGNORE INTO price_quotes(slug,platform,required) SELECT slug,'pc',0 FROM price_catalog WHERE slug=?1",
+                            [slug],
+                        )
+                        .map_err(err)?;
+                }
+            }
+        }
         // Seed only same-algorithm observations, preserving their actual timestamps.
         for row in seed["rows"].as_array().unwrap() {
             if row["algorithm"] != ALGORITHM {
@@ -339,7 +591,7 @@ impl PriceEngine {
             }
         }
         transaction.commit().map_err(err)?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS price_observations(slug TEXT NOT NULL,platform TEXT NOT NULL,attempted INTEGER NOT NULL,price REAL,sample_count INTEGER,error TEXT,algorithm TEXT NOT NULL); CREATE INDEX IF NOT EXISTS price_observations_time ON price_observations(attempted);").map_err(err)?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS price_observations(slug TEXT NOT NULL,platform TEXT NOT NULL,attempted INTEGER NOT NULL,price REAL,sample_count INTEGER,error TEXT,algorithm TEXT NOT NULL); CREATE INDEX IF NOT EXISTS price_observations_time ON price_observations(attempted); CREATE INDEX IF NOT EXISTS price_observations_slug_time ON price_observations(slug,platform,attempted DESC);").map_err(err)?;
         db.execute(
             "DELETE FROM price_observations WHERE attempted<?1",
             [now() - 7 * 86400],
@@ -379,7 +631,7 @@ impl PriceEngine {
     fn job(&self) -> Result<Option<(String, String)>, String> {
         let mut active = self.active.lock().map_err(err)?;
         let db = self.db.lock().map_err(err)?;
-        let mut statement=db.prepare("SELECT slug,platform FROM price_quotes WHERE next_due<=?1 ORDER BY required DESC,priority DESC,COALESCE(fetched,0),next_due LIMIT 64").map_err(err)?;
+        let mut statement=db.prepare("SELECT slug,platform FROM price_quotes WHERE next_due<=?1 ORDER BY priority DESC,required DESC,COALESCE(fetched,0),next_due LIMIT 64").map_err(err)?;
         let rows = statement
             .query_map([now()], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -393,6 +645,101 @@ impl PriceEngine {
         }
         Ok(None)
     }
+    fn stabilize_quote_with_history(
+        db: &rusqlite::Transaction<'_>,
+        slug: &str,
+        platform: &str,
+        mut q: Value,
+        at: i64,
+        history: &[f64],
+    ) -> Result<Option<Value>, String> {
+        let Some(raw_price) = q["price"].as_f64().filter(|p| p.is_finite() && *p > 0.) else {
+            return Ok(Some(q));
+        };
+        let sample_count = q["sampleCount"].as_u64().unwrap_or(0);
+        if sample_count > 3 || history.len() < 3 {
+            return Ok(Some(q));
+        }
+        let mut sorted_history = history.to_vec();
+        sorted_history.sort_by(f64::total_cmp);
+        let Some(baseline) = median_f64(&sorted_history) else {
+            return Ok(Some(q));
+        };
+        // If the 2 most recent prior observations already moved above the spike
+        // threshold, treat this as a genuine sustained price shift rather than noise.
+        let sustained = history.len() >= 2
+            && history[0] >= baseline * 1.8
+            && history[1] >= baseline * 1.8;
+        if sustained || raw_price < baseline * 2.2 || raw_price - baseline < 8.0 {
+            return Ok(Some(q));
+        }
+
+        // Case A: lowest live ask still matches the recent baseline (e.g. [4, 29, 30]
+        // where 1 real seller is outvoted by 2 overpriced 24/7 bots). Anchor to the
+        // live asks consistent with history instead of letting bots hijack the median.
+        let min_sell = q["minimumSell"]
+            .as_f64()
+            .filter(|p| p.is_finite() && *p > 0.);
+        let near_baseline_cap = (baseline * 1.6).max(baseline + 4.0);
+        if let Some(min_p) = min_sell.filter(|m| *m <= near_baseline_cap) {
+            let sample_cap = (baseline * 1.8).max(baseline + 4.0);
+            let kept: Vec<Value> = q["samples"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|s| {
+                            s["unitPrice"]
+                                .as_f64()
+                                .is_some_and(|u| u.is_finite() && u > 0. && u <= sample_cap)
+                        })
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            if !kept.is_empty() {
+                let mut prices: Vec<f64> = kept
+                    .iter()
+                    .filter_map(|s| s["unitPrice"].as_f64())
+                    .collect();
+                prices.sort_by(f64::total_cmp);
+                if let Some(m) = median_f64(&prices) {
+                    q["price"] = json!(round_price(m));
+                    q["sampleCount"] = json!(kept.len());
+                    q["samples"] = json!(kept);
+                    return Ok(Some(q));
+                }
+            }
+            q["price"] = json!(round_price(min_p));
+            return Ok(Some(q));
+        }
+
+        // Case B: extremely thin liquidity (<= 2 sellers) where even the lowest ask
+        // jumped dramatically above baseline (e.g. 1 seller at 9999p, or off-peak
+        // [29, 30] when normal 4p sellers are offline). Retain a recent healthy quote
+        // until the shift is sustained or normal liquidity returns.
+        if sample_count <= 2 {
+            let existing: Option<(Option<i64>, Option<String>)> = db
+                .query_row(
+                    "SELECT fetched,quote FROM price_quotes WHERE slug=?1 AND platform=?2",
+                    params![slug, platform],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(err)?;
+            if let Some((Some(prev_fetched), Some(prev_quote))) = existing {
+                let prev_age = at - prev_fetched;
+                let prev_valid = (0..=12 * 3600).contains(&prev_age)
+                    && serde_json::from_str::<Value>(&prev_quote)
+                        .ok()
+                        .and_then(|v| v["price"].as_f64())
+                        .is_some_and(|p| p.is_finite() && p > 0.);
+                if prev_valid {
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(q))
+    }
     pub fn record(
         &self,
         slug: &str,
@@ -402,6 +749,24 @@ impl PriceEngine {
     ) -> Result<(), String> {
         let mut connection = self.db.lock().map_err(err)?;
         let db = connection.transaction().map_err(err)?;
+        let history: Vec<f64> = if result.is_ok() {
+            let mut stmt = db
+                .prepare("SELECT price FROM price_observations WHERE slug=?1 AND platform=?2 AND price IS NOT NULL AND price>0 AND attempted>=?3 AND attempted<=?4 ORDER BY attempted DESC LIMIT 12")
+                .map_err(err)?;
+            let rows = stmt
+                .query_map(params![slug, platform, at - 72 * 3600, at], |r| r.get::<_, f64>(0))
+                .map_err(err)?;
+            let mut out = vec![];
+            for r in rows {
+                let p = r.map_err(err)?;
+                if p.is_finite() && p > 0. {
+                    out.push(p);
+                }
+            }
+            out
+        } else {
+            vec![]
+        };
         let (price, count, error) = match &result {
             Ok(q) => (q["price"].as_f64(), q["sampleCount"].as_i64(), None),
             Err(e) => (None, None, Some(e.as_str())),
@@ -413,7 +778,13 @@ impl PriceEngine {
         .map_err(err)?;
         match result {
             Ok(q) => {
-                db.execute("UPDATE price_quotes SET fetched=?3,attempted=?3,next_due=?4,quote=?5,error=NULL,failures=0,priority=0 WHERE slug=?1 AND platform=?2",params![slug,platform,at,at+600,q.to_string()]).map_err(err)?;
+                if let Some(stabilized) =
+                    Self::stabilize_quote_with_history(&db, slug, platform, q, at, &history)?
+                {
+                    db.execute("UPDATE price_quotes SET fetched=?3,attempted=?3,next_due=?4,quote=?5,error=NULL,failures=0,priority=0 WHERE slug=?1 AND platform=?2",params![slug,platform,at,at+600,stabilized.to_string()]).map_err(err)?;
+                } else {
+                    db.execute("UPDATE price_quotes SET attempted=?3,next_due=?4,error=NULL,failures=0,priority=0 WHERE slug=?1 AND platform=?2",params![slug,platform,at,at+600]).map_err(err)?;
+                }
             }
             Err(error) => {
                 let failures: i64 = db

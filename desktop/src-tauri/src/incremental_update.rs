@@ -6,7 +6,7 @@ use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
 use std::{collections::BTreeSet,fs,io::Read,path::{Path,PathBuf},sync::Mutex};
 use tauri::{Emitter,Manager};
-const BASE:&str="https://github.com/SevenThRe/TennoLedger-Releases/releases/";
+use crate::update_mirrors::{ordered_mirrors,MirrorId};
 const MAX_FILE:u64=512*1024*1024;
 #[derive(Clone,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,9 +14,9 @@ pub struct FileEntry {pub path:String,pub sha256:String,pub size:u64,pub compres
 #[derive(Clone,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {pub schema:u32,pub version:String,pub archive_size:u64,pub files:Vec<FileEntry>}
-#[derive(Clone,Serialize)]pub struct Offer {pub version:String,pub files:usize,pub bytes:u64}
+#[derive(Clone,Serialize)]pub struct Offer {pub version:String,pub files:usize,pub bytes:u64,pub mirror:String}
 #[derive(Clone,Serialize)]struct Change {path:String,sha256:String,size:u64,before:Option<String>}
-struct Pending {manifest:Manifest,changed:Vec<FileEntry>,removed:Vec<String>,root:PathBuf,stage:PathBuf,token:String,downloaded:bool}
+struct Pending {manifest:Manifest,changed:Vec<FileEntry>,removed:Vec<String>,root:PathBuf,stage:PathBuf,token:String,mirror:MirrorId,downloaded:bool}
 #[derive(Default)]pub struct Service(Mutex<Option<Pending>>);
 fn version(value:&str)->Result<(u32,u32,u32),String>{let p=value.split('.').map(str::parse::<u32>).collect::<Result<Vec<_>,_>>().map_err(|_|"更新版本无效")?;if p.len()!=3{return Err("更新版本无效".into());}Ok((p[0],p[1],p[2]))}
 fn valid_path(value:&str)->bool{
@@ -62,13 +62,57 @@ fn verify(raw:&[u8],sig:&str,key:&str)->Result<Manifest,String>{
  let manifest:Manifest=serde_json::from_slice(raw).map_err(|_|diagnostics::failure("manifest","parse",start,None,vec![]))?;
  validate(&manifest).map_err(|_|diagnostics::failure("manifest","validation",start,None,vec![]))?;Ok(manifest)
 }
+fn fetch_verified_manifest(http:&reqwest::blocking::Client,mirrors:&[MirrorId],key:&str)->Result<Option<(MirrorId,Manifest)>,String>{
+ let mut last_error:Option<String>=None;
+ let mut saw_absent=false;
+ for &mirror in mirrors{
+  let started=Instant::now();
+  let response=match http.get(mirror.manifest_url()).timeout(std::time::Duration::from_secs(15)).send(){
+   Ok(r)=>r,
+   Err(e)=>{last_error=Some(diagnostics::transport("manifest",&e,started));continue;}
+  };
+  let raw=match manifest_body(response,started){
+   Ok(Some(bytes))=>bytes,
+   Ok(None)=>{saw_absent=true;continue;}
+   Err(e)=>{last_error=Some(e);continue;}
+  };
+  let started=Instant::now();
+  let sig_response=match http.get(mirror.signature_url()).timeout(std::time::Duration::from_secs(15)).send(){
+   Ok(r)=>r,
+   Err(e)=>{last_error=Some(diagnostics::transport("signature",&e,started));continue;}
+  };
+  let sig=match bounded(sig_response,4096,"signature",started){
+   Ok(bytes)=>bytes,
+   Err(e)=>{last_error=Some(e);continue;}
+  };
+  // Signature or manifest validation failures always fail closed without mirror fallback.
+  let sig_text=std::str::from_utf8(&sig).map_err(|_|diagnostics::failure("signature","parse",started,None,vec![]))?;
+  let manifest=verify(&raw,sig_text,key)?;
+  return Ok(Some((mirror,manifest)));
+ }
+ if saw_absent{return Ok(None);}
+ match last_error{Some(err)=>Err(err),None=>Ok(None)}
+}
+fn download_range_bytes(http:&reqwest::blocking::Client,url:&str,f:&FileEntry,archive_size:u64,downloaded:u64,total:u64,app:&tauri::AppHandle)->Result<Vec<u8>,String>{
+ let end=f.offset+f.compressed_size-1;
+ let started=Instant::now();
+ let response=http.get(url).header(reqwest::header::RANGE,format!("bytes={}-{}",f.offset,end)).send().map_err(|e|diagnostics::transport("archive",&e,started))?;
+ if !response.status().is_success(){return Err(diagnostics::failure("archive","http",started,Some(response.status().as_u16()),vec![]));}
+ let range=format!("bytes {}-{}/{}",f.offset,end,archive_size);
+ if response.status()!=reqwest::StatusCode::PARTIAL_CONTENT||response.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v|v.to_str().ok())!=Some(range.as_str()){return Err(diagnostics::failure("archive","range",started,None,vec![]));}
+ let mut response=response;let mut compressed=Vec::new();let mut buffer=[0;65536];
+ loop{let n=response.read(&mut buffer).map_err(|e|diagnostics::io("archive",&e,started))?;if n==0{break;}compressed.extend_from_slice(&buffer[..n]);if compressed.len()as u64>f.compressed_size{return Err(diagnostics::failure("archive","size",started,None,vec![]));}
+  let _=app.emit("incremental-progress",serde_json::json!({"downloaded":downloaded+compressed.len()as u64,"total":total}));
+ }
+ if compressed.len() as u64!=f.compressed_size{return Err(diagnostics::failure("archive","body",started,None,vec![]));}
+ Ok(compressed)
+}
 #[tauri::command]pub async fn incremental_check(app:tauri::AppHandle)->Result<Option<Offer>,String>{tauri::async_runtime::spawn_blocking(move||{
  if app.config().identifier.starts_with("org.myframe.acceptance."){return Ok(None);}
- let http=client()?;let started=Instant::now();let response=http.get(format!("{BASE}latest/download/incremental.json")).timeout(std::time::Duration::from_secs(15)).send().map_err(|e|diagnostics::transport("manifest",&e,started))?;
- let Some(raw)=manifest_body(response,started)? else{return Ok(None);};
- let started=Instant::now();let sig=bounded(http.get(format!("{BASE}latest/download/incremental.json.sig")).send().map_err(|e|diagnostics::transport("signature",&e,started))?,4096,"signature",started)?;
+ let http=client()?;
  let key=app.config().plugins.0.get("updater").and_then(|v|v["pubkey"].as_str()).ok_or("更新公钥缺失")?.to_owned();
- let manifest=verify(&raw,std::str::from_utf8(&sig).map_err(|_|diagnostics::failure("signature","parse",started,None,vec![]))?,&key)?;
+ let mirrors=ordered_mirrors();
+ let Some((mirror,manifest))=fetch_verified_manifest(&http,&mirrors,&key)? else{return Ok(None);};
  let service=app.state::<Service>();let mut guard=service.0.try_lock().map_err(|_|"更新操作正在进行")?;
  *guard=None;
  if version(&manifest.version)?<=version(&app.package_info().version.to_string())?{return Ok(None);}
@@ -78,25 +122,29 @@ fn verify(raw:&[u8],sig:&str,key:&str)->Result<Manifest,String>{
  let latest:BTreeSet<_>=manifest.files.iter().map(|f|f.path.to_ascii_lowercase()).collect();
  let removed:Vec<_>=baseline.into_iter().filter(|p|!latest.contains(&p.to_ascii_lowercase())).collect();
  let token=format!("{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default());let stage=root.join(".tennoledger-update").join(&token);no_links(&stage)?;
- let offer=Offer{version:manifest.version.clone(),files:changed.len()+removed.len(),bytes:changed.iter().map(|f|f.compressed_size).sum()};
- *guard=Some(Pending{manifest,changed,removed,root,stage,token,downloaded:false});Ok(Some(offer))
+ let offer=Offer{version:manifest.version.clone(),files:changed.len()+removed.len(),bytes:changed.iter().map(|f|f.compressed_size).sum(),mirror:mirror.as_str().to_owned()};
+ *guard=Some(Pending{manifest,changed,removed,root,stage,token,mirror,downloaded:false});Ok(Some(offer))
 }).await.map_err(|e|e.to_string())?}
 #[tauri::command]pub async fn incremental_download(app:tauri::AppHandle)->Result<(),String>{tauri::async_runtime::spawn_blocking(move||{
  let service=app.state::<Service>();let mut guard=service.0.try_lock().map_err(|_|"更新操作正在进行")?;let p=guard.as_mut().ok_or("请先检查更新")?;
  p.downloaded=false;no_links(&p.stage)?;fs::create_dir_all(&p.stage).map_err(|e|e.to_string())?;
  let http=client()?;let total:u64=p.changed.iter().map(|f|f.compressed_size).sum();let mut downloaded=0;let mut changes=vec![];
+ let mut active_mirror=p.mirror;
  for f in &p.changed{
   let before=hash(&target(&p.root,&f.path)?)?;
-  let end=f.offset+f.compressed_size-1;
-  let started=Instant::now();let response=http.get(format!("{BASE}download/v{}/incremental.bin",p.manifest.version)).header(reqwest::header::RANGE,format!("bytes={}-{}",f.offset,end)).send().map_err(|e|diagnostics::transport("archive",&e,started))?;
-  if !response.status().is_success(){return Err(diagnostics::failure("archive","http",started,Some(response.status().as_u16()),vec![]));}
-  let range=format!("bytes {}-{}/{}",f.offset,end,p.manifest.archive_size);
-  if response.status()!=reqwest::StatusCode::PARTIAL_CONTENT||response.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v|v.to_str().ok())!=Some(range.as_str()){return Err(diagnostics::failure("archive","range",started,None,vec![]));}
-  let mut response=response;let mut compressed=Vec::new();let mut buffer=[0;65536];
-  loop{let n=response.read(&mut buffer).map_err(|e|diagnostics::io("archive",&e,started))?;if n==0{break;}compressed.extend_from_slice(&buffer[..n]);if compressed.len()as u64>f.compressed_size{return Err(diagnostics::failure("archive","size",started,None,vec![]));}
-   let _=app.emit("incremental-progress",serde_json::json!({"downloaded":downloaded+compressed.len()as u64,"total":total}));
-  }
-  if compressed.len() as u64!=f.compressed_size{return Err(diagnostics::failure("archive","body",started,None,vec![]));}
+  let primary_url=active_mirror.archive_url(&p.manifest.version);
+  let compressed=match download_range_bytes(&http,&primary_url,f,p.manifest.archive_size,downloaded,total,&app){
+   Ok(bytes)=>bytes,
+   Err(primary_err)=>{
+    let fallback=active_mirror.alternate();
+    let fallback_url=fallback.archive_url(&p.manifest.version);
+    match download_range_bytes(&http,&fallback_url,f,p.manifest.archive_size,downloaded,total,&app){
+     Ok(bytes)=>{active_mirror=fallback;bytes}
+     Err(_)=>return Err(primary_err),
+    }
+   }
+  };
+  let started=Instant::now();
   let dest=target(&p.stage.join("files"),&f.path)?;fs::create_dir_all(dest.parent().unwrap()).map_err(|e|e.to_string())?;
   let mut output=fs::File::create(&dest).map_err(|e|e.to_string())?;let mut decoder=flate2::read::GzDecoder::new(compressed.as_slice());
   let written=std::io::copy(&mut decoder.by_ref().take(f.size+1),&mut output).map_err(|e|e.to_string())?;output.sync_all().map_err(|e|e.to_string())?;
@@ -104,6 +152,7 @@ fn verify(raw:&[u8],sig:&str,key:&str)->Result<Manifest,String>{
   changes.push(Change{path:f.path.clone(),sha256:f.sha256.clone(),size:f.size,before});downloaded+=f.compressed_size;
   let _=app.emit("incremental-progress",serde_json::json!({"downloaded":downloaded,"total":total}));
  }
+ p.mirror=active_mirror;
  let mut remove=vec![];for path in &p.removed{if let Some(before)=hash(&target(&p.root,path)?)?{remove.push(serde_json::json!({"path":path,"before":before}));}}
  let plan=serde_json::json!({"parent":std::process::id(),"root":p.root,"token":p.token,"version":p.manifest.version,"files":changes,"remove":remove});
  fs::write(p.stage.join("plan.json"),serde_json::to_vec(&plan).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;

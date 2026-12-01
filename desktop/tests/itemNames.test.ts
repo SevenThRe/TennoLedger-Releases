@@ -36,3 +36,24 @@ test('shared parts never acquire a guessed owner name',()=>{
  ]);
  assert.equal(craftingNames(items)('part'),'连接器');
 });
+test('bow limbs, sentinel parts, and melee parts with spaces qualify with their Prime parent',()=>{
+ const items=new Map([
+  ['ballistica',{id:'ballistica',name:'Ballistica Prime',zh:'布里斯提卡 Prime',recipe:{parts:[{itemId:'b_up'}]}}],
+  ['b_up',{id:'b_up',name:'Upper Limb',zh:'上弓臂'}],
+  ['daikyu',{id:'daikyu',name:'Daikyu Prime',zh:'大久和弓 Prime',recipe:{parts:[{itemId:'d_lo'}]}}],
+  ['d_lo',{id:'d_lo',name:'Lower Limb',zh:'下弓臂'}],
+  ['glaive',{id:'glaive',name:'Glaive Prime',zh:'战刃 Prime',recipe:{parts:[{itemId:'g_disc'}]}}],
+  ['g_disc',{id:'g_disc',name:'Disc',zh:'圆盘'}],
+  ['carrier',{id:'carrier',name:'Carrier Prime',zh:'搬运者 Prime',recipe:{parts:[{itemId:'c_car'},{itemId:'c_cer'}]}}],
+  ['c_car',{id:'c_car',name:'Carapace',zh:'外壳'}],
+  ['c_cer',{id:'c_cer',name:'Cerebrum',zh:'头部'}],
+ ]);
+ const zh=craftingNames(items,false),en=craftingNames(items,true);
+ assert.equal(zh('b_up'),'布里斯提卡 Prime 上弓臂');
+ assert.equal(en('b_up'),'Ballistica Prime Upper Limb');
+ assert.equal(zh('d_lo'),'大久和弓 Prime 下弓臂');
+ assert.equal(en('d_lo'),'Daikyu Prime Lower Limb');
+ assert.equal(zh('g_disc'),'战刃 Prime 圆盘');
+ assert.equal(zh('c_car'),'搬运者 Prime 外壳');
+ assert.equal(zh('c_cer'),'搬运者 Prime 头部');
+});

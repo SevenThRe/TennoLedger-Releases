@@ -2,7 +2,8 @@ param(
  [Parameter(Mandatory=$true)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version,
  [Parameter(Mandatory=$true)][ValidatePattern('^[a-f0-9]{40}$')][string]$SourceCommit,
  [string]$Directory,
- [switch]$Publish
+ [switch]$Publish,
+ [switch]$SkipGitLab
 )
 $ErrorActionPreference='Stop'
 $psExe=if(Get-Command pwsh -ErrorAction SilentlyContinue){'pwsh'}else{'powershell'}
@@ -10,6 +11,7 @@ if(-not $env:VSCMD_VER){
  $rerun=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$PSCommandPath,'-Version',$Version,'-SourceCommit',$SourceCommit)
  if($Directory){$rerun+=@('-Directory',[IO.Path]::GetFullPath($Directory))}
  if($Publish){$rerun+='-Publish'}
+ if($SkipGitLab){$rerun+='-SkipGitLab'}
  & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'with-msvc.ps1') $psExe @rerun
  exit $LASTEXITCODE
 }
@@ -38,4 +40,11 @@ $notes=Join-Path $folder 'release-notes.md';[IO.File]::WriteAllText($notes,[stri
 $assets=@($files|ForEach-Object {Join-Path $folder $_})+(Join-Path $folder 'SHA256SUMS.txt')
 & gh release create "v$Version" @assets --repo $repo --target $SourceCommit --draft --title "TennoLedger $Version" --notes-file $notes
 if($LASTEXITCODE -ne 0){throw 'Draft creation failed; inspect existing tag/draft before retrying. Assets are never overwritten.'}
-if($Publish){& gh release edit "v$Version" --repo $repo --draft=false --latest;if($LASTEXITCODE -ne 0){throw 'Publish failed; validated draft retained'}}else{Write-Output 'Verified draft uploaded; updater endpoint is unchanged until publication.'}
+if($Publish){
+ & gh release edit "v$Version" --repo $repo --draft=false --latest
+ if($LASTEXITCODE -ne 0){throw 'Publish failed; validated draft retained'}
+ if(-not $SkipGitLab){
+  & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'publish-gitlab-release.ps1') -Version $Version -SourceCommit $SourceCommit -Directory $folder -SkipVerify
+  if($LASTEXITCODE -ne 0){throw 'GitHub release published, but GitLab mirror publish failed; retry tools/publish-gitlab-release.ps1 directly.'}
+ }
+}else{Write-Output 'Verified draft uploaded; updater endpoint is unchanged until publication.'}

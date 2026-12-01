@@ -38,3 +38,17 @@ test('respects statsTabEnabled flag and caps item results cleanly', () => {
   const capped = queryCommandPalette('w', sampleCatalog, { maxItems: 1 });
   assert.equal(capped.filter((r) => r.kind === 'item').length, 1);
 });
+
+test('surfaces recent pages/items on empty query when recentIds are provided and exposes new actions', () => {
+  const withRecents = queryCommandPalette('', sampleCatalog, {
+    recentIds: ['item:/Lotus/Powersuits/Wisp/WispPrime', 'page:bounties'],
+  });
+  assert.equal(withRecents[0].id, 'item:/Lotus/Powersuits/Wisp/WispPrime');
+  assert.equal(withRecents[1].id, 'page:bounties');
+
+  const notifAction = queryCommandPalette('通知历史', sampleCatalog);
+  assert.ok(notifAction.some((r) => r.kind === 'action' && r.id === 'open-notifications'));
+
+  const arbLiveAction = queryCommandPalette('置顶小窗', sampleCatalog);
+  assert.ok(arbLiveAction.some((r) => r.kind === 'action' && r.id === 'open-arb-live'));
+});

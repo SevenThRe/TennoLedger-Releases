@@ -606,4 +606,60 @@ class AutoTests(unittest.TestCase):
         self.assertEqual(lines[0]['x'], 432)
         self.assertEqual(lines[0]['y'], 84)
 
+    def test_bow_limbs_wrapped_ocr_and_no_non_reward_fragment_hijack(self):
+        aliases = Aliases([
+            dict(id='ballistica', name='Ballistica Prime', zh='布里斯提卡 Prime', recipe={'parts': [
+                {'itemId': 'b_bp'}, {'itemId': 'b_up'}, {'itemId': 'b_lo'},
+            ]}),
+            dict(id='b_bp', name='Blueprint', zh=''),
+            dict(id='b_up', name='Upper Limb', zh='上弓臂'),
+            dict(id='b_lo', name='Lower Limb', zh='下弓臂'),
+            dict(id='daikyu', name='Daikyu Prime', zh='大久和弓 Prime', recipe={'parts': [
+                {'itemId': 'd_bp'}, {'itemId': 'd_up'}, {'itemId': 'd_lo'},
+            ]}),
+            dict(id='d_bp', name='Blueprint', zh=''),
+            dict(id='d_up', name='Upper Limb', zh='上弓臂'),
+            dict(id='d_lo', name='Lower Limb', zh='下弓臂'),
+            # Non-relic Archgun component whose bare zh name is literally '弓臂'
+            dict(id='arch_limbs', name='Limbs', zh='弓臂'),
+        ])
+        # Standalone '弓臂' must never match a non-reward item.
+        self.assertIsNone(aliases.exact_reward('弓臂'))
+        self.assertEqual(reward_cards([line('弓臂', x=100, y=420)], aliases, 1000, 1000)[0]['itemId'], None)
+
+        # Two-line wrapped bow limbs (including OCR typo 大 -> 天) resolve accurately.
+        rows = [
+            line('布里斯提卡 Prime 上', x=100, y=410, w=120, h=18),
+            line('弓臂', x=145, y=430, w=30, h=18),
+            line('天久和弓Prime下弓', x=400, y=410, w=120, h=18),
+            line('臂', x=450, y=430, w=18, h=18),
+        ]
+        cards = reward_cards(rows, aliases, 1000, 1000, menu_scale={'mode': 'full', 'percent': 100})
+        self.assertEqual([c['itemId'] for c in cards], ['b_up', 'd_lo'])
+
+        # Even if OCR drops the 1-2 char wrapped tail, unique truncated prefixes recover cleanly,
+        # while bare parent names remain safely unresolved.
+        truncated = reward_cards([
+            line('布里斯提卡Prime上', x=100, y=420, w=120, h=18),
+            line('大久和弓Prime下弓', x=400, y=420, w=120, h=18),
+            line('布里斯提卡 Prime', x=700, y=420, w=120, h=18),
+        ], aliases, 1000, 1000, menu_scale={'mode': 'full', 'percent': 100})
+        self.assertEqual([c['itemId'] for c in truncated], ['b_up', 'd_lo', None])
+
+    def test_all_prime_relic_rewards_in_catalog_have_reward_aliases(self):
+        import json
+        root = Path(__file__).resolve().parent.parent
+        catalog_path = root / 'desktop' / 'public' / 'catalog.json'
+        relics_path = root / 'desktop' / 'public' / 'relic-catalog.json'
+        catalog = json.loads(catalog_path.read_text(encoding='utf-8'))['items']
+        relics = json.loads(relics_path.read_text(encoding='utf-8'))['items']
+        aliases = Aliases(catalog)
+        missing = []
+        for relic in relics:
+            for reward in relic.get('rewards', []):
+                name = reward.get('name') or ''
+                if 'Prime' in name and aliases.exact_reward(name) != reward['id']:
+                    missing.append((reward['id'], name))
+        self.assertEqual(missing, [])
+
 if __name__=='__main__': unittest.main()

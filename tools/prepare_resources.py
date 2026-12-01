@@ -41,13 +41,22 @@ def main():
     if archive is None:
         cache.parent.mkdir(parents=True,exist_ok=True)
         if not cache.exists() or digest(cache)!=info['sha256']:
-            temporary=cache.with_suffix('.download')
-            try:
-                request=urllib.request.Request(info['url'],headers={'User-Agent':'TennoLedger-build'})
-                with urllib.request.urlopen(request,timeout=120) as response, temporary.open('wb') as output: shutil.copyfileobj(response,output)
-                if digest(temporary)!=info['sha256']: raise ValueError('Downloaded resource checksum mismatch')
-                os.replace(temporary,cache)
-            finally: temporary.unlink(missing_ok=True)
+            urls=[info['url'],*[u for u in info.get('mirrors',[]) if isinstance(u,str) and u]]
+            last_error=None
+            for url in urls:
+                temporary=cache.with_suffix('.download')
+                try:
+                    request=urllib.request.Request(url,headers={'User-Agent':'TennoLedger-build'})
+                    with urllib.request.urlopen(request,timeout=120) as response, temporary.open('wb') as output: shutil.copyfileobj(response,output)
+                    if digest(temporary)!=info['sha256']: raise ValueError('Downloaded resource checksum mismatch')
+                    os.replace(temporary,cache)
+                    last_error=None
+                    break
+                except Exception as exc:
+                    last_error=exc
+                finally:
+                    temporary.unlink(missing_ok=True)
+            if last_error is not None: raise last_error
         archive=cache
     count=prepare(archive,info['sha256']);print(f'Verified and prepared {count} build resources')
 

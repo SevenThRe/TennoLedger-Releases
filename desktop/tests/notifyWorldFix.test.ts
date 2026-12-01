@@ -28,11 +28,14 @@ import {
 import {
   DEFAULT_APP_TOAST_DURATION_MS,
   clearAppToasts,
+  clearAppToastHistory,
   createAppToastStore,
   dismissAppToast,
+  markAppToastHistoryRead,
   showErrorToast,
   showInfoToast,
   showSuccessToast,
+  showWarningToast,
   appToastStore,
 } from '../src/appToast.ts';
 
@@ -204,23 +207,67 @@ test('appToast store supports tone defaults, hover/focus pause-resume, manual di
   unsubscribe();
 });
 
-test('global convenience toast helpers emit success, info, and error tones cleanly', () => {
+test('global convenience toast helpers emit success, info, warning, and error tones cleanly', () => {
   clearAppToasts();
+  clearAppToastHistory();
   const s = showSuccessToast('Done', 'OK', 0);
   const i = showInfoToast('Heads up', undefined, 0);
+  const w = showWarningToast('Cached data', undefined, 0);
   const e = showErrorToast('Failed', 'Err', 0);
   assert.deepEqual(
     appToastStore.getSnapshot().map((t) => [t.id, t.tone, t.message, t.title]),
     [
       [s.id, 'success', 'Done', 'OK'],
       [i.id, 'info', 'Heads up', undefined],
+      [w.id, 'warning', 'Cached data', undefined],
       [e.id, 'error', 'Failed', 'Err'],
     ],
   );
+  assert.equal(appToastStore.getUnreadCount(), 4);
+  markAppToastHistoryRead();
+  assert.equal(appToastStore.getUnreadCount(), 0);
   dismissAppToast(i.id);
-  assert.equal(appToastStore.getSnapshot().length, 2);
+  assert.equal(appToastStore.getSnapshot().length, 3);
   clearAppToasts();
+  clearAppToastHistory();
   assert.equal(appToastStore.getSnapshot().length, 0);
+  assert.equal(appToastStore.getHistory().length, 0);
+});
+
+test('appToast store deduplicates repeated bursts, tracks history, and skips silentHistory entries', () => {
+  const clock = makeFakeClock();
+  const store = createAppToastStore({
+    maxItems: 4,
+    now: clock.now,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+
+  const first = store.show({ tone: 'warning', message: 'Rate limited', dedupeKey: 'rate-limit' });
+  assert.equal(first.count, 1);
+  assert.equal(first.revision, 1);
+
+  clock.advance(2000);
+  const second = store.show({ tone: 'warning', message: 'Rate limited (retry)', dedupeKey: 'rate-limit' });
+  assert.equal(second.id, first.id);
+  assert.equal(second.count, 2);
+  assert.equal(second.revision, 2);
+  assert.equal(store.getSnapshot().length, 1);
+  assert.equal(store.getHistory().length, 1);
+  assert.equal(store.getHistory()[0].count, 2);
+
+  // silentHistory toast does not enter history
+  store.show({ tone: 'info', message: 'Zoom 110%', dedupeKey: 'ui-zoom', silentHistory: true, durationMs: 1400 });
+  assert.equal(store.getSnapshot().length, 2);
+  assert.equal(store.getHistory().length, 1);
+
+  // External world notice recorded into history
+  store.recordHistory({ id: 'world:n1', tone: 'info', title: 'Arbitration', message: 'S-tier active', source: 'world' });
+  assert.equal(store.getHistory().length, 2);
+  assert.equal(store.getHistory()[0].source, 'world');
+
+  store.clear();
+  store.clearHistory();
 });
 
 test('zariman state labels, anyWeaponPart reward matching, and TennoLedger copy', () => {

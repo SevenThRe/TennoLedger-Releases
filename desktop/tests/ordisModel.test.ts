@@ -2,10 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  DEFAULT_ORDIS_APPEARANCE,
+  ORDIS_APPEARANCE_EVENT,
   ORDIS_STORAGE_KEY,
   clampOrdisPosition,
   computeOrdisEyeLook,
   defaultOrdisState,
+  parseOrdisAppearance,
   parseOrdisState,
   pickOrdisQuip,
   positionToOrdisRatios,
@@ -16,7 +19,19 @@ import {
   type OrdisQuipKind,
 } from '../src/ordisModel.ts';
 
-test('parseOrdisState and serializeOrdisState handle defaults, clamping, and corrupted JSON', () => {
+test('parseOrdisAppearance defaults to sentinel and preserves cephalon', () => {
+  assert.equal(DEFAULT_ORDIS_APPEARANCE, 'sentinel');
+  assert.equal(ORDIS_APPEARANCE_EVENT, 'tennoledger-ordis-appearance');
+  assert.equal(parseOrdisAppearance('sentinel'), 'sentinel');
+  assert.equal(parseOrdisAppearance('cephalon'), 'cephalon');
+  assert.equal(parseOrdisAppearance(undefined), 'sentinel');
+  assert.equal(parseOrdisAppearance(null), 'sentinel');
+  assert.equal(parseOrdisAppearance('cube'), 'sentinel');
+  assert.equal(parseOrdisAppearance(42), 'sentinel');
+  assert.equal(parseOrdisAppearance({}), 'sentinel');
+});
+
+test('parseOrdisState and serializeOrdisState handle defaults, clamping, legacy migration, and corrupted JSON', () => {
   assert.equal(ORDIS_STORAGE_KEY, 'tennoledger.ordis-companion.v1');
 
   const defaults = defaultOrdisState();
@@ -25,6 +40,7 @@ test('parseOrdisState and serializeOrdisState handle defaults, clamping, and cor
     yRatio: 0.84,
     dockedEdge: 'none',
     hidden: false,
+    appearance: 'sentinel',
   });
 
   assert.deepEqual(parseOrdisState(null), defaults);
@@ -33,13 +49,31 @@ test('parseOrdisState and serializeOrdisState handle defaults, clamping, and cor
   assert.deepEqual(parseOrdisState('[]'), defaults);
   assert.deepEqual(parseOrdisState('"string"'), defaults);
 
-  // Clamping out-of-range ratios and invalid dockedEdge
+  // Legacy stored JSON without `appearance` cleanly migrates to `'sentinel'`
+  const legacy = parseOrdisState(
+    JSON.stringify({
+      xRatio: 0.4,
+      yRatio: 0.6,
+      dockedEdge: 'right',
+      hidden: false,
+    }),
+  );
+  assert.deepEqual(legacy, {
+    xRatio: 0.4,
+    yRatio: 0.6,
+    dockedEdge: 'right',
+    hidden: false,
+    appearance: 'sentinel',
+  });
+
+  // Clamping out-of-range ratios and invalid dockedEdge/appearance
   const clamped = parseOrdisState(
     JSON.stringify({
       xRatio: 1.85,
       yRatio: -0.4,
       dockedEdge: 'top',
       hidden: true,
+      appearance: 'unknown',
     }),
   );
   assert.deepEqual(clamped, {
@@ -47,15 +81,17 @@ test('parseOrdisState and serializeOrdisState handle defaults, clamping, and cor
     yRatio: 0,
     dockedEdge: 'none',
     hidden: true,
+    appearance: 'sentinel',
   });
 
-  // Non-finite numbers fall back to defaults
+  // Non-finite numbers fall back to defaults while preserving `'cephalon'`
   const nonFinite = parseOrdisState(
     JSON.stringify({
       xRatio: null,
       yRatio: 'bad',
       dockedEdge: 'left',
       hidden: false,
+      appearance: 'cephalon',
     }),
   );
   assert.deepEqual(nonFinite, {
@@ -63,22 +99,42 @@ test('parseOrdisState and serializeOrdisState handle defaults, clamping, and cor
     yRatio: defaults.yRatio,
     dockedEdge: 'left',
     hidden: false,
+    appearance: 'cephalon',
   });
 
-  // Round-trip serialization
-  const roundTrip = parseOrdisState(
+  // Round-trip serialization for both sentinel and cephalon appearances
+  const roundTripCephalon = parseOrdisState(
     serializeOrdisState({
       xRatio: 0.256,
       yRatio: 0.744,
       dockedEdge: 'right',
       hidden: true,
+      appearance: 'cephalon',
     }),
   );
-  assert.deepEqual(roundTrip, {
+  assert.deepEqual(roundTripCephalon, {
     xRatio: 0.26,
     yRatio: 0.74,
     dockedEdge: 'right',
     hidden: true,
+    appearance: 'cephalon',
+  });
+
+  const roundTripSentinel = parseOrdisState(
+    serializeOrdisState({
+      xRatio: 0.512,
+      yRatio: 0.304,
+      dockedEdge: 'none',
+      hidden: false,
+      appearance: 'sentinel',
+    }),
+  );
+  assert.deepEqual(roundTripSentinel, {
+    xRatio: 0.51,
+    yRatio: 0.3,
+    dockedEdge: 'none',
+    hidden: false,
+    appearance: 'sentinel',
   });
 });
 
@@ -270,12 +326,17 @@ test('pickOrdisQuip returns authentic non-empty ZH and EN lines for all kinds', 
 test('Ordis components obey TennoLedger motion and UI hygiene rules', () => {
   const companionSrc = readFileSync(new URL('../src/OrdisCompanion.tsx', import.meta.url), 'utf8');
   const avatarSrc = readFileSync(new URL('../src/OrdisAvatar.tsx', import.meta.url), 'utf8');
+  const settingsSrc = readFileSync(new URL('../src/OrdisReactionSettings.tsx', import.meta.url), 'utf8');
 
   // Strict LazyMotion: use `m`, never full `motion`
   assert.equal(/\bimport\s*\{[^}]*\bmotion\b[^}]*\}\s*from\s*['"]motion\/react['"]/.test(companionSrc), false);
+  assert.equal(/\bimport\s*\{[^}]*\bmotion\b[^}]*\}\s*from\s*['"]motion\/react['"]/.test(avatarSrc), false);
   assert.match(companionSrc, /\buseEscapeHandler\(/);
   assert.equal(/===\s*['"]Escape['"]/.test(companionSrc), false);
   assert.equal(/<select[\s>]/.test(companionSrc), false);
   assert.equal(/<select[\s>]/.test(avatarSrc), false);
+  assert.equal(/<select[\s>]/.test(settingsSrc), false);
   assert.match(avatarSrc, /\buseId\(/);
+  assert.match(avatarSrc, /SentinelDroneSvg/);
+  assert.match(avatarSrc, /CephalonCubeSvg/);
 });

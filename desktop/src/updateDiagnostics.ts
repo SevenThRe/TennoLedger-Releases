@@ -1,4 +1,23 @@
 export const manualUpdateUrl='https://github.com/SevenThRe/TennoLedger-Releases/releases/latest';
+export const gitlabUpdateUrl='https://gitlab.com/SevenThRe/TennoLedger-Releases/-/releases';
+export type MirrorId='github'|'gitlab';
+export type MirrorProbe={id:MirrorId;reachable:boolean;latencyMs:number|null;status:number|null;errorKind:string|null;releaseUrl:string};
+export type NetworkCheckReport={checkedAt:string;recommended:MirrorId|null;mirrors:MirrorProbe[]};
+export function mirrorLabel(id:MirrorId,en=false):string{
+ return id==='gitlab'?(en?'GitLab (CN Mirror)':'GitLab（国内镜像）'):(en?'GitHub (Primary)':'GitHub（主源）');
+}
+export function mirrorProbeSummary(probe:MirrorProbe,en=false):string{
+ const ms=typeof probe.latencyMs==='number'&&Number.isFinite(probe.latencyMs)?` (${Math.max(0,Math.round(probe.latencyMs))} ms)`:'';
+ if(probe.reachable)return (en?'Reachable':'可用')+ms;
+ const reason=probe.errorKind==='http'&&probe.status!==null
+  ?(en?`HTTP ${probe.status}`:`HTTP ${probe.status}`)
+  :({timeout:[en?'Timed out':'超时'],connect:[en?'Connection failed':'连接失败'],tls:[en?'TLS error':'TLS 失败'],redirect:[en?'Redirect failed':'重定向失败'],body:[en?'Read failed':'读取失败'],transport_unknown:[en?'Network error':'网络异常']}[probe.errorKind??'']?.[0]??(en?'Unreachable':'不可用'));
+ return reason+ms;
+}
+export function networkCheckSummary(report:NetworkCheckReport,en=false):string{
+ if(report.recommended)return (en?'Recommended mirror: ':'推荐更新源：')+mirrorLabel(report.recommended,en);
+ return en?'No update mirror is currently reachable':'当前无可用更新源，请检查网络或代理设置';
+}
 const stages=['check','download','install','prepare','client','manifest','signature','archive'] as const;
 const kinds=['timeout','connect','tls','redirect','body','transport_unknown','http','parse','signature','validation','range','size','hash','unknown'] as const;
 const causes=['tls','timeout','connection_refused','connection_reset','io','unknown'] as const;

@@ -1,8 +1,9 @@
 import {
-  Compass,
   EyeOff,
   ListChecks,
+  MessageSquare,
   PictureInPicture2,
+  RefreshCw,
   RotateCcw,
   Sparkles,
   X,
@@ -59,6 +60,7 @@ import {
   type OrdisReactionQuip,
   type PendingTradeDedupeWindow,
 } from './ordisReactionModel';
+import { useOrdisAppearance } from './useOrdisAppearance';
 import {
   broadcastOrdisLiveReaction,
   useOrdisQuipPack,
@@ -89,7 +91,7 @@ const TOP_OFFSET = 44;
 const DRAG_THRESHOLD_PX = 6;
 const DOCK_SNAP_THRESHOLD = 42;
 const MENU_ESTIMATED_W = 232;
-const MENU_ESTIMATED_H = 264;
+const MENU_ESTIMATED_H = 300;
 const RELIC_ADVICE_DURATION_MS = 14_000;
 const MAX_QUIP_HISTORY = 8;
 const ZERO_LOOK: OrdisEyeLook = { dx: 0, dy: 0, tiltDeg: 0, engaged: false };
@@ -200,6 +202,7 @@ export default function OrdisCompanion({
   const en = i18n.language.startsWith('en');
   const L = (zh: string, english: string) => (en ? english : zh);
   const { reduced } = useMotion();
+  const [ordisAppearance, setOrdisAppearance] = useOrdisAppearance();
   const { prefs: reactionPrefs } = useOrdisReactionPrefs();
   const { pack: aiQuipPack } = useOrdisQuipPack();
   const priceState = useMarketPrices();
@@ -265,15 +268,23 @@ export default function OrdisCompanion({
     lastY: number;
   } | null>(null);
 
-  // Sync external hidden prop into persisted state.
+  // Sync external hidden prop into persisted state (preserving live appearance).
   useEffect(() => {
     setStored(prev => {
       if (prev.hidden === hidden) return prev;
-      const next: OrdisStoredState = { ...prev, hidden };
+      const latestAppearance = readStoredOrdisState().appearance;
+      const next: OrdisStoredState = { ...prev, appearance: latestAppearance, hidden };
       writeStoredOrdisState(next);
       return next;
     });
   }, [hidden]);
+
+  // Keep local stored snapshot aligned whenever appearance is switched externally.
+  useEffect(() => {
+    setStored(prev =>
+      prev.appearance === ordisAppearance ? prev : { ...prev, appearance: ordisAppearance },
+    );
+  }, [ordisAppearance]);
 
   // Keep viewport measurements updated so Ordis re-clamps safely on window resize.
   useEffect(() => {
@@ -868,6 +879,7 @@ export default function OrdisCompanion({
           yRatio: ratios.yRatio,
           dockedEdge: snapped.dockedEdge,
           hidden: false,
+          appearance: readStoredOrdisState().appearance,
         };
         setStored(nextStored);
         writeStoredOrdisState(nextStored);
@@ -909,9 +921,17 @@ export default function OrdisCompanion({
   };
 
   const handleResetPosition = () => {
-    const next = defaultOrdisState();
+    const next: OrdisStoredState = {
+      ...defaultOrdisState(),
+      appearance: readStoredOrdisState().appearance,
+    };
     setStored(next);
     writeStoredOrdisState(next);
+    setMenuPos(null);
+  };
+
+  const handleToggleAppearance = () => {
+    setOrdisAppearance(ordisAppearance === 'sentinel' ? 'cephalon' : 'sentinel');
     setMenuPos(null);
   };
 
@@ -919,7 +939,11 @@ export default function OrdisCompanion({
     setMenuPos(null);
     setBubble(null);
     setHovered(false);
-    const next: OrdisStoredState = { ...stored, hidden: true };
+    const next: OrdisStoredState = {
+      ...stored,
+      appearance: readStoredOrdisState().appearance,
+      hidden: true,
+    };
     setStored(next);
     writeStoredOrdisState(next);
     onHiddenChange(true);
@@ -964,18 +988,18 @@ export default function OrdisCompanion({
   const showHoverChip = hovered && !dragging && !drawerOpen && menuPos === null && !hasReaction;
 
   const statusText = assistantBusy
-    ? L('奥迪斯思考中…', 'Ordis analyzing…')
+    ? L('Ordis 思考中…', 'Ordis thinking…')
     : todoSummary.triggeredNowCount > 0
       ? L(
-          `${todoSummary.triggeredNowCount} 项战术目标当前可做`,
-          `${todoSummary.triggeredNowCount} tactical goals live`,
+          `${todoSummary.triggeredNowCount} 项当前可做 · Ordis`,
+          `${todoSummary.triggeredNowCount} live now · Ordis`,
         )
       : todoSummary.readyNowCount > 0
         ? L(
-            `${todoSummary.readyNowCount} 项待办就绪 · 点击对话`,
-            `${todoSummary.readyNowCount} ready · Click to chat`,
+            `${todoSummary.readyNowCount} 项待办就绪 · Ordis`,
+            `${todoSummary.readyNowCount} ready · Ordis`,
           )
-        : L('奥迪斯待命 · 点击对话', 'Ordis ready · Click to chat');
+        : L('Ordis · 点击对话', 'Ordis · Click to chat');
 
   const rootStyle: CSSProperties = {
     transform: `translate3d(${activePos.x}px, ${activePos.y}px, 0)`,
@@ -1057,7 +1081,7 @@ export default function OrdisCompanion({
                   {bubble.kind === 'relic'
                     ? L('ORDIS · 开核桃推荐', 'ORDIS · RELIC PICK')
                     : bubble.kind === 'ready'
-                      ? L('ORDIS · 战术窗口', 'ORDIS · WINDOW LIVE')
+                      ? L('ORDIS · 目标就绪', 'ORDIS · GOAL READY')
                       : bubble.kind === 'glitch'
                         ? L('ORDIS // 杂波脉冲', 'ORDIS // STATIC')
                         : L('CEPHALON ORDIS', 'CEPHALON ORDIS')}
@@ -1082,7 +1106,7 @@ export default function OrdisCompanion({
               </p>
               {bubble.clickableTodo && (
                 <div className="ordisBubbleActionHint">
-                  {L('点击查看战术目标清单 →', 'Click to open Tactical Todo →')}
+                  {L('点击查看目标清单 →', 'Click to open Todo →')}
                 </div>
               )}
             </m.div>
@@ -1120,8 +1144,8 @@ export default function OrdisCompanion({
                 <button
                   type="button"
                   className="ordisMiniBtn"
-                  title={L('打开目标清单 (Todo)', 'Open Tactical Todo')}
-                  aria-label={L('打开目标清单', 'Open Tactical Todo')}
+                  title={L('目标清单', 'Todo List')}
+                  aria-label={L('打开目标清单', 'Open Todo List')}
                   onClick={e => {
                     e.stopPropagation();
                     onOpenAssistant('todo');
@@ -1132,8 +1156,8 @@ export default function OrdisCompanion({
                 <button
                   type="button"
                   className={'ordisMiniBtn' + (hudOpen ? ' is-active' : '')}
-                  title={L('置顶 Todo HUD (Alt+Shift+T)', 'Toggle Pinned Todo HUD (Alt+Shift+T)')}
-                  aria-label={L('切换置顶 HUD', 'Toggle Pinned Todo HUD')}
+                  title={L('置顶 Todo 浮窗 (Alt+Shift+T)', 'Toggle Pinned Todo HUD (Alt+Shift+T)')}
+                  aria-label={L('切换置顶 Todo 浮窗', 'Toggle Pinned Todo HUD')}
                   aria-pressed={hudOpen}
                   onClick={e => {
                     e.stopPropagation();
@@ -1158,8 +1182,8 @@ export default function OrdisCompanion({
               type="button"
               className="ordisTriggerBtn"
               aria-label={L(
-                '奥迪斯战术伴侣：点击打开指挥台，双击互动，拖动定位，右键更多菜单',
-                'Cephalon Ordis Companion: click for Command Center, double-click to poke, drag to move, right-click for menu',
+                'Ordis 悬浮助手：点击对话，双击互动，拖动定位，右键更多菜单',
+                'Cephalon Ordis Assistant: click to chat, double-click to poke, drag to move, right-click for menu',
               )}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
@@ -1179,6 +1203,7 @@ export default function OrdisCompanion({
               <OrdisAvatar
                 size={62}
                 mood={mood}
+                appearance={ordisAppearance}
                 reactionKind={reaction?.kind ?? null}
                 look={look}
                 blinking={blinking}
@@ -1220,8 +1245,8 @@ export default function OrdisCompanion({
             }
           >
             <div className="ordisMenuHeader">
-              <OrdisAvatar size={20} mood={mood} reduced={reduced} />
-              <span>{L('中枢奥迪斯 · 快捷指令', 'CEPHALON ORDIS')}</span>
+              <OrdisAvatar size={20} mood={mood} appearance={ordisAppearance} reduced={true} />
+              <span>{L('Ordis · 快捷操作', 'CEPHALON ORDIS')}</span>
             </div>
 
             <button
@@ -1233,8 +1258,8 @@ export default function OrdisCompanion({
                 onOpenAssistant('copilot');
               }}
             >
-              <Compass size={14} />
-              <span>{L('打开战术指挥台', 'Open Command Center')}</span>
+              <MessageSquare size={14} />
+              <span>{L('打开 Ordis', 'Open Ordis')}</span>
               <span className="ordisMenuShortcut">Ctrl+Shift+A</span>
             </button>
 
@@ -1248,7 +1273,7 @@ export default function OrdisCompanion({
               }}
             >
               <ListChecks size={14} />
-              <span>{L('打开目标清单 (Todo)', 'Open Tactical Todo')}</span>
+              <span>{L('目标清单', 'Todo List')}</span>
             </button>
 
             <button
@@ -1260,8 +1285,8 @@ export default function OrdisCompanion({
               <PictureInPicture2 size={14} />
               <span>
                 {hudOpen
-                  ? L('隐藏置顶 Todo HUD', 'Hide Pinned Todo HUD')
-                  : L('呼出置顶 Todo HUD', 'Show Pinned Todo HUD')}
+                  ? L('隐藏置顶 Todo 浮窗', 'Hide Pinned Todo HUD')
+                  : L('置顶 Todo 浮窗', 'Show Pinned Todo HUD')}
               </span>
               <span className="ordisMenuShortcut">Alt+Shift+T</span>
             </button>
@@ -1278,7 +1303,21 @@ export default function OrdisCompanion({
               }}
             >
               <Sparkles size={14} />
-              <span>{L('戳一下奥迪斯（彩蛋）', 'Poke Ordis (Easter Egg)')}</span>
+              <span>{L('戳一下 Ordis', 'Poke Ordis')}</span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              className="ordisMenuItem"
+              onClick={handleToggleAppearance}
+            >
+              <RefreshCw size={14} />
+              <span>
+                {ordisAppearance === 'sentinel'
+                  ? L('切换外观：经典方块', 'Switch to Classic Cube')
+                  : L('切换外观：守护形态', 'Switch to Sentinel Body')}
+              </span>
             </button>
 
             <button
@@ -1288,7 +1327,7 @@ export default function OrdisCompanion({
               onClick={handleResetPosition}
             >
               <RotateCcw size={14} />
-              <span>{L('复位到默认位置', 'Reset to Default Position')}</span>
+              <span>{L('复位位置', 'Reset Position')}</span>
             </button>
 
             <button
@@ -1298,7 +1337,7 @@ export default function OrdisCompanion({
               onClick={handleHideOrdis}
             >
               <EyeOff size={14} />
-              <span>{L('隐藏悬浮奥迪斯', 'Hide Floating Ordis')}</span>
+              <span>{L('隐藏悬浮 Ordis', 'Hide Floating Ordis')}</span>
             </button>
           </m.div>
         )}

@@ -1,6 +1,10 @@
 export const ORDIS_STORAGE_KEY = 'tennoledger.ordis-companion.v1';
 export const ORDIS_TRIGGERED_EVENT = 'tennoledger-todo-triggered';
 export const ORDIS_OPEN_WITH_PROMPT_EVENT = 'tennoledger-ordis-open-prompt';
+export const ORDIS_APPEARANCE_EVENT = 'tennoledger-ordis-appearance';
+
+export type OrdisAppearance = 'sentinel' | 'cephalon';
+export const DEFAULT_ORDIS_APPEARANCE: OrdisAppearance = 'sentinel';
 
 export type OrdisOpenPromptDetail = {
   prompt: string;
@@ -35,6 +39,7 @@ export type OrdisStoredState = {
   yRatio: number;
   dockedEdge: OrdisDockedEdge;
   hidden: boolean;
+  appearance: OrdisAppearance;
 };
 
 export type OrdisPosition = {
@@ -103,12 +108,17 @@ function isDockedEdge(value: unknown): value is OrdisDockedEdge {
   return value === 'none' || value === 'left' || value === 'right';
 }
 
+export function parseOrdisAppearance(raw: unknown): OrdisAppearance {
+  return raw === 'cephalon' ? 'cephalon' : DEFAULT_ORDIS_APPEARANCE;
+}
+
 export function defaultOrdisState(): OrdisStoredState {
   return {
     xRatio: 0.96,
     yRatio: 0.84,
     dockedEdge: 'none',
     hidden: false,
+    appearance: DEFAULT_ORDIS_APPEARANCE,
   };
 }
 
@@ -132,6 +142,7 @@ export function parseOrdisState(raw: string | null | undefined): OrdisStoredStat
       ),
       dockedEdge: isDockedEdge(obj.dockedEdge) ? obj.dockedEdge : defaults.dockedEdge,
       hidden: typeof obj.hidden === 'boolean' ? obj.hidden : defaults.hidden,
+      appearance: parseOrdisAppearance(obj.appearance),
     };
   } catch {
     return defaults;
@@ -145,6 +156,7 @@ export function serializeOrdisState(state: OrdisStoredState): string {
     yRatio: round2(clamp01(state.yRatio, defaults.yRatio)),
     dockedEdge: isDockedEdge(state.dockedEdge) ? state.dockedEdge : 'none',
     hidden: Boolean(state.hidden),
+    appearance: parseOrdisAppearance(state.appearance),
   };
   return JSON.stringify(normalized);
 }
@@ -391,10 +403,10 @@ const QUIPS_ZH: Record<OrdisQuipKind, readonly OrdisQuip[]> = {
   ],
   greet: [
     {
-      text: '欢迎回到轨道飞行器，指挥官！点击我即可展开战术指挥台。',
+      text: '欢迎回到轨道飞行器，指挥官！点击我即可随时向 Ordis 提问。',
     },
     {
-      text: '奥迪斯在线待命，随时为您规划刷图、遗物与市场交易。',
+      text: 'Ordis 在线待命，随时为您规划刷图、遗物与市场交易。',
     },
   ],
   thinking: [
@@ -459,7 +471,7 @@ const QUIPS_EN: Record<OrdisQuipKind, readonly OrdisQuip[]> = {
   ],
   greet: [
     {
-      text: 'Welcome back to the Orbiter, Operator! Click me to open Command Center.',
+      text: 'Welcome back to the Orbiter, Operator! Click me anytime to open Ordis.',
     },
     {
       text: 'Cephalon Ordis online and ready to plan farms, relics & trades.',

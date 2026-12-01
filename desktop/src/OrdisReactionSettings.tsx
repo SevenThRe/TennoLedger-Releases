@@ -11,6 +11,8 @@ import {
 } from './assistantConfigModel';
 import { listSavedAssistantKeyProfiles } from './assistantRuntime';
 import { showErrorToast, showSuccessToast } from './appToast';
+import OrdisAvatar from './OrdisAvatar';
+import type { OrdisAppearance } from './ordisModel';
 import {
   ORDIS_REACTION_THRESHOLD_BOUNDS,
   countOrdisQuipPackLines,
@@ -18,7 +20,33 @@ import {
   type OrdisReactionThresholdKey,
 } from './ordisReactionModel';
 import { OrdisResourceIcon } from './OrdisReactionFx';
+import { useOrdisAppearance } from './useOrdisAppearance';
 import { useOrdisQuipPack, useOrdisReactionPrefs } from './useOrdisReactionPrefs';
+
+type AppearanceOption = {
+  id: OrdisAppearance;
+  titleZh: string;
+  titleEn: string;
+  captionZh: string;
+  captionEn: string;
+};
+
+const APPEARANCE_OPTIONS: readonly AppearanceOption[] = [
+  {
+    id: 'sentinel',
+    titleZh: '守护形态（新纪之战）',
+    titleEn: 'Sentinel Body (New War)',
+    captionZh: '猫头鹰实体无人机 · 丰富眼部与侧翼表情',
+    captionEn: 'Physical owl drone · expressive eyes & wings',
+  },
+  {
+    id: 'cephalon',
+    titleZh: '经典中枢（全息方块）',
+    titleEn: 'Classic Cephalon (Cube)',
+    captionZh: '原版碎裂冰蓝全息方块 · 3D 视差光效',
+    captionEn: 'Fractured cyan hologram · 3D parallax shimmer',
+  },
+];
 
 type ThresholdItem = {
   key: OrdisReactionThresholdKey;
@@ -99,6 +127,7 @@ export default function OrdisReactionSettings() {
   const L = (zh: string, english: string) => (en ? english : zh);
   const { prefs, update, reset } = useOrdisReactionPrefs();
   const { pack, savePack, clearPack } = useOrdisQuipPack();
+  const [ordisAppearance, setOrdisAppearance] = useOrdisAppearance();
   const [drafts, setDrafts] = useState<Partial<Record<OrdisReactionThresholdKey, string>>>({});
   const [hasSavedKey, setHasSavedKey] = useState(false);
   const [assistantConfig, setAssistantConfig] = useState(readAssistantProfile);
@@ -186,8 +215,8 @@ export default function OrdisReactionSettings() {
     const check = validateAssistantConfig(currentProfile, savedKey);
     if (!check.ok) {
       const msg = L(
-        '请先在 AI 指挥台配置模型与密钥',
-        'Configure a model and API key in Command Center first',
+        '请先在 Ordis 中配置模型与密钥',
+        'Configure a model and API key in Ordis first',
       );
       setErrorMessage(msg);
       showErrorToast(msg);
@@ -240,7 +269,7 @@ export default function OrdisReactionSettings() {
   return (
     <section className="settingGroup ordisReactionSettings">
       <div className="settingsSectionHeader">
-        <h2>{L('奥迪斯交易与资源反应', 'Ordis trade & economy reactions')}</h2>
+        <h2>{L('Ordis 悬浮助手与动态反应', 'Ordis Companion & Reactions')}</h2>
         <button
           type="button"
           className="ordisSettingsResetBtn"
@@ -254,9 +283,57 @@ export default function OrdisReactionSettings() {
         </button>
       </div>
 
+      <div className="ordisAppearanceSection">
+        <div className="ordisAppearanceHeading">
+          <span>{L('Ordis 外观形态', 'Ordis appearance')}</span>
+          <small>
+            {L(
+              '实时切换悬浮助手、侧边栏、对话抽屉与游戏覆盖层中的 Ordis 形态。',
+              'Switch Ordis’s look instantly across the floating companion, sidebar, drawer, and overlay.',
+            )}
+          </small>
+        </div>
+        <div
+          className="ordisAppearanceGrid"
+          role="radiogroup"
+          aria-label={L('Ordis 外观形态', 'Ordis appearance')}
+        >
+          {APPEARANCE_OPTIONS.map(option => {
+            const active = ordisAppearance === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                className={'ordisAppearanceCard' + (active ? ' is-active' : '')}
+                onClick={() => setOrdisAppearance(option.id)}
+              >
+                <span className="ordisAppearancePreview" aria-hidden="true">
+                  <OrdisAvatar
+                    size={48}
+                    mood="idle"
+                    appearance={option.id}
+                    reduced={true}
+                  />
+                </span>
+                <span className="ordisAppearanceMeta">
+                  <strong className="ordisAppearanceTitle">
+                    {en ? option.titleEn : option.titleZh}
+                  </strong>
+                  <small className="ordisAppearanceCaption">
+                    {en ? option.captionEn : option.captionZh}
+                  </small>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       <label className="settingRow">
         <div>
-          <span>{L('启用奥迪斯交易与资源变动反应', 'Enable Ordis trade & resource reactions')}</span>
+          <span>{L('启用 Ordis 交易与资源动态反应', 'Enable Ordis trade & resource reactions')}</span>
           <small>
             {L(
               '实时感知白金交易、MOD 强化、洗紫卡、虚空商人消费与阿耶换核桃，以纯视觉动效与余额滚动条播报（无音效，遵循减少动效分层）。',
@@ -347,7 +424,7 @@ export default function OrdisReactionSettings() {
               </span>
             ) : !aiConfigured ? (
               <span className="is-muted">
-                {L('请先在 AI 指挥台配置模型', 'Configure a model in Command Center first')}
+                {L('请先在 Ordis 中配置模型', 'Configure a model in Ordis first')}
               </span>
             ) : (
               <span className="is-muted">

@@ -3,7 +3,7 @@ import RelicPlannerFilterPanel from './RelicPlannerFilterPanel';
 import ThemeSelect from './ThemeSelect';
 import SearchInput from './SearchInput';
 import {useEscapeHandler} from './escapeStack';
-import {showErrorToast,showInfoToast,showSuccessToast} from './appToast';
+import {showErrorToast,showSuccessToast,showWarningToast} from './appToast';
 import {relicFamilyCount,matchesRelicTenCopies,plannerRefinementRows,plannerOverlayKey,plannerOverlayEvent,type PlannerOverlayFilters} from './relicPlannerFilters';
 import {useAccounts} from './AccountProvider';
 import {accountStorageKey} from './accountScopeModel';
@@ -103,18 +103,18 @@ export default function RelicPlanner(){
    if(result.errors.length)notices.push(L(`${result.errors.length} 项报价查询失败`,`${result.errors.length} quote requests failed`));
    if(result.stale)notices.push(L('部分使用缓存价格','Some cached prices used'));
    const summary=notices.join(' · ');
-   setPriceNotice(summary);
+   setPriceNotice(result.stale?summary:'');
    if(result.errors.length)showErrorToast(summary);
-   else if(result.stale)showInfoToast(summary);
+   else if(result.stale)showWarningToast(summary);
    else showSuccessToast(L(`已刷新 ${rewards.length} 项遗物奖励行情`,`Refreshed ${rewards.length} relic reward quotes`));
-  }catch(e){if(current()){const msg=String(e);setPriceNotice(msg);showErrorToast(msg);}}finally{if(current())setPricing('');}
+  }catch(e){if(current()){showErrorToast(String(e));}}finally{if(current())setPricing('');}
  }
 
  const filterCount=[rewardFilter!=='all',parentFilter!=='all',favoriteMode!=='all',!!level,stock!=='all',vault!=='all',!!tenCopies].filter(Boolean).length;const hasFilters=filterCount>0;
  function clearFilters(){setRewardFilter('all');setParentFilter('all');setFavoriteMode('all');setTenCopies('');setLevel('');setStock('all');setVault('all');setMinimum(1);}
  useEscapeHandler(filtersOpen,()=>setFiltersOpen(false));
  useEffect(()=>{if(!filtersOpen)return;const close=(event:PointerEvent)=>{if(!(event.target instanceof Element)||!event.target.closest('.relicFilterPopover'))setFiltersOpen(false);};document.addEventListener('pointerdown',close);return()=>document.removeEventListener('pointerdown',close);},[filtersOpen]);
- async function pushToOverlay(){try{const filters:PlannerOverlayFilters={era,refinement:level,vault,favorites:favoriteMode as PlannerOverlayFilters['favorites'],sort,descending,players,search:q.slice(0,500),rewardFilter,parentFilter,tenCopies};localStorage.setItem(accountStorageKey(plannerOverlayKey,scope),JSON.stringify(filters));if(native)await emit(plannerOverlayEvent,{scope,filters});else window.dispatchEvent(new CustomEvent(plannerOverlayEvent,{detail:{scope,filters}}));const msg=L('已应用到遗物推荐浮层，仅显示已拥有遗物','Filters applied to the relic recommendation overlay, owned relics only');setPriceNotice(msg);showSuccessToast(msg);}catch(e){const msg=String(e);setPriceNotice(msg);showErrorToast(msg);}}
+ async function pushToOverlay(){try{const filters:PlannerOverlayFilters={era,refinement:level,vault,favorites:favoriteMode as PlannerOverlayFilters['favorites'],sort,descending,players,search:q.slice(0,500),rewardFilter,parentFilter,tenCopies};localStorage.setItem(accountStorageKey(plannerOverlayKey,scope),JSON.stringify(filters));if(native)await emit(plannerOverlayEvent,{scope,filters});else window.dispatchEvent(new CustomEvent(plannerOverlayEvent,{detail:{scope,filters}}));showSuccessToast(L('已应用到遗物推荐浮层，仅显示已拥有遗物','Filters applied to the relic recommendation overlay, owned relics only'));}catch(e){showErrorToast(String(e));}}
  const sortOptions=[
   ['name',L('名称排序','Name')],
   ['stock',L('库存排序','Quantity')],

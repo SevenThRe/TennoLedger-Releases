@@ -28,7 +28,13 @@ export type PaletteEntry =
     }
   | {
       kind: 'action';
-      id: 'toggle-reduced-motion' | 'toggle-assistant' | 'sync-game' | 'open-settings';
+      id:
+        | 'toggle-reduced-motion'
+        | 'toggle-assistant'
+        | 'sync-game'
+        | 'open-settings'
+        | 'open-notifications'
+        | 'open-arb-live';
       zh: string;
       en: string;
       subtitleZh: string;
@@ -67,8 +73,10 @@ export const PALETTE_PAGES: readonly Extract<PaletteEntry, { kind: 'page' }>[] =
 ];
 
 export const PALETTE_ACTIONS: readonly Extract<PaletteEntry, { kind: 'action' }>[] = [
-  { kind: 'action', id: 'toggle-assistant', zh: '打开 / 收起 AI 指挥台', en: 'Toggle AI Command Center', subtitleZh: '助手对话与战术目标清单', subtitleEn: 'Copilot chat and tactical goals', shortcut: 'Ctrl+Shift+A', keywords: ['ai', 'zhihuitai', 'todo', 'copilot', 'assistant'] },
+  { kind: 'action', id: 'toggle-assistant', zh: '打开 / 收起 Ordis', en: 'Toggle Ordis', subtitleZh: 'Ordis 中枢助手与目标清单', subtitleEn: 'Ordis Cephalon assistant and todo list', shortcut: 'Ctrl+Shift+A', keywords: ['ordis', 'aodisi', 'ai', 'todo', 'assistant'] },
   { kind: 'action', id: 'sync-game', zh: '立即同步游戏数据', en: 'Sync game data now', subtitleZh: '请求采集器刷新当前库存与段位', subtitleEn: 'Request collector refresh from Warframe', keywords: ['tongbu', 'refresh', 'sync', 'collector'] },
+  { kind: 'action', id: 'open-notifications', zh: '打开通知历史', en: 'Open Notification History', subtitleZh: '查看近期提示、错误记录与世界提醒', subtitleEn: 'Review recent toasts, errors, and world alerts', keywords: ['tongzhi', 'xiaoxi', 'lishi', 'notification', 'toast', 'history', 'alert'] },
+  { kind: 'action', id: 'open-arb-live', zh: '唤醒实时仲裁置顶小窗', en: 'Open Live Arbitration Window', subtitleZh: '打开或唤起置顶仲裁监控浮窗', subtitleEn: 'Launch or focus floating Arbitration monitor', keywords: ['zhongcai', 'live', 'floating', 'arbitration', 'xiaochuang'] },
   { kind: 'action', id: 'toggle-reduced-motion', zh: '切换「减少动效」模式', en: 'Toggle Reduce Motion', subtitleZh: '在全动效与轻量淡入模式间切换', subtitleEn: 'Switch between expressive and subtle motion', keywords: ['dongxiao', 'animation', 'motion', 'reduced'] },
   { kind: 'action', id: 'open-settings', zh: '打开应用设置', en: 'Open Settings', subtitleZh: '通用、覆盖层、通知、主题与数据', subtitleEn: 'General, overlays, notifications, themes, data', keywords: ['shezhi', 'theme', 'zhuti', 'settings', 'zoom'] },
 ];
@@ -108,18 +116,63 @@ const CATEGORY_PRIORITY: Record<string, number> = {
 export function queryCommandPalette(
   query: string,
   catalog: readonly PaletteCatalogItem[],
-  options: { statsTabEnabled?: boolean; maxItems?: number } = {},
+  options: { statsTabEnabled?: boolean; maxItems?: number; recentIds?: readonly string[] } = {},
 ): PaletteEntry[] {
   const trimmed = query.trim();
   const statsTabEnabled = options.statsTabEnabled ?? true;
   const maxItems = options.maxItems ?? 12;
+  const recentIds = options.recentIds ?? [];
 
   const allowedPages = PALETTE_PAGES.filter(
     (entry) => statsTabEnabled || entry.target.page !== 'overview',
   );
 
   if (!trimmed) {
-    return [...PALETTE_ACTIONS, ...allowedPages.slice(0, 8)];
+    const recentEntries: PaletteEntry[] = [];
+    const seen = new Set<string>();
+    if (recentIds.length > 0) {
+      const pageMap = new Map<string, Extract<PaletteEntry, { kind: 'page' }>>(
+        allowedPages.map((p) => [p.id, p]),
+      );
+      const actionMap = new Map<string, Extract<PaletteEntry, { kind: 'action' }>>(
+        PALETTE_ACTIONS.map((a) => [a.id, a]),
+      );
+      const catalogMap = new Map<string, PaletteCatalogItem>(
+        catalog.map((item) => [`item:${item.id}`, item]),
+      );
+      for (const id of recentIds) {
+        if (seen.has(id) || recentEntries.length >= 4) continue;
+        const page = pageMap.get(id);
+        if (page) {
+          seen.add(id);
+          recentEntries.push(page);
+          continue;
+        }
+        const action = actionMap.get(id);
+        if (action) {
+          seen.add(id);
+          recentEntries.push(action);
+          continue;
+        }
+        const item = catalogMap.get(id);
+        if (item) {
+          const [catZh, catEn] = CATEGORY_LABELS[item.category] ?? [item.category, item.category];
+          seen.add(id);
+          recentEntries.push({
+            kind: 'item',
+            id,
+            item,
+            zh: item.zh || item.name,
+            en: item.name || item.zh,
+            categoryZh: catZh,
+            categoryEn: catEn,
+          });
+        }
+      }
+    }
+    const restActions = PALETTE_ACTIONS.filter((a) => !seen.has(a.id));
+    const restPages = allowedPages.filter((p) => !seen.has(p.id)).slice(0, 8);
+    return [...recentEntries, ...restActions, ...restPages];
   }
 
   const matchedActions = PALETTE_ACTIONS.filter((a) =>

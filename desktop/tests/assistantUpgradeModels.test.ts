@@ -202,12 +202,12 @@ test('layered prompt supports Ordis vs concise persona and injects live ambient 
     },
     nowMs: Date.parse('2026-12-01T02:30:00Z'),
   });
-  assert.ok(ordisPrompt.includes('奥迪斯'));
+  assert.ok(ordisPrompt.includes('Ordis'));
   assert.ok(ordisPrompt.includes('page=rivens, subView=unveiled'));
   assert.ok(ordisPrompt.includes('kuva_spend delta=-10500 (combo ×3)'));
 
   const concisePrompt = buildLayeredSystemPrompt({ lang: 'en', persona: 'concise' });
-  assert.ok(concisePrompt.includes('Tactical Copilot'));
+  assert.ok(concisePrompt.includes('Ordis (Concise mode)'));
 });
 
 test('dynamic starters adapt to current page & Baro and follow-up chips stay deterministic', () => {

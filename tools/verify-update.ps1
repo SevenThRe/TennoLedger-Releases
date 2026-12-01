@@ -22,7 +22,8 @@ try {
   & cargo @cargoArguments
   if($LASTEXITCODE -ne 0){throw 'Signed update verification failed'}
   if(Test-Path -LiteralPath (Join-Path $folder 'incremental.json')){
-   & cargo test --bin myframe-desktop --offline actual_signed_incremental_manifest_and_archive -- --ignored
+   $incArgs=@('test','--bin','myframe-desktop','--offline','actual_signed_incremental_manifest_and_archive','--','--ignored')
+   & cargo @incArgs
    if($LASTEXITCODE -ne 0){throw 'Signed incremental update verification failed'}
   }
   $portableArchive=Join-Path $folder "TennoLedger_${version}_x64-portable.zip"

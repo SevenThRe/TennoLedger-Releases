@@ -32,30 +32,45 @@ import {
   OrdisReactionFx,
 } from './OrdisReactionFx';
 import {
+  BEHAVIOR_DURATIONS_MS,
+  ORDIS_BEHAVIOR_EVENT,
+  ORDIS_STATE_SYNC_EVENT,
   ORDIS_STORAGE_KEY,
   ORDIS_TRIGGERED_EVENT,
+  ZERO_ORDIS_DRAG_INERTIA,
   clampOrdisPosition,
+  computeOrdisDragInertia,
   computeOrdisEyeLook,
+  computePatrolOffset,
   defaultOrdisState,
   parseOrdisState,
+  pickNextIdleBehavior,
   pickOrdisQuip,
   positionToOrdisRatios,
   ratiosToOrdisPosition,
   resolveOrdisDockSnap,
+  resolveOrdisFacing,
   resolveOrdisMood,
+  resolvePokeReaction,
   serializeOrdisState,
+  type OrdisBehavior,
+  type OrdisDragInertia,
   type OrdisEyeLook,
+  type OrdisFacing,
   type OrdisPosition,
   type OrdisQuip,
   type OrdisStoredState,
 } from './ordisModel';
 import {
+  ORDIS_PREVIEW_REACTION_EVENT,
+  createPreviewReaction,
   evaluateTradeFinishedReaction,
   extractEconomyBaseline,
   parseGameTradeFinishedEvent,
   reconcileEconomySnapshot,
   type ComboTracker,
   type EconomySnapshotBaseline,
+  type OrdisPreviewPreset,
   type OrdisReactionEvent,
   type OrdisReactionQuip,
   type PendingTradeDedupeWindow,
@@ -94,7 +109,21 @@ const MENU_ESTIMATED_W = 232;
 const MENU_ESTIMATED_H = 300;
 const RELIC_ADVICE_DURATION_MS = 14_000;
 const MAX_QUIP_HISTORY = 8;
+const DOZE_IDLE_THRESHOLD_MS = 45_000;
+const POKE_ESCALATION_WINDOW_MS = 7_000;
 const ZERO_LOOK: OrdisEyeLook = { dx: 0, dy: 0, tiltDeg: 0, engaged: false };
+const ZERO_PATROL = { dx: 0, dy: 0 };
+
+const VALID_BEHAVIORS: ReadonlySet<OrdisBehavior> = new Set<OrdisBehavior>([
+  'none',
+  'look_around',
+  'patrol_hop',
+  'scan_beam',
+  'chatter_bob',
+  'doze',
+  'startle_wake',
+  'spin_joy',
+]);
 
 type AdvisorCatalogItem = {
   id: string;
@@ -219,6 +248,26 @@ export default function OrdisCompanion({
   const [glitchActive, setGlitchActive] = useState(false);
   const [happyActive, setHappyActive] = useState(false);
   const [look, setLook] = useState<OrdisEyeLook>(ZERO_LOOK);
+  const [facing, setFacing] = useState<OrdisFacing>(() => {
+    const vp = getViewportSize();
+    const initialPos = ratiosToOrdisPosition(
+      readStoredOrdisState(),
+      vp.width,
+      vp.height,
+      PET_SIZE,
+      VIEWPORT_MARGIN,
+      TOP_OFFSET,
+    );
+    return resolveOrdisFacing({
+      centerX: initialPos.x + PET_SIZE / 2,
+      viewportW: vp.width,
+    });
+  });
+  const [behavior, setBehavior] = useState<OrdisBehavior>('none');
+  const [behaviorFacing, setBehaviorFacing] = useState<OrdisFacing | null>(null);
+  const [patrolOffset, setPatrolOffset] = useState(ZERO_PATROL);
+  const [spinNonce, setSpinNonce] = useState(0);
+  const [dragInertia, setDragInertia] = useState<OrdisDragInertia>(ZERO_ORDIS_DRAG_INERTIA);
   const [bubble, setBubble] = useState<BubbleState | null>(null);
   const [reaction, setReaction] = useState<OrdisReactionEvent | null>(null);
   const [reactionPaused, setReactionPaused] = useState(false);
@@ -233,6 +282,8 @@ export default function OrdisCompanion({
   const bubbleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const reactionTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const reactionGlitchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const dragDecayTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const behaviorTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const reactionRemainingMsRef = useRef(0);
   const reactionStartedAtRef = useRef(0);
   const baselineRef = useRef<EconomySnapshotBaseline | null>(null);
@@ -254,6 +305,17 @@ export default function OrdisCompanion({
   reducedRef.current = reduced;
   const hiddenRef = useRef(hidden);
   hiddenRef.current = hidden;
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  const behaviorRef = useRef<OrdisBehavior>(behavior);
+  behaviorRef.current = behavior;
+  const behaviorFacingRef = useRef<OrdisFacing | null>(behaviorFacing);
+  behaviorFacingRef.current = behaviorFacing;
+  const lastInteractionAtRef = useRef<number>(Date.now());
+  const lastIdleBehaviorRef = useRef<OrdisBehavior>('none');
+  const behaviorSeedRef = useRef(0);
+  const pokeWindowRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
+  const prevTodoCompletedRef = useRef<number>(todoSummary.completedCount);
   const quipSeedRef = useRef(0);
   const prevCompletedRef = useRef(lastAssistantCompletedAt);
 
@@ -266,6 +328,9 @@ export default function OrdisCompanion({
     moved: boolean;
     lastX: number;
     lastY: number;
+    prevClientX: number;
+    prevClientY: number;
+    prevTimeMs: number;
   } | null>(null);
 
   // Sync external hidden prop into persisted state (preserving live appearance).
@@ -285,6 +350,32 @@ export default function OrdisCompanion({
       prev.appearance === ordisAppearance ? prev : { ...prev, appearance: ordisAppearance },
     );
   }, [ordisAppearance]);
+
+  // Sync live state whenever Settings -> Ordis updates floating visibility or resets position.
+  useEffect(() => {
+    const applyExternal = (next: OrdisStoredState) => {
+      setStored(next);
+      setMenuPos(null);
+      if (next.hidden !== hiddenRef.current) {
+        onHiddenChange(next.hidden);
+      }
+    };
+    const onStateSync = (e: Event) => {
+      const detail = (e as CustomEvent<OrdisStoredState | undefined>).detail;
+      applyExternal(detail ?? readStoredOrdisState());
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === ORDIS_STORAGE_KEY || e.key === null) {
+        applyExternal(readStoredOrdisState());
+      }
+    };
+    window.addEventListener(ORDIS_STATE_SYNC_EVENT, onStateSync);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(ORDIS_STATE_SYNC_EVENT, onStateSync);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [onHiddenChange]);
 
   // Keep viewport measurements updated so Ordis re-clamps safely on window resize.
   useEffect(() => {
@@ -330,16 +421,172 @@ export default function OrdisCompanion({
   const posRef = useRef(activePos);
   posRef.current = activePos;
 
+  const clearBehaviorTimers = useCallback(() => {
+    for (const id of behaviorTimersRef.current) {
+      clearTimeout(id);
+    }
+    behaviorTimersRef.current = [];
+  }, []);
+
+  const stopBehavior = useCallback(() => {
+    clearBehaviorTimers();
+    setBehavior('none');
+    setBehaviorFacing(null);
+    setPatrolOffset(ZERO_PATROL);
+  }, [clearBehaviorTimers]);
+
+  const startBehavior = useCallback(
+    (next: OrdisBehavior) => {
+      if (next === 'none' || reducedRef.current || hiddenRef.current) {
+        stopBehavior();
+        return;
+      }
+      clearBehaviorTimers();
+      setBehavior(next);
+
+      if (
+        next === 'look_around' ||
+        next === 'patrol_hop' ||
+        next === 'scan_beam' ||
+        next === 'chatter_bob'
+      ) {
+        lastIdleBehaviorRef.current = next;
+      }
+
+      if (next === 'doze') {
+        setBehaviorFacing(null);
+        setPatrolOffset(ZERO_PATROL);
+        return;
+      }
+
+      const schedule = (fn: () => void, ms: number) => {
+        const id = setTimeout(fn, ms);
+        behaviorTimersRef.current.push(id);
+      };
+
+      if (next === 'spin_joy') {
+        setBehaviorFacing(null);
+        setPatrolOffset(ZERO_PATROL);
+        setSpinNonce(n => n + 1);
+        schedule(() => stopBehavior(), BEHAVIOR_DURATIONS_MS.spin_joy);
+        return;
+      }
+
+      if (next === 'startle_wake') {
+        setBehaviorFacing(null);
+        setPatrolOffset(ZERO_PATROL);
+        schedule(() => stopBehavior(), BEHAVIOR_DURATIONS_MS.startle_wake);
+        return;
+      }
+
+      if (next === 'look_around') {
+        setPatrolOffset(ZERO_PATROL);
+        const vpW = viewportRef.current.width;
+        const inward: OrdisFacing = posRef.current.x + PET_SIZE / 2 >= vpW / 2 ? 'left' : 'right';
+        const opposite: OrdisFacing = inward === 'left' ? 'right' : 'left';
+        setBehaviorFacing(opposite);
+        schedule(() => setBehaviorFacing(inward), 1100);
+        schedule(() => setBehaviorFacing(opposite), 2200);
+        schedule(() => stopBehavior(), BEHAVIOR_DURATIONS_MS.look_around);
+        return;
+      }
+
+      if (next === 'patrol_hop') {
+        const patrol = computePatrolOffset(
+          posRef.current.x,
+          posRef.current.y,
+          viewportRef.current.width,
+          viewportRef.current.height,
+          PET_SIZE,
+          VIEWPORT_MARGIN,
+          TOP_OFFSET,
+          32,
+        );
+        setBehaviorFacing(patrol.facing);
+        setPatrolOffset({ dx: patrol.dx, dy: patrol.dy });
+        schedule(() => {
+          setBehaviorFacing(patrol.facing === 'left' ? 'right' : 'left');
+          setPatrolOffset(ZERO_PATROL);
+        }, 2100);
+        schedule(() => stopBehavior(), BEHAVIOR_DURATIONS_MS.patrol_hop);
+        return;
+      }
+
+      // scan_beam & chatter_bob
+      setBehaviorFacing(null);
+      setPatrolOffset(ZERO_PATROL);
+      schedule(() => stopBehavior(), BEHAVIOR_DURATIONS_MS[next]);
+    },
+    [clearBehaviorTimers, stopBehavior],
+  );
+
+  const wakeIfDozing = useCallback(() => {
+    lastInteractionAtRef.current = Date.now();
+    if (behaviorRef.current === 'doze' && !reducedRef.current) {
+      startBehavior('startle_wake');
+    }
+  }, [startBehavior]);
+
+  // Keep resting inward facing synced whenever Ordis settles, resizes, or changes behavior override.
+  useEffect(() => {
+    if (dragging) return;
+    setFacing(prev =>
+      resolveOrdisFacing({
+        centerX: activePos.x + PET_SIZE / 2,
+        viewportW: viewport.width,
+        prevFacing: prev,
+        behaviorFacingOverride: reduced ? null : behaviorFacing,
+      }),
+    );
+  }, [activePos.x, viewport.width, dragging, behaviorFacing, reduced]);
+
+  // Clear all Tier 2 autonomous behaviors when Reduce Motion, hidden, drag, drawer, or menu activates.
+  useEffect(() => {
+    if (reduced || hidden || dragging || drawerOpen || menuPos !== null) {
+      stopBehavior();
+    }
+  }, [reduced, hidden, dragging, drawerOpen, menuPos, stopBehavior]);
+
   // Brief happy celebration whenever Assistant finishes a reply.
   useEffect(() => {
     if (lastAssistantCompletedAt <= 0 || lastAssistantCompletedAt === prevCompletedRef.current) {
       return;
     }
     prevCompletedRef.current = lastAssistantCompletedAt;
+    lastInteractionAtRef.current = Date.now();
     setHappyActive(true);
     clearTimeout(happyTimerRef.current);
     happyTimerRef.current = setTimeout(() => setHappyActive(false), 2600);
   }, [lastAssistantCompletedAt]);
+
+  // Celebratory 360° spin_joy when a Todo goal is completed!
+  useEffect(() => {
+    if (todoSummary.completedCount > prevTodoCompletedRef.current && !hidden && !reduced) {
+      lastInteractionAtRef.current = Date.now();
+      setHappyActive(true);
+      clearTimeout(happyTimerRef.current);
+      happyTimerRef.current = setTimeout(() => setHappyActive(false), 1400);
+      startBehavior('spin_joy');
+    }
+    prevTodoCompletedRef.current = todoSummary.completedCount;
+  }, [todoSummary.completedCount, hidden, reduced, startBehavior]);
+
+  // Listen for deterministic behavior trigger events (for testing & keyboard/menu shortcuts; strictly Tier 2 gated).
+  useEffect(() => {
+    if (hidden || reduced) return;
+    const onBehaviorEvent = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      if (typeof detail === 'string' && VALID_BEHAVIORS.has(detail as OrdisBehavior)) {
+        const requested = detail as OrdisBehavior;
+        if (requested !== 'doze') {
+          lastInteractionAtRef.current = Date.now();
+        }
+        startBehavior(requested);
+      }
+    };
+    window.addEventListener(ORDIS_BEHAVIOR_EVENT, onBehaviorEvent);
+    return () => window.removeEventListener(ORDIS_BEHAVIOR_EVENT, onBehaviorEvent);
+  }, [hidden, reduced, startBehavior]);
 
   const showBubble = useCallback(
     (
@@ -362,24 +609,42 @@ export default function OrdisCompanion({
     [],
   );
 
+  // Escalating poke reaction: 1 → startle_wake + curious quip; 2 → spin_joy + happy quip; 3+ → glitch outburst!
   const triggerPokeGlitch = useCallback(() => {
+    const now = Date.now();
+    lastInteractionAtRef.current = now;
+    const withinWindow = now - pokeWindowRef.current.lastAt <= POKE_ESCALATION_WINDOW_MS;
+    const nextCount = withinWindow ? pokeWindowRef.current.count + 1 : 1;
+    pokeWindowRef.current = { count: nextCount, lastAt: now };
+
+    const poke = resolvePokeReaction(nextCount);
     quipSeedRef.current += 1;
-    const isGlitchLine = quipSeedRef.current % 2 === 1;
-    const quip = pickOrdisQuip(isGlitchLine ? 'glitch' : 'poke', en, undefined, quipSeedRef.current);
+    const quip = pickOrdisQuip(poke.quipKind, en, undefined, quipSeedRef.current);
 
     if (!reduced) {
-      setGlitchActive(true);
-      clearTimeout(glitchTimerRef.current);
-      glitchTimerRef.current = setTimeout(() => setGlitchActive(false), 240);
+      if (poke.moodOverride === 'glitch') {
+        stopBehavior();
+        setGlitchActive(true);
+        clearTimeout(glitchTimerRef.current);
+        glitchTimerRef.current = setTimeout(() => setGlitchActive(false), poke.durationMs);
+      } else if (poke.behavior === 'spin_joy') {
+        setHappyActive(true);
+        clearTimeout(happyTimerRef.current);
+        happyTimerRef.current = setTimeout(() => setHappyActive(false), 1200);
+        startBehavior('spin_joy');
+      } else if (poke.behavior === 'startle_wake') {
+        startBehavior('startle_wake');
+      }
     }
 
-    showBubble(isGlitchLine ? 'glitch' : 'poke', quip, 4500, false);
-  }, [en, reduced, showBubble]);
+    showBubble(poke.moodOverride === 'glitch' ? 'glitch' : 'poke', quip, 4500, false);
+  }, [en, reduced, showBubble, startBehavior, stopBehavior]);
 
   // Listen for newly triggered conditional Todo notices from TodoRuntimeHost.
   useEffect(() => {
     if (hidden) return;
     const onTodoTriggered = (event: Event) => {
+      wakeIfDozing();
       const detail = (event as CustomEvent<TriggeredEventDetail>).detail;
       quipSeedRef.current += 1;
       const quip = pickOrdisQuip(
@@ -395,7 +660,91 @@ export default function OrdisCompanion({
     };
     window.addEventListener(ORDIS_TRIGGERED_EVENT, onTodoTriggered);
     return () => window.removeEventListener(ORDIS_TRIGGERED_EVENT, onTodoTriggered);
-  }, [hidden, en, showBubble]);
+  }, [hidden, en, showBubble, wakeIfDozing]);
+
+  // Autonomous idle desktop-pet behavior scheduler (Tier 2 — strictly paused when hidden, reduced, busy, or backgrounded).
+  const isDockedForScheduler = !dragging && stored.dockedEdge !== 'none';
+  const hasReactionForScheduler = reaction !== null;
+  const hasRelicAdviceForScheduler = bubble?.kind === 'relic';
+  useEffect(() => {
+    if (
+      hidden ||
+      reduced ||
+      drawerOpen ||
+      dragging ||
+      menuPos !== null ||
+      hasReactionForScheduler ||
+      hasRelicAdviceForScheduler ||
+      assistantBusy ||
+      glitchActive ||
+      happyActive ||
+      isDockedForScheduler ||
+      behavior !== 'none'
+    ) {
+      return;
+    }
+
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    let alive = true;
+
+    const scheduleNext = () => {
+      clearTimeout(timerId);
+      if (!alive || document.visibilityState !== 'visible') return;
+      const idleMs = Date.now() - lastInteractionAtRef.current;
+      if (idleMs >= DOZE_IDLE_THRESHOLD_MS) {
+        startBehavior('doze');
+        return;
+      }
+      const randomWait = 12_000 + Math.round(Math.random() * 10_000);
+      const timeUntilDoze = Math.max(2000, DOZE_IDLE_THRESHOLD_MS - idleMs);
+      const delay = Math.min(randomWait, timeUntilDoze);
+      timerId = setTimeout(() => {
+        if (!alive || document.visibilityState !== 'visible') return;
+        if (Date.now() - lastInteractionAtRef.current >= DOZE_IDLE_THRESHOLD_MS) {
+          startBehavior('doze');
+          return;
+        }
+        behaviorSeedRef.current += 1;
+        const nextIdle = pickNextIdleBehavior(
+          lastIdleBehaviorRef.current,
+          behaviorSeedRef.current + Math.floor(Math.random() * 4),
+        );
+        startBehavior(nextIdle);
+      }, delay);
+    };
+
+    const onVisibility = () => {
+      clearTimeout(timerId);
+      if (document.visibilityState === 'visible') {
+        scheduleNext();
+      } else {
+        stopBehavior();
+      }
+    };
+
+    scheduleNext();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      alive = false;
+      clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [
+    hidden,
+    reduced,
+    drawerOpen,
+    dragging,
+    menuPos,
+    hasReactionForScheduler,
+    hasRelicAdviceForScheduler,
+    assistantBusy,
+    glitchActive,
+    happyActive,
+    isDockedForScheduler,
+    behavior,
+    startBehavior,
+    stopBehavior,
+  ]);
 
   // Organic randomized blinking (Tier 2 — completely disabled when reduced, hidden, or backgrounded).
   useEffect(() => {
@@ -441,7 +790,7 @@ export default function OrdisCompanion({
     };
   }, [hidden, reduced]);
 
-  // Smooth rAF-throttled cursor eye-tracking (Tier 2 — disabled when reduced, hidden, drawer open, or dragging).
+  // Smooth rAF-throttled cursor eye-tracking + dynamic facing turn + wake-from-doze (Tier 2).
   useEffect(() => {
     if (hidden || reduced || drawerOpen || dragging || menuPos !== null) {
       setLook(ZERO_LOOK);
@@ -456,12 +805,14 @@ export default function OrdisCompanion({
     const flush = () => {
       scheduled = false;
       const pos = posRef.current;
-      const next = computeOrdisEyeLook(
-        pendingX,
-        pendingY,
-        pos.x + PET_SIZE / 2,
-        pos.y + PET_SIZE / 2,
-      );
+      const centerX = pos.x + PET_SIZE / 2;
+      const centerY = pos.y + PET_SIZE / 2;
+      const next = computeOrdisEyeLook(pendingX, pendingY, centerX, centerY);
+
+      if (next.engaged) {
+        wakeIfDozing();
+      }
+
       setLook(prev =>
         prev.dx === next.dx &&
         prev.dy === next.dy &&
@@ -470,6 +821,18 @@ export default function OrdisCompanion({
           ? prev
           : next,
       );
+
+      if (behaviorFacingRef.current === null) {
+        setFacing(prev =>
+          resolveOrdisFacing({
+            centerX,
+            viewportW: viewportRef.current.width,
+            prevFacing: prev,
+            pointerX: pendingX,
+            pointerEngaged: next.engaged,
+          }),
+        );
+      }
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -488,6 +851,15 @@ export default function OrdisCompanion({
         scheduled = false;
       }
       setLook(ZERO_LOOK);
+      if (behaviorFacingRef.current === null) {
+        setFacing(prev =>
+          resolveOrdisFacing({
+            centerX: posRef.current.x + PET_SIZE / 2,
+            viewportW: viewportRef.current.width,
+            prevFacing: prev,
+          }),
+        );
+      }
     };
 
     window.addEventListener('pointermove', onPointerMove, { passive: true });
@@ -499,7 +871,7 @@ export default function OrdisCompanion({
       document.removeEventListener('mouseleave', onLeave);
       window.removeEventListener('blur', onLeave);
     };
-  }, [hidden, reduced, drawerOpen, dragging, menuPos]);
+  }, [hidden, reduced, drawerOpen, dragging, menuPos, wakeIfDozing]);
 
   // Close context menu cleanly on Escape (LIFO stack), outside pointerdown, or window blur.
   useEscapeHandler(menuPos !== null, () => {
@@ -556,10 +928,25 @@ export default function OrdisCompanion({
     setReaction(event);
     broadcastOrdisLiveReaction(event);
 
-    if (event.kind === 'plat_gain' || event.kind === 'aya_exchange') {
+    if (
+      event.kind === 'plat_gain' ||
+      event.kind === 'endo_gain' ||
+      event.kind === 'vitus_gain' ||
+      event.kind === 'kuva_gain' ||
+      event.kind === 'aya_exchange'
+    ) {
+      lastInteractionAtRef.current = Date.now();
       setHappyActive(true);
       clearTimeout(happyTimerRef.current);
       happyTimerRef.current = setTimeout(() => setHappyActive(false), 1450);
+      if (
+        !reducedRef.current &&
+        ((event.kind === 'plat_gain' &&
+          (event.delta >= 50 || event.tier === 'medium' || event.tier === 'large')) ||
+          (event.kind === 'vitus_gain' && event.tier === 'large'))
+      ) {
+        startBehavior('spin_joy');
+      }
     } else if (
       !reducedRef.current &&
       ((event.kind === 'plat_spend' && event.tier === 'large') ||
@@ -572,7 +959,54 @@ export default function OrdisCompanion({
         glitchTimerRef.current = setTimeout(() => setGlitchActive(false), 180);
       }, glitchDelay);
     }
-  }, [rememberQuip]);
+  }, [rememberQuip, startBehavior]);
+
+  // Clean internal event listener for deterministic economy reaction previews (no Settings debug buttons).
+  useEffect(() => {
+    if (hidden) return;
+    const validPresets: ReadonlySet<string> = new Set<OrdisPreviewPreset>([
+      'plat_gain',
+      'plat_gain_large',
+      'plat_spend',
+      'endo_gain',
+      'endo_spend',
+      'vitus_gain',
+      'vitus_spend',
+      'kuva_gain',
+      'kuva_spend',
+      'aya_exchange',
+      'ducat_spend',
+    ]);
+    const onPreviewReaction = (event: Event) => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      if (!detail) return;
+      if (typeof detail === 'string' && validPresets.has(detail)) {
+        quipSeedRef.current += 1;
+        playReaction(
+          createPreviewReaction(detail as OrdisPreviewPreset, enRef.current, Date.now(), quipSeedRef.current),
+        );
+        return;
+      }
+      if (typeof detail === 'object' && detail !== null) {
+        const obj = detail as Record<string, unknown>;
+        if (typeof obj.preset === 'string' && validPresets.has(obj.preset)) {
+          quipSeedRef.current += 1;
+          playReaction(
+            createPreviewReaction(
+              obj.preset as OrdisPreviewPreset,
+              enRef.current,
+              Date.now(),
+              quipSeedRef.current,
+            ),
+          );
+        } else if (typeof obj.id === 'string' && typeof obj.kind === 'string' && obj.quip) {
+          playReaction(detail as OrdisReactionEvent);
+        }
+      }
+    };
+    window.addEventListener(ORDIS_PREVIEW_REACTION_EVENT, onPreviewReaction);
+    return () => window.removeEventListener(ORDIS_PREVIEW_REACTION_EVENT, onPreviewReaction);
+  }, [hidden, playReaction]);
 
   // Auto-dismiss reaction capsule with clean pause/resume on hover.
   useEffect(() => {
@@ -780,12 +1214,15 @@ export default function OrdisCompanion({
       clearTimeout(bubbleTimerRef.current);
       clearTimeout(reactionTimerRef.current);
       clearTimeout(reactionGlitchTimerRef.current);
+      clearTimeout(dragDecayTimerRef.current);
+      clearBehaviorTimers();
       broadcastOrdisLiveReaction(null);
     };
-  }, []);
+  }, [clearBehaviorTimers]);
 
   const handleMouseEnter = () => {
     clearTimeout(hoverLeaveTimerRef.current);
+    wakeIfDozing();
     setHovered(true);
   };
 
@@ -798,6 +1235,7 @@ export default function OrdisCompanion({
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0) return;
+    wakeIfDozing();
     setMenuPos(null);
     e.currentTarget.setPointerCapture(e.pointerId);
     dragSessionRef.current = {
@@ -809,6 +1247,9 @@ export default function OrdisCompanion({
       moved: false,
       lastX: activePos.x,
       lastY: activePos.y,
+      prevClientX: e.clientX,
+      prevClientY: e.clientY,
+      prevTimeMs: performance.now(),
     };
   };
 
@@ -825,10 +1266,19 @@ export default function OrdisCompanion({
     if (!session.moved) {
       session.moved = true;
       clearTimeout(clickTimerRef.current);
+      stopBehavior();
       setDragging(true);
       setBubble(null);
       dismissReaction();
     }
+
+    const nowMs = performance.now();
+    const dtFrames = Math.max(0.5, (nowMs - session.prevTimeMs) / 16);
+    const vx = (e.clientX - session.prevClientX) / dtFrames;
+    const vy = (e.clientY - session.prevClientY) / dtFrames;
+    session.prevClientX = e.clientX;
+    session.prevClientY = e.clientY;
+    session.prevTimeMs = nowMs;
 
     const next = clampOrdisPosition(
       session.originX + deltaX,
@@ -842,12 +1292,31 @@ export default function OrdisCompanion({
     session.lastX = next.x;
     session.lastY = next.y;
     setDragPos(next);
+
+    if (!reduced) {
+      setFacing(prev =>
+        resolveOrdisFacing({
+          centerX: next.x + PET_SIZE / 2,
+          viewportW: viewport.width,
+          prevFacing: prev,
+          dragging: true,
+          dragVx: vx,
+        }),
+      );
+      setDragInertia(computeOrdisDragInertia(vx, vy));
+      clearTimeout(dragDecayTimerRef.current);
+      dragDecayTimerRef.current = setTimeout(() => {
+        setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
+      }, 110);
+    }
   };
 
   const finishDrag = (e: ReactPointerEvent<HTMLButtonElement>, cancelled: boolean) => {
     const session = dragSessionRef.current;
     if (!session || session.pointerId !== e.pointerId) return;
     dragSessionRef.current = null;
+    clearTimeout(dragDecayTimerRef.current);
+    setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
@@ -1005,6 +1474,11 @@ export default function OrdisCompanion({
     transform: `translate3d(${activePos.x}px, ${activePos.y}px, 0)`,
   };
 
+  const patrolSlideStyle: CSSProperties =
+    !reduced && (patrolOffset.dx !== 0 || patrolOffset.dy !== 0)
+      ? { transform: `translate3d(${patrolOffset.dx}px, ${patrolOffset.dy}px, 0)` }
+      : {};
+
   const rootClassName = [
     'ordisPetRoot',
     dragging ? 'is-dragging' : '',
@@ -1013,6 +1487,7 @@ export default function OrdisCompanion({
     menuPos !== null ? 'is-menu-open' : '',
     bubble !== null ? 'has-bubble' : '',
     hasReaction ? 'has-reaction' : '',
+    !reduced && behavior !== 'none' ? `is-behavior-${behavior}` : '',
     reduced ? 'is-reduced' : '',
     !dragging && stored.dockedEdge === 'left' ? 'is-docked-left' : '',
     !dragging && stored.dockedEdge === 'right' ? 'is-docked-right' : '',
@@ -1077,14 +1552,22 @@ export default function OrdisCompanion({
               }}
             >
               <div className="ordisBubbleHeader">
-                <span className="ordisBubbleTag">
-                  {bubble.kind === 'relic'
-                    ? L('ORDIS · 开核桃推荐', 'ORDIS · RELIC PICK')
-                    : bubble.kind === 'ready'
-                      ? L('ORDIS · 目标就绪', 'ORDIS · GOAL READY')
-                      : bubble.kind === 'glitch'
-                        ? L('ORDIS // 杂波脉冲', 'ORDIS // STATIC')
-                        : L('CEPHALON ORDIS', 'CEPHALON ORDIS')}
+                <span className="ordisCommsHeaderLeft">
+                  <span className="ordisVoiceBars" aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                  <span className="ordisBubbleTag">
+                    {bubble.kind === 'relic'
+                      ? L('ORDIS · 开核桃推荐', 'ORDIS · RELIC PICK')
+                      : bubble.kind === 'ready'
+                        ? L('ORDIS · 目标就绪', 'ORDIS · GOAL READY')
+                        : bubble.kind === 'glitch'
+                          ? L('ORDIS // 杂波脉冲', 'ORDIS // STATIC')
+                          : L('CEPHALON ORDIS', 'CEPHALON ORDIS')}
+                  </span>
                 </span>
                 <button
                   type="button"
@@ -1171,56 +1654,63 @@ export default function OrdisCompanion({
           )}
         </AnimatePresence>
 
-        {/* Dock Half-Tuck + Levitation Wrapper + Interactive Ordis Trigger */}
+        {/* Dock Half-Tuck + Patrol Drift + Levitation Wrapper + Interactive Ordis Trigger */}
         <div className="ordisDockSlide">
-          <div className="ordisFloatBody">
-            <OrdisReactionFx
-              reaction={!dragging && !drawerOpen ? reaction : null}
-              reduced={reduced}
-            />
-            <button
-              type="button"
-              className="ordisTriggerBtn"
-              aria-label={L(
-                'Ordis 悬浮助手：点击对话，双击互动，拖动定位，右键更多菜单',
-                'Cephalon Ordis Assistant: click to chat, double-click to poke, drag to move, right-click for menu',
-              )}
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={e => finishDrag(e, false)}
-              onPointerCancel={e => finishDrag(e, true)}
-              onContextMenu={handleContextMenu}
-              onKeyDown={e => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  onOpenAssistant('copilot');
-                } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-                  e.preventDefault();
-                  openContextMenuAt(activePos.x, activePos.y);
-                }
-              }}
-            >
-              <OrdisAvatar
-                size={62}
-                mood={mood}
-                appearance={ordisAppearance}
-                reactionKind={reaction?.kind ?? null}
-                look={look}
-                blinking={blinking}
+          <div className="ordisPatrolSlide" style={patrolSlideStyle}>
+            <div className="ordisFloatBody">
+              <OrdisReactionFx
+                reaction={!dragging && !drawerOpen ? reaction : null}
+                en={en}
                 reduced={reduced}
               />
-              {todoSummary.triggeredNowCount > 0 && (
-                <span
-                  className="ordisReadyBadge"
-                  aria-label={L(
-                    `${todoSummary.triggeredNowCount} 项窗口已开启`,
-                    `${todoSummary.triggeredNowCount} live windows`,
-                  )}
-                >
-                  {todoSummary.triggeredNowCount > 99 ? '99+' : todoSummary.triggeredNowCount}
-                </span>
-              )}
-            </button>
+              <button
+                type="button"
+                className="ordisTriggerBtn"
+                aria-label={L(
+                  'Ordis 悬浮助手：点击对话，双击互动，拖动定位，右键更多菜单',
+                  'Cephalon Ordis Assistant: click to chat, double-click to poke, drag to move, right-click for menu',
+                )}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={e => finishDrag(e, false)}
+                onPointerCancel={e => finishDrag(e, true)}
+                onContextMenu={handleContextMenu}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    onOpenAssistant('copilot');
+                  } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+                    e.preventDefault();
+                    openContextMenuAt(activePos.x, activePos.y);
+                  }
+                }}
+              >
+                <OrdisAvatar
+                  size={62}
+                  mood={mood}
+                  appearance={ordisAppearance}
+                  reactionKind={reaction?.kind ?? null}
+                  look={look}
+                  blinking={blinking}
+                  reduced={reduced}
+                  facing={facing}
+                  behavior={behavior}
+                  dragInertia={dragInertia}
+                  spinNonce={spinNonce}
+                />
+                {todoSummary.triggeredNowCount > 0 && (
+                  <span
+                    className="ordisReadyBadge"
+                    aria-label={L(
+                      `${todoSummary.triggeredNowCount} 项窗口已开启`,
+                      `${todoSummary.triggeredNowCount} live windows`,
+                    )}
+                  >
+                    {todoSummary.triggeredNowCount > 99 ? '99+' : todoSummary.triggeredNowCount}
+                  </span>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       </div>

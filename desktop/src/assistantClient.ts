@@ -1366,19 +1366,19 @@ export async function generateOrdisQuipPack(params: {
     lang === 'en'
       ? [
           'Generate a JSON object of Cephalon Ordis (Warframe) reaction quip templates for TennoLedger.',
-          'Return ONLY valid JSON with keys: plat_gain, plat_spend, endo_spend, kuva_spend, ducat_spend, aya_exchange.',
+          'Return ONLY valid JSON with keys: plat_gain, plat_spend, endo_gain, endo_spend, vitus_gain, vitus_spend, kuva_gain, kuva_spend, ducat_spend, aya_exchange.',
           'Each key maps to an array of 4 concise, witty one-line strings (max 95 chars) using placeholders {delta} (required), optional {partner}/{item}/{combo}, and occasional bracketed glitch quip like [ALL PLATINUM IS OURS].',
         ].join('\n')
       : [
           '为 Warframe 助手 TennoLedger 的中枢奥迪斯生成一组经济反应台词模板，仅返回合法 JSON 对象（不要任何解释）。',
-          '顶层键必须包含：plat_gain、plat_spend、endo_spend、kuva_spend、ducat_spend、aya_exchange。',
+          '顶层键必须包含：plat_gain、plat_spend、endo_gain、endo_spend、vitus_gain、vitus_spend、kuva_gain、kuva_spend、ducat_spend、aya_exchange。',
           '每个键对应 4 条简短风趣的一句话台词数组（每条不超过 45 字），使用占位符 {delta}（必含），可选 {partner}/{item}/{combo}，偶发可用【故障吐槽】收尾。',
         ].join('\n');
 
   const result = await generateText({
     model,
     prompt,
-    maxOutputTokens: 1400,
+    maxOutputTokens: 1900,
     abortSignal,
   });
 

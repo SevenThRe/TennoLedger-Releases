@@ -2,9 +2,85 @@ export const ORDIS_STORAGE_KEY = 'tennoledger.ordis-companion.v1';
 export const ORDIS_TRIGGERED_EVENT = 'tennoledger-todo-triggered';
 export const ORDIS_OPEN_WITH_PROMPT_EVENT = 'tennoledger-ordis-open-prompt';
 export const ORDIS_APPEARANCE_EVENT = 'tennoledger-ordis-appearance';
+export const ORDIS_STATE_SYNC_EVENT = 'tennoledger-ordis-state-sync';
+export const ORDIS_BEHAVIOR_EVENT = 'tennoledger-ordis-behavior';
 
 export type OrdisAppearance = 'sentinel' | 'cephalon';
 export const DEFAULT_ORDIS_APPEARANCE: OrdisAppearance = 'sentinel';
+
+export type OrdisFacing = 'left' | 'right';
+
+export type OrdisBehavior =
+  | 'none'
+  | 'look_around'
+  | 'patrol_hop'
+  | 'scan_beam'
+  | 'chatter_bob'
+  | 'doze'
+  | 'startle_wake'
+  | 'spin_joy';
+
+export type OrdisIdleBehavior =
+  | 'look_around'
+  | 'patrol_hop'
+  | 'scan_beam'
+  | 'chatter_bob';
+
+export const ORDIS_IDLE_BEHAVIORS: readonly OrdisIdleBehavior[] = [
+  'look_around',
+  'patrol_hop',
+  'scan_beam',
+  'chatter_bob',
+];
+
+export const BEHAVIOR_DURATIONS_MS: Record<Exclude<OrdisBehavior, 'none' | 'doze'>, number> = {
+  look_around: 3200,
+  patrol_hop: 3600,
+  scan_beam: 2800,
+  chatter_bob: 2400,
+  startle_wake: 650,
+  spin_joy: 950,
+};
+
+export type OrdisFacingInput = {
+  centerX: number;
+  viewportW: number;
+  prevFacing?: OrdisFacing;
+  pointerX?: number | null;
+  pointerEngaged?: boolean;
+  dragVx?: number;
+  dragging?: boolean;
+  behaviorFacingOverride?: OrdisFacing | null;
+  deadzonePx?: number;
+};
+
+export type OrdisPatrolOffset = {
+  dx: number;
+  dy: number;
+  facing: OrdisFacing;
+};
+
+export type OrdisDragInertia = {
+  bodyTiltDeg: number;
+  lidLagX: number;
+  lidLagY: number;
+  cloakSwayDeg: number;
+};
+
+export const ZERO_ORDIS_DRAG_INERTIA: OrdisDragInertia = {
+  bodyTiltDeg: 0,
+  lidLagX: 0,
+  lidLagY: 0,
+  cloakSwayDeg: 0,
+};
+
+export type OrdisPokeReaction = {
+  level: 1 | 2 | 3;
+  behavior: 'startle_wake' | 'spin_joy' | 'none';
+  moodOverride: 'curious' | 'happy' | 'glitch';
+  quipKind: 'poke' | 'happy' | 'glitch';
+  durationMs: number;
+};
 
 export type OrdisOpenPromptDetail = {
   prompt: string;
@@ -357,6 +433,128 @@ export function resolveOrdisMood(input: OrdisMoodInput): OrdisMood {
   if ((input.triggeredNowCount ?? 0) > 0) return 'ready';
   if (input.docked) return 'docked';
   return 'idle';
+}
+
+export function resolveOrdisFacing(input: OrdisFacingInput): OrdisFacing {
+  const safeW = Number.isFinite(input.viewportW) && input.viewportW > 0 ? input.viewportW : 1280;
+  const safeCenterX = Number.isFinite(input.centerX) ? input.centerX : safeW * 0.9;
+  const inward: OrdisFacing = safeCenterX >= safeW / 2 ? 'left' : 'right';
+
+  if (input.behaviorFacingOverride === 'left' || input.behaviorFacingOverride === 'right') {
+    return input.behaviorFacingOverride;
+  }
+
+  if (input.dragging) {
+    const vx = typeof input.dragVx === 'number' && Number.isFinite(input.dragVx) ? input.dragVx : 0;
+    if (Math.abs(vx) >= 2.2) {
+      return vx > 0 ? 'right' : 'left';
+    }
+    return input.prevFacing ?? inward;
+  }
+
+  if (
+    input.pointerEngaged &&
+    typeof input.pointerX === 'number' &&
+    Number.isFinite(input.pointerX)
+  ) {
+    const deadzone =
+      typeof input.deadzonePx === 'number' &&
+      Number.isFinite(input.deadzonePx) &&
+      input.deadzonePx >= 0
+        ? input.deadzonePx
+        : 28;
+    const dx = input.pointerX - safeCenterX;
+    if (dx > deadzone) return 'right';
+    if (dx < -deadzone) return 'left';
+    return input.prevFacing ?? inward;
+  }
+
+  return inward;
+}
+
+export function pickNextIdleBehavior(
+  prevBehavior: OrdisBehavior = 'none',
+  seed = 0,
+): OrdisIdleBehavior {
+  const pool = ORDIS_IDLE_BEHAVIORS.filter(b => b !== prevBehavior);
+  const candidates = pool.length > 0 ? pool : ORDIS_IDLE_BEHAVIORS;
+  const safeSeed = Number.isFinite(seed) ? Math.abs(Math.trunc(seed)) : 0;
+  return candidates[safeSeed % candidates.length] ?? ORDIS_IDLE_BEHAVIORS[0];
+}
+
+export function computePatrolOffset(
+  posX: number,
+  posY: number,
+  viewportW: number,
+  viewportH: number,
+  petSize = 68,
+  margin = 16,
+  topOffset = 44,
+  distancePx = 32,
+): OrdisPatrolOffset {
+  const safeW = Number.isFinite(viewportW) && viewportW > 0 ? viewportW : 1280;
+  const safeH = Number.isFinite(viewportH) && viewportH > 0 ? viewportH : 800;
+  const safeSize = Number.isFinite(petSize) && petSize > 0 ? petSize : 68;
+  const safeDist = Number.isFinite(distancePx) && distancePx > 0 ? distancePx : 32;
+  const base = clampOrdisPosition(posX, posY, safeW, safeH, safeSize, margin, topOffset);
+  const inwardDir = base.x + safeSize / 2 >= safeW / 2 ? -1 : 1;
+  const target = clampOrdisPosition(
+    base.x + inwardDir * safeDist,
+    base.y - 6,
+    safeW,
+    safeH,
+    safeSize,
+    margin,
+    topOffset,
+  );
+  const dx = Math.round(target.x - base.x);
+  const dy = Math.round(target.y - base.y);
+  const facing: OrdisFacing =
+    dx < 0 ? 'left' : dx > 0 ? 'right' : inwardDir < 0 ? 'left' : 'right';
+  return { dx, dy, facing };
+}
+
+export function computeOrdisDragInertia(vx: number, vy: number): OrdisDragInertia {
+  const safeVx = Number.isFinite(vx) ? vx : 0;
+  const safeVy = Number.isFinite(vy) ? vy : 0;
+  if (safeVx === 0 && safeVy === 0) {
+    return ZERO_ORDIS_DRAG_INERTIA;
+  }
+  return {
+    bodyTiltDeg: round2(clamp(safeVx * 0.65, -14, 14)),
+    lidLagX: round2(clamp(-safeVx * 0.9, -18, 18)),
+    lidLagY: round2(clamp(-safeVy * 0.85, -16, 16)),
+    cloakSwayDeg: round2(clamp(-safeVx * 0.45, -10, 10)),
+  };
+}
+
+export function resolvePokeReaction(pokeCountInWindow: number): OrdisPokeReaction {
+  const count = Number.isFinite(pokeCountInWindow) ? Math.max(1, Math.trunc(pokeCountInWindow)) : 1;
+  if (count <= 1) {
+    return {
+      level: 1,
+      behavior: 'startle_wake',
+      moodOverride: 'curious',
+      quipKind: 'poke',
+      durationMs: BEHAVIOR_DURATIONS_MS.startle_wake,
+    };
+  }
+  if (count === 2) {
+    return {
+      level: 2,
+      behavior: 'spin_joy',
+      moodOverride: 'happy',
+      quipKind: 'happy',
+      durationMs: BEHAVIOR_DURATIONS_MS.spin_joy,
+    };
+  }
+  return {
+    level: 3,
+    behavior: 'none',
+    moodOverride: 'glitch',
+    quipKind: 'glitch',
+    durationMs: 420,
+  };
 }
 
 const QUIPS_ZH: Record<OrdisQuipKind, readonly OrdisQuip[]> = {

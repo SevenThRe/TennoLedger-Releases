@@ -7,10 +7,12 @@ import {
   MAX_AI_QUIPS_PER_KIND,
   MAX_AI_QUIP_LINE_LENGTH,
   MAX_REACTION_PARTICLES,
+  ORDIS_REACTION_KINDS,
   ORDIS_REACTION_THRESHOLD_BOUNDS,
   PLATINUM_TRADE_ITEM_ID,
   TRADE_DEDUPE_TOLERANCE_PLAT,
   TRADE_DEDUPE_WINDOW_MS,
+  VITUS_ITEM_ID,
   countOrdisQuipPackLines,
   createPreviewReaction,
   defaultOrdisReactionPreferences,
@@ -34,6 +36,7 @@ function makeBaseline(overrides: Partial<EconomySnapshotBaseline> = {}): Economy
     scope: 'acc-1',
     platinum: 1000,
     endo: 50_000,
+    vitus: 120,
     kuva: 30_000,
     ducats: 2000,
     aya: 20,
@@ -293,11 +296,16 @@ test('reconcileEconomySnapshot enforces reaction priority and accumulates Kuva/A
 });
 
 test('createPreviewReaction builds valid bounded reactions for all presets in zh and en', () => {
+  assert.equal(ORDIS_REACTION_KINDS.length, 10);
   const presets: OrdisPreviewPreset[] = [
     'plat_gain',
     'plat_gain_large',
     'plat_spend',
+    'endo_gain',
     'endo_spend',
+    'vitus_gain',
+    'vitus_spend',
+    'kuva_gain',
     'kuva_spend',
     'aya_exchange',
     'ducat_spend',
@@ -311,6 +319,89 @@ test('createPreviewReaction builds valid bounded reactions for all presets in zh
       assert.ok(evt.durationMs > 0);
     }
   }
+});
+
+test('reconcileEconomySnapshot detects Endo gain, Kuva gain, and Vitus Essence (Elitium) gain/spend cleanly', () => {
+  const prefs = defaultOrdisReactionPreferences();
+  assert.equal(prefs.endoGainMin, 2000);
+  assert.equal(prefs.kuvaGainMin, 1500);
+  assert.equal(prefs.vitusGainMin, 5);
+  assert.equal(prefs.vitusSpendMin, 10);
+  assert.equal(VITUS_ITEM_ID, '/Lotus/Types/Items/MiscItems/Elitium');
+
+  const extracted = extractEconomyBaseline(
+    'acc-vitus',
+    {
+      counts: { [VITUS_ITEM_ID]: 84, [KUVA_ITEM_ID]: 12_000 },
+      playerProfile: { endo: 45_000, platinum: 500, ducats: 600 },
+    },
+    5000,
+  );
+  assert.equal(extracted.vitus, 84);
+
+  const base = makeBaseline({ endo: 50_000, vitus: 100, kuva: 20_000 });
+
+  const vitusGain = reconcileEconomySnapshot({
+    prevBaseline: base,
+    nextBaseline: { ...base, vitus: 124 },
+    pendingDedupe: null,
+    activeCombo: null,
+    prefs,
+    nowMs: 10_000,
+    en: false,
+  });
+  assert.equal(vitusGain.reaction?.kind, 'vitus_gain');
+  assert.equal(vitusGain.reaction?.delta, 24);
+  assert.equal(vitusGain.reaction?.tier, 'medium');
+
+  // Spending Vitus to buy Kuva at Arbiters kiosk prioritizes vitus_spend over kuva_gain
+  const vitusForKuva = reconcileEconomySnapshot({
+    prevBaseline: base,
+    nextBaseline: { ...base, vitus: 75, kuva: 30_000 },
+    pendingDedupe: null,
+    activeCombo: null,
+    prefs,
+    nowMs: 12_000,
+    en: true,
+  });
+  assert.equal(vitusForKuva.reaction?.kind, 'vitus_spend');
+  assert.equal(vitusForKuva.reaction?.delta, -25);
+
+  const kuvaGain = reconcileEconomySnapshot({
+    prevBaseline: base,
+    nextBaseline: { ...base, kuva: 26_000 },
+    pendingDedupe: null,
+    activeCombo: null,
+    prefs,
+    nowMs: 14_000,
+    en: false,
+  });
+  assert.equal(kuvaGain.reaction?.kind, 'kuva_gain');
+  assert.equal(kuvaGain.reaction?.delta, 6_000);
+
+  const endoGain = reconcileEconomySnapshot({
+    prevBaseline: base,
+    nextBaseline: { ...base, endo: 54_000 },
+    pendingDedupe: null,
+    activeCombo: null,
+    prefs,
+    nowMs: 16_000,
+    en: true,
+  });
+  assert.equal(endoGain.reaction?.kind, 'endo_gain');
+  assert.equal(endoGain.reaction?.delta, 4_000);
+
+  // Below thresholds -> no false trigger
+  const tinyGain = reconcileEconomySnapshot({
+    prevBaseline: base,
+    nextBaseline: { ...base, vitus: 102, kuva: 20_500, endo: 50_800 },
+    pendingDedupe: null,
+    activeCombo: null,
+    prefs,
+    nowMs: 18_000,
+    en: true,
+  });
+  assert.equal(tinyGain.reaction, null);
 });
 
 test('parseGameTradeFinishedEvent extracts traded itemName and interpolates it into Ordis quips', () => {

@@ -21,6 +21,57 @@ export type ChangelogRelease={
 
 export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
  {
+  version:'0.1.17',
+  subtitle:{
+   zh:'奥迪斯独立设置页、原版蓝晶菱形官方 2.5D 形态、10 类资源入账/消费独立动效、通讯气泡与自主交互动作',
+   en:'Dedicated Ordis Settings tab, official Classic Diamond 2.5D rig, 10-kind resource economy reactions, Cephalon comms bubble, and autonomous companion behaviors',
+  },
+  sections:[
+   {
+    id:'ordis-dual-forms-settings',
+    title:{zh:'奥迪斯双形态原画绑定与独立设置页',en:'Authentic Dual-Form Ordis & Dedicated Settings Tab'},
+    items:[
+     {
+      zh:'新增独立的「设置 → Ordis」标签页，集中管理悬浮伴侣显示开关、位置重置、外观切换、10 类经济反应阈值与 AI 吐槽词库，界面清爽无调试干扰项。',
+      en:'Added a dedicated Settings -> Ordis tab organizing companion visibility, position reset, dual-form switching, all 10 economy reaction thresholds, and AI quip pack controls.',
+     },
+     {
+      zh:'原版蓝晶菱形形态基于 Warframe 官方原画重建 2.5D 动态骨骼，叠加实时脉冲光学核心、说话波动传讯环、扫描光束与奥丹·卡里斯绯红裂纹故障特效，与新纪之战猫头鹰守护形态一键切换。',
+      en:'Rebuilt Classic Blue Diamond Ordis on official Warframe artwork with a 2.5D animated rig featuring a live pulsing optical core, Cephalon speech wave rings, scan sweeps, and crimson Ordan Karris fracture glitches alongside the New War Sentinel Owl form.',
+     },
+    ],
+   },
+   {
+    id:'ordis-behaviors-comms',
+    title:{zh:'3D 动态转向、自主动作与 Warframe 通讯气泡',en:'3D Dynamic Facing, Autonomous Behaviors & Comms Bubble'},
+    items:[
+     {
+      zh:'悬浮奥迪斯支持随光标 3D 翻面转向（带防抖迟滞），并新增东张西望、微跳巡逻、扫描光束、说话点头、打盹惊醒、旋转撒花、三段戳击故障爆发与拖拽惯性倾斜等自主动作。',
+      en:'Floating Ordis now smoothly turns in 3D toward the cursor with anti-jitter hysteresis and performs autonomous behaviors including look-around, patrol hop, scan beam, chatter bob, doze & startle wake, spin joy, 3-stage poke glitch, and drag inertia.',
+     },
+     {
+      zh:'升级 Warframe 中枢通讯风格聊天气泡，内置实时 4 柱青色声波动画、高区分度双语吐槽词库以及滚动余额数字展示。',
+      en:'Upgraded the chat bubble to a Warframe Cephalon transmission style with live 4-bar cyan voice waveforms, bilingual Ordis quips, and rolling balance counters.',
+     },
+    ],
+   },
+   {
+    id:'ordis-economy-reactions',
+    title:{zh:'10 类资源入账与消费高区分度动画',en:'High-Contrast 10-Kind Gain & Spend Economy Reactions'},
+    items:[
+     {
+      zh:'完整覆盖白金、Endo、生息精华、赤毒的入账与消费，以及杜卡德支出与阿耶换遗物共 10 类反应，统一采用游戏原版资源图标与 GPU 合成动效，并完整支持减少动效模式。',
+      en:'Expanded silent visual reactions to all 10 gain and spend events across Platinum, Endo, Vitus Essence, Kuva, Ducats, and Aya-to-Relic exchanges using authentic Warframe icons, GPU-composited motion, and full Reduce Motion compliance.',
+     },
+     {
+      zh:'为每类消费打造独立动作与视觉语言：白金消费下沉心疼落币、Endo 消耗垂直电青聚变光柱、生息精华金白圣光升华、赤毒洗卡绯红高压旋涡、杜卡德侧向金潮倾泻、阿耶两拍虚空嬗变出原版遗物。',
+      en:'Crafted distinct silhouettes and choreography per spend type: sinking Platinum coin drop, vertical cyan Endo fusion columns, ascending gold-white Vitus rays, scarlet Kuva vortex tornado, sideways Orokin Ducat fountain, and 2-beat Aya-to-Void-Relic transmutation.',
+     },
+    ],
+   },
+  ],
+ },
+ {
   version:'0.1.16',
   subtitle:{
    zh:'行情离群值抗污染与整套价加速、弓臂等 28 个 Prime 部件 OCR 识别修复、更新镜像加速、奥迪斯形态切换与通知中心',

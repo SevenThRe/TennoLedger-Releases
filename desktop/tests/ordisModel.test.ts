@@ -2,19 +2,27 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  BEHAVIOR_DURATIONS_MS,
   DEFAULT_ORDIS_APPEARANCE,
   ORDIS_APPEARANCE_EVENT,
+  ORDIS_IDLE_BEHAVIORS,
   ORDIS_STORAGE_KEY,
+  ZERO_ORDIS_DRAG_INERTIA,
   clampOrdisPosition,
+  computeOrdisDragInertia,
   computeOrdisEyeLook,
+  computePatrolOffset,
   defaultOrdisState,
   parseOrdisAppearance,
   parseOrdisState,
+  pickNextIdleBehavior,
   pickOrdisQuip,
   positionToOrdisRatios,
   ratiosToOrdisPosition,
   resolveOrdisDockSnap,
+  resolveOrdisFacing,
   resolveOrdisMood,
+  resolvePokeReaction,
   serializeOrdisState,
   type OrdisQuipKind,
 } from '../src/ordisModel.ts';
@@ -339,4 +347,148 @@ test('Ordis components obey TennoLedger motion and UI hygiene rules', () => {
   assert.match(avatarSrc, /\buseId\(/);
   assert.match(avatarSrc, /SentinelDroneSvg/);
   assert.match(avatarSrc, /CephalonCubeSvg/);
+});
+
+test('resolveOrdisFacing defaults inward by screen half, respects cursor ±28px hysteresis, and tracks drag velocity', () => {
+  const vw = 1280;
+
+  // Parked on right half (default bottom-right) -> faces inward left
+  assert.equal(resolveOrdisFacing({ centerX: 1180, viewportW: vw }), 'left');
+  // Parked on left half -> faces inward right
+  assert.equal(resolveOrdisFacing({ centerX: 120, viewportW: vw }), 'right');
+
+  // Cursor clearly to the right of Ordis -> turns right; clearly to the left -> turns left
+  assert.equal(
+    resolveOrdisFacing({
+      centerX: 900,
+      viewportW: vw,
+      prevFacing: 'left',
+      pointerX: 960,
+      pointerEngaged: true,
+    }),
+    'right',
+  );
+  assert.equal(
+    resolveOrdisFacing({
+      centerX: 300,
+      viewportW: vw,
+      prevFacing: 'right',
+      pointerX: 220,
+      pointerEngaged: true,
+    }),
+    'left',
+  );
+
+  // Inside ±28px horizontal deadzone -> holds prevFacing without jitter
+  assert.equal(
+    resolveOrdisFacing({
+      centerX: 900,
+      viewportW: vw,
+      prevFacing: 'right',
+      pointerX: 882,
+      pointerEngaged: true,
+    }),
+    'right',
+  );
+  assert.equal(
+    resolveOrdisFacing({
+      centerX: 900,
+      viewportW: vw,
+      prevFacing: 'left',
+      pointerX: 920,
+      pointerEngaged: true,
+    }),
+    'left',
+  );
+
+  // Dragging turns in direction of drag velocity, holds on tiny jitters
+  assert.equal(
+    resolveOrdisFacing({ centerX: 900, viewportW: vw, prevFacing: 'left', dragging: true, dragVx: 6 }),
+    'right',
+  );
+  assert.equal(
+    resolveOrdisFacing({ centerX: 300, viewportW: vw, prevFacing: 'right', dragging: true, dragVx: -5 }),
+    'left',
+  );
+  assert.equal(
+    resolveOrdisFacing({ centerX: 900, viewportW: vw, prevFacing: 'right', dragging: true, dragVx: -0.8 }),
+    'right',
+  );
+
+  // Explicit behavior override takes priority
+  assert.equal(
+    resolveOrdisFacing({
+      centerX: 1180,
+      viewportW: vw,
+      pointerX: 1000,
+      pointerEngaged: true,
+      behaviorFacingOverride: 'right',
+    }),
+    'right',
+  );
+});
+
+test('pickNextIdleBehavior avoids immediate repeats and computePatrolOffset clamps safely inside viewport', () => {
+  for (const prev of ORDIS_IDLE_BEHAVIORS) {
+    for (let seed = 0; seed < 8; seed += 1) {
+      const next = pickNextIdleBehavior(prev, seed);
+      assert.notEqual(next, prev, `expected non-repeating behavior after ${prev}`);
+      assert.ok(ORDIS_IDLE_BEHAVIORS.includes(next));
+      assert.ok(BEHAVIOR_DURATIONS_MS[next] > 0);
+    }
+  }
+
+  // Right-side perch glides inward left (~-32px) within viewport
+  const rightPatrol = computePatrolOffset(1180, 650, 1280, 800);
+  assert.equal(rightPatrol.facing, 'left');
+  assert.ok(rightPatrol.dx < 0 && rightPatrol.dx >= -32);
+  assert.ok(1180 + rightPatrol.dx >= 16);
+
+  // Left-side perch glides inward right (~+32px) within viewport
+  const leftPatrol = computePatrolOffset(20, 650, 1280, 800);
+  assert.equal(leftPatrol.facing, 'right');
+  assert.ok(leftPatrol.dx > 0 && leftPatrol.dx <= 32);
+
+  // Top edge perch stays safely below TOP_OFFSET (44px)
+  const topPatrol = computePatrolOffset(1180, 44, 1280, 800);
+  assert.ok(44 + topPatrol.dy >= 44);
+});
+
+test('computeOrdisDragInertia bounds follow-through lag and handles non-finite input safely', () => {
+  assert.deepEqual(computeOrdisDragInertia(0, 0), ZERO_ORDIS_DRAG_INERTIA);
+  assert.deepEqual(computeOrdisDragInertia(Number.NaN, Number.POSITIVE_INFINITY), ZERO_ORDIS_DRAG_INERTIA);
+
+  // Dragging right (+vx) & down (+vy): body tilts right, lid lags left (-lidLagX) & up (-lidLagY)
+  const rightDown = computeOrdisDragInertia(12, 10);
+  assert.ok(rightDown.bodyTiltDeg > 0 && rightDown.bodyTiltDeg <= 14);
+  assert.ok(rightDown.lidLagX < 0 && rightDown.lidLagX >= -18);
+  assert.ok(rightDown.lidLagY < 0 && rightDown.lidLagY >= -16);
+  assert.ok(rightDown.cloakSwayDeg < 0 && rightDown.cloakSwayDeg >= -10);
+
+  // Extreme velocity clamps strictly within bounds
+  const extreme = computeOrdisDragInertia(-500, -500);
+  assert.equal(extreme.bodyTiltDeg, -14);
+  assert.equal(extreme.lidLagX, 18);
+  assert.equal(extreme.lidLagY, 16);
+  assert.equal(extreme.cloakSwayDeg, 10);
+});
+
+test('resolvePokeReaction escalates cleanly across poke 1, 2, and 3+', () => {
+  const p1 = resolvePokeReaction(1);
+  assert.equal(p1.level, 1);
+  assert.equal(p1.behavior, 'startle_wake');
+  assert.equal(p1.moodOverride, 'curious');
+
+  const p2 = resolvePokeReaction(2);
+  assert.equal(p2.level, 2);
+  assert.equal(p2.behavior, 'spin_joy');
+  assert.equal(p2.moodOverride, 'happy');
+
+  const p3 = resolvePokeReaction(3);
+  assert.equal(p3.level, 3);
+  assert.equal(p3.behavior, 'none');
+  assert.equal(p3.moodOverride, 'glitch');
+  assert.equal(p3.quipKind, 'glitch');
+
+  assert.equal(resolvePokeReaction(9).level, 3);
 });

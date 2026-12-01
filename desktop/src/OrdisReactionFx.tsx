@@ -14,7 +14,11 @@ import {
 export const WARFRAME_RESOURCE_ART: Readonly<Record<OrdisReactionKind, string>> = {
   plat_gain: '/reference/ui/platinum.png',
   plat_spend: '/reference/ui/platinum.png',
+  endo_gain: '/reference/ui/endo.png',
   endo_spend: '/reference/ui/endo.png',
+  vitus_gain: '/reference/ui/Elitium.png',
+  vitus_spend: '/reference/ui/Elitium.png',
+  kuva_gain: '/reference/artwork/4c11902a407c76b43214dac3.png',
   kuva_spend: '/reference/artwork/4c11902a407c76b43214dac3.png',
   ducat_spend: '/reference/ui/ducats.png',
   aya_exchange: '/reference/ui/aya.webp',
@@ -74,8 +78,16 @@ export function formatReactionDeltaPill(reaction: OrdisReactionEvent, en: boolea
       return `+${grouped}p`;
     case 'plat_spend':
       return `-${grouped}p`;
+    case 'endo_gain':
+      return `+${grouped} Endo`;
     case 'endo_spend':
       return `-${grouped} Endo`;
+    case 'vitus_gain':
+      return en ? `+${grouped} Vitus` : `+${grouped} 生息精华`;
+    case 'vitus_spend':
+      return en ? `-${grouped} Vitus` : `-${grouped} 生息精华`;
+    case 'kuva_gain':
+      return en ? `+${grouped} Kuva` : `+${grouped} 赤毒`;
     case 'kuva_spend': {
       const unit = en ? 'Kuva' : '赤毒';
       return reaction.comboCount && reaction.comboCount >= 2
@@ -94,17 +106,52 @@ export function formatReactionDeltaPill(reaction: OrdisReactionEvent, en: boolea
 export function reactionTagLabel(kind: OrdisReactionKind, en: boolean): string {
   switch (kind) {
     case 'plat_gain':
-      return en ? 'VAULT INTAKE · PLATINUM' : '白金入库 · 交易结算';
+      return en ? '▲ VAULT INTAKE · PLATINUM' : '▲ 白金入库 · 交易结算';
     case 'plat_spend':
-      return en ? 'VAULT OUTFLOW · PLATINUM' : '白金支出 · 账本更新';
+      return en ? '▼ VAULT OUTFLOW · PLATINUM' : '▼ 白金支出 · 账本更新';
+    case 'endo_gain':
+      return en ? '▲ FUSION RESERVE · ENDO GAIN' : '▲ 聚变补给 · ENDO 入库';
     case 'endo_spend':
-      return en ? 'MOD FOUNDRY · ENDO FORGE' : '聚变熔炉 · ENDO 注入';
+      return en ? '⚡ MOD FOUNDRY · ENDO FORGE' : '⚡ 聚变熔炉 · ENDO 注入';
+    case 'vitus_gain':
+      return en ? '▲ ARBITRATION · VITUS ESSENCE' : '▲ 仲裁收获 · 生息精华';
+    case 'vitus_spend':
+      return en ? '✦ ARBITERS · VITUS HONORS' : '✦ 仲裁荣誉 · 精华兑换';
+    case 'kuva_gain':
+      return en ? '▲ KUVA SIPHON · RESERVE GAIN' : '▲ 赤毒入库 · 储备增长';
     case 'kuva_spend':
-      return en ? 'RIVEN CYCLE · KUVA VORTEX' : '裂罅重铸 · 赤毒旋涡';
+      return en ? '🔥 RIVEN CYCLE · KUVA VORTEX' : '🔥 裂罅重铸 · 赤毒旋涡';
     case 'ducat_spend':
-      return en ? 'VOID TRADER · DUCATS' : '虚空商人 · 杜卡德';
+      return en ? '◈ VOID TRADER · DUCATS' : '◈ 虚空商人 · 杜卡德';
     case 'aya_exchange':
-      return en ? 'VOID TRANSMUTATION · RELIC' : '虚空嬗变 · 阿耶换核';
+      return en ? '❖ VOID TRANSMUTATION · RELIC' : '❖ 虚空嬗变 · 阿耶换核';
+  }
+}
+
+function formatFloatingStageDelta(reaction: OrdisReactionEvent, en: boolean): string {
+  const abs = Math.abs(Math.round(reaction.delta));
+  const grouped = abs.toLocaleString('en-US');
+  switch (reaction.kind) {
+    case 'plat_gain':
+      return `▲ +${grouped}p`;
+    case 'plat_spend':
+      return `▼ -${grouped}p`;
+    case 'endo_gain':
+      return `▲ +${grouped} Endo`;
+    case 'endo_spend':
+      return `⚡ -${grouped} Endo`;
+    case 'vitus_gain':
+      return en ? `▲ +${grouped} Vitus` : `▲ +${grouped} 精华`;
+    case 'vitus_spend':
+      return en ? `✦ -${grouped} Vitus` : `✦ -${grouped} 精华`;
+    case 'kuva_gain':
+      return en ? `▲ +${grouped} Kuva` : `▲ +${grouped} 赤毒`;
+    case 'kuva_spend':
+      return en ? `🔥 -${grouped} Kuva` : `🔥 -${grouped} 赤毒`;
+    case 'ducat_spend':
+      return en ? `◈ -${grouped} Ducats` : `◈ -${grouped} 杜卡德`;
+    case 'aya_exchange':
+      return en ? `❖ ×${grouped} Relic` : `❖ ×${grouped} 遗物`;
   }
 }
 
@@ -140,21 +187,19 @@ function useRollingBalance(reaction: OrdisReactionEvent | null, reduced: boolean
 
 type SpriteParticleSpec = {
   id: number;
-  startX: number;
-  startY: number;
-  midX: number;
-  midY: number;
-  endX: number;
-  endY: number;
+  xFrames: number[];
+  yFrames: number[];
+  rotFrames: number[];
+  scaleFrames: number[];
+  opacityFrames: number[];
+  times: number[];
   delay: number;
   duration: number;
   size: number;
-  startRot: number;
-  endRot: number;
 };
 
 function buildSpriteParticles(reaction: OrdisReactionEvent): SpriteParticleSpec[] {
-  const count = Math.min(MAX_REACTION_PARTICLES, Math.max(4, reaction.particleCount));
+  const count = Math.min(MAX_REACTION_PARTICLES, Math.max(5, reaction.particleCount));
   const items: SpriteParticleSpec[] = [];
 
   for (let i = 0; i < count; i += 1) {
@@ -163,118 +208,140 @@ function buildSpriteParticles(reaction: OrdisReactionEvent): SpriteParticleSpec[
     const cos = Math.cos(angle);
     const sin = Math.sin(angle);
 
-    if (reaction.kind === 'plat_gain') {
-      // Real Platinum icons arc inward along clean orbital trajectories into Ordis's core
-      const r = 68 + (i % 3) * 11;
-      const tangAngle = angle + 0.48;
+    if (
+      reaction.kind === 'plat_gain' ||
+      reaction.kind === 'endo_gain' ||
+      reaction.kind === 'vitus_gain' ||
+      reaction.kind === 'kuva_gain'
+    ) {
+      // ALL GAINS: 22–25px hero sprites converge INWARD from wide outer orbit (r = 82–96px) into Ordis's chest core
+      const r = 82 + (i % 3) * 7;
+      const tangAngle = angle + (reaction.kind === 'kuva_gain' ? -0.52 : 0.52);
+      const midX = Math.cos(tangAngle) * (r * 0.56);
+      const midY = Math.sin(tangAngle) * (r * 0.56);
+      const size = reaction.tier === 'large' && i % 3 === 0 ? 25 : 22;
       items.push({
         id: i,
-        startX: cos * r,
-        startY: sin * r,
-        midX: Math.cos(tangAngle) * (r * 0.54),
-        midY: Math.sin(tangAngle) * (r * 0.54),
-        endX: 0,
-        endY: 0,
-        delay: 0.04 + (i % 6) * 0.052,
-        duration: 0.62 + (i % 3) * 0.07,
-        size: reaction.tier === 'large' && i % 3 === 0 ? 20 : 16,
-        startRot: -14 + (i % 3) * 14,
-        endRot: 18 + (i % 2) * 14,
+        xFrames: [cos * r, midX, midX * 0.28, 0],
+        yFrames: [sin * r, midY, midY * 0.28, 0],
+        rotFrames: [-16 + (i % 3) * 14, 4, 18, 28 + (i % 2) * 14],
+        scaleFrames: [0.46, 1.12, 0.72, 0.22],
+        opacityFrames: [0, 1, 0.94, 0],
+        times: [0, 0.42, 0.82, 1],
+        delay: 0.03 + (i % 6) * 0.048,
+        duration: 0.68 + (i % 3) * 0.07,
+        size,
       });
     } else if (reaction.kind === 'plat_spend') {
-      // Real Platinum icons drift outward/upward and fade out cleanly
-      const spread = ((i / Math.max(1, count - 1)) - 0.5) * 108;
-      const lift = -58 - (i % 3) * 16;
+      // PLAT SPEND: 24–26px Platinum coins spill outward and DROP DOWNWARD under gravity (y: -10 → +44 → +94) tumbling!
+      const sideSpread = ((i / Math.max(1, count - 1)) - 0.5) * 96;
+      const dropY = 84 + (i % 3) * 12;
+      const tumbleDir = sideSpread >= 0 ? 1 : -1;
+      const size = i % 2 === 0 ? 26 : 24;
       items.push({
         id: i,
-        startX: spread * 0.18,
-        startY: -4 + (i % 2) * 8,
-        midX: spread * 0.64,
-        midY: lift * 0.58,
-        endX: spread,
-        endY: lift,
-        delay: 0.03 + i * 0.05,
-        duration: 0.8 + (i % 3) * 0.08,
-        size: 16,
-        startRot: -8 + (i % 3) * 8,
-        endRot: (spread >= 0 ? 1 : -1) * (16 + (i % 3) * 10),
+        xFrames: [sideSpread * 0.16, sideSpread * 0.58, sideSpread * 0.9, sideSpread * 1.06],
+        yFrames: [-10 + (i % 2) * 6, 14 + (i % 3) * 5, 52 + (i % 3) * 6, dropY],
+        rotFrames: [tumbleDir * -12, tumbleDir * 44, tumbleDir * 108, tumbleDir * 165],
+        scaleFrames: [0.98, 1.08, 0.94, 0.54],
+        opacityFrames: [0, 1, 0.92, 0],
+        times: [0, 0.24, 0.76, 1],
+        delay: 0.02 + i * 0.045,
+        duration: 0.94 + (i % 3) * 0.08,
+        size,
       });
     } else if (reaction.kind === 'endo_spend') {
-      // Real Endo orbs spiral inward into the fusion core
-      const r = 74 + (i % 3) * 9;
-      const spiralAngle = angle + 0.88;
+      // ENDO SPEND: 22–24px Endo orbs compress tightly from vertical forge columns into a cyan Mod-Upgrade Flash
+      const r = 78 + (i % 3) * 8;
+      const spiralAngle = angle + 1.05;
+      const midX = Math.cos(spiralAngle) * (r * 0.44);
+      const midY = Math.sin(spiralAngle) * (r * 0.4);
+      const size = i % 2 === 0 ? 24 : 22;
       items.push({
         id: i,
-        startX: cos * r,
-        startY: sin * r,
-        midX: Math.cos(spiralAngle) * (r * 0.46),
-        midY: Math.sin(spiralAngle) * (r * 0.46),
-        endX: 0,
-        endY: 0,
-        delay: 0.03 + i * 0.045,
-        duration: 0.68 + (i % 2) * 0.08,
-        size: i % 3 === 0 ? 19 : 15,
-        startRot: -12,
-        endRot: 36,
+        xFrames: [cos * r, midX, midX * 0.24, 0],
+        yFrames: [sin * r * 1.1, midY, midY * 0.24 - 2, -4],
+        rotFrames: [-18, 18, 52, 78],
+        scaleFrames: [0.64, 1.14, 0.78, 0.22],
+        opacityFrames: [0, 1, 0.96, 0],
+        times: [0, 0.4, 0.82, 1],
+        delay: 0.02 + i * 0.04,
+        duration: 0.72 + (i % 2) * 0.08,
+        size,
       });
     } else if (reaction.kind === 'kuva_spend') {
-      // Real Kuva vials swirl tightly around Ordis's core and burn away
-      const r = 56 + (i % 3) * 12;
-      const swirl1 = angle + 1.25;
-      const swirl2 = angle + 2.35;
+      // KUVA SPEND: 24–26px Kuva vials whip violently in a tight rapid scarlet tornado around Ordis!
+      const r = 52 + (i % 3) * 11;
+      const a1 = angle + 1.55;
+      const a2 = angle + 3.15;
+      const a3 = angle + 4.75;
+      const size = i % 2 === 0 ? 26 : 24;
       items.push({
         id: i,
-        startX: cos * r,
-        startY: sin * r,
-        midX: Math.cos(swirl1) * (r * 0.62),
-        midY: Math.sin(swirl1) * (r * 0.62),
-        endX: Math.cos(swirl2) * 10,
-        endY: Math.sin(swirl2) * 10,
-        delay: 0.02 + (i % 5) * 0.048,
-        duration: reaction.tier === 'large' ? 0.74 : 0.86,
-        size: i % 2 === 0 ? 19 : 16,
-        startRot: -18 + (i % 3) * 12,
-        endRot: 38 + (i % 2) * 24,
+        xFrames: [cos * r, Math.cos(a1) * (r * 0.84), Math.cos(a2) * (r * 0.58), Math.cos(a3) * 14],
+        yFrames: [sin * (r * 0.78), Math.sin(a1) * (r * 0.66) - 8, Math.sin(a2) * (r * 0.48) - 4, Math.sin(a3) * 10],
+        rotFrames: [-24, 90, 210, 320],
+        scaleFrames: [0.82, 1.14, 1.02, 0.38],
+        opacityFrames: [0, 1, 0.95, 0],
+        times: [0, 0.34, 0.74, 1],
+        delay: 0.02 + (i % 5) * 0.042,
+        duration: reaction.tier === 'large' ? 0.82 : 0.92,
+        size,
+      });
+    } else if (reaction.kind === 'vitus_spend') {
+      // VITUS SPEND: 24–26px Elitium icons ascend gracefully straight UPWARD into shimmering golden Arbiter motes!
+      const colX = ((i / Math.max(1, count - 1)) - 0.5) * 76;
+      const sway = i % 2 === 0 ? 10 : -10;
+      const riseY = -88 - (i % 3) * 12;
+      const size = i % 2 === 0 ? 26 : 24;
+      items.push({
+        id: i,
+        xFrames: [colX * 0.45, colX * 0.74 + sway * 0.6, colX * 0.92 - sway * 0.4, colX],
+        yFrames: [14 + (i % 2) * 8, riseY * 0.34, riseY * 0.76, riseY],
+        rotFrames: [-8, 5, -4, 3],
+        scaleFrames: [0.76, 1.12, 0.92, 0.54],
+        opacityFrames: [0, 1, 0.92, 0],
+        times: [0, 0.28, 0.76, 1],
+        delay: 0.03 + i * 0.055,
+        duration: 1.0 + (i % 3) * 0.08,
+        size,
       });
     } else if (reaction.kind === 'ducat_spend') {
-      // Real Ducat coins arc smoothly outward like a Baro Ki'Teer payment
-      const arcAngle = -Math.PI * 0.88 + (i / Math.max(1, count - 1)) * (Math.PI * 0.76);
-      const dist = 64 + (i % 3) * 14;
-      const ex = Math.cos(arcAngle) * dist;
-      const ey = Math.sin(arcAngle) * dist;
+      // DUCAT SPEND: 22–24px Ducat coins stream out in a wide sweeping golden fountain arc to the side!
+      const fanProgress = i / Math.max(1, count - 1);
+      const endX = 68 + fanProgress * 44;
+      const peakY = -48 - (i % 3) * 14;
+      const endY = 12 + (i % 3) * 14;
+      const size = i % 2 === 0 ? 24 : 22;
       items.push({
         id: i,
-        startX: Math.cos(arcAngle) * 14,
-        startY: Math.sin(arcAngle) * 14,
-        midX: ex * 0.62,
-        midY: ey * 0.74 - 10,
-        endX: ex,
-        endY: ey + 14,
-        delay: 0.04 + i * 0.048,
-        duration: 0.86 + (i % 3) * 0.08,
-        size: i % 2 === 0 ? 18 : 15,
-        startRot: -12,
-        endRot: i % 2 === 0 ? 28 : -28,
+        xFrames: [10, endX * 0.44, endX * 0.82, endX],
+        yFrames: [-4, peakY, peakY * 0.25 + endY * 0.5, endY],
+        rotFrames: [-16, 36, 86, 124],
+        scaleFrames: [0.84, 1.12, 0.88, 0.5],
+        opacityFrames: [0, 1, 0.9, 0],
+        times: [0, 0.38, 0.78, 1],
+        delay: 0.03 + i * 0.048,
+        duration: 0.92 + (i % 3) * 0.07,
+        size,
       });
     } else {
-      // aya_exchange Phase A: Real Aya icons fly from left & right into Ordis's core
+      // AYA EXCHANGE Beat 1 (0–440ms): 24px Aya gems pull horizontally from far left & right into Ordis's core!
       const side = i % 2 === 0 ? -1 : 1;
       const row = Math.floor(i / 2);
-      const sx = side * (72 + (row % 3) * 12);
-      const sy = -22 + row * 14;
+      const sx = side * (86 + (row % 3) * 10);
+      const sy = -18 + row * 12;
       items.push({
         id: i,
-        startX: sx,
-        startY: sy,
-        midX: side * 34,
-        midY: sy * 0.3 - 8,
-        endX: 0,
-        endY: 0,
-        delay: 0.02 + row * 0.048,
+        xFrames: [sx, side * 52, side * 16, 0],
+        yFrames: [sy, sy * 0.48 - 4, sy * 0.14 - 4, -2],
+        rotFrames: [side * -18, side * -4, side * 8, side * 14],
+        scaleFrames: [0.76, 1.12, 0.78, 0.24],
+        opacityFrames: [0, 1, 0.95, 0],
+        times: [0, 0.4, 0.82, 1],
+        delay: 0.01 + row * 0.044,
         duration: 0.42,
-        size: 18,
-        startRot: side * -14,
-        endRot: side * 8,
+        size: 24,
       });
     }
   }
@@ -283,8 +350,9 @@ function buildSpriteParticles(reaction: OrdisReactionEvent): SpriteParticleSpec[
 }
 
 /**
- * Phase B of Aya → Relic Void Transmutation:
- * Real Warframe Void Relic artwork levitating cleanly out of the Orokin transmutation ring.
+ * Beat 2 of Aya → Relic Void Transmutation (420–1600ms):
+ * Bright 4-point violet-gold Void Cross-Flash → 44px authentic Warframe Void Relic
+ * popping up prominently above Ordis with spinning golden-violet ring & bold ×N badge.
  */
 function TransmutedVoidRelic({
   src,
@@ -300,75 +368,88 @@ function TransmutedVoidRelic({
   }, [src]);
 
   return (
-    <m.div
-      className="ordisFxRelicStage"
-      initial={{ opacity: 0, y: -4, scale: 0.36 }}
-      animate={{
-        opacity: [0, 1, 1, 1, 0],
-        y: [-4, -52, -57, -54, -64],
-        scale: [0.36, 1.08, 1, 1.02, 0.9],
-      }}
-      transition={{
-        delay: 0.38,
-        duration: 1.58,
-        times: [0, 0.24, 0.56, 0.82, 1],
-        ease: MOTION_EASE.outExpo,
-      }}
-    >
-      {/* Thin Orokin holo halo behind the real Void Relic */}
+    <>
+      {/* 4-point violet-gold Void Cross-Flash detonating at Beat 2 handoff (420ms) */}
       <m.span
-        className="ordisFxRelicHalo"
-        initial={{ opacity: 0, scale: 0.6, rotate: 0 }}
-        animate={{ opacity: [0, 0.9, 0.55, 0], scale: [0.6, 1.15, 1.08, 1.28], rotate: 60 }}
-        transition={{ delay: 0.42, duration: 1.45, ease: 'easeOut' }}
+        className="ordisFxVoidCrossFlash"
+        initial={{ opacity: 0, scale: 0.22, rotate: 0 }}
+        animate={{ opacity: [0, 1, 0.85, 0], scale: [0.22, 1.55, 1.18, 0.4], rotate: [0, 22, 45, 65] }}
+        transition={{ delay: 0.36, duration: 0.62, ease: MOTION_EASE.outExpo }}
       />
 
-      <img
-        src={imgSrc}
-        alt=""
-        aria-hidden="true"
-        draggable={false}
-        width={48}
-        height={48}
-        className="ordisFxRelicImg"
-        onError={() => {
-          if (imgSrc !== VOID_RELIC_FALLBACK) {
-            setImgSrc(VOID_RELIC_FALLBACK);
-          }
+      <m.div
+        className="ordisFxRelicStage"
+        initial={{ opacity: 0, y: -4, scale: 0.32 }}
+        animate={{
+          opacity: [0, 1, 1, 1, 0],
+          y: [-4, -56, -62, -58, -68],
+          scale: [0.32, 1.14, 1.04, 1.05, 0.9],
         }}
-      />
-
-      {/* Crisp Orokin glint star */}
-      <m.span
-        className="ordisFxRelicGlint"
-        initial={{ opacity: 0, scale: 0.35, rotate: 0 }}
-        animate={{ opacity: [0, 0.95, 0], scale: [0.35, 1.2, 0.5], rotate: [0, 45, 90] }}
-        transition={{ delay: 0.68, duration: 0.65, ease: 'easeOut' }}
-      />
-
-      {count > 0 && (
+        transition={{
+          delay: 0.4,
+          duration: 1.56,
+          times: [0, 0.22, 0.56, 0.84, 1],
+          ease: MOTION_EASE.outExpo,
+        }}
+      >
+        {/* Spinning golden-violet Orokin transmutation ring behind the 44px Void Relic */}
         <m.span
-          className="ordisFxRelicBadge"
-          initial={{ opacity: 0, scale: 0.65, y: 4 }}
-          animate={{ opacity: [0, 1, 1, 0], scale: [0.65, 1.06, 1, 0.92], y: [4, 0, 0, -4] }}
-          transition={{ delay: 0.5, duration: 1.38, times: [0, 0.2, 0.8, 1], ease: MOTION_EASE.outExpo }}
-        >
-          ×{count}
-        </m.span>
-      )}
-    </m.div>
+          className="ordisFxRelicHalo"
+          initial={{ opacity: 0, scale: 0.55, rotate: 0 }}
+          animate={{ opacity: [0, 0.96, 0.68, 0], scale: [0.55, 1.24, 1.14, 1.34], rotate: 120 }}
+          transition={{ delay: 0.42, duration: 1.48, ease: 'easeOut' }}
+        />
+
+        <img
+          src={imgSrc}
+          alt=""
+          aria-hidden="true"
+          draggable={false}
+          width={44}
+          height={44}
+          className="ordisFxRelicImg"
+          onError={() => {
+            if (imgSrc !== VOID_RELIC_FALLBACK) {
+              setImgSrc(VOID_RELIC_FALLBACK);
+            }
+          }}
+        />
+
+        {/* Crisp Orokin glint star */}
+        <m.span
+          className="ordisFxRelicGlint"
+          initial={{ opacity: 0, scale: 0.35, rotate: 0 }}
+          animate={{ opacity: [0, 1, 0], scale: [0.35, 1.35, 0.5], rotate: [0, 45, 90] }}
+          transition={{ delay: 0.64, duration: 0.68, ease: 'easeOut' }}
+        />
+
+        {count > 0 && (
+          <m.span
+            className="ordisFxRelicBadge"
+            initial={{ opacity: 0, scale: 0.6, y: 4 }}
+            animate={{ opacity: [0, 1, 1, 0], scale: [0.6, 1.12, 1, 0.92], y: [4, 0, 0, -4] }}
+            transition={{ delay: 0.48, duration: 1.42, times: [0, 0.2, 0.8, 1], ease: MOTION_EASE.outExpo }}
+          >
+            ×{count}
+          </m.span>
+        )}
+      </m.div>
+    </>
   );
 }
 
 /**
- * Pure GPU-composited Warframe-authentic sprite & Orokin holo-ring choreography layered around Ordis.
+ * Pure GPU-composited Warframe-authentic sprite & Orokin holo-stage choreography layered around Ordis.
+ * Every gain vs spend and each of the 6 spend types has unmistakable silhouette, trajectory & delta pop.
  * Strictly returns null when Reduce Motion (Tier 2 disabled) is active.
  */
 export function OrdisReactionFx({
   reaction,
+  en = false,
   reduced,
 }: {
   reaction: OrdisReactionEvent | null;
+  en?: boolean;
   reduced: boolean;
 }) {
   const particles = useMemo(() => (reaction ? buildSpriteParticles(reaction) : []), [reaction]);
@@ -382,10 +463,62 @@ export function OrdisReactionFx({
   }
 
   const isLarge = reaction.tier === 'large';
+  const isGain =
+    reaction.kind === 'plat_gain' ||
+    reaction.kind === 'endo_gain' ||
+    reaction.kind === 'vitus_gain' ||
+    reaction.kind === 'kuva_gain';
   const relicCount =
     reaction.kind === 'aya_exchange' ? Math.max(1, Math.abs(Math.round(reaction.delta))) : 0;
   const spriteSrc = WARFRAME_RESOURCE_ART[reaction.kind];
-  const isOutward = reaction.kind === 'plat_spend' || reaction.kind === 'ducat_spend';
+  const floatingDeltaLabel = formatFloatingStageDelta(reaction, en);
+
+  // Floating +/- delta motion semantics:
+  // Gains RISE joyfully upward; plat_spend SINKS downward under gravity;
+  // kuva_spend shudders sharply in crimson; vitus_spend floats serenely upward;
+  // ducat_spend sweeps sideways; endo_spend surges cleanly upward!
+  const deltaPopInitial =
+    reaction.kind === 'plat_spend'
+      ? { opacity: 0, x: 0, y: -14, scale: 0.78 }
+      : reaction.kind === 'ducat_spend'
+        ? { opacity: 0, x: 8, y: -26, scale: 0.76 }
+        : { opacity: 0, x: 0, y: -24, scale: 0.72 };
+
+  const deltaPopAnimate =
+    reaction.kind === 'plat_spend'
+      ? {
+          opacity: [0, 1, 1, 0],
+          x: [0, -3, 3, 0],
+          y: [-14, 14, 28, 42],
+          scale: [0.78, 1.12, 1, 0.9],
+        }
+      : reaction.kind === 'kuva_spend'
+        ? {
+            opacity: [0, 1, 1, 0],
+            x: [0, -6, 6, 0],
+            y: [-28, -48, -52, -58],
+            scale: [0.74, 1.18, 1.06, 0.92],
+          }
+        : reaction.kind === 'ducat_spend'
+          ? {
+              opacity: [0, 1, 1, 0],
+              x: [8, 42, 62, 74],
+              y: [-26, -42, -38, -30],
+              scale: [0.76, 1.1, 1, 0.9],
+            }
+          : reaction.kind === 'aya_exchange'
+            ? {
+                opacity: [0, 1, 1, 0],
+                x: [0, 0, 0, 0],
+                y: [-20, -28, -32, -38],
+                scale: [0.76, 1.08, 1, 0.9],
+              }
+            : {
+                opacity: [0, 1, 1, 0],
+                x: [0, 0, 0, 0],
+                y: [-24, -56, -66, -78],
+                scale: [0.72, 1.14, 1.02, 0.92],
+              };
 
   return (
     <div
@@ -393,114 +526,250 @@ export function OrdisReactionFx({
       className={`ordisReactionFxLayer is-${reaction.kind} is-tier-${reaction.tier}`}
       aria-hidden="true"
     >
-      {/* Thin Abstract Orokin UI Holo Rings (matching Ordis's existing HUD language) */}
-      {reaction.kind === 'plat_gain' && (
+      {/* 1. ALL GAINS: Converging Intake → Expanding Starburst Celebration Ring & 8-Ray Burst */}
+      {isGain && (
         <>
           <m.span
-            className="ordisFxRing is-plat-core"
-            initial={{ opacity: 0, scale: 0.5 }}
-            animate={{ opacity: [0, 0.9, 0], scale: [0.5, 1.42, 1.66] }}
-            transition={{ delay: 0.34, duration: 0.64, ease: MOTION_EASE.outExpo }}
+            className={`ordisFxStarburst is-${reaction.kind}`}
+            initial={{ opacity: 0, scale: 0.32, rotate: 0 }}
+            animate={{ opacity: [0, 0.96, 0], scale: [0.32, 1.48, 1.82], rotate: 38 }}
+            transition={{ delay: 0.34, duration: 0.72, ease: MOTION_EASE.outExpo }}
           />
-          {isLarge && (
-            <>
-              <m.span
-                className="ordisFxRing is-plat-shock-a"
-                initial={{ opacity: 0, scale: 0.52 }}
-                animate={{ opacity: [0, 0.86, 0], scale: [0.52, 1.85, 2.2] }}
-                transition={{ delay: 0.38, duration: 0.88, ease: MOTION_EASE.outExpo }}
-              />
-              <m.span
-                className="ordisFxRing is-plat-shock-b"
-                initial={{ opacity: 0, scale: 0.44, rotate: 0 }}
-                animate={{ opacity: [0, 0.68, 0], scale: [0.44, 2.12, 2.48], rotate: 45 }}
-                transition={{ delay: 0.48, duration: 0.96, ease: MOTION_EASE.outExpo }}
-              />
-            </>
+          <m.span
+            className={`ordisFxRing is-${reaction.kind === 'plat_gain' ? 'plat-core' : reaction.kind}`}
+            initial={{ opacity: 0, scale: 0.46 }}
+            animate={{ opacity: [0, 0.96, 0], scale: [0.46, 1.56, 1.94] }}
+            transition={{ delay: 0.32, duration: 0.74, ease: MOTION_EASE.outExpo }}
+          />
+          <m.span
+            className={`ordisFxRing ${
+              reaction.kind === 'plat_gain'
+                ? 'is-plat-shock-a'
+                : reaction.kind === 'endo_gain'
+                  ? 'is-endo-flash'
+                  : reaction.kind === 'vitus_gain'
+                    ? 'is-vitus-halo'
+                    : 'is-kuva-cyan-flicker'
+            }`}
+            initial={{ opacity: 0, scale: 0.42, rotate: 0 }}
+            animate={{ opacity: [0, 0.82, 0], scale: [0.42, 1.94, 2.3], rotate: 48 }}
+            transition={{ delay: 0.4, duration: 0.88, ease: MOTION_EASE.outExpo }}
+          />
+          {isLarge && reaction.kind === 'plat_gain' && (
+            <m.span
+              className="ordisFxRing is-plat-shock-b"
+              initial={{ opacity: 0, scale: 0.44, rotate: 0 }}
+              animate={{ opacity: [0, 0.72, 0], scale: [0.44, 2.18, 2.54], rotate: -45 }}
+              transition={{ delay: 0.48, duration: 0.96, ease: MOTION_EASE.outExpo }}
+            />
           )}
         </>
       )}
 
+      {/* 2. PLAT SPEND: Shrinking Amber Drain Ring (coins tumble downward under gravity!) */}
       {reaction.kind === 'plat_spend' && (
-        <m.span
-          className="ordisFxRing is-plat-spend"
-          initial={{ opacity: 0, scale: 1.28 }}
-          animate={{ opacity: [0, 0.68, 0], scale: [1.28, 0.8, 0.64] }}
-          transition={{ duration: 0.72, ease: MOTION_EASE.outQuart }}
-        />
+        <>
+          <m.span
+            className="ordisFxRing is-plat-spend"
+            initial={{ opacity: 0, scale: 1.48 }}
+            animate={{ opacity: [0, 0.82, 0], scale: [1.48, 0.82, 0.52] }}
+            transition={{ duration: 0.78, ease: MOTION_EASE.outQuart }}
+          />
+          <m.span
+            className="ordisFxRing is-plat-spend-inner"
+            initial={{ opacity: 0, scale: 1.18 }}
+            animate={{ opacity: [0, 0.64, 0], scale: [1.18, 0.64, 0.42] }}
+            transition={{ delay: 0.14, duration: 0.68, ease: MOTION_EASE.outQuart }}
+          />
+        </>
       )}
 
+      {/* 3. ENDO SPEND: 3 Tall Vertical Electric-Cyan Fusion Light Columns + Counter-Rotating Octagonal Forge Rings + Upgrade Flash */}
       {reaction.kind === 'endo_spend' && (
         <>
           <m.span
-            className="ordisFxRing is-endo-forge"
-            initial={{ opacity: 0, scale: 1.72, rotate: 0 }}
-            animate={{ opacity: [0, 0.9, 0], scale: [1.72, 0.66, 0.46], rotate: -100 }}
-            transition={{ duration: 0.78, ease: MOTION_EASE.outExpo }}
+            className="ordisFxForgeColumn is-col-left"
+            initial={{ opacity: 0, scaleY: 0.12 }}
+            animate={{ opacity: [0, 0.88, 0.64, 0], scaleY: [0.12, 1.18, 0.96, 0.18] }}
+            transition={{ delay: 0.06, duration: 0.82, ease: MOTION_EASE.outExpo }}
           />
           <m.span
-            className="ordisFxRing is-endo-flash"
-            initial={{ opacity: 0, scale: 0.44 }}
-            animate={{ opacity: [0, 0.92, 0], scale: [0.44, 1.38, 1.56] }}
-            transition={{ delay: 0.45, duration: 0.48, ease: 'easeOut' }}
+            className="ordisFxForgeColumn is-col-center"
+            initial={{ opacity: 0, scaleY: 0.15 }}
+            animate={{ opacity: [0, 1, 0.78, 0], scaleY: [0.15, 1.32, 1.05, 0.2] }}
+            transition={{ duration: 0.88, ease: MOTION_EASE.outExpo }}
+          />
+          <m.span
+            className="ordisFxForgeColumn is-col-right"
+            initial={{ opacity: 0, scaleY: 0.12 }}
+            animate={{ opacity: [0, 0.88, 0.64, 0], scaleY: [0.12, 1.18, 0.96, 0.18] }}
+            transition={{ delay: 0.1, duration: 0.82, ease: MOTION_EASE.outExpo }}
+          />
+          <m.span
+            className="ordisFxOctagonRing is-outer"
+            initial={{ opacity: 0, scale: 1.72, rotate: 0 }}
+            animate={{ opacity: [0, 0.94, 0], scale: [1.72, 0.74, 0.46], rotate: 110 }}
+            transition={{ duration: 0.84, ease: MOTION_EASE.outExpo }}
+          />
+          <m.span
+            className="ordisFxOctagonRing is-inner"
+            initial={{ opacity: 0, scale: 1.36, rotate: 22 }}
+            animate={{ opacity: [0, 0.9, 0], scale: [1.36, 0.62, 0.38], rotate: -95 }}
+            transition={{ delay: 0.08, duration: 0.78, ease: MOTION_EASE.outExpo }}
+          />
+          <m.span
+            className="ordisFxForgeFlash"
+            initial={{ opacity: 0, scale: 0.25 }}
+            animate={{ opacity: [0, 1, 0], scale: [0.25, 1.46, 1.76] }}
+            transition={{ delay: 0.44, duration: 0.5, ease: MOTION_EASE.outExpo }}
           />
         </>
       )}
 
+      {/* 4. KUVA SPEND: High-Speed Crimson Vortex Rings + Crimson Danger Sweep + Bold Combo Badge */}
       {reaction.kind === 'kuva_spend' && (
         <>
           <m.span
-            className="ordisFxRing is-kuva-vortex"
-            initial={{ opacity: 0, scale: 1.52, rotate: 0 }}
-            animate={{
-              opacity: [0, 0.94, 0.72, 0],
-              scale: [1.52, 1.04, 0.82, 0.58],
-              rotate: isLarge ? 300 : 200,
-            }}
-            transition={{ duration: 0.92, ease: MOTION_EASE.outQuart }}
+            className="ordisFxCrimsonSweep"
+            initial={{ opacity: 0, scale: 0.68, rotate: 0 }}
+            animate={{ opacity: [0, 0.86, 0.42, 0.8, 0], scale: [0.68, 1.48, 1.24, 1.62, 1.72], rotate: 180 }}
+            transition={{ duration: 0.9, ease: 'easeOut' }}
           />
           <m.span
-            className="ordisFxRing is-kuva-cyan-flicker"
-            initial={{ opacity: 0, scale: 0.85, rotate: 0 }}
+            className="ordisFxRing is-kuva-vortex"
+            initial={{ opacity: 0, scale: 1.62, rotate: 0 }}
             animate={{
-              opacity: [0, 0.68, 0.24, 0.72, 0],
-              scale: [0.85, 1.3, 1.14, 1.46, 1.58],
-              rotate: -135,
+              opacity: [0, 1, 0.82, 0],
+              scale: [1.62, 1.06, 0.76, 0.48],
+              rotate: isLarge ? 360 : 250,
             }}
-            transition={{ delay: 0.12, duration: 0.74, ease: 'easeOut' }}
+            transition={{ duration: 0.94, ease: MOTION_EASE.outQuart }}
+          />
+          <m.span
+            className="ordisFxRing is-kuva-vortex-inner"
+            initial={{ opacity: 0, scale: 0.8, rotate: 0 }}
+            animate={{
+              opacity: [0, 0.92, 0.32, 0.88, 0],
+              scale: [0.8, 1.32, 1.08, 1.48, 1.6],
+              rotate: -220,
+            }}
+            transition={{ delay: 0.08, duration: 0.84, ease: 'easeOut' }}
+          />
+          {reaction.comboCount && reaction.comboCount >= 2 && (
+            <m.span
+              className="ordisFxKuvaComboBadge"
+              initial={{ opacity: 0, scale: 0.55, y: 8 }}
+              animate={{
+                opacity: [0, 1, 1, 0],
+                scale: [0.55, 1.18, 1.02, 0.92],
+                y: [8, -22, -24, -30],
+                x: [0, -3, 3, 0],
+              }}
+              transition={{ duration: 1.28, times: [0, 0.22, 0.8, 1], ease: MOTION_EASE.outExpo }}
+            >
+              {en ? `Roll ×${reaction.comboCount}` : `洗卡 ×${reaction.comboCount}`}
+            </m.span>
+          )}
+        </>
+      )}
+
+      {/* 5. VITUS SPEND: Golden-White Ascending Arbiter Light Rays + Twin Diamond-Gold Crest Arcs */}
+      {reaction.kind === 'vitus_spend' && (
+        <>
+          <m.span
+            className="ordisFxArbiterRay is-ray-left"
+            initial={{ opacity: 0, scaleY: 0.2 }}
+            animate={{ opacity: [0, 0.86, 0.58, 0], scaleY: [0.2, 1.18, 1.05, 0.4] }}
+            transition={{ delay: 0.05, duration: 1.02, ease: MOTION_EASE.outExpo }}
+          />
+          <m.span
+            className="ordisFxArbiterRay is-ray-center"
+            initial={{ opacity: 0, scaleY: 0.2 }}
+            animate={{ opacity: [0, 0.96, 0.72, 0], scaleY: [0.2, 1.32, 1.15, 0.45] }}
+            transition={{ duration: 1.08, ease: MOTION_EASE.outExpo }}
+          />
+          <m.span
+            className="ordisFxArbiterRay is-ray-right"
+            initial={{ opacity: 0, scaleY: 0.2 }}
+            animate={{ opacity: [0, 0.86, 0.58, 0], scaleY: [0.2, 1.18, 1.05, 0.4] }}
+            transition={{ delay: 0.1, duration: 1.02, ease: MOTION_EASE.outExpo }}
+          />
+          <m.span
+            className="ordisFxDiamondCrest is-outer"
+            initial={{ opacity: 0, scale: 0.56, rotate: 45 }}
+            animate={{ opacity: [0, 0.94, 0], scale: [0.56, 1.48, 1.78], rotate: 45 }}
+            transition={{ duration: 0.96, ease: MOTION_EASE.outExpo }}
+          />
+          <m.span
+            className="ordisFxDiamondCrest is-inner"
+            initial={{ opacity: 0, scale: 0.44, rotate: 45 }}
+            animate={{ opacity: [0, 0.84, 0], scale: [0.44, 1.16, 1.42], rotate: 45 }}
+            transition={{ delay: 0.12, duration: 0.88, ease: MOTION_EASE.outExpo }}
           />
         </>
       )}
 
+      {/* 6. DUCAT SPEND: Warm Orokin Gold Double Ripple (coins sweep in wide golden fountain to the side) */}
       {reaction.kind === 'ducat_spend' && (
-        <m.span
-          className="ordisFxRing is-ducat-shimmer"
-          initial={{ opacity: 0, scale: 0.65, rotate: 0 }}
-          animate={{ opacity: [0, 0.84, 0], scale: [0.65, 1.62, 1.88], rotate: 35 }}
-          transition={{ duration: 0.86, ease: MOTION_EASE.outExpo }}
-        />
+        <>
+          <m.span
+            className="ordisFxRing is-ducat-shimmer"
+            initial={{ opacity: 0, scale: 0.62, rotate: 0 }}
+            animate={{ opacity: [0, 0.9, 0], scale: [0.62, 1.66, 1.96], rotate: 40 }}
+            transition={{ duration: 0.88, ease: MOTION_EASE.outExpo }}
+          />
+          <m.span
+            className="ordisFxRing is-ducat-shimmer-inner"
+            initial={{ opacity: 0, scale: 0.48, rotate: 0 }}
+            animate={{ opacity: [0, 0.78, 0], scale: [0.48, 1.32, 1.58], rotate: -35 }}
+            transition={{ delay: 0.12, duration: 0.82, ease: MOTION_EASE.outExpo }}
+          />
+        </>
       )}
 
+      {/* 7. AYA EXCHANGE: Beat 1 Violet Suction Rings → Beat 2 Void Cross-Flash & 44px Void Relic Pop */}
       {reaction.kind === 'aya_exchange' && (
         <>
-          {/* Phase B: Thin violet-gold Orokin Void transmutation rings + real Void Relic */}
+          {/* Beat 1 (0–440ms): Violet-blue suction ring collapsing inward as Aya arrives from left & right */}
+          <m.span
+            className="ordisFxRing is-aya-suction"
+            initial={{ opacity: 0, scale: 1.72, rotate: 0 }}
+            animate={{ opacity: [0, 0.9, 0], scale: [1.72, 0.56, 0.34], rotate: -75 }}
+            transition={{ duration: 0.44, ease: MOTION_EASE.outQuart }}
+          />
+          {/* Beat 2 (420ms+): Golden-violet transmutation rings + 4-point Cross-Flash + 44px Void Relic */}
           <m.span
             className="ordisFxRing is-aya-transmute-outer"
-            initial={{ opacity: 0, scale: 0.44, rotate: 0 }}
-            animate={{ opacity: [0, 0.92, 0], scale: [0.44, 1.66, 2.02], rotate: 75 }}
-            transition={{ delay: 0.34, duration: 0.92, ease: MOTION_EASE.outExpo }}
+            initial={{ opacity: 0, scale: 0.42, rotate: 0 }}
+            animate={{ opacity: [0, 0.96, 0], scale: [0.42, 1.72, 2.08], rotate: 85 }}
+            transition={{ delay: 0.36, duration: 0.94, ease: MOTION_EASE.outExpo }}
           />
           <m.span
             className="ordisFxRing is-aya-transmute-inner"
-            initial={{ opacity: 0, scale: 0.56, rotate: 0 }}
-            animate={{ opacity: [0, 0.84, 0], scale: [0.56, 1.32, 1.54], rotate: -90 }}
-            transition={{ delay: 0.38, duration: 0.84, ease: MOTION_EASE.outExpo }}
+            initial={{ opacity: 0, scale: 0.54, rotate: 0 }}
+            animate={{ opacity: [0, 0.88, 0], scale: [0.54, 1.36, 1.6], rotate: -95 }}
+            transition={{ delay: 0.4, duration: 0.86, ease: MOTION_EASE.outExpo }}
           />
           <TransmutedVoidRelic src={relicSrc} count={relicCount} />
         </>
       )}
 
-      {/* Authentic Warframe Item Sprites (GPU-only transform + opacity, strictly capped <= 12) */}
+      {/* Bold Floating +/- Delta Pop right near Ordis (strictly GPU transform + opacity) */}
+      <m.span
+        className={`ordisFxDeltaPop is-${reaction.kind}`}
+        initial={deltaPopInitial}
+        animate={deltaPopAnimate}
+        transition={{
+          delay: reaction.kind === 'aya_exchange' ? 0.42 : 0.08,
+          duration: 1.24,
+          times: [0, 0.22, 0.78, 1],
+          ease: MOTION_EASE.outExpo,
+        }}
+      >
+        <span className="ordisFxDeltaPopInner">{floatingDeltaLabel}</span>
+      </m.span>
+
+      {/* Authentic Warframe Item Sprites (22–26px hero scale, strictly GPU transform + opacity, <= 12) */}
       {particles.map(p => (
         <m.img
           key={p.id}
@@ -511,26 +780,28 @@ export function OrdisReactionFx({
           style={{
             width: `${p.size}px`,
             height: `${p.size}px`,
+            marginTop: `${-p.size / 2}px`,
+            marginLeft: `${-p.size / 2}px`,
           }}
           initial={{
             opacity: 0,
-            x: p.startX,
-            y: p.startY,
-            scale: isOutward ? 0.95 : 0.45,
-            rotate: p.startRot,
+            x: p.xFrames[0],
+            y: p.yFrames[0],
+            scale: p.scaleFrames[0],
+            rotate: p.rotFrames[0],
           }}
           animate={{
-            opacity: [0, 0.96, 0.88, 0],
-            x: [p.startX, p.midX, p.endX],
-            y: [p.startY, p.midY, p.endY],
-            scale: isOutward ? [0.95, 1.06, 0.44] : [0.45, 1.08, 0.26],
-            rotate: [p.startRot, (p.startRot + p.endRot) / 2, p.endRot],
+            opacity: p.opacityFrames,
+            x: p.xFrames,
+            y: p.yFrames,
+            scale: p.scaleFrames,
+            rotate: p.rotFrames,
           }}
           transition={{
             delay: p.delay,
             duration: p.duration,
-            times: [0, 0.48, 0.82, 1],
-            ease: MOTION_EASE.outExpo,
+            times: p.times,
+            ease: reaction.kind === 'plat_spend' ? 'easeIn' : MOTION_EASE.outExpo,
           }}
         />
       ))}
@@ -547,6 +818,15 @@ function reactionPromptCta(
   en: boolean,
 ): { label: string; prompt: string } | null {
   switch (reaction.kind) {
+    case 'vitus_gain':
+    case 'vitus_spend':
+      return {
+        label: en ? 'Arbitration Report' : '查看仲裁收益',
+        prompt: en
+          ? 'Review my recent Arbitration Vitus Essence yields and suggest the highest-value Arbiters Honors purchases.'
+          : '帮我分析近期仲裁的生息精华收益，并推荐均衡仲裁者商店里最值得兑换的物品',
+      };
+    case 'kuva_gain':
     case 'kuva_spend':
       return {
         label: en ? 'Ask Ordis: Audit Rivens' : '让奥迪斯评紫卡',
@@ -625,7 +905,15 @@ export function OrdisReactionCapsule({
           onClick={onDismiss}
         >
           <div className="ordisReactionTopRow">
-            <span className="ordisReactionTag">{reactionTagLabel(reaction.kind, en)}</span>
+            <span className="ordisCommsHeaderLeft">
+              <span className="ordisVoiceBars" aria-hidden="true">
+                <i />
+                <i />
+                <i />
+                <i />
+              </span>
+              <span className="ordisReactionTag">{reactionTagLabel(reaction.kind, en)}</span>
+            </span>
             <button
               type="button"
               className="ordisBubbleClose"

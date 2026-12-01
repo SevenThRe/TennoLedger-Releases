@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Loader2, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
+import { LocateFixed, Loader2, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
 import { generateOrdisQuipPack } from './assistantClient';
 import {
   ASSISTANT_CONFIG_STORAGE_KEY,
@@ -12,7 +12,15 @@ import {
 import { listSavedAssistantKeyProfiles } from './assistantRuntime';
 import { showErrorToast, showSuccessToast } from './appToast';
 import OrdisAvatar from './OrdisAvatar';
-import type { OrdisAppearance } from './ordisModel';
+import {
+  ORDIS_STATE_SYNC_EVENT,
+  ORDIS_STORAGE_KEY,
+  defaultOrdisState,
+  parseOrdisState,
+  serializeOrdisState,
+  type OrdisAppearance,
+  type OrdisStoredState,
+} from './ordisModel';
 import {
   ORDIS_REACTION_THRESHOLD_BOUNDS,
   countOrdisQuipPackLines,
@@ -36,15 +44,15 @@ const APPEARANCE_OPTIONS: readonly AppearanceOption[] = [
     id: 'sentinel',
     titleZh: '守护形态（新纪之战）',
     titleEn: 'Sentinel Body (New War)',
-    captionZh: '猫头鹰实体无人机 · 丰富眼部与侧翼表情',
-    captionEn: 'Physical owl drone · expressive eyes & wings',
+    captionZh: '奥罗金守护形态 · 分层浮动顶盖与动态光学眼',
+    captionEn: 'Orokin sentinel body · articulated lid & live optics',
   },
   {
     id: 'cephalon',
-    titleZh: '经典中枢（全息方块）',
-    titleEn: 'Classic Cephalon (Cube)',
-    captionZh: '原版碎裂冰蓝全息方块 · 3D 视差光效',
-    captionEn: 'Fractured cyan hologram · 3D parallax shimmer',
+    titleZh: '经典中枢（蓝色菱形）',
+    titleEn: 'Classic Cephalon (Diamond)',
+    captionZh: '原版碎裂冰蓝菱形全息 · 声波光环与裂隙光效',
+    captionEn: 'Fractured cyan diamond hologram · Cephalon wave rings',
   },
 ];
 
@@ -75,12 +83,44 @@ const THRESHOLD_ITEMS: readonly ThresholdItem[] = [
     unitEn: 'Plat',
   },
   {
+    key: 'endoGainMin',
+    kind: 'endo_gain',
+    zh: 'Endo 获取阈值',
+    en: 'Endo gain',
+    unitZh: 'Endo',
+    unitEn: 'Endo',
+  },
+  {
     key: 'endoSpendMin',
     kind: 'endo_spend',
     zh: 'Endo 消费阈值',
     en: 'Endo spend',
     unitZh: 'Endo',
     unitEn: 'Endo',
+  },
+  {
+    key: 'vitusGainMin',
+    kind: 'vitus_gain',
+    zh: '生息精华获取阈值',
+    en: 'Vitus gain',
+    unitZh: '精华',
+    unitEn: 'Vitus',
+  },
+  {
+    key: 'vitusSpendMin',
+    kind: 'vitus_spend',
+    zh: '生息精华消费阈值',
+    en: 'Vitus spend',
+    unitZh: '精华',
+    unitEn: 'Vitus',
+  },
+  {
+    key: 'kuvaGainMin',
+    kind: 'kuva_gain',
+    zh: '赤毒获取阈值',
+    en: 'Kuva gain',
+    unitZh: '赤毒',
+    unitEn: 'Kuva',
   },
   {
     key: 'kuvaSpendMin',
@@ -120,6 +160,27 @@ function readAssistantProfile() {
   }
 }
 
+function readCompanionState(): OrdisStoredState {
+  try {
+    return parseOrdisState(localStorage.getItem(ORDIS_STORAGE_KEY));
+  } catch {
+    return defaultOrdisState();
+  }
+}
+
+function persistCompanionState(next: OrdisStoredState): void {
+  try {
+    localStorage.setItem(ORDIS_STORAGE_KEY, serializeOrdisState(next));
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+  try {
+    window.dispatchEvent(new CustomEvent<OrdisStoredState>(ORDIS_STATE_SYNC_EVENT, { detail: next }));
+  } catch {
+    // Ignore non-browser test environments.
+  }
+}
+
 export default function OrdisReactionSettings() {
   const { i18n } = useTranslation();
   const en = i18n.language.startsWith('en');
@@ -128,6 +189,7 @@ export default function OrdisReactionSettings() {
   const { prefs, update, reset } = useOrdisReactionPrefs();
   const { pack, savePack, clearPack } = useOrdisQuipPack();
   const [ordisAppearance, setOrdisAppearance] = useOrdisAppearance();
+  const [companionState, setCompanionState] = useState<OrdisStoredState>(readCompanionState);
   const [drafts, setDrafts] = useState<Partial<Record<OrdisReactionThresholdKey, string>>>({});
   const [hasSavedKey, setHasSavedKey] = useState(false);
   const [assistantConfig, setAssistantConfig] = useState(readAssistantProfile);
@@ -145,6 +207,7 @@ export default function OrdisReactionSettings() {
     const syncAssistantState = () => {
       const profile = readAssistantProfile();
       setAssistantConfig(profile);
+      setCompanionState(readCompanionState());
       void listSavedAssistantKeyProfiles()
         .then(list => {
           if (aliveRef.current) {
@@ -156,25 +219,58 @@ export default function OrdisReactionSettings() {
         });
     };
     syncAssistantState();
+    const onStateSync = (e: Event) => {
+      const detail = (e as CustomEvent<OrdisStoredState | undefined>).detail;
+      setCompanionState(detail ?? readCompanionState());
+    };
     const onStorage = (e: StorageEvent) => {
       if (
         e.key === ASSISTANT_PROFILES_STORAGE_KEY ||
         e.key === ASSISTANT_CONFIG_STORAGE_KEY ||
+        e.key === ORDIS_STORAGE_KEY ||
         e.key === null
       ) {
         syncAssistantState();
       }
     };
+    window.addEventListener(ORDIS_STATE_SYNC_EVENT, onStateSync);
     window.addEventListener('storage', onStorage);
     window.addEventListener('focus', syncAssistantState);
     return () => {
       aliveRef.current = false;
       genAbortRef.current?.abort();
       genAbortRef.current = null;
+      window.removeEventListener(ORDIS_STATE_SYNC_EVENT, onStateSync);
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('focus', syncAssistantState);
     };
   }, []);
+
+  const handleToggleFloatingVisible = (visible: boolean) => {
+    const latest = readCompanionState();
+    const next: OrdisStoredState = {
+      ...latest,
+      appearance: ordisAppearance,
+      hidden: !visible,
+    };
+    setCompanionState(next);
+    persistCompanionState(next);
+  };
+
+  const handleResetFloatingPosition = () => {
+    const latest = readCompanionState();
+    const defaults = defaultOrdisState();
+    const next: OrdisStoredState = {
+      ...defaults,
+      appearance: ordisAppearance,
+      hidden: latest.hidden,
+    };
+    setCompanionState(next);
+    persistCompanionState(next);
+    showSuccessToast(
+      L('已将悬浮 Ordis 重置到默认位置', 'Reset floating Ordis to default position'),
+    );
+  };
 
   const aiValidation = validateAssistantConfig(assistantConfig, hasSavedKey);
   const aiConfigured = aiValidation.ok;
@@ -267,132 +363,178 @@ export default function OrdisReactionSettings() {
   };
 
   return (
-    <section className="settingGroup ordisReactionSettings">
-      <div className="settingsSectionHeader">
-        <h2>{L('Ordis 悬浮助手与动态反应', 'Ordis Companion & Reactions')}</h2>
-        <button
-          type="button"
-          className="ordisSettingsResetBtn"
-          onClick={() => {
-            setDrafts({});
-            reset();
-          }}
-        >
-          <RotateCcw size={13} aria-hidden="true" />
-          <span>{L('恢复默认', 'Reset defaults')}</span>
-        </button>
-      </div>
+    <>
+      <section className="settingGroup ordisReactionSettings ordisCompanionGroup">
+        <h2>{L('外观与悬浮显示', 'Appearance & Companion')}</h2>
 
-      <div className="ordisAppearanceSection">
-        <div className="ordisAppearanceHeading">
-          <span>{L('Ordis 外观形态', 'Ordis appearance')}</span>
-          <small>
-            {L(
-              '实时切换悬浮助手、侧边栏、对话抽屉与游戏覆盖层中的 Ordis 形态。',
-              'Switch Ordis’s look instantly across the floating companion, sidebar, drawer, and overlay.',
-            )}
-          </small>
+        <label className="settingRow">
+          <div>
+            <span>{L('显示悬浮 Ordis 助手', 'Show floating Ordis companion')}</span>
+            <small>
+              {L(
+                '在主窗口角落显示可拖拽交互的悬浮 Ordis；隐藏后仍可随时通过左侧导航栏呼出或打开对话抽屉。',
+                'Show the draggable floating Ordis companion in the main window. You can still summon it or open the drawer from the sidebar when hidden.',
+              )}
+            </small>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={!companionState.hidden}
+            onChange={e => handleToggleFloatingVisible(e.target.checked)}
+          />
+        </label>
+
+        <div className="settingRow">
+          <div>
+            <span>{L('悬浮位置', 'Floating position')}</span>
+            <small>
+              {L(
+                '将悬浮 Ordis 恢复至右下角默认停靠位置并解除贴边隐藏状态。',
+                'Return floating Ordis to the default bottom-right position and clear edge docking.',
+              )}
+            </small>
+          </div>
+          <button
+            type="button"
+            className="ordisSettingsResetBtn"
+            onClick={handleResetFloatingPosition}
+          >
+            <LocateFixed size={13} aria-hidden="true" />
+            <span>{L('重置悬浮位置', 'Reset floating position')}</span>
+          </button>
         </div>
-        <div
-          className="ordisAppearanceGrid"
-          role="radiogroup"
-          aria-label={L('Ordis 外观形态', 'Ordis appearance')}
-        >
-          {APPEARANCE_OPTIONS.map(option => {
-            const active = ordisAppearance === option.id;
+
+        <div className="ordisAppearanceSection">
+          <div className="ordisAppearanceHeading">
+            <span>{L('Ordis 外观形态', 'Ordis appearance')}</span>
+            <small>
+              {L(
+                '实时切换悬浮助手、侧边栏、对话抽屉与游戏覆盖层中的 Ordis 形态。',
+                'Switch Ordis’s look instantly across the floating companion, sidebar, drawer, and overlay.',
+              )}
+            </small>
+          </div>
+          <div
+            className="ordisAppearanceGrid"
+            role="radiogroup"
+            aria-label={L('Ordis 外观形态', 'Ordis appearance')}
+          >
+            {APPEARANCE_OPTIONS.map(option => {
+              const active = ordisAppearance === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  className={'ordisAppearanceCard' + (active ? ' is-active' : '')}
+                  onClick={() => setOrdisAppearance(option.id)}
+                >
+                  <span className="ordisAppearancePreview" aria-hidden="true">
+                    <OrdisAvatar
+                      size={48}
+                      mood="idle"
+                      appearance={option.id}
+                      reduced={true}
+                    />
+                  </span>
+                  <span className="ordisAppearanceMeta">
+                    <strong className="ordisAppearanceTitle">
+                      {en ? option.titleEn : option.titleZh}
+                    </strong>
+                    <small className="ordisAppearanceCaption">
+                      {en ? option.captionEn : option.captionZh}
+                    </small>
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </section>
+
+      <section className="settingGroup ordisReactionSettings">
+        <div className="settingsSectionHeader">
+          <h2>{L('交易与资源动态反应', 'Trade & Resource Reactions')}</h2>
+          <button
+            type="button"
+            className="ordisSettingsResetBtn"
+            onClick={() => {
+              setDrafts({});
+              reset();
+            }}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+            <span>{L('恢复默认', 'Reset defaults')}</span>
+          </button>
+        </div>
+
+        <label className="settingRow">
+          <div>
+            <span>{L('启用 Ordis 交易与资源动态反应', 'Enable Ordis trade & resource reactions')}</span>
+            <small>
+              {L(
+                '实时感知白金交易、MOD 强化、洗紫卡、虚空商人消费与阿耶换核桃，以纯视觉动效与余额滚动条播报（无音效，遵循减少动效分层）。',
+                'React silently with in-game item visuals and a rolling balance counter for Platinum trades, Endo, Kuva, Ducats, and Aya Relic exchanges.',
+              )}
+            </small>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={prefs.enabled}
+            onChange={e => update({ enabled: e.target.checked })}
+          />
+        </label>
+
+        <div className={'ordisThresholdGrid' + (!prefs.enabled ? ' is-disabled' : '')}>
+          {THRESHOLD_ITEMS.map(item => {
+            const bounds = ORDIS_REACTION_THRESHOLD_BOUNDS[item.key];
+            const value = drafts[item.key] ?? String(prefs[item.key]);
             return (
-              <button
-                key={option.id}
-                type="button"
-                role="radio"
-                aria-checked={active}
-                className={'ordisAppearanceCard' + (active ? ' is-active' : '')}
-                onClick={() => setOrdisAppearance(option.id)}
-              >
-                <span className="ordisAppearancePreview" aria-hidden="true">
-                  <OrdisAvatar
-                    size={48}
-                    mood="idle"
-                    appearance={option.id}
-                    reduced={true}
+              <label key={item.key} className="ordisThresholdCell">
+                <span className="ordisThresholdLabel">
+                  <OrdisResourceIcon kind={item.kind} size={15} />
+                  <span>{en ? item.en : item.zh}</span>
+                </span>
+                <span className="ordisThresholdInputWrap">
+                  <span className="ordisThresholdPrefix" aria-hidden="true">≥</span>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min={bounds.min}
+                    max={bounds.max}
+                    step={bounds.step}
+                    disabled={!prefs.enabled}
+                    value={value}
+                    aria-label={en ? `${item.en} minimum` : `${item.zh}最小触发值`}
+                    onChange={e => {
+                      const nextRaw = e.target.value;
+                      setDrafts(prev => ({ ...prev, [item.key]: nextRaw }));
+                      const n = Number(nextRaw);
+                      if (Number.isFinite(n) && n >= bounds.min && n <= bounds.max) {
+                        update({ [item.key]: Math.round(n) });
+                      }
+                    }}
+                    onBlur={e => commitThreshold(item.key, e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') {
+                        commitThreshold(item.key, e.currentTarget.value);
+                      }
+                    }}
                   />
+                  <span className="ordisThresholdUnit">{en ? item.unitEn : item.unitZh}</span>
                 </span>
-                <span className="ordisAppearanceMeta">
-                  <strong className="ordisAppearanceTitle">
-                    {en ? option.titleEn : option.titleZh}
-                  </strong>
-                  <small className="ordisAppearanceCaption">
-                    {en ? option.captionEn : option.captionZh}
-                  </small>
-                </span>
-              </button>
+              </label>
             );
           })}
         </div>
-      </div>
+      </section>
 
-      <label className="settingRow">
-        <div>
-          <span>{L('启用 Ordis 交易与资源动态反应', 'Enable Ordis trade & resource reactions')}</span>
-          <small>
-            {L(
-              '实时感知白金交易、MOD 强化、洗紫卡、虚空商人消费与阿耶换核桃，以纯视觉动效与余额滚动条播报（无音效，遵循减少动效分层）。',
-              'React silently with in-game item visuals and a rolling balance counter for Platinum trades, Endo, Kuva, Ducats, and Aya Relic exchanges.',
-            )}
-          </small>
-        </div>
-        <input
-          type="checkbox"
-          role="switch"
-          checked={prefs.enabled}
-          onChange={e => update({ enabled: e.target.checked })}
-        />
-      </label>
+      <section className={'settingGroup ordisReactionSettings ordisAiPackGroup' + (!prefs.enabled ? ' is-disabled' : '')}>
+        <h2>{L('AI 动态台词包', 'AI Dynamic Quip Pack')}</h2>
 
-      <div className={'ordisThresholdGrid' + (!prefs.enabled ? ' is-disabled' : '')}>
-        {THRESHOLD_ITEMS.map(item => {
-          const bounds = ORDIS_REACTION_THRESHOLD_BOUNDS[item.key];
-          const value = drafts[item.key] ?? String(prefs[item.key]);
-          return (
-            <label key={item.key} className="ordisThresholdCell">
-              <span className="ordisThresholdLabel">
-                <OrdisResourceIcon kind={item.kind} size={15} />
-                <span>{en ? item.en : item.zh}</span>
-              </span>
-              <span className="ordisThresholdInputWrap">
-                <span className="ordisThresholdPrefix" aria-hidden="true">≥</span>
-                <input
-                  type="number"
-                  inputMode="numeric"
-                  min={bounds.min}
-                  max={bounds.max}
-                  step={bounds.step}
-                  disabled={!prefs.enabled}
-                  value={value}
-                  aria-label={en ? `${item.en} minimum` : `${item.zh}最小触发值`}
-                  onChange={e => {
-                    const nextRaw = e.target.value;
-                    setDrafts(prev => ({ ...prev, [item.key]: nextRaw }));
-                    const n = Number(nextRaw);
-                    if (Number.isFinite(n) && n >= bounds.min && n <= bounds.max) {
-                      update({ [item.key]: Math.round(n) });
-                    }
-                  }}
-                  onBlur={e => commitThreshold(item.key, e.target.value)}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter') {
-                      commitThreshold(item.key, e.currentTarget.value);
-                    }
-                  }}
-                />
-                <span className="ordisThresholdUnit">{en ? item.unitEn : item.unitZh}</span>
-              </span>
-            </label>
-          );
-        })}
-      </div>
-
-      <div className={'ordisAiPackSection' + (!prefs.enabled ? ' is-disabled' : '')}>
         <label className="settingRow ordisAiPackToggleRow">
           <div>
             <span>{L('使用 AI 动态台词包', 'Use AI dynamic quip pack')}</span>
@@ -475,7 +617,7 @@ export default function OrdisReactionSettings() {
             {errorMessage}
           </p>
         )}
-      </div>
-    </section>
+      </section>
+    </>
   );
 }

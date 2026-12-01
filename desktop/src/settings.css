@@ -34,10 +34,10 @@
 .motionTierPreview.is-reduced .motionTierPreviewDot,:root[data-motion-tier='reduced'] .motionTierPreviewDot,:root[data-reduced-motion='true'] .motionTierPreviewDot{animation:none;transform:translateX(4px);opacity:.72;background:var(--color-navigation-hover,#ccccce);box-shadow:none}
 .motionTierPreviewLabel{display:inline-block;white-space:nowrap}
 
-/* Ordis Real-Time Economy Reaction Settings */
-.ordisReactionSettings .ordisSettingsResetBtn{display:inline-flex;align-items:center;gap:5px;height:28px;padding:0 10px;border:1px solid var(--ui-line-strong,#ffffff24);border-radius:7px;background:var(--color-bg-1,#101623);color:var(--color-navigation-hover,#ccccce);font-size:12px;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
+/* Ordis Companion & Real-Time Economy Reaction Settings */
+.ordisReactionSettings .ordisSettingsResetBtn{display:inline-flex;align-items:center;gap:5px;flex:none;white-space:nowrap;height:28px;padding:0 10px;border:1px solid var(--ui-line-strong,#ffffff24);border-radius:7px;background:var(--color-bg-1,#101623);color:var(--color-navigation-hover,#ccccce);font-size:12px;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
 .ordisReactionSettings .ordisSettingsResetBtn:hover{background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
-.ordisAppearanceSection{display:flex;flex-direction:column;gap:8px;padding:4px 2px 12px;margin-bottom:2px;border-bottom:1px solid var(--ui-line,#ffffff14)}
+.ordisAppearanceSection{display:flex;flex-direction:column;gap:8px;padding:10px 2px 4px;margin-top:2px;border-top:1px solid var(--ui-line,#ffffff14)}
 .ordisAppearanceHeading{display:flex;flex-direction:column;gap:2px}
 .ordisAppearanceHeading>span{font-size:14.5px;font-weight:500;line-height:20px;color:var(--color-text,#fff)}
 .ordisAppearanceHeading>small{font-size:12px;line-height:18px;color:var(--color-navigation-hover,#ccccce)}
@@ -60,8 +60,8 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .ordisThresholdInputWrap{display:inline-flex;align-items:center;gap:4px;flex:none}
 .ordisThresholdPrefix,.ordisThresholdUnit{font-size:11.5px;color:var(--color-navigation-hover,#ccccce)}
 .settingsPage .ordisThresholdInputWrap input[type=number]{width:76px;min-height:26px;padding:3px 6px;font-size:13px;text-align:right;font-variant-numeric:tabular-nums}
-.ordisAiPackSection{display:flex;flex-direction:column;gap:8px;margin-top:6px;padding-top:4px;border-top:1px solid var(--ui-line,#ffffff14);transition:opacity var(--motion-t1-base,140ms) ease}
-.ordisAiPackSection.is-disabled{opacity:.48}
+.ordisAiPackGroup{gap:8px!important;transition:opacity var(--motion-t1-base,140ms) ease}
+.ordisAiPackGroup.is-disabled{opacity:.52}
 .ordisAiPackToggleRow{padding-bottom:4px!important}
 .ordisAiPackBar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 9px;border-radius:8px;background:color-mix(in srgb,var(--color-bg-1,#101623) 76%,transparent);border:1px solid var(--ui-line,#ffffff14)}
 .ordisAiPackStatus{font-size:12px;line-height:17px;color:var(--color-text,#fff);min-width:0;flex:1 1 220px}

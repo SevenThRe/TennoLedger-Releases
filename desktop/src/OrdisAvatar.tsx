@@ -1,6 +1,17 @@
 import { m } from 'motion/react';
 import { useId, type CSSProperties } from 'react';
-import { DEFAULT_ORDIS_APPEARANCE, type OrdisAppearance, type OrdisMood } from './ordisModel';
+import classicDiamondUrl from './assets/ordis-classic-diamond.png';
+import sentinelBodyUrl from './assets/ordis-sentinel-body.png';
+import sentinelLidUrl from './assets/ordis-sentinel-lid.png';
+import {
+  DEFAULT_ORDIS_APPEARANCE,
+  ZERO_ORDIS_DRAG_INERTIA,
+  type OrdisAppearance,
+  type OrdisBehavior,
+  type OrdisDragInertia,
+  type OrdisFacing,
+  type OrdisMood,
+} from './ordisModel';
 import type { OrdisReactionKind } from './ordisReactionModel';
 
 export type OrdisAvatarLook = {
@@ -17,6 +28,10 @@ export type OrdisAvatarProps = {
   look?: OrdisAvatarLook;
   blinking?: boolean;
   reduced?: boolean;
+  facing?: OrdisFacing;
+  behavior?: OrdisBehavior;
+  dragInertia?: OrdisDragInertia;
+  spinNonce?: number;
   className?: string;
 };
 
@@ -25,175 +40,237 @@ const ZERO_LOOK: OrdisAvatarLook = { dx: 0, dy: 0, tiltDeg: 0 };
 type CubePalette = {
   halo: string;
   haloOpacity: number;
-  topStart: string;
-  topMid: string;
-  topEnd: string;
-  leftStart: string;
-  leftEnd: string;
-  rightStart: string;
-  rightEnd: string;
-  edge: string;
-  wire: string;
   coreInner: string;
   coreMid: string;
   coreOuter: string;
   crackGlow: string;
   waveInner: string;
   waveOuter: string;
+  plasmaTint: string;
   cubeOpacity: number;
+  isDanger: boolean;
+  isAmberDim: boolean;
+  isForge: boolean;
+  isArbiter: boolean;
+  isVoid: boolean;
 };
 
-function resolveCubePalette(mood: OrdisMood): CubePalette {
-  switch (mood) {
-    case 'glitch':
-      return {
-        halo: '#ff3355',
-        haloOpacity: 0.36,
-        topStart: '#ffd6de',
-        topMid: '#58d6ff',
-        topEnd: '#1484c4',
-        leftStart: '#1878ba',
-        leftEnd: '#0b2d4d',
-        rightStart: '#2ca9e6',
-        rightEnd: '#1a2c54',
-        edge: '#ffe8ee',
-        wire: '#ff6b85',
-        coreInner: '#fff1f4',
-        coreMid: '#ff3355',
-        coreOuter: '#b80f35',
-        crackGlow: '#ff3355',
-        waveInner: '#ff3355',
-        waveOuter: '#22d3ee',
-        cubeOpacity: 1,
-      };
-    case 'ready':
-      return {
-        halo: '#38d9ff',
-        haloOpacity: 0.32,
-        topStart: '#dcfaff',
-        topMid: '#64ddff',
-        topEnd: '#1ca6e3',
-        leftStart: '#168fd6',
-        leftEnd: '#094d7e',
-        rightStart: '#28c0f4',
-        rightEnd: '#0e669c',
-        edge: '#eefcff',
-        wire: '#b4f6ff',
-        coreInner: '#ffffff',
-        coreMid: '#8ef0ff',
-        coreOuter: '#00c6ff',
-        crackGlow: '#a6f6ff',
-        waveInner: '#4ce0ff',
-        waveOuter: '#e6c27a',
-        cubeOpacity: 1,
-      };
-    case 'thinking':
-      return {
-        halo: '#46dcff',
-        haloOpacity: 0.36,
-        topStart: '#e4fcff',
-        topMid: '#6ee0ff',
-        topEnd: '#1eaef0',
-        leftStart: '#1a95de',
-        leftEnd: '#0a5287',
-        rightStart: '#2ec6f8',
-        rightEnd: '#0e6ea8',
-        edge: '#f0fdff',
-        wire: '#c2f8ff',
-        coreInner: '#ffffff',
-        coreMid: '#96f2ff',
-        coreOuter: '#00ccff',
-        crackGlow: '#c6f8ff',
-        waveInner: '#5ce4ff',
-        waveOuter: '#22b8ef',
-        cubeOpacity: 1,
-      };
-    case 'happy':
-      return {
-        halo: '#5ee6ff',
-        haloOpacity: 0.36,
-        topStart: '#e8fdff',
-        topMid: '#70e2ff',
-        topEnd: '#20aee8',
-        leftStart: '#1b94db',
-        leftEnd: '#0a5182',
-        rightStart: '#2ec4f6',
-        rightEnd: '#106da3',
-        edge: '#ffffff',
-        wire: '#ccf9ff',
-        coreInner: '#ffffff',
-        coreMid: '#9ff4ff',
-        coreOuter: '#14ccff',
-        crackGlow: '#dcfbff',
-        waveInner: '#7ceeff',
-        waveOuter: '#f2d594',
-        cubeOpacity: 1,
-      };
-    case 'curious':
-      return {
-        halo: '#44dcff',
-        haloOpacity: 0.34,
-        topStart: '#dffbff',
-        topMid: '#62dcff',
-        topEnd: '#1da8e6',
-        leftStart: '#168fd6',
-        leftEnd: '#094d7e',
-        rightStart: '#28c0f4',
-        rightEnd: '#0e669c',
-        edge: '#f2feff',
-        wire: '#baf7ff',
-        coreInner: '#ffffff',
-        coreMid: '#8ef0ff',
-        coreOuter: '#00c8ff',
-        crackGlow: '#b8f7ff',
-        waveInner: '#5ce4ff',
-        waveOuter: '#22b8ef',
-        cubeOpacity: 1,
-      };
-    case 'docked':
-      return {
-        halo: '#22b8ef',
-        haloOpacity: 0.18,
-        topStart: '#a8e6f7',
-        topMid: '#43b3db',
-        topEnd: '#167db0',
-        leftStart: '#116ea6',
-        leftEnd: '#07385c',
-        rightStart: '#1c93c4',
-        rightEnd: '#0a4c75',
-        edge: '#bceeff',
-        wire: '#7cd8f0',
-        coreInner: '#e0faff',
-        coreMid: '#58d4f5',
-        coreOuter: '#0a8dc2',
-        crackGlow: '#78e2ff',
-        waveInner: '#38bdf8',
-        waveOuter: '#1d94c8',
-        cubeOpacity: 0.84,
-      };
-    case 'idle':
-    default:
-      return {
-        halo: '#38d9ff',
-        haloOpacity: 0.28,
-        topStart: '#c8f4ff',
-        topMid: '#56d4ff',
-        topEnd: '#1ba3e0',
-        leftStart: '#1488cc',
-        leftEnd: '#094b7a',
-        rightStart: '#22b8ef',
-        rightEnd: '#0d6296',
-        edge: '#e0faff',
-        wire: '#a5f3fc',
-        coreInner: '#ffffff',
-        coreMid: '#7ee8ff',
-        coreOuter: '#00c8ff',
-        crackGlow: '#9ef3ff',
-        waveInner: '#48ddff',
-        waveOuter: '#1da8e6',
-        cubeOpacity: 1,
-      };
+function resolveCubePalette(
+  mood: OrdisMood,
+  reactionKind: OrdisReactionKind | null,
+): CubePalette {
+  if (mood === 'glitch' || reactionKind === 'kuva_spend') {
+    return {
+      halo: '#ff2442',
+      haloOpacity: 0.44,
+      coreInner: '#fff1f4',
+      coreMid: '#ff2442',
+      coreOuter: '#b80f35',
+      crackGlow: '#ff2442',
+      waveInner: '#ff2442',
+      waveOuter: '#22d3ee',
+      plasmaTint: '#ff4d6d',
+      cubeOpacity: 1,
+      isDanger: true,
+      isAmberDim: false,
+      isForge: false,
+      isArbiter: false,
+      isVoid: false,
+    };
   }
+  if (reactionKind === 'plat_spend') {
+    return {
+      halo: '#f59e0b',
+      haloOpacity: 0.34,
+      coreInner: '#fff7ed',
+      coreMid: '#fbbf24',
+      coreOuter: '#d97706',
+      crackGlow: '#f59e0b',
+      waveInner: '#fbbf24',
+      waveOuter: '#f59e0b',
+      plasmaTint: '#fbbf24',
+      cubeOpacity: 0.88,
+      isDanger: false,
+      isAmberDim: true,
+      isForge: false,
+      isArbiter: false,
+      isVoid: false,
+    };
+  }
+  if (reactionKind === 'endo_spend') {
+    return {
+      halo: '#00e5ff',
+      haloOpacity: 0.44,
+      coreInner: '#ffffff',
+      coreMid: '#5ceeff',
+      coreOuter: '#00c8ff',
+      crackGlow: '#38f0ff',
+      waveInner: '#00e5ff',
+      waveOuter: '#bae6fd',
+      plasmaTint: '#38f0ff',
+      cubeOpacity: 1,
+      isDanger: false,
+      isAmberDim: false,
+      isForge: true,
+      isArbiter: false,
+      isVoid: false,
+    };
+  }
+  if (reactionKind === 'vitus_spend' || reactionKind === 'vitus_gain') {
+    return {
+      halo: '#f5de9e',
+      haloOpacity: 0.42,
+      coreInner: '#ffffff',
+      coreMid: '#fff5cf',
+      coreOuter: '#e6c27a',
+      crackGlow: '#fef3c7',
+      waveInner: '#fff7d6',
+      waveOuter: '#e6c27a',
+      plasmaTint: '#f5de9e',
+      cubeOpacity: 1,
+      isDanger: false,
+      isAmberDim: false,
+      isForge: false,
+      isArbiter: true,
+      isVoid: false,
+    };
+  }
+  if (reactionKind === 'aya_exchange') {
+    return {
+      halo: '#a78bfa',
+      haloOpacity: 0.42,
+      coreInner: '#fffdf5',
+      coreMid: '#c4b5fd',
+      coreOuter: '#7c3aed',
+      crackGlow: '#f5de9e',
+      waveInner: '#c4b5fd',
+      waveOuter: '#e6c27a',
+      plasmaTint: '#c4b5fd',
+      cubeOpacity: 1,
+      isDanger: false,
+      isAmberDim: false,
+      isForge: false,
+      isArbiter: false,
+      isVoid: true,
+    };
+  }
+  if (reactionKind === 'ducat_spend') {
+    return {
+      halo: '#e6c27a',
+      haloOpacity: 0.38,
+      coreInner: '#fffbeb',
+      coreMid: '#f5de9e',
+      coreOuter: '#d9a94e',
+      crackGlow: '#f5de9e',
+      waveInner: '#f5de9e',
+      waveOuter: '#d9a94e',
+      plasmaTint: '#f5de9e',
+      cubeOpacity: 1,
+      isDanger: false,
+      isAmberDim: false,
+      isForge: false,
+      isArbiter: false,
+      isVoid: false,
+    };
+  }
+  if (
+    reactionKind === 'plat_gain' ||
+    reactionKind === 'endo_gain' ||
+    reactionKind === 'kuva_gain' ||
+    mood === 'happy'
+  ) {
+    return {
+      halo: reactionKind === 'kuva_gain' ? '#fb7185' : '#5ee6ff',
+      haloOpacity: 0.4,
+      coreInner: '#ffffff',
+      coreMid: '#9ff4ff',
+      coreOuter: '#14ccff',
+      crackGlow: '#dcfbff',
+      waveInner: '#7ceeff',
+      waveOuter: '#f2d594',
+      plasmaTint: '#8ef4ff',
+      cubeOpacity: 1,
+      isDanger: false,
+      isAmberDim: false,
+      isForge: false,
+      isArbiter: false,
+      isVoid: false,
+    };
+  }
+  if (mood === 'ready') {
+    return {
+      halo: '#38d9ff',
+      haloOpacity: 0.34,
+      coreInner: '#ffffff',
+      coreMid: '#8ef0ff',
+      coreOuter: '#00c6ff',
+      crackGlow: '#a6f6ff',
+      waveInner: '#4ce0ff',
+      waveOuter: '#e6c27a',
+      plasmaTint: '#72ecff',
+      cubeOpacity: 1,
+      isDanger: false,
+      isAmberDim: false,
+      isForge: false,
+      isArbiter: false,
+      isVoid: false,
+    };
+  }
+  if (mood === 'thinking' || mood === 'curious') {
+    return {
+      halo: '#46dcff',
+      haloOpacity: 0.36,
+      coreInner: '#ffffff',
+      coreMid: '#96f2ff',
+      coreOuter: '#00ccff',
+      crackGlow: '#c6f8ff',
+      waveInner: '#5ce4ff',
+      waveOuter: '#22b8ef',
+      plasmaTint: '#7ceeff',
+      cubeOpacity: 1,
+      isDanger: false,
+      isAmberDim: false,
+      isForge: false,
+      isArbiter: false,
+      isVoid: false,
+    };
+  }
+  if (mood === 'docked') {
+    return {
+      halo: '#22b8ef',
+      haloOpacity: 0.16,
+      coreInner: '#e0faff',
+      coreMid: '#58d4f5',
+      coreOuter: '#0a8dc2',
+      crackGlow: '#78e2ff',
+      waveInner: '#38bdf8',
+      waveOuter: '#1d94c8',
+      plasmaTint: '#38bdf8',
+      cubeOpacity: 0.82,
+      isDanger: false,
+      isAmberDim: false,
+      isForge: false,
+      isArbiter: false,
+      isVoid: false,
+    };
+  }
+  return {
+    halo: '#38d9ff',
+    haloOpacity: 0.28,
+    coreInner: '#ffffff',
+    coreMid: '#7ee8ff',
+    coreOuter: '#00c8ff',
+    crackGlow: '#9ef3ff',
+    waveInner: '#48ddff',
+    waveOuter: '#1da8e6',
+    plasmaTint: '#6ee7ff',
+    cubeOpacity: 1,
+    isDanger: false,
+    isAmberDim: false,
+    isForge: false,
+    isArbiter: false,
+    isVoid: false,
+  };
 }
 
 type SentinelEyeMode =
@@ -201,6 +278,9 @@ type SentinelEyeMode =
   | 'docked'
   | 'kuva_spend'
   | 'plat_spend'
+  | 'endo_spend'
+  | 'vitus_spend'
+  | 'aya_exchange'
   | 'happy'
   | 'sparkle'
   | 'thinking'
@@ -212,30 +292,47 @@ type SentinelPalette = {
   haloOpacity: number;
   accent: string;
   accentHot: string;
-  visorRim: string;
-  thrusterTop: string;
-  thrusterMid: string;
+  cavityGlow: string;
+  cavityGold: string;
+  antigrav: string;
   bodyOpacity: number;
 };
 
 function resolveSentinelEyeMode(
   mood: OrdisMood,
   reactionKind: OrdisReactionKind | null,
+  behavior: OrdisBehavior,
 ): SentinelEyeMode {
   if (mood === 'glitch') return 'glitch';
-  if (mood === 'docked' && !reactionKind) return 'docked';
   if (reactionKind === 'kuva_spend') return 'kuva_spend';
   if (reactionKind === 'plat_spend') return 'plat_spend';
-  if (reactionKind === 'plat_gain' || mood === 'happy') return 'happy';
+  if (reactionKind === 'endo_spend') return 'endo_spend';
+  if (reactionKind === 'vitus_spend') return 'vitus_spend';
+  if (reactionKind === 'aya_exchange') return 'aya_exchange';
   if (
-    reactionKind === 'aya_exchange' ||
-    reactionKind === 'endo_spend' ||
-    reactionKind === 'ducat_spend'
+    reactionKind === 'plat_gain' ||
+    reactionKind === 'endo_gain' ||
+    reactionKind === 'vitus_gain' ||
+    reactionKind === 'kuva_gain' ||
+    mood === 'happy' ||
+    behavior === 'spin_joy'
   ) {
+    return 'happy';
+  }
+  if (reactionKind === 'ducat_spend') {
     return 'sparkle';
   }
-  if (mood === 'thinking') return 'thinking';
-  if (mood === 'curious' || mood === 'ready') return 'attentive';
+  if ((mood === 'docked' || behavior === 'doze') && !reactionKind) return 'docked';
+  if (mood === 'thinking' || behavior === 'scan_beam') return 'thinking';
+  if (
+    mood === 'curious' ||
+    mood === 'ready' ||
+    behavior === 'startle_wake' ||
+    behavior === 'look_around' ||
+    behavior === 'patrol_hop'
+  ) {
+    return 'attentive';
+  }
   return 'idle';
 }
 
@@ -245,13 +342,13 @@ function resolveSentinelPalette(
 ): SentinelPalette {
   if (eyeMode === 'glitch' || eyeMode === 'kuva_spend') {
     return {
-      halo: '#ff3355',
-      haloOpacity: 0.34,
-      accent: '#ff3b5c',
+      halo: '#ff2442',
+      haloOpacity: 0.38,
+      accent: '#ff2442',
       accentHot: '#ffe8ee',
-      visorRim: '#ff5270',
-      thrusterTop: '#ff6b85',
-      thrusterMid: '#38d9ff',
+      cavityGlow: '#ff2442',
+      cavityGold: '#ff708a',
+      antigrav: '#ff4d6d',
       bodyOpacity: 1,
     };
   }
@@ -260,436 +357,449 @@ function resolveSentinelPalette(
       halo: '#f59e0b',
       haloOpacity: 0.28,
       accent: '#fbbf24',
-      accentHot: '#fef3c7',
-      visorRim: '#f59e0b',
-      thrusterTop: '#7ceeff',
-      thrusterMid: '#38bdf8',
+      accentHot: '#fffbeb',
+      cavityGlow: '#d97706',
+      cavityGold: '#fde68a',
+      antigrav: '#f59e0b',
+      bodyOpacity: 0.94,
+    };
+  }
+  if (eyeMode === 'endo_spend') {
+    return {
+      halo: '#00e5ff',
+      haloOpacity: 0.4,
+      accent: '#00e5ff',
+      accentHot: '#ffffff',
+      cavityGlow: '#00e5ff',
+      cavityGold: '#bae6fd',
+      antigrav: '#38f0ff',
+      bodyOpacity: 1,
+    };
+  }
+  if (eyeMode === 'vitus_spend') {
+    return {
+      halo: '#f5de9e',
+      haloOpacity: 0.38,
+      accent: '#fef3c7',
+      accentHot: '#ffffff',
+      cavityGlow: '#f5de9e',
+      cavityGold: '#ffffff',
+      antigrav: '#f5de9e',
+      bodyOpacity: 1,
+    };
+  }
+  if (eyeMode === 'aya_exchange') {
+    return {
+      halo: '#a78bfa',
+      haloOpacity: 0.38,
+      accent: '#c4b5fd',
+      accentHot: '#fffbeb',
+      cavityGlow: '#a78bfa',
+      cavityGold: '#f5de9e',
+      antigrav: '#c4b5fd',
       bodyOpacity: 1,
     };
   }
   if (eyeMode === 'happy') {
     return {
       halo: '#5ce6ff',
-      haloOpacity: 0.34,
-      accent: '#78f0ff',
-      accentHot: '#fffdf2',
-      visorRim: '#8bf2ff',
-      thrusterTop: '#aef7ff',
-      thrusterMid: '#38d9ff',
+      haloOpacity: 0.36,
+      accent: '#7bf2ff',
+      accentHot: '#ffffff',
+      cavityGlow: '#5ce8ff',
+      cavityGold: '#f5d78c',
+      antigrav: '#7bf2ff',
       bodyOpacity: 1,
     };
   }
   if (eyeMode === 'sparkle') {
     return {
       halo: '#e6c27a',
-      haloOpacity: 0.32,
-      accent: '#8ef2ff',
-      accentHot: '#fff7d6',
-      visorRim: '#e6c27a',
-      thrusterTop: '#9ff4ff',
-      thrusterMid: '#38d9ff',
+      haloOpacity: 0.34,
+      accent: '#f5de9e',
+      accentHot: '#fffbeb',
+      cavityGlow: '#e6c27a',
+      cavityGold: '#fef3c7',
+      antigrav: '#f2cf7e',
       bodyOpacity: 1,
     };
   }
   if (mood === 'ready') {
     return {
       halo: '#44dcff',
-      haloOpacity: 0.32,
-      accent: '#68ecff',
+      haloOpacity: 0.28,
+      accent: '#76f2ff',
       accentHot: '#ffffff',
-      visorRim: '#e6c27a',
-      thrusterTop: '#9ef4ff',
-      thrusterMid: '#26c6f5',
+      cavityGlow: '#48e0ff',
+      cavityGold: '#e6c27a',
+      antigrav: '#5ee8ff',
       bodyOpacity: 1,
     };
   }
   if (eyeMode === 'docked') {
     return {
       halo: '#22b8ef',
-      haloOpacity: 0.16,
-      accent: '#67c8e6',
-      accentHot: '#cceeff',
-      visorRim: '#3ca9cc',
-      thrusterTop: '#56c6e8',
-      thrusterMid: '#1888ba',
+      haloOpacity: 0.14,
+      accent: '#63cbe8',
+      accentHot: '#d4f6ff',
+      cavityGlow: '#229ec7',
+      cavityGold: '#99824f',
+      antigrav: '#3bb8dc',
       bodyOpacity: 0.88,
     };
   }
   return {
     halo: '#38d9ff',
-    haloOpacity: mood === 'thinking' || mood === 'curious' ? 0.34 : 0.26,
-    accent: '#5ce8ff',
-    accentHot: '#ffffff',
-    visorRim: '#58defc',
-    thrusterTop: '#a6f6ff',
-    thrusterMid: '#22c2f2',
+    haloOpacity: mood === 'thinking' || mood === 'curious' ? 0.3 : 0.22,
+    accent: '#6ef0ff',
+    accentHot: '#f4ffff',
+    cavityGlow: '#46e2ff',
+    cavityGold: '#e6c27a',
+    antigrav: '#4ee2ff',
     bodyOpacity: 1,
   };
 }
 
-function SentinelFin({
-  side,
-  uid,
-  tipColor,
-}: {
-  side: 'left' | 'right';
-  uid: string;
-  tipColor: string;
-}) {
-  // Authored for the left side; the right fin is an exact mirror around x = 50.
-  const mirror = side === 'right' ? 'matrix(-1 0 0 1 100 0)' : undefined;
-  return (
-    <g transform={mirror}>
-      {/* Gunmetal root spar that seats the fin into the hull flank */}
-      <path
-        d="M33.2 58.6 L21.6 55.8 L20.4 60.4 L25.6 66.8 L33.4 68.4 Z"
-        fill={`url(#${uid}-darkMetal)`}
-        stroke="#0d1522"
-        strokeWidth="0.6"
-        strokeLinejoin="round"
-      />
-      {/* Ivory swept blade */}
-      <path
-        d="M32.6 58.2 L18.2 53.2 C16.6 56.6 17 61.4 19.8 64.8 L25.8 67.6 L32.8 66.6 Z"
-        fill={`url(#${uid}-shellSide)`}
-        stroke="#e7eef6"
-        strokeOpacity="0.55"
-        strokeWidth="0.6"
-        strokeLinejoin="round"
-      />
-      {/* Brushed-gold leading edge */}
-      <path
-        d="M31.6 58.8 L19 54.6 L18.4 59"
-        stroke={`url(#${uid}-gold)`}
-        strokeWidth="0.95"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      {/* Emissive vent slot */}
-      <path d="M21.2 58.4 L27.8 61.6" stroke={tipColor} strokeWidth="1.5" strokeLinecap="round" />
-      <path
-        d="M21.6 58.6 L27.4 61.4"
-        stroke="#ffffff"
-        strokeOpacity="0.8"
-        strokeWidth="0.55"
-        strokeLinecap="round"
-      />
-    </g>
-  );
-}
+/**
+ * Exact pixel-measured circular dark lens sockets on `ordis-sentinel-lid.png` (512×512).
+ * Each socket defines its center, perspective tilt, and 3/4 foreshortening scale so live
+ * optical glyphs sit authentically recessed inside DE's 3D lens bezels.
+ */
+const SENTINEL_LEFT_SOCKET = {
+  cx: 237.5,
+  cy: 83.5,
+  rx: 21.5,
+  ry: 19.6,
+  rotateDeg: -10,
+  scaleX: 1,
+} as const;
 
-function SentinelEyes({
+const SENTINEL_RIGHT_SOCKET = {
+  cx: 314.5,
+  cy: 74.5,
+  rx: 20.5,
+  ry: 19.8,
+  rotateDeg: -19,
+  scaleX: 0.86,
+} as const;
+
+function SentinelSocketGlyph({
+  side,
   eyeMode,
   uid,
   accent,
   accentHot,
 }: {
+  side: 'left' | 'right';
   eyeMode: SentinelEyeMode;
   uid: string;
   accent: string;
   accentHot: string;
 }) {
+  const isLeft = side === 'left';
+  // Left socket curves inward on its right side (`ɔ`); right socket mirrors (`c`)
+  const mirror = isLeft ? undefined : 'scale(-1 1)';
+
   switch (eyeMode) {
     case 'glitch':
       return (
-        <g className="ordisSentinelEyePair is-eye-glitch">
-          {/* Crimson optical glow bloom behind slanted angry eyes */}
-          <ellipse cx="40.5" cy="40.8" rx="6.6" ry="5.6" fill={`url(#${uid}-eyeBloom)`} />
-          <ellipse cx="59.5" cy="40.8" rx="6.6" ry="5.6" fill={`url(#${uid}-eyeBloom)`} />
-          {/* Slanted crimson-red angry eyes (╲  ╱) */}
-          <path
-            d="M35.2 36.8 L45.4 42.4 L43.4 44.8 L34.6 39.8 Z"
-            fill="#ff3355"
-            stroke="#ff6b85"
-            strokeWidth="0.6"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M36.4 38.1 L44.1 42.4"
-            stroke="#fff1f4"
-            strokeWidth="1.35"
-            strokeLinecap="round"
-          />
-          <path
-            d="M64.8 36.8 L54.6 42.4 L56.6 44.8 L65.4 39.8 Z"
-            fill="#ff3355"
-            stroke="#ff6b85"
-            strokeWidth="0.6"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M63.6 38.1 L55.9 42.4"
-            stroke="#fff1f4"
-            strokeWidth="1.35"
-            strokeLinecap="round"
-          />
+        <g className="ordisSentinelEyeGlyph is-eye-glitch">
+          <ellipse cx="0" cy="0" rx="18" ry="15" fill={`url(#${uid}-eyeBloom)`} />
+          {/* Slanted crimson angry slash (╲ on left, ╱ on right) */}
+          <g transform={mirror}>
+            <path
+              d="M-12 -10 L13 5.5 L8.5 11.5 L-14.5 -3.5 Z"
+              fill="#ff3355"
+              stroke="#ff758f"
+              strokeWidth="1.2"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M-10.5 -7.5 L10 5.8"
+              stroke="#fff1f4"
+              strokeWidth="3.2"
+              strokeLinecap="round"
+            />
+          </g>
         </g>
       );
 
     case 'docked':
       return (
-        <g className="ordisSentinelEyePair is-eye-docked">
-          {/* Peaceful sleeping closed curves (︶  ︶) */}
+        <g className="ordisSentinelEyeGlyph is-eye-docked">
+          <ellipse cx="0" cy="2" rx="14" ry="9" fill={`url(#${uid}-eyeBloom)`} opacity="0.4" />
+          {/* Calm dimmed closed sleep arc (︶) */}
           <path
-            d="M35.4 40.6 Q40.5 45.2 45.6 40.6"
+            d="M-11.5 -0.5 Q0 10.5 11.5 -0.5"
             stroke={accent}
-            strokeWidth="2.1"
+            strokeWidth="4.6"
             strokeLinecap="round"
-            strokeOpacity="0.88"
+            strokeOpacity="0.86"
           />
           <path
-            d="M54.4 40.6 Q59.5 45.2 64.6 40.6"
-            stroke={accent}
-            strokeWidth="2.1"
+            d="M-8.5 0.8 Q0 8.2 8.5 0.8"
+            stroke={accentHot}
+            strokeWidth="1.8"
             strokeLinecap="round"
-            strokeOpacity="0.88"
+            strokeOpacity="0.72"
           />
         </g>
       );
 
     case 'kuva_spend':
       return (
-        <g className="ordisSentinelEyePair is-eye-kuva">
-          <ellipse cx="40.5" cy="40.8" rx="6.8" ry="5.8" fill={`url(#${uid}-eyeBloom)`} />
-          <ellipse cx="59.5" cy="40.8" rx="6.8" ry="5.8" fill={`url(#${uid}-eyeBloom)`} />
-          {/* Intense crimson wincing > < eyes */}
-          <path
-            d="M35.4 36.4 L44.4 40.8 L35.4 45.2"
-            stroke="#ff3b5c"
-            strokeWidth="3.1"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M36.2 37.1 L43.4 40.8 L36.2 44.5"
-            stroke="#ffe4ea"
-            strokeWidth="1.25"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M64.6 36.4 L55.6 40.8 L64.6 45.2"
-            stroke="#ff3b5c"
-            strokeWidth="3.1"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M63.8 37.1 L56.6 40.8 L63.8 44.5"
-            stroke="#ffe4ea"
-            strokeWidth="1.25"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
+        <g className="ordisSentinelEyeGlyph is-eye-kuva">
+          <ellipse cx="0" cy="0" rx="18.5" ry="16" fill={`url(#${uid}-eyeBloom)`} />
+          {/* Intense crimson wincing > < */}
+          <g transform={mirror}>
+            <path
+              d="M-10.5 -10.5 L10 0 L-10.5 10.5"
+              stroke="#ff3b5c"
+              strokeWidth="7.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M-8.5 -8.5 L7.5 0 L-8.5 8.5"
+              stroke="#ffe8ee"
+              strokeWidth="3"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </g>
         </g>
       );
 
     case 'plat_spend':
       return (
-        <g className="ordisSentinelEyePair is-eye-wince">
-          <ellipse cx="40.5" cy="40.8" rx="6.2" ry="5.4" fill={`url(#${uid}-eyeBloom)`} />
-          <ellipse cx="59.5" cy="40.8" rx="6.2" ry="5.4" fill={`url(#${uid}-eyeBloom)`} />
-          {/* Expressive worried amber-gold > < eyes */}
+        <g className="ordisSentinelEyeGlyph is-eye-wince">
+          <ellipse cx="0" cy="0" rx="17.5" ry="15" fill={`url(#${uid}-eyeBloom)`} />
+          {/* Expressive amber-gold wincing > < */}
+          <g transform={mirror}>
+            <path
+              d="M-9.5 -9.5 L9.5 0 L-9.5 9.5"
+              stroke="#fbbf24"
+              strokeWidth="6.6"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M-7.8 -7.8 L7 0 L-7.8 7.8"
+              stroke="#fffbeb"
+              strokeWidth="2.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </g>
+        </g>
+      );
+
+    case 'endo_spend':
+      return (
+        <g className="ordisSentinelEyeGlyph is-eye-endo-forge">
+          <ellipse cx="0" cy="0" rx="19" ry="17.5" fill={`url(#${uid}-eyeBloom)`} />
+          {/* Electric-cyan concentric charge optics for Mod Fusion forge */}
+          <g className="ordisSentinelReticleSpin">
+            <circle
+              cx="0"
+              cy="0"
+              r="13"
+              stroke="#00e5ff"
+              strokeWidth="3.6"
+              strokeDasharray="16 7 10 7"
+              strokeLinecap="round"
+            />
+          </g>
+          <circle cx="0" cy="0" r="8" stroke="#bae6fd" strokeWidth="2.8" />
+          <circle cx="0" cy="0" r="4.2" fill="#ffffff" />
+        </g>
+      );
+
+    case 'vitus_spend':
+      return (
+        <g className="ordisSentinelEyeGlyph is-eye-vitus-arbiter">
+          <ellipse cx="0" cy="0" rx="19.5" ry="17.5" fill={`url(#${uid}-eyeBloom)`} />
+          {/* Radiant Arbiter gold-white glowing diamond halo optics */}
           <path
-            d="M36 37 L44.2 40.8 L36 44.6"
-            stroke="#fbbf24"
-            strokeWidth="2.8"
-            strokeLinecap="round"
+            d="M0 -14.5 L12.5 0 L0 14.5 L-12.5 0 Z"
+            fill="none"
+            stroke="#e6c27a"
+            strokeWidth="3.4"
             strokeLinejoin="round"
           />
-          <path
-            d="M36.6 37.6 L43.3 40.8 L36.6 44"
-            stroke="#fffbeb"
-            strokeWidth="1.1"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M64 37 L55.8 40.8 L64 44.6"
-            stroke="#fbbf24"
-            strokeWidth="2.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M63.4 37.6 L56.7 40.8 L63.4 44"
-            stroke="#fffbeb"
-            strokeWidth="1.1"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
+          <g className="ordisSentinelSparkle">
+            <path
+              d="M0 -13 L3.4 -3.4 L13 0 L3.4 3.4 L0 13 L-3.4 3.4 L-13 0 L-3.4 -3.4 Z"
+              fill="#fef3c7"
+            />
+            <circle cx="0" cy="0" r="4.2" fill="#ffffff" />
+          </g>
+        </g>
+      );
+
+    case 'aya_exchange':
+      return (
+        <g className="ordisSentinelEyeGlyph is-eye-aya-void">
+          <ellipse cx="0" cy="0" rx="19" ry="17" fill={`url(#${uid}-eyeBloom)`} />
+          {/* Violet-gold Void transmutation ring + 4-point star core */}
+          <g className="ordisSentinelReticleSpin">
+            <circle
+              cx="0"
+              cy="0"
+              r="12.5"
+              stroke="#c4b5fd"
+              strokeWidth="3"
+              strokeDasharray="12 6"
+              strokeLinecap="round"
+            />
+          </g>
+          <g className="ordisSentinelSparkle">
+            <path
+              d="M0 -11.5 L3.2 -3.2 L11.5 0 L3.2 3.2 L0 11.5 L-3.2 3.2 L-11.5 0 L-3.2 -3.2 Z"
+              fill="#f5de9e"
+            />
+            <circle cx="0" cy="0" r="3.4" fill="#ffffff" />
+          </g>
         </g>
       );
 
     case 'happy':
       return (
-        <g className="ordisSentinelEyePair is-eye-happy">
-          <ellipse cx="40.5" cy="40.5" rx="6.8" ry="5.8" fill={`url(#${uid}-eyeBloom)`} />
-          <ellipse cx="59.5" cy="40.5" rx="6.8" ry="5.8" fill={`url(#${uid}-eyeBloom)`} />
-          {/* Joyful glowing upward ^ ^ crescent eyes */}
+        <g className="ordisSentinelEyeGlyph is-eye-happy">
+          <ellipse cx="0" cy="-1" rx="19" ry="16" fill={`url(#${uid}-eyeBloom)`} />
+          {/* Joyful upward curved glowing arc (^) */}
           <path
-            d="M35.2 43.2 Q40.5 35.4 45.8 43.2"
+            d="M-12 6.5 Q0 -12 12 6.5"
             stroke={accent}
-            strokeWidth="3.2"
+            strokeWidth="7.4"
             strokeLinecap="round"
           />
           <path
-            d="M36.1 42.6 Q40.5 36.4 44.9 42.6"
+            d="M-9.8 5 Q0 -9.2 9.8 5"
             stroke={accentHot}
-            strokeWidth="1.35"
+            strokeWidth="3.4"
             strokeLinecap="round"
           />
-          <path
-            d="M54.2 43.2 Q59.5 35.4 64.8 43.2"
-            stroke={accent}
-            strokeWidth="3.2"
-            strokeLinecap="round"
-          />
-          <path
-            d="M55.1 42.6 Q59.5 36.4 63.9 42.6"
-            stroke={accentHot}
-            strokeWidth="1.35"
-            strokeLinecap="round"
-          />
-          {/* Subtle golden sparkle glints */}
+          {/* Micro-gold sparkle glint inside socket */}
           <path
             className="ordisSentinelSparkle"
-            d="M33.2 35.5 L34 33.4 L34.8 35.5 L36.9 36.3 L34.8 37.1 L34 39.2 L33.2 37.1 L31.1 36.3 Z"
-            fill="#f5de9e"
-            fillOpacity="0.92"
-          />
-          <path
-            className="ordisSentinelSparkle"
-            d="M65.2 35.5 L66 33.4 L66.8 35.5 L68.9 36.3 L66.8 37.1 L66 39.2 L65.2 37.1 L63.1 36.3 Z"
-            fill="#f5de9e"
-            fillOpacity="0.92"
+            d={
+              isLeft
+                ? 'M-9.5 -9.5 L-8 -14 L-6.5 -9.5 L-2 -8 L-6.5 -6.5 L-8 -2 L-9.5 -6.5 L-14 -8 Z'
+                : 'M9.5 -9.5 L11 -14 L12.5 -9.5 L17 -8 L12.5 -6.5 L11 -2 L9.5 -6.5 L5 -8 Z'
+            }
+            fill="#f7df99"
+            fillOpacity="0.95"
           />
         </g>
       );
 
     case 'sparkle':
       return (
-        <g className="ordisSentinelEyePair is-eye-sparkle">
-          <ellipse cx="40.5" cy="40.6" rx="7" ry="6.2" fill={`url(#${uid}-eyeBloom)`} />
-          <ellipse cx="59.5" cy="40.6" rx="7" ry="6.2" fill={`url(#${uid}-eyeBloom)`} />
-          {/* Shimmering 4-point star-diamond cyan-gold optics */}
-          <path
-            d="M40.5 34.4 L42.3 38.8 L46.7 40.6 L42.3 42.4 L40.5 46.8 L38.7 42.4 L34.3 40.6 L38.7 38.8 Z"
-            fill={accent}
-            stroke="#f5de9e"
-            strokeWidth="0.7"
-            strokeLinejoin="round"
-          />
-          <circle cx="40.5" cy="40.6" r="2.1" fill={accentHot} />
-          <path
-            d="M59.5 34.4 L61.3 38.8 L65.7 40.6 L61.3 42.4 L59.5 46.8 L57.7 42.4 L53.3 40.6 L57.7 38.8 Z"
-            fill={accent}
-            stroke="#f5de9e"
-            strokeWidth="0.7"
-            strokeLinejoin="round"
-          />
-          <circle cx="59.5" cy="40.6" r="2.1" fill={accentHot} />
+        <g className="ordisSentinelEyeGlyph is-eye-sparkle">
+          <ellipse cx="0" cy="0" rx="19" ry="17" fill={`url(#${uid}-eyeBloom)`} />
+          {/* Shimmering 4-point cyan-gold star glint */}
+          <g className="ordisSentinelSparkle">
+            <path
+              d="M0 -15.5 L4.2 -4.2 L15.5 0 L4.2 4.2 L0 15.5 L-4.2 4.2 L-15.5 0 L-4.2 -4.2 Z"
+              fill={accent}
+              stroke="#f5dc96"
+              strokeWidth="1.8"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M0 -10.5 L2.5 -2.5 L10.5 0 L2.5 2.5 L0 10.5 L-2.5 2.5 L-10.5 0 L-2.5 -2.5 Z"
+              fill={accentHot}
+            />
+          </g>
         </g>
       );
 
     case 'thinking':
       return (
-        <g className="ordisSentinelEyePair is-eye-thinking">
-          <ellipse cx="40.5" cy="40.6" rx="7.2" ry="4.4" fill={`url(#${uid}-eyeBloom)`} />
-          <ellipse cx="59.5" cy="40.6" rx="7.2" ry="4.4" fill={`url(#${uid}-eyeBloom)`} />
-          {/* Focused scanning horizontal optic bars */}
-          <rect
-            x="35"
-            y="38.6"
-            width="11"
-            height="4"
-            rx="2"
-            fill={accent}
-            stroke="#c4faff"
-            strokeWidth="0.55"
-          />
-          <rect x="37.4" y="39.7" width="6.2" height="1.8" rx="0.9" fill={accentHot} />
-          <rect
-            x="54"
-            y="38.6"
-            width="11"
-            height="4"
-            rx="2"
-            fill={accent}
-            stroke="#c4faff"
-            strokeWidth="0.55"
-          />
-          <rect x="56.4" y="39.7" width="6.2" height="1.8" rx="0.9" fill={accentHot} />
+        <g className="ordisSentinelEyeGlyph is-eye-thinking">
+          <ellipse cx="0" cy="0" rx="18.5" ry="17" fill={`url(#${uid}-eyeBloom)`} />
+          {/* Smoothly rotating optical reticle arcs inside circular socket */}
+          <g className="ordisSentinelReticleSpin">
+            <path
+              d="M-3 -12.5 A12.8 12.8 0 0 1 12.2 -3.5"
+              stroke={accent}
+              strokeWidth="5.4"
+              strokeLinecap="round"
+            />
+            <path
+              d="M-1.5 -12.5 A12.8 12.8 0 0 1 11.6 -4.5"
+              stroke={accentHot}
+              strokeWidth="2.2"
+              strokeLinecap="round"
+            />
+            <path
+              d="M3 12.5 A12.8 12.8 0 0 1 -12.2 3.5"
+              stroke={accent}
+              strokeWidth="5.4"
+              strokeLinecap="round"
+            />
+            <path
+              d="M1.5 12.5 A12.8 12.8 0 0 1 -11.6 4.5"
+              stroke={accentHot}
+              strokeWidth="2.2"
+              strokeLinecap="round"
+            />
+            <circle cx="0" cy="0" r="3.4" fill={accentHot} fillOpacity="0.92" />
+          </g>
         </g>
       );
 
     case 'attentive':
-      return (
-        <g className="ordisSentinelEyePair is-eye-attentive">
-          <ellipse cx="40.5" cy="40.6" rx="7.8" ry="7.4" fill={`url(#${uid}-eyeBloom)`} />
-          <ellipse cx="59.5" cy="40.6" rx="7.8" ry="7.4" fill={`url(#${uid}-eyeBloom)`} />
-          {/* Widened bright attentive owl optics */}
-          <ellipse
-            cx="40.5"
-            cy="40.6"
-            rx="4.7"
-            ry="5.1"
-            fill={accent}
-            stroke="#dcfcff"
-            strokeWidth="0.7"
-          />
-          <ellipse cx="40.5" cy="40.6" rx="2.6" ry="3.1" fill={accentHot} />
-          <circle cx="39.1" cy="38.5" r="1" fill="#ffffff" />
-          <ellipse
-            cx="59.5"
-            cy="40.6"
-            rx="4.7"
-            ry="5.1"
-            fill={accent}
-            stroke="#dcfcff"
-            strokeWidth="0.7"
-          />
-          <ellipse cx="59.5" cy="40.6" rx="2.6" ry="3.1" fill={accentHot} />
-          <circle cx="58.1" cy="38.5" r="1" fill="#ffffff" />
-        </g>
-      );
-
     case 'idle':
-    default:
+    default: {
+      const isAttentive = eyeMode === 'attentive';
       return (
-        <g className="ordisSentinelEyePair is-eye-idle">
-          <ellipse cx="40.5" cy="40.6" rx="7.2" ry="6.6" fill={`url(#${uid}-eyeBloom)`} />
-          <ellipse cx="59.5" cy="40.6" rx="7.2" ry="6.6" fill={`url(#${uid}-eyeBloom)`} />
-          {/* Friendly luminous cyan owl almond-oval eyes */}
+        <g className={`ordisSentinelEyeGlyph is-eye-${eyeMode}`}>
+          {/* Soft luminous cyan bloom inside the dark circular lens */}
           <ellipse
-            cx="40.5"
-            cy="40.6"
-            rx="4.2"
-            ry="4.6"
-            fill={accent}
-            stroke="#cbf9ff"
-            strokeWidth="0.6"
+            cx={isLeft ? 5.5 : -5.5}
+            cy="0"
+            rx={isAttentive ? 17.5 : 15.5}
+            ry={isAttentive ? 17.5 : 16}
+            fill={`url(#${uid}-eyeBloom)`}
           />
-          <ellipse cx="40.5" cy="40.6" rx="2.2" ry="2.6" fill={accentHot} />
-          <circle cx="39.2" cy="38.8" r="0.9" fill="#ffffff" />
-          <ellipse
-            cx="59.5"
-            cy="40.6"
-            rx="4.2"
-            ry="4.6"
-            fill={accent}
-            stroke="#cbf9ff"
-            strokeWidth="0.6"
-          />
-          <ellipse cx="59.5" cy="40.6" rx="2.2" ry="2.6" fill={accentHot} />
-          <circle cx="58.2" cy="38.8" r="0.9" fill="#ffffff" />
+          {/* Authentic Warframe Ordis glowing cyan C-crescent (ɔ on left, c on right)
+              sub-pixel matched to the original OrdisSentinelSkin.png crescents */}
+          <g transform={mirror}>
+            <path
+              d={
+                isAttentive
+                  ? 'M1.2 -12.4 C11.8 -9.2 13.6 9.2 0.2 12.4'
+                  : 'M2.2 -11.4 C11.4 -8.2 12.6 8.2 1.2 11.4'
+              }
+              stroke={accent}
+              strokeWidth={isAttentive ? 9.4 : 8.6}
+              strokeLinecap="round"
+            />
+            <path
+              d={
+                isAttentive
+                  ? 'M1.5 -11.8 C11.2 -8.8 12.8 8.8 0.6 11.8'
+                  : 'M2.4 -10.8 C10.8 -7.8 12.0 7.8 1.5 10.8'
+              }
+              stroke={accentHot}
+              strokeWidth={isAttentive ? 5.2 : 4.6}
+              strokeLinecap="round"
+            />
+          </g>
         </g>
       );
+    }
   }
 }
 
-type CrownPose = {
-  animate: { x?: number | number[]; y: number | number[] };
+type LidPose = {
+  animate: {
+    x?: number | number[];
+    y: number | number[];
+    rotate?: number | number[];
+  };
   transition: {
     duration: number;
     repeat?: number;
@@ -699,82 +809,226 @@ type CrownPose = {
 };
 
 /**
- * The floating crown is the expressive "head" of the rig. It hovers above the
- * hull on an antigravity gap; lifting it widens the gap and exposes more of the
- * luminous core sitting between the two shells (pure transform, GPU-composited).
+ * Floating Orokin domed lid choreography in exact 512×512 sprite coordinate space.
+ * Lifting the lid opens the natural floating gap above the dark collar and exposes
+ * the glowing cyan/gold chest cavity underneath (strictly GPU transform).
  */
-function resolveCrownPose(eyeMode: SentinelEyeMode): CrownPose {
+function resolveLidPose(eyeMode: SentinelEyeMode, behavior: OrdisBehavior): LidPose {
+  if (eyeMode === 'glitch') {
+    return {
+      animate: {
+        x: [0, 5.5, -4.5, 3.5, 0],
+        y: [-4, -13, -1, -10, -4],
+        rotate: [0, -2.4, 2.1, -1.6, 0],
+      },
+      transition: { duration: 0.24, repeat: Infinity, ease: 'linear' },
+      staticY: 0,
+    };
+  }
+  if (behavior === 'startle_wake') {
+    return {
+      animate: {
+        x: 0,
+        y: [-2, -22, -6, -9],
+        rotate: [0, -2.2, 1.2, 0],
+      },
+      transition: { duration: 0.58, ease: 'easeOut' },
+      staticY: 0,
+    };
+  }
+  if (behavior === 'spin_joy') {
+    return {
+      animate: {
+        x: 0,
+        y: [-12, -22, -12],
+        rotate: [-1.4, 1.6, -1.4],
+      },
+      transition: { duration: 0.48, repeat: Infinity, ease: 'easeInOut' },
+      staticY: 0,
+    };
+  }
+  if (behavior === 'chatter_bob') {
+    return {
+      animate: {
+        x: 0,
+        y: [-4, -18, -5, -16, -4, -15, -4],
+        rotate: [-0.8, 1.8, -0.6, 1.4, -0.8, 1.2, -0.8],
+      },
+      transition: { duration: 0.82, repeat: Infinity, ease: 'easeInOut' },
+      staticY: 0,
+    };
+  }
+  if (behavior === 'scan_beam') {
+    return {
+      animate: {
+        x: 0,
+        y: [-11, -16, -11],
+        rotate: [1.5, 2.6, 1.5],
+      },
+      transition: { duration: 1.3, repeat: Infinity, ease: 'easeInOut' },
+      staticY: 0,
+    };
+  }
+  if (behavior === 'doze') {
+    return {
+      animate: {
+        x: 0,
+        y: [5.5, 7, 5.5],
+        rotate: [0, 0.5, 0],
+      },
+      transition: { duration: 4.8, repeat: Infinity, ease: 'easeInOut' },
+      staticY: 3,
+    };
+  }
+  if (behavior === 'patrol_hop') {
+    return {
+      animate: {
+        x: 0,
+        y: [-8, -14, -8],
+        rotate: [0.6, 1.6, 0.6],
+      },
+      transition: { duration: 0.9, repeat: Infinity, ease: 'easeInOut' },
+      staticY: 0,
+    };
+  }
+  if (behavior === 'look_around') {
+    return {
+      animate: {
+        x: 0,
+        y: [-6, -11, -6],
+        rotate: [-0.8, 1.0, -0.8],
+      },
+      transition: { duration: 1.45, repeat: Infinity, ease: 'easeInOut' },
+      staticY: 0,
+    };
+  }
   switch (eyeMode) {
-    case 'glitch':
-      return {
-        animate: { x: [0, 1.1, -0.9, 0.6, 0], y: [-1.2, -2.6, -0.4, -2, -1.2] },
-        transition: { duration: 0.26, repeat: Infinity, ease: 'linear' },
-        staticY: -1.2,
-      };
     case 'docked':
       return {
-        animate: { x: 0, y: 1.7 },
+        animate: { x: 0, y: 6, rotate: 0 },
         transition: { duration: 0.42, ease: 'easeOut' },
-        staticY: 1.7,
+        staticY: 3,
       };
     case 'plat_spend':
+      return {
+        animate: {
+          x: [0, -5, 4.5, -2.5, 0],
+          y: [0, 6.5, 5, 7, 5.5],
+          rotate: [0, -2, 1.4, -0.8, 0],
+        },
+        transition: { duration: 0.56, ease: 'easeOut' },
+        staticY: 2,
+      };
     case 'kuva_spend':
       return {
-        animate: { x: [0, -1.2, 1.1, -0.6, 0], y: [0.4, 1.3, 0.9, 1.2, 1] },
-        transition: { duration: 0.46, ease: 'easeOut' },
-        staticY: 1,
+        animate: {
+          x: [0, -6, 6, -4.5, 4.5, -2, 0],
+          y: [-4, 2, -6, 3, -4, 1, -3],
+          rotate: [0, -2.8, 2.8, -2, 2, 0],
+        },
+        transition: { duration: 0.34, repeat: Infinity, ease: 'linear' },
+        staticY: 0,
+      };
+    case 'endo_spend':
+      return {
+        animate: {
+          x: 0,
+          y: [-14, -18, -14],
+          rotate: [0, 0.5, -0.5, 0],
+        },
+        transition: { duration: 0.72, repeat: Infinity, ease: 'easeInOut' },
+        staticY: -2,
+      };
+    case 'vitus_spend':
+      return {
+        animate: {
+          x: 0,
+          y: [-10, -15, -10],
+          rotate: [-2.2, -3.4, -2.2],
+        },
+        transition: { duration: 1.15, repeat: Infinity, ease: 'easeInOut' },
+        staticY: -1,
+      };
+    case 'aya_exchange':
+      return {
+        animate: {
+          x: 0,
+          y: [-4, 2, -20, -12, -16],
+          rotate: [0, -1, 1.6, 0],
+        },
+        transition: { duration: 1.15, ease: 'easeInOut' },
+        staticY: 0,
       };
     case 'happy':
       return {
-        animate: { x: 0, y: [-3.4, -5.6, -3.4] },
-        transition: { duration: 0.72, repeat: Infinity, ease: 'easeInOut' },
-        staticY: -4.2,
+        animate: {
+          x: 0,
+          y: [-12, -23, -12],
+          rotate: [-1.4, 1.6, -1.4],
+        },
+        transition: { duration: 0.66, repeat: Infinity, ease: 'easeInOut' },
+        staticY: 0,
       };
     case 'sparkle':
       return {
-        animate: { x: 0, y: [-2.8, -4.4, -2.8] },
+        animate: {
+          x: 0,
+          y: [-9, -17, -9],
+          rotate: [-0.8, 1.0, -0.8],
+        },
         transition: { duration: 0.95, repeat: Infinity, ease: 'easeInOut' },
-        staticY: -3.4,
+        staticY: 0,
       };
     case 'thinking':
       return {
-        animate: { x: 0, y: [-2.8, -3.9, -2.8] },
-        transition: { duration: 1.45, repeat: Infinity, ease: 'easeInOut' },
-        staticY: -3,
+        animate: {
+          x: 0,
+          y: [-8, -16, -9, -14, -8],
+          rotate: [-0.8, 1.4, -0.6, 1.0, -0.8],
+        },
+        transition: { duration: 1.15, repeat: Infinity, ease: 'easeInOut' },
+        staticY: 0,
       };
     case 'attentive':
       return {
-        animate: { x: 0, y: [-2, -2.9, -2] },
-        transition: { duration: 1.9, repeat: Infinity, ease: 'easeInOut' },
-        staticY: -2.2,
+        animate: {
+          x: 0,
+          y: [-7, -12, -7],
+          rotate: [-0.4, 0.7, -0.4],
+        },
+        transition: { duration: 1.85, repeat: Infinity, ease: 'easeInOut' },
+        staticY: 0,
       };
     case 'idle':
     default:
       return {
-        animate: { x: 0, y: [-0.4, -1.5, -0.4] },
+        animate: {
+          x: 0,
+          y: [0, -5, 0],
+          rotate: [0, -0.7, 0.4, 0],
+        },
         transition: { duration: 3.6, repeat: Infinity, ease: 'easeInOut' },
-        staticY: -0.6,
+        staticY: 0,
       };
   }
 }
 
-function resolveCoreIntensity(eyeMode: SentinelEyeMode): number {
+function resolveCoreIntensity(eyeMode: SentinelEyeMode, behavior: OrdisBehavior): number {
+  if (behavior === 'doze') return 0.24;
+  if (behavior === 'scan_beam' || behavior === 'chatter_bob' || behavior === 'spin_joy') return 1;
   switch (eyeMode) {
     case 'docked':
-      return 0.34;
+      return 0.28;
     case 'idle':
-      return 0.72;
+      return 0.56;
     case 'attentive':
-      return 0.86;
-    case 'plat_spend':
       return 0.82;
+    case 'plat_spend':
+      return 0.86;
     default:
       return 1;
   }
 }
-
-const SENTINEL_VISOR_PATH =
-  'M37.6 31.2 L62.4 31.2 C67.6 31.2 71.2 34.6 71.2 39.6 L71.2 41.6 C71.2 46.6 67.4 50 62.4 50 L56.2 50 L50 52.2 L43.8 50 L37.6 50 C32.6 50 28.8 46.6 28.8 41.6 L28.8 39.6 C28.8 34.6 32.4 31.2 37.6 31.2 Z';
 
 function SentinelDroneSvg({
   uid,
@@ -784,7 +1038,9 @@ function SentinelDroneSvg({
   look,
   blinking,
   reduced,
-  className,
+  facing,
+  behavior,
+  dragInertia,
 }: {
   uid: string;
   size: number;
@@ -793,187 +1049,110 @@ function SentinelDroneSvg({
   look: OrdisAvatarLook;
   blinking: boolean;
   reduced: boolean;
-  className?: string;
+  facing: OrdisFacing;
+  behavior: OrdisBehavior;
+  dragInertia: OrdisDragInertia;
 }) {
-  const eyeMode = resolveSentinelEyeMode(mood, reactionKind);
+  const eyeMode = resolveSentinelEyeMode(mood, reactionKind, behavior);
   const palette = resolveSentinelPalette(mood, eyeMode);
-  const crownPose = resolveCrownPose(eyeMode);
-  const coreIntensity = resolveCoreIntensity(eyeMode);
-  const activeLook = reduced || eyeMode === 'docked' ? ZERO_LOOK : look;
+  const lidPose = resolveLidPose(eyeMode, behavior);
+  const coreIntensity = resolveCoreIntensity(eyeMode, behavior);
+  const activeLook = reduced || eyeMode === 'docked' || behavior === 'doze' ? ZERO_LOOK : look;
+  const activeInertia = reduced ? ZERO_ORDIS_DRAG_INERTIA : dragInertia;
+  const mirrorSign = facing === 'left' ? -1 : 1;
   const canBlink =
     eyeMode === 'idle' ||
     eyeMode === 'attentive' ||
     eyeMode === 'thinking' ||
     eyeMode === 'sparkle';
   const activeBlink = blinking && !reduced && canBlink;
-  const showVisorScan = eyeMode === 'thinking' && !reduced;
-  const showGlitchTear = eyeMode === 'glitch' && !reduced;
-  const showReadyHalo = mood === 'ready' && eyeMode !== 'glitch';
+  const showGlitchTear = (eyeMode === 'glitch' || eyeMode === 'kuva_spend') && !reduced;
+  const showReadyHalo = mood === 'ready' && eyeMode !== 'glitch' && eyeMode !== 'kuva_spend';
 
-  // 2.5D depth: the crown (nearest plane) parallaxes further than the hull,
-  // and the optics travel further still inside the visor glass.
-  const tiltDeg = Number((activeLook.tiltDeg * 0.6).toFixed(2));
-  const eyeDx = Number((activeLook.dx * 0.72).toFixed(2));
-  const eyeDy = Number((activeLook.dy * 0.6).toFixed(2));
-  const crownDx = Number((activeLook.dx * 0.26).toFixed(2));
-  const crownDy = Number((activeLook.dy * 0.18).toFixed(2));
-  const hullDx = Number((activeLook.dx * -0.1).toFixed(2));
+  // 2.5D depth in 512×512 sprite space (`look.dx`/`dy` arrive in ±4.2 range):
+  // `mirrorSign` compensates for horizontal `rotateY(180deg)` when facing left so
+  // eyes, tilt, and drag secondary motion ALWAYS align with true screen directions!
+  const behaviorTiltDeg =
+    !reduced && behavior === 'scan_beam'
+      ? 7.5
+      : !reduced && behavior === 'patrol_hop'
+        ? 5.5
+        : !reduced && eyeMode === 'vitus_spend'
+          ? -6.5
+          : !reduced && eyeMode === 'plat_spend'
+            ? 5.5
+            : 0;
+  const tiltDeg = Number(
+    (
+      activeLook.tiltDeg * 0.58 * mirrorSign +
+      activeInertia.bodyTiltDeg * mirrorSign +
+      behaviorTiltDeg
+    ).toFixed(2),
+  );
+  const bodyDx = Number((-activeLook.dx * 0.18 * 5.12 * mirrorSign).toFixed(2));
+  const bodyDy = Number((-activeLook.dy * 0.14 * 5.12).toFixed(2));
+  const bodyDragRot = Number((activeInertia.cloakSwayDeg * mirrorSign).toFixed(2));
+  const lidDx = Number(
+    (activeLook.dx * 0.28 * 5.12 * mirrorSign + activeInertia.lidLagX * mirrorSign).toFixed(2),
+  );
+  const lidDy = Number((activeLook.dy * 0.2 * 5.12 + activeInertia.lidLagY).toFixed(2));
+  const eyeDx = Number((activeLook.dx * 1.35 * mirrorSign).toFixed(2));
+  const eyeDy = Number((activeLook.dy * 1.15).toFixed(2));
 
   const tiltStyle: CSSProperties = tiltDeg !== 0 ? { transform: `rotate(${tiltDeg}deg)` } : {};
-  const eyeTrackStyle: CSSProperties =
-    eyeDx !== 0 || eyeDy !== 0 ? { transform: `translate3d(${eyeDx}px, ${eyeDy}px, 0)` } : {};
-  const crownParallaxStyle: CSSProperties =
-    crownDx !== 0 || crownDy !== 0
-      ? { transform: `translate3d(${crownDx}px, ${crownDy}px, 0)` }
+  const bodyParallaxStyle: CSSProperties =
+    bodyDx !== 0 || bodyDy !== 0 || bodyDragRot !== 0
+      ? {
+          transform: `translate3d(${bodyDx}px, ${bodyDy}px, 0) rotate(${bodyDragRot}deg)`,
+        }
       : {};
-  const hullParallaxStyle: CSSProperties =
-    hullDx !== 0 ? { transform: `translate3d(${hullDx}px, 0, 0)` } : {};
-
-  const finPose =
-    eyeMode === 'docked'
-      ? { left: 10, right: -10, y: 1.6 }
-      : eyeMode === 'plat_spend' || eyeMode === 'kuva_spend'
-        ? { left: 7, right: -7, y: 1.2 }
-        : eyeMode === 'happy' || eyeMode === 'attentive' || eyeMode === 'sparkle'
-          ? { left: -7, right: 7, y: -0.8 }
-          : { left: 0, right: 0, y: 0 };
-
-  const finAnimLeft =
-    eyeMode === 'glitch'
-      ? { rotate: [0, -9, 6, -7, 0], y: [0, -1.2, 0.8, -0.8, 0] }
-      : eyeMode === 'happy'
-        ? { rotate: [-4, -12, -3, -10, -4], y: [0, -1.8, -0.4, -1.6, 0] }
-        : eyeMode === 'attentive' || eyeMode === 'sparkle'
-          ? { rotate: [-6, -9, -6], y: [-0.8, -1.6, -0.8] }
-          : eyeMode === 'thinking'
-            ? { rotate: [-1.5, -5, -1, -1.5], y: [0, -0.9, 0, 0] }
-            : eyeMode === 'idle'
-              ? { rotate: [0, -3, 0], y: [0, -0.7, 0] }
-              : { rotate: finPose.left, y: finPose.y };
-  const finAnimRight =
-    eyeMode === 'glitch'
-      ? { rotate: [0, 9, -6, 7, 0], y: [0, -1.2, 0.8, -0.8, 0] }
-      : eyeMode === 'happy'
-        ? { rotate: [4, 12, 3, 10, 4], y: [0, -1.8, -0.4, -1.6, 0] }
-        : eyeMode === 'attentive' || eyeMode === 'sparkle'
-          ? { rotate: [6, 9, 6], y: [-0.8, -1.6, -0.8] }
-          : eyeMode === 'thinking'
-            ? { rotate: [1.5, 1, 5, 1.5], y: [0, 0, -0.9, 0] }
-            : eyeMode === 'idle'
-              ? { rotate: [0, 3, 0], y: [0, -0.7, 0] }
-              : { rotate: finPose.right, y: finPose.y };
-  const finTransition =
-    eyeMode === 'glitch'
-      ? { duration: 0.24, repeat: Infinity, ease: 'linear' as const }
-      : eyeMode === 'docked' || eyeMode === 'plat_spend' || eyeMode === 'kuva_spend'
-        ? { duration: 0.28, ease: 'easeOut' as const }
-        : eyeMode === 'happy'
-          ? { duration: 0.72, repeat: Infinity, ease: 'easeInOut' as const }
-          : eyeMode === 'attentive' || eyeMode === 'sparkle'
-            ? { duration: 1.9, repeat: Infinity, ease: 'easeInOut' as const }
-            : eyeMode === 'thinking'
-              ? { duration: 1.45, repeat: Infinity, ease: 'easeInOut' as const }
-              : { duration: 3.6, repeat: Infinity, ease: 'easeInOut' as const };
+  const lidParallaxStyle: CSSProperties =
+    lidDx !== 0 || lidDy !== 0
+      ? { transform: `translate3d(${lidDx}px, ${lidDy}px, 0)` }
+      : {};
+  const eyeTrackStyle: CSSProperties =
+    eyeDx !== 0 || eyeDy !== 0
+      ? { transform: `translate3d(${eyeDx}px, ${eyeDy}px, 0)` }
+      : {};
 
   const classes = [
     'ordisAvatarSvg',
     'is-sentinel',
     `is-${mood}`,
     `is-eye-${eyeMode}`,
+    behavior !== 'none' ? `is-behavior-${behavior}` : '',
     reactionKind ? `is-reacting is-react-${reactionKind}` : '',
     activeBlink ? 'is-blinking' : '',
     reduced ? 'is-reduced' : 'is-expressive',
-    className ?? '',
   ]
     .filter(Boolean)
     .join(' ');
 
-  const crownContent = (
+  const lidLayerContent = (
     <>
-      {/* Underside lip: the dark rim that reads as the crown's hollow base */}
-      <path
-        d="M31.6 50.4 L68.4 50.4 C67.2 53 64.6 54.6 61 54.8 L39 54.8 C35.4 54.6 32.8 53 31.6 50.4 Z"
-        fill={`url(#${uid}-darkMetal)`}
-        stroke="#0b111c"
-        strokeWidth="0.6"
-      />
-      {/* Ivory helmet shell */}
-      <path
-        d="M50 13.6 C63.4 13.6 73.4 20.8 74.4 32.6 C75 40.6 72.8 47.6 68.6 51.2 C62 52.6 38 52.6 31.4 51.2 C27.2 47.6 25 40.6 25.6 32.6 C26.6 20.8 36.6 13.6 50 13.6 Z"
-        fill={`url(#${uid}-shellTop)`}
-        stroke="#eef4fa"
-        strokeOpacity="0.6"
-        strokeWidth="0.7"
-        strokeLinejoin="round"
-      />
-      {/* Lower ambient-occlusion falloff towards the base */}
-      <path
-        d="M26.4 40 C27.4 45.4 29 49 31.4 51.2 C38 52.6 62 52.6 68.6 51.2 C71 49 72.6 45.4 73.6 40 C66 45.2 34 45.2 26.4 40 Z"
-        fill="#2a3a52"
-        fillOpacity="0.28"
-      />
-      {/* Dome specular sheen */}
-      <path
-        d="M33.4 21.4 C40.4 16.4 56.6 15.6 66.4 21 C56.4 19.4 43 19.8 33.4 21.4 Z"
-        fill="#ffffff"
-        fillOpacity="0.55"
-      />
-      {/* Brushed-gold crest ridge */}
-      <path
-        d="M48.2 14.2 L51.8 14.2 L51.2 28.2 L50 29.8 L48.8 28.2 Z"
-        fill={`url(#${uid}-gold)`}
-        stroke="#fff2cc"
-        strokeOpacity="0.45"
-        strokeWidth="0.4"
-        strokeLinejoin="round"
-      />
-      {/* Side sensor pods */}
-      <rect x="23.4" y="32.4" width="4.2" height="12.6" rx="2.1" fill={`url(#${uid}-darkMetal)`} stroke="#3a4b64" strokeWidth="0.5" />
-      <rect x="72.4" y="32.4" width="4.2" height="12.6" rx="2.1" fill={`url(#${uid}-darkMetal)`} stroke="#3a4b64" strokeWidth="0.5" />
-      <rect className="ordisSentinelPodLight" x="24.85" y="35" width="1.3" height="7.4" rx="0.65" fill={palette.accent} fillOpacity="0.9" />
-      <rect className="ordisSentinelPodLight" x="73.85" y="35" width="1.3" height="7.4" rx="0.65" fill={palette.accent} fillOpacity="0.9" />
-      {/* Gold trim seam above the base lip */}
-      <path
-        d="M31.8 50.6 C38.6 52 61.4 52 68.2 50.6"
-        stroke={`url(#${uid}-gold)`}
-        strokeWidth="0.9"
-        strokeLinecap="round"
+      {/* Transparent 512×512 spacer pins motion's fill-box origin to exact viewBox coords */}
+      <rect x="0" y="0" width="512" height="512" fill="none" />
+
+      {/* Authentic 3D-rendered upper domed Orokin lid + T-finial + curled golden ω lip
+          (with static cyan crescents cleanly removed from both circular dark sockets) */}
+      <image
+        href={sentinelLidUrl}
+        x="0"
+        y="0"
+        width="512"
+        height="512"
+        preserveAspectRatio="xMidYMid meet"
       />
 
-      {/* Recessed visor */}
-      <g className="ordisSentinelVisor">
-        <path
-          d={SENTINEL_VISOR_PATH}
-          fill={`url(#${uid}-visorBg)`}
-          stroke="#22324a"
-          strokeWidth="1.4"
-          strokeLinejoin="round"
-        />
-        <g clipPath={`url(#${uid}-visorClip)`}>
-          {/* Inner glass depth shadow */}
-          <rect x="28" y="30.8" width="44" height="4.2" fill="#000000" fillOpacity="0.35" />
-          {/* Optic bloom cast onto the glass */}
-          <ellipse
-            cx="50"
-            cy="41"
-            rx="19"
-            ry="8"
-            fill={`url(#${uid}-eyeBloom)`}
-            opacity={eyeMode === 'docked' ? 0.25 : 0.5}
-          />
-          {showVisorScan && (
-            <rect
-              className="ordisVisorScanBand"
-              x="26"
-              y="30"
-              width="18"
-              height="24"
-              fill={`url(#${uid}-visorScan)`}
-            />
-          )}
+      {/* Left live optical eye strictly clipped inside the real dark circular lens socket */}
+      <g
+        transform={`translate(${SENTINEL_LEFT_SOCKET.cx} ${SENTINEL_LEFT_SOCKET.cy}) rotate(${SENTINEL_LEFT_SOCKET.rotateDeg})`}
+      >
+        <g clipPath={`url(#${uid}-leftEyeClip)`}>
           <g className="ordisSentinelEyesTrack" style={eyeTrackStyle}>
-            <g className="ordisSentinelEyesBlink">
-              <SentinelEyes
+            <g className="ordisSentinelEyeBlink">
+              <SentinelSocketGlyph
+                side="left"
                 eyeMode={eyeMode}
                 uid={uid}
                 accent={palette.accent}
@@ -981,31 +1160,84 @@ function SentinelDroneSvg({
               />
             </g>
           </g>
-          {/* Glass reflections sit above the optics */}
-          <path d="M29 34.6 L40.6 30.8 L47.4 30.8 L31.4 42.6 Z" fill="#e2f6ff" fillOpacity="0.09" />
-          <path d="M55 30.8 L60.4 30.8 L45.4 52 L40.6 52 Z" fill="#c8f0ff" fillOpacity="0.05" />
-          {showGlitchTear && (
-            <g className="ordisGlitchTearLayer" aria-hidden="true">
-              <rect className="ordisGlitchBarCyan" x="26" y="34" width="48" height="2" fill="#22d3ee" fillOpacity="0.82" />
-              <rect className="ordisGlitchBarCrimson" x="26" y="41" width="48" height="2.6" fill="#ff3355" fillOpacity="0.88" />
-              <rect className="ordisGlitchBarWhite" x="28" y="47" width="44" height="1.4" fill="#fff1f4" fillOpacity="0.8" />
-            </g>
-          )}
+          {/* Subtle upper-left dark glass lens specular arc */}
+          <path
+            d="M-13.5 -9.5 A16 14.5 0 0 1 6.5 -14.5"
+            stroke="#e4f9ff"
+            strokeOpacity="0.16"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+          />
         </g>
-        <path
-          d={SENTINEL_VISOR_PATH}
-          stroke={palette.visorRim}
-          strokeOpacity="0.6"
-          strokeWidth="0.8"
-          strokeLinejoin="round"
-        />
       </g>
+
+      {/* Right live optical eye strictly clipped inside the 3/4-foreshortened circular socket */}
+      <g
+        transform={`translate(${SENTINEL_RIGHT_SOCKET.cx} ${SENTINEL_RIGHT_SOCKET.cy}) rotate(${SENTINEL_RIGHT_SOCKET.rotateDeg}) scale(${SENTINEL_RIGHT_SOCKET.scaleX} 1)`}
+      >
+        <g clipPath={`url(#${uid}-rightEyeClip)`}>
+          <g className="ordisSentinelEyesTrack" style={eyeTrackStyle}>
+            <g className="ordisSentinelEyeBlink">
+              <SentinelSocketGlyph
+                side="right"
+                eyeMode={eyeMode}
+                uid={uid}
+                accent={palette.accent}
+                accentHot={palette.accentHot}
+              />
+            </g>
+          </g>
+          <path
+            d="M-12.5 -10 A15 14.5 0 0 1 6.5 -14.5"
+            stroke="#e4f9ff"
+            strokeOpacity="0.16"
+            strokeWidth="2.4"
+            strokeLinecap="round"
+          />
+        </g>
+      </g>
+
+      {/* Volatile Ordan Karris RGB horizontal scan-tear strips across the lid */}
+      {showGlitchTear && (
+        <g className="ordisGlitchTearLayer" aria-hidden="true">
+          <rect
+            className="ordisGlitchBarCyan"
+            x="148"
+            y="58"
+            width="214"
+            height="8"
+            rx="3"
+            fill="#22d3ee"
+            fillOpacity="0.72"
+          />
+          <rect
+            className="ordisGlitchBarCrimson"
+            x="132"
+            y="92"
+            width="246"
+            height="10"
+            rx="3"
+            fill="#ff3355"
+            fillOpacity="0.78"
+          />
+          <rect
+            className="ordisGlitchBarWhite"
+            x="164"
+            y="128"
+            width="188"
+            height="6"
+            rx="2"
+            fill="#fff1f4"
+            fillOpacity="0.7"
+          />
+        </g>
+      )}
     </>
   );
 
   return (
     <svg
-      viewBox="0 0 100 100"
+      viewBox="0 0 512 512"
       width={size}
       height={size}
       className={classes}
@@ -1014,210 +1246,210 @@ function SentinelDroneSvg({
       focusable="false"
     >
       <defs>
-        <radialGradient id={`${uid}-sHalo`} cx="50%" cy="54%" r="48%">
+        <radialGradient id={`${uid}-sHalo`} cx="50%" cy="52%" r="50%">
           <stop offset="0%" stopColor={palette.halo} stopOpacity={palette.haloOpacity} />
           <stop offset="56%" stopColor={palette.halo} stopOpacity={palette.haloOpacity * 0.34} />
           <stop offset="100%" stopColor={palette.halo} stopOpacity="0" />
         </radialGradient>
-        {/* Ivory ceramic shell, key light from upper-left */}
-        <linearGradient id={`${uid}-shellTop`} x1="22%" y1="6%" x2="80%" y2="94%">
-          <stop offset="0%" stopColor="#fbfaf5" />
-          <stop offset="42%" stopColor="#e3e2d8" />
-          <stop offset="82%" stopColor="#a9aeb3" />
-          <stop offset="100%" stopColor="#7d8791" />
-        </linearGradient>
-        <linearGradient id={`${uid}-shellSide`} x1="8%" y1="10%" x2="92%" y2="90%">
-          <stop offset="0%" stopColor="#f6f5ee" />
-          <stop offset="60%" stopColor="#c6c8c4" />
-          <stop offset="100%" stopColor="#868f99" />
-        </linearGradient>
-        <linearGradient id={`${uid}-hullShell`} x1="30%" y1="0%" x2="70%" y2="100%">
-          <stop offset="0%" stopColor="#f1f0e8" />
-          <stop offset="50%" stopColor="#c4c6c1" />
-          <stop offset="100%" stopColor="#7f8892" />
-        </linearGradient>
-        <linearGradient id={`${uid}-darkMetal`} x1="24%" y1="0%" x2="76%" y2="100%">
-          <stop offset="0%" stopColor="#2b394f" />
-          <stop offset="55%" stopColor="#172233" />
-          <stop offset="100%" stopColor="#0d1421" />
-        </linearGradient>
-        <linearGradient id={`${uid}-gold`} x1="20%" y1="0%" x2="80%" y2="100%">
-          <stop offset="0%" stopColor="#f7e3ab" />
-          <stop offset="52%" stopColor="#d7ab58" />
-          <stop offset="100%" stopColor="#9d732b" />
-        </linearGradient>
-        <linearGradient id={`${uid}-visorBg`} x1="26%" y1="8%" x2="74%" y2="96%">
-          <stop offset="0%" stopColor="#122136" />
-          <stop offset="45%" stopColor="#08111f" />
-          <stop offset="100%" stopColor="#040811" />
-        </linearGradient>
+
         <radialGradient id={`${uid}-eyeBloom`} cx="50%" cy="50%" r="50%">
-          <stop offset="0%" stopColor={palette.accent} stopOpacity="0.62" />
-          <stop offset="55%" stopColor={palette.accent} stopOpacity="0.22" />
+          <stop offset="0%" stopColor={palette.accent} stopOpacity="0.72" />
+          <stop offset="52%" stopColor={palette.accent} stopOpacity="0.28" />
           <stop offset="100%" stopColor={palette.accent} stopOpacity="0" />
         </radialGradient>
-        {/* Core light that floods the antigravity gap between crown and hull */}
-        <radialGradient id={`${uid}-coreBloom`} cx="50%" cy="50%" r="50%">
+
+        <radialGradient id={`${uid}-cavitySpill`} cx="50%" cy="62%" r="54%">
+          <stop offset="0%" stopColor={palette.accentHot} stopOpacity="0.82" />
+          <stop offset="34%" stopColor={palette.cavityGlow} stopOpacity="0.58" />
+          <stop offset="72%" stopColor={palette.cavityGold} stopOpacity="0.2" />
+          <stop offset="100%" stopColor={palette.cavityGlow} stopOpacity="0" />
+        </radialGradient>
+
+        <linearGradient id={`${uid}-cavityUpbeam`} x1="50%" y1="100%" x2="50%" y2="0%">
+          <stop offset="0%" stopColor={palette.cavityGlow} stopOpacity="0.56" />
+          <stop offset="58%" stopColor={palette.cavityGold} stopOpacity="0.18" />
+          <stop offset="100%" stopColor={palette.cavityGlow} stopOpacity="0" />
+        </linearGradient>
+
+        <radialGradient id={`${uid}-chestLedBloom`} cx="50%" cy="50%" r="50%">
           <stop offset="0%" stopColor={palette.accentHot} stopOpacity="0.95" />
-          <stop offset="30%" stopColor={palette.accent} stopOpacity="0.8" />
-          <stop offset="70%" stopColor={palette.accent} stopOpacity="0.22" />
+          <stop offset="42%" stopColor={palette.accent} stopOpacity="0.65" />
           <stop offset="100%" stopColor={palette.accent} stopOpacity="0" />
         </radialGradient>
-        <linearGradient id={`${uid}-plumeOuter`} x1="50%" y1="0%" x2="50%" y2="100%">
-          <stop offset="0%" stopColor={palette.thrusterTop} stopOpacity="0.7" />
-          <stop offset="55%" stopColor={palette.thrusterMid} stopOpacity="0.26" />
-          <stop offset="100%" stopColor={palette.thrusterMid} stopOpacity="0" />
-        </linearGradient>
-        <linearGradient id={`${uid}-visorScan`} x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" stopColor="#38d9ff" stopOpacity="0" />
-          <stop offset="50%" stopColor="#b8f8ff" stopOpacity="0.52" />
-          <stop offset="100%" stopColor="#38d9ff" stopOpacity="0" />
-        </linearGradient>
-        <clipPath id={`${uid}-visorClip`}>
-          <path d={SENTINEL_VISOR_PATH} />
+
+        <radialGradient id={`${uid}-antigravMist`} cx="50%" cy="40%" r="54%">
+          <stop offset="0%" stopColor={palette.antigrav} stopOpacity="0.46" />
+          <stop offset="55%" stopColor={palette.antigrav} stopOpacity="0.16" />
+          <stop offset="100%" stopColor={palette.antigrav} stopOpacity="0" />
+        </radialGradient>
+
+        <clipPath id={`${uid}-leftEyeClip`}>
+          <ellipse cx="0" cy="0" rx={SENTINEL_LEFT_SOCKET.rx} ry={SENTINEL_LEFT_SOCKET.ry} />
+        </clipPath>
+
+        <clipPath id={`${uid}-rightEyeClip`}>
+          <ellipse cx="0" cy="0" rx={SENTINEL_RIGHT_SOCKET.rx} ry={SENTINEL_RIGHT_SOCKET.ry} />
         </clipPath>
       </defs>
 
-      {/* L0 — ambient hover glow */}
+      {/* Layer 0 — Subtle Ambient Halo & Ready Arc (never obscures the real sprite) */}
       <g className="ordisSentinelHalo" opacity={palette.bodyOpacity}>
-        <ellipse cx="50" cy="54" rx="43" ry="41" fill={`url(#${uid}-sHalo)`} />
+        <ellipse cx="256" cy="264" rx="206" ry="228" fill={`url(#${uid}-sHalo)`} />
       </g>
 
       {showReadyHalo && (
         <g className="ordisSentinelReadyArc" aria-hidden="true">
           <path
-            d="M24 19.5 A32 32 0 0 1 76 19.5"
+            d="M126 98 A150 112 0 0 1 386 98"
             stroke="#e6c27a"
-            strokeWidth="1.1"
-            strokeOpacity="0.6"
+            strokeWidth="4.5"
+            strokeOpacity="0.56"
             strokeLinecap="round"
-            strokeDasharray="16 6 8 6"
+            strokeDasharray="64 26 32 26"
           />
           <path
-            d="M29.5 14.5 A28 28 0 0 1 70.5 14.5"
+            d="M158 72 A122 86 0 0 1 354 72"
             stroke={palette.accent}
-            strokeWidth="0.9"
-            strokeOpacity="0.5"
+            strokeWidth="3.5"
+            strokeOpacity="0.48"
             strokeLinecap="round"
           />
         </g>
       )}
 
       <g className="ordisSentinelTiltGroup" style={tiltStyle} opacity={palette.bodyOpacity}>
-        {/* L1 — antigravity field rings under the hull */}
-        <g className="ordisSentinelPlume">
-          <path d="M42.4 79 L57.6 79 L54.2 93 Q50 95 45.8 93 Z" fill={`url(#${uid}-plumeOuter)`} />
-          <ellipse className="ordisSentinelFieldRing" cx="50" cy="86" rx="10.5" ry="2" stroke={palette.accent} strokeOpacity="0.55" strokeWidth="0.8" />
-          <ellipse className="ordisSentinelFieldRing is-outer" cx="50" cy="91.4" rx="7" ry="1.3" stroke={palette.accent} strokeOpacity="0.35" strokeWidth="0.7" />
-        </g>
+        {/* Layer 1 & Layer 2 — Lower Split Cloak Body + Live Chest Core Glow */}
+        <g className="ordisSentinelBodyParallax" style={bodyParallaxStyle}>
+          <g className="ordisSentinelBodySway">
+            {/* Subtle cyan antigrav shimmer beneath the twin pointed bottom cloak tips */}
+            <g className="ordisSentinelAntigrav">
+              <ellipse cx="254" cy="486" rx="76" ry="22" fill={`url(#${uid}-antigravMist)`} />
+              <ellipse
+                className="ordisSentinelFieldRing"
+                cx="254"
+                cy="492"
+                rx="54"
+                ry="9"
+                stroke={palette.antigrav}
+                strokeOpacity="0.46"
+                strokeWidth="3"
+              />
+            </g>
 
-        {/* L2 — luminous core (sits behind both shells, revealed through the gap) */}
-        <g className="ordisSentinelCoreLayer" opacity={coreIntensity}>
-          <g className="ordisSentinelChestCore">
-            <ellipse cx="50" cy="55.6" rx="22" ry="7.4" fill={`url(#${uid}-coreBloom)`} />
-            <ellipse cx="50" cy="55.6" rx="13" ry="1.5" fill={palette.accentHot} fillOpacity="0.9" />
-            <path d="M44 55.6 L50 53.2 L56 55.6 L50 58 Z" fill={palette.accent} stroke={palette.accentHot} strokeWidth="0.5" />
+            {/* Authentic 3D-rendered lower split twin-pointed cloak body + dark collar + chest core */}
+            <image
+              href={sentinelBodyUrl}
+              x="0"
+              y="0"
+              width="512"
+              height="512"
+              preserveAspectRatio="xMidYMid meet"
+            />
+
+            {/* Layer 2 — Live Chest Core Glow & Collar Cavity Light Spill */}
+            <g className="ordisSentinelCoreLayer" opacity={coreIntensity}>
+              <g className="ordisSentinelChestCore">
+                {/* Soft upward vertical light spill inside the dark hollow collar cavity
+                    (revealed whenever the floating Orokin lid lifts open!) */}
+                <path
+                  d="M174 176 L204 126 L332 126 L358 176 Z"
+                  fill={`url(#${uid}-cavityUpbeam)`}
+                  opacity={
+                    eyeMode === 'happy' ||
+                    eyeMode === 'thinking' ||
+                    eyeMode === 'sparkle' ||
+                    eyeMode === 'endo_spend' ||
+                    eyeMode === 'vitus_spend' ||
+                    eyeMode === 'aya_exchange' ||
+                    eyeMode === 'kuva_spend' ||
+                    eyeMode === 'glitch'
+                      ? 0.92
+                      : eyeMode === 'attentive'
+                        ? 0.52
+                        : eyeMode === 'plat_spend'
+                          ? 0.14
+                          : 0.22
+                  }
+                />
+                <ellipse
+                  cx="268"
+                  cy="170"
+                  rx="92"
+                  ry="22"
+                  fill={`url(#${uid}-cavitySpill)`}
+                  opacity={eyeMode === 'docked' ? 0.25 : 0.72}
+                />
+
+                {/* Soft overall chest core atmospheric glow centered at (285, 248) */}
+                <ellipse
+                  cx="285"
+                  cy="248"
+                  rx="48"
+                  ry="32"
+                  fill={`url(#${uid}-chestLedBloom)`}
+                  opacity={eyeMode === 'docked' ? 0.28 : 0.56}
+                />
+
+                {/* Exact pixel-measured glowing chest LED blooms:
+                    Left (258, 248), Top-Center (284, 238), Bottom-Center (282, 255), Right (312, 240) */}
+                <ellipse
+                  className="ordisSentinelIndicator is-a"
+                  cx="258"
+                  cy="248"
+                  rx="11"
+                  ry="8"
+                  fill={`url(#${uid}-chestLedBloom)`}
+                />
+                <ellipse
+                  className="ordisSentinelIndicator is-b"
+                  cx="284"
+                  cy="238"
+                  rx="14"
+                  ry="7.5"
+                  fill={`url(#${uid}-chestLedBloom)`}
+                />
+                <ellipse
+                  className="ordisSentinelIndicator is-b"
+                  cx="282"
+                  cy="255"
+                  rx="19"
+                  ry="8.5"
+                  fill={`url(#${uid}-chestLedBloom)`}
+                />
+                <ellipse
+                  className="ordisSentinelIndicator is-c"
+                  cx="312"
+                  cy="240"
+                  rx="11.5"
+                  ry="8.5"
+                  fill={`url(#${uid}-chestLedBloom)`}
+                />
+              </g>
+            </g>
           </g>
         </g>
 
-        {/* L3 — lower hull + fins (furthest solid plane) */}
-        <g className="ordisSentinelHullParallax" style={hullParallaxStyle}>
-          <g className="ordisSentinelHull">
-            {reduced ? (
-              <>
-                <g
-                  className="ordisSentinelWingL"
-                  style={{ transform: `translateY(${finPose.y}px) rotate(${finPose.left}deg)` }}
-                >
-                  <SentinelFin side="left" uid={uid} tipColor={palette.accent} />
-                </g>
-                <g
-                  className="ordisSentinelWingR"
-                  style={{ transform: `translateY(${finPose.y}px) rotate(${finPose.right}deg)` }}
-                >
-                  <SentinelFin side="right" uid={uid} tipColor={palette.accent} />
-                </g>
-              </>
-            ) : (
-              <>
-                {/* motion forces `transform-box: fill-box` on SVG nodes. A transparent full
-                    view-box spacer pins that box to 0..100, so the hinge origin below is the
-                    exact hull-root joint (32.5,62 / 67.5,62), matching the CSS pivots. */}
-                <m.g
-                  className="ordisSentinelWingL"
-                  style={{ originX: 0.325, originY: 0.62 }}
-                  animate={finAnimLeft}
-                  transition={finTransition}
-                >
-                  <rect width="100" height="100" fill="none" />
-                  <SentinelFin side="left" uid={uid} tipColor={palette.accent} />
-                </m.g>
-                <m.g
-                  className="ordisSentinelWingR"
-                  style={{ originX: 0.675, originY: 0.62 }}
-                  animate={finAnimRight}
-                  transition={finTransition}
-                >
-                  <rect width="100" height="100" fill="none" />
-                  <SentinelFin side="right" uid={uid} tipColor={palette.accent} />
-                </m.g>
-              </>
-            )}
-
-            {/* Hull body */}
-            <path
-              d="M31.2 57.6 C38 56.2 62 56.2 68.8 57.6 C70 64.4 66.2 72.8 58.6 78.2 C55 80.6 45 80.6 41.4 78.2 C33.8 72.8 30 64.4 31.2 57.6 Z"
-              fill={`url(#${uid}-darkMetal)`}
-              stroke="#33435c"
-              strokeWidth="0.7"
-            />
-            {/* Ivory upper collar of the hull */}
-            <path
-              d="M31.2 57.6 C38 56.2 62 56.2 68.8 57.6 C69 61 68.2 64.4 66.8 67 C60 64.6 40 64.6 33.2 67 C31.8 64.4 31 61 31.2 57.6 Z"
-              fill={`url(#${uid}-hullShell)`}
-              stroke="#eef4fa"
-              strokeOpacity="0.5"
-              strokeWidth="0.6"
-            />
-            {/* Socket rim: hollow top opening that receives the core light */}
-            <ellipse cx="50" cy="57.4" rx="17.6" ry="1.6" fill="#0a111c" />
-            <ellipse cx="50" cy="57.1" rx="15" ry="0.8" fill={palette.accent} fillOpacity={0.35 * coreIntensity} />
-            <path
-              d="M33.4 66.8 C40.2 64.4 59.8 64.4 66.6 66.8"
-              stroke={`url(#${uid}-gold)`}
-              strokeWidth="1"
-              strokeLinecap="round"
-            />
-            {/* Panel seams */}
-            <path
-              d="M40 68.6 L44 77.6 M60 68.6 L56 77.6"
-              stroke="#070c15"
-              strokeOpacity="0.75"
-              strokeWidth="0.7"
-              strokeLinecap="round"
-            />
-            {/* Status indicators */}
-            <circle className="ordisSentinelIndicator is-a" cx="46.4" cy="71.4" r="0.95" fill={palette.accent} />
-            <circle className="ordisSentinelIndicator is-b" cx="50" cy="72.2" r="1.15" fill={palette.accentHot} />
-            <circle className="ordisSentinelIndicator is-c" cx="53.6" cy="71.4" r="0.95" fill={palette.accent} />
-            {/* Keel emitter */}
-            <rect x="45.6" y="78.2" width="8.8" height="1.5" rx="0.75" fill={palette.accent} fillOpacity="0.9" />
-          </g>
-        </g>
-
-        {/* L4 — floating crown (nearest plane) */}
-        <g className="ordisSentinelCrownParallax" style={crownParallaxStyle}>
+        {/* Layer 3 — Articulated Floating Orokin Lid + Live Optical Eyes */}
+        <g className="ordisSentinelLidParallax" style={lidParallaxStyle}>
           {reduced ? (
-            <g className="ordisSentinelCrown" style={{ transform: `translateY(${crownPose.staticY}px)` }}>
-              {crownContent}
+            <g
+              className="ordisSentinelLid"
+              style={
+                lidPose.staticY !== 0
+                  ? { transform: `translate3d(0, ${lidPose.staticY}px, 0)` }
+                  : undefined
+              }
+            >
+              {lidLayerContent}
             </g>
           ) : (
             <m.g
-              className="ordisSentinelCrown"
-              animate={crownPose.animate}
-              transition={crownPose.transition}
+              className="ordisSentinelLid"
+              style={{ originX: 0.52, originY: 0.28 }}
+              animate={lidPose.animate}
+              transition={lidPose.transition}
             >
-              {crownContent}
+              {lidLayerContent}
             </m.g>
           )}
         </g>
@@ -1234,7 +1466,9 @@ function CephalonCubeSvg({
   look,
   blinking,
   reduced,
-  className,
+  facing,
+  behavior,
+  dragInertia,
 }: {
   uid: string;
   size: number;
@@ -1243,35 +1477,86 @@ function CephalonCubeSvg({
   look: OrdisAvatarLook;
   blinking: boolean;
   reduced: boolean;
-  className?: string;
+  facing: OrdisFacing;
+  behavior: OrdisBehavior;
+  dragInertia: OrdisDragInertia;
 }) {
-  const palette = resolveCubePalette(mood);
+  const effectiveMood: OrdisMood =
+    behavior === 'doze' && mood === 'idle' && !reactionKind
+      ? 'docked'
+      : behavior === 'scan_beam' && mood === 'idle'
+        ? 'thinking'
+        : behavior === 'spin_joy'
+          ? 'happy'
+          : mood;
+  const palette = resolveCubePalette(effectiveMood, reactionKind);
 
-  const activeLook = reduced || mood === 'docked' ? ZERO_LOOK : look;
-  const activeFlicker = blinking && !reduced && mood !== 'docked';
-  const isGlitch = mood === 'glitch';
-  const showRadioWaves = mood === 'thinking' || mood === 'ready' || mood === 'curious';
-  const showScanSweep = mood === 'thinking' && !reduced;
+  const activeLook = reduced || effectiveMood === 'docked' ? ZERO_LOOK : look;
+  const activeInertia = reduced ? ZERO_ORDIS_DRAG_INERTIA : dragInertia;
+  const mirrorSign = facing === 'left' ? -1 : 1;
+  const activeFlicker = blinking && !reduced && effectiveMood !== 'docked';
+  const isGlitch = effectiveMood === 'glitch' || reactionKind === 'kuva_spend';
+  const isDozing = (behavior === 'doze' || effectiveMood === 'docked') && !reactionKind;
+  const showActiveWaves =
+    effectiveMood === 'thinking' ||
+    effectiveMood === 'ready' ||
+    effectiveMood === 'curious' ||
+    behavior === 'chatter_bob' ||
+    behavior === 'scan_beam' ||
+    reactionKind !== null;
+  const showScanSweep =
+    (effectiveMood === 'thinking' ||
+      behavior === 'scan_beam' ||
+      reactionKind === 'endo_spend') &&
+    !reduced;
   const showGlitchBars = isGlitch && !reduced;
-  const showHappyGlint = mood === 'happy';
+  const showHappyGlint =
+    effectiveMood === 'happy' ||
+    behavior === 'spin_joy' ||
+    reactionKind === 'plat_gain' ||
+    reactionKind === 'endo_gain' ||
+    reactionKind === 'vitus_gain' ||
+    reactionKind === 'kuva_gain' ||
+    reactionKind === 'vitus_spend' ||
+    reactionKind === 'aya_exchange';
 
-  // Genuine 3D holographic parallax offsets inside the translucent isometric crystal cube
-  const tiltDeg = !reduced ? Number((activeLook.tiltDeg * 0.55).toFixed(2)) : 0;
-  const coreDx = !reduced ? Number((activeLook.dx * 0.72).toFixed(2)) : 0;
-  const coreDy = !reduced ? Number((activeLook.dy * 0.72).toFixed(2)) : 0;
-  const backDx = !reduced ? Number((-activeLook.dx * 0.45).toFixed(2)) : 0;
-  const backDy = !reduced ? Number((-activeLook.dy * 0.45).toFixed(2)) : 0;
-  const shardBaseX = isGlitch ? 4.4 : mood === 'curious' || mood === 'happy' ? 3.5 : 2.9;
-  const shardBaseY = isGlitch ? -4.1 : mood === 'curious' || mood === 'happy' ? -3.4 : -2.7;
-  const shardDx = Number((shardBaseX + (!reduced ? activeLook.dx * 0.34 : 0)).toFixed(2));
-  const shardDy = Number((shardBaseY + (!reduced ? activeLook.dy * 0.34 : 0)).toFixed(2));
+  // Exact pixel-measured center of DE's official NpcOrdis.png bright plasma core in 100×100 space:
+  // core = (50.4, 45.8), outer diamond apexes: Top (50.4, 9.2), Right (91.2, 50), Bottom (50.4, 91.6), Left (9, 50)
+  const coreX = 50.4;
+  const coreY = 45.8;
+  const diamondClipPath = 'M50.4 9.2 L91.2 50 L50.4 91.6 L9 50 Z';
+
+  // 3D cursor tilt/parallax + drag inertia + reaction attitude tilt
+  const reactionTiltDeg =
+    !reduced && reactionKind === 'vitus_spend'
+      ? -6
+      : !reduced && reactionKind === 'plat_spend'
+        ? 5.5
+        : !reduced && behavior === 'scan_beam'
+          ? 6
+          : 0;
+  const tiltDeg = !reduced
+    ? Number(
+        (
+          (activeLook.tiltDeg * 0.62 + activeInertia.bodyTiltDeg * 0.72) * mirrorSign +
+          reactionTiltDeg
+        ).toFixed(2),
+      )
+    : 0;
+  const spriteDx = !reduced
+    ? Number((activeLook.dx * 0.36 * mirrorSign + activeInertia.lidLagX * 0.1 * mirrorSign).toFixed(2))
+    : 0;
+  const spriteDy = !reduced
+    ? Number((activeLook.dy * 0.32 + activeInertia.lidLagY * 0.1).toFixed(2))
+    : 0;
+  const coreDx = !reduced ? Number((activeLook.dx * 0.58 * mirrorSign).toFixed(2)) : 0;
+  const coreDy = !reduced ? Number((activeLook.dy * 0.58).toFixed(2)) : 0;
 
   const tiltStyle: CSSProperties =
-    tiltDeg !== 0 ? { transform: `rotate(${tiltDeg}deg)` } : {};
-
-  const backWireStyle: CSSProperties =
-    backDx !== 0 || backDy !== 0
-      ? { transform: `translate3d(${backDx}px, ${backDy}px, 0)` }
+    tiltDeg !== 0 || spriteDx !== 0 || spriteDy !== 0
+      ? {
+          transform: `translate3d(${spriteDx}px, ${spriteDy}px, 0) rotate(${tiltDeg}deg)`,
+        }
       : {};
 
   const coreParallaxStyle: CSSProperties =
@@ -1279,21 +1564,32 @@ function CephalonCubeSvg({
       ? { transform: `translate3d(${coreDx}px, ${coreDy}px, 0)` }
       : {};
 
-  const shardOffsetStyle: CSSProperties = {
-    transform: `translate3d(${shardDx}px, ${shardDy}px, 0)`,
-  };
-
   const classes = [
     'ordisAvatarSvg',
     'is-cephalon',
-    `is-${mood}`,
+    `is-${effectiveMood}`,
+    palette.isDanger ? 'is-glitch' : '',
+    behavior !== 'none' ? `is-behavior-${behavior}` : '',
     reactionKind ? `is-reacting is-react-${reactionKind}` : '',
     activeFlicker ? 'is-flickering' : '',
     reduced ? 'is-reduced' : 'is-expressive',
-    className ?? '',
   ]
     .filter(Boolean)
     .join(' ');
+
+  // Live optical core bloom strength — subtle enhancement over DE's blazing white-cyan core in idle,
+  // dramatic color-shifted surge during reactions / glitch / speech!
+  const coreOverlayOpacity = isDozing
+    ? 0.2
+    : palette.isDanger
+      ? 0.92
+      : palette.isAmberDim
+        ? 0.76
+        : palette.isForge || palette.isArbiter || palette.isVoid
+          ? 0.86
+          : showActiveWaves
+            ? 0.62
+            : 0.38;
 
   return (
     <svg
@@ -1306,473 +1602,308 @@ function CephalonCubeSvg({
       focusable="false"
     >
       <defs>
-        {/* Soft weightless holographic cyan halo behind the floating cube */}
-        <radialGradient id={`${uid}-halo`} cx="51%" cy="49%" r="50%">
+        {/* Soft weightless holographic aura behind DE's official standing diamond */}
+        <radialGradient id={`${uid}-halo`} cx="50%" cy="48%" r="50%">
           <stop offset="0%" stopColor={palette.halo} stopOpacity={palette.haloOpacity} />
-          <stop offset="52%" stopColor={palette.halo} stopOpacity={palette.haloOpacity * 0.36} />
+          <stop offset="56%" stopColor={palette.halo} stopOpacity={palette.haloOpacity * 0.34} />
           <stop offset="100%" stopColor={palette.halo} stopOpacity="0" />
         </radialGradient>
 
-        {/* Translucent Ice-Cyan Top Face */}
-        <linearGradient id={`${uid}-faceTop`} x1="24%" y1="16%" x2="76%" y2="82%">
-          <stop offset="0%" stopColor={palette.topStart} stopOpacity="0.84" />
-          <stop offset="52%" stopColor={palette.topMid} stopOpacity="0.78" />
-          <stop offset="100%" stopColor={palette.topEnd} stopOpacity="0.76" />
-        </linearGradient>
-
-        {/* Deep Sapphire-Cyan Left Face */}
-        <linearGradient id={`${uid}-faceLeft`} x1="18%" y1="12%" x2="86%" y2="92%">
-          <stop offset="0%" stopColor={palette.leftStart} stopOpacity="0.88" />
-          <stop offset="100%" stopColor={palette.leftEnd} stopOpacity="0.86" />
-        </linearGradient>
-
-        {/* Electric Cyan-Blue Right Face */}
-        <linearGradient id={`${uid}-faceRight`} x1="16%" y1="12%" x2="90%" y2="88%">
-          <stop offset="0%" stopColor={palette.rightStart} stopOpacity="0.84" />
-          <stop offset="100%" stopColor={palette.rightEnd} stopOpacity="0.82" />
-        </linearGradient>
-
-        {/* Inner Bevel Glow along the Shattered Fracture Cut */}
-        <linearGradient id={`${uid}-fractureWall`} x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor={palette.coreInner} stopOpacity="0.92" />
-          <stop offset="55%" stopColor={palette.crackGlow} stopOpacity="0.68" />
-          <stop offset="100%" stopColor={palette.coreOuter} stopOpacity="0.4" />
-        </linearGradient>
-
-        {/* Radiant Inner Cephalon Core Bloom */}
-        <radialGradient id={`${uid}-coreBloom`} cx="52%" cy="46%" r="52%">
-          <stop offset="0%" stopColor={palette.coreInner} stopOpacity="0.98" />
-          <stop offset="34%" stopColor={palette.coreMid} stopOpacity="0.78" />
-          <stop offset="70%" stopColor={palette.coreOuter} stopOpacity="0.28" />
+        {/* Live pulsing center optical core bloom aligned to (50.4, 45.8) */}
+        <radialGradient id={`${uid}-coreBloom`} cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor={palette.coreInner} stopOpacity="0.96" />
+          <stop offset="32%" stopColor={palette.coreMid} stopOpacity="0.72" />
+          <stop offset="68%" stopColor={palette.coreOuter} stopOpacity="0.28" />
           <stop offset="100%" stopColor={palette.coreOuter} stopOpacity="0" />
         </radialGradient>
 
-        {/* Crisp Inner Crystal Diamond Core */}
-        <linearGradient id={`${uid}-coreCrystal`} x1="30%" y1="0%" x2="70%" y2="100%">
-          <stop offset="0%" stopColor={palette.coreInner} stopOpacity="0.96" />
-          <stop offset="55%" stopColor={palette.coreMid} stopOpacity="0.82" />
-          <stop offset="100%" stopColor={palette.coreOuter} stopOpacity="0.62" />
-        </linearGradient>
+        {/* Subtle horizontal plasma wing energy shimmer */}
+        <radialGradient id={`${uid}-plasmaShimmer`} cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stopColor={palette.plasmaTint} stopOpacity="0.34" />
+          <stop offset="60%" stopColor={palette.plasmaTint} stopOpacity="0.14" />
+          <stop offset="100%" stopColor={palette.plasmaTint} stopOpacity="0" />
+        </radialGradient>
 
-        {/* Vertical Light Scan Sweep (thinking mode) */}
+        {/* Vertical Light Scan Sweep (thinking / scan_beam / endo_spend) */}
         <linearGradient id={`${uid}-scanSweep`} x1="0%" y1="0%" x2="0%" y2="100%">
           <stop offset="0%" stopColor="#ffffff" stopOpacity="0" />
-          <stop offset="48%" stopColor="#d8faff" stopOpacity="0.52" />
-          <stop offset="56%" stopColor="#ffffff" stopOpacity="0.72" />
-          <stop offset="100%" stopColor="#56d4ff" stopOpacity="0" />
+          <stop offset="46%" stopColor={palette.waveInner} stopOpacity="0.48" />
+          <stop offset="56%" stopColor="#ffffff" stopOpacity="0.78" />
+          <stop offset="100%" stopColor={palette.coreOuter} stopOpacity="0" />
         </linearGradient>
 
-        {/* Ultra-fine Holographic Transmission Scanlines */}
-        <pattern
-          id={`${uid}-scanlines`}
-          width="6"
-          height="3.2"
-          patternUnits="userSpaceOnUse"
-        >
-          <rect x="0" y="0" width="6" height="1" fill="#e6fcff" fillOpacity="0.16" />
-        </pattern>
-
-        {/* Clip to Main Cube Body */}
-        <clipPath id={`${uid}-mainClip`}>
-          <path d="M23 34.5 L44.6 22.1 L50.8 28.8 L56.2 29.8 L59.2 37.2 L63 42.6 L66.8 45.8 L71.6 46.8 L77 52.8 L77 65.5 L50 81 L23 65.5 Z" />
-        </clipPath>
-
-        {/* Clip to Detached Upper-Right Fractured Chunk */}
-        <clipPath id={`${uid}-shardClip`}>
-          <path d="M44.6 22.1 L50 19 L77 34.5 L77 52.8 L71.6 46.8 L66.8 45.8 L63 42.6 L59.2 37.2 L56.2 29.8 L50.8 28.8 Z" />
+        <clipPath id={`${uid}-diamondClip`}>
+          <path d={diamondClipPath} />
         </clipPath>
       </defs>
 
-      {/* Layer 1: Weightless Ambient Hologram Glow */}
+      {/* Layer 1: Mood & Reaction-Adaptive Ambient Hologram Halo */}
       <g className="ordisCubeHalo" opacity={palette.cubeOpacity}>
-        <circle cx="51" cy="49" r="44" fill={`url(#${uid}-halo)`} />
+        <circle cx={coreX} cy="49" r="46" fill={`url(#${uid}-halo)`} />
       </g>
 
-      {/* Layer 2: Subtle Warframe Cephalon Radio-Wave Transmission Arcs */}
-      {showRadioWaves && (
-        <g className="ordisRadioWaves" aria-hidden="true">
-          <path
-            className="ordisRadioWaveInner"
-            d="M15.5 36.5 A38 38 0 0 0 15.5 63.5 M84.5 36.5 A38 38 0 0 1 84.5 63.5"
-            stroke={palette.waveInner}
-            strokeWidth="1.25"
-            strokeOpacity={mood === 'thinking' ? '0.68' : '0.46'}
+      {/* Layer 2: Concentric Warframe Cephalon Speaking / Data Wave Rings (Tier 2 animated) */}
+      {!reduced && (
+        <g
+          className={'ordisRadioWaves' + (showActiveWaves ? ' is-active' : '')}
+          opacity={isDozing ? 0.16 : showActiveWaves ? 0.92 : 0.38}
+          aria-hidden="true"
+        >
+          <circle
+            className="ordisDiamondDataArc"
+            cx={coreX}
+            cy="50"
+            r="44.5"
+            stroke={palette.waveOuter}
+            strokeWidth="0.95"
+            strokeOpacity={showActiveWaves ? '0.68' : '0.28'}
+            strokeDasharray={palette.isDanger ? '10 6 4 6' : '16 9 6 9'}
             strokeLinecap="round"
           />
-          {(mood === 'thinking' || mood === 'ready') && (
+          <path
+            className="ordisRadioWaveInner"
+            d="M50.4 4.2 L94.8 50 L50.4 95.8 L6 50 Z"
+            stroke={palette.waveInner}
+            strokeWidth={palette.isDanger || palette.isForge ? '1.35' : '1.05'}
+            strokeOpacity={showActiveWaves ? '0.68' : '0.22'}
+            strokeLinejoin="round"
+          />
+          {showActiveWaves && (
             <path
               className="ordisRadioWaveOuter"
-              d="M9.5 31 A44.5 44.5 0 0 0 9.5 69 M90.5 31 A44.5 44.5 0 0 1 90.5 69"
+              d="M12.5 33 A43 43 0 0 0 12.5 67 M88.3 33 A43 43 0 0 1 88.3 67"
               stroke={palette.waveOuter}
-              strokeWidth="1.05"
-              strokeOpacity={mood === 'ready' ? '0.54' : '0.48'}
+              strokeWidth="1.25"
+              strokeOpacity="0.7"
               strokeLinecap="round"
-              strokeDasharray={mood === 'ready' ? '14 6 6 6' : undefined}
             />
           )}
         </g>
       )}
 
-      {/* Layer 3: Tilted 3D Isometric Translucent Cephalon Cube Assembly */}
+      {/* Layer 3: Official Warframe DE Classic Blue Diamond Ordis (`NpcOrdis.png`) + Live VFX */}
       <g className="ordisCubeTiltGroup" style={tiltStyle} opacity={palette.cubeOpacity}>
-        {/* 3a. Internal Back-Face 3D Refraction Wireframe */}
-        <g className="ordisCubeBackWire" style={backWireStyle}>
-          <path
-            d="M50 24 L50 48.2 M23 65.5 L50 48.2 L77 65.5"
-            stroke={palette.wire}
-            strokeOpacity="0.42"
-            strokeWidth="0.95"
-            strokeLinecap="round"
-          />
-          <path
-            d="M36.5 26.8 L36.5 57.5 L63.5 73.2 M36.5 57.5 L23 65.5"
-            stroke={palette.wire}
-            strokeOpacity="0.22"
-            strokeWidth="0.8"
-          />
-        </g>
+        {/* Authentic DE Public Export standing crystalline blue diamond, beveled silver edges,
+            hairline cracks, blazing white-cyan core & swirling horizontal plasma wings */}
+        <image
+          href={classicDiamondUrl}
+          x="0"
+          y="0"
+          width="100"
+          height="100"
+          preserveAspectRatio="xMidYMid meet"
+        />
 
-        {/* 3b. Radiant Inner Core & Fissure Light Shining Out Through the Fracture */}
-        <g className="ordisCubeCoreParallax" style={coreParallaxStyle}>
-          <g className="ordisCubeCorePulse">
+        {/* Reduced-motion mode stops here: crystal-clear static official DE sprite, zero VFX loops */}
+        {!reduced && (
+          <>
+            {/* Subtle living plasma ring shimmer aligned with DE's horizontal energy wings */}
             <ellipse
-              cx="53"
-              cy="46.5"
-              rx="22"
-              ry="20"
-              fill={`url(#${uid}-coreBloom)`}
+              className="ordisCubePlasmaShimmer"
+              cx={coreX}
+              cy={coreY + 1.5}
+              rx="41"
+              ry="14.5"
+              fill={`url(#${uid}-plasmaShimmer)`}
             />
-            <path
-              d="M46 22.8 L52 29.4 L57.6 30.4 L60.6 37.6 L64.4 42.6 L68.2 45.6 L73 46.8 L78.2 52.4"
-              stroke={palette.crackGlow}
-              strokeWidth="3.8"
-              strokeOpacity="0.46"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M46 22.8 L52 29.4 L57.6 30.4 L60.6 37.6 L64.4 42.6 L68.2 45.6 L73 46.8 L78.2 52.4"
-              stroke={palette.coreInner}
-              strokeWidth="1.5"
-              strokeOpacity="0.9"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M50 37.5 L59.5 46.2 L50 60.5 L40.5 46.2 Z"
-              fill={`url(#${uid}-coreCrystal)`}
-              stroke={palette.coreInner}
-              strokeOpacity="0.62"
-              strokeWidth="0.85"
-              strokeLinejoin="round"
-            />
-            <path
-              d="M50 37.5 L59.5 46.2 L50 49.5 L40.5 46.2 Z"
-              fill={palette.coreInner}
-              fillOpacity="0.58"
-            />
-            <circle cx="50" cy="48.5" r="3.4" fill={palette.coreInner} fillOpacity="0.95" />
-            {showHappyGlint && (
-              <path
-                className="ordisHappyStarburst"
-                d="M50 39.5 L51.8 46.7 L59 48.5 L51.8 50.3 L50 57.5 L48.2 50.3 L41 48.5 L48.2 46.7 Z"
-                fill="#fffbeb"
-                fillOpacity="0.92"
-              />
-            )}
-          </g>
-        </g>
 
-        {/* 3c. Main Fractured Isometric Cube Body */}
-        <g className="ordisCubeMainBody">
-          <path
-            d="M23 34.5 L44.6 22.1 L50.8 28.8 L56.2 29.8 L59.2 37.2 L63 42.6 L50 50 Z"
-            fill={`url(#${uid}-faceTop)`}
-          />
-          <path
-            d="M23 34.5 L50 50 L50 81 L23 65.5 Z"
-            fill={`url(#${uid}-faceLeft)`}
-          />
-          <path
-            d="M50 50 L63 42.6 L66.8 45.8 L71.6 46.8 L77 52.8 L77 65.5 L50 81 Z"
-            fill={`url(#${uid}-faceRight)`}
-          />
-          <path
-            d="M23 34.5 L44.6 22.1 L50.8 28.8 L35 41.4 Z"
-            fill="#ffffff"
-            fillOpacity="0.16"
-          />
-          <path
-            d="M50 50 L63 42.6 L66.8 45.8 L50 61 Z"
-            fill="#9cf3ff"
-            fillOpacity="0.12"
-          />
-          <rect
-            x="20"
-            y="18"
-            width="60"
-            height="66"
-            fill={`url(#${uid}-scanlines)`}
-            clipPath={`url(#${uid}-mainClip)`}
-          />
-          {showScanSweep && (
-            <g clipPath={`url(#${uid}-mainClip)`}>
-              <rect
-                className="ordisScanSweepBand"
-                x="20"
-                y="16"
-                width="60"
-                height="24"
-                fill={`url(#${uid}-scanSweep)`}
-              />
-            </g>
-          )}
-          <path
-            d="M44.6 22.1 L23 34.5 L23 65.5 L50 81 L77 65.5 L77 52.8"
-            stroke={palette.edge}
-            strokeOpacity="0.88"
-            strokeWidth="1.25"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          />
-          <path
-            d="M23 34.5 L50 50 L63 42.6 M50 50 L50 81"
-            stroke={palette.edge}
-            strokeOpacity="0.72"
-            strokeWidth="1.1"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          />
-          <path
-            d="M44.6 22.1 L50.8 28.8 L56.2 29.8 L59.2 37.2 L63 42.6 L66.8 45.8 L71.6 46.8 L77 52.8"
-            stroke={palette.coreInner}
-            strokeOpacity="0.94"
-            strokeWidth="1.2"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          />
-          <path
-            d="M23 55.2 L29.4 52.6 L32.2 56.2 L36.6 54.4"
-            stroke={palette.wire}
-            strokeOpacity="0.62"
-            strokeWidth="0.9"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </g>
-
-        {/* 3d. Detached Upper-Right Shattered Crystal Piece */}
-        <g className="ordisCubeShardParallax" style={shardOffsetStyle}>
-          {reduced ? (
-            <g className="ordisCubeShard">
-              <path
-                d="M44.6 22.1 L50.8 28.8 L56.2 29.8 L59.2 37.2 L63 42.6 L66.8 45.8 L71.6 46.8 L77 52.8 L75.2 54.4 L70.2 48.6 L65.2 47.4 L61.2 44.2 L57.4 38.8 L54.6 31.6 L49.2 30.6 L43.2 23.8 Z"
-                fill={`url(#${uid}-fractureWall)`}
-              />
-              <path
-                d="M44.6 22.1 L50 19 L77 34.5 L63 42.6 L59.2 37.2 L56.2 29.8 L50.8 28.8 Z"
-                fill={`url(#${uid}-faceTop)`}
-              />
-              <path
-                d="M63 42.6 L77 34.5 L77 52.8 L71.6 46.8 L66.8 45.8 Z"
-                fill={`url(#${uid}-faceRight)`}
-              />
-              <path
-                d="M50 19 L77 34.5 L66.5 34.5 L49.2 24.4 Z"
-                fill="#ffffff"
-                fillOpacity="0.24"
-              />
-              <rect
-                x="43"
-                y="18"
-                width="36"
-                height="37"
-                fill={`url(#${uid}-scanlines)`}
-                clipPath={`url(#${uid}-shardClip)`}
-              />
-              <path
-                d="M44.6 22.1 L50 19 L77 34.5 L77 52.8"
-                stroke={palette.edge}
-                strokeOpacity="0.95"
-                strokeWidth="1.25"
-                strokeLinejoin="round"
-                strokeLinecap="round"
-              />
-              <path
-                d="M63 42.6 L77 34.5"
-                stroke={palette.edge}
-                strokeOpacity="0.82"
-                strokeWidth="1.1"
-                strokeLinecap="round"
-              />
-              <path
-                d="M44.6 22.1 L50.8 28.8 L56.2 29.8 L59.2 37.2 L63 42.6 L66.8 45.8 L71.6 46.8 L77 52.8"
-                stroke={palette.coreInner}
-                strokeOpacity="0.92"
-                strokeWidth="1.15"
-                strokeLinejoin="round"
-                strokeLinecap="round"
-              />
-            </g>
-          ) : (
-            <m.g
-              className="ordisCubeShard"
-              animate={
-                isGlitch
-                  ? {
-                      x: [0, 3.2, -1.6, 2.8, 0],
-                      y: [0, -2.8, 1.2, -2.2, 0],
-                    }
-                  : mood === 'happy'
-                    ? {
-                        x: [0, 1.4, 0],
-                        y: [0, -2.6, 0],
-                      }
-                    : mood === 'docked'
-                      ? { x: 0, y: 0 }
-                      : {
-                          x: [0, 1.15, 0],
-                          y: [0, -1.35, 0],
-                        }
-              }
-              transition={
-                isGlitch
-                  ? { duration: 0.22, repeat: Infinity, ease: 'linear' }
-                  : mood === 'happy'
-                    ? { duration: 0.65, repeat: Infinity, ease: 'easeInOut' }
-                    : mood === 'docked'
-                      ? { duration: 0.2 }
-                      : { duration: 3.4, repeat: Infinity, ease: 'easeInOut' }
-              }
-            >
-              <path
-                d="M44.6 22.1 L50.8 28.8 L56.2 29.8 L59.2 37.2 L63 42.6 L66.8 45.8 L71.6 46.8 L77 52.8 L75.2 54.4 L70.2 48.6 L65.2 47.4 L61.2 44.2 L57.4 38.8 L54.6 31.6 L49.2 30.6 L43.2 23.8 Z"
-                fill={`url(#${uid}-fractureWall)`}
-              />
-              <path
-                d="M44.6 22.1 L50 19 L77 34.5 L63 42.6 L59.2 37.2 L56.2 29.8 L50.8 28.8 Z"
-                fill={`url(#${uid}-faceTop)`}
-              />
-              <path
-                d="M63 42.6 L77 34.5 L77 52.8 L71.6 46.8 L66.8 45.8 Z"
-                fill={`url(#${uid}-faceRight)`}
-              />
-              <path
-                d="M50 19 L77 34.5 L66.5 34.5 L49.2 24.4 Z"
-                fill="#ffffff"
-                fillOpacity="0.24"
-              />
-              <rect
-                x="43"
-                y="18"
-                width="36"
-                height="37"
-                fill={`url(#${uid}-scanlines)`}
-                clipPath={`url(#${uid}-shardClip)`}
-              />
-              {showScanSweep && (
-                <g clipPath={`url(#${uid}-shardClip)`}>
-                  <rect
-                    className="ordisScanSweepBand"
-                    x="42"
-                    y="16"
-                    width="38"
-                    height="22"
-                    fill={`url(#${uid}-scanSweep)`}
+            {/* Live pulsing center optical core bloom (color-adaptive per mood & economy reaction) */}
+            <g className="ordisCubeCoreParallax" style={coreParallaxStyle}>
+              <g className="ordisCubeCorePulse" opacity={coreOverlayOpacity}>
+                <ellipse
+                  cx={coreX}
+                  cy={coreY}
+                  rx={palette.isDanger || palette.isForge ? 24 : 18.5}
+                  ry={palette.isDanger || palette.isForge ? 24 : 18.5}
+                  fill={`url(#${uid}-coreBloom)`}
+                />
+                {palette.isForge && (
+                  <path
+                    d={`M${coreX} ${coreY - 14} L${coreX + 14} ${coreY} L${coreX} ${coreY + 14} L${coreX - 14} ${coreY} Z`}
+                    stroke="#00e5ff"
+                    strokeWidth="1.4"
+                    strokeOpacity="0.92"
+                    strokeLinejoin="round"
                   />
-                </g>
-              )}
-              <path
-                d="M44.6 22.1 L50 19 L77 34.5 L77 52.8"
-                stroke={palette.edge}
-                strokeOpacity="0.95"
-                strokeWidth="1.25"
-                strokeLinejoin="round"
-                strokeLinecap="round"
-              />
-              <path
-                d="M63 42.6 L77 34.5"
-                stroke={palette.edge}
-                strokeOpacity="0.82"
-                strokeWidth="1.1"
-                strokeLinecap="round"
-              />
-              <path
-                d="M44.6 22.1 L50.8 28.8 L56.2 29.8 L59.2 37.2 L63 42.6 L66.8 45.8 L71.6 46.8 L77 52.8"
-                stroke={palette.coreInner}
-                strokeOpacity="0.92"
-                strokeWidth="1.15"
-                strokeLinejoin="round"
-                strokeLinecap="round"
-              />
-            </m.g>
-          )}
-        </g>
+                )}
+                {palette.isArbiter && (
+                  <path
+                    d={`M${coreX} ${coreY - 16} L${coreX + 15} ${coreY} L${coreX} ${coreY + 16} L${coreX - 15} ${coreY} Z`}
+                    stroke="#fef3c7"
+                    strokeWidth="1.35"
+                    strokeOpacity="0.9"
+                    strokeLinejoin="round"
+                  />
+                )}
+                {showHappyGlint && (
+                  <path
+                    className="ordisHappyStarburst"
+                    d={`M${coreX} ${coreY - 12.5} L${coreX + 2.2} ${coreY - 2.2} L${coreX + 12.5} ${coreY} L${coreX + 2.2} ${coreY + 2.2} L${coreX} ${coreY + 12.5} L${coreX - 2.2} ${coreY + 2.2} L${coreX - 12.5} ${coreY} L${coreX - 2.2} ${coreY - 2.2} Z`}
+                    fill="#fffbeb"
+                    fillOpacity="0.92"
+                  />
+                )}
+              </g>
+            </g>
 
-        {/* 3e. Floating Crystalline Micro-Shards */}
-        <g className="ordisCubeMicroShards">
-          <path
-            className="ordisMicroShardA"
-            d="M57.6 24.4 L61.2 23.1 L59.8 26.8 Z"
-            fill={palette.coreInner}
-            fillOpacity="0.88"
-            stroke={palette.crackGlow}
-            strokeWidth="0.6"
-          />
-          <path
-            className="ordisMicroShardB"
-            d="M66.8 39.2 L70.1 38.4 L68.6 41.8 Z"
-            fill={palette.topStart}
-            fillOpacity="0.9"
-            stroke={palette.coreInner}
-            strokeWidth="0.55"
-          />
-          <path
-            className="ordisMicroShardC"
-            d="M83.2 29.2 L86.4 27.6 L85.2 31.3 Z"
-            fill={palette.coreMid}
-            fillOpacity="0.84"
-            stroke={palette.edge}
-            strokeWidth="0.55"
-          />
-        </g>
+            {/* Clipped Vertical Holographic Scan Sweep on thinking / scan_beam / endo_spend */}
+            {showScanSweep && (
+              <g clipPath={`url(#${uid}-diamondClip)`}>
+                <rect
+                  className="ordisScanSweepBand"
+                  x="8"
+                  y="6"
+                  width="85"
+                  height="22"
+                  fill={`url(#${uid}-scanSweep)`}
+                />
+              </g>
+            )}
 
-        {/* 3f. Volatile Ordan Karris RGB Static Tear Bars */}
-        {showGlitchBars && (
-          <g className="ordisGlitchTearLayer" aria-hidden="true">
-            <rect
-              className="ordisGlitchBarCyan"
-              x="16"
-              y="34"
-              width="66"
-              height="2.4"
-              rx="1"
-              fill="#22d3ee"
-              fillOpacity="0.82"
-            />
-            <rect
-              className="ordisGlitchBarCrimson"
-              x="20"
-              y="47"
-              width="64"
-              height="3"
-              rx="1"
-              fill="#ff3355"
-              fillOpacity="0.88"
-            />
-            <rect
-              className="ordisGlitchBarWhite"
-              x="26"
-              y="60"
-              width="50"
-              height="1.8"
-              rx="0.9"
-              fill="#fff1f4"
-              fillOpacity="0.84"
-            />
-          </g>
+            {/* Dramatic Crimson Fracture Crack Flare tracing DE's crystalline cracks
+                on Glitch / Kuva Spend (and Electric-Cyan surge on Endo Spend) */}
+            {(palette.isDanger || palette.isForge) && (
+              <g className="ordisCubeCrackFlare" clipPath={`url(#${uid}-diamondClip)`}>
+                {/* Primary upper-left to bottom-center hairline fracture */}
+                <path
+                  d="M41.5 19.5 L49.5 34 L53.5 46 L46.5 64 L50.4 89"
+                  stroke={palette.crackGlow}
+                  strokeWidth="3.2"
+                  strokeOpacity="0.72"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M41.5 19.5 L49.5 34 L53.5 46 L46.5 64 L50.4 89"
+                  stroke={palette.coreInner}
+                  strokeWidth="1.2"
+                  strokeOpacity="0.95"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                {/* Lower-right crystalline shatter web */}
+                <path
+                  d="M50.4 45.8 L63.5 52.5 L72 67.5 M46.5 64 L61 70.5 L77.5 63.5 M27 65 L40.5 61 L48 73"
+                  stroke={palette.crackGlow}
+                  strokeWidth="2.4"
+                  strokeOpacity="0.68"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M50.4 45.8 L63.5 52.5 L72 67.5 M46.5 64 L61 70.5 L77.5 63.5"
+                  stroke={palette.coreInner}
+                  strokeWidth="0.95"
+                  strokeOpacity="0.92"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </g>
+            )}
+
+            {/* Volatile Ordan Karris / Kuva Overload RGB Horizontal Scan-Tear Slices */}
+            {showGlitchBars && (
+              <g className="ordisGlitchTearLayer" aria-hidden="true">
+                <rect
+                  className="ordisGlitchBarCyan"
+                  x="11"
+                  y="31"
+                  width="78"
+                  height="2.5"
+                  rx="1"
+                  fill="#22d3ee"
+                  fillOpacity="0.84"
+                />
+                <rect
+                  className="ordisGlitchBarCrimson"
+                  x="13"
+                  y="47"
+                  width="74"
+                  height="3.4"
+                  rx="1"
+                  fill="#ff2442"
+                  fillOpacity="0.92"
+                />
+                <rect
+                  className="ordisGlitchBarWhite"
+                  x="21"
+                  y="63"
+                  width="58"
+                  height="2"
+                  rx="0.9"
+                  fill="#fff1f4"
+                  fillOpacity="0.86"
+                />
+              </g>
+            )}
+          </>
         )}
       </g>
+    </svg>
+  );
+}
+
+function OrdisScanBeamOverlay({
+  uid,
+  facing,
+}: {
+  uid: string;
+  facing: OrdisFacing;
+}) {
+  return (
+    <svg
+      className={'ordisScanBeamCone ' + (facing === 'left' ? 'is-facing-left' : 'is-facing-right')}
+      viewBox="0 0 120 76"
+      width="96"
+      height="60"
+      fill="none"
+      aria-hidden="true"
+      focusable="false"
+    >
+      <defs>
+        <linearGradient id={`${uid}-beamFill`} x1="50%" y1="0%" x2="50%" y2="100%">
+          <stop offset="0%" stopColor="#8ef4ff" stopOpacity="0.52" />
+          <stop offset="55%" stopColor="#38d9ff" stopOpacity="0.22" />
+          <stop offset="100%" stopColor="#38d9ff" stopOpacity="0" />
+        </linearGradient>
+        <linearGradient id={`${uid}-beamEdge`} x1="50%" y1="0%" x2="50%" y2="100%">
+          <stop offset="0%" stopColor="#c8fbff" stopOpacity="0.72" />
+          <stop offset="100%" stopColor="#38d9ff" stopOpacity="0" />
+        </linearGradient>
+        <clipPath id={`${uid}-beamClip`}>
+          <path d="M48 4 L72 4 L112 68 Q60 76 8 68 Z" />
+        </clipPath>
+      </defs>
+      {/* Translucent cyan Cephalon holographic scan cone */}
+      <path d="M48 4 L72 4 L112 68 Q60 76 8 68 Z" fill={`url(#${uid}-beamFill)`} />
+      <path
+        d="M48 4 L8 68 M72 4 L112 68"
+        stroke={`url(#${uid}-beamEdge)`}
+        strokeWidth="1.2"
+        strokeLinecap="round"
+      />
+      <g clipPath={`url(#${uid}-beamClip)`}>
+        <rect
+          className="ordisScanBeamSweep"
+          x="6"
+          y="6"
+          width="108"
+          height="10"
+          fill="#aef7ff"
+          fillOpacity="0.34"
+        />
+      </g>
+      <ellipse
+        className="ordisScanBeamRing"
+        cx="60"
+        cy="66"
+        rx="44"
+        ry="6.5"
+        stroke="#7bf2ff"
+        strokeOpacity="0.48"
+        strokeWidth="1.2"
+        strokeDasharray="10 6"
+      />
     </svg>
   );
 }
@@ -1785,13 +1916,19 @@ export default function OrdisAvatar({
   look = ZERO_LOOK,
   blinking = false,
   reduced = false,
+  facing = 'right',
+  behavior = 'none',
+  dragInertia = ZERO_ORDIS_DRAG_INERTIA,
+  spinNonce = 0,
   className,
 }: OrdisAvatarProps) {
   const rawId = useId();
   const uid = rawId.replace(/[^A-Za-z0-9_-]/g, '');
+  const effectiveBehavior: OrdisBehavior = reduced ? 'none' : behavior;
+  const effectiveInertia = reduced ? ZERO_ORDIS_DRAG_INERTIA : dragInertia;
 
-  if (appearance === 'cephalon') {
-    return (
+  const avatarSvg =
+    appearance === 'cephalon' ? (
       <CephalonCubeSvg
         uid={uid}
         size={size}
@@ -1800,21 +1937,174 @@ export default function OrdisAvatar({
         look={look}
         blinking={blinking}
         reduced={reduced}
-        className={className}
+        facing={facing}
+        behavior={effectiveBehavior}
+        dragInertia={effectiveInertia}
+      />
+    ) : (
+      <SentinelDroneSvg
+        uid={uid}
+        size={size}
+        mood={mood}
+        reactionKind={reactionKind}
+        look={look}
+        blinking={blinking}
+        reduced={reduced}
+        facing={facing}
+        behavior={effectiveBehavior}
+        dragInertia={effectiveInertia}
       />
     );
-  }
+
+  const stageClass = [
+    'ordisAvatarStage',
+    `is-facing-${facing}`,
+    effectiveBehavior !== 'none' ? `is-behavior-${effectiveBehavior}` : '',
+    reduced ? 'is-reduced' : 'is-expressive',
+    className ?? '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  const targetRotateY = (facing === 'left' ? 180 : 0) + spinNonce * 360;
+
+  const isGainReaction =
+    reactionKind === 'plat_gain' ||
+    reactionKind === 'endo_gain' ||
+    reactionKind === 'vitus_gain' ||
+    reactionKind === 'kuva_gain';
+
+  const stageAnimate =
+    effectiveBehavior === 'spin_joy'
+      ? {
+          rotateY: targetRotateY,
+          x: 0,
+          y: [0, -7, 0],
+          scale: [1, 1.06, 1],
+        }
+      : effectiveBehavior === 'startle_wake'
+        ? {
+            rotateY: targetRotateY,
+            x: 0,
+            y: [0, -10, 1.5, 0],
+            scale: [1, 1.08, 0.96, 1],
+          }
+        : isGainReaction
+          ? {
+              rotateY: targetRotateY,
+              x: 0,
+              y: [0, -11, -2, -8, 0],
+              scale: [1, 1.09, 0.98, 1.05, 1],
+            }
+          : reactionKind === 'plat_spend'
+            ? {
+                rotateY: targetRotateY,
+                x: [0, -4.5, 4, -2.5, 0],
+                y: [0, 8, 5.5, 7, 3.5],
+                scale: [1, 0.92, 0.95, 0.93, 0.96],
+              }
+            : reactionKind === 'endo_spend'
+              ? {
+                  rotateY: targetRotateY,
+                  x: 0,
+                  y: [0, -4, -7, -4, -2],
+                  scale: [1, 1.04, 1.08, 1.03, 1.02],
+                }
+              : reactionKind === 'kuva_spend'
+                ? {
+                    rotateY: targetRotateY,
+                    x: [0, -5, 5, -4, 4, -2.5, 0],
+                    y: [0, -2.5, 2.5, -2, 2, -1, 0],
+                    scale: [1, 1.06, 0.96, 1.05, 0.98, 1.03, 1],
+                  }
+                : reactionKind === 'vitus_spend'
+                  ? {
+                      rotateY: targetRotateY,
+                      x: 0,
+                      y: [0, -6, -10, -6, -3],
+                      scale: [1, 1.04, 1.06, 1.03, 1.01],
+                    }
+                  : reactionKind === 'ducat_spend'
+                    ? {
+                        rotateY: targetRotateY,
+                        x: [0, 5, -2, 3, 0],
+                        y: [0, -3.5, 1, -2, 0],
+                        scale: [1, 1.04, 0.99, 1.02, 1],
+                      }
+                    : reactionKind === 'aya_exchange'
+                      ? {
+                          rotateY: targetRotateY,
+                          x: 0,
+                          y: [0, 3, -9, -4, 0],
+                          scale: [1, 0.92, 1.1, 1.03, 1],
+                        }
+                      : {
+                          rotateY: targetRotateY,
+                          x: 0,
+                          y: 0,
+                          scale: 1,
+                        };
+
+  const stageTransition =
+    effectiveBehavior === 'spin_joy'
+      ? { duration: 0.92, ease: [0.22, 1, 0.36, 1] as const }
+      : effectiveBehavior === 'startle_wake'
+        ? { duration: 0.58, ease: 'easeOut' as const }
+        : isGainReaction
+          ? { duration: 0.88, ease: [0.22, 1, 0.36, 1] as const }
+          : reactionKind === 'plat_spend'
+            ? { duration: 0.72, ease: 'easeOut' as const }
+            : reactionKind === 'endo_spend'
+              ? { duration: 0.86, ease: 'easeInOut' as const }
+              : reactionKind === 'kuva_spend'
+                ? { duration: 0.52, repeat: 2, ease: 'linear' as const }
+                : reactionKind === 'vitus_spend'
+                  ? { duration: 1.05, ease: 'easeInOut' as const }
+                  : reactionKind === 'ducat_spend'
+                    ? { duration: 0.84, ease: 'easeInOut' as const }
+                    : reactionKind === 'aya_exchange'
+                      ? { duration: 1.05, times: [0, 0.34, 0.56, 0.8, 1], ease: [0.22, 1, 0.36, 1] as const }
+                      : { duration: 0.38, ease: [0.22, 1, 0.36, 1] as const };
 
   return (
-    <SentinelDroneSvg
-      uid={uid}
-      size={size}
-      mood={mood}
-      reactionKind={reactionKind}
-      look={look}
-      blinking={blinking}
-      reduced={reduced}
-      className={className}
-    />
+    <span
+      className={stageClass}
+      style={{ width: size, height: size }}
+      data-facing={facing}
+      data-behavior={effectiveBehavior}
+      aria-hidden="true"
+    >
+      {/* Non-mirrored holographic scan cone below Ordis (Tier 2 only) */}
+      {!reduced && effectiveBehavior === 'scan_beam' && (
+        <OrdisScanBeamOverlay uid={uid} facing={facing} />
+      )}
+
+      {/* 3D Facing & Spin / Startle / Reaction Wrapper (strictly GPU transform; badges & glyphs stay outside) */}
+      {reduced ? (
+        <span
+          className="ordisAvatarFacingWrap"
+          style={facing === 'left' ? { transform: 'scaleX(-1)' } : undefined}
+        >
+          {avatarSvg}
+        </span>
+      ) : (
+        <m.span
+          className="ordisAvatarFacingWrap"
+          initial={false}
+          animate={stageAnimate}
+          transition={stageTransition}
+        >
+          {avatarSvg}
+        </m.span>
+      )}
+
+      {/* Non-mirrored Doze telemetry glyphs (never mirrored even when facing='left') */}
+      {!reduced && effectiveBehavior === 'doze' && (
+        <span className="ordisDozeGlyphs" aria-hidden="true">
+          <span className="ordisDozeZ is-small">z</span>
+          <span className="ordisDozeZ is-large">Z</span>
+        </span>
+      )}
+    </span>
   );
 }

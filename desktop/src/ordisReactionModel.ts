@@ -1,5 +1,6 @@
 export const KUVA_ITEM_ID = '/Lotus/Types/Items/MiscItems/Kuva';
 export const AYA_ITEM_ID = '/Lotus/Types/Items/MiscItems/SchismKey';
+export const VITUS_ITEM_ID = '/Lotus/Types/Items/MiscItems/Elitium';
 export const PLATINUM_TRADE_ITEM_ID = '/AF_Special/Platinum';
 
 export const ORDIS_REACTION_PREFS_KEY = 'tennoledger.ordis-reactions.v1';
@@ -19,7 +20,11 @@ export const MAX_AI_QUIPS_PER_KIND = 12;
 export type OrdisReactionKind =
   | 'plat_gain'
   | 'plat_spend'
+  | 'endo_gain'
   | 'endo_spend'
+  | 'vitus_gain'
+  | 'vitus_spend'
+  | 'kuva_gain'
   | 'kuva_spend'
   | 'ducat_spend'
   | 'aya_exchange';
@@ -27,7 +32,11 @@ export type OrdisReactionKind =
 export const ORDIS_REACTION_KINDS: readonly OrdisReactionKind[] = [
   'plat_gain',
   'plat_spend',
+  'endo_gain',
   'endo_spend',
+  'vitus_gain',
+  'vitus_spend',
+  'kuva_gain',
   'kuva_spend',
   'ducat_spend',
   'aya_exchange',
@@ -39,7 +48,11 @@ export type OrdisPreviewPreset =
   | 'plat_gain'
   | 'plat_gain_large'
   | 'plat_spend'
+  | 'endo_gain'
   | 'endo_spend'
+  | 'vitus_gain'
+  | 'vitus_spend'
+  | 'kuva_gain'
   | 'kuva_spend'
   | 'aya_exchange'
   | 'ducat_spend';
@@ -49,7 +62,11 @@ export type OrdisReactionPreferences = {
   useAiQuipPack: boolean;
   platGainMin: number;
   platSpendMin: number;
+  endoGainMin: number;
   endoSpendMin: number;
+  vitusGainMin: number;
+  vitusSpendMin: number;
+  kuvaGainMin: number;
   kuvaSpendMin: number;
   ducatSpendMin: number;
   ayaSpendMin: number;
@@ -65,7 +82,11 @@ export const ORDIS_REACTION_THRESHOLD_BOUNDS: Readonly<
 > = {
   platGainMin: { min: 1, max: 100_000, step: 5 },
   platSpendMin: { min: 1, max: 100_000, step: 5 },
+  endoGainMin: { min: 100, max: 500_000, step: 500 },
   endoSpendMin: { min: 100, max: 500_000, step: 500 },
+  vitusGainMin: { min: 1, max: 10_000, step: 1 },
+  vitusSpendMin: { min: 1, max: 10_000, step: 5 },
+  kuvaGainMin: { min: 100, max: 500_000, step: 500 },
   kuvaSpendMin: { min: 100, max: 500_000, step: 500 },
   ducatSpendMin: { min: 10, max: 50_000, step: 50 },
   ayaSpendMin: { min: 1, max: 500, step: 1 },
@@ -93,6 +114,7 @@ export type EconomySnapshotBaseline = {
   scope: string;
   platinum: number | null;
   endo: number | null;
+  vitus: number | null;
   kuva: number | null;
   ducats: number | null;
   aya: number | null;
@@ -209,7 +231,11 @@ export function defaultOrdisReactionPreferences(): OrdisReactionPreferences {
     useAiQuipPack: true,
     platGainMin: 5,
     platSpendMin: 10,
+    endoGainMin: 2000,
     endoSpendMin: 1500,
+    vitusGainMin: 5,
+    vitusSpendMin: 10,
+    kuvaGainMin: 1500,
     kuvaSpendMin: 900,
     ducatSpendMin: 200,
     ayaSpendMin: 1,
@@ -237,11 +263,35 @@ export function normalizeOrdisReactionPreferences(
       ORDIS_REACTION_THRESHOLD_BOUNDS.platSpendMin.max,
       defaults.platSpendMin,
     ),
+    endoGainMin: clampInt(
+      input.endoGainMin,
+      ORDIS_REACTION_THRESHOLD_BOUNDS.endoGainMin.min,
+      ORDIS_REACTION_THRESHOLD_BOUNDS.endoGainMin.max,
+      defaults.endoGainMin,
+    ),
     endoSpendMin: clampInt(
       input.endoSpendMin,
       ORDIS_REACTION_THRESHOLD_BOUNDS.endoSpendMin.min,
       ORDIS_REACTION_THRESHOLD_BOUNDS.endoSpendMin.max,
       defaults.endoSpendMin,
+    ),
+    vitusGainMin: clampInt(
+      input.vitusGainMin,
+      ORDIS_REACTION_THRESHOLD_BOUNDS.vitusGainMin.min,
+      ORDIS_REACTION_THRESHOLD_BOUNDS.vitusGainMin.max,
+      defaults.vitusGainMin,
+    ),
+    vitusSpendMin: clampInt(
+      input.vitusSpendMin,
+      ORDIS_REACTION_THRESHOLD_BOUNDS.vitusSpendMin.min,
+      ORDIS_REACTION_THRESHOLD_BOUNDS.vitusSpendMin.max,
+      defaults.vitusSpendMin,
+    ),
+    kuvaGainMin: clampInt(
+      input.kuvaGainMin,
+      ORDIS_REACTION_THRESHOLD_BOUNDS.kuvaGainMin.min,
+      ORDIS_REACTION_THRESHOLD_BOUNDS.kuvaGainMin.max,
+      defaults.kuvaGainMin,
     ),
     kuvaSpendMin: clampInt(
       input.kuvaSpendMin,
@@ -426,6 +476,9 @@ export function extractEconomyBaseline(
     scope: safeScope,
     platinum: readNonNegativeInt(profile?.platinum),
     endo: readNonNegativeInt(profile?.endo),
+    vitus: counts && Object.prototype.hasOwnProperty.call(counts, VITUS_ITEM_ID)
+      ? readNonNegativeInt(counts[VITUS_ITEM_ID])
+      : null,
     kuva: counts && Object.prototype.hasOwnProperty.call(counts, KUVA_ITEM_ID)
       ? readNonNegativeInt(counts[KUVA_ITEM_ID])
       : null,
@@ -560,8 +613,24 @@ export function resolveReactionTier(
       if (amount >= 200) return 'large';
       if (amount >= 60) return 'medium';
       return 'small';
+    case 'endo_gain':
+      if (amount >= 15_000) return 'large';
+      if (amount >= 4_500) return 'medium';
+      return 'small';
     case 'endo_spend':
       if (amount >= 20_000) return 'large';
+      if (amount >= 5_000) return 'medium';
+      return 'small';
+    case 'vitus_gain':
+      if (amount >= 50) return 'large';
+      if (amount >= 18) return 'medium';
+      return 'small';
+    case 'vitus_spend':
+      if (amount >= 50) return 'large';
+      if (amount >= 20) return 'medium';
+      return 'small';
+    case 'kuva_gain':
+      if (amount >= 15_000) return 'large';
       if (amount >= 5_000) return 'medium';
       return 'small';
     case 'kuva_spend':
@@ -587,9 +656,13 @@ export function resolveReactionParticleCount(
   let base: number;
   switch (kind) {
     case 'plat_gain':
+    case 'endo_gain':
+    case 'vitus_gain':
+    case 'kuva_gain':
       base = tier === 'large' ? 11 : tier === 'medium' ? 8 : 5;
       break;
     case 'plat_spend':
+    case 'vitus_spend':
       base = tier === 'large' ? 10 : tier === 'medium' ? 7 : 4;
       break;
     case 'endo_spend':
@@ -698,6 +771,29 @@ const QUIPS_ZH: Record<OrdisReactionKind, Record<OrdisReactionTier, readonly Qui
       { template: '一次支出 {delta}p……指挥官，您这是要把整座道场交易站搬空吗？' },
     ],
   },
+  endo_gain: {
+    small: [
+      { template: '入库 +{delta} Endo！聚变能量槽位读数稳步抬升，指挥官。' },
+      { template: '收获 +{delta} Endo！又离下一张满级 Prime MOD 更近一步。' },
+      { template: '检测到 +{delta} Endo 汇入轨道熔炉——雕像与仲裁的结晶！' },
+      { template: '+{delta} Endo 已入库，奥迪斯已为您整理好聚变储备。' },
+      { template: '新进 +{delta} Endo，随时可以为军械库核心注入火力！' },
+    ],
+    medium: [
+      { template: '丰厚的 +{delta} Endo 收获！铸造炉的聚变指示灯一片湛蓝！' },
+      { template: '一口气入账 +{delta} Endo！阿耶檀识塑像的辉光真迷人，指挥官。' },
+      { template: '+{delta} Endo 涌入能量库——这趟扎里曼或仲裁收获颇丰！' },
+      { template: '聚变核心充能 +{delta} Endo！奥迪斯已迫不及待想看下一套满级配卡。' },
+      { template: '监测到 +{delta} Endo 大笔补给，随时可拉满高阶 MOD！' },
+    ],
+    large: [
+      { template: '惊人的 +{delta} Endo 井喷入库！铸造炉几乎要过载了——【满级一切！】' },
+      { template: '巨量 +{delta} Endo 汇入！指挥官，您刚把整座雕像博物馆熔了吗？' },
+      { template: '史诗级聚变收获 +{delta} Endo！奥迪斯已启动最高等级能量储备协议！' },
+      { template: '+{delta} Endo 涌进轨道飞行器！现在就算连拉三张十级金卡也游刃有余。' },
+      { template: '传感器爆表！+{delta} Endo 入账——【把整套配装烧到极限！】' },
+    ],
+  },
   endo_spend: {
     small: [
       { template: '熔炉注入 {delta} Endo！MOD 矩阵能量正在稳步攀升，指挥官。' },
@@ -719,6 +815,75 @@ const QUIPS_ZH: Record<OrdisReactionKind, Record<OrdisReactionTier, readonly Qui
       { template: '震撼的 {delta} Endo 灌注！配装槽位发出耀眼金光——【满级 Prime 模块！】' },
       { template: '{delta} Endo 倾囊相授！飞船的铸造炉温度刚飙升了三百开尔文。' },
       { template: '满级融合达成（-{delta} Endo）！奥迪斯已提前为 Grineer 部队默哀三秒。' },
+    ],
+  },
+  vitus_gain: {
+    small: [
+      { template: '收获 +{delta} 枚生息精华！仲裁无人机在您的火力下不堪一击。' },
+      { template: '入库 +{delta} 生息精华——均衡仲裁者的试炼对指挥官而言轻而易举！' },
+      { template: '+{delta} 生息精华已归档，中继站的镀层 MOD 正在向您招手。' },
+      { template: '检测到 +{delta} 枚生息精华进账，奥迪斯已妥善封存于奥罗金保险匣。' },
+      { template: '仲裁结算 +{delta} 生息精华，精准高效的无人机清除战绩！' },
+    ],
+    medium: [
+      { template: '漂亮的仲裁战果！+{delta} 枚生息精华入库，均衡仲裁者必将肃然起敬！' },
+      { template: '一口气收获 +{delta} 生息精华！这波爆率与节奏堪称完美，指挥官。' },
+      { template: '+{delta} 生息精华璀璨入袋——随时可以去中继站换购赤毒或镀层核心！' },
+      { template: '仲裁无人机全线溃散！+{delta} 枚生息精华已入库，奥迪斯为您喝彩。' },
+      { template: '生息精华储备跃升 +{delta}！您的钢铁持久战效率令中枢惊叹。' },
+    ],
+    large: [
+      { template: '震撼战果！单轮豪取 +{delta} 枚生息精华——【清空仲裁商店！】' },
+      { template: '天呐，+{delta} 生息精华满载而归！均衡仲裁者都快跟不上您的刷图速度了！' },
+      { template: '史诗级仲裁大丰收（+{delta} 生息精华）！奥迪斯已备好镀层与赤毒兑换清单！' },
+      { template: '+{delta} 枚生息精华倾泻入库！无人机残骸估计已经堆满整个星区。' },
+      { template: '传说级持久战 +{delta} 生息精华！中枢核心已将本局载入荣耀档案！' },
+    ],
+  },
+  vitus_spend: {
+    small: [
+      { template: '交付 {delta} 枚生息精华——均衡仲裁者的荣誉兑换已完成，指挥官。' },
+      { template: '消耗 {delta} 生息精华，奥迪斯已将仲裁新藏品录入清单。' },
+      { template: '在中继站兑换支出 {delta} 生息精华，实用又精准的军备补强！' },
+      { template: '-{delta} 生息精华结算完毕，每一枚精华都换出了应有价值。' },
+      { template: '已划出 {delta} 枚生息精华，均衡仲裁者向您致以冷峻的敬意。' },
+    ],
+    medium: [
+      { template: '支出 {delta} 生息精华！镀层 MOD 还是赤毒补给？无论哪样都战力爆棚！' },
+      { template: '荣誉兑换 -{delta} 生息精华，奥迪斯已同步更新您的仲裁物资储备。' },
+      { template: '在中继站投入 {delta} 枚生息精华——每一场仲裁坚守都开花结果了。' },
+      { template: '{delta} 生息精华易主，这批仲裁荣誉战利品成色极佳，指挥官！' },
+      { template: '消耗 {delta} 生息精华换取硬核补给，下一场配装测试一定更带感。' },
+    ],
+    large: [
+      { template: '豪掷 {delta} 枚生息精华！您这是把均衡仲裁者的荣誉展柜搬空了吗——【全都要！】' },
+      { template: '大手笔兑换 -{delta} 生息精华！货舱瞬间塞满镀层核心与精纯赤毒！' },
+      { template: '单次结算 {delta} 生息精华！奥迪斯建议立刻再排一局高效率仲裁补货。' },
+      { template: '{delta} 枚生息精华倾囊兑换！均衡仲裁者难得露出了赞许的神色。' },
+      { template: '重磅荣誉采买（-{delta} 生息精华）！奥迪斯已为您的新战备留好槽位。' },
+    ],
+  },
+  kuva_gain: {
+    small: [
+      { template: '入库 +{delta} 赤毒！猩红储备稳步增长，下一轮洗紫卡底气更足了。' },
+      { template: '截获 +{delta} 赤毒！女皇的虹吸管今天又白忙活一场，指挥官。' },
+      { template: '+{delta} 赤毒已密封入罐，奥迪斯正在监测能量稳定性。' },
+      { template: '赤毒储备新增 +{delta}——洗出梦想词条的燃料正持续充盈！' },
+      { template: '收获 +{delta} 赤毒！每一滴都在向完美三正一负招手。' },
+    ],
+    medium: [
+      { template: '可观的 +{delta} 赤毒入库！赤毒洪流与钢铁精华兑换真香，指挥官！' },
+      { template: '+{delta} 赤毒涌入储罐！奥迪斯隐约听见紫卡在军械库里蠢蠢欲动了。' },
+      { template: '猩红能源激增 +{delta} 赤毒——足够连续重铸好几轮裂罅了！' },
+      { template: '干得漂亮！+{delta} 赤毒归仓，钢铁之路与夜波补给到位。' },
+      { template: '检测到 +{delta} 赤毒大笔入账，裂罅重铸模块已进入待命状态！' },
+    ],
+    large: [
+      { template: '海量 +{delta} 赤毒倾泻入库！全舰猩红能量满溢——【洗出神级紫卡！】' },
+      { template: '惊人的 +{delta} 赤毒大补给！指挥官，这下够一口气连洗几十轮了！' },
+      { template: '赤毒储罐满载警告（+{delta}）！奥迪斯已提前校准双爆多重祈愿协议！' },
+      { template: '+{delta} 赤毒豪横入账！女皇的要塞怕是都被您抽干了一半。' },
+      { template: '超级赤毒储备 +{delta}！今天就是见证极品紫卡诞生的日子！' },
     ],
   },
   kuva_spend: {
@@ -855,6 +1020,29 @@ const QUIPS_EN: Record<OrdisReactionKind, Record<OrdisReactionTier, readonly Qui
       { template: '{delta}p in a single transaction—did we just purchase the entire Dojo?' },
     ],
   },
+  endo_gain: {
+    small: [
+      { template: '+{delta} Endo collected! Fusion reserves are climbing steadily, Operator.' },
+      { template: 'Logged +{delta} Endo—one step closer to another maxed Primed Mod.' },
+      { template: '+{delta} Endo channeled into the Orbiter forge. Crisp efficiency!' },
+      { template: 'Secured +{delta} Endo! Ordis has neatly indexed your fusion stockpile.' },
+      { template: 'Fresh +{delta} Endo inbound—ready to sharpen any Arsenal loadout.' },
+    ],
+    medium: [
+      { template: 'Healthy +{delta} Endo haul! The Mod Foundry sensors are glowing bright cyan!' },
+      { template: '+{delta} Endo deposited in one sweep—Ayatan treasures well harvested, Operator.' },
+      { template: 'Fusion stockpile jumped +{delta} Endo! Zariman and Arbitrations paying off.' },
+      { template: '+{delta} Endo surged into reserves! Ordis is eager to see the next max-rank build.' },
+      { template: 'Substantial +{delta} Endo intake logged cleanly into your tactical forge.' },
+    ],
+    large: [
+      { template: 'Massive +{delta} Endo surge! The fusion core is peaking—[MAX EVERY MOD!]' },
+      { template: 'Astounding +{delta} Endo haul! Did you dissolve an entire Ayatan gallery, Operator?' },
+      { template: 'Epic +{delta} Endo infusion! Reserves reinforced for multiple rank-10 upgrades.' },
+      { template: '+{delta} Endo flooding the Foundry! Even Primed Mods tremble at that stockpile.' },
+      { template: 'Sensors overloaded by +{delta} Endo—[UNLEASH FULL FUSION POWER]' },
+    ],
+  },
   endo_spend: {
     small: [
       { template: 'Infused {delta} Endo into the Mod Foundry—energy output rising, Operator.' },
@@ -876,6 +1064,75 @@ const QUIPS_EN: Record<OrdisReactionKind, Record<OrdisReactionTier, readonly Qui
       { template: 'Monumental {delta} Endo infusion! Foundry core temperature just spiked 300K.' },
       { template: '{delta} Endo fused to perfection—[MAXED PRIMED POWER]' },
       { template: 'Spent {delta} Endo in a single rank-up. Ordis feels brief pity for the Grineer.' },
+    ],
+  },
+  vitus_gain: {
+    small: [
+      { template: '+{delta} Vitus Essence secured! Arbitration drones stood no chance, Operator.' },
+      { template: 'Harvested +{delta} Vitus Essence—the Arbiters of Hexis approve of your discipline.' },
+      { template: '+{delta} Vitus Essence vaulted! Galvanized Mods are within easy reach.' },
+      { template: 'Logged +{delta} Vitus Essence from live Arbitration telemetry.' },
+      { template: 'Crisp Arbitration yield: +{delta} Vitus Essence sealed safely in storage.' },
+    ],
+    medium: [
+      { template: 'Splendid Arbitration run! +{delta} Vitus Essence vaulted—glorious precision, Operator!' },
+      { template: '+{delta} Vitus Essence harvested! Ready for Galvanized Mods or Kuva honors.' },
+      { template: 'Impressive +{delta} Vitus Essence intake! Those shield drones never saw you coming.' },
+      { template: 'Vitus stockpile climbed +{delta}—endurance mastery at its finest!' },
+      { template: 'Collected +{delta} Vitus Essence; the Arbiters Relay kiosk awaits your visit.' },
+    ],
+    large: [
+      { template: 'Monumental +{delta} Vitus Essence haul! The Arbiters are speechless—[CLEAR THE KIOSK!]' },
+      { template: 'By the Void, +{delta} Vitus Essence in one stretch! Drone wreckage across the sector!' },
+      { template: 'Legendary Arbitration yield (+{delta} Vitus)! Ordis has archived this triumph.' },
+      { template: '+{delta} Vitus Essence pouring into the vault—Galvanized power and Kuva galore!' },
+      { template: 'Unstoppable endurance! +{delta} Vitus Essence claimed for the Orbiter.' },
+    ],
+  },
+  vitus_spend: {
+    small: [
+      { template: 'Exchanged {delta} Vitus Essence at the Arbiters of Hexis kiosk, Operator.' },
+      { template: 'Spent {delta} Vitus Essence—a disciplined Arbitration Honors acquisition.' },
+      { template: 'Logged -{delta} Vitus Essence; new tactical gear cataloged cleanly.' },
+      { template: 'Delivered {delta} Vitus Essence for Relay honors. Every drone counted!' },
+      { template: 'Redeemed {delta} Vitus Essence—the Arbiters offer a solemn nod.' },
+    ],
+    medium: [
+      { template: 'Invested {delta} Vitus Essence! Galvanized Mods or Kuva bundles—both shine in battle!' },
+      { template: 'Arbitration Honors receipt: -{delta} Vitus Essence converted into real power.' },
+      { template: 'Spent {delta} Vitus Essence at the Relay—your endurance runs just paid dividends.' },
+      { template: '{delta} Vitus Essence redeemed; Arsenal potential visibly elevated, Operator.' },
+      { template: 'Cleared -{delta} Vitus Essence with the Arbiters. Precision procurement!' },
+    ],
+    large: [
+      { template: 'A sweeping {delta} Vitus Essence redemption! Did you empty the Arbiters kiosk—[TAKE IT ALL!]' },
+      { template: 'Major Honors payout (-{delta} Vitus Essence)! Cargo hold brimming with Galvanized power.' },
+      { template: 'Spent {delta} Vitus Essence in one go! Time to queue another high-rate Arbitration.' },
+      { template: '{delta} Vitus Essence invested—even the Arbiters look quietly impressed.' },
+      { template: 'Heavy -{delta} Vitus Essence redemption logged cleanly in your Orbiter ledger.' },
+    ],
+  },
+  kuva_gain: {
+    small: [
+      { template: '+{delta} Kuva siphoned! Crimson reserves topped up for your next Riven cycle.' },
+      { template: 'Captured +{delta} Kuva—the Queens’ siphons came up empty-handed again, Operator.' },
+      { template: '+{delta} Kuva sealed safely in containment. Riven reroll fuel ready!' },
+      { template: 'Logged +{delta} Kuva inbound—every drop brings that god roll closer.' },
+      { template: 'Stockpile gained +{delta} Kuva. Containment telemetry steady and glowing.' },
+    ],
+    medium: [
+      { template: 'Rich +{delta} Kuva haul! Steel Essence and Kuva Floods paying off nicely, Operator!' },
+      { template: '+{delta} Kuva surging into containment—your Rivens are practically humming!' },
+      { template: 'Crimson tanks boosted +{delta} Kuva—enough for a serious cycling session!' },
+      { template: 'Splendid +{delta} Kuva intake! Ordis has the Riven cycler warmed up.' },
+      { template: 'Detected +{delta} Kuva deposit; probability matrices standing by.' },
+    ],
+    large: [
+      { template: 'Massive +{delta} Kuva torrent vaulted! Containment glowing crimson—[ROLL GOD RIVENS!]' },
+      { template: 'Astounding +{delta} Kuva reserve surge! Enough to cycle dozens of Rivens straight!' },
+      { template: 'Kuva tanks at peak capacity (+{delta})! Pre-warming crit-multishot luck protocols!' },
+      { template: '+{delta} Kuva claimed! Did we just drain half the Kuva Fortress, Operator?' },
+      { template: 'Colossal +{delta} Kuva intake logged—today belongs to legendary Riven rolls!' },
     ],
   },
   kuva_spend: {
@@ -1199,6 +1456,7 @@ export function reconcileEconomySnapshot({
 
   const deltaPlat = diffBalance(prevBaseline.platinum, nextBaseline.platinum);
   const deltaEndo = diffBalance(prevBaseline.endo, nextBaseline.endo);
+  const deltaVitus = diffBalance(prevBaseline.vitus, nextBaseline.vitus);
   const deltaKuva = diffBalance(prevBaseline.kuva, nextBaseline.kuva);
   const deltaDucats = diffBalance(prevBaseline.ducats, nextBaseline.ducats);
   const deltaAya = diffBalance(prevBaseline.aya, nextBaseline.aya);
@@ -1224,7 +1482,8 @@ export function reconcileEconomySnapshot({
     };
   }
 
-  // Priority order: plat_gain > plat_spend > aya_exchange > kuva_spend > endo_spend > ducat_spend
+  // Priority order:
+  // plat_gain > plat_spend > aya_exchange > kuva_spend > endo_spend > vitus_spend > ducat_spend > vitus_gain > kuva_gain > endo_gain
   let chosenKind: OrdisReactionKind | null = null;
   let oldValue: number | null = null;
   let newValue: number | null = null;
@@ -1255,11 +1514,31 @@ export function reconcileEconomySnapshot({
     oldValue = prevBaseline.endo;
     newValue = nextBaseline.endo;
     delta = deltaEndo;
+  } else if (deltaVitus !== null && deltaVitus <= -prefs.vitusSpendMin) {
+    chosenKind = 'vitus_spend';
+    oldValue = prevBaseline.vitus;
+    newValue = nextBaseline.vitus;
+    delta = deltaVitus;
   } else if (deltaDucats !== null && deltaDucats <= -prefs.ducatSpendMin) {
     chosenKind = 'ducat_spend';
     oldValue = prevBaseline.ducats;
     newValue = nextBaseline.ducats;
     delta = deltaDucats;
+  } else if (deltaVitus !== null && deltaVitus >= prefs.vitusGainMin) {
+    chosenKind = 'vitus_gain';
+    oldValue = prevBaseline.vitus;
+    newValue = nextBaseline.vitus;
+    delta = deltaVitus;
+  } else if (deltaKuva !== null && deltaKuva >= prefs.kuvaGainMin) {
+    chosenKind = 'kuva_gain';
+    oldValue = prevBaseline.kuva;
+    newValue = nextBaseline.kuva;
+    delta = deltaKuva;
+  } else if (deltaEndo !== null && deltaEndo >= prefs.endoGainMin) {
+    chosenKind = 'endo_gain';
+    oldValue = prevBaseline.endo;
+    newValue = nextBaseline.endo;
+    delta = deltaEndo;
   }
 
   if (!chosenKind) {
@@ -1408,6 +1687,23 @@ export function createPreviewReaction(
         createdAtMs: nowMs,
       };
     }
+    case 'endo_gain': {
+      const kind: OrdisReactionKind = 'endo_gain';
+      const delta = 8_400;
+      const tier = resolveReactionTier(kind, delta);
+      return {
+        id: makeReactionId(kind, nowMs, seed),
+        kind,
+        tier,
+        oldValue: 55_730,
+        newValue: 64_130,
+        delta,
+        particleCount: resolveReactionParticleCount(kind, tier),
+        quip: pickEconomyReactionQuip(kind, tier, delta, en, {}, seed),
+        durationMs: resolveReactionDurationMs(kind, tier),
+        createdAtMs: nowMs,
+      };
+    }
     case 'endo_spend': {
       const kind: OrdisReactionKind = 'endo_spend';
       const delta = -30_690;
@@ -1418,6 +1714,57 @@ export function createPreviewReaction(
         tier,
         oldValue: 86_420,
         newValue: 55_730,
+        delta,
+        particleCount: resolveReactionParticleCount(kind, tier),
+        quip: pickEconomyReactionQuip(kind, tier, delta, en, {}, seed),
+        durationMs: resolveReactionDurationMs(kind, tier),
+        createdAtMs: nowMs,
+      };
+    }
+    case 'vitus_gain': {
+      const kind: OrdisReactionKind = 'vitus_gain';
+      const delta = 36;
+      const tier = resolveReactionTier(kind, delta);
+      return {
+        id: makeReactionId(kind, nowMs, seed),
+        kind,
+        tier,
+        oldValue: 142,
+        newValue: 178,
+        delta,
+        particleCount: resolveReactionParticleCount(kind, tier),
+        quip: pickEconomyReactionQuip(kind, tier, delta, en, {}, seed),
+        durationMs: resolveReactionDurationMs(kind, tier),
+        createdAtMs: nowMs,
+      };
+    }
+    case 'vitus_spend': {
+      const kind: OrdisReactionKind = 'vitus_spend';
+      const delta = -25;
+      const tier = resolveReactionTier(kind, delta);
+      return {
+        id: makeReactionId(kind, nowMs, seed),
+        kind,
+        tier,
+        oldValue: 178,
+        newValue: 153,
+        delta,
+        particleCount: resolveReactionParticleCount(kind, tier),
+        quip: pickEconomyReactionQuip(kind, tier, delta, en, {}, seed),
+        durationMs: resolveReactionDurationMs(kind, tier),
+        createdAtMs: nowMs,
+      };
+    }
+    case 'kuva_gain': {
+      const kind: OrdisReactionKind = 'kuva_gain';
+      const delta = 10_000;
+      const tier = resolveReactionTier(kind, delta);
+      return {
+        id: makeReactionId(kind, nowMs, seed),
+        kind,
+        tier,
+        oldValue: 48_500,
+        newValue: 58_500,
         delta,
         particleCount: resolveReactionParticleCount(kind, tier),
         quip: pickEconomyReactionQuip(kind, tier, delta, en, {}, seed),

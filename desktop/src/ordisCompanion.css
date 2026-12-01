@@ -7,11 +7,134 @@
  * 1. Authentic Warframe Cephalon Ordis Translucent Cube SVG Rig
  * ============================================================================ */
 
+.ordisAvatarStage {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  perspective: 420px;
+  overflow: visible;
+  user-select: none;
+  pointer-events: none;
+}
+
+.ordisAvatarFacingWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
 .ordisAvatarSvg {
   display: block;
   overflow: visible;
   user-select: none;
   pointer-events: none;
+}
+
+/* Holographic Cephalon Scan Cone overlay (behavior === 'scan_beam', Tier 2 only) */
+@keyframes ordisScanBeamAppear {
+  0% {
+    opacity: 0;
+    transform: translate3d(-50%, -4px, 0) scaleY(0.25);
+  }
+  16%,
+  82% {
+    opacity: 0.96;
+    transform: translate3d(-50%, 0, 0) scaleY(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-50%, 2px, 0) scaleY(0.85);
+  }
+}
+
+@keyframes ordisScanBeamSweep {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0);
+  }
+  15%,
+  85% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 52px, 0);
+  }
+}
+
+.ordisScanBeamCone {
+  position: absolute;
+  top: 78%;
+  left: 50%;
+  z-index: -1;
+  pointer-events: none;
+  transform-origin: 50% 0%;
+  animation: ordisScanBeamAppear 2.8s var(--ease-in-out-sine, ease-in-out) forwards;
+}
+
+.ordisScanBeamCone.is-facing-left {
+  left: 42%;
+}
+
+.ordisScanBeamCone.is-facing-right {
+  left: 58%;
+}
+
+.ordisScanBeamSweep {
+  animation: ordisScanBeamSweep 1.15s linear infinite;
+}
+
+/* Non-mirrored Doze telemetry glyphs (behavior === 'doze', Tier 2 only) */
+@keyframes ordisDozeFloat {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.76);
+  }
+  25% {
+    opacity: 0.88;
+  }
+  78% {
+    opacity: 0.72;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(6px, -16px, 0) scale(1.08);
+  }
+}
+
+.ordisDozeGlyphs {
+  position: absolute;
+  top: -8px;
+  right: -4px;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  font-weight: 700;
+  color: #7bf2ff;
+  text-shadow: 0 0 8px rgba(56, 217, 255, 0.7);
+  line-height: 1;
+}
+
+.ordisDozeZ {
+  display: inline-block;
+  animation: ordisDozeFloat 2.6s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+.ordisDozeZ.is-small {
+  font-size: 10px;
+}
+
+.ordisDozeZ.is-large {
+  font-size: 13px;
+  animation-delay: 1.1s;
 }
 
 /* Shield Ordis vector rig (both Sentinel Owl & Cephalon Cube) from custom theme global svg color overrides */
@@ -24,94 +147,90 @@ html[data-custom-theme='true'] .ordisBubble svg {
   color: inherit;
 }
 
-.ordisAvatarSvg .ordisCubeTiltGroup,
-.ordisAvatarSvg .ordisSentinelTiltGroup {
+.ordisAvatarSvg .ordisCubeTiltGroup {
   transform-box: view-box;
   transform-origin: 50px 50px;
   transition: transform 170ms var(--ease-out-quart, cubic-bezier(0.25, 1, 0.5, 1));
 }
 
-.ordisAvatarSvg .ordisSentinelWingL {
+/* 2.5D articulated Warframe Ordis Sentinel rig (512×512 sprite space) */
+.ordisAvatarSvg .ordisSentinelTiltGroup {
   transform-box: view-box;
-  transform-origin: 32.5px 62px;
+  transform-origin: 256px 260px;
+  transition: transform 170ms var(--ease-out-quart, cubic-bezier(0.25, 1, 0.5, 1));
 }
 
-.ordisAvatarSvg .ordisSentinelWingR {
-  transform-box: view-box;
-  transform-origin: 67.5px 62px;
-}
-
-/* 2.5D articulated sentinel planes: crown (near) / core (gap) / hull (far) */
-.ordisAvatarSvg .ordisSentinelCrownParallax,
-.ordisAvatarSvg .ordisSentinelHullParallax {
+.ordisAvatarSvg .ordisSentinelLidParallax,
+.ordisAvatarSvg .ordisSentinelBodyParallax {
   transition: transform 140ms var(--ease-out-quart, cubic-bezier(0.25, 1, 0.5, 1));
 }
 
-.ordisAvatarSvg .ordisSentinelCrown {
+.ordisAvatarSvg .ordisSentinelLid {
   transform-box: view-box;
-  transform-origin: 50px 52px;
+  transform-origin: 266px 143px;
 }
 
-.ordisAvatarSvg .ordisSentinelHull {
+.ordisAvatarSvg .ordisSentinelBodySway {
   transform-box: view-box;
-  transform-origin: 50px 58px;
+  transform-origin: 256px 320px;
 }
 
 .ordisAvatarSvg .ordisSentinelCoreLayer {
   transition: opacity 220ms ease-out;
 }
 
+.ordisAvatarSvg .ordisSentinelAntigrav {
+  transform-box: view-box;
+  transform-origin: 254px 486px;
+  transition:
+    transform 160ms var(--ease-out-quart, cubic-bezier(0.25, 1, 0.5, 1)),
+    opacity 160ms ease;
+}
+
+.ordisAvatarSvg.is-sentinel.is-docked .ordisSentinelAntigrav {
+  opacity: 0.3;
+  transform: scale(0.84);
+}
+
 .ordisAvatarSvg .ordisSentinelFieldRing {
   transform-box: view-box;
-  transform-origin: 50px 86px;
+  transform-origin: 254px 492px;
 }
 
-.ordisAvatarSvg .ordisSentinelFieldRing.is-outer {
-  transform-origin: 50px 91.4px;
-}
-
-.ordisAvatarSvg.is-sentinel.is-docked .ordisSentinelPodLight,
 .ordisAvatarSvg.is-sentinel.is-docked .ordisSentinelIndicator {
-  opacity: 0.4;
+  opacity: 0.38;
 }
 
 .ordisAvatarSvg .ordisSentinelEyesTrack {
   transition: transform 95ms var(--ease-out-quart, cubic-bezier(0.25, 1, 0.5, 1));
 }
 
-.ordisAvatarSvg .ordisSentinelEyesBlink {
-  transform-box: view-box;
-  transform-origin: 50px 40.6px;
+.ordisAvatarSvg .ordisSentinelEyeBlink {
+  transform-origin: 0px 0px;
   transition: transform 72ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.ordisAvatarSvg.is-sentinel.is-blinking .ordisSentinelEyesBlink {
-  transform: scaleY(0.08);
+.ordisAvatarSvg.is-sentinel.is-blinking .ordisSentinelEyeBlink {
+  transform: scaleY(0.1);
 }
 
-.ordisAvatarSvg .ordisSentinelPlume {
-  transform-box: view-box;
-  transform-origin: 50px 81px;
-  transition:
-    transform 160ms var(--ease-out-quart, cubic-bezier(0.25, 1, 0.5, 1)),
-    opacity 160ms ease;
+.ordisAvatarSvg .ordisSentinelReticleSpin {
+  transform-origin: 0px 0px;
 }
 
-.ordisAvatarSvg.is-sentinel.is-docked .ordisSentinelPlume {
-  opacity: 0.34;
-  transform: scaleY(0.56);
+.ordisAvatarSvg .ordisSentinelSparkle {
+  transform-origin: 0px 0px;
 }
 
 .ordisAvatarSvg .ordisSentinelHalo,
-.ordisAvatarSvg .ordisSentinelReadyArc,
-.ordisAvatarSvg .ordisSentinelChestCore,
-.ordisAvatarSvg .ordisSentinelSparkle {
+.ordisAvatarSvg .ordisSentinelReadyArc {
   transform-box: view-box;
-  transform-origin: 50px 50px;
+  transform-origin: 256px 264px;
 }
 
 .ordisAvatarSvg .ordisSentinelChestCore {
-  transform-origin: 50px 55.6px;
+  transform-box: view-box;
+  transform-origin: 285px 248px;
 }
 
 .ordisAvatarSvg .ordisCubeBackWire,
@@ -125,8 +244,18 @@ html[data-custom-theme='true'] .ordisBubble svg {
 
 .ordisAvatarSvg .ordisCubeCorePulse {
   transform-box: view-box;
-  transform-origin: 50px 48px;
+  transform-origin: 50.4px 45.8px;
   transition: opacity 75ms ease-out;
+}
+
+.ordisAvatarSvg .ordisCubePlasmaShimmer {
+  transform-box: view-box;
+  transform-origin: 50.4px 47.3px;
+}
+
+.ordisAvatarSvg .ordisCubeCrackFlare {
+  transform-box: view-box;
+  transform-origin: 50.4px 45.8px;
 }
 
 .ordisAvatarSvg.is-flickering .ordisCubeCorePulse {
@@ -134,11 +263,12 @@ html[data-custom-theme='true'] .ordisBubble svg {
 }
 
 .ordisAvatarSvg .ordisCubeHalo,
+.ordisAvatarSvg .ordisDiamondDataArc,
 .ordisAvatarSvg .ordisRadioWaveInner,
 .ordisAvatarSvg .ordisRadioWaveOuter,
 .ordisAvatarSvg .ordisHappyStarburst {
   transform-box: view-box;
-  transform-origin: 50px 50px;
+  transform-origin: 50.4px 48px;
 }
 
 /* Expressive Tier 2 animations (disabled when .is-reduced or data-motion-tier=reduced) */
@@ -285,6 +415,38 @@ html[data-custom-theme='true'] .ordisBubble svg {
   }
 }
 
+@keyframes ordisSentinelGlitchTearA {
+  0%,
+  100% {
+    opacity: 0.82;
+    transform: translate3d(-16px, 0, 0);
+  }
+  45% {
+    opacity: 0.25;
+    transform: translate3d(18px, -6px, 0);
+  }
+  75% {
+    opacity: 0.9;
+    transform: translate3d(-8px, 6px, 0);
+  }
+}
+
+@keyframes ordisSentinelGlitchTearB {
+  0%,
+  100% {
+    opacity: 0.88;
+    transform: translate3d(16px, 0, 0);
+  }
+  40% {
+    opacity: 0.35;
+    transform: translate3d(-18px, 6px, 0);
+  }
+  78% {
+    opacity: 0.92;
+    transform: translate3d(8px, -5px, 0);
+  }
+}
+
 @keyframes ordisStarburstTwinkle {
   0%,
   100% {
@@ -297,44 +459,36 @@ html[data-custom-theme='true'] .ordisBubble svg {
   }
 }
 
-@keyframes ordisPlumeHover {
+@keyframes ordisAntigravShimmer {
   0%,
   100% {
-    opacity: 0.76;
+    opacity: 0.68;
     transform: scaleY(0.92) scaleX(0.96);
   }
   50% {
     opacity: 1;
-    transform: scaleY(1.1) scaleX(1.04);
+    transform: scaleY(1.08) scaleX(1.04);
   }
 }
 
-@keyframes ordisVisorScan {
+@keyframes ordisReticleSpin {
   0% {
-    opacity: 0;
-    transform: translate3d(-12px, 0, 0);
-  }
-  18% {
-    opacity: 0.9;
-  }
-  82% {
-    opacity: 0.9;
+    transform: rotate(0deg);
   }
   100% {
-    opacity: 0;
-    transform: translate3d(44px, 0, 0);
+    transform: rotate(360deg);
   }
 }
 
 @keyframes ordisSentinelSparklePop {
   0%,
   100% {
-    opacity: 0.55;
-    transform: scale(0.84);
+    opacity: 0.58;
+    transform: scale(0.86);
   }
   50% {
     opacity: 1;
-    transform: scale(1.12);
+    transform: scale(1.14);
   }
 }
 
@@ -349,17 +503,20 @@ html[data-custom-theme='true'] .ordisBubble svg {
   opacity: 0.6;
 }
 
-.ordisAvatarSvg.is-expressive:not(.is-docked) .ordisSentinelPlume {
-  animation: ordisPlumeHover 1.45s var(--ease-in-out-sine, ease-in-out) infinite;
+.ordisAvatarSvg.is-expressive:not(.is-docked) .ordisSentinelAntigrav {
+  animation: ordisAntigravShimmer 1.65s var(--ease-in-out-sine, ease-in-out) infinite;
 }
 
-.ordisAvatarSvg.is-expressive.is-happy .ordisSentinelPlume,
-.ordisAvatarSvg.is-expressive.is-curious .ordisSentinelPlume {
-  animation-duration: 0.95s;
+.ordisAvatarSvg.is-expressive.is-happy .ordisSentinelAntigrav,
+.ordisAvatarSvg.is-expressive.is-curious .ordisSentinelAntigrav {
+  animation-duration: 1.05s;
 }
 
-.ordisAvatarSvg.is-expressive.is-thinking .ordisVisorScanBand {
-  animation: ordisVisorScan 1.5s var(--ease-in-out-sine, ease-in-out) infinite;
+.ordisAvatarSvg.is-expressive.is-thinking .ordisSentinelReticleSpin,
+.ordisAvatarSvg.is-expressive.is-eye-endo_spend .ordisSentinelReticleSpin,
+.ordisAvatarSvg.is-expressive.is-eye-aya_exchange .ordisSentinelReticleSpin,
+.ordisAvatarSvg.is-expressive.is-behavior-scan_beam .ordisSentinelReticleSpin {
+  animation: ordisReticleSpin 1.35s linear infinite;
 }
 
 .ordisAvatarSvg.is-expressive.is-ready .ordisSentinelReadyArc {
@@ -374,25 +531,25 @@ html[data-custom-theme='true'] .ordisBubble svg {
   animation: ordisSentinelSparklePop 1.15s var(--ease-in-out-sine, ease-in-out) infinite;
 }
 
-@keyframes ordisHullSway {
+@keyframes ordisSentinelBodySway {
   0%,
   100% {
-    transform: rotate(-1.1deg) translate3d(0, 0, 0);
+    transform: rotate(-1.05deg) translate3d(0, 0, 0);
   }
   50% {
-    transform: rotate(1.1deg) translate3d(0, 0.5px, 0);
+    transform: rotate(1.05deg) translate3d(0, 2.4px, 0);
   }
 }
 
 @keyframes ordisFieldRingPulse {
   0%,
   100% {
-    opacity: 0.45;
-    transform: scale(0.9);
+    opacity: 0.42;
+    transform: scale(0.92);
   }
   50% {
-    opacity: 1;
-    transform: scale(1.12);
+    opacity: 0.92;
+    transform: scale(1.1);
   }
 }
 
@@ -403,48 +560,68 @@ html[data-custom-theme='true'] .ordisBubble svg {
     opacity: 1;
   }
   74% {
-    opacity: 0.25;
+    opacity: 0.32;
   }
 }
 
-.ordisAvatarSvg.is-expressive:not(.is-docked) .ordisSentinelHull {
-  animation: ordisHullSway 4.2s var(--ease-in-out-sine, ease-in-out) infinite;
+.ordisAvatarSvg.is-expressive:not(.is-docked) .ordisSentinelBodySway {
+  animation: ordisSentinelBodySway 4.2s var(--ease-in-out-sine, ease-in-out) infinite;
 }
 
 .ordisAvatarSvg.is-expressive:not(.is-docked) .ordisSentinelFieldRing {
-  animation: ordisFieldRingPulse 1.6s var(--ease-in-out-sine, ease-in-out) infinite;
-}
-
-.ordisAvatarSvg.is-expressive:not(.is-docked) .ordisSentinelFieldRing.is-outer {
-  animation-delay: 0.4s;
+  animation: ordisFieldRingPulse 1.7s var(--ease-in-out-sine, ease-in-out) infinite;
 }
 
 .ordisAvatarSvg.is-expressive:not(.is-docked) .ordisSentinelIndicator {
-  animation: ordisIndicatorBlink 2.4s steps(1, end) infinite;
+  animation: ordisIndicatorBlink 2.4s ease-in-out infinite;
 }
 
 .ordisAvatarSvg.is-expressive:not(.is-docked) .ordisSentinelIndicator.is-b {
-  animation-delay: 0.8s;
+  animation-delay: 0.75s;
 }
 
 .ordisAvatarSvg.is-expressive:not(.is-docked) .ordisSentinelIndicator.is-c {
-  animation-delay: 1.6s;
+  animation-delay: 1.5s;
 }
 
 .ordisAvatarSvg.is-expressive.is-thinking .ordisSentinelChestCore,
-.ordisAvatarSvg.is-expressive.is-eye-happy .ordisSentinelChestCore {
+.ordisAvatarSvg.is-expressive.is-eye-happy .ordisSentinelChestCore,
+.ordisAvatarSvg.is-expressive.is-behavior-chatter_bob .ordisSentinelChestCore,
+.ordisAvatarSvg.is-expressive.is-behavior-scan_beam .ordisSentinelChestCore,
+.ordisAvatarSvg.is-expressive.is-behavior-spin_joy .ordisSentinelChestCore {
   animation: ordisCoreSpeechPulse 1.15s var(--ease-in-out-sine, ease-in-out) infinite;
 }
 
-.ordisAvatarSvg.is-expressive.is-glitch .ordisSentinelHull {
-  animation-duration: 0.3s;
+.ordisAvatarSvg.is-expressive.is-glitch .ordisSentinelBodySway {
+  animation-duration: 0.32s;
+}
+
+@keyframes ordisDiamondRingSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+.ordisAvatarSvg.is-expressive:not(.is-docked) .ordisDiamondDataArc {
+  animation: ordisDiamondRingSpin 18s linear infinite;
+}
+
+.ordisAvatarSvg.is-expressive.is-thinking .ordisDiamondDataArc,
+.ordisAvatarSvg.is-expressive.is-behavior-scan_beam .ordisDiamondDataArc,
+.ordisAvatarSvg.is-expressive.is-behavior-chatter_bob .ordisDiamondDataArc {
+  animation-duration: 5.5s;
 }
 
 .ordisAvatarSvg.is-expressive .ordisCubeCorePulse {
   animation: ordisCoreLuminance 3.4s var(--ease-in-out-sine, ease-in-out) infinite;
 }
 
-.ordisAvatarSvg.is-expressive.is-thinking .ordisCubeCorePulse {
+.ordisAvatarSvg.is-expressive.is-thinking .ordisCubeCorePulse,
+.ordisAvatarSvg.is-expressive.is-behavior-chatter_bob .ordisCubeCorePulse,
+.ordisAvatarSvg.is-expressive.is-behavior-scan_beam .ordisCubeCorePulse {
   animation: ordisCoreSpeechPulse 1.15s var(--ease-in-out-sine, ease-in-out) infinite;
 }
 
@@ -452,11 +629,15 @@ html[data-custom-theme='true'] .ordisBubble svg {
   animation: none;
 }
 
-.ordisAvatarSvg.is-expressive.is-thinking .ordisRadioWaveInner {
+.ordisAvatarSvg.is-expressive.is-thinking .ordisRadioWaveInner,
+.ordisAvatarSvg.is-expressive.is-behavior-chatter_bob .ordisRadioWaveInner,
+.ordisAvatarSvg.is-expressive.is-behavior-scan_beam .ordisRadioWaveInner {
   animation: ordisRadioPulseInner 1.1s var(--ease-in-out-sine, ease-in-out) infinite;
 }
 
-.ordisAvatarSvg.is-expressive.is-thinking .ordisRadioWaveOuter {
+.ordisAvatarSvg.is-expressive.is-thinking .ordisRadioWaveOuter,
+.ordisAvatarSvg.is-expressive.is-behavior-chatter_bob .ordisRadioWaveOuter,
+.ordisAvatarSvg.is-expressive.is-behavior-scan_beam .ordisRadioWaveOuter {
   animation: ordisRadioPulseOuter 1.1s var(--ease-in-out-sine, ease-in-out) 0.22s infinite;
 }
 
@@ -488,29 +669,88 @@ html[data-custom-theme='true'] .ordisBubble svg {
   animation: ordisMicroFloatC 2.9s var(--ease-in-out-sine, ease-in-out) 0.7s infinite;
 }
 
-.ordisAvatarSvg.is-expressive.is-happy .ordisHappyStarburst {
-  animation: ordisStarburstTwinkle 1.1s var(--ease-in-out-sine, ease-in-out) infinite;
+@keyframes ordisPlasmaBreath {
+  0%,
+  100% {
+    opacity: 0.52;
+    transform: scaleX(0.95) scaleY(0.9);
+  }
+  50% {
+    opacity: 0.96;
+    transform: scaleX(1.06) scaleY(1.08);
+  }
 }
 
-.ordisAvatarSvg.is-expressive.is-glitch .ordisGlitchBarCyan {
+@keyframes ordisCrackSurge {
+  0%,
+  100% {
+    opacity: 0.72;
+    transform: scale(0.99);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1.02);
+  }
+  72% {
+    opacity: 0.82;
+    transform: scale(0.995);
+  }
+}
+
+.ordisAvatarSvg.is-expressive:not(.is-docked) .ordisCubePlasmaShimmer {
+  animation: ordisPlasmaBreath 3.4s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+.ordisAvatarSvg.is-expressive .ordisCubeCrackFlare {
+  animation: ordisCrackSurge 0.42s linear infinite;
+}
+
+.ordisAvatarSvg.is-expressive.is-happy .ordisHappyStarburst,
+.ordisAvatarSvg.is-expressive.is-reacting .ordisHappyStarburst {
+  animation: ordisStarburstTwinkle 1.05s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+.ordisAvatarSvg.is-cephalon.is-expressive.is-glitch .ordisGlitchBarCyan,
+.ordisAvatarSvg.is-cephalon.is-expressive.is-react-kuva_spend .ordisGlitchBarCyan {
   animation: ordisGlitchTearA 150ms steps(2, end) infinite;
 }
 
-.ordisAvatarSvg.is-expressive.is-glitch .ordisGlitchBarCrimson {
+.ordisAvatarSvg.is-cephalon.is-expressive.is-glitch .ordisGlitchBarCrimson,
+.ordisAvatarSvg.is-cephalon.is-expressive.is-react-kuva_spend .ordisGlitchBarCrimson {
   animation: ordisGlitchTearB 140ms steps(2, end) infinite;
 }
 
-.ordisAvatarSvg.is-expressive.is-glitch .ordisGlitchBarWhite {
+.ordisAvatarSvg.is-cephalon.is-expressive.is-glitch .ordisGlitchBarWhite,
+.ordisAvatarSvg.is-cephalon.is-expressive.is-react-kuva_spend .ordisGlitchBarWhite {
   animation: ordisGlitchTearA 130ms steps(2, end) 45ms infinite;
 }
 
+.ordisAvatarSvg.is-sentinel.is-expressive.is-glitch .ordisGlitchBarCyan,
+.ordisAvatarSvg.is-sentinel.is-expressive.is-react-kuva_spend .ordisGlitchBarCyan {
+  animation: ordisSentinelGlitchTearA 150ms steps(2, end) infinite;
+}
+
+.ordisAvatarSvg.is-sentinel.is-expressive.is-glitch .ordisGlitchBarCrimson,
+.ordisAvatarSvg.is-sentinel.is-expressive.is-react-kuva_spend .ordisGlitchBarCrimson {
+  animation: ordisSentinelGlitchTearB 140ms steps(2, end) infinite;
+}
+
+.ordisAvatarSvg.is-sentinel.is-expressive.is-glitch .ordisGlitchBarWhite,
+.ordisAvatarSvg.is-sentinel.is-expressive.is-react-kuva_spend .ordisGlitchBarWhite {
+  animation: ordisSentinelGlitchTearA 130ms steps(2, end) 45ms infinite;
+}
+
 /* Strict Reduce Motion stop for every Tier 2 idle/glitch/scan/ripple loop */
+.ordisAvatarStage.is-reduced *,
 .ordisAvatarSvg.is-reduced *,
+:root[data-motion-tier='reduced'] .ordisAvatarStage *,
 :root[data-motion-tier='reduced'] .ordisAvatarSvg *,
+:root[data-reduced-motion='true'] .ordisAvatarStage *,
 :root[data-reduced-motion='true'] .ordisAvatarSvg * {
   animation: none !important;
 }
 
+.ordisAvatarStage.is-reduced .ordisAvatarFacingWrap,
 .ordisAvatarSvg.is-reduced .ordisCubeTiltGroup,
 .ordisAvatarSvg.is-reduced .ordisCubeBackWire,
 .ordisAvatarSvg.is-reduced .ordisCubeCoreParallax,
@@ -518,10 +758,10 @@ html[data-custom-theme='true'] .ordisBubble svg {
 .ordisAvatarSvg.is-reduced .ordisCubeCorePulse,
 .ordisAvatarSvg.is-reduced .ordisSentinelTiltGroup,
 .ordisAvatarSvg.is-reduced .ordisSentinelEyesTrack,
-.ordisAvatarSvg.is-reduced .ordisSentinelEyesBlink,
-.ordisAvatarSvg.is-reduced .ordisSentinelCrownParallax,
-.ordisAvatarSvg.is-reduced .ordisSentinelHullParallax,
-.ordisAvatarSvg.is-reduced .ordisSentinelPlume {
+.ordisAvatarSvg.is-reduced .ordisSentinelEyeBlink,
+.ordisAvatarSvg.is-reduced .ordisSentinelLidParallax,
+.ordisAvatarSvg.is-reduced .ordisSentinelBodyParallax,
+.ordisAvatarSvg.is-reduced .ordisSentinelAntigrav {
   transition: none;
 }
 
@@ -594,6 +834,22 @@ html[data-custom-theme='true'] .ordisBubble svg {
   transition: transform var(--motion-t1-fast, 80ms) ease;
 }
 
+/* Autonomous short patrol glide offset (Tier 2 — separate from root drag translate3d) */
+.ordisPatrolSlide {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transition: transform 1.15s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.ordisPetRoot.is-reduced .ordisPatrolSlide,
+.ordisPetRoot.is-dragging .ordisPatrolSlide,
+:root[data-motion-tier='reduced'] .ordisPatrolSlide,
+:root[data-reduced-motion='true'] .ordisPatrolSlide {
+  transition: none;
+}
+
 /* Harmonic floating levitation (Tier 2 — separate wrapper so drag translate3d never collides) */
 @keyframes ordisFloatBob {
   0%,
@@ -610,6 +866,10 @@ html[data-custom-theme='true'] .ordisBubble svg {
   width: 100%;
   height: 100%;
   animation: ordisFloatBob 3.8s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+.ordisPetRoot.is-behavior-doze .ordisFloatBody {
+  animation-duration: 5.6s;
 }
 
 .ordisPetRoot.is-dragging .ordisFloatBody,
@@ -836,29 +1096,148 @@ html[data-custom-theme='true'] .ordisPetRoot button.ordisMiniBtn {
 }
 
 /* ============================================================================
- * 4. Holographic Comms Speech Bubble
+ * 4. Warframe Cephalon Transmission Comms Speech Bubble
  * ============================================================================ */
 
+@keyframes ordisVoiceBarPulse {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+    opacity: 0.62;
+  }
+  45% {
+    transform: scaleY(1);
+    opacity: 1;
+  }
+  72% {
+    transform: scaleY(0.55);
+    opacity: 0.8;
+  }
+}
+
+.ordisCommsHeaderLeft {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ordisVoiceBars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 11px;
+  flex: none;
+}
+
+.ordisVoiceBars i {
+  display: block;
+  width: 2px;
+  height: 100%;
+  border-radius: 1px;
+  background: var(--ordis-comms-accent, var(--ordis-cyan));
+  box-shadow: 0 0 6px color-mix(in srgb, var(--ordis-comms-accent, var(--ordis-cyan)) 60%, transparent);
+  transform-origin: center bottom;
+  animation: ordisVoiceBarPulse 0.78s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+.ordisVoiceBars i:nth-child(2) {
+  animation-delay: 0.14s;
+  animation-duration: 0.64s;
+}
+
+.ordisVoiceBars i:nth-child(3) {
+  animation-delay: 0.28s;
+  animation-duration: 0.86s;
+}
+
+.ordisVoiceBars i:nth-child(4) {
+  animation-delay: 0.08s;
+  animation-duration: 0.7s;
+}
+
+.ordisPetRoot.is-reduced .ordisVoiceBars i,
+:root[data-motion-tier='reduced'] .ordisVoiceBars i,
+:root[data-reduced-motion='true'] .ordisVoiceBars i {
+  animation: none !important;
+  transform: scaleY(0.65);
+  opacity: 0.82;
+}
+
 .ordisBubble {
+  --ordis-comms-accent: var(--ordis-cyan);
   pointer-events: auto;
   position: absolute;
-  bottom: calc(100% + 10px);
+  bottom: calc(100% + 12px);
   width: max-content;
-  max-width: 276px;
-  padding: 9px 12px;
-  border-radius: 12px;
-  background: linear-gradient(
-    145deg,
-    color-mix(in srgb, var(--ordis-glass-elev) 96%, #0b1829),
-    color-mix(in srgb, var(--ordis-glass-bg) 96%, #060c16)
-  );
-  border: 1px solid rgba(56, 217, 255, 0.34);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(168, 244, 255, 0.12);
-  backdrop-filter: blur(16px) saturate(140%);
+  max-width: 288px;
+  padding: 10px 13px 10px;
+  border-radius: 8px;
+  background:
+    repeating-linear-gradient(
+      180deg,
+      rgba(168, 244, 255, 0.028) 0px,
+      rgba(168, 244, 255, 0.028) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    linear-gradient(
+      152deg,
+      color-mix(in srgb, var(--ordis-glass-elev) 96%, #0b1b30),
+      color-mix(in srgb, var(--ordis-glass-bg) 97%, #050b15)
+    );
+  border: 1px solid color-mix(in srgb, var(--ordis-comms-accent) 42%, rgba(255, 255, 255, 0.1));
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.56),
+    inset 0 1px 0 color-mix(in srgb, var(--ordis-comms-accent) 34%, transparent);
+  backdrop-filter: blur(16px) saturate(142%);
   color: var(--ordis-text);
   font-size: 12.5px;
-  line-height: 1.48;
+  line-height: 1.5;
   z-index: 6;
+  overflow: visible;
+}
+
+/* Crisp thin top transmission highlight line */
+.ordisBubble::before,
+.ordisReactionCapsule::before {
+  content: '';
+  position: absolute;
+  top: -1px;
+  left: 14px;
+  right: 14px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--ordis-comms-accent, var(--ordis-cyan)) 24%,
+    #e6fcff 50%,
+    var(--ordis-comms-accent, var(--ordis-cyan)) 76%,
+    transparent 100%
+  );
+  opacity: 0.78;
+  pointer-events: none;
+}
+
+/* Subtle angled Orokin/Cephalon cyan L-shaped corner brackets */
+.ordisBubble::after,
+.ordisReactionCapsule::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  background:
+    linear-gradient(var(--ordis-comms-accent, var(--ordis-cyan)), var(--ordis-comms-accent, var(--ordis-cyan))) top left / 10px 2px no-repeat,
+    linear-gradient(var(--ordis-comms-accent, var(--ordis-cyan)), var(--ordis-comms-accent, var(--ordis-cyan))) top left / 2px 10px no-repeat,
+    linear-gradient(var(--ordis-comms-accent, var(--ordis-cyan)), var(--ordis-comms-accent, var(--ordis-cyan))) top right / 10px 2px no-repeat,
+    linear-gradient(var(--ordis-comms-accent, var(--ordis-cyan)), var(--ordis-comms-accent, var(--ordis-cyan))) top right / 2px 10px no-repeat,
+    linear-gradient(var(--ordis-comms-accent, var(--ordis-cyan)), var(--ordis-comms-accent, var(--ordis-cyan))) bottom left / 10px 2px no-repeat,
+    linear-gradient(var(--ordis-comms-accent, var(--ordis-cyan)), var(--ordis-comms-accent, var(--ordis-cyan))) bottom left / 2px 10px no-repeat,
+    linear-gradient(var(--ordis-comms-accent, var(--ordis-cyan)), var(--ordis-comms-accent, var(--ordis-cyan))) bottom right / 10px 2px no-repeat,
+    linear-gradient(var(--ordis-comms-accent, var(--ordis-cyan)), var(--ordis-comms-accent, var(--ordis-cyan))) bottom right / 2px 10px no-repeat;
+  opacity: 0.82;
 }
 
 .ordisBubble.is-align-right {
@@ -871,16 +1250,16 @@ html[data-custom-theme='true'] .ordisPetRoot button.ordisMiniBtn {
 
 .ordisBubble.is-below {
   bottom: auto;
-  top: calc(100% + 10px);
+  top: calc(100% + 12px);
 }
 
 .ordisBubble.is-ready {
-  border-color: rgba(110, 231, 183, 0.46);
+  --ordis-comms-accent: var(--ordis-mint);
   cursor: pointer;
 }
 
 .ordisBubble.is-glitch {
-  border-color: rgba(255, 77, 109, 0.5);
+  --ordis-comms-accent: var(--ordis-crimson);
 }
 
 .ordisBubbleHeader {
@@ -888,7 +1267,9 @@ html[data-custom-theme='true'] .ordisPetRoot button.ordisMiniBtn {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 4px;
+  padding-bottom: 5px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ordis-comms-accent) 22%, rgba(255, 255, 255, 0.08));
 }
 
 .ordisBubbleTag {
@@ -896,15 +1277,7 @@ html[data-custom-theme='true'] .ordisPetRoot button.ordisMiniBtn {
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--ordis-cyan);
-}
-
-.ordisBubble.is-ready .ordisBubbleTag {
-  color: var(--ordis-mint);
-}
-
-.ordisBubble.is-glitch .ordisBubbleTag {
-  color: var(--ordis-crimson);
+  color: var(--ordis-comms-accent);
 }
 
 .ordisPetRoot button.ordisBubbleClose {
@@ -1072,12 +1445,12 @@ html[data-custom-theme='true'] .ordisMenu button.ordisMenuItem {
 .ordisAvatarSvg.is-expressive.is-reacting .ordisCubeCorePulse,
 .ordisAvatarSvg.is-expressive.is-reacting .ordisSentinelChestCore {
   transform-box: view-box;
-  transform-origin: 50px 48px;
+  transform-origin: 50.4px 45.8px;
   animation: ordisCoreReactPulse 520ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1)) 1;
 }
 
 .ordisAvatarSvg.is-expressive.is-reacting .ordisSentinelChestCore {
-  transform-origin: 50px 55.6px;
+  transform-origin: 285px 248px;
 }
 
 .ordisAvatarSvg.is-expressive.is-reacting .ordisCubeHalo,
@@ -1093,8 +1466,19 @@ html[data-custom-theme='true'] .ordisMenu button.ordisMenuItem {
   pointer-events: none;
 }
 
+.ordisResourceImg.is-kuva_gain,
 .ordisResourceImg.is-kuva_spend {
-  filter: drop-shadow(0 0 3px rgba(225, 29, 72, 0.45));
+  filter: drop-shadow(0 0 3px rgba(225, 29, 72, 0.48));
+}
+
+.ordisResourceImg.is-vitus_gain,
+.ordisResourceImg.is-vitus_spend {
+  filter: drop-shadow(0 0 3px rgba(245, 222, 158, 0.55));
+}
+
+.ordisResourceImg.is-endo_gain,
+.ordisResourceImg.is-endo_spend {
+  filter: drop-shadow(0 0 3px rgba(56, 189, 248, 0.48));
 }
 
 .ordisResourceImg.is-aya_exchange {
@@ -1137,44 +1521,411 @@ html[data-custom-theme='true'] .ordisMenu button.ordisMenuItem {
 }
 
 .ordisFxRing.is-plat-spend {
-  border: 1.25px dashed rgba(245, 158, 11, 0.65);
+  border: 2px dashed rgba(245, 158, 11, 0.86);
+  box-shadow: inset 0 0 14px rgba(245, 158, 11, 0.28);
+}
+
+.ordisFxRing.is-plat-spend-inner {
+  border: 1.5px solid rgba(251, 146, 60, 0.72);
+}
+
+.ordisFxRing.is-endo-gain {
+  border: 2px solid rgba(94, 234, 212, 0.94);
+  box-shadow: inset 0 0 14px rgba(56, 189, 248, 0.36);
 }
 
 .ordisFxRing.is-endo-forge {
-  border: 1.75px dashed rgba(56, 189, 248, 0.9);
+  border: 2px dashed rgba(0, 229, 255, 0.94);
 }
 
 .ordisFxRing.is-endo-flash {
-  border: 1.5px solid rgba(186, 230, 253, 0.92);
+  border: 1.75px solid rgba(186, 230, 253, 0.96);
+}
+
+.ordisFxRing.is-vitus-gain {
+  border: 2px solid rgba(248, 232, 184, 0.96);
+  box-shadow: inset 0 0 16px rgba(230, 194, 122, 0.4);
+}
+
+.ordisFxRing.is-vitus-halo {
+  border: 1.5px dashed rgba(241, 245, 249, 0.84);
+}
+
+.ordisFxRing.is-vitus-spend {
+  border: 1.5px dashed rgba(245, 222, 158, 0.84);
+}
+
+.ordisFxRing.is-kuva-gain {
+  border: 2px solid rgba(251, 113, 133, 0.94);
+  box-shadow: inset 0 0 14px rgba(225, 29, 72, 0.38);
 }
 
 .ordisFxRing.is-kuva-vortex {
-  border: 2px dashed rgba(225, 29, 72, 0.9);
+  border: 2.5px dashed rgba(255, 36, 66, 0.96);
+  box-shadow: inset 0 0 16px rgba(255, 36, 66, 0.36);
+}
+
+.ordisFxRing.is-kuva-vortex-inner {
+  border: 1.75px dashed rgba(34, 211, 238, 0.84);
 }
 
 .ordisFxRing.is-kuva-cyan-flicker {
-  border: 1px solid rgba(34, 211, 238, 0.72);
+  border: 1.25px solid rgba(34, 211, 238, 0.78);
 }
 
 .ordisFxRing.is-ducat-shimmer {
-  border: 1.5px solid rgba(230, 194, 122, 0.85);
+  border: 2px solid rgba(230, 194, 122, 0.92);
+  box-shadow: inset 0 0 14px rgba(230, 194, 122, 0.32);
+}
+
+.ordisFxRing.is-ducat-shimmer-inner {
+  border: 1.4px dashed rgba(254, 243, 199, 0.76);
+}
+
+.ordisFxRing.is-aya-suction {
+  border: 2px dashed rgba(56, 189, 248, 0.92);
+  box-shadow: inset 0 0 14px rgba(167, 139, 250, 0.36);
 }
 
 .ordisFxRing.is-aya-transmute-outer {
-  border: 1.5px solid rgba(230, 194, 122, 0.9);
+  border: 2px solid rgba(230, 194, 122, 0.94);
+  box-shadow: inset 0 0 14px rgba(167, 139, 250, 0.32);
 }
 
 .ordisFxRing.is-aya-transmute-inner {
-  border: 1.5px dashed rgba(167, 139, 250, 0.88);
+  border: 1.75px dashed rgba(167, 139, 250, 0.92);
 }
 
-/* Authentic Warframe item artwork sprites animated purely via transform + opacity */
+/* ALL GAINS: 8-ray celebration starburst behind Ordis */
+.ordisFxStarburst {
+  position: absolute;
+  top: -46px;
+  left: -46px;
+  width: 92px;
+  height: 92px;
+  pointer-events: none;
+  will-change: transform, opacity;
+  clip-path: polygon(
+    50% 0%, 56% 36%, 85% 15%, 64% 44%,
+    100% 50%, 64% 56%, 85% 85%, 56% 64%,
+    50% 100%, 44% 64%, 15% 85%, 36% 56%,
+    0% 50%, 36% 44%, 15% 15%, 44% 36%
+  );
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.92) 0%, rgba(110, 231, 183, 0.65) 45%, transparent 74%);
+}
+
+.ordisFxStarburst.is-plat_gain {
+  background: radial-gradient(circle, rgba(255, 251, 235, 0.94) 0%, rgba(230, 194, 122, 0.72) 48%, transparent 76%);
+}
+
+.ordisFxStarburst.is-endo_gain {
+  background: radial-gradient(circle, rgba(240, 253, 255, 0.94) 0%, rgba(94, 234, 212, 0.72) 48%, transparent 76%);
+}
+
+.ordisFxStarburst.is-vitus_gain {
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.96) 0%, rgba(245, 222, 158, 0.76) 48%, transparent 76%);
+}
+
+.ordisFxStarburst.is-kuva_gain {
+  background: radial-gradient(circle, rgba(255, 241, 244, 0.92) 0%, rgba(251, 113, 133, 0.74) 48%, transparent 76%);
+}
+
+/* ENDO SPEND: 3 Tall Vertical Electric-Cyan Fusion Light Columns + Octagonal Forge Rings + Upgrade Flash */
+.ordisFxForgeColumn {
+  position: absolute;
+  bottom: -44px;
+  width: 12px;
+  height: 118px;
+  margin-left: -6px;
+  border-radius: 999px;
+  transform-origin: center bottom;
+  pointer-events: none;
+  will-change: transform, opacity;
+  background: linear-gradient(
+    to top,
+    rgba(0, 229, 255, 0.08) 0%,
+    rgba(0, 229, 255, 0.85) 42%,
+    rgba(224, 252, 255, 0.96) 72%,
+    rgba(0, 229, 255, 0) 100%
+  );
+}
+
+.ordisFxForgeColumn.is-col-left {
+  left: -28px;
+  width: 9px;
+  margin-left: -4.5px;
+  height: 98px;
+}
+
+.ordisFxForgeColumn.is-col-center {
+  left: 0;
+  width: 16px;
+  margin-left: -8px;
+  height: 126px;
+}
+
+.ordisFxForgeColumn.is-col-right {
+  left: 28px;
+  width: 9px;
+  margin-left: -4.5px;
+  height: 98px;
+}
+
+.ordisFxOctagonRing {
+  position: absolute;
+  top: -42px;
+  left: -42px;
+  width: 84px;
+  height: 84px;
+  pointer-events: none;
+  will-change: transform, opacity;
+  clip-path: polygon(
+    30% 0%, 70% 0%, 100% 30%, 100% 70%,
+    70% 100%, 30% 100%, 0% 70%, 0% 30%
+  );
+  background: transparent;
+  box-shadow: inset 0 0 0 2.5px rgba(0, 229, 255, 0.92);
+}
+
+.ordisFxOctagonRing.is-inner {
+  top: -34px;
+  left: -34px;
+  width: 68px;
+  height: 68px;
+  box-shadow: inset 0 0 0 2px rgba(186, 230, 253, 0.94);
+}
+
+.ordisFxForgeFlash {
+  position: absolute;
+  top: -44px;
+  left: -44px;
+  width: 88px;
+  height: 88px;
+  pointer-events: none;
+  will-change: transform, opacity;
+  clip-path: polygon(
+    50% 0%, 58% 42%, 100% 50%, 58% 58%,
+    50% 100%, 42% 58%, 0% 50%, 42% 42%
+  );
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.98) 0%, rgba(0, 229, 255, 0.85) 48%, transparent 76%);
+}
+
+/* KUVA SPEND: Crimson Danger Pulse Sweep + Bold Crimson Combo Badge */
+.ordisFxCrimsonSweep {
+  position: absolute;
+  top: -46px;
+  left: -46px;
+  width: 92px;
+  height: 92px;
+  border-radius: 50%;
+  pointer-events: none;
+  will-change: transform, opacity;
+  background: conic-gradient(
+    from 0deg,
+    rgba(255, 36, 66, 0.68) 0deg,
+    rgba(255, 36, 66, 0) 85deg,
+    rgba(255, 77, 109, 0.56) 180deg,
+    rgba(255, 36, 66, 0) 275deg,
+    rgba(255, 36, 66, 0.68) 360deg
+  );
+  -webkit-mask-image: radial-gradient(circle, transparent 42%, #000 54%, transparent 74%);
+  mask-image: radial-gradient(circle, transparent 42%, #000 54%, transparent 74%);
+}
+
+.ordisFxKuvaComboBadge {
+  position: absolute;
+  top: -36px;
+  left: 16px;
+  z-index: 6;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, rgba(190, 18, 60, 0.96), rgba(255, 36, 66, 0.96));
+  border: 1.5px solid rgba(254, 205, 211, 0.9);
+  color: #fff1f4;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  line-height: 15px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 3px 12px rgba(225, 29, 72, 0.58);
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+/* VITUS SPEND: Golden-White Ascending Arbiter Light Rays + Twin Diamond-Gold Crest Arcs */
+.ordisFxArbiterRay {
+  position: absolute;
+  bottom: -24px;
+  width: 14px;
+  height: 122px;
+  margin-left: -7px;
+  transform-origin: center bottom;
+  pointer-events: none;
+  will-change: transform, opacity;
+  background: linear-gradient(
+    to top,
+    rgba(230, 194, 122, 0.05) 0%,
+    rgba(245, 222, 158, 0.72) 38%,
+    rgba(255, 255, 255, 0.94) 68%,
+    rgba(255, 251, 235, 0) 100%
+  );
+  clip-path: polygon(25% 100%, 75% 100%, 100% 0%, 0% 0%);
+}
+
+.ordisFxArbiterRay.is-ray-left {
+  left: -24px;
+  height: 102px;
+  width: 11px;
+  margin-left: -5.5px;
+}
+
+.ordisFxArbiterRay.is-ray-center {
+  left: 0;
+  height: 132px;
+  width: 18px;
+  margin-left: -9px;
+}
+
+.ordisFxArbiterRay.is-ray-right {
+  left: 24px;
+  height: 102px;
+  width: 11px;
+  margin-left: -5.5px;
+}
+
+.ordisFxDiamondCrest {
+  position: absolute;
+  top: -36px;
+  left: -36px;
+  width: 72px;
+  height: 72px;
+  border: 2px solid rgba(254, 243, 199, 0.94);
+  box-shadow: inset 0 0 12px rgba(230, 194, 122, 0.36);
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.ordisFxDiamondCrest.is-inner {
+  top: -28px;
+  left: -28px;
+  width: 56px;
+  height: 56px;
+  border: 1.5px solid rgba(230, 194, 122, 0.9);
+}
+
+/* AYA EXCHANGE Beat 2: Bright 4-point Violet-Gold Void Cross-Flash */
+.ordisFxVoidCrossFlash {
+  position: absolute;
+  top: -54px;
+  left: -54px;
+  width: 108px;
+  height: 108px;
+  z-index: 4;
+  pointer-events: none;
+  will-change: transform, opacity;
+  clip-path: polygon(
+    50% 0%, 56% 44%, 100% 50%, 56% 56%,
+    50% 100%, 44% 56%, 0% 50%, 44% 44%
+  );
+  background: radial-gradient(
+    circle,
+    rgba(255, 253, 245, 0.98) 0%,
+    rgba(245, 222, 158, 0.88) 32%,
+    rgba(167, 139, 250, 0.72) 60%,
+    transparent 80%
+  );
+}
+
+/* Bold Floating +/- Delta Pop right near Ordis (strictly GPU transform + opacity) */
+.ordisFxDeltaPop {
+  position: absolute;
+  top: 0;
+  left: -72px;
+  width: 144px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 6;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.ordisFxDeltaPop > span,
+.ordisFxDeltaPop {
+  white-space: nowrap;
+}
+
+.ordisFxDeltaPopInner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.56);
+  border: 1px solid transparent;
+}
+
+.ordisFxDeltaPop.is-plat_gain .ordisFxDeltaPopInner {
+  background: rgba(6, 36, 28, 0.94);
+  border-color: rgba(230, 194, 122, 0.86);
+  color: #fef3c7;
+}
+
+.ordisFxDeltaPop.is-endo_gain .ordisFxDeltaPopInner,
+.ordisFxDeltaPop.is-vitus_gain .ordisFxDeltaPopInner,
+.ordisFxDeltaPop.is-kuva_gain .ordisFxDeltaPopInner {
+  background: rgba(6, 36, 28, 0.94);
+  border-color: rgba(110, 231, 183, 0.8);
+  color: #a7f3d0;
+}
+
+.ordisFxDeltaPop.is-plat_spend .ordisFxDeltaPopInner {
+  background: rgba(54, 24, 6, 0.94);
+  border-color: rgba(251, 146, 60, 0.86);
+  color: #fed7aa;
+}
+
+.ordisFxDeltaPop.is-endo_spend .ordisFxDeltaPopInner {
+  background: rgba(4, 34, 48, 0.95);
+  border-color: rgba(0, 229, 255, 0.88);
+  color: #cffafe;
+}
+
+.ordisFxDeltaPop.is-kuva_spend .ordisFxDeltaPopInner {
+  background: rgba(68, 8, 22, 0.95);
+  border-color: rgba(255, 36, 66, 0.9);
+  color: #fecdd3;
+}
+
+.ordisFxDeltaPop.is-vitus_spend .ordisFxDeltaPopInner {
+  background: rgba(46, 36, 12, 0.94);
+  border-color: rgba(254, 243, 199, 0.86);
+  color: #fffbeb;
+}
+
+.ordisFxDeltaPop.is-ducat_spend .ordisFxDeltaPopInner {
+  background: rgba(48, 34, 10, 0.94);
+  border-color: rgba(230, 194, 122, 0.86);
+  color: #f5de9e;
+}
+
+.ordisFxDeltaPop.is-aya_exchange .ordisFxDeltaPopInner {
+  background: rgba(34, 18, 62, 0.95);
+  border-color: rgba(196, 181, 253, 0.88);
+  color: #ede9fe;
+}
+
+/* Authentic Warframe item artwork sprites animated purely via transform + opacity (22–26px hero scale) */
 .ordisFxSprite {
   position: absolute;
   top: 0;
   left: 0;
-  margin-top: -9px;
-  margin-left: -9px;
   object-fit: contain;
   pointer-events: none;
   user-select: none;
@@ -1189,10 +1940,17 @@ html[data-custom-theme='true'] .ordisMenu button.ordisMenuItem {
   filter: drop-shadow(0 0 3px rgba(245, 158, 11, 0.4));
 }
 
+.ordisFxSprite.is-endo_gain,
 .ordisFxSprite.is-endo_spend {
-  filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.6));
+  filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.62));
 }
 
+.ordisFxSprite.is-vitus_gain,
+.ordisFxSprite.is-vitus_spend {
+  filter: drop-shadow(0 0 5px rgba(245, 222, 158, 0.72));
+}
+
+.ordisFxSprite.is-kuva_gain,
 .ordisFxSprite.is-kuva_spend {
   filter: drop-shadow(0 0 5px rgba(225, 29, 72, 0.65));
 }
@@ -1278,25 +2036,37 @@ html[data-custom-theme='true'] .ordisMenu button.ordisMenuItem {
  * ============================================================================ */
 
 .ordisReactionCapsule {
+  --ordis-comms-accent: var(--ordis-cyan);
   pointer-events: auto;
   position: absolute;
   bottom: calc(100% + 14px);
   width: max-content;
-  min-width: 224px;
-  max-width: 296px;
-  padding: 9px 12px 10px;
-  border-radius: 12px;
-  background: linear-gradient(
-    150deg,
-    color-mix(in srgb, var(--ordis-glass-elev) 96%, #0c1728),
-    color-mix(in srgb, var(--ordis-glass-bg) 97%, #060b14)
-  );
-  border: 1px solid rgba(94, 234, 212, 0.36);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(16px) saturate(140%);
+  min-width: 232px;
+  max-width: 304px;
+  padding: 10px 13px 10px;
+  border-radius: 8px;
+  background:
+    repeating-linear-gradient(
+      180deg,
+      rgba(168, 244, 255, 0.028) 0px,
+      rgba(168, 244, 255, 0.028) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    linear-gradient(
+      152deg,
+      color-mix(in srgb, var(--ordis-glass-elev) 96%, #0c192d),
+      color-mix(in srgb, var(--ordis-glass-bg) 97%, #050a14)
+    );
+  border: 1px solid color-mix(in srgb, var(--ordis-comms-accent) 44%, rgba(255, 255, 255, 0.1));
+  box-shadow:
+    0 14px 36px rgba(0, 0, 0, 0.58),
+    inset 0 1px 0 color-mix(in srgb, var(--ordis-comms-accent) 28%, transparent);
+  backdrop-filter: blur(16px) saturate(142%);
   color: var(--ordis-text);
   cursor: pointer;
   z-index: 7;
+  overflow: visible;
 }
 
 .ordisReactionCapsule.is-align-right {
@@ -1313,27 +2083,64 @@ html[data-custom-theme='true'] .ordisMenu button.ordisMenuItem {
 }
 
 .ordisReactionCapsule.is-plat_gain {
-  border-color: rgba(230, 194, 122, 0.52);
+  --ordis-comms-accent: #6ee7b7;
+  border-left: 3px solid #6ee7b7;
 }
 
 .ordisReactionCapsule.is-plat_spend {
-  border-color: rgba(245, 158, 11, 0.44);
+  --ordis-comms-accent: #fb923c;
+  border-left: 3px solid #f59e0b;
+}
+
+.ordisReactionCapsule.is-endo_gain {
+  --ordis-comms-accent: #5eead4;
+  border-left: 3px solid #5eead4;
 }
 
 .ordisReactionCapsule.is-endo_spend {
-  border-color: rgba(56, 189, 248, 0.48);
+  --ordis-comms-accent: #00e5ff;
+  border-left: 3px solid #00e5ff;
+}
+
+.ordisReactionCapsule.is-vitus_gain {
+  --ordis-comms-accent: #fef3c7;
+  border-left: 3px solid #f5de9e;
+}
+
+.ordisReactionCapsule.is-vitus_spend {
+  --ordis-comms-accent: #f5de9e;
+  border-left: 3px solid #fffbeb;
+}
+
+.ordisReactionCapsule.is-kuva_gain {
+  --ordis-comms-accent: #fb7185;
+  border-left: 3px solid #fb7185;
 }
 
 .ordisReactionCapsule.is-kuva_spend {
-  border-color: rgba(225, 29, 72, 0.56);
+  --ordis-comms-accent: #ff2442;
+  border-left: 3px solid #ff2442;
+}
+
+.ordisReactionCapsule.is-kuva_spend .ordisReactionTopRow {
+  background: linear-gradient(90deg, rgba(255, 36, 66, 0.16), transparent);
+  margin: -4px -6px 7px;
+  padding: 4px 6px 5px;
+  border-radius: 5px 5px 0 0;
 }
 
 .ordisReactionCapsule.is-ducat_spend {
-  border-color: rgba(230, 194, 122, 0.48);
+  --ordis-comms-accent: #e6c27a;
+  border-left: 3px solid #d9a94e;
 }
 
 .ordisReactionCapsule.is-aya_exchange {
-  border-color: rgba(167, 139, 250, 0.54);
+  --ordis-comms-accent: #c4b5fd;
+  border-left: 3px solid #a78bfa;
+}
+
+.ordisReactionCapsule.is-aya_exchange::before {
+  background: linear-gradient(90deg, transparent 0%, #a78bfa 24%, #fef3c7 50%, #e6c27a 76%, transparent 100%);
 }
 
 .ordisReactionTopRow {
@@ -1341,7 +2148,9 @@ html[data-custom-theme='true'] .ordisMenu button.ordisMenuItem {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 6px;
+  padding-bottom: 5px;
+  margin-bottom: 7px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ordis-comms-accent) 22%, rgba(255, 255, 255, 0.08));
 }
 
 .ordisReactionTag {
@@ -1349,28 +2158,7 @@ html[data-custom-theme='true'] .ordisMenu button.ordisMenuItem {
   font-weight: 700;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  color: var(--ordis-cyan);
-}
-
-.ordisReactionCapsule.is-plat_gain .ordisReactionTag,
-.ordisReactionCapsule.is-ducat_spend .ordisReactionTag {
-  color: var(--ordis-gold);
-}
-
-.ordisReactionCapsule.is-plat_spend .ordisReactionTag {
-  color: #fbbf24;
-}
-
-.ordisReactionCapsule.is-endo_spend .ordisReactionTag {
-  color: #7dd3fc;
-}
-
-.ordisReactionCapsule.is-kuva_spend .ordisReactionTag {
-  color: #fb7185;
-}
-
-.ordisReactionCapsule.is-aya_exchange .ordisReactionTag {
-  color: #c4b5fd;
+  color: var(--ordis-comms-accent);
 }
 
 .ordisReactionMetricRow {
@@ -1430,10 +2218,34 @@ html[data-custom-theme='true'] .ordisMenu button.ordisMenuItem {
   color: #fcd34d;
 }
 
+.ordisReactionDeltaPill.is-endo_gain {
+  background: rgba(94, 234, 212, 0.16);
+  border-color: rgba(94, 234, 212, 0.44);
+  color: #5eead4;
+}
+
 .ordisReactionDeltaPill.is-endo_spend {
   background: rgba(56, 189, 248, 0.14);
   border-color: rgba(56, 189, 248, 0.42);
   color: #7dd3fc;
+}
+
+.ordisReactionDeltaPill.is-vitus_gain {
+  background: rgba(245, 222, 158, 0.18);
+  border-color: rgba(245, 222, 158, 0.48);
+  color: #fef3c7;
+}
+
+.ordisReactionDeltaPill.is-vitus_spend {
+  background: rgba(230, 194, 122, 0.14);
+  border-color: rgba(230, 194, 122, 0.42);
+  color: #f5de9e;
+}
+
+.ordisReactionDeltaPill.is-kuva_gain {
+  background: rgba(251, 113, 133, 0.16);
+  border-color: rgba(251, 113, 133, 0.46);
+  color: #fecdd3;
 }
 
 .ordisReactionDeltaPill.is-kuva_spend {

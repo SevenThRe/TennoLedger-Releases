@@ -146,7 +146,7 @@ test('Settings, OverlaySettings, MenuScaleSettings, and AccountProfiles use Them
   './i18n':{currentLanguagePreference:()=>'auto'},
   './useArbitrationRuns':{useArbitrationRuns:()=>({status:{autoOpen:false},canEdit:true,loading:false,refresh:()=>{}})},
   './MarketPreferences':{__esModule:true,default:()=>null},
-  './OrdisReactionSettings':{__esModule:true,default:()=>null},
+  './OrdisReactionSettings':{__esModule:true,default:()=>React.createElement('div',{'data-ordis-settings':'true'})},
   './OverlaySettings':{__esModule:true,default:()=>null},
   './StatsSharing':{__esModule:true,default:()=>null},
   './ThemeSettings':{__esModule:true,default:()=>null},
@@ -209,6 +209,8 @@ test('Settings, OverlaySettings, MenuScaleSettings, and AccountProfiles use Them
  settingsSelects[2].onChange('zh-CN');
  assert.equal(changedLanguage,'zh-CN');
  assert.match(settingsHtml,/Reduce motion/);
+ assert.match(settingsHtml,/id="settings-tab-ordis"/);
+ assert.equal(settingsHtml.includes('data-ordis-settings="true"'),false,'Ordis settings must not render inside General tab');
 });
 
 test('Settings, WindowShell, Help, Navigation, and PlayerCard delegate Escape to useEscapeHandler',()=>{

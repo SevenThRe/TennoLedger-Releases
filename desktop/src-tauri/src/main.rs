@@ -335,6 +335,8 @@ fn main() {
         context.config_mut().identifier=identifier;
         context.config_mut().plugins.0.insert("updater".into(),serde_json::json!({"pubkey":"","endpoints":[]}));
         for window in &mut context.config_mut().app.windows {window.title.push_str(" [验收]");}
+    } else if cfg!(feature = "pre-build") {
+        for window in &mut context.config_mut().app.windows {window.title.push_str(" [Pre]");}
     }
     match portable::apply(&mut context,isolated,&args){
         Ok(true)=>{

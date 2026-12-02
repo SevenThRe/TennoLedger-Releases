@@ -45,6 +45,7 @@ opt-level = 3
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 diagnostics = []
+pre-build = []
 
 [[bin]]
 name = "price-probe"

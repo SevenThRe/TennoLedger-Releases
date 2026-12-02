@@ -75,7 +75,7 @@ if ($FrontendOnly) {
 
 Write-Output '=== [2/2] Building Pre Tauri release binary (custom-protocol) ==='
 . (Join-Path $PSScriptRoot 'import-msvc.ps1')
-& cargo build --manifest-path $manifestPath --release --features custom-protocol --bin myframe-desktop --locked
+& cargo build --manifest-path $manifestPath --release --features custom-protocol,pre-build --bin myframe-desktop --locked
 if ($LASTEXITCODE -ne 0) { throw 'Cargo release build failed for myframe-desktop' }
 
 if (-not (Test-Path -LiteralPath $preExe -PathType Leaf)) {

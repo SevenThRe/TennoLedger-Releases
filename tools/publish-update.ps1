@@ -105,11 +105,29 @@ if($tagRes.ExitCode -eq 0){
  throw "Failed to inspect GitHub release tag v$Version`: $($tagRes.Output)"
 }
 
+function Find-GitHubReleaseByTag {
+ param([Parameter(Mandatory=$true)][string]$RepoName,[Parameter(Mandatory=$true)][string]$TagName)
+ $releasesRes=Invoke-Gh @('api','--paginate','--slurp',"repos/$RepoName/releases?per_page=100")
+ if($releasesRes.ExitCode -ne 0){throw "Failed to list GitHub releases: $($releasesRes.Output)"}
+ $existingReleases=ConvertFrom-PaginatedJson $releasesRes.Output
+ $found=$existingReleases|Where-Object {$_.tag_name -eq $TagName}|Select-Object -First 1
+ if($found){ return $found }
+ # GitHub REST /releases can omit or delay draft releases; fall back to GraphQL `gh release view` -> REST `/releases/{id}`.
+ $viewRes=Invoke-Gh @('release','view',$TagName,'--repo',$RepoName,'--json','databaseId,isDraft,targetCommitish')
+ if($viewRes.ExitCode -eq 0 -and $viewRes.Output){
+  $viewed=$viewRes.Output|ConvertFrom-Json
+  if($viewed -and $viewed.databaseId){
+   $byIdRes=Invoke-Gh @('api',"repos/$RepoName/releases/$($viewed.databaseId)")
+   if($byIdRes.ExitCode -eq 0 -and $byIdRes.Output){
+    return ($byIdRes.Output|ConvertFrom-Json)
+   }
+  }
+ }
+ return $null
+}
+
 # Create or resume an unpublished draft release; never modify or overwrite a published release.
-$releasesRes=Invoke-Gh @('api','--paginate','--slurp',"repos/$repo/releases?per_page=100")
-if($releasesRes.ExitCode -ne 0){throw "Failed to list GitHub releases: $($releasesRes.Output)"}
-$existingReleases=ConvertFrom-PaginatedJson $releasesRes.Output
-$existing=$existingReleases|Where-Object {$_.tag_name -eq "v$Version"}|Select-Object -First 1
+$existing=Find-GitHubReleaseByTag -RepoName $repo -TagName "v$Version"
 if($existing -and -not $existing.draft){throw "Release v$Version is already published on GitHub. Assets are never overwritten."}
 if($existing){
  if($existing.target_commitish -ne $SourceCommit){
@@ -120,11 +138,8 @@ if($existing){
 }else{
  $createRes=Invoke-Gh @('release','create',"v$Version",'--repo',$repo,'--target',$SourceCommit,'--draft','--title',"TennoLedger $Version",'--notes-file',$notes)
  if($createRes.ExitCode -ne 0){throw "Draft creation failed; inspect existing tag/draft before retrying. Assets are never overwritten. $($createRes.Output)"}
- $releasesRes=Invoke-Gh @('api','--paginate','--slurp',"repos/$repo/releases?per_page=100")
- if($releasesRes.ExitCode -ne 0){throw "Failed to locate created draft v$Version via GitHub API: $($releasesRes.Output)"}
- $existingReleases=ConvertFrom-PaginatedJson $releasesRes.Output
- $existing=$existingReleases|Where-Object {$_.tag_name -eq "v$Version" -and $_.draft}|Select-Object -First 1
- if(-not $existing){throw "Created draft v$Version could not be located via GitHub API"}
+ $existing=Find-GitHubReleaseByTag -RepoName $repo -TagName "v$Version"
+ if(-not $existing -or -not $existing.draft){throw "Created draft v$Version could not be located via GitHub API"}
  if($existing.target_commitish -ne $SourceCommit){
   throw "Created GitHub draft v$Version targets commit '$($existing.target_commitish)', expected '$SourceCommit'."
  }

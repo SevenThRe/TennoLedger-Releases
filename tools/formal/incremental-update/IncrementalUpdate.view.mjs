@@ -29,6 +29,9 @@ export const state = (v) => {
     if (v.readyFile) return "Recovery rolling back ready app";
     return "Recovery rolling back";
   }
+  if (v.recPc === "wait_caller") {
+    return "Recovery waiting for caller exit";
+  }
   if (v.recPc !== "idle") {
     return "Recovery checking state";
   }
@@ -42,6 +45,7 @@ export const state = (v) => {
   if (v.stageState === "starting") {
     if (v.everReady && v.updaterPc === "done") return "Ready app, updater crashed";
     if (v.everReady) return "New app confirmed ready";
+    if (v.newApp === "ready_error") return "New app ready check transient error (retryable)";
     if (v.updaterPc === "done" && (v.newApp === "booting" || v.newApp === "ready")) {
       return "New app booting, updater crashed";
     }
@@ -90,11 +94,13 @@ export const colors = {
 export const step = (action, from, to) => {
   switch (action) {
     case "OldAppWritePrepared":
-      return "old app writes prepared";
+      return "old app atomically writes prepared";
     case "OldAppWritePending":
-      return "old app writes pending marker";
+      return "old app atomically writes pending marker";
     case "OldAppSpawnUpdater":
       return "old app spawns UpdateHost";
+    case "OldAppSpawnUpdaterFail":
+      return "UpdateHost spawn fails; old app cleans pending and marks rolled-back";
     case "OldAppExit":
       return "old app exits";
     case "OldAppCrashAfterPending":
@@ -115,7 +121,7 @@ export const step = (action, from, to) => {
         ? "UpdateHost verifies removable files"
         : "UpdateHost rejects removed-file mismatch";
     case "UpdaterWriteApplying":
-      return "UpdateHost enters applying";
+      return "UpdateHost atomically writes applying";
     case "UpdaterApplyExe":
       return "UpdateHost replaces executable";
     case "UpdaterApplyAdded":
@@ -127,7 +133,7 @@ export const step = (action, from, to) => {
     case "UpdaterApplyRemoveFail":
       return "file lock blocks removing obsolete file";
     case "UpdaterWriteStartingAndLaunch":
-      return "UpdateHost writes starting and launches new app";
+      return "UpdateHost atomically writes starting and launches new app";
     case "UpdaterConfirmUnderAckLock":
       return "UpdateHost commits under ack.lock";
     case "UpdaterSeeNewAppExited":
@@ -154,21 +160,33 @@ export const step = (action, from, to) => {
         : "UpdateHost marks rollback-failed";
     case "UpdaterCrash":
       return "UpdateHost crashes";
+    case "NewAppReadyTransientError":
+      return "StartupUpdate incremental_ready fails transiently (retryable)";
     case "NewAppConfirmReady":
-      return "new app writes ready under ack.lock and resumes collector";
+      return from.newApp === "ready_error"
+        ? "StartupUpdate retry writes ready under ack.lock and resumes collector"
+        : "new app atomically writes ready under ack.lock and resumes collector";
     case "NewAppExit":
       return "new app exits";
     case "UserLaunchClearPending":
       return "next launch clears pending marker";
     case "UserLaunchSelfCommitReady":
-      return "next launch self-commits ready update";
-    case "UserLaunchTriggersRecovery":
-      return "user launches app -> spawns Recovery --recover";
+      return "next launch sees authoritative ready and self-commits";
+    case "UserLaunchCleanUnstartedPrepared":
+      return "next launch cleans unstarted prepared stage (lock unheld)";
+    case "UserLaunchConcurrentRecovery":
+      return "concurrent launch spawns Recovery --recover";
+    case "UserLaunchQuiescentRecovery":
+      return "post-crash launch spawns Recovery --recover";
     case "RecoveryAcquireLock":
       return to.lockHolder === "recovery" ? "Recovery locks stage" : "Recovery sees lock busy";
+    case "RecoveryCallerExited":
+      return "Recovery observes caller exited";
+    case "RecoveryCallerBusyDefer":
+      return "Recovery caller WaitForExit(15s) times out, defers cleanly";
     case "RecoveryCheckState":
       if (to.stageState === "committed" && from.stageState !== "committed") {
-        return "Recovery sees ready and commits";
+        return "Recovery sees authoritative ready and commits";
       }
       if (to.recPc === "rb_removed") {
         return "Recovery starts atomic rollback";

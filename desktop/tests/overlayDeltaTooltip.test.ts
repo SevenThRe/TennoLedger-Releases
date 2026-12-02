@@ -261,3 +261,48 @@ test('InventorySaleSummary renders focusable trigger without nested raw title ov
  assert.ok(html.includes('aria-label="可再挂单 2"'));
  assert.equal(html.includes('Wisp Prime, Hildryn Prime'),false);
 });
+
+test('InventoryChanges qualifies generic parts via craftingNames and sidebar active pill CSS is never clamped to legacy 34px width',()=>{
+ const changesSource=readFileSync(new URL('../src/InventoryChanges.tsx',import.meta.url),'utf8');
+ assert.match(changesSource,/import \{craftingNames\} from '\.\/itemNames'/);
+ assert.doesNotMatch(changesSource,/\bitemName\(/);
+ assert.match(changesSource,/craftingNames\(catalog,false,marketNames\.zh\)/);
+ assert.match(changesSource,/craftingNames\(catalog,true,marketNames\.en\)/);
+
+ const styleCss=readFileSync(new URL('../src/style.css',import.meta.url),'utf8');
+ assert.doesNotMatch(styleCss,/nav button span\s*\{[^}]*width\s*:/);
+
+ const motionCss=readFileSync(new URL('../src/motion.css',import.meta.url),'utf8');
+ assert.match(motionCss,/\.motionTabPill\s*\{[^}]*inset:\s*0;[^}]*width:\s*auto;[^}]*height:\s*auto;/s);
+
+ const navCss=readFileSync(new URL('../src/navigation.css',import.meta.url),'utf8');
+ assert.match(navCss,/\.navActivePill\{[^}]*inset:0;[^}]*width:auto;[^}]*height:auto;/);
+});
+
+test('Collection provides styled initial loading stage, non-layout-shifting background sync pill, and skips non-foundry readiness IPC',()=>{
+ const collectionSrc=readFileSync(new URL('../src/Collection.tsx',import.meta.url),'utf8');
+ assert.match(collectionSrc,/const initialLoading=/);
+ assert.match(collectionSrc,/className="collectionLoadingStage"/);
+ assert.match(collectionSrc,/reading&&!initialLoading&&<div className="collectionReadStatus"/);
+ assert.match(collectionSrc,/const needReadiness=page==='foundry'/);
+ assert.match(collectionSrc,/if\(!hasSnapshotRef\.current\)setReadiness\(\{\}\)/);
+
+ const inventoryCss=readFileSync(new URL('../src/inventory.css',import.meta.url),'utf8');
+ assert.match(inventoryCss,/\.collectionLoadingStage\{/);
+ assert.match(inventoryCss,/\.collectionLoadingCard\{/);
+ assert.match(inventoryCss,/\.collectionReadStatus\{[^}]*position:fixed;/);
+ assert.match(inventoryCss,/:root\[data-motion-tier='reduced'\] \.collectionLoadingSpinner/);
+
+ const artworkSrc=readFileSync(new URL('../src/Artwork.tsx',import.meta.url),'utf8');
+ assert.match(artworkSrc,/decoding="async"/);
+ assert.match(artworkSrc,/useEffect\(\(\)=>\{setFailed\(\[\]\);\},\[item\?\.id\]\)/);
+
+ const shellSrc=readFileSync(new URL('../src/WindowShell.tsx',import.meta.url),'utf8');
+ assert.match(shellSrc,/className="titlebarQuickSearch"/);
+ assert.match(shellSrc,/tennoledger-open-command-palette/);
+ const shellCss=readFileSync(new URL('../src/windowShell.css',import.meta.url),'utf8');
+ assert.match(shellCss,/\.windowTitlebarSide\{[^}]*flex:1 1 0;/);
+ assert.match(shellCss,/\.titlebarQuickSearch\{/);
+ const navSrc=readFileSync(new URL('../src/Navigation.tsx',import.meta.url),'utf8');
+ assert.doesNotMatch(navSrc,/navQuickSearch/);
+});

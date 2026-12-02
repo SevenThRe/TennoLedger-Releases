@@ -59,6 +59,28 @@ if ($LASTEXITCODE -ne 0) {
     Fail-WithFix "Hard Architectural Boundaries" "Fix boundary violations reported above by tools/check_boundaries.py (pure model isolation, no .no_proxy() in production, no silent lint suppressions, no raw credential leaks, valid skill hygiene)."
 }
 
+# PowerShell 5.1 AST syntax check across verify.ps1 and all tools/**/*.ps1 scripts
+$psFiles = @((Get-Item -LiteralPath "$ROOT_DIR\verify.ps1"))
+if (Test-Path -LiteralPath "$ROOT_DIR\tools") {
+    $psFiles += Get-ChildItem -Path "$ROOT_DIR\tools" -Filter "*.ps1" -Recurse -File
+}
+$psAstErrors = @()
+foreach ($psFile in $psFiles) {
+    $tokens = $null
+    $parseErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($psFile.FullName, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors -and $parseErrors.Count -gt 0) {
+        foreach ($err in $parseErrors) {
+            $psAstErrors += "$($psFile.FullName):$($err.Extent.StartLineNumber): $($err.Message)"
+        }
+    }
+}
+if ($psAstErrors.Count -gt 0) {
+    $psAstErrors | ForEach-Object { Write-Host $_ -ForegroundColor Red }
+    Fail-WithFix "PowerShell 5.1 AST Syntax Check" "Fix the Windows PowerShell 5.1 syntax errors reported above in verify.ps1 or tools/**/*.ps1 (and keep scripts pure ASCII)."
+}
+Write-Host "OK: Verified PowerShell 5.1 AST across $($psFiles.Count) scripts."
+
 # Pure domain module & strict TS check (bounty and navigation modules)
 $pureCheckCode = @'
 import pathlib, re, sys
@@ -198,6 +220,15 @@ if (Test-Path "$ROOT_DIR\services\stats-share\test.mjs") {
     }
 }
 
+if (Test-Path "$ROOT_DIR\services\ordis-search\test.mjs") {
+    node "$ROOT_DIR\services\ordis-search\test.mjs"
+    if ($LASTEXITCODE -ne 0) {
+        Fail-WithFix "Ordis Search Service Tests" "Fix failing Node.js assertions in services/ordis-search/test.mjs."
+    }
+} else {
+    Fail-WithFix "Ordis Search Service Tests" "Missing Node.js test suite at services/ordis-search/test.mjs."
+}
+
 Write-Host "=== [4/7] TypeScript Typecheck, Unit & Mounted Tests, Vite Build ===" -ForegroundColor Cyan
 Push-Location "$ROOT_DIR\desktop"
 try {
@@ -279,7 +310,7 @@ try {
     $updaterAcceptOut = Join-Path $stage6Temp "updater-acceptance"
     & $PYTHON "$ROOT_DIR\tools\test_incremental_update.py" --output $updaterAcceptOut
     if ($LASTEXITCODE -ne 0) { throw "tools/test_incremental_update.py failed" }
-    Write-Host "OK: Incremental updater acceptance suite (8 real C# scenarios) passed."
+    Write-Host "OK: Incremental updater acceptance suite passed."
 } catch {
     Fail-WithFix "Windows C# Hosts & Updater Acceptance" "Fix C# compilation errors in update-host/notification-host or failing incremental updater scenarios in tools/test_incremental_update.py. Error: $_"
 } finally {
@@ -288,17 +319,28 @@ try {
     }
 }
 
-Write-Host "=== [7/7] Formal Verification TLC Check (Incremental Update Protocol) ===" -ForegroundColor Cyan
-$tlcRunner = "$ROOT_DIR\tools\formal\incremental-update\run-check.ps1"
+Write-Host "=== [7/7] Formal Verification TLC Checks (Incremental Update & Assistant Session) ===" -ForegroundColor Cyan
+$tlcUpdaterRunner = "$ROOT_DIR\tools\formal\incremental-update\run-check.ps1"
+$tlcAssistantRunner = "$ROOT_DIR\tools\formal\assistant-session\run-check.ps1"
 if ($env:SKIP_TLC -eq "1") {
-    Write-Host "WARNING: SKIP_TLC=1 set; skipping TLC model check (non-authoritative run)." -ForegroundColor Yellow
-} elseif (Test-Path -LiteralPath $tlcRunner) {
-    & powershell -NoProfile -ExecutionPolicy Bypass -File $tlcRunner
-    if ($LASTEXITCODE -ne 0) {
-        Fail-WithFix "Formal Verification (Incremental Update)" "IncrementalUpdate.tla violated safety invariants. Inspect counterexamples with /statechart and align Rust/C# transitions with .agents/skills/verify-incremental-update/SKILL.md."
-    }
+    Write-Host "WARNING: SKIP_TLC=1 set; skipping TLC model checks (non-authoritative run)." -ForegroundColor Yellow
 } else {
-    Fail-WithFix "Formal Verification (Incremental Update)" "Missing formal verification runner at tools/formal/incremental-update/run-check.ps1."
+    if (Test-Path -LiteralPath $tlcUpdaterRunner) {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $tlcUpdaterRunner
+        if ($LASTEXITCODE -ne 0) {
+            Fail-WithFix "Formal Verification (Incremental Update)" "IncrementalUpdate.tla violated safety or liveness properties. Inspect counterexamples and align Rust/C#/TS transitions with .agents/skills/verify-incremental-update/SKILL.md."
+        }
+    } else {
+        Fail-WithFix "Formal Verification (Incremental Update)" "Missing formal verification runner at tools/formal/incremental-update/run-check.ps1."
+    }
+    if (Test-Path -LiteralPath $tlcAssistantRunner) {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File $tlcAssistantRunner
+        if ($LASTEXITCODE -ne 0) {
+            Fail-WithFix "Formal Verification (Assistant Session)" "AssistantSession.tla violated safety or liveness properties. Inspect counterexamples and align AssistantDrawer.tsx, assistantClient.ts, assistant_proxy.rs, and assistant_sessions.rs."
+        }
+    } else {
+        Fail-WithFix "Formal Verification (Assistant Session)" "Missing formal verification runner at tools/formal/assistant-session/run-check.ps1."
+    }
 }
 
 Write-Host ""

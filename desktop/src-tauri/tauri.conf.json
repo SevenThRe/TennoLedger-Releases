@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: https://cdn.alecaframe.com https://wiki.warframe.com https://warframe.market; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; img-src 'self' data: https://cdn.alecaframe.com https://wiki.warframe.com https://warframe.market; style-src 'self' 'unsafe-inline'; connect-src 'self' data: blob: ipc: http://ipc.localhost"
     }
   },
   "bundle": {

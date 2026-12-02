@@ -37,6 +37,7 @@ import {
 } from './worldModel';
 import {installNotificationAudioUnlock,playNotificationChime,shouldPlayInAppSound} from './notificationSound';
 import {WORLD_FALLBACK_POLL_MS,WORLD_UPDATED_EVENT,mergeWorldStatusUpdate} from './marketEvents';
+import {useOrdisNotificationTakeover} from './useOrdisIdlePrefs';
 export const worldQA=worldPreviewEnabled(import.meta.env.DEV,location.search);
 const Context=createContext<{status:WorldStatus;loaded:boolean;busy:boolean;testing:boolean;testNotice:()=>Promise<WorldNotice>;testBountyNotice:()=>Promise<WorldNotice>;save:(settings:Subscriptions)=>Promise<void>}>({status:emptyWorld(),loaded:false,busy:false,testing:false,testNotice:async()=>{throw Error('通知尚未就绪');},testBountyNotice:async()=>{throw Error('赏金通知尚未就绪');},save:async()=>{}});
 export function useWorld(){return useContext(Context);}
@@ -140,6 +141,9 @@ export function AppToastHost(){
 export default function WorldProvider({children}:{children:ReactNode}){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,english:string)=>en?english:zh,{reduced}=useMotion();
  const {scope}=useAccounts(),scopeRef=useRef(scope);scopeRef.current=scope;
+ const isOrdisFloatHost=typeof location!=='undefined'&&new URLSearchParams(location.search).get('ordisFloat')==='1';
+ const ordisTakeover=useOrdisNotificationTakeover();
+ const ordisTakeoverRef=useRef(ordisTakeover);ordisTakeoverRef.current=ordisTakeover;
  const scoped=(next:WorldStatus)=>({...next,notifications:next.notifications.filter(notice=>noticeForScope(notice,scopeRef.current))});
  const [loaded,setLoaded]=useState(false),[status,setStatus]=useState(emptyWorld),[busy,setBusy]=useState(false),[testing,setTesting]=useState(false),[queue,setQueue]=useState<WorldNotice[]>([]),[visible,setVisible]=useState(!document.hidden),[focused,setFocused]=useState(document.hasFocus());
  const [toastHovered,setToastHovered]=useState(false),[toastFocused,setToastFocused]=useState(false);
@@ -147,10 +151,11 @@ export default function WorldProvider({children}:{children:ReactNode}){
  const settingsRevision=useRef(0),savingRef=useRef(false),lastSaveAtRef=useRef(0);
  const subscriptionsRef=useRef(status.subscriptions);subscriptionsRef.current=status.subscriptions;
  const seen=useRef(new Set<string>()),testPending=useRef(false);
- const toast=queue[0];
+ const toast=isOrdisFloatHost?undefined:queue[0];
  const toastPaused=toastHovered||toastFocused;
  useEffect(()=>installNotificationAudioUnlock(),[]);
- function trace(stage:string,id?:string){if(!native)return;const node=document.querySelector('.worldToast'),rect=node?.getBoundingClientRect();const x=rect?Math.min(innerWidth-1,Math.max(0,rect.left+rect.width/2)):0,y=rect?Math.min(innerHeight-1,Math.max(0,rect.top+rect.height/2)):0;void invoke('world_notification_trace',{trace:{stage,id:id??null,visible:!document.hidden,focused:document.hasFocus(),width:rect?.width??null,height:rect?.height??null,x:rect?.x??null,y:rect?.y??null,viewportWidth:innerWidth,viewportHeight:innerHeight,hitVisible:!!node&&!!rect&&rect.left>=0&&rect.top>=0&&rect.right<=innerWidth&&rect.bottom<=innerHeight&&node.contains(document.elementFromPoint(x,y))}}).catch(()=>{});}
+ useEffect(()=>{if(isOrdisFloatHost)setQueue([]);},[isOrdisFloatHost]);
+ function trace(stage:string,id?:string){if(!native||isOrdisFloatHost)return;const node=document.querySelector('.worldToast'),rect=node?.getBoundingClientRect();const x=rect?Math.min(innerWidth-1,Math.max(0,rect.left+rect.width/2)):0,y=rect?Math.min(innerHeight-1,Math.max(0,rect.top+rect.height/2)):0;void invoke('world_notification_trace',{trace:{stage,id:id??null,visible:!document.hidden,focused:document.hasFocus(),width:rect?.width??null,height:rect?.height??null,x:rect?.x??null,y:rect?.y??null,viewportWidth:innerWidth,viewportHeight:innerHeight,hitVisible:!!node&&!!rect&&rect.left>=0&&rect.top>=0&&rect.right<=innerWidth&&rect.bottom<=innerHeight&&node.contains(document.elementFromPoint(x,y))}}).catch(()=>{});}
  useEffect(()=>{if(toast)trace('rendered',toast.id);setToastHovered(false);setToastFocused(false);},[toast?.id]);
  function receive(notice:WorldNotice){
   if(!noticeForScope(notice,scopeRef.current)||seen.current.has(notice.id))return;
@@ -159,22 +164,26 @@ export default function WorldProvider({children}:{children:ReactNode}){
   if(seen.current.size>1000)seen.current.delete(seen.current.values().next().value!);
   const delivery=subscriptionsRef.current.delivery??defaultDelivery();
   const bountySound=subscriptionsRef.current.bountyPreferences?.soundEnabled??true;
-  if(shouldPlayInAppSound(notice,delivery,bountySound,native)){
+  if(!isOrdisFloatHost&&!ordisTakeoverRef.current&&shouldPlayInAppSound(notice,delivery,bountySound,native)){
    void playNotificationChime(notice.kind==='bounty'?'bounty':'world');
   }
-  appToastStore.recordHistory({
-   id:`world:${notice.id}`,
-   tone:notice.deliveryError?'warning':'info',
-   title:notice.title,
-   message:notice.body,
-   source:'world',
-   createdAt:Date.parse(notice.createdAt)||Date.now(),
-  });
-  setQueue(q=>enqueueNotice(q,notice));
+  if(!isOrdisFloatHost){
+   appToastStore.recordHistory({
+    id:`world:${notice.id}`,
+    tone:notice.deliveryError?'warning':'info',
+    title:notice.title,
+    message:notice.body,
+    source:'world',
+    createdAt:Date.parse(notice.createdAt)||Date.now(),
+   });
+  }
+  if(!isOrdisFloatHost&&!ordisTakeoverRef.current){
+   setQueue(q=>enqueueNotice(q,notice));
+  }
  }
  useEffect(()=>{let live=true,pending=false;const filterNotices=(notifications:readonly WorldNotice[])=>notifications.filter(notice=>noticeForScope(notice,scopeRef.current));const refresh=async()=>{if(pending)return;pending=true;const revision=settingsRevision.current,requestScope=scopeRef.current;try{const next=native?await invoke<WorldStatus>('world_status'):worldQA?await fetch(new URLSearchParams(location.search).get('worldRewardsFixture')==='1'?'/qa/world-with-rewards-synthetic.json':'/qa/world-snapshot.json').then(r=>{if(!r.ok)throw Error('公共接口快照尚未生成');return r.json();}).then(previewWorldStatus):null;if(live&&next&&requestScope===scopeRef.current){const qaMode=new URLSearchParams(location.search).get('qa');if(!native&&(qaMode==='arbitrations'||qaMode==='bounties')){try{const storageKey=qaMode==='bounties'?'myframe.qa.bountySubscriptions':'myframe.qa.arbitrationSubscriptions';const saved=JSON.parse(localStorage.getItem(storageKey)||'null');if(saved)next.subscriptions=saved;}catch{}}setStatus(current=>mergeWorldStatusUpdate(current,next,filterNotices,revision!==settingsRevision.current));setLoaded(true);}}catch(e){if(live)setStatus(s=>({...s,error:String(e),stale:true}));}finally{pending=false;}};
  const off=native?listen<WorldNotice>('world-notification',e=>{if(live){receive(e.payload);void refresh();}}):null;
- const updates=native?listen<WorldNotice>('world-notification-update',e=>{if(live){setQueue(q=>q.map(n=>n.id===e.payload.id?e.payload:n));void refresh();}}):null;if(updates)void updates.catch(()=>{});
+ const updates=native?listen<WorldNotice>('world-notification-update',e=>{if(live){if(!isOrdisFloatHost)setQueue(q=>q.map(n=>n.id===e.payload.id?e.payload:n));void refresh();}}):null;if(updates)void updates.catch(()=>{});
  const worldUpdated=native?listen<WorldStatus>(WORLD_UPDATED_EVENT,e=>{if(!live||!e.payload||typeof e.payload!=='object'||!Array.isArray(e.payload.notifications))return;const revision=settingsRevision.current,preserve=savingRef.current||Date.now()-lastSaveAtRef.current<1500;setStatus(current=>mergeWorldStatusUpdate(current,e.payload,filterNotices,preserve||revision!==settingsRevision.current));setLoaded(true);}):null;if(worldUpdated)void worldUpdated.catch(()=>{});
  if(off)void off.then(()=>{if(live)trace('ready');}).catch(()=>{if(live)setStatus(s=>({...s,error:'应用内通知监听失败'}));});
  void refresh();const timer=native?setInterval(()=>void refresh(),WORLD_FALLBACK_POLL_MS):null;
@@ -222,5 +231,5 @@ export default function WorldProvider({children}:{children:ReactNode}){
   }
   dismissCurrent();
  };
- return <Context.Provider value={{status,loaded,busy,testing,testNotice,testBountyNotice,save}}>{children}<AppToastHost/>{createPortal(<AnimatePresence mode="wait">{toast&&<m.div key={toast.id} className="worldToast" role="status" tabIndex={0} initial={reduced?{opacity:0}:{opacity:0,x:10}} animate={{opacity:1,x:0}} exit={reduced?{opacity:0}:{opacity:0,x:10}} transition={reduced?{duration:MOTION_DURATIONS.t1Fade,ease:'easeOut'}:MOTION_SPRINGS.panel} onMouseEnter={()=>setToastHovered(true)} onMouseLeave={()=>setToastHovered(false)} onFocus={()=>setToastFocused(true)} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setToastFocused(false);}}><img src="/reference/ui/notification.png" alt=""/><div className="worldToastBody"><b>{toast.title}</b><p>{toast.body}</p>{toast.deliveryError&&<small>{toast.deliveryError}</small>}{notificationStateHint(toast.systemState,en)&&<small>{notificationStateHint(toast.systemState,en)}</small>}<div className="worldToastFooter">{toast.kind!=='test'&&<button type="button" className="worldToastJump" onClick={()=>openNoticeTarget(toast.kind)}>{L('查看详情','View details')}</button>}{queue.length>1&&<small className="worldToastPending">{L(`另有 ${queue.length-1} 条提醒`,`${queue.length-1} more pending`)}</small>}{queue.length>1&&<button type="button" className="worldToastDismissAll" onClick={dismissAll}>{L('全部关闭','Dismiss all')}</button>}</div></div><button type="button" className="worldToastClose" aria-label={L('关闭此提醒','Dismiss notification')} title={L('关闭此提醒','Dismiss notification')} onClick={dismissCurrent}>×</button>{canAutoDismissNotice(toast,visible,focused)&&<span className="worldToastProgress" aria-hidden="true" style={{'--toast-duration':`${DEFAULT_NOTICE_DISPLAY_MS}ms`,animationPlayState:toastPaused?'paused':'running'} as CSSProperties}/>}</m.div>}</AnimatePresence>,document.body)}</Context.Provider>;
+ return <Context.Provider value={{status,loaded,busy,testing,testNotice,testBountyNotice,save}}>{children}<AppToastHost/>{!isOrdisFloatHost&&createPortal(<AnimatePresence mode="wait">{toast&&<m.div key={toast.id} className="worldToast" role="status" tabIndex={0} initial={reduced?{opacity:0}:{opacity:0,x:10}} animate={{opacity:1,x:0}} exit={reduced?{opacity:0}:{opacity:0,x:10}} transition={reduced?{duration:MOTION_DURATIONS.t1Fade,ease:'easeOut'}:MOTION_SPRINGS.panel} onMouseEnter={()=>setToastHovered(true)} onMouseLeave={()=>setToastHovered(false)} onFocus={()=>setToastFocused(true)} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setToastFocused(false);}}><img src="/reference/ui/notification.png" alt=""/><div className="worldToastBody"><b>{toast.title}</b><p>{toast.body}</p>{toast.deliveryError&&<small>{toast.deliveryError}</small>}{notificationStateHint(toast.systemState,en)&&<small>{notificationStateHint(toast.systemState,en)}</small>}<div className="worldToastFooter">{toast.kind!=='test'&&<button type="button" className="worldToastJump" onClick={()=>openNoticeTarget(toast.kind)}>{L('查看详情','View details')}</button>}{queue.length>1&&<small className="worldToastPending">{L(`另有 ${queue.length-1} 条提醒`,`${queue.length-1} more pending`)}</small>}{queue.length>1&&<button type="button" className="worldToastDismissAll" onClick={dismissAll}>{L('全部关闭','Dismiss all')}</button>}</div></div><button type="button" className="worldToastClose" aria-label={L('关闭此提醒','Dismiss notification')} title={L('关闭此提醒','Dismiss notification')} onClick={dismissCurrent}>×</button>{canAutoDismissNotice(toast,visible,focused)&&<span className="worldToastProgress" aria-hidden="true" style={{'--toast-duration':`${DEFAULT_NOTICE_DISPLAY_MS}ms`,animationPlayState:toastPaused?'paused':'running'} as CSSProperties}/>}</m.div>}</AnimatePresence>,document.body)}</Context.Provider>;
 }

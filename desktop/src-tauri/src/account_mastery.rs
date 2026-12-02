@@ -27,7 +27,7 @@ fn rank(xp: u64, per: u64, cap: u64) -> u64 {
         .unwrap_or(0)
 }
 pub fn complete(value: &Value, account: &mut MasteryAccount) {
-    let table = crate::collection::catalog_cache::load_mastery_sources();
+    let table = crate::collection::catalog_cache::load_mastery_sources_arc();
     complete_with_table(value, account, &table);
 }
 pub fn complete_with_table(value: &Value, account: &mut MasteryAccount, table: &Value) {

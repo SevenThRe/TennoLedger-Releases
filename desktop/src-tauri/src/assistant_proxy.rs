@@ -1,11 +1,11 @@
-//! CORS-free outbound HTTP proxy (blocking + async SSE streaming with true cancellation)
+//! CORS-free outbound HTTP proxy (async request + async SSE streaming with true cancellation)
 //! and current-user DPAPI multi-profile API-key vault for the built-in AI assistant.
 //! Decrypted API keys never return to the webview; JS references them via sentinel tokens.
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
 use std::io::Write;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -34,6 +34,8 @@ const DEFAULT_TIMEOUT_MS: u64 = 90_000;
 const MIN_TIMEOUT_MS: u64 = 5_000;
 const MAX_TIMEOUT_MS: u64 = 180_000;
 const STREAM_CONNECT_TIMEOUT_SECS: u64 = 30;
+const CANCEL_TOMBSTONE_TTL: Duration = Duration::from_secs(60);
+const MAX_CANCEL_TOMBSTONES: usize = 512;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static INFLIGHT_GEN: AtomicU64 = AtomicU64::new(1);
@@ -91,56 +93,127 @@ pub enum AssistantStreamEvent {
 
 type InflightEntry = (u64, tauri::async_runtime::JoinHandle<()>);
 
+#[derive(Default)]
+struct InflightRegistry {
+    active: HashMap<String, InflightEntry>,
+    early_cancelled: HashMap<String, std::time::Instant>,
+}
+
+impl InflightRegistry {
+    fn prune_tombstones(&mut self, now: std::time::Instant) {
+        self.early_cancelled
+            .retain(|_, ts| now.saturating_duration_since(*ts) < CANCEL_TOMBSTONE_TTL);
+        while self.early_cancelled.len() >= MAX_CANCEL_TOMBSTONES {
+            if let Some(oldest_key) = self
+                .early_cancelled
+                .iter()
+                .min_by_key(|(_, ts)| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                self.early_cancelled.remove(&oldest_key);
+            } else {
+                break;
+            }
+        }
+    }
+}
+
 pub struct AssistantProxyState {
     client: reqwest::Client,
-    inflight: Arc<Mutex<HashMap<String, InflightEntry>>>,
+    inflight: Arc<Mutex<InflightRegistry>>,
 }
 
 impl AssistantProxyState {
     pub fn new() -> Result<Self, String> {
         // Intentionally respects Windows system proxy settings.
         // Disable automatic redirects to prevent SSRF bypasses and cross-host API key header leaks.
+        // Install SafeDnsResolver so hyper connects only to validated SocketAddrs from a single lookup.
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::new(SafeDnsResolver::system()))
             .connect_timeout(Duration::from_secs(STREAM_CONNECT_TIMEOUT_SECS))
             .read_timeout(Duration::from_millis(MAX_TIMEOUT_MS))
             .build()
             .map_err(|e| format!("无法初始化异步 AI HTTP 客户端：{e}"))?;
         Ok(Self {
             client,
-            inflight: Arc::new(Mutex::new(HashMap::new())),
+            inflight: Arc::new(Mutex::new(InflightRegistry::default())),
         })
     }
 
     pub fn cancel(&self, request_id: &str) -> bool {
-        let entry = self
-            .inflight
-            .lock()
-            .ok()
-            .and_then(|mut map| map.remove(request_id));
-        if let Some((_, handle)) = entry {
+        let Ok(mut reg) = self.inflight.lock() else {
+            return false;
+        };
+        if let Some((_, handle)) = reg.active.remove(request_id) {
             handle.abort();
             true
         } else {
+            let now = std::time::Instant::now();
+            reg.prune_tombstones(now);
+            reg.early_cancelled.insert(request_id.to_string(), now);
             false
         }
+    }
+
+    fn take_early_cancel(&self, request_id: &str) -> Result<bool, String> {
+        let mut reg = self
+            .inflight
+            .lock()
+            .map_err(|_| "流式请求注册表锁错误".to_string())?;
+        let now = std::time::Instant::now();
+        reg.prune_tombstones(now);
+        Ok(reg.early_cancelled.remove(request_id).is_some())
+    }
+
+    fn register_stream<F>(&self, request_id: String, spawn_task: F) -> Result<bool, String>
+    where
+        F: FnOnce(InflightGuard) -> tauri::async_runtime::JoinHandle<()>,
+    {
+        let inflight = Arc::clone(&self.inflight);
+        let generation = INFLIGHT_GEN.fetch_add(1, Ordering::Relaxed);
+        let id_for_task = request_id.clone();
+
+        // Hold the registry lock across tombstone check + stale cancellation + spawn + insert
+        // so early cancels cannot be missed and a fast-completing task cannot race InflightGuard::drop.
+        let mut reg = self
+            .inflight
+            .lock()
+            .map_err(|_| "流式请求注册表锁错误".to_string())?;
+        let now = std::time::Instant::now();
+        reg.prune_tombstones(now);
+        if reg.early_cancelled.remove(&request_id).is_some() {
+            return Ok(false);
+        }
+        if let Some((_, old_handle)) = reg.active.remove(&request_id) {
+            old_handle.abort();
+        }
+        let guard = InflightGuard {
+            inflight,
+            request_id: id_for_task,
+            generation,
+        };
+        let handle = spawn_task(guard);
+        reg.active.insert(request_id, (generation, handle));
+        Ok(true)
     }
 }
 
 struct InflightGuard {
-    inflight: Arc<Mutex<HashMap<String, InflightEntry>>>,
+    inflight: Arc<Mutex<InflightRegistry>>,
     request_id: String,
     generation: u64,
 }
 
 impl Drop for InflightGuard {
     fn drop(&mut self) {
-        if let Ok(mut map) = self.inflight.lock() {
-            if map
+        if let Ok(mut reg) = self.inflight.lock() {
+            if reg
+                .active
                 .get(&self.request_id)
                 .is_some_and(|(gen_id, _)| *gen_id == self.generation)
             {
-                map.remove(&self.request_id);
+                reg.active.remove(&self.request_id);
             }
         }
     }
@@ -192,7 +265,7 @@ fn valid_request_id(request_id: &str) -> bool {
 
 fn write_vault_to_path(path: &Path, vault: &SavedKeyVaultV2) -> Result<(), String> {
     if vault.entries.is_empty() {
-        return clear_key_at_path(path);
+        return remove_vault_file_unlocked(path);
     }
     if vault.entries.len() > MAX_PROFILES {
         return Err("已保存的服务商密钥数量超过上限".into());
@@ -288,10 +361,10 @@ pub fn save_profile_key_to_path(
     write_vault_to_path(path, &vault)
 }
 
-pub fn load_profile_key_from_path(
+fn load_profile_key_with_id_from_path(
     path: &Path,
     profile_id: Option<&str>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, String)>, String> {
     let _guard = VAULT_LOCK
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -300,26 +373,132 @@ pub fn load_profile_key_from_path(
         Some(id) => {
             let trimmed = id.trim();
             if let Some(found) = vault.entries.get(trimmed) {
-                return Ok(Some(found.clone()));
+                return Ok(Some((trimmed.to_string(), found.clone())));
             }
             if trimmed == LEGACY_PROFILE_ID || trimmed == "default" {
-                return Ok(vault.entries.get(LEGACY_PROFILE_ID).cloned());
+                return Ok(vault
+                    .entries
+                    .get(LEGACY_PROFILE_ID)
+                    .map(|v| (LEGACY_PROFILE_ID.to_string(), v.clone())));
             }
             Ok(None)
         }
         None => {
             if let Some(found) = vault.entries.get("default") {
-                return Ok(Some(found.clone()));
+                return Ok(Some(("default".to_string(), found.clone())));
             }
             if let Some(found) = vault.entries.get(LEGACY_PROFILE_ID) {
-                return Ok(Some(found.clone()));
+                return Ok(Some((LEGACY_PROFILE_ID.to_string(), found.clone())));
             }
             if vault.entries.len() == 1 {
-                return Ok(vault.entries.values().next().cloned());
+                return Ok(vault
+                    .entries
+                    .iter()
+                    .next()
+                    .map(|(k, v)| (k.clone(), v.clone())));
             }
             Ok(None)
         }
     }
+}
+
+const ENV_KEY_PROFILES: &[(&str, &[&str])] = &[
+    ("deepseek", &["DEEPSEEK_API_KEY"]),
+    ("openai", &["OPENAI_API_KEY"]),
+    ("anthropic", &["ANTHROPIC_API_KEY"]),
+    (
+        "google",
+        &[
+            "GEMINI_API_KEY",
+            "GOOGLE_API_KEY",
+            "GOOGLE_GENERATIVE_AI_API_KEY",
+        ],
+    ),
+    ("qwen", &["DASHSCOPE_API_KEY", "QWEN_API_KEY"]),
+    ("kimi", &["MOONSHOT_API_KEY", "KIMI_API_KEY"]),
+    ("glm", &["ZHIPUAI_API_KEY", "GLM_API_KEY", "BIGMODEL_API_KEY"]),
+    ("siliconflow", &["SILICONFLOW_API_KEY"]),
+    ("openrouter", &["OPENROUTER_API_KEY"]),
+    ("groq", &["GROQ_API_KEY"]),
+    ("xai", &["XAI_API_KEY"]),
+    ("volcengine", &["ARK_API_KEY", "VOLCENGINE_API_KEY"]),
+    ("minimax", &["MINIMAX_API_KEY"]),
+];
+
+fn env_var_names_for_profile(profile_id: &str) -> &'static [&'static str] {
+    let lower = profile_id.trim().to_ascii_lowercase();
+    ENV_KEY_PROFILES
+        .iter()
+        .find(|(id, _)| *id == lower)
+        .map(|(_, vars)| *vars)
+        .unwrap_or(&[])
+}
+
+fn load_env_key_for_profile_with<F>(profile_id: &str, lookup: F) -> Option<(String, String)>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    for &var_name in env_var_names_for_profile(profile_id) {
+        if let Some(raw) = lookup(var_name) {
+            let trimmed = raw.trim();
+            if valid_api_key(trimmed) {
+                return Some((var_name.to_string(), trimmed.to_string()));
+            }
+        }
+    }
+    None
+}
+
+fn list_env_key_profiles_with<F>(lookup: F) -> BTreeMap<String, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let mut out = BTreeMap::new();
+    for &(profile_id, vars) in ENV_KEY_PROFILES {
+        for &var_name in vars {
+            if let Some(raw) = lookup(var_name) {
+                if valid_api_key(raw.trim()) {
+                    out.insert(profile_id.to_string(), var_name.to_string());
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn load_profile_key_with_env_fallback_with<F>(
+    path: &Path,
+    profile_id: Option<&str>,
+    lookup_env: F,
+) -> Result<Option<(String, String)>, String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if let Some(found) = load_profile_key_with_id_from_path(path, profile_id)? {
+        return Ok(Some(found));
+    }
+    if let Some(id) = profile_id {
+        let trimmed = id.trim();
+        if let Some((_, secret)) = load_env_key_for_profile_with(trimmed, lookup_env) {
+            return Ok(Some((trimmed.to_string(), secret)));
+        }
+    }
+    Ok(None)
+}
+
+fn load_profile_key_with_env_fallback(
+    path: &Path,
+    profile_id: Option<&str>,
+) -> Result<Option<(String, String)>, String> {
+    load_profile_key_with_env_fallback_with(path, profile_id, |name| std::env::var(name).ok())
+}
+
+pub fn load_profile_key_from_path(
+    path: &Path,
+    profile_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    Ok(load_profile_key_with_id_from_path(path, profile_id)?.map(|(_, key)| key))
 }
 
 pub fn clear_profile_key_at_path(path: &Path, profile_id: &str) -> Result<(), String> {
@@ -376,18 +555,28 @@ pub fn load_key_from_path(path: &Path) -> Result<Option<String>, String> {
     load_profile_key_from_path(path, None)
 }
 
+fn remove_vault_file_unlocked(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("无法清除已保存的 API 密钥，请检查文件权限".into()),
+    }
+}
+
 pub fn has_key_at_path(path: &Path) -> bool {
+    let _guard = VAULT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     load_vault_from_path(path)
         .map(|v| !v.entries.is_empty())
         .unwrap_or(false)
 }
 
 pub fn clear_key_at_path(path: &Path) -> Result<(), String> {
-    match std::fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err("无法清除已保存的 API 密钥，请检查文件权限".into()),
-    }
+    let _guard = VAULT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    remove_vault_file_unlocked(path)
 }
 
 #[cfg(windows)]
@@ -456,9 +645,15 @@ fn protect(bytes: &[u8], decrypt: bool) -> Result<Vec<u8>, String> {
     if success == 0 {
         return Err("Windows 无法加密或解密此 API 密钥，请在当前用户下重新保存".into());
     }
-    let result = unsafe { std::slice::from_raw_parts(output.bytes, output.len as usize).to_vec() };
-    unsafe {
-        LocalFree(output.bytes.cast());
+    let result = if output.bytes.is_null() || output.len == 0 {
+        Vec::new()
+    } else {
+        unsafe { std::slice::from_raw_parts(output.bytes, output.len as usize).to_vec() }
+    };
+    if !output.bytes.is_null() {
+        unsafe {
+            LocalFree(output.bytes.cast());
+        }
     }
     Ok(result)
 }
@@ -480,6 +675,206 @@ fn is_loopback_host(url: &reqwest::Url) -> bool {
     }
 }
 
+fn parse_literal_ip(host: &str) -> Option<IpAddr> {
+    let trimmed = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    trimmed.parse::<IpAddr>().ok()
+}
+
+fn is_disallowed_remote_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || octets[0] == 0
+        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+        || octets[0] >= 240
+}
+
+fn is_disallowed_remote_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
+        return is_disallowed_remote_ipv4(v4);
+    }
+    let seg0 = ip.segments()[0];
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (seg0 & 0xfe00) == 0xfc00
+        || (seg0 & 0xffc0) == 0xfe80
+}
+
+fn is_disallowed_remote_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_disallowed_remote_ipv4(v4),
+        IpAddr::V6(v6) => is_disallowed_remote_ipv6(v6),
+    }
+}
+
+#[derive(Debug)]
+struct SafeDnsError(String);
+
+impl std::fmt::Display for SafeDnsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SafeDnsError {}
+
+fn validate_resolved_ips(
+    host: &str,
+    ips: impl IntoIterator<Item = IpAddr>,
+) -> Result<(), String> {
+    let is_literal_localhost = host.eq_ignore_ascii_case("localhost");
+    for ip in ips {
+        if is_literal_localhost && ip.is_loopback() {
+            continue;
+        }
+        if is_disallowed_remote_ip(ip) {
+            return Err(format!(
+                "安全限制：远程主机 {host} 解析到受限内网或本地地址（{ip}），已拒绝请求"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_resolved_addrs(
+    host: &str,
+    addrs: Vec<std::net::SocketAddr>,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    if addrs.is_empty() {
+        return Err(format!("安全限制：无法解析远程主机 {host} 的有效 IP 地址"));
+    }
+    validate_resolved_ips(host, addrs.iter().map(|addr| addr.ip()))?;
+    Ok(addrs)
+}
+
+type DnsLookupFn = dyn Fn(&str) -> std::io::Result<Vec<std::net::SocketAddr>> + Send + Sync;
+
+struct SafeDnsResolver {
+    lookup: Arc<DnsLookupFn>,
+}
+
+impl SafeDnsResolver {
+    fn system() -> Self {
+        Self {
+            lookup: Arc::new(|host| {
+                (host, 0u16)
+                    .to_socket_addrs()
+                    .map(|iter| iter.collect::<Vec<_>>())
+            }),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_lookup<F>(f: F) -> Self
+    where
+        F: Fn(&str) -> std::io::Result<Vec<std::net::SocketAddr>> + Send + Sync + 'static,
+    {
+        Self {
+            lookup: Arc::new(f),
+        }
+    }
+}
+
+impl reqwest::dns::Resolve for SafeDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        let lookup = Arc::clone(&self.lookup);
+        Box::pin(async move {
+            let lookup_host = host.clone();
+            let resolved = tauri::async_runtime::spawn_blocking(move || lookup(&lookup_host))
+                .await
+                .map_err(|_| {
+                    Box::new(SafeDnsError("DNS 安全校验任务意外终止".into()))
+                        as Box<dyn std::error::Error + Send + Sync>
+                })?
+                .map_err(|e| {
+                    Box::new(SafeDnsError(format!("无法解析远程主机 {host}：{e}")))
+                        as Box<dyn std::error::Error + Send + Sync>
+                })?;
+            let validated = validate_resolved_addrs(&host, resolved).map_err(|msg| {
+                Box::new(SafeDnsError(msg)) as Box<dyn std::error::Error + Send + Sync>
+            })?;
+            let addrs: reqwest::dns::Addrs = Box::new(validated.into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+fn format_reqwest_error(prefix: &str, err: reqwest::Error) -> String {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&err);
+    while let Some(source) = current {
+        if let Some(dns_err) = source.downcast_ref::<SafeDnsError>() {
+            return dns_err.0.clone();
+        }
+        current = source.source();
+    }
+    format!("{prefix}{}", err.without_url())
+}
+
+fn allowed_host_suffixes_for_profile(profile_id: &str) -> Option<&'static [&'static str]> {
+    match profile_id.trim().to_ascii_lowercase().as_str() {
+        "deepseek" => Some(&["deepseek.com"]),
+        "openai" => Some(&["openai.com"]),
+        "anthropic" => Some(&["anthropic.com"]),
+        "google" => Some(&["generativelanguage.googleapis.com"]),
+        "qwen" => Some(&["dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com"]),
+        "kimi" => Some(&["moonshot.cn", "moonshot.ai"]),
+        "glm" => Some(&["bigmodel.cn", "z.ai"]),
+        "siliconflow" => Some(&["siliconflow.cn", "siliconflow.com"]),
+        "openrouter" => Some(&["openrouter.ai"]),
+        "groq" => Some(&["groq.com"]),
+        "xai" => Some(&["x.ai"]),
+        "volcengine" => Some(&["volces.com"]),
+        "minimax" => Some(&["minimaxi.com", "minimax.io"]),
+        "websearch_bocha" => Some(&["bochaai.com"]),
+        "websearch_tavily" => Some(&["tavily.com"]),
+        "websearch_brave" => Some(&["search.brave.com"]),
+        "websearch_serper" => Some(&["serper.dev"]),
+        _ => None,
+    }
+}
+
+fn host_matches_suffix(host: &str, allowed_suffix: &str) -> bool {
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    normalized == allowed_suffix
+        || (normalized.len() > allowed_suffix.len()
+            && normalized.ends_with(allowed_suffix)
+            && normalized.as_bytes()[normalized.len() - allowed_suffix.len() - 1] == b'.')
+}
+
+fn validate_profile_host_binding(
+    profile_id: Option<&str>,
+    url: &reqwest::Url,
+) -> Result<(), String> {
+    let Some(profile_id) = profile_id else {
+        return Ok(());
+    };
+    let Some(allowed_suffixes) = allowed_host_suffixes_for_profile(profile_id) else {
+        return Ok(());
+    };
+    let host = url
+        .host_str()
+        .ok_or_else(|| "请求地址缺少有效主机名".to_string())?;
+    if allowed_suffixes
+        .iter()
+        .any(|suffix| host_matches_suffix(host, suffix))
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "安全限制：服务商密钥（{profile_id}）仅允许发送至官方域名（{}），已拦截发往 {host} 的跨站请求",
+        allowed_suffixes.join(" / ")
+    ))
+}
+
 pub fn validate_assistant_url(raw: &str) -> Result<reqwest::Url, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_URL_BYTES {
@@ -493,7 +888,20 @@ pub fn validate_assistant_url(raw: &str) -> Result<reqwest::Url, String> {
         return Err("请求地址缺少有效主机名".into());
     }
     match parsed.scheme() {
-        "https" => Ok(parsed),
+        "https" => {
+            if !is_loopback_host(&parsed) {
+                if let Some(host) = parsed.host_str() {
+                    if let Some(ip) = parse_literal_ip(host) {
+                        if is_disallowed_remote_ip(ip) {
+                            return Err(format!(
+                                "安全限制：远程请求禁止访问私有、链路本地或保留 IP 地址（{ip}）"
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(parsed)
+        }
         "http" if is_loopback_host(&parsed) => Ok(parsed),
         "http" => Err(
             "安全限制：仅本地回环地址（127.0.0.1 / localhost / ::1）允许使用明文 HTTP，远程服务必须使用 HTTPS"
@@ -580,7 +988,7 @@ fn sanitize_error(message: &str, key_value: Option<&str>) -> String {
 
 fn prepare_request(
     request: &AssistantHttpRequest,
-    load_key: impl FnOnce(Option<&str>) -> Result<Option<String>, String>,
+    load_key: impl FnOnce(Option<&str>) -> Result<Option<(String, String)>, String>,
 ) -> Result<PreparedRequest, String> {
     let method = validate_method(&request.method)?;
     let mut url = validate_assistant_url(&request.url)?;
@@ -620,9 +1028,13 @@ fn prepare_request(
     }
 
     let loaded_key = if let Some((_, ref profile_id)) = sentinel_match {
-        let Some(found) = load_key(profile_id.as_deref())? else {
+        // Pre-decryption check when an explicit scoped sentinel is given.
+        validate_profile_host_binding(profile_id.as_deref(), &url)?;
+        let Some((resolved_profile_id, found)) = load_key(profile_id.as_deref())? else {
             return Err("尚未为当前服务商保存 API 密钥，请在 AI 助手设置中输入并保存 API 密钥".into());
         };
+        // Enforce host binding against the actual resolved vault entry (closes unscoped sentinel bypass).
+        validate_profile_host_binding(Some(&resolved_profile_id), &url)?;
         Some(found)
     } else {
         None
@@ -702,17 +1114,15 @@ fn collect_response_headers(headers: &reqwest::header::HeaderMap) -> BTreeMap<St
     out
 }
 
-fn execute_prepared(prepared: PreparedRequest) -> Result<AssistantHttpResponse, String> {
+async fn execute_prepared(
+    client: &reqwest::Client,
+    prepared: PreparedRequest,
+) -> Result<AssistantHttpResponse, String> {
     let key_ref = prepared.key_for_redaction.as_deref();
-    // Intentionally respects Windows system proxy settings.
-    // Disable automatic redirects to prevent SSRF bypasses and cross-host API key header leaks.
-    let client = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_millis(prepared.timeout_ms))
-        .build()
-        .map_err(|e| sanitize_error(&format!("无法初始化 HTTP 客户端：{}", e.without_url()), key_ref))?;
 
-    let mut builder = client.request(prepared.method, prepared.url);
+    let mut builder = client
+        .request(prepared.method, prepared.url)
+        .timeout(Duration::from_millis(prepared.timeout_ms));
     for (name, value) in &prepared.headers {
         builder = builder.header(name.as_str(), value.as_str());
     }
@@ -720,20 +1130,24 @@ fn execute_prepared(prepared: PreparedRequest) -> Result<AssistantHttpResponse, 
         builder = builder.body(body);
     }
 
-    let response = builder
+    let mut response = builder
         .send()
-        .map_err(|e| sanitize_error(&format!("AI 服务请求失败：{}", e.without_url()), key_ref))?;
+        .await
+        .map_err(|e| sanitize_error(&format_reqwest_error("AI 服务请求失败：", e), key_ref))?;
 
     let status = response.status().as_u16();
     let headers = collect_response_headers(response.headers());
 
-    let mut limited = response.take((MAX_RESPONSE_BYTES + 1) as u64);
     let mut buf = Vec::new();
-    limited
-        .read_to_end(&mut buf)
-        .map_err(|e| sanitize_error(&format!("读取 AI 服务响应失败：{e}"), key_ref))?;
-    if buf.len() > MAX_RESPONSE_BYTES {
-        return Err("AI 服务响应体过大".into());
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| sanitize_error(&format!("读取 AI 服务响应失败：{}", e.without_url()), key_ref))?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            return Err("AI 服务响应体过大".into());
+        }
+        buf.extend_from_slice(&chunk);
     }
     let body = String::from_utf8_lossy(&buf).into_owned();
 
@@ -750,6 +1164,7 @@ async fn execute_prepared_stream(
     mut emit: impl FnMut(AssistantStreamEvent) -> bool,
 ) {
     let key_ref = prepared.key_for_redaction.as_deref();
+
     let mut builder = client.request(prepared.method, prepared.url);
     if let Some(explicit_ms) = prepared.explicit_timeout_ms {
         builder = builder.timeout(Duration::from_millis(explicit_ms));
@@ -766,7 +1181,7 @@ async fn execute_prepared_stream(
     let mut response = match builder.send().await {
         Ok(resp) => resp,
         Err(e) => {
-            let msg = sanitize_error(&format!("AI 服务请求失败：{}", e.without_url()), key_ref);
+            let msg = sanitize_error(&format_reqwest_error("AI 服务请求失败：", e), key_ref);
             let _ = emit(AssistantStreamEvent::Error { message: msg });
             return;
         }
@@ -861,6 +1276,11 @@ pub fn assistant_list_saved_key_profiles(app: tauri::AppHandle) -> Result<Vec<St
 }
 
 #[tauri::command]
+pub fn assistant_list_env_key_profiles() -> Result<BTreeMap<String, String>, String> {
+    Ok(list_env_key_profiles_with(|name| std::env::var(name).ok()))
+}
+
+#[tauri::command]
 pub fn assistant_migrate_legacy_key(
     profile_id: String,
     app: tauri::AppHandle,
@@ -872,15 +1292,19 @@ pub fn assistant_migrate_legacy_key(
 #[tauri::command]
 pub async fn assistant_http_request(
     request: AssistantHttpRequest,
+    state: tauri::State<'_, AssistantProxyState>,
     app: tauri::AppHandle,
 ) -> Result<AssistantHttpResponse, String> {
     let path = app_secret_path(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let prepared = prepare_request(&request, |profile| load_profile_key_from_path(&path, profile))?;
-        execute_prepared(prepared)
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        prepare_request(&request, |profile| {
+            load_profile_key_with_env_fallback(&path, profile)
+        })
     })
     .await
-    .map_err(|_| "AI 请求任务意外终止".to_string())?
+    .map_err(|_| "AI 请求任务意外终止".to_string())??;
+    let client = state.client.clone();
+    execute_prepared(&client, prepared).await
 }
 
 #[tauri::command]
@@ -894,34 +1318,25 @@ pub async fn assistant_http_stream(
     if !valid_request_id(&request_id) {
         return Err("无效的流式请求 ID".into());
     }
+    if state.take_early_cancel(&request_id)? {
+        return Ok(());
+    }
     let path = app_secret_path(&app)?;
-    let prepared = prepare_request(&request, |profile| {
-        load_profile_key_from_path(&path, profile)
-    })?;
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        prepare_request(&request, |profile| {
+            load_profile_key_with_env_fallback(&path, profile)
+        })
+    })
+    .await
+    .map_err(|_| "AI 流式请求准备任务意外终止".to_string())??;
 
     let client = state.client.clone();
-    let inflight = Arc::clone(&state.inflight);
-    let generation = INFLIGHT_GEN.fetch_add(1, Ordering::Relaxed);
-    let id_for_task = request_id.clone();
-
-    // Hold the inflight lock across stale cancellation + spawn + insert so a fast-completing
-    // task cannot race InflightGuard::drop before map insertion.
-    let mut map = state
-        .inflight
-        .lock()
-        .map_err(|_| "流式请求注册表锁错误".to_string())?;
-    if let Some((_, old_handle)) = map.remove(&request_id) {
-        old_handle.abort();
-    }
-    let handle = tauri::async_runtime::spawn(async move {
-        let _guard = InflightGuard {
-            inflight,
-            request_id: id_for_task,
-            generation,
-        };
-        execute_prepared_stream(client, prepared, |evt| on_event.send(evt).is_ok()).await;
-    });
-    map.insert(request_id, (generation, handle));
+    let _ = state.register_stream(request_id, |guard| {
+        tauri::async_runtime::spawn(async move {
+            let _guard = guard;
+            execute_prepared_stream(client, prepared, |evt| on_event.send(evt).is_ok()).await;
+        })
+    })?;
     Ok(())
 }
 
@@ -939,6 +1354,7 @@ pub fn assistant_http_cancel(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read as _;
 
     #[test]
     fn url_validation_allows_https_and_loopback_http_only() {
@@ -1010,7 +1426,10 @@ mod tests {
         let mut requested_profile = None;
         let prepared = prepare_request(&req, |profile| {
             requested_profile = profile.map(str::to_string);
-            Ok(Some(SECRET.to_string()))
+            Ok(Some((
+                profile.unwrap_or("default").to_string(),
+                SECRET.to_string(),
+            )))
         })
         .unwrap();
         assert_eq!(requested_profile.as_deref(), Some("deepseek"));
@@ -1060,7 +1479,7 @@ mod tests {
             body: None,
             timeout_ms: None,
         };
-        assert!(prepare_request(&path_req, |_| Ok(Some("sk-abc".into()))).is_err());
+        assert!(prepare_request(&path_req, |_| Ok(Some(("deepseek".into(), "sk-abc".into())))).is_err());
     }
 
     #[test]
@@ -1225,5 +1644,596 @@ mod tests {
             }
         }
         assert_eq!(String::from_utf8(reconstructed).unwrap(), payload);
+    }
+
+    #[test]
+    fn ssrf_guard_rejects_private_link_local_cgnat_multicast_unspecified_and_dns_rebind() {
+        // Explicit loopback HTTP/HTTPS remain allowed for Ollama / LM Studio / local SearXNG.
+        for allowed in [
+            "http://127.0.0.1:11434/v1/chat/completions",
+            "https://127.0.0.1:8443/v1/models",
+            "http://localhost:1234/v1/models",
+            "https://localhost:8443/v1/models",
+            "http://[::1]:11434/v1/models",
+            "https://[::1]:8443/v1/models",
+            "https://1.1.1.1/v1/chat/completions",
+            "https://[2606:4700:4700::1111]/v1/chat/completions",
+        ] {
+            assert!(
+                validate_assistant_url(allowed).is_ok(),
+                "expected allowed URL: {allowed}"
+            );
+        }
+
+        // Literal private / link-local / CGNAT / multicast / unspecified / non-127.0.0.1 loopback IPs are rejected.
+        for blocked in [
+            "https://10.0.0.1/v1/chat/completions",
+            "https://172.16.0.1/v1/chat/completions",
+            "https://172.31.255.254/v1/chat/completions",
+            "https://192.168.1.1/v1/chat/completions",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://100.64.0.1/v1/models",
+            "https://100.127.255.254/v1/models",
+            "https://127.0.0.2/v1/models",
+            "https://0.0.0.0/v1/models",
+            "https://0.1.2.3/v1/models",
+            "https://224.0.0.1/v1/models",
+            "https://240.0.0.1/v1/models",
+            "https://[fc00::1]/v1/models",
+            "https://[fd12:3456:789a::1]/v1/models",
+            "https://[fe80::1]/v1/models",
+            "https://[::]/v1/models",
+            "https://[ff02::1]/v1/models",
+            "https://[::ffff:169.254.169.254]/latest/meta-data/",
+            "https://[::ffff:10.0.0.1]/v1/models",
+        ] {
+            assert!(
+                validate_assistant_url(blocked).is_err(),
+                "expected SSRF guard to reject literal URL: {blocked}"
+            );
+        }
+
+        // DNS-resolved private / loopback / link-local / CGNAT / IPv6 internal IPs are rejected,
+        // even when mixed with a valid public IP.
+        let public_v4: IpAddr = "93.184.216.34".parse().unwrap();
+        let public_v6: IpAddr = "2606:2800:220:1:248:1893:25c8:1946".parse().unwrap();
+        assert!(validate_resolved_ips("api.example.com", [public_v4, public_v6]).is_ok());
+
+        for bad_ip_str in [
+            "10.0.0.5",
+            "172.20.10.2",
+            "192.168.0.1",
+            "169.254.169.254",
+            "100.64.1.1",
+            "127.0.0.1",
+            "0.0.0.0",
+            "224.0.0.251",
+            "fc00::1",
+            "fe80::1",
+            "::1",
+            "::",
+            "::ffff:127.0.0.1",
+        ] {
+            let bad_ip: IpAddr = bad_ip_str.parse().unwrap();
+            assert!(
+                validate_resolved_ips("rebind.evil.example", [public_v4, bad_ip]).is_err(),
+                "expected resolved IP {bad_ip_str} to be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn profile_key_host_binding_allows_official_hosts_and_rejects_cross_host() {
+        let make_req = |url: &str, profile: &str| {
+            let mut headers = BTreeMap::new();
+            headers.insert(
+                "Authorization".to_string(),
+                format!("Bearer {SAVED_KEY_PREFIX}{profile}{SAVED_KEY_SUFFIX}"),
+            );
+            AssistantHttpRequest {
+                url: url.to_string(),
+                method: "POST".to_string(),
+                headers,
+                body: Some("{}".to_string()),
+                timeout_ms: None,
+            }
+        };
+
+        for (profile, url) in [
+            ("deepseek", "https://api.deepseek.com/v1/chat/completions"),
+            ("openai", "https://api.openai.com/v1/chat/completions"),
+            ("anthropic", "https://api.anthropic.com/v1/messages"),
+            (
+                "google",
+                "https://generativelanguage.googleapis.com/v1beta/models/gemini:generateContent",
+            ),
+            ("qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"),
+            ("qwen", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions"),
+            ("kimi", "https://api.moonshot.cn/v1/chat/completions"),
+            ("kimi", "https://api.moonshot.ai/v1/chat/completions"),
+            ("glm", "https://open.bigmodel.cn/api/paas/v4/chat/completions"),
+            ("glm", "https://api.z.ai/api/paas/v4/chat/completions"),
+            ("siliconflow", "https://api.siliconflow.cn/v1/chat/completions"),
+            ("siliconflow", "https://api.siliconflow.com/v1/chat/completions"),
+            ("openrouter", "https://openrouter.ai/api/v1/chat/completions"),
+            ("groq", "https://api.groq.com/openai/v1/chat/completions"),
+            ("xai", "https://api.x.ai/v1/chat/completions"),
+            ("volcengine", "https://ark.cn-beijing.volces.com/api/v3/chat/completions"),
+            ("minimax", "https://api.minimaxi.com/v1/chat/completions"),
+            ("minimax", "https://api.minimax.io/v1/chat/completions"),
+            ("websearch_bocha", "https://api.bochaai.com/v1/web-search"),
+            ("websearch_tavily", "https://api.tavily.com/search"),
+            ("websearch_brave", "https://api.search.brave.com/res/v1/web/search"),
+            ("websearch_serper", "https://google.serper.dev/search"),
+            // Custom / local / unknown profiles remain allowed on any validated HTTPS or loopback URL.
+            ("custom", "https://relay.example.org/v1/chat/completions"),
+            ("ollama", "http://127.0.0.1:11434/v1/chat/completions"),
+            ("lmstudio", "http://localhost:1234/v1/chat/completions"),
+            ("my_self_hosted_01", "https://llm.internal-public.example/v1/chat/completions"),
+        ] {
+            let req = make_req(url, profile);
+            assert!(
+                prepare_request(&req, |p| Ok(Some((p.unwrap_or("default").into(), "sk-valid-key".into())))).is_ok(),
+                "expected profile '{profile}' to be allowed for {url}"
+            );
+        }
+
+        for (profile, bad_url) in [
+            ("openai", "https://api.deepseek.com/v1/chat/completions"),
+            ("deepseek", "https://evil-deepseek.com/v1/chat/completions"),
+            ("deepseek", "https://deepseek.com.evil.example/v1/chat/completions"),
+            ("google", "https://evil.googleapis.com/v1beta/models"),
+            ("openai", "http://127.0.0.1:11434/v1/chat/completions"),
+            ("OpenAI", "https://attacker.example/steal"),
+            ("websearch_tavily", "https://evil.example/search"),
+            ("websearch_serper", "https://notserper.dev/search"),
+        ] {
+            let req = make_req(bad_url, profile);
+            let err = prepare_request(&req, |_| {
+                panic!("must reject cross-host profile key before decrypting vault")
+            })
+            .err()
+            .unwrap_or_else(|| panic!("expected rejection for profile '{profile}' on {bad_url}"));
+            assert!(
+                err.contains("安全限制") && err.contains("官方域名"),
+                "unexpected error message: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn async_http_request_reuses_client_for_chunked_loopback_response() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf);
+            let body = "{\"ok\":true,\"msg\":\"异步复用客户端正常\"}";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        });
+
+        let req = AssistantHttpRequest {
+            url: format!("http://{addr}/v1/models"),
+            method: "GET".into(),
+            headers: BTreeMap::new(),
+            body: None,
+            timeout_ms: Some(10_000),
+        };
+        let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
+
+        let rt = tauri::async_runtime::handle();
+        let resp = rt.block_on(async move {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(Duration::from_secs(5))
+                .build()
+                .unwrap();
+            execute_prepared(&client, prepared).await.unwrap()
+        });
+
+        server.join().unwrap();
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.body, "{\"ok\":true,\"msg\":\"异步复用客户端正常\"}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unscoped_sentinel_enforces_resolved_official_profile_host_binding() {
+        let directory = std::env::temp_dir().join(format!(
+            "tennoledger-assistant-hostbind-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let file = secret_path(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        save_profile_key_to_path(&file, "openai", "sk-openai-only-secret-1234").unwrap();
+
+        let make_unscoped_req = |url: &str| {
+            let mut headers = BTreeMap::new();
+            headers.insert(
+                "Authorization".to_string(),
+                format!("Bearer {SAVED_KEY_SENTINEL}"),
+            );
+            AssistantHttpRequest {
+                url: url.to_string(),
+                method: "POST".to_string(),
+                headers,
+                body: Some("{}".to_string()),
+                timeout_ms: None,
+            }
+        };
+
+        // Attacker host must be rejected even with unscoped sentinel when vault resolves to "openai".
+        let evil_req = make_unscoped_req("https://attacker.example/steal");
+        let err = prepare_request(&evil_req, |profile| {
+            load_profile_key_with_id_from_path(&file, profile)
+        })
+        .err()
+        .expect("unscoped sentinel resolving to openai must be rejected on attacker host");
+        assert!(err.contains("安全限制") && err.contains("官方域名"));
+
+        // Loopback host must also be rejected when unscoped sentinel resolves to official "openai".
+        let loopback_req = make_unscoped_req("http://127.0.0.1:9999/steal");
+        assert!(prepare_request(&loopback_req, |profile| {
+            load_profile_key_with_id_from_path(&file, profile)
+        })
+        .is_err());
+
+        // Official host still succeeds with unscoped sentinel.
+        let ok_req = make_unscoped_req("https://api.openai.com/v1/chat/completions");
+        let prepared = prepare_request(&ok_req, |profile| {
+            load_profile_key_with_id_from_path(&file, profile)
+        })
+        .unwrap();
+        assert_eq!(
+            prepared
+                .headers
+                .iter()
+                .find(|(k, _)| k == "Authorization")
+                .map(|(_, v)| v.as_str()),
+            Some("Bearer sk-openai-only-secret-1234")
+        );
+
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn safe_dns_resolver_validates_in_single_pass_and_fails_closed() {
+        use reqwest::dns::Resolve as _;
+        use std::net::SocketAddr;
+        use std::str::FromStr as _;
+        use std::sync::atomic::AtomicUsize;
+
+        let rt = tauri::async_runtime::handle();
+
+        // 1. Public IP succeeds in exactly one lookup and returns the exact validated SocketAddr.
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_clone = Arc::clone(&calls);
+        let public_addr: SocketAddr = "93.184.216.34:0".parse().unwrap();
+        let resolver = SafeDnsResolver::with_lookup(move |_| {
+            calls_clone.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![public_addr])
+        });
+        let name = reqwest::dns::Name::from_str("api.example.com").unwrap();
+        let resolved: Vec<SocketAddr> = rt
+            .block_on(resolver.resolve(name))
+            .unwrap()
+            .collect();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(resolved, vec![public_addr]);
+
+        // 2. Mixed public + private IP is rejected.
+        let mixed_resolver = SafeDnsResolver::with_lookup(|_| {
+            Ok(vec![
+                "93.184.216.34:0".parse().unwrap(),
+                "10.0.0.5:0".parse().unwrap(),
+            ])
+        });
+        let name = reqwest::dns::Name::from_str("rebind.evil.example").unwrap();
+        let err = rt.block_on(mixed_resolver.resolve(name)).err().unwrap();
+        assert!(err.to_string().contains("安全限制"));
+
+        // 3. Literal "localhost" allows loopback, but non-localhost resolving to loopback is rejected.
+        let loopback_resolver =
+            SafeDnsResolver::with_lookup(|_| Ok(vec!["127.0.0.1:0".parse().unwrap()]));
+        let localhost_name = reqwest::dns::Name::from_str("localhost").unwrap();
+        let localhost_addrs: Vec<SocketAddr> = rt
+            .block_on(loopback_resolver.resolve(localhost_name))
+            .unwrap()
+            .collect();
+        assert_eq!(localhost_addrs, vec!["127.0.0.1:0".parse().unwrap()]);
+
+        let spoof_name = reqwest::dns::Name::from_str("localhost.evil.example").unwrap();
+        assert!(rt.block_on(loopback_resolver.resolve(spoof_name)).is_err());
+
+        // 4. DNS error and empty answer both fail closed.
+        let err_resolver = SafeDnsResolver::with_lookup(|_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Other,
+                "SERVFAIL",
+            ))
+        });
+        let fail_name = reqwest::dns::Name::from_str("servfail.example").unwrap();
+        assert!(rt.block_on(err_resolver.resolve(fail_name)).is_err());
+
+        let empty_resolver = SafeDnsResolver::with_lookup(|_| Ok(Vec::new()));
+        let empty_name = reqwest::dns::Name::from_str("empty.example").unwrap();
+        assert!(rt.block_on(empty_resolver.resolve(empty_name)).is_err());
+
+        // 5. End-to-end reqwest client using SafeDnsResolver rejects DNS rebinding in a single lookup.
+        let rebind_calls = Arc::new(AtomicUsize::new(0));
+        let rebind_calls_clone = Arc::clone(&rebind_calls);
+        let rebind_resolver = SafeDnsResolver::with_lookup(move |_| {
+            rebind_calls_clone.fetch_add(1, Ordering::SeqCst);
+            Ok(vec!["127.0.0.1:0".parse().unwrap()])
+        });
+        let req = AssistantHttpRequest {
+            url: "https://rebind.evil.example/v1/chat/completions".into(),
+            method: "POST".into(),
+            headers: BTreeMap::new(),
+            body: Some("{}".into()),
+            timeout_ms: Some(5_000),
+        };
+        let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
+        let err = rt.block_on(async move {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .dns_resolver(Arc::new(rebind_resolver))
+                .build()
+                .unwrap();
+            execute_prepared(&client, prepared).await.unwrap_err()
+        });
+        assert_eq!(rebind_calls.load(Ordering::SeqCst), 1);
+        assert!(err.contains("安全限制"), "expected security error, got: {err}");
+    }
+
+    #[test]
+    fn early_cancel_tombstone_prevents_stream_spawn_and_active_cancel_aborts() {
+        let state = AssistantProxyState::new().unwrap();
+
+        // Cancel before register_stream records a tombstone and suppresses spawn.
+        assert!(!state.cancel("req-early-1"));
+        let mut spawned = false;
+        let started = state
+            .register_stream("req-early-1".into(), |_guard| {
+                spawned = true;
+                tauri::async_runtime::spawn(async {})
+            })
+            .unwrap();
+        assert!(!started);
+        assert!(!spawned);
+
+        // Pre-prepare check also consumes tombstone.
+        assert!(!state.cancel("req-early-2"));
+        assert!(state.take_early_cancel("req-early-2").unwrap());
+        assert!(!state.take_early_cancel("req-early-2").unwrap());
+
+        // Active stream cancellation aborts the registered task and returns true.
+        let rt = tauri::async_runtime::handle();
+        let registered = rt.block_on(async {
+            let started = state
+                .register_stream("req-active-1".into(), |guard| {
+                    tauri::async_runtime::spawn(async move {
+                        let _guard = guard;
+                        std::future::pending::<()>().await;
+                    })
+                })
+                .unwrap();
+            assert!(started);
+            state.cancel("req-active-1")
+        });
+        assert!(registered);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn vault_lock_serializes_concurrent_save_has_and_clear() {
+        let directory = std::env::temp_dir().join(format!(
+            "tennoledger-assistant-race-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let file = Arc::new(secret_path(&directory));
+        std::fs::create_dir_all(&directory).unwrap();
+
+        let mut threads = Vec::new();
+        for idx in 0..4 {
+            let file_clone = Arc::clone(&file);
+            threads.push(std::thread::spawn(move || {
+                for iter in 0..10 {
+                    let profile = format!("custom_{idx}");
+                    let key = format!("sk-concurrent-{idx}-{iter}");
+                    save_profile_key_to_path(&file_clone, &profile, &key).unwrap();
+                    let _ = has_key_at_path(&file_clone);
+                    if iter % 3 == 0 {
+                        clear_key_at_path(&file_clone).unwrap();
+                    }
+                }
+            }));
+        }
+        for handle in threads {
+            handle.join().unwrap();
+        }
+        save_profile_key_to_path(&file, "custom_final", "sk-final-ok").unwrap();
+        assert!(has_key_at_path(&file));
+        assert_eq!(
+            load_profile_key_from_path(&file, Some("custom_final"))
+                .unwrap()
+                .as_deref(),
+            Some("sk-final-ok")
+        );
+        clear_key_at_path(&file).unwrap();
+        assert!(!has_key_at_path(&file));
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dpapi_empty_slice_roundtrip_is_safe() {
+        let cipher = protect(&[], false).unwrap();
+        let plain = protect(&cipher, true).unwrap();
+        assert!(plain.is_empty());
+    }
+
+    #[test]
+    fn sanitize_error_redacts_raw_and_url_encoded_secrets() {
+        let secret = "sk-abc+def/ghi=jkl mno";
+        let message = "failed https://api.example.com?a=sk-abc+def/ghi=jkl mno&b=sk-abc%2Bdef%2Fghi%3Djkl%20mno&c=sk-abc%2Bdef%2Fghi%3Djkl+mno";
+        let scrubbed = sanitize_error(message, Some(secret));
+        assert!(!scrubbed.contains("sk-abc"));
+        assert_eq!(scrubbed.matches("[REDACTED]").count(), 3);
+    }
+
+    #[test]
+    fn execute_prepared_blocks_redirects_and_enforces_max_response_bytes() {
+        // 1. Redirect is returned as 302 directly without following.
+        let redirect_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let redirect_addr = redirect_listener.local_addr().unwrap();
+        let redirect_server = std::thread::spawn(move || {
+            let (mut stream, _) = redirect_listener.accept().unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf);
+            let resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/never\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            stream.write_all(resp.as_bytes()).unwrap();
+            stream.flush().unwrap();
+        });
+        let req = AssistantHttpRequest {
+            url: format!("http://{redirect_addr}/v1/models"),
+            method: "GET".into(),
+            headers: BTreeMap::new(),
+            body: None,
+            timeout_ms: Some(5_000),
+        };
+        let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
+        let rt = tauri::async_runtime::handle();
+        let resp = rt.block_on(async move {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            execute_prepared(&client, prepared).await.unwrap()
+        });
+        redirect_server.join().unwrap();
+        assert_eq!(resp.status, 302);
+
+        // 2. Response larger than MAX_RESPONSE_BYTES is rejected.
+        let big_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let big_addr = big_listener.local_addr().unwrap();
+        let big_server = std::thread::spawn(move || {
+            let (mut stream, _) = big_listener.accept().unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf);
+            let oversized = MAX_RESPONSE_BYTES + 1024;
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {oversized}\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(header.as_bytes());
+            let chunk = vec![b'a'; 64 * 1024];
+            let mut sent = 0usize;
+            while sent < oversized {
+                let to_send = (oversized - sent).min(chunk.len());
+                if stream.write_all(&chunk[..to_send]).is_err() {
+                    break;
+                }
+                sent += to_send;
+            }
+            let _ = stream.flush();
+        });
+        let big_req = AssistantHttpRequest {
+            url: format!("http://{big_addr}/v1/big"),
+            method: "GET".into(),
+            headers: BTreeMap::new(),
+            body: None,
+            timeout_ms: Some(10_000),
+        };
+        let big_prepared = prepare_request(&big_req, |_| Ok(None)).unwrap();
+        let err = rt.block_on(async move {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap();
+            execute_prepared(&client, big_prepared).await.unwrap_err()
+        });
+        big_server.join().unwrap();
+        assert!(err.contains("响应体过大"));
+    }
+
+    #[test]
+    fn env_key_fallback_returns_var_names_only_and_respects_dpapi_precedence_and_host_binding() {
+        let fake_env = |name: &str| -> Option<String> {
+            match name {
+                "DEEPSEEK_API_KEY" => Some("  sk-env-deepseek-123  ".into()),
+                "GOOGLE_API_KEY" => Some("AIza-env-google-456".into()),
+                "OPENAI_API_KEY" => Some("   ".into()), // blank must be ignored
+                _ => None,
+            }
+        };
+
+        let listed = list_env_key_profiles_with(fake_env);
+        assert_eq!(listed.get("deepseek").map(String::as_str), Some("DEEPSEEK_API_KEY"));
+        assert_eq!(listed.get("google").map(String::as_str), Some("GOOGLE_API_KEY"));
+        assert!(!listed.contains_key("openai"));
+        assert!(!listed.values().any(|v| v.contains("sk-env") || v.contains("AIza")));
+
+        let directory = std::env::temp_dir().join(format!(
+            "tennoledger-env-fallback-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let vault_path = secret_path(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+
+        // Without DPAPI entry, falls back to env var.
+        let resolved = load_profile_key_with_env_fallback_with(&vault_path, Some("deepseek"), fake_env)
+            .unwrap();
+        assert_eq!(
+            resolved,
+            Some(("deepseek".to_string(), "sk-env-deepseek-123".to_string()))
+        );
+
+        // Host binding still blocks exfiltrating env key to a non-official domain.
+        let mut evil_headers = BTreeMap::new();
+        evil_headers.insert(
+            "Authorization".into(),
+            "Bearer __TENNO_SAVED_KEY:deepseek__".into(),
+        );
+        let evil_req = AssistantHttpRequest {
+            url: "https://evil.example.com/v1/chat/completions".into(),
+            method: "POST".into(),
+            headers: evil_headers,
+            body: None,
+            timeout_ms: None,
+        };
+        let blocked = prepare_request(&evil_req, |p| {
+            load_profile_key_with_env_fallback_with(&vault_path, p, fake_env)
+        });
+        assert!(blocked.is_err());
+
+        #[cfg(windows)]
+        {
+            // Explicit DPAPI entry overrides system env var.
+            save_profile_key_to_path(&vault_path, "deepseek", "sk-dpapi-override-999").unwrap();
+            let overridden =
+                load_profile_key_with_env_fallback_with(&vault_path, Some("deepseek"), fake_env)
+                    .unwrap();
+            assert_eq!(
+                overridden,
+                Some(("deepseek".to_string(), "sk-dpapi-override-999".to_string()))
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

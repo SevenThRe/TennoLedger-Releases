@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import zipfile
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -162,7 +163,8 @@ def build(exe: Path, output: Path, version: str) -> dict[str, object]:
         for rel, text in generated_files:
             _write_bytes(zf, rel, text.encode("utf-8"))
 
-    digest = hashlib.sha256(dest.read_bytes()).hexdigest()
+    with dest.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
     return {
         "version": version,
         "archive": name,
@@ -181,10 +183,9 @@ def verify(folder: Path, version: str, exe: Path | None = None) -> dict[str, obj
     diag_bins = diagnostic_executables()
     hashes: dict[str, tuple[str, int]] = {}
 
+    # Single-pass streaming verification: ZipFile.open() validates each member's CRC32
+    # while hashing in 1 MiB chunks, eliminating a redundant testzip() decompression pass.
     with zipfile.ZipFile(archive_path, mode="r") as zf:
-        bad_member = zf.testzip()
-        if bad_member is not None:
-            raise ValueError(f"Corrupted zip entry: {bad_member}")
         for info in zf.infolist():
             if info.is_dir():
                 rel = info.filename.rstrip("/")
@@ -195,15 +196,27 @@ def verify(folder: Path, version: str, exe: Path | None = None) -> dict[str, obj
             key = rel.lower()
             if key in hashes:
                 raise ValueError(f"Duplicate archive entry: {rel}")
-            data = zf.read(info)
-            hashes[key] = (hashlib.sha256(data).hexdigest(), len(data))
+            hasher = hashlib.sha256()
+            total = 0
+            try:
+                with zf.open(info, "r") as stream:
+                    while True:
+                        chunk = stream.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        hasher.update(chunk)
+                        total += len(chunk)
+            except (zipfile.BadZipFile, zlib.error) as exc:
+                raise ValueError(f"Corrupted zip entry: {rel}") from exc
+            hashes[key] = (hasher.hexdigest(), total)
 
     missing = sorted(req for req in REQUIRED_ENTRIES if req.lower() not in hashes)
     if missing:
         raise ValueError(f"Missing required portable entries: {', '.join(missing)}")
 
     if exe is not None:
-        exe_hash = hashlib.sha256(exe.read_bytes()).hexdigest()
+        with exe.open("rb") as stream:
+            exe_hash = hashlib.file_digest(stream, "sha256").hexdigest()
         if hashes["myframe-desktop.exe"][0] != exe_hash:
             raise ValueError("Portable executable hash does not match expected binary")
 

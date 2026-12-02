@@ -1,24 +1,33 @@
 ------------------------ MODULE IncrementalUpdate ------------------------
 (*
   Formal model of TennoLedger's incremental update and crash-recovery protocol.
-  Updated to match F1-F4 fixes in Program.cs, incremental_update.rs, single_instance.rs.
+  Synchronized 1:1 with Wave 2 hardening in incremental_update.rs, Program.cs,
+  main.rs, and StartupUpdate.tsx (atomic state/pending/ready writes, ready-
+  authoritative commit recovery, unstarted prepared cleanup when stage lock is
+  unheld, caller.WaitForExit(15000) busy deferral, and StartupUpdate retry).
 
   Covered implementation files:
     - desktop/src-tauri/src/incremental_update.rs
-        incremental_install (L112-L124)
-        acquire_ack_lock    (L125-L141)
-        recover_if_needed   (L142-L168)
-        incremental_ready   (L169-L186)
+        write_atomic           (L66-L96)
+        incremental_install    (L203-L222)
+        acquire_ack_lock       (L224-L234)
+        try_acquire_stage_lock (L241-L246)
+        recover_from_base      (L260-L316)
+        recover_if_needed      (L318-L336)
+        incremental_ready      (L337-L355)
     - desktop/src-tauri/src/single_instance.rs
         acquire / is_running
     - desktop/src-tauri/update-host/Program.cs
-        AcquireAckLock / IsAppRunning / RestoreFile / FinishCommit
-        Rollback            (L116-L135)
-        Main                (L136-L227)
+        State / ReadState / AcquireAckLock (L24-L60)
+        ProcessMatchesTarget / IsAppRunning (L78-L113)
+        FinishCommit / RestoreFile         (L145-L169)
+        Rollback                           (L170-L191)
+        Main                               (L192-L293)
     - desktop/src-tauri/src/main.rs
-        startup recovery    (L271-L275, L350, L377)
+        show_recovery_error    (L271-L287)
+        startup recovery & ACK (L288-L299, L413, L440)
     - desktop/src/StartupUpdate.tsx
-        startup ready ack   (L18-L25)
+        ready ack & retry      (L13-L25, L32)
 
   Model scope (3 representative managed files covering all 3 code paths):
     - exe:     existing file replaced via File.Replace (myframe-desktop.exe, before="old", sha256="new")
@@ -28,8 +37,9 @@
   Assumptions:
     - Minisign manifest signature and SHA-256 verification are ideal (covered by Rust unit tests).
     - incremental_download has already verified staged hashes and written plan.json.
-    - File.Replace and File.Move are atomic on same-volume NTFS.
-    - RestoreFile (Program.cs:99-115) copies backup to a sibling .tmp file, verifies its SHA-256,
+    - File.Replace, File.Move, Rust write_atomic (temp + sync_all + rename), and C# State()
+      (temp + Flush(true) + File.Replace/File.Move) are atomic on same-volume NTFS.
+    - RestoreFile (Program.cs:153-169) copies backup to a sibling .tmp file, verifies its SHA-256,
       then atomically replaces/moves onto dest; crashing mid-copy only leaves an overwritten .tmp
       and never corrupts dest.
     - ack.lock (FileShare.None / share_mode(0)) serializes the starting -> (ready/committed vs
@@ -39,7 +49,7 @@ EXTENDS Naturals
 
 CONSTANTS
     MaxCrashes,      \* Maximum crash/power-loss events explored in one run
-    MaxRecoveries    \* Maximum user-triggered recovery launches explored in one run
+    MaxRecoveries    \* Maximum concurrent recovery / caller-busy deferral events explored in one run
 
 VARIABLES
     \* --- Filesystem state in install root ---
@@ -66,20 +76,20 @@ VARIABLES
                      \* | "catch_pre_mutate" | "catch_kill"
                      \* | "rb_removed" | "rb_added" | "rb_exe" | "rb_finish" | "done"
     updaterRbFailed, \* BOOLEAN: failures.Count > 0 in UpdateHost.Rollback
-    newApp,          \* "none" | "booting" | "ready" | "exited"
-    recPc,           \* "idle" | "init" | "check_state"
+    newApp,          \* "none" | "booting" | "ready_error" | "ready" | "exited"
+    recPc,           \* "idle" | "init" | "wait_caller" | "check_state"
                      \* | "rb_removed" | "rb_added" | "rb_exe" | "rb_finish"
     recRbFailed,     \* BOOLEAN: failures.Count > 0 in Recovery.Rollback
 
     \* --- Verification & history ghost variables ---
-    verifiedFiles,   \* TRUE after Program.cs:172-176 passes
-    parentExitedSeen,\* TRUE after Program.cs:177 passes
-    verifiedRemove,  \* TRUE after Program.cs:178 passes
-    everReady,       \* TRUE once newApp wrote ready & resumed user services (incremental_update.rs:176-184)
+    verifiedFiles,   \* TRUE after Program.cs:239-243 passes
+    parentExitedSeen,\* TRUE after Program.cs:244-252 passes
+    verifiedRemove,  \* TRUE after Program.cs:253 passes
+    everReady,       \* TRUE once newApp wrote ready & resumed user services (incremental_update.rs:345-353)
     everCommitted,   \* TRUE once stageState became "committed"
     mutatedWhileLive,\* TRUE if installed files are mutated/rolled back while newApp is alive
     crashes,         \* 0..MaxCrashes
-    recoveries       \* 0..MaxRecoveries
+    recoveries       \* 0..MaxRecoveries (concurrent/interfering recovery & caller-busy deferrals)
 
 vars == <<
     exe, added, removed,
@@ -94,7 +104,8 @@ vars == <<
 \* Helper predicates
 AllOld == exe = "old" /\ added = "absent" /\ removed = "old"
 AllNew == exe = "new" /\ added = "new" /\ removed = "absent"
-NewAppAlive == newApp \in {"booting", "ready"}
+NewAppAlive == newApp \in {"booting", "ready_error", "ready"}
+ReadyAuthoritative == readyFile /\ stageState \notin {"rolling-back", "rolled-back"}
 Quiescent ==
     /\ lockHolder = "none"
     /\ oldApp = "exited"
@@ -129,9 +140,10 @@ Init ==
     /\ recoveries = 0
 
 \* ============================================================================
-\* 1. Old App: incremental_install (desktop/src-tauri/src/incremental_update.rs:112-122)
+\* 1. Old App: incremental_install (desktop/src-tauri/src/incremental_update.rs:203-220)
 \* ============================================================================
 
+\* incremental_update.rs:212 -> write_atomic(&state_path, b"prepared")
 OldAppWritePrepared ==
     /\ oldApp = "installing"
     /\ stageState' = "prepared"
@@ -142,6 +154,7 @@ OldAppWritePrepared ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
+\* incremental_update.rs:213 -> write_atomic(&pending_path, p.token.as_bytes())
 OldAppWritePending ==
     /\ oldApp = "prepared"
     /\ pending' = "token"
@@ -152,6 +165,7 @@ OldAppWritePending ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
+\* incremental_update.rs:214 -> Command::new(&runner).arg(&p.stage).spawn() succeeds
 OldAppSpawnUpdater ==
     /\ oldApp = "pending_written"
     /\ updaterPc = "none"
@@ -163,6 +177,20 @@ OldAppSpawnUpdater ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
+\* incremental_update.rs:214-218 -> spawn() fails: remove pending, write_atomic state="rolled-back"
+OldAppSpawnUpdaterFail ==
+    /\ oldApp = "pending_written"
+    /\ updaterPc = "none"
+    /\ pending' = "none"
+    /\ stageState' = "rolled-back"
+    /\ oldApp' = "exited"
+    /\ UNCHANGED <<exe, added, removed, readyFile, lockHolder,
+                   incomingExe, incomingAdded, backupExe, backupRemoved,
+                   updaterPc, updaterRbFailed, newApp, recPc, recRbFailed,
+                   verifiedFiles, parentExitedSeen, verifiedRemove,
+                   everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
+
+\* incremental_update.rs:219 -> app.exit(0)
 OldAppExit ==
     /\ oldApp = "spawned"
     /\ oldApp' = "exited"
@@ -172,6 +200,7 @@ OldAppExit ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
+\* Process crash/power-loss between write_atomic(pending) (L213) and spawn() (L214)
 OldAppCrashAfterPending ==
     /\ oldApp = "pending_written"
     /\ crashes < MaxCrashes
@@ -184,9 +213,10 @@ OldAppCrashAfterPending ==
                    everReady, everCommitted, mutatedWhileLive, recoveries>>
 
 \* ============================================================================
-\* 2. UpdateHost: Main (desktop/src-tauri/update-host/Program.cs:136-227)
+\* 2. UpdateHost: Main (desktop/src-tauri/update-host/Program.cs:192-293)
 \* ============================================================================
 
+\* Program.cs:206 -> FileStream(<stage>/lock, FileShare.None); returns 2 if busy
 UpdaterAcquireLock ==
     /\ updaterPc = "init"
     /\ IF lockHolder = "none"
@@ -200,6 +230,7 @@ UpdaterAcquireLock ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
+\* Program.cs:238-243 -> ReadState=="prepared", verify staged incoming hashes & target before hashes
 UpdaterVerifyFiles ==
     /\ updaterPc = "verify_files"
     /\ IF stageState /= "prepared"
@@ -219,6 +250,7 @@ UpdaterVerifyFiles ==
                    parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
+\* Program.cs:244-252 -> ProcessMatchesTarget + parent.WaitForExit(60000) succeeds
 UpdaterWaitParentDone ==
     /\ updaterPc = "wait_parent"
     /\ oldApp = "exited"
@@ -230,6 +262,7 @@ UpdaterWaitParentDone ==
                    verifiedFiles, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
+\* Program.cs:248 -> parent.WaitForExit(60000) times out -> throws IOException (!mutating)
 UpdaterWaitParentTimeout ==
     /\ updaterPc = "wait_parent"
     /\ oldApp /= "exited"
@@ -240,6 +273,7 @@ UpdaterWaitParentTimeout ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
+\* Program.cs:253 -> verify removable files before hash
 UpdaterVerifyRemove ==
     /\ updaterPc = "verify_remove"
     /\ IF removed = "old"
@@ -253,6 +287,7 @@ UpdaterVerifyRemove ==
                    verifiedFiles, parentExitedSeen,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
+\* Program.cs:254 -> atomic State(stage, "applying"); mutating = true
 UpdaterWriteApplying ==
     /\ updaterPc = "write_applying"
     /\ stageState' = "applying"
@@ -263,6 +298,7 @@ UpdaterWriteApplying ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
+\* Program.cs:255-259 -> File.Replace(incoming, dest, backup) for existing executable
 UpdaterApplyExe ==
     /\ updaterPc = "apply_exe"
     /\ incomingExe = "new"
@@ -276,6 +312,7 @@ UpdaterApplyExe ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
+\* Program.cs:255-259 -> File.Move(incoming, dest) for newly added file
 UpdaterApplyAdded ==
     /\ updaterPc = "apply_added"
     /\ incomingAdded = "new"
@@ -288,6 +325,7 @@ UpdaterApplyAdded ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
+\* Program.cs:258,283 -> file lock throws during File.Move -> catch Rollback
 UpdaterApplyAddedFail ==
     /\ updaterPc = "apply_added"
     /\ updaterPc' = "rb_removed"
@@ -298,6 +336,7 @@ UpdaterApplyAddedFail ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
+\* Program.cs:260 -> File.Move(dest, backup) for obsolete file
 UpdaterApplyRemove ==
     /\ updaterPc = "apply_remove"
     /\ removed = "old"
@@ -310,6 +349,7 @@ UpdaterApplyRemove ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
+\* Program.cs:260,283 -> file lock throws during obsolete file move -> catch Rollback
 UpdaterApplyRemoveFail ==
     /\ updaterPc = "apply_remove"
     /\ updaterPc' = "rb_removed"
@@ -320,7 +360,7 @@ UpdaterApplyRemoveFail ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
-\* Program.cs:187 -> State(stage, "starting"); launched = Launch(root, plan.token); TryWritePid(...)
+\* Program.cs:261 -> atomic State(stage, "starting"); launched = Launch(root, plan.token); TryWritePid
 UpdaterWriteStartingAndLaunch ==
     /\ updaterPc = "write_starting"
     /\ stageState' = "starting"
@@ -332,7 +372,7 @@ UpdaterWriteStartingAndLaunch ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
-\* Program.cs:190-196 (F2 fix) -> AcquireAckLock: if ready exists, atomically commit!
+\* Program.cs:265-268 -> AcquireAckLock: if ready exists, atomically write State="committed"
 UpdaterConfirmUnderAckLock ==
     /\ updaterPc = "wait_ready"
     /\ readyFile = TRUE
@@ -345,8 +385,7 @@ UpdaterConfirmUnderAckLock ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, mutatedWhileLive, crashes, recoveries>>
 
-\* Program.cs:190-197 (F2 fix) -> AcquireAckLock after newApp exited without ready:
-\* atomically writes state="rolling-back" so no late ready is possible.
+\* Program.cs:263-269 -> newApp exited without ready; AcquireAckLock writes State="rolling-back"
 UpdaterSeeNewAppExited ==
     /\ updaterPc = "wait_ready"
     /\ newApp = "exited"
@@ -360,8 +399,7 @@ UpdaterSeeNewAppExited ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
-\* Program.cs:190-197 (F2 fix) -> 60s timeout expires, AcquireAckLock sees !readyFile:
-\* atomically writes state="rolling-back", blocking any subsequent NewAppConfirmReady!
+\* Program.cs:262-269 -> 60s timeout expires without ready; AcquireAckLock writes State="rolling-back"
 UpdaterWaitReadyTimeout ==
     /\ updaterPc = "wait_ready"
     /\ ~readyFile
@@ -375,7 +413,7 @@ UpdaterWaitReadyTimeout ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
-\* Program.cs:198,225 -> FinishCommit (deletes pending) + release lock
+\* Program.cs:270,292 -> FinishCommit (CleanOldStages, TryDeletePending, Registry) + dispose lock
 UpdaterFinishCommit ==
     /\ updaterPc = "finish_commit"
     /\ pending' = "none"
@@ -387,7 +425,7 @@ UpdaterFinishCommit ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
-\* Program.cs:215-218 -> catch when !mutating: rolled-back, delete pending, release lock
+\* Program.cs:281-289 -> catch when !mutating: State="rolled-back", TryDeletePending, release lock
 UpdaterCatchPreMutate ==
     /\ updaterPc = "catch_pre_mutate"
     /\ stageState' = "rolled-back"
@@ -400,7 +438,7 @@ UpdaterCatchPreMutate ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
-\* Program.cs:204-210 -> Kill succeeds and WaitForExit confirms newApp exited -> Rollback
+\* Program.cs:274-280 -> launched.Kill() + WaitForExit(10000) confirms newApp exited -> Rollback
 UpdaterKillLaunchedOk ==
     /\ updaterPc = "catch_kill"
     /\ newApp' = IF NewAppAlive THEN "exited" ELSE newApp
@@ -411,9 +449,8 @@ UpdaterKillLaunchedOk ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
-\* Program.cs:206-210 (F3 fix) -> WaitForExit(10000) timed out while newApp still alive:
-\* DO NOT call Rollback and DO NOT mark rollback-failed; release lock and leave state="rolling-back"
-\* for safe recovery once newApp exits!
+\* Program.cs:276-279 -> WaitForExit(10000) timed out while newApp still alive:
+\* DO NOT mutate files or mark rollback-failed; release lock and leave state="rolling-back".
 UpdaterKillWaitTimeout ==
     /\ updaterPc = "catch_kill"
     /\ NewAppAlive
@@ -425,7 +462,7 @@ UpdaterKillWaitTimeout ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
-\* --- UpdateHost.Rollback with atomic RestoreFile (Program.cs:99-135, F1 fix) ---
+\* --- UpdateHost.Rollback with atomic RestoreFile (Program.cs:153-191) ---
 
 UpdaterRbRemoved ==
     /\ updaterPc = "rb_removed"
@@ -434,7 +471,7 @@ UpdaterRbRemoved ==
             /\ updaterRbFailed' = updaterRbFailed
             /\ mutatedWhileLive' = mutatedWhileLive
        ELSE IF backupRemoved = "old"
-       THEN /\ removed' = "old" \* RestoreFile: copy to .tmp, verify hash, atomic File.Move/Replace
+       THEN /\ removed' = "old" \* Atomic RestoreFile (.tmp + Hash + File.Replace/Move)
             /\ updaterRbFailed' = updaterRbFailed
             /\ mutatedWhileLive' = (mutatedWhileLive \/ NewAppAlive)
        ELSE /\ removed' = removed
@@ -474,7 +511,7 @@ UpdaterRbExe ==
             /\ updaterRbFailed' = updaterRbFailed
             /\ mutatedWhileLive' = mutatedWhileLive
        ELSE IF backupExe = "old" /\ ~NewAppAlive
-       THEN /\ exe' = "old" \* RestoreFile: copy to .tmp, verify hash, atomic File.Replace
+       THEN /\ exe' = "old" \* Atomic RestoreFile (.tmp + Hash + File.Replace)
             /\ updaterRbFailed' = updaterRbFailed
             /\ mutatedWhileLive' = mutatedWhileLive
        ELSE
@@ -488,6 +525,7 @@ UpdaterRbExe ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, crashes, recoveries>>
 
+\* Program.cs:188,283-288 -> atomic State("rolled-back"|"rollback-failed"), TryDeletePending, release lock
 UpdaterRbFinish ==
     /\ updaterPc = "rb_finish"
     /\ stageState' = IF updaterRbFailed THEN "rollback-failed" ELSE "rolled-back"
@@ -501,7 +539,7 @@ UpdaterRbFinish ==
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
 \* Unexpected crash / power-loss of UpdateHost at any active step (OS releases <stage>/lock;
-\* crashing during RestoreFile .tmp copy leaves target file untouched!)
+\* atomic State() and RestoreFile leave target files intact)
 UpdaterCrash ==
     /\ updaterPc \in {
         "apply_exe", "apply_added", "apply_remove",
@@ -520,13 +558,26 @@ UpdaterCrash ==
 
 \* ============================================================================
 \* 3. New App launched with TENNOLEDGER_UPDATE_ACK=token
-\*    (incremental_update.rs:169-186; StartupUpdate.tsx:20)
+\*    (incremental_update.rs:337-355; StartupUpdate.tsx:13-25,32)
 \* ============================================================================
 
-\* incremental_update.rs:174-185 (F2 fix) -> acquires ack.lock; writes ready & resumes services
-\* ONLY if stageState = "starting" (blocked once UpdateHost or Recovery writes "rolling-back").
-NewAppConfirmReady ==
+\* StartupUpdate.tsx:20,24,32 -> transient failure during incremental_ready (e.g. ack.lock busy)
+\* leaves readyAcknowledged = false so clicking Retry re-invokes incremental_ready!
+NewAppReadyTransientError ==
     /\ newApp = "booting"
+    /\ stageState = "starting"
+    /\ newApp' = "ready_error"
+    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+                   incomingExe, incomingAdded, backupExe, backupRemoved,
+                   oldApp, updaterPc, updaterRbFailed, recPc, recRbFailed,
+                   verifiedFiles, parentExitedSeen, verifiedRemove,
+                   everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
+
+\* incremental_update.rs:342-354 -> acquires ack.lock; writes ready atomically & resumes services
+\* ONLY if stageState = "starting" (blocked once UpdateHost or Recovery writes "rolling-back").
+\* Reachable both on initial boot ("booting") and on StartupUpdate.tsx Retry ("ready_error").
+NewAppConfirmReady ==
+    /\ newApp \in {"booting", "ready_error"}
     /\ stageState = "starting"
     /\ readyFile' = TRUE
     /\ newApp' = "ready"
@@ -547,15 +598,15 @@ NewAppExit ==
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
 \* ============================================================================
-\* 4. Subsequent user launch -> recover_if_needed (incremental_update.rs:142-168)
-\*    & TennoLedger.Recovery.exe --recover (Program.cs:151-171)
+\* 4. Subsequent user launch -> recover_from_base / recover_if_needed
+\*    (incremental_update.rs:260-336) & TennoLedger.Recovery.exe --recover
+\*    (Program.cs:206-237)
 \* ============================================================================
 
-\* incremental_update.rs:149 -> committed or rolled-back: delete pending, boot normally
+\* incremental_update.rs:282-285 -> committed or rolled-back: delete pending, boot normally
 UserLaunchClearPending ==
     /\ pending = "token"
     /\ stageState \in {"committed", "rolled-back"}
-    /\ oldApp = "exited"
     /\ pending' = "none"
     /\ UNCHANGED <<exe, added, removed, stageState, readyFile, lockHolder,
                    incomingExe, incomingAdded, backupExe, backupRemoved,
@@ -563,13 +614,13 @@ UserLaunchClearPending ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
-\* incremental_update.rs:150-159 (F2 fix) -> state=="starting" && ready exists:
-\* acquire ack.lock, commit immediately, delete pending, boot normally!
+\* incremental_update.rs:286-298 -> ready-authoritative commit recovery:
+\* whenever ready exists and state is not rolling-back/rolled-back, acquire ack.lock,
+\* write_atomic state="committed", delete pending, boot normally!
 UserLaunchSelfCommitReady ==
     /\ pending = "token"
-    /\ stageState = "starting"
-    /\ readyFile = TRUE
-    /\ oldApp = "exited"
+    /\ ReadyAuthoritative
+    /\ stageState /= "committed"
     /\ stageState' = "committed"
     /\ everCommitted' = TRUE
     /\ pending' = "none"
@@ -579,14 +630,30 @@ UserLaunchSelfCommitReady ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, mutatedWhileLive, crashes, recoveries>>
 
-\* incremental_update.rs:160-164 -> spawns Recovery.exe --recover --caller <pid>
-\* (Note: even if single_instance::is_running() wasn't yet observed during early boot,
-\*  RecoveryCheckState independently checks IsAppRunning!)
-UserLaunchTriggersRecovery ==
+\* incremental_update.rs:303-312 -> unstarted prepared cleanup when stage/lock is unheld:
+\* acquires stage/lock non-blockingly, re-checks state=="prepared", writes state="rolled-back",
+\* deletes pending, and boots normally without spawning Recovery.exe!
+UserLaunchCleanUnstartedPrepared ==
+    /\ pending = "token"
+    /\ stageState = "prepared"
+    /\ ~readyFile
+    /\ lockHolder = "none"
+    /\ stageState' = "rolled-back"
+    /\ pending' = "none"
+    /\ UNCHANGED <<exe, added, removed, readyFile, lockHolder,
+                   incomingExe, incomingAdded, backupExe, backupRemoved,
+                   oldApp, updaterPc, updaterRbFailed, newApp, recPc, recRbFailed,
+                   verifiedFiles, parentExitedSeen, verifiedRemove,
+                   everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
+
+\* incremental_update.rs:313-315 -> concurrent/interfering user launch spawns Recovery --recover
+\* while UpdateHost, OldApp, or NewApp may still be active (bounded by MaxRecoveries).
+UserLaunchConcurrentRecovery ==
     /\ pending = "token"
     /\ stageState \in {"prepared", "applying", "starting", "rolling-back", "rollback-failed"}
-    /\ ~(stageState = "starting" /\ readyFile = TRUE)
-    /\ oldApp = "exited"
+    /\ ~ReadyAuthoritative
+    /\ ~(stageState = "prepared" /\ lockHolder = "none")
+    /\ ~(Quiescent /\ ~NewAppAlive)
     /\ recPc = "idle"
     /\ exe /= "corrupt"
     /\ recoveries < MaxRecoveries
@@ -599,11 +666,29 @@ UserLaunchTriggersRecovery ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes>>
 
+\* incremental_update.rs:314-315 -> quiescent post-crash user launch spawns Recovery --recover.
+\* Always enabled when quiescent & unresolved (bounded to terminate by MaxCrashes + MaxRecoveries).
+UserLaunchQuiescentRecovery ==
+    /\ Quiescent
+    /\ ~NewAppAlive
+    /\ pending = "token"
+    /\ stageState \in {"applying", "starting", "rolling-back", "rollback-failed"}
+    /\ ~ReadyAuthoritative
+    /\ exe /= "corrupt"
+    /\ recPc' = "init"
+    /\ recRbFailed' = FALSE
+    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+                   incomingExe, incomingAdded, backupExe, backupRemoved,
+                   oldApp, updaterPc, updaterRbFailed, newApp,
+                   verifiedFiles, parentExitedSeen, verifiedRemove,
+                   everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
+
+\* Program.cs:206 -> Recovery acquires <stage>/lock (FileShare.None), returns 2 if busy
 RecoveryAcquireLock ==
     /\ recPc = "init"
     /\ IF lockHolder = "none"
        THEN /\ lockHolder' = "recovery"
-            /\ recPc' = "check_state"
+            /\ recPc' = "wait_caller"
        ELSE /\ lockHolder' = lockHolder
             /\ recPc' = "idle"
     /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile,
@@ -612,9 +697,33 @@ RecoveryAcquireLock ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
-\* Program.cs:155-167 (F2 & F4 fixes) -> under ack.lock:
+\* Program.cs:211-219 -> caller exited within 15s (or PID gone / non-matching target)
+RecoveryCallerExited ==
+    /\ recPc = "wait_caller"
+    /\ recPc' = "check_state"
+    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile, lockHolder,
+                   incomingExe, incomingAdded, backupExe, backupRemoved,
+                   oldApp, updaterPc, updaterRbFailed, newApp, recRbFailed,
+                   verifiedFiles, parentExitedSeen, verifiedRemove,
+                   everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
+
+\* Program.cs:214-215 -> ProcessMatchesTarget && !caller.WaitForExit(15000): return 2 (busy deferral),
+\* releasing <stage>/lock without modifying files or stageState!
+RecoveryCallerBusyDefer ==
+    /\ recPc = "wait_caller"
+    /\ recoveries < MaxRecoveries
+    /\ lockHolder' = "none"
+    /\ recPc' = "idle"
+    /\ recoveries' = recoveries + 1
+    /\ UNCHANGED <<exe, added, removed, pending, stageState, readyFile,
+                   incomingExe, incomingAdded, backupExe, backupRemoved,
+                   oldApp, updaterPc, updaterRbFailed, newApp, recRbFailed,
+                   verifiedFiles, parentExitedSeen, verifiedRemove,
+                   everReady, everCommitted, mutatedWhileLive, crashes>>
+
+\* Program.cs:222-233 -> under ack.lock:
 \*   - committed/rolled-back -> clean pending & exit 0
-\*   - starting + readyFile  -> commit, clean pending & exit 0
+\*   - readyFile && state not rolling-back/rolled-back -> ready-authoritative commit, clean pending & exit 0
 \*   - NewAppAlive           -> refuse to mutate files, release lock & exit 2
 \*   - otherwise             -> write state="rolling-back", proceed to atomic Rollback
 RecoveryCheckState ==
@@ -625,7 +734,7 @@ RecoveryCheckState ==
             /\ everCommitted' = everCommitted
             /\ lockHolder' = "none"
             /\ recPc' = "idle"
-       ELSE IF stageState = "starting" /\ readyFile = TRUE
+       ELSE IF ReadyAuthoritative
        THEN /\ pending' = "none"
             /\ stageState' = "committed"
             /\ everCommitted' = TRUE
@@ -721,9 +830,9 @@ RecoveryRbFinish ==
                    verifiedFiles, parentExitedSeen, verifiedRemove,
                    everReady, everCommitted, mutatedWhileLive, crashes, recoveries>>
 
-\* Unexpected crash / power-loss of Recovery mid-rollback (atomic RestoreFile leaves target intact)
+\* Unexpected crash / power-loss of Recovery mid-rollback (atomic State & RestoreFile leave target intact)
 RecoveryCrash ==
-    /\ recPc \in {"check_state", "rb_removed", "rb_added", "rb_exe", "rb_finish"}
+    /\ recPc \in {"wait_caller", "check_state", "rb_removed", "rb_added", "rb_exe", "rb_finish"}
     /\ crashes < MaxCrashes
     /\ lockHolder' = IF lockHolder = "recovery" THEN "none" ELSE lockHolder
     /\ recPc' = "idle"
@@ -736,15 +845,15 @@ RecoveryCrash ==
 
 Done ==
     /\ Quiescent
-    /\ \/ pending = "none"
-       \/ exe = "corrupt"
-       \/ (recoveries = MaxRecoveries /\ stageState \in {"prepared", "applying", "starting", "rolling-back", "rollback-failed"})
+    /\ stageState \in {"committed", "rolled-back"}
+    /\ pending = "none"
     /\ UNCHANGED vars
 
 Next ==
     \/ OldAppWritePrepared
     \/ OldAppWritePending
     \/ OldAppSpawnUpdater
+    \/ OldAppSpawnUpdaterFail
     \/ OldAppExit
     \/ OldAppCrashAfterPending
     \/ UpdaterAcquireLock
@@ -771,12 +880,17 @@ Next ==
     \/ UpdaterRbExe
     \/ UpdaterRbFinish
     \/ UpdaterCrash
+    \/ NewAppReadyTransientError
     \/ NewAppConfirmReady
     \/ NewAppExit
     \/ UserLaunchClearPending
     \/ UserLaunchSelfCommitReady
-    \/ UserLaunchTriggersRecovery
+    \/ UserLaunchCleanUnstartedPrepared
+    \/ UserLaunchConcurrentRecovery
+    \/ UserLaunchQuiescentRecovery
     \/ RecoveryAcquireLock
+    \/ RecoveryCallerExited
+    \/ RecoveryCallerBusyDefer
     \/ RecoveryCheckState
     \/ RecoveryRbRemoved
     \/ RecoveryRbAdded
@@ -785,10 +899,55 @@ Next ==
     \/ RecoveryCrash
     \/ Done
 
-Spec == Init /\ [][Next]_vars
+\* Weak fairness on non-fault progress steps:
+\*   - Active processes (OldApp, UpdateHost, Recovery) eventually take their next normal step.
+\*   - A booting/retrying NewApp eventually either confirms ready or exits.
+\*   - If a rejected NewApp stays alive after UpdateHost deferred rollback, it eventually exits.
+\*   - After crashes/deferrals, a user launch eventually cleans pending, self-commits ready,
+\*     cleans unstarted prepared, or runs quiescent recovery.
+\* Fault actions (crashes, file-lock failures, timeouts, transient ready errors, busy deferrals)
+\* have NO fairness requirement and remain completely nondeterministic.
+Fairness ==
+    /\ WF_vars(OldAppWritePrepared)
+    /\ WF_vars(OldAppWritePending)
+    /\ WF_vars(OldAppSpawnUpdater)
+    /\ WF_vars(OldAppExit)
+    /\ WF_vars(UpdaterAcquireLock)
+    /\ WF_vars(UpdaterVerifyFiles)
+    /\ WF_vars(UpdaterWaitParentDone)
+    /\ WF_vars(UpdaterVerifyRemove)
+    /\ WF_vars(UpdaterWriteApplying)
+    /\ WF_vars(UpdaterApplyExe)
+    /\ WF_vars(UpdaterApplyAdded)
+    /\ WF_vars(UpdaterApplyRemove)
+    /\ WF_vars(UpdaterWriteStartingAndLaunch)
+    /\ WF_vars(UpdaterConfirmUnderAckLock)
+    /\ WF_vars(UpdaterSeeNewAppExited)
+    /\ WF_vars(UpdaterWaitReadyTimeout)
+    /\ WF_vars(UpdaterFinishCommit)
+    /\ WF_vars(UpdaterCatchPreMutate)
+    /\ WF_vars(UpdaterKillLaunchedOk)
+    /\ WF_vars(UpdaterRbRemoved)
+    /\ WF_vars(UpdaterRbAdded)
+    /\ WF_vars(UpdaterRbExe)
+    /\ WF_vars(UpdaterRbFinish)
+    /\ WF_vars(NewAppConfirmReady \/ NewAppExit)
+    /\ WF_vars(UserLaunchClearPending)
+    /\ WF_vars(UserLaunchSelfCommitReady)
+    /\ WF_vars(UserLaunchCleanUnstartedPrepared)
+    /\ WF_vars(UserLaunchQuiescentRecovery)
+    /\ WF_vars(RecoveryAcquireLock)
+    /\ WF_vars(RecoveryCallerExited)
+    /\ WF_vars(RecoveryCheckState)
+    /\ WF_vars(RecoveryRbRemoved)
+    /\ WF_vars(RecoveryRbAdded)
+    /\ WF_vars(RecoveryRbExe)
+    /\ WF_vars(RecoveryRbFinish)
+
+Spec == Init /\ [][Next]_vars /\ Fairness
 
 \* ============================================================================
-\* Safety Invariants (IDENTICAL — NEVER WEAKENED)
+\* Safety Invariants (ALL 7 ORIGINAL INVARIANTS INTACT — NEVER WEAKENED)
 \* ============================================================================
 
 AtomicVersionConsistency ==
@@ -814,5 +973,12 @@ RecoveryRespectsReady ==
 
 VerifiedBeforeMutation ==
     (~AllOld => (verifiedFiles /\ parentExitedSeen /\ verifiedRemove))
+
+\* ============================================================================
+\* Liveness Property
+\* ============================================================================
+
+EventualCleanResolution ==
+    <>((stageState \in {"committed", "rolled-back"}) /\ pending = "none")
 
 =============================================================================

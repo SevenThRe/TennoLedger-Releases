@@ -13,6 +13,10 @@ test('unread ownership/orders/equipment never becomes a negative filter match',(
  for(const [key,field] of [['itemOwned','itemOwned'],['orderPlaced','listed'],['equipped','equipped'],['completeSet','completeSet']] as const){
   for(const value of ['yes','no'])assert.equal(matchesInventoryFilters({[key]:value},{...facts,[field]:null}),false);
  }
- assert.deepEqual(availableInventoryGroups('resource'),[]);
+ assert.deepEqual(availableInventoryGroups('resource').map(g=>g.key),['foundryStatus']);
+ assert.deepEqual(availableInventoryGroups('component').map(g=>g.key).includes('foundryStatus'),true);
+ assert.equal(matchesInventoryFilters({foundryStatus:'claimable'},{...facts,foundryStatus:'claimable'}),true);
+ assert.equal(matchesInventoryFilters({foundryStatus:'claimable'},{...facts,foundryStatus:'crafting'}),false);
+ assert.equal(matchesInventoryFilters({foundryStatus:'claimable'},{...facts,foundryStatus:null}),false);
  assert.deepEqual(availableInventoryGroups('arcane',true).map(g=>g.key),['favorite']);
 });

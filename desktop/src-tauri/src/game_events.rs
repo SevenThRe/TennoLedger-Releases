@@ -66,6 +66,7 @@ enum Event {
     Conversation { offset: u64, player: String },
     RivenOpened { mode: RivenMode },
     RivenClosed,
+    ActivityCompleted { kind: String, stage: Option<u8>, tag: Option<String> },
 }
 #[derive(Default)]
 struct Parser {
@@ -77,6 +78,8 @@ struct Parser {
     last_console: Option<chrono::DateTime<chrono::Utc>>,
     last_relic: Option<chrono::DateTime<chrono::Utc>>,
     recommendation: Option<(chrono::DateTime<chrono::Utc>, bool)>,
+    pending_sortie_stage: Option<u8>,
+    pending_hard_daily: Option<String>,
 }
 fn is_trade_confirm_start(line: &str) -> bool {
     line.contains("Are you sure you want to accept this trade? You are offering")
@@ -134,6 +137,53 @@ impl Parser {
                 era: self.era.clone(),
                 requiem: self.requiem,
             });
+        }
+        if line.contains("ThemedSquadOverlay.lua: Host loading")
+            || line.contains("ThemedSquadOverlay.lua: Client loaded")
+        {
+            self.pending_sortie_stage = None;
+            self.pending_hard_daily = None;
+            if line.contains("_HardDaily") {
+                let token = line
+                    .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '{' | '}' | '(' | ')'))
+                    .find(|part| part.contains("_HardDaily"))
+                    .map(|part| part.trim_matches(|c: char| !c.is_alphanumeric() && c != '_'))
+                    .filter(|part| !part.is_empty() && part.len() <= 64);
+                self.pending_hard_daily = Some(token.unwrap_or("HardDaily").to_owned());
+            }
+        }
+        if let Some(tag) = line.split("sortieTag=").nth(1) {
+            let trimmed = tag.trim();
+            self.pending_sortie_stage = match trimmed {
+                "Mission1" => Some(1),
+                "Mission2" => Some(2),
+                "Mission3" => Some(3),
+                _ => None,
+            };
+        }
+        if let Some(tag) = line.split("periodicMissionTag=").nth(1) {
+            let trimmed = tag.trim();
+            if trimmed.starts_with("HardDaily") && trimmed.len() <= 32 {
+                self.pending_hard_daily = Some(trimmed.to_owned());
+            }
+        }
+        if line.contains("EndOfMatch.lua: Mission Succeeded")
+            || line.contains("GiveMissionRewards. success=true")
+        {
+            if let Some(stage) = self.pending_sortie_stage.take() {
+                out.push(Event::ActivityCompleted {
+                    kind: "sortie".into(),
+                    stage: Some(stage),
+                    tag: None,
+                });
+            }
+            if let Some(tag) = self.pending_hard_daily.take() {
+                out.push(Event::ActivityCompleted {
+                    kind: "hardDaily".into(),
+                    stage: None,
+                    tag: Some(tag),
+                });
+            }
         }
         if line.contains("Got rewards") && !self.requiem {
             self.last_relic = Some(now);
@@ -878,6 +928,18 @@ fn dispatch_events(
                     overlays.dismiss(app, "riven-chat");
                     overlays.dismiss(app, "riven-reroll");
                 }
+            }
+            Event::ActivityCompleted { kind, stage, tag } => {
+                let _ = app.emit(
+                    "game-activity-completed",
+                    json!({
+                        "accountScope": scope,
+                        "capturedAt": at.to_rfc3339(),
+                        "kind": kind,
+                        "stage": stage,
+                        "tag": tag,
+                    }),
+                );
             }
         }
     }
@@ -1648,5 +1710,29 @@ mod tests {
             now,
         );
         assert!(matches!(c2.as_slice(), [Event::RelicClosed]));
+    }
+
+    #[test]
+    fn emits_activity_completed_for_sortie_and_hard_daily() {
+        let mut p = Parser::default();
+        let now = chrono::Utc::now();
+        p.line(r#"4832.047 Script [Info]: ThemedSquadOverlay.lua: Host loading {"name":"SolNode64_Sortie"} with MissionInfo:"#, 1, now);
+        p.line("    sortieTag=Mission2", 2, now);
+        let ev1 = p.line("4864.515 Script [Info]: EndOfMatch.lua: Mission Succeeded", 3, now);
+        assert!(matches!(
+            ev1.as_slice(),
+            [Event::ActivityCompleted { kind, stage: Some(2), tag: None }] if kind == "sortie"
+        ));
+        // Second reward line in same EndOfMatch should not double-emit
+        let ev1_dup = p.line("4864.515 Script [Info]: EndOfMatch.lua: EndOfMatch.lua: GiveMissionRewards. success=true", 4, now);
+        assert!(ev1_dup.is_empty());
+
+        p.line(r#"2201.294 Script [Info]: ThemedSquadOverlay.lua: Host loading {"name":"SolNode748_HardDaily"} with MissionInfo:"#, 5, now);
+        p.line("    periodicMissionTag=HardDaily7", 6, now);
+        let ev2 = p.line("2300.000 Script [Info]: EndOfMatch.lua: Mission Succeeded", 7, now);
+        assert!(matches!(
+            ev2.as_slice(),
+            [Event::ActivityCompleted { kind, stage: None, tag: Some(tag) }] if kind == "hardDaily" && tag == "HardDaily7"
+        ));
     }
 }

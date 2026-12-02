@@ -43,6 +43,7 @@ export type LoadoutCatalogItem = {
   zh?: string;
   category?: string;
   prime?: boolean;
+  maxRank?: number;
   image?: string;
   imageUrl?: string;
   mod?: {
@@ -110,6 +111,7 @@ export type ResolvedLoadoutSlot = LoadoutSlotDraft & {
   name: string;
   zh?: string;
   rarity?: string;
+  compatName?: string;
   modPolarity: ModPolarity;
   baseDrain: number;
   maxRank: number;
@@ -147,6 +149,7 @@ export type ResolvedBuildLoadout = {
   capacityUsed: number;
   capacityRemaining: number;
   estimatedFormaCount: number;
+  conflicts: string[];
   slots: ResolvedLoadoutSlot[];
   summary: {
     totalEquipped: number;
@@ -360,14 +363,15 @@ export function isModCompatibleWithEquipment(
   if (!compat || compat === 'any') return true;
 
   if (slotKind === 'aura') return compat === 'aura';
+  if (compat === 'aura') return false;
   const eqCat = (equipment.category ?? '').toLowerCase();
   const eqNameLower = equipment.name.toLowerCase();
-  const eqBaseLower = eqNameLower.replace(/\s+prime$/i, '').trim();
+  const eqBaseLower = eqNameLower.replace(/\s+(prime|umbra)$/i, '').trim();
 
   if (compat === eqNameLower || compat === eqBaseLower) return true;
 
   if (eqCat === 'warframe') {
-    return compat === 'warframe' || compat === 'aura';
+    return compat === 'warframe';
   }
   if (eqCat === 'primary') {
     return ['primary', 'rifle', 'shotgun', 'bow', 'sniper', 'assault rifle', 'launcher', 'beam'].includes(compat);
@@ -393,21 +397,211 @@ export function isModCompatibleWithEquipment(
   return true;
 }
 
+const EXPLICIT_MOD_EXCLUSION_FAMILIES: Readonly<Record<string, string>> = {
+  'galvanized chamber': 'split_chamber',
+  'galvanized hell': 'hells_chamber',
+  'galvanized diffusion': 'barrel_diffusion',
+  'sacrificial pressure': 'pressure_point',
+  'sacrificial steel': 'true_steel',
+  'galvanized steel': 'true_steel',
+  'steel fiber': 'fiber',
+  'umbral fiber': 'fiber',
+  'berserker fury': 'fury',
+  'precision intensify': 'intensify',
+};
+
+const BASE_MOD_EXCLUSION_FAMILIES: Readonly<Record<string, string>> = {
+  serration: 'serration',
+  'split chamber': 'split_chamber',
+  'point blank': 'point_blank',
+  "hell's chamber": 'hells_chamber',
+  'hells chamber': 'hells_chamber',
+  'barrel diffusion': 'barrel_diffusion',
+  'hornet strike': 'hornet_strike',
+  'pressure point': 'pressure_point',
+  'true steel': 'true_steel',
+  reach: 'reach',
+  fury: 'fury',
+  'target cracker': 'target_cracker',
+  'pistol gambit': 'pistol_gambit',
+  'heated charge': 'heated_charge',
+  'cryo rounds': 'cryo_rounds',
+  'infected clip': 'infected_clip',
+  'fever strike': 'fever_strike',
+  'north wind': 'north_wind',
+  'molten impact': 'molten_impact',
+  'shocking touch': 'shocking_touch',
+  flow: 'flow',
+  continuity: 'continuity',
+  vitality: 'vitality',
+  intensify: 'intensify',
+  stretch: 'stretch',
+  fiber: 'fiber',
+  'steel fiber': 'fiber',
+  'fast deflection': 'fast_deflection',
+  adaptation: 'adaptation',
+  'sure footed': 'sure_footed',
+  vigor: 'vigor',
+  'animal instinct': 'animal_instinct',
+  'pack leader': 'pack_leader',
+  regen: 'regen',
+  firestorm: 'firestorm',
+  fulmination: 'fulmination',
+  'organ shatter': 'organ_shatter',
+  ravage: 'ravage',
+  redirection: 'redirection',
+  shred: 'shred',
+  'charged shell': 'charged_shell',
+  'chilling grasp': 'chilling_grasp',
+  convulsion: 'convulsion',
+  'deep freeze': 'deep_freeze',
+};
+
+const MOD_VARIANT_PREFIX_RE =
+  /^(?:primed|umbral|archon|galvanized|amalgam|sacrificial|flawed)\s+/i;
+
+export function getModExclusionFamily(nameEn: string): string | null {
+  if (!nameEn || typeof nameEn !== 'string') return null;
+  const normalized = nameEn
+    .trim()
+    .toLowerCase()
+    .replace(/[’'`]/g, "'")
+    .replace(/\s+/g, ' ');
+  if (!normalized) return null;
+
+  const explicit = EXPLICIT_MOD_EXCLUSION_FAMILIES[normalized];
+  if (explicit) return explicit;
+
+  const stripped = normalized.replace(MOD_VARIANT_PREFIX_RE, '').trim();
+  return BASE_MOD_EXCLUSION_FAMILIES[stripped] ?? null;
+}
+
+export type ConflictCheckSlot = {
+  slotKind?: LoadoutSlotKind;
+  itemId?: string | null;
+  name: string;
+  zh?: string;
+  compatName?: string;
+};
+
+export type ConflictCheckEquipment = {
+  name: string;
+  zh?: string;
+  category?: string;
+};
+
+const GENERIC_WARFRAME_COMPAT = new Set(['warframe', 'aura', 'any', 'exilus']);
+
+export function detectLoadoutConflicts(
+  slots: readonly ConflictCheckSlot[],
+  equipment: ConflictCheckEquipment,
+  en = false,
+): string[] {
+  const conflicts: string[] = [];
+  const seenItemKeys = new Map<string, string>();
+  const seenFamilies = new Map<string, { label: string; itemKey: string }>();
+  const emittedFamilyPairs = new Set<string>();
+
+  const eqCat = (equipment.category ?? '').trim().toLowerCase();
+  const eqNameLower = (equipment.name ?? '').trim().toLowerCase();
+  const eqBaseLower = eqNameLower.replace(/\s+(prime|umbra)$/i, '').trim();
+  const eqZhLower = (equipment.zh ?? '').trim().toLowerCase();
+  const eqLabel = en ? equipment.name : equipment.zh || equipment.name;
+
+  for (const slot of slots) {
+    const rawName = (slot.name ?? '').trim();
+    if (!rawName && !slot.itemId) continue;
+
+    const label = en ? rawName || slot.itemId || '' : slot.zh || rawName || slot.itemId || '';
+    const itemKey = (slot.itemId?.trim() || rawName).toLowerCase();
+
+    if (itemKey) {
+      const existing = seenItemKeys.get(itemKey);
+      if (existing) {
+        conflicts.push(
+          en
+            ? `Duplicate card equipped: "${label}" cannot be installed in multiple slots.`
+            : `重复卡片冲突：「${label}」不能在多个槽位重复装备。`,
+        );
+      } else {
+        seenItemKeys.set(itemKey, label);
+      }
+    }
+
+    if (slot.slotKind !== 'arcane' && rawName) {
+      const family = getModExclusionFamily(rawName);
+      if (family) {
+        const prev = seenFamilies.get(family);
+        if (prev && prev.itemKey !== itemKey) {
+          const pairKey = [prev.itemKey, itemKey].sort().join('|');
+          if (!emittedFamilyPairs.has(pairKey)) {
+            emittedFamilyPairs.add(pairKey);
+            conflicts.push(
+              en
+                ? `Mutually exclusive mods: "${prev.label}" and "${label}" cannot be equipped together.`
+                : `同类互斥卡冲突：「${prev.label}」与「${label}」不能同时装备。`,
+            );
+          }
+        } else if (!prev) {
+          seenFamilies.set(family, { label, itemKey });
+        }
+      }
+    }
+
+    if (eqCat === 'warframe' && slot.slotKind !== 'arcane' && slot.compatName) {
+      const compat = slot.compatName.trim();
+      const compatLower = compat.toLowerCase();
+      if (compatLower && !GENERIC_WARFRAME_COMPAT.has(compatLower)) {
+        const compatBase = compatLower.replace(/\s+(prime|umbra)$/i, '').trim();
+        const matchesFrame =
+          compatLower === eqNameLower ||
+          compatLower === eqBaseLower ||
+          compatBase === eqBaseLower ||
+          (Boolean(eqZhLower) && compatLower === eqZhLower);
+        if (!matchesFrame) {
+          conflicts.push(
+            en
+              ? `Warframe Augment mismatch: "${label}" is exclusive to ${compat}, incompatible with ${eqLabel}.`
+              : `战甲专属/集团卡不匹配：「${label}」仅限 ${compat} 使用，与当前战甲「${eqLabel}」不符。`,
+          );
+        }
+      }
+    }
+  }
+
+  return conflicts;
+}
+
+const RANK40_EQUIPMENT_RE =
+  /\b(kuva|tenet|coda|paracesis|necramech|voidrig|bonewidow)\b|赤毒|信条|科达|心智之殁|殁世机甲|虚空锐将|骨寡妇/i;
+
+export function isRank40Equipment(equipment: {
+  name?: string;
+  zh?: string;
+  category?: string;
+  maxRank?: number;
+}): boolean {
+  if (equipment.maxRank === 40) return true;
+  if ((equipment.category ?? '').trim().toLowerCase() === 'necramech') return true;
+  const combined = `${equipment.name ?? ''} ${equipment.zh ?? ''} ${equipment.category ?? ''}`;
+  return RANK40_EQUIPMENT_RE.test(combined);
+}
+
 function findBestCatalogMatch(
   catalog: readonly LoadoutCatalogItem[],
   queryOrId: { itemId?: string; name?: string },
   allowedCategories?: ReadonlySet<string>,
 ): LoadoutCatalogItem | undefined {
+  const pool = allowedCategories
+    ? catalog.filter(c => c.category && allowedCategories.has(c.category.toLowerCase()))
+    : catalog;
   if (queryOrId.itemId) {
-    const exact = catalog.find(c => c.id === queryOrId.itemId);
+    const exact = pool.find(c => c.id === queryOrId.itemId);
     if (exact) return exact;
   }
   const raw = (queryOrId.name ?? '').trim();
   if (!raw) return undefined;
   const lower = raw.toLowerCase();
-  const pool = allowedCategories
-    ? catalog.filter(c => c.category && allowedCategories.has(c.category.toLowerCase()))
-    : catalog;
 
   const exactHit = pool.find(
     c =>
@@ -728,6 +922,7 @@ export function resolveBuildLoadout(params: {
       name: item.name,
       ...(item.zh ? { zh: item.zh } : {}),
       rarity: pMod?.rarity ?? item.mod?.rarity ?? (isArcane ? 'Arcane' : undefined),
+      ...(item.mod?.compatName ? { compatName: item.mod.compatName } : {}),
       modPolarity,
       baseDrain,
       maxRank,
@@ -748,7 +943,19 @@ export function resolveBuildLoadout(params: {
     };
   });
 
-  const capacityBase = draft.hasCatalystOrReactor ? 60 : 30;
+  const rank40 = isRank40Equipment({
+    name: eqName,
+    zh: eqItem?.zh,
+    category: eqCat,
+    maxRank: eqItem?.maxRank,
+  });
+  const capacityBase = rank40
+    ? draft.hasCatalystOrReactor
+      ? 80
+      : 40
+    : draft.hasCatalystOrReactor
+      ? 60
+      : 30;
   const capacityTotal = capacityBase + capacityBonus;
   const capacityRemaining = capacityTotal - capacityUsed;
   const polarizedSlots = resolvedSlots.filter(
@@ -757,6 +964,11 @@ export function resolveBuildLoadout(params: {
   const estimatedFormaCount = Math.max(
     0,
     polarizedSlots - (templateId === 'warframe' ? 2 : 1),
+  );
+  const conflicts = detectLoadoutConflicts(
+    resolvedSlots,
+    { name: eqName, zh: eqItem?.zh, category: eqCat },
+    en,
   );
 
   const playerPlatinum =
@@ -791,6 +1003,7 @@ export function resolveBuildLoadout(params: {
     capacityUsed,
     capacityRemaining,
     estimatedFormaCount,
+    conflicts,
     slots: resolvedSlots,
     summary: {
       totalEquipped,

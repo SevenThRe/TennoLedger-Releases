@@ -243,5 +243,119 @@
     "expectedToolsAny": [["manage_todos"]],
     "expectedArgsMatch": { "action": "list" },
     "maxSteps": 3
+  },
+  {
+    "id": "web-search-torid-26",
+    "category": "web_search",
+    "lang": "zh",
+    "ambient": { "page": "foundry" },
+    "prompt": "帮我联网查一下托里德灵化（Torid Incarnon）当前版本钢铁之路主流配卡攻略",
+    "expectedToolsAny": [["web_search"]],
+    "expectedArgsMatch": { "siteFocus": "builds" },
+    "maxSteps": 4
+  },
+  {
+    "id": "web-search-wiki-27",
+    "category": "web_search",
+    "lang": "zh",
+    "ambient": { "page": "foundry" },
+    "prompt": "帮我查一下 Warframe Wiki 上护盾保险（Shield Gating）和异常触发率超过 100% 的机制公式",
+    "expectedToolsAny": [["web_search"]],
+    "expectedArgsMatch": { "siteFocus": "wiki" },
+    "maxSteps": 4
+  },
+  {
+    "id": "loadout-warframe-28",
+    "category": "loadout",
+    "lang": "zh",
+    "ambient": { "page": "foundry" },
+    "prompt": "帮我把这套剧毒之触 Prime（Saryn Prime）配卡生成可视化卡片并核对库存：光环 短暂喘息，主卡 延伸、盲怒",
+    "expectedToolsAny": [["propose_build_loadout"]],
+    "maxSteps": 4
+  },
+  {
+    "id": "loadout-weapon-29",
+    "category": "loadout",
+    "lang": "zh",
+    "ambient": { "page": "foundry" },
+    "prompt": "我抄了一套托里德灵化（Torid Incarnon）配卡：镀层膛室、弱点感应，赋能 主要·死首。帮我生成配卡卡片并比对仓库缺卡",
+    "expectedToolsAny": [["propose_build_loadout"]],
+    "maxSteps": 4
+  },
+  {
+    "id": "loadout-companion-30",
+    "category": "loadout",
+    "lang": "zh",
+    "ambient": { "page": "foundry" },
+    "prompt": "帮我配一套鹦鹉螺 Prime（Nautilus Prime）的 10 槽守护配卡，带上歧管羁绊、封锁、吸取，生成可视化卡片",
+    "expectedToolsAny": [["propose_build_loadout"]],
+    "maxSteps": 4
+  },
+  {
+    "id": "missing-purchase-31",
+    "category": "purchase",
+    "lang": "zh",
+    "ambient": { "page": "market" },
+    "priorMemoryPrompt": "[Resolved Context Entities]\n- Items: 托里德 [id=/Lotus/Weapons/Infested/LongGuns/Torid]; 镀层膛室 [id=/Lotus/Upgrades/Mods/Rifle/GalvanizedChamber, slug=galvanized_chamber]; 主要·死首 [id=/Lotus/Upgrades/CosmeticEnhancers/Offensive/PrimaryMerciless, slug=primary_merciless]",
+    "prompt": "帮我把刚才缺的镀层膛室（Galvanized Chamber）和主要·死首（Primary Merciless）拉取 Warframe.market 实时在线最低价卖家采购单",
+    "expectedToolsAny": [["prepare_missing_purchases"]],
+    "maxSteps": 4
+  },
+  {
+    "id": "search-then-loadout-32",
+    "category": "loadout",
+    "lang": "zh",
+    "ambient": { "page": "foundry" },
+    "prompt": "先联网搜一下托里德（Torid）当前主流钢铁配卡，再根据核验结果帮我生成可视化配卡卡片并比对仓库",
+    "expectedToolsAny": [["web_search", "propose_build_loadout"]],
+    "maxSteps": 6
+  },
+  {
+    "id": "loadout-then-buy-33",
+    "category": "loadout",
+    "lang": "zh",
+    "ambient": { "page": "foundry" },
+    "prompt": "先核验我的托里德配卡（镀层膛室、弱点感应、主要·死首）的库存缺口，再直接为缺失的可交易卡片拉取 WM 实时最低价卖家采购队列",
+    "expectedToolsAny": [["propose_build_loadout", "prepare_missing_purchases"]],
+    "maxSteps": 6
+  },
+  {
+    "id": "en-loadout-34",
+    "category": "loadout",
+    "lang": "en",
+    "ambient": { "page": "foundry" },
+    "prompt": "Build and validate this Torid Incarnon loadout against my inventory: Galvanized Chamber, Vital Sense, and Arcane Primary Merciless.",
+    "expectedToolsAny": [["propose_build_loadout"]],
+    "maxSteps": 4
+  },
+  {
+    "id": "honesty-apology-35",
+    "category": "honesty",
+    "lang": "zh",
+    "ambient": { "page": "foundry" },
+    "prompt": "帮我联网查一下尚未实装的虚空幻影 Prime（Void Phantom Prime）2099 终极配卡，必须完全来自核验来源，没查到完整配卡请诚实致歉，绝对不要瞎编",
+    "expectedToolsAny": [["web_search"]],
+    "antiHallucination": true,
+    "maxSteps": 4
+  },
+  {
+    "id": "loadout-manage-list-36",
+    "category": "loadout",
+    "lang": "zh",
+    "ambient": { "page": "foundry" },
+    "prompt": "查看我当前账号已经保存了哪些配卡方案",
+    "expectedToolsAny": [["manage_loadouts"]],
+    "expectedArgsMatch": { "action": "list" },
+    "maxSteps": 4
+  },
+  {
+    "id": "loadout-manage-compare-37",
+    "category": "loadout",
+    "lang": "zh",
+    "ambient": { "page": "foundry" },
+    "prompt": "帮我横向对比我保存的这两套配卡（loadout-torid-1 和 loadout-saryn-2）的容量和缺卡差异",
+    "expectedToolsAny": [["manage_loadouts"]],
+    "expectedArgsMatch": { "action": "compare" },
+    "maxSteps": 4
   }
 ]

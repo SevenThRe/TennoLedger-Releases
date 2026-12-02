@@ -51,6 +51,7 @@ export type TodoItem = {
   lastResetKey?: string;
   notifyEnabled: boolean;
   linkedItemId?: string;
+  routineKey?: string;
   source: 'user' | 'ai';
   trigger: TodoTrigger;
   createdAt: string;
@@ -96,6 +97,7 @@ export type CreateTodoInput = {
   lastResetKey?: string;
   notifyEnabled?: boolean;
   linkedItemId?: string;
+  routineKey?: string;
   source?: 'user' | 'ai';
   trigger?: TodoTrigger;
   createdAt?: string;
@@ -450,6 +452,7 @@ export function createTodoItem(
   const notifyEnabled =
     typeof input.notifyEnabled === 'boolean' ? input.notifyEnabled : trigger.kind !== 'always';
   const linkedItemId = sanitizeOptionalText(input.linkedItemId, 200);
+  const routineKey = sanitizeOptionalText(input.routineKey, 96);
   const source: 'user' | 'ai' = input.source === 'ai' ? 'ai' : 'user';
   const priority = clampInt(input.priority, Math.max(0, existingCount), 0, MAX_TODO_COUNT);
   const id = sanitizeOptionalText(input.id, 96) ?? generateTodoId(safeNowMs, existingCount);
@@ -475,6 +478,7 @@ export function createTodoItem(
     ...(lastResetKey ? { lastResetKey } : {}),
     notifyEnabled,
     ...(linkedItemId ? { linkedItemId } : {}),
+    ...(routineKey ? { routineKey } : {}),
     source,
     trigger,
     createdAt,
@@ -518,6 +522,7 @@ export function parseTodoList(raw: unknown): TodoItem[] {
         lastResetKey: typeof rec.lastResetKey === 'string' ? rec.lastResetKey : undefined,
         notifyEnabled: typeof rec.notifyEnabled === 'boolean' ? rec.notifyEnabled : undefined,
         linkedItemId: typeof rec.linkedItemId === 'string' ? rec.linkedItemId : undefined,
+        routineKey: typeof rec.routineKey === 'string' ? rec.routineKey : undefined,
         source: rec.source === 'ai' ? 'ai' : 'user',
         trigger: rec.trigger as TodoTrigger | undefined,
         createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : undefined,

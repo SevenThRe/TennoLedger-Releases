@@ -110,6 +110,51 @@ class AutoTests(unittest.TestCase):
             with path.open('ab') as out: out.write(b'end\nvalid\n')
             self.assertEqual(tail.poll(), ['valid'])
 
+    def test_tail_preserves_complete_line_before_oversized_pending(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'EE.log'
+            path.write_bytes(b'')
+            tail = Tail(path)
+            self.assertEqual(tail.poll(), [])
+            with path.open('ab') as out:
+                out.write(b'Got rewards\n' + b'A' * 70000)
+            self.assertEqual(tail.poll(), ['Got rewards'])
+            with path.open('ab') as out:
+                out.write(b'TAIL\nnext\n')
+            self.assertEqual(tail.poll(), ['next'])
+
+    def test_tail_resets_discard_on_rotation_and_truncation(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'EE.log'
+            path.write_bytes(b'')
+            tail = Tail(path)
+            self.assertEqual(tail.poll(), [])
+            with path.open('ab') as out:
+                out.write(b'A' * 70000)
+            self.assertEqual(tail.poll(), [])
+            # Truncate in place: first line of the new log must not be dropped.
+            path.write_bytes(b'fresh-after-truncate\n')
+            self.assertEqual(tail.poll(), ['fresh-after-truncate'])
+            # Trigger discard again, then rotate via rename + recreate.
+            with path.open('ab') as out:
+                out.write(b'B' * 70000)
+            self.assertEqual(tail.poll(), [])
+            path.rename(Path(root) / 'EE.old.log')
+            path.write_bytes(b'fresh-after-rotate\n')
+            self.assertEqual(tail.poll(), ['fresh-after-rotate'])
+
+    def test_tail_handles_permission_error_without_crashing(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / 'EE.log'
+            path.write_bytes(b'initial\n')
+            tail = Tail(path)
+            self.assertEqual(tail.poll(), [])
+            with path.open('ab') as out:
+                out.write(b'Got rewards\n')
+            with patch.object(Path, 'open', side_effect=PermissionError('sharing violation')):
+                self.assertEqual(tail.poll(), [])
+            self.assertEqual(tail.poll(), ['Got rewards'])
+
     def test_replay_and_signals(self):
         with tempfile.TemporaryDirectory() as root:
             path=Path(root)/'EE.log';path.write_bytes(b'Got rewards\n')

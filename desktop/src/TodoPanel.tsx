@@ -42,8 +42,9 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { showSuccessToast } from './appToast';
 import { MOTION_DURATIONS, MOTION_EASE, MOTION_SPRINGS } from './motionModel';
-import { useMotion } from './MotionProvider';
+import { popoverMotionProps, useMotion } from './MotionProvider';
 import {
   TODO_CYCLE_IDS,
   TODO_CYCLE_LABELS,
@@ -57,9 +58,12 @@ import {
   type TodoTrigger,
 } from './todoModel';
 import { useEscapeHandler } from './escapeStack';
+import { useRoutineAdvisor } from './useRoutineAdvisor';
 import ThemeSelect from './ThemeSelect';
 import type { UseTodosResult } from './useTodos';
 import './todoPanel.css';
+
+const TODO_ROUTINE_OPEN_STORAGE_KEY = 'tennoledger.todoRoutineOpen.v1';
 
 export type TodoFilter = 'all' | 'ready' | 'waiting' | 'completed';
 
@@ -68,6 +72,7 @@ type TodoPanelProps = {
   en: boolean;
   filter?: TodoFilter;
   onFilterChange?: (filter: TodoFilter) => void;
+  onNavigate?: (page: string) => void;
   highlightTodoId?: string | null;
 };
 
@@ -973,6 +978,7 @@ export default function TodoPanel({
   en,
   filter: controlledFilter,
   onFilterChange,
+  onNavigate,
   highlightTodoId,
 }: TodoPanelProps) {
   const L = (zh: string, english: string) => (en ? english : zh);
@@ -993,7 +999,40 @@ export default function TodoPanel({
   const [resetPolicy, setResetPolicy] = useState<TodoResetPolicy>('none');
   const [notifyEnabled, setNotifyEnabled] = useState<boolean>(true);
   const [completedExpanded, setCompletedExpanded] = useState(false);
+  const [routineStripOpen, setRoutineStripOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(TODO_ROUTINE_OPEN_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const toggleRoutineStrip = () => {
+    setRoutineStripOpen(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem(TODO_ROUTINE_OPEN_STORAGE_KEY, String(next));
+      } catch {
+        // ignore storage error
+      }
+      return next;
+    });
+  };
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const { recommendation } = useRoutineAdvisor(en);
+
+  const existingRoutineKeys = useMemo(
+    () =>
+      new Set(
+        todosState.todos
+          .filter(t => !t.completed && t.routineKey)
+          .map(t => t.routineKey as string),
+      ),
+    [todosState.todos],
+  );
+  const existingTodoTitles = useMemo(
+    () => new Set(todosState.todos.filter(t => !t.completed).map(t => t.title.trim().toLowerCase())),
+    [todosState.todos],
+  );
 
   const titleInputRef = useRef<HTMLInputElement>(null);
 
@@ -1211,6 +1250,87 @@ export default function TodoPanel({
           <span>{L('已完成', 'Done')}</span>
           <span className="todoFilterCount cmdTabular">{counts.completedCount}</span>
         </button>
+      </div>
+
+      {/* 1.5 Today's Routine & Smart Fissure Quick-Add Strip */}
+      <div className="todoRoutineBox">
+        <button
+          type="button"
+          className="todoRoutineToggle"
+          aria-expanded={routineStripOpen}
+          onClick={toggleRoutineStrip}
+        >
+          <Sparkles size={13} className="todoRoutineSpark" />
+          <span className="todoRoutineTitle">{L('今日推荐与未做快选', "Today's Picks & Quick Add")}</span>
+          <span className="todoRoutineCounts cmdTabular">
+            {L(
+              `日常 ${recommendation.unfinishedDailyCount} · 周常 ${recommendation.unfinishedWeeklyCount}`,
+              `D:${recommendation.unfinishedDailyCount} · W:${recommendation.unfinishedWeeklyCount}`,
+            )}
+          </span>
+          {routineStripOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+        </button>
+
+        <AnimatePresence initial={false}>
+          {routineStripOpen && (
+            <m.div
+              key="todo-routine-content"
+              className="todoRoutineContent"
+              {...popoverMotionProps(reduced, 'bottom')}
+            >
+              <div className="todoRoutineHeaderRow">
+                <p
+                  className="todoRoutineOneLiner"
+                  title={en ? recommendation.headlineEn : recommendation.headlineZh}
+                >
+                  {en ? recommendation.headlineEn : recommendation.headlineZh}
+                </p>
+                {onNavigate && (
+                  <button
+                    type="button"
+                    className="todoRoutineOpenBtn"
+                    onClick={() => onNavigate('routine')}
+                  >
+                    {L('详情/偏好', 'Full Routine')}
+                  </button>
+                )}
+              </div>
+              {recommendation.quickActions.length > 0 && (
+                <div className="todoRoutineChips">
+                  {recommendation.quickActions.map(action => {
+                    const routineKey = action.todoTemplate.routineKey;
+                    const added =
+                      (routineKey ? existingRoutineKeys.has(routineKey) : false) ||
+                      existingTodoTitles.has(action.todoTemplate.title.trim().toLowerCase());
+                    return (
+                      <button
+                        key={action.id}
+                        type="button"
+                        className={'todoRoutineChip' + (added ? ' is-added' : '')}
+                        disabled={added}
+                        title={en ? action.subtitleEn : action.subtitleZh}
+                        onClick={() => {
+                          todosState.addTodo(action.todoTemplate);
+                          showSuccessToast(
+                            L(`已加入 Todo：${action.titleZh}`, `Added to Todo: ${action.titleEn}`),
+                          );
+                        }}
+                      >
+                        {added ? <Check size={11} /> : <Plus size={11} />}
+                        <span className="todoRoutineChipBadge">
+                          {en ? action.badgeEn : action.badgeZh}
+                        </span>
+                        <span className="todoRoutineChipText">
+                          {en ? action.titleEn : action.titleZh}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </m.div>
+          )}
+        </AnimatePresence>
       </div>
 
       {/* 2. Quick-Add Bar + Preset Strip + Expandable Tactical Trigger Builder */}

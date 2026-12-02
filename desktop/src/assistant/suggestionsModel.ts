@@ -32,13 +32,34 @@ export type FollowUpChip = {
   prompt: string;
 };
 
+function nextSeededFloat(state: { value: number }): number {
+  let t = (state.value += 0x6d2b79f5);
+  t = Math.imul(t ^ (t >>> 15), t | 1);
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+function shuffleWithSeed<T>(items: readonly T[], seed: number): T[] {
+  const arr = [...items];
+  const prng = { value: (Math.floor(seed) || 1) >>> 0 };
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(nextSeededFloat(prng) * (i + 1));
+    const tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+  }
+  return arr;
+}
+
 export function buildDynamicStarters(params: {
   ambient?: AssistantAmbientContext;
   world?: WorldStatus | null;
   en: boolean;
   nowMs?: number;
+  count?: number;
+  seed?: number;
 }): DynamicStarterCard[] {
-  const { ambient, world, en, nowMs = Date.now() } = params;
+  const { ambient, world, en, nowMs = Date.now(), count = 3, seed } = params;
   const L = (zh: string, english: string) => (en ? english : zh);
   const candidates: DynamicStarterCard[] = [];
 
@@ -197,7 +218,7 @@ export function buildDynamicStarters(params: {
         '今天优先刷什么？帮我看看平原周期、仲裁、裂缝和每日声望，并给出时间排序建议',
         'What should I prioritize today? Check cycles, Arbitration, Fissures, and daily standing.',
       ),
-      priority: page === 'world' || page === 'arbitrations' || page === 'bounties' ? 92 : 70,
+      priority: page === 'routine' || page === 'world' || page === 'arbitrations' || page === 'bounties' ? 92 : 70,
     },
     {
       id: 'mastery',
@@ -249,16 +270,27 @@ export function buildDynamicStarters(params: {
     },
   );
 
-  // Deduplicate by prompt & pick top 6 by priority.
+  // Deduplicate by prompt, sorted by priority descending.
   const seenPrompts = new Set<string>();
   const unique: DynamicStarterCard[] = [];
   for (const card of [...candidates].sort((a, b) => b.priority - a.priority)) {
     if (seenPrompts.has(card.prompt)) continue;
     seenPrompts.add(card.prompt);
     unique.push(card);
-    if (unique.length >= 6) break;
   }
-  return unique;
+
+  const limit = Math.max(1, Math.min(count, unique.length));
+  if (seed === undefined || !Number.isFinite(seed)) {
+    return unique.slice(0, limit);
+  }
+
+  // Pin at most 1 urgent contextual card (focused item or live Baro) and randomly sample the rest.
+  const hasUrgentLead = unique.length > 0 && unique[0].priority >= 95;
+  if (hasUrgentLead && limit > 1) {
+    const rest = shuffleWithSeed(unique.slice(1), seed);
+    return [unique[0], ...rest.slice(0, limit - 1)];
+  }
+  return shuffleWithSeed(unique, seed).slice(0, limit);
 }
 
 /**

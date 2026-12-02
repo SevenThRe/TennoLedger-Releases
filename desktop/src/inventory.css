@@ -20,6 +20,10 @@
 .inventoryGrid .inventoryName{display:block;box-sizing:border-box;width:100%;min-width:0;padding:0;background:transparent;border:0;color:var(--color-text);font-size:16px;font-weight:500;line-height:21px;letter-spacing:-.2px;white-space:nowrap;text-align:left;overflow:hidden;text-overflow:ellipsis}
 .inventoryGrid .inventoryNumbers{display:flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:5px 9px;min-height:20px;font-size:var(--ui-font-small,13px);line-height:18px;color:var(--color-navigation-hover)}
 .inventoryNumbers>span{display:inline-flex;align-items:baseline;gap:4px;white-space:nowrap;font-variant-numeric:tabular-nums}.inventoryNumbers strong{color:var(--color-text);font-weight:600}.inventoryNumbers .upgradeMaxRank{color:#a7dfcc}
+.inventoryGrid .inventoryCard.claimable{border-color:#e9b94966}
+.inventoryFoundryBadge{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;font-size:11px;line-height:16px;font-weight:500;font-variant-numeric:tabular-nums;border:1px solid transparent}
+.inventoryFoundryBadge.claimable{border-color:#e9b94985;background:#e9b94924;color:#f5d57a}
+.inventoryFoundryBadge.crafting,.inventoryFoundryBadge.unknown{border-color:#6ca8f566;background:#6ca8f522;color:#a9d0ff}
 .inventoryMasteredMark{width:16px;height:16px;color:#a7dfcc;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .inventoryFavoriteMark{position:absolute;left:9px;top:7px;display:grid;place-items:center;box-sizing:border-box;width:20px;height:20px;padding:3px;border:1px solid #edc86766;border-radius:5px;background:var(--color-bg-1);color:#edc867}
 .inventoryFavoriteMark>svg{width:14px;height:14px;fill:currentColor;stroke:none}
@@ -36,3 +40,22 @@
 .inventoryCompact .inventoryArt{width:44px;height:44px;min-height:44px;max-height:44px}.inventoryCompact .inventoryIdentity{grid-column:2}.inventoryCompact .inventoryCardFooter,.inventoryCompact .upgradePrices{grid-column:3;grid-row:1}.inventoryCompact .hasSaleSafety .inventoryCardFooter{grid-column:4}.inventoryCompact .inventorySaleSafety{grid-column:3;grid-row:1;padding:6px 8px;gap:3px 10px}.inventoryCompact .inventoryListable strong{font-size:21px;line-height:24px}
 @media(max-width:1100px){.inventoryCompact .inventoryCard.hasSaleSafety{grid-template-columns:44px minmax(0,1fr) 224px}.inventoryCompact .inventoryCard.hasSaleSafety .inventorySaleSafety{grid-column:1/-1;grid-row:2}.inventoryCompact .hasSaleSafety .inventoryCardFooter{grid-column:3}}
 @media(max-width:700px){.inventoryCompact .inventoryCard,.inventoryCompact .inventoryCard.hasSaleSafety,.inventoryCompact .inventoryCard:has(.upgradePrices){grid-template-columns:44px minmax(0,1fr)}.inventoryCompact .inventoryCardFooter,.inventoryCompact .upgradePrices,.inventoryCompact .hasSaleSafety .inventoryCardFooter{grid-column:1/-1;grid-row:auto}.inventoryCompact .inventorySaleSafety{grid-column:1/-1;grid-row:auto}}
+
+/* Collection initial loading stage & non-shifting background sync pill */
+.collectionLoadingStage{position:relative;min-height:360px;padding:6px 0 18px}
+.collectionLoadingSkeletons{grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px;opacity:.45;pointer-events:none}
+.collectionLoadingSkeletonCard{height:168px;border-radius:12px;border:1px solid var(--ui-line,rgba(255,255,255,.08))}
+.collectionLoadingCard{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);display:flex;flex-direction:column;align-items:center;gap:12px;min-width:236px;max-width:min(340px,calc(100% - 32px));padding:24px 28px;border-radius:18px;border:1px solid color-mix(in srgb,var(--color-tab-lighter,#a68df2) 28%,var(--ui-line-strong,rgba(255,255,255,.14)));background:color-mix(in srgb,var(--color-bg-1,#101522) 94%,transparent);box-shadow:0 18px 48px rgba(0,0,0,.52);color:var(--color-text,#edf5ff);text-align:center;backdrop-filter:blur(10px);z-index:2}
+.collectionLoadingCard>strong{font-size:15px;font-weight:600;letter-spacing:.01em}
+.collectionLoadingCard>small{font-size:12px;line-height:1.45;color:var(--color-navigation-hover,#a9b6cc)}
+.collectionLoadingSpinner{width:34px;height:34px;border-radius:50%;border:3px solid color-mix(in srgb,var(--color-tab-lighter,#a68df2) 24%,transparent);border-top-color:var(--color-tab-lighter,#a68df2);box-shadow:0 0 0 6px color-mix(in srgb,var(--color-tab-lighter,#a68df2) 10%,transparent);animation:collectionSpin .85s linear infinite}
+.collectionReadStatus{position:fixed;right:20px;bottom:18px;z-index:90;display:inline-flex;align-items:center;gap:8px;padding:7px 13px;border-radius:999px;border:1px solid color-mix(in srgb,var(--color-tab-lighter,#a68df2) 32%,var(--ui-line-strong,rgba(255,255,255,.14)));background:color-mix(in srgb,var(--color-bg-1,#101522) 92%,transparent);box-shadow:0 10px 26px rgba(0,0,0,.38);color:var(--color-text,#e8eefc);font-size:12px;font-weight:500;line-height:16px;pointer-events:none;backdrop-filter:blur(8px)}
+.collectionReadSpinner{width:12px;height:12px;border-radius:50%;border:2px solid color-mix(in srgb,var(--color-tab-lighter,#a68df2) 28%,transparent);border-top-color:var(--color-tab-lighter,#a68df2);animation:collectionSpin .85s linear infinite;flex-shrink:0}
+@keyframes collectionSpin{to{transform:rotate(360deg)}}
+:root[data-motion-tier='reduced'] .collectionLoadingSpinner,
+:root[data-reduced-motion='true'] .collectionLoadingSpinner,
+:root[data-motion-tier='reduced'] .collectionReadSpinner,
+:root[data-reduced-motion='true'] .collectionReadSpinner{animation:none;border-style:dotted}
+@media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .collectionLoadingSpinner,:root:not([data-motion-tier='full']) .collectionReadSpinner{animation:none;border-style:dotted}}
+:root[data-window-inactive='true'] .collectionLoadingSpinner,
+:root[data-window-inactive='true'] .collectionReadSpinner{animation-play-state:paused !important}

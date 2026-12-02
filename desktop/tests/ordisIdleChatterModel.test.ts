@@ -1,0 +1,586 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  INVENTORY_SYNC_SCAN_COOLDOWN_MS,
+  ORDIS_IDLE_FREQUENCY_INTERVALS_MS,
+  ORDIS_IDLE_PREFS_KEY,
+  buildContextFarmNudges,
+  computeEdgeRoamTarget,
+  computeVoidPortalTarget,
+  createActivityCompletedScanEvent,
+  defaultOrdisIdlePrefs,
+  detectTelemetryScanEvent,
+  extractTelemetryBaseline,
+  formatOrdisWorldNotice,
+  getOrdisIdleLibraryStats,
+  isOrdisNotificationTakeoverActive,
+  normalizeOrdisIdlePrefs,
+  parseOrdisIdlePrefs,
+  pickOrdisIdleChatter,
+  pickVoidPortalArrivalQuip,
+  resolveIdleChatterDelayMs,
+  serializeOrdisIdlePrefs,
+  type OrdisAlertAccent,
+  type OrdisIdleCategory,
+  type OrdisMonitorRect,
+} from '../src/ordisIdleChatterModel.ts';
+import { emptyWorld } from '../src/worldModel.ts';
+
+function isInsideSafeEdgeBand(
+  petX: number,
+  petY: number,
+  monitor: OrdisMonitorRect,
+  petSize = 68,
+  marginLogical = 22,
+  topOffsetLogical = 76,
+): boolean {
+  const scale = monitor.scaleFactor > 0 ? monitor.scaleFactor : 1;
+  const petPhys = Math.round(petSize * scale);
+  const marginPhys = Math.round(marginLogical * scale);
+  const topOffsetPhys = Math.round(topOffsetLogical * scale);
+  const minX = Math.round(monitor.x + marginPhys);
+  const maxX = Math.round(monitor.x + monitor.width - petPhys - marginPhys);
+  const minY = Math.round(monitor.y + topOffsetPhys);
+  const maxY = Math.round(monitor.y + monitor.height - petPhys - marginPhys);
+
+  if (petX < minX || petX > maxX || petY < minY || petY > maxY) {
+    return false;
+  }
+
+  const maxBandPhys = Math.round(28 * scale);
+  const nearLeft = petX - minX <= maxBandPhys;
+  const nearRight = maxX - petX <= maxBandPhys;
+  const nearBottom = maxY - petY <= maxBandPhys;
+  return nearLeft || nearRight || nearBottom;
+}
+
+test('4-field Ordis idle prefs handle defaults, migration from legacy idleMotion, and takeover check', () => {
+  assert.equal(ORDIS_IDLE_PREFS_KEY, 'tennoledger.ordis-idle-chatter.v1');
+  const defaults = defaultOrdisIdlePrefs();
+  assert.deepEqual(defaults, {
+    enabled: true,
+    frequency: 'normal',
+    autonomousMotion: true,
+    takeoverNotifications: true,
+  });
+
+  assert.deepEqual(parseOrdisIdlePrefs(null), defaults);
+  assert.deepEqual(parseOrdisIdlePrefs(''), defaults);
+  assert.deepEqual(parseOrdisIdlePrefs('{bad-json'), defaults);
+  assert.deepEqual(parseOrdisIdlePrefs('[]'), defaults);
+
+  // Legacy schema migration: idleMotion -> autonomousMotion, drops legacy categories
+  const migrated = parseOrdisIdlePrefs(
+    JSON.stringify({
+      enabled: false,
+      idleMotion: false,
+      frequency: 'chatty',
+      categories: { puns: false, loreAndWeird: false, farmNudges: false },
+    }),
+  );
+  assert.deepEqual(migrated, {
+    enabled: false,
+    frequency: 'chatty',
+    autonomousMotion: false,
+    takeoverNotifications: true,
+  });
+
+  // Explicit autonomousMotion takes precedence over legacy idleMotion
+  const explicit = normalizeOrdisIdlePrefs({
+    idleMotion: false,
+    autonomousMotion: true,
+    takeoverNotifications: false,
+    frequency: 'low',
+  });
+  assert.deepEqual(explicit, {
+    enabled: true,
+    frequency: 'low',
+    autonomousMotion: true,
+    takeoverNotifications: false,
+  });
+  assert.deepEqual(parseOrdisIdlePrefs(serializeOrdisIdlePrefs(explicit)), explicit);
+
+  const invalidFreq = parseOrdisIdlePrefs(JSON.stringify({ frequency: 'hyper-fast' }));
+  assert.equal(invalidFreq.frequency, 'normal');
+
+  assert.equal(isOrdisNotificationTakeoverActive({ takeoverNotifications: true }, false), true);
+  assert.equal(isOrdisNotificationTakeoverActive({ takeoverNotifications: true }, true), false);
+  assert.equal(isOrdisNotificationTakeoverActive({ takeoverNotifications: false }, false), false);
+  assert.equal(isOrdisNotificationTakeoverActive({ takeoverNotifications: false }, true), false);
+});
+
+test('resolveIdleChatterDelayMs respects bounds for low, normal, and chatty frequencies', () => {
+  for (const freq of ['low', 'normal', 'chatty'] as const) {
+    const bounds = ORDIS_IDLE_FREQUENCY_INTERVALS_MS[freq];
+    assert.equal(resolveIdleChatterDelayMs(freq, 0), bounds.minMs);
+    assert.equal(resolveIdleChatterDelayMs(freq, 1), bounds.maxMs);
+    assert.equal(resolveIdleChatterDelayMs(freq, -5), bounds.minMs);
+    assert.equal(resolveIdleChatterDelayMs(freq, 5), bounds.maxMs);
+    const mid = resolveIdleChatterDelayMs(freq, 0.5);
+    assert.ok(mid >= bounds.minMs && mid <= bounds.maxMs);
+  }
+});
+
+test('local 46-line Ordis corpus rotates evenly across all 4 categories and avoids repeats', () => {
+  const stats = getOrdisIdleLibraryStats();
+  assert.equal(stats.total, 46);
+  assert.ok(stats.puns >= 12);
+  assert.ok(stats.weird >= 8);
+  assert.ok(stats.lore >= 8);
+  assert.ok(stats.farm >= 8);
+  assert.equal(stats.total, stats.puns + stats.weird + stats.lore + stats.farm);
+
+  const prefs = defaultOrdisIdlePrefs();
+  const categories: readonly OrdisIdleCategory[] = ['pun', 'weird', 'lore', 'farm'];
+
+  // Rotating seeds 0..3 hits all 4 categories evenly without category toggles
+  const rotatedCats = new Set<OrdisIdleCategory>();
+  for (let seed = 0; seed < 4; seed += 1) {
+    const item = pickOrdisIdleChatter({ prefs, en: false, seed });
+    assert.ok(item);
+    rotatedCats.add(item.category);
+  }
+  assert.deepEqual([...rotatedCats].sort(), [...categories].sort());
+
+  // Force category works for every category in both ZH and EN
+  for (const category of categories) {
+    for (const en of [false, true]) {
+      const seen = new Set<string>();
+      for (let seed = 0; seed < 12; seed += 1) {
+        const picked = pickOrdisIdleChatter({ prefs, en, seed, forceCategory: category });
+        assert.ok(picked);
+        assert.equal(picked.category, category);
+        assert.ok(picked.text.trim().length > 0);
+        assert.ok(picked.durationMs >= 6400 && picked.durationMs <= 9200);
+        seen.add(picked.id);
+      }
+      assert.ok(seen.size >= 6);
+    }
+  }
+
+  // Recent IDs are avoided while fresh lines exist
+  const recentIds: string[] = [];
+  for (let i = 0; i < 8; i += 1) {
+    const item = pickOrdisIdleChatter({
+      prefs,
+      en: false,
+      recentIds,
+      seed: i,
+      forceCategory: 'pun',
+    });
+    assert.ok(item);
+    assert.equal(recentIds.includes(item.id), false);
+    recentIds.push(item.id);
+  }
+});
+
+test('pickVoidPortalArrivalQuip returns crisp bilingual Void-jump remarks', () => {
+  for (const en of [false, true]) {
+    const ids = new Set<string>();
+    for (let seed = 0; seed < 8; seed += 1) {
+      const quip = pickVoidPortalArrivalQuip(en, seed);
+      assert.ok(quip.id.startsWith('void-arrival-'));
+      assert.ok(quip.text.trim().length > 0);
+      assert.ok(quip.durationMs >= 4800 && quip.durationMs <= 7600);
+      ids.add(quip.id);
+    }
+    assert.ok(ids.size >= 4, `expected at least 4 unique arrival quips, got ${ids.size}`);
+  }
+});
+
+test('buildContextFarmNudges generates live Star Chart, Foundry, and Todo nudges without API keys', () => {
+  const nowMs = Date.parse('2026-12-02T12:00:00Z');
+  const activation = new Date(nowMs - 600_000).toISOString();
+  const expiry = new Date(nowMs + 3_600_000).toISOString();
+
+  const world = emptyWorld();
+  world.voidTraders = [
+    {
+      Activation: { $date: { $numberLong: String(nowMs - 600_000) } },
+      Expiry: { $date: { $numberLong: String(nowMs + 3_600_000) } },
+      Node: 'Larunda Relay (Mercury)',
+    },
+  ];
+  world.arbitrations = [
+    {
+      id: 'arb-1',
+      kind: 'arbitration',
+      nodeId: 'SolNode1',
+      node: 'Casta (Ceres)',
+      planet: 'Ceres',
+      missionType: 'Defense',
+      faction: 'Grineer',
+      steelPath: false,
+      activation,
+      expiry,
+      rewards: [],
+      rating: 'S',
+      predicted: false,
+    },
+  ];
+  world.rewardMissions = [
+    {
+      id: 'inv-1',
+      kind: 'invasion',
+      nodeId: 'SolNode2',
+      node: 'Helene (Saturn)',
+      planet: 'Saturn',
+      missionType: 'Defense',
+      activation,
+      expiry,
+      side: 'attacker',
+      faction: 'Grineer',
+      progressPercent: 45,
+      requiredCompletions: 3,
+      eventTarget: null,
+      rewards: [
+        {
+          id: '/Lotus/Types/Recipes/Components/OrokinCatalystBlueprint',
+          name: 'Orokin Catalyst Blueprint',
+          quantity: 1,
+          category: 'catalyst',
+        },
+      ],
+    },
+  ];
+  world.cycles = [
+    {
+      id: 'cetusCycle',
+      name: 'Cetus',
+      state: 'night',
+      nextState: 'day',
+      expiry,
+    },
+  ];
+  world.fissures = [
+    {
+      id: 'fis-1',
+      kind: 'fissure',
+      nodeId: 'SolNode3',
+      node: 'Tuvul Commons (Zariman)',
+      planet: 'Zariman',
+      missionType: 'Void Cascade',
+      faction: 'Grineer',
+      tier: 'Omnia',
+      steelPath: true,
+      activation,
+      expiry,
+      rewards: [],
+      predicted: false,
+    },
+  ];
+
+  const nudgesZh = buildContextFarmNudges(
+    {
+      world,
+      collection: {
+        pendingRecipes: { '/Lotus/Types/Recipes/Weapons/Foo': 1, '/Lotus/Types/Recipes/Weapons/Bar': 1 },
+      },
+      todoSummary: { triggeredNowCount: 2, readyNowCount: 3 },
+      nowMs,
+    },
+    false,
+  );
+
+  assert.ok(nudgesZh.some(n => n.id.startsWith('ctx-baro-') && n.glitchText));
+  assert.ok(nudgesZh.some(n => n.id === 'ctx-arb-arb-1' && n.text.includes('Casta')));
+  assert.ok(nudgesZh.some(n => n.id === 'ctx-reward-inv-1' && n.text.includes('奥罗金催化剂')));
+  assert.ok(nudgesZh.some(n => n.id === 'ctx-cetus-night' && n.text.includes('夜灵')));
+  assert.ok(nudgesZh.some(n => n.id === 'ctx-fissure-fis-1' && n.text.includes('全能')));
+  assert.ok(nudgesZh.some(n => n.id === 'ctx-foundry-2' && n.text.includes('2')));
+  assert.ok(nudgesZh.some(n => n.id === 'ctx-todo-2' && n.actionKind === 'todo'));
+
+  const pickedLive = pickOrdisIdleChatter({
+    prefs: defaultOrdisIdlePrefs(),
+    en: false,
+    context: { world, nowMs },
+    seed: 0,
+    forceCategory: 'farm',
+  });
+  assert.ok(pickedLive?.id.startsWith('ctx-'));
+});
+
+test('computeEdgeRoamTarget cruises safely on edge bands, avoids center and titlebar across DPI & monitors', () => {
+  const monitors: readonly OrdisMonitorRect[] = [
+    { x: 0, y: 0, width: 1920, height: 1040, scaleFactor: 1 },
+    { x: -2560, y: 0, width: 2560, height: 1400, scaleFactor: 1.5 },
+  ];
+
+  for (const monitor of monitors) {
+    const scale = monitor.scaleFactor;
+    const petPhys = Math.round(68 * scale);
+    const marginPhys = Math.round(22 * scale);
+    const topOffsetPhys = Math.round(76 * scale);
+    const starts = [
+      // bottom-right corner
+      { petX: monitor.x + monitor.width - petPhys - marginPhys, petY: monitor.y + monitor.height - petPhys - marginPhys },
+      // mid-left edge
+      { petX: monitor.x + marginPhys, petY: monitor.y + Math.round(monitor.height * 0.5) },
+      // bottom-center edge
+      { petX: monitor.x + Math.round(monitor.width * 0.5), petY: monitor.y + monitor.height - petPhys - marginPhys },
+      // user dragged near screen center -> should pull onto nearest edge band, never stay in center
+      { petX: monitor.x + Math.round(monitor.width * 0.5), petY: monitor.y + Math.round(monitor.height * 0.5) },
+    ];
+
+    for (const start of starts) {
+      for (let seed = 0; seed < 16; seed += 1) {
+        const target = computeEdgeRoamTarget({
+          petX: start.petX,
+          petY: start.petY,
+          monitor,
+          petSize: 68,
+          marginLogical: 22,
+          topOffsetLogical: 76,
+          seed,
+        });
+        assert.ok(target, `expected edge roam target on monitor ${monitor.width}x${monitor.height}`);
+        assert.ok(
+          target.petY >= monitor.y + topOffsetPhys,
+          `target.petY=${target.petY} violated topOffsetPhys=${monitor.y + topOffsetPhys}`,
+        );
+        assert.equal(
+          isInsideSafeEdgeBand(target.petX, target.petY, monitor, 68, 22, 76),
+          true,
+          `target (${target.petX}, ${target.petY}) landed outside safe edge band`,
+        );
+        assert.ok(target.facing === 'left' || target.facing === 'right');
+      }
+    }
+  }
+
+  // Tiny/invalid monitor gracefully returns null
+  assert.equal(
+    computeEdgeRoamTarget({
+      petX: 0,
+      petY: 0,
+      monitor: { x: 0, y: 0, width: 80, height: 80, scaleFactor: 1 },
+    }),
+    null,
+  );
+});
+
+test('computeVoidPortalTarget jumps to far safe edge anchor (>= 38% diagonal) on the same monitor', () => {
+  const monitors: readonly OrdisMonitorRect[] = [
+    { x: 0, y: 0, width: 1920, height: 1040, scaleFactor: 1 },
+    { x: 1920, y: 0, width: 3840, height: 2100, scaleFactor: 2 },
+  ];
+
+  for (const monitor of monitors) {
+    const scale = monitor.scaleFactor;
+    const petPhys = Math.round(68 * scale);
+    const marginPhys = Math.round(22 * scale);
+    const diag = Math.hypot(monitor.width, monitor.height);
+    const minJumpDist = diag * 0.38;
+
+    const startX = monitor.x + monitor.width - petPhys - marginPhys;
+    const startY = monitor.y + monitor.height - petPhys - marginPhys;
+
+    const landed = new Set<string>();
+    for (let seed = 0; seed < 24; seed += 1) {
+      const target = computeVoidPortalTarget({
+        petX: startX,
+        petY: startY,
+        monitor,
+        petSize: 68,
+        marginLogical: 22,
+        topOffsetLogical: 76,
+        seed,
+      });
+      assert.ok(target);
+      assert.equal(
+        isInsideSafeEdgeBand(target.petX, target.petY, monitor, 68, 22, 76),
+        true,
+        `portal target (${target.petX}, ${target.petY}) left safe edge band`,
+      );
+      const dist = Math.hypot(target.petX - startX, target.petY - startY);
+      assert.ok(
+        dist >= minJumpDist - 1,
+        `portal jump dist ${dist.toFixed(1)} < 38% diagonal ${minJumpDist.toFixed(1)}`,
+      );
+      landed.add(`${Math.round(target.petX / 100)}:${Math.round(target.petY / 100)}`);
+    }
+    assert.ok(landed.size >= 3, 'expected Void portal to reach multiple far edge anchors');
+  }
+
+  assert.equal(
+    computeVoidPortalTarget({
+      petX: 0,
+      petY: 0,
+      monitor: { x: 0, y: 0, width: 0, height: 0, scaleFactor: 1 },
+    }),
+    null,
+  );
+});
+
+test('telemetry scan detection fires immediately for weekly/daily completions and throttles inventory sync', () => {
+  assert.equal(INVENTORY_SYNC_SCAN_COOLDOWN_MS, 180_000);
+  assert.equal(extractTelemetryBaseline('acc-1', null), null);
+  assert.equal(extractTelemetryBaseline('acc-1', {}), null);
+
+  const base = extractTelemetryBaseline('acc-1', {
+    capturedAt: '2026-12-02T10:00:00Z',
+    counts: { '/Lotus/ItemA': 10, '/Lotus/ItemB': 5 },
+    activity: {
+      capturedAt: '2026-12-02T10:00:00Z',
+      completedSorties: [],
+      lastSortieRewardAt: null,
+      periodicCompletions: [],
+      entratiVaultCount: 1,
+      conquestCompleted: [],
+      completedSeasonChallenges: ['nw-1'],
+      calendarCompletedChallengeDay: 2,
+      endlessXp: [{ category: 'EXC_NORMAL', earn: 1000, claim: 0, tierCount: 10, completedTiers: 2 }],
+    },
+  });
+  assert.ok(base);
+  assert.equal(base.itemCount, 15);
+  assert.equal(base.entratiVaultCount, 1);
+  assert.equal(base.endlessXpTotal, 1000);
+
+  // First snapshot (prev=null) and account scope change never fire false scans
+  assert.deepEqual(
+    detectTelemetryScanEvent({
+      prev: null,
+      next: base,
+      lastInventoryScanAtMs: 0,
+      nowMs: 1_000_000,
+      en: false,
+    }),
+    { event: null, didInventoryScan: false },
+  );
+
+  const otherScope = { ...base, scope: 'acc-2', entratiVaultCount: 3 };
+  assert.deepEqual(
+    detectTelemetryScanEvent({
+      prev: base,
+      next: otherScope,
+      lastInventoryScanAtMs: 0,
+      nowMs: 1_000_000,
+      en: false,
+    }),
+    { event: null, didInventoryScan: false },
+  );
+
+  // Weekly completion bypasses 3-min cooldown AND economy suppression
+  const netracellDone = { ...base, capturedAt: '2026-12-02T10:00:30Z', entratiVaultCount: 2 };
+  const weeklyRes = detectTelemetryScanEvent({
+    prev: base,
+    next: netracellDone,
+    lastInventoryScanAtMs: 999_000,
+    nowMs: 1_000_000,
+    en: false,
+    suppressedByEconomyReaction: true,
+  });
+  assert.equal(weeklyRes.event?.reason, 'weekly_complete');
+  assert.equal(weeklyRes.didInventoryScan, false);
+
+  // Daily sortie completion bypasses 3-min cooldown
+  const sortieDone = {
+    ...base,
+    capturedAt: '2026-12-02T10:01:00Z',
+    sortieCount: 1,
+    lastSortieRewardAt: '2026-12-02T10:01:00Z',
+  };
+  const dailyRes = detectTelemetryScanEvent({
+    prev: base,
+    next: sortieDone,
+    lastInventoryScanAtMs: 999_000,
+    nowMs: 1_000_000,
+    en: true,
+  });
+  assert.equal(dailyRes.event?.reason, 'daily_complete');
+  assert.equal(dailyRes.didInventoryScan, false);
+  assert.ok(dailyRes.event?.glitchText);
+
+  // Inventory sync respects 3-minute cooldown & economy suppression
+  const invChanged = { ...base, capturedAt: '2026-12-02T10:02:00Z', itemCount: 20 };
+  assert.deepEqual(
+    detectTelemetryScanEvent({
+      prev: base,
+      next: invChanged,
+      lastInventoryScanAtMs: 1_000_000,
+      nowMs: 1_000_000 + INVENTORY_SYNC_SCAN_COOLDOWN_MS - 1,
+      en: false,
+    }),
+    { event: null, didInventoryScan: false },
+  );
+
+  assert.deepEqual(
+    detectTelemetryScanEvent({
+      prev: base,
+      next: invChanged,
+      lastInventoryScanAtMs: 1_000_000,
+      nowMs: 1_000_000 + INVENTORY_SYNC_SCAN_COOLDOWN_MS + 1000,
+      en: false,
+      suppressedByEconomyReaction: true,
+    }),
+    { event: null, didInventoryScan: false },
+  );
+
+  const invOk = detectTelemetryScanEvent({
+    prev: base,
+    next: invChanged,
+    lastInventoryScanAtMs: 1_000_000,
+    nowMs: 1_000_000 + INVENTORY_SYNC_SCAN_COOLDOWN_MS,
+    en: false,
+  });
+  assert.equal(invOk.event?.reason, 'inventory_sync');
+  assert.equal(invOk.didInventoryScan, true);
+  assert.ok(invOk.event?.text.includes('+5'));
+
+  // Live game-activity-completed event formatting
+  const stage2 = createActivityCompletedScanEvent({ kind: 'sortie', stage: 2 }, false);
+  assert.equal(stage2?.reason, 'daily_complete');
+  assert.ok(stage2?.text.includes('2/3'));
+
+  const stage3 = createActivityCompletedScanEvent({ kind: 'sortie', stage: 3 }, true);
+  assert.equal(stage3?.reason, 'daily_complete');
+  assert.ok(stage3?.glitchText);
+
+  const hardDaily = createActivityCompletedScanEvent({ kind: 'hardDaily', tag: 'HardDaily7' }, false);
+  assert.equal(hardDaily?.reason, 'daily_complete');
+  assert.ok(hardDaily?.text.includes('钢铁'));
+
+  assert.equal(createActivityCompletedScanEvent({ kind: 'unknown' }, false), null);
+});
+
+test('formatOrdisWorldNotice maps every WorldNotice kind to crisp tags, accents, and clickability', () => {
+  const cases: ReadonlyArray<{
+    kind: string;
+    expectedAccent: OrdisAlertAccent;
+    expectedClickable: boolean;
+  }> = [
+    { kind: 'fissure', expectedAccent: 'fissure', expectedClickable: true },
+    { kind: 'arbitration', expectedAccent: 'arbitration', expectedClickable: true },
+    { kind: 'bounty', expectedAccent: 'bounty', expectedClickable: true },
+    { kind: 'reward', expectedAccent: 'reward', expectedClickable: true },
+    { kind: 'alert', expectedAccent: 'reward', expectedClickable: true },
+    { kind: 'cycle', expectedAccent: 'cycle', expectedClickable: true },
+    { kind: 'riven-monitor', expectedAccent: 'riven', expectedClickable: true },
+    { kind: 'conversation', expectedAccent: 'conversation', expectedClickable: true },
+    { kind: 'test', expectedAccent: 'default', expectedClickable: false },
+  ];
+
+  for (const c of cases) {
+    for (const en of [false, true]) {
+      const formatted = formatOrdisWorldNotice(
+        {
+          id: `notice-${c.kind}`,
+          kind: c.kind,
+          title: 'Alert Title',
+          body: 'Alert Body',
+          createdAt: '2026-12-02T12:00:00Z',
+        },
+        en,
+      );
+      assert.equal(formatted.id, `notice-${c.kind}`);
+      assert.equal(formatted.kind, c.kind);
+      assert.equal(formatted.accent, c.expectedAccent);
+      assert.equal(formatted.clickable, c.expectedClickable);
+      assert.ok(formatted.tag.trim().length > 0);
+      assert.equal(formatted.title, 'Alert Title');
+      assert.equal(formatted.body, 'Alert Body');
+      assert.ok(formatted.durationMs >= 7200 && formatted.durationMs <= 11500);
+    }
+  }
+});

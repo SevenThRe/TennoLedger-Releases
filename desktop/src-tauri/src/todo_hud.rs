@@ -10,7 +10,8 @@ use tauri::{Emitter, Manager};
 
 pub const HUD_WINDOW_LABEL: &str = "todo-hud";
 const MAX_PAYLOAD_BYTES: usize = 512 * 1024;
-const MAX_SCOPE_LEN: usize = 64;
+const LEGACY_MAX_SCOPE_LEN: usize = 64;
+const MAX_SCOPE_LEN: usize = 96;
 const MAX_NOTICE_ID_LEN: usize = 160;
 const MAX_NOTICE_TITLE_CHARS: usize = 200;
 const MAX_NOTICE_BODY_CHARS: usize = 1000;
@@ -65,6 +66,37 @@ pub fn store_path(dir: &Path, scope: Option<&str>) -> PathBuf {
     dir.join(format!("todos-{safe}.json"))
 }
 
+fn legacy_store_path(dir: &Path, safe_scope: &str) -> Option<PathBuf> {
+    if safe_scope.len() > LEGACY_MAX_SCOPE_LEN {
+        Some(dir.join(format!(
+            "todos-{}.json",
+            &safe_scope[..LEGACY_MAX_SCOPE_LEN]
+        )))
+    } else {
+        None
+    }
+}
+
+fn read_validated_todo_file(path: &Path) -> Result<Option<String>, String> {
+    check_target_not_link(path)?;
+    let file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("读取 Todo 数据失败：{err}")),
+    };
+    let mut bytes = Vec::new();
+    file.take((MAX_PAYLOAD_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("读取 Todo 数据失败：{err}"))?;
+    if bytes.len() > MAX_PAYLOAD_BYTES {
+        return Ok(Some("[]".into()));
+    }
+    match String::from_utf8(bytes) {
+        Ok(content) if validate_payload(&content).is_ok() => Ok(Some(content)),
+        _ => Ok(Some("[]".into())),
+    }
+}
+
 pub fn validate_payload(payload: &str) -> Result<(), String> {
     if payload.len() > MAX_PAYLOAD_BYTES {
         return Err(format!(
@@ -81,24 +113,21 @@ pub fn validate_payload(payload: &str) -> Result<(), String> {
 }
 
 pub fn load_from_dir(dir: &Path, scope: Option<&str>) -> Result<String, String> {
-    let path = store_path(dir, scope);
-    check_target_not_link(&path)?;
-    let file = match std::fs::File::open(&path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok("[]".into()),
-        Err(err) => return Err(format!("读取 Todo 数据失败：{err}")),
-    };
-    let mut bytes = Vec::new();
-    file.take((MAX_PAYLOAD_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|err| format!("读取 Todo 数据失败：{err}"))?;
-    if bytes.len() > MAX_PAYLOAD_BYTES {
-        return Ok("[]".into());
+    let safe = sanitize_scope(scope);
+    let path = dir.join(format!("todos-{safe}.json"));
+    if let Some(content) = read_validated_todo_file(&path)? {
+        return Ok(content);
     }
-    match String::from_utf8(bytes) {
-        Ok(content) if validate_payload(&content).is_ok() => Ok(content),
-        _ => Ok("[]".into()),
+    if let Some(legacy_path) = legacy_store_path(dir, &safe) {
+        if let Some(legacy_content) = read_validated_todo_file(&legacy_path)? {
+            // Best-effort transparent migration from legacy 64-char truncated filename to full scope.
+            if !path.exists() {
+                let _ = std::fs::rename(&legacy_path, &path);
+            }
+            return Ok(legacy_content);
+        }
     }
+    Ok("[]".into())
 }
 
 pub fn save_to_dir(dir: &Path, scope: Option<&str>, payload: &str) -> Result<String, String> {
@@ -134,7 +163,14 @@ pub fn save_to_dir(dir: &Path, scope: Option<&str>, payload: &str) -> Result<Str
     let mut last_err = None;
     for attempt in 0..6 {
         match std::fs::rename(&tmp, &target) {
-            Ok(()) => return Ok(safe),
+            Ok(()) => {
+                if let Some(legacy_path) = legacy_store_path(dir, &safe) {
+                    if legacy_path != target && check_target_not_link(&legacy_path).is_ok() {
+                        let _ = std::fs::remove_file(&legacy_path);
+                    }
+                }
+                return Ok(safe);
+            }
             Err(err) => {
                 last_err = Some(err);
                 if attempt < 5 {
@@ -203,9 +239,11 @@ pub fn open_hud(app: &tauri::AppHandle, focus: bool) -> Result<(), String> {
         tauri::WebviewUrl::App("index.html?todoHud=1".into()),
     )
     .title("TennoLedger · Tactical Todo HUD")
-    .inner_size(356.0, 460.0)
-    .min_inner_size(300.0, 42.0)
+    .inner_size(360.0, 460.0)
+    .min_inner_size(300.0, 44.0)
     .decorations(false)
+    .transparent(true)
+    .shadow(false)
     .always_on_top(true)
     .resizable(true)
     .focused(focus)
@@ -237,6 +275,9 @@ pub fn toggle_hud(app: &tauri::AppHandle, focus: bool) -> Result<bool, String> {
 #[tauri::command]
 pub fn todo_load(scope: Option<String>, app: tauri::AppHandle) -> Result<String, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let _guard = TODO_STORE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     load_from_dir(&dir, scope.as_deref())
 }
 
@@ -483,5 +524,35 @@ mod tests {
         assert!(validate_notice_fields("ok", "   ", "Body").is_err());
         assert!(validate_notice_fields("ok", "Title", "").is_err());
         assert!(validate_notice_fields(&"x".repeat(MAX_NOTICE_ID_LEN + 1), "Title", "Body").is_err());
+    }
+
+    #[test]
+    fn full_72_char_account_scope_preserved_and_legacy_64_char_file_migrated() {
+        let dir = temp_test_dir("scope-72-migrate");
+        let full_scope = format!("acct-v1-{}", "deadbeef".repeat(8));
+        assert_eq!(full_scope.len(), 72);
+        assert_eq!(sanitize_scope(Some(&full_scope)), full_scope);
+
+        // Pre-seed legacy 64-char truncated todo file.
+        let legacy_file = dir.join(format!("todos-{}.json", &full_scope[..64]));
+        let legacy_payload = r#"[{"id":"legacy-1","title":"旧版待办"}]"#;
+        std::fs::write(&legacy_file, legacy_payload).unwrap();
+
+        // Loading with full 72-char scope transparently reads and migrates legacy file.
+        let loaded = load_from_dir(&dir, Some(&full_scope)).unwrap();
+        assert_eq!(loaded, legacy_payload);
+        let full_file = store_path(&dir, Some(&full_scope));
+        assert!(full_file.exists());
+        assert!(!legacy_file.exists());
+
+        // Saving updates the 72-char file and cleans any legacy file if recreated.
+        std::fs::write(&legacy_file, legacy_payload).unwrap();
+        let updated_payload = r#"[{"id":"legacy-1","title":"新版待办","done":true}]"#;
+        let saved_scope = save_to_dir(&dir, Some(&full_scope), updated_payload).unwrap();
+        assert_eq!(saved_scope, full_scope);
+        assert_eq!(load_from_dir(&dir, Some(&full_scope)).unwrap(), updated_payload);
+        assert!(!legacy_file.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

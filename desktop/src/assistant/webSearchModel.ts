@@ -2,7 +2,7 @@
  * Pure Web Search configuration, multi-source request builders, and response parsers for Ordis.
  * Layered zero-extra-key architecture:
  *   1) Optional self-hosted/shared relay (`services/ordis-search` or SearXNG) — zero key in client
- *   2) Built-in key-free public JSON sources (Huiji Wiki API + Official Warframe Wiki API + r/Warframe JSON)
+ *   2) Built-in key-free public JSON sources (Huiji Wiki API + Official Warframe Wiki API + r/Warframe JSON + Bilibili public video search)
  *   3) Optional advanced BYO API providers (Tavily / Bocha / Brave / Serper via isolated DPAPI keys)
  * Zero React/Tauri/DOM dependencies (ARCH001 pure model).
  */
@@ -42,6 +42,7 @@ export type WebSearchResultItem = {
   snippet: string;
   source: string;
   publishedAt?: string;
+  excerpt?: string;
 };
 
 export type WebSearchSourceStatus = {
@@ -169,7 +170,17 @@ export function buildScopedSearchQuery(
 export type PreparedHttpSearchRequest = {
   id: string;
   region: 'domestic' | 'international' | 'relay';
-  parser: 'relay' | 'huiji_wiki' | 'official_wiki' | 'reddit_warframe' | 'tavily' | 'bocha' | 'brave' | 'serper' | 'searxng';
+  parser:
+    | 'relay'
+    | 'huiji_wiki'
+    | 'official_wiki'
+    | 'reddit_warframe'
+    | 'bilibili_public'
+    | 'tavily'
+    | 'bocha'
+    | 'brave'
+    | 'serper'
+    | 'searxng';
   url: string;
   method: 'GET' | 'POST';
   headers: Record<string, string>;
@@ -250,6 +261,34 @@ export function buildBuiltinPublicSearchRequests(params: {
       headers: {
         Accept: 'application/json',
         'User-Agent': 'TennoLedgerDesktop/0.1 (Warframe Companion)',
+      },
+      timeoutMs: 8_000,
+    });
+  }
+
+  if (
+    params.siteFocus !== 'wiki' &&
+    params.siteFocus !== 'overframe' &&
+    params.siteFocus !== 'youtube'
+  ) {
+    const biliBase = /warframe|星际战甲/i.test(cleanWikiTerm)
+      ? cleanWikiTerm
+      : `Warframe ${cleanWikiTerm}`;
+    const term =
+      (params.siteFocus === 'builds' || /配卡|攻略|build/i.test(params.query)) && !/配卡/i.test(biliBase)
+        ? `${biliBase} 配卡`
+        : biliBase;
+    requests.push({
+      id: 'bilibili_public',
+      region: 'domestic',
+      parser: 'bilibili_public',
+      url: `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(term)}&page_size=${limit}`,
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        Referer: 'https://www.bilibili.com/',
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
       },
       timeoutMs: 8_000,
     });
@@ -362,13 +401,26 @@ export function buildAdvancedProviderRequest(params: {
   }
 }
 
-function stripHtml(text: string): string {
+function decodeHtmlEntities(text: string): string {
   return text
-    .replace(/<[^>]*>/g, '')
-    .replace(/&quot;/g, '"')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&quot;/gi, '"')
+    .replace(/&apos;|&#39;|&#x27;/gi, "'")
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&amp;/gi, '&')
+    .replace(/&#(\d+);/g, (_m, dec) => {
+      const code = Number(dec);
+      return Number.isFinite(code) && code >= 32 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code >= 32 && code <= 0x10ffff ? String.fromCodePoint(code) : '';
+    });
+}
+
+function stripHtml(text: string): string {
+  return decodeHtmlEntities(text.replace(/<[^>]*>/g, ''))
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -378,6 +430,20 @@ function domainOf(url: string): string {
     return new URL(url).hostname.replace(/^www\./, '');
   } catch {
     return 'web';
+  }
+}
+
+export function sanitizeHttpUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed.toString();
+  } catch {
+    return null;
   }
 }
 
@@ -393,10 +459,10 @@ export function parseSearchSourcePayload(
     for (const item of obj.results) {
       if (!item || typeof item !== 'object') continue;
       const r = item as Record<string, unknown>;
-      const url = typeof r.url === 'string' ? r.url.trim() : '';
-      const title = typeof r.title === 'string' ? r.title.trim() : url;
-      const snippet = typeof r.snippet === 'string' ? stripHtml(r.snippet) : '';
+      const url = sanitizeHttpUrl(r.url);
       if (!url) continue;
+      const title = typeof r.title === 'string' && r.title.trim() ? r.title.trim() : url;
+      const snippet = typeof r.snippet === 'string' ? stripHtml(r.snippet) : '';
       out.push({
         title,
         url,
@@ -440,10 +506,12 @@ export function parseSearchSourcePayload(
       const title = typeof rec.title === 'string' ? rec.title.trim() : '';
       const permalink = typeof rec.permalink === 'string' ? rec.permalink.trim() : '';
       const selftext = typeof rec.selftext === 'string' ? stripHtml(rec.selftext) : '';
-      if (!title || !permalink) continue;
+      if (!title || !permalink || !permalink.startsWith('/') || permalink.startsWith('//')) continue;
+      const url = sanitizeHttpUrl(`https://www.reddit.com${permalink}`);
+      if (!url) continue;
       out.push({
         title,
-        url: `https://www.reddit.com${permalink}`,
+        url,
         snippet: (selftext || title).slice(0, 520),
         source: 'reddit.com/r/Warframe',
         ...(typeof rec.created_utc === 'number'
@@ -454,13 +522,39 @@ export function parseSearchSourcePayload(
     return out;
   }
 
+  if (parser === 'bilibili_public') {
+    const data = obj.data as Record<string, unknown> | undefined;
+    const list = Array.isArray(data?.result) ? data.result : [];
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue;
+      const r = item as Record<string, unknown>;
+      const bvid = typeof r.bvid === 'string' ? r.bvid.trim() : '';
+      if (!bvid || !/^[A-Za-z0-9_-]+$/.test(bvid)) continue;
+      const title = typeof r.title === 'string' ? stripHtml(r.title) : '';
+      const description = typeof r.description === 'string' ? stripHtml(r.description) : '';
+      const author = typeof r.author === 'string' ? stripHtml(r.author) : '';
+      const finalTitle = title || bvid;
+      const snippet = (description || (author ? `UP: ${author} · ${finalTitle}` : finalTitle)).slice(0, 480);
+      out.push({
+        title: finalTitle,
+        url: `https://www.bilibili.com/video/${bvid}`,
+        snippet,
+        source: 'bilibili.com',
+        ...(typeof r.pubdate === 'number' && Number.isFinite(r.pubdate) && r.pubdate > 0
+          ? { publishedAt: new Date(r.pubdate * 1000).toISOString().slice(0, 10) }
+          : {}),
+      });
+    }
+    return out;
+  }
+
   if (parser === 'tavily' && Array.isArray(obj.results)) {
     for (const item of obj.results) {
       const r = item as Record<string, unknown>;
-      const url = typeof r?.url === 'string' ? r.url.trim() : '';
+      const url = sanitizeHttpUrl(r?.url);
       if (!url) continue;
       out.push({
-        title: typeof r.title === 'string' ? r.title.trim() : url,
+        title: typeof r.title === 'string' && r.title.trim() ? r.title.trim() : url,
         url,
         snippet: typeof r.content === 'string' ? stripHtml(r.content).slice(0, 480) : '',
         source: domainOf(url),
@@ -474,7 +568,7 @@ export function parseSearchSourcePayload(
     const webPages = (obj.data as { webPages?: { value?: unknown[] } } | undefined)?.webPages;
     for (const item of Array.isArray(webPages?.value) ? webPages.value : []) {
       const r = item as Record<string, unknown>;
-      const url = typeof r?.url === 'string' ? r.url.trim() : '';
+      const url = sanitizeHttpUrl(r?.url);
       if (!url) continue;
       const snippet =
         typeof r.summary === 'string' && r.summary.trim()
@@ -483,7 +577,7 @@ export function parseSearchSourcePayload(
             ? stripHtml(r.snippet)
             : '';
       out.push({
-        title: typeof r.name === 'string' ? r.name.trim() : url,
+        title: typeof r.name === 'string' && r.name.trim() ? r.name.trim() : url,
         url,
         snippet: snippet.slice(0, 480),
         source: typeof r.siteName === 'string' && r.siteName.trim() ? r.siteName.trim() : domainOf(url),
@@ -497,10 +591,10 @@ export function parseSearchSourcePayload(
     const list = (obj.web as { results?: unknown[] } | undefined)?.results;
     for (const item of Array.isArray(list) ? list : []) {
       const r = item as Record<string, unknown>;
-      const url = typeof r?.url === 'string' ? r.url.trim() : '';
+      const url = sanitizeHttpUrl(r?.url);
       if (!url) continue;
       out.push({
-        title: typeof r.title === 'string' ? r.title.trim() : url,
+        title: typeof r.title === 'string' && r.title.trim() ? r.title.trim() : url,
         url,
         snippet: typeof r.description === 'string' ? stripHtml(r.description).slice(0, 480) : '',
         source: domainOf(url),
@@ -512,10 +606,10 @@ export function parseSearchSourcePayload(
   if (parser === 'serper' && Array.isArray(obj.organic)) {
     for (const item of obj.organic) {
       const r = item as Record<string, unknown>;
-      const url = typeof r?.link === 'string' ? r.link.trim() : '';
+      const url = sanitizeHttpUrl(r?.link);
       if (!url) continue;
       out.push({
-        title: typeof r.title === 'string' ? r.title.trim() : url,
+        title: typeof r.title === 'string' && r.title.trim() ? r.title.trim() : url,
         url,
         snippet: typeof r.snippet === 'string' ? stripHtml(r.snippet).slice(0, 480) : '',
         source: domainOf(url),
@@ -527,10 +621,10 @@ export function parseSearchSourcePayload(
   if (parser === 'searxng' && Array.isArray(obj.results)) {
     for (const item of obj.results) {
       const r = item as Record<string, unknown>;
-      const url = typeof r?.url === 'string' ? r.url.trim() : '';
+      const url = sanitizeHttpUrl(r?.url);
       if (!url) continue;
       out.push({
-        title: typeof r.title === 'string' ? r.title.trim() : url,
+        title: typeof r.title === 'string' && r.title.trim() ? r.title.trim() : url,
         url,
         snippet: typeof r.content === 'string' ? stripHtml(r.content).slice(0, 480) : '',
         source: domainOf(url),
@@ -551,4 +645,124 @@ export function classifyProxyHint(
     s => !s.ok && (s.errorKind === 'timeout' || s.errorKind === 'network'),
   );
   return allIntlNetworkFailed ? 'international_unreachable' : undefined;
+}
+
+const ALLOWED_EXCERPT_DOMAINS = [
+  'warframe.huijiwiki.com',
+  'wiki.warframe.com',
+  'overframe.gg',
+  'reddit.com',
+  'forums.warframe.com',
+] as const;
+
+export function isAllowedExcerptUrl(url: string): boolean {
+  if (!url || typeof url !== 'string') return false;
+  try {
+    const parsed = new URL(url.trim());
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    return ALLOWED_EXCERPT_DOMAINS.some(d => host === d || host.endsWith(`.${d}`));
+  } catch {
+    return false;
+  }
+}
+
+function extractRedditJsonExcerpt(payload: unknown, limit: number): string {
+  const sections: string[] = [];
+
+  if (Array.isArray(payload)) {
+    const postData = (
+      payload[0] as { data?: { children?: { data?: Record<string, unknown> }[] } } | undefined
+    )?.data?.children?.[0]?.data;
+    if (postData) {
+      const title = typeof postData.title === 'string' ? stripHtml(postData.title) : '';
+      const selftext = typeof postData.selftext === 'string' ? stripHtml(postData.selftext) : '';
+      if (title) sections.push(title);
+      if (selftext) sections.push(selftext);
+    }
+
+    const commentChildren = (
+      payload[1] as { data?: { children?: { data?: Record<string, unknown> }[] } } | undefined
+    )?.data?.children;
+    if (Array.isArray(commentChildren)) {
+      const comments: string[] = [];
+      for (const child of commentChildren) {
+        const rec = child?.data;
+        if (!rec || typeof rec.body !== 'string') continue;
+        const author = typeof rec.author === 'string' ? rec.author.trim() : '';
+        if (author.toLowerCase() === 'automoderator') continue;
+        const text = stripHtml(rec.body);
+        if (!text || text === '[deleted]' || text === '[removed]') continue;
+        comments.push(`- ${text.slice(0, 420)}`);
+        if (comments.length >= 6) break;
+      }
+      if (comments.length > 0) {
+        sections.push(comments.join('\n'));
+      }
+    }
+    return sections.join('\n\n').trim().slice(0, limit);
+  }
+
+  if (payload && typeof payload === 'object') {
+    const children = (
+      payload as { data?: { children?: { data?: Record<string, unknown> }[] } }
+    )?.data?.children;
+    if (Array.isArray(children)) {
+      for (const child of children.slice(0, 5)) {
+        const rec = child?.data;
+        if (!rec) continue;
+        const title = typeof rec.title === 'string' ? stripHtml(rec.title) : '';
+        const text =
+          typeof rec.selftext === 'string'
+            ? stripHtml(rec.selftext)
+            : typeof rec.body === 'string'
+              ? stripHtml(rec.body)
+              : '';
+        const line = [title, text].filter(Boolean).join(': ');
+        if (line) sections.push(line);
+      }
+      return sections.join('\n').trim().slice(0, limit);
+    }
+  }
+
+  return '';
+}
+
+export function extractReadableExcerptFromHtmlOrJson(
+  url: string,
+  body: string,
+  maxChars = 1800,
+): string {
+  if (!body || typeof body !== 'string') return '';
+  const limit = Math.max(100, Math.min(8000, Math.round(maxChars)));
+  const trimmed = body.trim();
+  if (!trimmed) return '';
+
+  const isReddit = /reddit\.com/i.test(url);
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (isReddit || Array.isArray(parsed)) {
+        const redditText = extractRedditJsonExcerpt(parsed, limit);
+        if (redditText) return redditText;
+      }
+    } catch {
+      // Not valid JSON; continue to HTML cleaning below.
+    }
+  }
+
+  const cleaned = trimmed
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(script|style|noscript|svg|nav|header|footer)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<\/(?:p|div|li|tr|section|article|h[1-6]|blockquote)>|<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]*>/g, ' ');
+
+  const decoded = decodeHtmlEntities(cleaned);
+  const lines = decoded
+    .split(/\r?\n/)
+    .map(line => line.replace(/[ \t\f\v]+/g, ' ').trim())
+    .filter(Boolean);
+
+  return lines.join('\n').slice(0, limit).trim();
 }

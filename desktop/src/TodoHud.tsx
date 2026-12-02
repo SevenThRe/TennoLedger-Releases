@@ -7,6 +7,7 @@ import {
   PhysicalPosition,
 } from '@tauri-apps/api/window';
 import {
+  CalendarCheck2,
   Check,
   ChevronDown,
   ChevronRight,
@@ -19,8 +20,11 @@ import {
   Moon,
   Orbit,
   Pin,
+  Plus,
+  Sparkles,
   Sun,
   Target,
+  Trash2,
   X,
   Zap,
 } from 'lucide-react';
@@ -31,12 +35,13 @@ import { native } from './api';
 import { restoreMiniPosition } from './arbitrationWindowModel';
 import type { EvaluatedTodo, TodoTrigger } from './todoModel';
 import { hideTodoHud, subscribeTodoHudState } from './todoRuntime';
+import { useRoutineAdvisor } from './useRoutineAdvisor';
 import { useTodos } from './useTodos';
 import './todoHud.css';
 
-const HUD_WIDTH = 356;
-const HUD_COLLAPSED_HEIGHT = 42;
-const HUD_MAX_HEIGHT = 520;
+const HUD_WIDTH = 360;
+const HUD_COLLAPSED_HEIGHT = 44;
+const HUD_MAX_HEIGHT = 540;
 const HUD_STATE_KEY = 'tennoledger.todo-hud.state.v1';
 const HUD_POS_KEY = 'tennoledger.todo-hud.position.v1';
 const OPACITY_STEPS = [0.92, 0.76, 0.6] as const;
@@ -45,6 +50,7 @@ type HudPrefs = {
   pinned: boolean;
   collapsed: boolean;
   waitingOpen: boolean;
+  routineOpen: boolean;
   opacityIdx: number;
 };
 
@@ -59,10 +65,11 @@ function loadHudPrefs(): HudPrefs {
       pinned: raw.pinned !== false,
       collapsed: raw.collapsed === true,
       waitingOpen: raw.waitingOpen === true,
+      routineOpen: raw.routineOpen === true,
       opacityIdx: idx,
     };
   } catch {
-    return { pinned: true, collapsed: false, waitingOpen: false, opacityIdx: 0 };
+    return { pinned: true, collapsed: false, waitingOpen: false, routineOpen: false, opacityIdx: 0 };
   }
 }
 
@@ -131,16 +138,19 @@ function computeHudHeight(
   spotlightCount: number,
   drawerCount: number,
   waitingOpen: boolean,
+  routineOpen: boolean,
 ): number {
   if (collapsed) return HUD_COLLAPSED_HEIGHT;
-  const headerH = 38;
-  const footerHintH = 26;
+  const headerH = 42;
+  const quickAddH = 42;
+  const routineH = routineOpen ? 94 : 32;
+  const footerHintH = 28;
   const spotlightH =
-    spotlightCount > 0 ? 28 + Math.min(spotlightCount, 4) * 62 + 12 : 66;
-  const drawerBarH = drawerCount > 0 ? 33 : 0;
+    spotlightCount > 0 ? 30 + Math.min(spotlightCount, 4) * 62 + 12 : 68;
+  const drawerBarH = drawerCount > 0 ? 34 : 0;
   const drawerListH =
-    drawerCount > 0 && waitingOpen ? Math.min(drawerCount, 5) * 37 + 14 : 0;
-  return Math.max(150, Math.min(HUD_MAX_HEIGHT, headerH + spotlightH + drawerBarH + drawerListH + footerHintH));
+    drawerCount > 0 && waitingOpen ? Math.min(drawerCount, 5) * 38 + 14 : 0;
+  return Math.max(220, Math.min(HUD_MAX_HEIGHT, headerH + quickAddH + routineH + spotlightH + drawerBarH + drawerListH + footerHintH));
 }
 
 export default function TodoHud() {
@@ -150,10 +160,19 @@ export default function TodoHud() {
   const L = (zh: string, english: string) => (en ? english : zh);
 
   const todosState = useTodos(scope);
+  const { recommendation: routineRec } = useRoutineAdvisor(en);
   const [prefs, setPrefs] = useState<HudPrefs>(loadHudPrefs);
+  const [quickTitle, setQuickTitle] = useState('');
   const [wakePulse, setWakePulse] = useState(false);
   const [flashId, setFlashId] = useState<string | null>(null);
   const [windowError, setWindowError] = useState('');
+
+  useEffect(() => {
+    document.documentElement.dataset.todoHud = 'true';
+    return () => {
+      delete document.documentElement.dataset.todoHud;
+    };
+  }, []);
 
   const pinnedRef = useRef(prefs.pinned);
   pinnedRef.current = prefs.pinned;
@@ -203,6 +222,21 @@ export default function TodoHud() {
     spotlightItems.length,
     drawerItems.length,
     prefs.waitingOpen,
+    prefs.routineOpen,
+  );
+
+  const existingRoutineKeys = useMemo(
+    () =>
+      new Set(
+        todosState.todos
+          .filter(t => !t.completed && t.routineKey)
+          .map(t => t.routineKey as string),
+      ),
+    [todosState.todos],
+  );
+  const existingTodoTitles = useMemo(
+    () => new Set(todosState.todos.filter(t => !t.completed).map(t => t.title.trim().toLowerCase())),
+    [todosState.todos],
   );
 
   // Sync window always-on-top, position clamping, and position persistence.
@@ -291,6 +325,23 @@ export default function TodoHud() {
     [todosState, triggerHitFlash],
   );
 
+  const handleQuickAdd = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault();
+      const trimmed = quickTitle.trim();
+      if (!trimmed) return;
+      const created = todosState.addTodo({
+        title: trimmed,
+        trigger: { kind: 'always' },
+        target: 1,
+        source: 'user',
+      });
+      setQuickTitle('');
+      triggerHitFlash(created.id);
+    },
+    [quickTitle, todosState, triggerHitFlash],
+  );
+
   const handleTogglePin = async () => {
     const nextPinned = !prefs.pinned;
     if (native) {
@@ -307,7 +358,17 @@ export default function TodoHud() {
   const handleOpenMainCommandCenter = async () => {
     if (!native) return;
     try {
-      await emit('todo-hud-open-main', { tab: 'todo' });
+      await emit('todo-hud-open-main', { tab: 'copilot' });
+      await invoke('app_focus_main_window');
+    } catch {
+      // Ignore if main window is unavailable.
+    }
+  };
+
+  const handleOpenRoutinePage = async () => {
+    if (!native) return;
+    try {
+      await emit('todo-hud-open-main', { page: 'routine' });
       await invoke('app_focus_main_window');
     } catch {
       // Ignore if main window is unavailable.
@@ -322,6 +383,9 @@ export default function TodoHud() {
   const opacityValue = OPACITY_STEPS[prefs.opacityIdx] ?? 0.92;
   const opacityPct = Math.round(opacityValue * 100);
   const topSpotlight = spotlightItems[0] ?? null;
+  const readyCount = todosState.counts.readyNowCount;
+  const triggeredCount = todosState.counts.triggeredNowCount;
+  const hasActive = triggeredCount > 0 || readyCount > 0;
   const collapsedTicker = topSpotlight
     ? `${topSpotlight.todo.title}${topSpotlight.todo.target > 1 ? ` ${topSpotlight.todo.current}/${topSpotlight.todo.target}` : ''}${
         (en ? topSpotlight.eval.countdownEn : topSpotlight.eval.countdownZh)
@@ -329,11 +393,8 @@ export default function TodoHud() {
           : ''
       }`
     : nextUpcoming
-      ? `${L('下个窗口', 'Next')}: ${en ? nextUpcoming.eval.countdownEn : nextUpcoming.eval.countdownZh}`
-      : L('全部待命', 'All clear');
-
-  const readyCount = todosState.counts.readyNowCount;
-  const triggeredCount = todosState.counts.triggeredNowCount;
+      ? `${L('下个窗口', 'Next')} ${en ? nextUpcoming.eval.countdownEn : nextUpcoming.eval.countdownZh}`
+      : '';
 
   return (
     <section
@@ -345,7 +406,7 @@ export default function TodoHud() {
       style={{ '--hud-bg-alpha': String(opacityValue) } as React.CSSProperties}
       aria-label={L('Ordis 目标浮窗', 'Ordis Todo HUD')}
     >
-      {/* Slim 38px Draggable Header */}
+      {/* Slim 42px Draggable Header */}
       <header className="todoHudHeader">
         <button
           type="button"
@@ -362,22 +423,55 @@ export default function TodoHud() {
           }}
         >
           <GripVertical size={13} className="todoHudGrip" />
-          <span className={'todoHudStatusPill' + (readyCount > 0 ? ' is-live' : '')}>
-            <i className={'todoHudDot' + (triggeredCount > 0 ? ' is-mint' : readyCount > 0 ? ' is-gold' : '')} />
-            <span className="cmdTabular">
-              {triggeredCount > 0
-                ? L(`${triggeredCount} 触发`, `${triggeredCount} Live`)
-                : readyCount > 0
-                  ? L(`${readyCount} 可做`, `${readyCount} Ready`)
-                  : L('待命', 'Idle')}
-            </span>
-          </span>
+          <i
+            className={
+              'todoHudDot' +
+              (triggeredCount > 0 ? ' is-mint' : readyCount > 0 ? ' is-cyan' : '')
+            }
+            aria-hidden="true"
+          />
           {!prefs.collapsed ? (
-            <strong className="todoHudTitle">{L('Ordis · 目标', 'Ordis · Todo')}</strong>
+            <>
+              <strong className="todoHudTitle">{L('Ordis · 目标', 'Ordis · Todo')}</strong>
+              <span
+                className={
+                  'todoHudStatusPill' +
+                  (triggeredCount > 0 ? ' is-live' : readyCount > 0 ? ' is-ready' : '')
+                }
+              >
+                <span className="cmdTabular">
+                  {triggeredCount > 0
+                    ? L(`${triggeredCount} 触发`, `${triggeredCount} Live`)
+                    : readyCount > 0
+                      ? L(`${readyCount} 可做`, `${readyCount} Ready`)
+                      : L('待命', 'Idle')}
+                </span>
+              </span>
+            </>
+          ) : hasActive ? (
+            <>
+              <span
+                className={
+                  'todoHudStatusPill' + (triggeredCount > 0 ? ' is-live' : ' is-ready')
+                }
+              >
+                <span className="cmdTabular">
+                  {triggeredCount > 0
+                    ? L(`${triggeredCount} 触发`, `${triggeredCount} Live`)
+                    : L(`${readyCount} 可做`, `${readyCount} Ready`)}
+                </span>
+              </span>
+              <span className="todoHudTicker" title={collapsedTicker}>
+                {collapsedTicker}
+              </span>
+            </>
           ) : (
-            <span className="todoHudTicker" title={collapsedTicker}>
-              {collapsedTicker}
-            </span>
+            <>
+              <strong className="todoHudTitle">{L('Ordis · 目标', 'Ordis · Todo')}</strong>
+              <span className="todoHudTicker is-muted" title={collapsedTicker || L('待命', 'Standby')}>
+                {collapsedTicker || L('待命', 'Standby')}
+              </span>
+            </>
           )}
         </button>
 
@@ -446,6 +540,98 @@ export default function TodoHud() {
 
       {!prefs.collapsed && (
         <>
+          {/* Inline Quick-Add Bar */}
+          <form className="todoHudQuickAddForm" onSubmit={handleQuickAdd}>
+            <input
+              type="text"
+              className="todoHudQuickInput"
+              value={quickTitle}
+              maxLength={120}
+              placeholder={L('快速添加待办，回车创建…', 'Quick add goal, press Enter…')}
+              aria-label={L('快速添加待办目标', 'Quick add todo goal')}
+              onChange={e => setQuickTitle(e.target.value)}
+            />
+            <button
+              type="submit"
+              className={'todoHudQuickAddBtn' + (quickTitle.trim() ? ' is-active' : '')}
+              disabled={!quickTitle.trim()}
+              aria-label={L('添加目标', 'Add goal')}
+              title={L('回车或点击添加', 'Add goal')}
+            >
+              <Plus size={14} />
+            </button>
+          </form>
+          {/* Compact Collapsible Today's Routine & Quick-Add Strip */}
+          <div className="todoHudRoutineStrip">
+            <div className="todoHudRoutineBar">
+              <button
+                type="button"
+                className="todoHudRoutineToggle"
+                aria-expanded={prefs.routineOpen}
+                onClick={() => setPrefs(p => ({ ...p, routineOpen: !p.routineOpen }))}
+              >
+                <Sparkles size={11} className="todoHudRoutineSpark" aria-hidden="true" />
+                <span className="todoHudRoutineLabel">{L('今日推荐', "Today's Picks")}</span>
+                <span className="todoHudRoutineCounts cmdTabular">
+                  {L(
+                    `日 ${routineRec.unfinishedDailyCount} · 周 ${routineRec.unfinishedWeeklyCount}`,
+                    `D:${routineRec.unfinishedDailyCount} · W:${routineRec.unfinishedWeeklyCount}`,
+                  )}
+                </span>
+                {prefs.routineOpen ? (
+                  <ChevronDown size={12} aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={12} aria-hidden="true" />
+                )}
+              </button>
+              <button
+                type="button"
+                className="todoHudRoutineOpenBtn"
+                aria-label={L('在主窗口打开日常/周常页', 'Open Routine page in main window')}
+                title={L('在主窗口打开日常/周常页', 'Open Routine page')}
+                onClick={() => void handleOpenRoutinePage()}
+              >
+                <CalendarCheck2 size={12} aria-hidden="true" />
+              </button>
+            </div>
+
+            {prefs.routineOpen && (
+              <div className="todoHudRoutineBody">
+                <p
+                  className="todoHudRoutineLine"
+                  title={en ? routineRec.headlineEn : routineRec.headlineZh}
+                >
+                  {en ? routineRec.headlineEn : routineRec.headlineZh}
+                </p>
+                {routineRec.quickActions.length > 0 && (
+                  <div className="todoHudRoutineChips">
+                    {routineRec.quickActions.map(action => {
+                      const rk = action.todoTemplate.routineKey;
+                      const added =
+                        (rk ? existingRoutineKeys.has(rk) : false) ||
+                        existingTodoTitles.has(action.todoTemplate.title.trim().toLowerCase());
+                      return (
+                        <button
+                          key={action.id}
+                          type="button"
+                          className={'todoHudRoutineChip' + (added ? ' is-added' : '')}
+                          disabled={added}
+                          title={en ? action.subtitleEn : action.subtitleZh}
+                          onClick={() => todosState.addTodo(action.todoTemplate)}
+                        >
+                          {added ? <Check size={10} aria-hidden="true" /> : <Plus size={10} aria-hidden="true" />}
+                          <span className="todoHudRoutineChipText">
+                            {en ? action.titleEn : action.titleZh}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* READY NOW Spotlight Section */}
           <div className="todoHudSpotlight">
             <div className="todoHudSectionLabel">
@@ -509,6 +695,15 @@ export default function TodoHud() {
                           )}
                           <button
                             type="button"
+                            className="todoHudRowDeleteBtn"
+                            aria-label={L(`删除 ${todo.title}`, `Delete ${todo.title}`)}
+                            title={L('删除目标', 'Delete goal')}
+                            onClick={() => todosState.removeTodo(todo.id)}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                          <button
+                            type="button"
                             className="todoHudHitBtn"
                             aria-label={
                               todo.target > 1
@@ -533,14 +728,14 @@ export default function TodoHud() {
               </div>
             ) : (
               <div className="todoHudCalmEmpty">
-                <span className="todoHudCalmTitle">{L('当前无触发中目标', 'No active triggers right now')}</span>
+                <span className="todoHudCalmTitle">{L('当前无进行中的目标', 'No active goals right now')}</span>
                 <span className="todoHudCalmSub cmdTabular">
                   {nextUpcoming
                     ? L(
                         `下个窗口：${nextUpcoming.eval.badgeZh} · ${nextUpcoming.eval.countdownZh ?? ''} 后`,
                         `Next: ${nextUpcoming.eval.badgeEn} in ${nextUpcoming.eval.countdownEn ?? ''}`,
                       )
-                    : L('在 Ordis 中添加带世界条件的目标', 'Add triggered goals in Ordis')}
+                    : L('在上方输入回车即可创建，或让 Ordis 自动编排', 'Type above to add, or ask Ordis to schedule')}
                 </span>
               </div>
             )}
@@ -594,6 +789,15 @@ export default function TodoHud() {
                             L('随时', 'Any')
                           )}
                         </span>
+                        <button
+                          type="button"
+                          className="todoHudRowDeleteBtn is-dense"
+                          aria-label={L(`删除 ${todo.title}`, `Delete ${todo.title}`)}
+                          title={L('删除目标', 'Delete goal')}
+                          onClick={() => todosState.removeTodo(todo.id)}
+                        >
+                          <Trash2 size={11} />
+                        </button>
                         <button
                           type="button"
                           className="todoHudDenseBtn"

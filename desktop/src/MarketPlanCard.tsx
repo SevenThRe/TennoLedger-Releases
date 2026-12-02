@@ -129,10 +129,12 @@ export default function MarketPlanCard({
   card,
   en,
   onCloseDrawer,
+  onCardStateChange,
 }: {
   card: AssistantMarketPlanCard;
   en: boolean;
   onCloseDrawer: () => void;
+  onCardStateChange?: (patch: Partial<AssistantMarketPlanCard>) => void;
 }) {
   const L = (zh: string, english: string) => (en ? english : zh);
   const plan = card.plan;
@@ -141,8 +143,16 @@ export default function MarketPlanCard({
     () => new Set(plan?.operations.map(op => op.opId) ?? []),
   );
   const [overrides, setOverrides] = useState<Record<string, MarketPlanOpOverride>>({});
-  const [phase, setPhase] = useState<PlanPhase>('idle');
-  const [receipts, setReceipts] = useState<Record<string, MarketOrderExecutionReceipt>>({});
+  const [phase, setPhase] = useState<PlanPhase>(() => card.executionPhase ?? 'idle');
+  const [receipts, setReceipts] = useState<Record<string, MarketOrderExecutionReceipt>>(() => {
+    if (card.executionReceipts && Object.keys(card.executionReceipts).length > 0) {
+      return { ...card.executionReceipts };
+    }
+    if (card.executionReceipt) {
+      return { [card.executionReceipt.opId]: card.executionReceipt };
+    }
+    return {};
+  });
   const [globalError, setGlobalError] = useState('');
 
   const selectedCount = useMemo(
@@ -218,7 +228,7 @@ export default function MarketPlanCard({
     setGlobalError('');
     setReceipts({});
     try {
-      await executeMarketOrderPlan(
+      const result = await executeMarketOrderPlan(
         plan,
         [...selectedIds],
         overrides,
@@ -226,7 +236,17 @@ export default function MarketPlanCard({
           setReceipts(prev => ({ ...prev, [receipt.opId]: receipt }));
         },
       );
+      const receiptMap: Record<string, MarketOrderExecutionReceipt> = {};
+      for (const r of result.receipts) {
+        receiptMap[r.opId] = r;
+      }
+      setReceipts(receiptMap);
       setPhase('completed');
+      onCardStateChange?.({
+        executionPhase: 'completed',
+        executionReceipts: receiptMap,
+        ...(result.receipts[0] ? { executionReceipt: result.receipts[0] } : {}),
+      });
     } catch (err) {
       setGlobalError(err instanceof Error ? err.message : String(err));
       setPhase('idle');
@@ -526,7 +546,10 @@ export default function MarketPlanCard({
             <button
               type="button"
               className="cmdGhostCardBtn"
-              onClick={() => setPhase('cancelled')}
+              onClick={() => {
+                setPhase('cancelled');
+                onCardStateChange?.({ executionPhase: 'cancelled' });
+              }}
             >
               {L('取消', 'Cancel')}
             </button>
@@ -551,10 +574,15 @@ export default function MarketPlanCard({
                     `提交完成：${succeededCount} 项已生效，${failedCount} 项失败/待核对`,
                     `Completed: ${succeededCount} succeeded, ${failedCount} failed/uncertain`,
                   )
-                : L(
-                    `已全部提交生效（${succeededCount} 项），市场订单列表已同步刷新`,
-                    `All ${succeededCount} changes applied and Market orders synced`,
-                  )}
+                : succeededCount > 0
+                  ? L(
+                      `已全部提交生效（${succeededCount} 项），市场订单列表已同步刷新`,
+                      `All ${succeededCount} changes applied and Market orders synced`,
+                    )
+                  : L(
+                      '该操作方案已提交执行，已锁定防止重复操作',
+                      'Plan executed and locked to prevent duplicate submission',
+                    )}
             </span>
           </div>
         )}

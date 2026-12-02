@@ -18,6 +18,8 @@ import {
   buildRelaySearchRequest,
   classifyProxyHint,
   defaultWebSearchConfig,
+  extractReadableExcerptFromHtmlOrJson,
+  isAllowedExcerptUrl,
   parseSearchSourcePayload,
   parseStoredWebSearchConfig,
   serializeWebSearchConfig,
@@ -86,28 +88,68 @@ function classifyNetworkError(err: unknown): 'timeout' | 'network' | 'other' {
   return 'other';
 }
 
+function createAbortError(): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('Request aborted', 'AbortError');
+  }
+  const err = new Error('Request aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function raceWithAbort<T>(promise: Promise<T>, abortSignal?: AbortSignal): Promise<T> {
+  if (!abortSignal) return promise;
+  if (abortSignal.aborted) return Promise.reject(createAbortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createAbortError());
+    abortSignal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => {
+        abortSignal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      err => {
+        abortSignal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 async function runPreparedHttpSearch(
   req: PreparedHttpSearchRequest,
+  abortSignal?: AbortSignal,
 ): Promise<{ status: WebSearchSourceStatus; items: WebSearchResultItem[] }> {
+  if (abortSignal?.aborted) {
+    return {
+      status: { id: req.id, region: req.region, ok: false, count: 0, errorKind: 'timeout' },
+      items: [],
+    };
+  }
   try {
     let statusCode = 0;
     let bodyText = '';
 
     if (native) {
-      const res = await invoke<AssistantHttpResponse>('assistant_http_request', {
-        request: {
-          url: req.url,
-          method: req.method,
-          headers: req.headers,
-          ...(req.body !== undefined ? { body: req.body } : {}),
-          timeoutMs: req.timeoutMs,
-        },
-      });
+      const res = await raceWithAbort(
+        invoke<AssistantHttpResponse>('assistant_http_request', {
+          request: {
+            url: req.url,
+            method: req.method,
+            headers: req.headers,
+            ...(req.body !== undefined ? { body: req.body } : {}),
+            timeoutMs: req.timeoutMs,
+          },
+        }),
+        abortSignal,
+      );
       statusCode = res.status;
       bodyText = res.body;
     } else {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), req.timeoutMs);
+      const onExternalAbort = () => ctrl.abort();
+      abortSignal?.addEventListener('abort', onExternalAbort, { once: true });
       try {
         const res = await fetch(req.url, {
           method: req.method,
@@ -119,6 +161,7 @@ async function runPreparedHttpSearch(
         bodyText = await res.text();
       } finally {
         clearTimeout(timer);
+        abortSignal?.removeEventListener('abort', onExternalAbort);
       }
     }
 
@@ -171,18 +214,154 @@ function dedupeResults(items: WebSearchResultItem[], limit: number): WebSearchRe
   return out;
 }
 
+function resolveExcerptFetchUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    if (
+      (host === 'reddit.com' || host.endsWith('.reddit.com')) &&
+      /\/comments\//i.test(parsed.pathname) &&
+      !parsed.pathname.endsWith('.json')
+    ) {
+      parsed.pathname = `${parsed.pathname.replace(/\/+$/, '')}.json`;
+      parsed.search = '?limit=8&depth=2&raw_json=1';
+      return parsed.toString();
+    }
+  } catch {
+    // Fall through to raw URL
+  }
+  return rawUrl.trim();
+}
+
+export async function fetchWebPageExcerpt(
+  url: string,
+  timeoutMs = 6_000,
+  abortSignal?: AbortSignal,
+): Promise<string | null> {
+  if (abortSignal?.aborted) return null;
+  if (!isAllowedExcerptUrl(url)) return null;
+  const fetchUrl = resolveExcerptFetchUrl(url);
+  const clampedTimeout = Math.max(1_000, Math.min(15_000, Math.round(timeoutMs)));
+  const headers: Record<string, string> = {
+    Accept: 'application/json, text/html;q=0.9, */*;q=0.5',
+    'User-Agent': 'TennoLedgerDesktop/0.1 (Warframe Companion)',
+  };
+
+  try {
+    let statusCode = 0;
+    let bodyText = '';
+
+    if (native) {
+      const res = await raceWithAbort(
+        invoke<AssistantHttpResponse>('assistant_http_request', {
+          request: {
+            url: fetchUrl,
+            method: 'GET',
+            headers,
+            timeoutMs: clampedTimeout,
+          },
+        }),
+        abortSignal,
+      );
+      statusCode = res.status;
+      bodyText = res.body;
+    } else {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), clampedTimeout);
+      const onExternalAbort = () => ctrl.abort();
+      abortSignal?.addEventListener('abort', onExternalAbort, { once: true });
+      try {
+        const res = await fetch(fetchUrl, {
+          method: 'GET',
+          headers,
+          signal: ctrl.signal,
+        });
+        statusCode = res.status;
+        bodyText = await res.text();
+      } finally {
+        clearTimeout(timer);
+        abortSignal?.removeEventListener('abort', onExternalAbort);
+      }
+    }
+
+    if (statusCode < 200 || statusCode >= 300 || !bodyText.trim()) return null;
+    const excerpt = extractReadableExcerptFromHtmlOrJson(fetchUrl, bodyText, 1800);
+    return excerpt || null;
+  } catch {
+    return null;
+  }
+}
+
+async function enrichTopAllowlistedResults(
+  items: WebSearchResultItem[],
+  forceAllAllowlisted: boolean,
+  abortSignal?: AbortSignal,
+): Promise<WebSearchResultItem[]> {
+  if (abortSignal?.aborted) return items;
+  const candidateIndices: number[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (!isAllowedExcerptUrl(item.url)) continue;
+    if (!forceAllAllowlisted && item.snippet.trim().length >= 220) continue;
+    candidateIndices.push(i);
+    if (candidateIndices.length >= 2) break;
+  }
+  if (candidateIndices.length === 0) return items;
+
+  const excerpts = await Promise.all(
+    candidateIndices.map(idx =>
+      fetchWebPageExcerpt(items[idx].url, 6_000, abortSignal).catch(() => null),
+    ),
+  );
+
+  const next = [...items];
+  for (let k = 0; k < candidateIndices.length; k++) {
+    const excerpt = excerpts[k];
+    if (!excerpt) continue;
+    const idx = candidateIndices[k];
+    const orig = next[idx];
+    const updatedSnippet =
+      orig.snippet.trim().length < 220 && excerpt.length > orig.snippet.trim().length
+        ? excerpt.slice(0, 480)
+        : orig.snippet;
+    next[idx] = {
+      ...orig,
+      snippet: updatedSnippet,
+      excerpt,
+    };
+  }
+  return next;
+}
+
 export async function executeWebSearch(params: {
   query: string;
   siteFocus?: WebSearchSiteFocus;
   maxResults?: number;
   lang?: 'zh' | 'en';
   configOverride?: WebSearchConfig;
+  fetchTopPages?: boolean;
+  abortSignal?: AbortSignal;
 }): Promise<WebSearchResponse> {
   const query = params.query.trim();
   const siteFocus: WebSearchSiteFocus = params.siteFocus ?? 'all';
   const maxResults = Math.max(1, Math.min(10, Math.round(params.maxResults ?? 6)));
   const lang = params.lang ?? 'zh';
   const config = params.configOverride ?? loadStoredWebSearchConfig();
+  const { abortSignal } = params;
+
+  const cancelledResponse = (sources: WebSearchSourceStatus[] = []): WebSearchResponse => ({
+    ok: false,
+    query,
+    siteFocus,
+    usedLayer: 'none',
+    results: [],
+    sources,
+    error: lang === 'en' ? 'Search cancelled.' : '搜索已取消。',
+  });
+
+  if (abortSignal?.aborted) {
+    return cancelledResponse();
+  }
 
   if (!config.enabled) {
     return {
@@ -220,15 +399,21 @@ export async function executeWebSearch(params: {
       lang,
     });
     if (relayReq) {
-      const relayRes = await runPreparedHttpSearch(relayReq);
+      const relayRes = await runPreparedHttpSearch(relayReq, abortSignal);
       allStatuses.push(relayRes.status);
+      if (abortSignal?.aborted) return cancelledResponse(allStatuses);
       if (relayRes.status.ok && relayRes.items.length > 0) {
+        const deduped = dedupeResults(relayRes.items, maxResults);
+        const results =
+          params.fetchTopPages === true
+            ? await enrichTopAllowlistedResults(deduped, true, abortSignal)
+            : deduped;
         return {
           ok: true,
           query,
           siteFocus,
           usedLayer: 'relay',
-          results: dedupeResults(relayRes.items, maxResults),
+          results,
           sources: allStatuses,
         };
       }
@@ -237,10 +422,12 @@ export async function executeWebSearch(params: {
 
   // Layer 2: Optional advanced BYO search provider (Tavily / Bocha / Brave / Serper / SearXNG)
   if (config.advancedProvider !== 'none') {
+    if (abortSignal?.aborted) return cancelledResponse(allStatuses);
     let apiKeyToken: string | undefined;
     let canRun = true;
     if (config.advancedProvider !== 'searxng') {
       const saved: string[] = await listSavedWebSearchProviders().catch((): string[] => []);
+      if (abortSignal?.aborted) return cancelledResponse(allStatuses);
       if (saved.includes(config.advancedProvider)) {
         apiKeyToken = webSearchKeySentinel(config.advancedProvider);
       } else {
@@ -256,15 +443,21 @@ export async function executeWebSearch(params: {
         apiKeyToken,
       });
       if (advReq) {
-        const advRes = await runPreparedHttpSearch(advReq);
+        const advRes = await runPreparedHttpSearch(advReq, abortSignal);
         allStatuses.push(advRes.status);
+        if (abortSignal?.aborted) return cancelledResponse(allStatuses);
         if (advRes.status.ok && advRes.items.length > 0) {
+          const deduped = dedupeResults(advRes.items, maxResults);
+          const results =
+            params.fetchTopPages === true
+              ? await enrichTopAllowlistedResults(deduped, true, abortSignal)
+              : deduped;
           return {
             ok: true,
             query,
             siteFocus,
             usedLayer: 'advanced',
-            results: dedupeResults(advRes.items, maxResults),
+            results,
             sources: allStatuses,
           };
         }
@@ -272,16 +465,25 @@ export async function executeWebSearch(params: {
     }
   }
 
-  // Layer 3: Built-in zero-key public JSON sources (Huiji Wiki, Official Wiki, r/Warframe)
+  if (abortSignal?.aborted) return cancelledResponse(allStatuses);
+
+  // Layer 3: Built-in zero-key public JSON sources (Huiji Wiki, Official Wiki, r/Warframe, Bilibili)
   const builtinReqs = buildBuiltinPublicSearchRequests({ query, siteFocus, maxResults });
-  const settled = await Promise.all(builtinReqs.map(req => runPreparedHttpSearch(req)));
+  const settled = await Promise.all(
+    builtinReqs.map(req => runPreparedHttpSearch(req, abortSignal)),
+  );
   const collected: WebSearchResultItem[] = [];
   for (const entry of settled) {
     allStatuses.push(entry.status);
     collected.push(...entry.items);
   }
+  if (abortSignal?.aborted) return cancelledResponse(allStatuses);
 
-  const results = dedupeResults(collected, maxResults);
+  const deduped = dedupeResults(collected, maxResults);
+  const results =
+    params.fetchTopPages === false
+      ? deduped
+      : await enrichTopAllowlistedResults(deduped, params.fetchTopPages === true, abortSignal);
   const proxyHint = classifyProxyHint(allStatuses);
 
   let noticeZh: string | undefined;

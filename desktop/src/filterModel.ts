@@ -1,7 +1,7 @@
 export type Tri='all'|'yes'|'no';
-export type Filters={prime:Tri;mastered:Tri;owned:Tri;vaulted:Tri;ready:Tri;enough:Tri;resurgence:Tri;used:Tri;favorite:Tri;helminth:Tri;shards:Tri;incarnon:Tri};
-export const FILTER_KEYS:readonly (keyof Filters)[]=['prime','mastered','owned','vaulted','ready','enough','resurgence','used','favorite','helminth','shards','incarnon'];
-export const clearFilters=():Filters=>({prime:'all',mastered:'all',owned:'all',vaulted:'all',ready:'all',enough:'all',resurgence:'all',used:'all',favorite:'all',helminth:'all',shards:'all',incarnon:'all'});
+export type Filters={prime:Tri;mastered:Tri;owned:Tri;vaulted:Tri;ready:Tri;enough:Tri;claimable:Tri;crafting:Tri;resurgence:Tri;used:Tri;favorite:Tri;helminth:Tri;shards:Tri;incarnon:Tri};
+export const FILTER_KEYS:readonly (keyof Filters)[]=['prime','mastered','owned','vaulted','ready','enough','claimable','crafting','resurgence','used','favorite','helminth','shards','incarnon'];
+export const clearFilters=():Filters=>({prime:'all',mastered:'all',owned:'all',vaulted:'all',ready:'all',enough:'all',claimable:'all',crafting:'all',resurgence:'all',used:'all',favorite:'all',helminth:'all',shards:'all',incarnon:'all'});
 export type Facts=Record<keyof Filters,boolean|null>;
 export function matches(filters:Filters,facts:Facts){return (Object.keys(filters) as (keyof Filters)[]).every(k=>filters[k]==='all'||facts[k]===(filters[k]==='yes'));}
 export function toggle(current:Tri,value:Tri):Tri{return current===value?'all':value;}
@@ -34,6 +34,8 @@ export const FOUNDRY_FILTER_DEFINITIONS:readonly FoundryFilterDefinition[]=[
  {key:'vaulted',zh:'入库',en:'Vaulted'},
  {key:'ready',zh:'可制造',en:'Ready to build'},
  {key:'enough',zh:'段位满足',en:'Enough mastery'},
+ {key:'claimable',zh:'铸造台待领取',en:'Ready to claim',yesZh:'待领取',yesEn:'Claimable',noZh:'非待领取',noEn:'Not claimable'},
+ {key:'crafting',zh:'正在锻造',en:'Crafting in Foundry',yesZh:'锻造中',yesEn:'Crafting',noZh:'未在锻造',noEn:'Not crafting'},
  {key:'resurgence',zh:'Prime 重生活动',en:'Prime resurgence'},
  {key:'used',zh:'用于制造',en:'Used for crafting'},
  {key:'favorite',zh:'收藏',en:'Favorite'},

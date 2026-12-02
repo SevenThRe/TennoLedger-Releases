@@ -57,17 +57,27 @@ function TimersRail({onNavigate}:{onNavigate?:WorldRailProps['onNavigate']}){
  return <section className="worldRailContent" aria-label={L('计时与事件','Timers & Events')}>
   <header className="railPanelHeader">
    <span className="railPanelTitle">{L('世界事件','World events')}</span>
-   <button
-    type="button"
-    className={'railIconButton railHistoryToggle'+(historyOpen?' selected':'')}
-    aria-label={L('提醒记录','Notification history')}
-    aria-expanded={historyOpen}
-    title={L('查看近期提醒记录','View recent notification history')}
-    onClick={()=>setHistoryOpen(v=>!v)}
-   >
-    <PanelIcon name={notices.length>0?'bellActive':'bell'}/>
-    {notices.length>0&&<span className="railHistoryCount">{notices.length>99?'99+':notices.length}</span>}
-   </button>
+   <div className="railPanelHeaderActions">
+    {onNavigate&&<button
+     type="button"
+     className="railRoutineBtn"
+     title={L('查看今日日常/周常与智能裂缝推荐','Open Daily & Weekly Routine advisor')}
+     onClick={()=>onNavigate('routine')}
+    >
+     {L('今日推荐','Routine')}
+    </button>}
+    <button
+     type="button"
+     className={'railIconButton railHistoryToggle'+(historyOpen?' selected':'')}
+     aria-label={L('提醒记录','Notification history')}
+     aria-expanded={historyOpen}
+     title={L('查看近期提醒记录','View recent notification history')}
+     onClick={()=>setHistoryOpen(v=>!v)}
+    >
+     <PanelIcon name={notices.length>0?'bellActive':'bell'}/>
+     {notices.length>0&&<span className="railHistoryCount">{notices.length>99?'99+':notices.length}</span>}
+    </button>
+   </div>
   </header>
   <AnimatePresence>
    {historyOpen&&<m.section key="rail-history-drawer" className="railHistoryDrawer" aria-label={L('近期提醒记录','Recent notification history')} {...popoverMotionProps(reduced,'bottom')}>

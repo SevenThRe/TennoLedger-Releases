@@ -13,6 +13,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { invoke } from '@tauri-apps/api/core';
 import { native } from './api';
 import {
   ASSISTANT_PROTOCOLS,
@@ -20,6 +21,7 @@ import {
   filterProviderModels,
   getAssistantPreset,
   isLoopbackBaseUrl,
+  validateAssistantBaseUrl,
   type AssistantConfig,
   type AssistantPresetId,
   type AssistantProfileCapabilities,
@@ -129,17 +131,26 @@ export default function ProviderSettingsModal({
   const [wsKeyBusy, setWsKeyBusy] = useState(false);
   const [wsTestBusy, setWsTestBusy] = useState(false);
   const [wsReport, setWsReport] = useState<WebSearchConnectivityReport | null>(null);
+  const [relayHealth, setRelayHealth] = useState<{
+    ok: boolean;
+    provider?: string;
+    configured?: boolean;
+  } | null>(null);
   const [wsNotice, setWsNotice] = useState('');
 
   useEffect(() => {
     if (!open) return;
     setWsConfig(loadStoredWebSearchConfig());
+    setRelayHealth(null);
     void listSavedWebSearchProviders()
       .then(setWsSavedProviders)
       .catch(() => {});
   }, [open]);
 
   const updateWsConfig = (next: WebSearchConfig) => {
+    if (next.relayUrl !== wsConfig.relayUrl) {
+      setRelayHealth(null);
+    }
     setWsConfig(next);
     saveStoredWebSearchConfig(next);
   };
@@ -176,12 +187,77 @@ export default function ProviderSettingsModal({
     }
   };
 
+  const checkRelayHealth = async (
+    rawRelayUrl: string,
+  ): Promise<{ ok: boolean; provider?: string; configured?: boolean } | null> => {
+    const trimmed = rawRelayUrl.trim();
+    if (!trimmed) return null;
+    const checked = validateAssistantBaseUrl(trimmed);
+    if (!checked.ok) return { ok: false };
+    const base = checked.normalizedUrl.replace(/\/api\/search$/i, '').replace(/\/+$/, '');
+    const healthUrl = `${base}/health`;
+    try {
+      let status = 0;
+      let body = '';
+      if (native) {
+        const res = await invoke<{ status: number; body: string }>('assistant_http_request', {
+          request: {
+            url: healthUrl,
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            timeoutMs: 6_000,
+          },
+        });
+        status = res.status;
+        body = res.body;
+      } else {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 6_000);
+        try {
+          const res = await fetch(healthUrl, {
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            signal: ctrl.signal,
+          });
+          status = res.status;
+          body = await res.text();
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      if (status < 200 || status >= 300) return { ok: false };
+      try {
+        const parsed = JSON.parse(body) as {
+          ok?: unknown;
+          provider?: unknown;
+          configured?: unknown;
+        };
+        return {
+          ok: parsed.ok !== false,
+          ...(typeof parsed.provider === 'string' && parsed.provider.trim()
+            ? { provider: parsed.provider.trim() }
+            : {}),
+          ...(typeof parsed.configured === 'boolean' ? { configured: parsed.configured } : {}),
+        };
+      } catch {
+        return { ok: true };
+      }
+    } catch {
+      return { ok: false };
+    }
+  };
+
   const handleTestWebSearch = async () => {
     setWsTestBusy(true);
     setWsNotice('');
+    setRelayHealth(null);
     try {
-      const report = await testWebSearchConnectivity(wsConfig);
+      const [report, health] = await Promise.all([
+        testWebSearchConnectivity(wsConfig),
+        wsConfig.relayUrl.trim() ? checkRelayHealth(wsConfig.relayUrl) : Promise.resolve(null),
+      ]);
       setWsReport(report);
+      setRelayHealth(health);
     } finally {
       setWsTestBusy(false);
     }
@@ -721,6 +797,21 @@ export default function ProviderSettingsModal({
                     {wsReport.proxyHint === 'international_unreachable'
                       ? L('（开启系统代理可增强海外配卡检索）', ' (Enable system proxy for intl builds)')
                       : ''}
+                  </span>
+                )}
+                {wsConfig.relayUrl.trim() && relayHealth && (
+                  <span
+                    className={`cmdCapBadge ${relayHealth.ok ? 'is-mint' : 'is-warn'}`}
+                    title={
+                      relayHealth.ok
+                        ? L('搜索中转服务 /health 检测正常', 'Search relay /health check OK')
+                        : L('无法连接搜索中转服务 /health', 'Search relay /health check failed')
+                    }
+                  >
+                    Relay /health:{' '}
+                    {relayHealth.ok
+                      ? `✓${relayHealth.provider ? ` ${relayHealth.provider}` : ''}${relayHealth.configured === false ? (en ? ' (no key)' : '（未配 Key）') : ''}`
+                      : '✗'}
                   </span>
                 )}
                 {wsNotice && <span className="cmdFieldHint">{wsNotice}</span>}

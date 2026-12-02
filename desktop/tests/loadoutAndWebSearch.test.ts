@@ -5,8 +5,10 @@ import {
   computeSlotDrain,
   createBlankSlotsForTemplate,
   decodeLoadoutShareCode,
+  detectLoadoutConflicts,
   encodeLoadoutShareCode,
   evaluateOverpriceGuard,
+  getModExclusionFamily,
   isModCompatibleWithEquipment,
   resolveBuildLoadout,
   resolveProposalToDraft,
@@ -19,6 +21,8 @@ import {
   buildRelaySearchRequest,
   classifyProxyHint,
   defaultWebSearchConfig,
+  extractReadableExcerptFromHtmlOrJson,
+  isAllowedExcerptUrl,
   parseSearchSourcePayload,
   parseStoredWebSearchConfig,
   serializeWebSearchConfig,
@@ -353,10 +357,34 @@ test('webSearchModel builds layered requests, parses payloads, and classifies pr
     siteFocus: 'builds',
     maxResults: 4,
   });
-  assert.equal(builtin.length, 3);
+  assert.equal(builtin.length, 4);
   assert.equal(builtin[0].id, 'huiji_wiki');
   assert.equal(builtin[1].id, 'official_wiki');
   assert.equal(builtin[2].id, 'reddit_warframe');
+  assert.equal(builtin[3].id, 'bilibili_public');
+  assert.equal(builtin[3].region, 'domestic');
+  assert.ok(builtin[3].url.startsWith('https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword='));
+
+  const wikiOnly = buildBuiltinPublicSearchRequests({
+    query: 'Torid',
+    siteFocus: 'wiki',
+    maxResults: 4,
+  });
+  assert.equal(wikiOnly.some(r => r.id === 'bilibili_public'), false);
+
+  const overframeOnly = buildBuiltinPublicSearchRequests({
+    query: 'Torid',
+    siteFocus: 'overframe',
+    maxResults: 4,
+  });
+  assert.equal(overframeOnly.some(r => r.id === 'bilibili_public'), false);
+
+  const youtubeOnly = buildBuiltinPublicSearchRequests({
+    query: 'Torid',
+    siteFocus: 'youtube',
+    maxResults: 4,
+  });
+  assert.equal(youtubeOnly.some(r => r.id === 'bilibili_public'), false);
 
   const advReq = buildAdvancedProviderRequest({
     config: cfg,
@@ -422,4 +450,340 @@ test('errorModel classifies image_input_unsupported and card extraction covers n
 
   const chips = buildFollowUpChips([], cards, false);
   assert.ok(chips.some(c => c.id.startsWith('ws-loadout:')));
+});
+
+test('bilibili_public parser strips keyword tags and constructs video URLs', () => {
+  const items = parseSearchSourcePayload('bilibili_public', {
+    code: 0,
+    data: {
+      result: [
+        {
+          bvid: 'BV1Ab4y1c7De',
+          title: '<em class="keyword">Warframe</em> 托里德 钢铁<em class="keyword">配卡</em>教学',
+          description: '零紫卡也能秒杀，<em class="keyword">镀层膛室</em> + 弱点感应',
+          author: 'TennoGuide',
+          pubdate: 1710000000,
+        },
+        {
+          bvid: '',
+          title: 'Missing bvid should be skipped',
+          description: 'ignored',
+        },
+      ],
+    },
+  });
+  assert.equal(items.length, 1);
+  assert.equal(items[0].title, 'Warframe 托里德 钢铁配卡教学');
+  assert.equal(items[0].snippet, '零紫卡也能秒杀，镀层膛室 + 弱点感应');
+  assert.equal(items[0].url, 'https://www.bilibili.com/video/BV1Ab4y1c7De');
+  assert.equal(items[0].source, 'bilibili.com');
+  assert.equal(items[0].publishedAt, '2024-03-09');
+});
+
+test('isAllowedExcerptUrl enforces Warframe allowlist and blocks untrusted hosts', () => {
+  assert.equal(isAllowedExcerptUrl('https://warframe.huijiwiki.com/wiki/托里德'), true);
+  assert.equal(isAllowedExcerptUrl('https://wiki.warframe.com/w/Torid'), true);
+  assert.equal(isAllowedExcerptUrl('https://overframe.gg/build/12345/torid/steel-path'), true);
+  assert.equal(isAllowedExcerptUrl('https://www.reddit.com/r/Warframe/comments/abc123/torid/'), true);
+  assert.equal(isAllowedExcerptUrl('https://old.reddit.com/r/Warframe/comments/abc123/'), true);
+  assert.equal(isAllowedExcerptUrl('https://forums.warframe.com/topic/12345-guide/'), true);
+
+  assert.equal(isAllowedExcerptUrl('https://evil-reddit.com/r/Warframe'), false);
+  assert.equal(isAllowedExcerptUrl('https://example.com/torid'), false);
+  assert.equal(isAllowedExcerptUrl('http://127.0.0.1:8788/health'), false);
+  assert.equal(isAllowedExcerptUrl('javascript:alert(1)'), false);
+  assert.equal(isAllowedExcerptUrl('not a url'), false);
+});
+
+test('extractReadableExcerptFromHtmlOrJson handles Reddit JSON and HTML pages cleanly', () => {
+  const redditPayload = JSON.stringify([
+    {
+      data: {
+        children: [
+          {
+            data: {
+              title: 'Best Torid Incarnon Build?',
+              selftext: 'Looking for Viral + Slash or Blast setup for Steel Path.',
+            },
+          },
+        ],
+      },
+    },
+    {
+      data: {
+        children: [
+          { data: { author: 'AutoModerator', body: 'Welcome to r/Warframe!' } },
+          { data: { author: 'Tenno1', body: 'Run Galvanized Chamber, Vital Sense, and Critical Delay.' } },
+          { data: { author: 'DeletedUser', body: '[deleted]' } },
+          { data: { author: 'Tenno2', body: 'Primary Merciless or Primary Blight both shred.' } },
+        ],
+      },
+    },
+  ]);
+
+  const redditExcerpt = extractReadableExcerptFromHtmlOrJson(
+    'https://www.reddit.com/r/Warframe/comments/xyz/torid.json',
+    redditPayload,
+    1800,
+  );
+  assert.ok(redditExcerpt.includes('Best Torid Incarnon Build?'));
+  assert.ok(redditExcerpt.includes('Galvanized Chamber'));
+  assert.ok(redditExcerpt.includes('Primary Merciless'));
+  assert.equal(redditExcerpt.includes('AutoModerator'), false);
+  assert.equal(redditExcerpt.includes('[deleted]'), false);
+
+  const htmlPage = `
+    <html>
+      <head>
+        <style>.hidden { display: none; }</style>
+        <script>console.log("ignore me");</script>
+      </head>
+      <body>
+        <nav>Site Nav</nav>
+        <article>
+          <h1>Torid Steel Path</h1>
+          <p>Equip <b>Galvanized Chamber</b> &amp; Vital Sense.</p>
+          <p>Arcane: Primary Merciless.</p>
+        </article>
+        <footer>Footer links</footer>
+      </body>
+    </html>
+  `;
+  const htmlExcerpt = extractReadableExcerptFromHtmlOrJson(
+    'https://overframe.gg/build/123/',
+    htmlPage,
+    1800,
+  );
+  assert.ok(htmlExcerpt.includes('Torid Steel Path'));
+  assert.ok(htmlExcerpt.includes('Galvanized Chamber & Vital Sense.'));
+  assert.equal(htmlExcerpt.includes('ignore me'), false);
+  assert.equal(htmlExcerpt.includes('Site Nav'), false);
+  assert.equal(htmlExcerpt.includes('Footer links'), false);
+
+  const capped = extractReadableExcerptFromHtmlOrJson(
+    'https://wiki.warframe.com/w/Torid',
+    `<p>${'A'.repeat(500)}</p>`,
+    150,
+  );
+  assert.equal(capped.length, 150);
+});
+
+test('getModExclusionFamily & detectLoadoutConflicts catch mutually-exclusive variants and avoid false positives', () => {
+  assert.equal(getModExclusionFamily('Split Chamber'), 'split_chamber');
+  assert.equal(getModExclusionFamily('Galvanized Chamber'), 'split_chamber');
+  assert.equal(getModExclusionFamily('Serration'), 'serration');
+  assert.equal(getModExclusionFamily('Amalgam Serration'), 'serration');
+  assert.equal(getModExclusionFamily("Hell's Chamber"), 'hells_chamber');
+  assert.equal(getModExclusionFamily('Galvanized Hell'), 'hells_chamber');
+  assert.equal(getModExclusionFamily('Barrel Diffusion'), 'barrel_diffusion');
+  assert.equal(getModExclusionFamily('Galvanized Diffusion'), 'barrel_diffusion');
+  assert.equal(getModExclusionFamily('Pressure Point'), 'pressure_point');
+  assert.equal(getModExclusionFamily('Primed Pressure Point'), 'pressure_point');
+  assert.equal(getModExclusionFamily('Sacrificial Pressure'), 'pressure_point');
+  assert.equal(getModExclusionFamily('True Steel'), 'true_steel');
+  assert.equal(getModExclusionFamily('Sacrificial Steel'), 'true_steel');
+  assert.equal(getModExclusionFamily('Fury'), 'fury');
+  assert.equal(getModExclusionFamily('Primed Fury'), 'fury');
+  assert.equal(getModExclusionFamily('Berserker Fury'), 'fury');
+  assert.equal(getModExclusionFamily('Flow'), 'flow');
+  assert.equal(getModExclusionFamily('Primed Flow'), 'flow');
+  assert.equal(getModExclusionFamily('Archon Flow'), 'flow');
+  assert.equal(getModExclusionFamily('Steel Fiber'), 'fiber');
+  assert.equal(getModExclusionFamily('Umbral Fiber'), 'fiber');
+  assert.equal(getModExclusionFamily('Intensify'), 'intensify');
+  assert.equal(getModExclusionFamily('Umbral Intensify'), 'intensify');
+  assert.equal(getModExclusionFamily('Archon Intensify'), 'intensify');
+  assert.equal(getModExclusionFamily('Precision Intensify'), 'intensify');
+  assert.equal(getModExclusionFamily('Primed Sure Footed'), 'sure_footed');
+  assert.equal(getModExclusionFamily('Primed Animal Instinct'), 'animal_instinct');
+  assert.equal(getModExclusionFamily('Primed Pack Leader'), 'pack_leader');
+  assert.equal(getModExclusionFamily('Primed Regen'), 'regen');
+
+  // Non-exclusive lookalikes must NOT collide
+  assert.equal(getModExclusionFamily('Augur Reach'), null);
+  assert.equal(getModExclusionFamily('Vigilante Vigor'), null);
+  assert.equal(getModExclusionFamily('Charged Chamber'), null);
+
+  const conflicts = detectLoadoutConflicts(
+    [
+      { slotKind: 'main', itemId: 'm1', name: 'Primed Flow', zh: '川流不息 Prime', compatName: 'WARFRAME' },
+      { slotKind: 'main', itemId: 'm2', name: 'Archon Flow', zh: '执刑官 川流不息', compatName: 'WARFRAME' },
+      { slotKind: 'main', itemId: 'm3', name: 'Vitality', zh: '生命力', compatName: 'WARFRAME' },
+    ],
+    { name: 'Saryn Prime', zh: '剧毒之触 Prime', category: 'Warframe' },
+    true,
+  );
+  assert.equal(conflicts.length, 1);
+  assert.ok(conflicts[0].includes('Primed Flow'));
+  assert.ok(conflicts[0].includes('Archon Flow'));
+});
+
+test('detectLoadoutConflicts & resolveBuildLoadout flag Warframe Augment mismatches', () => {
+  const augmentCatalog: LoadoutCatalogItem[] = [
+    ...MOCK_CATALOG,
+    {
+      id: '/Lotus/Upgrades/Mods/Warframe/SarynAugment',
+      name: 'Venom Dose',
+      zh: '猛毒附加',
+      category: 'Mod',
+      mod: { rarity: 'Rare', polarity: 'zenurik', baseDrain: 6, fusionLimit: 3, compatName: 'Saryn' },
+    },
+    {
+      id: '/Lotus/Upgrades/Mods/Warframe/ExcalAugment',
+      name: 'Chromatic Blade',
+      zh: '华彩刀剑',
+      category: 'Mod',
+      mod: { rarity: 'Rare', polarity: 'zenurik', baseDrain: 6, fusionLimit: 3, compatName: 'Excalibur' },
+    },
+    {
+      id: '/Lotus/Powersuits/Excalibur/ExcaliburUmbra',
+      name: 'Excalibur Umbra',
+      zh: 'Excalibur Umbra',
+      category: 'Warframe',
+    },
+  ];
+
+  const badProposal = resolveProposalToDraft(augmentCatalog, {
+    equipmentQuery: 'Saryn Prime',
+    auraOrStance: { name: 'Brief Respite', rank: 5 },
+    mods: [
+      { name: 'Venom Dose', rank: 3 },
+      { name: 'Chromatic Blade', rank: 3 },
+    ],
+  });
+  const badResolved = resolveBuildLoadout({
+    draft: badProposal.draft,
+    catalog: augmentCatalog,
+    en: true,
+  });
+  assert.equal(badResolved.conflicts.length, 1);
+  assert.ok(badResolved.conflicts[0].includes('Chromatic Blade'));
+  assert.ok(badResolved.conflicts[0].includes('Excalibur'));
+
+  const okUmbraProposal = resolveProposalToDraft(augmentCatalog, {
+    equipmentQuery: 'Excalibur Umbra',
+    mods: [{ name: 'Chromatic Blade', rank: 3 }],
+  });
+  const okUmbraResolved = resolveBuildLoadout({
+    draft: okUmbraProposal.draft,
+    catalog: augmentCatalog,
+    en: true,
+  });
+  assert.equal(okUmbraResolved.conflicts.length, 0);
+});
+
+test('resolveBuildLoadout calculates 80/40 capacity for Kuva/Tenet/Coda/Paracesis/Necramech and keeps 60/30 for normal items', () => {
+  const rank40Catalog: LoadoutCatalogItem[] = [
+    ...MOCK_CATALOG,
+    {
+      id: '/Lotus/Weapons/Grineer/KuvaLich/LongGuns/KuvaBramma',
+      name: 'Kuva Bramma',
+      zh: '赤毒 布拉玛',
+      category: 'Primary',
+    },
+    {
+      id: '/Lotus/Weapons/Corpus/Tenet/Shotguns/TenetArcaPlasmor',
+      name: 'Tenet Arca Plasmor',
+      zh: '信条 弧电离子枪',
+      category: 'Primary',
+    },
+    {
+      id: '/Lotus/Weapons/Tenno/Melee/Paracesis',
+      name: 'Paracesis',
+      zh: '心智之殁',
+      category: 'Melee',
+      maxRank: 40,
+    },
+    {
+      id: '/Lotus/Weapons/Infested/Coda/CodaBassocyst',
+      name: 'Coda Bassocyst',
+      zh: '科达 低音囊肿',
+      category: 'Primary',
+    },
+    {
+      id: '/Lotus/Powersuits/EntratiMech/Voidrig',
+      name: 'Voidrig',
+      zh: '虚空锐将',
+      category: 'Necramech',
+    },
+  ];
+
+  // Kuva with catalyst -> 80
+  const kuvaWithCat = resolveBuildLoadout({
+    draft: resolveProposalToDraft(rank40Catalog, {
+      equipmentQuery: 'Kuva Bramma',
+      hasCatalystOrReactor: true,
+      mods: [],
+    }).draft,
+    catalog: rank40Catalog,
+  });
+  assert.equal(kuvaWithCat.capacityBase, 80);
+  assert.equal(kuvaWithCat.capacityTotal, 80);
+
+  // Tenet without catalyst -> 40
+  const tenetNoCat = resolveBuildLoadout({
+    draft: resolveProposalToDraft(rank40Catalog, {
+      equipmentQuery: 'Tenet Arca Plasmor',
+      hasCatalystOrReactor: false,
+      mods: [],
+    }).draft,
+    catalog: rank40Catalog,
+  });
+  assert.equal(tenetNoCat.capacityBase, 40);
+  assert.equal(tenetNoCat.capacityTotal, 40);
+
+  // Coda with catalyst -> 80
+  const codaWithCat = resolveBuildLoadout({
+    draft: resolveProposalToDraft(rank40Catalog, {
+      equipmentQuery: 'Coda Bassocyst',
+      hasCatalystOrReactor: true,
+      mods: [],
+    }).draft,
+    catalog: rank40Catalog,
+  });
+  assert.equal(codaWithCat.capacityBase, 80);
+
+  // Paracesis with maxRank: 40 -> 80
+  const paracesisWithCat = resolveBuildLoadout({
+    draft: resolveProposalToDraft(rank40Catalog, {
+      equipmentQuery: 'Paracesis',
+      hasCatalystOrReactor: true,
+      mods: [],
+    }).draft,
+    catalog: rank40Catalog,
+  });
+  assert.equal(paracesisWithCat.capacityBase, 80);
+
+  // Necramech Voidrig -> 80
+  const mechWithReactor = resolveBuildLoadout({
+    draft: {
+      title: 'Voidrig Build',
+      equipmentId: '/Lotus/Powersuits/EntratiMech/Voidrig',
+      hasCatalystOrReactor: true,
+      slots: [],
+    },
+    catalog: rank40Catalog,
+  });
+  assert.equal(mechWithReactor.capacityBase, 80);
+
+  // Normal weapon stays 60/30
+  const toridWithCat = resolveBuildLoadout({
+    draft: resolveProposalToDraft(rank40Catalog, {
+      equipmentQuery: 'Torid',
+      hasCatalystOrReactor: true,
+      mods: [],
+    }).draft,
+    catalog: rank40Catalog,
+  });
+  assert.equal(toridWithCat.capacityBase, 60);
+
+  const toridNoCat = resolveBuildLoadout({
+    draft: resolveProposalToDraft(rank40Catalog, {
+      equipmentQuery: 'Torid',
+      hasCatalystOrReactor: false,
+      mods: [],
+    }).draft,
+    catalog: rank40Catalog,
+  });
+  assert.equal(toridNoCat.capacityBase, 30);
 });

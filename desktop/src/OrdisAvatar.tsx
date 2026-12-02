@@ -1,5 +1,6 @@
 import { m } from 'motion/react';
 import { useId, type CSSProperties } from 'react';
+import OrdisRiveAvatar from './OrdisRiveAvatar';
 import classicDiamondUrl from './assets/ordis-classic-diamond.png';
 import sentinelBodyUrl from './assets/ordis-sentinel-body.png';
 import sentinelLidUrl from './assets/ordis-sentinel-lid.png';
@@ -31,6 +32,9 @@ export type OrdisAvatarProps = {
   facing?: OrdisFacing;
   behavior?: OrdisBehavior;
   dragInertia?: OrdisDragInertia;
+  flightVelocity?: { vx: number; vy: number } | null;
+  diveTiltOverride?: number | null;
+  turnXOverride?: number | null;
   spinNonce?: number;
   className?: string;
 };
@@ -53,11 +57,14 @@ type CubePalette = {
   isForge: boolean;
   isArbiter: boolean;
   isVoid: boolean;
+  isAlert: boolean;
+  isVoidJump: boolean;
 };
 
 function resolveCubePalette(
   mood: OrdisMood,
   reactionKind: OrdisReactionKind | null,
+  behavior: OrdisBehavior = 'none',
 ): CubePalette {
   if (mood === 'glitch' || reactionKind === 'kuva_spend') {
     return {
@@ -76,6 +83,50 @@ function resolveCubePalette(
       isForge: false,
       isArbiter: false,
       isVoid: false,
+      isAlert: false,
+      isVoidJump: false,
+    };
+  }
+  if (behavior === 'void_portal_out' || behavior === 'void_portal_in') {
+    return {
+      halo: '#ccf4ff',
+      haloOpacity: 0.42,
+      coreInner: '#ffffff',
+      coreMid: '#f6f9fc',
+      coreOuter: '#8ef4ff',
+      crackGlow: '#e6fbff',
+      waveInner: '#ffffff',
+      waveOuter: '#8ef4ff',
+      plasmaTint: '#baf6ff',
+      cubeOpacity: 1,
+      isDanger: false,
+      isAmberDim: false,
+      isForge: false,
+      isArbiter: false,
+      isVoid: false,
+      isAlert: false,
+      isVoidJump: true,
+    };
+  }
+  if (behavior === 'alert_pulse') {
+    return {
+      halo: '#f5de9e',
+      haloOpacity: 0.44,
+      coreInner: '#ffffff',
+      coreMid: '#fffbeb',
+      coreOuter: '#f5de9e',
+      crackGlow: '#fef3c7',
+      waveInner: '#fffbeb',
+      waveOuter: '#f5de9e',
+      plasmaTint: '#f5de9e',
+      cubeOpacity: 1,
+      isDanger: false,
+      isAmberDim: false,
+      isForge: false,
+      isArbiter: false,
+      isVoid: false,
+      isAlert: true,
+      isVoidJump: false,
     };
   }
   if (reactionKind === 'plat_spend') {
@@ -95,6 +146,8 @@ function resolveCubePalette(
       isForge: false,
       isArbiter: false,
       isVoid: false,
+      isAlert: false,
+      isVoidJump: false,
     };
   }
   if (reactionKind === 'endo_spend') {
@@ -114,6 +167,8 @@ function resolveCubePalette(
       isForge: true,
       isArbiter: false,
       isVoid: false,
+      isAlert: false,
+      isVoidJump: false,
     };
   }
   if (reactionKind === 'vitus_spend' || reactionKind === 'vitus_gain') {
@@ -133,6 +188,8 @@ function resolveCubePalette(
       isForge: false,
       isArbiter: true,
       isVoid: false,
+      isAlert: false,
+      isVoidJump: false,
     };
   }
   if (reactionKind === 'aya_exchange') {
@@ -152,6 +209,8 @@ function resolveCubePalette(
       isForge: false,
       isArbiter: false,
       isVoid: true,
+      isAlert: false,
+      isVoidJump: false,
     };
   }
   if (reactionKind === 'ducat_spend') {
@@ -171,6 +230,8 @@ function resolveCubePalette(
       isForge: false,
       isArbiter: false,
       isVoid: false,
+      isAlert: false,
+      isVoidJump: false,
     };
   }
   if (
@@ -195,6 +256,8 @@ function resolveCubePalette(
       isForge: false,
       isArbiter: false,
       isVoid: false,
+      isAlert: false,
+      isVoidJump: false,
     };
   }
   if (mood === 'ready') {
@@ -214,6 +277,8 @@ function resolveCubePalette(
       isForge: false,
       isArbiter: false,
       isVoid: false,
+      isAlert: false,
+      isVoidJump: false,
     };
   }
   if (mood === 'thinking' || mood === 'curious') {
@@ -233,6 +298,8 @@ function resolveCubePalette(
       isForge: false,
       isArbiter: false,
       isVoid: false,
+      isAlert: false,
+      isVoidJump: false,
     };
   }
   if (mood === 'docked') {
@@ -252,6 +319,8 @@ function resolveCubePalette(
       isForge: false,
       isArbiter: false,
       isVoid: false,
+      isAlert: false,
+      isVoidJump: false,
     };
   }
   return {
@@ -270,6 +339,8 @@ function resolveCubePalette(
     isForge: false,
     isArbiter: false,
     isVoid: false,
+    isAlert: false,
+    isVoidJump: false,
   };
 }
 
@@ -281,6 +352,9 @@ type SentinelEyeMode =
   | 'endo_spend'
   | 'vitus_spend'
   | 'aya_exchange'
+  | 'alert'
+  | 'scan'
+  | 'void_jump'
   | 'happy'
   | 'sparkle'
   | 'thinking'
@@ -304,6 +378,8 @@ function resolveSentinelEyeMode(
   behavior: OrdisBehavior,
 ): SentinelEyeMode {
   if (mood === 'glitch') return 'glitch';
+  if (behavior === 'void_portal_out' || behavior === 'void_portal_in') return 'void_jump';
+  if (behavior === 'alert_pulse') return 'alert';
   if (reactionKind === 'kuva_spend') return 'kuva_spend';
   if (reactionKind === 'plat_spend') return 'plat_spend';
   if (reactionKind === 'endo_spend') return 'endo_spend';
@@ -322,8 +398,9 @@ function resolveSentinelEyeMode(
   if (reactionKind === 'ducat_spend') {
     return 'sparkle';
   }
+  if (behavior === 'scan_beam') return 'scan';
   if ((mood === 'docked' || behavior === 'doze') && !reactionKind) return 'docked';
-  if (mood === 'thinking' || behavior === 'scan_beam') return 'thinking';
+  if (mood === 'thinking') return 'thinking';
   if (
     mood === 'curious' ||
     mood === 'ready' ||
@@ -349,6 +426,42 @@ function resolveSentinelPalette(
       cavityGlow: '#ff2442',
       cavityGold: '#ff708a',
       antigrav: '#ff4d6d',
+      bodyOpacity: 1,
+    };
+  }
+  if (eyeMode === 'alert') {
+    return {
+      halo: '#f5d78c',
+      haloOpacity: 0.4,
+      accent: '#f5d78c',
+      accentHot: '#fffbeb',
+      cavityGlow: '#f5d78c',
+      cavityGold: '#fffbeb',
+      antigrav: '#f5d78c',
+      bodyOpacity: 1,
+    };
+  }
+  if (eyeMode === 'scan') {
+    return {
+      halo: '#5ce8ff',
+      haloOpacity: 0.34,
+      accent: '#8ef4ff',
+      accentHot: '#ffffff',
+      cavityGlow: '#5ce8ff',
+      cavityGold: '#f2d594',
+      antigrav: '#7bf2ff',
+      bodyOpacity: 1,
+    };
+  }
+  if (eyeMode === 'void_jump') {
+    return {
+      halo: '#d8f6ff',
+      haloOpacity: 0.38,
+      accent: '#f5e4bc',
+      accentHot: '#ffffff',
+      cavityGlow: '#dff7ff',
+      cavityGold: '#f5e4bc',
+      antigrav: '#e4f8ff',
       bodyOpacity: 1,
     };
   }
@@ -663,6 +776,120 @@ function SentinelSocketGlyph({
         </g>
       );
 
+    case 'alert':
+      return (
+        <g className="ordisSentinelEyeGlyph is-eye-alert">
+          <ellipse cx="0" cy="0" rx="19.5" ry="17.5" fill={`url(#${uid}-eyeBloom)`} />
+          {/* Expressive wide-open Orokin-gold alert optics + attentive top lid brow arc */}
+          <g transform={mirror}>
+            <g className="ordisSentinelAlertPulse">
+              <circle
+                cx="0.8"
+                cy="2"
+                r="10.2"
+                fill="#f5d78c"
+                fillOpacity="0.24"
+                stroke="#f5d78c"
+                strokeWidth="3.6"
+              />
+              <circle
+                cx="0.8"
+                cy="2"
+                r="7.8"
+                stroke="#fffbeb"
+                strokeWidth="1.8"
+                strokeOpacity="0.92"
+              />
+              <circle cx="1.2" cy="2" r="4.3" fill="#fffbeb" />
+              <circle cx="1.2" cy="2" r="2.3" fill="#ffffff" />
+              <circle cx="-2.4" cy="-1.4" r="1.5" fill="#ffffff" fillOpacity="0.94" />
+            </g>
+            {/* Subtle inward-angled attentive top lid arc ("(!) Operator, incoming!") */}
+            <path
+              d="M-13.2 -8.6 Q-0.8 -14.8 11.8 -7.4"
+              stroke="#f5d78c"
+              strokeWidth="4.4"
+              strokeLinecap="round"
+            />
+            <path
+              d="M-11.6 -8.8 Q-0.8 -14.2 10.4 -7.8"
+              stroke="#fffbeb"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+            />
+          </g>
+        </g>
+      );
+
+    case 'scan':
+      return (
+        <g className="ordisSentinelEyeGlyph is-eye-scan">
+          <ellipse cx="0" cy="0" rx="18.5" ry="17" fill={`url(#${uid}-eyeBloom)`} />
+          {/* Precision Orokin Synthesis optics: 45-degree fine gold diamond + luminous ice-cyan core */}
+          <g className="ordisSentinelScanLock">
+            <path
+              d="M0 -13.5 L13.5 0 L0 13.5 L-13.5 0 Z"
+              fill="none"
+              stroke="#f2d594"
+              strokeWidth="2.8"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M0 -8.2 L8.2 0 L0 8.2 L-8.2 0 Z"
+              fill="none"
+              stroke="#8ef4ff"
+              strokeWidth="1.5"
+              strokeOpacity="0.72"
+              strokeLinejoin="round"
+            />
+            <path
+              d="M0 -16.2 L0 -12.6 M0 12.6 L0 16.2 M-16.2 0 L-12.6 0 M12.6 0 L16.2 0"
+              stroke="#f2d594"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeOpacity="0.9"
+            />
+          </g>
+          <circle cx="0" cy="0" r="4.4" fill="#8ef4ff" />
+          <circle cx="0" cy="0" r="2.2" fill="#ffffff" />
+        </g>
+      );
+
+    case 'void_jump':
+      return (
+        <g className="ordisSentinelEyeGlyph is-eye-void-jump">
+          <ellipse cx="0" cy="0" rx="18.5" ry="16.5" fill={`url(#${uid}-eyeBloom)`} opacity="0.88" />
+          {/* Monochrome Void luxury: subtle icy halo + pale-gold focus ring + alabaster-white pinpoint */}
+          <g className="ordisSentinelVoidPinpoint">
+            <circle
+              cx="0"
+              cy="0"
+              r="12.2"
+              stroke="#d8f6ff"
+              strokeWidth="1.9"
+              strokeOpacity="0.62"
+            />
+            <circle
+              cx="0"
+              cy="0"
+              r="7.4"
+              stroke="#f5e4bc"
+              strokeWidth="2.4"
+              strokeOpacity="0.9"
+            />
+            <path
+              d="M0 -10.4 L0 10.4 M-10.4 0 L10.4 0"
+              stroke="#ffffff"
+              strokeWidth="1.2"
+              strokeOpacity="0.6"
+              strokeLinecap="round"
+            />
+            <circle cx="0" cy="0" r="4.2" fill="#fffdf7" />
+            <circle cx="0" cy="0" r="2.3" fill="#ffffff" />
+          </g>
+        </g>
+      );
+
     case 'happy':
       return (
         <g className="ordisSentinelEyeGlyph is-eye-happy">
@@ -858,6 +1085,39 @@ function resolveLidPose(eyeMode: SentinelEyeMode, behavior: OrdisBehavior): LidP
       staticY: 0,
     };
   }
+  if (behavior === 'alert_pulse') {
+    return {
+      animate: {
+        x: 0,
+        y: [-6, -20, -10, -18, -8],
+        rotate: [0, -2.2, 1.8, -1.2, 0],
+      },
+      transition: { duration: 1.65, ease: 'easeOut' },
+      staticY: -2,
+    };
+  }
+  if (behavior === 'void_portal_out') {
+    return {
+      animate: {
+        x: 0,
+        y: [-4, -12, -2],
+        rotate: [0, -1.4, 0],
+      },
+      transition: { duration: 0.58, ease: 'easeOut' },
+      staticY: 0,
+    };
+  }
+  if (behavior === 'void_portal_in') {
+    return {
+      animate: {
+        x: 0,
+        y: [-18, -6, -10, -4],
+        rotate: [2.2, -1.4, 0.8, 0],
+      },
+      transition: { duration: 0.62, ease: 'easeOut' },
+      staticY: 0,
+    };
+  }
   if (behavior === 'scan_beam') {
     return {
       animate: {
@@ -865,7 +1125,7 @@ function resolveLidPose(eyeMode: SentinelEyeMode, behavior: OrdisBehavior): LidP
         y: [-11, -16, -11],
         rotate: [1.5, 2.6, 1.5],
       },
-      transition: { duration: 1.3, repeat: Infinity, ease: 'easeInOut' },
+      transition: { duration: 1.45, repeat: Infinity, ease: 'easeInOut' },
       staticY: 0,
     };
   }
@@ -959,6 +1219,36 @@ function resolveLidPose(eyeMode: SentinelEyeMode, behavior: OrdisBehavior): LidP
         transition: { duration: 1.15, ease: 'easeInOut' },
         staticY: 0,
       };
+    case 'alert':
+      return {
+        animate: {
+          x: 0,
+          y: [-6, -20, -10, -18, -8],
+          rotate: [0, -2.2, 1.8, -1.2, 0],
+        },
+        transition: { duration: 1.65, ease: 'easeOut' },
+        staticY: -2,
+      };
+    case 'scan':
+      return {
+        animate: {
+          x: 0,
+          y: [-11, -16, -11],
+          rotate: [1.5, 2.6, 1.5],
+        },
+        transition: { duration: 1.45, repeat: Infinity, ease: 'easeInOut' },
+        staticY: 0,
+      };
+    case 'void_jump':
+      return {
+        animate: {
+          x: 0,
+          y: [-14, -6, -8, -4],
+          rotate: [1.4, -1, 0.4, 0],
+        },
+        transition: { duration: 0.6, ease: 'easeOut' },
+        staticY: 0,
+      };
     case 'happy':
       return {
         animate: {
@@ -1015,7 +1305,16 @@ function resolveLidPose(eyeMode: SentinelEyeMode, behavior: OrdisBehavior): LidP
 
 function resolveCoreIntensity(eyeMode: SentinelEyeMode, behavior: OrdisBehavior): number {
   if (behavior === 'doze') return 0.24;
-  if (behavior === 'scan_beam' || behavior === 'chatter_bob' || behavior === 'spin_joy') return 1;
+  if (
+    behavior === 'scan_beam' ||
+    behavior === 'chatter_bob' ||
+    behavior === 'spin_joy' ||
+    behavior === 'alert_pulse' ||
+    behavior === 'void_portal_out' ||
+    behavior === 'void_portal_in'
+  ) {
+    return 1;
+  }
   switch (eyeMode) {
     case 'docked':
       return 0.28;
@@ -1358,6 +1657,9 @@ function SentinelDroneSvg({
                     eyeMode === 'happy' ||
                     eyeMode === 'thinking' ||
                     eyeMode === 'sparkle' ||
+                    eyeMode === 'alert' ||
+                    eyeMode === 'scan' ||
+                    eyeMode === 'void_jump' ||
                     eyeMode === 'endo_spend' ||
                     eyeMode === 'vitus_spend' ||
                     eyeMode === 'aya_exchange' ||
@@ -1489,7 +1791,7 @@ function CephalonCubeSvg({
         : behavior === 'spin_joy'
           ? 'happy'
           : mood;
-  const palette = resolveCubePalette(effectiveMood, reactionKind);
+  const palette = resolveCubePalette(effectiveMood, reactionKind, behavior);
 
   const activeLook = reduced || effectiveMood === 'docked' ? ZERO_LOOK : look;
   const activeInertia = reduced ? ZERO_ORDIS_DRAG_INERTIA : dragInertia;
@@ -1503,6 +1805,9 @@ function CephalonCubeSvg({
     effectiveMood === 'curious' ||
     behavior === 'chatter_bob' ||
     behavior === 'scan_beam' ||
+    behavior === 'alert_pulse' ||
+    behavior === 'void_portal_out' ||
+    behavior === 'void_portal_in' ||
     reactionKind !== null;
   const showScanSweep =
     (effectiveMood === 'thinking' ||
@@ -1583,13 +1888,15 @@ function CephalonCubeSvg({
     ? 0.2
     : palette.isDanger
       ? 0.92
-      : palette.isAmberDim
-        ? 0.76
-        : palette.isForge || palette.isArbiter || palette.isVoid
-          ? 0.86
-          : showActiveWaves
-            ? 0.62
-            : 0.38;
+      : palette.isAlert || palette.isVoidJump
+        ? 0.9
+        : palette.isAmberDim
+          ? 0.76
+          : palette.isForge || palette.isArbiter || palette.isVoid
+            ? 0.86
+            : showActiveWaves
+              ? 0.62
+              : 0.38;
 
   return (
     <svg
@@ -1713,10 +2020,52 @@ function CephalonCubeSvg({
                 <ellipse
                   cx={coreX}
                   cy={coreY}
-                  rx={palette.isDanger || palette.isForge ? 24 : 18.5}
-                  ry={palette.isDanger || palette.isForge ? 24 : 18.5}
+                  rx={palette.isDanger || palette.isForge || palette.isAlert || palette.isVoidJump ? 23.5 : 18.5}
+                  ry={palette.isDanger || palette.isForge || palette.isAlert || palette.isVoidJump ? 23.5 : 18.5}
                   fill={`url(#${uid}-coreBloom)`}
                 />
+                {palette.isAlert && (
+                  <>
+                    <path
+                      d={`M${coreX} ${coreY - 15.5} L${coreX + 14.5} ${coreY} L${coreX} ${coreY + 15.5} L${coreX - 14.5} ${coreY} Z`}
+                      stroke="#f5de9e"
+                      strokeWidth="1.5"
+                      strokeOpacity="0.94"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      className="ordisHappyStarburst"
+                      d={`M${coreX} ${coreY - 13} L${coreX + 2.4} ${coreY - 2.4} L${coreX + 13} ${coreY} L${coreX + 2.4} ${coreY + 2.4} L${coreX} ${coreY + 13} L${coreX - 2.4} ${coreY + 2.4} L${coreX - 13} ${coreY} L${coreX - 2.4} ${coreY - 2.4} Z`}
+                      fill="#fffbeb"
+                      fillOpacity="0.96"
+                    />
+                  </>
+                )}
+                {palette.isVoidJump && (
+                  <>
+                    <path
+                      d={`M${coreX} ${coreY - 17} L${coreX + 10.5} ${coreY} L${coreX} ${coreY + 17} L${coreX - 10.5} ${coreY} Z`}
+                      stroke="#8ef4ff"
+                      strokeWidth="1.3"
+                      strokeOpacity="0.88"
+                      strokeLinejoin="round"
+                    />
+                    <path
+                      d={`M${coreX} ${coreY - 14} L${coreX + 1.8} ${coreY - 2} L${coreX + 9.5} ${coreY} L${coreX + 1.8} ${coreY + 2} L${coreX} ${coreY + 14} L${coreX - 1.8} ${coreY + 2} L${coreX - 9.5} ${coreY} L${coreX - 1.8} ${coreY - 2} Z`}
+                      fill="#ffffff"
+                      fillOpacity="0.96"
+                    />
+                  </>
+                )}
+                {behavior === 'scan_beam' && !palette.isDanger && !palette.isAlert && !palette.isVoidJump && (
+                  <path
+                    d={`M${coreX} ${coreY - 12.5} L${coreX + 12.5} ${coreY} L${coreX} ${coreY + 12.5} L${coreX - 12.5} ${coreY} Z`}
+                    stroke="#f2d594"
+                    strokeWidth="1.3"
+                    strokeOpacity="0.88"
+                    strokeLinejoin="round"
+                  />
+                )}
                 {palette.isForge && (
                   <path
                     d={`M${coreX} ${coreY - 14} L${coreX + 14} ${coreY} L${coreX} ${coreY + 14} L${coreX - 14} ${coreY} Z`}
@@ -1843,71 +2192,6 @@ function CephalonCubeSvg({
   );
 }
 
-function OrdisScanBeamOverlay({
-  uid,
-  facing,
-}: {
-  uid: string;
-  facing: OrdisFacing;
-}) {
-  return (
-    <svg
-      className={'ordisScanBeamCone ' + (facing === 'left' ? 'is-facing-left' : 'is-facing-right')}
-      viewBox="0 0 120 76"
-      width="96"
-      height="60"
-      fill="none"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <defs>
-        <linearGradient id={`${uid}-beamFill`} x1="50%" y1="0%" x2="50%" y2="100%">
-          <stop offset="0%" stopColor="#8ef4ff" stopOpacity="0.52" />
-          <stop offset="55%" stopColor="#38d9ff" stopOpacity="0.22" />
-          <stop offset="100%" stopColor="#38d9ff" stopOpacity="0" />
-        </linearGradient>
-        <linearGradient id={`${uid}-beamEdge`} x1="50%" y1="0%" x2="50%" y2="100%">
-          <stop offset="0%" stopColor="#c8fbff" stopOpacity="0.72" />
-          <stop offset="100%" stopColor="#38d9ff" stopOpacity="0" />
-        </linearGradient>
-        <clipPath id={`${uid}-beamClip`}>
-          <path d="M48 4 L72 4 L112 68 Q60 76 8 68 Z" />
-        </clipPath>
-      </defs>
-      {/* Translucent cyan Cephalon holographic scan cone */}
-      <path d="M48 4 L72 4 L112 68 Q60 76 8 68 Z" fill={`url(#${uid}-beamFill)`} />
-      <path
-        d="M48 4 L8 68 M72 4 L112 68"
-        stroke={`url(#${uid}-beamEdge)`}
-        strokeWidth="1.2"
-        strokeLinecap="round"
-      />
-      <g clipPath={`url(#${uid}-beamClip)`}>
-        <rect
-          className="ordisScanBeamSweep"
-          x="6"
-          y="6"
-          width="108"
-          height="10"
-          fill="#aef7ff"
-          fillOpacity="0.34"
-        />
-      </g>
-      <ellipse
-        className="ordisScanBeamRing"
-        cx="60"
-        cy="66"
-        rx="44"
-        ry="6.5"
-        stroke="#7bf2ff"
-        strokeOpacity="0.48"
-        strokeWidth="1.2"
-        strokeDasharray="10 6"
-      />
-    </svg>
-  );
-}
-
 export default function OrdisAvatar({
   size = 64,
   mood,
@@ -1919,6 +2203,9 @@ export default function OrdisAvatar({
   facing = 'right',
   behavior = 'none',
   dragInertia = ZERO_ORDIS_DRAG_INERTIA,
+  flightVelocity = null,
+  diveTiltOverride = null,
+  turnXOverride = null,
   spinNonce = 0,
   className,
 }: OrdisAvatarProps) {
@@ -1927,7 +2214,27 @@ export default function OrdisAvatar({
   const effectiveBehavior: OrdisBehavior = reduced ? 'none' : behavior;
   const effectiveInertia = reduced ? ZERO_ORDIS_DRAG_INERTIA : dragInertia;
 
-  const avatarSvg =
+  const sentinelFallbackSvg = (
+    <span
+      className="ordisAvatarSvgFallbackFlip"
+      style={facing === 'left' ? { transform: 'scaleX(-1)' } : undefined}
+    >
+      <SentinelDroneSvg
+        uid={uid}
+        size={size}
+        mood={mood}
+        reactionKind={reactionKind}
+        look={look}
+        blinking={blinking}
+        reduced={reduced}
+        facing={facing}
+        behavior={effectiveBehavior}
+        dragInertia={effectiveInertia}
+      />
+    </span>
+  );
+
+  const avatarContent =
     appearance === 'cephalon' ? (
       <CephalonCubeSvg
         uid={uid}
@@ -1942,8 +2249,7 @@ export default function OrdisAvatar({
         dragInertia={effectiveInertia}
       />
     ) : (
-      <SentinelDroneSvg
-        uid={uid}
+      <OrdisRiveAvatar
         size={size}
         mood={mood}
         reactionKind={reactionKind}
@@ -1953,6 +2259,10 @@ export default function OrdisAvatar({
         facing={facing}
         behavior={effectiveBehavior}
         dragInertia={effectiveInertia}
+        flightVelocity={flightVelocity}
+        diveTiltOverride={diveTiltOverride}
+        turnXOverride={turnXOverride}
+        fallback={sentinelFallbackSvg}
       />
     );
 
@@ -1966,7 +2276,10 @@ export default function OrdisAvatar({
     .filter(Boolean)
     .join(' ');
 
-  const targetRotateY = (facing === 'left' ? 180 : 0) + spinNonce * 360;
+  const targetRotateY =
+    appearance === 'sentinel'
+      ? spinNonce * 360
+      : (facing === 'left' ? 180 : 0) + spinNonce * 360;
 
   const isGainReaction =
     reactionKind === 'plat_gain' ||
@@ -1975,96 +2288,188 @@ export default function OrdisAvatar({
     reactionKind === 'kuva_gain';
 
   const stageAnimate =
-    effectiveBehavior === 'spin_joy'
+    effectiveBehavior === 'void_portal_out'
       ? {
           rotateY: targetRotateY,
+          rotate: 0,
           x: 0,
-          y: [0, -7, 0],
-          scale: [1, 1.06, 1],
+          y: [0, -2, 0],
+          scale: 1,
+          scaleX: [1, 0.56, 0.04],
+          scaleY: [1, 1.14, 0.36],
+          opacity: [1, 0.94, 0],
         }
-      : effectiveBehavior === 'startle_wake'
+      : effectiveBehavior === 'void_portal_in'
         ? {
             rotateY: targetRotateY,
+            rotate: 0,
             x: 0,
-            y: [0, -10, 1.5, 0],
-            scale: [1, 1.08, 0.96, 1],
+            y: [4, -4, 1, 0],
+            scale: 1,
+            scaleX: [0.04, 1.08, 0.98, 1],
+            scaleY: [0.38, 1.06, 0.99, 1],
+            opacity: [0, 1, 1, 1],
           }
-        : isGainReaction
+        : effectiveBehavior === 'alert_pulse'
           ? {
               rotateY: targetRotateY,
+              rotate: [0, -3.5, 2.2, 0, -2.2, 0],
               x: 0,
-              y: [0, -11, -2, -8, 0],
-              scale: [1, 1.09, 0.98, 1.05, 1],
+              y: [0, -7, -1, 0, -5, 0],
+              scale: [1, 1.05, 1, 1, 1.03, 1],
+              scaleX: 1,
+              scaleY: 1,
+              opacity: 1,
             }
-          : reactionKind === 'plat_spend'
+          : effectiveBehavior === 'scan_beam'
             ? {
                 rotateY: targetRotateY,
-                x: [0, -4.5, 4, -2.5, 0],
-                y: [0, 8, 5.5, 7, 3.5],
-                scale: [1, 0.92, 0.95, 0.93, 0.96],
+                rotate: 0,
+                x: 0,
+                y: [0, 0, -5, 0],
+                scale: [1, 1, 1.04, 1],
+                scaleX: 1,
+                scaleY: 1,
+                opacity: 1,
               }
-            : reactionKind === 'endo_spend'
+            : effectiveBehavior === 'spin_joy'
               ? {
                   rotateY: targetRotateY,
+                  rotate: 0,
                   x: 0,
-                  y: [0, -4, -7, -4, -2],
-                  scale: [1, 1.04, 1.08, 1.03, 1.02],
+                  y: [0, -7, 0],
+                  scale: [1, 1.06, 1],
+                  scaleX: 1,
+                  scaleY: 1,
+                  opacity: 1,
                 }
-              : reactionKind === 'kuva_spend'
+              : effectiveBehavior === 'startle_wake'
                 ? {
                     rotateY: targetRotateY,
-                    x: [0, -5, 5, -4, 4, -2.5, 0],
-                    y: [0, -2.5, 2.5, -2, 2, -1, 0],
-                    scale: [1, 1.06, 0.96, 1.05, 0.98, 1.03, 1],
+                    rotate: 0,
+                    x: 0,
+                    y: [0, -10, 1.5, 0],
+                    scale: [1, 1.08, 0.96, 1],
+                    scaleX: 1,
+                    scaleY: 1,
+                    opacity: 1,
                   }
-                : reactionKind === 'vitus_spend'
+                : isGainReaction
                   ? {
                       rotateY: targetRotateY,
+                      rotate: 0,
                       x: 0,
-                      y: [0, -6, -10, -6, -3],
-                      scale: [1, 1.04, 1.06, 1.03, 1.01],
+                      y: [0, -11, -2, -8, 0],
+                      scale: [1, 1.09, 0.98, 1.05, 1],
+                      scaleX: 1,
+                      scaleY: 1,
+                      opacity: 1,
                     }
-                  : reactionKind === 'ducat_spend'
+                  : reactionKind === 'plat_spend'
                     ? {
                         rotateY: targetRotateY,
-                        x: [0, 5, -2, 3, 0],
-                        y: [0, -3.5, 1, -2, 0],
-                        scale: [1, 1.04, 0.99, 1.02, 1],
+                        rotate: 0,
+                        x: [0, -4.5, 4, -2.5, 0],
+                        y: [0, 8, 5.5, 7, 3.5],
+                        scale: [1, 0.92, 0.95, 0.93, 0.96],
+                        scaleX: 1,
+                        scaleY: 1,
+                        opacity: 1,
                       }
-                    : reactionKind === 'aya_exchange'
+                    : reactionKind === 'endo_spend'
                       ? {
                           rotateY: targetRotateY,
+                          rotate: 0,
                           x: 0,
-                          y: [0, 3, -9, -4, 0],
-                          scale: [1, 0.92, 1.1, 1.03, 1],
+                          y: [0, -4, -7, -4, -2],
+                          scale: [1, 1.04, 1.08, 1.03, 1.02],
+                          scaleX: 1,
+                          scaleY: 1,
+                          opacity: 1,
                         }
-                      : {
-                          rotateY: targetRotateY,
-                          x: 0,
-                          y: 0,
-                          scale: 1,
-                        };
+                      : reactionKind === 'kuva_spend'
+                        ? {
+                            rotateY: targetRotateY,
+                            rotate: 0,
+                            x: [0, -5, 5, -4, 4, -2.5, 0],
+                            y: [0, -2.5, 2.5, -2, 2, -1, 0],
+                            scale: [1, 1.06, 0.96, 1.05, 0.98, 1.03, 1],
+                            scaleX: 1,
+                            scaleY: 1,
+                            opacity: 1,
+                          }
+                        : reactionKind === 'vitus_spend'
+                          ? {
+                              rotateY: targetRotateY,
+                              rotate: 0,
+                              x: 0,
+                              y: [0, -6, -10, -6, -3],
+                              scale: [1, 1.04, 1.06, 1.03, 1.01],
+                              scaleX: 1,
+                              scaleY: 1,
+                              opacity: 1,
+                            }
+                          : reactionKind === 'ducat_spend'
+                            ? {
+                                rotateY: targetRotateY,
+                                rotate: 0,
+                                x: [0, 5, -2, 3, 0],
+                                y: [0, -3.5, 1, -2, 0],
+                                scale: [1, 1.04, 0.99, 1.02, 1],
+                                scaleX: 1,
+                                scaleY: 1,
+                                opacity: 1,
+                              }
+                            : reactionKind === 'aya_exchange'
+                              ? {
+                                  rotateY: targetRotateY,
+                                  rotate: 0,
+                                  x: 0,
+                                  y: [0, 3, -9, -4, 0],
+                                  scale: [1, 0.92, 1.1, 1.03, 1],
+                                  scaleX: 1,
+                                  scaleY: 1,
+                                  opacity: 1,
+                                }
+                              : {
+                                  rotateY: targetRotateY,
+                                  rotate: 0,
+                                  x: 0,
+                                  y: 0,
+                                  scale: 1,
+                                  scaleX: 1,
+                                  scaleY: 1,
+                                  opacity: 1,
+                                };
 
   const stageTransition =
-    effectiveBehavior === 'spin_joy'
-      ? { duration: 0.92, ease: [0.22, 1, 0.36, 1] as const }
-      : effectiveBehavior === 'startle_wake'
-        ? { duration: 0.58, ease: 'easeOut' as const }
-        : isGainReaction
-          ? { duration: 0.88, ease: [0.22, 1, 0.36, 1] as const }
-          : reactionKind === 'plat_spend'
-            ? { duration: 0.72, ease: 'easeOut' as const }
-            : reactionKind === 'endo_spend'
-              ? { duration: 0.86, ease: 'easeInOut' as const }
-              : reactionKind === 'kuva_spend'
-                ? { duration: 0.52, repeat: 2, ease: 'linear' as const }
-                : reactionKind === 'vitus_spend'
-                  ? { duration: 1.05, ease: 'easeInOut' as const }
-                  : reactionKind === 'ducat_spend'
-                    ? { duration: 0.84, ease: 'easeInOut' as const }
-                    : reactionKind === 'aya_exchange'
-                      ? { duration: 1.05, times: [0, 0.34, 0.56, 0.8, 1], ease: [0.22, 1, 0.36, 1] as const }
-                      : { duration: 0.38, ease: [0.22, 1, 0.36, 1] as const };
+    effectiveBehavior === 'void_portal_out'
+      ? { duration: 0.58, times: [0, 0.34, 1], ease: 'easeIn' as const }
+      : effectiveBehavior === 'void_portal_in'
+        ? { duration: 0.62, times: [0, 0.42, 0.78, 1], ease: [0.16, 1, 0.3, 1] as const }
+        : effectiveBehavior === 'alert_pulse'
+          ? { duration: 1.65, times: [0, 0.14, 0.34, 0.52, 0.72, 1], ease: [0.22, 1, 0.36, 1] as const }
+          : effectiveBehavior === 'scan_beam'
+            ? { duration: 1.45, times: [0, 0.58, 0.68, 1], ease: 'easeOut' as const }
+            : effectiveBehavior === 'spin_joy'
+              ? { duration: 0.92, ease: [0.22, 1, 0.36, 1] as const }
+              : effectiveBehavior === 'startle_wake'
+                ? { duration: 0.58, ease: 'easeOut' as const }
+                : isGainReaction
+                  ? { duration: 0.88, ease: [0.22, 1, 0.36, 1] as const }
+                  : reactionKind === 'plat_spend'
+                    ? { duration: 0.72, ease: 'easeOut' as const }
+                    : reactionKind === 'endo_spend'
+                      ? { duration: 0.86, ease: 'easeInOut' as const }
+                      : reactionKind === 'kuva_spend'
+                        ? { duration: 0.52, repeat: 2, ease: 'linear' as const }
+                        : reactionKind === 'vitus_spend'
+                          ? { duration: 1.05, ease: 'easeInOut' as const }
+                          : reactionKind === 'ducat_spend'
+                            ? { duration: 0.84, ease: 'easeInOut' as const }
+                            : reactionKind === 'aya_exchange'
+                              ? { duration: 1.05, times: [0, 0.34, 0.56, 0.8, 1], ease: [0.22, 1, 0.36, 1] as const }
+                              : { duration: 0.38, ease: [0.22, 1, 0.36, 1] as const };
 
   return (
     <span
@@ -2074,18 +2479,17 @@ export default function OrdisAvatar({
       data-behavior={effectiveBehavior}
       aria-hidden="true"
     >
-      {/* Non-mirrored holographic scan cone below Ordis (Tier 2 only) */}
-      {!reduced && effectiveBehavior === 'scan_beam' && (
-        <OrdisScanBeamOverlay uid={uid} facing={facing} />
-      )}
-
-      {/* 3D Facing & Spin / Startle / Reaction Wrapper (strictly GPU transform; badges & glyphs stay outside) */}
+      {/* 3D Facing & Spin / Startle / Portal / Alert / Reaction Wrapper (strictly GPU transform; badges & glyphs stay outside) */}
       {reduced ? (
         <span
           className="ordisAvatarFacingWrap"
-          style={facing === 'left' ? { transform: 'scaleX(-1)' } : undefined}
+          style={
+            appearance !== 'sentinel' && facing === 'left'
+              ? { transform: 'scaleX(-1)' }
+              : undefined
+          }
         >
-          {avatarSvg}
+          {avatarContent}
         </span>
       ) : (
         <m.span
@@ -2094,7 +2498,7 @@ export default function OrdisAvatar({
           animate={stageAnimate}
           transition={stageTransition}
         >
-          {avatarSvg}
+          {avatarContent}
         </m.span>
       )}
 

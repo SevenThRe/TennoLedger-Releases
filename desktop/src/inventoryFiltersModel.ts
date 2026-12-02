@@ -1,10 +1,11 @@
 export type InventoryFilters=Record<string,string>;
-export type InventoryFacts={itemOwned:boolean|null;copies:number|null;vaulted:boolean|null;listed:number|null;prime:boolean|null;favorite:boolean|null;price:number|null;completeSet:boolean|null;equipped?:boolean|null;rank?:number|null};
+export type InventoryFacts={itemOwned:boolean|null;copies:number|null;vaulted:boolean|null;listed:number|null;prime:boolean|null;favorite:boolean|null;price:number|null;completeSet:boolean|null;equipped?:boolean|null;rank?:number|null;foundryStatus?:'claimable'|'crafting'|'none'|null};
 export function matchesInventoryFilters(filters:InventoryFilters,f:InventoryFacts){
  for(const [key,value] of Object.entries(filters)){
   if(!value)continue;
-  const actual=key==='itemOwned'?f.itemOwned:key==='moreThanOneCopies'?f.copies===null?null:f.copies>1:key==='vaulted'?f.vaulted:key==='orderPlaced'?f.listed===null?null:f.listed>0:key==='partType'?f.prime:key==='favorite'?f.favorite:key==='completeSet'?f.completeSet:key==='equipped'?f.equipped??null:key==='leveledUp'?f.rank==null?null:f.rank>0:null;
   if(key==='minPlat'){if(f.price===null||f.price<=Number(value))return false;continue;}
+  if(key==='foundryStatus'){if(f.foundryStatus!==value)return false;continue;}
+  const actual=key==='itemOwned'?f.itemOwned:key==='moreThanOneCopies'?f.copies===null?null:f.copies>1:key==='vaulted'?f.vaulted:key==='orderPlaced'?f.listed===null?null:f.listed>0:key==='partType'?f.prime:key==='favorite'?f.favorite:key==='completeSet'?f.completeSet:key==='equipped'?f.equipped??null:key==='leveledUp'?f.rank==null?null:f.rank>0:null;
   if(actual===null||actual!==(value==='yes'||value==='prime'))return false;
  }
  return true;
@@ -21,8 +22,9 @@ export const inventoryFilterGroups:InventoryFilterGroup[]=[
  {key:'completeSet',zh:'套装完整度',en:'Set completion',types:['component','sets'],options:[['yes','完整套装','Complete sets'],['no','不完整套装','Incomplete sets']]},
  {key:'equipped',zh:'装备状态',en:'Equipped',types:['mod'],options:[['yes','已装备','Equipped'],['no','未装备','Not equipped']]},
  {key:'leveledUp',zh:'等级',en:'Rank',types:['mod','arcane'],options:[['yes','已升级','Ranked up'],['no','未升级','Unranked']]},
+ {key:'foundryStatus',zh:'铸造台状态',en:'Foundry status',types:['component','resource'],options:[['claimable','待领取','Ready to claim'],['crafting','锻造中','Crafting']]},
 ];
-export const availableInventoryGroups=(category:string,arcaneProgress=false)=>category==='resource'?[]:inventoryFilterGroups.filter(group=>(!arcaneProgress||group.key==='favorite')&&(!group.types||group.types.includes(category)));
+export const availableInventoryGroups=(category:string,arcaneProgress=false)=>category==='resource'?inventoryFilterGroups.filter(group=>group.types?.includes('resource')):inventoryFilterGroups.filter(group=>(!arcaneProgress||group.key==='favorite')&&(!group.types||group.types.includes(category)));
 
 /** Keep only filters that the newly selected category can actually apply. */
 export function inventoryCategoryFilters(filters:InventoryFilters,category:string,arcaneProgress=false):InventoryFilters{

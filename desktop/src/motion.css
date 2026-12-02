@@ -80,9 +80,16 @@
   z-index: 1;
 }
 
+.motionTabBtn > .motionTabLabel {
+  width: auto;
+  color: inherit;
+}
+
 .motionTabPill {
   position: absolute;
   inset: 0;
+  width: auto;
+  height: auto;
   z-index: 0;
   border-radius: inherit;
   pointer-events: none;
@@ -99,6 +106,7 @@
   position: absolute;
   left: 0;
   right: 0;
+  width: auto;
   bottom: -1px;
   height: 2px;
   z-index: 2;

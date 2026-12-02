@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowUpRight,
   BookmarkCheck,
   Check,
@@ -10,9 +11,12 @@ import {
   Wrench,
 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import type { LiveCollectionWithUpgrades } from '../../assistantRuntime.ts';
+import { modRankOwnership, modUpgradeCost } from '../../modUpgradePlan.ts';
 import { MOTION_DURATIONS, MOTION_EASE } from '../../motionModel.ts';
 import { MotionNumber, useMotion } from '../../MotionProvider.tsx';
+import { useCollectionSnapshot } from '../../useCollectionSnapshot.ts';
 import type {
   MissingPurchaseItemPlan,
   ResolvedBuildLoadout,
@@ -33,6 +37,9 @@ type BuildLoadoutCardProps = {
   warnings?: readonly string[];
   accountScope?: string;
   en: boolean;
+  initialAdopted?: boolean;
+  initialAdoptedDraftId?: string;
+  onAdoptedChange?: (adopted: boolean, adoptedDraftId?: string) => void;
   onCloseDrawer?: () => void;
   onAddFavorites?: (itemIds: string[]) => Promise<void> | void;
 };
@@ -67,57 +74,191 @@ export default function BuildLoadoutCard({
   warnings,
   accountScope,
   en,
+  initialAdopted,
+  initialAdoptedDraftId,
+  onAdoptedChange,
   onCloseDrawer,
   onAddFavorites,
 }: BuildLoadoutCardProps) {
   const L = (zh: string, english: string) => (en ? english : zh);
   const { reduced } = useMotion();
-  const [adopted, setAdopted] = useState(false);
+  const snapshot = useCollectionSnapshot() as LiveCollectionWithUpgrades | null;
+  const [adopted, setAdopted] = useState(Boolean(initialAdopted));
+  const [adoptedDraftId, setAdoptedDraftId] = useState<string | undefined>(
+    initialAdoptedDraftId ?? loadout.draft.id,
+  );
   const [adopting, setAdopting] = useState(false);
+
+  useEffect(() => {
+    if (initialAdopted !== undefined) setAdopted(Boolean(initialAdopted));
+  }, [initialAdopted]);
+
+  useEffect(() => {
+    if (initialAdoptedDraftId) setAdoptedDraftId(initialAdoptedDraftId);
+  }, [initialAdoptedDraftId]);
   const [copiedCode, setCopiedCode] = useState(false);
   const [addedUpgradeFavs, setAddedUpgradeFavs] = useState(false);
   const [purchaseLoading, setPurchaseLoading] = useState(false);
   const [purchasePlans, setPurchasePlans] = useState<MissingPurchaseItemPlan[] | null>(null);
   const [statusNote, setStatusNote] = useState('');
 
+  useEffect(() => {
+    if (initialAdopted !== undefined) {
+      setAdopted(initialAdopted);
+    }
+  }, [initialAdopted]);
+
+  const liveLoadout = useMemo<ResolvedBuildLoadout>(() => {
+    if (!snapshot || (snapshot.upgradeCountsByRank == null && snapshot.counts == null)) {
+      return loadout;
+    }
+
+    let ownedReadyCount = 0;
+    let underleveledCount = 0;
+    let missingTradableCount = 0;
+    let missingUntradableCount = 0;
+    let totalEndoNeeded = 0;
+    let totalCreditsNeeded = 0;
+    let estimatedMissingPlatinum = 0;
+
+    const slots: ResolvedLoadoutSlot[] = loadout.slots.map(slot => {
+      if (slot.riven) {
+        ownedReadyCount += 1;
+        return slot;
+      }
+      if (!slot.itemId || slot.status === 'empty' || slot.status === 'unresolved') {
+        return slot;
+      }
+
+      const isArcane = slot.slotKind === 'arcane';
+      const rankOwn = modRankOwnership(snapshot.upgradeCountsByRank, slot.itemId, slot.maxRank);
+      const countFallback = snapshot.counts?.[slot.itemId] ?? 0;
+      const ownedCount = rankOwn.known ? (rankOwn.owned ?? 0) : countFallback;
+      const ownedHighestRank = rankOwn.known
+        ? rankOwn.highestRank
+        : countFallback > 0
+          ? slot.ownedHighestRank !== null && slot.ownedCount === countFallback
+            ? slot.ownedHighestRank
+            : isArcane
+              ? Math.min(slot.maxRank, Math.floor(Math.sqrt(countFallback * 2)))
+              : 0
+          : null;
+
+      let status: ResolvedLoadoutSlot['status'];
+      let endoNeeded = 0;
+      let creditsNeeded = 0;
+
+      if ((ownedCount ?? 0) <= 0) {
+        if (slot.tradable) {
+          status = 'missing_tradable';
+          missingTradableCount += 1;
+          if (slot.estimatedPrice !== null) estimatedMissingPlatinum += slot.estimatedPrice;
+        } else {
+          status = 'missing_untradable';
+          missingUntradableCount += 1;
+        }
+      } else if (!isArcane && ownedHighestRank !== null && ownedHighestRank < slot.targetRank) {
+        status = 'owned_underleveled';
+        underleveledCount += 1;
+        const mult =
+          slot.rarity === 'Legendary'
+            ? 4
+            : slot.rarity === 'Rare'
+              ? 3
+              : slot.rarity === 'Uncommon'
+                ? 2
+                : 1;
+        const cost = modUpgradeCost(ownedHighestRank, slot.targetRank, mult);
+        endoNeeded = cost?.endo ?? 0;
+        creditsNeeded = cost?.credits ?? 0;
+        totalEndoNeeded += endoNeeded;
+        totalCreditsNeeded += creditsNeeded;
+      } else {
+        status = 'owned_ready';
+        ownedReadyCount += 1;
+      }
+
+      return {
+        ...slot,
+        status,
+        ownedCount,
+        ownedHighestRank,
+        endoNeeded,
+        creditsNeeded,
+      };
+    });
+
+    const livePlat = snapshot.playerProfile?.platinum;
+    const playerPlatinum =
+      typeof livePlat === 'number' && Number.isFinite(livePlat)
+        ? Math.round(livePlat)
+        : loadout.summary.playerPlatinum;
+    const platinumSufficient =
+      playerPlatinum !== null ? playerPlatinum >= estimatedMissingPlatinum : null;
+
+    return {
+      ...loadout,
+      inventoryKnown: true,
+      slots,
+      summary: {
+        ...loadout.summary,
+        ownedReadyCount,
+        underleveledCount,
+        missingTradableCount,
+        missingUntradableCount,
+        totalEndoNeeded,
+        totalCreditsNeeded,
+        estimatedMissingPlatinum,
+        playerPlatinum,
+        platinumSufficient,
+      },
+    };
+  }, [loadout, snapshot]);
+
   const topSlots = useMemo(
-    () => loadout.slots.filter(s => s.slotKind === 'aura' || s.slotKind === 'stance' || s.slotKind === 'posture' || s.slotKind === 'exilus'),
-    [loadout.slots],
+    () => liveLoadout.slots.filter(s => s.slotKind === 'aura' || s.slotKind === 'stance' || s.slotKind === 'posture' || s.slotKind === 'exilus'),
+    [liveLoadout.slots],
   );
   const mainSlots = useMemo(
-    () => loadout.slots.filter(s => s.slotKind === 'main'),
-    [loadout.slots],
+    () => liveLoadout.slots.filter(s => s.slotKind === 'main'),
+    [liveLoadout.slots],
   );
   const arcaneSlots = useMemo(
-    () => loadout.slots.filter(s => s.slotKind === 'arcane'),
-    [loadout.slots],
+    () => liveLoadout.slots.filter(s => s.slotKind === 'arcane'),
+    [liveLoadout.slots],
   );
   const missingTradableSlots = useMemo(
-    () => loadout.slots.filter(s => s.status === 'missing_tradable' && s.itemId && s.marketSlug),
-    [loadout.slots],
+    () => liveLoadout.slots.filter(s => s.status === 'missing_tradable' && s.itemId && s.marketSlug),
+    [liveLoadout.slots],
   );
   const missingUntradableSlots = useMemo(
-    () => loadout.slots.filter(s => s.status === 'missing_untradable'),
-    [loadout.slots],
+    () => liveLoadout.slots.filter(s => s.status === 'missing_untradable'),
+    [liveLoadout.slots],
   );
   const underleveledIds = useMemo(
     () =>
-      loadout.slots
+      liveLoadout.slots
         .filter(s => s.status === 'owned_underleveled' && s.itemId)
         .map(s => s.itemId!),
-    [loadout.slots],
+    [liveLoadout.slots],
   );
+  const conflicts = liveLoadout.conflicts ?? [];
 
   const equipDisplay = en
-    ? loadout.equipment.name
-    : loadout.equipment.zh || loadout.equipment.name;
+    ? liveLoadout.equipment.name
+    : liveLoadout.equipment.zh || liveLoadout.equipment.name;
 
   const handleAdopt = async () => {
     setAdopting(true);
     setStatusNote('');
     try {
-      await saveAdoptedLoadout(accountScope, loadout.draft);
+      const draftToSave = adoptedDraftId
+        ? { ...liveLoadout.draft, id: adoptedDraftId }
+        : liveLoadout.draft;
+      const saved = await saveAdoptedLoadout(accountScope, draftToSave);
+      setAdoptedDraftId(saved.id);
       setAdopted(true);
+      onAdoptedChange?.(true, saved.id);
       if (missingTradableSlots.length > 0) {
         setStatusNote(
           L(
@@ -169,7 +310,9 @@ export default function BuildLoadoutCard({
   };
 
   const handleOpenInBuilder = () => {
-    openLoadoutInBuilder(loadout.draft);
+    openLoadoutInBuilder(
+      adoptedDraftId ? { ...loadout.draft, id: adoptedDraftId } : loadout.draft,
+    );
     onCloseDrawer?.();
   };
 
@@ -296,17 +439,17 @@ export default function BuildLoadoutCard({
 
           <div className="cmdPillRow">
             <span className="cmdPillMicro is-mint cmdTabular">
-              ✓ {loadout.summary.ownedReadyCount}
+              ✓ {liveLoadout.summary.ownedReadyCount}
             </span>
-            {loadout.summary.underleveledCount > 0 && (
+            {liveLoadout.summary.underleveledCount > 0 && (
               <span className="cmdPillMicro is-gold cmdTabular">
-                ↑ {loadout.summary.underleveledCount}
+                ↑ {liveLoadout.summary.underleveledCount}
               </span>
             )}
-            {loadout.summary.missingTradableCount > 0 && (
+            {liveLoadout.summary.missingTradableCount > 0 && (
               <span className="cmdPillMicro is-warn cmdTabular">
-                {L(`缺 ${loadout.summary.missingTradableCount} (~`, `-${loadout.summary.missingTradableCount} (~`)}
-                <MotionNumber value={loadout.summary.estimatedMissingPlatinum} suffix="p)" />
+                {L(`缺 ${liveLoadout.summary.missingTradableCount} (~`, `-${liveLoadout.summary.missingTradableCount} (~`)}
+                <MotionNumber value={liveLoadout.summary.estimatedMissingPlatinum} suffix="p)" />
               </span>
             )}
           </div>
@@ -322,13 +465,13 @@ export default function BuildLoadoutCard({
           <div className="ordisArcaneRow">{arcaneSlots.map(renderSlotTile)}</div>
         )}
 
-        {loadout.summary.totalEndoNeeded > 0 && (
+        {liveLoadout.summary.totalEndoNeeded > 0 && (
           <div className="ordisLoadoutNote cmdTabular">
             <Sparkles size={12} className="cmdGoldIcon" />
             <span>
               {L(
-                `未满级 MOD 补齐需 ${loadout.summary.totalEndoNeeded.toLocaleString()} Endo + ${loadout.summary.totalCreditsNeeded.toLocaleString()} 星币`,
-                `Upgrade deficit: ${loadout.summary.totalEndoNeeded.toLocaleString()} Endo + ${loadout.summary.totalCreditsNeeded.toLocaleString()} Credits`,
+                `未满级 MOD 补齐需 ${liveLoadout.summary.totalEndoNeeded.toLocaleString()} Endo + ${liveLoadout.summary.totalCreditsNeeded.toLocaleString()} 星币`,
+                `Upgrade deficit: ${liveLoadout.summary.totalEndoNeeded.toLocaleString()} Endo + ${liveLoadout.summary.totalCreditsNeeded.toLocaleString()} Credits`,
               )}
             </span>
           </div>
@@ -343,6 +486,17 @@ export default function BuildLoadoutCard({
                 {s.dropHint ? ` · ${s.dropHint}` : ''}
               </span>
             ))}
+          </div>
+        )}
+
+        {conflicts.length > 0 && (
+          <div
+            role="alert"
+            className="ordisLoadoutWarn"
+            style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}
+          >
+            <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+            <span>{conflicts.join(' · ')}</span>
           </div>
         )}
 
@@ -436,7 +590,7 @@ export default function BuildLoadoutCard({
                   `${equipDisplay} · Missing Card Purchase Queue`,
                 )}
                 initialItems={purchasePlans}
-                initialPlayerPlatinum={loadout.summary.playerPlatinum}
+                initialPlayerPlatinum={liveLoadout.summary.playerPlatinum}
                 en={en}
               />
             </m.div>

@@ -129,7 +129,7 @@ body,button,input,select,textarea{font-family:inherit}
 .statsSharingDialog .settingsActions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
 .statsSharingDialog .settingsActions button{padding:6px 12px;background:var(--color-bg-3);border-color:var(--ui-line-strong);font-size:13px}
 /* The original main column and activity pane start together and scroll independently. */
-.windowContent .app main:is(.collectionPage,.relicPage){padding:10px 12px 12px}
+.windowContent .app main:is(.collectionPage,.relicPage,.routinePageMain){padding:10px 12px 12px}
 .windowContent .collectionWorldLayout{height:var(--world-panel-height);min-height:0;overflow:hidden}
 .windowContent .collectionWorldMain{height:100%;min-height:0;overflow-y:auto;overflow-x:hidden;border:1px solid var(--ui-line);border-radius:14px;padding:12px;background:var(--color-bg-2)}
 .windowContent .collectionWorldMain>.pageSectionHeading{display:flex;align-items:center;min-height:40px;height:auto;margin:0 0 10px;padding:0;border:0;background:transparent}

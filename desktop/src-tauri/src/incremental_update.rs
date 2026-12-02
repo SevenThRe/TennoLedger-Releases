@@ -4,10 +4,11 @@ use base64::Engine;
 use std::time::Instant;
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeSet,fs,io::Read,path::{Path,PathBuf},sync::Mutex};
+use std::{collections::BTreeSet,fs,io::Read,path::{Path,PathBuf},sync::{atomic::{AtomicU64,Ordering},Mutex}};
 use tauri::{Emitter,Manager};
 use crate::update_mirrors::{ordered_mirrors,MirrorId};
 const MAX_FILE:u64=512*1024*1024;
+static ATOMIC_TMP_SEQ:AtomicU64=AtomicU64::new(1);
 #[derive(Clone,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileEntry {pub path:String,pub sha256:String,pub size:u64,pub compressed_size:u64,pub offset:u64}
@@ -42,7 +43,7 @@ fn validate(m:&Manifest)->Result<(),String>{
 fn changed_files(manifest:&Manifest,root:&Path)->Result<Vec<FileEntry>,String>{
  let mut changed=vec![];for file in &manifest.files{if hash(&target(root,&file.path)?)?.as_deref()!=Some(file.sha256.as_str()){changed.push(file.clone());}}Ok(changed)
 }
-fn client()->Result<reqwest::blocking::Client,String>{reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(300)).build().map_err(|e|diagnostics::transport("client",&e,Instant::now()))}
+fn client()->Result<reqwest::blocking::Client,String>{reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(10)).timeout(std::time::Duration::from_secs(300)).build().map_err(|e|diagnostics::transport("client",&e,Instant::now()))}
 fn bounded(mut response:reqwest::blocking::Response,max:u64,stage:&str,start:Instant)->Result<Vec<u8>,String>{
  if !response.status().is_success(){return Err(diagnostics::failure(stage,"http",start,Some(response.status().as_u16()),vec![]));}
  if response.content_length().is_some_and(|n|n>max){return Err(diagnostics::failure(stage,"size",start,None,vec![]));}
@@ -62,12 +63,43 @@ fn verify(raw:&[u8],sig:&str,key:&str)->Result<Manifest,String>{
  let manifest:Manifest=serde_json::from_slice(raw).map_err(|_|diagnostics::failure("manifest","parse",start,None,vec![]))?;
  validate(&manifest).map_err(|_|diagnostics::failure("manifest","validation",start,None,vec![]))?;Ok(manifest)
 }
-fn fetch_verified_manifest(http:&reqwest::blocking::Client,mirrors:&[MirrorId],key:&str)->Result<Option<(MirrorId,Manifest)>,String>{
+fn write_atomic(path:&Path,data:&[u8])->Result<(),String>{
+ use std::io::Write as _;
+ no_links(path)?;
+ let parent=path.parent().ok_or("更新文件路径无效")?;
+ fs::create_dir_all(parent).map_err(|e|e.to_string())?;
+ let name=path.file_name().and_then(|n|n.to_str()).unwrap_or("file");
+ let seq=ATOMIC_TMP_SEQ.fetch_add(1,Ordering::Relaxed);
+ let tmp=parent.join(format!(".{name}.{}.{seq}.tmp",std::process::id()));
+ let write_res=(||->std::io::Result<()>{
+  let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+  file.write_all(data)?;
+  file.sync_all()?;
+  Ok(())
+ })();
+ if let Err(err)=write_res{
+  let _=fs::remove_file(&tmp);
+  return Err(err.to_string());
+ }
+ let mut last_err=None;
+ for attempt in 0..6{
+  match fs::rename(&tmp,path){
+   Ok(())=>return Ok(()),
+   Err(err)=>{
+    last_err=Some(err);
+    if attempt<5{std::thread::sleep(std::time::Duration::from_millis(30));}
+   }
+  }
+ }
+ let _=fs::remove_file(&tmp);
+ Err(last_err.map(|e|e.to_string()).unwrap_or_else(||"原子替换更新状态文件失败".into()))
+}
+fn fetch_verified_manifest_from_endpoints<T:Copy>(http:&reqwest::blocking::Client,endpoints:&[(T,&str,&str)],key:&str)->Result<Option<(T,Manifest)>,String>{
  let mut last_error:Option<String>=None;
  let mut saw_absent=false;
- for &mirror in mirrors{
+ for &(mirror,manifest_url,signature_url) in endpoints{
   let started=Instant::now();
-  let response=match http.get(mirror.manifest_url()).timeout(std::time::Duration::from_secs(15)).send(){
+  let response=match http.get(manifest_url).timeout(std::time::Duration::from_secs(25)).send(){
    Ok(r)=>r,
    Err(e)=>{last_error=Some(diagnostics::transport("manifest",&e,started));continue;}
   };
@@ -77,7 +109,7 @@ fn fetch_verified_manifest(http:&reqwest::blocking::Client,mirrors:&[MirrorId],k
    Err(e)=>{last_error=Some(e);continue;}
   };
   let started=Instant::now();
-  let sig_response=match http.get(mirror.signature_url()).timeout(std::time::Duration::from_secs(15)).send(){
+  let sig_response=match http.get(signature_url).timeout(std::time::Duration::from_secs(25)).send(){
    Ok(r)=>r,
    Err(e)=>{last_error=Some(diagnostics::transport("signature",&e,started));continue;}
   };
@@ -93,7 +125,12 @@ fn fetch_verified_manifest(http:&reqwest::blocking::Client,mirrors:&[MirrorId],k
  if saw_absent{return Ok(None);}
  match last_error{Some(err)=>Err(err),None=>Ok(None)}
 }
-fn download_range_bytes(http:&reqwest::blocking::Client,url:&str,f:&FileEntry,archive_size:u64,downloaded:u64,total:u64,app:&tauri::AppHandle)->Result<Vec<u8>,String>{
+fn fetch_verified_manifest(http:&reqwest::blocking::Client,mirrors:&[MirrorId],key:&str)->Result<Option<(MirrorId,Manifest)>,String>{
+ let owned:Vec<_>=mirrors.iter().map(|&m|(m,m.manifest_url(),m.signature_url())).collect();
+ let endpoints:Vec<_>=owned.iter().map(|(m,manifest_url,sig_url)|(*m,manifest_url.as_str(),sig_url.as_str())).collect();
+ fetch_verified_manifest_from_endpoints(http,&endpoints,key)
+}
+fn download_range_bytes_with_progress(http:&reqwest::blocking::Client,url:&str,f:&FileEntry,archive_size:u64,downloaded:u64,total:u64,mut on_progress:impl FnMut(u64,u64))->Result<Vec<u8>,String>{
  let end=f.offset+f.compressed_size-1;
  let started=Instant::now();
  let response=http.get(url).header(reqwest::header::RANGE,format!("bytes={}-{}",f.offset,end)).send().map_err(|e|diagnostics::transport("archive",&e,started))?;
@@ -102,10 +139,15 @@ fn download_range_bytes(http:&reqwest::blocking::Client,url:&str,f:&FileEntry,ar
  if response.status()!=reqwest::StatusCode::PARTIAL_CONTENT||response.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v|v.to_str().ok())!=Some(range.as_str()){return Err(diagnostics::failure("archive","range",started,None,vec![]));}
  let mut response=response;let mut compressed=Vec::new();let mut buffer=[0;65536];
  loop{let n=response.read(&mut buffer).map_err(|e|diagnostics::io("archive",&e,started))?;if n==0{break;}compressed.extend_from_slice(&buffer[..n]);if compressed.len()as u64>f.compressed_size{return Err(diagnostics::failure("archive","size",started,None,vec![]));}
-  let _=app.emit("incremental-progress",serde_json::json!({"downloaded":downloaded+compressed.len()as u64,"total":total}));
+  on_progress(downloaded+compressed.len()as u64,total);
  }
  if compressed.len() as u64!=f.compressed_size{return Err(diagnostics::failure("archive","body",started,None,vec![]));}
  Ok(compressed)
+}
+fn download_range_bytes(http:&reqwest::blocking::Client,url:&str,f:&FileEntry,archive_size:u64,downloaded:u64,total:u64,app:&tauri::AppHandle)->Result<Vec<u8>,String>{
+ download_range_bytes_with_progress(http,url,f,archive_size,downloaded,total,|done,all|{
+  let _=app.emit("incremental-progress",serde_json::json!({"downloaded":done,"total":all}));
+ })
 }
 #[tauri::command]pub async fn incremental_check(app:tauri::AppHandle)->Result<Option<Offer>,String>{tauri::async_runtime::spawn_blocking(move||{
  if app.config().identifier.starts_with("org.myframe.acceptance."){return Ok(None);}
@@ -165,9 +207,16 @@ fn download_range_bytes(http:&reqwest::blocking::Client,url:&str,f:&FileEntry,ar
   crate::market::prepare_update(&crate::market_credentials::path(&data_dir))?;
   let service=app.state::<Service>();let guard=service.0.try_lock().map_err(|_|"更新操作正在进行")?;let p=guard.as_ref().filter(|p|p.downloaded).ok_or("更新文件尚未校验完成")?;no_links(&p.stage)?;
   let runner=p.stage.join("TennoLedger.Update.exe");fs::write(&runner,include_bytes!(concat!(env!("OUT_DIR"),"/TennoLedger.Update.exe"))).map_err(|e|e.to_string())?;
-  fs::write(p.stage.join("state"),b"prepared").map_err(|e|e.to_string())?;
-  fs::write(p.root.join(".tennoledger-update/pending"),p.token.as_bytes()).map_err(|e|e.to_string())?;
-  std::process::Command::new(runner).arg(&p.stage).creation_flags(0x08000000).spawn().map_err(|e|e.to_string())?;app.exit(0);Ok(())
+  let state_path=p.stage.join("state");
+  let pending_path=p.root.join(".tennoledger-update").join("pending");
+  write_atomic(&state_path,b"prepared")?;
+  write_atomic(&pending_path,p.token.as_bytes())?;
+  if let Err(err)=std::process::Command::new(&runner).arg(&p.stage).creation_flags(0x08000000).spawn(){
+   let _=fs::remove_file(&pending_path);
+   let _=write_atomic(&state_path,b"rolled-back");
+   return Err(err.to_string());
+  }
+  app.exit(0);Ok(())
  }
  #[cfg(not(windows))] {let _=app;Err("当前平台不支持增量安装".into())}
 }
@@ -188,31 +237,100 @@ fn acquire_ack_lock(dir:&Path)->Result<fs::File,String>{
  let path=dir.join("ack.lock");no_links(&path)?;
  fs::OpenOptions::new().read(true).write(true).create(true).open(&path).map_err(|e|e.to_string())
 }
+#[cfg(windows)]
+fn try_acquire_stage_lock(stage:&Path)->Option<fs::File>{
+ use std::os::windows::fs::OpenOptionsExt;
+ let path=stage.join("lock");
+ if no_links(&path).is_err(){return None;}
+ fs::OpenOptions::new().read(true).write(true).create(true).share_mode(0).open(&path).ok()
+}
+#[cfg(not(windows))]
+fn try_acquire_stage_lock(stage:&Path)->Option<fs::File>{
+ let path=stage.join("lock");
+ if no_links(&path).is_err(){return None;}
+ fs::OpenOptions::new().read(true).write(true).create(true).open(&path).ok()
+}
+fn read_trimmed_state(state_path:&Path)->Result<Option<String>,String>{
+ match fs::read_to_string(state_path){
+  Ok(text)=>Ok(Some(text.trim().to_string())),
+  Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(None),
+  Err(e)=>Err(e.to_string()),
+ }
+}
+fn recover_from_base(
+ base:&Path,
+ is_single_instance_running:impl Fn()->bool,
+ spawn_recovery:impl FnOnce(&Path)->Result<(),String>,
+)->Result<bool,String>{
+ no_links(base)?;
+ let pending=base.join("pending");
+ let token_raw=match fs::read_to_string(&pending){
+  Ok(text)=>text,
+  Err(e) if e.kind()==std::io::ErrorKind::NotFound=>return Ok(false),
+  Err(e)=>return Err(e.to_string()),
+ };
+ let token=token_raw.trim();
+ if token.len()<8||token.len()>80||!token.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){
+  let _=fs::remove_file(&pending);
+  return Ok(false);
+ }
+ let stage=base.join(token);
+ no_links(&stage)?;
+ let state_path=stage.join("state");
+ let ready_path=stage.join("ready");
+ let state=read_trimmed_state(&state_path)?;
+ if matches!(state.as_deref(),Some("committed")|Some("rolled-back")){
+  let _=fs::remove_file(&pending);
+  return Ok(false);
+ }
+ if ready_path.exists()&&!matches!(state.as_deref(),Some("rolling-back")|Some("rolled-back")){
+  let _ack=acquire_ack_lock(&stage)?;
+  let current=read_trimmed_state(&state_path)?;
+  if matches!(current.as_deref(),Some("committed")|Some("rolled-back")){
+   let _=fs::remove_file(&pending);
+   return Ok(false);
+  }
+  if ready_path.exists()&&!matches!(current.as_deref(),Some("rolling-back")|Some("rolled-back")){
+   write_atomic(&state_path,b"committed")?;
+   let _=fs::remove_file(&pending);
+   return Ok(false);
+  }
+ }
+ if state.is_none(){
+  let _=fs::remove_file(&pending);
+  return Ok(false);
+ }
+ if state.as_deref()==Some("prepared"){
+  if let Some(_stage_lock)=try_acquire_stage_lock(&stage){
+   let current=read_trimmed_state(&state_path)?;
+   if current.as_deref()==Some("prepared"){
+    let _=write_atomic(&state_path,b"rolled-back");
+    let _=fs::remove_file(&pending);
+    return Ok(false);
+   }
+  }
+ }
+ if state.as_deref()==Some("starting")&&is_single_instance_running(){return Ok(false);}
+ spawn_recovery(&stage)?;
+ Ok(true)
+}
 // Recover an interrupted file transaction before opening the database or single-instance lock.
 pub fn recover_if_needed()->Result<bool,String>{
  #[cfg(windows)] {
   use std::os::windows::process::CommandExt;
   if std::env::var_os("TENNOLEDGER_UPDATE_ACK").is_some(){return Ok(false);}
-  let exe=std::env::current_exe().map_err(|e|e.to_string())?;let base=exe.parent().ok_or("安装路径无效")?.join(".tennoledger-update");no_links(&base)?;
-  let pending=base.join("pending");let Ok(token)=fs::read_to_string(&pending)else{return Ok(false);};
-  let token=token.trim();
-  if token.len()<8||token.len()>80||!token.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("更新恢复标记无效".into());}
-  let stage=base.join(token);no_links(&stage)?;let state=fs::read_to_string(stage.join("state")).map_err(|e|e.to_string())?;
-  if state=="committed"||state=="rolled-back"{let _=fs::remove_file(pending);return Ok(false);}
-  if state=="starting"&&stage.join("ready").exists(){
-   let _ack=acquire_ack_lock(&stage)?;
-   let current=fs::read_to_string(stage.join("state")).map_err(|e|e.to_string())?;
-   if current=="committed"||current=="rolled-back"{let _=fs::remove_file(&pending);return Ok(false);}
-   if current=="starting"&&stage.join("ready").exists(){
-    fs::write(stage.join("state"),b"committed").map_err(|e|e.to_string())?;
-    let _=fs::remove_file(&pending);
-    return Ok(false);
+  let exe=std::env::current_exe().map_err(|e|e.to_string())?;
+  let base=exe.parent().ok_or("安装路径无效")?.join(".tennoledger-update");
+  recover_from_base(&base,crate::single_instance::is_running,|stage|{
+   let runner=stage.join("TennoLedger.Recovery.exe");
+   let embedded=include_bytes!(concat!(env!("OUT_DIR"),"/TennoLedger.Update.exe"));
+   let needs_write=fs::read(&runner).map(|existing|existing!=embedded).unwrap_or(true);
+   if needs_write{
+    fs::write(&runner,embedded).map_err(|e|e.to_string())?;
    }
-  }
-  if state=="starting"&&crate::single_instance::is_running(){return Ok(false);}
-  let runner=stage.join("TennoLedger.Recovery.exe");fs::write(&runner,include_bytes!(concat!(env!("OUT_DIR"),"/TennoLedger.Update.exe"))).map_err(|e|e.to_string())?;
-  std::process::Command::new(runner).arg(stage).arg("--recover").arg("--caller").arg(std::process::id().to_string()).creation_flags(0x08000000).spawn().map_err(|e|e.to_string())?;
-  Ok(true)
+   std::process::Command::new(runner).arg(stage).arg("--recover").arg("--caller").arg(std::process::id().to_string()).creation_flags(0x08000000).spawn().map_err(|e|e.to_string())?;
+   Ok(())
+  })
  }
  #[cfg(not(windows))] {Ok(false)}
 }
@@ -223,8 +341,8 @@ pub fn recover_if_needed()->Result<bool,String>{
  let exe=std::env::current_exe().map_err(|e|e.to_string())?;let dir=exe.parent().ok_or("安装路径无效")?.join(".tennoledger-update").join(token);no_links(&dir)?;
  let confirmed={
   let _ack=acquire_ack_lock(&dir)?;
-  match fs::read_to_string(dir.join("state")).ok().as_deref(){
-   Some("starting")=>{fs::write(dir.join("ready"),b"ready").map_err(|e|e.to_string())?;true}
+  match read_trimmed_state(&dir.join("state"))?.as_deref(){
+   Some("starting")=>{write_atomic(&dir.join("ready"),b"ready")?;true}
    Some("committed")=>false,
    Some("rolling-back")|Some("rolled-back")=>return Err("更新启动超时，正在恢复旧版。".into()),
    _=>false,
@@ -266,4 +384,109 @@ pub fn recover_if_needed()->Result<bool,String>{
   for file in m.files{archive.seek(SeekFrom::Start(file.offset)).unwrap();let mut packed=vec![];archive.by_ref().take(file.compressed_size).read_to_end(&mut packed).unwrap();let decoder=flate2::read::GzDecoder::new(packed.as_slice());let mut out=vec![];decoder.take(file.size+1).read_to_end(&mut out).unwrap();assert_eq!(out.len()as u64,file.size);assert_eq!(format!("{:x}",Sha256::digest(&out)),file.sha256);}
  }
  #[test]fn tampered_or_unsigned_manifest_is_rejected(){assert!(verify(b"{}","bad","bad").is_err());}
+ #[test]fn recover_from_base_handles_corrupt_pending_missing_state_unstarted_prepared_and_ready_commit(){
+  let root=std::env::temp_dir().join(format!("tennoledger-recover-{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap()));
+  let base=root.join(".tennoledger-update");
+  fs::create_dir_all(&base).unwrap();
+
+  // 1. Empty or invalid pending is cleaned without bricking startup.
+  let pending=base.join("pending");
+  fs::write(&pending,b"   ").unwrap();
+  let mut spawned=false;
+  assert!(!recover_from_base(&base,||false,|_|{spawned=true;Ok(())}).unwrap());
+  assert!(!spawned);
+  assert!(!pending.exists());
+
+  // 2. Missing stage/state (without ready) cleans pending and returns Ok(false).
+  let token="recover-case-1234";
+  let stage=base.join(token);
+  fs::create_dir_all(&stage).unwrap();
+  write_atomic(&pending,token.as_bytes()).unwrap();
+  assert!(!recover_from_base(&base,||false,|_|{spawned=true;Ok(())}).unwrap());
+  assert!(!spawned);
+  assert!(!pending.exists());
+
+  // 3. Unstarted "prepared" stage with unheld stage/lock cleans pending and marks rolled-back.
+  write_atomic(&stage.join("state"),b"prepared").unwrap();
+  write_atomic(&pending,token.as_bytes()).unwrap();
+  assert!(!recover_from_base(&base,||false,|_|{spawned=true;Ok(())}).unwrap());
+  assert!(!spawned);
+  assert!(!pending.exists());
+  assert_eq!(fs::read_to_string(stage.join("state")).unwrap(),"rolled-back");
+
+  // 4. FV-01: ready present + truncated empty state self-commits instead of rolling back.
+  write_atomic(&stage.join("state"),b"").unwrap();
+  write_atomic(&stage.join("ready"),b"ready").unwrap();
+  write_atomic(&pending,token.as_bytes()).unwrap();
+  assert!(!recover_from_base(&base,||false,|_|{spawned=true;Ok(())}).unwrap());
+  assert!(!spawned);
+  assert!(!pending.exists());
+  assert_eq!(fs::read_to_string(stage.join("state")).unwrap(),"committed");
+
+  // 5. ready present + rolling-back must NOT commit; invokes recovery.
+  write_atomic(&stage.join("state"),b"rolling-back").unwrap();
+  write_atomic(&pending,token.as_bytes()).unwrap();
+  assert!(recover_from_base(&base,||false,|_|{spawned=true;Ok(())}).unwrap());
+  assert!(spawned);
+  assert!(pending.exists());
+
+  let _=fs::remove_dir_all(&root);
+ }
+ #[test]fn manifest_fail_closed_on_bad_signature_and_range_validation(){
+  use std::{io::Write as _,net::TcpListener,sync::{Arc,atomic::{AtomicUsize,Ordering}},time::Duration};
+  // Mirror 1 serves 200 manifest + tampered signature; mirror 2 must NEVER be hit.
+  let m1=TcpListener::bind("127.0.0.1:0").unwrap();let a1=m1.local_addr().unwrap();
+  let m2=TcpListener::bind("127.0.0.1:0").unwrap();let a2=m2.local_addr().unwrap();
+  let m2_hits=Arc::new(AtomicUsize::new(0));
+  let m2_hits_clone=Arc::clone(&m2_hits);
+  let t1=std::thread::spawn(move||{
+   for _ in 0..2{
+    let (mut s,_)=m1.accept().unwrap();let mut buf=[0;1024];let _=s.read(&mut buf);
+    let req=String::from_utf8_lossy(&buf);
+    let body=if req.contains(".sig"){"invalid-sig"}else{"{}"};
+    let _=write!(s,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body);
+   }
+  });
+  m2.set_nonblocking(true).unwrap();
+  let http=reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
+  let m1_manifest=format!("http://{a1}/incremental.json");
+  let m1_sig=format!("http://{a1}/incremental.json.sig");
+  let m2_manifest=format!("http://{a2}/incremental.json");
+  let m2_sig=format!("http://{a2}/incremental.json.sig");
+  let endpoints=[(1u8,m1_manifest.as_str(),m1_sig.as_str()),(2u8,m2_manifest.as_str(),m2_sig.as_str())];
+  let err=fetch_verified_manifest_from_endpoints(&http,&endpoints,"not-a-valid-pubkey").err().unwrap();
+  assert!(err.contains("signature"));
+  if m2.accept().is_ok(){m2_hits_clone.fetch_add(1,Ordering::SeqCst);}
+  assert_eq!(m2_hits.load(Ordering::SeqCst),0);
+  t1.join().unwrap();
+
+  // Mirror 1 returns 404 + Mirror 2 returns 500 -> Ok(None) (manifest absent on primary).
+  let l404=TcpListener::bind("127.0.0.1:0").unwrap();let a404=l404.local_addr().unwrap();
+  let l500=TcpListener::bind("127.0.0.1:0").unwrap();let a500=l500.local_addr().unwrap();
+  let s404=std::thread::spawn(move||{let (mut s,_)=l404.accept().unwrap();let mut b=[0;512];let _=s.read(&mut b);let _=write!(s,"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");});
+  let s500=std::thread::spawn(move||{let (mut s,_)=l500.accept().unwrap();let mut b=[0;512];let _=s.read(&mut b);let _=write!(s,"HTTP/1.1 500 Err\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");});
+  let u404=format!("http://{a404}/m");let u500=format!("http://{a500}/m");
+  assert!(fetch_verified_manifest_from_endpoints(&http,&[(1u8,u404.as_str(),u404.as_str()),(2u8,u500.as_str(),u500.as_str())],"bad").unwrap().is_none());
+  s404.join().unwrap();s500.join().unwrap();
+
+  // download_range_bytes_with_progress validates 206 Partial Content & Content-Range.
+  let entry=FileEntry{path:"myframe-desktop.exe".into(),sha256:"0".repeat(64),size:4,compressed_size:4,offset:10};
+  let lr=TcpListener::bind("127.0.0.1:0").unwrap();let ar=lr.local_addr().unwrap();
+  let sr=std::thread::spawn(move||{
+   // First response: exact 206 + matching Content-Range
+   let (mut s,_)=lr.accept().unwrap();let mut b=[0;1024];let _=s.read(&mut b);
+   let _=write!(s,"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 10-13/100\r\nContent-Length: 4\r\nConnection: close\r\n\r\nABCD");
+   // Second response: mismatched Content-Range must fail
+   let (mut s2,_)=lr.accept().unwrap();let mut b2=[0;1024];let _=s2.read(&mut b2);
+   let _=write!(s2,"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-3/100\r\nContent-Length: 4\r\nConnection: close\r\n\r\nABCD");
+  });
+  let range_url=format!("http://{ar}/archive.bin");
+  let mut progress=vec![];
+  let got=download_range_bytes_with_progress(&http,&range_url,&entry,100,0,4,|d,t|progress.push((d,t))).unwrap();
+  assert_eq!(got,b"ABCD");
+  assert_eq!(progress.last(),Some(&(4,4)));
+  let bad_range=download_range_bytes_with_progress(&http,&range_url,&entry,100,0,4,|_,_|{}).unwrap_err();
+  assert!(bad_range.contains("\"range\""));
+  sr.join().unwrap();
+ }
 }

@@ -36,6 +36,7 @@ export type ResultCardRendererProps = {
   onFocusTodo: (todoId?: string, readyOnly?: boolean) => void;
   onOpenHud: () => void;
   onAddFavorites?: (itemIds: string[]) => Promise<void> | void;
+  onCardStateChange?: (cardId: string, patch: Partial<AssistantResultCard>) => void;
 };
 
 function ResultCardRenderer({
@@ -49,6 +50,7 @@ function ResultCardRenderer({
   onFocusTodo,
   onOpenHud,
   onAddFavorites,
+  onCardStateChange,
 }: ResultCardRendererProps) {
   const L = (zh: string, english: string) => (en ? english : zh);
 
@@ -370,7 +372,16 @@ function ResultCardRenderer({
   }
 
   if (card.kind === 'market_plan') {
-    return <MarketPlanCard card={card} en={en} onCloseDrawer={onCloseDrawer} />;
+    return (
+      <MarketPlanCard
+        card={card}
+        en={en}
+        onCloseDrawer={onCloseDrawer}
+        onCardStateChange={
+          onCardStateChange ? patch => onCardStateChange(card.id, patch) : undefined
+        }
+      />
+    );
   }
 
   if (card.kind === 'market_book') {
@@ -552,6 +563,17 @@ function ResultCardRenderer({
         loadout={card.loadout}
         warnings={card.warnings}
         accountScope={accountScope}
+        initialAdopted={card.adopted}
+        initialAdoptedDraftId={card.adoptedDraftId}
+        onAdoptedChange={
+          onCardStateChange
+            ? (adopted, adoptedDraftId) =>
+                onCardStateChange(card.id, {
+                  adopted,
+                  ...(adoptedDraftId ? { adoptedDraftId } : {}),
+                })
+            : undefined
+        }
         en={en}
         onCloseDrawer={onCloseDrawer}
         onAddFavorites={onAddFavorites}

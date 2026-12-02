@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {itemName,craftingNames} from '../src/itemNames.ts';
 
 test('blueprint owners already carrying the suffix do not duplicate it',()=>{
@@ -56,4 +57,54 @@ test('bow limbs, sentinel parts, and melee parts with spaces qualify with their 
  assert.equal(zh('g_disc'),'战刃 Prime 圆盘');
  assert.equal(zh('c_car'),'搬运者 Prime 外壳');
  assert.equal(zh('c_cer'),'搬运者 Prime 头部');
+});
+
+test('plural weapon parts and Chinese-bare parts with English owner prefix qualify cleanly',()=>{
+ const items=new Map([
+  ['decurion',{id:'decurion',name:'Dual Decurion',zh:'什长双枪',recipe:{parts:[{itemId:'dec_b'},{itemId:'dec_r'}]}}],
+  ['dec_b',{id:'dec_b',name:'Decurion Barrel',zh:'枪管'}],
+  ['dec_r',{id:'dec_r',name:'Decurion Receiver',zh:'枪机'}],
+  ['vipers',{id:'vipers',name:'Twin Vipers Wraith',zh:'双子蝰蛇·亡魂',recipe:{parts:[{itemId:'vip_b'},{itemId:'vip_r'}]}}],
+  ['vip_b',{id:'vip_b',name:'Barrels',zh:'枪管'}],
+  ['vip_r',{id:'vip_r',name:'Receivers',zh:'枪机'}],
+ ]);
+ const zh=craftingNames(items,false),en=craftingNames(items,true);
+ assert.equal(zh('dec_b'),'什长双枪 枪管');
+ assert.equal(en('dec_b'),'Decurion Barrel');
+ assert.equal(zh('dec_r'),'什长双枪 枪机');
+ assert.equal(zh('vip_b'),'双子蝰蛇·亡魂 枪管');
+ assert.equal(en('vip_b'),'Twin Vipers Wraith Barrels');
+ assert.equal(zh('vip_r'),'双子蝰蛇·亡魂 枪机');
+ assert.equal(en('vip_r'),'Twin Vipers Wraith Receivers');
+});
+
+test('all tradable weapon and warframe stocks/barrels/receivers in catalog resolve with owner names',()=>{
+ const catalog=JSON.parse(readFileSync(new URL('../public/catalog.json',import.meta.url),'utf8')) as {items:{id:string;name:string;zh?:string;category:string;recipe?:{parts:{itemId:string}[]};displayParts?:{itemId:string}[]}[]};
+ const tradables=JSON.parse(readFileSync(new URL('../public/inventory-tradables.json',import.meta.url),'utf8')) as Record<string,string>;
+ const byId=new Map(catalog.items.map(i=>[i.id,i]));
+ const zh=craftingNames(byId,false),en=craftingNames(byId,true);
+ const bareParts=new Set(['枪托','枪管','枪机','Stock','Barrel','Receiver','Stocks','Barrels','Receivers']);
+ for(const id of Object.keys(tradables)){
+  const item=byId.get(id);
+  if(!item||item.category!=='component')continue;
+  assert.equal(bareParts.has(zh(id)),false,`Bare ZH component name for ${id}: ${zh(id)}`);
+  assert.equal(bareParts.has(en(id)),false,`Bare EN component name for ${id}: ${en(id)}`);
+ }
+});
+
+test('itemName strips raw Warframe markup tags and collapses duplicated prefixes, and catalog.json stays clean',()=>{
+ assert.equal(itemName({name:'Onorix',zh:'<ARCHWING> 奥努里克斯'},false),'奥努里克斯');
+ assert.equal(itemName({name:'<ARCHWING> Onorix',zh:'<ARCHWING> 奥努里克斯'},true),'Onorix');
+ assert.equal(itemName({name:'Odonata Prime Systems Blueprint',zh:'<ARCHWING> 陨蜓 Prime 陨蜓 Prime 系统 蓝图'},false),'陨蜓 Prime 系统 蓝图');
+ assert.equal(itemName({name:'Amesha Systems Blueprint',zh:'<ARCHWING> 圣使 圣使 系统 蓝图'},false),'圣使 系统 蓝图');
+ assert.equal(itemName({name:'<SHARD_BLUE_SIMPLE> Azure Archon Shard',zh:'<SHARD_BLUE_SIMPLE>蔚蓝执刑官源力石'},false),'蔚蓝执刑官源力石');
+
+ const catalog=JSON.parse(readFileSync(new URL('../public/catalog.json',import.meta.url),'utf8')) as {items:{id:string;name:string;zh?:string}[]};
+ const dupPrefix=/^(\S+(?:\s+Prime)?)\s+\1(?=\s)/;
+ for(const item of catalog.items){
+  assert.doesNotMatch(item.name,/<[^>]+>/,`Raw markup tag in catalog EN name for ${item.id}: ${item.name}`);
+  assert.doesNotMatch(item.zh??'',/<[^>]+>/,`Raw markup tag in catalog ZH name for ${item.id}: ${item.zh}`);
+  assert.doesNotMatch(item.name,dupPrefix,`Duplicate prefix in catalog EN name for ${item.id}: ${item.name}`);
+  assert.doesNotMatch(item.zh??'',dupPrefix,`Duplicate prefix in catalog ZH name for ${item.id}: ${item.zh}`);
+ }
 });

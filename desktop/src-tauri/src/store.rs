@@ -56,7 +56,7 @@ impl Store {
   let scope=self.snapshot_target(snapshot)?;let mut data=self.load_scope(&scope)?;
   let appended=crate::app_preferences::read(&self.db)?.record_stats&&crate::asset_history::append(&mut data,snapshot)?;
   let tx=self.db.unchecked_transaction().map_err(|e|e.to_string())?;
-  let mut changes=self.inventory_changes_for(&scope)?;changes.record(snapshot,&crate::collection::catalog()?)?;write_changes(&tx,&scope,&changes)?;
+  let mut changes=self.inventory_changes_for(&scope)?;let catalog=crate::collection::catalog_arc()?;changes.record(snapshot,&catalog)?;write_changes(&tx,&scope,&changes)?;
   write_collection(&tx,&scope,Some(snapshot))?;if appended{write_data(&tx,&scope,&data)?;}set_active(&tx,&scope)?;tx.commit().map_err(|e|e.to_string())?;Ok(appended)
  }
  pub fn save_collection(&self,snapshot:&crate::collection::Snapshot)->Result<(),String>{let scope=self.snapshot_target(snapshot)?;let tx=self.db.unchecked_transaction().map_err(|e|e.to_string())?;if self.load_collection_for_scope(Some(&scope))?.as_ref().is_none_or(|old|old.captured_at!=snapshot.captured_at||old.counts!=snapshot.counts||old.upgrade_counts_by_rank!=snapshot.upgrade_counts_by_rank){let mut changes=self.inventory_changes_for(&scope)?;changes.reset_baseline();write_changes(&tx,&scope,&changes)?;}write_collection(&tx,&scope,Some(snapshot))?;set_active(&tx,&scope)?;tx.commit().map_err(|e|e.to_string())}

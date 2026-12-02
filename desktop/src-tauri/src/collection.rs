@@ -6,6 +6,7 @@ pub mod loose_mod_inventory;
 pub mod archon_inventory;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 #[path = "vendor_data.rs"]
 pub mod vendor_data;
 #[derive(Clone, Serialize, Deserialize)]
@@ -37,7 +38,7 @@ pub struct Item {
     pub vaulted: Option<bool>,
     pub recipe: Option<Recipe>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Catalog {
     pub items: Vec<Item>,
 }
@@ -62,6 +63,71 @@ pub struct StandingSnapshot {
     pub captured_at: String,
     pub affiliations: Vec<SyndicateStanding>,
     pub daily_remaining: BTreeMap<String, u64>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeriodicCompletion {
+    pub tag: String,
+    pub completed_at: String,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndlessXpProgress {
+    pub category: String,
+    pub earn: u64,
+    pub claim: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expiry: Option<String>,
+    pub tier_count: u32,
+    pub completed_tiers: u32,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SimarisDailyTask {
+    pub scans_required: u32,
+    pub reward_standing: u64,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VendorPurchaseRecord {
+    pub vendor_type: String,
+    pub item_id: String,
+    pub num_purchased: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expiry: Option<String>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActivityProgressSnapshot {
+    pub captured_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_focus_remaining: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed_sorties: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sortie_reward_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub periodic_completions: Vec<PeriodicCompletion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entrati_vault_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entrati_vault_reset_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conquest_completed: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endless_xp: Vec<EndlessXpProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar_season: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar_completed_day: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendar_completed_challenge_day: Option<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed_season_challenges: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub simaris_daily_available: Option<SimarisDailyTask>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recent_vendor_purchases: Vec<VendorPurchaseRecord>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -121,6 +187,13 @@ pub struct ProgenitorBonus {
     pub element: String,
     pub percent: f64,
 }
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingRecipeEntry {
+    pub item_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion_at: Option<String>,
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -129,8 +202,13 @@ pub struct Snapshot {
     /// Blueprint IDs for in-progress and finished-but-unclaimed crafts; None means unknown.
     #[serde(default)]
     pub pending_recipes: Option<BTreeMap<String, u64>>,
+    /// Individual Foundry jobs with optional completion timestamps; None means unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_recipe_entries: Option<Vec<PendingRecipeEntry>>,
     #[serde(default)]
     pub standing: Option<StandingSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<ActivityProgressSnapshot>,
     #[serde(default)]
     pub vendors: Option<Vec<VendorSnapshot>>,
     /// None: older/incomplete capture. Null per item: fingerprint could not be decoded.
@@ -205,12 +283,16 @@ impl Snapshot {
 pub fn catalog() -> Result<Catalog, String> {
     catalog_cache::load_catalog()
 }
+pub fn catalog_arc() -> Result<Arc<Catalog>, String> {
+    catalog_cache::load_catalog_arc()
+}
 pub fn parse(input: &str) -> Result<Snapshot, String> {
     if input.len() > 10 * 1024 * 1024 {
         return Err("库存文件超过 10 MiB".into());
     }
     let s: Snapshot = serde_json::from_str(input).map_err(|e| e.to_string())?;
-    validate(&s, &catalog()?)?;
+    let c = catalog_arc()?;
+    validate(&s, &c)?;
     Ok(s)
 }
 pub fn validate(s: &Snapshot, c: &Catalog) -> Result<(), String> {
@@ -218,6 +300,19 @@ pub fn validate(s: &Snapshot, c: &Catalog) -> Result<(), String> {
     if let Some(frames) = &s.archon_shard_frames { archon_inventory::validate(frames)?; }
     if s.pending_recipes.as_ref().is_some_and(|rows| rows.len() > 10000 || rows.iter().any(|(id, count)| !id.starts_with("/Lotus/") || id.len() > 512 || *count == 0 || *count > 10000)) {
         return Err("制造队列数据无效".into());
+    }
+    if s.pending_recipe_entries.as_ref().is_some_and(|rows| {
+        rows.len() > 10000
+            || rows.iter().any(|entry| {
+                !entry.item_type.starts_with("/Lotus/")
+                    || entry.item_type.len() > 512
+                    || entry
+                        .completion_at
+                        .as_deref()
+                        .is_some_and(|dt| chrono::DateTime::parse_from_rfc3339(dt).is_err())
+            })
+    }) {
+        return Err("制造队列明细数据无效".into());
     }
     if let Some(standing) = &s.standing {
         if chrono::DateTime::parse_from_rfc3339(&standing.captured_at).is_err()
@@ -337,11 +432,10 @@ pub struct Plan {
     pub ready: Option<bool>,
     pub materials_ready: Option<bool>,
 }
-pub fn plan(c: &Catalog, s: &Snapshot, id: &str, quantity: u64) -> Result<Plan, String> {
+pub fn plan_item(i: &Item, s: &Snapshot, quantity: u64) -> Result<Plan, String> {
     if quantity == 0 || quantity > 1000 {
         return Err("制造数量必须为 1–1000".into());
     }
-    let i = c.items.iter().find(|i| i.id == id).ok_or("物品不存在")?;
     let r = i.recipe.as_ref().ok_or("没有制造配方")?;
     if r.output == 0 {
         return Err("配方产量无效".into());
@@ -404,6 +498,25 @@ pub fn plan(c: &Catalog, s: &Snapshot, id: &str, quantity: u64) -> Result<Plan, 
         ready,
         materials_ready,
     })
+}
+pub fn plan(c: &Catalog, s: &Snapshot, id: &str, quantity: u64) -> Result<Plan, String> {
+    if quantity == 0 || quantity > 1000 {
+        return Err("制造数量必须为 1–1000".into());
+    }
+    let i = c.items.iter().find(|i| i.id == id).ok_or("物品不存在")?;
+    plan_item(i, s, quantity)
+}
+pub fn crafting_readiness_map(
+    c: &Catalog,
+    s: &Snapshot,
+) -> Result<BTreeMap<String, Option<bool>>, String> {
+    let mut result = BTreeMap::new();
+    for item in &c.items {
+        if item.recipe.is_some() {
+            result.insert(item.id.clone(), plan_item(item, s, 1)?.materials_ready);
+        }
+    }
+    Ok(result)
 }
 #[cfg(test)]
 mod tests {
@@ -628,5 +741,27 @@ mod tests {
             vec!["5f0000000000000000000001".into()],
         )]));
         assert!(validate(&s, &c()).is_err());
+    }
+    #[test]
+    fn crafting_readiness_map_matches_per_item_plan_results() {
+        let cat = catalog_arc().unwrap();
+        let snap = Snapshot {
+            complete: true,
+            mastery_rank: Some(20),
+            credits: Some(500_000),
+            counts: BTreeMap::from([
+                ("/Lotus/Types/Items/MiscItems/AlloyPlate".into(), 50_000),
+                ("/Lotus/Types/Items/MiscItems/Ferrite".into(), 50_000),
+                ("/Lotus/Types/Items/MiscItems/OrokinCell".into(), 50),
+            ]),
+            ..Default::default()
+        };
+        let readiness = crafting_readiness_map(&cat, &snap).unwrap();
+        let recipe_items: Vec<_> = cat.items.iter().filter(|i| i.recipe.is_some()).collect();
+        assert_eq!(readiness.len(), recipe_items.len());
+        for item in recipe_items.iter().take(25) {
+            let expected = plan(&cat, &snap, &item.id, 1).unwrap().materials_ready;
+            assert_eq!(readiness.get(&item.id).copied(), Some(expected));
+        }
     }
 }

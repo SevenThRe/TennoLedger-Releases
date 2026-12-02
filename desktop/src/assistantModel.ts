@@ -113,6 +113,12 @@ import {
   type SyndicateMeta,
 } from './standingModel.ts';
 import {
+  buildTodayRecommendation,
+  defaultRoutineAdvisorPreferences,
+  type ActivityProgressSnapshot,
+  type RoutineAdvisorPreferences,
+} from './routineModel.ts';
+import {
   applyTodoScheduledResets,
   createTodoItem,
   evaluateTodoAvailability,
@@ -283,6 +289,7 @@ export type AssistantInventorySnapshot = {
   credits?: number | null;
   playerProfile?: PlayerProfile | null;
   masteryAccount?: MasteryAccount | null;
+  activity?: ActivityProgressSnapshot | null;
 };
 
 export type AssistantContext = {
@@ -303,6 +310,7 @@ export type AssistantContext = {
   world?: WorldStatus | null;
   standing?: StandingSnapshot | null;
   syndicates?: readonly SyndicateMeta[];
+  routinePrefs?: RoutineAdvisorPreferences | null;
   todos?: readonly TodoItem[];
   ledger?: AssistantLedgerSnapshot | null;
   defaultLang?: WikiLanguage;
@@ -569,6 +577,38 @@ export type DailySnapshotResult = {
     }[];
   };
   suggestedPriorities: DailyPriority[];
+  todayOneLiner?: string;
+  cryoticNeed?: {
+    known: boolean;
+    owned: number;
+    totalNeeded: number;
+    deficit: number;
+    insufficient: boolean;
+    topItems: { name: string; cryotic: number }[];
+  };
+  routineSummary?: {
+    unfinishedDailyCount: number;
+    unfinishedWeeklyCount: number;
+    unfinishedTasks: {
+      id: string;
+      period: 'daily' | 'weekly';
+      title: string;
+      summary: string;
+      current: number;
+      target: number;
+      status: string;
+    }[];
+  };
+  recommendedFissures?: {
+    tierLabel: string;
+    missionLabel: string;
+    node: string;
+    planet: string;
+    steelPath: boolean;
+    remaining: string;
+    reason: string;
+    matchedSubscription: boolean;
+  }[];
 };
 
 export type ResolveWikiActionInput = {
@@ -888,6 +928,7 @@ export type AssistantAppPage =
   | 'rivens'
   | 'market'
   | 'analytics'
+  | 'routine'
   | 'arbitrations'
   | 'bounties'
   | 'overview'
@@ -2245,6 +2286,26 @@ export function getDailySnapshot(
     });
   }
 
+  const routineRec = buildTodayRecommendation({
+    inventory: ctx.inventory
+      ? {
+          complete: ctx.inventory.complete,
+          masteryRank: ctx.inventory.masteryRank ?? null,
+          counts: ctx.inventory.counts ?? {},
+          ranks: ctx.inventory.ranks,
+          pendingRecipes: ctx.inventory.pending ?? null,
+          standing: ctx.standing ?? null,
+          activity: ctx.inventory.activity ?? null,
+        }
+      : null,
+    catalog: ctx.catalog,
+    world,
+    syndicates: ctx.syndicates,
+    prefs: ctx.routinePrefs ?? defaultRoutineAdvisorPreferences(),
+    now,
+    en,
+  });
+
   return {
     generatedAt: new Date(now).toISOString(),
     nextDailyReset: nextDailyReset(now),
@@ -2268,6 +2329,44 @@ export function getDailySnapshot(
       topFavorites,
     },
     suggestedPriorities: suggestedPriorities.slice(0, 8),
+    todayOneLiner: en ? routineRec.headlineEn : routineRec.headlineZh,
+    cryoticNeed: {
+      known: routineRec.cryotic.known,
+      owned: routineRec.cryotic.owned,
+      totalNeeded: routineRec.cryotic.totalNeeded,
+      deficit: routineRec.cryotic.deficit,
+      insufficient: routineRec.cryotic.insufficient,
+      topItems: routineRec.cryotic.topItems.slice(0, 3).map(item => ({
+        name: en ? item.name : (item.zh || item.name),
+        cryotic: item.cryotic,
+      })),
+    },
+    routineSummary: {
+      unfinishedDailyCount: routineRec.unfinishedDailyCount,
+      unfinishedWeeklyCount: routineRec.unfinishedWeeklyCount,
+      unfinishedTasks: routineRec.tasks
+        .filter(t => t.status !== 'done')
+        .slice(0, 10)
+        .map(t => ({
+          id: t.id,
+          period: t.period,
+          title: en ? t.titleEn : t.titleZh,
+          summary: en ? t.summaryEn : t.summaryZh,
+          current: t.current,
+          target: t.target,
+          status: t.status,
+        })),
+    },
+    recommendedFissures: routineRec.fissures.items.slice(0, 5).map(item => ({
+      tierLabel: item.tierLabel,
+      missionLabel: item.missionLabel,
+      node: item.event.node,
+      planet: item.event.planet,
+      steelPath: item.event.steelPath,
+      remaining: item.remaining,
+      reason: en ? item.reasonEn : item.reasonZh,
+      matchedSubscription: item.matchedSubscription,
+    })),
   };
 }
 
@@ -2381,6 +2480,7 @@ const VALID_APP_PAGES: ReadonlySet<AssistantAppPage> = new Set<AssistantAppPage>
   'rivens',
   'market',
   'analytics',
+  'routine',
   'arbitrations',
   'bounties',
   'overview',

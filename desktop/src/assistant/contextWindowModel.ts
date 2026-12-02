@@ -37,6 +37,7 @@ export type TurnWorkingMemory = {
 };
 
 export type SessionModelInputMessage = {
+  seq?: number;
   role: 'user' | 'assistant';
   content: string;
   error?: boolean;
@@ -140,6 +141,51 @@ export function extractTurnWorkingMemory(
         const dupes = planned.result.estimatedLiquidPlatinum.duplicatesOnlyTotal;
         summaries.push(`Inventory liquid value: complete sets ${sets ?? 0}p, duplicates ${dupes ?? 0}p`);
       }
+    } else if (run.result.tool === 'propose_build_loadout') {
+      const { loadout } = run.result.data;
+      pushItem({
+        id: loadout.equipment.id,
+        name: loadout.equipment.name,
+        ...(loadout.equipment.zh ? { zh: loadout.equipment.zh } : {}),
+      });
+      for (const slot of loadout.slots) {
+        if (slot.status === 'missing_tradable' && slot.itemId) {
+          pushItem({
+            id: slot.itemId,
+            name: slot.name,
+            ...(slot.zh ? { zh: slot.zh } : {}),
+            ...(slot.marketSlug ? { slug: slot.marketSlug } : {}),
+          });
+        }
+      }
+      const eqLabel = loadout.equipment.zh || loadout.equipment.name;
+      summaries.push(
+        `Loadout "${loadout.draft.title}" (${eqLabel}): ${loadout.summary.ownedReadyCount} ready, ${loadout.summary.underleveledCount} underleveled, ${loadout.summary.missingTradableCount} missing tradable (~${loadout.summary.estimatedMissingPlatinum}p), ${loadout.estimatedFormaCount} Forma`,
+      );
+    } else if (run.result.tool === 'web_search') {
+      const ws = run.result.data;
+      const topUrls = ws.results
+        .slice(0, 2)
+        .map(r => r.url)
+        .filter(Boolean);
+      summaries.push(
+        topUrls.length > 0
+          ? `Web search "${ws.query}": ${topUrls.join(', ')}`
+          : `Web search "${ws.query}" (${ws.results.length} results)`,
+      );
+    } else if (run.result.tool === 'prepare_missing_purchases') {
+      const data = run.result.data;
+      for (const item of data.items.slice(0, 10)) {
+        pushItem({
+          id: item.itemId,
+          name: item.nameEn,
+          ...(item.nameZh ? { zh: item.nameZh } : {}),
+          ...(item.slug ? { slug: item.slug } : {}),
+        });
+      }
+      if (data.items.length > 0) {
+        summaries.push(`Missing purchase queue "${data.title}": ${data.items.length} tradable items`);
+      }
     }
   }
 
@@ -185,18 +231,122 @@ export function formatWorkingMemoryBlock(memory: TurnWorkingMemory): string {
   return `\n\n[Resolved Context Entities]\n${lines.join('\n')}`;
 }
 
+function condenseSingleLine(text: string, maxLen: number): string {
+  const cleaned = text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^#+\s*/gm, '')
+    .replace(/\*\*|__|`/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, Math.max(1, maxLen - 1)).trimEnd()}…`;
+}
+
+export function buildDeterministicRollingSummary(params: {
+  droppedMessages: readonly SessionModelInputMessage[];
+  existingSummary?: string | null;
+  maxChars?: number;
+}): string {
+  const maxChars = Math.max(120, Math.min(2_000, Math.round(params.maxChars ?? 900)));
+  const lines: string[] = [];
+  const seen = new Set<string>();
+
+  const pushLine = (raw: string) => {
+    const clean = raw.replace(/\s+/g, ' ').trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    lines.push(clean);
+  };
+
+  if (params.existingSummary && params.existingSummary.trim()) {
+    for (const part of params.existingSummary.split(/\r?\n/)) {
+      pushLine(part);
+    }
+  }
+
+  for (const msg of params.droppedMessages) {
+    if (msg.error || !msg.content.trim()) continue;
+    if (msg.role === 'user') {
+      pushLine(`U: ${condenseSingleLine(msg.content, 92)}`);
+      continue;
+    }
+
+    const firstMeaningful =
+      msg.content
+        .split(/\r?\n/)
+        .map(l => l.trim())
+        .find(l => l.length > 0 && !l.startsWith('```')) ?? msg.content;
+    const conclusion = condenseSingleLine(firstMeaningful, 110);
+    if (conclusion) {
+      pushLine(`A: ${conclusion}`);
+    }
+
+    if (msg.memory) {
+      const entityParts: string[] = [];
+      if (msg.memory.items && msg.memory.items.length > 0) {
+        const names = msg.memory.items
+          .slice(0, 4)
+          .map(it => `${it.zh || it.name}${it.slug ? `(${it.slug})` : ''}`);
+        entityParts.push(`Items: ${names.join(', ')}`);
+      }
+      if (msg.memory.marketOrders && msg.memory.marketOrders.length > 0) {
+        const orders = msg.memory.marketOrders
+          .slice(0, 3)
+          .map(o => `#${o.index} ${o.itemName} ${o.plat}p`);
+        entityParts.push(`Orders: ${orders.join(', ')}`);
+      }
+      if (msg.memory.todos && msg.memory.todos.length > 0) {
+        const todos = msg.memory.todos.slice(0, 3).map(t => `${t.title}[${t.status}]`);
+        entityParts.push(`Todos: ${todos.join(', ')}`);
+      }
+      if (msg.memory.plannerSummary) {
+        entityParts.push(condenseSingleLine(msg.memory.plannerSummary, 140));
+      }
+      if (entityParts.length > 0) {
+        pushLine(`Entities: ${condenseSingleLine(entityParts.join(' | '), 180)}`);
+      }
+    }
+  }
+
+  if (lines.length === 0) return '';
+
+  const joined = lines.join('\n');
+  if (joined.length <= maxChars) return joined;
+
+  // Keep the most recent lines within maxChars so active context stays freshest.
+  const keptReversed: string[] = [];
+  let total = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    const extra = keptReversed.length > 0 ? 1 : 0;
+    if (total + extra + line.length <= maxChars) {
+      keptReversed.push(line);
+      total += extra + line.length;
+    } else if (keptReversed.length === 0) {
+      keptReversed.push(condenseSingleLine(line, maxChars));
+      break;
+    } else {
+      break;
+    }
+  }
+  return keptReversed.reverse().join('\n');
+}
+
 export function buildModelMessagesForTurn(params: {
   history: readonly SessionModelInputMessage[];
   newUserPrompt: string;
   rollingSummary?: string | null;
+  summaryUptoSeq?: number;
   contextLength?: number;
   maxHistoryTokens?: number;
 }): {
   messages: AssembledModelMessage[];
   estimatedTokens: number;
+  budgetTokens: number;
   droppedCount: number;
+  droppedMessages: SessionModelInputMessage[];
 } {
-  const { history, newUserPrompt, rollingSummary, contextLength } = params;
+  const { history, newUserPrompt, rollingSummary, summaryUptoSeq, contextLength } = params;
   const effectiveContext =
     typeof contextLength === 'number' && Number.isFinite(contextLength) && contextLength >= 4_000
       ? contextLength
@@ -205,7 +355,21 @@ export function buildModelMessagesForTurn(params: {
     params.maxHistoryTokens ??
     Math.max(2_400, Math.min(16_000, Math.floor(effectiveContext * 0.45)));
 
-  const cleanHistory = history.filter(m => !m.error && m.content.trim().length > 0);
+  const summaryBlock =
+    rollingSummary && rollingSummary.trim()
+      ? `[Earlier Conversation Summary]\n${rollingSummary.trim()}`
+      : '';
+  const effectiveSummaryUptoSeq =
+    summaryBlock && typeof summaryUptoSeq === 'number' && Number.isFinite(summaryUptoSeq) && summaryUptoSeq > 0
+      ? summaryUptoSeq
+      : 0;
+
+  const cleanHistory = history.filter(
+    m =>
+      !m.error &&
+      m.content.trim().length > 0 &&
+      (effectiveSummaryUptoSeq === 0 || typeof m.seq !== 'number' || m.seq > effectiveSummaryUptoSeq),
+  );
   const assistantIndicesWithMemory = new Set<number>();
   let memorySlotsLeft = 2;
   for (let i = cleanHistory.length - 1; i >= 0 && memorySlotsLeft > 0; i--) {
@@ -218,16 +382,13 @@ export function buildModelMessagesForTurn(params: {
   const promptMsg: AssembledModelMessage = { role: 'user', content: newUserPrompt.trim() };
   let usedTokens = estimateTokens(promptMsg.content) + 12;
 
-  const summaryBlock =
-    rollingSummary && rollingSummary.trim()
-      ? `[Earlier Conversation Summary]\n${rollingSummary.trim()}`
-      : '';
   if (summaryBlock) {
     usedTokens += estimateTokens(summaryBlock) + 12;
   }
 
   const selectedReversed: AssembledModelMessage[] = [];
   let droppedCount = 0;
+  let droppedEndExclusive = 0;
 
   for (let i = cleanHistory.length - 1; i >= 0; i--) {
     const msg = cleanHistory[i];
@@ -240,10 +401,33 @@ export function buildModelMessagesForTurn(params: {
 
     if (usedTokens + cost > budget && selectedReversed.length >= 2) {
       droppedCount += i + 1;
+      droppedEndExclusive = i + 1;
       break;
     }
     usedTokens += cost;
     selectedReversed.push({ role: msg.role, content: fullContent });
+  }
+
+  const droppedMessages: SessionModelInputMessage[] =
+    droppedEndExclusive > 0 ? cleanHistory.slice(0, droppedEndExclusive) : [];
+
+  // Strict endpoints (Anthropic, deepseek-reasoner) require conversations to start with a user turn.
+  // Drop leading assistant messages BEFORE coalescing so every dropped message is recorded accurately.
+  if (!summaryBlock) {
+    while (
+      selectedReversed.length > 0 &&
+      selectedReversed[selectedReversed.length - 1].role === 'assistant'
+    ) {
+      selectedReversed.pop();
+      droppedCount += 1;
+      if (
+        droppedEndExclusive < cleanHistory.length &&
+        cleanHistory[droppedEndExclusive]?.role === 'assistant'
+      ) {
+        droppedMessages.push(cleanHistory[droppedEndExclusive]);
+        droppedEndExclusive += 1;
+      }
+    }
   }
 
   const rawAssembled: AssembledModelMessage[] = [];
@@ -267,15 +451,11 @@ export function buildModelMessagesForTurn(params: {
     }
   }
 
-  // Strict endpoints (Anthropic, deepseek-reasoner) require conversations to start with a user turn.
-  while (assembled.length > 1 && assembled[0].role === 'assistant') {
-    assembled.shift();
-    droppedCount += 1;
-  }
-
   return {
     messages: assembled,
     estimatedTokens: usedTokens,
+    budgetTokens: budget,
     droppedCount,
+    droppedMessages,
   };
 }

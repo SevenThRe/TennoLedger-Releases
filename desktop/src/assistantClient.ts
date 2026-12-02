@@ -30,6 +30,7 @@ import {
   extractTurnWorkingMemory,
   type TurnWorkingMemory,
 } from './assistant/contextWindowModel.ts';
+import { redactSecrets } from './assistant/errorModel.ts';
 import { compactToolResultForModel } from './assistant/payloadBudgetModel.ts';
 import {
   buildLayeredSystemPrompt,
@@ -45,11 +46,15 @@ import {
   type CohesiveToolName,
 } from './assistant/toolSchemas.ts';
 import {
+  encodeLoadoutShareCode,
   resolveBuildLoadout,
   resolveProposalToDraft,
   type RawBuildProposalInput,
 } from './assistant/loadoutModel.ts';
-import { fetchMissingPurchaseQuotes } from './assistant/loadoutRuntime.ts';
+import {
+  fetchMissingPurchaseQuotes,
+  listSavedLoadouts,
+} from './assistant/loadoutRuntime.ts';
 import { executeWebSearch } from './assistant/webSearchRuntime.ts';
 import { searchText } from './searchText.ts';
 import {
@@ -96,6 +101,7 @@ export type AssistantStepTrace = {
   toolName: string;
   summary: string;
   argsPreview: string;
+  args?: Record<string, unknown>;
   originalBytes: number;
   compactedBytes: number;
   truncatedForModel: boolean;
@@ -125,6 +131,7 @@ export type AssistantTurnResult = {
   followUps: FollowUpChip[];
   telemetry: AssistantTurnTelemetry;
   finishReason: string;
+  hitStepLimit: boolean;
 };
 
 export type AssistantConnectionTestResult = {
@@ -258,12 +265,59 @@ function buildSanitizedResponseHeaders(rawHeaders: Record<string, string> | unde
  *   - Otherwise proxies blocking JSON requests via `assistant_http_request`.
  * - In non-native browser preview, falls back to standard `globalThis.fetch`.
  */
+function redactErrorForThrow(err: unknown, secrets: readonly (string | null | undefined)[]): unknown {
+  if (typeof err === 'string') {
+    return redactSecrets(err, secrets);
+  }
+  if (err instanceof Error) {
+    const cleanMsg = redactSecrets(err.message, secrets);
+    const rec = err as Error & {
+      statusCode?: unknown;
+      status?: unknown;
+      responseBody?: unknown;
+      cause?: unknown;
+    };
+    const cleanBody =
+      typeof rec.responseBody === 'string'
+        ? redactSecrets(rec.responseBody, secrets)
+        : rec.responseBody;
+    if (cleanMsg === err.message && cleanBody === rec.responseBody) {
+      return err;
+    }
+    const sanitized = new Error(cleanMsg) as Error & {
+      statusCode?: unknown;
+      status?: unknown;
+      responseBody?: unknown;
+      cause?: unknown;
+    };
+    sanitized.name = err.name;
+    if (rec.statusCode !== undefined) sanitized.statusCode = rec.statusCode;
+    if (rec.status !== undefined) sanitized.status = rec.status;
+    if (cleanBody !== undefined) sanitized.responseBody = cleanBody;
+    if (rec.cause !== undefined) sanitized.cause = redactErrorForThrow(rec.cause, secrets);
+    return sanitized;
+  }
+  return err;
+}
+
 export function createAssistantFetch(
-  options: { timeoutMs?: number; stream?: boolean } = {},
+  options: {
+    timeoutMs?: number;
+    stream?: boolean;
+    forceNative?: boolean;
+    invokeImpl?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+    createChannel?: () => { onmessage: ((evt: AssistantStreamEvent) => void) | null };
+  } = {},
 ): typeof fetch {
-  if (!native) {
+  const isNative = options.forceNative ?? native;
+  if (!isNative) {
     return globalThis.fetch.bind(globalThis);
   }
+  const invokeFn =
+    options.invokeImpl ??
+    (<T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args));
+  const makeChannel =
+    options.createChannel ?? (() => new Channel<AssistantStreamEvent>());
 
   return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const signal =
@@ -292,10 +346,13 @@ export function createAssistantFetch(
     if (options.stream) {
       const requestId = generateRequestId();
       let cancelled = false;
+      const sendCancel = () => {
+        void invokeFn('assistant_http_cancel', { requestId }).catch(() => {});
+      };
       const triggerCancel = () => {
         if (cancelled) return;
         cancelled = true;
-        void invoke('assistant_http_cancel', { requestId }).catch(() => {});
+        sendCancel();
       };
 
       return await new Promise<Response>((resolveResponse, rejectResponse) => {
@@ -361,7 +418,7 @@ export function createAssistantFetch(
           },
         });
 
-        const channel = new Channel<AssistantStreamEvent>();
+        const channel = makeChannel();
         channel.onmessage = evt => {
           if (streamClosed) return;
           if (evt.event === 'headers') {
@@ -400,7 +457,7 @@ export function createAssistantFetch(
           }
         };
 
-        void invoke('assistant_http_stream', {
+        void invokeFn('assistant_http_stream', {
           requestId,
           request: {
             url,
@@ -410,13 +467,20 @@ export function createAssistantFetch(
             timeoutMs: options.timeoutMs,
           },
           onEvent: channel,
-        }).catch(err => {
-          failStream(err instanceof Error ? err : new Error(String(err)));
-        });
+        }).then(
+          () => {
+            if (cancelled) {
+              sendCancel();
+            }
+          },
+          err => {
+            failStream(err instanceof Error ? err : new Error(String(err)));
+          },
+        );
       });
     }
 
-    const requestPromise = invoke<AssistantHttpResponse>('assistant_http_request', {
+    const requestPromise = invokeFn<AssistantHttpResponse>('assistant_http_request', {
       request: {
         url,
         method,
@@ -525,12 +589,14 @@ function buildCohesiveSdkTools(params: {
   ctx: AssistantContext;
   hooks?: AssistantToolHooks;
   lang: WikiLanguage;
+  accountScope?: string;
+  abortSignal?: AbortSignal;
   toolRuns: AssistantToolRunRecord[];
   stepTraces: AssistantStepTrace[];
   onToolActivity?: (activity: AssistantToolActivity) => void;
   onCardsUpdate?: (cards: AssistantResultCard[]) => void;
 }) {
-  const { ctx, hooks, lang, toolRuns, stepTraces, onToolActivity, onCardsUpdate } = params;
+  const { ctx, hooks, lang, accountScope, abortSignal, toolRuns, stepTraces, onToolActivity, onCardsUpdate } = params;
   const en = lang === 'en';
   const liveCtx: AssistantContext = { ...ctx };
   const wrappedHooks: AssistantToolHooks | undefined = hooks
@@ -563,11 +629,16 @@ function buildCohesiveSdkTools(params: {
     } catch {
       argsPreview = '';
     }
+    const structuredArgs =
+      args && typeof args === 'object' && !Array.isArray(args)
+        ? { ...(args as Record<string, unknown>) }
+        : undefined;
     stepTraces.push({
       stepIndex: stepTraces.length + 1,
       toolName: name,
       summary,
       argsPreview,
+      ...(structuredArgs ? { args: structuredArgs } : {}),
       originalBytes: compacted.originalBytes,
       compactedBytes: compacted.compactedBytes,
       truncatedForModel: compacted.truncated,
@@ -618,6 +689,7 @@ function buildCohesiveSdkTools(params: {
       siteFocus: args.siteFocus ?? 'builds',
       maxResults: args.maxResults ?? 6,
       lang: args.lang ?? (en ? 'en' : 'zh'),
+      abortSignal,
     });
     const fullResult: AssistantToolRunRecord['result'] = ws.ok || ws.results.length > 0 || ws.proxyHint
       ? { ok: true, tool: 'web_search', data: ws }
@@ -739,7 +811,10 @@ function buildCohesiveSdkTools(params: {
     for (const reqItem of args.items) {
       let item = reqItem.itemId ? byId.get(reqItem.itemId) : undefined;
       if (!item && reqItem.slug) {
-        item = slugToCatalog.get(reqItem.slug.trim().toLowerCase());
+        const reqSlug = reqItem.slug.trim().toLowerCase();
+        if (/^[a-z0-9_]+$/.test(reqSlug)) {
+          item = slugToCatalog.get(reqSlug);
+        }
       }
       if (!item && reqItem.name) {
         const lower = reqItem.name.trim().toLowerCase();
@@ -755,7 +830,8 @@ function buildCohesiveSdkTools(params: {
       if (seenIds.has(item.id)) continue;
       seenIds.add(item.id);
 
-      const slug = reqItem.slug?.trim() || tradableSlugs[item.id] || '';
+      const authoritativeSlug = (tradableSlugs[item.id] ?? '').trim();
+      const slug = /^[a-z0-9_]+$/.test(authoritativeSlug) ? authoritativeSlug : '';
       if (!slug) {
         skippedUntradable.push(item.zh || item.name);
         continue;
@@ -794,6 +870,7 @@ function buildCohesiveSdkTools(params: {
     const plans = await fetchMissingPurchaseQuotes({
       items: resolvedTargets,
       defaultRankMode: 'r0',
+      abortSignal,
     });
     const playerPlatinum = liveCtx.inventory?.playerProfile?.platinum ?? null;
     const title = args.title?.trim() || (en ? 'Missing Loadout Purchase Queue' : '配卡缺卡实时采购清单');
@@ -825,6 +902,96 @@ function buildCohesiveSdkTools(params: {
     };
 
     return recordTraceAndEmit('prepare_missing_purchases', args, summary, startedAt, fullResult, modelSummary);
+  };
+
+  const runManageLoadoutsTool = async (
+    args: z.infer<typeof COHESIVE_TOOL_SCHEMAS.manage_loadouts>,
+  ) => {
+    const summary = formatToolCallSummary('manage_loadouts', args, en);
+    const startedAt = Date.now();
+    onToolActivity?.({ tool: 'manage_loadouts', summary, status: 'running' });
+
+    try {
+      const saved = await listSavedLoadouts(accountScope);
+      const catalogById = new Map(liveCtx.catalog.map(item => [item.id, item]));
+      const query = args.query?.trim() ?? '';
+
+      let filtered = saved;
+      if (query) {
+        filtered = saved.filter(entry => {
+          const eq = catalogById.get(entry.equipmentId);
+          return searchText(
+            query,
+            entry.title,
+            entry.draft.equipmentName ?? '',
+            eq?.name ?? '',
+            eq?.zh ?? '',
+            entry.sourceLabel ?? '',
+            entry.equipmentId,
+          );
+        });
+      }
+
+      const selected =
+        args.action === 'compare'
+          ? (() => {
+              if (args.loadoutIds && args.loadoutIds.length > 0) {
+                const byId = new Map(saved.map(e => [e.id, e]));
+                const picked = args.loadoutIds
+                  .map(id => byId.get(id))
+                  .filter((e): e is NonNullable<typeof e> => Boolean(e));
+                return picked.slice(0, 3);
+              }
+              return filtered.slice(0, 3);
+            })()
+          : filtered.slice(0, 15);
+
+      const formatted = selected.map(entry => {
+        const eq = catalogById.get(entry.equipmentId);
+        const equipmentName =
+          (en ? eq?.name : eq?.zh || eq?.name) || entry.draft.equipmentName || entry.equipmentId;
+        const equippedSlots = entry.draft.slots.filter(s => s.itemId || s.unresolvedName);
+        const modNames =
+          args.action === 'compare'
+            ? equippedSlots.map(s => {
+                const mod = s.itemId ? catalogById.get(s.itemId) : undefined;
+                const label = (en ? mod?.name : mod?.zh || mod?.name) || s.unresolvedName || s.itemId || 'Mod';
+                return `${label} (R${s.targetRank})`;
+              })
+            : undefined;
+        return {
+          id: entry.id,
+          title: entry.title,
+          equipmentId: entry.equipmentId,
+          equipmentName,
+          modCount: equippedSlots.length,
+          ...(entry.sourceLabel ? { sourceLabel: entry.sourceLabel } : {}),
+          shareCode: encodeLoadoutShareCode(entry.draft),
+          updatedAtMs: entry.updatedAtMs,
+          ...(modNames ? { mods: modNames } : {}),
+        };
+      });
+
+      const fullResult: AssistantToolRunRecord['result'] = {
+        ok: true,
+        tool: 'manage_loadouts',
+        data: {
+          action: args.action,
+          totalSaved: saved.length,
+          loadouts: formatted,
+        },
+      };
+      toolRuns.push({ tool: 'manage_loadouts', args, result: fullResult });
+      return recordTraceAndEmit('manage_loadouts', args, summary, startedAt, fullResult);
+    } catch (err) {
+      const errRes: AssistantToolRunRecord['result'] = {
+        ok: false,
+        tool: 'manage_loadouts',
+        error: err instanceof Error ? err.message : String(err),
+      };
+      toolRuns.push({ tool: 'manage_loadouts', args, result: errRes });
+      return recordTraceAndEmit('manage_loadouts', args, summary, startedAt, errRes);
+    }
   };
 
   return {
@@ -906,12 +1073,57 @@ function buildCohesiveSdkTools(params: {
       inputSchema: COHESIVE_TOOL_SCHEMAS.prepare_missing_purchases,
       execute: async args => runPrepareMissingPurchasesTool(args),
     }),
+    manage_loadouts: tool({
+      description:
+        'Read or compare the player’s saved Mod loadouts for the current account (action="list" with optional query filter, or action="compare" to compare up to 3 builds side by side with equipment, mod count, mod list, sourceLabel, and shareCode).',
+      inputSchema: COHESIVE_TOOL_SCHEMAS.manage_loadouts,
+      execute: async args => runManageLoadoutsTool(args),
+    }),
   };
+}
+
+const MAX_ASSISTANT_STEPS = 12;
+const TRANSIENT_RETRY_DELAY_MS = 700;
+
+function isTransientStreamError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof Error && err.name === 'AbortError') return false;
+  const rec = typeof err === 'object' ? (err as Record<string, unknown>) : null;
+  const status =
+    typeof rec?.statusCode === 'number'
+      ? rec.statusCode
+      : typeof rec?.status === 'number'
+        ? rec.status
+        : null;
+  if (status !== null && (status === 429 || status === 502 || status === 503 || status === 504)) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  if (/\babort(?:ed)?\b/i.test(msg)) return false;
+  return /\b(?:429|502|503|504)\b|rate.?limit|too many requests|bad gateway|service unavailable|gateway timeout|timed?\s*out|timeout|etimedout|econnreset/i.test(
+    msg,
+  );
+}
+
+function waitWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.reject(createAbortError());
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError());
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export type RunAssistantTurnParams = {
   config: AssistantConfig;
   profileId?: string;
+  accountScope?: string;
   hasSavedKey: boolean;
   inlineApiKey?: string;
   lang: WikiLanguage;
@@ -934,6 +1146,7 @@ export async function runAssistantTurnStream(
   const {
     config,
     profileId,
+    accountScope,
     hasSavedKey,
     inlineApiKey = '',
     lang,
@@ -974,6 +1187,8 @@ export async function runAssistantTurnStream(
     ctx,
     hooks,
     lang,
+    accountScope,
+    abortSignal,
     toolRuns,
     stepTraces,
     onToolActivity,
@@ -1006,15 +1221,6 @@ export async function runAssistantTurnStream(
     return { role: m.role, content: m.content };
   });
 
-  const streamResult = streamText({
-    model,
-    system,
-    messages: formattedMessages,
-    tools,
-    stopWhen: stepCountIs(10),
-    abortSignal,
-  });
-
   let fullText = '';
   let fullReasoning = '';
   let firstTokenMs: number | undefined;
@@ -1022,35 +1228,69 @@ export async function runAssistantTurnStream(
   let inputTokens: number | undefined;
   let outputTokens: number | undefined;
   let reasoningTokens: number | undefined;
-  let streamError: unknown = null;
 
-  for await (const part of streamResult.fullStream) {
-    if (part.type === 'text-delta') {
-      if (firstTokenMs === undefined && part.text.length > 0) {
-        firstTokenMs = Math.max(1, Date.now() - startedAt);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    let emittedTextDelta = false;
+    let streamError: unknown = null;
+    try {
+      const streamResult = streamText({
+        model,
+        system,
+        messages: formattedMessages,
+        tools,
+        stopWhen: stepCountIs(MAX_ASSISTANT_STEPS),
+        abortSignal,
+      });
+
+      for await (const part of streamResult.fullStream) {
+        if (part.type === 'text-delta') {
+          if (part.text.length > 0) {
+            emittedTextDelta = true;
+            if (firstTokenMs === undefined) {
+              firstTokenMs = Math.max(1, Date.now() - startedAt);
+            }
+          }
+          fullText += part.text;
+          onTextDelta?.(part.text, fullText);
+        } else if (part.type === 'reasoning-delta') {
+          if (firstTokenMs === undefined && part.text.length > 0) {
+            firstTokenMs = Math.max(1, Date.now() - startedAt);
+          }
+          fullReasoning += part.text;
+          onReasoningDelta?.(part.text, fullReasoning);
+        } else if (part.type === 'finish') {
+          finishReason = String(part.finishReason ?? 'stop');
+          inputTokens = part.totalUsage?.inputTokens;
+          outputTokens = part.totalUsage?.outputTokens;
+          reasoningTokens = part.totalUsage?.outputTokenDetails?.reasoningTokens;
+        } else if (part.type === 'error') {
+          streamError = part.error;
+        } else if (part.type === 'abort') {
+          finishReason = 'abort';
+        }
       }
-      fullText += part.text;
-      onTextDelta?.(part.text, fullText);
-    } else if (part.type === 'reasoning-delta') {
-      if (firstTokenMs === undefined && part.text.length > 0) {
-        firstTokenMs = Math.max(1, Date.now() - startedAt);
+
+      if (streamError) {
+        throw streamError instanceof Error ? streamError : new Error(String(streamError));
       }
-      fullReasoning += part.text;
-      onReasoningDelta?.(part.text, fullReasoning);
-    } else if (part.type === 'finish') {
-      finishReason = String(part.finishReason ?? 'stop');
-      inputTokens = part.totalUsage?.inputTokens;
-      outputTokens = part.totalUsage?.outputTokens;
-      reasoningTokens = part.totalUsage?.outputTokenDetails?.reasoningTokens;
-    } else if (part.type === 'error') {
-      streamError = part.error;
-    } else if (part.type === 'abort') {
-      finishReason = 'abort';
+      break;
+    } catch (err) {
+      const canRetry =
+        attempt === 0 &&
+        !emittedTextDelta &&
+        toolRuns.length === 0 &&
+        stepTraces.length === 0 &&
+        fullReasoning.length === 0 &&
+        !abortSignal?.aborted &&
+        isTransientStreamError(err);
+      if (canRetry) {
+        fullText = '';
+        fullReasoning = '';
+        await waitWithAbort(TRANSIENT_RETRY_DELAY_MS, abortSignal);
+        continue;
+      }
+      throw redactErrorForThrow(err, [inlineApiKey]);
     }
-  }
-
-  if (streamError) {
-    throw streamError instanceof Error ? streamError : new Error(String(streamError));
   }
 
   if (abortSignal?.aborted && !fullText.trim()) {
@@ -1061,6 +1301,11 @@ export async function runAssistantTurnStream(
   const memory = extractTurnWorkingMemory(toolRuns);
   const followUps = buildFollowUpChips(toolRuns, cards, lang === 'en');
   const totalDurationMs = Math.max(1, Date.now() - startedAt);
+  const hitStepLimit =
+    !abortSignal?.aborted &&
+    (finishReason === 'tool-calls' ||
+      (stepTraces.length >= MAX_ASSISTANT_STEPS &&
+        (fullText.trim().length === 0 || finishReason === 'length')));
 
   return {
     text: fullText.trim(),
@@ -1081,6 +1326,7 @@ export async function runAssistantTurnStream(
       steps: stepTraces,
     },
     finishReason,
+    hitStepLimit,
   };
 }
 
@@ -1164,12 +1410,7 @@ export async function fetchProviderModels(params: {
         throw err;
       }
       const rawMsg = err instanceof Error ? err.message : String(err);
-      const trimmedInline = (inlineApiKey ?? '').trim();
-      const msg = trimmedInline
-        ? rawMsg
-            .replaceAll(trimmedInline, '[REDACTED]')
-            .replaceAll(encodeURIComponent(trimmedInline), '[REDACTED]')
-        : rawMsg;
+      const msg = redactSecrets(rawMsg, [inlineApiKey]);
       lastError = new Error(
         en
           ? `Could not reach model list endpoint: ${msg}`
@@ -1181,7 +1422,7 @@ export async function fetchProviderModels(params: {
 
     const bodyText = await response.text();
     if (!response.ok) {
-      const detail = extractRemoteErrorMessage(bodyText);
+      const detail = redactSecrets(extractRemoteErrorMessage(bodyText), [inlineApiKey]);
       if (response.status === 401 || response.status === 403) {
         throw new Error(
           en
@@ -1275,12 +1516,17 @@ export async function testAssistantConnection(params: {
 
   // Stage A: Basic connectivity & authentication check
   const startedAt = Date.now();
-  const result = await generateText({
-    model,
-    prompt: 'Reply with OK.',
-    maxOutputTokens: 16,
-    abortSignal,
-  });
+  let result: Awaited<ReturnType<typeof generateText>>;
+  try {
+    result = await generateText({
+      model,
+      prompt: 'Reply with OK.',
+      maxOutputTokens: 16,
+      abortSignal,
+    });
+  } catch (err) {
+    throw redactErrorForThrow(err, [inlineApiKey]);
+  }
   const latencyMs = Math.max(1, Date.now() - startedAt);
 
   // Stage B: Lightweight Tool Calling capability probe
@@ -1321,7 +1567,7 @@ export async function testAssistantConnection(params: {
         toolCalling = 'unknown';
       } else {
         toolCalling = 'unsupported';
-        const raw = err instanceof Error ? err.message : String(err);
+        const raw = redactSecrets(err instanceof Error ? err.message : String(err), [inlineApiKey]);
         toolCallingWarningZh = `连接成功，但工具调用探测失败（${raw.slice(0, 80)}），建议更换支持 Function Calling 的模型`;
         toolCallingWarningEn = `Connected, but tool calling probe failed (${raw.slice(0, 80)}); switch to a tool-capable model`;
       }

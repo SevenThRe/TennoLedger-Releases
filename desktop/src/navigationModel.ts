@@ -28,11 +28,11 @@ export const navigationGroups = [
  {zh:'收藏',en:'Collection',pages:['foundry','mastery']},
  {zh:'库存',en:'Inventory',pages:['inventory','relic','resources']},
  {zh:'交易',en:'Trading',pages:['rivens','market','analytics']},
- {zh:'概览',en:'Overview',pages:['arbitrations','bounties','overview','planner','help']},
+ {zh:'概览',en:'Overview',pages:['routine','arbitrations','bounties','overview','planner','help']},
 ] as const;
 export const navigationIcons:Readonly<Record<string,{file:string;size?:string}>>={
  foundry:{file:'build.png',size:'120%'},mastery:{file:'mastery.png'},inventory:{file:'vaulted.png',size:'160%'},relic:{file:'fissure.webp',size:'120%'},resources:{file:'resources.svg',size:'86%'},rivens:{file:'rivenIcon2.png',size:'123%'},market:{file:'wfMarketIconBW.png',size:'142%'},analytics:{file:'analytics.png'},overview:{file:'line-chart.png',size:'98%'},planner:{file:'planner.svg',size:'90%'},help:{file:'/tenno-ledger.svg',size:'100%'},settings:{file:'settings.png'},
 };
 export const navigationLabels:Readonly<Record<string,{zh:string;en:string}>>={
- foundry:{zh:'铸造厂',en:'Foundry'},mastery:{zh:'精通助手',en:'Mastery helper'},inventory:{zh:'库存',en:'Inventory'},relic:{zh:'遗物规划',en:'Relic planner'},resources:{zh:'资源',en:'Resources'},rivens:{zh:'紫卡',en:'Rivens'},market:{zh:'Warframe Market',en:'Warframe Market'},analytics:{zh:'交易分析',en:'Trading Analytics'},arbitrations:{zh:'仲裁',en:'Arbitrations'},bounties:{zh:'赏金',en:'Bounties'},overview:{zh:'统计',en:'Stats'},planner:{zh:'规划',en:'Planner'},help:{zh:'帮助/关于',en:'Help/About'},settings:{zh:'设置',en:'Settings'},
+ foundry:{zh:'铸造厂',en:'Foundry'},mastery:{zh:'精通助手',en:'Mastery helper'},inventory:{zh:'库存',en:'Inventory'},relic:{zh:'遗物规划',en:'Relic planner'},resources:{zh:'资源',en:'Resources'},rivens:{zh:'紫卡',en:'Rivens'},market:{zh:'Warframe Market',en:'Warframe Market'},analytics:{zh:'交易分析',en:'Trading Analytics'},routine:{zh:'日常周常',en:'Daily & Weekly'},arbitrations:{zh:'仲裁',en:'Arbitrations'},bounties:{zh:'赏金',en:'Bounties'},overview:{zh:'统计',en:'Stats'},planner:{zh:'规划',en:'Planner'},help:{zh:'帮助/关于',en:'Help/About'},settings:{zh:'设置',en:'Settings'},
 };

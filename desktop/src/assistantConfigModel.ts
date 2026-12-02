@@ -1,5 +1,6 @@
 import type {
   MarketOrderActionPlan,
+  MarketOrderExecutionReceipt,
 } from './assistantMarketModel.ts';
 import type {
   AssistantAppPage,
@@ -24,6 +25,27 @@ export const ASSISTANT_SAVED_KEY_PREFIX = '__TENNO_SAVED_KEY:';
 export const ASSISTANT_SAVED_KEY_SUFFIX = '__';
 export const ASSISTANT_CONFIG_STORAGE_KEY = 'tennoledger.assistant.config.v1';
 export const ASSISTANT_PROFILES_STORAGE_KEY = 'tennoledger.assistant.profiles.v2';
+export const ASSISTANT_CONFIG_UPDATED_EVENT = 'myframe-assistant-config-updated';
+
+export const ASSISTANT_PROVIDER_ENV_VARS: Readonly<Record<string, readonly string[]>> = {
+  deepseek: ['DEEPSEEK_API_KEY'],
+  openai: ['OPENAI_API_KEY'],
+  anthropic: ['ANTHROPIC_API_KEY'],
+  google: ['GEMINI_API_KEY', 'GOOGLE_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'],
+  qwen: ['DASHSCOPE_API_KEY', 'QWEN_API_KEY'],
+  kimi: ['MOONSHOT_API_KEY', 'KIMI_API_KEY'],
+  glm: ['ZHIPUAI_API_KEY', 'GLM_API_KEY', 'BIGMODEL_API_KEY'],
+  siliconflow: ['SILICONFLOW_API_KEY'],
+  openrouter: ['OPENROUTER_API_KEY'],
+  groq: ['GROQ_API_KEY'],
+  xai: ['XAI_API_KEY'],
+  volcengine: ['ARK_API_KEY', 'VOLCENGINE_API_KEY'],
+  minimax: ['MINIMAX_API_KEY'],
+};
+
+export function getProviderEnvVarHints(presetId: string): readonly string[] {
+  return ASSISTANT_PROVIDER_ENV_VARS[presetId] ?? [];
+}
 
 export function buildProfileKeySentinel(profileId: string): string {
   const safe = profileId.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 48);
@@ -132,10 +154,36 @@ export type AssistantExtendedToolResponse =
         playerPlatinum: number | null;
       };
     }
-  | { ok: false; tool: 'prepare_missing_purchases'; error: string };
+  | { ok: false; tool: 'prepare_missing_purchases'; error: string }
+  | {
+      ok: true;
+      tool: 'manage_loadouts';
+      data: {
+        action: 'list' | 'compare';
+        totalSaved: number;
+        loadouts: {
+          id: string;
+          title: string;
+          equipmentId: string;
+          equipmentName: string;
+          modCount: number;
+          sourceLabel?: string;
+          shareCode: string;
+          updatedAtMs: number;
+          mods?: string[];
+        }[];
+      };
+    }
+  | { ok: false; tool: 'manage_loadouts'; error: string };
 
 export type AssistantToolRunRecord = {
-  tool: AssistantToolName | 'web_search' | 'propose_build_loadout' | 'prepare_missing_purchases' | string;
+  tool:
+    | AssistantToolName
+    | 'web_search'
+    | 'propose_build_loadout'
+    | 'prepare_missing_purchases'
+    | 'manage_loadouts'
+    | string;
   args?: unknown;
   result: AssistantToolResponse | AssistantExtendedToolResponse;
 };
@@ -300,6 +348,9 @@ export type AssistantMarketPlanCard = {
   needsLogin?: boolean;
   error?: string;
   plan?: MarketOrderActionPlan;
+  executionReceipt?: MarketOrderExecutionReceipt;
+  executionReceipts?: Record<string, MarketOrderExecutionReceipt>;
+  executionPhase?: 'completed' | 'cancelled';
 };
 
 export type AssistantAyaExchangeCard = {
@@ -340,6 +391,8 @@ export type AssistantBuildLoadoutCard = {
   id: string;
   loadout: ResolvedBuildLoadout;
   warnings?: string[];
+  adopted?: boolean;
+  adoptedDraftId?: string;
 };
 
 export type AssistantMissingPurchaseCard = {
@@ -783,6 +836,23 @@ export function getActiveAssistantProfile(store: AssistantConfigStoreV2): Assist
   );
 }
 
+const VISION_CAPABLE_MODEL_RE =
+  /(?:gpt-4o|gpt-4\.1|gpt-4\.5|gpt-5|claude-3|claude-sonnet-4|claude-opus-4|claude-haiku-4|claude-4|gemini-|qvq|kimi-latest|kimi-vl|vision|(?<![a-z0-9])vl(?![a-z0-9])|-vl(?![a-z])|vl-|(?<![a-z0-9])o[34](?:$|[^a-z0-9])|glm-4v|glm-4\.5v|llava|pixtral|minicpm-v|internvl)/i;
+
+const KNOWN_TEXT_ONLY_MODEL_RE =
+  /(?:deepseek-chat|deepseek-reasoner|deepseek-r1|deepseek-v\d|deepseek-coder|qwen-turbo|qwen-plus|qwen-max|qwen-long|qwen2\.5|qwen3|llama[-_.]?[23]|codellama|mistral|mixtral|ministral|yi-|moonshot-v1|glm-4-(?:plus|air|flash|long)|minimax-text|minimax-m1|gemma)/i;
+
+/**
+ * Pure heuristic pre-check detecting known text-only LLM IDs before sending image attachments.
+ * Returns false for known vision-capable models and unknown custom IDs to avoid false alarms.
+ */
+export function isLikelyTextOnlyModel(modelId: string): boolean {
+  const normalized = modelId.trim().toLowerCase();
+  if (!normalized) return false;
+  if (VISION_CAPABLE_MODEL_RE.test(normalized)) return false;
+  return KNOWN_TEXT_ONLY_MODEL_RE.test(normalized);
+}
+
 export function switchActiveAssistantProfile(
   store: AssistantConfigStoreV2,
   presetId: AssistantPresetId,
@@ -1196,6 +1266,9 @@ export function extractAssistantCardsFromToolResults(
   const seenRelicKeys = new Set<string>();
   const seenMarketBookKeys = new Set<string>();
   const seenMarketPlanIds = new Set<string>();
+  const seenWebSearchIds = new Set<string>();
+  const seenBuildLoadoutIds = new Set<string>();
+  const seenMissingPurchaseIds = new Set<string>();
 
   const pushInspectCard = (item: {
     id: string;
@@ -1674,35 +1747,47 @@ export function extractAssistantCardsFromToolResults(
     } else if (run.result.tool === 'web_search') {
       const ws = run.result.data;
       if (ws.results.length > 0 || ws.proxyHint) {
-        cards.push({
-          kind: 'web_search',
-          id: `web-search:${ws.query.toLowerCase().slice(0, 40)}:${ws.results.length}`,
-          query: ws.query,
-          usedLayer: ws.usedLayer,
-          results: ws.results.slice(0, 8),
-          ...(ws.proxyHint ? { proxyHint: ws.proxyHint } : {}),
-          ...(ws.noticeZh ? { noticeZh: ws.noticeZh } : {}),
-          ...(ws.noticeEn ? { noticeEn: ws.noticeEn } : {}),
-        });
+        const key = `web-search:${ws.query.toLowerCase().slice(0, 40)}:${ws.results.length}`;
+        if (!seenWebSearchIds.has(key)) {
+          seenWebSearchIds.add(key);
+          cards.push({
+            kind: 'web_search',
+            id: key,
+            query: ws.query,
+            usedLayer: ws.usedLayer,
+            results: ws.results.slice(0, 8),
+            ...(ws.proxyHint ? { proxyHint: ws.proxyHint } : {}),
+            ...(ws.noticeZh ? { noticeZh: ws.noticeZh } : {}),
+            ...(ws.noticeEn ? { noticeEn: ws.noticeEn } : {}),
+          });
+        }
       }
     } else if (run.result.tool === 'propose_build_loadout') {
       const data = run.result.data;
-      cards.push({
-        kind: 'build_loadout',
-        id: `loadout:${data.loadout.equipment.id}:${data.loadout.draft.title.slice(0, 32)}`,
-        loadout: data.loadout,
-        ...(data.warnings.length > 0 ? { warnings: data.warnings } : {}),
-      });
+      const key = `loadout:${data.loadout.equipment.id}:${data.loadout.draft.title.slice(0, 32)}`;
+      if (!seenBuildLoadoutIds.has(key)) {
+        seenBuildLoadoutIds.add(key);
+        cards.push({
+          kind: 'build_loadout',
+          id: key,
+          loadout: data.loadout,
+          ...(data.warnings.length > 0 ? { warnings: data.warnings } : {}),
+        });
+      }
     } else if (run.result.tool === 'prepare_missing_purchases') {
       const data = run.result.data;
       if (data.items.length > 0) {
-        cards.push({
-          kind: 'missing_purchase',
-          id: `missing-purchase:${data.title.slice(0, 32)}:${data.items.length}`,
-          title: data.title,
-          items: data.items,
-          playerPlatinum: data.playerPlatinum,
-        });
+        const key = `missing-purchase:${data.title.slice(0, 32)}:${data.items.length}`;
+        if (!seenMissingPurchaseIds.has(key)) {
+          seenMissingPurchaseIds.add(key);
+          cards.push({
+            kind: 'missing_purchase',
+            id: key,
+            title: data.title,
+            items: data.items,
+            playerPlatinum: data.playerPlatinum,
+          });
+        }
       }
     }
   }

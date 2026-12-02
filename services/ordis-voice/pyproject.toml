@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ordis-voice"
+version = "0.1.0"
+description = "Open-source, copyright-compliant Cephalon-style dual-state TTS and streaming DSP pipeline."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "httpx>=0.27.0",
+    "numpy>=1.26.0",
+    "proc-tap>=1.1.0 ; sys_platform == 'win32'",
+    "scipy>=1.12.0",
+    "soundfile>=0.12.1",
+    "uvicorn>=0.32.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
+]
+
+[project.scripts]
+ordis-voice = "ordis_voice.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ordis_voice"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

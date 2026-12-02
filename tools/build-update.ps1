@@ -7,24 +7,88 @@ param(
  [string]$KeyDirectory=(Join-Path $env:USERPROFILE '.tauri/TennoLedger'),
  [switch]$SkipPrepare
 )
+function Resolve-CachedResourceArchive {
+ param(
+  [Parameter(Mandatory=$true)][string]$RootDir,
+  [Parameter(Mandatory=$true)]$ResourcesInfo,
+  [string]$ExplicitArchive
+ )
+ if($ExplicitArchive){
+  $resolved=(Resolve-Path -LiteralPath $ExplicitArchive).Path
+  if((Get-FileHash -LiteralPath $resolved -Algorithm SHA256).Hash.ToLowerInvariant() -ne $ResourcesInfo.sha256){
+   throw 'Build resource archive mismatch'
+  }
+  return $resolved
+ }
+ $expected=[string]$ResourcesInfo.sha256
+ $expectedBytes=$null
+ if($ResourcesInfo.PSObject.Properties['bytes'] -and $null -ne $ResourcesInfo.bytes){
+  $expectedBytes=[long]$ResourcesInfo.bytes
+ }
+ $deps=Join-Path $RootDir 'builds/dependencies'
+ $candidates=[Collections.Generic.List[string]]::new()
+ $candidates.Add((Join-Path $deps "resources-$expected.zip"))
+ if($ResourcesInfo.version){
+  $verName="TennoLedger_$($ResourcesInfo.version)_build-resources.zip"
+  $candidates.Add((Join-Path $deps $verName))
+  $candidates.Add((Join-Path $RootDir "builds/updates/$($ResourcesInfo.version)/$verName"))
+ }
+ if(Test-Path -LiteralPath $deps -PathType Container){
+  foreach($zipItem in (Get-ChildItem -LiteralPath $deps -Filter '*.zip' -File | Sort-Object Name)){
+   $candidates.Add($zipItem.FullName)
+  }
+ }
+ $seen=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+ foreach($candidate in $candidates){
+  if(-not $seen.Add($candidate)){ continue }
+  if(-not (Test-Path -LiteralPath $candidate -PathType Leaf)){ continue }
+  $item=Get-Item -LiteralPath $candidate -Force
+  if($item.Attributes -band [IO.FileAttributes]::ReparsePoint){ continue }
+  if($null -ne $expectedBytes -and $item.Length -ne $expectedBytes){ continue }
+  if((Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant() -eq $expected){
+   return $candidate
+  }
+ }
+ throw "Build resource archive matching SHA-256 $expected not found in $deps"
+}
+
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $psExe=if(Get-Command pwsh -ErrorAction SilentlyContinue){'pwsh'}else{'powershell'}
 if(-not $Python){$venvPy=Join-Path $root '.venv/Scripts/python.exe';$Python=if(Test-Path -LiteralPath $venvPy){$venvPy}else{'python'}}
 elseif($Python -match '[/\\]'){$Python=[IO.Path]::GetFullPath($Python)}
-if(-not $env:VSCMD_VER){
- $rerun=@('-NoProfile','-ExecutionPolicy','Bypass','-File',$PSCommandPath)
- foreach($entry in $PSBoundParameters.GetEnumerator()){if($entry.Value -is [switch]){if($entry.Value){$rerun+=('-'+$entry.Key)}}else{$value=[string]$entry.Value;if($entry.Key -in @('ResourceArchive','NotesFile','OutputDirectory','KeyDirectory') -or ($entry.Key -eq 'Python' -and $value -match '[/\\]')){$value=[IO.Path]::GetFullPath($value)};$rerun+=@('-'+$entry.Key,$value)}}
- & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'with-msvc.ps1') $psExe @rerun
- exit $LASTEXITCODE
+. (Join-Path $PSScriptRoot 'import-msvc.ps1')
+
+# Ensure Node >= 20 is active on PATH (auto-select latest nvm install if system default is legacy Node).
+$nodeMajor=0
+if(Get-Command node -ErrorAction SilentlyContinue){
+ $nodeVer=(& node -v 2>$null)
+ if($nodeVer -match '^v(\d+)\.'){$nodeMajor=[int]$matches[1]}
 }
+if($nodeMajor -lt 20){
+ $nvmRoots=@($env:NVM_HOME,(Join-Path $env:LOCALAPPDATA 'Author Software/nvm/installs'),(Join-Path $env:APPDATA 'nvm'))|Where-Object {$_ -and (Test-Path -LiteralPath $_)}
+ $bestNode=$null;$bestVer=[Version]'0.0.0'
+ foreach($nvmRoot in $nvmRoots){
+  foreach($dir in Get-ChildItem -LiteralPath $nvmRoot -Directory -ErrorAction SilentlyContinue){
+   if($dir.Name -match '^v?(\d+\.\d+\.\d+)$' -and (Test-Path -LiteralPath (Join-Path $dir.FullName 'node.exe'))){
+    $parsed=[Version]$matches[1]
+    if($parsed.Major -ge 20 -and $parsed -gt $bestVer){$bestVer=$parsed;$bestNode=$dir.FullName}
+   }
+  }
+ }
+ if($bestNode){
+  $env:PATH="$bestNode;$env:PATH"
+  Write-Output "Selected Node v$bestVer from $bestNode"
+ }
+}
+
 $output=if($OutputDirectory){[IO.Path]::GetFullPath($OutputDirectory)}else{Join-Path $root "builds/updates/$Version"}
 if(Test-Path -LiteralPath $output){throw "Preserve existing signed build: $output. Use -OutputDirectory for a fresh candidate."}
 & node (Join-Path $PSScriptRoot 'set-version.mjs') $Version
 if($LASTEXITCODE -ne 0){throw 'Version synchronization failed'}
 if(-not $SkipPrepare){
  $prepare=@('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'prepare-build.ps1'),'-Python',$Python)
- if($ResourceArchive){$prepare+=@('-ResourceArchive',$ResourceArchive)}
+ if($ResourceArchive){$prepare+=@('-ResourceArchive',(Resolve-Path -LiteralPath $ResourceArchive).Path)}
  & $psExe @prepare
  if($LASTEXITCODE -ne 0){throw 'Build preparation failed'}
 }
@@ -33,7 +97,7 @@ if(-not(Test-Path -LiteralPath (Join-Path $root 'desktop/node_modules'))){
 }
 $key=Join-Path $KeyDirectory 'updater.key'
 $pubkey=(Get-Content -LiteralPath "$key.pub" -Raw).Trim()
-$config=Get-Content -LiteralPath (Join-Path $root 'desktop/src-tauri/tauri.conf.json') -Raw|ConvertFrom-Json
+$config=Get-Content -LiteralPath (Join-Path $root 'desktop/src-tauri/tauri.conf.json') -Raw -Encoding UTF8|ConvertFrom-Json
 if($config.plugins.updater.pubkey -ne $pubkey){throw 'Signing key does not match embedded public key; do not rotate it during release'}
 if(-not $config.plugins.updater.endpoints.Count){throw 'Update endpoint is missing'}
 $secure=Import-Clixml -LiteralPath (Join-Path $KeyDirectory 'password.dpapi.xml')
@@ -75,8 +139,7 @@ p.write_bytes(b.replace(old, new))
  $assets=@($installer.Name,($installer.Name+'.sig'),'latest.json')
  $resources=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-resources.json') -Raw|ConvertFrom-Json
  if($resources.version -eq $Version){
-  $resource=if($ResourceArchive){(Resolve-Path -LiteralPath $ResourceArchive).Path}else{Join-Path $root "builds/dependencies/resources-$($resources.sha256).zip"}
-  if((Get-FileHash -LiteralPath $resource -Algorithm SHA256).Hash.ToLowerInvariant() -ne $resources.sha256){throw 'Build resource archive mismatch'}
+  $resource=Resolve-CachedResourceArchive -RootDir $root -ResourcesInfo $resources -ExplicitArchive $ResourceArchive
   $resourceName="TennoLedger_${Version}_build-resources.zip";Copy-Item -LiteralPath $resource -Destination (Join-Path $output $resourceName);$assets+=$resourceName
  }
  & $Python (Join-Path $PSScriptRoot 'build_incremental.py') --exe (Join-Path $output 'acceptance/myframe-desktop.exe') --output $output --version $Version

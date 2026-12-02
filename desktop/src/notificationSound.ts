@@ -3,6 +3,7 @@ import type {DeliverySettings,WorldNotice} from './worldModel.ts';
 const SUPPRESSED_SYSTEM_STATES=new Set([
  'foreground-suppressed',
  'in-app-only',
+ 'ordis-takeover',
  'busy',
  'quiet-time',
  'd3d-fullscreen',

@@ -34,6 +34,7 @@ export const COHESIVE_TOOL_NAMES = [
   'web_search',
   'propose_build_loadout',
   'prepare_missing_purchases',
+  'manage_loadouts',
 ] as const;
 
 export type CohesiveToolName = (typeof COHESIVE_TOOL_NAMES)[number];
@@ -116,7 +117,7 @@ export const planFarmingAndMasterySchema = z.object({
   mode: z
     .string()
     .optional()
-    .describe('Sub-mode: for mastery_rank ("all"|"ready"|"relics"|"cheapest"), for open_world_mining ("favorites"|"unmastered"|"all"), for mods_endo ("budget"|"dissolve"|"both").'),
+    .describe('Sub-mode: for mastery_rank ("all"|"ready"|"relics"|"cheapest"), for open_world_mining ("favorites"|"unmastered_weapons"|"unmastered_all"), for mods_endo ("upgrade"|"dissolve"|"both").'),
   category: z.string().optional().describe('Optional equipment category filter (e.g. Warframes, Primary).'),
   includeForma: z.boolean().optional().describe('For mastery_rank: include Kuva/Tenet/Coda rank-40 Forma XP.'),
   keepDuplicates: z
@@ -362,6 +363,22 @@ export const prepareMissingPurchasesSchema = z.object({
     .describe('Tradable missing Mods/Arcanes to fetch live lowest Warframe.market in-game sellers for.'),
 });
 
+export const manageLoadoutsSchema = z.object({
+  action: z
+    .enum(['list', 'compare'])
+    .describe('list: read saved build loadouts for the current account; compare: side-by-side comparison of up to 3 saved loadouts.'),
+  query: z
+    .string()
+    .max(120)
+    .optional()
+    .describe('Optional keyword filter matching loadout title, equipment name, or source label.'),
+  loadoutIds: z
+    .array(z.string().min(1))
+    .max(3)
+    .optional()
+    .describe('For action="compare": up to 3 saved loadout IDs to compare side by side.'),
+});
+
 export const COHESIVE_TOOL_SCHEMAS = {
   search_catalog: searchCatalogSchema,
   query_account: queryAccountSchema,
@@ -376,6 +393,7 @@ export const COHESIVE_TOOL_SCHEMAS = {
   web_search: webSearchSchema,
   propose_build_loadout: proposeBuildLoadoutSchema,
   prepare_missing_purchases: prepareMissingPurchasesSchema,
+  manage_loadouts: manageLoadoutsSchema,
 } as const;
 
 /**
@@ -450,11 +468,21 @@ export function mapCohesiveToolToCanonical(
               ? 'mining'
               : 'mods_endo';
       const { goalType: _ignored, ...rest } = rawArgs;
+      let normalizedMode = rest.mode;
+      if (typeof normalizedMode === 'string') {
+        if (domain === 'mining') {
+          if (normalizedMode === 'unmastered') normalizedMode = 'unmastered_weapons';
+          else if (normalizedMode === 'all') normalizedMode = 'unmastered_all';
+        } else if (domain === 'mods_endo') {
+          if (normalizedMode === 'budget') normalizedMode = 'upgrade';
+        }
+      }
       return {
         canonicalTool: 'run_planner',
         canonicalArgs: {
           domain,
           ...rest,
+          ...(normalizedMode !== undefined ? { mode: normalizedMode } : {}),
         },
       };
     }
@@ -667,6 +695,19 @@ export function formatToolCallSummary(
       return en
         ? `Fetching live WFM sellers (${count} items)`
         : `拉取缺卡实时 WM 最低价卖家（${count} 项）`;
+    }
+
+    case 'manage_loadouts': {
+      const act = String(rec.action ?? 'list');
+      if (act === 'compare') {
+        const count = Array.isArray(rec.loadoutIds) ? rec.loadoutIds.length : 0;
+        return count > 0
+          ? en ? `Comparing ${count} saved loadouts` : `对比 ${count} 套已保存配卡`
+          : en ? 'Comparing saved loadouts' : '横向对比已保存配卡';
+      }
+      return firstQuery
+        ? en ? `Searching saved loadouts: ${firstQuery}` : `检索已保存配卡：${firstQuery}`
+        : en ? 'Reading saved loadouts' : '读取已保存配卡列表';
     }
 
     default:

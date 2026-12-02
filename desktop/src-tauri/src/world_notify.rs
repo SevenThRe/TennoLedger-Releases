@@ -74,9 +74,19 @@ pub fn deliver(app: &tauri::AppHandle, notice: &Notice) -> Result<(), String> {
     // Neither channel depends on the other. Include native failures in the event
     // itself so the visible toast and persisted history report the same result.
     let mut outgoing = notice.clone();
-    outgoing.delivery_error = native(app, notice).err();
-    if let Some(diagnostics) = app.try_state::<ClientDiagnostics>() {
-        diagnostics.record(serde_json::json!({"stage":"native-send","id":notice.id,"error":outgoing.delivery_error,"environment":environment()}));
+    let ordis_takeover = crate::ordis_float::is_notification_takeover_active(app);
+    if ordis_takeover {
+        if !is_suppressed_system_state(outgoing.system_state.as_deref()) {
+            outgoing.system_state = Some("ordis-takeover".into());
+        }
+        if let Some(diagnostics) = app.try_state::<ClientDiagnostics>() {
+            diagnostics.record(serde_json::json!({"stage":"ordis-takeover","id":notice.id,"environment":environment()}));
+        }
+    } else {
+        outgoing.delivery_error = native(app, notice).err();
+        if let Some(diagnostics) = app.try_state::<ClientDiagnostics>() {
+            diagnostics.record(serde_json::json!({"stage":"native-send","id":notice.id,"error":outgoing.delivery_error,"environment":environment()}));
+        }
     }
     if app.emit("world-notification", &outgoing).is_err() {
         let prefix = outgoing
@@ -184,11 +194,21 @@ pub fn policy_state(settings:&DeliverySettings)->String{
  if settings.only_background_game&&notification_game_foreground(){return "foreground-suppressed".into();}
  if !settings.windows_enabled&&!settings.webhook_enabled{return "in-app-only".into();}environment()
 }
+fn is_suppressed_system_state(state: Option<&str>) -> bool {
+ matches!(state, Some("foreground-suppressed" | "game-unavailable-suppressed"))
+}
 // An in-app/game-window channel remains independent of external notification policy.
-fn configured_channels(notice:&Notice,settings:&DeliverySettings,foreground:Option<bool>,endpoint:Option<&str>,test:bool,mut system:impl FnMut(&Notice,bool)->Result<(),String>,mut webhook:impl FnMut(&str,&str)->Result<(),String>,mut in_app:impl FnMut(&Notice)->Result<(),String>)->Result<(),String>{
+#[cfg(test)]
+fn configured_channels(notice:&Notice,settings:&DeliverySettings,foreground:Option<bool>,endpoint:Option<&str>,test:bool,system:impl FnMut(&Notice,bool)->Result<(),String>,webhook:impl FnMut(&str,&str)->Result<(),String>,in_app:impl FnMut(&Notice)->Result<(),String>)->Result<(),String>{
+ configured_channels_with_takeover(notice,settings,foreground,endpoint,test,false,system,webhook,in_app)
+}
+fn configured_channels_with_takeover(notice:&Notice,settings:&DeliverySettings,foreground:Option<bool>,endpoint:Option<&str>,test:bool,ordis_takeover:bool,mut system:impl FnMut(&Notice,bool)->Result<(),String>,mut webhook:impl FnMut(&str,&str)->Result<(),String>,mut in_app:impl FnMut(&Notice)->Result<(),String>)->Result<(),String>{
  let mut outgoing=notice.clone();outgoing.body=render_message(settings,notice);let mut failures=vec![];
- if external_allowed(settings,foreground){
-  if settings.windows_enabled{if let Err(error)=system(&outgoing,settings.sound_enabled){failures.push(error);}}
+ let allowed=external_allowed(settings,foreground);
+ if allowed{
+  if ordis_takeover{
+   if !is_suppressed_system_state(outgoing.system_state.as_deref()){outgoing.system_state=Some("ordis-takeover".into());}
+  }else if settings.windows_enabled{if let Err(error)=system(&outgoing,settings.sound_enabled){failures.push(error);}}
   // Test notices are never sent through external Webhooks.
   if settings.webhook_enabled&&!test{if let Some(endpoint)=endpoint.filter(|value|valid_webhook(value)){if webhook(endpoint,&outgoing.body).is_err(){failures.push("Discord 通知投递失败".into());}}else{failures.push("Discord 渠道未配置或密钥不可用".into());}}
  }
@@ -206,7 +226,8 @@ pub fn deliver_configured(app:&tauri::AppHandle,notice:&Notice,settings:&Deliver
  // account's notice with a new account after the HTTP call returns.
  let scope=app.try_state::<crate::AppState>().and_then(|state|state.0.lock().ok().and_then(|db|db.active_scope().ok())).filter(|scope|notice_scope(notice,scope).is_some());
  if matches!(notice.kind.as_str(),"conversation"|"riven-monitor")&&scope.is_none(){return Err("账户已切换，已取消旧账户提醒".into());}
- configured_channels(notice,settings,game_foreground(),endpoint,test,
+ let ordis_takeover=crate::ordis_float::is_notification_takeover_active(app);
+ configured_channels_with_takeover(notice,settings,game_foreground(),endpoint,test,ordis_takeover,
   |outgoing,sound|native_with_sound(app,outgoing,sound,notice_icon(notice)),
   |endpoint,body|reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(8)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|String::new()).and_then(|client|client.post(endpoint).json(&serde_json::json!({"content":body,"allowed_mentions":configured_mentions(settings,notice)})).send().map_err(|_|String::new()).and_then(|response|if response.status().is_success(){Ok(())}else{Err(String::new())})),
   |outgoing|{let mut errors=vec![];if app.emit("world-notification",outgoing).is_err(){errors.push("应用内通知发送失败");}
@@ -229,7 +250,9 @@ pub fn deliver_configured(app:&tauri::AppHandle,notice:&Notice,settings:&Deliver
  let input=Blob{len:bytes.len() as u32,bytes:bytes.as_ptr() as *mut u8};let mut output=Blob{len:0,bytes:std::ptr::null_mut()};
  let success=unsafe{if decrypt{CryptUnprotectData(&input,std::ptr::null_mut(),std::ptr::null(),std::ptr::null_mut(),std::ptr::null_mut(),1,&mut output)}else{CryptProtectData(&input,std::ptr::null(),std::ptr::null(),std::ptr::null_mut(),std::ptr::null_mut(),1,&mut output)}};
  if success==0{return Err("系统密钥保护不可用，未保存 Webhook".into());}
- let result=unsafe{std::slice::from_raw_parts(output.bytes,output.len as usize).to_vec()};unsafe{LocalFree(output.bytes.cast());}Ok(result)
+ let result=if output.bytes.is_null()||output.len==0{Vec::new()}else{unsafe{std::slice::from_raw_parts(output.bytes,output.len as usize).to_vec()}};
+ if !output.bytes.is_null(){unsafe{LocalFree(output.bytes.cast());}}
+ Ok(result)
 }
 #[cfg(not(windows))]fn credential(_: &[u8],_:bool)->Result<Vec<u8>,String>{Err("此平台尚未配置安全密钥存储".into())}
 pub fn protect_webhook(url:&str)->Result<String,String>{if !valid_webhook(url){return Err("Webhook 地址无效".into());}Ok(credential(url.as_bytes(),false)?.iter().map(|b|format!("{b:02x}")).collect())}
@@ -261,5 +284,36 @@ pub fn reveal_webhook(cipher:&str)->Result<String,String>{if cipher.len()>16000|
  #[test]fn original_defaults_apply_only_to_missing_preferences_and_keep_saved_opt_out(){let empty:DeliverySettings=serde_json::from_str("{}").unwrap();assert!(empty.windows_enabled);assert!(empty.only_background_game);assert!(empty.conversation_enabled);let saved:DeliverySettings=serde_json::from_str(r#"{"windowsEnabled":false,"onlyBackgroundGame":false,"conversationEnabled":false}"#).unwrap();assert!(!saved.windows_enabled);assert!(!saved.only_background_game);assert!(!saved.conversation_enabled);let reloaded:DeliverySettings=serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();assert!(!reloaded.only_background_game);assert!(!reloaded.conversation_enabled);}
 
  #[test]fn missing_game_is_not_foreground_and_does_not_suppress_world_reminders(){let settings=DeliverySettings::default();assert!(external_allowed(&settings,None));assert!(external_allowed(&settings,Some(false)));assert!(!external_allowed(&settings,Some(true)));let calls=std::cell::RefCell::new(vec![]);configured_channels(&sample_notice(),&settings,None,None,false,|_,_|{calls.borrow_mut().push("windows");Ok(())},|_,_|panic!("unconfigured webhook"),|_|{calls.borrow_mut().push("in-app");Ok(())}).unwrap();assert_eq!(*calls.borrow(),vec!["windows","in-app"]);}
+ #[cfg(windows)]#[test]fn dpapi_empty_slice_roundtrip_is_safe(){let cipher=credential(&[],false).unwrap();let plain=credential(&cipher,true).unwrap();assert!(plain.is_empty());}
+ #[test]fn ordis_takeover_suppresses_windows_toast_keeps_webhook_and_sets_system_state(){
+  let calls=std::cell::RefCell::new(vec![]);
+  let mut settings=DeliverySettings::default();
+  settings.windows_enabled=true;
+  settings.webhook_enabled=true;
+  settings.only_background_game=false;
+  let mut notice=sample_notice();
+  notice.system_state=Some("accepts-notifications".into());
+  configured_channels_with_takeover(
+   &notice,&settings,None,Some("https://discord.com/api/webhooks/1/synthetic"),false,true,
+   |_,_|panic!("windows toast must be suppressed during ordis takeover"),
+   |_,_|{calls.borrow_mut().push("webhook");Ok(())},
+   |outgoing|{assert_eq!(outgoing.system_state.as_deref(),Some("ordis-takeover"));calls.borrow_mut().push("in-app");Ok(())},
+  ).unwrap();
+  assert_eq!(*calls.borrow(),vec!["webhook","in-app"]);
+ }
+ #[test]fn ordis_takeover_preserves_foreground_and_unavailable_suppression_states(){
+  let mut settings=DeliverySettings::default();
+  settings.only_background_game=false;
+  for state in ["foreground-suppressed","game-unavailable-suppressed"]{
+   let mut notice=sample_notice();
+   notice.system_state=Some(state.into());
+   configured_channels_with_takeover(
+    &notice,&settings,None,None,false,true,
+    |_,_|panic!("windows toast must be suppressed during ordis takeover"),
+    |_,_|panic!("no webhook"),
+    |outgoing|{assert_eq!(outgoing.system_state.as_deref(),Some(state));Ok(())},
+   ).unwrap();
+  }
+ }
 
 }

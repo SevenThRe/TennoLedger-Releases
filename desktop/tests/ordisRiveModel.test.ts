@@ -1,0 +1,233 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { ZERO_ORDIS_DRAG_INERTIA, computeOrdisDragInertia } from '../src/ordisModel.ts';
+import {
+  ORDIS_RIVE_ARTBOARD,
+  ORDIS_RIVE_STATE_MACHINE,
+  ORDIS_RIVE_VIEW_MODEL,
+  computeOrdisSwoopFrame,
+  resolveOrdisRiveTargets,
+} from '../src/ordisRiveModel.ts';
+
+test('Rive ViewModel contract constants match OrdisSentinel / OrdisStateMachine / OrdisVM', () => {
+  assert.equal(ORDIS_RIVE_ARTBOARD, 'OrdisSentinel');
+  assert.equal(ORDIS_RIVE_STATE_MACHINE, 'OrdisStateMachine');
+  assert.equal(ORDIS_RIVE_VIEW_MODEL, 'OrdisVM');
+});
+
+test('resolveOrdisRiveTargets maps resting turnX, cursor look parallax, overrides, and clamps bounds', () => {
+  const leftRest = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'left',
+  });
+  assert.equal(leftRest.turnX, -0.66);
+  assert.equal(leftRest.lookY, 0);
+  assert.equal(leftRest.diveTilt, 0);
+
+  const rightRest = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'right',
+  });
+  assert.equal(rightRest.turnX, 0.66);
+
+  // Cursor look parallax adds look.dx * 0.085 and lookY scales cleanly
+  const parallax = resolveOrdisRiveTargets({
+    mood: 'curious',
+    facing: 'left',
+    look: { dx: 3.0, dy: 2.1 },
+  });
+  assert.ok(Math.abs(parallax.turnX - (-0.66 + 3.0 * 0.085)) < 0.002);
+  assert.ok(Math.abs(parallax.lookY - 0.5) < 0.002);
+
+  // Clamping extreme cursor look & override values
+  const clampedRight = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'right',
+    look: { dx: 12, dy: -20 },
+  });
+  assert.equal(clampedRight.turnX, 1);
+  assert.equal(clampedRight.lookY, -1);
+
+  const overridden = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'left',
+    turnXOverride: 1.8,
+    diveTiltOverride: -1.5,
+  });
+  assert.equal(overridden.turnX, 1);
+  assert.equal(overridden.diveTilt, -1);
+
+  // Non-finite inputs never produce NaN
+  const nonFinite = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'right',
+    look: { dx: Number.NaN, dy: Number.POSITIVE_INFINITY },
+    flightVelocity: { vx: Number.NaN, vy: Number.NEGATIVE_INFINITY },
+  });
+  assert.equal(Number.isFinite(nonFinite.turnX), true);
+  assert.equal(Number.isFinite(nonFinite.lookY), true);
+  assert.equal(Number.isFinite(nonFinite.diveTilt), true);
+});
+
+test('resolveOrdisRiveTargets produces strong non-zero diveTilt for vertical-only and diagonal velocity', () => {
+  // Vertical-only downward swoop while facing left -> strong left dive bank (fixes 0-deg vertical slide bug)
+  const verticalDownLeft = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'left',
+    flightVelocity: { vx: 0, vy: 11 },
+  });
+  assert.ok(verticalDownLeft.diveTilt <= -0.7, `expected strong negative diveTilt, got ${verticalDownLeft.diveTilt}`);
+
+  // Vertical-only upward swoop while facing right -> strong right bank
+  const verticalUpRight = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'right',
+    flightVelocity: { vx: 0, vy: -10 },
+  });
+  assert.ok(verticalUpRight.diveTilt >= 0.65, `expected strong positive diveTilt, got ${verticalUpRight.diveTilt}`);
+
+  // Diagonal velocity combines horizontal and vertical speed
+  const diag = resolveOrdisRiveTargets({
+    mood: 'curious',
+    facing: 'left',
+    flightVelocity: { vx: 7, vy: 9 },
+  });
+  assert.ok(diag.diveTilt >= 0.75 && diag.diveTilt <= 1, `expected strong positive diagonal diveTilt, got ${diag.diveTilt}`);
+
+  // Vertical-only dragInertia (where bodyTiltDeg is 0 and lidLagY is non-zero) also banks
+  const verticalInertia = computeOrdisDragInertia(0, 14);
+  assert.equal(verticalInertia.bodyTiltDeg, 0);
+  const inertiaTarget = resolveOrdisRiveTargets({
+    mood: 'curious',
+    facing: 'left',
+    dragInertia: verticalInertia,
+  });
+  assert.ok(inertiaTarget.diveTilt <= -0.5, `expected non-zero diveTilt from vertical dragInertia, got ${inertiaTarget.diveTilt}`);
+
+  // Resting zero inertia & zero velocity -> 0 diveTilt
+  const idleTarget = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'left',
+    dragInertia: ZERO_ORDIS_DRAG_INERTIA,
+    flightVelocity: null,
+  });
+  assert.equal(idleTarget.diveTilt, 0);
+});
+
+test('resolveOrdisRiveTargets maps mood numbers, reaction overrides, behavior flags, and reducedMotion', () => {
+  const moods = [
+    ['idle', 0],
+    ['curious', 1],
+    ['ready', 2],
+    ['thinking', 3],
+    ['glitch', 4],
+    ['happy', 5],
+    ['docked', 6],
+  ] as const;
+
+  for (const [mood, expectedNum] of moods) {
+    const out = resolveOrdisRiveTargets({ mood, facing: 'right' });
+    assert.equal(out.moodNum, expectedNum);
+  }
+
+  // Behavior & reaction overrides
+  assert.equal(
+    resolveOrdisRiveTargets({ mood: 'idle', facing: 'left', behavior: 'doze' }).moodNum,
+    7,
+  );
+  assert.equal(
+    resolveOrdisRiveTargets({ mood: 'idle', facing: 'left', reactionKind: 'kuva_spend' }).moodNum,
+    4,
+  );
+  for (const gain of ['plat_gain', 'endo_gain', 'vitus_gain', 'kuva_gain'] as const) {
+    assert.equal(
+      resolveOrdisRiveTargets({ mood: 'idle', facing: 'left', reactionKind: gain }).moodNum,
+      5,
+    );
+  }
+
+  const alert = resolveOrdisRiveTargets({
+    mood: 'ready',
+    facing: 'left',
+    behavior: 'alert_pulse',
+    reduced: false,
+  });
+  assert.equal(alert.alertActive, true);
+  assert.equal(alert.scanActive, false);
+  assert.equal(alert.voidOut, false);
+  assert.equal(alert.reducedMotion, false);
+
+  const scan = resolveOrdisRiveTargets({
+    mood: 'thinking',
+    facing: 'right',
+    behavior: 'scan_beam',
+    reduced: true,
+  });
+  assert.equal(scan.scanActive, true);
+  assert.equal(scan.alertActive, false);
+  assert.equal(scan.voidOut, false);
+  assert.equal(scan.reducedMotion, true);
+
+  const voidOut = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'left',
+    behavior: 'void_portal_out',
+  });
+  assert.equal(voidOut.voidOut, true);
+});
+
+test('computeOrdisSwoopFrame executes 4-beat aerodynamic swoop choreography', () => {
+  const start = { x: 1180, y: 120 };
+  const target = { x: 1180, y: 660 };
+  // On right edge, inward arc points left (-1, 0)
+  const arcDirX = -1;
+  const arcDirY = 0;
+
+  // Beat 0: Start
+  const f0 = computeOrdisSwoopFrame(0, start, target, arcDirX, arcDirY);
+  assert.equal(f0.x, start.x);
+  assert.equal(f0.y, start.y);
+  assert.equal(f0.diveTilt, 0);
+  assert.equal(f0.vx, 0);
+  assert.equal(f0.vy, 0);
+
+  // Beat 1 (t=0.08): Anticipation Coil — pulls upward (-7px along -delta) and outward (+7px opposite arc) & banks back (+0.24)
+  const fCoil = computeOrdisSwoopFrame(0.08, start, target, arcDirX, arcDirY);
+  assert.ok(fCoil.y < start.y - 5, `expected upward coil pull before diving down, got y=${fCoil.y}`);
+  assert.ok(fCoil.x > start.x + 5, `expected outward coil opposite inward arc, got x=${fCoil.x}`);
+  assert.ok(fCoil.diveTilt > 0.18, `expected anticipation counter-bank > 0.18, got ${fCoil.diveTilt}`);
+
+  // Beat 2 (t=0.45): High-Speed Swoop Arc — inward arc >= 40px, strong dive bank (negative for left bank), tangent turnX
+  const fSwoop = computeOrdisSwoopFrame(0.45, start, target, arcDirX, arcDirY);
+  const inwardOffset = start.x - fSwoop.x;
+  assert.ok(inwardOffset >= 40, `expected >= 40px inward arc offset, got ${inwardOffset}`);
+  assert.ok(fSwoop.diveTilt <= -0.82, `expected strong dive bank <= -0.82, got ${fSwoop.diveTilt}`);
+  assert.ok(fSwoop.turnX <= -0.8, `expected tangent turnX <= -0.8, got ${fSwoop.turnX}`);
+  assert.ok(Math.hypot(fSwoop.vx, fSwoop.vy) > 4, `expected brisk swoop velocity`);
+
+  // Beat 3 (t=0.84): Counter-Flare Braking — diveTilt reverses sign (> +0.25) & overshoots target slightly
+  const fFlare = computeOrdisSwoopFrame(0.84, start, target, arcDirX, arcDirY);
+  assert.ok(fFlare.diveTilt >= 0.25, `expected counter-flare reversal >= 0.25, got ${fFlare.diveTilt}`);
+  assert.ok(fFlare.y > target.y, `expected subtle braking overshoot past target.y, got ${fFlare.y}`);
+
+  // Beat 4 (t=1.0): Damped Settle — exact target, zero velocity, level diveTilt, resting 3/4 inward turnX
+  const fEnd = computeOrdisSwoopFrame(1, start, target, arcDirX, arcDirY);
+  assert.equal(fEnd.x, target.x);
+  assert.equal(fEnd.y, target.y);
+  assert.equal(fEnd.vx, 0);
+  assert.equal(fEnd.vy, 0);
+  assert.equal(fEnd.diveTilt, 0);
+  assert.equal(fEnd.turnX, -0.66);
+  assert.equal(fEnd.facing, 'left');
+
+  // Horizontal swoop & zero-distance safety
+  const hSwoop = computeOrdisSwoopFrame(0.45, { x: 100, y: 60 }, { x: 460, y: 60 }, 0, 1);
+  assert.ok(hSwoop.y - 60 >= 40, `expected >= 40px downward inward arc on top edge`);
+  assert.ok(hSwoop.diveTilt >= 0.82);
+  assert.equal(hSwoop.facing, 'right');
+
+  const zeroDist = computeOrdisSwoopFrame(0.5, { x: 200, y: 200 }, { x: 200, y: 200 }, 0, 0);
+  assert.equal(Number.isFinite(zeroDist.x), true);
+  assert.equal(Number.isFinite(zeroDist.y), true);
+  assert.equal(Number.isFinite(zeroDist.diveTilt), true);
+});

@@ -10,6 +10,9 @@
 .railBountyCard{cursor:pointer}.railBountyCard:hover{border-color:#5a678a}.railBountyCard .railIconButton{margin-left:auto}.railBountySummary{display:flex;flex-direction:column;gap:3px;padding:7px 9px;border-radius:8px;background:#191f30;border:1px solid #353e52}.railBountySummary strong{font-size:12px;font-weight:600}.railBountySummary small{font-size:11px;color:#b7cbe9;font-variant-numeric:tabular-nums}
 .railArbLiveBtn{position:relative;flex:none}.railArbLiveBtn svg{width:14px;height:14px}.railArbLiveBtn:hover:not(:disabled){background:#252f48;color:#fff;border-color:#495676}.railArbLiveBtn:disabled{opacity:.4;cursor:default}.railArbLiveBtn.active{color:#aef0e6;background:rgba(45,112,104,.28);border-color:rgba(141,222,209,.45)}.railArbLiveBtn.recording{color:#9eeac0;background:rgba(52,105,73,.28);border-color:rgba(87,217,139,.45)}.railLiveDot{position:absolute;top:2px;right:2px;width:5px;height:5px;border-radius:50%;background:#57d98b;box-shadow:0 0 5px rgba(87,217,139,.8)}
 .railPanelHeader{display:flex;align-items:center;justify-content:space-between;gap:6px;margin:0 2px 6px}
+.railPanelHeaderActions{display:inline-flex;align-items:center;gap:5px}
+.railRoutineBtn{display:inline-flex;align-items:center;height:23px;padding:0 7px;border:1px solid var(--ui-line,#333c50);border-radius:6px;background:var(--color-bg-1,#101522);color:var(--color-tab-lighter,#b59dff);font-size:11px;font-weight:500;cursor:pointer;white-space:nowrap;transition:border-color 110ms ease,background-color 110ms ease,color 110ms ease}
+.railRoutineBtn:hover{border-color:color-mix(in srgb,var(--color-tab-lighter,#b59dff) 58%,var(--ui-line));background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
 .railPanelTitle{font-size:11px;font-weight:600;color:#b8c7e0;letter-spacing:.02em}
 .railHistoryToggle{gap:4px;padding:3px 6px;border-color:#333c50;background:#101522;font-size:11px}
 .railHistoryToggle:hover{border-color:#53607c;color:#eaf0ff}

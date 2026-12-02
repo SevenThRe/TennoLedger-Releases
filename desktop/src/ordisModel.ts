@@ -18,28 +18,32 @@ export type OrdisBehavior =
   | 'chatter_bob'
   | 'doze'
   | 'startle_wake'
-  | 'spin_joy';
+  | 'spin_joy'
+  | 'void_portal_out'
+  | 'void_portal_in'
+  | 'alert_pulse';
 
 export type OrdisIdleBehavior =
   | 'look_around'
   | 'patrol_hop'
-  | 'scan_beam'
   | 'chatter_bob';
 
 export const ORDIS_IDLE_BEHAVIORS: readonly OrdisIdleBehavior[] = [
   'look_around',
   'patrol_hop',
-  'scan_beam',
   'chatter_bob',
 ];
 
 export const BEHAVIOR_DURATIONS_MS: Record<Exclude<OrdisBehavior, 'none' | 'doze'>, number> = {
   look_around: 3200,
   patrol_hop: 3600,
-  scan_beam: 2800,
+  scan_beam: 1500,
   chatter_bob: 2400,
   startle_wake: 650,
   spin_joy: 950,
+  void_portal_out: 620,
+  void_portal_in: 680,
+  alert_pulse: 1700,
 };
 
 export type OrdisFacingInput = {
@@ -163,6 +167,7 @@ export type OrdisQuipContext = {
 export type OrdisQuip = {
   text: string;
   glitchText?: string;
+  afterGlitchText?: string;
 };
 
 function clamp(value: number, min: number, max: number): number {

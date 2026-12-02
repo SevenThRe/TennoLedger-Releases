@@ -11,8 +11,9 @@ $ErrorActionPreference='Stop'
 $psExe=if(Get-Command pwsh -ErrorAction SilentlyContinue){'pwsh'}else{'powershell'}
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $folder=if($Directory){(Resolve-Path -LiteralPath $Directory).Path}else{Join-Path $root "builds/updates/$Version"}
+$utf8NoBom=[Text.UTF8Encoding]::new($false)
 $manifest=Join-Path $folder 'latest.json'
-$value=Get-Content -LiteralPath $manifest -Raw -Encoding UTF8|ConvertFrom-Json
+$value=[IO.File]::ReadAllText($manifest,$utf8NoBom)|ConvertFrom-Json
 $githubRepo='SevenThRe/TennoLedger-Releases'
 $name="TennoLedger_${Version}_x64-setup.exe"
 $portable="TennoLedger_${Version}_x64-portable.zip"
@@ -39,6 +40,49 @@ if(-not $SkipVerify){
  if($LASTEXITCODE -ne 0){throw 'Candidate signature verification failed'}
 }
 
+function Format-Rfc3339PubDate {
+ param($RawPubDate)
+ if($RawPubDate -is [DateTimeOffset]){
+  return $RawPubDate.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ',[Globalization.CultureInfo]::InvariantCulture)
+ }
+ if($RawPubDate -is [DateTime]){
+  $utc=if($RawPubDate.Kind -eq [DateTimeKind]::Unspecified){[DateTime]::SpecifyKind($RawPubDate,[DateTimeKind]::Utc)}else{$RawPubDate.ToUniversalTime()}
+  return $utc.ToString('yyyy-MM-ddTHH:mm:ss.fffZ',[Globalization.CultureInfo]::InvariantCulture)
+ }
+ $text=([string]$RawPubDate).Trim()
+ if($text -notmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$'){
+  throw "Manifest pub_date is not valid RFC3339: $text"
+ }
+ $parsed=[DateTimeOffset]::MinValue
+ if(-not [DateTimeOffset]::TryParse($text,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::RoundtripKind,[ref]$parsed)){
+  throw "Manifest pub_date is not parseable RFC3339: $text"
+ }
+ return $text
+}
+
+function Invoke-GitLabCurl {
+ param(
+  [Parameter(Mandatory=$true)][string[]]$Arguments,
+  [int]$MaxAttempts=5,
+  [switch]$ReturnStatusCode
+ )
+ for($attempt=1;$attempt -le $MaxAttempts;$attempt++){
+  $output=& curl.exe --http1.1 @Arguments
+  $exit=$LASTEXITCODE
+  if($ReturnStatusCode){
+   $code=([string]($output -join '')).Trim()
+   if($exit -eq 0 -and $code -match '^\d{3}$' -and $code -ne '000' -and -not ($code -match '^5\d\d$' -or $code -eq '429')){
+    return $code
+   }
+  }elseif($exit -eq 0){
+   return ($output -join "`n")
+  }
+  if($attempt -lt $MaxAttempts){Start-Sleep -Seconds ([Math]::Min(12,2*$attempt))}
+ }
+ if($ReturnStatusCode){return '000'}
+ throw "GitLab request failed after $MaxAttempts attempts: $($output -join ' ')"
+}
+
 $token=$env:GITLAB_TOKEN
 if(-not $token){
  if(-not (Test-Path -LiteralPath $TokenPath)){throw "GitLab token not found. Set GITLAB_TOKEN or save DPAPI token to $TokenPath"}
@@ -56,32 +100,49 @@ New-Item -ItemType Directory -Path $tempDir|Out-Null
 
 try {
  $curlCfg=Join-Path $tempDir 'curl-auth.cfg'
- [IO.File]::WriteAllText($curlCfg,"header = `"PRIVATE-TOKEN: $token`"`n",[Text.UTF8Encoding]::new($false))
+ [IO.File]::WriteAllText($curlCfg,"header = `"PRIVATE-TOKEN: $token`"`n",$utf8NoBom)
 
  # 1. Verify commit exists on GitLab remote
- $commitJson=& curl.exe -sS --fail-with-body -K $curlCfg "$apiBase/repository/commits/$SourceCommit"
- if($LASTEXITCODE -ne 0){throw "Commit $SourceCommit was not found on GitLab ($GitLabProject). Push the reviewed commit to gitlab remote first."}
+ $commitJson=Invoke-GitLabCurl -Arguments @('-sS','--fail-with-body','-K',$curlCfg,"$apiBase/repository/commits/$SourceCommit")
  $remoteCommit=($commitJson|ConvertFrom-Json).id
  if($remoteCommit -ne $SourceCommit){throw "GitLab commit mismatch: expected $SourceCommit, got $remoteCommit"}
 
- # 2. Refuse to overwrite an existing GitLab release that already has binary asset links
+ # 2. Inspect existing GitLab release; allow resumable link attachment for matching URLs, fail closed on conflicts
+ $uploadList=@($files)+'SHA256SUMS.txt'
+ $expectedLinkUrls=@{}
+ foreach($asset in $uploadList){$expectedLinkUrls[$asset]="$pkgBase/$asset"}
  $existingPath=Join-Path $tempDir 'existing-release.json'
- $existingCode=& curl.exe -sS -o $existingPath -w '%{http_code}' -K $curlCfg "$apiBase/releases/v$Version"
+ $existingCode=Invoke-GitLabCurl -ReturnStatusCode -Arguments @('-sS','-o',$existingPath,'-w','%{http_code}','-K',$curlCfg,"$apiBase/releases/v$Version")
  $existingRelease=$null
+ $existingLinksByName=@{}
  if($existingCode -eq '200'){
-  $existingRelease=Get-Content -LiteralPath $existingPath -Raw -Encoding UTF8|ConvertFrom-Json
-  $existingLinks=@($existingRelease.assets.links)
-  if($existingLinks.Count -gt 0){throw "GitLab release v$Version already has $($existingLinks.Count) asset links; assets are never overwritten."}
-  Write-Output "GitLab release v$Version exists with 0 asset links; attaching verified release assets..."
+  $existingRelease=[IO.File]::ReadAllText($existingPath,$utf8NoBom)|ConvertFrom-Json
+  if($existingRelease.commit -and $existingRelease.commit.id -and $existingRelease.commit.id -ne $SourceCommit){
+   throw "GitLab release v$Version targets commit $($existingRelease.commit.id), expected $SourceCommit"
+  }
+  $existingLinks=@()
+  if($existingRelease.assets -and $null -ne $existingRelease.assets.links){
+   $existingLinks=@($existingRelease.assets.links)
+  }
+  foreach($existingLink in $existingLinks){
+   if($null -eq $existingLink){ continue }
+   $linkName=[string]$existingLink.name
+   $linkUrl=[string]$existingLink.url
+   if(-not $expectedLinkUrls.ContainsKey($linkName) -or $linkUrl -ne $expectedLinkUrls[$linkName] -or $existingLinksByName.ContainsKey($linkName)){
+    throw "GitLab release v$Version has conflicting asset link '$linkName' ($linkUrl); assets are never overwritten."
+   }
+   $existingLinksByName[$linkName]=$linkUrl
+  }
+  Write-Output "GitLab release v$Version exists with $($existingLinksByName.Count) matching asset link(s); resuming missing assets/links..."
  }elseif($existingCode -ne '404'){throw "Failed to inspect GitLab release v$Version (HTTP $existingCode)"}
 
- # 3. Build GitLab-targeted latest.json (identical version, notes, pub_date, and minisign signature; GitLab installer URL)
+ # 3. Build GitLab-targeted latest.json (identical version, notes, RFC3339 pub_date, and minisign signature; GitLab installer URL)
  $gitlabLatestPath=Join-Path $tempDir 'latest.json'
  $gitlabInstallerUrl="$pkgBase/$name"
  $gitlabManifest=[ordered]@{
   version=$value.version
   notes=[string]$value.notes
-  pub_date=[string]$value.pub_date
+  pub_date=(Format-Rfc3339PubDate $value.pub_date)
   platforms=[ordered]@{
    'windows-x86_64'=[ordered]@{
     url=$gitlabInstallerUrl
@@ -89,7 +150,6 @@ try {
    }
   }
  }
- $utf8NoBom=[Text.UTF8Encoding]::new($false)
  [IO.File]::WriteAllText($gitlabLatestPath,(($gitlabManifest|ConvertTo-Json -Depth 5)+"`n"),$utf8NoBom)
  $gitlabLatestHash=(Get-FileHash -LiteralPath $gitlabLatestPath -Algorithm SHA256).Hash.ToLowerInvariant()
 
@@ -103,20 +163,21 @@ try {
 
  # 4. Upload all release assets to GitLab Generic Package Registry (skipping exact SHA-256 matches on retry)
  $uploadedHashes=@{}
- $pkgsJson=& curl.exe -sS --fail-with-body -K $curlCfg "$apiBase/packages?package_name=tennoledger&package_version=$Version&package_type=generic"
- if($LASTEXITCODE -eq 0 -and $pkgsJson){
-  $matchedPkg=($pkgsJson|ConvertFrom-Json)|Where-Object {$_.name -eq 'tennoledger' -and $_.version -eq $Version}|Select-Object -First 1
-  if($matchedPkg){
-   $pkgFilesJson=& curl.exe -sS --fail-with-body -K $curlCfg "$apiBase/packages/$($matchedPkg.id)/package_files?per_page=100"
-   if($LASTEXITCODE -eq 0 -and $pkgFilesJson){
-    ($pkgFilesJson|ConvertFrom-Json)|ForEach-Object {
-     if($_.file_name -and $_.file_sha256){$uploadedHashes[$_.file_name]=[string]$_.file_sha256.ToLowerInvariant()}
+ try {
+  $pkgsJson=Invoke-GitLabCurl -Arguments @('-sS','--fail-with-body','-K',$curlCfg,"$apiBase/packages?package_name=tennoledger&package_version=$Version&package_type=generic")
+  if($pkgsJson){
+   $matchedPkg=($pkgsJson|ConvertFrom-Json)|Where-Object {$_.name -eq 'tennoledger' -and $_.version -eq $Version}|Select-Object -First 1
+   if($matchedPkg){
+    $pkgFilesJson=Invoke-GitLabCurl -Arguments @('-sS','--fail-with-body','-K',$curlCfg,"$apiBase/packages/$($matchedPkg.id)/package_files?per_page=100")
+    if($pkgFilesJson){
+     ($pkgFilesJson|ConvertFrom-Json)|ForEach-Object {
+      if($_.file_name -and $_.file_sha256){$uploadedHashes[$_.file_name]=[string]$_.file_sha256.ToLowerInvariant()}
+     }
     }
    }
   }
- }
+ } catch {}
 
- $uploadList=@($files)+'SHA256SUMS.txt'
  foreach($asset in $uploadList){
   $sourcePath=if($asset -eq 'latest.json'){$gitlabLatestPath}elseif($asset -eq 'SHA256SUMS.txt'){$gitlabSumsPath}else{Join-Path $folder $asset}
   $expectedSha=(Get-FileHash -LiteralPath $sourcePath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -126,22 +187,20 @@ try {
   }
   $sizeMB=[Math]::Round((Get-Item -LiteralPath $sourcePath).Length/1MB,2)
   Write-Output "Uploading to GitLab Generic Package: $asset ($sizeMB MB)..."
-  $out=& curl.exe -sS --fail-with-body --retry 3 --retry-delay 2 --max-time 1800 -K $curlCfg -X PUT --upload-file $sourcePath "$pkgBase/$asset"
-  if($LASTEXITCODE -ne 0){throw "GitLab upload failed for ${asset}: $out"}
+  Invoke-GitLabCurl -MaxAttempts 4 -Arguments @('-sS','--fail-with-body','--max-time','1800','-K',$curlCfg,'-X','PUT','--upload-file',$sourcePath,"$pkgBase/$asset")|Out-Null
  }
 
  # 4b. Ensure git tag v$Version exists on GitLab pointing to $SourceCommit
  $tagPath=Join-Path $tempDir 'existing-tag.json'
- $tagCode=& curl.exe -sS -o $tagPath -w '%{http_code}' -K $curlCfg "$apiBase/repository/tags/v$Version"
+ $tagCode=Invoke-GitLabCurl -ReturnStatusCode -Arguments @('-sS','-o',$tagPath,'-w','%{http_code}','-K',$curlCfg,"$apiBase/repository/tags/v$Version")
  if($tagCode -eq '404'){
   Write-Output "Creating GitLab tag v$Version at $SourceCommit..."
   $tagPayload=[ordered]@{tag_name="v$Version";ref=$SourceCommit}
   $tagPayloadPath=Join-Path $tempDir 'tag-payload.json'
   [IO.File]::WriteAllText($tagPayloadPath,($tagPayload|ConvertTo-Json -Depth 3),$utf8NoBom)
-  $tagCreated=& curl.exe -sS --fail-with-body -K $curlCfg -X POST -H 'Content-Type: application/json' --data-binary "@$tagPayloadPath" "$apiBase/repository/tags"
-  if($LASTEXITCODE -ne 0){throw "GitLab tag creation failed: $tagCreated"}
+  Invoke-GitLabCurl -Arguments @('-sS','--fail-with-body','-K',$curlCfg,'-X','POST','-H','Content-Type: application/json','--data-binary',"@$tagPayloadPath","$apiBase/repository/tags")|Out-Null
  }elseif($tagCode -eq '200'){
-  $existingTag=Get-Content -LiteralPath $tagPath -Raw -Encoding UTF8|ConvertFrom-Json
+  $existingTag=[IO.File]::ReadAllText($tagPath,$utf8NoBom)|ConvertFrom-Json
   if($existingTag.commit.id -ne $SourceCommit){throw "GitLab tag v$Version points to $($existingTag.commit.id), expected $SourceCommit"}
  }else{throw "Failed to inspect GitLab tag v$Version (HTTP $tagCode)"}
 
@@ -159,13 +218,15 @@ try {
   $updatePayload=[ordered]@{name="TennoLedger $Version";description=$description}
   $updatePath=Join-Path $tempDir 'release-update.json'
   [IO.File]::WriteAllText($updatePath,($updatePayload|ConvertTo-Json -Depth 4),$utf8NoBom)
-  $updated=& curl.exe -sS --fail-with-body -K $curlCfg -X PUT -H 'Content-Type: application/json' --data-binary "@$updatePath" "$apiBase/releases/v$Version"
-  if($LASTEXITCODE -ne 0){throw "GitLab release metadata update failed: $updated"}
+  Invoke-GitLabCurl -Arguments @('-sS','--fail-with-body','-K',$curlCfg,'-X','PUT','-H','Content-Type: application/json','--data-binary',"@$updatePath","$apiBase/releases/v$Version")|Out-Null
   foreach($link in $links){
+   if($existingLinksByName.ContainsKey($link.name) -and $existingLinksByName[$link.name] -eq $link.url){
+    Write-Output "Skipping already attached GitLab release link: $($link.name)"
+    continue
+   }
    $linkPath=Join-Path $tempDir 'release-link.json'
    [IO.File]::WriteAllText($linkPath,($link|ConvertTo-Json -Depth 4),$utf8NoBom)
-   $linked=& curl.exe -sS --fail-with-body -K $curlCfg -X POST -H 'Content-Type: application/json' --data-binary "@$linkPath" "$apiBase/releases/v$Version/assets/links"
-   if($LASTEXITCODE -ne 0){throw "GitLab asset link creation failed for $($link.name): $linked"}
+   Invoke-GitLabCurl -Arguments @('-sS','--fail-with-body','-K',$curlCfg,'-X','POST','-H','Content-Type: application/json','--data-binary',"@$linkPath","$apiBase/releases/v$Version/assets/links")|Out-Null
   }
  }else{
   $releasePayload=[ordered]@{
@@ -177,8 +238,7 @@ try {
   }
   $payloadPath=Join-Path $tempDir 'release-payload.json'
   [IO.File]::WriteAllText($payloadPath,($releasePayload|ConvertTo-Json -Depth 6),$utf8NoBom)
-  $created=& curl.exe -sS --fail-with-body -K $curlCfg -X POST -H 'Content-Type: application/json' --data-binary "@$payloadPath" "$apiBase/releases"
-  if($LASTEXITCODE -ne 0){throw "GitLab release creation failed: $created"}
+  Invoke-GitLabCurl -Arguments @('-sS','--fail-with-body','-K',$curlCfg,'-X','POST','-H','Content-Type: application/json','--data-binary',"@$payloadPath","$apiBase/releases")|Out-Null
  }
  Write-Output "Published GitLab release v$Version -> $hostBase/$GitLabProject/-/releases/v$Version"
 } finally {

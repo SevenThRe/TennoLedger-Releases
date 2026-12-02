@@ -1,0 +1,298 @@
+/* TennoLedger Ordis Telemetry, Void Reality Slit & Transmission FX Layer
+ * Warframe Orokin / Zariman luxury minimalism: 1px razor hairlines,
+ * monochrome-plus-pale-gold specular optics, strictly GPU-composited.
+ * Tier 2 FX: completely disabled in Reduce Motion ("减少动效").
+ */
+
+.ordisTelemetryFxLayer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+  --tfx-obsidian: #03060e;
+  --tfx-alabaster: #f8fdff;
+  --tfx-gold: #ebd197;
+  --tfx-ice-rim: #86e8ff;
+  --tfx-ice-cyan: #8ef4ff;
+  --tfx-accent: #8ef4ff;
+}
+
+.ordisTelemetryFxOrigin {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 0;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+:root[data-motion-tier='reduced'] .ordisTelemetryFxLayer,
+:root[data-reduced-motion='true'] .ordisTelemetryFxLayer {
+  display: none;
+}
+
+/* Subtle accent tints for Cephalon alert_pulse */
+.ordisTelemetryFxLayer.is-tone-amber {
+  --tfx-accent: #f2cf7e;
+}
+
+.ordisTelemetryFxLayer.is-tone-crimson {
+  --tfx-accent: #ff6b86;
+}
+
+.ordisTelemetryFxLayer.is-tone-cyan {
+  --tfx-accent: #67f0d8;
+}
+
+.ordisTelemetryFxLayer.is-tone-default {
+  --tfx-accent: #8ef4ff;
+}
+
+/* ============================================================================
+ * 1. void_portal_out (620ms) & void_portal_in (680ms) — Vertical Void Slit
+ * ============================================================================ */
+
+.ordisTfxVoidHalo {
+  position: absolute;
+  top: -64px;
+  left: -48px;
+  width: 96px;
+  height: 128px;
+  z-index: 0;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+  background: radial-gradient(
+    ellipse 46% 50% at 50% 50%,
+    rgba(3, 6, 14, 0.56) 0%,
+    rgba(134, 232, 255, 0.14) 44%,
+    rgba(235, 209, 151, 0.08) 64%,
+    transparent 76%
+  );
+}
+
+.ordisTfxVoidSlitSvg {
+  position: absolute;
+  top: -61px;
+  left: -52px;
+  width: 104px;
+  height: 122px;
+  z-index: 0;
+  overflow: visible;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+}
+
+.ordisTfxAnamorphicFlare {
+  position: absolute;
+  top: -0.5px;
+  left: -38px;
+  width: 76px;
+  height: 1px;
+  z-index: 2;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(235, 209, 151, 0.72) 18%,
+    rgba(134, 232, 255, 0.9) 38%,
+    var(--tfx-alabaster) 50%,
+    rgba(134, 232, 255, 0.9) 62%,
+    rgba(235, 209, 151, 0.72) 82%,
+    transparent 100%
+  );
+}
+
+.ordisTfxVoidCrossNeedle {
+  position: absolute;
+  top: -46px;
+  left: -0.5px;
+  width: 1px;
+  height: 92px;
+  z-index: 2;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(235, 209, 151, 0.64) 22%,
+    var(--tfx-alabaster) 50%,
+    rgba(235, 209, 151, 0.64) 78%,
+    transparent 100%
+  );
+}
+
+.ordisTfxVoidSealHair {
+  position: absolute;
+  top: -58px;
+  left: -0.75px;
+  width: 1.5px;
+  height: 116px;
+  z-index: 2;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(235, 209, 151, 0.78) 16%,
+    var(--tfx-alabaster) 50%,
+    rgba(235, 209, 151, 0.78) 84%,
+    transparent 100%
+  );
+}
+
+.ordisTfxVoidSpark {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+  background: linear-gradient(135deg, var(--tfx-alabaster) 0%, var(--tfx-gold) 100%);
+}
+
+.ordisTfxVoidSpark.is-sm {
+  top: -1.5px;
+  left: -1.5px;
+  width: 3px;
+  height: 3px;
+}
+
+.ordisTfxVoidSpark.is-md {
+  top: -2px;
+  left: -2px;
+  width: 4px;
+  height: 4px;
+}
+
+/* ============================================================================
+ * 2. scan_complete (1500ms) — Orokin / Synthesis 1px Diamond Scan
+ * ============================================================================ */
+
+.ordisTfxScanDiamondOuter {
+  position: absolute;
+  top: -56px;
+  left: -56px;
+  width: 112px;
+  height: 112px;
+  z-index: 2;
+  overflow: visible;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+}
+
+.ordisTfxScanDiamondInner {
+  position: absolute;
+  top: -47px;
+  left: -47px;
+  width: 94px;
+  height: 94px;
+  z-index: 2;
+  overflow: visible;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+}
+
+.ordisTfxScanPlaneAperture {
+  position: absolute;
+  top: -42px;
+  left: -42px;
+  width: 84px;
+  height: 84px;
+  z-index: 2;
+  overflow: hidden;
+  pointer-events: none;
+  transform: rotate(-22deg);
+  -webkit-mask-image: radial-gradient(circle, #000 44%, transparent 72%);
+  mask-image: radial-gradient(circle, #000 44%, transparent 72%);
+}
+
+.ordisTfxScanVolumetricPlane {
+  position: absolute;
+  top: 50%;
+  left: -8px;
+  width: 100px;
+  height: 22px;
+  margin-top: -11px;
+  pointer-events: none;
+  will-change: transform, opacity;
+  background: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(142, 244, 255, 0.08) 28%,
+    rgba(235, 209, 151, 0.16) 46%,
+    rgba(248, 253, 255, 0.44) 50%,
+    rgba(142, 244, 255, 0.14) 56%,
+    transparent 100%
+  );
+}
+
+.ordisTfxScanLockGlint {
+  position: absolute;
+  top: -15px;
+  left: -15px;
+  width: 30px;
+  height: 30px;
+  z-index: 2;
+  overflow: visible;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+}
+
+/* ============================================================================
+ * 3. alert_pulse (1700ms) — Restrained Cephalon Transmission Spike
+ * ============================================================================ */
+
+.ordisTfxAlertDiamondWave {
+  position: absolute;
+  top: -42px;
+  left: -42px;
+  width: 84px;
+  height: 84px;
+  z-index: 2;
+  overflow: visible;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+}
+
+.ordisTfxAlertStreak {
+  position: absolute;
+  top: -0.5px;
+  left: -44px;
+  width: 88px;
+  height: 1px;
+  z-index: 2;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--tfx-accent) 78%, transparent) 24%,
+    var(--tfx-alabaster) 50%,
+    color-mix(in srgb, var(--tfx-accent) 78%, transparent) 76%,
+    transparent 100%
+  );
+}
+
+.ordisTfxAlertPip {
+  position: absolute;
+  top: -7px;
+  left: -7px;
+  width: 14px;
+  height: 14px;
+  z-index: 2;
+  overflow: visible;
+  pointer-events: none;
+  transform-origin: 50% 50%;
+  will-change: transform, opacity;
+}

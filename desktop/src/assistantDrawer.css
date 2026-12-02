@@ -2906,3 +2906,402 @@ html[data-custom-theme='true'] .cmdSheet .cmdMarketInlineField.is-qty input[type
   flex-direction: column;
   gap: 10px;
 }
+
+/* ==========================================================================
+   Context Budget Pill, Vision Pre-Check Banner & Step-Limit Continuation
+   ========================================================================== */
+.cmdContextBudgetPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--cmd-radius-pill);
+  border: 1px solid var(--cmd-line-subtle);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--cmd-text-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.ordisVisionWarnBanner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--cmd-gold-border);
+  background: var(--cmd-gold-bg);
+  color: var(--cmd-text-secondary);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.ordisVisionWarnBanner > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.cmdStepLimitRow {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+}
+
+.cmdSheet button.cmdStepLimitBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: var(--cmd-radius-pill);
+  border: 1px solid var(--cmd-gold-border);
+  background: var(--cmd-gold-bg);
+  color: var(--cmd-gold-bright, var(--cmd-gold));
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    filter 120ms ease,
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+
+.cmdSheet button.cmdStepLimitBtn:hover {
+  filter: brightness(1.08);
+  border-color: var(--cmd-gold);
+}
+
+/* ==========================================================================
+   Codex-Style Full-Page Ordis Workspace (No Drawer, Collapsible Left Rail)
+   ========================================================================== */
+.windowContent .app main.ordisWorkspaceMain {
+  padding: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  max-width: none;
+}
+
+.ordisPageHost:not([hidden]) {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.cmdSheet.cmdWorkspacePage {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  background: var(--cmd-surface-base);
+}
+
+.cmdWorkspacePage .cmdTopBar {
+  justify-content: space-between;
+  padding: 0 16px 0 12px;
+  gap: 12px;
+}
+
+.cmdTopLeft,
+.cmdTopRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cmdTopRight {
+  flex: none;
+}
+
+.cmdSheet button.cmdReturnBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--cmd-radius-pill);
+  border: 1px solid var(--cmd-line);
+  background: var(--cmd-surface-panel);
+  color: var(--cmd-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease, color 140ms ease;
+}
+
+.cmdSheet button.cmdReturnBtn:hover {
+  border-color: var(--cmd-cyan-border);
+  background: var(--cmd-surface-hover);
+  color: var(--cmd-text);
+}
+
+.cmdSheet button.cmdIconBtn.is-cyan-active {
+  background: var(--cmd-cyan-bg);
+  border-color: var(--cmd-cyan-border);
+  color: var(--cmd-cyan-soft);
+}
+
+.cmdModelDot.is-cyan {
+  background: var(--cmd-cyan);
+  box-shadow: 0 0 6px rgba(56, 217, 255, 0.7);
+}
+
+.cmdModelEnvTag {
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 4px;
+  background: var(--cmd-cyan-bg);
+  border: 1px solid var(--cmd-cyan-border);
+  color: var(--cmd-cyan-soft);
+  font-family: var(--cmd-font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.cmdSheet button.cmdGhostCardBtn.is-cyan {
+  border-color: var(--cmd-cyan-border);
+  background: var(--cmd-cyan-bg);
+  color: var(--cmd-cyan-soft);
+}
+
+.cmdSheet button.cmdGhostCardBtn.is-cyan:hover {
+  background: rgba(56, 217, 255, 0.2);
+  color: #fff;
+}
+
+.cmdCodexBody {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+  position: relative;
+}
+
+.cmdHistoryRailWrap {
+  flex: none;
+  width: 256px;
+  height: 100%;
+  border-right: 1px solid var(--cmd-line-subtle);
+  background: color-mix(in srgb, var(--cmd-surface-panel) 74%, var(--cmd-surface-base));
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.cmdSessionSidebar {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.cmdSessionSidebar .cmdSessionItem.is-active {
+  background: var(--cmd-cyan-bg);
+  border-color: var(--cmd-cyan-border);
+}
+
+.cmdWorkspacePage .cmdMessagesScroll {
+  padding: 24px 24px 16px;
+}
+
+.cmdWorkspacePage .cmdTurnList {
+  width: 100%;
+  max-width: 780px;
+  margin: 0 auto;
+}
+
+.cmdWorkspacePage .cmdEmptyBriefing {
+  max-width: 760px;
+  gap: 24px;
+  padding: 20px 8px;
+}
+
+.cmdBriefHeader.is-codex {
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.cmdBriefHeroEmblem {
+  width: 58px;
+  height: 58px;
+  border-radius: 14px;
+  background: radial-gradient(
+    circle at 50% 45%,
+    rgba(56, 217, 255, 0.16),
+    color-mix(in srgb, var(--cmd-surface-input) 88%, #040b18) 76%
+  );
+  border: 1px solid rgba(56, 217, 255, 0.34);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+  box-shadow: 0 8px 28px rgba(56, 217, 255, 0.12);
+}
+
+.cmdBriefHeader.is-codex h3 {
+  font-size: 21px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.cmdStarterSection {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cmdStarterGrid.is-codex-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 760px) {
+  .cmdStarterGrid.is-codex-3 {
+    grid-template-columns: 1fr;
+  }
+  .cmdHistoryRailWrap {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    z-index: 20;
+    box-shadow: 12px 0 36px rgba(0, 0, 0, 0.55);
+  }
+}
+
+.cmdStarterFooter {
+  display: flex;
+  justify-content: center;
+}
+
+.cmdSheet button.cmdShuffleStartersBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: var(--cmd-radius-pill);
+  border: 1px solid var(--cmd-line-subtle);
+  background: transparent;
+  color: var(--cmd-text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 140ms ease, color 140ms ease, background-color 140ms ease;
+}
+
+.cmdSheet button.cmdShuffleStartersBtn:hover {
+  border-color: var(--cmd-cyan-border);
+  background: var(--cmd-cyan-bg);
+  color: var(--cmd-cyan-soft);
+}
+
+.cmdWorkspacePage .cmdComposerDock {
+  padding: 10px 24px 18px;
+}
+
+.cmdWorkspacePage .cmdComposerBox,
+.cmdWorkspacePage .ordisVisionWarnBanner {
+  width: 100%;
+  max-width: 780px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+.cmdWorkspacePage .cmdComposerBox:focus-within {
+  border-color: var(--cmd-cyan-border);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.36), 0 0 0 2px rgba(56, 217, 255, 0.14);
+}
+
+.cmdWorkspacePage button.cmdSendBtn {
+  background: var(--cmd-cyan);
+  color: #061321;
+}
+
+.cmdWorkspacePage button.cmdSendBtn:hover:not(:disabled) {
+  background: var(--cmd-cyan-soft);
+}
+
+.cmdWorkspacePage button.cmdSetupCalloutBtn {
+  background: var(--cmd-cyan);
+  color: #061321;
+}
+
+.cmdWorkspacePage button.cmdSetupCalloutBtn:hover {
+  background: var(--cmd-cyan-soft);
+}
+
+.cmdWorkspacePage .cmdFollowUpChip:hover {
+  border-color: var(--cmd-cyan-border);
+  background: var(--cmd-cyan-bg);
+  color: var(--cmd-text);
+}
+
+.cmdWorkspacePage .ordisAttachImgBtn:hover:not(:disabled) {
+  border-color: var(--cmd-cyan-border);
+  background: var(--cmd-cyan-bg);
+}
+
+/* Compact Today's Routine One-Liner Pill in Ordis Empty State */
+.cmdRoutineBriefPill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 720px;
+  padding: 9px 12px;
+  border-radius: var(--cmd-radius-card);
+  border: 1px solid var(--cmd-gold-border);
+  background: color-mix(in srgb, var(--cmd-gold-bg) 55%, var(--cmd-surface-panel));
+  color: var(--cmd-text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.cmdRoutineBriefIcon {
+  flex: none;
+  color: var(--cmd-gold);
+}
+
+.cmdRoutineBriefText {
+  flex: 1;
+  min-width: 0;
+  color: var(--cmd-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.cmdSheet button.cmdRoutineBriefBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--cmd-gold-border);
+  background: var(--cmd-surface-elevated);
+  color: var(--cmd-gold-bright);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.cmdSheet button.cmdRoutineBriefBtn:hover {
+  background: var(--cmd-gold-bg);
+  color: var(--cmd-text);
+}

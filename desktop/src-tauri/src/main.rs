@@ -17,6 +17,7 @@ mod menu_scale;
 mod stats_share;
 mod game_events;
 mod overlays;
+mod ordis_float;
 mod trade_receipts;
 mod riven_services;
 mod backup;
@@ -86,30 +87,32 @@ async fn world_test_bounty_notification(app:tauri::AppHandle,state:tauri::State<
     }).await.map_err(|_|"赏金测试提醒任务失败".to_string())?
 }
 #[tauri::command]
-fn crafting_readiness(
-    state: tauri::State<AppState>,
+async fn crafting_readiness(
+    app: tauri::AppHandle,
 ) -> Result<std::collections::BTreeMap<String, Option<bool>>, String> {
-    let s = state
-        .0
-        .lock()
-        .map_err(|_| "数据库锁错误")?
-        .load_collection()?
-        .unwrap_or_default();
-    let c = collection::catalog()?;
-    let mut result = std::collections::BTreeMap::new();
-    for i in &c.items {
-        if i.recipe.is_some() {
-            result.insert(
-                i.id.clone(),
-                collection::plan(&c, &s, &i.id, 1)?.materials_ready,
-            );
-        }
-    }
-    Ok(result)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let s = state
+            .0
+            .lock()
+            .map_err(|_| "数据库锁错误")?
+            .load_collection()?
+            .unwrap_or_default();
+        let c = collection::catalog_arc()?;
+        collection::crafting_readiness_map(&c, &s)
+    })
+    .await
+    .map_err(|_| "制造就绪计算任务失败".to_string())?
 }
 #[tauri::command]
-fn load_collection(state: tauri::State<AppState>) -> Result<Option<collection::Snapshot>, String> {
-    state.0.lock().map_err(|_| "数据库锁错误")?.load_collection()
+async fn load_collection(app: tauri::AppHandle) -> Result<Option<collection::Snapshot>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let result = state.0.lock().map_err(|_| "数据库锁错误")?.load_collection();
+        result
+    })
+    .await
+    .map_err(|_| "库存读取任务失败".to_string())?
 }
 #[tauri::command]
 fn inventory_changes(expected_scope:String,state:tauri::State<AppState>)->Result<serde_json::Value,String>{let db=state.0.lock().map_err(|_|"数据库锁错误")?;db.require_expected_scope(Some(&expected_scope))?;let c=db.inventory_changes_for(&expected_scope)?;Ok(serde_json::json!({"revision":c.revision,"pending":c.pending}))}
@@ -123,7 +126,7 @@ fn select_account(scope:String,expected_scope:Option<String>,collector:tauri::St
 }
 #[tauri::command]
 fn set_collection_favorite(id:String,enabled:bool,expected_scope:Option<String>,state:tauri::State<AppState>)->Result<collection::Snapshot,String>{
-    if !collection::catalog()?.items.iter().any(|item| item.id==id) {return Err("物品不在目录中".into());}
+    if !collection::catalog_arc()?.items.iter().any(|item| item.id==id) {return Err("物品不在目录中".into());}
     let db=state.0.lock().map_err(|_| "数据库锁错误")?;
     db.with_expected_scope(expected_scope.as_deref(),|db|favorites::set(db,&id,enabled))
 }
@@ -133,36 +136,54 @@ fn import_collection(input:String,expected_scope:Option<String>,collector:tauri:
     use tauri::Emitter;let _=app.emit("collection-updated",());let _=app.emit("ledger-updated",());Ok(s)
 }
 #[tauri::command]
-fn crafting_plan(
+async fn crafting_plan(
     id: String,
     quantity: u64,
-    state: tauri::State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<collection::Plan, String> {
-    let s = state
-        .0
-        .lock()
-        .map_err(|_| "数据库锁错误")?
-        .load_collection()?
-        .unwrap_or_default();
-    collection::plan(&collection::catalog()?, &s, &id, quantity)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let s = state
+            .0
+            .lock()
+            .map_err(|_| "数据库锁错误")?
+            .load_collection()?
+            .unwrap_or_default();
+        let c = collection::catalog_arc()?;
+        collection::plan(&c, &s, &id, quantity)
+    })
+    .await
+    .map_err(|_| "制造清单任务失败".to_string())?
 }
 #[tauri::command]
-fn crafting_tree(
+async fn crafting_tree(
     id: String,
     quantity: u64,
-    state: tauri::State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<workshop::TreePlan, String> {
-    let s = state
-        .0
-        .lock()
-        .map_err(|_| "数据库锁错误")?
-        .load_collection()?
-        .unwrap_or_default();
-    workshop::build(&collection::catalog()?, &s, &id, quantity)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let s = state
+            .0
+            .lock()
+            .map_err(|_| "数据库锁错误")?
+            .load_collection()?
+            .unwrap_or_default();
+        let c = collection::catalog_arc()?;
+        workshop::build(&c, &s, &id, quantity)
+    })
+    .await
+    .map_err(|_| "制造树计算任务失败".to_string())?
 }
 #[tauri::command]
-fn load_data(state: tauri::State<AppState>) -> Result<domain::Dataset, String> {
-    state.0.lock().map_err(|_| "数据库锁错误")?.load()
+async fn load_data(app: tauri::AppHandle) -> Result<domain::Dataset, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let result = state.0.lock().map_err(|_| "数据库锁错误")?.load();
+        result
+    })
+    .await
+    .map_err(|_| "账本读取任务失败".to_string())?
 }
 #[tauri::command]
 fn import_data(input: String, expected_scope:Option<String>,collector:tauri::State<collector::Collector>,app:tauri::AppHandle) -> Result<domain::Dataset, String> {
@@ -187,16 +208,25 @@ fn confirm_trade(input:String,expected_scope:Option<String>,state:tauri::State<A
  data.trades.push(trade);db.save(&data)
 }
 #[tauri::command]
-fn load_ledger(state: tauri::State<AppState>) -> Result<serde_json::Value, String> {
-    let data=state.0.lock().map_err(|_| "数据库锁错误")?.load()?;
-    let stats=domain::analyze(&data);
-    Ok(serde_json::json!({"data":data,"stats":stats}))
+async fn load_ledger(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let data = state.0.lock().map_err(|_| "数据库锁错误")?.load()?;
+        let stats = domain::analyze(&data);
+        Ok(serde_json::json!({"data": data, "stats": stats}))
+    })
+    .await
+    .map_err(|_| "账本统计任务失败".to_string())?
 }
 #[tauri::command]
-fn analytics(state: tauri::State<AppState>) -> Result<domain::Analytics, String> {
-    Ok(domain::analyze(
-        &state.0.lock().map_err(|_| "数据库锁错误")?.load()?,
-    ))
+async fn analytics(app: tauri::AppHandle) -> Result<domain::Analytics, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let data = state.0.lock().map_err(|_| "数据库锁错误")?.load()?;
+        Ok(domain::analyze(&data))
+    })
+    .await
+    .map_err(|_| "统计分析任务失败".to_string())?
 }
 #[tauri::command]
 async fn export_data(kind:String,expected_scope:Option<String>,window:tauri::WebviewWindow,state:tauri::State<'_,AppState>)->Result<Option<String>,String>{
@@ -267,9 +297,35 @@ fn open_browser_url(parsed:&reqwest::Url)->Result<(),String>{
     }
     Ok(())
 }
+#[cfg(windows)]
+fn show_recovery_error(message: &str) {
+    use windows::{
+        core::HSTRING,
+        Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK},
+    };
+    let title = HSTRING::from("TennoLedger · 更新恢复失败");
+    let body = HSTRING::from(format!(
+        "更新恢复失败：{message}\n\n如持续无法启动，请检查安装目录下的 .tennoledger-update 文件夹或重新安装。"
+    ));
+    unsafe {
+        let _ = MessageBoxW(None, &body, &title, MB_OK | MB_ICONERROR);
+    }
+}
+#[cfg(not(windows))]
+fn show_recovery_error(message: &str) {
+    eprintln!("更新恢复失败：{message}");
+}
 fn main() {
     diagnostics::install_panic_hook();
-    match incremental_update::recover_if_needed(){Ok(true)=>return,Ok(false)=>{},Err(error)=>{eprintln!("更新恢复失败：{error}");return;}}
+    match incremental_update::recover_if_needed() {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(error) => {
+            show_recovery_error(&error);
+            eprintln!("更新恢复失败：{error}");
+            return;
+        }
+    }
     let _instance=match single_instance::acquire(){Ok(Some(guard))=>guard,Ok(None)=>return,Err(error)=>{eprintln!("{error}");std::process::exit(1);}};
     let args:Vec<String>=std::env::args().collect();
     let acceptance=match acceptance_profile::parse(&args){Ok(value)=>value,Err(error)=>{eprintln!("{error}");std::process::exit(2);}};
@@ -352,6 +408,22 @@ fn main() {
                     }
                     _ => {}
                 }
+            } else if window.label() == ordis_float::ORDIS_WINDOW_LABEL {
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        let _ = window.hide();
+                        let _ = window
+                            .app_handle()
+                            .emit("ordis-float-state", serde_json::json!({ "hidden": true }));
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        let _ = window
+                            .app_handle()
+                            .emit("ordis-float-state", serde_json::json!({ "hidden": true }));
+                    }
+                    _ => {}
+                }
             }
         })
         .setup(move |app| {
@@ -375,6 +447,7 @@ fn main() {
             app.manage(world_notify::ClientDiagnostics::new(&dir));
             world_notify::initialize(app.handle());
             todo_hud::initialize(app.handle());
+            ordis_float::initialize(app.handle());
             let overlays=Arc::new(overlays::Service::new(&db.db).map_err(std::io::Error::other)?);
             app.manage(AppState(Mutex::new(db)));
             app.manage(Arc::clone(&overlays));overlays.start(app.handle().clone());
@@ -519,6 +592,7 @@ fn main() {
             assistant_proxy::assistant_save_profile_key,
             assistant_proxy::assistant_clear_profile_key,
             assistant_proxy::assistant_list_saved_key_profiles,
+            assistant_proxy::assistant_list_env_key_profiles,
             assistant_proxy::assistant_migrate_legacy_key,
             assistant_proxy::assistant_http_request,
             assistant_proxy::assistant_http_stream,
@@ -540,9 +614,19 @@ fn main() {
             todo_hud::todo_hud_toggle,
             todo_hud::todo_hud_open,
             todo_hud::todo_hud_hide,
-            todo_hud::todo_hud_is_open
+            todo_hud::todo_hud_is_open,
+            ordis_float::ordis_float_show,
+            ordis_float::ordis_float_hide,
+            ordis_float::ordis_float_geometry,
+            ordis_float::ordis_float_set_bounds,
+            ordis_float::ordis_float_cursor_pos,
+            ordis_float::ordis_float_focus,
+            ordis_float::ordis_float_set_shortcut,
+            ordis_float::ordis_open_assistant,
+            ordis_float::ordis_set_notification_takeover,
+            ordis_float::ordis_open_notice_target
         ])
         .build(context)
         .expect("MyFrame desktop startup failed")
-        .run(|app,event|{if matches!(event,tauri::RunEvent::ExitRequested{..}|tauri::RunEvent::Exit){todo_hud::shutdown();market::stop_background_session_service();market_presence::shutdown();app.state::<Arc<overlays::Service>>().stop();app.state::<game_events::Watcher>().stop();app.state::<collector::Collector>().stop();app.state::<Arc<world::WorldService>>().stop();world_notify::cleanup(app);}});
+        .run(|app,event|{if matches!(event,tauri::RunEvent::ExitRequested{..}|tauri::RunEvent::Exit){todo_hud::shutdown();ordis_float::shutdown();market::stop_background_session_service();market_presence::shutdown();app.state::<Arc<overlays::Service>>().stop();app.state::<game_events::Watcher>().stop();app.state::<collector::Collector>().stop();app.state::<Arc<world::WorldService>>().stop();world_notify::cleanup(app);}});
 }

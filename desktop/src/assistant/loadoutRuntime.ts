@@ -187,6 +187,34 @@ export function openLoadoutInBuilder(draft: LoadoutDraft): void {
   );
 }
 
+function createLoadoutAbortError(): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('Request aborted', 'AbortError');
+  }
+  const err = new Error('Request aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function raceLoadoutWithAbort<T>(promise: Promise<T>, abortSignal?: AbortSignal): Promise<T> {
+  if (!abortSignal) return promise;
+  if (abortSignal.aborted) return Promise.reject(createLoadoutAbortError());
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(createLoadoutAbortError());
+    abortSignal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      value => {
+        abortSignal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      err => {
+        abortSignal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 /**
  * Fetches live Warframe.market top-5 in-game sell offers for each missing tradable item.
  * Works WITHOUT logging into Warframe.market.
@@ -204,13 +232,24 @@ export async function fetchMissingPurchaseQuotes(params: {
     rankMode?: 'r0' | 'max';
   }[];
   defaultRankMode?: 'r0' | 'max';
+  abortSignal?: AbortSignal;
 }): Promise<MissingPurchaseItemPlan[]> {
+  if (params.abortSignal?.aborted) {
+    return [];
+  }
   const provider = createTauriMarketProvider();
-  const session = await provider.getSession().catch(() => ({ connected: false, platform: 'pc' }));
+  const session = await raceLoadoutWithAbort(
+    provider.getSession().catch(() => ({ connected: false, platform: 'pc' })),
+    params.abortSignal,
+  ).catch(() => ({ connected: false, platform: 'pc' }));
+  if (params.abortSignal?.aborted) {
+    return [];
+  }
   const defaultRankMode = params.defaultRankMode ?? 'r0';
 
   const results: MissingPurchaseItemPlan[] = [];
   for (const item of params.items) {
+    if (params.abortSignal?.aborted) break;
     const rankMode = item.rankMode ?? defaultRankMode;
     const desiredRank = rankMode === 'max' ? item.maxRank : 0;
 
@@ -251,7 +290,11 @@ export async function fetchMissingPurchaseQuotes(params: {
     }
 
     try {
-      const rawOrders = await provider.getBook(session, item.slug);
+      const rawOrders = await raceLoadoutWithAbort(
+        provider.getBook(session, item.slug),
+        params.abortSignal,
+      );
+      if (params.abortSignal?.aborted) break;
       const summary = summarizeMarketBook(rawOrders, { rank: desiredRank });
       const rawSells =
         summary.topIngameSells.length > 0
@@ -292,6 +335,7 @@ export async function fetchMissingPurchaseQuotes(params: {
         ownedNow: false,
       });
     } catch (err) {
+      if (params.abortSignal?.aborted) break;
       results.push({
         itemId: item.itemId,
         nameEn: item.nameEn,

@@ -39,6 +39,7 @@ export type StoredUiMessage = {
   telemetry?: AssistantTurnTelemetry;
   elapsedMs?: number;
   stopped?: boolean;
+  hitStepLimit?: boolean;
   createdAtMs: number;
 };
 
@@ -103,17 +104,21 @@ function parseJsonSafe<T>(raw: string | null | undefined): T | undefined {
 }
 
 function serializeMessageForRust(msg: StoredUiMessage): RawRustMessage {
-  const errorPayload =
-    msg.error || msg.errorInfo || msg.stopped
-      ? JSON.stringify({
-          error: Boolean(msg.error),
-          ...(msg.errorInfo ? { errorInfo: msg.errorInfo } : {}),
-          ...(msg.stopped ? { stopped: true } : {}),
-          ...(msg.followUps && msg.followUps.length > 0 ? { followUps: msg.followUps } : {}),
-        })
-      : msg.followUps && msg.followUps.length > 0
-        ? JSON.stringify({ followUps: msg.followUps })
-        : null;
+  const hasMeta =
+    msg.error ||
+    msg.errorInfo ||
+    msg.stopped ||
+    msg.hitStepLimit ||
+    (msg.followUps && msg.followUps.length > 0);
+  const errorPayload = hasMeta
+    ? JSON.stringify({
+        ...(msg.error ? { error: true } : {}),
+        ...(msg.errorInfo ? { errorInfo: msg.errorInfo } : {}),
+        ...(msg.stopped ? { stopped: true } : {}),
+        ...(msg.hitStepLimit ? { hitStepLimit: true } : {}),
+        ...(msg.followUps && msg.followUps.length > 0 ? { followUps: msg.followUps } : {}),
+      })
+    : null;
 
   return {
     id: msg.id,
@@ -139,6 +144,7 @@ function deserializeMessageFromRust(raw: RawRustMessage): StoredUiMessage {
     error?: boolean;
     errorInfo?: ClassifiedAssistantError;
     stopped?: boolean;
+    hitStepLimit?: boolean;
     followUps?: FollowUpChip[];
   }>(raw.errorJson);
   const tools = parseJsonSafe<AssistantToolActivity[]>(raw.toolsJson);
@@ -155,6 +161,7 @@ function deserializeMessageFromRust(raw: RawRustMessage): StoredUiMessage {
     ...(errMeta?.error ? { error: true } : {}),
     ...(errMeta?.errorInfo ? { errorInfo: errMeta.errorInfo } : {}),
     ...(errMeta?.stopped ? { stopped: true } : {}),
+    ...(errMeta?.hitStepLimit ? { hitStepLimit: true } : {}),
     ...(errMeta?.followUps ? { followUps: errMeta.followUps } : {}),
     ...(tools && tools.length > 0 ? { tools } : {}),
     ...(cards && cards.length > 0 ? { cards } : {}),
@@ -205,15 +212,27 @@ export function createSessionId(): string {
 export async function listAssistantSessions(
   scope?: string | null,
   limit = 50,
+  query?: string,
 ): Promise<AssistantSessionSummary[]> {
   const safeScope = sanitizeScope(scope);
+  const trimmedQuery = query?.trim() ?? '';
   if (native) {
     return invoke<AssistantSessionSummary[]>('assistant_session_list', {
       scope: safeScope,
       limit,
+      ...(trimmedQuery ? { query: trimmedQuery } : {}),
     });
   }
-  return readBrowserSessions(safeScope)
+  const needle = trimmedQuery.toLowerCase();
+  const list = readBrowserSessions(safeScope);
+  const matched = needle
+    ? list.filter(
+        s =>
+          s.title.toLowerCase().includes(needle) ||
+          s.messages.some(m => m.content.toLowerCase().includes(needle)),
+      )
+    : list;
+  return matched
     .slice(0, limit)
     .map(s => ({
       id: s.id,
@@ -224,6 +243,31 @@ export async function listAssistantSessions(
       createdAtMs: s.createdAtMs,
       updatedAtMs: s.updatedAtMs,
     }));
+}
+
+export async function updateAssistantMessageCards(
+  scope: string | null | undefined,
+  sessionId: string,
+  messageId: string,
+  cards: readonly AssistantResultCard[],
+): Promise<boolean> {
+  const safeScope = sanitizeScope(scope);
+  if (native) {
+    return invoke<boolean>('assistant_session_update_cards', {
+      scope: safeScope,
+      sessionId,
+      messageId,
+      cardsJson: JSON.stringify(cards),
+    });
+  }
+  const all = readBrowserSessions(safeScope);
+  const targetSession = all.find(s => s.id === sessionId);
+  if (!targetSession) return false;
+  const targetMsg = targetSession.messages.find(m => m.id === messageId);
+  if (!targetMsg) return false;
+  targetMsg.cards = [...cards];
+  writeBrowserSessions(safeScope, all);
+  return true;
 }
 
 export async function loadAssistantSession(
@@ -374,6 +418,10 @@ export async function truncateAssistantSessionFrom(
   const target = all.find(s => s.id === sessionId);
   if (target) {
     target.messages = target.messages.filter(m => m.seq < fromSeq);
+    if ((target.summaryUptoSeq ?? 0) >= fromSeq || target.messages.length === 0) {
+      target.rollingSummary = null;
+      target.summaryUptoSeq = 0;
+    }
     writeBrowserSessions(safeScope, all);
   }
 }

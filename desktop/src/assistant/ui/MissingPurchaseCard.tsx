@@ -16,7 +16,6 @@ import { listen } from '@tauri-apps/api/event';
 import { native } from '../../api.ts';
 import { MOTION_DURATIONS, MOTION_EASE } from '../../motionModel.ts';
 import { MotionNumber, useMotion } from '../../MotionProvider.tsx';
-import { searchText } from '../../searchText.ts';
 import { useCollectionSnapshot } from '../../useCollectionSnapshot.ts';
 import type { MissingPurchaseItemPlan } from '../loadoutModel.ts';
 import { fetchMissingPurchaseQuotes } from '../loadoutRuntime.ts';
@@ -51,6 +50,10 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   return false;
 }
 
+function normalizeTradeItemName(value: string | undefined): string {
+  return (value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
 export default function MissingPurchaseCard({
   title,
   initialItems,
@@ -75,7 +78,17 @@ export default function MissingPurchaseCard({
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const lastAutoCopiedKeyRef = useRef<string>('');
-  const prevOwnedSetRef = useRef<Set<string>>(new Set());
+  const prevOwnedSetRef = useRef<Set<string>>(
+    new Set(initialItems.filter(i => i.ownedNow).map(i => i.itemId)),
+  );
+  const rankReqSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    setItems(initialItems.map(item => ({ ...item })));
+    setTradeAcquiredIds({});
+    lastAutoCopiedKeyRef.current = '';
+    prevOwnedSetRef.current = new Set(initialItems.filter(i => i.ownedNow).map(i => i.itemId));
+  }, [initialItems]);
 
   const showToast = useCallback((text: string, tone: 'mint' | 'warn' = 'mint') => {
     setToast({ text, tone });
@@ -150,13 +163,15 @@ export default function MissingPurchaseCard({
         const next = { ...prev };
         for (const item of items) {
           if (next[item.itemId]) continue;
+          const itemEn = normalizeTradeItemName(item.nameEn);
+          const itemZh = normalizeTradeItemName(item.nameZh);
           const matched = received.some(r => {
             if (r.itemId && r.itemId === item.itemId) return true;
-            const label = `${r.name ?? ''} ${r.rawName ?? ''}`.trim();
-            if (!label) return false;
+            const rName = normalizeTradeItemName(r.name);
+            const rRaw = normalizeTradeItemName(r.rawName);
             return (
-              (item.nameEn && searchText(item.nameEn, label)) ||
-              (item.nameZh && searchText(item.nameZh, label))
+              (Boolean(itemEn) && (rName === itemEn || rRaw === itemEn)) ||
+              (Boolean(itemZh) && (rName === itemZh || rRaw === itemZh))
             );
           });
 
@@ -287,38 +302,42 @@ export default function MissingPurchaseCard({
   };
 
   const handleNextSeller = (itemId: string) => {
+    const current = items.find(i => i.itemId === itemId);
+    if (!current || current.offers.length <= 1) return;
+    const nextIdx = (current.selectedOfferIndex + 1) % current.offers.length;
+    const nextOffer = current.offers[nextIdx];
     setItems(prev =>
-      prev.map(item => {
-        if (item.itemId !== itemId || item.offers.length <= 1) return item;
-        const nextIdx = (item.selectedOfferIndex + 1) % item.offers.length;
-        const nextOffer = item.offers[nextIdx];
-        if (nextOffer) {
-          lastAutoCopiedKeyRef.current = `${item.itemId}:${nextOffer.orderId}:${item.rankMode}`;
-          void copyTextToClipboard(nextOffer.whisper).then(ok => {
-            if (!ok) {
-              showToast(
-                L('已切换卖家，但剪贴板写入失败，请手动点复制密语', 'Switched seller, but clipboard write failed.'),
-                'warn',
-              );
-              return;
-            }
-            setCopiedItemId(item.itemId);
-            showToast(
-              L(
-                `已切换至第 ${nextIdx + 1}/${item.offers.length} 位卖家 ${nextOffer.ingameName} (${nextOffer.platinum}p) 并复制密语`,
-                `Switched to seller ${nextIdx + 1}/${item.offers.length} (${nextOffer.ingameName}, ${nextOffer.platinum}p) & copied whisper`,
-              ),
-            );
-          });
-        }
-        return { ...item, selectedOfferIndex: nextIdx };
-      }),
+      prev.map(item =>
+        item.itemId === itemId && item.offers.length > 1
+          ? { ...item, selectedOfferIndex: nextIdx }
+          : item,
+      ),
     );
+    if (nextOffer) {
+      lastAutoCopiedKeyRef.current = `${current.itemId}:${nextOffer.orderId}:${current.rankMode}`;
+      void copyTextToClipboard(nextOffer.whisper).then(ok => {
+        if (!ok) {
+          showToast(
+            L('已切换卖家，但剪贴板写入失败，请手动点复制密语', 'Switched seller, but clipboard write failed.'),
+            'warn',
+          );
+          return;
+        }
+        setCopiedItemId(current.itemId);
+        showToast(
+          L(
+            `已切换至第 ${nextIdx + 1}/${current.offers.length} 位卖家 ${nextOffer.ingameName} (${nextOffer.platinum}p) 并复制密语`,
+            `Switched to seller ${nextIdx + 1}/${current.offers.length} (${nextOffer.ingameName}, ${nextOffer.platinum}p) & copied whisper`,
+          ),
+        );
+      });
+    }
   };
 
   const handleSwitchItemRank = async (itemId: string, nextMode: 'r0' | 'max') => {
     const target = items.find(i => i.itemId === itemId);
     if (!target || target.rankMode === nextMode) return;
+    const reqSeq = (rankReqSeqRef.current += 1);
     setRefreshingId(itemId);
     try {
       const [refreshed] = await fetchMissingPurchaseQuotes({
@@ -337,16 +356,20 @@ export default function MissingPurchaseCard({
         ],
         defaultRankMode: nextMode,
       });
+      if (rankReqSeqRef.current !== reqSeq) return;
       if (refreshed) {
         setItems(prev => prev.map(i => (i.itemId === itemId ? refreshed : i)));
       }
     } finally {
-      setRefreshingId(null);
+      if (rankReqSeqRef.current === reqSeq) {
+        setRefreshingId(null);
+      }
     }
   };
 
   const handleSwitchGlobalRank = async (nextMode: 'r0' | 'max') => {
     if (globalRankMode === nextMode || refreshingAll) return;
+    const reqSeq = (rankReqSeqRef.current += 1);
     setGlobalRankMode(nextMode);
     setRefreshingAll(true);
     try {
@@ -366,10 +389,13 @@ export default function MissingPurchaseCard({
         })),
         defaultRankMode: nextMode,
       });
+      if (rankReqSeqRef.current !== reqSeq) return;
       const byId = new Map(refreshed.map(r => [r.itemId, r]));
       setItems(prev => prev.map(i => byId.get(i.itemId) ?? i));
     } finally {
-      setRefreshingAll(false);
+      if (rankReqSeqRef.current === reqSeq) {
+        setRefreshingAll(false);
+      }
     }
   };
 

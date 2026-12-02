@@ -4,6 +4,7 @@ import {
   buildProfileKeySentinel,
   defaultAssistantConfigStore,
   getActiveAssistantProfile,
+  isLikelyTextOnlyModel,
   parseStoredAssistantConfigStore,
   serializeAssistantConfigStore,
   switchActiveAssistantProfile,
@@ -16,6 +17,7 @@ import {
   estimateTokens,
 } from '../src/assistant/payloadBudgetModel.ts';
 import {
+  buildDeterministicRollingSummary,
   buildModelMessagesForTurn,
   extractTurnWorkingMemory,
 } from '../src/assistant/contextWindowModel.ts';
@@ -25,6 +27,7 @@ import {
   buildFollowUpChips,
 } from '../src/assistant/suggestionsModel.ts';
 import {
+  COHESIVE_TOOL_NAMES,
   COHESIVE_TOOL_SCHEMAS,
   formatToolCallSummary,
   mapCohesiveToolToCanonical,
@@ -220,7 +223,27 @@ test('dynamic starters adapt to current page & Baro and follow-up chips stay det
     world: null,
     en: false,
   });
+  assert.equal(rivenStarters.length, 3);
   assert.equal(rivenStarters[0].id, 'riven-audit');
+
+  const seededA = buildDynamicStarters({
+    ambient: { page: 'foundry', inventorySync: { synced: true } },
+    world: null,
+    en: false,
+    seed: 101,
+  });
+  const seededB = buildDynamicStarters({
+    ambient: { page: 'foundry', inventorySync: { synced: true } },
+    world: null,
+    en: false,
+    seed: 20260417,
+  });
+  assert.equal(seededA.length, 3);
+  assert.equal(seededB.length, 3);
+  assert.notDeepEqual(
+    seededA.map(c => c.id),
+    seededB.map(c => c.id),
+  );
 
   const chips = buildFollowUpChips(
     [],
@@ -270,4 +293,260 @@ test('buildModelMessagesForTurn coalesces consecutive user messages after errore
   assert.ok(assembled.messages[0].content.includes('[Earlier Conversation Summary]'));
   assert.ok(assembled.messages[0].content.includes('第一个问题'));
   assert.ok(assembled.messages[0].content.includes('再查一次价格'));
+});
+
+test('buildDeterministicRollingSummary condenses dropped turns, merges existing summary, and respects maxChars', () => {
+  const longHistory = [
+    { role: 'user' as const, content: '帮我查一下托里德灵化钢铁配卡需要哪些缺卡？' },
+    {
+      role: 'assistant' as const,
+      content: '托里德灵化配卡已核验，当前缺少镀层膛室与致命洪流，预计需要 45p。',
+      memory: {
+        items: [
+          { id: '/Lotus/Weapons/Torid', name: 'Torid', zh: '托里德' },
+          { id: '/Lotus/Mods/GalvanizedChamber', name: 'Galvanized Chamber', zh: '镀层膛室', slug: 'galvanized_chamber' },
+        ],
+        plannerSummary: 'Loadout "托里德灵化": 6 ready, 1 missing tradable (~45p)',
+      },
+    },
+    { role: 'user' as const, content: '那帮我看看今日阿耶换什么遗物最赚？' },
+    { role: 'assistant' as const, content: '今日推荐换取 Axi V10，4 人光辉车期望约 38.5p/阿耶。'.repeat(18) },
+    { role: 'user' as const, content: '最近这轮保留问题 A' },
+    { role: 'assistant' as const, content: '最近这轮保留回答 A' },
+  ];
+
+  const assembled = buildModelMessagesForTurn({
+    history: longHistory,
+    newUserPrompt: '继续帮我买缺卡',
+    maxHistoryTokens: 160,
+  });
+
+  assert.equal(assembled.budgetTokens, 160);
+  assert.ok(assembled.droppedCount > 0);
+  assert.ok(assembled.droppedMessages.length > 0);
+
+  const summary = buildDeterministicRollingSummary({
+    droppedMessages: assembled.droppedMessages,
+    existingSummary: 'U: 之前聊过绝路 Prime 套装价格\nA: 最低卖价 80p',
+    maxChars: 900,
+  });
+
+  assert.ok(summary.length > 0 && summary.length <= 900);
+  assert.ok(summary.includes('绝路 Prime'));
+  assert.ok(summary.includes('镀层膛室') || summary.includes('托里德'));
+
+  const tight = buildDeterministicRollingSummary({
+    droppedMessages: longHistory,
+    existingSummary: 'U: '.repeat(120),
+    maxChars: 220,
+  });
+  assert.ok(tight.length <= 220);
+  assert.ok(tight.length > 0);
+});
+
+test('extractTurnWorkingMemory captures propose_build_loadout, web_search, and prepare_missing_purchases entities', () => {
+  const mem = extractTurnWorkingMemory([
+    {
+      tool: 'propose_build_loadout',
+      result: {
+        ok: true,
+        tool: 'propose_build_loadout',
+        data: {
+          warnings: [],
+          loadout: {
+            draft: {
+              title: '托里德灵化 · 钢铁爆伤',
+              equipmentId: '/Lotus/Weapons/Torid',
+              hasCatalystOrReactor: true,
+              slots: [],
+            },
+            templateId: 'gun',
+            equipment: {
+              id: '/Lotus/Weapons/Torid',
+              name: 'Torid',
+              zh: '托里德',
+              category: 'Primary',
+            },
+            inventoryKnown: true,
+            capacityBase: 60,
+            capacityBonus: 0,
+            capacityTotal: 60,
+            capacityUsed: 54,
+            capacityRemaining: 6,
+            estimatedFormaCount: 4,
+            slots: [
+              {
+                slotIndex: 0,
+                slotKind: 'main',
+                slotPolarity: 'madurai',
+                itemId: '/Lotus/Mods/GalvanizedChamber',
+                targetRank: 10,
+                name: 'Galvanized Chamber',
+                zh: '镀层膛室',
+                modPolarity: 'madurai',
+                baseDrain: 6,
+                maxRank: 10,
+                effectiveDrain: 8,
+                polarityMatch: 'match',
+                status: 'missing_tradable',
+                ownedCount: 0,
+                ownedHighestRank: null,
+                endoNeeded: 30690,
+                creditsNeeded: 1482327,
+                tradable: true,
+                marketSlug: 'galvanized_chamber',
+                estimatedPrice: 18,
+                favorite: false,
+              },
+            ],
+            summary: {
+              totalEquipped: 8,
+              ownedReadyCount: 6,
+              underleveledCount: 1,
+              missingTradableCount: 1,
+              missingUntradableCount: 0,
+              unresolvedCount: 0,
+              totalEndoNeeded: 30690,
+              totalCreditsNeeded: 1482327,
+              estimatedMissingPlatinum: 18,
+              playerPlatinum: 200,
+              platinumSufficient: true,
+            },
+          },
+        },
+      },
+    },
+    {
+      tool: 'web_search',
+      result: {
+        ok: true,
+        tool: 'web_search',
+        data: {
+          ok: true,
+          query: 'Torid Incarnon steel path build',
+          siteFocus: 'builds',
+          usedLayer: 'builtin_public',
+          sources: [],
+          results: [
+            { title: 'Overframe Torid', url: 'https://overframe.gg/build/1/', snippet: '...', source: 'overframe.gg' },
+            { title: 'Wiki Torid', url: 'https://wiki.warframe.com/w/Torid', snippet: '...', source: 'wiki.warframe.com' },
+            { title: 'Extra 3rd', url: 'https://example.com/3', snippet: '...', source: 'example.com' },
+          ],
+        },
+      },
+    },
+    {
+      tool: 'prepare_missing_purchases',
+      result: {
+        ok: true,
+        tool: 'prepare_missing_purchases',
+        data: {
+          title: '托里德缺卡采购清单',
+          playerPlatinum: 200,
+          items: [
+            {
+              itemId: '/Lotus/Mods/VitalSense',
+              nameEn: 'Vital Sense',
+              nameZh: '弱点感应',
+              slug: 'vital_sense',
+              category: 'mod',
+              targetRank: 5,
+              maxRank: 5,
+              rankMode: 'r0',
+              referencePrice: 5,
+              offers: [],
+              selectedOfferIndex: 0,
+              overpriced: false,
+              overpriceRatio: null,
+              ownedNow: false,
+            },
+          ],
+        },
+      },
+    },
+  ]);
+
+  assert.ok(mem);
+  assert.ok(mem.items?.some(i => i.id === '/Lotus/Weapons/Torid' && i.zh === '托里德'));
+  assert.ok(mem.items?.some(i => i.id === '/Lotus/Mods/GalvanizedChamber' && i.slug === 'galvanized_chamber'));
+  assert.ok(mem.items?.some(i => i.id === '/Lotus/Mods/VitalSense' && i.slug === 'vital_sense'));
+  assert.ok(mem.plannerSummary?.includes('托里德灵化 · 钢铁爆伤'));
+  assert.ok(mem.plannerSummary?.includes('https://overframe.gg/build/1/'));
+  assert.ok(mem.plannerSummary?.includes('https://wiki.warframe.com/w/Torid'));
+  assert.ok(!mem.plannerSummary?.includes('https://example.com/3'));
+});
+
+test('isLikelyTextOnlyModel detects text-only models and allows vision-capable models', () => {
+  for (const textOnly of [
+    'deepseek-chat',
+    'deepseek-reasoner',
+    'deepseek-r1',
+    'deepseek-ai/DeepSeek-V3',
+    'qwen-turbo',
+    'qwen-max-0428',
+    'llama3',
+    'llama3.1:8b',
+    'mistral',
+    'mistral-large-latest',
+  ]) {
+    assert.equal(isLikelyTextOnlyModel(textOnly), true, `expected text-only: ${textOnly}`);
+  }
+
+  for (const visionModel of [
+    'gpt-4o',
+    'gpt-4o-mini',
+    'gpt-4.1',
+    'gpt-4.1-mini',
+    'claude-3-5-sonnet-latest',
+    'claude-sonnet-4-20250514',
+    'gemini-2.5-flash',
+    'qwen2.5-vl-72b-instruct',
+    'qwen-vl-max',
+    'llama-3.2-11b-vision',
+    'qvq-72b-preview',
+    'o3-mini',
+    'o4-mini',
+    'kimi-latest',
+    '',
+  ]) {
+    assert.equal(isLikelyTextOnlyModel(visionModel), false, `expected vision-capable/neutral: ${visionModel}`);
+  }
+});
+
+test('14th cohesive tool manage_loadouts validates schema, formats summary, and appears in layered prompt', () => {
+  assert.equal(COHESIVE_TOOL_NAMES.length, 14);
+  assert.ok(COHESIVE_TOOL_NAMES.includes('manage_loadouts'));
+
+  assert.equal(
+    COHESIVE_TOOL_SCHEMAS.manage_loadouts.safeParse({ action: 'list', query: 'Torid' }).success,
+    true,
+  );
+  assert.equal(
+    COHESIVE_TOOL_SCHEMAS.manage_loadouts.safeParse({
+      action: 'compare',
+      loadoutIds: ['ld-1', 'ld-2', 'ld-3'],
+    }).success,
+    true,
+  );
+  assert.equal(
+    COHESIVE_TOOL_SCHEMAS.manage_loadouts.safeParse({
+      action: 'compare',
+      loadoutIds: ['ld-1', 'ld-2', 'ld-3', 'ld-4'],
+    }).success,
+    false,
+  );
+  assert.equal(
+    COHESIVE_TOOL_SCHEMAS.manage_loadouts.safeParse({ action: 'delete' }).success,
+    false,
+  );
+
+  assert.ok(formatToolCallSummary('manage_loadouts', { action: 'list', query: '托里德' }, false).includes('托里德'));
+  assert.ok(formatToolCallSummary('manage_loadouts', { action: 'compare', loadoutIds: ['a', 'b'] }, true).includes('2'));
+
+  const zhPrompt = buildLayeredSystemPrompt({ lang: 'zh', persona: 'ordis' });
+  const enPrompt = buildLayeredSystemPrompt({ lang: 'en', persona: 'ordis' });
+  assert.ok(zhPrompt.includes('14 个核心工具'));
+  assert.ok(zhPrompt.includes('manage_loadouts'));
+  assert.ok(enPrompt.includes('14 Canonical Tools'));
+  assert.ok(enPrompt.includes('manage_loadouts'));
 });

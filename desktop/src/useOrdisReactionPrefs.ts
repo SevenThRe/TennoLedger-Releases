@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
+import { emit, listen } from '@tauri-apps/api/event';
+import { native } from './api';
 import {
   ORDIS_LIVE_REACTION_EVENT,
   ORDIS_QUIP_PACK_EVENT,
@@ -134,6 +136,9 @@ export function broadcastOrdisLiveReaction(reaction: OrdisReactionEvent | null):
       detail: { reaction },
     }),
   );
+  if (native) {
+    void emit('ordis-live-reaction', { reaction }).catch(() => {});
+  }
 }
 
 export function useOrdisLiveReaction(): OrdisReactionEvent | null {
@@ -145,7 +150,20 @@ export function useOrdisLiveReaction(): OrdisReactionEvent | null {
       setReaction(detail?.reaction ?? null);
     };
     window.addEventListener(ORDIS_LIVE_REACTION_EVENT, onLive);
-    return () => window.removeEventListener(ORDIS_LIVE_REACTION_EVENT, onLive);
+    let disposed = false;
+    const offNative = native
+      ? listen<{ reaction?: OrdisReactionEvent | null }>('ordis-live-reaction', event => {
+          if (disposed) return;
+          const next = event.payload?.reaction ?? null;
+          currentLiveReaction = next;
+          setReaction(next);
+        })
+      : null;
+    return () => {
+      disposed = true;
+      window.removeEventListener(ORDIS_LIVE_REACTION_EVENT, onLive);
+      void offNative?.then(fn => fn()).catch(() => {});
+    };
   }, []);
 
   return reaction;

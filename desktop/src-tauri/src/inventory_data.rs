@@ -1,20 +1,59 @@
 //! Normalize account inventory without retaining private account identifiers or raw payloads.
 use crate::collection::{
-    Catalog, MasteryAccount, MasteryProgress, PlayerProfile, ProgenitorBonus, Snapshot,
+    Catalog, MasteryAccount, MasteryProgress, PendingRecipeEntry, PlayerProfile, ProgenitorBonus,
+    Snapshot,
 };
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
 const LIMIT: usize = 16 * 1024 * 1024;
-fn pending_recipe_counts(value: &Value) -> Option<BTreeMap<String, u64>> {
+fn parse_completion_date_iso(value: &Value) -> Option<String> {
+    let inner = value.get("$date").unwrap_or(value);
+    let raw_num = if let Some(nl) = inner.get("$numberLong") {
+        nl.as_str()
+            .and_then(|s| s.parse::<i64>().ok())
+            .or_else(|| nl.as_i64())?
+    } else if let Some(s) = inner.as_str() {
+        if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
+            return Some(dt.to_rfc3339());
+        }
+        s.parse::<i64>().ok()?
+    } else {
+        inner.as_i64()?
+    };
+    if raw_num < 0 {
+        return None;
+    }
+    let ms = if raw_num < 100_000_000_000 {
+        raw_num.checked_mul(1000)?
+    } else {
+        raw_num
+    };
+    chrono::DateTime::from_timestamp_millis(ms).map(|dt| dt.to_rfc3339())
+}
+fn counts_from_entries(entries: &[PendingRecipeEntry]) -> BTreeMap<String, u64> {
+    let mut counts = BTreeMap::new();
+    for entry in entries {
+        *counts.entry(entry.item_type.clone()).or_insert(0) += 1;
+    }
+    counts
+}
+fn pending_recipe_entries(value: &Value) -> Option<Vec<PendingRecipeEntry>> {
     let rows = value.get("PendingRecipes")?.as_array()?;
     if rows.len() > 10000 { return None; }
-    let mut counts = BTreeMap::new();
+    let mut entries = Vec::with_capacity(rows.len());
     for row in rows {
         let id = row.get("ItemType")?.as_str()?;
         if !id.starts_with("/Lotus/") || id.len() > 512 { return None; }
-        *counts.entry(id.to_owned()).or_insert(0) += 1;
+        let completion_at = row.get("CompletionDate").and_then(parse_completion_date_iso);
+        entries.push(PendingRecipeEntry {
+            item_type: id.to_owned(),
+            completion_at,
+        });
     }
-    Some(counts)
+    Some(entries)
+}
+fn pending_recipe_counts(value: &Value) -> Option<BTreeMap<String, u64>> {
+    pending_recipe_entries(value).map(|rows| counts_from_entries(&rows))
 }
 
 #[cfg(test)]
@@ -24,13 +63,70 @@ mod pending_recipe_tests {
     #[test]
     fn preserves_unknown_and_empty_queue() {
         assert_eq!(pending_recipe_counts(&json!({})), None);
+        assert_eq!(pending_recipe_entries(&json!({})), None);
         assert_eq!(pending_recipe_counts(&json!({"PendingRecipes":[]})), Some(BTreeMap::new()));
+        assert_eq!(pending_recipe_entries(&json!({"PendingRecipes":[]})), Some(Vec::new()));
         assert_eq!(pending_recipe_counts(&json!({"PendingRecipes":[{}]})), None);
+        assert_eq!(pending_recipe_entries(&json!({"PendingRecipes":[{}]})), None);
     }
     #[test]
     fn counts_each_craft_even_after_completion_until_claimed() {
         let raw = json!({"PendingRecipes":[{"ItemType":"/Lotus/Test/Blueprint","CompletionDate":0},{"ItemType":"/Lotus/Test/Blueprint","CompletionDate":9999999999_i64}]});
         assert_eq!(pending_recipe_counts(&raw).unwrap()["/Lotus/Test/Blueprint"], 2);
+    }
+    #[test]
+    fn parses_completion_dates_across_formats_and_tolerates_missing_or_invalid() {
+        let raw = json!({
+            "PendingRecipes": [
+                {"ItemType": "/Lotus/Test/MongoNested", "CompletionDate": {"$date": {"$numberLong": "1775145600000"}}},
+                {"ItemType": "/Lotus/Test/MongoInt", "CompletionDate": {"$date": 1775145600000_i64}},
+                {"ItemType": "/Lotus/Test/DirectLong", "CompletionDate": {"$numberLong": "1775145600000"}},
+                {"ItemType": "/Lotus/Test/Seconds", "CompletionDate": 1775145600},
+                {"ItemType": "/Lotus/Test/EpochZero", "CompletionDate": 0},
+                {"ItemType": "/Lotus/Test/Rfc3339", "CompletionDate": "2026-04-02T16:00:00Z"},
+                {"ItemType": "/Lotus/Test/MissingDate"},
+                {"ItemType": "/Lotus/Test/InvalidDate", "CompletionDate": "not-a-date"},
+                {"ItemType": "/Lotus/Test/NegativeDate", "CompletionDate": -5}
+            ]
+        });
+        let entries = pending_recipe_entries(&raw).unwrap();
+        assert_eq!(entries.len(), 9);
+        assert_eq!(
+            chrono::DateTime::parse_from_rfc3339(entries[0].completion_at.as_deref().unwrap()).unwrap().timestamp_millis(),
+            1775145600000
+        );
+        assert_eq!(entries[0].completion_at, entries[1].completion_at);
+        assert_eq!(entries[0].completion_at, entries[2].completion_at);
+        assert_eq!(entries[0].completion_at, entries[3].completion_at);
+        assert_eq!(
+            chrono::DateTime::parse_from_rfc3339(entries[4].completion_at.as_deref().unwrap()).unwrap().timestamp_millis(),
+            0
+        );
+        assert_eq!(
+            chrono::DateTime::parse_from_rfc3339(entries[5].completion_at.as_deref().unwrap()).unwrap().timestamp_millis(),
+            1775145600000
+        );
+        assert_eq!(entries[6].completion_at, None);
+        assert_eq!(entries[7].completion_at, None);
+        assert_eq!(entries[8].completion_at, None);
+    }
+    #[test]
+    fn collection_validate_rejects_invalid_pending_entry_completion_at() {
+        let mut s = Snapshot {
+            schema_version: 1,
+            captured_at: "2026-10-23T00:00:00Z".into(),
+            source: "test".into(),
+            pending_recipe_entries: Some(vec![PendingRecipeEntry {
+                item_type: "/Lotus/Test/Blueprint".into(),
+                completion_at: Some("not-rfc3339".into()),
+            }]),
+            ..Default::default()
+        };
+        let c = Catalog { items: vec![] };
+        assert!(crate::collection::validate(&s, &c).is_err());
+        s.pending_recipe_entries.as_mut().unwrap()[0].completion_at =
+            Some("2026-10-23T00:00:00Z".into());
+        assert!(crate::collection::validate(&s, &c).is_ok());
     }
 }
 const REQUIRED: &[&str] = &[
@@ -282,6 +378,222 @@ fn progenitor_bonuses(value: &Value) -> BTreeMap<String, Vec<ProgenitorBonus>> {
     out
 }
 
+fn mongo_date_iso(value: &Value) -> Option<String> {
+    let ms = value
+        .get("$date")
+        .and_then(|d| {
+            d.get("$numberLong")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<i64>().ok())
+                .or_else(|| d.as_i64())
+        })
+        .or_else(|| value.as_i64())?;
+    chrono::DateTime::from_timestamp_millis(ms).map(|dt| dt.to_rfc3339())
+}
+
+fn safe_tag(raw: &str, max_len: usize) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > max_len
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+fn parse_activity(value: &Value, captured_at: &str) -> Option<crate::collection::ActivityProgressSnapshot> {
+    let daily_focus_remaining = value
+        .get("DailyFocus")
+        .and_then(numeric)
+        .filter(|n| *n <= 10_000_000);
+
+    let mut completed_sorties = Vec::new();
+    if let Some(arr) = value.get("CompletedSorties").and_then(Value::as_array) {
+        for item in arr.iter().take(64) {
+            if let Some(tag) = item.as_str().and_then(|s| safe_tag(s, 128)) {
+                completed_sorties.push(tag);
+            }
+        }
+    }
+
+    let last_sortie_reward_at = value
+        .get("LastSortieReward")
+        .and_then(|v| {
+            v.as_array()
+                .and_then(|arr| arr.last())
+                .and_then(|row| row.get("SortieId").or_else(|| row.get("Date")).or_else(|| row.get("date")))
+                .and_then(mongo_date_iso)
+                .or_else(|| mongo_date_iso(v))
+        });
+
+    let mut periodic_completions = Vec::new();
+    if let Some(arr) = value.get("PeriodicMissionCompletions").and_then(Value::as_array) {
+        for entry in arr.iter().take(256) {
+            let Some(tag) = entry.get("tag").and_then(Value::as_str).and_then(|s| safe_tag(s, 128)) else {
+                continue;
+            };
+            let Some(completed_at) = entry.get("date").and_then(mongo_date_iso) else {
+                continue;
+            };
+            periodic_completions.push(crate::collection::PeriodicCompletion { tag, completed_at });
+        }
+    }
+
+    let entrati_vault_count = value
+        .get("EntratiVaultCountLastPeriod")
+        .or_else(|| value.get("EntratiVaultCount"))
+        .and_then(numeric)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n <= 50);
+
+    let entrati_vault_reset_at = value
+        .get("EntratiVaultCountResetDate")
+        .and_then(mongo_date_iso);
+
+    let mut conquest_completed = Vec::new();
+    for key in ["ConquestCompletedMissions", "EntratiLabConquestCompletedMissions", "Conquests"] {
+        if let Some(arr) = value.get(key).and_then(Value::as_array) {
+            for item in arr.iter().take(64) {
+                if let Some(tag) = item
+                    .as_str()
+                    .or_else(|| item.get("Type").and_then(Value::as_str))
+                    .and_then(|s| safe_tag(s, 128))
+                {
+                    if !conquest_completed.contains(&tag) {
+                        conquest_completed.push(tag);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut endless_xp = Vec::new();
+    if let Some(arr) = value.get("EndlessXP").and_then(Value::as_array) {
+        for entry in arr.iter().take(8) {
+            let Some(category) = entry.get("Category").and_then(Value::as_str).and_then(|s| safe_tag(s, 64)) else {
+                continue;
+            };
+            let earn = entry.get("Earn").and_then(numeric).unwrap_or(0);
+            let claim = entry.get("Claim").and_then(numeric).unwrap_or(0);
+            let expiry = entry.get("Expiry").and_then(mongo_date_iso);
+            let rewards = entry.get("PendingRewards").and_then(Value::as_array);
+            let tier_count = rewards.map(|r| r.len() as u32).unwrap_or(10);
+            let completed_tiers = rewards
+                .map(|rows| {
+                    rows.iter()
+                        .filter(|r| r.get("RequiredTotalXp").and_then(numeric).is_some_and(|req| earn >= req))
+                        .count() as u32
+                })
+                .unwrap_or(0);
+            endless_xp.push(crate::collection::EndlessXpProgress {
+                category,
+                earn,
+                claim,
+                expiry,
+                tier_count,
+                completed_tiers,
+            });
+        }
+    }
+
+    let (calendar_season, calendar_completed_day, calendar_completed_challenge_day) = value
+        .get("CalendarProgress")
+        .and_then(|cp| cp.get("SeasonProgress"))
+        .map(|sp| {
+            let season = sp
+                .get("SeasonType")
+                .and_then(Value::as_str)
+                .and_then(|s| safe_tag(s, 64));
+            let day = sp
+                .get("LastCompletedDayIdx")
+                .and_then(Value::as_i64)
+                .and_then(|n| i32::try_from(n).ok());
+            let challenge_day = sp
+                .get("LastCompletedChallengeDayIdx")
+                .and_then(Value::as_i64)
+                .and_then(|n| i32::try_from(n).ok());
+            (season, day, challenge_day)
+        })
+        .unwrap_or((None, None, None));
+
+    let mut completed_season_challenges = Vec::new();
+    if let Some(arr) = value.get("SeasonChallengeHistory").and_then(Value::as_array) {
+        let mut seen = std::collections::BTreeSet::new();
+        for entry in arr.iter().take(512) {
+            if let Some(ch) = entry
+                .get("challenge")
+                .and_then(Value::as_str)
+                .and_then(|s| safe_tag(s, 128))
+            {
+                if seen.insert(ch.clone()) {
+                    completed_season_challenges.push(ch);
+                }
+            }
+        }
+    }
+
+    let simaris_daily_available = value.get("LibraryAvailableDailyTaskInfo").and_then(|info| {
+        let scans = info.get("ScansRequired").and_then(numeric).and_then(|n| u32::try_from(n).ok())?;
+        let reward_standing = info.get("RewardStanding").and_then(numeric).unwrap_or(0);
+        Some(crate::collection::SimarisDailyTask {
+            scans_required: scans,
+            reward_standing,
+        })
+    });
+
+    let mut recent_vendor_purchases = Vec::new();
+    if let Some(vendors) = value.get("RecentVendorPurchases").and_then(Value::as_array) {
+        for vendor in vendors.iter().take(32) {
+            let Some(vendor_type) = vendor
+                .get("VendorType")
+                .and_then(Value::as_str)
+                .filter(|s| s.starts_with("/Lotus/"))
+                .and_then(|s| safe_tag(s, 256))
+            else {
+                continue;
+            };
+            if let Some(history) = vendor.get("PurchaseHistory").and_then(Value::as_array) {
+                for row in history.iter().take(32) {
+                    let Some(item_id) = row
+                        .get("ItemId")
+                        .and_then(Value::as_str)
+                        .and_then(|s| safe_tag(s, 256))
+                    else {
+                        continue;
+                    };
+                    let num_purchased = row.get("NumPurchased").and_then(numeric).unwrap_or(1);
+                    let expiry = row.get("Expiry").and_then(mongo_date_iso);
+                    recent_vendor_purchases.push(crate::collection::VendorPurchaseRecord {
+                        vendor_type: vendor_type.clone(),
+                        item_id,
+                        num_purchased,
+                        expiry,
+                    });
+                }
+            }
+        }
+    }
+
+    Some(crate::collection::ActivityProgressSnapshot {
+        captured_at: captured_at.to_owned(),
+        daily_focus_remaining,
+        completed_sorties,
+        last_sortie_reward_at,
+        periodic_completions,
+        entrati_vault_count,
+        entrati_vault_reset_at,
+        conquest_completed,
+        endless_xp,
+        calendar_season,
+        calendar_completed_day,
+        calendar_completed_challenge_day,
+        completed_season_challenges,
+        simaris_daily_available,
+        recent_vendor_purchases,
+    })
+}
+
 fn sync_time(value: &Value) -> Option<String> {
     let sync = &value["LastInventorySync"];
     let oid = sync
@@ -343,10 +655,13 @@ pub fn from_value(
     let complete = missing_groups
         .iter()
         .all(|g| crate::collection::OPTIONAL_PROGRESSION_OWNED_GROUPS.contains(&g.as_str()));
+    let pending_entries = pending_recipe_entries(value);
+    let pending_counts = pending_entries.as_deref().map(counts_from_entries);
     let mut out = Snapshot {
         account_scope,
         missing_owned_groups: missing_groups,
-        pending_recipes: pending_recipe_counts(value),
+        pending_recipes: pending_counts,
+        pending_recipe_entries: pending_entries,
         schema_version: 1,
         rivens: Some(crate::riven_inventory::normalize(value)),
         captured_at,
@@ -398,11 +713,17 @@ pub fn from_value(
             let Some(tag) = a["Tag"].as_str().filter(|s|!s.is_empty()&&s.len()<=128&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_')) else {continue;};
             standing.affiliations.push(crate::collection::SyndicateStanding { tag:tag.into(), rank:a["Title"].as_i64().and_then(|r|i32::try_from(r).ok()).filter(|r|(-2..=10000).contains(r)), standing:a["Standing"].as_i64().filter(|n|(-1_000_000..=1_000_000_000).contains(n)) });
         }
-        for key in ["DailyAffiliation","DailyAffiliationPvp","DailyAffiliationLibrary","DailyAffiliationCetus","DailyAffiliationQuills","DailyAffiliationSolaris","DailyAffiliationVentkids","DailyAffiliationVox","DailyAffiliationEntrati","DailyAffiliationNecraloid","DailyAffiliationZariman","DailyAffiliationCavia","DailyAffiliationHex"] {
+        for key in ["DailyAffiliation","DailyAffiliationPvp","DailyAffiliationLibrary","DailyAffiliationCetus","DailyAffiliationQuills","DailyAffiliationSolaris","DailyAffiliationVentkids","DailyAffiliationVox","DailyAffiliationEntrati","DailyAffiliationNecraloid","DailyAffiliationZariman","DailyAffiliationKahl","DailyAffiliationCavia","DailyAffiliationHex"] {
             if let Some(n)=value[key].as_u64().filter(|n|*n<=1_000_000) {standing.daily_remaining.insert(key.into(),n);}
         }
         out.standing=Some(standing);
     }
+    let activity_captured_at = if matches!(source, "warframe-api-helper" | "game-memory") {
+        fallback_time
+    } else {
+        out.captured_at.as_str()
+    };
+    out.activity = parse_activity(value, activity_captured_at);
     out.vendors=value.get("MyFrameVendors").and_then(|v|serde_json::from_value(v.clone()).ok());
     crate::account_mastery::complete(value, out.mastery_account.as_mut().unwrap());
     out.upgrade_counts_by_rank = upgrade_counts_by_rank(value)?;
@@ -1171,5 +1492,55 @@ mod progenitor_bonus_tests {
             ]
         });
         assert!(progenitor_bonuses(&raw).is_empty());
+    }
+
+    #[test]
+    fn parses_sanitized_activity_progress_and_kahl_standing() {
+        let raw = json!({
+            "LastInventorySync": {"$oid": "6b0c57f1ce6770e8fa0f6aa7"},
+            "MiscItems": [],
+            "XPInfo": [],
+            "Suits": [],
+            "LongGuns": [],
+            "Pistols": [],
+            "Melee": [],
+            "DailyAffiliationKahl": 18500,
+            "DailyFocus": 227500,
+            "CompletedSorties": ["SolNode49"],
+            "PeriodicMissionCompletions": [
+                {"tag": "HardDaily7", "date": {"$date": {"$numberLong": "1796144400000"}}},
+                {"tag": "TreasureHuntB", "date": {"$date": {"$numberLong": "1795996800000"}}}
+            ],
+            "EntratiVaultCountLastPeriod": 3,
+            "EndlessXP": [
+                {
+                    "Category": "EXC_NORMAL",
+                    "Earn": 2500,
+                    "Claim": 2000,
+                    "Expiry": {"$date": {"$numberLong": "1796601600000"}},
+                    "PendingRewards": [
+                        {"RequiredTotalXp": 500},
+                        {"RequiredTotalXp": 1500},
+                        {"RequiredTotalXp": 3000}
+                    ]
+                }
+            ],
+            "SeasonChallengeHistory": [
+                {"challenge": "SeasonDailySwatter", "id": "5f0000000000000000000099"}
+            ]
+        });
+        let catalog = crate::collection::Catalog { items: vec![] };
+        let snap = from_value(&raw, &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
+        assert_eq!(snap.standing.as_ref().unwrap().daily_remaining.get("DailyAffiliationKahl"), Some(&18500));
+        let act = snap.activity.as_ref().expect("activity snapshot parsed");
+        assert_eq!(act.daily_focus_remaining, Some(227500));
+        assert_eq!(act.completed_sorties, vec!["SolNode49"]);
+        assert_eq!(act.periodic_completions.len(), 2);
+        assert_eq!(act.entrati_vault_count, Some(3));
+        assert_eq!(act.endless_xp.len(), 1);
+        assert_eq!(act.endless_xp[0].completed_tiers, 2);
+        assert_eq!(act.completed_season_challenges, vec!["SeasonDailySwatter"]);
+        let serialized = serde_json::to_string(&snap).unwrap();
+        assert!(!serialized.contains("5f0000000000000000000099"));
     }
 }

@@ -1,22 +1,25 @@
 import {
   AlertCircle,
+  AlertTriangle,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Award,
   Check,
-  ChevronDown,
   Clock,
   Coins,
-  Columns2,
   Compass,
   Copy,
+  Download,
   Flame,
-  History,
   ImagePlus,
   ListChecks,
   Loader2,
+  PanelLeft,
+  PanelLeftClose,
   Pencil,
-  PictureInPicture2,
+  Play,
+  RefreshCw,
   RotateCcw,
   Settings2,
   Sparkles,
@@ -27,39 +30,28 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useAccounts } from './AccountProvider';
-import { MOTION_DURATIONS, MOTION_EASE, MOTION_SPRINGS } from './motionModel';
-import { TabPill, useMotion } from './MotionProvider';
+import { MOTION_DURATIONS, MOTION_EASE } from './motionModel';
+import { useMotion } from './MotionProvider';
 import { loadLedger, native, type Ledger } from './api';
 import {
-  fetchProviderModels,
   runAssistantTurnStream,
-  testAssistantConnection,
   type AssistantImageAttachment,
   type AssistantToolActivity,
 } from './assistantClient';
 import { compressImageFileForAssistant } from './assistant/imageImportRuntime';
 import {
   ASSISTANT_CONFIG_STORAGE_KEY,
+  ASSISTANT_CONFIG_UPDATED_EVENT,
   ASSISTANT_PROFILES_STORAGE_KEY,
   getActiveAssistantProfile,
   getAssistantPreset,
+  isLikelyTextOnlyModel,
   isLoopbackBaseUrl,
   parseStoredAssistantConfigStore,
-  serializeAssistantConfig,
-  serializeAssistantConfigStore,
-  switchActiveAssistantProfile,
-  updateActiveAssistantProfile,
-  updateProfileCapabilities,
-  validateAssistantBaseUrl,
   validateAssistantConfig,
-  type AssistantConfig,
   type AssistantConfigStoreV2,
-  type AssistantPresetId,
-  type AssistantProtocol,
-  type AssistantRemoteModel,
   type AssistantResultCard,
 } from './assistantConfigModel';
 import type {
@@ -69,18 +61,20 @@ import type {
 } from './assistantModel';
 import {
   buildLiveAssistantContext,
-  clearAssistantProfileKey,
   createTauriAssistantHooks,
+  listEnvAssistantKeyProfiles,
   listSavedAssistantKeyProfiles,
   loadAssistantStaticData,
   migrateLegacyAssistantKey,
-  saveAssistantProfileKey,
   type AssistantStaticData,
   type LiveCollectionWithUpgrades,
 } from './assistantRuntime';
-import { buildModelMessagesForTurn } from './assistant/contextWindowModel';
+import {
+  buildDeterministicRollingSummary,
+  buildModelMessagesForTurn,
+} from './assistant/contextWindowModel';
 import { classifyAssistantError, isAbortError } from './assistant/errorModel';
-import type { AssistantAmbientContext, AssistantPersona } from './assistant/promptModel';
+import type { AssistantAmbientContext } from './assistant/promptModel';
 import {
   createSessionId,
   deleteAssistantSession,
@@ -91,6 +85,7 @@ import {
   renameAssistantSession,
   saveAssistantTurn,
   truncateAssistantSessionFrom,
+  updateAssistantMessageCards,
   type AssistantSessionSummary,
   type StoredUiMessage,
 } from './assistant/sessionRuntime';
@@ -107,21 +102,13 @@ import OrdisAvatar from './OrdisAvatar';
 import { OrdisReactionInlineBanner } from './OrdisReactionFx';
 import { useOrdisAppearance } from './useOrdisAppearance';
 import { broadcastOrdisLiveReaction, useOrdisLiveReaction } from './useOrdisReactionPrefs';
-import ProviderSettingsModal, { type SettingsNotice } from './ProviderSettingsModal';
-import TodoPanel, { type TodoFilter } from './TodoPanel';
-import {
-  isTodoHudOpen,
-  openTodoHud,
-  subscribeTodoHudState,
-  toggleTodoHud,
-} from './todoRuntime';
+import { openTodoHud } from './todoRuntime';
 import { useCollectionSnapshot } from './useCollectionSnapshot';
 import { useMarketPrices } from './useMarketPrices';
+import { useRoutineAdvisor } from './useRoutineAdvisor';
 import { useTodos } from './useTodos';
 import { useWorld } from './WorldProvider';
 import './assistantDrawer.css';
-
-type ActiveTab = 'copilot' | 'todo';
 
 type StreamingDraft = {
   id: string;
@@ -130,9 +117,6 @@ type StreamingDraft = {
   tools: AssistantToolActivity[];
   cards: AssistantResultCard[];
 };
-
-const SPLIT_STORAGE_KEY = 'tennoledger.cmd.split.v1';
-const sessionModelsCache = new Map<string, AssistantRemoteModel[]>();
 
 const STARTER_ICON_MAP: Record<DynamicStarterIcon, typeof Sparkles> = {
   sparkles: Sparkles,
@@ -156,34 +140,60 @@ function loadConfigStoreFromStorage(): AssistantConfigStoreV2 {
   }
 }
 
-function loadSplitPreference(): boolean {
-  try {
-    return localStorage.getItem(SPLIT_STORAGE_KEY) === '1';
-  } catch {
-    return false;
-  }
+function nextRandomSeed(): number {
+  return Math.floor(Math.random() * 0x7fffffff) + 1;
 }
 
-function modelCacheKey(protocol: AssistantProtocol, baseUrl: string): string | null {
-  const check = validateAssistantBaseUrl(baseUrl);
-  if (!check.ok) return null;
-  return `${protocol}|${check.normalizedUrl}`;
+function formatCompactTokens(tokens: number): string {
+  const safe = Math.max(0, Math.round(tokens));
+  if (safe < 1_000) return `${safe}`;
+  if (safe >= 10_000) return `${Math.round(safe / 1_000)}k`;
+  return `${(safe / 1_000).toFixed(1)}k`;
+}
+
+function stripAttachedImageBadge(text: string): string {
+  return text.replace(/\n\[(?:已附带 \d+ 张配卡截图|Attached \d+ image\(s\))\]$/u, '').trim();
+}
+
+function buildSessionMarkdownExport(
+  title: string,
+  msgs: readonly StoredUiMessage[],
+  en: boolean,
+): string {
+  const safeTitle = title.trim() || (en ? 'Ordis Conversation' : 'Ordis 对话记录');
+  const exportedAt = new Date().toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
+  const lines: string[] = [
+    `# ${safeTitle}`,
+    '',
+    `> ${en ? 'Exported from TennoLedger Ordis' : '导出自 TennoLedger Ordis'} · ${exportedAt}`,
+    '',
+  ];
+  for (const msg of msgs) {
+    const heading =
+      msg.role === 'user'
+        ? en ? '## Operator' : '## 指挥官'
+        : en ? '## Ordis' : '## Ordis';
+    lines.push(heading, '', msg.content.trim(), '');
+  }
+  return lines.join('\n').trim() + '\n';
 }
 
 export default function AssistantDrawer({
-  open,
-  initialTab,
+  open = true,
   activePage = 'foundry',
   activeSubView,
   focusedItem,
   queuedPrompt,
+  returnPageLabel,
+  onReturnBack,
+  onOpenSettings,
   onConsumeQueuedPrompt,
   onClose,
   onNavigate,
   onActivityChange,
 }: {
-  open: boolean;
-  initialTab?: ActiveTab;
+  open?: boolean;
+  initialTab?: 'copilot' | 'todo';
   activePage?: AssistantAppPage;
   activeSubView?: string;
   focusedItem?: AssistantAmbientContext['focusedItem'];
@@ -193,8 +203,11 @@ export default function AssistantDrawer({
     autoSend?: boolean;
     images?: readonly AssistantImageAttachment[];
   } | null;
+  returnPageLabel?: string;
+  onReturnBack?: () => void;
+  onOpenSettings?: () => void;
   onConsumeQueuedPrompt?: () => void;
-  onClose: () => void;
+  onClose?: () => void;
   onNavigate?: (target: AssistantNavigateTarget) => void;
   onActivityChange?: (activity: { busy: boolean; lastCompletedAt: number }) => void;
 }) {
@@ -209,48 +222,32 @@ export default function AssistantDrawer({
   const snapshot = useCollectionSnapshot() as LiveCollectionWithUpgrades | null;
   const sharedPrices = useMarketPrices();
   const todosState = useTodos(accountScope);
+  const { recommendation: routineRec } = useRoutineAdvisor(en);
   const liveReaction = useOrdisLiveReaction();
-
-  const [activeTab, setActiveTab] = useState<ActiveTab>(initialTab ?? 'copilot');
-  const [todoFilter, setTodoFilter] = useState<TodoFilter>('all');
-  const [highlightTodoId, setHighlightTodoId] = useState<string | null>(null);
-  const [splitPref, setSplitPref] = useState<boolean>(loadSplitPreference);
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1280,
-  );
   const [ordisAppearance] = useOrdisAppearance();
-  const [hudOpen, setHudOpen] = useState(false);
 
-  // Multi-profile configuration store & DPAPI key index
+  // Multi-profile configuration store, DPAPI + system env key index (configured in Global Settings -> Ordis)
   const [configStore, setConfigStore] = useState<AssistantConfigStoreV2>(loadConfigStoreFromStorage);
   const activeProfile = useMemo(() => getActiveAssistantProfile(configStore), [configStore]);
   const [savedKeyProfiles, setSavedKeyProfiles] = useState<string[]>([]);
+  const [envKeyProfiles, setEnvKeyProfiles] = useState<Record<string, string>>({});
   const [keyChecked, setKeyChecked] = useState(false);
-  const [inlineKey, setInlineKey] = useState('');
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [keyBusy, setKeyBusy] = useState(false);
-  const [testBusy, setTestBusy] = useState(false);
-  const [settingsNotice, setSettingsNotice] = useState<SettingsNotice | null>(null);
-
-  const [remoteModels, setRemoteModels] = useState<AssistantRemoteModel[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(false);
-  const [modelsError, setModelsError] = useState('');
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [modelFilter, setModelFilter] = useState('');
 
   const [staticData, setStaticData] = useState<AssistantStaticData | null>(null);
   const [ledgerData, setLedgerData] = useState<Ledger | null>(null);
   const [loadingContext, setLoadingContext] = useState(false);
   const [contextError, setContextError] = useState('');
 
-  // Persistent multi-session state
+  // Persistent multi-session state (left sidebar collapsed by default)
   const [sessions, setSessions] = useState<AssistantSessionSummary[]>([]);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [sessionTitle, setSessionTitle] = useState('');
   const [sessionCreatedAtMs, setSessionCreatedAtMs] = useState<number>(Date.now);
   const [rollingSummary, setRollingSummary] = useState<string | null>(null);
+  const [summaryUptoSeq, setSummaryUptoSeq] = useState<number>(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [messages, setMessages] = useState<StoredUiMessage[]>([]);
+  const [starterSeed, setStarterSeed] = useState<number>(nextRandomSeed);
 
   // Streaming & composer state
   const [input, setInput] = useState('');
@@ -263,74 +260,75 @@ export default function AssistantDrawer({
   const [showScrollBottom, setShowScrollBottom] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
-  const modelsAbortRef = useRef<AbortController | null>(null);
-  const testAbortRef = useRef<AbortController | null>(null);
   const sessionEpochRef = useRef<number>(0);
+  const sendingRef = useRef<boolean>(false);
+  const searchReqSeqRef = useRef<number>(0);
+  const draftCardPatchesRef = useRef<Map<string, Partial<AssistantResultCard>>>(new Map());
   const loadedScopeRef = useRef<string | null>(null);
-  const autoFetchedKeysRef = useRef<Set<string>>(new Set());
   const listRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const pinnedToBottomRef = useRef(true);
   const consumedPromptIdRef = useRef<number>(0);
+  const turnImagesRef = useRef<Map<string, AssistantImageAttachment[]>>(new Map());
+  const messagesRef = useRef<StoredUiMessage[]>(messages);
+  messagesRef.current = messages;
 
-  const hasSavedKey = useMemo(
+  const hasDpapiKey = useMemo(
     () => savedKeyProfiles.includes(activeProfile.id),
     [savedKeyProfiles, activeProfile.id],
   );
+  const activeEnvVarName = envKeyProfiles[activeProfile.id] ?? null;
+  const hasSavedKey = hasDpapiKey || Boolean(activeEnvVarName);
 
-  const canSplit = viewportWidth >= 980;
-  const splitMode = canSplit && splitPref;
+  const refreshKeys = useCallback(async (profileIdForMigration?: string) => {
+    const [profiles, envMap] = await Promise.all([
+      listSavedAssistantKeyProfiles().catch(() => [] as string[]),
+      listEnvAssistantKeyProfiles().catch(() => ({}) as Record<string, string>),
+    ]);
+    if (profileIdForMigration && profiles.includes('__legacy__')) {
+      try {
+        await migrateLegacyAssistantKey(profileIdForMigration);
+        const refreshed = await listSavedAssistantKeyProfiles().catch(() => profiles);
+        setSavedKeyProfiles(refreshed);
+        setEnvKeyProfiles(envMap);
+        setKeyChecked(true);
+        return;
+      } catch {
+        // Fall through with existing list
+      }
+    }
+    setSavedKeyProfiles(profiles);
+    setEnvKeyProfiles(envMap);
+    setKeyChecked(true);
+  }, []);
 
   useEffect(() => {
     onActivityChange?.({ busy: generating, lastCompletedAt });
   }, [generating, lastCompletedAt, onActivityChange]);
 
+  // Sync live changes made in Global Settings -> Ordis.
   useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth);
-    window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
-  }, []);
-
-  useEffect(() => {
-    if (open && initialTab) {
-      setActiveTab(initialTab);
-    }
-  }, [open, initialTab]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(SPLIT_STORAGE_KEY, splitPref ? '1' : '0');
-    } catch {
-      // Ignore storage failures.
-    }
-  }, [splitPref]);
-
-  // Persist v2 profile store + mirror active profile to v1 key for backwards compatibility.
-  useEffect(() => {
-    try {
-      localStorage.setItem(ASSISTANT_PROFILES_STORAGE_KEY, serializeAssistantConfigStore(configStore));
-      localStorage.setItem(ASSISTANT_CONFIG_STORAGE_KEY, serializeAssistantConfig(activeProfile));
-    } catch {
-      // Ignore storage quota failures.
-    }
-  }, [configStore, activeProfile]);
-
-  useEffect(() => {
-    let alive = true;
-    void isTodoHudOpen()
-      .then(v => {
-        if (alive) setHudOpen(v);
-      })
-      .catch(() => {});
-    const unsub = subscribeTodoHudState(isOpen => {
-      if (alive) setHudOpen(isOpen);
-    });
-    return () => {
-      alive = false;
-      unsub();
+    const syncFromSettings = () => {
+      setConfigStore(loadConfigStoreFromStorage());
+      void refreshKeys();
     };
-  }, []);
+    const onStorage = (e: StorageEvent) => {
+      if (
+        e.key === ASSISTANT_PROFILES_STORAGE_KEY ||
+        e.key === ASSISTANT_CONFIG_STORAGE_KEY ||
+        e.key === null
+      ) {
+        syncFromSettings();
+      }
+    };
+    window.addEventListener(ASSISTANT_CONFIG_UPDATED_EVENT, syncFromSettings);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(ASSISTANT_CONFIG_UPDATED_EVENT, syncFromSettings);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [refreshKeys]);
 
   const hooks = useMemo(
     () =>
@@ -344,42 +342,18 @@ export default function AssistantDrawer({
     [accountScope, onNavigate, todosState.replaceTodos],
   );
 
-  useEscapeHandler(open, () => {
-    if (historyOpen) {
-      setHistoryOpen(false);
-      return true;
-    }
-    onClose();
+  useEscapeHandler(open && historyOpen, () => {
+    setHistoryOpen(false);
     return true;
   });
 
-  // Lazily load static catalog & multi-profile DPAPI key list (+ auto-migrate TLAI1 legacy key) when opened.
+  // Lazily load static catalog & multi-profile DPAPI / system env key status when active.
   useEffect(() => {
     if (!open) return;
     let alive = true;
 
     if (!keyChecked) {
-      void listSavedAssistantKeyProfiles()
-        .then(async profiles => {
-          if (!alive) return;
-          if (profiles.includes('__legacy__')) {
-            try {
-              await migrateLegacyAssistantKey(activeProfile.id);
-              const refreshed = await listSavedAssistantKeyProfiles();
-              if (!alive) return;
-              setSavedKeyProfiles(refreshed);
-              setKeyChecked(true);
-              return;
-            } catch {
-              // Fall through with existing list
-            }
-          }
-          setSavedKeyProfiles(profiles);
-          setKeyChecked(true);
-        })
-        .catch(() => {
-          if (alive) setKeyChecked(true);
-        });
+      void refreshKeys(activeProfile.id);
     }
 
     if (!staticData && !loadingContext) {
@@ -400,7 +374,7 @@ export default function AssistantDrawer({
     return () => {
       alive = false;
     };
-  }, [open, keyChecked, staticData, loadingContext, activeProfile.id]);
+  }, [open, keyChecked, staticData, loadingContext, activeProfile.id, refreshKeys]);
 
   // Load trade ledger when opened or account switches.
   useEffect(() => {
@@ -423,9 +397,13 @@ export default function AssistantDrawer({
       sessionEpochRef.current += 1;
       abortRef.current?.abort();
       abortRef.current = null;
+      sendingRef.current = false;
+      draftCardPatchesRef.current.clear();
+      turnImagesRef.current.clear();
       setSessionId(null);
       setSessionTitle('');
       setRollingSummary(null);
+      setSummaryUptoSeq(0);
       setMessages([]);
       setStreamingDraft(null);
       setGenerating(false);
@@ -448,6 +426,7 @@ export default function AssistantDrawer({
           setSessionTitle(detail.title);
           setSessionCreatedAtMs(detail.createdAtMs);
           setRollingSummary(detail.rollingSummary ?? null);
+          setSummaryUptoSeq(detail.summaryUptoSeq ?? 0);
           setMessages(detail.messages);
         }
       })
@@ -461,33 +440,24 @@ export default function AssistantDrawer({
   useEffect(() => {
     return () => {
       sessionEpochRef.current += 1;
+      sendingRef.current = false;
+      draftCardPatchesRef.current.clear();
       abortRef.current?.abort();
-      modelsAbortRef.current?.abort();
-      testAbortRef.current?.abort();
     };
   }, []);
 
-  // Abort in-flight connection test when settings modal closes.
   useEffect(() => {
-    if (!settingsOpen) {
-      testAbortRef.current?.abort();
-      testAbortRef.current = null;
-      setTestBusy(false);
-    }
-  }, [settingsOpen]);
-
-  useEffect(() => {
-    if (open && (activeTab === 'copilot' || splitMode) && !settingsOpen) {
+    if (open) {
       setTimeout(() => textareaRef.current?.focus(), 40);
     }
-  }, [open, activeTab, splitMode, settingsOpen]);
+  }, [open]);
 
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
-  }, [input, open, activeTab, splitMode]);
+  }, [input, open]);
 
   // Sticky auto-scroll: only pull to bottom if user has not scrolled upward.
   useEffect(() => {
@@ -498,16 +468,9 @@ export default function AssistantDrawer({
     }
   }, [open, messages, streamingDraft, generating]);
 
-  useEffect(() => {
-    return () => {
-      abortRef.current?.abort();
-      modelsAbortRef.current?.abort();
-    };
-  }, []);
-
   const validation = useMemo(
-    () => validateAssistantConfig(activeProfile, hasSavedKey, inlineKey),
-    [activeProfile, hasSavedKey, inlineKey],
+    () => validateAssistantConfig(activeProfile, hasSavedKey),
+    [activeProfile, hasSavedKey],
   );
 
   const activePreset = useMemo(
@@ -518,98 +481,16 @@ export default function AssistantDrawer({
     () => isLoopbackBaseUrl(activeProfile.baseUrl),
     [activeProfile.baseUrl],
   );
-  const currentModelsKey = useMemo(
-    () => modelCacheKey(activeProfile.protocol, activeProfile.baseUrl),
-    [activeProfile.protocol, activeProfile.baseUrl],
-  );
 
-  useEffect(() => {
-    modelsAbortRef.current?.abort();
-    modelsAbortRef.current = null;
-    setModelsLoading(false);
-    setModelsError('');
-    setModelFilter('');
-    if (currentModelsKey && sessionModelsCache.has(currentModelsKey)) {
-      setRemoteModels(sessionModelsCache.get(currentModelsKey) ?? []);
-    } else {
-      setRemoteModels([]);
+  const openOrdisSettings = useCallback(() => {
+    if (onOpenSettings) {
+      onOpenSettings();
+      return;
     }
-  }, [currentModelsKey]);
-
-  const handleFetchModels = useCallback(
-    async (options: { silent?: boolean; forceOpenPicker?: boolean } = {}) => {
-      const key = modelCacheKey(activeProfile.protocol, activeProfile.baseUrl);
-      if (!key) {
-        if (!options.silent) {
-          setModelsError(L('请先填写有效的 API Base URL', 'Enter a valid API Base URL first'));
-        }
-        return;
-      }
-      modelsAbortRef.current?.abort();
-      const controller = new AbortController();
-      modelsAbortRef.current = controller;
-      setModelsLoading(true);
-      setModelsError('');
-
-      try {
-        const res = await fetchProviderModels({
-          config: activeProfile,
-          profileId: activeProfile.id,
-          hasSavedKey,
-          inlineApiKey: inlineKey,
-          lang,
-          abortSignal: controller.signal,
-        });
-        if (controller.signal.aborted || modelsAbortRef.current !== controller) return;
-        sessionModelsCache.set(key, res.models);
-        setRemoteModels(res.models);
-        if (options.forceOpenPicker && res.models.length > 0) {
-          setModelPickerOpen(true);
-        }
-        if (res.models.length === 0 && !options.silent) {
-          setModelsError(
-            L(
-              '接口返回了空模型列表，可继续手动输入模型 ID。',
-              'Provider returned an empty list; type any model ID manually.',
-            ),
-          );
-        }
-      } catch (err) {
-        if (controller.signal.aborted || modelsAbortRef.current !== controller) return;
-        setModelsError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (modelsAbortRef.current === controller) {
-          modelsAbortRef.current = null;
-          setModelsLoading(false);
-        }
-      }
-    },
-    [activeProfile, hasSavedKey, inlineKey, lang, en],
-  );
-
-  useEffect(() => {
-    if (!open || !settingsOpen || !keyChecked || !currentModelsKey) return;
-    if (sessionModelsCache.has(currentModelsKey)) return;
-    if (autoFetchedKeysRef.current.has(currentModelsKey)) return;
-    const readyToFetch =
-      hasSavedKey ||
-      inlineKey.trim().length > 0 ||
-      !activeProfile.requiresApiKey ||
-      isLocalEndpoint;
-    if (!readyToFetch) return;
-    autoFetchedKeysRef.current.add(currentModelsKey);
-    void handleFetchModels({ silent: true, forceOpenPicker: false });
-  }, [
-    open,
-    settingsOpen,
-    keyChecked,
-    currentModelsKey,
-    hasSavedKey,
-    inlineKey,
-    activeProfile.requiresApiKey,
-    isLocalEndpoint,
-    handleFetchModels,
-  ]);
+    setActionNotice(
+      L('请前往左侧「设置 → Ordis」配置模型与 API Key', 'Open Settings → Ordis to configure model & API key'),
+    );
+  }, [onOpenSettings, en]);
 
   const liveContext = useMemo(() => {
     if (!staticData) return null;
@@ -668,19 +549,18 @@ export default function AssistantDrawer({
         ambient: ambientContext,
         world: world.status,
         en,
+        count: 3,
+        seed: starterSeed,
       }),
-    [ambientContext, world.status, en],
+    [ambientContext, world.status, en, starterSeed],
   );
 
-  const activeModelContextLength = useMemo(() => {
-    const matched = remoteModels.find(m => m.id === activeProfile.model.trim());
-    return matched?.contextLength;
-  }, [remoteModels, activeProfile.model]);
+  const activeModelContextLength = undefined;
 
-  async function refreshSessionList(expectedEpoch?: number) {
+  async function refreshSessionList(expectedEpoch?: number, query?: string) {
     const epoch = expectedEpoch ?? sessionEpochRef.current;
     try {
-      const list = await listAssistantSessions(accountScope, 50);
+      const list = await listAssistantSessions(accountScope, 50, query);
       if (sessionEpochRef.current === epoch) {
         setSessions(list);
       }
@@ -689,28 +569,50 @@ export default function AssistantDrawer({
     }
   }
 
+  const handleSearchSessions = useCallback(
+    (query: string) => {
+      const epoch = sessionEpochRef.current;
+      const reqSeq = (searchReqSeqRef.current += 1);
+      void listAssistantSessions(accountScope, 50, query || undefined)
+        .then(list => {
+          if (sessionEpochRef.current === epoch && searchReqSeqRef.current === reqSeq) {
+            setSessions(list);
+          }
+        })
+        .catch(() => {});
+    },
+    [accountScope],
+  );
+
   function handleStartNewSession() {
-    if (generating) return;
+    if (generating || sendingRef.current) return;
     sessionEpochRef.current += 1;
+    draftCardPatchesRef.current.clear();
+    turnImagesRef.current.clear();
     setSessionId(null);
     setSessionTitle('');
     setSessionCreatedAtMs(Date.now());
     setRollingSummary(null);
+    setSummaryUptoSeq(0);
     setMessages([]);
     setStreamingDraft(null);
     setActionNotice('');
+    setStarterSeed(nextRandomSeed());
   }
 
   async function handleSelectSession(targetId: string) {
-    if (generating) return;
+    if (generating || sendingRef.current) return;
     const epoch = (sessionEpochRef.current += 1);
     try {
       const detail = await loadAssistantSession(accountScope, targetId);
       if (!detail || sessionEpochRef.current !== epoch) return;
+      draftCardPatchesRef.current.clear();
+      turnImagesRef.current.clear();
       setSessionId(detail.id);
       setSessionTitle(detail.title);
       setSessionCreatedAtMs(detail.createdAtMs);
       setRollingSummary(detail.rollingSummary ?? null);
+      setSummaryUptoSeq(detail.summaryUptoSeq ?? 0);
       setMessages(detail.messages);
       setStreamingDraft(null);
       setActionNotice('');
@@ -719,6 +621,102 @@ export default function AssistantDrawer({
       if (sessionEpochRef.current === epoch) {
         setActionNotice(err instanceof Error ? err.message : String(err));
       }
+    }
+  }
+
+  const handleUpdateStreamingCard = useCallback(
+    (cardId: string, patch: Partial<AssistantResultCard>) => {
+      const existing = draftCardPatchesRef.current.get(cardId);
+      draftCardPatchesRef.current.set(
+        cardId,
+        Object.assign({}, existing ?? {}, patch) as Partial<AssistantResultCard>,
+      );
+      setStreamingDraft(prev => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          cards: prev.cards.map(c =>
+            c.id === cardId ? ({ ...c, ...patch } as AssistantResultCard) : c,
+          ),
+        };
+      });
+    },
+    [],
+  );
+
+  const handleUpdateMessageCard = useCallback(
+    (messageId: string, cardId: string, patch: Partial<AssistantResultCard>) => {
+      let updatedCards: AssistantResultCard[] | null = null;
+      const nextMessages = messagesRef.current.map(m => {
+        if (m.id !== messageId || !m.cards) return m;
+        updatedCards = m.cards.map(c =>
+          c.id === cardId ? ({ ...c, ...patch } as AssistantResultCard) : c,
+        );
+        return { ...m, cards: updatedCards };
+      });
+      if (!updatedCards) return;
+      messagesRef.current = nextMessages;
+      const cardsToPersist = updatedCards;
+      setMessages(prev =>
+        prev.map(m => {
+          if (m.id !== messageId || !m.cards) return m;
+          return {
+            ...m,
+            cards: m.cards.map(c =>
+              c.id === cardId ? ({ ...c, ...patch } as AssistantResultCard) : c,
+            ),
+          };
+        }),
+      );
+      if (sessionId) {
+        void updateAssistantMessageCards(accountScope, sessionId, messageId, cardsToPersist).catch(
+          () => {},
+        );
+      }
+    },
+    [accountScope, sessionId],
+  );
+
+  async function handleExportMarkdown() {
+    if (messages.length === 0) return;
+    const md = buildSessionMarkdownExport(sessionTitle, messages, en);
+    const slugDate = new Date().toISOString().slice(0, 10);
+    const safeName = (sessionTitle || 'ordis-chat')
+      .replace(/[\\/:*?"<>|\s]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
+      .slice(0, 40) || 'ordis-chat';
+
+    let downloaded = false;
+    try {
+      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${safeName}-${slugDate}.md`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      downloaded = true;
+    } catch {
+      // Fallback to clipboard only
+    }
+
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(md);
+      copied = true;
+    } catch {
+      // Ignore clipboard error if download succeeded
+    }
+
+    if (downloaded && copied) {
+      setActionNotice(L('已导出 Markdown 文件并复制到剪贴板', 'Exported Markdown & copied to clipboard'));
+    } else if (downloaded) {
+      setActionNotice(L('已导出 Markdown 文件', 'Exported Markdown file'));
+    } else if (copied) {
+      setActionNotice(L('已复制整段对话 Markdown 到剪贴板', 'Copied conversation Markdown to clipboard'));
     }
   }
 
@@ -736,134 +734,25 @@ export default function AssistantDrawer({
   }
 
   async function handleDeleteSession(targetId: string) {
-    await deleteAssistantSession(accountScope, targetId);
     if (targetId === sessionId) {
-      handleStartNewSession();
+      sessionEpochRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      sendingRef.current = false;
+      draftCardPatchesRef.current.clear();
+      turnImagesRef.current.clear();
+      setGenerating(false);
+      setSessionId(null);
+      setSessionTitle('');
+      setSessionCreatedAtMs(Date.now());
+      setRollingSummary(null);
+      setSummaryUptoSeq(0);
+      setMessages([]);
+      setStreamingDraft(null);
+      setActionNotice('');
     }
+    await deleteAssistantSession(accountScope, targetId);
     await refreshSessionList();
-  }
-
-  function handleSelectPreset(presetId: AssistantPresetId) {
-    testAbortRef.current?.abort();
-    testAbortRef.current = null;
-    setTestBusy(false);
-    setConfigStore(prev => switchActiveAssistantProfile(prev, presetId));
-    setInlineKey('');
-    setSettingsNotice(null);
-  }
-
-  function handleConfigChange(next: AssistantConfig) {
-    setConfigStore(prev => updateActiveAssistantProfile(prev, next));
-  }
-
-  function handlePersonaChange(persona: AssistantPersona) {
-    setConfigStore(prev => ({ ...prev, persona }));
-  }
-
-  function handleShowDeveloperTraceChange(showDeveloperTrace: boolean) {
-    setConfigStore(prev => ({ ...prev, showDeveloperTrace }));
-  }
-
-  async function handleSaveKey() {
-    const trimmed = inlineKey.trim();
-    if (!trimmed) {
-      setSettingsNotice({ tone: 'error', text: L('请先输入 API 密钥', 'Enter an API key first') });
-      return;
-    }
-    setKeyBusy(true);
-    setSettingsNotice(null);
-    try {
-      await saveAssistantProfileKey(activeProfile.id, trimmed);
-      const updated = await listSavedAssistantKeyProfiles();
-      setSavedKeyProfiles(updated);
-      setInlineKey('');
-      if (currentModelsKey) {
-        autoFetchedKeysRef.current.delete(currentModelsKey);
-        sessionModelsCache.delete(currentModelsKey);
-      }
-      setSettingsNotice({
-        tone: 'ok',
-        text: L(
-          `已为「${activeProfile.id}」通过 DPAPI 独立加密保存`,
-          `Encrypted & saved for "${activeProfile.id}" via DPAPI`,
-        ),
-      });
-    } catch (err) {
-      setSettingsNotice({ tone: 'error', text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setKeyBusy(false);
-    }
-  }
-
-  async function handleClearKey() {
-    setKeyBusy(true);
-    setSettingsNotice(null);
-    try {
-      await clearAssistantProfileKey(activeProfile.id);
-      const updated = await listSavedAssistantKeyProfiles();
-      setSavedKeyProfiles(updated);
-      setSettingsNotice({
-        tone: 'neutral',
-        text: L(`已清除「${activeProfile.id}」的保存密钥`, `Cleared key for "${activeProfile.id}"`),
-      });
-    } catch (err) {
-      setSettingsNotice({ tone: 'error', text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setKeyBusy(false);
-    }
-  }
-
-  async function handleTestConnection() {
-    testAbortRef.current?.abort();
-    const controller = new AbortController();
-    testAbortRef.current = controller;
-    const targetProfileId = activeProfile.id;
-    const checkedModel = activeProfile.model.trim();
-    setTestBusy(true);
-    setSettingsNotice(null);
-    try {
-      const result = await testAssistantConnection({
-        config: activeProfile,
-        profileId: targetProfileId,
-        hasSavedKey,
-        inlineApiKey: inlineKey,
-        lang,
-        probeTools: true,
-        abortSignal: controller.signal,
-      });
-      if (controller.signal.aborted || testAbortRef.current !== controller) return;
-      setConfigStore(prev =>
-        updateProfileCapabilities(prev, targetProfileId, {
-          toolCalling: result.toolCalling,
-          checkedAt: new Date().toISOString(),
-          checkedModel,
-        }),
-      );
-      if (result.toolCalling === 'unsupported') {
-        setSettingsNotice({
-          tone: 'error',
-          text: en
-            ? (result.toolCallingWarningEn ?? `Connected (${result.latencyMs}ms) · Tools unsupported`)
-            : (result.toolCallingWarningZh ?? `连接成功（${result.latencyMs}ms）· 不支持工具调用`),
-        });
-      } else {
-        setSettingsNotice({
-          tone: 'ok',
-          text: L(
-            `连接成功 · ${result.latencyMs}ms${result.toolCalling === 'supported' ? ' · 支持本地工具调用' : ''}`,
-            `Connected · ${result.latencyMs}ms${result.toolCalling === 'supported' ? ' · Tools OK' : ''}`,
-          ),
-        });
-      }
-    } catch (err) {
-      if (controller.signal.aborted || testAbortRef.current !== controller) return;
-      setSettingsNotice({ tone: 'error', text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      if (testAbortRef.current === controller) {
-        testAbortRef.current = null;
-        setTestBusy(false);
-      }
-    }
   }
 
   function handleStop() {
@@ -906,25 +795,6 @@ export default function AssistantDrawer({
     [hooks],
   );
 
-  async function handleToggleHud() {
-    setActionNotice('');
-    if (!native) {
-      setActionNotice(
-        L(
-          '置顶战术 HUD 窗口仅在桌面版可用（预览可访问 ?todoHud=1）',
-          'Always-on-top HUD requires desktop app (preview at ?todoHud=1)',
-        ),
-      );
-      return;
-    }
-    try {
-      const nextOpen = await toggleTodoHud();
-      setHudOpen(nextOpen);
-    } catch (err) {
-      setActionNotice(err instanceof Error ? err.message : String(err));
-    }
-  }
-
   const handleOpenHudFromCard = useCallback(async () => {
     setActionNotice('');
     if (!native) {
@@ -933,25 +803,14 @@ export default function AssistantDrawer({
     }
     try {
       await openTodoHud();
-      setHudOpen(true);
     } catch (err) {
       setActionNotice(err instanceof Error ? err.message : String(err));
     }
   }, [en]);
 
-  const focusTodoInPanel = useCallback(
-    (todoId?: string, readyOnly = false) => {
-      setTodoFilter(readyOnly ? 'ready' : 'all');
-      if (!splitMode) {
-        setActiveTab('todo');
-      }
-      if (todoId) {
-        setHighlightTodoId(todoId);
-        setTimeout(() => setHighlightTodoId(curr => (curr === todoId ? null : curr)), 2400);
-      }
-    },
-    [splitMode],
-  );
+  const focusTodoInPanel = useCallback(() => {
+    void handleOpenHudFromCard();
+  }, [handleOpenHudFromCard]);
 
   async function copyMessageMarkdown(id: string, text: string) {
     try {
@@ -1014,6 +873,8 @@ export default function AssistantDrawer({
         baseHistory?: StoredUiMessage[];
         reuseSessionId?: string | null;
         images?: readonly AssistantImageAttachment[];
+        overrideRollingSummary?: string | null;
+        overrideSummaryUptoSeq?: number;
       },
     ) => {
       const attachedImages = options?.images ?? pendingImages;
@@ -1026,273 +887,341 @@ export default function AssistantDrawer({
               'Identify the equipment and all Mods/Arcanes in this screenshot, render a visual loadout card, and reconcile with my inventory.',
             )
           : '');
-      if ((!prompt && attachedImages.length === 0) || generating) return;
+      if ((!prompt && attachedImages.length === 0) || generating || sendingRef.current) return;
 
       if (!validation.ok) {
-        setSettingsOpen(true);
         const first = validation.errors[0];
-        setSettingsNotice({ tone: 'error', text: en ? first.messageEn : first.messageZh });
+        setActionNotice(en ? first.messageEn : first.messageZh);
+        openOrdisSettings();
         return;
       }
 
-      let ctx = liveContext;
-      if (!ctx) {
-        setLoadingContext(true);
-        try {
-          const data = await loadAssistantStaticData();
-          setStaticData(data);
-          ctx = buildLiveAssistantContext(
-            data,
-            snapshot,
-            world.status,
-            lang,
-            sharedPrices.snapshot?.rows,
-            todosState.todos,
-            ledgerData,
-          );
-        } catch (err) {
-          setContextError(err instanceof Error ? err.message : String(err));
-          setLoadingContext(false);
-          return;
-        } finally {
-          setLoadingContext(false);
-        }
-      }
-
-      const historyBase = options?.baseHistory ?? messages;
-      const nowMs = Date.now();
-      const activeSessId =
-        options?.reuseSessionId !== undefined
-          ? options.reuseSessionId || createSessionId()
-          : sessionId || createSessionId();
-      const activeSessTitle =
-        historyBase.length === 0 || !sessionTitle
-          ? deriveSessionTitle(prompt, L('新对话', 'New conversation'))
-          : sessionTitle;
-      const createdAt = historyBase.length === 0 ? nowMs : sessionCreatedAtMs;
-
-      if (!sessionId || options?.reuseSessionId === null) {
-        setSessionId(activeSessId);
-        setSessionTitle(activeSessTitle);
-        setSessionCreatedAtMs(createdAt);
-      }
-
-      const nextSeq =
-        historyBase.length > 0 ? Math.max(...historyBase.map(m => m.seq)) + 1 : 1;
-      const displayPrompt =
-        attachedImages.length > 0
-          ? `${prompt}\n[${L(`已附带 ${attachedImages.length} 张配卡截图`, `Attached ${attachedImages.length} image(s)`)}]`
-          : prompt;
-      const userMsg: StoredUiMessage = {
-        id: `u-${nowMs}-${Math.random().toString(36).slice(2, 7)}`,
-        seq: nextSeq,
-        role: 'user',
-        content: displayPrompt,
-        createdAtMs: nowMs,
-      };
-
-      const assembled = buildModelMessagesForTurn({
-        history: historyBase,
-        newUserPrompt: prompt,
-        rollingSummary,
-        contextLength: activeModelContextLength,
-      });
-      const turnMessages =
-        attachedImages.length > 0 && assembled.messages.length > 0
-          ? assembled.messages.map((m, idx) =>
-              idx === assembled.messages.length - 1
-                ? { ...m, images: attachedImages }
-                : m,
-            )
-          : assembled.messages;
-
-      const draftId = `a-${nowMs + 1}-${Math.random().toString(36).slice(2, 7)}`;
-      pinnedToBottomRef.current = true;
-      setShowScrollBottom(false);
-      setMessages([...historyBase, userMsg]);
-      setInput('');
-      setPendingImages([]);
-      setGenerating(true);
-      setActionNotice('');
-      setStreamingDraft({
-        id: draftId,
-        content: '',
-        reasoning: '',
-        tools: [],
-        cards: [],
-      });
-
-      const controller = new AbortController();
-      abortRef.current = controller;
+      sendingRef.current = true;
       const turnEpoch = (sessionEpochRef.current += 1);
       const turnScope = accountScope;
 
-      // 50ms throttled streaming buffer to avoid re-parsing ReactMarkdown on every single token.
-      let bufferedText = '';
-      let bufferedReasoning = '';
-      const turnToolLog: AssistantToolActivity[] = [];
-      let liveCards: AssistantResultCard[] = [];
+      let controller: AbortController | null = null;
       let flushTimer: ReturnType<typeof setTimeout> | null = null;
 
-      const flushDraft = () => {
-        flushTimer = null;
-        if (sessionEpochRef.current !== turnEpoch) return;
-        setStreamingDraft({
-          id: draftId,
-          content: bufferedText,
-          reasoning: bufferedReasoning,
-          tools: [...turnToolLog],
-          cards: [...liveCards],
-        });
-      };
-
-      const scheduleFlush = () => {
-        if (flushTimer !== null) return;
-        flushTimer = setTimeout(flushDraft, 50);
-      };
-
       try {
-        const response = await runAssistantTurnStream({
-          config: activeProfile,
-          profileId: activeProfile.id,
-          hasSavedKey,
-          inlineApiKey: inlineKey,
-          lang,
-          persona: configStore.persona,
-          ambient: ambientContext,
-          messages: turnMessages,
-          ctx,
-          hooks,
-          abortSignal: controller.signal,
-          onTextDelta: (_delta, fullText) => {
-            bufferedText = fullText;
-            scheduleFlush();
-          },
-          onReasoningDelta: (_delta, fullReasoning) => {
-            bufferedReasoning = fullReasoning;
-            scheduleFlush();
-          },
-          onToolActivity: activity => {
-            if (activity.status === 'running') {
-              turnToolLog.push({ ...activity });
-            } else {
-              const idx = [...turnToolLog]
-                .reverse()
-                .findIndex(item => item.tool === activity.tool && item.status === 'running');
-              if (idx >= 0) {
-                turnToolLog[turnToolLog.length - 1 - idx] = { ...activity };
-              } else {
-                turnToolLog.push({ ...activity });
-              }
+        let ctx = liveContext;
+        if (!ctx) {
+          setLoadingContext(true);
+          try {
+            const data = await loadAssistantStaticData();
+            if (sessionEpochRef.current !== turnEpoch || loadedScopeRef.current !== turnScope) {
+              return;
             }
-            flushDraft();
-          },
-          onCardsUpdate: nextCards => {
-            liveCards = nextCards;
-            flushDraft();
-          },
-        });
-
-        if (flushTimer !== null) clearTimeout(flushTimer);
-        const doneAt = Date.now();
-        const assistantMsg: StoredUiMessage = {
-          id: draftId,
-          seq: nextSeq + 1,
-          role: 'assistant',
-          content:
-            response.text ||
-            (response.cards.length > 0
-              ? L('已为你检索并整理以下战术结果：', 'Here are the tactical results from local engines:')
-              : L('（模型未返回文本内容）', '(Model returned an empty response)')),
-          ...(response.reasoning ? { reasoning: response.reasoning } : {}),
-          ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
-          ...(response.cards.length > 0 ? { cards: response.cards } : {}),
-          ...(response.memory ? { memory: response.memory } : {}),
-          ...(response.followUps.length > 0 ? { followUps: response.followUps } : {}),
-          telemetry: response.telemetry,
-          elapsedMs: response.telemetry.totalDurationMs,
-          ...(controller.signal.aborted ? { stopped: true } : {}),
-          createdAtMs: doneAt,
-        };
-
-        if (sessionEpochRef.current === turnEpoch) {
-          setMessages(prev => [...prev, assistantMsg]);
-          setStreamingDraft(null);
-          setLastCompletedAt(doneAt);
+            setStaticData(data);
+            ctx = buildLiveAssistantContext(
+              data,
+              snapshot,
+              world.status,
+              lang,
+              sharedPrices.snapshot?.rows,
+              todosState.todos,
+              ledgerData,
+            );
+          } catch (err) {
+            if (sessionEpochRef.current === turnEpoch) {
+              setContextError(err instanceof Error ? err.message : String(err));
+            }
+            return;
+          } finally {
+            setLoadingContext(false);
+          }
         }
 
-        void saveAssistantTurn(
-          turnScope,
-          {
-            id: activeSessId,
-            title: activeSessTitle,
-            createdAtMs: createdAt,
-            updatedAtMs: doneAt,
-          },
-          [userMsg, assistantMsg],
-        )
-          .then(() => {
-            if (sessionEpochRef.current === turnEpoch) {
-              return refreshSessionList(turnEpoch);
-            }
-          })
-          .catch(() => {});
-      } catch (err) {
-        if (flushTimer !== null) clearTimeout(flushTimer);
-        const doneAt = Date.now();
-        const stillCurrent = sessionEpochRef.current === turnEpoch;
+        const historyBase = options?.baseHistory ?? messagesRef.current;
+        const nowMs = Date.now();
+        const activeSessId =
+          options?.reuseSessionId !== undefined
+            ? options.reuseSessionId || createSessionId()
+            : sessionId || createSessionId();
+        const activeSessTitle =
+          historyBase.length === 0 || !sessionTitle
+            ? deriveSessionTitle(prompt, L('新对话', 'New conversation'))
+            : sessionTitle;
+        const createdAt = historyBase.length === 0 ? nowMs : sessionCreatedAtMs;
 
-        if (controller.signal.aborted || isAbortError(err)) {
-          const partialMsg: StoredUiMessage = {
+        if (!sessionId || options?.reuseSessionId === null) {
+          setSessionId(activeSessId);
+          setSessionTitle(activeSessTitle);
+          setSessionCreatedAtMs(createdAt);
+        }
+
+        const nextSeq =
+          historyBase.length > 0 ? Math.max(...historyBase.map(m => m.seq)) + 1 : 1;
+        const displayPrompt =
+          attachedImages.length > 0
+            ? `${prompt}\n[${L(`已附带 ${attachedImages.length} 张配卡截图`, `Attached ${attachedImages.length} image(s)`)}]`
+            : prompt;
+        const userMsg: StoredUiMessage = {
+          id: `u-${nowMs}-${Math.random().toString(36).slice(2, 7)}`,
+          seq: nextSeq,
+          role: 'user',
+          content: displayPrompt,
+          createdAtMs: nowMs,
+        };
+        if (attachedImages.length > 0) {
+          turnImagesRef.current.set(userMsg.id, [...attachedImages]);
+        }
+
+        const effectiveRollingSummary =
+          options?.overrideRollingSummary !== undefined
+            ? options.overrideRollingSummary
+            : rollingSummary;
+        const effectiveSummaryUptoSeq =
+          options?.overrideSummaryUptoSeq !== undefined
+            ? options.overrideSummaryUptoSeq
+            : summaryUptoSeq;
+
+        const assembled = buildModelMessagesForTurn({
+          history: historyBase,
+          newUserPrompt: prompt,
+          rollingSummary: effectiveRollingSummary,
+          summaryUptoSeq: effectiveSummaryUptoSeq,
+          contextLength: activeModelContextLength,
+        });
+
+        let nextRollingSummary = effectiveRollingSummary;
+        let nextSummaryUptoSeq = effectiveSummaryUptoSeq;
+        if (assembled.droppedCount > 0 && assembled.droppedMessages.length > 0) {
+          nextRollingSummary = buildDeterministicRollingSummary({
+            droppedMessages: assembled.droppedMessages,
+            existingSummary: effectiveRollingSummary,
+          });
+          nextSummaryUptoSeq = assembled.droppedMessages.reduce(
+            (max, m) => (typeof m.seq === 'number' ? Math.max(max, m.seq) : max),
+            effectiveSummaryUptoSeq,
+          );
+          setRollingSummary(nextRollingSummary);
+          setSummaryUptoSeq(nextSummaryUptoSeq);
+        }
+
+        const turnMessages =
+          attachedImages.length > 0 && assembled.messages.length > 0
+            ? assembled.messages.map((m, idx) =>
+                idx === assembled.messages.length - 1
+                  ? { ...m, images: attachedImages }
+                  : m,
+              )
+            : assembled.messages;
+
+        const draftId = `a-${nowMs + 1}-${Math.random().toString(36).slice(2, 7)}`;
+        draftCardPatchesRef.current.clear();
+        pinnedToBottomRef.current = true;
+        setShowScrollBottom(false);
+        setMessages([...historyBase, userMsg]);
+        setInput('');
+        setPendingImages([]);
+        setGenerating(true);
+        setActionNotice('');
+        setStreamingDraft({
+          id: draftId,
+          content: '',
+          reasoning: '',
+          tools: [],
+          cards: [],
+        });
+
+        controller = new AbortController();
+        abortRef.current = controller;
+
+        const applyDraftCardPatches = (
+          cards: readonly AssistantResultCard[],
+        ): AssistantResultCard[] => {
+          const patches = draftCardPatchesRef.current;
+          if (patches.size === 0) return [...cards];
+          return cards.map(c => {
+            const patch = patches.get(c.id);
+            return patch ? ({ ...c, ...patch } as AssistantResultCard) : c;
+          });
+        };
+
+        // 50ms throttled streaming buffer to avoid re-parsing ReactMarkdown on every single token.
+        let bufferedText = '';
+        let bufferedReasoning = '';
+        const turnToolLog: AssistantToolActivity[] = [];
+        let liveCards: AssistantResultCard[] = [];
+
+        const flushDraft = () => {
+          flushTimer = null;
+          if (sessionEpochRef.current !== turnEpoch) return;
+          setStreamingDraft({
+            id: draftId,
+            content: bufferedText,
+            reasoning: bufferedReasoning,
+            tools: [...turnToolLog],
+            cards: applyDraftCardPatches(liveCards),
+          });
+        };
+
+        const scheduleFlush = () => {
+          if (flushTimer !== null) return;
+          flushTimer = setTimeout(flushDraft, 50);
+        };
+
+        try {
+          const response = await runAssistantTurnStream({
+            config: activeProfile,
+            profileId: activeProfile.id,
+            accountScope,
+            hasSavedKey,
+            lang,
+            persona: configStore.persona,
+            ambient: ambientContext,
+            messages: turnMessages,
+            ctx,
+            hooks,
+            abortSignal: controller.signal,
+            onTextDelta: (_delta, fullText) => {
+              bufferedText = fullText;
+              scheduleFlush();
+            },
+            onReasoningDelta: (_delta, fullReasoning) => {
+              bufferedReasoning = fullReasoning;
+              scheduleFlush();
+            },
+            onToolActivity: activity => {
+              if (activity.status === 'running') {
+                turnToolLog.push({ ...activity });
+              } else {
+                const idx = [...turnToolLog]
+                  .reverse()
+                  .findIndex(item => item.tool === activity.tool && item.status === 'running');
+                if (idx >= 0) {
+                  turnToolLog[turnToolLog.length - 1 - idx] = { ...activity };
+                } else {
+                  turnToolLog.push({ ...activity });
+                }
+              }
+              flushDraft();
+            },
+            onCardsUpdate: nextCards => {
+              liveCards = nextCards;
+              flushDraft();
+            },
+          });
+
+          if (flushTimer !== null) clearTimeout(flushTimer);
+          const doneAt = Date.now();
+          const finalCards = applyDraftCardPatches(response.cards);
+          const assistantMsg: StoredUiMessage = {
             id: draftId,
             seq: nextSeq + 1,
             role: 'assistant',
             content:
-              bufferedText.trim() ||
-              L('已停止本次生成。', 'Generation stopped.'),
-            ...(bufferedReasoning.trim() ? { reasoning: bufferedReasoning.trim() } : {}),
+              response.text ||
+              (finalCards.length > 0
+                ? L('已为你检索并整理以下战术结果：', 'Here are the tactical results from local engines:')
+                : L('（模型未返回文本内容）', '(Model returned an empty response)')),
+            ...(response.reasoning ? { reasoning: response.reasoning } : {}),
             ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
-            ...(liveCards.length > 0 ? { cards: [...liveCards] } : {}),
-            stopped: true,
+            ...(finalCards.length > 0 ? { cards: finalCards } : {}),
+            ...(response.memory ? { memory: response.memory } : {}),
+            ...(response.followUps.length > 0 ? { followUps: response.followUps } : {}),
+            telemetry: response.telemetry,
+            elapsedMs: response.telemetry.totalDurationMs,
+            ...(controller.signal.aborted ? { stopped: true } : {}),
+            ...(response.hitStepLimit ? { hitStepLimit: true } : {}),
             createdAtMs: doneAt,
           };
-          if (stillCurrent) {
-            setMessages(prev => [...prev, partialMsg]);
+
+          if (sessionEpochRef.current === turnEpoch) {
+            draftCardPatchesRef.current.clear();
+            setMessages(prev => [...prev, assistantMsg]);
+            setStreamingDraft(null);
+            setLastCompletedAt(doneAt);
+
+            void saveAssistantTurn(
+              turnScope,
+              {
+                id: activeSessId,
+                title: activeSessTitle,
+                ...(nextRollingSummary !== null ? { rollingSummary: nextRollingSummary } : {}),
+                ...(nextSummaryUptoSeq > 0 ? { summaryUptoSeq: nextSummaryUptoSeq } : {}),
+                createdAtMs: createdAt,
+                updatedAtMs: doneAt,
+              },
+              [userMsg, assistantMsg],
+            )
+              .then(() => {
+                if (sessionEpochRef.current === turnEpoch) {
+                  return refreshSessionList(turnEpoch);
+                }
+              })
+              .catch(() => {});
+          }
+        } catch (err) {
+          if (flushTimer !== null) clearTimeout(flushTimer);
+          const doneAt = Date.now();
+          const stillCurrent = sessionEpochRef.current === turnEpoch;
+
+          if (controller.signal.aborted || isAbortError(err)) {
+            const finalCards = applyDraftCardPatches(liveCards);
+            const partialMsg: StoredUiMessage = {
+              id: draftId,
+              seq: nextSeq + 1,
+              role: 'assistant',
+              content:
+                bufferedText.trim() ||
+                L('已停止本次生成。', 'Generation stopped.'),
+              ...(bufferedReasoning.trim() ? { reasoning: bufferedReasoning.trim() } : {}),
+              ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
+              ...(finalCards.length > 0 ? { cards: finalCards } : {}),
+              stopped: true,
+              createdAtMs: doneAt,
+            };
+            if (stillCurrent) {
+              draftCardPatchesRef.current.clear();
+              setMessages(prev => [...prev, partialMsg]);
+              setStreamingDraft(null);
+
+              void saveAssistantTurn(
+                turnScope,
+                {
+                  id: activeSessId,
+                  title: activeSessTitle,
+                  ...(nextRollingSummary !== null ? { rollingSummary: nextRollingSummary } : {}),
+                  ...(nextSummaryUptoSeq > 0 ? { summaryUptoSeq: nextSummaryUptoSeq } : {}),
+                  createdAtMs: createdAt,
+                  updatedAtMs: doneAt,
+                },
+                [userMsg, partialMsg],
+              )
+                .then(() => {
+                  if (sessionEpochRef.current === turnEpoch) {
+                    return refreshSessionList(turnEpoch);
+                  }
+                })
+                .catch(() => {});
+            }
+          } else if (stillCurrent) {
+            draftCardPatchesRef.current.clear();
+            const classified = classifyAssistantError(err, {
+              isLocalEndpoint,
+            });
+            const errMsg: StoredUiMessage = {
+              id: draftId,
+              seq: nextSeq + 1,
+              role: 'assistant',
+              content: en ? classified.detailEn : classified.detailZh,
+              error: true,
+              errorInfo: classified,
+              ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
+              createdAtMs: doneAt,
+            };
+            setMessages(prev => [...prev, errMsg]);
             setStreamingDraft(null);
           }
-          void saveAssistantTurn(
-            turnScope,
-            {
-              id: activeSessId,
-              title: activeSessTitle,
-              createdAtMs: createdAt,
-              updatedAtMs: doneAt,
-            },
-            [userMsg, partialMsg],
-          )
-            .then(() => {
-              if (sessionEpochRef.current === turnEpoch) {
-                return refreshSessionList(turnEpoch);
-              }
-            })
-            .catch(() => {});
-        } else if (stillCurrent) {
-          const classified = classifyAssistantError(err, { isLocalEndpoint });
-          const errMsg: StoredUiMessage = {
-            id: draftId,
-            seq: nextSeq + 1,
-            role: 'assistant',
-            content: en ? classified.detailEn : classified.detailZh,
-            error: true,
-            errorInfo: classified,
-            ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
-            createdAtMs: doneAt,
-          };
-          setMessages(prev => [...prev, errMsg]);
-          setStreamingDraft(null);
         }
       } finally {
-        if (abortRef.current === controller) {
+        if (flushTimer !== null) clearTimeout(flushTimer);
+        if (sessionEpochRef.current === turnEpoch) {
+          sendingRef.current = false;
+        }
+        if (controller && abortRef.current === controller) {
           abortRef.current = null;
           setGenerating(false);
         }
@@ -1314,24 +1243,26 @@ export default function AssistantDrawer({
       sessionTitle,
       sessionCreatedAtMs,
       rollingSummary,
+      summaryUptoSeq,
       activeModelContextLength,
       activeProfile,
       hasSavedKey,
-      inlineKey,
       configStore.persona,
       ambientContext,
       hooks,
       accountScope,
       isLocalEndpoint,
       pendingImages,
+      openOrdisSettings,
     ],
   );
 
-  // Consume external prompt requests from Ordis Companion reaction CTAs or ItemDetails.
+  // Consume external prompt requests from Floating Ordis quick-ask, reaction CTAs, or ItemDetails.
   useEffect(() => {
-    if (!open || !queuedPrompt || queuedPrompt.id === consumedPromptIdRef.current) return;
+    if (!open || !keyChecked || !queuedPrompt || queuedPrompt.id === consumedPromptIdRef.current) {
+      return;
+    }
     consumedPromptIdRef.current = queuedPrompt.id;
-    setActiveTab('copilot');
     onConsumeQueuedPrompt?.();
     if (queuedPrompt.autoSend && validation.ok && !generating) {
       void sendPrompt(queuedPrompt.prompt, {
@@ -1344,33 +1275,57 @@ export default function AssistantDrawer({
       }
       setTimeout(() => textareaRef.current?.focus(), 60);
     }
-  }, [open, queuedPrompt, onConsumeQueuedPrompt, validation.ok, generating, sendPrompt]);
+  }, [open, keyChecked, queuedPrompt, onConsumeQueuedPrompt, validation.ok, generating, sendPrompt]);
 
   async function handleRegenerateLast() {
-    if (generating || messages.length === 0) return;
+    if (generating || sendingRef.current || messages.length === 0) return;
     const lastUserIdx = [...messages].reverse().findIndex(m => m.role === 'user');
     if (lastUserIdx < 0) return;
     const actualIdx = messages.length - 1 - lastUserIdx;
-    const userPrompt = messages[actualIdx].content;
+    const targetUserMsg = messages[actualIdx];
+    const prevImages = turnImagesRef.current.get(targetUserMsg.id);
+    const userPrompt = prevImages?.length
+      ? stripAttachedImageBadge(targetUserMsg.content)
+      : targetUserMsg.content;
     const truncated = messages.slice(0, actualIdx);
+    const shouldResetSummary = targetUserMsg.seq <= summaryUptoSeq;
+    if (shouldResetSummary) {
+      setRollingSummary(null);
+      setSummaryUptoSeq(0);
+    }
     if (sessionId) {
-      await truncateAssistantSessionFrom(accountScope, sessionId, messages[actualIdx].seq).catch(
+      await truncateAssistantSessionFrom(accountScope, sessionId, targetUserMsg.seq).catch(
         () => {},
       );
     }
-    void sendPrompt(userPrompt, { baseHistory: truncated, reuseSessionId: sessionId });
+    void sendPrompt(userPrompt, {
+      baseHistory: truncated,
+      reuseSessionId: sessionId,
+      ...(shouldResetSummary
+        ? { overrideRollingSummary: null, overrideSummaryUptoSeq: 0 }
+        : {}),
+      ...(prevImages?.length ? { images: prevImages } : {}),
+    });
   }
 
   async function handleEditAndResend(msg: StoredUiMessage) {
-    if (generating) return;
+    if (generating || sendingRef.current) return;
     const idx = messages.findIndex(m => m.id === msg.id);
     if (idx < 0) return;
+    const prevImages = turnImagesRef.current.get(msg.id);
     const truncated = messages.slice(0, idx);
+    if (msg.seq <= summaryUptoSeq) {
+      setRollingSummary(null);
+      setSummaryUptoSeq(0);
+    }
     if (sessionId) {
       await truncateAssistantSessionFrom(accountScope, sessionId, msg.seq).catch(() => {});
     }
     setMessages(truncated);
-    setInput(msg.content);
+    setInput(prevImages?.length ? stripAttachedImageBadge(msg.content) : msg.content);
+    if (prevImages?.length) {
+      setPendingImages(prevImages.slice(0, 2));
+    }
     setTimeout(() => textareaRef.current?.focus(), 30);
   }
 
@@ -1413,10 +1368,31 @@ export default function AssistantDrawer({
     ? L('正在加载本地星际战甲索引…', 'Loading local Warframe engine data…')
     : staticData
       ? L(
-          `本地引擎就绪 · 10 项工具 · 目录 ${staticData.catalog.length} 项 · 遗物 ${staticData.relics.length}${snapshot ? ' · 已同步游戏库存' : ' · 尚未同步库存'}`,
-          `Engine ready · 10 tools · ${staticData.catalog.length} items · ${staticData.relics.length} relics${snapshot ? ' · Inventory synced' : ' · Inventory unsynced'}`,
+          `本地引擎就绪 · 14 项工具 · 目录 ${staticData.catalog.length} 项 · 遗物 ${staticData.relics.length}${snapshot ? ' · 已同步游戏库存' : ' · 尚未同步库存'}`,
+          `Engine ready · 14 tools · ${staticData.catalog.length} items · ${staticData.relics.length} relics${snapshot ? ' · Inventory synced' : ' · Inventory unsynced'}`,
         )
       : L('引擎待命', 'Engine standby');
+
+  const contextBudgetPreview = useMemo(() => {
+    const assembled = buildModelMessagesForTurn({
+      history: messages,
+      newUserPrompt: input,
+      rollingSummary,
+      summaryUptoSeq,
+      contextLength: activeModelContextLength,
+    });
+    return {
+      estimatedTokens: assembled.estimatedTokens,
+      budgetTokens: assembled.budgetTokens,
+      droppedCount: assembled.droppedCount,
+      hasSummary: Boolean(rollingSummary && rollingSummary.trim()),
+    };
+  }, [messages, input, rollingSummary, summaryUptoSeq, activeModelContextLength]);
+
+  const showVisionPrecheckWarning = useMemo(
+    () => pendingImages.length > 0 && isLikelyTextOnlyModel(activeProfile.model),
+    [pendingImages.length, activeProfile.model],
+  );
 
   const lastAssistantId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -1455,58 +1431,87 @@ export default function AssistantDrawer({
                 <div className="cmdSetupCalloutText">
                   <Sparkles size={14} className="cmdGoldIcon" />
                   <span>
-                    {L('尚未配置模型服务商或密钥', 'Configure an AI provider & API key to begin')}
+                    {L('尚未配置模型服务商或密钥', 'Configure an AI provider & API key in Settings')}
                   </span>
                 </div>
                 <button
                   type="button"
                   className="cmdSetupCalloutBtn"
-                  onClick={() => setSettingsOpen(true)}
+                  onClick={openOrdisSettings}
                 >
-                  {L('立即配置 →', 'Configure →')}
+                  {L('前往设置 → Ordis', 'Settings → Ordis')}
                 </button>
               </div>
             )}
 
-            <div className="cmdBriefHeader">
-              <span className="cmdEyebrow">CEPHALON ORDIS · ORBITER ASSISTANT</span>
+            <div className="cmdBriefHeader is-codex">
+              <div className="cmdBriefHeroEmblem" aria-hidden="true">
+                <OrdisAvatar
+                  size={44}
+                  mood={generating ? 'thinking' : 'idle'}
+                  appearance={ordisAppearance}
+                  reactionKind={liveReaction?.kind ?? null}
+                  reduced={reduced}
+                />
+              </div>
+              <span className="cmdEyebrow">CEPHALON ORDIS</span>
               <h3>
-                {L('指挥官，Ordis 随时为您效劳。', 'Operator, Ordis is at your service.')}
+                {L('指挥官，今天想规划什么？', 'What should we plan today, Operator?')}
               </h3>
-              <p>
-                {L(
-                  '今天想查什么材料、规划刷图、还是看看市场行情？',
-                  'What can I help with today — crafting materials, farming routes, builds, or market prices?',
-                )}
-              </p>
-              <span className="cmdContextHint">
-                {L(
-                  `当前页面：${activePage}${activeSubView ? ` · ${activeSubView}` : ''} · 已接入本地目录、库存与实时盘口`,
-                  `Context: ${activePage}${activeSubView ? ` · ${activeSubView}` : ''} · Local catalog, inventory & live market`,
-                )}
-              </span>
             </div>
 
-            <div className="cmdStarterGrid">
-              {starterCards.map(item => {
-                const Icon = STARTER_ICON_MAP[item.icon] ?? Sparkles;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className="cmdStarterCard"
-                    onClick={() => void sendPrompt(item.prompt)}
-                  >
-                    <div className="cmdStarterTop">
-                      <span className={`cmdStarterIcon is-${item.tone}`}>
-                        <Icon size={14} strokeWidth={1.9} />
-                      </span>
-                      <span className="cmdStarterTitle">{item.title}</span>
-                    </div>
-                    <span className="cmdStarterCaption">{item.caption}</span>
-                  </button>
-                );
-              })}
+            <div className="cmdRoutineBriefPill">
+              <Sparkles size={13} className="cmdRoutineBriefIcon" aria-hidden="true" />
+              <span
+                className="cmdRoutineBriefText"
+                title={en ? routineRec.headlineEn : routineRec.headlineZh}
+              >
+                {en ? routineRec.headlineEn : routineRec.headlineZh}
+              </span>
+              {onNavigate && (
+                <button
+                  type="button"
+                  className="cmdRoutineBriefBtn"
+                  onClick={() => onNavigate({ page: 'routine' })}
+                >
+                  {L('打开日常周常', 'Open Routine')}
+                </button>
+              )}
+            </div>
+
+            <div className="cmdStarterSection">
+              <div className="cmdStarterGrid is-codex-3">
+                {starterCards.map(item => {
+                  const Icon = STARTER_ICON_MAP[item.icon] ?? Sparkles;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className="cmdStarterCard"
+                      onClick={() => void sendPrompt(item.prompt)}
+                    >
+                      <div className="cmdStarterTop">
+                        <span className={`cmdStarterIcon is-${item.tone}`}>
+                          <Icon size={14} strokeWidth={1.9} />
+                        </span>
+                        <span className="cmdStarterTitle">{item.title}</span>
+                      </div>
+                      <span className="cmdStarterCaption">{item.caption}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="cmdStarterFooter">
+                <button
+                  type="button"
+                  className="cmdShuffleStartersBtn"
+                  onClick={() => setStarterSeed(nextRandomSeed())}
+                >
+                  <RefreshCw size={11} />
+                  <span>{L('换一批建议', 'Shuffle ideas')}</span>
+                </button>
+              </div>
             </div>
           </div>
         ) : (
@@ -1605,11 +1610,11 @@ export default function AssistantDrawer({
                         {msg.errorInfo?.action === 'open_settings' && (
                           <button
                             type="button"
-                            className="cmdGhostCardBtn is-gold"
-                            onClick={() => setSettingsOpen(true)}
+                            className="cmdGhostCardBtn is-cyan"
+                            onClick={openOrdisSettings}
                           >
                             <Settings2 size={12} />
-                            <span>{L('检查模型与密钥配置', 'Open Provider Settings')}</span>
+                            <span>{L('前往设置 → Ordis', 'Open Settings → Ordis')}</span>
                           </button>
                         )}
                         {msg.errorInfo?.action === 'new_session' && (
@@ -1668,17 +1673,45 @@ export default function AssistantDrawer({
                               card={card}
                               en={en}
                               accountScope={accountScope}
-                              onCloseDrawer={onClose}
+                              onCloseDrawer={onClose ?? (() => {})}
                               onOpenWiki={url => void handleOpenWiki(url)}
                               onOpenTrade={target => void handleOpenTrade(target)}
                               onQuickNavigate={target => void handleQuickNavigate(target)}
                               onFocusTodo={focusTodoInPanel}
                               onOpenHud={() => void handleOpenHudFromCard()}
                               onAddFavorites={handleAddFavoritesFromCard}
+                              onCardStateChange={(cardId, patch) =>
+                                handleUpdateMessageCard(msg.id, cardId, patch)
+                              }
                             />
                           </m.div>
                         );
                       })}
+                    </div>
+                  )}
+
+                  {isLatestAssistant && !generating && msg.hitStepLimit && (
+                    <div className="cmdStepLimitRow">
+                      <button
+                        type="button"
+                        className="cmdStepLimitBtn"
+                        onClick={() =>
+                          void sendPrompt(
+                            L(
+                              '请接着上一步继续完成剩余分析并给出最终结论。',
+                              'Please continue from the previous step and finish the remaining analysis.',
+                            ),
+                          )
+                        }
+                      >
+                        <Play size={11} />
+                        <span>
+                          {L(
+                            '已达单轮推理步数上限 · 点击继续完成',
+                            'Step limit reached · Click to continue',
+                          )}
+                        </span>
+                      </button>
                     </div>
                   )}
 
@@ -1738,13 +1771,14 @@ export default function AssistantDrawer({
                           card={card}
                           en={en}
                           accountScope={accountScope}
-                          onCloseDrawer={onClose}
+                          onCloseDrawer={onClose ?? (() => {})}
                           onOpenWiki={url => void handleOpenWiki(url)}
                           onOpenTrade={target => void handleOpenTrade(target)}
                           onQuickNavigate={target => void handleQuickNavigate(target)}
                           onFocusTodo={focusTodoInPanel}
                           onOpenHud={() => void handleOpenHudFromCard()}
                           onAddFavorites={handleAddFavoritesFromCard}
+                          onCardStateChange={handleUpdateStreamingCard}
                         />
                       </div>
                     ))}
@@ -1770,6 +1804,24 @@ export default function AssistantDrawer({
 
       {/* Floating Glass Pill Composer */}
       <div className="cmdComposerDock">
+        {showVisionPrecheckWarning && (
+          <div className="ordisVisionWarnBanner" role="status">
+            <AlertTriangle size={13} className="cmdGoldIcon" />
+            <span>
+              {L(
+                `当前模型（${activeProfile.model.trim()}）可能不支持识图，建议切换多模态模型或直接粘贴文字配卡。`,
+                `Model "${activeProfile.model.trim()}" is likely text-only. Switch to a vision model or paste build text instead.`,
+              )}
+            </span>
+            <button
+              type="button"
+              className="cmdGhostCardBtn is-cyan"
+              onClick={openOrdisSettings}
+            >
+              {L('切换模型', 'Switch')}
+            </button>
+          </div>
+        )}
         <div className="cmdComposerBox">
           {pendingImages.length > 0 && (
             <div className="ordisComposerImages">
@@ -1861,6 +1913,25 @@ export default function AssistantDrawer({
               <span>
                 {L('Enter 发送 · Ctrl+V 贴图', 'Enter send · Ctrl+V image')}
               </span>
+              {(messages.length > 0 || input.trim().length > 0) && (
+                <span
+                  className="cmdContextBudgetPill cmdTabular"
+                  title={
+                    contextBudgetPreview.hasSummary
+                      ? L(
+                          `当前上下文估算约 ${contextBudgetPreview.estimatedTokens} / ${contextBudgetPreview.budgetTokens} tokens（已启用早期对话滚动摘要）`,
+                          `Estimated context ~${contextBudgetPreview.estimatedTokens} / ${contextBudgetPreview.budgetTokens} tokens (rolling summary active)`,
+                        )
+                      : L(
+                          `当前上下文估算约 ${contextBudgetPreview.estimatedTokens} / ${contextBudgetPreview.budgetTokens} tokens`,
+                          `Estimated context ~${contextBudgetPreview.estimatedTokens} / ${contextBudgetPreview.budgetTokens} tokens`,
+                        )
+                  }
+                >
+                  ~{formatCompactTokens(contextBudgetPreview.estimatedTokens)} /{' '}
+                  {formatCompactTokens(contextBudgetPreview.budgetTokens)} tok
+                </span>
+              )}
             </div>
 
             {generating ? (
@@ -1891,200 +1962,158 @@ export default function AssistantDrawer({
     </div>
   ) : null;
 
-  const todoPane = open ? (
-    <div className="cmdTodoPane">
-      <TodoPanel
-        todosState={todosState}
-        en={en}
-        filter={todoFilter}
-        onFilterChange={setTodoFilter}
-        highlightTodoId={highlightTodoId}
-      />
-    </div>
-  ) : null;
+  if (!open) return null;
 
-  return createPortal(
-    <AnimatePresence>
-      {open && (
-        <m.div
-          key="cmd-drawer-backdrop"
-          className="cmdBackdrop"
-          role="presentation"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: reduced ? 0.1 : 0.18, ease: 'easeOut' }}
-          onMouseDown={e => {
-            if (e.target === e.currentTarget) onClose();
-          }}
-        >
-          <m.aside
-            className={'cmdSheet' + (splitMode ? ' is-split' : '')}
-            role="dialog"
-            aria-modal="true"
-            aria-label={L('Ordis · 中枢助手', 'Ordis · Cephalon Assistant')}
-            initial={reduced ? { opacity: 0 } : { x: 40, opacity: 0.6 }}
-            animate={reduced ? { opacity: 1 } : { x: 0, opacity: 1 }}
-            exit={
-              reduced
-                ? { opacity: 0, transition: { duration: 0.1, ease: 'easeOut' } }
-                : { x: 28, opacity: 0, transition: { duration: 0.15, ease: MOTION_EASE.outQuart } }
-            }
-            transition={reduced ? { duration: 0.1, ease: 'easeOut' } : MOTION_SPRINGS.panel}
+  return (
+    <section
+      className="cmdSheet cmdWorkspacePage"
+      aria-label={L('Ordis · 中枢助手', 'Ordis · Cephalon Assistant')}
+    >
+      {/* Persistent Top Codex Bar */}
+      <header className="cmdTopBar">
+        <div className="cmdTopLeft">
+          <button
+            type="button"
+            className={'cmdIconBtn' + (historyOpen ? ' is-cyan-active' : '')}
+            aria-expanded={historyOpen}
+            aria-label={historyOpen ? L('收起历史会话栏', 'Collapse history sidebar') : L('展开历史会话栏', 'Expand history sidebar')}
+            title={historyOpen ? L('收起历史会话栏', 'Collapse history sidebar') : L('展开历史会话栏', 'Expand history sidebar')}
+            onClick={() => {
+              setHistoryOpen(v => !v);
+              if (!historyOpen) void refreshSessionList();
+            }}
           >
-            {/* 52px Persistent Top Command Bar */}
-            <header className="cmdTopBar">
-              <div className="cmdBrand">
-                <span className={'cmdEmblem' + (generating ? ' is-speaking' : '')} aria-hidden="true">
-                  <OrdisAvatar
-                    size={28}
-                    mood={
-                      generating
-                        ? 'thinking'
-                        : liveReaction &&
-                            (liveReaction.kind === 'plat_gain' || liveReaction.kind === 'aya_exchange')
-                          ? 'happy'
-                          : todosState.counts.triggeredNowCount > 0
-                            ? 'ready'
-                            : 'idle'
-                    }
-                    appearance={ordisAppearance}
-                    reactionKind={liveReaction?.kind ?? null}
-                    reduced={reduced}
-                  />
-                </span>
-                <div className="cmdBrandText">
-                  <div className="cmdBrandNameRow">
-                    <h2 className="cmdBrandTitle">Ordis</h2>
-                    {generating && (
-                      <span
-                        className={'cmdVoiceWave' + (reduced ? ' is-reduced' : '')}
-                        aria-hidden="true"
-                      >
-                        <i />
-                        <i />
-                        <i />
-                        <i />
-                      </span>
-                    )}
-                  </div>
-                  <span className="cmdBrandSubtitle">
-                    {L('中枢助手', 'Cephalon Assistant')}
-                  </span>
-                </div>
-              </div>
+            {historyOpen ? <PanelLeftClose size={16} /> : <PanelLeft size={16} />}
+          </button>
 
-              <button
-                type="button"
-                className={
-                  'cmdReadyPill' +
-                  (todosState.counts.readyNowCount > 0 ? ' is-live' : '') +
-                  (todosState.counts.triggeredNowCount > 0 ? ' is-triggered' : '')
+          {returnPageLabel && onReturnBack && (
+            <button
+              type="button"
+              className="cmdReturnBtn"
+              onClick={onReturnBack}
+              title={L(`返回${returnPageLabel}`, `Back to ${returnPageLabel}`)}
+            >
+              <ArrowLeft size={13} />
+              <span>{returnPageLabel}</span>
+            </button>
+          )}
+
+          <div className="cmdBrand">
+            <span className={'cmdEmblem' + (generating ? ' is-speaking' : '')} aria-hidden="true">
+              <OrdisAvatar
+                size={26}
+                mood={
+                  generating
+                    ? 'thinking'
+                    : liveReaction &&
+                        (liveReaction.kind === 'plat_gain' || liveReaction.kind === 'aya_exchange')
+                      ? 'happy'
+                      : 'idle'
                 }
-                title={L('查看当前可执行的目标', 'Jump to actionable goals')}
-                onClick={() => focusTodoInPanel(undefined, todosState.counts.readyNowCount > 0)}
-              >
-                {todosState.counts.readyNowCount > 0 && (
-                  <i className="cmdPulseDot" aria-hidden="true" />
-                )}
-                <span className="cmdTabular">
-                  {todosState.counts.triggeredNowCount > 0
-                    ? L(
-                        `${todosState.counts.triggeredNowCount} 项窗口开启`,
-                        `${todosState.counts.triggeredNowCount} live now`,
-                      )
-                    : todosState.counts.readyNowCount > 0
-                      ? L(
-                          `${todosState.counts.readyNowCount} 项当前可做`,
-                          `${todosState.counts.readyNowCount} ready`,
-                        )
-                      : L('全部待命', 'Standby')}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                className="cmdModelPill"
-                title={L(
-                  '点击配置模型服务商、独立加密密钥与 Ordis 风格',
-                  'Configure provider profiles, encrypted keys & Ordis voice',
-                )}
-                onClick={() => setSettingsOpen(true)}
-              >
-                <i
-                  className={'cmdModelDot ' + (validation.ok ? 'is-ok' : 'is-warn')}
-                  aria-hidden="true"
-                />
-                <span className="cmdModelPillText">{modelPillLabel}</span>
-                <ChevronDown size={13} />
-              </button>
-
-              <div className="cmdTopActions">
-                <button
-                  type="button"
-                  className={'cmdIconBtn' + (historyOpen ? ' is-gold-active' : '')}
-                  aria-expanded={historyOpen}
-                  aria-label={L('历史会话', 'Session history')}
-                  title={L('历史会话（按账号自动保存）', 'Conversation history')}
-                  onClick={() => {
-                    setHistoryOpen(v => !v);
-                    if (!historyOpen) void refreshSessionList();
-                  }}
-                >
-                  <History size={15} />
-                </button>
-
-                <button
-                  type="button"
-                  className={'cmdIconBtn' + (hudOpen ? ' is-mint-active' : '')}
-                  aria-pressed={hudOpen}
-                  aria-label={L('置顶 Todo 浮窗', 'Toggle Pinned Todo HUD')}
-                  title={L('置顶 Todo 浮窗 (Alt+Shift+T)', 'Pin Todo HUD (Alt+Shift+T)')}
-                  onClick={() => void handleToggleHud()}
-                >
-                  <PictureInPicture2 size={15} />
-                </button>
-
-                {canSplit && (
-                  <button
-                    type="button"
-                    className={'cmdIconBtn' + (splitMode ? ' is-gold-active' : '')}
-                    aria-pressed={splitMode}
-                    aria-label={L('分屏并排显示', 'Toggle Split View')}
-                    title={L(
-                      '分屏并排显示（对话 + 目标）',
-                      'Side-by-side Split View (Chat + Todo)',
-                    )}
-                    onClick={() => setSplitPref(v => !v)}
+                appearance={ordisAppearance}
+                reactionKind={liveReaction?.kind ?? null}
+                reduced={reduced}
+              />
+            </span>
+            <div className="cmdBrandText">
+              <div className="cmdBrandNameRow">
+                <h2 className="cmdBrandTitle">Ordis</h2>
+                {generating && (
+                  <span
+                    className={'cmdVoiceWave' + (reduced ? ' is-reduced' : '')}
+                    aria-hidden="true"
                   >
-                    <Columns2 size={15} />
-                  </button>
+                    <i />
+                    <i />
+                    <i />
+                    <i />
+                  </span>
                 )}
-
-                <button
-                  type="button"
-                  className="cmdIconBtn"
-                  disabled={(messages.length === 0 && !sessionId) || generating}
-                  aria-label={L('新对话', 'New conversation')}
-                  title={L('新对话', 'New conversation')}
-                  onClick={handleStartNewSession}
-                >
-                  <SquarePen size={15} />
-                </button>
-
-                <button
-                  type="button"
-                  className="cmdIconBtn"
-                  aria-label={L('关闭 Ordis', 'Close Ordis')}
-                  title={L('关闭 (Esc)', 'Close (Esc)')}
-                  onClick={onClose}
-                >
-                  <X size={16} />
-                </button>
               </div>
+              <span className="cmdBrandSubtitle">
+                {sessionTitle || L('中枢工作台', 'Cephalon Workspace')}
+              </span>
+            </div>
+          </div>
+        </div>
 
+        <div className="cmdTopRight">
+          <button
+            type="button"
+            className="cmdModelPill"
+            title={L(
+              '前往全局设置 → Ordis 配置模型、密钥与回复风格',
+              'Open Settings → Ordis to configure model, key & voice',
+            )}
+            onClick={openOrdisSettings}
+          >
+            <i
+              className={
+                'cmdModelDot ' +
+                (validation.ok ? (!hasDpapiKey && activeEnvVarName ? 'is-cyan' : 'is-ok') : 'is-warn')
+              }
+              aria-hidden="true"
+            />
+            <span className="cmdModelPillText">{modelPillLabel}</span>
+            {!hasDpapiKey && activeEnvVarName && (
+              <span className="cmdModelEnvTag" title={`ENV: ${activeEnvVarName}`}>
+                ENV
+              </span>
+            )}
+            <Settings2 size={12} />
+          </button>
+
+          <div className="cmdTopActions">
+            <button
+              type="button"
+              className="cmdIconBtn"
+              disabled={messages.length === 0}
+              aria-label={L('导出 Markdown', 'Export Markdown')}
+              title={L('导出 Markdown', 'Export Markdown')}
+              onClick={() => void handleExportMarkdown()}
+            >
+              <Download size={15} />
+            </button>
+
+            <button
+              type="button"
+              className="cmdIconBtn"
+              disabled={(messages.length === 0 && !sessionId) || generating}
+              aria-label={L('新对话', 'New conversation')}
+              title={L('新对话', 'New conversation')}
+              onClick={handleStartNewSession}
+            >
+              <SquarePen size={15} />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <OrdisReactionInlineBanner
+        reaction={liveReaction}
+        en={en}
+        reduced={reduced}
+        onDismiss={() => broadcastOrdisLiveReaction(null)}
+      />
+
+      <div className="cmdCodexBody">
+        <AnimatePresence initial={false}>
+          {historyOpen && (
+            <m.div
+              key="cmd-history-rail"
+              className="cmdHistoryRailWrap"
+              initial={reduced ? { opacity: 0 } : { x: -16, opacity: 0 }}
+              animate={reduced ? { opacity: 1 } : { x: 0, opacity: 1 }}
+              exit={reduced ? { opacity: 0 } : { x: -14, opacity: 0 }}
+              transition={
+                reduced
+                  ? { duration: 0.1, ease: 'easeOut' }
+                  : { duration: 0.18, ease: MOTION_EASE.outExpo }
+              }
+            >
               <SessionHistoryPopover
                 open={historyOpen}
+                variant="sidebar"
                 en={en}
                 sessions={sessions}
                 activeSessionId={sessionId}
@@ -2095,116 +2124,14 @@ export default function AssistantDrawer({
                 onRename={(id, title) => void handleRenameSession(id, title)}
                 onTogglePin={(id, pinned) => void handleTogglePinSession(id, pinned)}
                 onDelete={id => void handleDeleteSession(id)}
+                onSearch={handleSearchSessions}
               />
-            </header>
+            </m.div>
+          )}
+        </AnimatePresence>
 
-            <OrdisReactionInlineBanner
-              reaction={liveReaction}
-              en={en}
-              reduced={reduced}
-              onDismiss={() => broadcastOrdisLiveReaction(null)}
-            />
-
-            {!splitMode && (
-              <div className="cmdSegBar">
-                <div
-                  className="cmdSegTrough"
-                  role="tablist"
-                  aria-label={L('Ordis 视图', 'Ordis views')}
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'copilot'}
-                    className={
-                      'cmdSegBtn motionTabBtn' + (activeTab === 'copilot' ? ' is-active' : '')
-                    }
-                    onClick={() => setActiveTab('copilot')}
-                  >
-                    {activeTab === 'copilot' && <TabPill layoutId="cmd-seg-pill" />}
-                    <Sparkles size={13} />
-                    <span>{L('对话', 'Chat')}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={activeTab === 'todo'}
-                    className={
-                      'cmdSegBtn motionTabBtn' + (activeTab === 'todo' ? ' is-active' : '')
-                    }
-                    onClick={() => setActiveTab('todo')}
-                  >
-                    {activeTab === 'todo' && <TabPill layoutId="cmd-seg-pill" />}
-                    <ListChecks size={13} />
-                    <span>{L('目标', 'Todo')}</span>
-                    {todosState.counts.readyNowCount > 0 && (
-                      <span
-                        className={
-                          'cmdSegBadge cmdTabular' +
-                          (todosState.counts.triggeredNowCount > 0 ? ' is-mint' : '')
-                        }
-                      >
-                        {todosState.counts.readyNowCount}
-                      </span>
-                    )}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div className={'cmdWorkspace' + (splitMode ? ' is-split' : '')}>
-              {splitMode ? (
-                <>
-                  {copilotPane}
-                  <div className="cmdSplitDivider" aria-hidden="true" />
-                  {todoPane}
-                </>
-              ) : activeTab === 'copilot' ? (
-                copilotPane
-              ) : (
-                todoPane
-              )}
-            </div>
-
-            <ProviderSettingsModal
-              open={settingsOpen}
-              en={en}
-              config={activeProfile}
-              capabilities={activeProfile.capabilities}
-              savedKeyProfiles={savedKeyProfiles}
-              persona={configStore.persona}
-              showDeveloperTrace={configStore.showDeveloperTrace}
-              hasSavedKey={hasSavedKey}
-              inlineKey={inlineKey}
-              keyBusy={keyBusy}
-              testBusy={testBusy}
-              notice={settingsNotice}
-              remoteModels={remoteModels}
-              modelsLoading={modelsLoading}
-              modelsError={modelsError}
-              modelPickerOpen={modelPickerOpen}
-              modelFilter={modelFilter}
-              onClose={() => {
-                setModelPickerOpen(false);
-                setSettingsOpen(false);
-              }}
-              onSelectPreset={handleSelectPreset}
-              onConfigChange={handleConfigChange}
-              onPersonaChange={handlePersonaChange}
-              onShowDeveloperTraceChange={handleShowDeveloperTraceChange}
-              onInlineKeyChange={setInlineKey}
-              onSaveKey={() => void handleSaveKey()}
-              onClearKey={() => void handleClearKey()}
-              onTestConnection={() => void handleTestConnection()}
-              onFetchModels={opts => void handleFetchModels(opts)}
-              onModelPickerOpenChange={setModelPickerOpen}
-              onModelFilterChange={setModelFilter}
-            />
-          </m.aside>
-        </m.div>
-      )}
-    </AnimatePresence>,
-    document.body,
+        <div className="cmdWorkspace">{copilotPane}</div>
+      </div>
+    </section>
   );
 }

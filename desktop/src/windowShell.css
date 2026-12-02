@@ -24,11 +24,20 @@ html,body,#root{height:100%;overflow:hidden}.windowShell{height:100%;position:re
 
 /* 3.0.4 title bar: 48px, 32px zoom surface, original bitmap masks and SVG controls. */
 .windowShell{--window-titlebar-height:48px;background:var(--color-bg-1);border-color:var(--ui-line-strong)}
-.windowTitlebar{box-sizing:border-box;height:48px;gap:14px;padding:0 10px;width:100%;max-width:100%;border-bottom:1px solid var(--ui-line);background:var(--color-bg-1);color:var(--color-text-bg);font-family:Roboto,'Microsoft YaHei',sans-serif}
-.windowTitlebar .windowDrag{flex:0 0 auto;min-width:212px;padding:0;font-size:18px;font-weight:500;letter-spacing:-.5px;gap:5px}
+.windowTitlebar{box-sizing:border-box;height:48px;gap:12px;padding:0 10px;width:100%;max-width:100%;border-bottom:1px solid var(--ui-line);background:var(--color-bg-1);color:var(--color-text-bg);font-family:Roboto,'Microsoft YaHei',sans-serif}
+.windowTitlebarSide{display:flex;align-items:center;flex:1 1 0;min-width:0;height:100%;gap:10px}
+.windowTitlebarRight{justify-content:flex-end}
+.windowTitlebar .windowDrag{flex:0 0 auto;min-width:0;padding:0;font-size:18px;font-weight:500;letter-spacing:-.5px;gap:5px}
 .windowTitlebar .windowDrag>span{font-size:18px;letter-spacing:-.5px}
 .windowTitlebar .brandMark{width:32px;height:32px;object-fit:contain}
-.windowDragSpace{height:100%;flex:1;min-width:0}
+.windowDragSpace{height:100%;flex:1;min-width:8px}
+.titlebarQuickSearch{box-sizing:border-box;flex:0 1 360px;width:clamp(210px,30vw,360px);min-width:150px;height:32px;margin:0;padding:0 10px 0 11px;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--ui-line);border-radius:8px;background:color-mix(in srgb,var(--color-bg-2) 92%,transparent);color:var(--color-navigation-hover);font:inherit;font-size:13px;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
+.titlebarQuickSearch:hover{background:var(--color-bg-3);border-color:color-mix(in srgb,var(--color-tab-lighter,#a68df2) 45%,var(--ui-line-strong));color:var(--color-text)}
+.titlebarQuickSearch:focus-visible{outline:2px solid var(--color-tab-lighter,#a68df2);outline-offset:1px}
+.titlebarQuickSearchIcon{width:14px;height:14px;flex:none;opacity:.82}
+.titlebarQuickSearchLabel{flex:1;min-width:0;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.titlebarQuickSearchKey{flex:none;padding:1px 6px;border:1px solid var(--ui-line-strong);border-radius:4px;background:var(--color-bg-1);color:var(--color-navigation);font-family:inherit;font-size:10px;line-height:14px;white-space:nowrap}
+@media(max-width:760px){.titlebarQuickSearch{width:clamp(140px,26vw,220px);min-width:120px}.titlebarQuickSearchKey{display:none}}
 .windowTools{display:flex;flex:none;gap:12px;align-items:center;height:100%;color:var(--color-navigation-hover)}
 .windowZoom{box-sizing:border-box;display:flex;align-items:center;height:32px;background:var(--color-bg-2);gap:2px;padding:1px 3px;border:1px solid var(--ui-line);border-radius:8px}
 .windowTools .windowZoom button{height:28px;min-width:28px;width:28px;border-radius:5px;padding:0;margin:0;color:var(--color-icons)}

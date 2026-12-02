@@ -37,6 +37,8 @@
 .itemGrid .itemCard.visualCard{box-sizing:border-box;width:auto;height:238px;min-height:238px;min-width:0;margin:0;padding:10px;display:grid;grid-template-rows:32px 1fr auto;grid-template-columns:minmax(0,1fr);gap:6px;border:1px solid var(--ui-line);border-radius:12px;background:linear-gradient(140deg,#ffffff06,transparent 60%),var(--color-card);color:var(--color-text);box-shadow:none;overflow:visible;cursor:pointer;transition:transform var(--motion-t1-base,150ms) var(--ease-out-expo),border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease}
 .itemGrid .itemCard.visualCard.mastered{background:linear-gradient(140deg,#ffffff06,transparent 60%),var(--color-card);box-shadow:none}
 .itemGrid .itemCard.visualCard.owned{background-image:linear-gradient(#339e6b33,#339e6b33)}
+.itemGrid .itemCard.visualCard.claimable{border-color:#e9b94980}
+.itemGrid .itemCard.visualCard.owned.claimable{border-color:#e9b94999}
 .itemGrid .itemCard.visualCard:is(:hover,:focus-within){transform:translateY(var(--motion-t2-lift,-2px));background-color:var(--color-card-hover);border-color:var(--color-tab-lighter);box-shadow:none}
 .visualCard .itemHeading{min-width:0;gap:8px;justify-content:flex-start;font-size:18px;font-weight:500;letter-spacing:-.2px}
 .visualCard .itemHeading .itemName{flex:1;min-width:0;max-width:none;text-align:left;font-size:18px;font-weight:500;line-height:24px;letter-spacing:-.2px}
@@ -55,6 +57,15 @@
 @media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .visualCard .componentOrb:hover,:root:not([data-motion-tier='full']) .visualCard .componentOrb:focus-visible{transform:none}}
 .visualCard .componentOrb .ownedCheck{display:none}
 .visualCard .componentOrb .orbCount{bottom:0;right:0;font-size:12px;line-height:16px;border-radius:4px;background:#000b;padding:0 3px}
+.visualCard .componentOrb.claimable{border-color:#e9b949bf;background:#e9b94924}
+.visualCard .componentOrb.crafting,.visualCard .componentOrb.unknown{border-color:#6ca8f599;background:#6ca8f51f}
+.visualCard .componentOrb .orbCraftTag{position:absolute;top:-5px;right:-4px;z-index:2;padding:0 4px;border-radius:999px;font-size:10px;line-height:14px;font-weight:600;font-variant-numeric:tabular-nums;pointer-events:none;box-shadow:0 1px 4px #0009}
+.visualCard .componentOrb .orbCraftTag.claimable{background:#e9b949;color:#141720}
+.visualCard .componentOrb .orbCraftTag.crafting,.visualCard .componentOrb .orbCraftTag.unknown{background:#2d598a;color:#e7f1ff;border:1px solid #6ca8f599}
+.visualCard .foundryCraftBadge{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;font-size:11px;line-height:16px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;border:1px solid transparent}
+.visualCard .foundryCraftBadge.claimable{border-color:#e9b94999;background:#e9b94929;color:#f5d57a}
+.visualCard .foundryCraftBadge.partClaimable{border-color:#e9b94966;background:#e9b9491a;color:#ebd086}
+.visualCard .foundryCraftBadge.crafting,.visualCard .foundryCraftBadge.partCrafting{border-color:#6ca8f575;background:#6ca8f522;color:#a9d0ff}
 .visualCard .cardStatus{grid-row:3;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-around;gap:4px;min-height:32px;padding:6px 0 0;border-top:1px solid var(--ui-line);font-size:13px;color:var(--color-text)}
 .visualCard .cardStatus .masteredLaurel{width:25px;height:25px;object-fit:contain}.visualCard .cardStatus>span:empty{display:none}
 .visualCard .foundryUsedBadge{display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border:1px solid color-mix(in srgb,var(--color-tab-lighter) 50%,transparent);border-radius:999px;background:color-mix(in srgb,var(--color-tab-lighter) 12%,transparent);color:var(--color-tab-lighter);font:inherit;font-size:11px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color 140ms ease,border-color 140ms ease}

@@ -1,8 +1,13 @@
 import {
+  ArrowUp,
+  ArrowUpRight,
+  BellRing,
+  CalendarCheck2,
   EyeOff,
   ListChecks,
   MessageSquare,
   PictureInPicture2,
+  Radio,
   RefreshCw,
   RotateCcw,
   Sparkles,
@@ -21,12 +26,30 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { native } from './api';
+import {
+  ORDIS_DESKTOP_POS_KEY,
+  ORDIS_QUICK_ASK_SHORTCUT_EVENT,
+  ORDIS_QUICK_ASK_SHORTCUT_KEY,
+  clampDesktopPetPosition,
+  computeOrdisFloatWindowFrame,
+  defaultDesktopPetPosition,
+  parseDesktopPetPosition,
+  parseQuickAskShortcut,
+  pickMonitorForPoint,
+  serializeDesktopPetPosition,
+  snapDesktopPetToEdge,
+  type OrdisDesktopPosition,
+  type OrdisQuickAskShortcut,
+  type ScreenMonitorWorkArea,
+} from './ordisFloatModel';
 import { useEscapeHandler } from './escapeStack';
 import { MOTION_DURATIONS, MOTION_EASE } from './motionModel';
 import { useMotion } from './MotionProvider';
 import OrdisAvatar from './OrdisAvatar';
+import { computeOrdisSwoopFrame } from './ordisRiveModel';
 import {
   OrdisReactionCapsule,
   OrdisReactionFx,
@@ -75,7 +98,36 @@ import {
   type OrdisReactionQuip,
   type PendingTradeDedupeWindow,
 } from './ordisReactionModel';
+import {
+  ORDIS_TELEMETRY_FX_DURATION_MS,
+  OrdisTelemetryFx,
+  type OrdisAlertAccent,
+  type OrdisTelemetryFxMode,
+} from './OrdisTelemetryFx';
+import { playOrdisSound } from './ordisAudio';
+import {
+  ORDIS_IDLE_CHATTER_TRIGGER_EVENT,
+  computeEdgeRoamTarget,
+  computeVoidPortalTarget,
+  createActivityCompletedScanEvent,
+  detectTelemetryScanEvent,
+  extractTelemetryBaseline,
+  formatOrdisWorldNotice,
+  pickOrdisIdleChatter,
+  pickVoidPortalArrivalQuip,
+  resolveIdleChatterDelayMs,
+  type OrdisIdleCategory,
+  type OrdisTelemetryBaseline,
+  type OrdisTelemetryScanEvent,
+  type OrdisWorldAlertItem,
+} from './ordisIdleChatterModel';
+import {
+  NATIVE_IDLE_CHATTER_TRIGGER_EVENT,
+  useOrdisIdlePrefs,
+} from './useOrdisIdlePrefs';
+import { noticeForScope, type WorldNotice } from './worldModel';
 import { useOrdisAppearance } from './useOrdisAppearance';
+import { useWorld } from './WorldProvider';
 import {
   broadcastOrdisLiveReaction,
   useOrdisQuipPack,
@@ -106,9 +158,10 @@ const TOP_OFFSET = 44;
 const DRAG_THRESHOLD_PX = 6;
 const DOCK_SNAP_THRESHOLD = 42;
 const MENU_ESTIMATED_W = 232;
-const MENU_ESTIMATED_H = 300;
+const MENU_ESTIMATED_H = 340;
 const RELIC_ADVICE_DURATION_MS = 14_000;
 const MAX_QUIP_HISTORY = 8;
+const MAX_IDLE_CHATTER_HISTORY = 18;
 const DOZE_IDLE_THRESHOLD_MS = 45_000;
 const POKE_ESCALATION_WINDOW_MS = 7_000;
 const ZERO_LOOK: OrdisEyeLook = { dx: 0, dy: 0, tiltDeg: 0, engaged: false };
@@ -123,6 +176,9 @@ const VALID_BEHAVIORS: ReadonlySet<OrdisBehavior> = new Set<OrdisBehavior>([
   'doze',
   'startle_wake',
   'spin_joy',
+  'void_portal_out',
+  'void_portal_in',
+  'alert_pulse',
 ]);
 
 type AdvisorCatalogItem = {
@@ -168,11 +224,17 @@ function loadRelicAdvisorStaticData(): Promise<RelicAdvisorStaticData> {
   return relicAdvisorStaticPromise;
 }
 
+type BubbleKind = 'poke' | 'glitch' | 'ready' | 'relic' | 'scan' | OrdisIdleCategory;
+
 type BubbleState = {
   id: number;
-  kind: 'poke' | 'glitch' | 'ready' | 'relic';
+  kind: BubbleKind;
   quip: OrdisQuip;
   clickableTodo: boolean;
+  actionKind?: 'routine' | 'todo';
+  actionLabel?: string;
+  heavyGlitch?: boolean;
+  durationMs: number;
 };
 
 type TriggeredEventDetail = {
@@ -181,6 +243,7 @@ type TriggeredEventDetail = {
 };
 
 type Props = {
+  desktopWindow?: boolean;
   hidden: boolean;
   onHiddenChange: (hidden: boolean) => void;
   drawerOpen: boolean;
@@ -189,8 +252,33 @@ type Props = {
   todoSummary: TodoSummaryCounts;
   collection: LiveCollection | null;
   accountScope: string;
-  onOpenAssistant: (tab?: 'copilot' | 'todo') => void;
+  onOpenAssistant: (tab?: 'copilot' | 'todo' | 'routine', prompt?: string, autoSend?: boolean) => void;
 };
+
+type OrdisWindowGeometryPayload = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scaleFactor: number;
+  monitors: ScreenMonitorWorkArea[];
+};
+
+function readDesktopPetPos(): OrdisDesktopPosition | null {
+  try {
+    return parseDesktopPetPosition(localStorage.getItem(ORDIS_DESKTOP_POS_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function writeDesktopPetPos(pos: OrdisDesktopPosition): void {
+  try {
+    localStorage.setItem(ORDIS_DESKTOP_POS_KEY, serializeDesktopPetPosition(pos));
+  } catch {
+    // Ignore storage quota or private-mode errors.
+  }
+}
 
 function readStoredOrdisState(): OrdisStoredState {
   try {
@@ -217,6 +305,7 @@ function getViewportSize(): { width: number; height: number } {
 }
 
 export default function OrdisCompanion({
+  desktopWindow = false,
   hidden,
   onHiddenChange,
   drawerOpen,
@@ -233,6 +322,8 @@ export default function OrdisCompanion({
   const { reduced } = useMotion();
   const [ordisAppearance, setOrdisAppearance] = useOrdisAppearance();
   const { prefs: reactionPrefs } = useOrdisReactionPrefs();
+  const { prefs: idlePrefs } = useOrdisIdlePrefs();
+  const { status: worldStatus } = useWorld();
   const { pack: aiQuipPack } = useOrdisQuipPack();
   const priceState = useMarketPrices();
 
@@ -268,11 +359,52 @@ export default function OrdisCompanion({
   const [patrolOffset, setPatrolOffset] = useState(ZERO_PATROL);
   const [spinNonce, setSpinNonce] = useState(0);
   const [dragInertia, setDragInertia] = useState<OrdisDragInertia>(ZERO_ORDIS_DRAG_INERTIA);
+  const [flightVelocity, setFlightVelocity] = useState<{ vx: number; vy: number } | null>(null);
+  const [diveTiltOverride, setDiveTiltOverride] = useState<number | null>(null);
+  const [turnXOverride, setTurnXOverride] = useState<number | null>(null);
   const [bubble, setBubble] = useState<BubbleState | null>(null);
+  const [bubblePaused, setBubblePaused] = useState(false);
+  const [alertQueue, setAlertQueue] = useState<OrdisWorldAlertItem[]>([]);
+  const [alertPaused, setAlertPaused] = useState(false);
+  const [telemetryFx, setTelemetryFx] = useState<{
+    mode: OrdisTelemetryFxMode;
+    accent?: OrdisAlertAccent;
+    nonce: number;
+  } | null>(null);
   const [reaction, setReaction] = useState<OrdisReactionEvent | null>(null);
   const [reactionPaused, setReactionPaused] = useState(false);
   const [menuPos, setMenuPos] = useState<OrdisPosition | null>(null);
+  const [quickAskOpen, setQuickAskOpen] = useState(false);
+  const [quickAskText, setQuickAskText] = useState('');
+  const [quickAskDiscardConfirm, setQuickAskDiscardConfirm] = useState(false);
+  const [quickAskShortcut, setQuickAskShortcut] = useState<OrdisQuickAskShortcut>(() => {
+    try {
+      return parseQuickAskShortcut(localStorage.getItem(ORDIS_QUICK_ASK_SHORTCUT_KEY));
+    } catch {
+      return 'double_shift';
+    }
+  });
   const [hudOpen, setHudOpen] = useState(false);
+  const quickAskRef = useRef<HTMLDivElement>(null);
+  const quickAskInputRef = useRef<HTMLInputElement>(null);
+  const quickAskOpenedAtRef = useRef(0);
+  const quickAskOpenRef = useRef(quickAskOpen);
+  quickAskOpenRef.current = quickAskOpen;
+  const quickAskTextRef = useRef(quickAskText);
+  quickAskTextRef.current = quickAskText;
+  const quickAskDiscardConfirmRef = useRef(quickAskDiscardConfirm);
+  quickAskDiscardConfirmRef.current = quickAskDiscardConfirm;
+  const isDesktopMode = desktopWindow && native;
+  const [desktopMonitors, setDesktopMonitors] = useState<ScreenMonitorWorkArea[]>([]);
+  const [desktopPos, setDesktopPos] = useState<OrdisDesktopPosition | null>(() =>
+    desktopWindow ? readDesktopPetPos() : null,
+  );
+  const desktopMonitorsRef = useRef<ScreenMonitorWorkArea[]>(desktopMonitors);
+  desktopMonitorsRef.current = desktopMonitors;
+  const desktopPosRef = useRef<OrdisDesktopPosition | null>(desktopPos);
+  desktopPosRef.current = desktopPos;
+  const lastSentBoundsRef = useRef<string>('');
+  const dragPollInFlightRef = useRef(false);
 
   const menuRef = useRef<HTMLDivElement>(null);
   const hoverLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -280,6 +412,19 @@ export default function OrdisCompanion({
   const glitchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const happyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const bubbleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const bubbleRemainingMsRef = useRef(0);
+  const bubbleStartedAtRef = useRef(0);
+  const alertTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const alertRemainingMsRef = useRef(0);
+  const alertStartedAtRef = useRef(0);
+  const seenAlertIdsRef = useRef<Set<string>>(new Set());
+  const telemetryFxTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const telemetryFxNonceRef = useRef(0);
+  const telemetryBaselineRef = useRef<OrdisTelemetryBaseline | null>(null);
+  const lastInventoryScanAtRef = useRef(0);
+  const edgeRoamRafRef = useRef(0);
+  const autonomousMovingRef = useRef(false);
+  const voidPortalTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const reactionTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const reactionGlitchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const dragDecayTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -293,6 +438,14 @@ export default function OrdisCompanion({
   const lastRelicAdviceSigRef = useRef('');
   const reactionPrefsRef = useRef(reactionPrefs);
   reactionPrefsRef.current = reactionPrefs;
+  const idlePrefsRef = useRef(idlePrefs);
+  idlePrefsRef.current = idlePrefs;
+  const worldStatusRef = useRef(worldStatus);
+  worldStatusRef.current = worldStatus;
+  const todoSummaryRef = useRef(todoSummary);
+  todoSummaryRef.current = todoSummary;
+  const recentIdleIdsRef = useRef<string[]>([]);
+  const idleChatterSeedRef = useRef(0);
   const aiQuipPackRef = useRef(aiQuipPack);
   aiQuipPackRef.current = aiQuipPack;
   const collectionRef = useRef(collection);
@@ -331,6 +484,14 @@ export default function OrdisCompanion({
     prevClientX: number;
     prevClientY: number;
     prevTimeMs: number;
+    desktopStartCursorX?: number;
+    desktopStartCursorY?: number;
+    desktopStartPetX?: number;
+    desktopStartPetY?: number;
+    desktopLastPetX?: number;
+    desktopLastPetY?: number;
+    desktopPrevCursorX?: number;
+    desktopPrevCursorY?: number;
   } | null>(null);
 
   // Sync external hidden prop into persisted state (preserving live appearance).
@@ -371,11 +532,71 @@ export default function OrdisCompanion({
     };
     window.addEventListener(ORDIS_STATE_SYNC_EVENT, onStateSync);
     window.addEventListener('storage', onStorage);
+    let disposed = false;
+    const offNativeState = isDesktopMode
+      ? listen<OrdisStoredState>('ordis-state-sync', event => {
+          if (disposed || !event.payload) return;
+          applyExternal(parseOrdisState(JSON.stringify(event.payload)));
+        })
+      : null;
+    const offNativeReset = isDesktopMode
+      ? listen('ordis-reset-position', () => {
+          if (disposed) return;
+          void invoke<OrdisWindowGeometryPayload>('ordis_float_geometry')
+            .then(geo => {
+              if (disposed) return;
+              const mons = Array.isArray(geo.monitors) ? geo.monitors : [];
+              setDesktopMonitors(mons);
+              const def = defaultDesktopPetPosition(mons, PET_SIZE);
+              setDesktopPos(def);
+              writeDesktopPetPos(def);
+              setMenuPos(null);
+            })
+            .catch(() => {});
+        })
+      : null;
     return () => {
+      disposed = true;
       window.removeEventListener(ORDIS_STATE_SYNC_EVENT, onStateSync);
       window.removeEventListener('storage', onStorage);
+      void offNativeState?.then(fn => fn()).catch(() => {});
+      void offNativeReset?.then(fn => fn()).catch(() => {});
     };
-  }, [onHiddenChange]);
+  }, [onHiddenChange, isDesktopMode]);
+
+  // Load virtual-desktop monitor geometry and close context menu on external desktop click.
+  useEffect(() => {
+    if (!isDesktopMode) return;
+    let alive = true;
+    const syncGeometry = () => {
+      void invoke<OrdisWindowGeometryPayload>('ordis_float_geometry')
+        .then(geo => {
+          if (!alive) return;
+          const mons = Array.isArray(geo.monitors) ? geo.monitors : [];
+          setDesktopMonitors(mons);
+          const saved = readDesktopPetPos();
+          if (saved) {
+            const clamped = clampDesktopPetPosition(saved.petX, saved.petY, mons, PET_SIZE);
+            setDesktopPos({ petX: clamped.petX, petY: clamped.petY, dockedEdge: saved.dockedEdge });
+          } else {
+            const def = defaultDesktopPetPosition(mons, PET_SIZE);
+            setDesktopPos(def);
+            writeDesktopPetPos(def);
+          }
+        })
+        .catch(() => {});
+    };
+    syncGeometry();
+    const onWindowBlur = () => {
+      setMenuPos(null);
+      setHovered(false);
+    };
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      alive = false;
+      window.removeEventListener('blur', onWindowBlur);
+    };
+  }, [isDesktopMode]);
 
   // Keep viewport measurements updated so Ordis re-clamps safely on window resize.
   useEffect(() => {
@@ -434,6 +655,35 @@ export default function OrdisCompanion({
     setBehaviorFacing(null);
     setPatrolOffset(ZERO_PATROL);
   }, [clearBehaviorTimers]);
+
+  const playTelemetryFx = useCallback((mode: OrdisTelemetryFxMode, accent?: OrdisAlertAccent) => {
+    if (reducedRef.current || hiddenRef.current) return;
+    clearTimeout(telemetryFxTimerRef.current);
+    telemetryFxNonceRef.current += 1;
+    setTelemetryFx({ mode, accent, nonce: telemetryFxNonceRef.current });
+    telemetryFxTimerRef.current = setTimeout(() => {
+      setTelemetryFx(null);
+    }, ORDIS_TELEMETRY_FX_DURATION_MS[mode] + 40);
+  }, []);
+
+  const cancelAutonomousMove = useCallback(() => {
+    if (edgeRoamRafRef.current) {
+      window.cancelAnimationFrame(edgeRoamRafRef.current);
+      edgeRoamRafRef.current = 0;
+    }
+    for (const id of voidPortalTimersRef.current) {
+      clearTimeout(id);
+    }
+    voidPortalTimersRef.current = [];
+    if (autonomousMovingRef.current) {
+      setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
+      setBehaviorFacing(null);
+    }
+    setFlightVelocity(null);
+    setDiveTiltOverride(null);
+    setTurnXOverride(null);
+    autonomousMovingRef.current = false;
+  }, []);
 
   const startBehavior = useCallback(
     (next: OrdisBehavior) => {
@@ -540,12 +790,27 @@ export default function OrdisCompanion({
     );
   }, [activePos.x, viewport.width, dragging, behaviorFacing, reduced]);
 
-  // Clear all Tier 2 autonomous behaviors when Reduce Motion, hidden, drag, drawer, or menu activates.
+  // Clear Tier 2 autonomous behaviors when Reduce Motion, hidden, drag, drawer, or menu activates.
   useEffect(() => {
     if (reduced || hidden || dragging || drawerOpen || menuPos !== null) {
+      cancelAutonomousMove();
       stopBehavior();
     }
-  }, [reduced, hidden, dragging, drawerOpen, menuPos, stopBehavior]);
+  }, [reduced, hidden, dragging, drawerOpen, menuPos, cancelAutonomousMove, stopBehavior]);
+
+  // If user disables autonomous movement, immediately cancel any active roaming/portal/patrol while keeping in-place doze.
+  useEffect(() => {
+    if (!idlePrefs.autonomousMotion) {
+      cancelAutonomousMove();
+      if (
+        behaviorRef.current === 'patrol_hop' ||
+        behaviorRef.current === 'void_portal_out' ||
+        behaviorRef.current === 'void_portal_in'
+      ) {
+        stopBehavior();
+      }
+    }
+  }, [idlePrefs.autonomousMotion, cancelAutonomousMove, stopBehavior]);
 
   // Brief happy celebration whenever Assistant finishes a reply.
   useEffect(() => {
@@ -571,11 +836,470 @@ export default function OrdisCompanion({
     prevTodoCompletedRef.current = todoSummary.completedCount;
   }, [todoSummary.completedCount, hidden, reduced, startBehavior]);
 
+  const dismissBubble = useCallback(() => {
+    clearTimeout(bubbleTimerRef.current);
+    bubbleRemainingMsRef.current = 0;
+    setBubblePaused(false);
+    setBubble(null);
+  }, []);
+
+  const showBubble = useCallback(
+    (
+      kind: BubbleKind,
+      quip: OrdisQuip,
+      durationMs: number,
+      clickableTodo = false,
+      extras?: {
+        actionKind?: 'routine' | 'todo';
+        actionLabel?: string;
+        heavyGlitch?: boolean;
+      },
+    ) => {
+      clearTimeout(bubbleTimerRef.current);
+      bubbleRemainingMsRef.current = durationMs;
+      bubbleStartedAtRef.current = Date.now();
+      setBubblePaused(false);
+      setBubble({
+        id: Date.now() + quipSeedRef.current,
+        kind,
+        quip,
+        clickableTodo,
+        actionKind: extras?.actionKind,
+        actionLabel: extras?.actionLabel,
+        heavyGlitch: extras?.heavyGlitch,
+        durationMs,
+      });
+    },
+    [],
+  );
+
+  // Auto-dismiss comms bubble with clean pause/resume when the user hovers to finish reading.
+  useEffect(() => {
+    if (!bubble) return;
+    if (bubblePaused) {
+      clearTimeout(bubbleTimerRef.current);
+      const elapsed = Math.max(0, Date.now() - bubbleStartedAtRef.current);
+      bubbleRemainingMsRef.current = Math.max(1200, bubbleRemainingMsRef.current - elapsed);
+      return;
+    }
+    bubbleStartedAtRef.current = Date.now();
+    const delay = Math.max(500, bubbleRemainingMsRef.current || bubble.durationMs);
+    bubbleTimerRef.current = setTimeout(() => {
+      dismissBubble();
+    }, delay);
+    return () => clearTimeout(bubbleTimerRef.current);
+  }, [bubble?.id, bubble?.durationMs, bubblePaused, dismissBubble]);
+
+  const speakIdleChatter = useCallback(
+    (forceCategory?: OrdisIdleCategory, ignoreEnabled = false) => {
+      const prefs = idlePrefsRef.current;
+      if (!ignoreEnabled && !prefs.enabled) return;
+      idleChatterSeedRef.current += 1;
+      const seed =
+        idleChatterSeedRef.current + Math.floor(Math.random() * 11);
+      const item = pickOrdisIdleChatter({
+        prefs: ignoreEnabled && !prefs.enabled ? { ...prefs, enabled: true } : prefs,
+        en: enRef.current,
+        context: {
+          world: worldStatusRef.current,
+          collection: collectionRef.current,
+          todoSummary: todoSummaryRef.current,
+          nowMs: Date.now(),
+        },
+        recentIds: recentIdleIdsRef.current,
+        seed,
+        forceCategory,
+      });
+      if (!item) return;
+
+      recentIdleIdsRef.current = [
+        ...recentIdleIdsRef.current.filter(id => id !== item.id),
+        item.id,
+      ].slice(-MAX_IDLE_CHATTER_HISTORY);
+
+      quipSeedRef.current += 1;
+      if (!reducedRef.current) {
+        if (item.glitchText) {
+          void playOrdisSound('glitch_micro');
+          setGlitchActive(true);
+          clearTimeout(glitchTimerRef.current);
+          glitchTimerRef.current = setTimeout(
+            () => setGlitchActive(false),
+            item.heavyGlitch ? 520 : 360,
+          );
+        } else if (behaviorRef.current === 'none' || behaviorRef.current === 'doze') {
+          startBehavior('chatter_bob');
+        }
+      }
+
+      showBubble(
+        item.category,
+        {
+          text: item.text,
+          ...(item.glitchText ? { glitchText: item.glitchText } : {}),
+          ...(item.afterGlitchText ? { afterGlitchText: item.afterGlitchText } : {}),
+        },
+        item.durationMs,
+        item.actionKind === 'todo',
+        {
+          actionKind: item.actionKind,
+          actionLabel: item.actionLabel,
+          heavyGlitch: item.heavyGlitch,
+        },
+      );
+    },
+    [showBubble, startBehavior],
+  );
+
+  // Trigger a meaningful reactive Synthesis/Cephalon telemetry scan (weekly/daily completion or throttled inventory sync).
+  const triggerTelemetryScan = useCallback(
+    (scanEvent: OrdisTelemetryScanEvent) => {
+      if (hiddenRef.current) return;
+      cancelAutonomousMove();
+      void playOrdisSound('scan_complete');
+      if (!reducedRef.current) {
+        playTelemetryFx('scan_complete');
+        startBehavior('scan_beam');
+        setHappyActive(true);
+        clearTimeout(happyTimerRef.current);
+        happyTimerRef.current = setTimeout(() => setHappyActive(false), 1850);
+      }
+      quipSeedRef.current += 1;
+      showBubble(
+        'scan',
+        {
+          text: scanEvent.text,
+          ...(scanEvent.glitchText ? { glitchText: scanEvent.glitchText } : {}),
+          ...(scanEvent.afterGlitchText ? { afterGlitchText: scanEvent.afterGlitchText } : {}),
+        },
+        scanEvent.durationMs,
+        false,
+      );
+    },
+    [cancelAutonomousMove, playTelemetryFx, showBubble, startBehavior],
+  );
+
+  // Smoothly swoop along the current monitor's safe edge band (never crosses screen center; immediately interruptible).
+  const startEdgeRoam = useCallback(
+    (seed: number): boolean => {
+      if (reducedRef.current || hiddenRef.current || !idlePrefsRef.current.autonomousMotion) {
+        return false;
+      }
+      cancelAutonomousMove();
+      const durationMs = 1600;
+
+      if (isDesktopMode) {
+        const mons = desktopMonitorsRef.current;
+        const anchor = desktopPosRef.current ?? defaultDesktopPetPosition(mons, PET_SIZE);
+        const monitor = pickMonitorForPoint(anchor.petX, anchor.petY, mons);
+        const target = computeEdgeRoamTarget({
+          petX: anchor.petX,
+          petY: anchor.petY,
+          monitor,
+          petSize: PET_SIZE,
+          marginLogical: VIEWPORT_MARGIN,
+          topOffsetLogical: TOP_OFFSET,
+          seed,
+        });
+        if (!target) return false;
+
+        autonomousMovingRef.current = true;
+        setBehaviorFacing(target.facing);
+        const scale = monitor.scaleFactor || 1;
+        const startLogical = { x: anchor.petX / scale, y: anchor.petY / scale };
+        const targetLogical = { x: target.petX / scale, y: target.petY / scale };
+        const dxTotal = targetLogical.x - startLogical.x;
+        const dyTotal = targetLogical.y - startLogical.y;
+        const monMidX = monitor.x + monitor.width / 2;
+        const monMidY = monitor.y + monitor.height / 2;
+        const isVerticalGlide = Math.abs(dyTotal) >= Math.abs(dxTotal);
+        const arcDirX = isVerticalGlide ? (anchor.petX < monMidX ? 1 : -1) : 0;
+        const arcDirY = !isVerticalGlide ? (anchor.petY < monMidY ? 1 : -1) : 0;
+        const startMs = performance.now();
+        let lastStepMs = 0;
+
+        const step = (now: number) => {
+          if (!autonomousMovingRef.current) return;
+          const t = Math.min(1, (now - startMs) / durationMs);
+          if (t < 1 && now - lastStepMs < 24) {
+            edgeRoamRafRef.current = window.requestAnimationFrame(step);
+            return;
+          }
+          lastStepMs = now;
+          const frame = computeOrdisSwoopFrame(t, startLogical, targetLogical, arcDirX, arcDirY);
+          const clamped = clampDesktopPetPosition(
+            Math.round(frame.x * scale),
+            Math.round(frame.y * scale),
+            mons,
+            PET_SIZE,
+          );
+          const nextPos: OrdisDesktopPosition = {
+            petX: t >= 1 ? target.petX : clamped.petX,
+            petY: t >= 1 ? target.petY : clamped.petY,
+            dockedEdge: 'none',
+          };
+          setDesktopPos(nextPos);
+          setDragInertia(
+            t >= 1 ? ZERO_ORDIS_DRAG_INERTIA : computeOrdisDragInertia(frame.vx, frame.vy),
+          );
+          setFlightVelocity(t >= 1 ? null : { vx: frame.vx, vy: frame.vy });
+          setDiveTiltOverride(t >= 1 ? null : frame.diveTilt);
+          setTurnXOverride(t >= 1 ? null : frame.turnX);
+          setBehaviorFacing(t >= 1 ? null : frame.facing);
+          if (t >= 1) {
+            edgeRoamRafRef.current = 0;
+            autonomousMovingRef.current = false;
+            writeDesktopPetPos(nextPos);
+            return;
+          }
+          edgeRoamRafRef.current = window.requestAnimationFrame(step);
+        };
+        edgeRoamRafRef.current = window.requestAnimationFrame(step);
+        return true;
+      }
+
+      const vp = viewportRef.current;
+      const cur = posRef.current;
+      const target = computeEdgeRoamTarget({
+        petX: cur.x,
+        petY: cur.y,
+        monitor: { x: 0, y: 0, width: vp.width, height: vp.height, scaleFactor: 1 },
+        petSize: PET_SIZE,
+        marginLogical: VIEWPORT_MARGIN,
+        topOffsetLogical: TOP_OFFSET,
+        seed,
+      });
+      if (!target) return false;
+
+      autonomousMovingRef.current = true;
+      setBehaviorFacing(target.facing);
+      const startPos = { x: cur.x, y: cur.y };
+      const targetPos = { x: target.petX, y: target.petY };
+      const dxTotal = targetPos.x - startPos.x;
+      const dyTotal = targetPos.y - startPos.y;
+      const isVerticalGlide = Math.abs(dyTotal) >= Math.abs(dxTotal);
+      const arcDirX = isVerticalGlide ? (cur.x < vp.width / 2 ? 1 : -1) : 0;
+      const arcDirY = !isVerticalGlide ? (cur.y < vp.height / 2 ? 1 : -1) : 0;
+      const startMs = performance.now();
+
+      const step = (now: number) => {
+        if (!autonomousMovingRef.current) return;
+        const t = Math.min(1, (now - startMs) / durationMs);
+        const frame = computeOrdisSwoopFrame(t, startPos, targetPos, arcDirX, arcDirY);
+        const clamped =
+          t >= 1
+            ? targetPos
+            : clampOrdisPosition(
+                frame.x,
+                frame.y,
+                vp.width,
+                vp.height,
+                PET_SIZE,
+                0,
+                TOP_OFFSET,
+              );
+        const ratios = positionToOrdisRatios(
+          clamped.x,
+          clamped.y,
+          vp.width,
+          vp.height,
+          PET_SIZE,
+          VIEWPORT_MARGIN,
+          TOP_OFFSET,
+        );
+        const nextStored: OrdisStoredState = {
+          ...readStoredOrdisState(),
+          xRatio: ratios.xRatio,
+          yRatio: ratios.yRatio,
+          dockedEdge: 'none',
+          hidden: false,
+        };
+        setStored(nextStored);
+        setDragInertia(
+          t >= 1 ? ZERO_ORDIS_DRAG_INERTIA : computeOrdisDragInertia(frame.vx, frame.vy),
+        );
+        setFlightVelocity(t >= 1 ? null : { vx: frame.vx, vy: frame.vy });
+        setDiveTiltOverride(t >= 1 ? null : frame.diveTilt);
+        setTurnXOverride(t >= 1 ? null : frame.turnX);
+        setBehaviorFacing(t >= 1 ? null : frame.facing);
+        if (t >= 1) {
+          edgeRoamRafRef.current = 0;
+          autonomousMovingRef.current = false;
+          writeStoredOrdisState(nextStored);
+          return;
+        }
+        edgeRoamRafRef.current = window.requestAnimationFrame(step);
+      };
+      edgeRoamRafRef.current = window.requestAnimationFrame(step);
+      return true;
+    },
+    [cancelAutonomousMove, isDesktopMode],
+  );
+
+  // Open a Void wormhole portal, vanish cleanly, teleport in 1 atomic step to a far edge on the SAME monitor, and emerge!
+  const startVoidPortalBlink = useCallback(
+    (seed: number): boolean => {
+      if (reducedRef.current || hiddenRef.current || !idlePrefsRef.current.autonomousMotion) {
+        return false;
+      }
+      cancelAutonomousMove();
+
+      let targetX: number;
+      let targetY: number;
+      let targetFacing: OrdisFacing;
+
+      if (isDesktopMode) {
+        const mons = desktopMonitorsRef.current;
+        const anchor = desktopPosRef.current ?? defaultDesktopPetPosition(mons, PET_SIZE);
+        const monitor = pickMonitorForPoint(anchor.petX, anchor.petY, mons);
+        const target = computeVoidPortalTarget({
+          petX: anchor.petX,
+          petY: anchor.petY,
+          monitor,
+          petSize: PET_SIZE,
+          marginLogical: VIEWPORT_MARGIN,
+          topOffsetLogical: TOP_OFFSET,
+          seed,
+        });
+        if (!target) return false;
+        targetX = target.petX;
+        targetY = target.petY;
+        targetFacing = target.facing;
+      } else {
+        const vp = viewportRef.current;
+        const cur = posRef.current;
+        const target = computeVoidPortalTarget({
+          petX: cur.x,
+          petY: cur.y,
+          monitor: { x: 0, y: 0, width: vp.width, height: vp.height, scaleFactor: 1 },
+          petSize: PET_SIZE,
+          marginLogical: VIEWPORT_MARGIN,
+          topOffsetLogical: TOP_OFFSET,
+          seed,
+        });
+        if (!target) return false;
+        targetX = target.petX;
+        targetY = target.petY;
+        targetFacing = target.facing;
+      }
+
+      autonomousMovingRef.current = true;
+      void playOrdisSound('void_portal_out');
+      playTelemetryFx('void_portal_out');
+      startBehavior('void_portal_out');
+
+      const tSwap = setTimeout(() => {
+        if (!autonomousMovingRef.current) return;
+        if (isDesktopMode) {
+          const nextPos: OrdisDesktopPosition = { petX: targetX, petY: targetY, dockedEdge: 'none' };
+          setDesktopPos(nextPos);
+          writeDesktopPetPos(nextPos);
+        } else {
+          const vp = viewportRef.current;
+          const ratios = positionToOrdisRatios(
+            targetX,
+            targetY,
+            vp.width,
+            vp.height,
+            PET_SIZE,
+            VIEWPORT_MARGIN,
+            TOP_OFFSET,
+          );
+          const nextStored: OrdisStoredState = {
+            ...readStoredOrdisState(),
+            xRatio: ratios.xRatio,
+            yRatio: ratios.yRatio,
+            dockedEdge: 'none',
+            hidden: false,
+          };
+          setStored(nextStored);
+          writeStoredOrdisState(nextStored);
+        }
+        setFacing(targetFacing);
+        void playOrdisSound('void_portal_in');
+        playTelemetryFx('void_portal_in');
+        startBehavior('void_portal_in');
+
+        const tFinish = setTimeout(() => {
+          autonomousMovingRef.current = false;
+          if (
+            idlePrefsRef.current.enabled &&
+            seed % 3 === 0 &&
+            !quickAskOpenRef.current
+          ) {
+            const quip = pickVoidPortalArrivalQuip(enRef.current, seed);
+            quipSeedRef.current += 1;
+            showBubble(
+              'weird',
+              {
+                text: quip.text,
+                ...(quip.glitchText ? { glitchText: quip.glitchText } : {}),
+                ...(quip.afterGlitchText ? { afterGlitchText: quip.afterGlitchText } : {}),
+              },
+              quip.durationMs,
+              false,
+            );
+          }
+        }, ORDIS_TELEMETRY_FX_DURATION_MS.void_portal_in);
+        voidPortalTimersRef.current.push(tFinish);
+      }, ORDIS_TELEMETRY_FX_DURATION_MS.void_portal_out);
+
+      voidPortalTimersRef.current.push(tSwap);
+      return true;
+    },
+    [cancelAutonomousMove, isDesktopMode, playTelemetryFx, showBubble, startBehavior],
+  );
+
   // Listen for deterministic behavior trigger events (for testing & keyboard/menu shortcuts; strictly Tier 2 gated).
   useEffect(() => {
     if (hidden || reduced) return;
-    const onBehaviorEvent = (event: Event) => {
-      const detail = (event as CustomEvent<unknown>).detail;
+    const applyBehavior = (detail: unknown) => {
+      if (detail === 'void_portal_blink') {
+        lastInteractionAtRef.current = Date.now();
+        behaviorSeedRef.current += 1;
+        startVoidPortalBlink(behaviorSeedRef.current);
+        return;
+      }
+      if (detail === 'turn_demo') {
+        lastInteractionAtRef.current = Date.now();
+        cancelAutonomousMove();
+        clearBehaviorTimers();
+        let inward: OrdisFacing;
+        if (isDesktopMode) {
+          const mons = desktopMonitorsRef.current;
+          const anchor = desktopPosRef.current ?? defaultDesktopPetPosition(mons, PET_SIZE);
+          const mon = pickMonitorForPoint(anchor.petX, anchor.petY, mons);
+          const scale = mon.scaleFactor || 1;
+          inward = anchor.petX + (PET_SIZE * scale) / 2 >= mon.x + mon.width / 2 ? 'left' : 'right';
+        } else {
+          const vpW = viewportRef.current.width;
+          inward = posRef.current.x + PET_SIZE / 2 >= vpW / 2 ? 'left' : 'right';
+        }
+        const opposite: OrdisFacing = inward === 'left' ? 'right' : 'left';
+        setBehaviorFacing(opposite);
+        behaviorTimersRef.current.push(setTimeout(() => setBehaviorFacing(inward), 950));
+        behaviorTimersRef.current.push(setTimeout(() => setBehaviorFacing(null), 1900));
+        return;
+      }
+      if (detail === 'edge_roam') {
+        lastInteractionAtRef.current = Date.now();
+        behaviorSeedRef.current += 1;
+        startEdgeRoam(behaviorSeedRef.current);
+        return;
+      }
+      if (detail === 'scan_complete') {
+        lastInteractionAtRef.current = Date.now();
+        quipSeedRef.current += 1;
+        const sampleScan = createActivityCompletedScanEvent(
+          { kind: 'sortie', stage: 3 },
+          enRef.current,
+          quipSeedRef.current,
+        );
+        if (sampleScan) {
+          triggerTelemetryScan(sampleScan);
+        }
+        return;
+      }
       if (typeof detail === 'string' && VALID_BEHAVIORS.has(detail as OrdisBehavior)) {
         const requested = detail as OrdisBehavior;
         if (requested !== 'doze') {
@@ -584,30 +1308,32 @@ export default function OrdisCompanion({
         startBehavior(requested);
       }
     };
+    const onBehaviorEvent = (event: Event) => {
+      applyBehavior((event as CustomEvent<unknown>).detail);
+    };
     window.addEventListener(ORDIS_BEHAVIOR_EVENT, onBehaviorEvent);
-    return () => window.removeEventListener(ORDIS_BEHAVIOR_EVENT, onBehaviorEvent);
-  }, [hidden, reduced, startBehavior]);
-
-  const showBubble = useCallback(
-    (
-      kind: 'poke' | 'glitch' | 'ready' | 'relic',
-      quip: OrdisQuip,
-      durationMs: number,
-      clickableTodo = false,
-    ) => {
-      clearTimeout(bubbleTimerRef.current);
-      setBubble({
-        id: Date.now() + quipSeedRef.current,
-        kind,
-        quip,
-        clickableTodo,
-      });
-      bubbleTimerRef.current = setTimeout(() => {
-        setBubble(null);
-      }, durationMs);
-    },
-    [],
-  );
+    let disposed = false;
+    const offNative = isDesktopMode
+      ? listen<unknown>('ordis-behavior', event => {
+          if (!disposed) applyBehavior(event.payload);
+        })
+      : null;
+    return () => {
+      disposed = true;
+      window.removeEventListener(ORDIS_BEHAVIOR_EVENT, onBehaviorEvent);
+      void offNative?.then(fn => fn()).catch(() => {});
+    };
+  }, [
+    hidden,
+    reduced,
+    startBehavior,
+    startEdgeRoam,
+    startVoidPortalBlink,
+    triggerTelemetryScan,
+    cancelAutonomousMove,
+    clearBehaviorTimers,
+    isDesktopMode,
+  ]);
 
   // Escalating poke reaction: 1 → startle_wake + curious quip; 2 → spin_joy + happy quip; 3+ → glitch outburst!
   const triggerPokeGlitch = useCallback(() => {
@@ -643,9 +1369,8 @@ export default function OrdisCompanion({
   // Listen for newly triggered conditional Todo notices from TodoRuntimeHost.
   useEffect(() => {
     if (hidden) return;
-    const onTodoTriggered = (event: Event) => {
+    const applyTodoTriggered = (detail?: TriggeredEventDetail) => {
       wakeIfDozing();
-      const detail = (event as CustomEvent<TriggeredEventDetail>).detail;
       quipSeedRef.current += 1;
       const quip = pickOrdisQuip(
         'ready',
@@ -658,14 +1383,33 @@ export default function OrdisCompanion({
       );
       showBubble('ready', quip, 5000, true);
     };
+    const onTodoTriggered = (event: Event) => {
+      applyTodoTriggered((event as CustomEvent<TriggeredEventDetail>).detail);
+    };
     window.addEventListener(ORDIS_TRIGGERED_EVENT, onTodoTriggered);
-    return () => window.removeEventListener(ORDIS_TRIGGERED_EVENT, onTodoTriggered);
-  }, [hidden, en, showBubble, wakeIfDozing]);
+    let disposed = false;
+    const offNative = isDesktopMode
+      ? listen<TriggeredEventDetail>('ordis-todo-triggered', event => {
+          if (!disposed) applyTodoTriggered(event.payload);
+        })
+      : null;
+    return () => {
+      disposed = true;
+      window.removeEventListener(ORDIS_TRIGGERED_EVENT, onTodoTriggered);
+      void offNative?.then(fn => fn()).catch(() => {});
+    };
+  }, [hidden, en, showBubble, wakeIfDozing, isDesktopMode]);
 
-  // Autonomous idle desktop-pet behavior scheduler (Tier 2 — strictly paused when hidden, reduced, busy, or backgrounded).
+  // Autonomous idle desktop-pet behavior scheduler (Tier 2).
+  // When `autonomousMotion` is ON: rotates look_around, patrol_hop, edge_roam, void_portal_blink, and doze at 45s.
+  // When `autonomousMotion` is OFF: keeps in-place doze (at 45s) and gentle look_around without ever leaving position!
   const isDockedForScheduler = !dragging && stored.dockedEdge !== 'none';
   const hasReactionForScheduler = reaction !== null;
   const hasRelicAdviceForScheduler = bubble?.kind === 'relic';
+  const hasAnyBubbleForScheduler = bubble !== null;
+  const activeAlert = alertQueue[0] ?? null;
+  const hasActiveAlert = activeAlert !== null;
+
   useEffect(() => {
     if (
       hidden ||
@@ -673,13 +1417,16 @@ export default function OrdisCompanion({
       drawerOpen ||
       dragging ||
       menuPos !== null ||
+      quickAskOpen ||
       hasReactionForScheduler ||
       hasRelicAdviceForScheduler ||
+      hasActiveAlert ||
       assistantBusy ||
       glitchActive ||
       happyActive ||
       isDockedForScheduler ||
-      behavior !== 'none'
+      behavior !== 'none' ||
+      autonomousMovingRef.current
     ) {
       return;
     }
@@ -705,10 +1452,22 @@ export default function OrdisCompanion({
           return;
         }
         behaviorSeedRef.current += 1;
-        const nextIdle = pickNextIdleBehavior(
-          lastIdleBehaviorRef.current,
-          behaviorSeedRef.current + Math.floor(Math.random() * 4),
-        );
+        const seed = behaviorSeedRef.current + Math.floor(Math.random() * 7);
+
+        if (!idlePrefsRef.current.autonomousMotion) {
+          // Anchored mode: in-place glance only until 45s doze; never leaves current spot.
+          startBehavior('look_around');
+          return;
+        }
+
+        const roll = Math.random();
+        if (roll < 0.22 && startVoidPortalBlink(seed)) {
+          return;
+        }
+        if (roll < 0.48 && startEdgeRoam(seed)) {
+          return;
+        }
+        const nextIdle = pickNextIdleBehavior(lastIdleBehaviorRef.current, seed);
         startBehavior(nextIdle);
       }, delay);
     };
@@ -718,6 +1477,7 @@ export default function OrdisCompanion({
       if (document.visibilityState === 'visible') {
         scheduleNext();
       } else {
+        cancelAutonomousMove();
         stopBehavior();
       }
     };
@@ -732,11 +1492,14 @@ export default function OrdisCompanion({
   }, [
     hidden,
     reduced,
+    idlePrefs.autonomousMotion,
     drawerOpen,
     dragging,
     menuPos,
+    quickAskOpen,
     hasReactionForScheduler,
     hasRelicAdviceForScheduler,
+    hasActiveAlert,
     assistantBusy,
     glitchActive,
     happyActive,
@@ -744,7 +1507,237 @@ export default function OrdisCompanion({
     behavior,
     startBehavior,
     stopBehavior,
+    cancelAutonomousMove,
+    startEdgeRoam,
+    startVoidPortalBlink,
   ]);
+
+  // Autonomous local idle chatter scheduler (puns, weird signals, Warframe lore, live/evergreen farm nudges; 0 API key).
+  // Runs independently of `doze` and `reduced` (Tier 1 fade bubble still works in reduced motion).
+  useEffect(() => {
+    if (
+      hidden ||
+      !idlePrefs.enabled ||
+      drawerOpen ||
+      dragging ||
+      menuPos !== null ||
+      quickAskOpen ||
+      hasReactionForScheduler ||
+      hasAnyBubbleForScheduler ||
+      hasActiveAlert ||
+      assistantBusy ||
+      isDockedForScheduler
+    ) {
+      return;
+    }
+
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    let alive = true;
+
+    const scheduleNext = () => {
+      clearTimeout(timerId);
+      if (!alive || document.visibilityState !== 'visible') return;
+      const delay = resolveIdleChatterDelayMs(idlePrefs.frequency, Math.random());
+      timerId = setTimeout(() => {
+        if (!alive || document.visibilityState !== 'visible') return;
+        speakIdleChatter();
+      }, delay);
+    };
+
+    const onVisibility = () => {
+      clearTimeout(timerId);
+      if (document.visibilityState === 'visible') {
+        scheduleNext();
+      }
+    };
+
+    scheduleNext();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      alive = false;
+      clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [
+    hidden,
+    idlePrefs.enabled,
+    idlePrefs.frequency,
+    drawerOpen,
+    dragging,
+    menuPos,
+    quickAskOpen,
+    hasReactionForScheduler,
+    hasAnyBubbleForScheduler,
+    hasActiveAlert,
+    assistantBusy,
+    isDockedForScheduler,
+    speakIdleChatter,
+  ]);
+
+  // Subscription notification takeover: Ordis receives real-time `world-notification` broadcasts,
+  // performs an alert warning posture, and shows a dedicated non-blocking alert bubble (never interrupting active chats!).
+  const dismissCurrentAlert = useCallback(() => {
+    clearTimeout(alertTimerRef.current);
+    alertRemainingMsRef.current = 0;
+    setAlertPaused(false);
+    setAlertQueue(q => (q.length <= 1 ? [] : q.slice(1)));
+  }, []);
+
+  const handleOpenAlertTarget = useCallback(
+    (alert: OrdisWorldAlertItem) => {
+      dismissCurrentAlert();
+      if (!alert.clickable) return;
+      if (isDesktopMode) {
+        void invoke('ordis_open_notice_target', { kind: alert.kind }).catch(() => {});
+      } else {
+        window.dispatchEvent(
+          new CustomEvent('tennoledger-world-notice-open', { detail: { kind: alert.kind } }),
+        );
+      }
+    },
+    [dismissCurrentAlert, isDesktopMode],
+  );
+
+  const enqueueWorldAlert = useCallback(
+    (rawNotice: WorldNotice) => {
+      if (!rawNotice || typeof rawNotice.id !== 'string' || !rawNotice.id) return;
+      if (!noticeForScope(rawNotice, accountScope)) return;
+      if (seenAlertIdsRef.current.has(rawNotice.id)) return;
+      seenAlertIdsRef.current.add(rawNotice.id);
+      if (seenAlertIdsRef.current.size > 400) {
+        const oldest = seenAlertIdsRef.current.values().next().value;
+        if (oldest) seenAlertIdsRef.current.delete(oldest);
+      }
+      const formatted = formatOrdisWorldNotice(rawNotice, enRef.current);
+      setAlertQueue(prev =>
+        prev.some(item => item.id === formatted.id) ? prev : [...prev, formatted].slice(-12),
+      );
+    },
+    [accountScope],
+  );
+
+  useEffect(() => {
+    if (hidden || !idlePrefs.takeoverNotifications) return;
+    const onBrowserAlert = (e: Event) => {
+      const detail = (e as CustomEvent<WorldNotice | undefined>).detail;
+      if (detail) enqueueWorldAlert(detail);
+    };
+    window.addEventListener('tennoledger-ordis-world-alert', onBrowserAlert);
+    let disposed = false;
+    const offNative = native
+      ? listen<WorldNotice>('world-notification', event => {
+          if (!disposed && event.payload) enqueueWorldAlert(event.payload);
+        })
+      : null;
+    return () => {
+      disposed = true;
+      window.removeEventListener('tennoledger-ordis-world-alert', onBrowserAlert);
+      void offNative?.then(fn => fn()).catch(() => {});
+    };
+  }, [hidden, idlePrefs.takeoverNotifications, enqueueWorldAlert]);
+
+  // When a new alert becomes active at the head of alertQueue:
+  // interrupt low-priority idle chatter only (NEVER close Quick Ask or active AI conversation) + play warning posture!
+  useEffect(() => {
+    if (!activeAlert) return;
+    cancelAutonomousMove();
+    setBubble(prev => {
+      if (!prev) return prev;
+      if (prev.kind === 'pun' || prev.kind === 'weird' || prev.kind === 'lore' || prev.kind === 'farm') {
+        clearTimeout(bubbleTimerRef.current);
+        return null;
+      }
+      return prev;
+    });
+    void playOrdisSound('alert', activeAlert.accent);
+    if (!reducedRef.current) {
+      playTelemetryFx('alert_pulse', activeAlert.accent);
+      startBehavior('alert_pulse');
+    }
+    alertRemainingMsRef.current = activeAlert.durationMs;
+    alertStartedAtRef.current = Date.now();
+    setAlertPaused(false);
+  }, [activeAlert?.id, cancelAutonomousMove, playTelemetryFx, startBehavior]);
+
+  // Auto-dismiss active alert bubble with hover pause/resume.
+  useEffect(() => {
+    if (!activeAlert) return;
+    if (alertPaused) {
+      clearTimeout(alertTimerRef.current);
+      const elapsed = Math.max(0, Date.now() - alertStartedAtRef.current);
+      alertRemainingMsRef.current = Math.max(1400, alertRemainingMsRef.current - elapsed);
+      return;
+    }
+    alertStartedAtRef.current = Date.now();
+    const delay = Math.max(800, alertRemainingMsRef.current || activeAlert.durationMs);
+    alertTimerRef.current = setTimeout(() => {
+      dismissCurrentAlert();
+    }, delay);
+    return () => clearTimeout(alertTimerRef.current);
+  }, [activeAlert?.id, activeAlert?.durationMs, alertPaused, dismissCurrentAlert]);
+
+  // Listen for live Tauri `game-activity-completed` events -> reactive Telemetry Scan + praise!
+  useEffect(() => {
+    if (!native || hidden) return;
+    let disposed = false;
+    const offPromise = listen<{
+      accountScope?: string;
+      kind?: string;
+      stage?: number;
+      tag?: string;
+    }>('game-activity-completed', event => {
+      if (disposed || !event.payload) return;
+      const p = event.payload;
+      if (p.accountScope && accountScope && p.accountScope !== accountScope) return;
+      quipSeedRef.current += 1;
+      const scanEvent = createActivityCompletedScanEvent(p, enRef.current, quipSeedRef.current);
+      if (scanEvent) {
+        triggerTelemetryScan(scanEvent);
+      }
+    });
+    return () => {
+      disposed = true;
+      void offPromise.then(fn => fn()).catch(() => {});
+    };
+  }, [hidden, accountScope, triggerTelemetryScan]);
+
+  // Listen for on-demand local chatter triggers from Settings or deterministic QA events.
+  useEffect(() => {
+    if (hidden) return;
+    const validCategories: ReadonlySet<string> = new Set<OrdisIdleCategory>([
+      'pun',
+      'weird',
+      'lore',
+      'farm',
+    ]);
+    const handleTrigger = (payload: unknown) => {
+      let category: OrdisIdleCategory | undefined;
+      if (typeof payload === 'string' && validCategories.has(payload)) {
+        category = payload as OrdisIdleCategory;
+      } else if (payload && typeof payload === 'object' && 'category' in payload) {
+        const raw = (payload as { category?: unknown }).category;
+        if (typeof raw === 'string' && validCategories.has(raw)) {
+          category = raw as OrdisIdleCategory;
+        }
+      }
+      speakIdleChatter(category, true);
+    };
+    const onCustom = (e: Event) => {
+      handleTrigger((e as CustomEvent<unknown>).detail);
+    };
+    window.addEventListener(ORDIS_IDLE_CHATTER_TRIGGER_EVENT, onCustom);
+    let disposed = false;
+    const offNative = isDesktopMode
+      ? listen<unknown>(NATIVE_IDLE_CHATTER_TRIGGER_EVENT, event => {
+          if (!disposed) handleTrigger(event.payload);
+        })
+      : null;
+    return () => {
+      disposed = true;
+      window.removeEventListener(ORDIS_IDLE_CHATTER_TRIGGER_EVENT, onCustom);
+      void offNative?.then(fn => fn()).catch(() => {});
+    };
+  }, [hidden, isDesktopMode, speakIdleChatter]);
 
   // Organic randomized blinking (Tier 2 — completely disabled when reduced, hidden, or backgrounded).
   useEffect(() => {
@@ -1005,8 +1998,19 @@ export default function OrdisCompanion({
       }
     };
     window.addEventListener(ORDIS_PREVIEW_REACTION_EVENT, onPreviewReaction);
-    return () => window.removeEventListener(ORDIS_PREVIEW_REACTION_EVENT, onPreviewReaction);
-  }, [hidden, playReaction]);
+    let disposed = false;
+    const offNative = isDesktopMode
+      ? listen<unknown>('ordis-preview-reaction', event => {
+          if (disposed) return;
+          onPreviewReaction(new CustomEvent(ORDIS_PREVIEW_REACTION_EVENT, { detail: event.payload }));
+        })
+      : null;
+    return () => {
+      disposed = true;
+      window.removeEventListener(ORDIS_PREVIEW_REACTION_EVENT, onPreviewReaction);
+      void offNative?.then(fn => fn()).catch(() => {});
+    };
+  }, [hidden, playReaction, isDesktopMode]);
 
   // Auto-dismiss reaction capsule with clean pause/resume on hover.
   useEffect(() => {
@@ -1057,12 +2061,13 @@ export default function OrdisCompanion({
     };
   }, [playReaction]);
 
-  // Reconcile live collection snapshots (scope-isolated, anti-double-fire, 15s Kuva/Aya combo aggregator).
+  // Reconcile live collection snapshots (economy reactions + reactive weekly/daily & inventory Telemetry Scan).
   useEffect(() => {
     if (!collection) {
       baselineRef.current = null;
       pendingDedupeRef.current = null;
       comboRef.current = null;
+      telemetryBaselineRef.current = null;
       return;
     }
     const nowMs = Date.now();
@@ -1083,10 +2088,33 @@ export default function OrdisCompanion({
     baselineRef.current = result.nextBaseline;
     pendingDedupeRef.current = result.pendingDedupe;
     comboRef.current = result.nextCombo;
+    const hadEconomyReaction = result.reaction !== null;
     if (result.reaction) {
       playReaction(result.reaction);
     }
-  }, [collection, accountScope, playReaction]);
+
+    const nextTelemetry = extractTelemetryBaseline(accountScope, collection);
+    const prevTelemetry = telemetryBaselineRef.current;
+    telemetryBaselineRef.current = nextTelemetry;
+    if (prevTelemetry && nextTelemetry) {
+      quipSeedRef.current += 1;
+      const detected = detectTelemetryScanEvent({
+        prev: prevTelemetry,
+        next: nextTelemetry,
+        lastInventoryScanAtMs: lastInventoryScanAtRef.current,
+        nowMs,
+        en: enRef.current,
+        seed: quipSeedRef.current,
+        suppressedByEconomyReaction: hadEconomyReaction,
+      });
+      if (detected.didInventoryScan) {
+        lastInventoryScanAtRef.current = nowMs;
+      }
+      if (detected.event) {
+        triggerTelemetryScan(detected.event);
+      }
+    }
+  }, [collection, accountScope, playReaction, triggerTelemetryScan]);
 
   // Listen for live in-game Relic Reward events so main-window Ordis recommends the optimal pick.
   useEffect(() => {
@@ -1212,16 +2240,20 @@ export default function OrdisCompanion({
       clearTimeout(glitchTimerRef.current);
       clearTimeout(happyTimerRef.current);
       clearTimeout(bubbleTimerRef.current);
+      clearTimeout(alertTimerRef.current);
+      clearTimeout(telemetryFxTimerRef.current);
       clearTimeout(reactionTimerRef.current);
       clearTimeout(reactionGlitchTimerRef.current);
       clearTimeout(dragDecayTimerRef.current);
+      cancelAutonomousMove();
       clearBehaviorTimers();
       broadcastOrdisLiveReaction(null);
     };
-  }, [clearBehaviorTimers]);
+  }, [cancelAutonomousMove, clearBehaviorTimers]);
 
   const handleMouseEnter = () => {
     clearTimeout(hoverLeaveTimerRef.current);
+    cancelAutonomousMove();
     wakeIfDozing();
     setHovered(true);
   };
@@ -1235,10 +2267,12 @@ export default function OrdisCompanion({
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0) return;
+    cancelAutonomousMove();
     wakeIfDozing();
     setMenuPos(null);
     e.currentTarget.setPointerCapture(e.pointerId);
-    dragSessionRef.current = {
+    const currentDesktop = desktopPosRef.current;
+    const session: NonNullable<typeof dragSessionRef.current> = {
       pointerId: e.pointerId,
       startClientX: e.clientX,
       startClientY: e.clientY,
@@ -1250,7 +2284,35 @@ export default function OrdisCompanion({
       prevClientX: e.clientX,
       prevClientY: e.clientY,
       prevTimeMs: performance.now(),
+      desktopStartPetX: currentDesktop?.petX,
+      desktopStartPetY: currentDesktop?.petY,
+      desktopLastPetX: currentDesktop?.petX,
+      desktopLastPetY: currentDesktop?.petY,
     };
+    dragSessionRef.current = session;
+    if (isDesktopMode) {
+      void Promise.all([
+        invoke<[number, number]>('ordis_float_cursor_pos'),
+        invoke<OrdisWindowGeometryPayload>('ordis_float_geometry'),
+      ])
+        .then(([cursor, geo]) => {
+          const mons = Array.isArray(geo.monitors) ? geo.monitors : desktopMonitorsRef.current;
+          if (mons.length > 0) setDesktopMonitors(mons);
+          if (dragSessionRef.current !== session) return;
+          session.desktopStartCursorX = cursor[0];
+          session.desktopStartCursorY = cursor[1];
+          session.desktopPrevCursorX = cursor[0];
+          session.desktopPrevCursorY = cursor[1];
+          if (session.desktopStartPetX === undefined || session.desktopStartPetY === undefined) {
+            const fallback = defaultDesktopPetPosition(mons, PET_SIZE);
+            session.desktopStartPetX = fallback.petX;
+            session.desktopStartPetY = fallback.petY;
+            session.desktopLastPetX = fallback.petX;
+            session.desktopLastPetY = fallback.petY;
+          }
+        })
+        .catch(() => {});
+    }
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
@@ -1270,6 +2332,66 @@ export default function OrdisCompanion({
       setDragging(true);
       setBubble(null);
       dismissReaction();
+    }
+
+    if (isDesktopMode) {
+      if (dragPollInFlightRef.current) return;
+      dragPollInFlightRef.current = true;
+      void invoke<[number, number]>('ordis_float_cursor_pos')
+        .then(cursor => {
+          dragPollInFlightRef.current = false;
+          if (dragSessionRef.current !== session) return;
+          if (
+            session.desktopStartCursorX === undefined ||
+            session.desktopStartCursorY === undefined ||
+            session.desktopStartPetX === undefined ||
+            session.desktopStartPetY === undefined
+          ) {
+            return;
+          }
+          const nowMs = performance.now();
+          const dtFrames = Math.max(0.5, (nowMs - session.prevTimeMs) / 16);
+          const rawPetX = session.desktopStartPetX + (cursor[0] - session.desktopStartCursorX);
+          const rawPetY = session.desktopStartPetY + (cursor[1] - session.desktopStartCursorY);
+          const clamped = clampDesktopPetPosition(
+            rawPetX,
+            rawPetY,
+            desktopMonitorsRef.current,
+            PET_SIZE,
+          );
+          const scale = clamped.monitor.scaleFactor || 1;
+          const vx = (cursor[0] - (session.desktopPrevCursorX ?? cursor[0])) / scale / dtFrames;
+          const vy = (cursor[1] - (session.desktopPrevCursorY ?? cursor[1])) / scale / dtFrames;
+          session.desktopPrevCursorX = cursor[0];
+          session.desktopPrevCursorY = cursor[1];
+          session.prevTimeMs = nowMs;
+          session.desktopLastPetX = clamped.petX;
+          session.desktopLastPetY = clamped.petY;
+          setDesktopPos({ petX: clamped.petX, petY: clamped.petY, dockedEdge: 'none' });
+
+          if (!reduced) {
+            setFacing(prev =>
+              resolveOrdisFacing({
+                centerX: (clamped.petX - clamped.monitor.x) / scale + PET_SIZE / 2,
+                viewportW: clamped.monitor.width / scale,
+                prevFacing: prev,
+                dragging: true,
+                dragVx: vx,
+              }),
+            );
+            setDragInertia(computeOrdisDragInertia(vx, vy));
+            setFlightVelocity({ vx, vy });
+            clearTimeout(dragDecayTimerRef.current);
+            dragDecayTimerRef.current = setTimeout(() => {
+              setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
+              setFlightVelocity(null);
+            }, 110);
+          }
+        })
+        .catch(() => {
+          dragPollInFlightRef.current = false;
+        });
+      return;
     }
 
     const nowMs = performance.now();
@@ -1304,9 +2426,11 @@ export default function OrdisCompanion({
         }),
       );
       setDragInertia(computeOrdisDragInertia(vx, vy));
+      setFlightVelocity({ vx, vy });
       clearTimeout(dragDecayTimerRef.current);
       dragDecayTimerRef.current = setTimeout(() => {
         setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
+        setFlightVelocity(null);
       }, 110);
     }
   };
@@ -1315,8 +2439,10 @@ export default function OrdisCompanion({
     const session = dragSessionRef.current;
     if (!session || session.pointerId !== e.pointerId) return;
     dragSessionRef.current = null;
+    dragPollInFlightRef.current = false;
     clearTimeout(dragDecayTimerRef.current);
     setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
+    setFlightVelocity(null);
     if (e.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
@@ -1324,6 +2450,31 @@ export default function OrdisCompanion({
     if (session.moved) {
       setDragging(false);
       setDragPos(null);
+      if (isDesktopMode) {
+        if (!cancelled) {
+          const finalX = session.desktopLastPetX ?? desktopPosRef.current?.petX;
+          const finalY = session.desktopLastPetY ?? desktopPosRef.current?.petY;
+          if (typeof finalX === 'number' && typeof finalY === 'number') {
+            const snapped = snapDesktopPetToEdge(
+              finalX,
+              finalY,
+              desktopMonitorsRef.current,
+              PET_SIZE,
+              DOCK_SNAP_THRESHOLD,
+            );
+            setDesktopPos(snapped);
+            writeDesktopPetPos(snapped);
+            const nextStored: OrdisStoredState = {
+              ...readStoredOrdisState(),
+              dockedEdge: snapped.dockedEdge,
+              hidden: false,
+            };
+            setStored(nextStored);
+            writeStoredOrdisState(nextStored);
+          }
+        }
+        return;
+      }
       if (!cancelled) {
         const snapped = resolveOrdisDockSnap(
           session.lastX,
@@ -1358,20 +2509,272 @@ export default function OrdisCompanion({
 
     if (cancelled) return;
 
-    // Disambiguate single-click (open Command Center) vs double-click (poke glitch easter egg).
+    // Disambiguate single-click (toggle Claude-style Quick Ask bar) vs double-click (poke glitch easter egg).
     if (e.detail >= 2) {
       clearTimeout(clickTimerRef.current);
+      if (quickAskTextRef.current.trim().length === 0) {
+        setQuickAskDiscardConfirm(false);
+        setQuickAskOpen(false);
+      }
       triggerPokeGlitch();
       return;
     }
 
     clearTimeout(clickTimerRef.current);
     clickTimerRef.current = setTimeout(() => {
-      onOpenAssistant('copilot');
+      if (quickAskOpenRef.current) {
+        requestCloseQuickAsk();
+      } else {
+        openQuickAsk();
+      }
     }, 175);
   };
 
+  const openQuickAsk = useCallback(() => {
+    setMenuPos(null);
+    setBubble(null);
+    setQuickAskDiscardConfirm(false);
+    quickAskOpenedAtRef.current = Date.now();
+    setQuickAskOpen(true);
+    if (isDesktopMode) {
+      void invoke('ordis_float_focus').catch(() => {});
+    }
+    setTimeout(() => {
+      quickAskInputRef.current?.focus();
+    }, 55);
+  }, [isDesktopMode]);
+
+  const requestCloseQuickAsk = useCallback(() => {
+    if (!quickAskOpenRef.current) return;
+    if (quickAskTextRef.current.trim().length === 0) {
+      setQuickAskDiscardConfirm(false);
+      setQuickAskOpen(false);
+      return;
+    }
+    setQuickAskDiscardConfirm(true);
+  }, []);
+
+  const confirmDiscardQuickAsk = useCallback(() => {
+    setQuickAskDiscardConfirm(false);
+    setQuickAskText('');
+    setQuickAskOpen(false);
+  }, []);
+
+  const keepEditingQuickAsk = useCallback(() => {
+    setQuickAskDiscardConfirm(false);
+    quickAskOpenedAtRef.current = Date.now();
+    if (isDesktopMode) {
+      void invoke('ordis_float_focus').catch(() => {});
+    }
+    setTimeout(() => {
+      quickAskInputRef.current?.focus();
+    }, 25);
+  }, [isDesktopMode]);
+
+  useEscapeHandler(quickAskOpen, () => {
+    requestCloseQuickAsk();
+    return true;
+  });
+
+  // Sync quick-ask shortcut preference from Settings -> Ordis to Rust global hook.
+  useEffect(() => {
+    const syncShortcut = (explicit?: OrdisQuickAskShortcut) => {
+      let next: OrdisQuickAskShortcut = explicit ?? 'double_shift';
+      if (!explicit) {
+        try {
+          next = parseQuickAskShortcut(localStorage.getItem(ORDIS_QUICK_ASK_SHORTCUT_KEY));
+        } catch {
+          next = 'double_shift';
+        }
+      }
+      setQuickAskShortcut(next);
+      if (native) {
+        void invoke('ordis_float_set_shortcut', { mode: next }).catch(() => {});
+      }
+    };
+    syncShortcut();
+    const onCustom = (e: Event) => {
+      const detail = (e as CustomEvent<OrdisQuickAskShortcut | undefined>).detail;
+      syncShortcut(detail ? parseQuickAskShortcut(detail) : undefined);
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === ORDIS_QUICK_ASK_SHORTCUT_KEY || e.key === null) syncShortcut();
+    };
+    window.addEventListener(ORDIS_QUICK_ASK_SHORTCUT_EVENT, onCustom);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(ORDIS_QUICK_ASK_SHORTCUT_EVENT, onCustom);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, []);
+
+  // Desktop floating window: listen to global shortcut event (default: Double Shift) from Rust.
+  useEffect(() => {
+    if (!isDesktopMode || hidden) return;
+    let alive = true;
+    const off = listen('ordis-float-quick-ask', () => {
+      if (!alive) return;
+      if (!quickAskOpenRef.current) {
+        openQuickAsk();
+      } else if (quickAskDiscardConfirmRef.current || document.activeElement !== quickAskInputRef.current) {
+        keepEditingQuickAsk();
+      } else if (quickAskTextRef.current.trim().length === 0) {
+        setQuickAskOpen(false);
+      } else {
+        quickAskInputRef.current?.focus();
+      }
+    });
+    return () => {
+      alive = false;
+      void off.then(fn => fn()).catch(() => {});
+    };
+  }, [isDesktopMode, hidden, openQuickAsk, keepEditingQuickAsk]);
+
+  // Browser preview fallback: detect Double Shift / Alt+Space / Ctrl+Shift+Space locally when floating Ordis is visible.
+  useEffect(() => {
+    if (isDesktopMode || hidden || quickAskShortcut === 'off') return;
+    let shiftDownAt: number | null = null;
+    let interrupted = false;
+    let lastCleanTapAt: number | null = null;
+    let lastFiredAt = 0;
+
+    const triggerShortcut = () => {
+      if (!quickAskOpenRef.current) {
+        openQuickAsk();
+      } else if (quickAskDiscardConfirmRef.current || document.activeElement !== quickAskInputRef.current) {
+        keepEditingQuickAsk();
+      } else if (quickAskTextRef.current.trim().length === 0) {
+        setQuickAskOpen(false);
+      } else {
+        quickAskInputRef.current?.focus();
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (quickAskShortcut === 'double_shift') {
+        if (e.key === 'Shift') {
+          if (e.repeat) return;
+          if (shiftDownAt === null) {
+            shiftDownAt = performance.now();
+            interrupted = false;
+          }
+        } else {
+          interrupted = true;
+          lastCleanTapAt = null;
+        }
+        return;
+      }
+      if (e.code === 'Space' && !e.repeat) {
+        const matched =
+          quickAskShortcut === 'alt_space'
+            ? e.altKey && !e.ctrlKey && !e.shiftKey && !e.metaKey
+            : e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey;
+        if (matched) {
+          e.preventDefault();
+          triggerShortcut();
+        }
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (quickAskShortcut !== 'double_shift' || e.key !== 'Shift') return;
+      const now = performance.now();
+      const downAt = shiftDownAt;
+      shiftDownAt = null;
+      const wasInterrupted = interrupted;
+      interrupted = false;
+      if (downAt === null || wasInterrupted || now - downAt > 260) {
+        lastCleanTapAt = null;
+        return;
+      }
+      if (lastCleanTapAt !== null && now - lastCleanTapAt <= 380) {
+        lastCleanTapAt = null;
+        if (now - lastFiredAt >= 450) {
+          lastFiredAt = now;
+          triggerShortcut();
+        }
+        return;
+      }
+      lastCleanTapAt = now;
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+    };
+  }, [isDesktopMode, hidden, quickAskShortcut, openQuickAsk, keepEditingQuickAsk]);
+
+  useEffect(() => {
+    if (!quickAskOpen) return;
+    const focusTimer = setTimeout(() => {
+      quickAskInputRef.current?.focus();
+    }, 55);
+    const onPointerDown = (e: PointerEvent) => {
+      if (quickAskRef.current && e.target instanceof Node && quickAskRef.current.contains(e.target)) {
+        return;
+      }
+      if (e.target instanceof Element && e.target.closest('.ordisTriggerBtn')) {
+        return;
+      }
+      requestCloseQuickAsk();
+    };
+    const onWindowBlur = () => {
+      if (Date.now() - quickAskOpenedAtRef.current < 260) return;
+      requestCloseQuickAsk();
+    };
+    window.addEventListener('pointerdown', onPointerDown, true);
+    if (isDesktopMode) {
+      window.addEventListener('blur', onWindowBlur);
+    }
+    return () => {
+      clearTimeout(focusTimer);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      if (isDesktopMode) {
+        window.removeEventListener('blur', onWindowBlur);
+      }
+    };
+  }, [quickAskOpen, isDesktopMode, requestCloseQuickAsk]);
+
+  useEffect(() => {
+    if (dragging) {
+      setQuickAskDiscardConfirm(false);
+      setQuickAskOpen(false);
+    }
+  }, [dragging]);
+
+  const handleSubmitQuickAsk = () => {
+    const trimmed = quickAskText.trim();
+    setQuickAskDiscardConfirm(false);
+    setQuickAskOpen(false);
+    setQuickAskText('');
+    if (trimmed) {
+      onOpenAssistant('copilot', trimmed, true);
+    } else {
+      onOpenAssistant('copilot');
+    }
+  };
+
+  const handleExpandFullOrdis = () => {
+    const draft = quickAskText.trim();
+    setQuickAskDiscardConfirm(false);
+    setQuickAskOpen(false);
+    setQuickAskText('');
+    if (draft) {
+      onOpenAssistant('copilot', draft, false);
+    } else {
+      onOpenAssistant('copilot');
+    }
+  };
+
   const openContextMenuAt = (clientX: number, clientY: number) => {
+    setQuickAskDiscardConfirm(false);
+    setQuickAskOpen(false);
+    if (isDesktopMode) {
+      setMenuPos({ x: 8, y: 8 });
+      return;
+    }
     const x = Math.max(
       10,
       Math.min(clientX, Math.max(10, viewport.width - MENU_ESTIMATED_W - 10)),
@@ -1396,6 +2799,11 @@ export default function OrdisCompanion({
     };
     setStored(next);
     writeStoredOrdisState(next);
+    if (isDesktopMode) {
+      const def = defaultDesktopPetPosition(desktopMonitorsRef.current, PET_SIZE);
+      setDesktopPos(def);
+      writeDesktopPetPos(def);
+    }
     setMenuPos(null);
   };
 
@@ -1406,6 +2814,7 @@ export default function OrdisCompanion({
 
   const handleHideOrdis = () => {
     setMenuPos(null);
+    setQuickAskOpen(false);
     setBubble(null);
     setHovered(false);
     const next: OrdisStoredState = {
@@ -1432,12 +2841,62 @@ export default function OrdisCompanion({
     }
   };
 
+  const hasReaction = reaction !== null;
+  const showHoverChip =
+    hovered && !dragging && !drawerOpen && menuPos === null && !quickAskOpen && !hasReaction;
+
+  const desktopFrame = useMemo(() => {
+    if (!isDesktopMode) return null;
+    const anchor = desktopPos ?? defaultDesktopPetPosition(desktopMonitors, PET_SIZE);
+    return computeOrdisFloatWindowFrame({
+      petX: anchor.petX,
+      petY: anchor.petY,
+      monitors: desktopMonitors,
+      petSize: PET_SIZE,
+      showHoverChip,
+      hasBubble: bubble !== null || activeAlert !== null,
+      hasReaction,
+      hasMenu: menuPos !== null,
+      hasQuickAsk: quickAskOpen,
+      hasQuickAskConfirm: quickAskDiscardConfirm,
+      dragging,
+    });
+  }, [
+    isDesktopMode,
+    desktopPos,
+    desktopMonitors,
+    showHoverChip,
+    bubble,
+    activeAlert,
+    hasReaction,
+    menuPos,
+    quickAskOpen,
+    quickAskDiscardConfirm,
+    dragging,
+  ]);
+
+  if (desktopFrame) {
+    posRef.current = { x: desktopFrame.petLocalX, y: desktopFrame.petLocalY };
+  }
+
+  useEffect(() => {
+    if (!isDesktopMode || !desktopFrame || hidden) return;
+    const sig = `${desktopFrame.windowX},${desktopFrame.windowY},${desktopFrame.windowPhysW},${desktopFrame.windowPhysH}`;
+    if (lastSentBoundsRef.current === sig) return;
+    lastSentBoundsRef.current = sig;
+    void invoke('ordis_float_set_bounds', {
+      x: desktopFrame.windowX,
+      y: desktopFrame.windowY,
+      width: desktopFrame.windowPhysW,
+      height: desktopFrame.windowPhysH,
+    }).catch(() => {});
+  }, [isDesktopMode, desktopFrame, hidden]);
+
   if (hidden || typeof document === 'undefined') {
     return null;
   }
 
   const isDocked = !dragging && stored.dockedEdge !== 'none';
-  const hasReaction = reaction !== null;
   const hasRelicAdvice = bubble?.kind === 'relic';
   const mood = hasRelicAdvice
     ? 'ready'
@@ -1452,9 +2911,10 @@ export default function OrdisCompanion({
         readyNowCount: todoSummary.readyNowCount,
       });
 
-  const isOnRightHalf = activePos.x + PET_SIZE / 2 >= viewport.width / 2;
-  const bubbleBelow = activePos.y < 168;
-  const showHoverChip = hovered && !dragging && !drawerOpen && menuPos === null && !hasReaction;
+  const isOnRightHalf = desktopFrame
+    ? desktopFrame.isOnRightHalf
+    : activePos.x + PET_SIZE / 2 >= viewport.width / 2;
+  const bubbleBelow = desktopFrame ? desktopFrame.bubbleBelow : activePos.y < 168;
 
   const statusText = assistantBusy
     ? L('Ordis 思考中…', 'Ordis thinking…')
@@ -1468,11 +2928,18 @@ export default function OrdisCompanion({
             `${todoSummary.readyNowCount} 项待办就绪 · Ordis`,
             `${todoSummary.readyNowCount} ready · Ordis`,
           )
-        : L('Ordis · 点击对话', 'Ordis · Click to chat');
+        : quickAskShortcut === 'double_shift'
+          ? L('Ordis · 点击或双击 Shift 提问', 'Ordis · Click or 2×Shift')
+          : quickAskShortcut === 'alt_space'
+            ? L('Ordis · 点击或 Alt+Space 提问', 'Ordis · Click or Alt+Space')
+            : quickAskShortcut === 'ctrl_shift_space'
+              ? L('Ordis · 点击或 Ctrl+Shift+Space', 'Ordis · Click or Ctrl+Shift+Space')
+              : L('Ordis · 点击快速提问', 'Ordis · Click to ask');
 
-  const rootStyle: CSSProperties = {
-    transform: `translate3d(${activePos.x}px, ${activePos.y}px, 0)`,
-  };
+  const rootStyle: CSSProperties = desktopFrame
+    ? { transform: `translate3d(${desktopFrame.petLocalX}px, ${desktopFrame.petLocalY}px, 0)` }
+    : { transform: `translate3d(${activePos.x}px, ${activePos.y}px, 0)` };
+  const resolvedMenuPos = desktopFrame ? desktopFrame.menuLocalPos : menuPos;
 
   const patrolSlideStyle: CSSProperties =
     !reduced && (patrolOffset.dx !== 0 || patrolOffset.dy !== 0)
@@ -1485,6 +2952,7 @@ export default function OrdisCompanion({
     hovered ? 'is-hovered' : '',
     drawerOpen ? 'is-drawer-open' : '',
     menuPos !== null ? 'is-menu-open' : '',
+    quickAskOpen ? 'is-quick-ask-open' : '',
     bubble !== null ? 'has-bubble' : '',
     hasReaction ? 'has-reaction' : '',
     !reduced && behavior !== 'none' ? `is-behavior-${behavior}` : '',
@@ -1523,9 +2991,93 @@ export default function OrdisCompanion({
           onPauseChange={setReactionPaused}
         />
 
+        {/* Dedicated Non-Blocking Subscription Alert Bubble (inserts cleanly without interrupting active chats or Quick Ask) */}
+        <AnimatePresence>
+          {activeAlert && !dragging && (
+            <m.div
+              key={`alert-${activeAlert.id}`}
+              className={
+                `ordisBubble ordisAlertBubble is-accent-${activeAlert.accent}` +
+                (isOnRightHalf ? ' is-align-right' : ' is-align-left') +
+                (bubbleBelow ? ' is-below' : '') +
+                (activeAlert.clickable ? ' is-clickable' : '')
+              }
+              role="status"
+              aria-live="polite"
+              initial={reduced ? { opacity: 0 } : { opacity: 0, y: bubbleBelow ? -8 : 8, scale: 0.95 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={reduced ? { opacity: 0 } : { opacity: 0, y: bubbleBelow ? -4 : 4, scale: 0.97 }}
+              transition={
+                reduced
+                  ? { duration: MOTION_DURATIONS.t1Fade, ease: 'easeOut' }
+                  : { duration: 0.18, ease: MOTION_EASE.outExpo }
+              }
+              onMouseEnter={() => setAlertPaused(true)}
+              onMouseLeave={() => setAlertPaused(false)}
+              onClick={() => {
+                if (activeAlert.clickable) {
+                  handleOpenAlertTarget(activeAlert);
+                }
+              }}
+            >
+              <div className="ordisBubbleHeader">
+                <span className="ordisCommsHeaderLeft">
+                  <BellRing size={12} className="ordisAlertIcon" aria-hidden="true" />
+                  <span className="ordisVoiceBars" aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                  <span className="ordisBubbleTag">{activeAlert.tag}</span>
+                </span>
+                <button
+                  type="button"
+                  className="ordisBubbleClose"
+                  aria-label={L('关闭通知播报', 'Dismiss alert')}
+                  onClick={e => {
+                    e.stopPropagation();
+                    dismissCurrentAlert();
+                  }}
+                >
+                  <X size={11} />
+                </button>
+              </div>
+              {activeAlert.title && <div className="ordisAlertTitle">{activeAlert.title}</div>}
+              {activeAlert.body && <p className="ordisBubbleBody">{activeAlert.body}</p>}
+              {(activeAlert.clickable || alertQueue.length > 1) && (
+                <div className="ordisAlertFooter">
+                  {activeAlert.clickable && (
+                    <span className="ordisBubbleActionHint">
+                      {L('点击查看详情 →', 'Click to view →')}
+                    </span>
+                  )}
+                  {alertQueue.length > 1 && (
+                    <span className="ordisAlertQueueControls">
+                      <span className="ordisAlertQueueCount">
+                        {L(`另有 ${alertQueue.length - 1} 条`, `${alertQueue.length - 1} more`)}
+                      </span>
+                      <button
+                        type="button"
+                        className="ordisAlertNextBtn"
+                        onClick={e => {
+                          e.stopPropagation();
+                          dismissCurrentAlert();
+                        }}
+                      >
+                        {L('下一条', 'Next')}
+                      </button>
+                    </span>
+                  )}
+                </div>
+              )}
+            </m.div>
+          )}
+        </AnimatePresence>
+
         {/* Holographic Comms Bubble */}
         <AnimatePresence>
-          {bubble && !dragging && !hasReaction && (
+          {bubble && !dragging && !hasReaction && !hasActiveAlert && (
             <m.div
               key={bubble.id}
               className={
@@ -1533,7 +3085,11 @@ export default function OrdisCompanion({
                 (isOnRightHalf ? ' is-align-right' : ' is-align-left') +
                 (bubbleBelow ? ' is-below' : '') +
                 (bubble.kind === 'ready' || bubble.kind === 'relic' ? ' is-ready' : '') +
-                (bubble.kind === 'glitch' ? ' is-glitch' : '')
+                (bubble.kind === 'scan' ? ' is-scan' : '') +
+                (bubble.kind === 'farm' ? ' is-farm' : '') +
+                (bubble.kind === 'lore' ? ' is-lore' : '') +
+                (bubble.kind === 'glitch' || bubble.heavyGlitch ? ' is-glitch' : '') +
+                (bubble.clickableTodo || bubble.actionKind ? ' is-clickable' : '')
               }
               role="status"
               initial={reduced ? { opacity: 0 } : { opacity: 0, y: bubbleBelow ? -6 : 6, scale: 0.96 }}
@@ -1544,9 +3100,14 @@ export default function OrdisCompanion({
                   ? { duration: MOTION_DURATIONS.t1Fade, ease: 'easeOut' }
                   : { duration: 0.18, ease: MOTION_EASE.outExpo }
               }
+              onMouseEnter={() => setBubblePaused(true)}
+              onMouseLeave={() => setBubblePaused(false)}
               onClick={() => {
-                if (bubble.clickableTodo) {
-                  setBubble(null);
+                if (bubble.actionKind === 'routine') {
+                  dismissBubble();
+                  onOpenAssistant('routine');
+                } else if (bubble.clickableTodo || bubble.actionKind === 'todo') {
+                  dismissBubble();
                   onOpenAssistant('todo');
                 }
               }}
@@ -1564,9 +3125,7 @@ export default function OrdisCompanion({
                       ? L('ORDIS · 开核桃推荐', 'ORDIS · RELIC PICK')
                       : bubble.kind === 'ready'
                         ? L('ORDIS · 目标就绪', 'ORDIS · GOAL READY')
-                        : bubble.kind === 'glitch'
-                          ? L('ORDIS // 杂波脉冲', 'ORDIS // STATIC')
-                          : L('CEPHALON ORDIS', 'CEPHALON ORDIS')}
+                        : 'ORDIS'}
                   </span>
                 </span>
                 <button
@@ -1575,7 +3134,7 @@ export default function OrdisCompanion({
                   aria-label={L('关闭气泡', 'Dismiss message')}
                   onClick={e => {
                     e.stopPropagation();
-                    setBubble(null);
+                    dismissBubble();
                   }}
                 >
                   <X size={11} />
@@ -1586,10 +3145,11 @@ export default function OrdisCompanion({
                 {bubble.quip.glitchText && (
                   <span className="ordisGlitchInline">{bubble.quip.glitchText}</span>
                 )}
+                {bubble.quip.afterGlitchText}
               </p>
-              {bubble.clickableTodo && (
+              {(bubble.actionLabel || bubble.clickableTodo) && (
                 <div className="ordisBubbleActionHint">
-                  {L('点击查看目标清单 →', 'Click to open Todo →')}
+                  {bubble.actionLabel ?? L('点击查看目标清单 →', 'Click to open Todo →')}
                 </div>
               )}
             </m.div>
@@ -1663,6 +3223,12 @@ export default function OrdisCompanion({
                 en={en}
                 reduced={reduced}
               />
+              <OrdisTelemetryFx
+                mode={!dragging ? (telemetryFx?.mode ?? null) : null}
+                accent={telemetryFx?.accent}
+                reduced={reduced}
+                nonce={telemetryFx?.nonce}
+              />
               <button
                 type="button"
                 className="ordisTriggerBtn"
@@ -1678,7 +3244,11 @@ export default function OrdisCompanion({
                 onKeyDown={e => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    onOpenAssistant('copilot');
+                    if (quickAskOpenRef.current) {
+                      requestCloseQuickAsk();
+                    } else {
+                      openQuickAsk();
+                    }
                   } else if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
                     e.preventDefault();
                     openContextMenuAt(activePos.x, activePos.y);
@@ -1696,6 +3266,9 @@ export default function OrdisCompanion({
                   facing={facing}
                   behavior={behavior}
                   dragInertia={dragInertia}
+                  flightVelocity={flightVelocity}
+                  diveTiltOverride={diveTiltOverride}
+                  turnXOverride={turnXOverride}
                   spinNonce={spinNonce}
                 />
                 {todoSummary.triggeredNowCount > 0 && (
@@ -1715,6 +3288,132 @@ export default function OrdisCompanion({
         </div>
       </div>
 
+      {/* Claude-Style Floating Quick Ask Input Bar */}
+      <AnimatePresence>
+        {quickAskOpen && !dragging && (
+          <m.div
+            key="ordis-quick-ask"
+            ref={quickAskRef}
+            className={'ordisQuickAsk' + (isOnRightHalf ? ' is-left-of-pet' : ' is-right-of-pet')}
+            role="dialog"
+            aria-label={L('Ordis 快速提问', 'Quick Ask Ordis')}
+            style={
+              desktopFrame
+                ? { left: desktopFrame.quickAskLocalPos.x, top: desktopFrame.quickAskLocalPos.y }
+                : {
+                    left: Math.max(
+                      12,
+                      Math.min(
+                        isOnRightHalf ? activePos.x - 364 - 12 : activePos.x + PET_SIZE + 12,
+                        viewport.width - 364 - 12,
+                      ),
+                    ),
+                    top: Math.max(
+                      TOP_OFFSET,
+                      Math.min(
+                        activePos.y + Math.round((PET_SIZE - (quickAskDiscardConfirm ? 148 : 98)) / 2),
+                        viewport.height - (quickAskDiscardConfirm ? 156 : 106),
+                      ),
+                    ),
+                  }
+            }
+            initial={
+              reduced
+                ? { opacity: 0 }
+                : { opacity: 0, x: isOnRightHalf ? 8 : -8, scale: 0.97 }
+            }
+            animate={{ opacity: 1, x: 0, scale: 1 }}
+            exit={
+              reduced
+                ? { opacity: 0 }
+                : { opacity: 0, x: isOnRightHalf ? 6 : -6, scale: 0.98 }
+            }
+            transition={
+              reduced
+                ? { duration: MOTION_DURATIONS.t1Fade, ease: 'easeOut' }
+                : { duration: 0.16, ease: MOTION_EASE.outExpo }
+            }
+          >
+            <div className="ordisQuickAskRow">
+              <input
+                ref={quickAskInputRef}
+                type="text"
+                className="ordisQuickAskInput"
+                placeholder={L('快速问 Ordis…', 'Ask Ordis anything…')}
+                value={quickAskText}
+                onChange={e => {
+                  setQuickAskText(e.target.value);
+                  if (quickAskDiscardConfirm) setQuickAskDiscardConfirm(false);
+                }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    handleSubmitQuickAsk();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="ordisQuickAskSendBtn"
+                aria-label={L('发送给 Ordis', 'Send to Ordis')}
+                title={L('发送并进入对话 (Enter)', 'Send & open chat (Enter)')}
+                onClick={handleSubmitQuickAsk}
+              >
+                <ArrowUp size={15} strokeWidth={2.3} />
+              </button>
+            </div>
+            {quickAskDiscardConfirm ? (
+              <div className="ordisQuickAskConfirm" role="alertdialog" aria-label={L('放弃输入确认', 'Discard draft confirmation')}>
+                <span className="ordisQuickAskConfirmText">
+                  {L('是否放弃本次键入内容？', 'Discard your unsent input?')}
+                </span>
+                <div className="ordisQuickAskConfirmBtns">
+                  <button
+                    type="button"
+                    className="ordisQuickAskKeepBtn"
+                    onClick={keepEditingQuickAsk}
+                  >
+                    {L('继续编辑', 'Keep')}
+                  </button>
+                  <button
+                    type="button"
+                    className="ordisQuickAskDiscardBtn"
+                    onClick={confirmDiscardQuickAsk}
+                  >
+                    {L('放弃', 'Discard')}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="ordisQuickAskFooter">
+                <span className="ordisQuickAskHint">
+                  {L('Enter 发送 · 点空白收起', 'Enter send · Click outside to close')}
+                </span>
+                <div className="ordisQuickAskActions">
+                  <button
+                    type="button"
+                    className="ordisQuickAskActionBtn"
+                    onClick={handleExpandFullOrdis}
+                    title={L('打开完整 Ordis 工作台', 'Open full Ordis workspace')}
+                  >
+                    <ArrowUpRight size={12} />
+                    <span>{L('完整对话', 'Open')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ordisQuickAskCloseBtn"
+                    aria-label={L('关闭快速提问', 'Close quick ask')}
+                    onClick={requestCloseQuickAsk}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              </div>
+            )}
+          </m.div>
+        )}
+      </AnimatePresence>
+
       {/* Right-Click Orokin Glass Context Menu */}
       <AnimatePresence>
         {menuPos && (
@@ -1724,7 +3423,7 @@ export default function OrdisCompanion({
             className="ordisMenu"
             role="menu"
             aria-label={L('奥迪斯快捷菜单', 'Ordis quick actions')}
-            style={{ left: menuPos.x, top: menuPos.y }}
+            style={resolvedMenuPos ? { left: resolvedMenuPos.x, top: resolvedMenuPos.y } : undefined}
             initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: -4 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.98, y: -3 }}
@@ -1759,6 +3458,19 @@ export default function OrdisCompanion({
               className="ordisMenuItem"
               onClick={() => {
                 setMenuPos(null);
+                onOpenAssistant('routine');
+              }}
+            >
+              <CalendarCheck2 size={14} />
+              <span>{L('日常与周常推荐', 'Daily & Weekly Routine')}</span>
+            </button>
+
+            <button
+              type="button"
+              role="menuitem"
+              className="ordisMenuItem"
+              onClick={() => {
+                setMenuPos(null);
                 onOpenAssistant('todo');
               }}
             >
@@ -1782,6 +3494,19 @@ export default function OrdisCompanion({
             </button>
 
             <div className="ordisMenuDivider" role="separator" />
+
+            <button
+              type="button"
+              role="menuitem"
+              className="ordisMenuItem"
+              onClick={() => {
+                setMenuPos(null);
+                speakIdleChatter(undefined, true);
+              }}
+            >
+              <Radio size={14} />
+              <span>{L('随机唠一句 / 讲个冷笑话', 'Say something random')}</span>
+            </button>
 
             <button
               type="button"

@@ -1,0 +1,168 @@
+# Cephalon-style dual-state DSP presets.
+# Calibrated against acoustic measurements of ship-AI comb resonance (14.83 ms / 67.4 Hz)
+# and aggressive glitch mid-band + pitch-drop characteristics.
+
+[presets.cloned_enhance]
+description = "Forensically calibrated Cephalon DSP for Fish Speech cloned voices (14.83ms resonator + pitch-dropped glitch)."
+
+[presets.cloned_enhance.normal]
+enabled = true
+pitch_semitones = 0.0
+highpass_hz = 130.0
+lowpass_hz = 9500.0
+presence_hz = 3200.0
+presence_gain_db = 2.5
+presence_q = 1.1
+comb_delay_ms = 14.83
+comb_feedback = 0.48
+comb_wet = 0.80
+comp_threshold_db = -14.0
+comp_ratio = 2.4
+
+[presets.cloned_enhance.glitch]
+enabled = true
+pitch_semitones = -3.0
+pitch_wet = 0.85
+highpass_hz = 100.0
+lowpass_hz = 6500.0
+mid_boost_hz = 1850.0
+mid_boost_db = 6.5
+comb_delay_ms = 14.83
+comb_feedback = 0.50
+comb_wet = 0.82
+secondary_comb_delay_ms = 9.46
+secondary_comb_feedback = 0.30
+secondary_comb_wet = 0.28
+bit_depth = 8.5
+downsample_factor = 2
+ring_mod_hz = 42.0
+ring_mod_wet = 0.18
+drive = 2.8
+stutter_prob = 0.10
+stutter_ms = 26.0
+stutter_repeats = 2
+low_boost_hz = 180.0
+low_boost_db = 3.0
+
+[presets.cloned_enhance.transition]
+enabled = true
+duration_ms = 46.0
+gain_db = -12.5
+crackle_density = 0.22
+
+[presets.cloned_enhance.mastering]
+target_rms_db = -16.0
+crossfade_ms = 18.0
+trim_silence_db = -42.0
+trim_pad_ms = 16.0
+limiter_ceiling_db = -1.0
+
+[presets.raw_sculpt]
+description = "Full Cephalon DSP sculpting for MockTTSBackend or clean unprocessed dry vocals."
+
+[presets.raw_sculpt.normal]
+enabled = true
+pitch_semitones = 0.0
+highpass_hz = 180.0
+lowpass_hz = 8200.0
+presence_hz = 3000.0
+presence_gain_db = 4.5
+presence_q = 1.25
+comb_delay_ms = 14.83
+comb_feedback = 0.56
+comb_wet = 0.90
+comp_threshold_db = -16.0
+comp_ratio = 3.0
+
+[presets.raw_sculpt.glitch]
+enabled = true
+pitch_semitones = -4.2
+pitch_wet = 0.92
+highpass_hz = 110.0
+lowpass_hz = 5200.0
+mid_boost_hz = 1850.0
+mid_boost_db = 8.0
+comb_delay_ms = 14.83
+comb_feedback = 0.58
+comb_wet = 0.90
+secondary_comb_delay_ms = 9.46
+secondary_comb_feedback = 0.36
+secondary_comb_wet = 0.35
+bit_depth = 6.5
+downsample_factor = 4
+ring_mod_hz = 52.0
+ring_mod_wet = 0.34
+drive = 4.2
+stutter_prob = 0.16
+stutter_ms = 32.0
+stutter_repeats = 3
+low_boost_hz = 160.0
+low_boost_db = 5.0
+
+[presets.raw_sculpt.transition]
+enabled = true
+duration_ms = 55.0
+gain_db = -11.0
+crackle_density = 0.28
+
+[presets.raw_sculpt.mastering]
+target_rms_db = -16.0
+crossfade_ms = 20.0
+trim_silence_db = -42.0
+trim_pad_ms = 15.0
+limiter_ceiling_db = -1.0
+
+[presets.bypass]
+description = "DSP coloring disabled; only resampling, loudness matching, crossfade, and peak limiting."
+
+[presets.bypass.normal]
+enabled = false
+pitch_semitones = 0.0
+highpass_hz = 80.0
+lowpass_hz = 11000.0
+presence_hz = 3000.0
+presence_gain_db = 0.0
+presence_q = 1.0
+comb_delay_ms = 14.83
+comb_feedback = 0.0
+comb_wet = 0.0
+comp_threshold_db = -6.0
+comp_ratio = 1.0
+
+[presets.bypass.glitch]
+enabled = false
+pitch_semitones = 0.0
+pitch_wet = 0.0
+highpass_hz = 80.0
+lowpass_hz = 11000.0
+mid_boost_hz = 1850.0
+mid_boost_db = 0.0
+comb_delay_ms = 14.83
+comb_feedback = 0.0
+comb_wet = 0.0
+secondary_comb_delay_ms = 9.46
+secondary_comb_feedback = 0.0
+secondary_comb_wet = 0.0
+bit_depth = 16.0
+downsample_factor = 1
+ring_mod_hz = 0.0
+ring_mod_wet = 0.0
+drive = 1.0
+stutter_prob = 0.0
+stutter_ms = 20.0
+stutter_repeats = 1
+low_boost_hz = 180.0
+low_boost_db = 0.0
+
+[presets.bypass.transition]
+enabled = false
+duration_ms = 0.0
+gain_db = -60.0
+crackle_density = 0.0
+
+[presets.bypass.mastering]
+target_rms_db = -16.0
+crossfade_ms = 18.0
+trim_silence_db = -45.0
+trim_pad_ms = 15.0
+limiter_ceiling_db = -1.0

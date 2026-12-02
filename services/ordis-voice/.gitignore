@@ -1,0 +1,34 @@
+# Python / tooling
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Copyright compliance: NEVER commit reference audio, generated outputs, or model weights
+voices/
+models/
+weights/
+output/
+tmp/
+*.wav
+*.mp3
+*.ogg
+*.flac
+*.m4a
+*.aac
+*.pcm
+*.pth
+*.pt
+*.ckpt
+*.safetensors
+*.onnx
+*.bin

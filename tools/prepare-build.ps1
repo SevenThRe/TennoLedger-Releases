@@ -5,11 +5,12 @@ param(
 )
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$psExe=if(Get-Command pwsh -ErrorAction SilentlyContinue){'pwsh'}else{'powershell'}
 $arguments=@((Join-Path $PSScriptRoot 'prepare_resources.py'))
 if($ResourceArchive){$arguments+=@('--archive',(Resolve-Path -LiteralPath $ResourceArchive).Path)}
 & $Python @arguments
 if($LASTEXITCODE -ne 0){throw 'Build resource preparation failed'}
-& pwsh -NoProfile -File (Join-Path $PSScriptRoot 'fetch_helper.ps1')
+& $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'fetch_helper.ps1')
 if($LASTEXITCODE -ne 0){throw 'Helper preparation failed'}
 $collector=Join-Path $root 'desktop/src-tauri/collector-bin/myframe-collector/myframe-collector.exe'
 if($RebuildCollector -or -not(Test-Path -LiteralPath $collector)){
@@ -22,7 +23,7 @@ if($RebuildCollector -or -not(Test-Path -LiteralPath $collector)){
   & $Python -m pip install -r (Join-Path $root 'collector/requirements-build.txt')
   if($LASTEXITCODE -ne 0){throw 'Collector build dependency installation failed'}
  }
- & pwsh -NoProfile -File (Join-Path $root 'collector/build_worker.ps1') -Python $Python
+ & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'collector/build_worker.ps1') -Python $Python
  if($LASTEXITCODE -ne 0){throw 'Collector compilation or self-test failed'}
 }
 Write-Output 'Build resources, pinned helper, notification dependency and collector are ready.'

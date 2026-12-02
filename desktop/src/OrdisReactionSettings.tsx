@@ -1,16 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { emit } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
 import { LocateFixed, Loader2, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
+import { native } from './api';
 import { generateOrdisQuipPack } from './assistantClient';
 import {
   ASSISTANT_CONFIG_STORAGE_KEY,
+  ASSISTANT_CONFIG_UPDATED_EVENT,
   ASSISTANT_PROFILES_STORAGE_KEY,
   getActiveAssistantProfile,
   parseStoredAssistantConfigStore,
   validateAssistantConfig,
 } from './assistantConfigModel';
-import { listSavedAssistantKeyProfiles } from './assistantRuntime';
+import {
+  listEnvAssistantKeyProfiles,
+  listSavedAssistantKeyProfiles,
+} from './assistantRuntime';
 import { showErrorToast, showSuccessToast } from './appToast';
+import OrdisAiSettings from './OrdisAiSettings';
 import OrdisAvatar from './OrdisAvatar';
 import {
   ORDIS_STATE_SYNC_EVENT,
@@ -27,8 +35,21 @@ import {
   type OrdisReactionKind,
   type OrdisReactionThresholdKey,
 } from './ordisReactionModel';
+import {
+  ORDIS_DESKTOP_POS_KEY,
+  ORDIS_QUICK_ASK_SHORTCUT_EVENT,
+  ORDIS_QUICK_ASK_SHORTCUT_KEY,
+  parseQuickAskShortcut,
+  type OrdisQuickAskShortcut,
+} from './ordisFloatModel';
 import { OrdisResourceIcon } from './OrdisReactionFx';
+import ThemeSelect from './ThemeSelect';
+import {
+  type OrdisIdleFrequency,
+} from './ordisIdleChatterModel';
+import { useOrdisIdlePrefs } from './useOrdisIdlePrefs';
 import { useOrdisAppearance } from './useOrdisAppearance';
+import { useOrdisSoundEnabled } from './ordisAudio';
 import { useOrdisQuipPack, useOrdisReactionPrefs } from './useOrdisReactionPrefs';
 
 type AppearanceOption = {
@@ -179,6 +200,9 @@ function persistCompanionState(next: OrdisStoredState): void {
   } catch {
     // Ignore non-browser test environments.
   }
+  if (native) {
+    void emit('ordis-state-sync', next).catch(() => {});
+  }
 }
 
 export default function OrdisReactionSettings() {
@@ -187,9 +211,22 @@ export default function OrdisReactionSettings() {
   const lang: 'zh' | 'en' = en ? 'en' : 'zh';
   const L = (zh: string, english: string) => (en ? english : zh);
   const { prefs, update, reset } = useOrdisReactionPrefs();
+  const {
+    prefs: idlePrefs,
+    update: updateIdlePrefs,
+    reset: resetIdlePrefs,
+  } = useOrdisIdlePrefs();
   const { pack, savePack, clearPack } = useOrdisQuipPack();
   const [ordisAppearance, setOrdisAppearance] = useOrdisAppearance();
+  const [ordisSoundEnabled, setOrdisSoundEnabled] = useOrdisSoundEnabled();
   const [companionState, setCompanionState] = useState<OrdisStoredState>(readCompanionState);
+  const [quickAskShortcut, setQuickAskShortcut] = useState<OrdisQuickAskShortcut>(() => {
+    try {
+      return parseQuickAskShortcut(localStorage.getItem(ORDIS_QUICK_ASK_SHORTCUT_KEY));
+    } catch {
+      return 'double_shift';
+    }
+  });
   const [drafts, setDrafts] = useState<Partial<Record<OrdisReactionThresholdKey, string>>>({});
   const [hasSavedKey, setHasSavedKey] = useState(false);
   const [assistantConfig, setAssistantConfig] = useState(readAssistantProfile);
@@ -199,8 +236,14 @@ export default function OrdisReactionSettings() {
   const aliveRef = useRef(true);
   const genAbortRef = useRef<AbortController | null>(null);
 
-  const profileHasSavedKey = (list: string[], profileId: string) =>
-    list.includes(profileId) || (profileId === 'default' && list.includes('__legacy__'));
+  const profileHasSavedKey = (
+    list: string[],
+    envMap: Record<string, string>,
+    profileId: string,
+  ) =>
+    list.includes(profileId) ||
+    Boolean(envMap[profileId]) ||
+    (profileId === 'default' && list.includes('__legacy__'));
 
   useEffect(() => {
     aliveRef.current = true;
@@ -208,10 +251,13 @@ export default function OrdisReactionSettings() {
       const profile = readAssistantProfile();
       setAssistantConfig(profile);
       setCompanionState(readCompanionState());
-      void listSavedAssistantKeyProfiles()
-        .then(list => {
+      void Promise.all([
+        listSavedAssistantKeyProfiles().catch(() => [] as string[]),
+        listEnvAssistantKeyProfiles().catch(() => ({}) as Record<string, string>),
+      ])
+        .then(([list, envMap]) => {
           if (aliveRef.current) {
-            setHasSavedKey(profileHasSavedKey(list, profile.id));
+            setHasSavedKey(profileHasSavedKey(list, envMap, profile.id));
           }
         })
         .catch(() => {
@@ -234,6 +280,7 @@ export default function OrdisReactionSettings() {
       }
     };
     window.addEventListener(ORDIS_STATE_SYNC_EVENT, onStateSync);
+    window.addEventListener(ASSISTANT_CONFIG_UPDATED_EVENT, syncAssistantState);
     window.addEventListener('storage', onStorage);
     window.addEventListener('focus', syncAssistantState);
     return () => {
@@ -241,6 +288,7 @@ export default function OrdisReactionSettings() {
       genAbortRef.current?.abort();
       genAbortRef.current = null;
       window.removeEventListener(ORDIS_STATE_SYNC_EVENT, onStateSync);
+      window.removeEventListener(ASSISTANT_CONFIG_UPDATED_EVENT, syncAssistantState);
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('focus', syncAssistantState);
     };
@@ -257,6 +305,26 @@ export default function OrdisReactionSettings() {
     persistCompanionState(next);
   };
 
+  const handleQuickAskShortcutChange = (nextRaw: string) => {
+    const next = parseQuickAskShortcut(nextRaw);
+    setQuickAskShortcut(next);
+    try {
+      localStorage.setItem(ORDIS_QUICK_ASK_SHORTCUT_KEY, next);
+    } catch {
+      // Ignore storage quota errors
+    }
+    try {
+      window.dispatchEvent(
+        new CustomEvent<OrdisQuickAskShortcut>(ORDIS_QUICK_ASK_SHORTCUT_EVENT, { detail: next }),
+      );
+    } catch {
+      // Ignore non-browser environments
+    }
+    if (native) {
+      void invoke('ordis_float_set_shortcut', { mode: next }).catch(() => {});
+    }
+  };
+
   const handleResetFloatingPosition = () => {
     const latest = readCompanionState();
     const defaults = defaultOrdisState();
@@ -265,8 +333,16 @@ export default function OrdisReactionSettings() {
       appearance: ordisAppearance,
       hidden: latest.hidden,
     };
+    try {
+      localStorage.removeItem(ORDIS_DESKTOP_POS_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
     setCompanionState(next);
     persistCompanionState(next);
+    if (native) {
+      void emit('ordis-reset-position', {}).catch(() => {});
+    }
     showSuccessToast(
       L('已将悬浮 Ordis 重置到默认位置', 'Reset floating Ordis to default position'),
     );
@@ -300,8 +376,11 @@ export default function OrdisReactionSettings() {
     setAssistantConfig(currentProfile);
     let savedKey = hasSavedKey;
     try {
-      const profiles = await listSavedAssistantKeyProfiles();
-      savedKey = profileHasSavedKey(profiles, currentProfile.id);
+      const [profiles, envMap] = await Promise.all([
+        listSavedAssistantKeyProfiles().catch(() => [] as string[]),
+        listEnvAssistantKeyProfiles().catch(() => ({}) as Record<string, string>),
+      ]);
+      savedKey = profileHasSavedKey(profiles, envMap, currentProfile.id);
       if (aliveRef.current) setHasSavedKey(savedKey);
     } catch {
       savedKey = false;
@@ -311,8 +390,8 @@ export default function OrdisReactionSettings() {
     const check = validateAssistantConfig(currentProfile, savedKey);
     if (!check.ok) {
       const msg = L(
-        '请先在 Ordis 中配置模型与密钥',
-        'Configure a model and API key in Ordis first',
+        '请先在上方配置 AI 模型与密钥',
+        'Configure an AI model and API key above first',
       );
       setErrorMessage(msg);
       showErrorToast(msg);
@@ -364,6 +443,8 @@ export default function OrdisReactionSettings() {
 
   return (
     <>
+      <OrdisAiSettings />
+
       <section className="settingGroup ordisReactionSettings ordisCompanionGroup">
         <h2>{L('外观与悬浮显示', 'Appearance & Companion')}</h2>
 
@@ -372,8 +453,8 @@ export default function OrdisReactionSettings() {
             <span>{L('显示悬浮 Ordis 助手', 'Show floating Ordis companion')}</span>
             <small>
               {L(
-                '在主窗口角落显示可拖拽交互的悬浮 Ordis；隐藏后仍可随时通过左侧导航栏呼出或打开对话抽屉。',
-                'Show the draggable floating Ordis companion in the main window. You can still summon it or open the drawer from the sidebar when hidden.',
+                '在屏幕顶层显示可自由拖拽的悬浮 Ordis，隐藏后可从侧边栏重新呼出',
+                'Keep a draggable floating Ordis on screen; reopen anytime from the sidebar when hidden',
               )}
             </small>
           </div>
@@ -387,11 +468,34 @@ export default function OrdisReactionSettings() {
 
         <div className="settingRow">
           <div>
+            <span>{L('悬浮快速对话快捷键', 'Floating quick-ask shortcut')}</span>
+            <small>
+              {L(
+                '悬浮 Ordis 显示时，按下快捷键快速唤出输入栏',
+                'Open the floating Ordis quick input bar from anywhere while visible',
+              )}
+            </small>
+          </div>
+          <ThemeSelect
+            label={L('悬浮快速对话快捷键', 'Floating quick-ask shortcut')}
+            value={quickAskShortcut}
+            options={[
+              ['double_shift', L('双击 Shift（默认）', 'Double Shift (Default)')],
+              ['alt_space', 'Alt + Space'],
+              ['ctrl_shift_space', 'Ctrl + Shift + Space'],
+              ['off', L('关闭快捷键', 'Disabled')],
+            ]}
+            onChange={handleQuickAskShortcutChange}
+          />
+        </div>
+
+        <div className="settingRow">
+          <div>
             <span>{L('悬浮位置', 'Floating position')}</span>
             <small>
               {L(
-                '将悬浮 Ordis 恢复至右下角默认停靠位置并解除贴边隐藏状态。',
-                'Return floating Ordis to the default bottom-right position and clear edge docking.',
+                '将悬浮 Ordis 恢复至右下角默认位置',
+                'Return floating Ordis to the default bottom-right position',
               )}
             </small>
           </div>
@@ -410,8 +514,8 @@ export default function OrdisReactionSettings() {
             <span>{L('Ordis 外观形态', 'Ordis appearance')}</span>
             <small>
               {L(
-                '实时切换悬浮助手、侧边栏、对话抽屉与游戏覆盖层中的 Ordis 形态。',
-                'Switch Ordis’s look instantly across the floating companion, sidebar, drawer, and overlay.',
+                '切换悬浮助手、侧边栏与覆盖层中的 Ordis 外观',
+                'Switch Ordis’s look across the floating companion, sidebar, and overlay',
               )}
             </small>
           </div>
@@ -454,6 +558,113 @@ export default function OrdisReactionSettings() {
         </div>
       </section>
 
+      <section className="settingGroup ordisReactionSettings ordisIdleChatterGroup">
+        <div className="settingsSectionHeader">
+          <h2>{L('待机与播报', 'Idle & Broadcasts')}</h2>
+          <button
+            type="button"
+            className="ordisSettingsResetBtn"
+            onClick={() => {
+              resetIdlePrefs();
+              setOrdisSoundEnabled(true);
+            }}
+          >
+            <RotateCcw size={13} aria-hidden="true" />
+            <span>{L('恢复默认', 'Reset defaults')}</span>
+          </button>
+        </div>
+
+        <label className="settingRow">
+          <div>
+            <span>{L('待机随机发言', 'Idle chatter')}</span>
+            <small>
+              {L(
+                '空闲时偶尔说冷笑话、星际趣闻或刷图建议',
+                'Occasionally share puns, lore, or farming tips while idle',
+              )}
+            </small>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={idlePrefs.enabled}
+            onChange={e => updateIdlePrefs({ enabled: e.target.checked })}
+          />
+        </label>
+
+        <div className={'settingRow' + (!idlePrefs.enabled ? ' is-muted-row' : '')}>
+          <div>
+            <span>{L('发言频率', 'Chatter frequency')}</span>
+          </div>
+          <ThemeSelect
+            label={L('发言频率', 'Chatter frequency')}
+            disabled={!idlePrefs.enabled}
+            value={idlePrefs.frequency}
+            options={[
+              ['low', L('偶尔', 'Occasional')],
+              ['normal', L('适中', 'Balanced')],
+              ['chatty', L('话痨', 'Chatty')],
+            ]}
+            onChange={v => updateIdlePrefs({ frequency: v as OrdisIdleFrequency })}
+          />
+        </div>
+
+        <label className="settingRow">
+          <div>
+            <span>{L('允许自主移动', 'Autonomous movement')}</span>
+            <small>
+              {L(
+                '空闲时自主巡逻或变换停靠位置',
+                'Patrol and shift resting spots autonomously while idle',
+              )}
+            </small>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={idlePrefs.autonomousMotion}
+            onChange={e => updateIdlePrefs({ autonomousMotion: e.target.checked })}
+          />
+        </label>
+
+        <label className={'settingRow' + (companionState.hidden ? ' is-muted-row' : '')}>
+          <div>
+            <span>{L('由 Ordis 接管通知', 'Handle notifications via Ordis')}</span>
+            <small>
+              {L(
+                '替代应用内横幅与系统通知弹窗',
+                'Replace in-app banners and system notification popups',
+              )}
+            </small>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            disabled={companionState.hidden}
+            checked={idlePrefs.takeoverNotifications}
+            onChange={e => updateIdlePrefs({ takeoverNotifications: e.target.checked })}
+          />
+        </label>
+
+        <label className="settingRow">
+          <div>
+            <span>{L('Ordis 音效', 'Ordis sound effects')}</span>
+            <small>
+              {L(
+                '跃迁、扫描与通知播报时播放音效',
+                'Play sound effects for portals, scans, and notification broadcasts',
+              )}
+            </small>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={ordisSoundEnabled}
+            onChange={e => setOrdisSoundEnabled(e.target.checked)}
+          />
+        </label>
+      </section>
+
       <section className="settingGroup ordisReactionSettings">
         <div className="settingsSectionHeader">
           <h2>{L('交易与资源动态反应', 'Trade & Resource Reactions')}</h2>
@@ -475,8 +686,8 @@ export default function OrdisReactionSettings() {
             <span>{L('启用 Ordis 交易与资源动态反应', 'Enable Ordis trade & resource reactions')}</span>
             <small>
               {L(
-                '实时感知白金交易、MOD 强化、洗紫卡、虚空商人消费与阿耶换核桃，以纯视觉动效与余额滚动条播报（无音效，遵循减少动效分层）。',
-                'React silently with in-game item visuals and a rolling balance counter for Platinum trades, Endo, Kuva, Ducats, and Aya Relic exchanges.',
+                '感知白金交易、MOD 强化、洗紫卡、虚空商人消费与阿耶兑换并播报动效',
+                'React with visuals and balance counters for Platinum trades, Endo, Kuva, Ducats, and Aya exchanges',
               )}
             </small>
           </div>
@@ -540,8 +751,8 @@ export default function OrdisReactionSettings() {
             <span>{L('使用 AI 动态台词包', 'Use AI dynamic quip pack')}</span>
             <small>
               {L(
-                '一键批量生成奥迪斯专属语料并缓存到本地，触发时 0ms 响应且不消耗单次 Token。',
-                'Batch-generate and locally cache custom Ordis quips for 0ms trigger latency and zero per-event token cost.',
+                '批量生成并缓存专属 Ordis 台词，触发反应时立即播报',
+                'Batch-generate and cache custom Ordis quips for instant reaction playback',
               )}
             </small>
           </div>
@@ -566,7 +777,7 @@ export default function OrdisReactionSettings() {
               </span>
             ) : !aiConfigured ? (
               <span className="is-muted">
-                {L('请先在 Ordis 中配置模型', 'Configure a model in Ordis first')}
+                {L('请先在上方配置 AI 模型与密钥', 'Configure an AI model above first')}
               </span>
             ) : (
               <span className="is-muted">

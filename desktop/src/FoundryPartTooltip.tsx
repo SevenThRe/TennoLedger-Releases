@@ -4,6 +4,7 @@ import {AnimatePresence,m} from 'motion/react';
 import {useEscapeHandler} from './escapeStack';
 import {popoverMotionProps,useMotion} from './MotionProvider';
 import {computeTooltipPosition,type RelicRarity} from './filterModel';
+import type {CraftBadgeInfo} from './pendingFoundryModel';
 import type {RelicSource} from './ownedRelicRewards';
 import {relicImage} from './relicImage';
 import {refinementLabel} from './relicLabels';
@@ -21,6 +22,7 @@ export type FoundryPartTooltipTarget={
  partName:string;
  owned:number|null;
  required:number;
+ craft?:CraftBadgeInfo|null;
  relics:FoundryPartRelicRow[];
 };
 
@@ -166,6 +168,18 @@ export default function FoundryPartTooltip({
         {L('拥有','Owned')} {stockText}
        </span>
       </div>
+      {target.craft&&(
+       <div className={'foundryPartCraftBanner '+target.craft.phase}>
+        <span>
+         {target.craft.phase==='claimable'
+          ?L('铸造台：已锻造完毕，待领取','Foundry: Ready to claim')
+          :target.craft.phase==='crafting'&&target.craft.remainingText
+           ?L(`铸造台：锻造中 · 剩余 ${target.craft.remainingText}`,`Foundry: Crafting · ${target.craft.remainingText} left`)
+           :L('铸造台：锻造中','Foundry: In progress')}
+        </span>
+        {target.craft.count>1&&<b>×{target.craft.count}</b>}
+       </div>
+      )}
       {target.relics.length>0?(
        <div className="foundryPartRelicSection">
         <div className="foundryPartRelicCaption">

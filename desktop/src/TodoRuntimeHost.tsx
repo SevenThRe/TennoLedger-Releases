@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { emit } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
 import { useAccounts } from './AccountProvider';
 import { native } from './api';
@@ -6,6 +7,7 @@ import { showInfoToast } from './appToast';
 import { ORDIS_TRIGGERED_EVENT } from './ordisModel';
 import { collectTriggeredTodoNotices } from './todoModel';
 import { emitTodoNotice, sanitizeTodoScope } from './todoRuntime';
+import { useRoutineAdvisor } from './useRoutineAdvisor';
 import { useTodos, type TodoSummaryCounts } from './useTodos';
 import { useWorld } from './WorldProvider';
 
@@ -53,6 +55,7 @@ export default function TodoRuntimeHost({
   const en = i18n.language.startsWith('en');
 
   const todoState = useTodos(safeScope);
+  const { recommendation: routineRec } = useRoutineAdvisor(en);
   const seenOrderRef = useRef<string[]>([]);
   const seenSetRef = useRef<Set<string>>(new Set());
   const loadedScopeRef = useRef<string>('');
@@ -69,6 +72,36 @@ export default function TodoRuntimeHost({
   useEffect(() => {
     onSummaryChange?.(todoState.counts);
   }, [todoState.counts, onSummaryChange]);
+
+  // Reconcile active routine-linked Todos against live inventory / EE.log progress.
+  useEffect(() => {
+    if (!todoState.loaded) return;
+    if (loadedScopeRef.current !== safeScope) return;
+    if (todoState.todos.length === 0 || routineRec.tasks.length === 0) return;
+
+    const byId = new Map(routineRec.tasks.map(t => [t.id, t]));
+    for (const todo of todoState.todos) {
+      if (!todo.routineKey || todo.completed) continue;
+      const task = byId.get(todo.routineKey);
+      if (!task) continue;
+      if (task.source !== 'inventory' && task.source !== 'session_log') continue;
+
+      const nextCompleted = task.status === 'done';
+      const nextCurrent =
+        nextCompleted
+          ? todo.target
+          : task.target === todo.target
+            ? Math.max(todo.current, Math.min(todo.target, task.current))
+            : todo.current;
+
+      if (nextCompleted !== todo.completed || nextCurrent !== todo.current) {
+        todoState.updateTodo(todo.id, {
+          current: nextCurrent,
+          completed: nextCompleted,
+        });
+      }
+    }
+  }, [todoState.loaded, todoState.todos, todoState.updateTodo, routineRec.tasks, safeScope]);
 
   // Evaluate world triggers and fire notices for newly opened windows.
   useEffect(() => {
@@ -110,11 +143,11 @@ export default function TodoRuntimeHost({
       }
       saveSeenKeys(safeScope, seenOrderRef.current);
       if (typeof window !== 'undefined' && triggeredCount > 0) {
-        window.dispatchEvent(
-          new CustomEvent(ORDIS_TRIGGERED_EVENT, {
-            detail: { count: triggeredCount, title: firstTitle },
-          }),
-        );
+        const detail = { count: triggeredCount, title: firstTitle };
+        window.dispatchEvent(new CustomEvent(ORDIS_TRIGGERED_EVENT, { detail }));
+        if (native) {
+          void emit('ordis-todo-triggered', detail).catch(() => {});
+        }
       }
     }
   }, [todoState.loaded, todoState.todos, todoState.nowMs, world, safeScope, en]);

@@ -47,6 +47,10 @@ test('foundryFilterChipLabel formats localized standalone and yes/no labels',()=
  assert.equal(foundryFilterChipLabel('ready','no',true),'Ready to build: No');
  assert.equal(foundryFilterChipLabel('vaulted','yes',false),'入库: 是');
  assert.equal(foundryFilterChipLabel('incarnon','no',true),'Incarnon genesis: No');
+ assert.equal(foundryFilterChipLabel('claimable','yes',false),'待领取');
+ assert.equal(foundryFilterChipLabel('claimable','no',true),'Not claimable');
+ assert.equal(foundryFilterChipLabel('crafting','yes',false),'锻造中');
+ assert.equal(foundryFilterChipLabel('crafting','no',true),'Not crafting');
 });
 
 const sample=(overrides:Partial<FoundrySortItem>&{id:string;name:string}):FoundrySortItem=>({

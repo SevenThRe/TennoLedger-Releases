@@ -1,0 +1,1141 @@
+/* Daily / Weekly Routine Advisor — Native TennoLedger Tactical Styling */
+
+.routinePage {
+  --routine-accent: var(--color-tab-lighter, #b59dff);
+  --routine-mint: #78c9ad;
+  --routine-gold: #e6c568;
+  --routine-cyan: #63c7f5;
+  --routine-muted: var(--color-navigation-hover, #ccccce);
+  --routine-subtle: var(--color-navigation, #8a8c95);
+
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 2px 4px 16px;
+  color: var(--color-text, #fff);
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+html[data-custom-theme=true] .routinePage svg {
+  color: inherit;
+}
+
+html[data-custom-theme=true] .routinePage .routineTaskCard.is-todo {
+  border-left-color: var(--routine-accent);
+}
+
+html[data-custom-theme=true] .routinePage .routineTaskCard.is-progress {
+  border-left-color: var(--routine-cyan);
+}
+
+html[data-custom-theme=true] .routinePage .routineTaskCard.is-done,
+html[data-custom-theme=true] .routinePage .routineFissureCard.is-subscribed {
+  border-left-color: var(--routine-mint);
+}
+
+html[data-custom-theme=true] .routinePage .routineFissureCard.is-cryotic {
+  border-left-color: var(--routine-gold);
+}
+
+html[data-custom-theme=true] .routinePage .routineTaskCard.is-unknown {
+  border-left-color: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+}
+
+.routinePage button:focus-visible,
+.routinePage input[type=checkbox][role=switch]:focus-visible {
+  outline: 2px solid var(--color-tab-lighter, #b59dff);
+  outline-offset: 2px;
+}
+
+/* Single-Row Tactical Topbar */
+.routineHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 0 2px 10px;
+  border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+}
+
+.routineHeaderLeft {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.routineHeaderLeft h1 {
+  margin: 0;
+  font-size: 20px;
+  line-height: 26px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--color-text, #fff);
+}
+
+.routineStatPills {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.routineStatPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-1, #101623);
+  color: var(--routine-muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.routineStatPill b {
+  font-weight: 600;
+  color: var(--color-text, #fff);
+}
+
+.routineStatPill.is-accent {
+  border-color: color-mix(in srgb, var(--routine-accent) 42%, var(--ui-line));
+  background: color-mix(in srgb, var(--routine-accent) 10%, var(--color-bg-1));
+}
+
+.routineStatPill.is-accent b {
+  color: var(--routine-accent);
+}
+
+.routineStatPill.is-gold {
+  border-color: color-mix(in srgb, var(--routine-gold) 45%, var(--ui-line));
+  background: color-mix(in srgb, var(--routine-gold) 11%, var(--color-bg-1));
+  color: color-mix(in srgb, var(--routine-gold) 88%, var(--color-text));
+}
+
+.routineStatPill.is-gold b {
+  color: var(--routine-gold);
+}
+
+.routineStatPill.is-mint,
+.routineStatPill.is-done {
+  border-color: color-mix(in srgb, var(--routine-mint) 40%, var(--ui-line));
+  background: color-mix(in srgb, var(--routine-mint) 10%, var(--color-bg-1));
+  color: color-mix(in srgb, var(--routine-mint) 86%, var(--color-text));
+}
+
+.routineStatPill.is-done b {
+  color: var(--routine-mint);
+}
+
+.routineHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.routineBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-card, #20283e);
+  color: var(--color-text, #fff);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease,
+    opacity var(--motion-t1-fast, 110ms) ease;
+}
+
+.routineBtn:hover:not(:disabled) {
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+  background: var(--color-card-hover, #272f47);
+}
+
+.routineBtn:active:not(:disabled) {
+  background: var(--color-card-active, #313a58);
+}
+
+.routineBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.routineBtn.is-active,
+.routineBtn.is-primary {
+  border-color: color-mix(in srgb, var(--routine-accent) 62%, var(--ui-line-strong));
+  background: var(--color-tab-active, #5923cb);
+  color: var(--color-text-bg, #fff);
+}
+
+.routineBtn.is-active:hover:not(:disabled),
+.routineBtn.is-primary:hover:not(:disabled) {
+  background: var(--color-tab-hover, #5e44af);
+}
+
+.routineBtn.is-sm {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.routinePrefsBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  background: color-mix(in srgb, var(--color-bg-1) 72%, transparent);
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  color: var(--routine-accent);
+}
+
+.routineBtn.is-active .routinePrefsBadge {
+  background: rgba(0, 0, 0, 0.22);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: var(--color-text-bg, #fff);
+}
+
+.routineIconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-card, #20283e);
+  color: var(--routine-muted);
+  cursor: pointer;
+  flex: none;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease;
+}
+
+.routineIconBtn:hover {
+  background: var(--color-card-hover, #272f47);
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+  color: var(--color-text, #fff);
+}
+
+/* Compact Ordis One-Liner Hero */
+.routineHero {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--routine-accent) 28%, var(--ui-line));
+  background: linear-gradient(
+    120deg,
+    color-mix(in srgb, var(--color-tab, #432289) 18%, var(--color-bg-1, #101623)),
+    var(--color-bg-1, #101623) 65%
+  );
+}
+
+.routineHeroAvatar {
+  flex: none;
+  display: flex;
+  align-items: center;
+}
+
+.routineHeroBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.routineHeroEyebrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--routine-accent);
+}
+
+.routineHeroHeadline {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.45;
+  font-weight: 500;
+  color: var(--color-text, #fff);
+}
+
+.routineCryoticPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-card, #20283e);
+  color: var(--routine-muted);
+}
+
+.routineCryoticPill.is-deficit {
+  border-color: color-mix(in srgb, var(--routine-gold) 48%, transparent);
+  background: color-mix(in srgb, var(--routine-gold) 14%, var(--color-bg-1));
+  color: color-mix(in srgb, var(--routine-gold) 92%, var(--color-text));
+}
+
+.routineCryoticPill.is-covered {
+  border-color: color-mix(in srgb, var(--routine-mint) 44%, transparent);
+  background: color-mix(in srgb, var(--routine-mint) 12%, var(--color-bg-1));
+  color: color-mix(in srgb, var(--routine-mint) 88%, var(--color-text));
+}
+
+.routineCryoticPill.is-unknown {
+  color: var(--routine-subtle);
+}
+
+.routineHeroQuickBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 240px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--routine-gold) 45%, var(--ui-line));
+  background: color-mix(in srgb, var(--routine-gold) 12%, var(--color-card));
+  color: color-mix(in srgb, var(--routine-gold) 92%, var(--color-text));
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease;
+}
+
+.routineHeroQuickBtn:hover {
+  border-color: color-mix(in srgb, var(--routine-gold) 75%, transparent);
+  background: color-mix(in srgb, var(--routine-gold) 20%, var(--color-card-hover));
+  color: var(--color-text, #fff);
+}
+
+.routineHeroQuickBtn.is-added {
+  border-color: color-mix(in srgb, var(--routine-mint) 48%, transparent);
+  background: color-mix(in srgb, var(--routine-mint) 14%, var(--color-bg-1));
+  color: var(--routine-mint);
+}
+
+.routineHeroQuickLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Preferences Drawer (Recessed bg-1) */
+.routinePrefsPanel {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+  background: var(--color-bg-1, #101623);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.routinePrefsHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+}
+
+.routinePrefsHeader h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text, #fff);
+}
+
+.routinePrefsHeader p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--routine-muted);
+}
+
+.routinePrefsActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.routinePrefsBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.routinePrefGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.routinePrefLabel {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--routine-muted);
+}
+
+.routineStrategyRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.routinePrefNote {
+  margin: 0;
+  font-size: 12px;
+  color: var(--routine-muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Segmented Control with TabPill */
+.routineSegControl {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-2, #171e30);
+  max-width: 100%;
+  width: fit-content;
+}
+
+.routineSegControl button {
+  padding: 4px 11px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--routine-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color var(--motion-t1-fast, 110ms) ease;
+}
+
+.routineSegControl button:hover {
+  color: var(--color-text, #fff);
+}
+
+.routineSegControl button.active {
+  background: transparent;
+  color: var(--color-text-bg, #fff);
+}
+
+/* Compact 2-Column Switch Grid & TennoLedger 28x15px Capsule Switches */
+.routineSwitchGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 6px 12px;
+}
+
+.routineSwitchItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-2, #171e30);
+  color: var(--color-text, #fff);
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.routineSwitchItem:hover {
+  background: var(--color-card-hover, #272f47);
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+}
+
+.routineSwitchItem > span {
+  min-width: 0;
+}
+
+.routinePage input[type=checkbox][role=switch] {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 28px;
+  height: 15px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--color-bg-3, #343e5e);
+  margin: 0;
+  cursor: pointer;
+  transition: background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.routinePage input[type=checkbox][role=switch]::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--color-text-bg, #f6f5ff);
+  transition: transform var(--motion-t1-base, 150ms) ease;
+}
+
+.routinePage input[type=checkbox][role=switch]:checked {
+  background: var(--color-tab-active, #5923cb);
+}
+
+.routinePage input[type=checkbox][role=switch]:checked::before {
+  transform: translateX(13px);
+}
+
+.routinePage input[type=checkbox][role=switch]:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Preferred Mission Chips */
+.routineModeChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.routineModeChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-2, #171e30);
+  color: var(--routine-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition:
+    border-color var(--motion-t1-fast, 110ms) ease,
+    background-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease;
+}
+
+.routineModeChip:hover {
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+  background: var(--color-card-hover, #272f47);
+  color: var(--color-text, #fff);
+}
+
+.routineModeChip.is-selected {
+  border-color: color-mix(in srgb, var(--routine-accent) 62%, transparent);
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 34%, var(--color-bg-1));
+  color: var(--color-text-bg, #fff);
+}
+
+/* Sections */
+.routineSection {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.routineSectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.routineSectionTitle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.routineSectionIcon {
+  color: var(--routine-accent);
+  flex: none;
+}
+
+.routineSectionTitle h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--color-text, #fff);
+}
+
+.routineStrategyTag {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-1, #101623);
+  color: var(--routine-muted);
+}
+
+.routineResetStrip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.routineResetPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-1, #101623);
+  color: var(--routine-subtle);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.routineResetPill b {
+  font-weight: 600;
+  color: var(--routine-muted);
+}
+
+.routinePage button.routineLinkBtn {
+  border: 0;
+  background: transparent;
+  color: var(--routine-accent);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 2px 4px;
+  transition: color var(--motion-t1-fast, 110ms) ease;
+}
+
+.routinePage button.routineLinkBtn:hover {
+  background: transparent;
+  color: var(--color-text, #fff);
+  text-decoration: underline;
+}
+
+/* Fissure Grid (Recessed bg-1 cards, WorldRail parity) */
+.routineFissureGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 235px), 1fr));
+  gap: 8px;
+}
+
+.routineFissureCard {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-1, #101623);
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.routineFissureCard:hover {
+  background: var(--color-card-hover, #272f47);
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+}
+
+.routineFissureCard.is-cryotic {
+  border-left: 3px solid var(--routine-gold);
+  border-color: color-mix(in srgb, var(--routine-gold) 38%, var(--ui-line));
+  border-left-color: var(--routine-gold);
+}
+
+.routineFissureCard.is-subscribed {
+  border-left: 3px solid var(--routine-mint);
+  border-color: color-mix(in srgb, var(--routine-mint) 40%, var(--ui-line));
+  border-left-color: var(--routine-mint);
+  background: color-mix(in srgb, var(--routine-mint) 6%, var(--color-bg-1));
+}
+
+.routineFissureCard.is-subscribed:hover {
+  background: color-mix(in srgb, var(--routine-mint) 10%, var(--color-card-hover));
+}
+
+.routineFissureTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.routineFissureBadges {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.routineTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--color-card, #20283e);
+  color: var(--color-text, #fff);
+}
+
+.routineTierIcon {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  flex: none;
+}
+
+.routineSpIcon {
+  width: 12px;
+  height: 12px;
+  object-fit: contain;
+  flex: none;
+}
+
+.routineTag.is-tier {
+  background: color-mix(in srgb, var(--color-tab, #432289) 34%, var(--color-bg-2));
+  color: var(--color-text-bg, #fff);
+}
+
+.routineTag.is-mode {
+  background: var(--color-bg-2, #171e30);
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  color: var(--color-text, #fff);
+}
+
+.routineTag.is-sp {
+  background: color-mix(in srgb, var(--routine-gold) 18%, var(--color-bg-2));
+  border: 1px solid color-mix(in srgb, var(--routine-gold) 44%, transparent);
+  color: color-mix(in srgb, var(--routine-gold) 92%, var(--color-text));
+}
+
+.routineTag.is-storm {
+  background: color-mix(in srgb, var(--routine-cyan) 14%, var(--color-bg-2));
+  border: 1px solid color-mix(in srgb, var(--routine-cyan) 36%, transparent);
+  color: color-mix(in srgb, var(--routine-cyan) 88%, var(--color-text));
+}
+
+.routineTag.is-sub {
+  background: color-mix(in srgb, var(--routine-mint) 18%, var(--color-bg-2));
+  border: 1px solid color-mix(in srgb, var(--routine-mint) 48%, transparent);
+  color: var(--routine-mint);
+}
+
+.routineCountdown {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--routine-muted);
+  white-space: nowrap;
+  flex: none;
+}
+
+.routineCountdown.is-soon {
+  padding: 1px 6px;
+  border-radius: 5px;
+  color: #ffda8a;
+  background: color-mix(in srgb, var(--routine-gold) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--routine-gold) 52%, transparent);
+  font-weight: 600;
+}
+
+.routineFissureNode {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 13px;
+  min-width: 0;
+}
+
+.routineFissureNode strong {
+  font-weight: 600;
+  color: var(--color-text, #fff);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.routineFissureNode span {
+  font-size: 11.5px;
+  color: var(--routine-subtle);
+  white-space: nowrap;
+  flex: none;
+}
+
+.routineFissureFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: auto;
+}
+
+.routineReason {
+  font-size: 11.5px;
+  color: var(--routine-muted);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Filter Tabs with TabPill */
+.routineFilterTabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-1, #101623);
+  flex-wrap: wrap;
+}
+
+.routineTabBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 9px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--routine-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--motion-t1-fast, 110ms) ease;
+}
+
+.routineTabBtn:hover {
+  color: var(--color-text, #fff);
+}
+
+.routineTabBtn.is-active {
+  background: transparent;
+  color: var(--color-text-bg, #fff);
+}
+
+/* Task Grid (4-State Left Accent Edge) */
+.routineTaskGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 255px), 1fr));
+  gap: 9px;
+}
+
+.routineTaskCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  border-left: 3px solid var(--routine-accent);
+  background: var(--color-bg-1, #101623);
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease,
+    opacity var(--motion-t1-base, 150ms) ease;
+}
+
+.routineTaskCard:hover {
+  background: var(--color-card-hover, #272f47);
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+}
+
+.routineTaskCard.is-todo {
+  border-left-color: var(--routine-accent);
+}
+
+.routineTaskCard.is-progress {
+  border-left-color: var(--routine-cyan);
+  background: color-mix(in srgb, var(--routine-cyan) 5%, var(--color-bg-1));
+}
+
+.routineTaskCard.is-progress:hover {
+  background: color-mix(in srgb, var(--routine-cyan) 9%, var(--color-card-hover));
+  border-left-color: var(--routine-cyan);
+}
+
+.routineTaskCard.is-done {
+  opacity: 0.72;
+  border-left-color: var(--routine-mint);
+}
+
+.routineTaskCard.is-done:hover {
+  opacity: 0.9;
+  border-left-color: var(--routine-mint);
+}
+
+.routineTaskCard.is-unknown {
+  border-left-color: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+}
+
+.routineTaskCard.is-unknown:hover {
+  border-left-color: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+}
+
+.routineTaskTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.routineTaskMeta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.routinePeriodTag,
+.routineSourceTag {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+
+.routinePeriodTag.is-daily {
+  background: color-mix(in srgb, var(--routine-accent) 18%, var(--color-bg-2));
+  color: color-mix(in srgb, var(--routine-accent) 88%, var(--color-text));
+}
+
+.routinePeriodTag.is-weekly {
+  background: color-mix(in srgb, var(--routine-gold) 18%, var(--color-bg-2));
+  color: color-mix(in srgb, var(--routine-gold) 90%, var(--color-text));
+}
+
+.routineSourceTag.is-synced {
+  background: color-mix(in srgb, var(--routine-mint) 16%, var(--color-bg-2));
+  color: var(--routine-mint);
+}
+
+.routineSourceTag.is-log {
+  background: color-mix(in srgb, var(--routine-cyan) 16%, var(--color-bg-2));
+  color: var(--routine-cyan);
+}
+
+.routineSourceTag.is-manual,
+.routineSourceTag.is-none {
+  background: var(--color-bg-2, #171e30);
+  color: var(--routine-subtle);
+}
+
+.routineTaskBody h3 {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.35;
+  font-weight: 600;
+  color: var(--color-text, #fff);
+}
+
+.routineTaskSummary {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--routine-muted);
+}
+
+.routineTaskDetail {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+  color: var(--routine-subtle);
+}
+
+.routineTaskProgress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.routineProgressTrack {
+  flex: 1;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--color-bg-3, #20283e);
+  overflow: hidden;
+}
+
+.routineProgressFill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  background: var(--routine-accent);
+  transition: transform var(--motion-t1-base, 150ms) ease;
+}
+
+.routineTaskCard.is-progress .routineProgressFill {
+  background: var(--routine-cyan);
+}
+
+.routineTaskCard.is-done .routineProgressFill {
+  background: var(--routine-mint);
+}
+
+.routineProgressText {
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--routine-muted);
+}
+
+.routineTaskActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: auto;
+  padding-top: 2px;
+}
+
+.routineVerifiedBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--routine-mint) 36%, transparent);
+  background: color-mix(in srgb, var(--routine-mint) 12%, var(--color-bg-2));
+  color: var(--routine-mint);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.routineCheckBtn,
+.routineAddBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-2, #171e30);
+  color: var(--color-text, #fff);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease;
+}
+
+.routineCheckBtn:hover,
+.routineAddBtn:hover {
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+  background: var(--color-card-active, #313a58);
+}
+
+.routineCheckBtn.is-checked {
+  border-color: color-mix(in srgb, var(--routine-mint) 48%, transparent);
+  background: color-mix(in srgb, var(--routine-mint) 14%, var(--color-bg-2));
+  color: var(--routine-mint);
+}
+
+.routineCheckBtn.is-checked .routineCheckHover {
+  display: none;
+}
+
+.routineCheckBtn.is-checked:hover {
+  border-color: color-mix(in srgb, var(--routine-gold) 55%, transparent);
+  background: color-mix(in srgb, var(--routine-gold) 14%, var(--color-bg-2));
+  color: var(--routine-gold);
+}
+
+.routineCheckBtn.is-checked:hover .routineCheckDefault {
+  display: none;
+}
+
+.routineCheckBtn.is-checked:hover .routineCheckHover {
+  display: inline;
+}
+
+.routineAddBtn.is-added {
+  border-color: color-mix(in srgb, var(--routine-mint) 46%, transparent);
+  background: color-mix(in srgb, var(--routine-mint) 12%, var(--color-bg-2));
+  color: var(--routine-mint);
+}
+
+.routineEmptyBox {
+  padding: 18px;
+  border-radius: 9px;
+  border: 1px dashed var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+  background: var(--color-bg-1, #101623);
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--routine-muted);
+}
+
+@media (max-width: 760px) {
+  .routineHero {
+    flex-wrap: wrap;
+  }
+
+  .routineHeroQuickBtn {
+    max-width: 100%;
+  }
+
+  .routineSwitchGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

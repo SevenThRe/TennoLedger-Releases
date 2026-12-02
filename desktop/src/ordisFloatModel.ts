@@ -1,0 +1,349 @@
+import type { OrdisDockedEdge, OrdisPosition } from './ordisModel';
+
+export const ORDIS_DESKTOP_POS_KEY = 'tennoledger.ordis-desktop-pos.v1';
+export const ORDIS_QUICK_ASK_SHORTCUT_KEY = 'tennoledger.ordis-quick-ask-shortcut.v1';
+export const ORDIS_QUICK_ASK_SHORTCUT_EVENT = 'myframe-ordis-quick-ask-shortcut';
+
+export type OrdisQuickAskShortcut = 'double_shift' | 'alt_space' | 'ctrl_shift_space' | 'off';
+
+export function parseQuickAskShortcut(raw: unknown): OrdisQuickAskShortcut {
+  if (raw === 'alt_space' || raw === 'ctrl_shift_space' || raw === 'off') {
+    return raw;
+  }
+  return 'double_shift';
+}
+
+export type ScreenMonitorWorkArea = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  scaleFactor: number;
+  primary?: boolean;
+};
+
+export type OrdisDesktopPosition = {
+  petX: number;
+  petY: number;
+  dockedEdge: OrdisDockedEdge;
+};
+
+export type OrdisFloatWindowFrameInput = {
+  petX: number;
+  petY: number;
+  monitors: readonly ScreenMonitorWorkArea[];
+  petSize?: number;
+  showHoverChip: boolean;
+  hasBubble: boolean;
+  hasReaction: boolean;
+  hasMenu: boolean;
+  hasQuickAsk?: boolean;
+  hasQuickAskConfirm?: boolean;
+  dragging: boolean;
+};
+
+export type OrdisFloatWindowFrame = {
+  /** Native OS window physical origin X on the virtual desktop. */
+  windowX: number;
+  /** Native OS window physical origin Y on the virtual desktop. */
+  windowY: number;
+  /** Native OS window physical width. */
+  windowPhysW: number;
+  /** Native OS window physical height. */
+  windowPhysH: number;
+  /** Logical CSS width of the window. */
+  windowLogicalW: number;
+  /** Logical CSS height of the window. */
+  windowLogicalH: number;
+  /** Scale factor of the active monitor. */
+  scaleFactor: number;
+  /** Local logical X of `.ordisPetRoot` inside the floating window. */
+  petLocalX: number;
+  /** Local logical Y of `.ordisPetRoot` inside the floating window. */
+  petLocalY: number;
+  /** Active monitor work area used for side/vertical layout decisions. */
+  monitor: ScreenMonitorWorkArea;
+  /** True when Ordis is on the right half of its active monitor. */
+  isOnRightHalf: boolean;
+  /** True when bubbles/reactions should open below Ordis instead of above. */
+  bubbleBelow: boolean;
+  /** Suggested local logical coordinates for the right-click context menu. */
+  menuLocalPos: OrdisPosition;
+  /** Suggested local logical coordinates for the Claude-style quick ask bar. */
+  quickAskLocalPos: OrdisPosition;
+};
+
+const COMPACT_PAD = 24;
+const HOVER_SIDE_EXT = 280;
+const BUBBLE_SIDE_EXT = 250;
+const BUBBLE_VERT_EXT = 210;
+const MENU_W = 240;
+const MENU_H = 352;
+const MENU_GAP = 10;
+const QUICK_ASK_W = 364;
+const QUICK_ASK_H = 98;
+const QUICK_ASK_CONFIRM_H = 148;
+const QUICK_ASK_GAP = 12;
+
+const FALLBACK_MONITOR: ScreenMonitorWorkArea = {
+  x: 0,
+  y: 0,
+  width: 1920,
+  height: 1040,
+  scaleFactor: 1,
+  primary: true,
+};
+
+function clampNum(v: number, min: number, max: number): number {
+  if (!Number.isFinite(v)) return min;
+  if (min > max) return min;
+  return Math.min(max, Math.max(min, v));
+}
+
+function safeScale(m: ScreenMonitorWorkArea): number {
+  return Number.isFinite(m.scaleFactor) && m.scaleFactor > 0 ? m.scaleFactor : 1;
+}
+
+export function pickMonitorForPoint(
+  px: number,
+  py: number,
+  monitors: readonly ScreenMonitorWorkArea[],
+): ScreenMonitorWorkArea {
+  if (!monitors.length) return FALLBACK_MONITOR;
+  let best = monitors[0];
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const m of monitors) {
+    const right = m.x + m.width;
+    const bottom = m.y + m.height;
+    if (px >= m.x && px <= right && py >= m.y && py <= bottom) {
+      return m;
+    }
+    const cx = clampNum(px, m.x, right);
+    const cy = clampNum(py, m.y, bottom);
+    const d = (px - cx) ** 2 + (py - cy) ** 2;
+    if (d < bestDist) {
+      bestDist = d;
+      best = m;
+    }
+  }
+  return best;
+}
+
+export function defaultDesktopPetPosition(
+  monitors: readonly ScreenMonitorWorkArea[],
+  petSize = 68,
+  marginLogical = 28,
+): OrdisDesktopPosition {
+  const primary = monitors.find(m => m.primary) ?? monitors[0] ?? FALLBACK_MONITOR;
+  const scale = safeScale(primary);
+  const petPhys = Math.round(petSize * scale);
+  const margin = Math.round(marginLogical * scale);
+  const petX = Math.round(primary.x + Math.max(0, primary.width - petPhys - margin));
+  const petY = Math.round(primary.y + Math.max(0, primary.height - petPhys - margin * 2));
+  return { petX, petY, dockedEdge: 'none' };
+}
+
+export function clampDesktopPetPosition(
+  petX: number,
+  petY: number,
+  monitors: readonly ScreenMonitorWorkArea[],
+  petSize = 68,
+): { petX: number; petY: number; monitor: ScreenMonitorWorkArea } {
+  const probeScale = monitors.length ? safeScale(monitors[0]) : 1;
+  const approxHalf = Math.round((petSize * probeScale) / 2);
+  const monitor = pickMonitorForPoint(petX + approxHalf, petY + approxHalf, monitors);
+  const scale = safeScale(monitor);
+  const petPhys = Math.round(petSize * scale);
+  const clampedX = Math.round(clampNum(petX, monitor.x, monitor.x + Math.max(0, monitor.width - petPhys)));
+  const clampedY = Math.round(clampNum(petY, monitor.y, monitor.y + Math.max(0, monitor.height - petPhys)));
+  return { petX: clampedX, petY: clampedY, monitor };
+}
+
+export function snapDesktopPetToEdge(
+  petX: number,
+  petY: number,
+  monitors: readonly ScreenMonitorWorkArea[],
+  petSize = 68,
+  snapThresholdLogical = 36,
+): OrdisDesktopPosition {
+  const { petX: cx, petY: cy, monitor } = clampDesktopPetPosition(petX, petY, monitors, petSize);
+  const scale = safeScale(monitor);
+  const petPhys = Math.round(petSize * scale);
+  const threshold = Math.round(snapThresholdLogical * scale);
+  const minX = monitor.x;
+  const maxX = monitor.x + Math.max(0, monitor.width - petPhys);
+  if (cx - minX <= threshold) {
+    return { petX: minX, petY: cy, dockedEdge: 'left' };
+  }
+  if (maxX - cx <= threshold) {
+    return { petX: maxX, petY: cy, dockedEdge: 'right' };
+  }
+  return { petX: cx, petY: cy, dockedEdge: 'none' };
+}
+
+export function parseDesktopPetPosition(raw: string | null | undefined): OrdisDesktopPosition | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.petX !== 'number' || !Number.isFinite(obj.petX)) return null;
+    if (typeof obj.petY !== 'number' || !Number.isFinite(obj.petY)) return null;
+    const dockedEdge: OrdisDockedEdge =
+      obj.dockedEdge === 'left' || obj.dockedEdge === 'right' ? obj.dockedEdge : 'none';
+    return {
+      petX: Math.round(obj.petX),
+      petY: Math.round(obj.petY),
+      dockedEdge,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function serializeDesktopPetPosition(pos: OrdisDesktopPosition): string {
+  return JSON.stringify({
+    petX: Math.round(pos.petX),
+    petY: Math.round(pos.petY),
+    dockedEdge: pos.dockedEdge === 'left' || pos.dockedEdge === 'right' ? pos.dockedEdge : 'none',
+  });
+}
+
+/**
+ * Computes the compact or dynamically expanded transparent OS window bounds
+ * around Ordis while keeping Ordis's screen anchor `(petX, petY)` pixel-locked.
+ */
+export function computeOrdisFloatWindowFrame(
+  input: OrdisFloatWindowFrameInput,
+): OrdisFloatWindowFrame {
+  const petSize = input.petSize ?? 68;
+  const { petX, petY, monitor } = clampDesktopPetPosition(
+    input.petX,
+    input.petY,
+    input.monitors,
+    petSize,
+  );
+  const scale = safeScale(monitor);
+  const petPhys = Math.round(petSize * scale);
+  const petCenterX = petX + petPhys / 2;
+  const monitorMidX = monitor.x + monitor.width / 2;
+  const isOnRightHalf = petCenterX >= monitorMidX;
+
+  const spaceAboveLogical = (petY - monitor.y) / scale;
+  const spaceBelowLogical = (monitor.y + monitor.height - (petY + petPhys)) / scale;
+  const bubbleBelow = spaceAboveLogical < 210 && spaceBelowLogical > spaceAboveLogical;
+
+  let padLeft = COMPACT_PAD;
+  let padRight = COMPACT_PAD;
+  let padTop = COMPACT_PAD;
+  let padBottom = COMPACT_PAD;
+
+  if (!input.dragging) {
+    if (input.showHoverChip) {
+      if (isOnRightHalf) padLeft = Math.max(padLeft, HOVER_SIDE_EXT);
+      else padRight = Math.max(padRight, HOVER_SIDE_EXT);
+    }
+
+    if (input.hasBubble || input.hasReaction) {
+      if (isOnRightHalf) padLeft = Math.max(padLeft, BUBBLE_SIDE_EXT);
+      else padRight = Math.max(padRight, BUBBLE_SIDE_EXT);
+      if (bubbleBelow) padBottom = Math.max(padBottom, BUBBLE_VERT_EXT);
+      else padTop = Math.max(padTop, BUBBLE_VERT_EXT);
+    }
+
+    if (input.hasQuickAsk) {
+      const qaHeight = input.hasQuickAskConfirm ? QUICK_ASK_CONFIRM_H : QUICK_ASK_H;
+      const qaSideExt = QUICK_ASK_W + QUICK_ASK_GAP + 16;
+      if (isOnRightHalf) padLeft = Math.max(padLeft, qaSideExt);
+      else padRight = Math.max(padRight, qaSideExt);
+      const extraVert = Math.max(24, Math.ceil((qaHeight - petSize) / 2) + 18);
+      padTop = Math.max(padTop, extraVert);
+      padBottom = Math.max(padBottom, extraVert);
+    }
+
+    if (input.hasMenu) {
+      const menuSideExt = MENU_W + MENU_GAP + 14;
+      if (isOnRightHalf) padLeft = Math.max(padLeft, menuSideExt);
+      else padRight = Math.max(padRight, menuSideExt);
+
+      const needVert = MENU_H - petSize + 20;
+      if (spaceBelowLogical >= MENU_H) {
+        padBottom = Math.max(padBottom, needVert);
+      } else if (spaceAboveLogical >= MENU_H) {
+        padTop = Math.max(padTop, needVert);
+      } else {
+        const splitTop = Math.max(COMPACT_PAD, Math.round(needVert / 2));
+        padTop = Math.max(padTop, splitTop);
+        padBottom = Math.max(padBottom, needVert - splitTop + COMPACT_PAD);
+      }
+    }
+  }
+
+  // Clamp window extents to the active monitor work area while preserving exact pet anchor.
+  const monitorLogicalW = Math.floor(monitor.width / scale);
+  const monitorLogicalH = Math.floor(monitor.height / scale);
+
+  const windowLogicalW = Math.min(
+    monitorLogicalW,
+    Math.max(petSize + COMPACT_PAD * 2, petSize + padLeft + padRight),
+  );
+  const windowLogicalH = Math.min(
+    monitorLogicalH,
+    Math.max(petSize + COMPACT_PAD * 2, petSize + padTop + padBottom),
+  );
+
+  const windowPhysW = Math.min(monitor.width, Math.round(windowLogicalW * scale));
+  const windowPhysH = Math.min(monitor.height, Math.round(windowLogicalH * scale));
+
+  const desiredWinX = Math.round(petX - padLeft * scale);
+  const desiredWinY = Math.round(petY - padTop * scale);
+  const windowX = Math.round(
+    clampNum(desiredWinX, monitor.x, monitor.x + Math.max(0, monitor.width - windowPhysW)),
+  );
+  const windowY = Math.round(
+    clampNum(desiredWinY, monitor.y, monitor.y + Math.max(0, monitor.height - windowPhysH)),
+  );
+
+  const petLocalX = Math.round((petX - windowX) / scale);
+  const petLocalY = Math.round((petY - windowY) / scale);
+
+  const menuRawX = isOnRightHalf
+    ? petLocalX - MENU_W - MENU_GAP
+    : petLocalX + petSize + MENU_GAP;
+  const menuRawY =
+    petLocalY + MENU_H <= windowLogicalH - 8
+      ? petLocalY
+      : petLocalY + petSize - MENU_H;
+
+  const menuLocalPos: OrdisPosition = {
+    x: Math.round(clampNum(menuRawX, 8, Math.max(8, windowLogicalW - MENU_W - 8))),
+    y: Math.round(clampNum(menuRawY, 8, Math.max(8, windowLogicalH - MENU_H - 8))),
+  };
+
+  const qaHeight = input.hasQuickAskConfirm ? QUICK_ASK_CONFIRM_H : QUICK_ASK_H;
+  const quickAskRawX = isOnRightHalf
+    ? petLocalX - QUICK_ASK_W - QUICK_ASK_GAP
+    : petLocalX + petSize + QUICK_ASK_GAP;
+  const quickAskRawY = petLocalY + Math.round((petSize - qaHeight) / 2);
+  const quickAskLocalPos: OrdisPosition = {
+    x: Math.round(clampNum(quickAskRawX, 8, Math.max(8, windowLogicalW - QUICK_ASK_W - 8))),
+    y: Math.round(clampNum(quickAskRawY, 8, Math.max(8, windowLogicalH - qaHeight - 8))),
+  };
+
+  return {
+    windowX,
+    windowY,
+    windowPhysW,
+    windowPhysH,
+    windowLogicalW,
+    windowLogicalH,
+    scaleFactor: scale,
+    petLocalX,
+    petLocalY,
+    monitor,
+    isOnRightHalf,
+    bubbleBelow,
+    menuLocalPos,
+    quickAskLocalPos,
+  };
+}

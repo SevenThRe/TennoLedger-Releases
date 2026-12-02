@@ -53,7 +53,7 @@ class Tail:
     """Read new complete lines only; drop oversized/partial records on replacement."""
     def __init__(self, path, replay=False):
         self.path, self.identity, self.offset, self.pending = Path(path), None, 0, b''
-        self.replay, self.initialized = replay, False
+        self.replay, self.initialized, self.discard = replay, False, False
 
     def poll(self):
         try:
@@ -64,23 +64,21 @@ class Tail:
                     self.offset = 0 if self.replay else st.st_size
                     self.initialized = True
                 elif identity != self.identity or st.st_size < self.offset:
-                    self.offset, self.pending = 0, b''
+                    self.offset, self.pending, self.discard = 0, b'', False
                 self.identity = identity
                 stream.seek(self.offset)
                 chunk = stream.read(262144)
                 self.offset = stream.tell()
-        except FileNotFoundError:
+        except (FileNotFoundError, PermissionError):
             return []
         records = (self.pending + chunk).split(b'\n')
         self.pending = records.pop()
-        if len(self.pending) > 65536:
-            self.pending = b''
-            self.discard = True
-        else:
-            self.discard = getattr(self, 'discard', False)
         if records and self.discard:
             records.pop(0)
             self.discard = False
+        if len(self.pending) > 65536:
+            self.pending = b''
+            self.discard = True
         return [line.decode('utf-8', errors='replace').rstrip('\r') for line in records if len(line) <= 65536]
 
 

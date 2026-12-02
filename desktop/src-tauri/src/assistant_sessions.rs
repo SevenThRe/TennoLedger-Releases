@@ -7,7 +7,8 @@ use std::path::Path;
 use std::sync::Mutex;
 
 const DB_FILE_NAME: &str = "assistant-sessions.sqlite3";
-const MAX_SCOPE_LEN: usize = 64;
+const LEGACY_MAX_SCOPE_LEN: usize = 64;
+const MAX_SCOPE_LEN: usize = 96;
 const MAX_ID_LEN: usize = 128;
 const MAX_TITLE_CHARS: usize = 160;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
@@ -121,6 +122,31 @@ fn sanitize_scope(scope: Option<&str>) -> String {
     }
 }
 
+fn legacy_truncated_scope(safe_scope: &str) -> Option<&str> {
+    if safe_scope.len() > LEGACY_MAX_SCOPE_LEN {
+        Some(&safe_scope[..LEGACY_MAX_SCOPE_LEN])
+    } else {
+        None
+    }
+}
+
+fn migrate_legacy_scope(conn: &Connection, safe_scope: &str) -> Result<(), String> {
+    let Some(legacy_scope) = legacy_truncated_scope(safe_scope) else {
+        return Ok(());
+    };
+    conn.execute(
+        "UPDATE assistant_sessions SET account_scope = ?1 WHERE account_scope = ?2",
+        params![safe_scope, legacy_scope],
+    )
+    .map_err(|e| format!("迁移旧版会话作用域失败：{e}"))?;
+    conn.execute(
+        "UPDATE assistant_loadouts SET account_scope = ?1 WHERE account_scope = ?2",
+        params![safe_scope, legacy_scope],
+    )
+    .map_err(|e| format!("迁移旧版配卡作用域失败：{e}"))?;
+    Ok(())
+}
+
 fn valid_id(id: &str) -> bool {
     let trimmed = id.trim();
     !trimmed.is_empty()
@@ -142,6 +168,34 @@ fn sanitize_title(raw: &str) -> String {
     } else {
         collapsed
     }
+}
+
+fn escape_like_pattern(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len() + 2);
+    escaped.push('%');
+    for ch in raw.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            _ => escaped.push(ch),
+        }
+    }
+    escaped.push('%');
+    escaped
+}
+
+fn map_session_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
+    Ok(SessionSummary {
+        id: row.get(0)?,
+        account_scope: row.get(1)?,
+        title: row.get(2)?,
+        pinned: row.get::<_, i64>(3)? != 0,
+        message_count: row.get(4)?,
+        created_at_ms: row.get(5)?,
+        updated_at_ms: row.get(6)?,
+    })
 }
 
 fn check_opt_bytes(field: &Option<String>, max_bytes: usize, label: &str) -> Result<(), String> {
@@ -220,38 +274,64 @@ impl AssistantSessionStore {
         })
     }
 
-    pub fn list(&self, scope: Option<&str>, limit: u32) -> Result<Vec<SessionSummary>, String> {
+    pub fn list(
+        &self,
+        scope: Option<&str>,
+        limit: u32,
+        query: Option<&str>,
+    ) -> Result<Vec<SessionSummary>, String> {
         let safe_scope = sanitize_scope(scope);
         let safe_limit = limit.clamp(1, 200) as i64;
+        let normalized_query = query.map(str::trim).filter(|q| !q.is_empty());
         let conn = self.db.lock().map_err(|_| "AI 会话数据库锁错误".to_string())?;
-        let mut stmt = conn
-            .prepare(
-                "SELECT s.id, s.account_scope, s.title, s.pinned,
-                        (SELECT COUNT(*) FROM assistant_messages m WHERE m.session_id = s.id) AS msg_count,
-                        s.created_at_ms, s.updated_at_ms
-                 FROM assistant_sessions s
-                 WHERE s.account_scope = ?1
-                 ORDER BY s.pinned DESC, s.updated_at_ms DESC
-                 LIMIT ?2",
-            )
-            .map_err(|e| format!("查询会话列表失败：{e}"))?;
-        let rows = stmt
-            .query_map(params![safe_scope, safe_limit], |row| {
-                Ok(SessionSummary {
-                    id: row.get(0)?,
-                    account_scope: row.get(1)?,
-                    title: row.get(2)?,
-                    pinned: row.get::<_, i64>(3)? != 0,
-                    message_count: row.get(4)?,
-                    created_at_ms: row.get(5)?,
-                    updated_at_ms: row.get(6)?,
-                })
-            })
-            .map_err(|e| format!("读取会话列表失败：{e}"))?;
+        migrate_legacy_scope(&conn, &safe_scope)?;
 
         let mut out = Vec::new();
-        for row in rows {
-            out.push(row.map_err(|e| format!("解析会话记录失败：{e}"))?);
+        if let Some(q) = normalized_query {
+            let pattern = escape_like_pattern(q);
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id, s.account_scope, s.title, s.pinned,
+                            (SELECT COUNT(*) FROM assistant_messages m WHERE m.session_id = s.id) AS msg_count,
+                            s.created_at_ms, s.updated_at_ms
+                     FROM assistant_sessions s
+                     WHERE s.account_scope = ?1
+                       AND (
+                           s.title LIKE ?2 ESCAPE '\\'
+                           OR EXISTS (
+                               SELECT 1 FROM assistant_messages m
+                               WHERE m.session_id = s.id
+                                 AND m.content LIKE ?2 ESCAPE '\\'
+                           )
+                       )
+                     ORDER BY s.pinned DESC, s.updated_at_ms DESC
+                     LIMIT ?3",
+                )
+                .map_err(|e| format!("搜索会话列表失败：{e}"))?;
+            let rows = stmt
+                .query_map(params![safe_scope, pattern, safe_limit], map_session_summary_row)
+                .map_err(|e| format!("读取搜索结果失败：{e}"))?;
+            for row in rows {
+                out.push(row.map_err(|e| format!("解析会话记录失败：{e}"))?);
+            }
+        } else {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id, s.account_scope, s.title, s.pinned,
+                            (SELECT COUNT(*) FROM assistant_messages m WHERE m.session_id = s.id) AS msg_count,
+                            s.created_at_ms, s.updated_at_ms
+                     FROM assistant_sessions s
+                     WHERE s.account_scope = ?1
+                     ORDER BY s.pinned DESC, s.updated_at_ms DESC
+                     LIMIT ?2",
+                )
+                .map_err(|e| format!("查询会话列表失败：{e}"))?;
+            let rows = stmt
+                .query_map(params![safe_scope, safe_limit], map_session_summary_row)
+                .map_err(|e| format!("读取会话列表失败：{e}"))?;
+            for row in rows {
+                out.push(row.map_err(|e| format!("解析会话记录失败：{e}"))?);
+            }
         }
         Ok(out)
     }
@@ -262,6 +342,7 @@ impl AssistantSessionStore {
         }
         let safe_scope = sanitize_scope(scope);
         let conn = self.db.lock().map_err(|_| "AI 会话数据库锁错误".to_string())?;
+        migrate_legacy_scope(&conn, &safe_scope)?;
         let session_row: Option<(String, String, String, i64, Option<String>, i64, i64, i64)> = conn
             .query_row(
                 "SELECT id, account_scope, title, pinned, rolling_summary, summary_upto_seq, created_at_ms, updated_at_ms
@@ -377,6 +458,7 @@ impl AssistantSessionStore {
         let tx = conn
             .transaction()
             .map_err(|e| format!("开启会话写入事务失败：{e}"))?;
+        migrate_legacy_scope(&tx, &safe_scope)?;
 
         // Prevent cross-scope hijack if session ID already exists under another account scope.
         let existing_scope: Option<String> = tx
@@ -486,6 +568,7 @@ impl AssistantSessionStore {
         }
         let safe_scope = sanitize_scope(scope);
         let conn = self.db.lock().map_err(|_| "AI 会话数据库锁错误".to_string())?;
+        migrate_legacy_scope(&conn, &safe_scope)?;
         let changed = conn
             .execute(
                 "UPDATE assistant_messages
@@ -509,6 +592,7 @@ impl AssistantSessionStore {
         let safe_scope = sanitize_scope(scope);
         let safe_title = sanitize_title(title);
         let conn = self.db.lock().map_err(|_| "AI 会话数据库锁错误".to_string())?;
+        migrate_legacy_scope(&conn, &safe_scope)?;
         let changed = conn
             .execute(
                 "UPDATE assistant_sessions SET title = ?1 WHERE id = ?2 AND account_scope = ?3",
@@ -529,6 +613,7 @@ impl AssistantSessionStore {
         }
         let safe_scope = sanitize_scope(scope);
         let conn = self.db.lock().map_err(|_| "AI 会话数据库锁错误".to_string())?;
+        migrate_legacy_scope(&conn, &safe_scope)?;
         let changed = conn
             .execute(
                 "UPDATE assistant_sessions SET pinned = ?1 WHERE id = ?2 AND account_scope = ?3",
@@ -544,6 +629,7 @@ impl AssistantSessionStore {
         }
         let safe_scope = sanitize_scope(scope);
         let conn = self.db.lock().map_err(|_| "AI 会话数据库锁错误".to_string())?;
+        migrate_legacy_scope(&conn, &safe_scope)?;
         let changed = conn
             .execute(
                 "DELETE FROM assistant_sessions WHERE id = ?1 AND account_scope = ?2",
@@ -567,6 +653,7 @@ impl AssistantSessionStore {
         let tx = conn
             .transaction()
             .map_err(|e| format!("开启会话截断事务失败：{e}"))?;
+        migrate_legacy_scope(&tx, &safe_scope)?;
         let removed = tx
             .execute(
                 "DELETE FROM assistant_messages
@@ -598,6 +685,7 @@ impl AssistantSessionStore {
         let safe_scope = sanitize_scope(scope);
         let safe_limit = limit.clamp(1, 200) as i64;
         let conn = self.db.lock().map_err(|_| "AI 配卡数据库锁错误".to_string())?;
+        migrate_legacy_scope(&conn, &safe_scope)?;
         let mut stmt = conn
             .prepare(
                 "SELECT id, account_scope, equipment_id, title, source_label, source_url, loadout_json, created_at_ms, updated_at_ms
@@ -646,6 +734,7 @@ impl AssistantSessionStore {
         let safe_scope = sanitize_scope(scope);
         let safe_title = sanitize_title(&input.title);
         let conn = self.db.lock().map_err(|_| "AI 配卡数据库锁错误".to_string())?;
+        migrate_legacy_scope(&conn, &safe_scope)?;
 
         let existing_scope: Option<String> = conn
             .query_row(
@@ -694,6 +783,7 @@ impl AssistantSessionStore {
         }
         let safe_scope = sanitize_scope(scope);
         let conn = self.db.lock().map_err(|_| "AI 配卡数据库锁错误".to_string())?;
+        migrate_legacy_scope(&conn, &safe_scope)?;
         let changed = conn
             .execute(
                 "DELETE FROM assistant_loadouts WHERE id = ?1 AND account_scope = ?2",
@@ -735,9 +825,10 @@ pub fn assistant_loadout_delete(
 pub fn assistant_session_list(
     scope: Option<String>,
     limit: Option<u32>,
+    query: Option<String>,
     state: tauri::State<'_, AssistantSessionStore>,
 ) -> Result<Vec<SessionSummary>, String> {
-    state.list(scope.as_deref(), limit.unwrap_or(50))
+    state.list(scope.as_deref(), limit.unwrap_or(50), query.as_deref())
 }
 
 #[tauri::command]
@@ -853,13 +944,13 @@ mod tests {
             .unwrap();
 
         // Scope isolation: acc-b cannot see or hijack acc-a's session.
-        assert!(store.list(Some("acc-b"), 20).unwrap().is_empty());
+        assert!(store.list(Some("acc-b"), 20, None).unwrap().is_empty());
         assert!(store.load(Some("acc-b"), "sess-1").unwrap().is_none());
         assert!(store.upsert_turn(Some("acc-b"), &sess, &[]).is_err());
         assert!(!store.delete(Some("acc-b"), "sess-1").unwrap());
 
         // acc-a loads full history cleanly.
-        let list = store.list(Some("acc-a"), 20).unwrap();
+        let list = store.list(Some("acc-a"), 20, None).unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].message_count, 2);
 
@@ -880,8 +971,8 @@ mod tests {
         // Pin & rename.
         assert!(store.set_pinned(Some("acc-a"), "sess-1", true).unwrap());
         assert!(store.rename(Some("acc-a"), "sess-1", "重生核桃笔记").unwrap());
-        assert_eq!(store.list(Some("acc-a"), 20).unwrap()[0].title, "重生核桃笔记");
-        assert!(store.list(Some("acc-a"), 20).unwrap()[0].pinned);
+        assert_eq!(store.list(Some("acc-a"), 20, None).unwrap()[0].title, "重生核桃笔记");
+        assert!(store.list(Some("acc-a"), 20, None).unwrap()[0].pinned);
 
         // Truncate from seq 2 (for regenerate).
         assert_eq!(store.truncate_from(Some("acc-a"), "sess-1", 2).unwrap(), 1);
@@ -889,7 +980,95 @@ mod tests {
 
         // Delete cascades cleanly.
         assert!(store.delete(Some("acc-a"), "sess-1").unwrap());
-        assert!(store.list(Some("acc-a"), 20).unwrap().is_empty());
+        assert!(store.list(Some("acc-a"), 20, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn sqlite_sessions_full_text_search_matches_title_and_message_content_with_escaping() {
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+
+        let sess_title = SessionUpsertInput {
+            id: "sess-title".into(),
+            title: "托里德配卡笔记".into(),
+            pinned: Some(false),
+            rolling_summary: None,
+            summary_upto_seq: Some(0),
+            created_at_ms: 1_700_000_000_000,
+            updated_at_ms: 1_700_000_003_000,
+        };
+        store
+            .upsert_turn(
+                Some("acc-a"),
+                &sess_title,
+                &[make_msg("mt1", 1, "user", "常规钢铁生存配卡")],
+            )
+            .unwrap();
+
+        let sess_body = SessionUpsertInput {
+            id: "sess-body".into(),
+            title: "日常闲聊".into(),
+            pinned: Some(true),
+            rolling_summary: None,
+            summary_upto_seq: Some(0),
+            created_at_ms: 1_700_000_000_000,
+            updated_at_ms: 1_700_000_001_000,
+        };
+        store
+            .upsert_turn(
+                Some("acc-a"),
+                &sess_body,
+                &[
+                    make_msg("mb1", 1, "user", "这次掉落了 100%_crit\\riven 紫卡"),
+                    make_msg("mb2", 2, "assistant", "建议保留并搭配 Axi V10 遗物一起看行情"),
+                ],
+            )
+            .unwrap();
+
+        let sess_other_scope = SessionUpsertInput {
+            id: "sess-other".into(),
+            title: "Axi V10 跨账号隔离测试".into(),
+            pinned: Some(false),
+            rolling_summary: None,
+            summary_upto_seq: Some(0),
+            created_at_ms: 1_700_000_000_000,
+            updated_at_ms: 1_700_000_009_000,
+        };
+        store
+            .upsert_turn(
+                Some("acc-b"),
+                &sess_other_scope,
+                &[make_msg("mo1", 1, "user", "Axi V10 仅属于 acc-b")],
+            )
+            .unwrap();
+
+        // Search matching message body only (title is "日常闲聊"), respecting account scope.
+        let by_body = store.list(Some("acc-a"), 20, Some("Axi V10")).unwrap();
+        assert_eq!(by_body.len(), 1);
+        assert_eq!(by_body[0].id, "sess-body");
+        assert_eq!(by_body[0].message_count, 2);
+
+        // Search matching session title.
+        let by_title = store.list(Some("acc-a"), 20, Some("托里德")).unwrap();
+        assert_eq!(by_title.len(), 1);
+        assert_eq!(by_title[0].id, "sess-title");
+
+        // Escaped LIKE wildcards: literal "100%_crit\riven" matches only sess-body,
+        // and bare "%" does NOT act as a wildcard matching sess-title.
+        let literal_special = store
+            .list(Some("acc-a"), 20, Some("100%_crit\\riven"))
+            .unwrap();
+        assert_eq!(literal_special.len(), 1);
+        assert_eq!(literal_special[0].id, "sess-body");
+
+        let bare_percent = store.list(Some("acc-a"), 20, Some("%")).unwrap();
+        assert_eq!(bare_percent.len(), 1);
+        assert_eq!(bare_percent[0].id, "sess-body");
+
+        // Blank/whitespace query behaves identically to None and preserves pinned ordering.
+        let all = store.list(Some("acc-a"), 20, Some("   ")).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].id, "sess-body");
+        assert_eq!(all[1].id, "sess-title");
     }
 
     #[test]
@@ -936,5 +1115,159 @@ mod tests {
 
         assert!(store.delete_loadout(Some("acc-a"), "build-torid-1").unwrap());
         assert!(store.list_loadouts(Some("acc-a"), 20).unwrap().is_empty());
+    }
+
+    #[test]
+    fn full_72_char_account_scope_preserved_and_legacy_64_char_records_migrated() {
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+        let full_scope = format!("acct-v1-{}", "a1b2c3d4".repeat(8));
+        assert_eq!(full_scope.len(), 72);
+        assert!(crate::account_scope::valid(&full_scope));
+        let legacy_scope = &full_scope[..64];
+
+        // Pre-seed legacy 64-char truncated session & loadout rows (as written by older builds).
+        {
+            let conn = store.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO assistant_sessions (id, account_scope, title, pinned, rolling_summary, summary_upto_seq, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, '旧版会话', 0, NULL, 0, 1000, 1000)",
+                params!["sess-legacy", legacy_scope],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO assistant_messages (id, session_id, seq, role, content, created_at_ms)
+                 VALUES ('msg-legacy-1', 'sess-legacy', 1, 'user', '历史提问', 1001)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO assistant_loadouts (id, account_scope, equipment_id, title, loadout_json, created_at_ms, updated_at_ms)
+                 VALUES ('loadout-legacy', ?1, '/Lotus/Weapons/Torid', '旧版配卡', '{}', 1000, 1000)",
+                params![legacy_scope],
+            )
+            .unwrap();
+        }
+
+        // Reading via the full 72-char scope seamlessly migrates both sessions and loadouts.
+        let sessions = store.list(Some(&full_scope), 20, None).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, "sess-legacy");
+        assert_eq!(sessions[0].account_scope, full_scope);
+
+        let detail = store.load(Some(&full_scope), "sess-legacy").unwrap().unwrap();
+        assert_eq!(detail.account_scope, full_scope);
+        assert_eq!(detail.messages.len(), 1);
+
+        let loadouts = store.list_loadouts(Some(&full_scope), 20).unwrap();
+        assert_eq!(loadouts.len(), 1);
+        assert_eq!(loadouts[0].id, "loadout-legacy");
+        assert_eq!(loadouts[0].account_scope, full_scope);
+
+        // Saving a brand-new turn under the 72-char scope preserves all 72 chars.
+        let new_sess = SessionUpsertInput {
+            id: "sess-new-72".into(),
+            title: "新版 72 字符作用域".into(),
+            pinned: Some(false),
+            rolling_summary: None,
+            summary_upto_seq: Some(0),
+            created_at_ms: 2000,
+            updated_at_ms: 2000,
+        };
+        store
+            .upsert_turn(Some(&full_scope), &new_sess, &[make_msg("m72", 1, "user", "hi")])
+            .unwrap();
+        let reloaded = store.load(Some(&full_scope), "sess-new-72").unwrap().unwrap();
+        assert_eq!(reloaded.account_scope, full_scope);
+        assert_eq!(reloaded.account_scope.len(), 72);
+    }
+
+    #[test]
+    fn pruning_preserves_pinned_and_rejects_cross_session_hijack_and_resets_summary_on_truncate() {
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+
+        // 1. Insert 2 pinned oldest sessions + 65 unpinned sessions -> pinned preserved, unpinned pruned to 60.
+        for idx in 0..2 {
+            let sess = SessionUpsertInput {
+                id: format!("pinned-{idx}"),
+                title: format!("置顶 {idx}"),
+                pinned: Some(true),
+                rolling_summary: None,
+                summary_upto_seq: Some(0),
+                created_at_ms: 100 + idx,
+                updated_at_ms: 100 + idx,
+            };
+            store.upsert_turn(Some("acc-prune"), &sess, &[]).unwrap();
+        }
+        for idx in 0..65 {
+            let sess = SessionUpsertInput {
+                id: format!("unpinned-{idx:02}"),
+                title: format!("普通 {idx}"),
+                pinned: Some(false),
+                rolling_summary: None,
+                summary_upto_seq: Some(0),
+                created_at_ms: 1_000 + idx,
+                updated_at_ms: 1_000 + idx,
+            };
+            store.upsert_turn(Some("acc-prune"), &sess, &[]).unwrap();
+        }
+        let listed = store.list(Some("acc-prune"), 200, None).unwrap();
+        assert_eq!(listed.len(), DEFAULT_PRUNE_KEEP + 2);
+        assert!(listed.iter().any(|s| s.id == "pinned-0"));
+        assert!(listed.iter().any(|s| s.id == "pinned-1"));
+        assert!(!listed.iter().any(|s| s.id == "unpinned-00"));
+        assert!(listed.iter().any(|s| s.id == "unpinned-64"));
+
+        // 2. Cross-session message ID overwrite is rejected without mutating original session.
+        let s1 = SessionUpsertInput {
+            id: "sess-one".into(),
+            title: "会话一".into(),
+            pinned: Some(false),
+            rolling_summary: Some("摘要内容".into()),
+            summary_upto_seq: Some(2),
+            created_at_ms: 10_000,
+            updated_at_ms: 10_000,
+        };
+        let s2 = SessionUpsertInput {
+            id: "sess-two".into(),
+            title: "会话二".into(),
+            pinned: Some(false),
+            rolling_summary: None,
+            summary_upto_seq: Some(0),
+            created_at_ms: 11_000,
+            updated_at_ms: 11_000,
+        };
+        store
+            .upsert_turn(
+                Some("acc-x"),
+                &s1,
+                &[
+                    make_msg("shared-msg-id", 1, "user", "原始消息"),
+                    make_msg("msg-2", 2, "assistant", "原始回复"),
+                    make_msg("msg-3", 3, "user", "后续追问"),
+                ],
+            )
+            .unwrap();
+        let hijack_err = store
+            .upsert_turn(
+                Some("acc-x"),
+                &s2,
+                &[make_msg("shared-msg-id", 1, "user", "篡改内容")],
+            )
+            .unwrap_err();
+        assert!(hijack_err.contains("拒绝跨会话"));
+        let s1_loaded = store.load(Some("acc-x"), "sess-one").unwrap().unwrap();
+        assert_eq!(s1_loaded.messages[0].content, "原始消息");
+
+        // 3. truncate_from preserves summary when from_seq > summary_upto_seq, and resets it when from_seq <= summary_upto_seq.
+        assert_eq!(store.truncate_from(Some("acc-x"), "sess-one", 3).unwrap(), 1);
+        let after_tail_truncate = store.load(Some("acc-x"), "sess-one").unwrap().unwrap();
+        assert_eq!(after_tail_truncate.rolling_summary.as_deref(), Some("摘要内容"));
+        assert_eq!(after_tail_truncate.summary_upto_seq, 2);
+
+        assert_eq!(store.truncate_from(Some("acc-x"), "sess-one", 2).unwrap(), 1);
+        let after_summary_truncate = store.load(Some("acc-x"), "sess-one").unwrap().unwrap();
+        assert!(after_summary_truncate.rolling_summary.is_none());
+        assert_eq!(after_summary_truncate.summary_upto_seq, 0);
+        assert_eq!(after_summary_truncate.messages.len(), 1);
     }
 }

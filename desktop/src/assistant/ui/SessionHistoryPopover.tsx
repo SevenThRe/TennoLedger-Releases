@@ -28,37 +28,48 @@ export default function SessionHistoryPopover({
   sessions,
   activeSessionId,
   disabled,
+  variant = 'popover',
   onClose,
   onSelect,
   onNewSession,
   onRename,
   onTogglePin,
   onDelete,
+  onSearch,
 }: {
   open: boolean;
   en: boolean;
   sessions: readonly AssistantSessionSummary[];
   activeSessionId: string | null;
   disabled: boolean;
+  variant?: 'popover' | 'sidebar';
   onClose: () => void;
   onSelect: (sessionId: string) => void;
   onNewSession: () => void;
   onRename: (sessionId: string, nextTitle: string) => void;
   onTogglePin: (sessionId: string, pinned: boolean) => void;
   onDelete: (sessionId: string) => void;
+  onSearch?: (query: string) => void;
 }) {
   const L = (zh: string, english: string) => (en ? english : zh);
   const [filter, setFilter] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const boxRef = useRef<HTMLDivElement>(null);
+  const lastDispatchedQueryRef = useRef('');
+  const isSidebar = variant === 'sidebar';
 
   useEffect(() => {
     if (!open) {
       setEditingId(null);
       setFilter('');
+      if (lastDispatchedQueryRef.current !== '') {
+        lastDispatchedQueryRef.current = '';
+        onSearch?.('');
+      }
       return;
     }
+    if (isSidebar) return;
     const onPointerDown = (e: PointerEvent) => {
       if (boxRef.current && e.target instanceof Node && boxRef.current.contains(e.target)) {
         return;
@@ -67,18 +78,35 @@ export default function SessionHistoryPopover({
     };
     window.addEventListener('pointerdown', onPointerDown, true);
     return () => window.removeEventListener('pointerdown', onPointerDown, true);
-  }, [open, onClose]);
+  }, [open, isSidebar, onClose, onSearch]);
+
+  useEffect(() => {
+    if (!open || !onSearch) return;
+    const trimmed = filter.trim();
+    if (trimmed === lastDispatchedQueryRef.current) return;
+    const timer = setTimeout(() => {
+      lastDispatchedQueryRef.current = trimmed;
+      onSearch(trimmed);
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [open, filter, onSearch]);
 
   const filtered = useMemo(() => {
+    if (onSearch) return sessions;
     const q = filter.trim().toLowerCase();
     if (!q) return sessions;
     return sessions.filter(s => s.title.toLowerCase().includes(q));
-  }, [sessions, filter]);
+  }, [sessions, filter, onSearch]);
 
   if (!open) return null;
 
   return (
-    <div ref={boxRef} className="cmdSessionPopover" role="dialog" aria-label={L('历史会话', 'Session History')}>
+    <div
+      ref={boxRef}
+      className={isSidebar ? 'cmdSessionSidebar' : 'cmdSessionPopover'}
+      role={isSidebar ? 'complementary' : 'dialog'}
+      aria-label={L('历史会话', 'Session History')}
+    >
       <div className="cmdSessionPopHead">
         <div className="cmdSessionPopTitle">
           <History size={13} />
@@ -87,11 +115,11 @@ export default function SessionHistoryPopover({
         </div>
         <button
           type="button"
-          className="cmdGhostCardBtn is-gold"
+          className="cmdGhostCardBtn is-cyan"
           disabled={disabled}
           onClick={() => {
             onNewSession();
-            onClose();
+            if (!isSidebar) onClose();
           }}
         >
           <Plus size={12} />
@@ -99,13 +127,13 @@ export default function SessionHistoryPopover({
         </button>
       </div>
 
-      {sessions.length > 4 && (
+      {(sessions.length > 0 || filter.length > 0) && (
         <div className="cmdSessionSearch">
           <Search size={12} />
           <input
             type="text"
             value={filter}
-            placeholder={L('搜索历史对话…', 'Filter sessions…')}
+            placeholder={L('搜索会话标题或聊天内容…', 'Search titles & messages…')}
             onChange={e => setFilter(e.target.value)}
           />
           {filter && (
@@ -170,7 +198,7 @@ export default function SessionHistoryPopover({
                       disabled={disabled}
                       onClick={() => {
                         onSelect(s.id);
-                        onClose();
+                        if (!isSidebar) onClose();
                       }}
                     >
                       <div className="cmdSessionTitleRow">
@@ -187,6 +215,7 @@ export default function SessionHistoryPopover({
                         type="button"
                         className={'cmdMiniClearBtn' + (s.pinned ? ' is-active' : '')}
                         title={s.pinned ? L('取消置顶', 'Unpin') : L('置顶', 'Pin')}
+                        disabled={disabled}
                         onClick={() => onTogglePin(s.id, !s.pinned)}
                       >
                         <Pin size={11} />
@@ -195,6 +224,7 @@ export default function SessionHistoryPopover({
                         type="button"
                         className="cmdMiniClearBtn"
                         title={L('重命名', 'Rename')}
+                        disabled={disabled}
                         onClick={() => {
                           setEditingId(s.id);
                           setDraftTitle(s.title);
@@ -206,6 +236,7 @@ export default function SessionHistoryPopover({
                         type="button"
                         className="cmdMiniClearBtn"
                         title={L('删除', 'Delete')}
+                        disabled={disabled}
                         onClick={() => onDelete(s.id)}
                       >
                         <Trash2 size={11} />

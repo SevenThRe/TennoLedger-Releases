@@ -79,8 +79,9 @@ fn protect(bytes: &[u8], decrypt: bool) -> Result<Vec<u8>, String> {
     let mut output=Blob{len:0,bytes:std::ptr::null_mut()};
     let success=unsafe{if decrypt {CryptUnprotectData(&input,std::ptr::null_mut(),std::ptr::null(),std::ptr::null_mut(),std::ptr::null_mut(),1,&mut output)} else {CryptProtectData(&input,std::ptr::null(),std::ptr::null(),std::ptr::null_mut(),std::ptr::null_mut(),1,&mut output)}};
     if success==0 { return Err("Windows 无法保护或恢复此登录，请在当前用户下重新登录".into()); }
-    let result=unsafe{std::slice::from_raw_parts(output.bytes,output.len as usize).to_vec()};
-    unsafe{LocalFree(output.bytes.cast());} Ok(result)
+    let result=if output.bytes.is_null()||output.len==0 { Vec::new() } else { unsafe{std::slice::from_raw_parts(output.bytes,output.len as usize).to_vec()} };
+    if !output.bytes.is_null() { unsafe{LocalFree(output.bytes.cast());} }
+    Ok(result)
 }
 #[cfg(not(windows))]
 fn protect(_: &[u8], _: bool) -> Result<Vec<u8>, String> { Err("此平台尚未配置安全登录存储".into()) }
@@ -110,5 +111,11 @@ fn protect(_: &[u8], _: bool) -> Result<Vec<u8>, String> { Err("此平台尚未�
             .env("TENNOLEDGER_CREDENTIAL_TEST_CHILD",&file).status().unwrap();
         assert!(child.success());clear(&file).unwrap();assert!(load(&file).unwrap().is_none());
         std::fs::remove_dir(directory).unwrap();
+    }
+    #[cfg(windows)] #[test]
+    fn dpapi_empty_slice_roundtrip_is_safe() {
+        let cipher = protect(&[], false).unwrap();
+        let plain = protect(&cipher, true).unwrap();
+        assert!(plain.is_empty());
     }
 }

@@ -70,15 +70,30 @@ export function cacheKeyForQuery(input) {
   return `${input.siteFocus}|${input.lang}|${input.maxResults}|${input.query.toLowerCase()}`;
 }
 
-export function isAllowedResultUrl(urlString) {
+export function parsePositiveInt(raw, fallback, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const text = typeof raw === 'string' ? raw.trim() : String(raw);
+  if (!/^\d+$/.test(text)) return fallback;
+  const parsed = Number(text);
+  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) return fallback;
+  return parsed;
+}
+
+export function isSafeHttpUrl(urlString) {
   try {
     const parsed = new URL(urlString);
     if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
-    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
-    return ALLOWED_WARFRAME_DOMAINS.some(d => host === d || host.endsWith(`.${d}`));
+    if (parsed.username || parsed.password) return false;
+    return Boolean(parsed.hostname);
   } catch {
     return false;
   }
+}
+
+export function isAllowedResultUrl(urlString) {
+  if (!isSafeHttpUrl(urlString)) return false;
+  const host = new URL(urlString).hostname.toLowerCase().replace(/^www\./, '');
+  return ALLOWED_WARFRAME_DOMAINS.some(d => host === d || host.endsWith(`.${d}`));
 }
 
 export function stripHtml(text) {
@@ -206,16 +221,12 @@ export function parseUpstreamResponse(provider, payload, maxResults, restrictToA
   const out = [];
   for (const item of raw) {
     if (!item.url) continue;
+    if (!isSafeHttpUrl(item.url)) continue;
     if (restrictToAllowlist && !isAllowedResultUrl(item.url)) continue;
     const key = item.url.toLowerCase().replace(/\/+$/, '');
     if (seen.has(key)) continue;
     seen.add(key);
-    let source = 'web';
-    try {
-      source = new URL(item.url).hostname.replace(/^www\./, '');
-    } catch {
-      // ignore
-    }
+    const source = new URL(item.url).hostname.replace(/^www\./, '') || 'web';
     out.push({
       title: item.title || item.url,
       url: item.url,
@@ -230,8 +241,8 @@ export function parseUpstreamResponse(provider, payload, maxResults, restrictToA
 
 export class MemoryTtlCache {
   constructor(ttlMs = 24 * 60 * 60 * 1000, maxEntries = 2000) {
-    this.ttlMs = ttlMs;
-    this.maxEntries = maxEntries;
+    this.ttlMs = Number.isFinite(ttlMs) && ttlMs > 0 ? Math.floor(ttlMs) : 24 * 60 * 60 * 1000;
+    this.maxEntries = Number.isFinite(maxEntries) && maxEntries >= 1 ? Math.floor(maxEntries) : 2000;
     this.map = new Map();
   }
 
@@ -255,15 +266,38 @@ export class MemoryTtlCache {
 }
 
 export class IpRateLimiter {
-  constructor(maxRequests = 30, windowMs = 60 * 60 * 1000) {
-    this.maxRequests = maxRequests;
-    this.windowMs = windowMs;
+  constructor(maxRequests = 30, windowMs = 60 * 60 * 1000, maxBuckets = 10_000) {
+    this.maxRequests = Number.isFinite(maxRequests) && maxRequests >= 1 ? Math.floor(maxRequests) : 30;
+    this.windowMs = Number.isFinite(windowMs) && windowMs >= 1 ? Math.floor(windowMs) : 60 * 60 * 1000;
+    this.maxBuckets = Number.isFinite(maxBuckets) && maxBuckets >= 1 ? Math.floor(maxBuckets) : 10_000;
     this.buckets = new Map();
+  }
+
+  prune(now = Date.now()) {
+    for (const [key, list] of this.buckets) {
+      const active = list.filter(ts => now - ts < this.windowMs);
+      if (active.length === 0) {
+        this.buckets.delete(key);
+      } else if (active.length !== list.length) {
+        this.buckets.set(key, active);
+      }
+    }
   }
 
   allow(ip, now = Date.now()) {
     const key = String(ip || 'unknown');
-    const list = (this.buckets.get(key) ?? []).filter(ts => now - ts < this.windowMs);
+    const existing = this.buckets.get(key);
+    const list = (existing ?? []).filter(ts => now - ts < this.windowMs);
+    if (existing !== undefined) {
+      this.buckets.delete(key);
+    } else if (this.buckets.size >= this.maxBuckets) {
+      this.prune(now);
+      while (this.buckets.size >= this.maxBuckets) {
+        const oldestKey = this.buckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.buckets.delete(oldestKey);
+      }
+    }
     if (list.length >= this.maxRequests) {
       this.buckets.set(key, list);
       return { allowed: false, remaining: 0 };

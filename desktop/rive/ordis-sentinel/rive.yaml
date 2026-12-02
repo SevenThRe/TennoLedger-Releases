@@ -1,0 +1,5 @@
+name: ordis-sentinel
+main: OrdisSentinel
+logs:
+  file: build/rive.log
+  problems: build/problems.log

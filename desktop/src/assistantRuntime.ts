@@ -20,6 +20,12 @@ import type { Relic } from './relicModel.ts';
 import type { DemandCatalog } from './resourceDemand.ts';
 import type { RivenCatalog } from './rivenModel.ts';
 import type { SyndicateMeta } from './standingModel.ts';
+import {
+  ROUTINE_PREFS_STORAGE_KEY,
+  defaultRoutineAdvisorPreferences,
+  parseRoutineAdvisorPreferences,
+  type RoutineAdvisorPreferences,
+} from './routineModel.ts';
 import type { TodoItem } from './todoModel.ts';
 import { saveTodos as persistTodos } from './todoRuntime.ts';
 import type { LiveCollection } from './useCollectionSnapshot.ts';
@@ -182,6 +188,15 @@ export async function clearAssistantProfileKey(profileId: string): Promise<void>
 export async function listSavedAssistantKeyProfiles(): Promise<string[]> {
   if (!native) return [];
   return invoke<string[]>('assistant_list_saved_key_profiles');
+}
+
+export async function listEnvAssistantKeyProfiles(): Promise<Record<string, string>> {
+  if (!native) return {};
+  try {
+    return await invoke<Record<string, string>>('assistant_list_env_key_profiles');
+  } catch {
+    return {};
+  }
 }
 
 export async function migrateLegacyAssistantKey(profileId: string): Promise<boolean> {
@@ -472,8 +487,17 @@ export function buildLiveAssistantContext(
         credits: snapshot.credits ?? null,
         playerProfile: snapshot.playerProfile ?? null,
         masteryAccount: snapshot.masteryAccount ?? null,
+        activity: snapshot.activity ?? null,
       }
     : null;
+
+  let routinePrefs: RoutineAdvisorPreferences = defaultRoutineAdvisorPreferences();
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(ROUTINE_PREFS_STORAGE_KEY) : null;
+    if (raw) routinePrefs = parseRoutineAdvisorPreferences(JSON.parse(raw));
+  } catch {
+    // ignore storage errors
+  }
 
   let mergedPrices: Readonly<Record<string, number>> = staticData.marketPrices;
   if (Array.isArray(liveMarketRows) && liveMarketRows.length > 0) {
@@ -500,6 +524,7 @@ export function buildLiveAssistantContext(
     world: worldStatus,
     standing: snapshot?.standing ?? null,
     syndicates: staticData.syndicates,
+    routinePrefs,
     ...(todos ? { todos } : {}),
     ...(ledger !== undefined ? { ledger } : {}),
     defaultLang,

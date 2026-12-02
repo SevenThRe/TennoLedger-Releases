@@ -5,7 +5,8 @@ use crate::collection::Catalog;
 use serde_json::Value;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::SystemTime;
 
 pub const MAX_OVERRIDE_BYTES: usize = 32 * 1024 * 1024;
 pub const CATALOG_FILE: &str = "catalog.json";
@@ -13,6 +14,23 @@ pub const MASTERY_SOURCES_FILE: &str = "mastery-account-sources.json";
 pub const OVERRIDE_DIR_ENV: &str = "TENNOLEDGER_CATALOG_CACHE_DIR";
 
 static CUSTOM_OVERRIDE_DIR: OnceLock<PathBuf> = OnceLock::new();
+static BUNDLED_CATALOG_CACHE: OnceLock<Result<Arc<Catalog>, String>> = OnceLock::new();
+static BUNDLED_MASTERY_CACHE: OnceLock<Arc<Value>> = OnceLock::new();
+
+#[derive(Clone, PartialEq, Eq)]
+struct FileStamp {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+struct CachedOverride<T> {
+    stamp: FileStamp,
+    value: Arc<T>,
+}
+
+static CATALOG_OVERRIDE_CACHE: OnceLock<Mutex<Option<CachedOverride<Catalog>>>> = OnceLock::new();
+static MASTERY_OVERRIDE_CACHE: OnceLock<Mutex<Option<CachedOverride<Value>>>> = OnceLock::new();
 
 pub fn set_override_dir(dir: PathBuf) {
     let _ = CUSTOM_OVERRIDE_DIR.set(dir);
@@ -157,18 +175,71 @@ pub fn validate_mastery_sources(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub fn load_catalog_from_dir(dir: Option<&Path>) -> Result<Catalog, String> {
+fn bundled_catalog_arc() -> Result<Arc<Catalog>, String> {
+    BUNDLED_CATALOG_CACHE
+        .get_or_init(|| serde_json::from_str::<Catalog>(BUNDLED_CATALOG).map(Arc::new).map_err(|e| e.to_string()))
+        .clone()
+}
+
+fn bundled_mastery_sources_arc() -> Arc<Value> {
+    Arc::clone(BUNDLED_MASTERY_CACHE.get_or_init(|| {
+        Arc::new(serde_json::from_str(BUNDLED_MASTERY_SOURCES).expect("bundled mastery rules"))
+    }))
+}
+
+fn override_file_stamp(path: &Path, limit: usize) -> Option<FileStamp> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+        return None;
+    }
+    if meta.len() > limit as u64 {
+        return None;
+    }
+    Some(FileStamp {
+        path: path.to_path_buf(),
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+pub fn load_catalog_arc_from_dir(dir: Option<&Path>) -> Result<Arc<Catalog>, String> {
     if let Some(dir) = dir {
         let path = dir.join(CATALOG_FILE);
-        if let Some(raw) = read_bounded_utf8(&path, MAX_OVERRIDE_BYTES) {
-            if let Ok(parsed) = serde_json::from_str::<Catalog>(&raw) {
-                if validate_catalog(&parsed).is_ok() {
-                    return Ok(parsed);
+        if let Some(stamp) = override_file_stamp(&path, MAX_OVERRIDE_BYTES) {
+            let cache = CATALOG_OVERRIDE_CACHE.get_or_init(|| Mutex::new(None));
+            if let Ok(guard) = cache.lock() {
+                if let Some(entry) = guard.as_ref() {
+                    if entry.stamp == stamp {
+                        return Ok(Arc::clone(&entry.value));
+                    }
+                }
+            }
+            if let Some(raw) = read_bounded_utf8(&path, MAX_OVERRIDE_BYTES) {
+                if let Ok(parsed) = serde_json::from_str::<Catalog>(&raw) {
+                    if validate_catalog(&parsed).is_ok() {
+                        let arc = Arc::new(parsed);
+                        if let Ok(mut guard) = cache.lock() {
+                            *guard = Some(CachedOverride {
+                                stamp,
+                                value: Arc::clone(&arc),
+                            });
+                        }
+                        return Ok(arc);
+                    }
                 }
             }
         }
     }
-    serde_json::from_str(BUNDLED_CATALOG).map_err(|e| e.to_string())
+    bundled_catalog_arc()
+}
+
+pub fn load_catalog_arc() -> Result<Arc<Catalog>, String> {
+    let dir = override_dir();
+    load_catalog_arc_from_dir(dir.as_deref())
+}
+
+pub fn load_catalog_from_dir(dir: Option<&Path>) -> Result<Catalog, String> {
+    Ok((*load_catalog_arc_from_dir(dir)?).clone())
 }
 
 pub fn load_catalog() -> Result<Catalog, String> {
@@ -176,18 +247,44 @@ pub fn load_catalog() -> Result<Catalog, String> {
     load_catalog_from_dir(dir.as_deref())
 }
 
-pub fn load_mastery_sources_from_dir(dir: Option<&Path>) -> Value {
+pub fn load_mastery_sources_arc_from_dir(dir: Option<&Path>) -> Arc<Value> {
     if let Some(dir) = dir {
         let path = dir.join(MASTERY_SOURCES_FILE);
-        if let Some(raw) = read_bounded_utf8(&path, MAX_OVERRIDE_BYTES) {
-            if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
-                if validate_mastery_sources(&parsed).is_ok() {
-                    return parsed;
+        if let Some(stamp) = override_file_stamp(&path, MAX_OVERRIDE_BYTES) {
+            let cache = MASTERY_OVERRIDE_CACHE.get_or_init(|| Mutex::new(None));
+            if let Ok(guard) = cache.lock() {
+                if let Some(entry) = guard.as_ref() {
+                    if entry.stamp == stamp {
+                        return Arc::clone(&entry.value);
+                    }
+                }
+            }
+            if let Some(raw) = read_bounded_utf8(&path, MAX_OVERRIDE_BYTES) {
+                if let Ok(parsed) = serde_json::from_str::<Value>(&raw) {
+                    if validate_mastery_sources(&parsed).is_ok() {
+                        let arc = Arc::new(parsed);
+                        if let Ok(mut guard) = cache.lock() {
+                            *guard = Some(CachedOverride {
+                                stamp,
+                                value: Arc::clone(&arc),
+                            });
+                        }
+                        return arc;
+                    }
                 }
             }
         }
     }
-    serde_json::from_str(BUNDLED_MASTERY_SOURCES).expect("bundled mastery rules")
+    bundled_mastery_sources_arc()
+}
+
+pub fn load_mastery_sources_arc() -> Arc<Value> {
+    let dir = override_dir();
+    load_mastery_sources_arc_from_dir(dir.as_deref())
+}
+
+pub fn load_mastery_sources_from_dir(dir: Option<&Path>) -> Value {
+    (*load_mastery_sources_arc_from_dir(dir)).clone()
 }
 
 pub fn load_mastery_sources() -> Value {
@@ -353,5 +450,54 @@ mod tests {
         assert!(validate_catalog(&catalog).is_ok());
         let mastery = load_mastery_sources_from_dir(None);
         assert!(validate_mastery_sources(&mastery).is_ok());
+    }
+
+    #[test]
+    fn cached_arc_reuses_bundled_allocation_and_invalidates_changed_overrides() {
+        let bundled_a = load_catalog_arc_from_dir(None).unwrap();
+        let bundled_b = load_catalog_arc_from_dir(None).unwrap();
+        assert!(Arc::ptr_eq(&bundled_a, &bundled_b));
+
+        let dir = temp_dir("cache-invalidation");
+        let v1 = json!({
+            "items": [{
+                "id": "/Lotus/Powersuits/CacheFrame/V1",
+                "name": "CacheFrameV1",
+                "zh": "缓存战甲V1",
+                "category": "warframe",
+                "prime": false,
+                "masteryReq": 0,
+                "maxRank": 30,
+                "xpPerRank": 200,
+                "vaulted": null,
+                "recipe": null
+            }]
+        });
+        std::fs::write(dir.join(CATALOG_FILE), v1.to_string()).unwrap();
+        let first = load_catalog_arc_from_dir(Some(&dir)).unwrap();
+        let first_cached = load_catalog_arc_from_dir(Some(&dir)).unwrap();
+        assert_eq!(first.items[0].name, "CacheFrameV1");
+        assert!(Arc::ptr_eq(&first, &first_cached));
+
+        let v2 = json!({
+            "items": [{
+                "id": "/Lotus/Powersuits/CacheFrame/V2Extended",
+                "name": "CacheFrameV2Prime",
+                "zh": "缓存战甲V2圣装",
+                "category": "warframe",
+                "prime": true,
+                "masteryReq": 0,
+                "maxRank": 30,
+                "xpPerRank": 200,
+                "vaulted": null,
+                "recipe": null
+            }]
+        });
+        std::fs::write(dir.join(CATALOG_FILE), v2.to_string()).unwrap();
+        let updated = load_catalog_arc_from_dir(Some(&dir)).unwrap();
+        assert_eq!(updated.items[0].name, "CacheFrameV2Prime");
+        assert!(!Arc::ptr_eq(&first, &updated));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

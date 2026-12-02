@@ -104,11 +104,45 @@ export function isAbortError(err: unknown): boolean {
   return false;
 }
 
+const REDACTION_TOKEN = '[REDACTED]';
+
+export function redactSecrets(
+  text: string,
+  secrets?: readonly (string | null | undefined)[],
+): string {
+  if (!text) return text;
+  let out = text;
+
+  if (secrets && secrets.length > 0) {
+    for (const rawSecret of secrets) {
+      const token = typeof rawSecret === 'string' ? rawSecret.trim() : '';
+      if (!token) continue;
+      out = out.replaceAll(token, REDACTION_TOKEN);
+      try {
+        const encoded = encodeURIComponent(token);
+        if (encoded && encoded !== token) {
+          out = out.replaceAll(encoded, REDACTION_TOKEN);
+        }
+      } catch {
+        // Ignore malformed surrogate pairs
+      }
+    }
+  }
+
+  out = out
+    .replace(/\b(Bearer\s+)(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{8,}/gi, `$1${REDACTION_TOKEN}`)
+    .replace(/\bsk-(?:ant-)?[A-Za-z0-9_-]{12,}\b/g, REDACTION_TOKEN)
+    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, REDACTION_TOKEN)
+    .replace(/([?&](?:key|api_key|apikey)=)(?!\[REDACTED\])[^&\s]+/gi, `$1${REDACTION_TOKEN}`);
+
+  return out;
+}
+
 export function classifyAssistantError(
   err: unknown,
-  options: { isLocalEndpoint?: boolean } = {},
+  options: { isLocalEndpoint?: boolean; redactTokens?: readonly (string | null | undefined)[] } = {},
 ): ClassifiedAssistantError {
-  const rawMessage = extractRawMessage(err) || 'Unknown error';
+  const rawMessage = redactSecrets(extractRawMessage(err) || 'Unknown error', options.redactTokens);
   const lower = rawMessage.toLowerCase();
   const statusCode = extractStatusCode(err, rawMessage);
 

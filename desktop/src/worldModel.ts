@@ -27,7 +27,12 @@ export type WorldNotice={id:string;title:string;body:string;createdAt:string;kin
 export function noticeForScope(notice:WorldNotice,scope:string){for(const prefix of ['riven-monitor:','conversation:'])if(notice.id.startsWith(prefix))return notice.id.slice(prefix.length).split(':')[0]===scope;return true;}
 export type CircuitSchedule={Activation:{$date:{$numberLong:string}};Expiry:{$date:{$numberLong:string}};CategoryChoices:{Category:string;Choices:string[]}[]};
 export type VoidTrader={Activation:{$date:{$numberLong:string}};Expiry:{$date:{$numberLong:string}};Node:string;Manifest?:{ItemType:string;PrimePrice:number;RegularPrice:number}[]};
-export type WorldStatus={bounties?:BountySyndicate[];rewardMissions?:RewardMission[];primeVaultTraders?:import("./resurgenceModel").ResurgenceTrader[];voidTraders?:VoidTrader[];circuit?:CircuitSchedule[];updatedAt:string|null;error:string|null;stale:boolean;fissures:WorldEvent[];alerts:WorldEvent[];arbitrations:WorldEvent[];cycles:Cycle[];subscriptions:Subscriptions;notifications:WorldNotice[];sources:{id:string;url:string;fetchedAt:string|null;error:string|null}[]};
+export type SortieMissionInfo={node:string;missionType:string;modifierType?:string|null};
+export type SortieInfo={id:string;activation:string;expiry:string;boss:string;missions:SortieMissionInfo[]};
+export type ConquestInfo={kind:string;activation:string;expiry:string;missionTypes:string[]};
+export type NightwaveChallengeInfo={id:string;challenge:string;activation:string;expiry:string;daily:boolean};
+export type NightwaveInfo={season:number;activation:string;expiry:string;activeChallenges:NightwaveChallengeInfo[]};
+export type WorldStatus={bounties?:BountySyndicate[];rewardMissions?:RewardMission[];primeVaultTraders?:import("./resurgenceModel").ResurgenceTrader[];voidTraders?:VoidTrader[];circuit?:CircuitSchedule[];sortie?:SortieInfo|null;archonHunt?:SortieInfo|null;conquests?:ConquestInfo[];nightwave?:NightwaveInfo|null;updatedAt:string|null;error:string|null;stale:boolean;fissures:WorldEvent[];alerts:WorldEvent[];arbitrations:WorldEvent[];cycles:Cycle[];subscriptions:Subscriptions;notifications:WorldNotice[];sources:{id:string;url:string;fetchedAt:string|null;error:string|null}[]};
 export const defaultSubscriptions=():Subscriptions=>({fissureEnabled:false,fissureRules:[],alertEnabled:false,alertRewards:[],arbitrationEnabled:false,arbitrationTiers:['S','A'],arbitrationNodes:[],cycleStates:[],timerLeadMinutes:3,rewardPreferences:defaultRewardPreferences(),bountyPreferences:defaultBountyPreferences(),delivery:defaultDelivery()});
 export const emptyWorld=():WorldStatus=>({updatedAt:null,error:null,stale:true,fissures:[],alerts:[],arbitrations:[],cycles:[],bounties:[],subscriptions:defaultSubscriptions(),notifications:[],sources:[]});
 /** Explicit development fixtures work on any page; production can never enable them. */
@@ -120,6 +125,7 @@ export function enqueueNotice(queue:WorldNotice[],notice:WorldNotice):WorldNotic
 export const canAutoDismissNotice=(notice:WorldNotice,_visible:boolean,_focused:boolean)=>notice.kind!=='test';
 
 export function notificationStateHint(state?:string|null,en=false){
+ if(state==='ordis-takeover')return en?'Broadcast by floating Ordis.':'已由悬浮 Ordis 实时播报。';
  if(state==='foreground-suppressed')return en?'Paused by preference while Warframe is in the foreground.':'游戏在前台，已按偏好暂停提醒。';
  if(state==='game-unavailable-suppressed')return en?'Waiting for Warframe to run in the background.':'等待游戏在后台运行，当前不发送提醒。';
  if(state==='in-app-only')return en?'In-app notification only; external channels are off.':'仅应用内提醒，外部渠道已关闭。';

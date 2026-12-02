@@ -36,6 +36,63 @@
   pointer-events: none;
 }
 
+.ordisAvatarSvgFallbackFlip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
+
+.ordisRiveRoot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+}
+
+.ordisRiveCanvasWrap {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 140ms ease-out;
+}
+
+.ordisRiveCanvasWrap.is-loading {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}
+
+.ordisRiveCanvasWrap.is-ready {
+  opacity: 1;
+}
+
+.ordisRiveCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+}
+
+.ordisRiveCanvas canvas {
+  display: block;
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+}
+
 /* Holographic Cephalon Scan Cone overlay (behavior === 'scan_beam', Tier 2 only) */
 @keyframes ordisScanBeamAppear {
   0% {
@@ -214,11 +271,11 @@ html[data-custom-theme='true'] .ordisBubble svg {
   transform: scaleY(0.1);
 }
 
-.ordisAvatarSvg .ordisSentinelReticleSpin {
-  transform-origin: 0px 0px;
-}
-
-.ordisAvatarSvg .ordisSentinelSparkle {
+.ordisAvatarSvg .ordisSentinelReticleSpin,
+.ordisAvatarSvg .ordisSentinelSparkle,
+.ordisAvatarSvg .ordisSentinelAlertPulse,
+.ordisAvatarSvg .ordisSentinelScanLock,
+.ordisAvatarSvg .ordisSentinelVoidPinpoint {
   transform-origin: 0px 0px;
 }
 
@@ -492,6 +549,56 @@ html[data-custom-theme='true'] .ordisBubble svg {
   }
 }
 
+@keyframes ordisSentinelAlertPulse {
+  0%,
+  100% {
+    opacity: 0.92;
+    transform: scale(0.96);
+  }
+  42% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  70% {
+    opacity: 0.96;
+    transform: scale(0.99);
+  }
+}
+
+@keyframes ordisSentinelScanLock {
+  0% {
+    opacity: 0.78;
+    transform: scale(1.18) rotate(14deg);
+  }
+  62% {
+    opacity: 0.96;
+    transform: scale(0.95) rotate(0deg);
+  }
+  74% {
+    opacity: 1;
+    transform: scale(1.04) rotate(0deg);
+  }
+  100% {
+    opacity: 0.96;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes ordisSentinelVoidPinpoint {
+  0% {
+    opacity: 0.78;
+    transform: scale(1.12);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(0.92);
+  }
+  100% {
+    opacity: 0.96;
+    transform: scale(1);
+  }
+}
+
 .ordisAvatarSvg.is-expressive .ordisCubeHalo,
 .ordisAvatarSvg.is-expressive .ordisSentinelHalo {
   animation: ordisHaloBreath 4s var(--ease-in-out-sine, ease-in-out) infinite;
@@ -508,15 +615,27 @@ html[data-custom-theme='true'] .ordisBubble svg {
 }
 
 .ordisAvatarSvg.is-expressive.is-happy .ordisSentinelAntigrav,
-.ordisAvatarSvg.is-expressive.is-curious .ordisSentinelAntigrav {
+.ordisAvatarSvg.is-expressive.is-curious .ordisSentinelAntigrav,
+.ordisAvatarSvg.is-expressive.is-behavior-alert_pulse .ordisSentinelAntigrav {
   animation-duration: 1.05s;
 }
 
 .ordisAvatarSvg.is-expressive.is-thinking .ordisSentinelReticleSpin,
 .ordisAvatarSvg.is-expressive.is-eye-endo_spend .ordisSentinelReticleSpin,
-.ordisAvatarSvg.is-expressive.is-eye-aya_exchange .ordisSentinelReticleSpin,
-.ordisAvatarSvg.is-expressive.is-behavior-scan_beam .ordisSentinelReticleSpin {
+.ordisAvatarSvg.is-expressive.is-eye-aya_exchange .ordisSentinelReticleSpin {
   animation: ordisReticleSpin 1.35s linear infinite;
+}
+
+.ordisAvatarSvg.is-expressive.is-eye-alert .ordisSentinelAlertPulse {
+  animation: ordisSentinelAlertPulse 0.85s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+.ordisAvatarSvg.is-expressive.is-eye-scan .ordisSentinelScanLock {
+  animation: ordisSentinelScanLock 1.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.ordisAvatarSvg.is-expressive.is-eye-void_jump .ordisSentinelVoidPinpoint {
+  animation: ordisSentinelVoidPinpoint 0.6s ease-out forwards;
 }
 
 .ordisAvatarSvg.is-expressive.is-ready .ordisSentinelReadyArc {
@@ -586,8 +705,12 @@ html[data-custom-theme='true'] .ordisBubble svg {
 
 .ordisAvatarSvg.is-expressive.is-thinking .ordisSentinelChestCore,
 .ordisAvatarSvg.is-expressive.is-eye-happy .ordisSentinelChestCore,
+.ordisAvatarSvg.is-expressive.is-eye-alert .ordisSentinelChestCore,
+.ordisAvatarSvg.is-expressive.is-eye-scan .ordisSentinelChestCore,
+.ordisAvatarSvg.is-expressive.is-eye-void_jump .ordisSentinelChestCore,
 .ordisAvatarSvg.is-expressive.is-behavior-chatter_bob .ordisSentinelChestCore,
 .ordisAvatarSvg.is-expressive.is-behavior-scan_beam .ordisSentinelChestCore,
+.ordisAvatarSvg.is-expressive.is-behavior-alert_pulse .ordisSentinelChestCore,
 .ordisAvatarSvg.is-expressive.is-behavior-spin_joy .ordisSentinelChestCore {
   animation: ordisCoreSpeechPulse 1.15s var(--ease-in-out-sine, ease-in-out) infinite;
 }
@@ -611,6 +734,7 @@ html[data-custom-theme='true'] .ordisBubble svg {
 
 .ordisAvatarSvg.is-expressive.is-thinking .ordisDiamondDataArc,
 .ordisAvatarSvg.is-expressive.is-behavior-scan_beam .ordisDiamondDataArc,
+.ordisAvatarSvg.is-expressive.is-behavior-alert_pulse .ordisDiamondDataArc,
 .ordisAvatarSvg.is-expressive.is-behavior-chatter_bob .ordisDiamondDataArc {
   animation-duration: 5.5s;
 }
@@ -621,7 +745,10 @@ html[data-custom-theme='true'] .ordisBubble svg {
 
 .ordisAvatarSvg.is-expressive.is-thinking .ordisCubeCorePulse,
 .ordisAvatarSvg.is-expressive.is-behavior-chatter_bob .ordisCubeCorePulse,
-.ordisAvatarSvg.is-expressive.is-behavior-scan_beam .ordisCubeCorePulse {
+.ordisAvatarSvg.is-expressive.is-behavior-scan_beam .ordisCubeCorePulse,
+.ordisAvatarSvg.is-expressive.is-behavior-alert_pulse .ordisCubeCorePulse,
+.ordisAvatarSvg.is-expressive.is-behavior-void_portal_out .ordisCubeCorePulse,
+.ordisAvatarSvg.is-expressive.is-behavior-void_portal_in .ordisCubeCorePulse {
   animation: ordisCoreSpeechPulse 1.15s var(--ease-in-out-sine, ease-in-out) infinite;
 }
 
@@ -631,13 +758,15 @@ html[data-custom-theme='true'] .ordisBubble svg {
 
 .ordisAvatarSvg.is-expressive.is-thinking .ordisRadioWaveInner,
 .ordisAvatarSvg.is-expressive.is-behavior-chatter_bob .ordisRadioWaveInner,
-.ordisAvatarSvg.is-expressive.is-behavior-scan_beam .ordisRadioWaveInner {
+.ordisAvatarSvg.is-expressive.is-behavior-scan_beam .ordisRadioWaveInner,
+.ordisAvatarSvg.is-expressive.is-behavior-alert_pulse .ordisRadioWaveInner {
   animation: ordisRadioPulseInner 1.1s var(--ease-in-out-sine, ease-in-out) infinite;
 }
 
 .ordisAvatarSvg.is-expressive.is-thinking .ordisRadioWaveOuter,
 .ordisAvatarSvg.is-expressive.is-behavior-chatter_bob .ordisRadioWaveOuter,
-.ordisAvatarSvg.is-expressive.is-behavior-scan_beam .ordisRadioWaveOuter {
+.ordisAvatarSvg.is-expressive.is-behavior-scan_beam .ordisRadioWaveOuter,
+.ordisAvatarSvg.is-expressive.is-behavior-alert_pulse .ordisRadioWaveOuter {
   animation: ordisRadioPulseOuter 1.1s var(--ease-in-out-sine, ease-in-out) 0.22s infinite;
 }
 
@@ -706,6 +835,7 @@ html[data-custom-theme='true'] .ordisBubble svg {
 }
 
 .ordisAvatarSvg.is-expressive.is-happy .ordisHappyStarburst,
+.ordisAvatarSvg.is-expressive.is-behavior-alert_pulse .ordisHappyStarburst,
 .ordisAvatarSvg.is-expressive.is-reacting .ordisHappyStarburst {
   animation: ordisStarburstTwinkle 1.05s var(--ease-in-out-sine, ease-in-out) infinite;
 }
@@ -769,6 +899,22 @@ html[data-custom-theme='true'] .ordisBubble svg {
  * 2. Floating Desktop-Pet Companion Portal Root
  * ============================================================================ */
 
+/* Strictly transparent desktop floating Ordis window surface (must beat style.css & theme.css). */
+html[data-ordis-float='true'],
+html[data-ordis-float='true'] body,
+html[data-ordis-float='true'] #root,
+html[data-custom-theme='true'][data-ordis-float='true'],
+html[data-custom-theme='true'][data-ordis-float='true'] body,
+html[data-custom-theme='true'][data-ordis-float='true'] #root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent !important;
+  background-color: transparent !important;
+}
+
 .ordisPetRoot {
   --ordis-glass-bg: color-mix(in srgb, var(--color-bg-1, #0b1322) 92%, #040914);
   --ordis-glass-elev: color-mix(in srgb, var(--color-bg-2, #121e33) 94%, #07101f);
@@ -819,12 +965,12 @@ html[data-custom-theme='true'] .ordisBubble svg {
   transition: transform 220ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
 }
 
-.ordisPetRoot.is-docked-left:not(.is-hovered):not(.is-dragging):not(.is-menu-open):not(.has-bubble):not(.has-reaction)
+.ordisPetRoot.is-docked-left:not(.is-hovered):not(.is-dragging):not(.is-menu-open):not(.is-quick-ask-open):not(.has-bubble):not(.has-reaction)
   .ordisDockSlide {
   transform: translate3d(-22px, 0, 0);
 }
 
-.ordisPetRoot.is-docked-right:not(.is-hovered):not(.is-dragging):not(.is-menu-open):not(.has-bubble):not(.has-reaction)
+.ordisPetRoot.is-docked-right:not(.is-hovered):not(.is-dragging):not(.is-menu-open):not(.is-quick-ask-open):not(.has-bubble):not(.has-reaction)
   .ordisDockSlide {
   transform: translate3d(22px, 0, 0);
 }
@@ -1258,8 +1404,105 @@ html[data-custom-theme='true'] .ordisPetRoot button.ordisMiniBtn {
   cursor: pointer;
 }
 
+.ordisBubble.is-farm {
+  --ordis-comms-accent: var(--ordis-gold);
+}
+
+.ordisBubble.is-scan {
+  --ordis-comms-accent: #5ce6ff;
+}
+
+.ordisBubble.is-lore {
+  --ordis-comms-accent: #7dd3fc;
+}
+
+.ordisBubble.is-clickable {
+  cursor: pointer;
+}
+
 .ordisBubble.is-glitch {
   --ordis-comms-accent: var(--ordis-crimson);
+}
+
+/* Dedicated non-blocking Subscription Alert Bubble (never interrupts active chats/Quick Ask) */
+.ordisBubble.ordisAlertBubble {
+  --ordis-comms-accent: var(--ordis-gold);
+  max-width: 304px;
+  z-index: 6;
+}
+
+.ordisBubble.ordisAlertBubble.is-accent-fissure,
+.ordisBubble.ordisAlertBubble.is-accent-reward {
+  --ordis-comms-accent: #fbbf24;
+}
+
+.ordisBubble.ordisAlertBubble.is-accent-arbitration,
+.ordisBubble.ordisAlertBubble.is-accent-riven {
+  --ordis-comms-accent: #ff5c7a;
+}
+
+.ordisBubble.ordisAlertBubble.is-accent-bounty,
+.ordisBubble.ordisAlertBubble.is-accent-cycle,
+.ordisBubble.ordisAlertBubble.is-accent-conversation {
+  --ordis-comms-accent: #38e8c6;
+}
+
+.ordisAlertIcon {
+  color: var(--ordis-comms-accent);
+  flex: none;
+}
+
+.ordisAlertTitle {
+  margin: 0 0 3px;
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: #f8fbff;
+  word-break: break-word;
+}
+
+.ordisAlertFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 7px;
+  padding-top: 5px;
+  border-top: 1px solid color-mix(in srgb, var(--ordis-comms-accent) 22%, rgba(255, 255, 255, 0.08));
+}
+
+.ordisAlertFooter .ordisBubbleActionHint {
+  margin-top: 0;
+}
+
+.ordisAlertQueueControls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: none;
+}
+
+.ordisAlertQueueCount {
+  font-size: 10.5px;
+  color: var(--ordis-text-muted);
+}
+
+.ordisPetRoot button.ordisAlertNextBtn {
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--ordis-comms-accent) 44%, rgba(255, 255, 255, 0.16));
+  background: color-mix(in srgb, var(--ordis-comms-accent) 14%, transparent);
+  color: var(--ordis-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease;
+}
+
+.ordisPetRoot button.ordisAlertNextBtn:hover {
+  background: color-mix(in srgb, var(--ordis-comms-accent) 26%, transparent);
 }
 
 .ordisBubbleHeader {
@@ -2305,4 +2548,208 @@ html[data-custom-theme='true'] .ordisMenu button.ordisMenuItem {
 .ordisReactionCapsule button.ordisReactionCtaBtn:hover {
   background: rgba(230, 194, 122, 0.26);
   border-color: rgba(230, 194, 122, 0.8);
+}
+
+/* ============================================================================
+ * 7. Claude-Style Floating Quick Ask Bar (Click Floating Ordis)
+ * ============================================================================ */
+.ordisQuickAsk {
+  position: fixed;
+  z-index: 665;
+  width: 364px;
+  padding: 10px 11px 8px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--color-bg-1, #0c1424) 95%, #040915);
+  border: 1px solid rgba(56, 217, 255, 0.42);
+  box-shadow:
+    0 18px 46px rgba(0, 0, 0, 0.62),
+    0 0 0 1px rgba(56, 217, 255, 0.14),
+    inset 0 1px 0 rgba(168, 244, 255, 0.16);
+  backdrop-filter: blur(20px) saturate(140%);
+  color: var(--color-text, #eef2f9);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-family: Inter, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+}
+
+.ordisQuickAsk * {
+  box-sizing: border-box;
+}
+
+.ordisQuickAskRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+input.ordisQuickAskInput {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: color-mix(in srgb, var(--color-bg-2, #131f34) 88%, #040812);
+  color: var(--color-text, #eef2f9);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 130ms ease, box-shadow 130ms ease;
+}
+
+html[data-custom-theme='true'] input.ordisQuickAskInput {
+  background: color-mix(in srgb, var(--color-bg-2, #131f34) 88%, #040812);
+  color: var(--color-text, #eef2f9);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+
+input.ordisQuickAskInput:focus {
+  border-color: rgba(56, 217, 255, 0.56);
+  box-shadow: 0 0 0 2px rgba(56, 217, 255, 0.14);
+}
+
+input.ordisQuickAskInput::placeholder {
+  color: var(--color-navigation, #7e899f);
+}
+
+.ordisQuickAsk button.ordisQuickAskSendBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #38d9ff;
+  color: #061321;
+  cursor: pointer;
+  transition: background-color 130ms ease, transform 110ms ease;
+}
+
+.ordisQuickAsk button.ordisQuickAskSendBtn:hover {
+  background: #8beeff;
+  transform: translateY(-1px);
+}
+
+.ordisQuickAskFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.ordisQuickAskHint {
+  font-size: 11px;
+  color: var(--color-navigation, #7e899f);
+}
+
+.ordisQuickAskActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ordisQuickAsk button.ordisQuickAskActionBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  margin: 0;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 217, 255, 0.28);
+  background: rgba(56, 217, 255, 0.1);
+  color: #8beeff;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.ordisQuickAsk button.ordisQuickAskActionBtn:hover {
+  background: rgba(56, 217, 255, 0.2);
+  color: #fff;
+}
+
+.ordisQuickAsk button.ordisQuickAskCloseBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-navigation, #7e899f);
+  cursor: pointer;
+}
+
+.ordisQuickAsk button.ordisQuickAskCloseBtn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--color-text, #eef2f9);
+}
+
+.ordisQuickAskConfirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(230, 194, 122, 0.12);
+  border: 1px solid rgba(230, 194, 122, 0.36);
+}
+
+.ordisQuickAskConfirmText {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #f3d796;
+  min-width: 0;
+}
+
+.ordisQuickAskConfirmBtns {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.ordisQuickAsk button.ordisQuickAskKeepBtn,
+.ordisQuickAsk button.ordisQuickAskDiscardBtn {
+  height: 24px;
+  padding: 0 8px;
+  margin: 0;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.ordisQuickAsk button.ordisQuickAskKeepBtn {
+  border: 1px solid rgba(56, 217, 255, 0.36);
+  background: rgba(56, 217, 255, 0.12);
+  color: #8beeff;
+}
+
+.ordisQuickAsk button.ordisQuickAskKeepBtn:hover {
+  background: rgba(56, 217, 255, 0.24);
+  color: #fff;
+}
+
+.ordisQuickAsk button.ordisQuickAskDiscardBtn {
+  border: 1px solid rgba(239, 138, 138, 0.42);
+  background: rgba(239, 138, 138, 0.14);
+  color: #fda4af;
+}
+
+.ordisQuickAsk button.ordisQuickAskDiscardBtn:hover {
+  background: rgba(239, 138, 138, 0.26);
+  color: #fff;
 }

@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   BookmarkCheck,
   Check,
   Copy,
@@ -15,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useAccounts } from './AccountProvider.tsx';
 import { describeShard, shardColors } from './archonModel.ts';
@@ -36,6 +37,7 @@ import {
   createBlankSlotsForTemplate,
   decodeLoadoutShareCode,
   encodeLoadoutShareCode,
+  getModExclusionFamily,
   isModCompatibleWithEquipment,
   resolveBuildLoadout,
   resolveTemplateForCategory,
@@ -159,7 +161,12 @@ export default function ModLoadoutBuilder({
   const [copiedCode, setCopiedCode] = useState(false);
 
   const [purchasePlans, setPurchasePlans] = useState<MissingPurchaseItemPlan[] | null>(null);
+  const [purchaseGen, setPurchaseGen] = useState(0);
   const [purchaseBusy, setPurchaseBusy] = useState(false);
+  const [savedLoadedScope, setSavedLoadedScope] = useState<string | null>(null);
+  const prevAccountScopeRef = useRef<string>(accountScope);
+  const activeAccountScopeRef = useRef<string>(accountScope);
+  activeAccountScopeRef.current = accountScope;
 
   // Escape key closes modals cleanly (LIFO escape stack)
   useEscapeHandler(equipPickerOpen || activeSlotIndex !== null, () => {
@@ -187,17 +194,35 @@ export default function ModLoadoutBuilder({
   }, []);
 
   const refreshSaved = useCallback(async () => {
+    const targetScope = accountScope;
     try {
-      const list = await listSavedLoadouts(accountScope);
-      setSavedList(list);
+      const list = await listSavedLoadouts(targetScope);
+      if (activeAccountScopeRef.current === targetScope) {
+        setSavedList(list);
+        setSavedLoadedScope(targetScope);
+      }
     } catch {
-      // Ignore
+      if (activeAccountScopeRef.current === targetScope) {
+        setSavedLoadedScope(targetScope);
+      }
     }
   }, [accountScope]);
 
   useEffect(() => {
+    if (prevAccountScopeRef.current !== accountScope) {
+      prevAccountScopeRef.current = accountScope;
+      setDraft(null);
+      setDirty(false);
+      setPendingSwitch(null);
+      setPurchasePlans(null);
+      setActiveSlotIndex(null);
+      setConfirmDeleteId(null);
+      setNotice('');
+      setSavedList([]);
+      setSavedLoadedScope(null);
+    }
     void refreshSaved();
-  }, [refreshSaved]);
+  }, [accountScope, refreshSaved]);
 
   useEffect(() => {
     const onSaved = () => void refreshSaved();
@@ -222,7 +247,7 @@ export default function ModLoadoutBuilder({
       onConsumeInitialDraft?.();
       return;
     }
-    if (!draft && equipmentList.length > 0) {
+    if (!draft && equipmentList.length > 0 && savedLoadedScope === accountScope) {
       if (savedList.length > 0) {
         setDraft(savedList[0].draft);
       } else {
@@ -233,7 +258,7 @@ export default function ModLoadoutBuilder({
       }
       setDirty(false);
     }
-  }, [initialDraft, onConsumeInitialDraft, draft, equipmentList, savedList, en]);
+  }, [initialDraft, onConsumeInitialDraft, draft, equipmentList, savedList, savedLoadedScope, accountScope, en]);
 
   const resolved = useMemo(() => {
     if (!draft || !staticData) return null;
@@ -267,7 +292,7 @@ export default function ModLoadoutBuilder({
     return resolved.slots.find(s => s.slotIndex === activeSlotIndex) ?? null;
   }, [activeSlotIndex, resolved]);
 
-  // Prevent equipping duplicate Mods/Arcanes in other slots
+  // Prevent equipping duplicate Mods/Arcanes or mutually-exclusive Mod variants in other slots
   const otherEquippedItemIds = useMemo(() => {
     const set = new Set<string>();
     if (!draft) return set;
@@ -279,12 +304,33 @@ export default function ModLoadoutBuilder({
     return set;
   }, [draft, activeSlotIndex]);
 
+  const otherEquippedFamilies = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!resolved) return map;
+    for (const s of resolved.slots) {
+      if (s.slotIndex === activeSlotIndex || s.slotKind === 'arcane' || !s.itemId) continue;
+      const family = getModExclusionFamily(s.name);
+      if (family && !map.has(family)) {
+        map.set(family, en ? s.name : s.zh || s.name);
+      }
+    }
+    return map;
+  }, [resolved, activeSlotIndex, en]);
+
+  const isItemOwned = useCallback(
+    (itemId: string): boolean => {
+      const counts = snapshot?.counts;
+      if (counts && (counts[itemId] ?? 0) > 0) return true;
+      const byRank = snapshot?.upgradeCountsByRank?.[itemId];
+      return Boolean(byRank && Object.values(byRank).some(v => typeof v === 'number' && v > 0));
+    },
+    [snapshot],
+  );
+
   const slotCandidates = useMemo(() => {
     if (!activeSlot || !resolved || !staticData) return [];
     const equipItem = staticData.catalog.find(c => c.id === resolved.equipment.id);
     const isArcane = activeSlot.slotKind === 'arcane';
-    const counts = snapshot?.counts ?? {};
-    const byRank = snapshot?.upgradeCountsByRank ?? {};
     const q = slotSearch.trim();
 
     return staticData.catalog
@@ -294,19 +340,17 @@ export default function ModLoadoutBuilder({
           if (cat !== 'arcane') return false;
         } else {
           if (cat !== 'mod') return false;
-          if (equipItem && !isModCompatibleWithEquipment(item, equipItem, activeSlot.slotKind)) {
-            return false;
-          }
         }
-        const owned =
-          (counts[item.id] ?? 0) > 0 ||
-          Boolean(byRank?.[item.id] && Object.values(byRank[item.id] ?? {}).some(v => v > 0));
+        if (equipItem && !isModCompatibleWithEquipment(item, equipItem, activeSlot.slotKind)) {
+          return false;
+        }
+        const owned = isItemOwned(item.id);
         if (slotOwnedOnly && !owned) return false;
         if (q && !searchText(q, item.name, item.zh ?? '', item.mod?.compatName ?? '')) return false;
         return true;
       })
       .slice(0, 80);
-  }, [activeSlot, resolved, staticData, snapshot, slotSearch, slotOwnedOnly]);
+  }, [activeSlot, resolved, staticData, isItemOwned, slotSearch, slotOwnedOnly]);
 
   const ownedMatchingRivens = useMemo(() => {
     if (!resolved || !snapshot?.rivens || activeSlot?.slotKind !== 'main') return [];
@@ -394,6 +438,10 @@ export default function ModLoadoutBuilder({
   const handlePickItemForSlot = (item: LoadoutCatalogItem) => {
     if (activeSlotIndex === null || otherEquippedItemIds.has(item.id)) return;
     const isArcane = (item.category ?? '').toLowerCase() === 'arcane';
+    if (!isArcane) {
+      const family = getModExclusionFamily(item.name);
+      if (family && otherEquippedFamilies.has(family)) return;
+    }
     const maxRank = isArcane
       ? Math.max(0, item.arcane?.maximumRank ?? 5)
       : Math.max(0, item.mod?.fusionLimit ?? 5);
@@ -561,6 +609,7 @@ export default function ModLoadoutBuilder({
         defaultRankMode: 'r0',
       });
       setPurchasePlans(plans);
+      setPurchaseGen(g => g + 1);
     } finally {
       setPurchaseBusy(false);
     }
@@ -914,15 +963,23 @@ export default function ModLoadoutBuilder({
 
                     <div className="mlbPickerGrid">
                       {slotCandidates.map(item => {
-                        const owned = (snapshot?.counts?.[item.id] ?? 0) > 0;
+                        const owned = isItemOwned(item.id);
                         const alreadyEquipped = otherEquippedItemIds.has(item.id);
+                        const conflictFamily =
+                          activeSlot.slotKind !== 'arcane'
+                            ? getModExclusionFamily(item.name)
+                            : null;
+                        const conflictWithName = conflictFamily
+                          ? otherEquippedFamilies.get(conflictFamily)
+                          : undefined;
+                        const blocked = alreadyEquipped || Boolean(conflictWithName);
                         const thumb = item.mod?.cardImage || item.image || item.imageUrl;
                         return (
                           <button
                             key={item.id}
                             type="button"
-                            disabled={alreadyEquipped}
-                            className={`mlbPickerCard ${owned ? 'is-owned' : ''} ${alreadyEquipped ? 'is-equipped' : ''}`}
+                            disabled={blocked}
+                            className={`mlbPickerCard ${owned ? 'is-owned' : ''} ${blocked ? 'is-equipped' : ''}`}
                             onClick={() => handlePickItemForSlot(item)}
                           >
                             {thumb && <img src={thumb} alt="" loading="lazy" />}
@@ -931,7 +988,12 @@ export default function ModLoadoutBuilder({
                               <small>
                                 {alreadyEquipped
                                   ? L('已在其他槽位装备', 'Already equipped')
-                                  : `${item.mod?.compatName || item.arcane?.category || item.category}${owned ? ` · ${L('已拥有', 'Owned')}` : ''}`}
+                                  : conflictWithName
+                                    ? L(
+                                        `同类互斥卡已装备 (${conflictWithName})`,
+                                        `Mutually exclusive equipped (${conflictWithName})`,
+                                      )
+                                    : `${item.mod?.compatName || item.arcane?.category || item.category}${owned ? ` · ${L('已拥有', 'Owned')}` : ''}`}
                               </small>
                             </div>
                           </button>
@@ -1224,6 +1286,41 @@ export default function ModLoadoutBuilder({
             </div>
           )}
 
+        {resolved.conflicts.length > 0 && (
+          <div
+            role="alert"
+            className="mlbConfirmBanner"
+            style={{
+              borderColor: 'color-mix(in srgb, var(--mlb-danger) 50%, transparent)',
+              background: 'color-mix(in srgb, var(--mlb-danger) 12%, var(--mlb-bg-1))',
+              color: 'var(--mlb-danger)',
+            }}
+          >
+            <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              <AlertTriangle size={13} />
+              <span>
+                {L(
+                  `检测到 ${resolved.conflicts.length} 项配卡冲突`,
+                  `${resolved.conflicts.length} Loadout Conflict${resolved.conflicts.length > 1 ? 's' : ''}`,
+                )}
+              </span>
+            </strong>
+            <ul
+              style={{
+                margin: '4px 0 0',
+                paddingLeft: 18,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 2,
+              }}
+            >
+              {resolved.conflicts.map((msg, idx) => (
+                <li key={idx}>{msg}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {topSlots.length > 0 && (
           <div className="mlbTopRow">{topSlots.map(renderCanvasSlot)}</div>
         )}
@@ -1402,6 +1499,7 @@ export default function ModLoadoutBuilder({
               }}
             >
               <MissingPurchaseCard
+                key={`mlb-purchase-${purchaseGen}`}
                 title={L(`${equipDisplay} · 缺卡采购队列`, `${equipDisplay} · Purchase Queue`)}
                 initialItems={purchasePlans}
                 initialPlayerPlatinum={resolved.summary.playerPlatinum}

@@ -20,7 +20,8 @@ test('unrecognized page/view combinations do not resolve to an actionable destin
 });
 
 test('strict reference rail preserves original entry order and icon identities',()=>{
- assert.deepEqual(navigationGroups.flatMap(group=>[...group.pages]),['foundry','mastery','inventory','relic','resources','rivens','market','analytics','arbitrations','bounties','overview','planner','help']);
+ assert.deepEqual(navigationGroups.flatMap(group=>[...group.pages]),['foundry','mastery','inventory','relic','resources','rivens','market','analytics','routine','arbitrations','bounties','overview','planner','help']);
+ assert.equal(navigationLabels.routine.en,'Daily & Weekly');
  assert.equal(navigationIcons.inventory.file,'vaulted.png');
  assert.equal(navigationIcons.market.file,'wfMarketIconBW.png');
  assert.equal(navigationIcons.relic.file,'fissure.webp');

@@ -27,11 +27,12 @@ import {AnimatePresence,m} from 'motion/react';
 import {modalBackdropProps,modalPanelProps,TabPill,useMotion} from './MotionProvider';
 import './settings.css';
 
-export default function Settings({languages,onLanguageChange,onNavigate,onClose,onExport,exportBusy=false,children}:{onExport?:()=>unknown;exportBusy?:boolean;onClose:()=>void;languages:{id:string;name:string}[];onLanguageChange:(id:string)=>Promise<unknown>;onNavigate:(page:string)=>void;children:ReactNode}){
+export default function Settings({languages,onLanguageChange,onNavigate,onClose,onExport,exportBusy=false,initialTab='general',children}:{onExport?:()=>unknown;exportBusy?:boolean;onClose:()=>void;languages:{id:string;name:string}[];onLanguageChange:(id:string)=>Promise<unknown>;onNavigate:(page:string)=>void;initialTab?:string;children:ReactNode}){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,english:string)=>en?english:zh;
  const panel=useRef<HTMLElement>(null),[bounds,setBounds]=useState({left:0,top:48,width:innerWidth,height:innerHeight-48});
  useLayoutEffect(()=>{const before=document.activeElement as HTMLElement|null;const main=document.querySelector<HTMLElement>('.app>main');const root=main?.querySelector<HTMLElement>('.collectionWorldMain,.arbitrationWorkspace,.bountyWorkspace,.statsContent,.marketBoard')??main;const wasInert=root?.inert;if(root)root.inert=true;const place=()=>{if(root){const r=root.getBoundingClientRect();setBounds(visibleBounds(r,{width:innerWidth,height:innerHeight},document.querySelector('.windowContent')?.getBoundingClientRect()));}};place();const observer=new ResizeObserver(place);if(root)observer.observe(root);window.addEventListener('resize',place);document.addEventListener('scroll',place,true);panel.current?.focus();return()=>{observer.disconnect();window.removeEventListener('resize',place);document.removeEventListener('scroll',place,true);if(root)root.inert=wasInert??false;before?.focus();};},[]);
- const [tab,setTab]=useState('general'),[error,setError]=useState(''),[notice,setNotice]=useState(''),[working,setWorking]=useState(false);
+ const [tab,setTab]=useState(initialTab),[error,setError]=useState(''),[notice,setNotice]=useState(''),[working,setWorking]=useState(false);
+ useEffect(()=>{setTab(initialTab);},[initialTab]);
  const [appPreferences,setAppPreferences,preferenceError,preferenceReady]=useAppPreferences();
  const [zoom,setZoom]=useZoom(),[appearance,setAppearance]=useAppearance(),[mastery,setMastery]=useMasteryPreferences();
  const {reduced}=useMotion();

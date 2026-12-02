@@ -124,6 +124,48 @@ pub struct Source {
     pub fetched_at: Option<String>,
     pub error: Option<String>,
 }
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SortieMissionInfo {
+    pub node: String,
+    pub mission_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modifier_type: Option<String>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SortieInfo {
+    pub id: String,
+    pub activation: String,
+    pub expiry: String,
+    pub boss: String,
+    pub missions: Vec<SortieMissionInfo>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConquestInfo {
+    pub kind: String,
+    pub activation: String,
+    pub expiry: String,
+    pub mission_types: Vec<String>,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NightwaveChallengeInfo {
+    pub id: String,
+    pub challenge: String,
+    pub activation: String,
+    pub expiry: String,
+    pub daily: bool,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NightwaveInfo {
+    pub season: u32,
+    pub activation: String,
+    pub expiry: String,
+    pub active_challenges: Vec<NightwaveChallengeInfo>,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
@@ -144,6 +186,14 @@ pub struct Status {
     pub void_traders: Vec<Value>,
     #[serde(default)]
     pub prime_vault_traders: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sortie: Option<SortieInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archon_hunt: Option<SortieInfo>,
+    #[serde(default)]
+    pub conquests: Vec<ConquestInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nightwave: Option<NightwaveInfo>,
     pub subscriptions: Settings,
     pub notifications: Vec<Notice>,
     pub sources: Vec<Source>,
@@ -163,6 +213,10 @@ impl Default for Status {
             circuit: vec![],
             void_traders: vec![],
             prime_vault_traders: vec![],
+            sortie: None,
+            archon_hunt: None,
+            conquests: vec![],
+            nightwave: None,
             subscriptions: Settings::default(),
             notifications: vec![],
             sources: vec![
@@ -483,6 +537,10 @@ impl WorldService {
         let mut circuit = None;
         let mut void_traders = None;
         let mut prime_vault_traders = None;
+        let mut sortie = None;
+        let mut archon_hunt = None;
+        let mut conquests = None;
+        let mut nightwave = None;
         let mut raw_world: Option<Value> = None;
         let response = fetch(&client, WORLD_URL, 4 * 1024 * 1024)
             .and_then(|body| {
@@ -498,6 +556,10 @@ impl WorldService {
                 prime_vault_traders = Some(raw["PrimeVaultTraders"].as_array().cloned().unwrap_or_default());
                 void_traders = Some(raw["VoidTraders"].as_array().cloned().unwrap_or_default());
                 circuit = Some(raw["EndlessXpSchedule"].as_array().cloned().unwrap_or_default());
+                sortie = parse_sortie_entry(&raw["Sorties"], "Variants");
+                archon_hunt = parse_sortie_entry(&raw["LiteSorties"], "Missions");
+                conquests = Some(parse_conquest_entries(&raw["Conquests"]));
+                nightwave = parse_nightwave_info(&raw["SeasonInfo"]);
                 raw_world = Some(raw);
                 Ok(parsed)
             });
@@ -511,6 +573,12 @@ impl WorldService {
         if let Some(schedule) = circuit { current.circuit = schedule; }
         if let Some(traders) = void_traders { current.void_traders = traders; }
         if let Some(traders) = prime_vault_traders { current.prime_vault_traders = traders; }
+        if raw_world.is_some() {
+            current.sortie = sortie;
+            current.archon_hunt = archon_hunt;
+            if let Some(list) = conquests { current.conquests = list; }
+            current.nightwave = nightwave;
+        }
         let cached_cycle: Option<(String, i64)> = connection
             .query_row(
                 "SELECT payload,fetched_at FROM world_cache WHERE key='bounty-cycle'",
@@ -706,6 +774,122 @@ fn apply_official(
             current.sources[0].error = Some(error);
         }
     }
+}
+
+fn world_date_iso(v: &Value) -> Option<String> {
+    let ms = v
+        .get("$date")
+        .and_then(|d| {
+            d.get("$numberLong")
+                .and_then(Value::as_str)
+                .and_then(|s| s.parse::<i64>().ok())
+                .or_else(|| d.as_i64())
+        })
+        .or_else(|| v.as_i64())?;
+    DateTime::from_timestamp_millis(ms).map(|dt| dt.to_rfc3339())
+}
+
+fn parse_sortie_entry(entries: &Value, missions_key: &str) -> Option<SortieInfo> {
+    let row = entries.as_array()?.first()?;
+    let id = row
+        .get("_id")
+        .and_then(|v| v.get("$oid").and_then(Value::as_str).or_else(|| v.as_str()))
+        .unwrap_or_default()
+        .to_owned();
+    let activation = world_date_iso(&row["Activation"])?;
+    let expiry = world_date_iso(&row["Expiry"])?;
+    let boss = row["Boss"].as_str().unwrap_or_default().to_owned();
+    let missions = row
+        .get(missions_key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|m| {
+                    let node = m["node"].as_str()?.to_owned();
+                    let mission_type = m["missionType"].as_str().unwrap_or_default().to_owned();
+                    let modifier_type = m["modifierType"].as_str().map(str::to_owned);
+                    Some(SortieMissionInfo {
+                        node,
+                        mission_type,
+                        modifier_type,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(SortieInfo {
+        id,
+        activation,
+        expiry,
+        boss,
+        missions,
+    })
+}
+
+fn parse_conquest_entries(entries: &Value) -> Vec<ConquestInfo> {
+    let Some(arr) = entries.as_array() else {
+        return vec![];
+    };
+    arr.iter()
+        .filter_map(|row| {
+            let kind = row["Type"].as_str()?.to_owned();
+            let activation = world_date_iso(&row["Activation"])?;
+            let expiry = world_date_iso(&row["Expiry"])?;
+            let mission_types = row["Missions"]
+                .as_array()
+                .map(|ms| {
+                    ms.iter()
+                        .filter_map(|m| m["missionType"].as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            Some(ConquestInfo {
+                kind,
+                activation,
+                expiry,
+                mission_types,
+            })
+        })
+        .collect()
+}
+
+fn parse_nightwave_info(raw: &Value) -> Option<NightwaveInfo> {
+    if !raw.is_object() {
+        return None;
+    }
+    let activation = world_date_iso(&raw["Activation"])?;
+    let expiry = world_date_iso(&raw["Expiry"])?;
+    let season = raw["Season"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+    let active_challenges = raw["ActiveChallenges"]
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| {
+                    let id = c
+                        .get("_id")
+                        .and_then(|v| v.get("$oid").and_then(Value::as_str).or_else(|| v.as_str()))?
+                        .to_owned();
+                    let challenge = c["Challenge"].as_str()?.to_owned();
+                    let activation = world_date_iso(&c["Activation"])?;
+                    let expiry = world_date_iso(&c["Expiry"])?;
+                    let daily = c["Daily"].as_bool().unwrap_or(false);
+                    Some(NightwaveChallengeInfo {
+                        id,
+                        challenge,
+                        activation,
+                        expiry,
+                        daily,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(NightwaveInfo {
+        season,
+        activation,
+        expiry,
+        active_challenges,
+    })
 }
 
 fn fetch(client: &Client, url: &str, limit: u64) -> Result<String, String> {

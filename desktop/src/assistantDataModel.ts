@@ -1347,11 +1347,17 @@ export function planMiningSummary(
   const en = (options.lang ?? ctx.defaultLang ?? 'zh') === 'en';
   const limit = clampInt(options.limit, 12, 1, 30);
 
+  const rawMode =
+    options.mode === 'unmastered'
+      ? 'unmastered_weapons'
+      : options.mode === 'all'
+        ? 'unmastered_all'
+        : options.mode;
   const scope: MiningTargetScope =
-    options.mode === 'favorites' ||
-    options.mode === 'unmastered_weapons' ||
-    options.mode === 'unmastered_all'
-      ? options.mode
+    rawMode === 'favorites' ||
+    rawMode === 'unmastered_weapons' ||
+    rawMode === 'unmastered_all'
+      ? rawMode
       : (ctx.inventory?.favorites?.length ?? 0) > 0
         ? 'favorites'
         : 'unmastered_weapons';
@@ -1545,8 +1551,9 @@ export function planModsAndEndo(
     lang?: WikiLanguage;
   } = {},
 ): ModsEndoPlanResult {
+  const normalizedMode = options.mode === 'budget' ? 'upgrade' : options.mode;
   const mode: 'both' | 'upgrade' | 'dissolve' =
-    options.mode === 'upgrade' || options.mode === 'dissolve' ? options.mode : 'both';
+    normalizedMode === 'upgrade' || normalizedMode === 'dissolve' ? normalizedMode : 'both';
   const limit = clampInt(options.limit, 12, 1, 30);
   const keepDuplicates = clampInt(options.keepDuplicates, 1, 1, 100);
   const protectFavorites = options.protectFavorites !== false;

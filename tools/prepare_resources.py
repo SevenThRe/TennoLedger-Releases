@@ -1,5 +1,5 @@
 """Download and verify build resources; keep dependency binaries out of Git."""
-import argparse, hashlib, json, os, shutil, stat, tempfile, urllib.request, zipfile
+import argparse, hashlib, json, os, shutil, stat, tempfile, time, urllib.request, zipfile, zlib
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -10,6 +10,33 @@ EXTRA = {'desktop/src-tauri/notification-host/Microsoft.Toolkit.Uwp.Notification
 def digest(path):
     with path.open('rb') as stream: return hashlib.file_digest(stream, 'sha256').hexdigest()
 
+def find_cached_archive(root, info):
+    """Locate an already-present local archive matching expected SHA-256 without re-downloading."""
+    expected = info['sha256']
+    expected_bytes = info.get('bytes')
+    version = info.get('version')
+    deps = root / 'builds' / 'dependencies'
+    candidates = [deps / f'resources-{expected}.zip']
+    if version:
+        name = f'TennoLedger_{version}_build-resources.zip'
+        candidates.append(deps / name)
+        candidates.append(root / 'builds' / 'updates' / version / name)
+    if deps.is_dir():
+        for path in sorted(deps.glob('*.zip')):
+            if path not in candidates:
+                candidates.append(path)
+    seen = set()
+    for candidate in candidates:
+        key = str(candidate).casefold()
+        if key in seen or not candidate.is_file() or candidate.is_symlink():
+            continue
+        seen.add(key)
+        if expected_bytes is not None and candidate.stat().st_size != int(expected_bytes):
+            continue
+        if digest(candidate) == expected:
+            return candidate
+    return None
+
 def prepare(archive, expected):
     if digest(archive) != expected: raise ValueError('Build resources SHA256 mismatch')
     with zipfile.ZipFile(archive) as source:
@@ -19,19 +46,37 @@ def prepare(archive, expected):
         for row in rows:
             name=row.filename
             path=PurePosixPath(name)
-            if '\\' in name or path.is_absolute() or '..' in path.parts or ':' in name or name.casefold() in seen: raise ValueError('Unsafe resource entry')
+            if '\\' in name or path.is_absolute() or '..' in path.parts or ':' in name:
+                raise ValueError('Unsafe resource entry')
+            norm_key=name.rstrip('/').casefold()
+            if not norm_key or norm_key in seen:
+                raise ValueError('Unsafe resource entry')
             if not name.startswith(PREFIXES) and name not in EXTRA: raise ValueError('Unexpected resource destination: '+name)
             if stat.S_ISLNK(row.external_attr >> 16): raise ValueError('Resource symlinks are not allowed')
-            seen.add(name.casefold())
-        if source.testzip() is not None: raise ValueError('Resource ZIP CRC mismatch')
+            seen.add(norm_key)
+        # Single-pass extraction: zipfile.ZipExtFile verifies each member's CRC32 during read,
+        # avoiding a redundant full-archive testzip() pre-decompression pass.
+        root_resolved=ROOT.resolve()
+        extracted=0
         for row in rows:
             target=ROOT.joinpath(*PurePosixPath(row.filename).parts)
-            if not target.resolve().is_relative_to(ROOT): raise ValueError('Resource escaped project')
+            if not target.resolve().is_relative_to(root_resolved): raise ValueError('Resource escaped project')
+            if row.is_dir():
+                continue
             target.parent.mkdir(parents=True,exist_ok=True)
-            with source.open(row) as incoming, tempfile.NamedTemporaryFile(dir=target.parent,delete=False) as output:
-                temporary=Path(output.name);shutil.copyfileobj(incoming,output)
-            os.replace(temporary,target)
-    return len(rows)
+            temporary=None
+            try:
+                with source.open(row) as incoming, tempfile.NamedTemporaryFile(dir=target.parent,delete=False) as output:
+                    temporary=Path(output.name);shutil.copyfileobj(incoming,output,length=1024*1024)
+                os.replace(temporary,target)
+                temporary=None
+            except (zipfile.BadZipFile, zlib.error) as exc:
+                raise ValueError('Resource ZIP CRC mismatch') from exc
+            finally:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+            extracted+=1
+    return extracted
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--archive',type=Path);args=parser.parse_args()
@@ -40,24 +85,33 @@ def main():
     archive=args.archive
     if archive is None:
         cache.parent.mkdir(parents=True,exist_ok=True)
-        if not cache.exists() or digest(cache)!=info['sha256']:
+        cached=find_cached_archive(ROOT, info)
+        if cached is not None:
+            archive=cached
+        else:
             urls=[info['url'],*[u for u in info.get('mirrors',[]) if isinstance(u,str) and u]]
             last_error=None
             for url in urls:
-                temporary=cache.with_suffix('.download')
-                try:
-                    request=urllib.request.Request(url,headers={'User-Agent':'TennoLedger-build'})
-                    with urllib.request.urlopen(request,timeout=120) as response, temporary.open('wb') as output: shutil.copyfileobj(response,output)
-                    if digest(temporary)!=info['sha256']: raise ValueError('Downloaded resource checksum mismatch')
-                    os.replace(temporary,cache)
-                    last_error=None
+                for attempt in range(1, 4):
+                    temporary=cache.with_suffix('.download')
+                    try:
+                        request=urllib.request.Request(url,headers={'User-Agent':'TennoLedger-build'})
+                        with urllib.request.urlopen(request,timeout=120) as response, temporary.open('wb') as output:
+                            shutil.copyfileobj(response,output,length=1024*1024)
+                        if digest(temporary)!=info['sha256']: raise ValueError('Downloaded resource checksum mismatch')
+                        os.replace(temporary,cache)
+                        last_error=None
+                        break
+                    except Exception as exc:
+                        last_error=exc
+                        if attempt < 3:
+                            time.sleep(2 * attempt)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+                if last_error is None:
                     break
-                except Exception as exc:
-                    last_error=exc
-                finally:
-                    temporary.unlink(missing_ok=True)
             if last_error is not None: raise last_error
-        archive=cache
+            archive=cache
     count=prepare(archive,info['sha256']);print(f'Verified and prepared {count} build resources')
 
 if __name__=='__main__': main()

@@ -22,6 +22,9 @@ mod overlays {
         }
     }
 }
+mod ordis_float {
+    pub fn is_notification_takeover_active(_app: &tauri::AppHandle) -> bool { false }
+}
 fn main()->Result<(),String>{
     let output=std::env::args().nth(1).ok_or("Pass a public-world-status JSON output path")?;
     let path=std::env::temp_dir().join(format!("myframe-world-probe-{}-{}.sqlite3",std::process::id(),chrono::Utc::now().timestamp_millis()));

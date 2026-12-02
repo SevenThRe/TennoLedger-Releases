@@ -25,12 +25,12 @@ pub fn decode(input:&str)->Result<Backup,String>{
     let mut b:Backup=serde_json::from_str(input).map_err(|_|"备份格式无效")?;
     if b.kind!="myframe-backup"||!matches!(b.schema_version,1|2){return Err("备份版本不兼容".into());}
     b.data=domain::parse(&serde_json::to_string(&b.data).map_err(|e|e.to_string())?)?;
-    if let Some(s)=&b.collection {collection::validate(s,&collection::catalog()?)?;}
+    if let Some(s)=&b.collection {let catalog=collection::catalog_arc()?;collection::validate(s,&catalog)?;}
     if b.schema_version==2 {
         let active=b.active_account_scope.as_deref().ok_or("备份缺少活动账户")?;
         let accounts=b.accounts.as_mut().ok_or("备份缺少账户档案")?;
         if accounts.is_empty()||accounts.len()>128{return Err("备份账户数量无效".into());}
-        let mut seen=std::collections::BTreeSet::new();let catalog=collection::catalog()?;
+        let mut seen=std::collections::BTreeSet::new();let catalog=collection::catalog_arc()?;
         for account in accounts.iter_mut(){
             if account.arbitration_runs.len()>100000||account.arbitration_node_notes.len()>10000{return Err("仲裁备份超限".into());}
             for run in &account.arbitration_runs{crate::arbitration_history::validate(run)?;}

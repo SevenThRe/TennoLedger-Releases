@@ -4,7 +4,6 @@ import { useCallback, useEffect, useState } from 'react';
 import { useAccounts } from './AccountProvider';
 import { native } from './api';
 import OrdisCompanion from './OrdisCompanion';
-import { startMarketPrices } from './useMarketPrices';
 import { useCollectionSnapshot } from './useCollectionSnapshot';
 import type { TodoSummaryCounts } from './useTodos';
 
@@ -38,8 +37,6 @@ export default function OrdisFloatWindow() {
       delete document.documentElement.dataset.ordisFloat;
     };
   }, []);
-
-  useEffect(startMarketPrices, []);
 
   useEffect(() => {
     if (!native) return;

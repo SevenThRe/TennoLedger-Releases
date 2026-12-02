@@ -21,9 +21,10 @@ export function inventoryScore(row:InventorySortRow,order:InventoryOrder):number
  const n=order==='amount'?row.amount:order==='platPrice'?row.price:order==='ducats'?row.ducats:row.completion;
  return valid(n)?n:null;
 }
+const INVENTORY_NAME_COLLATOR=new Intl.Collator(undefined,{numeric:true});
 export function compareInventory(a:InventorySortRow,b:InventorySortRow,preferences:InventoryViewPreferences):number{
- const names=()=>a.name.localeCompare(b.name,undefined,{numeric:true})||a.id.localeCompare(b.id);
- if(preferences.order==='name')return (preferences.descending?1:-1)*(a.name.localeCompare(b.name,undefined,{numeric:true}))||a.id.localeCompare(b.id);
+ const names=()=>INVENTORY_NAME_COLLATOR.compare(a.name,b.name)||a.id.localeCompare(b.id);
+ if(preferences.order==='name')return (preferences.descending?1:-1)*INVENTORY_NAME_COLLATOR.compare(a.name,b.name)||a.id.localeCompare(b.id);
  const av=inventoryScore(a,preferences.order),bv=inventoryScore(b,preferences.order);
  // Unknown data stays last regardless of direction; reversing never invents zero values.
  if(av===null||bv===null)return av===bv?names():av===null?1:-1;

@@ -7,6 +7,7 @@ import {useTranslation} from 'react-i18next';
 import {useAccounts} from './AccountProvider';
 import {useMarketSession} from './MarketAccount';
 import {native} from './api';
+import {fetchJsonCached} from './staticDataCache';
 import Artwork from './Artwork';
 import {craftingNames} from './itemNames';
 import {searchText} from './searchText';
@@ -52,7 +53,7 @@ export default function InventoryChanges(){
   return()=>{reader.dispose();void off?.then(f=>f());};
  },[scope,reload,qa]);
  const shouldLoad=(open||pendingCount>0)&&!metadataReady;
- useEffect(()=>{if(!shouldLoad)return;let alive=true;setMetadataError('');void Promise.all([fetch('/catalog.json'),fetch('/inventory-tradables.json'),fetch('/sale-crafting-index.json')].map(async response=>{const r=await response;if(!r.ok)throw Error('Item metadata unavailable');return r.json();})).then(([c,m,d])=>{if(!Array.isArray(c.items)||!m||typeof m!=='object')throw Error('Item metadata invalid');if(alive){setCatalog(new Map(c.items.map((i:DetailItem)=>[i.id,i])));setSlugs(m);setDucats(d.ducats??{});setMetadataReady(true);}}).catch(e=>{if(alive)setMetadataError(String(e));});return()=>{alive=false;};},[shouldLoad,metadataAttempt]);
+ useEffect(()=>{if(!shouldLoad)return;let alive=true;setMetadataError('');void Promise.all([fetchJsonCached<{items?:DetailItem[]}>('/catalog.json','Item metadata unavailable'),fetchJsonCached<Record<string,string>>('/inventory-tradables.json','Item metadata unavailable'),fetchJsonCached<{ducats?:Record<string,number>}>('/sale-crafting-index.json','Item metadata unavailable')]).then(([c,m,d])=>{if(!Array.isArray(c.items)||!m||typeof m!=='object')throw Error('Item metadata invalid');if(alive){setCatalog(new Map(c.items.map((i:DetailItem)=>[i.id,i])));setSlugs(m);setDucats(d.ducats??{});setMetadataReady(true);}}).catch(e=>{if(alive)setMetadataError(String(e));});return()=>{alive=false;};},[shouldLoad,metadataAttempt]);
  useEscapeHandler(open,()=>{setOpen(false);});
  useFocusTrap(open,modalRef,{autoFocus:false,restoreFocus:false});
  useEffect(()=>{generation.current++;setQuotes({});if(!open)return;const previous=document.activeElement as HTMLElement|null;close.current?.focus();return()=>{previous?.focus();};},[open,scope,platform]);

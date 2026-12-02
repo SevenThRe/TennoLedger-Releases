@@ -13,6 +13,7 @@ import {
 import riveWASMResource from '@rive-app/canvas/rive.wasm?url';
 import {
   Component,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -21,6 +22,7 @@ import {
   type ReactNode,
 } from 'react';
 import ordisSentinelRiv from './assets/ordis-sentinel.riv';
+import { reportClientFault } from './clientDiagnostics';
 import type { OrdisBehavior, OrdisDragInertia, OrdisFacing, OrdisMood } from './ordisModel';
 import type { OrdisReactionKind } from './ordisReactionModel';
 import {
@@ -39,6 +41,7 @@ const RIVE_LAYOUT = new Layout({
 
 const SMOOTH_TAU_MS = 72; // ~220-240ms to 95% settle
 const CONVERGE_EPSILON = 0.002;
+export const ORDIS_RIVE_LOAD_TIMEOUT_MS = 3000;
 
 export type OrdisRiveAvatarProps = {
   size: number;
@@ -72,8 +75,8 @@ class RiveErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState
     return { hasError: true };
   }
 
-  componentDidCatch(_error: Error, _info: ErrorInfo): void {
-    // Degrade silently to the articulated SVG fallback if WebGL/WASM/Canvas throws.
+  componentDidCatch(error: Error, _info: ErrorInfo): void {
+    reportClientFault('handled_error', error);
   }
 
   render(): ReactNode {
@@ -101,6 +104,14 @@ function OrdisRiveAvatarInner({
 }: OrdisRiveAvatarProps) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  const loadSettledRef = useRef(false);
+
+  const handleLoadError = useCallback((reason: string) => {
+    if (loadSettledRef.current) return;
+    loadSettledRef.current = true;
+    reportClientFault('handled_error', new Error(reason));
+    setFailed(true);
+  }, []);
 
   const { rive, RiveComponent } = useRive({
     src: ordisSentinelRiv,
@@ -111,13 +122,24 @@ function OrdisRiveAvatarInner({
     shouldDisableRiveListeners: true,
     layout: RIVE_LAYOUT,
     onLoad: () => {
+      loadSettledRef.current = true;
       setLoaded(true);
       setFailed(false);
     },
     onLoadError: () => {
-      setFailed(true);
+      handleLoadError('Ordis Rive avatar failed to load');
     },
   });
+
+  useEffect(() => {
+    if (loaded || failed) return;
+    const timer = window.setTimeout(() => {
+      handleLoadError('Ordis Rive avatar load timed out after 3000ms');
+    }, ORDIS_RIVE_LOAD_TIMEOUT_MS);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [loaded, failed, handleLoadError]);
 
   const fallbackVm = useViewModel(rive?.viewModelInstance ? null : rive, {
     name: ORDIS_RIVE_VIEW_MODEL,

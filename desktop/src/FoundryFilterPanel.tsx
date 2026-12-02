@@ -1,8 +1,8 @@
-import {useEffect,useId,useRef,useState} from 'react';
+import {type RefObject} from 'react';
 import {AnimatePresence,m} from 'motion/react';
 import {useEscapeHandler} from './escapeStack';
 import {MOTION_DURATIONS,MOTION_EASE} from './motionModel';
-import {popoverMotionProps,useMotion} from './MotionProvider';
+import {useMotion} from './MotionProvider';
 import {
  activeFilterEntries,
  clearFilters,
@@ -15,11 +15,63 @@ import {
 } from './filterModel';
 import './foundryFilterPanel.css';
 
-type FoundryFilterPanelProps={
+export type FoundryFilterTriggerProps={
  filters:Filters;
- onChange:(next:Filters)=>void;
+ open:boolean;
+ onToggle:()=>void;
+ panelId:string;
  en:boolean;
  showLabel?:boolean;
+ hidden?:boolean;
+ triggerRef?:RefObject<HTMLButtonElement|null>;
+};
+
+export function FoundryFilterTrigger({
+ filters,
+ open,
+ onToggle,
+ panelId,
+ en,
+ showLabel=true,
+ hidden=false,
+ triggerRef,
+}:FoundryFilterTriggerProps){
+ const L=(zh:string,english:string)=>en?english:zh;
+ const activeCount=countActiveFilters(filters);
+ if(hidden)return null;
+
+ return (
+  <button
+   ref={triggerRef}
+   type="button"
+   className={'foundryFilterTrigger'+(activeCount>0?' active':'')+(open?' open':'')}
+   title={L('筛选','Filters')}
+   aria-label={L('筛选','Filters')}
+   aria-expanded={open}
+   aria-controls={open?panelId:undefined}
+   onClick={onToggle}
+  >
+   <span className="foundryFilterTriggerIcon" aria-hidden="true"/>
+   {showLabel&&<span>{L('筛选','Filters')}</span>}
+   {activeCount>0&&(
+    <b
+     className="foundryFilterCount"
+     aria-label={L(`已启用 ${activeCount} 项筛选`,`${activeCount} active filters`)}
+    >
+     {activeCount}
+    </b>
+   )}
+  </button>
+ );
+}
+
+export type FoundryFilterPanelProps={
+ filters:Filters;
+ onChange:(next:Filters)=>void;
+ open:boolean;
+ onClose:()=>void;
+ panelId:string;
+ en:boolean;
  hidden?:boolean;
  allowedKeys?:readonly (keyof Filters)[];
 };
@@ -27,130 +79,106 @@ type FoundryFilterPanelProps={
 export default function FoundryFilterPanel({
  filters,
  onChange,
+ open,
+ onClose,
+ panelId,
  en,
- showLabel=true,
  hidden=false,
  allowedKeys,
 }:FoundryFilterPanelProps){
  const L=(zh:string,english:string)=>en?english:zh;
  const {reduced}=useMotion();
- const [open,setOpen]=useState(false);
- const rootRef=useRef<HTMLDivElement>(null);
- const triggerRef=useRef<HTMLButtonElement>(null);
- const panelId=useId();
-
  const activeCount=countActiveFilters(filters);
  const definitions=allowedKeys
   ?FOUNDRY_FILTER_DEFINITIONS.filter(def=>allowedKeys.includes(def.key))
   :FOUNDRY_FILTER_DEFINITIONS;
 
- useEffect(()=>{
-  if(hidden)setOpen(false);
- },[hidden]);
+ useEscapeHandler(open&&!hidden,onClose);
 
- useEscapeHandler(open,()=>{
-  setOpen(false);
-  triggerRef.current?.focus();
- });
-
- useEffect(()=>{
-  if(!open)return;
-  const onPointerDown=(event:PointerEvent)=>{
-   if(!rootRef.current?.contains(event.target as Node))setOpen(false);
-  };
-  document.addEventListener('pointerdown',onPointerDown);
-  return()=>{
-   document.removeEventListener('pointerdown',onPointerDown);
-  };
- },[open]);
+ const panelTransition=reduced
+  ?{duration:MOTION_DURATIONS.t1Fade,ease:'easeOut' as const}
+  :{duration:0.16,ease:MOTION_EASE.outExpo};
 
  return (
-  <div className="foundryFilterPopover" ref={rootRef} hidden={hidden}>
-   <button
-    ref={triggerRef}
-    type="button"
-    className={'foundryFilterTrigger'+(activeCount>0?' active':'')+(open?' open':'')}
-    title={L('筛选','Filters')}
-    aria-label={L('筛选','Filters')}
-    aria-expanded={open}
-    aria-controls={open?panelId:undefined}
-    onClick={()=>setOpen(v=>!v)}
-   >
-    <img src="/reference/ui/filter.png" alt=""/>
-    {showLabel&&<span>{L('筛选','Filters')}</span>}
-    {activeCount>0&&<b className="foundryFilterCount" aria-label={L(`已启用 ${activeCount} 项筛选`,`${activeCount} active filters`)}>{activeCount}</b>}
-   </button>
-   <AnimatePresence>
-    {open&&!hidden&&(
-     <m.div
-      key="foundry-filter-body"
-      id={panelId}
-      className="foundryFilterBody"
-      role="group"
-      aria-label={L('铸造厂筛选','Foundry filters')}
-      {...popoverMotionProps(reduced,'bottom')}
-     >
-      <div className="foundryFilterHeader">
-       <strong>
-        {L('筛选条件','Filters')}
-        {activeCount>0&&<span>{activeCount}</span>}
-       </strong>
-       <div className="foundryFilterHeaderActions">
-        {activeCount>0&&(
-         <button type="button" className="foundryFilterHeaderClear" onClick={()=>onChange(clearFilters())}>
-          {L('重置全部','Reset all')}
-         </button>
-        )}
+  <AnimatePresence initial={false}>
+   {open&&!hidden&&(
+    <m.section
+     key="foundry-filter-panel"
+     id={panelId}
+     className="foundryFilterPanel"
+     aria-label={L('筛选铸造厂','Filter foundry')}
+     initial={reduced?{opacity:0}:{opacity:0,y:-6}}
+     animate={{opacity:1,y:0}}
+     exit={reduced?{opacity:0}:{opacity:0,y:-4}}
+     transition={panelTransition}
+    >
+     <div className="foundryFilterHeader">
+      <strong>
+       {L('筛选铸造厂','Filter foundry')}
+       {activeCount>0&&<span className="foundryFilterHeaderCount">{activeCount}</span>}
+      </strong>
+      <div className="foundryFilterHeaderActions">
+       {activeCount>0&&(
         <button
          type="button"
-         className="foundryFilterClose"
-         aria-label={L('关闭筛选','Close filters')}
-         title={L('关闭筛选','Close filters')}
-         onClick={()=>{
-          setOpen(false);
-          triggerRef.current?.focus();
-         }}
+         className="foundryFilterHeaderClear"
+         onClick={()=>onChange(clearFilters())}
         >
-         ×
+         {L('重置全部','Reset all')}
         </button>
-       </div>
+       )}
+       <button
+        type="button"
+        className="foundryFilterClose"
+        onClick={onClose}
+       >
+        <span className="foundryFilterCloseGlyph" aria-hidden="true">×</span>
+        <span>{L('关闭筛选','Close filters')}</span>
+       </button>
       </div>
-      <div className="foundryFilterGroups">
-       {definitions.map(def=>{
-        const groupLabel=L(def.zh,def.en);
-        const yesLabel=en?(def.yesEn??'Yes'):(def.yesZh??'是');
-        const noLabel=en?(def.noEn??'No'):(def.noZh??'否');
-        return (
-         <fieldset key={def.key}>
-          <legend>{groupLabel}</legend>
-          <div>
-           {(['yes','no'] as Tri[]).map((val,idx)=>{
-            const optionLabel=idx===0?yesLabel:noLabel;
-            const chosen=filters[def.key]===val;
-            return (
-             <button
-              key={val}
-              type="button"
-              className={chosen?'chosen':''}
-              aria-label={`${groupLabel} · ${optionLabel}`}
-              aria-pressed={chosen}
-              onClick={()=>onChange({...filters,[def.key]:toggle(filters[def.key],val)})}
-             >
-              {optionLabel}
-             </button>
-            );
-           })}
-          </div>
-         </fieldset>
-        );
-       })}
-      </div>
-     </m.div>
-    )}
-   </AnimatePresence>
-  </div>
+     </div>
+     <div className="foundryFilterGroups">
+      {definitions.map(def=>{
+       const groupLabel=L(def.zh,def.en);
+       const yesLabel=en?(def.yesEn??'Yes'):(def.yesZh??'是');
+       const noLabel=en?(def.noEn??'No'):(def.noZh??'否');
+       return (
+        <fieldset key={def.key} className="foundryFilterGroup">
+         <legend>
+          <span className="foundryFilterGroupHeading">
+           <span className={`foundryFilterSymbol foundryFilterSymbol-${def.key}`} aria-hidden="true"/>
+           <span>{groupLabel}</span>
+          </span>
+         </legend>
+         <div className="foundryFilterGroupOptions">
+          {(['yes','no'] as Tri[]).map((val,idx)=>{
+           const optionLabel=idx===0?yesLabel:noLabel;
+           const chosen=filters[def.key]===val;
+           return (
+            <button
+             key={val}
+             type="button"
+             className={chosen?'chosen':undefined}
+             aria-label={`${groupLabel} · ${optionLabel}`}
+             aria-pressed={chosen}
+             onClick={()=>onChange({...filters,[def.key]:toggle(filters[def.key],val)})}
+            >
+             {optionLabel}
+            </button>
+           );
+          })}
+         </div>
+        </fieldset>
+       );
+      })}
+     </div>
+    </m.section>
+   )}
+  </AnimatePresence>
  );
 }
+
+export {FoundryFilterPanel as FoundryFilterDrawer};
 
 type FoundryFilterSummaryProps={
  filters:Filters;

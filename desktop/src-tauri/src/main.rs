@@ -62,7 +62,20 @@ use std::sync::{Arc,Mutex};
 use tauri::{Emitter,Manager};
 struct AppState(Mutex<store::Store>);
 #[tauri::command]
-fn world_status(state:tauri::State<Arc<world::WorldService>>,store:tauri::State<AppState>)->Result<world::Status,String>{let scope=store.0.lock().map_err(|_|"数据库锁错误")?.active_scope()?;Ok(state.status_for_scope(&scope))}
+async fn world_status(app: tauri::AppHandle) -> Result<world::Status, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let scope = app
+            .state::<AppState>()
+            .0
+            .lock()
+            .map_err(|_| "数据库锁错误")?
+            .active_scope()?;
+        let service = Arc::clone(app.state::<Arc<world::WorldService>>().inner());
+        Ok(service.status_for_scope(&scope))
+    })
+    .await
+    .map_err(|_| "世界状态读取任务失败".to_string())?
+}
 #[tauri::command]
 fn world_set_subscriptions(settings:world::Settings,state:tauri::State<Arc<world::WorldService>>,store:tauri::State<AppState>)->Result<world::Status,String>{let scope=store.0.lock().map_err(|_|"数据库锁错误")?.active_scope()?;state.set_subscriptions(settings)?;Ok(state.status_for_scope(&scope))}
 #[tauri::command]
@@ -115,11 +128,36 @@ async fn load_collection(app: tauri::AppHandle) -> Result<Option<collection::Sna
     .map_err(|_| "库存读取任务失败".to_string())?
 }
 #[tauri::command]
-fn inventory_changes(expected_scope:String,state:tauri::State<AppState>)->Result<serde_json::Value,String>{let db=state.0.lock().map_err(|_|"数据库锁错误")?;db.require_expected_scope(Some(&expected_scope))?;let c=db.inventory_changes_for(&expected_scope)?;Ok(serde_json::json!({"revision":c.revision,"pending":c.pending}))}
+async fn inventory_changes(
+    expected_scope: String,
+    app: tauri::AppHandle,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        let c = db.inventory_changes_for(&expected_scope)?;
+        Ok(serde_json::json!({"revision": c.revision, "pending": c.pending}))
+    })
+    .await
+    .map_err(|_| "库存变动读取任务失败".to_string())?
+}
 #[tauri::command]
 fn acknowledge_inventory_changes(revision:u64,expected_scope:String,state:tauri::State<AppState>,app:tauri::AppHandle)->Result<(),String>{use tauri::Emitter;state.0.lock().map_err(|_|"数据库锁错误")?.acknowledge_inventory_changes(revision,&expected_scope)?;let _=app.emit("collection-updated",());Ok(())}
 #[tauri::command]
-fn account_profiles(state:tauri::State<AppState>)->Result<Vec<account_scope::Profile>,String>{state.0.lock().map_err(|_|"数据库锁错误")?.account_profiles()}
+async fn account_profiles(
+    app: tauri::AppHandle,
+) -> Result<Vec<account_scope::Profile>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AppState>()
+            .0
+            .lock()
+            .map_err(|_| "数据库锁错误")?
+            .account_profiles()
+    })
+    .await
+    .map_err(|_| "账户档案读取任务失败".to_string())?
+}
 #[tauri::command]
 fn select_account(scope:String,expected_scope:Option<String>,collector:tauri::State<collector::Collector>,app:tauri::AppHandle)->Result<Option<collection::Snapshot>,String>{
  collector.select_account(&app,&scope,expected_scope.as_deref())
@@ -434,6 +472,8 @@ fn main() {
             menu_scale::ensure_initialized(app.handle());
             diagnostics::initialize(&dir);
             let prices=price_engine::PriceEngine::open(&dir.join("market-prices.sqlite3")).map_err(std::io::Error::other)?;
+            let price_notify_app=app.handle().clone();
+            prices.set_notifier(move || { let _ = price_notify_app.emit("market-prices-updated", ()); });
             prices.start();app.manage(prices);
             let assistant_sessions = assistant_sessions::AssistantSessionStore::open_in_dir(&dir).map_err(std::io::Error::other)?;
             app.manage(assistant_sessions);
@@ -447,7 +487,12 @@ fn main() {
             let collector=collector::Collector::default();
             if let Ok(Some(snapshot))=db.load_collection(){collector.restore(&snapshot);}
             app.manage(world_notify::ClientDiagnostics::new(&dir));
-            world_notify::initialize(app.handle());
+            {
+                let notify_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    world_notify::initialize(&notify_handle);
+                });
+            }
             todo_hud::initialize(app.handle());
             ordis_float::initialize(app.handle());
             let overlays=Arc::new(overlays::Service::new(&db.db).map_err(std::io::Error::other)?);
@@ -486,7 +531,25 @@ fn main() {
                 });
             }
 
-            if enabled&&std::env::var_os("TENNOLEDGER_UPDATE_ACK").is_none(){let _=collector.start(app.handle());}
+            if enabled && std::env::var_os("TENNOLEDGER_UPDATE_ACK").is_none() {
+                let collector_handle = app.handle().clone();
+                let collector_bg = collector.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(1500));
+                    let still_enabled = collector_handle
+                        .state::<AppState>()
+                        .0
+                        .lock()
+                        .ok()
+                        .and_then(|db| db.auto_collect().ok())
+                        .unwrap_or(false);
+                    if still_enabled && !collector_bg.status().running {
+                        let _ = collector_bg.start(&collector_handle);
+                        let status = collector_bg.status();
+                        let _ = collector_handle.emit("collector-updated", &status);
+                    }
+                });
+            }
             diagnostics::ready();
             Ok(())
         })

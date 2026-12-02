@@ -8,9 +8,10 @@ import {playerPopoverPosition,type PlayerPopoverPosition} from './playerPopover'
 import './playerCard.css';
 import {useEffect,useState,useRef} from 'react';
 import {invoke} from '@tauri-apps/api/core';
-import {listen} from '@tauri-apps/api/event';
 import {useTranslation} from 'react-i18next';
 import {native} from './api';
+import {fetchJsonCached} from './staticDataCache';
+import {useCollectionSnapshot} from './useCollectionSnapshot';
 import {summary,type MasterySnapshot,type MasteryItem} from './masteryModel';
 import './mastery.css';
 import {useMasteryPreferences} from './masteryPreferences';
@@ -20,21 +21,10 @@ import {AnimatePresence,m} from 'motion/react';
 import {MOTION_EASE} from './motionModel';
 import {MotionNumber,popoverMotionProps,useMotion} from './MotionProvider';
 export const masteryQA=import.meta.env.DEV&&new URLSearchParams(location.search).get('qa')==='mastery';
-export default function PlayerCard({onHelp}:{onHelp?:()=>void}){const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),{reduced}=useMotion();const [s,setS]=useState<MasterySnapshot|null>(null),[items,setItems]=useState<MasteryItem[]>([]);useEffect(()=>{
- let live=true,request=0;
- const refresh=()=>{if(native){const sequence=++request;void invoke<MasterySnapshot|null>('load_collection').then(x=>{if(live&&sequence===request)setS(x);}).catch(()=>{});}};
- refresh();
- if(masteryQA&&!native)void fetch('/qa/mastery-snapshot.json').then(r=>{if(!r.ok)throw Error('Fixture unavailable');return r.json();}).then(x=>{if(live)setS(x);}).catch(()=>{});
- void fetch('/catalog.json').then(r=>{if(!r.ok)throw Error('Catalog unavailable');return r.json();}).then(x=>{if(live)setItems(x.items);}).catch(()=>{});
- const off=native?listen('collection-updated',refresh):null;
- const local=(e:Event)=>{
-  if(masteryQA&&!native){
-   // Page navigation emits an ordinary Event, not a replacement snapshot.
-   if(e instanceof CustomEvent&&e.detail&&typeof e.detail==='object'&&Array.isArray(e.detail.favorites))setS(e.detail);
-  }else refresh();
- };
- window.addEventListener('myframe-collection-updated',local);
- return()=>{live=false;request++;window.removeEventListener('myframe-collection-updated',local);if(off)void off.then(f=>f());};
+export default function PlayerCard({onHelp}:{onHelp?:()=>void}){const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),{reduced}=useMotion();const liveSnapshot=useCollectionSnapshot();const s=liveSnapshot as MasterySnapshot|null;const [items,setItems]=useState<MasteryItem[]>([]);useEffect(()=>{
+ let live=true;
+ void fetchJsonCached<{items:MasteryItem[]}>('/catalog.json','Catalog unavailable').then(x=>{if(live)setItems(x.items);}).catch(()=>{});
+ return()=>{live=false;};
 },[]);const [preferences]=useMasteryPreferences();const prime=summary(items,s,preferences.hideFounders).prime,p=s?.playerProfile;const fmt=(n:number|null|undefined)=>n==null?'—':n>=1e6?`${Math.round(n/1e4)/100}M`:n>=1e3?`${Math.round(n/10)/100}K`:String(n);
 const anchor=useRef<HTMLDivElement>(null),popover=useRef<HTMLDivElement>(null),timer=useRef<ReturnType<typeof setTimeout>|null>(null);
 const [position,setPosition]=useState<PlayerPopoverPosition|null>(null),[pinned,setPinned]=useState(false),[now,setNow]=useState(Date.now());

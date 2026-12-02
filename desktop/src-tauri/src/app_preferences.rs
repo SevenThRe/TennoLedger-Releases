@@ -135,8 +135,14 @@ pub fn read(db: &rusqlite::Connection) -> Result<Preferences, String> {
 }
 
 #[tauri::command]
-pub fn app_preferences(state: tauri::State<crate::AppState>) -> Result<Preferences, String> {
-    read(&state.0.lock().map_err(|_| "数据库锁错误")?.db)
+pub async fn app_preferences(app: tauri::AppHandle) -> Result<Preferences, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<crate::AppState>();
+        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        read(&db.db)
+    })
+    .await
+    .map_err(|_| "应用偏好读取任务失败".to_string())?
 }
 
 #[tauri::command]

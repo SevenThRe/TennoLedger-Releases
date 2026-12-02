@@ -25,3 +25,9 @@ test('cyclic and invalid display recipes terminate without fabricated quantities
   assert.equal(craftingDisplayTree(owned,new Map([['assembly',{recipe:{output:1,parts:[{itemId:'ore',quantity}]}}]]),false),owned);
  }
 });
+test('market ResourceBlueprint children do not expand inside parent trees when hideCompleted is off',()=>{
+ const root:TreeNode={itemId:'frame',needed:1,owned:0,allocated:0,missing:1,status:'missing',children:[{itemId:'OrokinCell',needed:3,owned:10,allocated:3,missing:0,status:'owned',children:[]}]};
+ const items=new Map([['OrokinCell',{recipe:{output:1,parts:[{itemId:'/Lotus/Types/Recipes/Components/OrokinCellResourceBlueprint',quantity:1,reusable:true},{itemId:'AlloyPlate',quantity:50000}]}}]]);
+ const expanded=craftingDisplayTree(root,items,false);
+ assert.equal(expanded.children[0].children.length,0);
+});

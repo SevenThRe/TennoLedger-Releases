@@ -388,6 +388,7 @@ export default function OrdisCompanion({
   const quickAskRef = useRef<HTMLDivElement>(null);
   const quickAskInputRef = useRef<HTMLInputElement>(null);
   const quickAskOpenedAtRef = useRef(0);
+  const pendingQuickAskFocusRef = useRef(false);
   const quickAskOpenRef = useRef(quickAskOpen);
   quickAskOpenRef.current = quickAskOpen;
   const quickAskTextRef = useRef(quickAskText);
@@ -2535,13 +2536,15 @@ export default function OrdisCompanion({
     setBubble(null);
     setQuickAskDiscardConfirm(false);
     quickAskOpenedAtRef.current = Date.now();
-    setQuickAskOpen(true);
     if (isDesktopMode) {
-      void invoke('ordis_float_focus').catch(() => {});
+      pendingQuickAskFocusRef.current = true;
     }
-    setTimeout(() => {
-      quickAskInputRef.current?.focus();
-    }, 55);
+    setQuickAskOpen(true);
+    if (!isDesktopMode) {
+      setTimeout(() => {
+        quickAskInputRef.current?.focus();
+      }, 55);
+    }
   }, [isDesktopMode]);
 
   const requestCloseQuickAsk = useCallback(() => {
@@ -2880,17 +2883,51 @@ export default function OrdisCompanion({
   }
 
   useEffect(() => {
-    if (!isDesktopMode || !desktopFrame || hidden) return;
+    if (!quickAskOpen) {
+      pendingQuickAskFocusRef.current = false;
+    }
+    if (!isDesktopMode || !desktopFrame || desktopMonitors.length === 0 || hidden) return;
+    const focusQuickAskAfterBounds = () => {
+      if (!quickAskOpenRef.current) return;
+      quickAskOpenedAtRef.current = Date.now();
+      void invoke('ordis_float_focus')
+        .then(() => {
+          if (quickAskOpenRef.current) {
+            quickAskInputRef.current?.focus();
+          }
+        })
+        .catch(() => {});
+    };
+    const shouldFocusQuickAsk = quickAskOpen && pendingQuickAskFocusRef.current;
     const sig = `${desktopFrame.windowX},${desktopFrame.windowY},${desktopFrame.windowPhysW},${desktopFrame.windowPhysH}`;
-    if (lastSentBoundsRef.current === sig) return;
+    if (lastSentBoundsRef.current === sig) {
+      if (shouldFocusQuickAsk) {
+        pendingQuickAskFocusRef.current = false;
+        focusQuickAskAfterBounds();
+      }
+      return;
+    }
     lastSentBoundsRef.current = sig;
+    if (shouldFocusQuickAsk) {
+      pendingQuickAskFocusRef.current = false;
+    }
     void invoke('ordis_float_set_bounds', {
       x: desktopFrame.windowX,
       y: desktopFrame.windowY,
       width: desktopFrame.windowPhysW,
       height: desktopFrame.windowPhysH,
-    }).catch(() => {});
-  }, [isDesktopMode, desktopFrame, hidden]);
+    })
+      .then(() => {
+        if (shouldFocusQuickAsk) {
+          focusQuickAskAfterBounds();
+        }
+      })
+      .catch(() => {
+        if (shouldFocusQuickAsk) {
+          focusQuickAskAfterBounds();
+        }
+      });
+  }, [isDesktopMode, desktopFrame, desktopMonitors.length, hidden, quickAskOpen]);
 
   if (hidden || typeof document === 'undefined') {
     return null;

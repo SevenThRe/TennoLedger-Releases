@@ -26,6 +26,14 @@ const KINDS: &[&str] = &[
     "riven-reroll",
     "game-notification",
 ];
+const OVERLAY_LABELS: &[&str] = &[
+    "overlay-relic-rewards",
+    "overlay-relic-recommendations",
+    "overlay-trade-finished",
+    "overlay-riven-chat",
+    "overlay-riven-reroll",
+    "overlay-game-notification",
+];
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Preferences {
@@ -391,6 +399,18 @@ impl Service {
                             }
                         }
                     }
+                }
+                let has_content = !service
+                    .content
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .is_empty();
+                let has_visible_window = OVERLAY_LABELS.iter().any(|label| {
+                    app.get_webview_window(label)
+                        .is_some_and(|w| w.is_visible().unwrap_or(false))
+                });
+                if !has_content && !has_visible_window {
+                    continue;
                 }
                 let active = app
                     .state::<AppState>()

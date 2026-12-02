@@ -1,48 +1,509 @@
-.foundryFilterPopover{position:relative;order:4;z-index:50;flex:none}
-.foundryFilterPopover[hidden]{display:none}
-.foundryFilterTrigger{display:inline-flex;align-items:center;gap:6px;height:38px;padding:0 10px;border:1px solid var(--ui-line);border-radius:7px;background:var(--color-bg-1);color:var(--color-text);font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease}
-.foundryFilterTrigger:hover{background:var(--color-card-hover);border-color:var(--ui-line-strong)}
-.foundryFilterTrigger.active,.foundryFilterTrigger.open{background:color-mix(in srgb,var(--color-tab-active,#5923cb) 18%,var(--color-bg-2));border-color:var(--color-tab-lighter)}
-.foundryFilterTrigger:focus-visible{outline:2px solid var(--color-tab-lighter);outline-offset:1px}
-.foundryFilterTrigger img{width:18px;height:18px;object-fit:contain;flex:none}
-.foundryFilterCount{display:inline-flex;align-items:center;justify-content:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:color-mix(in srgb,var(--color-tab-lighter,#a68df2) 24%,transparent);color:var(--color-text);font-size:11px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
+.foundryToolbarActions {
+ display: flex;
+ align-items: center;
+ gap: 6px;
+ margin-left: auto;
+ flex-shrink: 0;
+}
 
-.foundryFilterBody{position:absolute;right:0;top:calc(100% + 6px);z-index:60;width:292px;max-width:calc(100vw - 24px);max-height:min(68vh,580px);display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--ui-line-strong);border-radius:11px;background:var(--color-bg-2,#171e30);color:var(--color-text,#fff);box-shadow:0 16px 42px #0008;transform-origin:top right}
-.foundryFilterHeader{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 12px;border-bottom:1px solid var(--ui-line);background:color-mix(in srgb,var(--color-bg-1) 65%,var(--color-bg-2));flex:none}
-.foundryFilterHeader strong{display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:600;letter-spacing:.1px;color:var(--color-text)}
-.foundryFilterHeader strong>span{min-width:18px;padding:0 5px;border-radius:999px;background:color-mix(in srgb,var(--color-tab-lighter,#a68df2) 22%,transparent);color:var(--color-tab-lighter);font-size:11px;line-height:17px;text-align:center;font-variant-numeric:tabular-nums}
-.foundryFilterHeaderActions{display:flex;align-items:center;gap:4px}
-.foundryFilterHeaderClear{height:24px;padding:0 8px;border:1px solid var(--ui-line);border-radius:5px;background:transparent;color:var(--color-navigation-hover);font:inherit;font-size:11px;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
-.foundryFilterHeaderClear:hover{background:var(--color-card-hover);color:var(--color-text);border-color:var(--ui-line-strong)}
-.foundryFilterClose{display:grid;place-items:center;width:24px;height:24px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--color-navigation-hover);font-size:16px;line-height:1;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
-.foundryFilterClose:hover{background:var(--color-card-hover);color:var(--color-text)}
-.foundryFilterClose:focus-visible,.foundryFilterHeaderClear:focus-visible{outline:2px solid var(--color-tab-lighter);outline-offset:1px}
+.foundryFilterTrigger {
+ display: inline-flex;
+ align-items: center;
+ justify-content: center;
+ gap: 6px;
+ height: 38px;
+ min-height: 38px;
+ box-sizing: border-box;
+ padding: 0 10px;
+ border: 1px solid var(--ui-line);
+ border-radius: 7px;
+ background: var(--color-bg-1);
+ color: var(--color-navigation-hover);
+ font: inherit;
+ font-size: 13px;
+ line-height: 20px;
+ white-space: nowrap;
+ cursor: pointer;
+ flex-shrink: 0;
+ transition:
+  background-color var(--motion-t1-fast, 110ms) ease,
+  border-color var(--motion-t1-fast, 110ms) ease,
+  color var(--motion-t1-fast, 110ms) ease;
+}
 
-.foundryFilterGroups{overflow-y:auto;overscroll-behavior:contain;padding:6px 12px 10px;display:grid;gap:8px;scrollbar-width:thin;scrollbar-color:#555b70 transparent}
-.foundryFilterGroups fieldset{margin:0;padding:2px 0 8px;border:0;border-bottom:1px solid var(--ui-line)}
-.foundryFilterGroups fieldset:last-child{padding-bottom:2px;border-bottom:0}
-.foundryFilterGroups legend{padding:0;margin-bottom:6px;font-size:11px;font-weight:600;letter-spacing:.2px;color:var(--color-navigation-hover)}
-.foundryFilterGroups fieldset>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
-.foundryFilterGroups fieldset button{padding:5px 10px;border:1px solid var(--ui-line);border-radius:6px;background:var(--color-bg-1);color:var(--color-navigation-hover);font:inherit;font-size:12px;line-height:16px;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
-.foundryFilterGroups fieldset button:hover{background:var(--color-card-hover);border-color:var(--ui-line-strong);color:var(--color-text)}
-.foundryFilterGroups fieldset button.chosen{background:color-mix(in srgb,var(--color-tab-active,#5923cb) 32%,var(--color-card-active));border-color:var(--color-tab-lighter);color:var(--color-text);font-weight:500}
-.foundryFilterGroups fieldset button:focus-visible{outline:2px solid var(--color-tab-lighter);outline-offset:1px}
+.foundryFilterTrigger:hover {
+ background: var(--color-card-hover);
+ border-color: var(--ui-line-strong);
+ color: var(--color-text);
+}
 
-.foundryFilterSummary{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:8px}
-.foundryFilterChip{display:inline-flex;align-items:center;gap:5px;min-height:26px;padding:3px 9px;border:1px solid color-mix(in srgb,var(--color-tab-lighter,#a68df2) 45%,var(--ui-line));border-radius:999px;background:color-mix(in srgb,var(--color-tab-active,#5923cb) 18%,var(--color-bg-2));color:var(--color-text);font:inherit;font-size:11px;line-height:16px;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease}
-.foundryFilterChip:hover{background:color-mix(in srgb,var(--color-tab-active,#5923cb) 28%,var(--color-bg-2));border-color:var(--color-tab-lighter)}
-.foundryFilterChip:focus-visible{outline:2px solid var(--color-tab-lighter);outline-offset:1px}
-.foundryFilterChip small{color:var(--color-navigation-hover);font-size:11px}
-.foundryFilterChipClose{font-size:13px;line-height:1;opacity:.7;margin-left:1px}
-.foundryFilterChip:hover .foundryFilterChipClose{opacity:1}
-.foundryFilterClear{padding:3px 6px;min-height:26px;border:1px solid transparent;border-radius:999px;background:transparent;color:var(--color-navigation-hover);font:inherit;font-size:11px;cursor:pointer;transition:color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease}
-.foundryFilterClear:hover{color:var(--color-text);background:var(--color-card-hover);border-color:var(--ui-line)}
-.foundryFilterClear:focus-visible{outline:2px solid var(--color-tab-lighter);outline-offset:1px}
+.foundryFilterTrigger.active,
+.foundryFilterTrigger.open {
+ background: var(--color-card-active);
+ border-color: var(--color-tab-lighter);
+ color: var(--color-text);
+}
 
-.foundryOrdering{order:3;display:inline-flex;align-items:center;height:38px;border:1px solid var(--ui-line);border-radius:6px;background:var(--color-bg-1);min-width:148px;flex:none}
-.foundryOrderingDir{display:grid;place-items:center;width:32px;height:100%;padding:0;border:0;border-right:1px solid var(--ui-line);border-radius:5px 0 0 5px;background:transparent;color:var(--color-text);cursor:pointer;transition:background-color 120ms ease}
-.foundryOrderingDir:hover{background:var(--color-card-hover)}
-.foundryOrderingDir:focus-visible{outline:2px solid var(--color-tab-lighter);outline-offset:-2px}
-.foundryOrderingDir svg{width:16px;height:16px;transition:transform var(--motion-t1-fast,110ms) var(--ease-out-expo)}
-.foundryOrdering>.themeSelectTrigger{flex:1;height:100%;border:0;border-radius:0 5px 5px 0;background:transparent;padding:0 8px 0 6px;font-size:13px}
-.foundryOrdering>.themeSelectTrigger:hover{background:var(--color-card-hover)}
+.foundryFilterTrigger:focus-visible {
+ outline: 2px solid var(--color-tab-lighter);
+ outline-offset: 1px;
+}
+
+.foundryFilterTriggerIcon {
+ display: inline-block;
+ width: 17px;
+ height: 17px;
+ flex: none;
+ background-color: var(--color-icons);
+ -webkit-mask-image: url('/reference/ui/filter.png');
+ mask-image: url('/reference/ui/filter.png');
+ -webkit-mask-position: center;
+ mask-position: center;
+ -webkit-mask-repeat: no-repeat;
+ mask-repeat: no-repeat;
+ -webkit-mask-size: contain;
+ mask-size: contain;
+ transition: background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.foundryFilterTrigger:hover .foundryFilterTriggerIcon,
+.foundryFilterTrigger.active .foundryFilterTriggerIcon,
+.foundryFilterTrigger.open .foundryFilterTriggerIcon {
+ background-color: var(--color-tab-lighter);
+}
+
+.foundryFilterCount {
+ display: inline-flex;
+ align-items: center;
+ justify-content: center;
+ min-width: 18px;
+ height: 18px;
+ padding: 0 5px;
+ border-radius: 4px;
+ background: var(--color-tab);
+ color: var(--color-text);
+ font-size: 11px;
+ font-weight: 600;
+ line-height: 18px;
+ font-variant-numeric: tabular-nums;
+}
+
+.foundryFilterPanel {
+ box-sizing: border-box;
+ min-width: 0;
+ margin: 0 0 12px;
+ padding: 10px 14px 14px;
+ border: 1px solid var(--ui-line-strong);
+ border-radius: 10px;
+ background: var(--color-bg-1);
+ color: var(--color-text);
+}
+
+.foundryFilterHeader {
+ display: flex;
+ align-items: center;
+ justify-content: space-between;
+ gap: 12px;
+ margin-bottom: 10px;
+ padding: 2px 0 8px;
+ border-bottom: 1px solid var(--ui-line);
+ font-size: 14px;
+}
+
+.foundryFilterHeader > strong {
+ display: inline-flex;
+ align-items: center;
+ gap: 7px;
+ min-width: 0;
+ padding-left: 2px;
+ font-size: 14px;
+ font-weight: 600;
+ color: var(--color-text);
+}
+
+.foundryFilterHeaderCount {
+ display: inline-flex;
+ align-items: center;
+ justify-content: center;
+ min-width: 18px;
+ height: 18px;
+ padding: 0 5px;
+ border-radius: 4px;
+ background: var(--color-tab);
+ color: var(--color-text);
+ font-size: 11px;
+ font-weight: 600;
+ line-height: 18px;
+ font-variant-numeric: tabular-nums;
+}
+
+.foundryFilterHeaderActions {
+ display: flex;
+ align-items: center;
+ gap: 8px;
+ flex-shrink: 0;
+}
+
+.foundryFilterHeaderClear {
+ display: inline-flex;
+ align-items: center;
+ justify-content: center;
+ min-height: 32px;
+ padding: 5px 10px;
+ border: 1px solid var(--ui-line);
+ border-radius: 6px;
+ background: transparent;
+ color: var(--color-navigation-hover);
+ font: inherit;
+ font-size: 12px;
+ line-height: 18px;
+ white-space: nowrap;
+ cursor: pointer;
+ transition:
+  background-color var(--motion-t1-fast, 110ms) ease,
+  border-color var(--motion-t1-fast, 110ms) ease,
+  color var(--motion-t1-fast, 110ms) ease;
+}
+
+.foundryFilterHeaderClear:hover {
+ background: var(--color-card-hover);
+ border-color: var(--ui-line-strong);
+ color: var(--color-text);
+}
+
+.foundryFilterClose {
+ display: inline-flex;
+ align-items: center;
+ justify-content: center;
+ gap: 5px;
+ min-height: 32px;
+ padding: 5px 12px;
+ border: 1px solid var(--color-tab-lighter);
+ border-radius: 6px;
+ background: var(--color-card-active);
+ color: var(--color-text);
+ font: inherit;
+ font-size: 12px;
+ font-weight: 500;
+ line-height: 18px;
+ white-space: nowrap;
+ cursor: pointer;
+ transition:
+  background-color var(--motion-t1-fast, 110ms) ease,
+  border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.foundryFilterClose:hover {
+ background: var(--color-tab-hover);
+}
+
+.foundryFilterCloseGlyph {
+ font-size: 15px;
+ line-height: 1;
+}
+
+.foundryFilterClose:focus-visible,
+.foundryFilterHeaderClear:focus-visible {
+ outline: 2px solid var(--color-tab-lighter);
+ outline-offset: 1px;
+}
+
+.foundryFilterGroups {
+ display: grid;
+ grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+ gap: 14px 20px;
+}
+
+.foundryFilterGroup {
+ margin: 0;
+ padding: 0;
+ border: 0;
+ min-width: 0;
+}
+
+.foundryFilterGroup > legend {
+ display: block;
+ width: 100%;
+ padding: 0;
+ margin: 0 0 6px;
+ font-size: 12px;
+ font-weight: 500;
+ color: var(--color-navigation-hover);
+}
+
+.foundryFilterGroupHeading {
+ display: flex;
+ align-items: center;
+ gap: 7px;
+ min-height: 18px;
+}
+
+.foundryFilterSymbol {
+ display: inline-block;
+ width: 16px;
+ height: 16px;
+ flex: none;
+ background-color: color-mix(in srgb, var(--foundry-filter-color) 80%, var(--color-text));
+ -webkit-mask-image: var(--foundry-filter-image);
+ mask-image: var(--foundry-filter-image);
+ -webkit-mask-position: center;
+ mask-position: center;
+ -webkit-mask-repeat: no-repeat;
+ mask-repeat: no-repeat;
+ -webkit-mask-size: contain;
+ mask-size: contain;
+}
+
+.foundryFilterSymbol-prime {
+ --foundry-filter-image: url('/reference/ui/prime.png');
+ --foundry-filter-color: #e1b64f;
+}
+
+.foundryFilterSymbol-mastered {
+ --foundry-filter-image: url('/reference/ui/mastery.png');
+ --foundry-filter-color: #c2a2ef;
+}
+
+.foundryFilterSymbol-owned {
+ --foundry-filter-image: url('/reference/ui/resourceInventory.svg');
+ --foundry-filter-color: #65c6a3;
+}
+
+.foundryFilterSymbol-vaulted {
+ --foundry-filter-image: url('/reference/ui/vaulted.png');
+ --foundry-filter-color: #e3a56a;
+ -webkit-mask-size: 145%;
+ mask-size: 145%;
+}
+
+.foundryFilterSymbol-ready {
+ --foundry-filter-image: url('/reference/ui/ingredient.png');
+ --foundry-filter-color: #7ebbdc;
+}
+
+.foundryFilterSymbol-enough {
+ --foundry-filter-image: url('/reference/ui/mastery.png');
+ --foundry-filter-color: #c2a2ef;
+}
+
+.foundryFilterSymbol-claimable {
+ --foundry-filter-image: url('/reference/ui/craftingPlan.svg');
+ --foundry-filter-color: #65c6a3;
+}
+
+.foundryFilterSymbol-crafting {
+ --foundry-filter-image: url('/reference/ui/time.png');
+ --foundry-filter-color: #7ebbdc;
+}
+
+.foundryFilterSymbol-resurgence {
+ --foundry-filter-image: url('/reference/ui/prime2.png');
+ --foundry-filter-color: #e1b64f;
+}
+
+.foundryFilterSymbol-used {
+ --foundry-filter-image: url('/reference/ui/ingredient.png');
+ --foundry-filter-color: #7ebbdc;
+}
+
+.foundryFilterSymbol-favorite {
+ --foundry-filter-image: url('/reference/ui/star2.png');
+ --foundry-filter-color: #e1b64f;
+}
+
+.foundryFilterSymbol-helminth {
+ --foundry-filter-image: url('/reference/ui/helminth.png');
+ --foundry-filter-color: #e38eae;
+}
+
+.foundryFilterSymbol-shards {
+ --foundry-filter-image: url('/reference/ui/archonShards.svg');
+ --foundry-filter-color: #e38eae;
+}
+
+.foundryFilterSymbol-incarnon {
+ --foundry-filter-image: url('/reference/ui/crown.png');
+ --foundry-filter-color: #c2a2ef;
+}
+
+.foundryFilterGroupOptions {
+ display: inline-flex;
+ flex-wrap: wrap;
+ gap: 4px;
+}
+
+.foundryFilterGroupOptions button {
+ display: inline-flex;
+ align-items: center;
+ justify-content: center;
+ width: auto;
+ height: auto;
+ padding: 5px 10px;
+ border: 1px solid var(--ui-line);
+ border-radius: 6px;
+ background: transparent;
+ color: var(--color-navigation-hover);
+ font: inherit;
+ font-size: 12px;
+ line-height: 18px;
+ white-space: nowrap;
+ cursor: pointer;
+ transition:
+  background-color var(--motion-t1-fast, 110ms) ease,
+  border-color var(--motion-t1-fast, 110ms) ease,
+  color var(--motion-t1-fast, 110ms) ease;
+}
+
+.foundryFilterGroupOptions button:hover {
+ background: var(--color-card-hover);
+ border-color: var(--ui-line-strong);
+ color: var(--color-text);
+}
+
+.foundryFilterGroupOptions button.chosen {
+ background: var(--color-card-active);
+ border-color: var(--color-tab-lighter);
+ color: var(--color-text);
+ font-weight: 500;
+}
+
+.foundryFilterGroupOptions button:focus-visible {
+ outline: 2px solid var(--color-tab-lighter);
+ outline-offset: 1px;
+}
+
+.foundryFilterSummary {
+ display: flex;
+ flex-wrap: wrap;
+ align-items: center;
+ gap: 6px;
+ margin-top: 8px;
+}
+
+.foundryFilterChip {
+ display: inline-flex;
+ align-items: center;
+ gap: 5px;
+ min-height: 26px;
+ padding: 3px 9px;
+ border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 45%, var(--ui-line));
+ border-radius: 999px;
+ background: color-mix(in srgb, var(--color-tab-active, #5923cb) 18%, var(--color-bg-2));
+ color: var(--color-text);
+ font: inherit;
+ font-size: 11px;
+ line-height: 16px;
+ cursor: pointer;
+ transition:
+  background-color var(--motion-t1-fast, 110ms) ease,
+  border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.foundryFilterChip:hover {
+ background: color-mix(in srgb, var(--color-tab-active, #5923cb) 28%, var(--color-bg-2));
+ border-color: var(--color-tab-lighter);
+}
+
+.foundryFilterChip:focus-visible {
+ outline: 2px solid var(--color-tab-lighter);
+ outline-offset: 1px;
+}
+
+.foundryFilterChip small {
+ color: var(--color-navigation-hover);
+ font-size: 11px;
+}
+
+.foundryFilterChipClose {
+ font-size: 13px;
+ line-height: 1;
+ opacity: 0.7;
+ margin-left: 1px;
+}
+
+.foundryFilterChip:hover .foundryFilterChipClose {
+ opacity: 1;
+}
+
+.foundryFilterClear {
+ padding: 3px 6px;
+ min-height: 26px;
+ border: 1px solid transparent;
+ border-radius: 999px;
+ background: transparent;
+ color: var(--color-navigation-hover);
+ font: inherit;
+ font-size: 11px;
+ cursor: pointer;
+ transition:
+  color var(--motion-t1-fast, 110ms) ease,
+  background-color var(--motion-t1-fast, 110ms) ease,
+  border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.foundryFilterClear:hover {
+ color: var(--color-text);
+ background: var(--color-card-hover);
+ border-color: var(--ui-line);
+}
+
+.foundryFilterClear:focus-visible {
+ outline: 2px solid var(--color-tab-lighter);
+ outline-offset: 1px;
+}
+
+.foundryOrdering {
+ display: inline-flex;
+ align-items: center;
+ height: 38px;
+ box-sizing: border-box;
+ border: 1px solid var(--ui-line);
+ border-radius: 7px;
+ background: var(--color-bg-1);
+ min-width: 144px;
+ flex: none;
+}
+
+.foundryOrderingDir {
+ display: grid;
+ place-items: center;
+ width: 32px;
+ height: 100%;
+ padding: 0;
+ border: 0;
+ border-right: 1px solid var(--ui-line);
+ border-radius: 6px 0 0 6px;
+ background: transparent;
+ color: var(--color-text);
+ cursor: pointer;
+ transition: background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.foundryOrderingDir:hover {
+ background: var(--color-card-hover);
+}
+
+.foundryOrderingDir:focus-visible {
+ outline: 2px solid var(--color-tab-lighter);
+ outline-offset: -2px;
+}
+
+.foundryOrderingDir svg {
+ width: 16px;
+ height: 16px;
+ transition: transform var(--motion-t1-fast, 110ms) var(--ease-out-expo);
+}
+
+.foundryOrdering > .themeSelectTrigger {
+ flex: 1;
+ height: 100%;
+ border: 0;
+ border-radius: 0 6px 6px 0;
+ background: transparent;
+ padding: 0 8px 0 6px;
+ font-size: 13px;
+}
+
+.foundryOrdering > .themeSelectTrigger:hover {
+ background: var(--color-card-hover);
+}

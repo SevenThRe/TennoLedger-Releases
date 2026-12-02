@@ -1,4 +1,6 @@
+import { emit, listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useState } from 'react';
+import { native } from './api';
 import {
   DEFAULT_ORDIS_APPEARANCE,
   ORDIS_APPEARANCE_EVENT,
@@ -8,6 +10,8 @@ import {
   serializeOrdisState,
   type OrdisAppearance,
 } from './ordisModel';
+
+export const ORDIS_APPEARANCE_UPDATED_EVENT = 'ordis-appearance-updated';
 
 export function readOrdisAppearance(): OrdisAppearance {
   try {
@@ -36,6 +40,9 @@ export function writeOrdisAppearance(next: OrdisAppearance): OrdisAppearance {
   } catch {
     // Ignore storage quota or private-mode errors.
   }
+  if (native) {
+    void emit(ORDIS_APPEARANCE_UPDATED_EVENT, normalized).catch(() => {});
+  }
   return normalized;
 }
 
@@ -59,9 +66,26 @@ export function useOrdisAppearance(): [OrdisAppearance, (next: OrdisAppearance) 
     };
     window.addEventListener(ORDIS_APPEARANCE_EVENT, onAppearanceEvent);
     window.addEventListener('storage', onStorage);
+    let live = true;
+    const offNative = native
+      ? listen<OrdisAppearance | { appearance?: OrdisAppearance }>(
+          ORDIS_APPEARANCE_UPDATED_EVENT,
+          event => {
+            if (!live) return;
+            const payload = event.payload;
+            const raw =
+              typeof payload === 'object' && payload !== null && 'appearance' in payload
+                ? payload.appearance
+                : payload;
+            setAppearanceState(parseOrdisAppearance(raw));
+          },
+        )
+      : null;
     return () => {
+      live = false;
       window.removeEventListener(ORDIS_APPEARANCE_EVENT, onAppearanceEvent);
       window.removeEventListener('storage', onStorage);
+      void offNative?.then(fn => fn()).catch(() => {});
     };
   }, []);
 

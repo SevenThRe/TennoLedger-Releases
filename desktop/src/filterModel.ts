@@ -90,15 +90,18 @@ function foundrySortScore(item:FoundrySortItem,order:Exclude<FoundrySortKey,'nam
  return flag===null?null:flag?1:0;
 }
 
+const EN_FOUNDRY_COLLATOR=new Intl.Collator('en',{numeric:true,sensitivity:'base'});
+const ZH_FOUNDRY_COLLATOR=new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'});
+
 export function compareFoundryItems(
  a:FoundrySortItem,
  b:FoundrySortItem,
  options:{order:FoundrySortKey;descending:boolean;en:boolean}
 ):number{
- const locale=options.en?'en':'zh-CN';
- const byName=()=>a.name.localeCompare(b.name,locale,{numeric:true,sensitivity:'base'})||a.id.localeCompare(b.id);
+ const collator=options.en?EN_FOUNDRY_COLLATOR:ZH_FOUNDRY_COLLATOR;
+ const byName=()=>collator.compare(a.name,b.name)||a.id.localeCompare(b.id);
  if(options.order==='name'){
-  const primary=a.name.localeCompare(b.name,locale,{numeric:true,sensitivity:'base'});
+  const primary=collator.compare(a.name,b.name);
   if(primary!==0)return options.descending?-primary:primary;
   return a.id.localeCompare(b.id);
  }

@@ -45,6 +45,12 @@ fn add(a: u64, b: u64) -> Result<u64, String> {
 fn mul(a: u64, b: u64) -> Result<u64, String> {
     a.checked_mul(b).ok_or("制造需求溢出".into())
 }
+fn is_market_resource_blueprint_recipe(recipe: &crate::collection::Recipe) -> bool {
+    recipe
+        .parts
+        .iter()
+        .any(|part| part.item_id.ends_with("ResourceBlueprint"))
+}
 impl Context<'_> {
     fn visit(
         &mut self,
@@ -95,7 +101,12 @@ impl Context<'_> {
             self.unknown.insert(id.into());
         }
         let amount = missing.unwrap_or(needed);
-        let recipe = self.items.get(id).and_then(|i| i.recipe.as_ref()).cloned();
+        let recipe = self
+            .items
+            .get(id)
+            .and_then(|i| i.recipe.as_ref())
+            .filter(|r| root || !is_market_resource_blueprint_recipe(r))
+            .cloned();
         let Some(recipe) = recipe else {
             let old = *self.missing.get(id).unwrap_or(&0);
             self.missing.insert(id.into(), add(old, amount)?);
@@ -317,5 +328,40 @@ mod tests {
             items: vec![item("root", vec![("root", 1, false)], 10)],
         };
         assert!(build(&c, &snapshot(), "root", 1).is_err());
+    }
+    #[test]
+    fn market_resource_blueprint_children_stay_leaf_resources() {
+        let c = Catalog {
+            items: vec![
+                item(
+                    "warframe",
+                    vec![("/Lotus/Types/Items/MiscItems/OrokinCell", 3, false)],
+                    100,
+                ),
+                item(
+                    "/Lotus/Types/Items/MiscItems/OrokinCell",
+                    vec![
+                        (
+                            "/Lotus/Types/Recipes/Components/OrokinCellResourceBlueprint",
+                            1,
+                            true,
+                        ),
+                        ("/Lotus/Types/Items/MiscItems/AlloyPlate", 50000, false),
+                    ],
+                    3600,
+                ),
+            ],
+        };
+        let p = build(&c, &snapshot(), "warframe", 1).unwrap();
+        assert!(p.root.children[0].children.is_empty());
+        assert!(p.blueprints.is_empty());
+        assert_eq!(p.resources.len(), 1);
+        assert_eq!(p.resources[0].item_id, "/Lotus/Types/Items/MiscItems/OrokinCell");
+        assert_eq!(p.resources[0].quantity, 3);
+        assert_eq!(p.credits, Some(10));
+        assert_eq!(p.max_seconds, Some(100));
+        // Direct inspection of the resource itself still builds its recipe.
+        let direct = build(&c, &snapshot(), "/Lotus/Types/Items/MiscItems/OrokinCell", 1).unwrap();
+        assert_eq!(direct.root.children.len(), 2);
     }
 }

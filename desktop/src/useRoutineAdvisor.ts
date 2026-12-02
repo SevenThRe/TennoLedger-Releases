@@ -5,6 +5,7 @@ import { useAccounts } from './AccountProvider';
 import { useWorldNodes } from './useArbitrations';
 import { useCollectionSnapshot } from './useCollectionSnapshot';
 import { useWorld } from './WorldProvider';
+import { fetchJsonCached } from './staticDataCache';
 import { worldResetTimes } from './worldRailModel';
 import type { SyndicateMeta } from './standingModel';
 import {
@@ -26,6 +27,30 @@ const ROUTINE_PREFS_SYNC_EVENT = 'tennoledger-routine-prefs-sync';
 const ROUTINE_MANUAL_SYNC_EVENT = 'tennoledger-routine-manual-sync';
 const ROUTINE_SESSION_STORAGE_KEY = 'tennoledger.routineSessionActivity.v1';
 
+const EMPTY_RECOMMENDATION: TodayRecommendation = {
+  headlineZh: '',
+  headlineEn: '',
+  cryotic: {
+    known: false,
+    owned: 0,
+    totalNeeded: 0,
+    deficit: 0,
+    insufficient: false,
+    remainingGearCount: 0,
+    topItems: [],
+  },
+  fissures: {
+    strategy: 'preferred_modes',
+    cryoticExcavationActive: false,
+    noExcavationAvailable: false,
+    items: [],
+  },
+  tasks: [],
+  unfinishedDailyCount: 0,
+  unfinishedWeeklyCount: 0,
+  quickActions: [],
+};
+
 let cachedCatalog: RoutineCatalogItem[] | null = null;
 let cachedSyndicates: SyndicateMeta[] | null = null;
 let pendingStaticLoad: Promise<{ catalog: RoutineCatalogItem[]; syndicates: SyndicateMeta[] }> | null = null;
@@ -36,16 +61,11 @@ function loadRoutineStaticData(): Promise<{ catalog: RoutineCatalogItem[]; syndi
   }
   if (!pendingStaticLoad) {
     pendingStaticLoad = Promise.all([
-      fetch('/catalog.json')
-        .then(r => (r.ok ? r.json() : { items: [] }))
-        .then((d: unknown) => {
-          const obj = d as { items?: RoutineCatalogItem[] } | RoutineCatalogItem[];
-          return Array.isArray(obj) ? obj : Array.isArray(obj?.items) ? obj.items : [];
-        })
+      fetchJsonCached<{ items?: RoutineCatalogItem[] } | RoutineCatalogItem[]>('/catalog.json')
+        .then(obj => (Array.isArray(obj) ? obj : Array.isArray(obj?.items) ? obj.items : []))
         .catch(() => [] as RoutineCatalogItem[]),
-      fetch('/syndicates.json')
-        .then(r => (r.ok ? r.json() : []))
-        .then((d: unknown) => (Array.isArray(d) ? (d as SyndicateMeta[]) : []))
+      fetchJsonCached<{ items?: SyndicateMeta[] } | SyndicateMeta[]>('/syndicate-catalog.json')
+        .then(obj => (Array.isArray(obj) ? obj : Array.isArray(obj?.items) ? obj.items : []))
         .catch(() => [] as SyndicateMeta[]),
     ]).then(([catalog, syndicates]) => {
       cachedCatalog = catalog;
@@ -138,7 +158,11 @@ export type UseRoutineAdvisorResult = {
   loadingStatic: boolean;
 };
 
-export function useRoutineAdvisor(en: boolean): UseRoutineAdvisorResult {
+export function useRoutineAdvisor(
+  en: boolean,
+  options?: { enabled?: boolean },
+): UseRoutineAdvisorResult {
+  const enabled = options?.enabled !== false;
   const { scope } = useAccounts();
   const collection = useCollectionSnapshot();
   const { status: world } = useWorld();
@@ -149,7 +173,7 @@ export function useRoutineAdvisor(en: boolean): UseRoutineAdvisorResult {
   sortieKeyRef.current = activeSortieKey;
   const [catalog, setCatalog] = useState<RoutineCatalogItem[]>(() => cachedCatalog ?? []);
   const [syndicates, setSyndicates] = useState<SyndicateMeta[]>(() => cachedSyndicates ?? []);
-  const [loadingStatic, setLoadingStatic] = useState(() => !(cachedCatalog && cachedSyndicates));
+  const [loadingStatic, setLoadingStatic] = useState(() => enabled && !(cachedCatalog && cachedSyndicates));
   const [prefs, setPrefs] = useState<RoutineAdvisorPreferences>(() => readStoredPrefs());
   const [manualChecks, setManualChecks] = useState<ManualRoutineChecks>(() => readManualChecks(scope));
   const [sessionActivity, setSessionActivity] = useState<SessionActivityCompletions>(() =>
@@ -157,8 +181,14 @@ export function useRoutineAdvisor(en: boolean): UseRoutineAdvisorResult {
   );
 
   useEffect(() => {
+    if (!enabled) return;
     let alive = true;
-    if (!cachedCatalog || !cachedSyndicates) {
+    if (cachedCatalog && cachedSyndicates) {
+      setCatalog(cachedCatalog);
+      setSyndicates(cachedSyndicates);
+      setLoadingStatic(false);
+    } else {
+      setLoadingStatic(true);
       void loadRoutineStaticData().then(data => {
         if (!alive) return;
         setCatalog(data.catalog);
@@ -169,7 +199,7 @@ export function useRoutineAdvisor(en: boolean): UseRoutineAdvisorResult {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [enabled]);
 
   useEffect(() => {
     setManualChecks(readManualChecks(scope));
@@ -177,9 +207,10 @@ export function useRoutineAdvisor(en: boolean): UseRoutineAdvisorResult {
   }, [scope, activeSortieKey]);
 
   useEffect(() => {
+    if (!enabled) return;
     const timer = window.setInterval(() => setNow(Date.now()), 30_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [enabled]);
 
   useEffect(() => {
     const onPrefsSync = () => setPrefs(readStoredPrefs());
@@ -307,19 +338,21 @@ export function useRoutineAdvisor(en: boolean): UseRoutineAdvisorResult {
 
   const recommendation = useMemo(
     () =>
-      buildTodayRecommendation({
-        inventory: collection,
-        catalog,
-        world,
-        syndicates,
-        worldNodes,
-        prefs,
-        sessionActivity,
-        manualChecks,
-        now,
-        en,
-      }),
-    [collection, catalog, world, syndicates, worldNodes, prefs, sessionActivity, manualChecks, now, en],
+      enabled
+        ? buildTodayRecommendation({
+            inventory: collection,
+            catalog,
+            world,
+            syndicates,
+            worldNodes,
+            prefs,
+            sessionActivity,
+            manualChecks,
+            now,
+            en,
+          })
+        : EMPTY_RECOMMENDATION,
+    [enabled, collection, catalog, world, syndicates, worldNodes, prefs, sessionActivity, manualChecks, now, en],
   );
 
   return {
@@ -330,6 +363,6 @@ export function useRoutineAdvisor(en: boolean): UseRoutineAdvisorResult {
     syncFromSubscriptions,
     toggleManualCheck,
     now,
-    loadingStatic,
+    loadingStatic: enabled ? loadingStatic : false,
   };
 }

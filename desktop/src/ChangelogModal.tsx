@@ -21,6 +21,61 @@ export type ChangelogRelease={
 
 export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
  {
+  version:'0.1.18',
+  subtitle:{
+   zh:'全屏桌面独立悬浮 Ordis、中枢工作台升级、顶栏居中快捷搜索、日常周常建议、性能与卡死根因彻底修复',
+   en:'Full-desktop floating Ordis window, upgraded Cephalon Workspace, centered titlebar quick jump, Routine Advisor, and startup freeze/performance overhaul',
+  },
+  sections:[
+   {
+    id:'ordis-desktop-workspace',
+    title:{zh:'独立桌面悬浮 Ordis 与中枢工作台升级',en:'Full-Desktop Floating Ordis & Cephalon Workspace'},
+    items:[
+     {
+      zh:'悬浮 Ordis 升级为独立的透明置顶桌面窗口，可在整个屏幕与多显示器工作区自由悬浮与拖拽，不再局限于主窗口范围内，并支持跨窗口外观实时同步。',
+      en:'Upgraded floating Ordis to an independent transparent always-on-top desktop window that floats freely across the full desktop and multi-monitor setups with live cross-window appearance sync.',
+     },
+     {
+      zh:'重构 Ordis 中枢工作台体验，补齐加载态与错误兜底边界，新增日常/周常智能规划建议面板，并统一样式图标与禁用带水印的临时 Rive 资源。',
+      en:'Refined the Ordis Cephalon Workspace with loading and error boundaries, added Routine Advisor recommendations, unified icons across surfaces, and removed watermarked Rive fallback playback.',
+     },
+    ],
+   },
+   {
+    id:'perf-deadlock-csp',
+    title:{zh:'主线程死锁、加载卡顿与缩放显示彻底修复',en:'Deadlock, Startup Performance & Zoom Counter Fixes'},
+    items:[
+     {
+      zh:'修复 `ordis_float_show` 同步创建 WebView2 子窗口引发的 Windows 主线程死锁，彻底解决启动后整窗卡死、IPC 超时及 Ordis 页面无限加载问题。',
+      en:'Fixed a Windows WebView2 UI-thread deadlock when creating the floating Ordis window from a synchronous Tauri command, resolving app-wide freezes and hung lazy-loaded views.',
+     },
+     {
+      zh:'全面优化首屏加载与稳态占用：后端异步化高频命令并引入目录缓存与 O(N) 制造就绪映射、移除 5 秒行情轮询风暴、将 Ordis 盖板与闲置 SVG 动效改为纯 GPU 合成，显著降低 CPU/GPU 占用。',
+      en:'Overhauled startup and steady-state performance with async Rust commands, cached catalog and O(N) crafting readiness, throttled market push instead of 5s polling, cached Intl.Collator sorting, and GPU-composited Ordis idle motion.',
+     },
+     {
+      zh:'修复因内联 `<style>` 触发 Tauri CSP nonce 注入导致顶部缩放数字显示异常（`0123456789...%`）及透明辅助窗口底色泄漏的问题。',
+      en:'Removed inline HTML style injection that triggered Tauri CSP nonces and broke rolling zoom counters and transparent overlay backgrounds.',
+     },
+    ],
+   },
+   {
+    id:'ui-foundry-inventory',
+    title:{zh:'快捷搜索置顶居中、铸造厂与库存细节打磨',en:'Titlebar Quick Jump, Foundry & Inventory Polish'},
+    items:[
+     {
+      zh:'将快捷搜索栏（`Ctrl+K`）移至顶部窗口栏正中，提升视觉平衡与触发效率；修复左侧导航栏选中高亮覆盖不全的问题。',
+      en:'Moved Quick Jump (Ctrl+K) to the center of the top titlebar and fixed left navigation active highlight coverage.',
+     },
+     {
+      zh:'新获取道具与遗物/库存展示补全具体武器部件名称（如具体枪托、枪管），清理 79 条 `<ARCHWING>` 原始标签与重复前缀，并升级铸造厂筛选、库存安全挂单与单实例切换体验。',
+      en:'Qualified newly acquired weapon part names (barrels, stocks, etc.), cleaned 79 raw <ARCHWING> and duplicated prefix labels, and refined Foundry filtering, Inventory trade states, and single-instance switching.',
+     },
+    ],
+   },
+  ],
+ },
+ {
   version:'0.1.17',
   subtitle:{
    zh:'奥迪斯独立设置页、原版蓝晶菱形官方 2.5D 形态、10 类资源入账/消费独立动效、通讯气泡与自主交互动作',

@@ -5,13 +5,28 @@ use std::{
     collections::{BTreeMap, HashSet},
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
         Arc, Mutex,
     },
     time::Duration,
 };
 pub const ALGORITHM: &str = "median-online-sell-v1";
 pub const SOURCE: &str = "warframe.market / median-online-sell-v1";
+const SEED_WM_PRICES: &str = include_str!("../../public/wm-prices.json");
+const SEED_RELIC_CATALOG: &str = include_str!("../../public/relic-catalog.json");
+const SEED_INVENTORY_SETS: &str = include_str!("../../public/inventory-sets.json");
+const SNAPSHOT_CACHE_TTL_SECONDS: i64 = 60;
+
+fn seed_signature() -> String {
+    format!(
+        "v1:{}:{}:{}:{}:{}",
+        env!("CARGO_PKG_VERSION"),
+        ALGORITHM,
+        SEED_WM_PRICES.len(),
+        SEED_RELIC_CATALOG.len(),
+        SEED_INVENTORY_SETS.len(),
+    )
+}
 fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
@@ -521,6 +536,104 @@ mod tests {
         drop(service);
         let _ = std::fs::remove_file(&path);
     }
+    #[test]
+    fn second_open_skips_reseeding_when_signature_matches_and_reseeds_on_mismatch() {
+        let path = std::env::temp_dir().join(format!(
+            "tenno-price-seed-skip-{}-{}.sqlite",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let sentinel = "styanax_prime_blueprint";
+        {
+            let service = PriceEngine::open(&path).unwrap();
+            let db = service.db.lock().unwrap();
+            let stored: String = db
+                .query_row(
+                    "SELECT value FROM price_meta WHERE key='seed_signature'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(stored, seed_signature());
+            let deleted = db
+                .execute("DELETE FROM price_catalog WHERE slug=?1", [sentinel])
+                .unwrap();
+            assert_eq!(deleted, 1);
+        }
+        {
+            let service = PriceEngine::open(&path).unwrap();
+            let db = service.db.lock().unwrap();
+            let exists: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM price_catalog WHERE slug=?1)",
+                    [sentinel],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(
+                !exists,
+                "second open with matching signature and non-empty catalog should skip re-seeding"
+            );
+            db.execute(
+                "UPDATE price_meta SET value='outdated-sig' WHERE key='seed_signature'",
+                [],
+            )
+            .unwrap();
+        }
+        {
+            let service = PriceEngine::open(&path).unwrap();
+            let db = service.db.lock().unwrap();
+            let exists: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM price_catalog WHERE slug=?1)",
+                    [sentinel],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(exists, "mismatched seed_signature must re-seed catalog");
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn snapshot_uses_cache_and_invalidates_on_record() {
+        let path = std::env::temp_dir().join(format!(
+            "tenno-price-snap-cache-{}-{}.sqlite",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let service = PriceEngine::open(&path).unwrap();
+        let slug = "styanax_prime_blueprint";
+        let other = "baza_prime_blueprint";
+        let first = service.snapshot().unwrap();
+        let initial_rows = first["rows"].as_array().unwrap().len();
+        {
+            let db = service.db.lock().unwrap();
+            db.execute("DELETE FROM price_catalog WHERE slug=?1", [other])
+                .unwrap();
+        }
+        let cached = service.snapshot().unwrap();
+        assert_eq!(cached["rows"].as_array().unwrap().len(), initial_rows);
+        assert_eq!(cached["fetchedAt"], first["fetchedAt"]);
+
+        service
+            .record(
+                slug,
+                "pc",
+                Ok(calculate(&json!([order("a", 12.), order("b", 14.)])).unwrap()),
+                now(),
+            )
+            .unwrap();
+        let refreshed = service.snapshot().unwrap();
+        let rows = refreshed["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), initial_rows - 1);
+        let row = rows
+            .iter()
+            .find(|r| r["slug"].as_str() == Some(slug))
+            .unwrap();
+        assert_eq!(row["unitPrice"], 13.);
+        drop(service);
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 pub struct PriceEngine {
@@ -528,75 +641,117 @@ pub struct PriceEngine {
     active: Mutex<HashSet<(String, String)>>,
     stop: AtomicBool,
     client: reqwest::blocking::Client,
+    revision: AtomicU64,
+    snapshot_cache: Mutex<Option<(u64, i64, Value)>>,
+    notifier: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    last_notified: AtomicI64,
 }
 impl PriceEngine {
+    pub fn set_notifier(&self, callback: impl Fn() + Send + Sync + 'static) {
+        if let Ok(mut slot) = self.notifier.lock() {
+            *slot = Some(Box::new(callback));
+        }
+    }
+    fn bump_revision(&self) {
+        self.revision.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut cache) = self.snapshot_cache.lock() {
+            *cache = None;
+        }
+        let ts = now();
+        let prev = self.last_notified.load(Ordering::Acquire);
+        if ts - prev >= 2
+            && self
+                .last_notified
+                .compare_exchange(prev, ts, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            if let Ok(slot) = self.notifier.lock() {
+                if let Some(cb) = slot.as_ref() {
+                    cb();
+                }
+            }
+        }
+    }
     pub fn open(path: &Path) -> Result<Arc<Self>, String> {
         let mut db = Connection::open(path).map_err(err)?;
         db.busy_timeout(Duration::from_secs(2)).map_err(err)?;
-        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS price_catalog(slug TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS price_quotes(slug TEXT NOT NULL,platform TEXT NOT NULL,required INTEGER NOT NULL DEFAULT 0,fetched INTEGER,attempted INTEGER,next_due INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,error TEXT,quote TEXT,priority INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(slug,platform)); CREATE TABLE IF NOT EXISTS price_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL);").map_err(err)?;
-        let transaction = db.transaction().map_err(err)?;
-        let seed: Value =
-            serde_json::from_str(include_str!("../../public/wm-prices.json")).map_err(err)?;
-        for row in seed["rows"].as_array().ok_or("Invalid seed catalog")? {
-            transaction
-                .execute(
-                    "INSERT OR IGNORE INTO price_catalog VALUES(?1,?2)",
-                    params![row["slug"].as_str(), row.to_string()],
-                )
-                .map_err(err)?;
-        }
-        let relics: Value =
-            serde_json::from_str(include_str!("../../public/relic-catalog.json")).map_err(err)?;
-        for relic in relics["items"].as_array().ok_or("Invalid relic catalog")? {
-            for reward in relic["rewards"]
-                .as_array()
-                .ok_or("Invalid reward catalog")?
-            {
-                if let Some(slug) = reward["marketSlug"].as_str() {
-                    transaction.execute("INSERT INTO price_quotes(slug,platform,required) VALUES(?1,'pc',1) ON CONFLICT(slug,platform) DO UPDATE SET required=1",[slug]).map_err(err)?;
+        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS price_catalog(slug TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS price_quotes(slug TEXT NOT NULL,platform TEXT NOT NULL,required INTEGER NOT NULL DEFAULT 0,fetched INTEGER,attempted INTEGER,next_due INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,error TEXT,quote TEXT,priority INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(slug,platform)); CREATE TABLE IF NOT EXISTS price_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS price_observations(slug TEXT NOT NULL,platform TEXT NOT NULL,attempted INTEGER NOT NULL,price REAL,sample_count INTEGER,error TEXT,algorithm TEXT NOT NULL); CREATE INDEX IF NOT EXISTS price_observations_time ON price_observations(attempted); CREATE INDEX IF NOT EXISTS price_observations_slug_time ON price_observations(slug,platform,attempted DESC);").map_err(err)?;
+        let signature = seed_signature();
+        let stored_signature: Option<String> = db
+            .query_row(
+                "SELECT value FROM price_meta WHERE key='seed_signature'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let catalog_non_empty: bool = db
+            .query_row("SELECT EXISTS(SELECT 1 FROM price_catalog)", [], |r| r.get(0))
+            .map_err(err)?;
+        let mut seeded = false;
+        if stored_signature.as_deref() != Some(signature.as_str()) || !catalog_non_empty {
+            let transaction = db.transaction().map_err(err)?;
+            let seed: Value = serde_json::from_str(SEED_WM_PRICES).map_err(err)?;
+            for row in seed["rows"].as_array().ok_or("Invalid seed catalog")? {
+                transaction
+                    .execute(
+                        "INSERT OR IGNORE INTO price_catalog VALUES(?1,?2)",
+                        params![row["slug"].as_str(), row.to_string()],
+                    )
+                    .map_err(err)?;
+            }
+            let relics: Value = serde_json::from_str(SEED_RELIC_CATALOG).map_err(err)?;
+            for relic in relics["items"].as_array().ok_or("Invalid relic catalog")? {
+                for reward in relic["rewards"]
+                    .as_array()
+                    .ok_or("Invalid reward catalog")?
+                {
+                    if let Some(slug) = reward["marketSlug"].as_str() {
+                        transaction.execute("INSERT INTO price_quotes(slug,platform,required) VALUES(?1,'pc',1) ON CONFLICT(slug,platform) DO UPDATE SET required=1",[slug]).map_err(err)?;
+                    }
                 }
             }
-        }
-        // Pre-register Prime sets as low-priority background targets (required=0)
-        // so overlay set prices warm naturally without inflating coverage.required.
-        let sets: Value =
-            serde_json::from_str(include_str!("../../public/inventory-sets.json")).map_err(err)?;
-        if let Some(set_rows) = sets["sets"].as_array() {
-            for set in set_rows {
-                if let Some(slug) = set["slug"].as_str() {
-                    transaction
-                        .execute(
-                            "INSERT OR IGNORE INTO price_quotes(slug,platform,required) SELECT slug,'pc',0 FROM price_catalog WHERE slug=?1",
-                            [slug],
-                        )
-                        .map_err(err)?;
+            // Pre-register Prime sets as low-priority background targets (required=0)
+            // so overlay set prices warm naturally without inflating coverage.required.
+            let sets: Value = serde_json::from_str(SEED_INVENTORY_SETS).map_err(err)?;
+            if let Some(set_rows) = sets["sets"].as_array() {
+                for set in set_rows {
+                    if let Some(slug) = set["slug"].as_str() {
+                        transaction
+                            .execute(
+                                "INSERT OR IGNORE INTO price_quotes(slug,platform,required) SELECT slug,'pc',0 FROM price_catalog WHERE slug=?1",
+                                [slug],
+                            )
+                            .map_err(err)?;
+                    }
                 }
             }
-        }
-        // Seed only same-algorithm observations, preserving their actual timestamps.
-        for row in seed["rows"].as_array().unwrap() {
-            if row["algorithm"] != ALGORITHM {
-                continue;
-            }
-            if let Some(t) = row["priceFetchedAt"]
-                .as_str()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-                .map(|t| t.timestamp())
-            {
-                if t > now() || now() - t > 86400 {
+            // Seed only same-algorithm observations, preserving their actual timestamps.
+            for row in seed["rows"].as_array().unwrap() {
+                if row["algorithm"] != ALGORITHM {
                     continue;
                 }
-                let quote = json!({"price":row["unitPrice"],"sampleCount":row["sampleCount"],"minimumSell":row["minimumSell"],"maximumBuy":row["maximumBuy"],"samples":row["samples"],"algorithm":ALGORITHM,"source":SOURCE});
-                transaction.execute("INSERT INTO price_quotes(slug,platform,fetched,next_due,quote) VALUES(?1,'pc',?2,?3,?4) ON CONFLICT(slug,platform) DO UPDATE SET fetched=excluded.fetched,next_due=excluded.next_due,quote=excluded.quote WHERE price_quotes.fetched IS NULL OR price_quotes.fetched<excluded.fetched",params![row["slug"].as_str(),t,t+600,quote.to_string()]).map_err(err)?;
+                if let Some(t) = row["priceFetchedAt"]
+                    .as_str()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .map(|t| t.timestamp())
+                {
+                    if t > now() || now() - t > 86400 {
+                        continue;
+                    }
+                    let quote = json!({"price":row["unitPrice"],"sampleCount":row["sampleCount"],"minimumSell":row["minimumSell"],"maximumBuy":row["maximumBuy"],"samples":row["samples"],"algorithm":ALGORITHM,"source":SOURCE});
+                    transaction.execute("INSERT INTO price_quotes(slug,platform,fetched,next_due,quote) VALUES(?1,'pc',?2,?3,?4) ON CONFLICT(slug,platform) DO UPDATE SET fetched=excluded.fetched,next_due=excluded.next_due,quote=excluded.quote WHERE price_quotes.fetched IS NULL OR price_quotes.fetched<excluded.fetched",params![row["slug"].as_str(),t,t+600,quote.to_string()]).map_err(err)?;
+                }
             }
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO price_meta VALUES('seed_signature',?1)",
+                    [&signature],
+                )
+                .map_err(err)?;
+            transaction.commit().map_err(err)?;
+            seeded = true;
         }
-        transaction.commit().map_err(err)?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS price_observations(slug TEXT NOT NULL,platform TEXT NOT NULL,attempted INTEGER NOT NULL,price REAL,sample_count INTEGER,error TEXT,algorithm TEXT NOT NULL); CREATE INDEX IF NOT EXISTS price_observations_time ON price_observations(attempted); CREATE INDEX IF NOT EXISTS price_observations_slug_time ON price_observations(slug,platform,attempted DESC);").map_err(err)?;
-        db.execute(
-            "DELETE FROM price_observations WHERE attempted<?1",
-            [now() - 7 * 86400],
-        )
-        .map_err(err)?;
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(8))
             .connect_timeout(Duration::from_secs(3))
@@ -608,6 +763,10 @@ impl PriceEngine {
             active: Mutex::new(HashSet::new()),
             stop: AtomicBool::new(false),
             client,
+            revision: AtomicU64::new(if seeded { 1 } else { 0 }),
+            snapshot_cache: Mutex::new(None),
+            notifier: Mutex::new(None),
+            last_notified: AtomicI64::new(0),
         }))
     }
     pub fn request(&self, slug: &str, platform: &str) -> Result<(), String> {
@@ -798,7 +957,9 @@ impl PriceEngine {
                 db.execute("UPDATE price_quotes SET attempted=?3,next_due=?4,failures=failures+1,error=?5,priority=0 WHERE slug=?1 AND platform=?2",params![slug,platform,at,at+delay,error]).map_err(err)?;
             }
         }
-        db.commit().map_err(err)
+        db.commit().map_err(err)?;
+        self.bump_revision();
+        Ok(())
     }
     fn fetch(&self, slug: &str, platform: &str) -> Result<Value, String> {
         if !crate::wm_rate::wait_background_cancellable(&self.stop) {
@@ -853,6 +1014,18 @@ impl PriceEngine {
         }
         let service = Arc::clone(self);
         std::thread::spawn(move || {
+            for _ in 0..5 {
+                if service.stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            if let Ok(db) = service.db.lock() {
+                let _ = db.execute(
+                    "DELETE FROM price_observations WHERE attempted<?1",
+                    [now() - 7 * 86400],
+                );
+            }
             while !service.stop.load(Ordering::Relaxed) {
                 let due = {
                     let db = service.db.lock().unwrap_or_else(|e| e.into_inner());
@@ -928,13 +1101,23 @@ impl PriceEngine {
             [now().to_string()],
         )
         .map_err(err)?;
-        tx.commit().map_err(err)
+        tx.commit().map_err(err)?;
+        self.bump_revision();
+        Ok(())
     }
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
     }
     pub fn snapshot(&self) -> Result<Value, String> {
+        let rev = self.revision.load(Ordering::Acquire);
         let at = now();
+        if let Ok(cache) = self.snapshot_cache.lock() {
+            if let Some((cached_rev, built_at, value)) = cache.as_ref() {
+                if *cached_rev == rev && at - *built_at < SNAPSHOT_CACHE_TTL_SECONDS {
+                    return Ok(value.clone());
+                }
+            }
+        }
         let db = self.db.lock().map_err(err)?;
         let mut statement=db.prepare("SELECT c.data,q.fetched,q.attempted,q.quote,q.error,q.required FROM price_catalog c LEFT JOIN price_quotes q ON c.slug=q.slug AND q.platform='pc' ORDER BY c.slug").map_err(err)?;
         let mut rows = vec![];
@@ -999,9 +1182,15 @@ impl PriceEngine {
             }
             rows.push(row);
         }
-        Ok(
-            json!({"rows":rows,"fetchedAt":stamp(at),"platform":"pc","source":SOURCE,"algorithm":ALGORITHM,"coverage":{"required":expected,"fresh":fresh,"priced":priced,"failed":failed,"noOrders":empty,"missingCatalog":expected-found,"complete":expected>0&&fresh==expected&&failed==0,"targetAgeSeconds":900}}),
-        )
+        drop(statement);
+        drop(db);
+        let payload = json!({"rows":rows,"fetchedAt":stamp(at),"platform":"pc","source":SOURCE,"algorithm":ALGORITHM,"coverage":{"required":expected,"fresh":fresh,"priced":priced,"failed":failed,"noOrders":empty,"missingCatalog":expected-found,"complete":expected>0&&fresh==expected&&failed==0,"targetAgeSeconds":900}});
+        if self.revision.load(Ordering::Acquire) == rev {
+            if let Ok(mut cache) = self.snapshot_cache.lock() {
+                *cache = Some((rev, at, payload.clone()));
+            }
+        }
+        Ok(payload)
     }
     pub fn quote(&self, slug: &str, platform: &str) -> Result<Value, String> {
         self.request(slug, platform)?;

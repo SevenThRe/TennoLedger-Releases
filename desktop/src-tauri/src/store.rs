@@ -1,7 +1,12 @@
 use crate::domain::{self, Dataset};
 use crate::account_scope::LEGACY;
 use rusqlite::{params, Connection, OptionalExtension};
-pub struct Store { pub(crate) db: Connection }
+use std::collections::HashMap;
+use std::sync::Mutex;
+pub struct Store {
+    pub(crate) db: Connection,
+    collection_cache: Mutex<HashMap<String, Option<crate::collection::Snapshot>>>,
+}
 fn checked_scope(scope:&str)->Result<(),String>{if scope==LEGACY||crate::account_scope::valid(scope){Ok(())}else{Err("账户作用域无效".into())}}
 fn set_active(db:&Connection,scope:&str)->Result<(),String>{checked_scope(scope)?;db.execute("INSERT INTO settings(key,value) VALUES('active_account_scope',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[scope]).map_err(|e|e.to_string())?;Ok(())}
 fn write_data(db:&Connection,scope:&str,data:&Dataset)->Result<(),String>{
@@ -31,16 +36,54 @@ impl Store {
   let target=snapshot.account_scope.as_deref().unwrap_or(LEGACY);checked_scope(target)?;
   if target==LEGACY&&self.active_scope()?!=LEGACY{return Err("身份未明确的库存不能覆盖已识别账户".into());}Ok(target.into())
  }
+ fn invalidate_collection_cache(&self, scope: Option<&str>) {
+  if let Ok(mut cache) = self.collection_cache.lock() {
+   if let Some(scope) = scope {
+    cache.remove(scope);
+   } else {
+    cache.clear();
+   }
+  }
+ }
+ fn collection_profile_meta(&self, scope: &str) -> Result<(Option<String>, Option<String>), String> {
+  checked_scope(scope)?;
+  let row: Option<(Option<String>, Option<String>)> = if scope == LEGACY {
+   self.db.query_row(
+    "SELECT CASE WHEN json_type(payload, '$.playerProfile.name') = 'text' THEN json_extract(payload, '$.playerProfile.name') ELSE NULL END, CASE WHEN json_type(payload, '$.capturedAt') = 'text' THEN json_extract(payload, '$.capturedAt') ELSE NULL END FROM collection WHERE id=1",
+    [],
+    |r| Ok((r.get(0)?, r.get(1)?)),
+   ).optional()
+  } else {
+   self.db.query_row(
+    "SELECT CASE WHEN json_type(payload, '$.playerProfile.name') = 'text' THEN json_extract(payload, '$.playerProfile.name') ELSE NULL END, CASE WHEN json_type(payload, '$.capturedAt') = 'text' THEN json_extract(payload, '$.capturedAt') ELSE NULL END FROM account_collections WHERE scope=?1",
+    [scope],
+    |r| Ok((r.get(0)?, r.get(1)?)),
+   ).optional()
+  }.map_err(|e| e.to_string())?;
+  Ok(row.unwrap_or((None, None)))
+ }
  pub fn load_collection_for_scope(&self,scope:Option<&str>)->Result<Option<crate::collection::Snapshot>,String>{
   let scope=scope.unwrap_or(LEGACY);checked_scope(scope)?;
+  if let Ok(cache) = self.collection_cache.lock() {
+   if let Some(cached) = cache.get(scope) {
+    return Ok(cached.clone());
+   }
+  }
   let json:Option<String>=if scope==LEGACY{self.db.query_row("SELECT payload FROM collection WHERE id=1",[],|r|r.get(0)).optional()}else{self.db.query_row("SELECT payload FROM account_collections WHERE scope=?1",[scope],|r|r.get(0)).optional()}.map_err(|e|e.to_string())?;
-  json.map(|json|crate::collection::parse(&json)).transpose()
+  let parsed = json.map(|json|crate::collection::parse(&json)).transpose()?;
+  if let Ok(mut cache) = self.collection_cache.lock() {
+   cache.insert(scope.to_owned(), parsed.clone());
+  }
+  Ok(parsed)
  }
  pub fn account_profiles(&self)->Result<Vec<crate::account_scope::Profile>,String>{
   let active=self.active_scope()?;let mut scopes=std::collections::BTreeSet::from([LEGACY.to_owned(),active.clone()]);
   let mut q=self.db.prepare("SELECT scope FROM account_documents UNION SELECT scope FROM account_collections UNION SELECT scope FROM arbitration_runs UNION SELECT scope FROM arbitration_node_notes").map_err(|e|e.to_string())?;
   for scope in q.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?{scopes.insert(scope.map_err(|e|e.to_string())?);}
-  scopes.into_iter().map(|scope|{let snapshot=self.load_collection_for_scope(Some(&scope))?;Ok(crate::account_scope::Profile{active:scope==active,unassigned:scope==LEGACY,name:snapshot.as_ref().and_then(|s|s.player_profile.as_ref()).and_then(|p|p.name.clone()),captured_at:snapshot.map(|s|s.captured_at),account_scope:scope})}).collect()
+  scopes.into_iter().map(|scope|{
+   let (name, captured_at) = self.collection_profile_meta(&scope)?;
+   Ok(crate::account_scope::Profile{active:scope==active,unassigned:scope==LEGACY,name,captured_at,account_scope:scope})
+  }).collect()
  }
  pub fn select_account(&self,scope:&str)->Result<(),String>{
   checked_scope(scope)?;
@@ -57,9 +100,9 @@ impl Store {
   let appended=crate::app_preferences::read(&self.db)?.record_stats&&crate::asset_history::append(&mut data,snapshot)?;
   let tx=self.db.unchecked_transaction().map_err(|e|e.to_string())?;
   let mut changes=self.inventory_changes_for(&scope)?;let catalog=crate::collection::catalog_arc()?;changes.record(snapshot,&catalog)?;write_changes(&tx,&scope,&changes)?;
-  write_collection(&tx,&scope,Some(snapshot))?;if appended{write_data(&tx,&scope,&data)?;}set_active(&tx,&scope)?;tx.commit().map_err(|e|e.to_string())?;Ok(appended)
+  write_collection(&tx,&scope,Some(snapshot))?;if appended{write_data(&tx,&scope,&data)?;}set_active(&tx,&scope)?;tx.commit().map_err(|e|e.to_string())?;self.invalidate_collection_cache(Some(&scope));Ok(appended)
  }
- pub fn save_collection(&self,snapshot:&crate::collection::Snapshot)->Result<(),String>{let scope=self.snapshot_target(snapshot)?;let tx=self.db.unchecked_transaction().map_err(|e|e.to_string())?;if self.load_collection_for_scope(Some(&scope))?.as_ref().is_none_or(|old|old.captured_at!=snapshot.captured_at||old.counts!=snapshot.counts||old.upgrade_counts_by_rank!=snapshot.upgrade_counts_by_rank){let mut changes=self.inventory_changes_for(&scope)?;changes.reset_baseline();write_changes(&tx,&scope,&changes)?;}write_collection(&tx,&scope,Some(snapshot))?;set_active(&tx,&scope)?;tx.commit().map_err(|e|e.to_string())}
+ pub fn save_collection(&self,snapshot:&crate::collection::Snapshot)->Result<(),String>{let scope=self.snapshot_target(snapshot)?;let tx=self.db.unchecked_transaction().map_err(|e|e.to_string())?;if self.load_collection_for_scope(Some(&scope))?.as_ref().is_none_or(|old|old.captured_at!=snapshot.captured_at||old.counts!=snapshot.counts||old.upgrade_counts_by_rank!=snapshot.upgrade_counts_by_rank){let mut changes=self.inventory_changes_for(&scope)?;changes.reset_baseline();write_changes(&tx,&scope,&changes)?;}write_collection(&tx,&scope,Some(snapshot))?;set_active(&tx,&scope)?;tx.commit().map_err(|e|e.to_string())?;self.invalidate_collection_cache(Some(&scope));Ok(())}
  pub fn auto_collect(&self)->Result<bool,String>{let value:Option<String>=self.db.query_row("SELECT value FROM settings WHERE key='auto_collect'",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;Ok(value.as_deref()!=Some("false"))}
  pub fn set_auto_collect(&self,enabled:bool)->Result<(),String>{self.db.execute("INSERT INTO settings(key,value) VALUES('auto_collect',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[if enabled{"true"}else{"false"}]).map_err(|e|e.to_string())?;Ok(())}
  pub fn open(path:&std::path::Path)->Result<Self,String>{
@@ -72,7 +115,7 @@ impl Store {
   }
   for sql in ["SELECT id,payload FROM documents LIMIT 0","SELECT id,payload FROM collection LIMIT 0","SELECT key,value FROM settings LIMIT 0","SELECT scope,payload FROM account_documents LIMIT 0","SELECT scope,payload FROM account_collections LIMIT 0"]{tx.prepare(sql).map_err(|_|"数据库迁移发现不兼容列，已保留旧档")?;}
   crate::arbitration_history::initialize(&tx)?;
-  let version:u32=tx.query_row("PRAGMA user_version",[],|r|r.get(0)).map_err(|e|e.to_string())?;if version<5{tx.execute_batch("PRAGMA user_version=5;").map_err(|e|e.to_string())?;}tx.commit().map_err(|e|e.to_string())?;Ok(Self{db})
+  let version:u32=tx.query_row("PRAGMA user_version",[],|r|r.get(0)).map_err(|e|e.to_string())?;if version<5{tx.execute_batch("PRAGMA user_version=5;").map_err(|e|e.to_string())?;}tx.commit().map_err(|e|e.to_string())?;Ok(Self{db,collection_cache:Mutex::new(HashMap::new())})
  }
  pub fn load(&self)->Result<Dataset,String>{self.load_scope(&self.active_scope()?)}
  pub fn save(&self,data:&Dataset)->Result<(),String>{write_data(&self.db,&self.active_scope()?,data)}
@@ -97,7 +140,9 @@ write_changes(&tx,&account.account_scope,&account.inventory_changes.clone().unwr
    // A v1 export has no reliable ownership proof; keep it in the preserved legacy area.
    write_data(&tx,LEGACY,&b.data)?;let mut collection=b.collection.clone();if let Some(s)=&mut collection{s.account_scope=None;}write_collection(&tx,LEGACY,collection.as_ref())?;set_active(&tx,LEGACY)?;
   }
-  tx.commit().map_err(|e|e.to_string())
+  tx.commit().map_err(|e|e.to_string())?;
+  self.invalidate_collection_cache(None);
+  Ok(())
  }
 }
 
@@ -261,6 +306,106 @@ mod tests {
         let backup=crate::backup::decode(&store.export_backup().unwrap()).unwrap();let mut target=Store::open(std::path::Path::new(":memory:")).unwrap();target.restore_backup(&backup).unwrap();assert_eq!(target.inventory_changes_for(&a).unwrap().pending["/Lotus/Weapons/Syndicates/PerrinSequence/Pistols/PSDualCestra"].quantity,3);target.select_account(&a).unwrap();target.acknowledge_inventory_changes(c.revision,&a).unwrap();assert!(target.inventory_changes_for(&a).unwrap().pending.is_empty());
         // Explicit import establishes a fresh baseline and does not count its contents as acquisitions.
         store.save_collection(&make(&b,3,1000)).unwrap();store.save_live_collection(&make(&b,4,1001)).unwrap();assert!(store.inventory_changes_for(&b).unwrap().pending.is_empty());
+    }
+
+    #[test]
+    fn account_profiles_uses_sqlite_json_extract_for_name_and_captured_at() {
+        let store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let legacy = crate::collection::Snapshot {
+            schema_version: 1,
+            captured_at: "2026-01-01T00:00:00Z".into(),
+            source: "test".into(),
+            complete: true,
+            ..Default::default()
+        };
+        store.save_collection(&legacy).unwrap();
+
+        let mut a = scoped("A", "2026-01-02T00:00:00Z");
+        a.player_profile = Some(crate::collection::PlayerProfile {
+            name: Some("TennoAlpha".into()),
+            ..Default::default()
+        });
+        store.save_collection(&a).unwrap();
+
+        let b = scoped("B", "2026-01-03T00:00:00Z");
+        store.save_collection(&b).unwrap();
+
+        store.invalidate_collection_cache(None);
+        let profiles = store.account_profiles().unwrap();
+        assert!(
+            store.collection_cache.lock().unwrap().is_empty(),
+            "account_profiles should read metadata via SQLite json_extract without deserializing snapshots"
+        );
+
+        let p_legacy = profiles
+            .iter()
+            .find(|p| p.account_scope == LEGACY)
+            .unwrap();
+        assert!(p_legacy.unassigned);
+        assert!(!p_legacy.active);
+        assert_eq!(p_legacy.name, None);
+        assert_eq!(
+            p_legacy.captured_at.as_deref(),
+            Some("2026-01-01T00:00:00Z")
+        );
+
+        let p_a = profiles
+            .iter()
+            .find(|p| p.account_scope == a.account_scope.as_deref().unwrap())
+            .unwrap();
+        assert!(!p_a.unassigned);
+        assert!(!p_a.active);
+        assert_eq!(p_a.name.as_deref(), Some("TennoAlpha"));
+        assert_eq!(p_a.captured_at.as_deref(), Some("2026-01-02T00:00:00Z"));
+
+        let p_b = profiles
+            .iter()
+            .find(|p| p.account_scope == b.account_scope.as_deref().unwrap())
+            .unwrap();
+        assert!(!p_b.unassigned);
+        assert!(p_b.active);
+        assert_eq!(p_b.name, None);
+        assert_eq!(p_b.captured_at.as_deref(), Some("2026-01-03T00:00:00Z"));
+    }
+
+    #[test]
+    fn load_collection_cache_hits_and_invalidates_on_save_and_restore() {
+        let mut store = Store::open(std::path::Path::new(":memory:")).unwrap();
+        let mut v1 = scoped("A", "2026-01-02T00:00:00Z");
+        v1.credits = Some(100);
+        let scope = v1.account_scope.clone().unwrap();
+        store.save_collection(&v1).unwrap();
+        assert_eq!(store.load_collection().unwrap().unwrap().credits, Some(100));
+
+        // Direct out-of-band DB change must not be seen while cache entry is warm.
+        let mut tampered = v1.clone();
+        tampered.credits = Some(999);
+        store
+            .db
+            .execute(
+                "UPDATE account_collections SET payload=?1 WHERE scope=?2",
+                params![serde_json::to_string(&tampered).unwrap(), &scope],
+            )
+            .unwrap();
+        assert_eq!(store.load_collection().unwrap().unwrap().credits, Some(100));
+
+        // save_collection must invalidate the cached entry.
+        let mut v2 = v1.clone();
+        v2.credits = Some(200);
+        v2.captured_at = "2026-01-03T00:00:00Z".into();
+        store.save_collection(&v2).unwrap();
+        assert_eq!(store.load_collection().unwrap().unwrap().credits, Some(200));
+
+        // restore_backup must clear the cache so restored snapshots are returned immediately.
+        let backup = crate::backup::decode(&store.export_backup().unwrap()).unwrap();
+        let mut v3 = v2.clone();
+        v3.credits = Some(300);
+        v3.captured_at = "2026-01-04T00:00:00Z".into();
+        store.save_collection(&v3).unwrap();
+        assert_eq!(store.load_collection().unwrap().unwrap().credits, Some(300));
+
+        store.restore_backup(&backup).unwrap();
+        assert_eq!(store.load_collection().unwrap().unwrap().credits, Some(200));
     }
 
 }

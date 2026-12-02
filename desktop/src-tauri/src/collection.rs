@@ -291,11 +291,25 @@ pub fn parse(input: &str) -> Result<Snapshot, String> {
         return Err("库存文件超过 10 MiB".into());
     }
     let s: Snapshot = serde_json::from_str(input).map_err(|e| e.to_string())?;
-    let c = catalog_arc()?;
-    validate(&s, &c)?;
+    let max_ranks = catalog_cache::load_catalog_max_ranks_arc()?;
+    validate_with_max_ranks(&s, |id| max_ranks.get(id).copied())?;
     Ok(s)
 }
 pub fn validate(s: &Snapshot, c: &Catalog) -> Result<(), String> {
+    if s.ranks.is_empty() {
+        return validate_with_max_ranks(s, |_| None);
+    }
+    if let Some(max_ranks) = catalog_cache::cached_max_ranks_for(c) {
+        return validate_with_max_ranks(s, |id| max_ranks.get(id).copied());
+    }
+    let map: std::collections::HashMap<&str, u32> =
+        c.items.iter().map(|i| (i.id.as_str(), i.max_rank)).collect();
+    validate_with_max_ranks(s, |id| map.get(id).copied())
+}
+fn validate_with_max_ranks(
+    s: &Snapshot,
+    max_rank_of: impl Fn(&str) -> Option<u32>,
+) -> Result<(), String> {
     if s.account_scope.as_deref().is_some_and(|scope|!crate::account_scope::valid(scope)){return Err("账户作用域无效".into());}
     if let Some(frames) = &s.archon_shard_frames { archon_inventory::validate(frames)?; }
     if s.pending_recipes.as_ref().is_some_and(|rows| rows.len() > 10000 || rows.iter().any(|(id, count)| !id.starts_with("/Lotus/") || id.len() > 512 || *count == 0 || *count > 10000)) {
@@ -398,10 +412,9 @@ pub fn validate(s: &Snapshot, c: &Catalog) -> Result<(), String> {
             return Err("账户精通进度无效".into());
         }
     }
-    let map: BTreeMap<_, _> = c.items.iter().map(|i| (i.id.as_str(), i)).collect();
     for (id, r) in &s.ranks {
-        if let Some(i) = map.get(id.as_str()) {
-            if *r > i.max_rank {
+        if let Some(max_rank) = max_rank_of(id.as_str()) {
+            if *r > max_rank {
                 return Err(format!("精通等级超出上限：{id}"));
             }
         }

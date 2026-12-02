@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {craftingDrops} from '../src/craftingDropModel.ts';
-import {craftingState,craftableQuantity} from '../src/craftingNodeModel.ts';
+import {craftingState,craftableQuantity,isMarketResourceRecipe} from '../src/craftingNodeModel.ts';
 import type {TreeNode} from '../src/craftingDisplay.ts';
 const read=(file:string)=>JSON.parse(readFileSync(new URL('../public/'+file,import.meta.url),'utf8'));
 test('real prime blueprint sources collapse refinements, count owned tiers once, and open a real relic',()=>{
@@ -26,4 +26,10 @@ test('native craft status is rendered craftable and inspector quantity is not al
  const items=new Map([['part',{id:'part',name:'Part',zh:'部件',image:'',imageUrl:'',recipe:{output:1,parts:[{itemId:'ore',quantity:3}]}}]]);
  assert.equal(craftableQuantity(node,items),2);node.children[0].allocated=3;assert.equal(craftableQuantity(node,items),1);
  node.children[0].allocated=null;assert.equal(craftableQuantity(node,items),null);
+});
+test('covered status stays distinct from unknown and market ResourceBlueprint recipes are detected',()=>{
+ assert.equal(craftingState({itemId:'x',needed:1,owned:null,allocated:null,missing:null,status:'covered',children:[]}),'covered');
+ assert.equal(craftingState({itemId:'x',needed:1,owned:null,allocated:null,missing:null,status:'unknown',children:[]}),'unknown');
+ assert.equal(isMarketResourceRecipe({parts:[{itemId:'/Lotus/Types/Recipes/Components/OrokinCellResourceBlueprint'}]}),true);
+ assert.equal(isMarketResourceRecipe({parts:[{itemId:'/Lotus/Types/Recipes/WarframeRecipes/GeodeBlueprint'}]}),false);
 });

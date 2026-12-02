@@ -25,6 +25,7 @@ test('actual public loader rejects legacy IPC and seeds only WM package, without
  const context={exports,require:(name:string)=>{
   if(name==='react')return {};
   if(name==='@tauri-apps/api/core')return {invoke:async()=>response};
+  if(name==='@tauri-apps/api/event')return {listen:async()=>()=>{}};
   if(name==='./api')return {native:true};
   if(name==='./marketPriceStore')return {createMarketPriceStore:(load:any,storage:any)=>{assert.equal(storage.getItem(),null);return createMarketPriceStore(load,storage,()=>Date.parse(current.fetchedAt));}};
   throw Error(name);
@@ -33,7 +34,7 @@ test('actual public loader rejects legacy IPC and seeds only WM package, without
  await assert.rejects(exports.marketPrices.refresh(true),/算法版本不匹配/);
  assert.equal(exports.marketPrices.getSnapshot().snapshot,null);
  const stop=exports.startMarketPrices();await new Promise(r=>setImmediate(r));
- assert.deepEqual(fetched,['/wm-prices.json']);assert.deepEqual(timers,[5000]);
+ assert.deepEqual(fetched,['/wm-prices.json']);assert.deepEqual(timers,[60000]);
  assert.equal(endoPrices([id],{},exports.marketPrices.getSnapshot().snapshot.rows)[id],endoPrices([id],{},current.rows)[id]);
  response=current;await exports.marketPrices.refresh(true);assert.equal(exports.marketPrices.getSnapshot().error,'');stop();
 });

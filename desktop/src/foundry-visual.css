@@ -33,7 +33,7 @@
 .cardStatus .foundryOwnership{display:inline-flex;align-items:center;gap:5px;min-width:0}.cardStatus .foundryOwnership img{width:20px;height:20px;object-fit:contain}
 
 /* Strict 3.0.4 Foundry: foundry.css 972-1144; mastered is an icon, owned is the wash. */
-.collectionLayout .itemGrid,.foundryWorldLayout .collectionLayout .itemGrid{grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px;align-content:start;padding:0 6px 8px 0}
+.collectionLayout .itemGrid,.foundryWorldLayout .collectionLayout .itemGrid{grid-template-columns:repeat(auto-fill,minmax(min(100%,272px),1fr));gap:12px;align-content:start;padding:0 6px 8px 0}
 .itemGrid .itemCard.visualCard{box-sizing:border-box;width:auto;height:238px;min-height:238px;min-width:0;margin:0;padding:10px;display:grid;grid-template-rows:32px 1fr auto;grid-template-columns:minmax(0,1fr);gap:6px;border:1px solid var(--ui-line);border-radius:12px;background:linear-gradient(140deg,#ffffff06,transparent 60%),var(--color-card);color:var(--color-text);box-shadow:none;overflow:visible;cursor:pointer;transition:transform var(--motion-t1-base,150ms) var(--ease-out-expo),border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease}
 .itemGrid .itemCard.visualCard.mastered{background:linear-gradient(140deg,#ffffff06,transparent 60%),var(--color-card);box-shadow:none}
 .itemGrid .itemCard.visualCard.owned{background-image:linear-gradient(#339e6b33,#339e6b33)}
@@ -44,14 +44,14 @@
 .visualCard .itemHeading .itemName{flex:1;min-width:0;max-width:none;text-align:left;font-size:18px;font-weight:500;line-height:24px;letter-spacing:-.2px}
 .visualCard .favoriteButton{width:21px;height:21px;flex:none;padding:0}.visualCard .favoriteButton img{width:21px;height:21px}
 .visualCard .foundryTreeAction{display:flex;align-items:center;justify-content:center;flex:none;width:32px;height:32px;padding:4px;border:1px solid transparent;border-radius:6px;background:transparent;cursor:pointer;margin-left:auto}.visualCard .foundryTreeAction img{width:21px;height:21px;object-fit:contain}.visualCard .foundryTreeAction:hover{background:var(--color-tab-hover);border-color:var(--ui-line-strong)}
-.visualCard .visualCardBody{grid-row:2;display:flex;min-height:0;height:100%;gap:16px;align-items:center}
+.visualCard .visualCardBody{grid-row:2;display:flex;min-height:0;height:100%;gap:10px;align-items:center}
 .visualCard .foundryArtworkWrap{position:relative;min-width:0;width:auto;height:100%;flex:1 1 0}
 .visualCard .foundryArtworkWrap>.itemArtwork{width:100%;height:100%;min-width:0;padding:0;overflow:hidden}
 .visualCard .itemArtwork>img{width:100%;height:100%;object-fit:contain;transform:none;filter:none;transition:none}
 .visualCard:hover .itemArtwork>img{filter:none}.visualCard.melee .itemArtwork>img{width:100%;transform:none}
-.visualCard .componentOrbs{width:168px;min-width:0;flex:0 0 168px;display:flex;justify-content:center;flex-wrap:wrap;gap:12px;align-self:center;margin:0}
+.visualCard .componentOrbs{width:154px;min-width:0;flex:0 0 154px;display:flex;justify-content:center;flex-wrap:wrap;gap:8px;align-self:center;margin:0}
 .visualCard .componentOrbs:empty{display:none}
-.visualCard .componentOrb{box-sizing:border-box;position:relative;width:48px;height:48px;flex:0 0 48px;padding:3px;border:1px solid var(--ui-line);border-radius:9px;background:#00000021;outline:none;box-shadow:none;transition:transform var(--motion-t1-fast,110ms) var(--ease-out-expo),border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease}
+.visualCard .componentOrb{box-sizing:border-box;position:relative;width:46px;height:46px;flex:0 0 46px;padding:3px;border:1px solid var(--ui-line);border-radius:9px;background:#00000021;outline:none;box-shadow:none;transition:transform var(--motion-t1-fast,110ms) var(--ease-out-expo),border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease}
 .visualCard .componentOrb.sufficient{border-color:#6bc9998c;background:#58a27a29;box-shadow:none;outline:none}.visualCard .componentOrb:hover,.visualCard .componentOrb:focus-visible{transform:scale(1.06);border-color:var(--color-tab-lighter);background:var(--color-card-hover)}
 :root[data-motion-tier='reduced'] .visualCard .componentOrb:hover,:root[data-motion-tier='reduced'] .visualCard .componentOrb:focus-visible,:root[data-reduced-motion='true'] .visualCard .componentOrb:hover,:root[data-reduced-motion='true'] .visualCard .componentOrb:focus-visible{transform:none}
 @media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .visualCard .componentOrb:hover,:root:not([data-motion-tier='full']) .visualCard .componentOrb:focus-visible{transform:none}}
@@ -66,7 +66,8 @@
 .visualCard .foundryCraftBadge.claimable{border-color:#e9b94999;background:#e9b94929;color:#f5d57a}
 .visualCard .foundryCraftBadge.partClaimable{border-color:#e9b94966;background:#e9b9491a;color:#ebd086}
 .visualCard .foundryCraftBadge.crafting,.visualCard .foundryCraftBadge.partCrafting{border-color:#6ca8f575;background:#6ca8f522;color:#a9d0ff}
-.visualCard .cardStatus{grid-row:3;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-around;gap:4px;min-height:32px;padding:6px 0 0;border-top:1px solid var(--ui-line);font-size:13px;color:var(--color-text)}
+.visualCard .cardStatus{grid-row:3;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-around;gap:4px 8px;min-height:32px;padding:6px 0 0;border-top:1px solid var(--ui-line);font-size:13px;color:var(--color-text)}
+.visualCard .cardStatus:empty{border-top-color:transparent}
 .visualCard .cardStatus .masteredLaurel{width:25px;height:25px;object-fit:contain}.visualCard .cardStatus>span:empty{display:none}
 .visualCard .foundryUsedBadge{display:inline-flex;align-items:center;gap:3px;padding:2px 7px;border:1px solid color-mix(in srgb,var(--color-tab-lighter) 50%,transparent);border-radius:999px;background:color-mix(in srgb,var(--color-tab-lighter) 12%,transparent);color:var(--color-tab-lighter);font:inherit;font-size:11px;line-height:16px;font-weight:500;white-space:nowrap;cursor:pointer;transition:background-color 140ms ease,border-color 140ms ease}
 .visualCard .foundryUsedBadge svg{width:12px;height:12px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}

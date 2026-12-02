@@ -1,6 +1,5 @@
 import { m } from 'motion/react';
 import { useId, type CSSProperties } from 'react';
-import OrdisRiveAvatar from './OrdisRiveAvatar';
 import classicDiamondUrl from './assets/ordis-classic-diamond.png';
 import sentinelBodyUrl from './assets/ordis-sentinel-body.png';
 import sentinelLidUrl from './assets/ordis-sentinel-lid.png';
@@ -1733,27 +1732,16 @@ function SentinelDroneSvg({
 
         {/* Layer 3 — Articulated Floating Orokin Lid + Live Optical Eyes */}
         <g className="ordisSentinelLidParallax" style={lidParallaxStyle}>
-          {reduced ? (
-            <g
-              className="ordisSentinelLid"
-              style={
-                lidPose.staticY !== 0
-                  ? { transform: `translate3d(0, ${lidPose.staticY}px, 0)` }
-                  : undefined
-              }
-            >
-              {lidLayerContent}
-            </g>
-          ) : (
-            <m.g
-              className="ordisSentinelLid"
-              style={{ originX: 0.52, originY: 0.28 }}
-              animate={lidPose.animate}
-              transition={lidPose.transition}
-            >
-              {lidLayerContent}
-            </m.g>
-          )}
+          <g
+            className="ordisSentinelLid"
+            style={
+              reduced && lidPose.staticY !== 0
+                ? { transform: `translate3d(0, ${lidPose.staticY}px, 0)` }
+                : undefined
+            }
+          >
+            {lidLayerContent}
+          </g>
         </g>
       </g>
     </svg>
@@ -2203,9 +2191,6 @@ export default function OrdisAvatar({
   facing = 'right',
   behavior = 'none',
   dragInertia = ZERO_ORDIS_DRAG_INERTIA,
-  flightVelocity = null,
-  diveTiltOverride = null,
-  turnXOverride = null,
   spinNonce = 0,
   className,
 }: OrdisAvatarProps) {
@@ -2214,7 +2199,7 @@ export default function OrdisAvatar({
   const effectiveBehavior: OrdisBehavior = reduced ? 'none' : behavior;
   const effectiveInertia = reduced ? ZERO_ORDIS_DRAG_INERTIA : dragInertia;
 
-  const sentinelFallbackSvg = (
+  const sentinelSvg = (
     <span
       className="ordisAvatarSvgFallbackFlip"
       style={facing === 'left' ? { transform: 'scaleX(-1)' } : undefined}
@@ -2234,6 +2219,8 @@ export default function OrdisAvatar({
     </span>
   );
 
+  // Render the articulated SentinelDroneSvg directly across all sizes until an unwatermarked
+  // .riv asset ships, keeping icons identical everywhere with zero Rive splash/GPU overhead.
   const avatarContent =
     appearance === 'cephalon' ? (
       <CephalonCubeSvg
@@ -2249,21 +2236,7 @@ export default function OrdisAvatar({
         dragInertia={effectiveInertia}
       />
     ) : (
-      <OrdisRiveAvatar
-        size={size}
-        mood={mood}
-        reactionKind={reactionKind}
-        look={look}
-        blinking={blinking}
-        reduced={reduced}
-        facing={facing}
-        behavior={effectiveBehavior}
-        dragInertia={effectiveInertia}
-        flightVelocity={flightVelocity}
-        diveTiltOverride={diveTiltOverride}
-        turnXOverride={turnXOverride}
-        fallback={sentinelFallbackSvg}
-      />
+      sentinelSvg
     );
 
   const stageClass = [

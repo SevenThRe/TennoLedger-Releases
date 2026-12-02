@@ -10,7 +10,8 @@ export function craftingDisplayTree(root:TreeNode,items:ReadonlyMap<string,{reci
   const next=new Set(path).add(n.itemId);
   let children=n.children;
   const recipe=items.get(n.itemId)?.recipe;
-  if(!children.length&&(n.status==='owned'||n.status==='covered')&&recipe&&recipe.output>0){
+  const skipMarketResource=path.size>0&&!!recipe?.parts.some(part=>part.itemId.endsWith('ResourceBlueprint'));
+  if(!children.length&&(n.status==='owned'||n.status==='covered')&&recipe&&recipe.output>0&&!skipMarketResource){
    const parts=new Map<string,{quantity:number;reusable:boolean}>();
    const batches=Math.ceil(n.needed/recipe.output);
    for(const part of recipe.parts){

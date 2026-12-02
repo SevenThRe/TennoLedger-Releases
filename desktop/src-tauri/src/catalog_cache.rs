@@ -3,6 +3,7 @@
 //! bounds, falling back seamlessly to the bundled compile-time assets.
 use crate::collection::Catalog;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -13,8 +14,28 @@ pub const CATALOG_FILE: &str = "catalog.json";
 pub const MASTERY_SOURCES_FILE: &str = "mastery-account-sources.json";
 pub const OVERRIDE_DIR_ENV: &str = "TENNOLEDGER_CATALOG_CACHE_DIR";
 
+#[derive(Clone)]
+struct IndexedCatalog {
+    catalog: Arc<Catalog>,
+    max_ranks: Arc<HashMap<String, u32>>,
+}
+
+impl IndexedCatalog {
+    fn new(catalog: Catalog) -> Self {
+        let max_ranks = catalog
+            .items
+            .iter()
+            .map(|item| (item.id.clone(), item.max_rank))
+            .collect();
+        Self {
+            catalog: Arc::new(catalog),
+            max_ranks: Arc::new(max_ranks),
+        }
+    }
+}
+
 static CUSTOM_OVERRIDE_DIR: OnceLock<PathBuf> = OnceLock::new();
-static BUNDLED_CATALOG_CACHE: OnceLock<Result<Arc<Catalog>, String>> = OnceLock::new();
+static BUNDLED_CATALOG_CACHE: OnceLock<Result<IndexedCatalog, String>> = OnceLock::new();
 static BUNDLED_MASTERY_CACHE: OnceLock<Arc<Value>> = OnceLock::new();
 
 #[derive(Clone, PartialEq, Eq)]
@@ -26,11 +47,12 @@ struct FileStamp {
 
 struct CachedOverride<T> {
     stamp: FileStamp,
-    value: Arc<T>,
+    value: T,
 }
 
-static CATALOG_OVERRIDE_CACHE: OnceLock<Mutex<Option<CachedOverride<Catalog>>>> = OnceLock::new();
-static MASTERY_OVERRIDE_CACHE: OnceLock<Mutex<Option<CachedOverride<Value>>>> = OnceLock::new();
+static CATALOG_OVERRIDE_CACHE: OnceLock<Mutex<Option<CachedOverride<IndexedCatalog>>>> =
+    OnceLock::new();
+static MASTERY_OVERRIDE_CACHE: OnceLock<Mutex<Option<CachedOverride<Arc<Value>>>>> = OnceLock::new();
 
 pub fn set_override_dir(dir: PathBuf) {
     let _ = CUSTOM_OVERRIDE_DIR.set(dir);
@@ -175,9 +197,13 @@ pub fn validate_mastery_sources(value: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn bundled_catalog_arc() -> Result<Arc<Catalog>, String> {
+fn bundled_indexed_catalog() -> Result<IndexedCatalog, String> {
     BUNDLED_CATALOG_CACHE
-        .get_or_init(|| serde_json::from_str::<Catalog>(BUNDLED_CATALOG).map(Arc::new).map_err(|e| e.to_string()))
+        .get_or_init(|| {
+            serde_json::from_str::<Catalog>(BUNDLED_CATALOG)
+                .map(IndexedCatalog::new)
+                .map_err(|e| e.to_string())
+        })
         .clone()
 }
 
@@ -202,7 +228,7 @@ fn override_file_stamp(path: &Path, limit: usize) -> Option<FileStamp> {
     })
 }
 
-pub fn load_catalog_arc_from_dir(dir: Option<&Path>) -> Result<Arc<Catalog>, String> {
+fn load_indexed_catalog_from_dir(dir: Option<&Path>) -> Result<IndexedCatalog, String> {
     if let Some(dir) = dir {
         let path = dir.join(CATALOG_FILE);
         if let Some(stamp) = override_file_stamp(&path, MAX_OVERRIDE_BYTES) {
@@ -210,32 +236,66 @@ pub fn load_catalog_arc_from_dir(dir: Option<&Path>) -> Result<Arc<Catalog>, Str
             if let Ok(guard) = cache.lock() {
                 if let Some(entry) = guard.as_ref() {
                     if entry.stamp == stamp {
-                        return Ok(Arc::clone(&entry.value));
+                        return Ok(entry.value.clone());
                     }
                 }
             }
             if let Some(raw) = read_bounded_utf8(&path, MAX_OVERRIDE_BYTES) {
                 if let Ok(parsed) = serde_json::from_str::<Catalog>(&raw) {
                     if validate_catalog(&parsed).is_ok() {
-                        let arc = Arc::new(parsed);
+                        let indexed = IndexedCatalog::new(parsed);
                         if let Ok(mut guard) = cache.lock() {
                             *guard = Some(CachedOverride {
                                 stamp,
-                                value: Arc::clone(&arc),
+                                value: indexed.clone(),
                             });
                         }
-                        return Ok(arc);
+                        return Ok(indexed);
                     }
                 }
             }
         }
     }
-    bundled_catalog_arc()
+    bundled_indexed_catalog()
+}
+
+pub fn load_catalog_arc_from_dir(dir: Option<&Path>) -> Result<Arc<Catalog>, String> {
+    load_indexed_catalog_from_dir(dir).map(|entry| entry.catalog)
 }
 
 pub fn load_catalog_arc() -> Result<Arc<Catalog>, String> {
     let dir = override_dir();
     load_catalog_arc_from_dir(dir.as_deref())
+}
+
+pub fn load_catalog_max_ranks_arc_from_dir(
+    dir: Option<&Path>,
+) -> Result<Arc<HashMap<String, u32>>, String> {
+    load_indexed_catalog_from_dir(dir).map(|entry| entry.max_ranks)
+}
+
+pub fn load_catalog_max_ranks_arc() -> Result<Arc<HashMap<String, u32>>, String> {
+    let dir = override_dir();
+    load_catalog_max_ranks_arc_from_dir(dir.as_deref())
+}
+
+pub fn cached_max_ranks_for(catalog: &Catalog) -> Option<Arc<HashMap<String, u32>>> {
+    let target = catalog as *const Catalog;
+    if let Some(Ok(bundled)) = BUNDLED_CATALOG_CACHE.get() {
+        if std::ptr::eq(target, Arc::as_ptr(&bundled.catalog)) {
+            return Some(Arc::clone(&bundled.max_ranks));
+        }
+    }
+    if let Some(cache) = CATALOG_OVERRIDE_CACHE.get() {
+        if let Ok(guard) = cache.lock() {
+            if let Some(entry) = guard.as_ref() {
+                if std::ptr::eq(target, Arc::as_ptr(&entry.value.catalog)) {
+                    return Some(Arc::clone(&entry.value.max_ranks));
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn load_catalog_from_dir(dir: Option<&Path>) -> Result<Catalog, String> {

@@ -22,6 +22,7 @@ static NOTIFICATION_TAKEOVER_ENABLED: AtomicBool = AtomicBool::new(true);
 static HOOK_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static HOOK_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static WINDOW_OP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Default, Debug)]
 struct DoubleShiftDetector {
@@ -285,6 +286,7 @@ fn emit_state(app: &tauri::AppHandle, hidden: bool) {
 }
 
 pub fn show_window(app: &tauri::AppHandle) -> Result<(), String> {
+    let _guard = WINDOW_OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(w) = app.get_webview_window(ORDIS_WINDOW_LABEL) {
         if w.is_minimized().unwrap_or(false) {
             let _ = w.unminimize();
@@ -324,6 +326,7 @@ pub fn show_window(app: &tauri::AppHandle) -> Result<(), String> {
 }
 
 pub fn hide_window(app: &tauri::AppHandle) -> Result<(), String> {
+    let _guard = WINDOW_OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(w) = app.get_webview_window(ORDIS_WINDOW_LABEL) {
         w.hide().map_err(|e| e.to_string())?;
     }
@@ -331,66 +334,82 @@ pub fn hide_window(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+// On Windows WebView2 (Tauri 2), WebviewWindowBuilder::build() MUST NOT execute on
+// the main UI thread (synchronous #[tauri::command]) or CreateCoreWebView2Controller
+// deadlocks waiting for the blocked UI message pump. Keep all window commands async
+// on spawn_blocking, matching todo_hud.rs and arbitration_capture.rs.
 #[tauri::command]
-pub fn ordis_float_show(app: tauri::AppHandle) -> Result<(), String> {
-    show_window(&app)
+pub async fn ordis_float_show(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || show_window(&app))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn ordis_float_hide(app: tauri::AppHandle) -> Result<(), String> {
-    hide_window(&app)
+pub async fn ordis_float_hide(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || hide_window(&app))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn ordis_float_geometry(app: tauri::AppHandle) -> Result<OrdisWindowGeometry, String> {
-    let monitors = collect_monitors(&app);
-    let Some(w) = app.get_webview_window(ORDIS_WINDOW_LABEL) else {
-        let (x, y, scale_factor) = default_initial_bounds(&monitors);
-        let size = (DEFAULT_COMPACT_LOGICAL_SIZE * scale_factor).round().max(64.0) as u32;
-        return Ok(OrdisWindowGeometry {
-            x,
-            y,
-            width: size,
-            height: size,
-            scale_factor,
+pub async fn ordis_float_geometry(app: tauri::AppHandle) -> Result<OrdisWindowGeometry, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let monitors = collect_monitors(&app);
+        let Some(w) = app.get_webview_window(ORDIS_WINDOW_LABEL) else {
+            let (x, y, scale_factor) = default_initial_bounds(&monitors);
+            let size = (DEFAULT_COMPACT_LOGICAL_SIZE * scale_factor).round().max(64.0) as u32;
+            return Ok(OrdisWindowGeometry {
+                x,
+                y,
+                width: size,
+                height: size,
+                scale_factor,
+                monitors,
+            });
+        };
+
+        let pos = w.outer_position().map_err(|e| e.to_string())?;
+        let size = w.outer_size().map_err(|e| e.to_string())?;
+        let scale = w.scale_factor().unwrap_or(1.0);
+        Ok(OrdisWindowGeometry {
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+            scale_factor: if scale.is_finite() && scale > 0.0 {
+                scale
+            } else {
+                1.0
+            },
             monitors,
-        });
-    };
-
-    let pos = w.outer_position().map_err(|e| e.to_string())?;
-    let size = w.outer_size().map_err(|e| e.to_string())?;
-    let scale = w.scale_factor().unwrap_or(1.0);
-    Ok(OrdisWindowGeometry {
-        x: pos.x,
-        y: pos.y,
-        width: size.width,
-        height: size.height,
-        scale_factor: if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
-        },
-        monitors,
+        })
     })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn ordis_float_set_bounds(
+pub async fn ordis_float_set_bounds(
     x: i32,
     y: i32,
     width: u32,
     height: u32,
     app: tauri::AppHandle,
 ) -> Result<(i32, i32), String> {
-    let w_clamped = width.clamp(MIN_WINDOW_PHYS_SIZE, MAX_WINDOW_PHYS_SIZE);
-    let h_clamped = height.clamp(MIN_WINDOW_PHYS_SIZE, MAX_WINDOW_PHYS_SIZE);
-    let Some(window) = app.get_webview_window(ORDIS_WINDOW_LABEL) else {
-        return Err("悬浮 Ordis 窗口尚未初始化".into());
-    };
-    let monitors = collect_monitors(&app);
-    let (cx, cy) = clamp_bounds_to_monitors(x, y, w_clamped, h_clamped, &monitors);
-    apply_bounds_atomic(&window, cx, cy, w_clamped, h_clamped)?;
-    Ok((cx, cy))
+    tauri::async_runtime::spawn_blocking(move || {
+        let w_clamped = width.clamp(MIN_WINDOW_PHYS_SIZE, MAX_WINDOW_PHYS_SIZE);
+        let h_clamped = height.clamp(MIN_WINDOW_PHYS_SIZE, MAX_WINDOW_PHYS_SIZE);
+        let Some(window) = app.get_webview_window(ORDIS_WINDOW_LABEL) else {
+            return Err("悬浮 Ordis 窗口尚未初始化".into());
+        };
+        let monitors = collect_monitors(&app);
+        let (cx, cy) = clamp_bounds_to_monitors(x, y, w_clamped, h_clamped, &monitors);
+        apply_bounds_atomic(&window, cx, cy, w_clamped, h_clamped)?;
+        Ok((cx, cy))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -399,55 +418,67 @@ pub fn ordis_float_cursor_pos() -> Result<(i32, i32), String> {
 }
 
 #[tauri::command]
-pub fn ordis_float_focus(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window(ORDIS_WINDOW_LABEL) {
-        let _ = window.set_focus();
-    }
-    Ok(())
+pub async fn ordis_float_focus(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(window) = app.get_webview_window(ORDIS_WINDOW_LABEL) {
+            let _ = window.set_focus();
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn ordis_open_assistant(
+pub async fn ordis_open_assistant(
     tab: Option<String>,
     prompt: Option<String>,
     auto_send: Option<bool>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let normalized_tab = match tab.as_deref() {
-        Some("todo") => "todo",
-        Some("routine") => "routine",
-        _ => "copilot",
-    };
-    let clean_prompt = prompt
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    if let Some(main) = app.get_webview_window("main") {
-        crate::app_preferences::reveal_main_window(&main);
-    }
-    let _ = app.emit_to(
-        "main",
-        "ordis-open-assistant",
-        serde_json::json!({
-            "tab": normalized_tab,
-            "prompt": clean_prompt,
-            "autoSend": auto_send.unwrap_or(true),
-        }),
-    );
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let normalized_tab = match tab.as_deref() {
+            Some("todo") => "todo",
+            Some("routine") => "routine",
+            _ => "copilot",
+        };
+        let clean_prompt = prompt
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(main) = app.get_webview_window("main") {
+            crate::app_preferences::reveal_main_window(&main);
+        }
+        let _ = app.emit_to(
+            "main",
+            "ordis-open-assistant",
+            serde_json::json!({
+                "tab": normalized_tab,
+                "prompt": clean_prompt,
+                "autoSend": auto_send.unwrap_or(true),
+            }),
+        );
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn ordis_open_notice_target(kind: String, app: tauri::AppHandle) -> Result<(), String> {
-    let clean_kind = kind.trim().to_string();
-    if let Some(main) = app.get_webview_window("main") {
-        crate::app_preferences::reveal_main_window(&main);
-    }
-    let _ = app.emit_to(
-        "main",
-        "ordis-open-notice",
-        serde_json::json!({ "kind": clean_kind }),
-    );
-    Ok(())
+pub async fn ordis_open_notice_target(kind: String, app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean_kind = kind.trim().to_string();
+        if let Some(main) = app.get_webview_window("main") {
+            crate::app_preferences::reveal_main_window(&main);
+        }
+        let _ = app.emit_to(
+            "main",
+            "ordis-open-notice",
+            serde_json::json!({ "kind": clean_kind }),
+        );
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 pub fn is_notification_takeover_active(app: &tauri::AppHandle) -> bool {

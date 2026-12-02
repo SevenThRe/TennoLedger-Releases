@@ -241,6 +241,7 @@ test('InventorySaleSummary renders focusable trigger without nested raw title ov
   './saleAvailability':{saleAvailability:()=>[]},
   './saleFilter':{buildListedBySlug:()=>null,countOverlisted:()=>0,resolveListedForItem:()=>null},
   './marketEvents':{subscribeMarketOrdersChanged:()=>()=>{}},
+  './staticDataCache':{fetchJsonCached:async()=>({})},
   './ThemeSelect':{default:()=>null,__esModule:true},
   './InventorySaleTooltip':{default:()=>null,SALE_TOOLTIP_CLOSE_GRACE_MS:160,__esModule:true},
   './MotionProvider':{TabPill:()=>null},

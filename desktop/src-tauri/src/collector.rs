@@ -276,7 +276,7 @@ impl Collector {
     pub fn watch_account(&self,app:&tauri::AppHandle) {
         let this=self.clone();let app=app.clone();
         std::thread::spawn(move||{
-            let Ok(catalog)=collection::catalog() else{return;};
+            let Ok(catalog)=collection::catalog_arc() else{return;};
             let mut cache_stamp=None;
             let mut helper=crate::helper_inventory::Client::new();
             let mut signals=crate::account_signals::Tail::default();
@@ -438,10 +438,17 @@ impl Collector {
         }
         true
     }
-    pub fn request_refresh(&self)->bool {
-        let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());
-        if !r.status.enabled{return false;}
-        r.refresh_requested=true;r.manual_refresh_requested=true;true
+    pub fn request_refresh(&self) -> bool {
+        let mut r = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !r.status.enabled {
+            return false;
+        }
+        if r.helper_active || r.status.scan_code == "helper-fetching" {
+            return true;
+        }
+        r.refresh_requested = true;
+        r.manual_refresh_requested = true;
+        true
     }
     pub fn status(&self)->Status { self.0.lock().unwrap_or_else(|e|e.into_inner()).status.clone() }
     pub fn send_control(&self, payload: serde_json::Value) {
@@ -493,8 +500,8 @@ impl Collector {
             r.sync_ocr_gate();
         }
         let catalog_path=app.path().app_data_dir().map_err(|e|{self.fail("worker-start-failed");e.to_string()})?.join("collector-catalog.json");
-        std::fs::write(&catalog_path,include_bytes!("../../public/catalog.json")).map_err(|e|{self.fail("worker-start-failed");e.to_string()})?;
-        let riven_catalog_path=catalog_path.with_file_name("riven-capture-catalog.json");std::fs::write(&riven_catalog_path,include_bytes!("../../public/riven-capture-catalog.json")).map_err(|e|{self.fail("worker-start-failed");e.to_string()})?;
+        write_if_size_differs(&catalog_path,include_bytes!("../../public/catalog.json")).map_err(|e|{self.fail("worker-start-failed");e.to_string()})?;
+        let riven_catalog_path=catalog_path.with_file_name("riven-capture-catalog.json");write_if_size_differs(&riven_catalog_path,include_bytes!("../../public/riven-capture-catalog.json")).map_err(|e|{self.fail("worker-start-failed");e.to_string()})?;
         let exe=std::env::current_exe().map_err(|e|{self.fail("worker-start-failed");e.to_string()})?;
         let resource_dir=app.path().resource_dir().ok();
         let mut cmd=if let Some(sidecar)=resolve_sidecar(&exe,resource_dir.as_deref()) { Command::new(sidecar) } else {
@@ -511,7 +518,7 @@ impl Collector {
         let generation={let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());r.status.enabled=true;r.status.running=true;r.status.code="starting".into();r.sync_ocr_gate();r.child_stdin=child_stdin;r.child=Some(child);r.generation};
         let this=self.clone();let handle=app.clone();
         std::thread::spawn(move||{
-            let catalog=match collection::catalog(){Ok(c)=>c,Err(_)=>{this.fail("catalog-error");return;}};
+            let catalog=match collection::catalog_arc(){Ok(c)=>c,Err(_)=>{this.fail("catalog-error");return;}};
             let mut reader=BufReader::new(stdout);
             loop {
                 let mut bytes=Vec::new();
@@ -590,6 +597,14 @@ impl Collector {
         Ok(())
     }
     fn fail(&self,code:&str){let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());r.child_stdin=None;r.status.enabled=true;r.status.running=false;r.status.code=code.into();r.sync_ocr_gate();}
+}
+fn write_if_size_differs(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() == bytes.len() as u64)
+        && std::fs::read(path).ok().as_deref() == Some(bytes)
+    {
+        return Ok(());
+    }
+    std::fs::write(path, bytes)
 }
 fn resolve_sidecar(exe: &Path, resource_dir: Option<&Path>) -> Option<PathBuf> {
     [
@@ -863,6 +878,54 @@ pub fn collector_request_refresh(state:tauri::State<Collector>)->bool {
             Some(exe_sidecar.as_path())
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn request_refresh_skips_duplicate_when_helper_active_and_write_if_size_differs_skips_unchanged()
+    {
+        let collector = Collector::default();
+        assert!(!collector.request_refresh());
+        {
+            let mut r = collector.0.lock().unwrap();
+            r.status.enabled = true;
+            r.helper_active = true;
+        }
+        assert!(collector.request_refresh());
+        {
+            let mut r = collector.0.lock().unwrap();
+            assert!(!r.refresh_requested);
+            assert!(!r.manual_refresh_requested);
+            r.helper_active = false;
+            r.status.scan_code = "helper-fetching".into();
+        }
+        assert!(collector.request_refresh());
+        {
+            let mut r = collector.0.lock().unwrap();
+            assert!(!r.refresh_requested);
+            assert!(!r.manual_refresh_requested);
+            r.status.scan_code = "helper-current".into();
+        }
+        assert!(collector.request_refresh());
+        {
+            let r = collector.0.lock().unwrap();
+            assert!(r.refresh_requested);
+            assert!(r.manual_refresh_requested);
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "myframe-write-size-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("catalog.json");
+        write_if_size_differs(&file, b"abcd").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"abcd");
+        write_if_size_differs(&file, b"wxyz").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"wxyz");
+        write_if_size_differs(&file, b"abcdef").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"abcdef");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

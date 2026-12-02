@@ -1,5 +1,5 @@
 /* Shared item-detail primitives, scoped to the independent app. */
-.modalShade.craftingShade{background:#000000d9;position:fixed;inset:auto;z-index:180;display:flex;align-items:center;justify-content:center;padding:0}
+.modalShade.craftingShade{background:#000000d9;position:fixed;inset:auto;z-index:600;display:flex;align-items:center;justify-content:center;padding:0}
 .craftingModal.craftingTreeDialog{box-sizing:border-box;display:flex;flex-direction:column;border:1px solid var(--ui-line-strong);border-radius:16px;background:var(--color-bg-1);color:var(--color-text);overflow:hidden;outline:none;padding:0;margin:0}
 .craftingModal>.craftingParityHeader{display:grid;grid-template-columns:56px minmax(0,1fr) 30px;align-items:center;gap:12px;padding:10px 10px 10px 18px;border-bottom:1px solid var(--ui-line);background:var(--color-bg-2);flex:none;margin:0;min-height:0;height:auto}
 .craftingHeaderArtwork{display:grid;place-items:center;width:56px;height:56px;border-radius:9px;background:var(--color-bg-1)}
@@ -15,13 +15,13 @@
 .craftingModal>.craftingParityHeader>button{align-self:start;width:30px;height:30px;padding:0;border-color:transparent;color:var(--color-navigation-hover)}
 .craftingModal .itemDetailsButton:hover,.craftingModal .itemDetailsIconButton:hover,.craftingModal>.craftingParityHeader>button:hover{background:var(--color-card-hover)}
 .craftingModal .itemDetailsSectionHeading{display:flex;align-items:center;justify-content:space-between;gap:10px}.craftingModal .itemDetailsSectionHeading h3{margin:0;font-weight:500}.craftingModal .itemDetailsSectionHeading>span{font-size:11px;color:var(--color-navigation-hover)}
-.craftingModal .itemDetailsLocationList{overflow:auto;scrollbar-width:thin}.craftingModal .itemDetailsLocationRow{display:grid;align-items:center;width:100%;border:0;border-bottom:1px solid var(--ui-line);border-radius:6px;background:transparent;text-align:left;color:var(--color-text);font:inherit}.craftingModal button.itemDetailsLocationRow{cursor:pointer}.craftingModal button.itemDetailsLocationRow:hover{background:var(--color-card-hover)}
+.craftingModal .itemDetailsLocationList{overflow:auto;scrollbar-width:thin}.craftingModal .itemDetailsLocationRow{display:grid;align-items:center;width:100%;border:0;border-bottom:1px solid var(--ui-line);border-radius:6px;background:transparent;text-align:left;color:var(--color-text);font:inherit}.craftingModal .itemDetailsLocationRow:last-child{border-bottom:0}.craftingModal button.itemDetailsLocationRow{cursor:pointer}.craftingModal button.itemDetailsLocationRow:hover{background:var(--color-card-hover)}
 .craftingModal .itemDetailsLocationImage{width:24px;height:24px}.craftingModal .itemDetailsLocationRow.owned{background:#78c9ad18}.craftingModal .foundryDropMeta{display:flex;gap:8px;font-size:10px;color:var(--color-navigation-hover)}
-.craftingModal .itemDetailsCoin{width:18px;height:18px;flex-shrink:0}.craftingModal .itemDetailsNote{font-size:12px;line-height:19px;color:var(--color-navigation-hover)}
+.craftingModal .itemDetailsCoin{width:18px;height:18px;flex-shrink:0}.craftingModal .itemDetailsNote{margin:0;padding:9px 2px;font-size:12px;line-height:19px;color:var(--color-navigation-hover);text-align:left}
 .craftingModal .itemDetailsEmpty{display:flex;align-items:center;justify-content:center;flex-direction:column;position:absolute;inset:0;padding:25px;text-align:center}
 .craftingModal .craftingNodeImage,.craftingModal .craftingResourceImage,.craftingModal .craftingSelectedImage{display:inline-block;flex-shrink:0}
 /* Crafting uses the shared item-detail frame, controls, choices and drop rows. */
-.craftingModal.craftingTreeDialog { width: min(1500px, 96%); height: 94%; max-height: calc(100% - 24px); container: crafting-dialog / inline-size; }
+.craftingModal.craftingTreeDialog { width: min(1500px, 96%); max-width: calc(100% - 24px); height: 94%; max-height: calc(100% - 24px); box-shadow: 0 24px 80px #00000073; container: crafting-dialog / inline-size; }
 .craftingHeader { grid-template-columns: 56px minmax(0, 1fr) 30px; }
 .craftingHeader .itemDetailsArtwork { display: grid; place-items: center; width: 56px; height: 56px; }
 .craftingHeader .itemDetailsArtwork svg { width: 30px; height: 30px; color: var(--color-tab-lighter); }
@@ -29,16 +29,28 @@
 .craftingEyebrow { color: var(--color-navigation-hover); font-size: var(--ui-font-caption, 11px); line-height: 16px; }
 .craftingBody { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 10px 14px 14px; flex: 1; min-height: 0; overflow-y: auto; }
 .craftingToolbar { display: flex; align-items: center; gap: 12px; flex-shrink: 0; min-height: 32px; }
-.craftingHideCompleted { display: flex; align-items: center; gap: 7px; font-size: var(--ui-font-small, 12px); white-space: nowrap; cursor: pointer; }
+.craftingHideCompleted { display: inline-flex; align-items: center; gap: 7px; font-size: var(--ui-font-small, 12px); white-space: nowrap; cursor: pointer; user-select: none; }
+.craftingHideCompleted input[type="checkbox"] { appearance: none; -webkit-appearance: none; box-sizing: border-box; position: relative; display: inline-block; flex: 0 0 auto; width: 18px; height: 18px; margin: 0; padding: 0; border: 1px solid var(--color-navigation); border-radius: 5px; background: var(--color-bg-1); color: var(--color-text); vertical-align: middle; cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease; }
+.craftingHideCompleted input[type="checkbox"]::after { content: ''; position: absolute; left: 50%; top: 50%; width: 4px; height: 8px; border: solid currentColor; border-width: 0 2px 2px 0; opacity: 0; transform: translate(-50%, -62%) rotate(45deg); pointer-events: none; }
+.craftingHideCompleted input[type="checkbox"]:checked { border-color: var(--color-tab-lighter); background: var(--color-tab); }
+.craftingHideCompleted input[type="checkbox"]:checked::after { opacity: 1; }
+.craftingHideCompleted:hover input[type="checkbox"]:enabled { border-color: var(--color-tab-lighter); background: var(--color-card-hover); }
+.craftingHideCompleted:hover input[type="checkbox"]:enabled:checked { border-color: var(--color-tab-lighter); background: var(--color-tab-hover); }
+.craftingHideCompleted input[type="checkbox"]:focus-visible { outline: 2px solid var(--color-tab-lighter); outline-offset: 2px; }
+.craftingHideCompleted input[type="checkbox"]:disabled { opacity: .45; cursor: default; }
 .craftingLegend { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; font-size: var(--ui-font-caption, 11px); }
 .craftingLegend > span, .craftingNodeState { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .craftingTreeDialog .owned { --craft-state: #a7dfcc; }
+.craftingTreeDialog .covered { --craft-state: #8ec5b3; }
 .craftingTreeDialog .craftable { --craft-state: var(--color-tab-lighter); }
 .craftingTreeDialog .missing { --craft-state: #edc867; }
+.craftingTreeDialog .unknown { --craft-state: var(--color-navigation-hover); }
 .craftingTreeDialog .upstream { --craft-state: var(--color-tab-lighter); }
 .craftingLegend > span, .craftingNodeState, .craftingOwnership > div > strong { color: var(--craft-state); }
 .craftingLegend svg, .craftingNodeState svg { width: 14px; height: 14px; }
 .craftingZoomControls { display: flex; align-items: center; gap: 3px; margin-left: auto; flex-shrink: 0; }
+.craftingModal .craftingZoomControls .itemDetailsIconButton { width: 30px; height: 30px; padding: 0; border-color: transparent; background: transparent; color: var(--color-navigation-hover); }
+.craftingModal .craftingZoomControls .itemDetailsIconButton:not(:disabled):hover { background: var(--color-card-hover); color: var(--color-text); }
 .craftingModal .craftingZoomControls .itemDetailsButton { height: 30px; padding: 0 8px; }
 .craftingModal .craftingZoomControls .craftingZoomValue { min-width: 51px; border-color: transparent; background: transparent; font-variant-numeric: tabular-nums; }
 .craftingTreeDialog button:disabled { opacity: .45; cursor: default; }
@@ -70,6 +82,7 @@
 .craftingNode.upstream.overflow strong { font-size: 16px; line-height: 20px; color: var(--color-tab-lighter); }
 .craftingNode.upstream.overflow span { font-size: var(--ui-font-caption, 10px); color: var(--color-navigation-hover); }
 .craftingNode.owned:not(.selected) { background: color-mix(in srgb, #78c9ad 7%, var(--color-bg-1)); border-color: #78c9ad50; }
+.craftingNode.covered:not(.selected) { background: color-mix(in srgb, #78c9ad 5%, var(--color-bg-1)); border-color: #78c9ad38; }
 .craftingNode.craftable:not(.selected) { border-color: color-mix(in srgb, var(--color-tab-lighter) 45%, transparent); }
 .craftingNodeImage { width: 38px; height: 42px; background: center / contain no-repeat; }
 .craftingNodeText { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
@@ -110,7 +123,7 @@
 .craftingLocationsHeading { border-top: 1px solid var(--ui-line); padding-top: 12px; padding-bottom: 0; margin-top: 1px; }
 .craftingLocationsHeading h3 { font-size: 14px; }
 .craftingLocations { flex: 1 1 100px; min-height: 80px; max-height: none; }
-.craftingLocations.empty { flex: 0 0 auto; min-height: 0; }
+.craftingLocations.isEmpty { flex: 0 0 auto; min-height: 0; text-align: left; }
 .craftingLocations .itemDetailsLocationRow { grid-template-columns: 24px minmax(0, 1fr) auto; gap: 6px; padding: 8px 3px; }
 .craftingLocations .itemDetailsLocationRow > span:nth-child(2) { font-size: var(--ui-font-caption, 11px); line-height: 17px; }
 .craftingLocations .itemDetailsLocationRow > strong { font-size: var(--ui-font-caption, 11px); }

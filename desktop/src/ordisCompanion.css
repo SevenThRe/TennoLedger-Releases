@@ -12,6 +12,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  contain: layout style;
   flex: none;
   perspective: 420px;
   overflow: visible;
@@ -683,6 +684,64 @@ html[data-custom-theme='true'] .ordisBubble svg {
   }
 }
 
+@keyframes ordisSentinelLidIdle {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(0, -5px, 0) rotate(-0.7deg);
+  }
+  75% {
+    transform: translate3d(0, -2px, 0) rotate(0.4deg);
+  }
+}
+
+@keyframes ordisSentinelLidActive {
+  0%,
+  100% {
+    transform: translate3d(0, -8px, 0) rotate(-0.8deg);
+  }
+  50% {
+    transform: translate3d(0, -17px, 0) rotate(1.1deg);
+  }
+}
+
+@keyframes ordisSentinelLidGlitch {
+  0%,
+  100% {
+    transform: translate3d(0, -4px, 0) rotate(0deg);
+  }
+  25% {
+    transform: translate3d(-4px, -7px, 0) rotate(-1.8deg);
+  }
+  65% {
+    transform: translate3d(4px, -2px, 0) rotate(1.8deg);
+  }
+}
+
+.ordisAvatarSvg.is-expressive:not(.is-docked) .ordisSentinelLid {
+  animation: ordisSentinelLidIdle 3.6s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+.ordisAvatarSvg.is-expressive.is-docked .ordisSentinelLid,
+.ordisAvatarSvg.is-expressive.is-behavior-doze .ordisSentinelLid {
+  animation: none;
+  transform: translate3d(0, 7px, 0);
+}
+
+.ordisAvatarSvg.is-expressive.is-eye-happy .ordisSentinelLid,
+.ordisAvatarSvg.is-expressive.is-eye-sparkle .ordisSentinelLid,
+.ordisAvatarSvg.is-expressive.is-eye-thinking .ordisSentinelLid,
+.ordisAvatarSvg.is-expressive.is-eye-alert .ordisSentinelLid {
+  animation: ordisSentinelLidActive 1.05s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+.ordisAvatarSvg.is-expressive.is-eye-glitch .ordisSentinelLid,
+.ordisAvatarSvg.is-expressive.is-eye-kuva_spend .ordisSentinelLid {
+  animation: ordisSentinelLidGlitch 0.34s linear infinite;
+}
+
 .ordisAvatarSvg.is-expressive:not(.is-docked) .ordisSentinelBodySway {
   animation: ordisSentinelBodySway 4.2s var(--ease-in-out-sine, ease-in-out) infinite;
 }
@@ -701,6 +760,25 @@ html[data-custom-theme='true'] .ordisBubble svg {
 
 .ordisAvatarSvg.is-expressive:not(.is-docked) .ordisSentinelIndicator.is-c {
   animation-delay: 1.5s;
+}
+
+/* Keep idle SVG sub-element animations paused when Ordis is purely idle:
+ * Chromium/Blink cannot compositor-accelerate SVG child transforms/opacity, so
+ * 10 simultaneous infinite SVG keyframes on a 165Hz display force ~165 main-thread
+ * style/layout + 512px sprite re-rasterizations/sec on the transparent layered HWND.
+ * The outer HTML .ordisFloatBody keeps smooth GPU-composited levitation while idle,
+ * and all internal 2.5D rig animations wake immediately on hover/thinking/happy/ready/
+ * glitch/reaction/autonomous-behavior states. */
+.ordisAvatarSvg.is-expressive.is-idle:not(.is-reacting):not([class*='is-behavior-']) .ordisCubeHalo,
+.ordisAvatarSvg.is-expressive.is-idle:not(.is-reacting):not([class*='is-behavior-']) .ordisSentinelHalo,
+.ordisAvatarSvg.is-expressive.is-idle:not(.is-reacting):not([class*='is-behavior-']) .ordisSentinelAntigrav,
+.ordisAvatarSvg.is-expressive.is-idle:not(.is-reacting):not([class*='is-behavior-']) .ordisSentinelChestCore,
+.ordisAvatarSvg.is-expressive.is-idle:not(.is-reacting):not([class*='is-behavior-']) .ordisSentinelLid,
+.ordisAvatarSvg.is-expressive.is-idle:not(.is-reacting):not([class*='is-behavior-']) .ordisSentinelBodySway,
+.ordisAvatarSvg.is-expressive.is-idle:not(.is-reacting):not([class*='is-behavior-']) .ordisSentinelFieldRing,
+.ordisAvatarSvg.is-expressive.is-idle:not(.is-reacting):not([class*='is-behavior-']) .ordisSentinelIndicator,
+.ordisAvatarSvg.is-expressive.is-idle:not(.is-reacting):not([class*='is-behavior-']) .ordisCubeCorePulse {
+  animation: none;
 }
 
 .ordisAvatarSvg.is-expressive.is-thinking .ordisSentinelChestCore,
@@ -1011,6 +1089,7 @@ html[data-custom-theme='true'][data-ordis-float='true'] #root {
   position: relative;
   width: 100%;
   height: 100%;
+  will-change: transform;
   animation: ordisFloatBob 3.8s var(--ease-in-out-sine, ease-in-out) infinite;
 }
 

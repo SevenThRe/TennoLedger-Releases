@@ -199,7 +199,28 @@ test('Collection.tsx uses ThemeSelect instead of native select and removes hover
  const source=readFileSync(new URL('../src/Collection.tsx',import.meta.url),'utf8');
  assert.equal(/<select[\s>]/.test(source),false,'Collection.tsx must not contain native <select> elements');
  assert.equal(source.includes('deferFilterClose'),false,'Collection.tsx must not use flaky 200ms hover filter close timer');
+ assert.equal(source.includes('FoundryFilterTrigger'),true);
  assert.equal(source.includes('FoundryFilterPanel'),true);
  assert.equal(source.includes('FoundryFilterSummary'),true);
+ assert.equal(source.includes('foundryToolbarActions'),true);
  assert.equal(source.includes('FoundryPartTooltip'),true);
+});
+
+test('Foundry inline filter panel and single-row categories match AlecaFrame parity contract',()=>{
+ const panelSource=readFileSync(new URL('../src/FoundryFilterPanel.tsx',import.meta.url),'utf8');
+ const panelCss=readFileSync(new URL('../src/foundryFilterPanel.css',import.meta.url),'utf8');
+ const categoriesSource=readFileSync(new URL('../src/FoundryCategories.tsx',import.meta.url),'utf8');
+
+ assert.equal(panelSource.includes('useEscapeHandler'),true);
+ assert.equal(panelSource.includes('pointerdown'),false,'inline filter panel must not close on outside pointerdown');
+ assert.equal(panelSource.includes('foundryFilterPanel'),true);
+ assert.equal(panelSource.includes('Close filters'),true);
+ assert.equal(panelSource.includes('Filter foundry'),true);
+
+ for(const key of ['prime','mastered','owned','vaulted','ready','enough','claimable','crafting','resurgence','used','favorite','helminth','shards','incarnon']){
+  assert.equal(panelCss.includes(`.foundryFilterSymbol-${key}`),true,`missing symbol style for ${key}`);
+ }
+
+ assert.equal(categoriesSource.includes('foundryMore'),false,'FoundryCategories must render all categories inline without a More menu');
+ assert.equal(categoriesSource.includes("'Arch'"),true,'English Archwing category should use compact Arch label');
 });

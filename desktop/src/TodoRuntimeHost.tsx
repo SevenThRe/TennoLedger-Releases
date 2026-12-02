@@ -55,7 +55,9 @@ export default function TodoRuntimeHost({
   const en = i18n.language.startsWith('en');
 
   const todoState = useTodos(safeScope);
-  const { recommendation: routineRec } = useRoutineAdvisor(en);
+  const hasActiveRoutineTodos =
+    todoState.loaded && todoState.todos.some(todo => Boolean(todo.routineKey) && !todo.completed);
+  const { recommendation: routineRec } = useRoutineAdvisor(en, { enabled: hasActiveRoutineTodos });
   const seenOrderRef = useRef<string[]>([]);
   const seenSetRef = useRef<Set<string>>(new Set());
   const loadedScopeRef = useRef<string>('');

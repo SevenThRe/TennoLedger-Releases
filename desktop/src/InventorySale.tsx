@@ -16,9 +16,15 @@ import type {DemandSnapshot} from './resourceDemand';
 import type {SaleRecipe} from './saleCrafting';
 import type {SaleMarketItem,SaleMarketOrder} from './saleOrderParts';
 import {subscribeMarketOrdersChanged} from './marketEvents';
+import {fetchJsonCached} from './staticDataCache';
 import {TabPill} from './MotionProvider';
 import './inventorySale.css';
 type Safety=SaleSafetyData;
+const EMPTY_SLUGS:Readonly<Record<string,string>>=Object.freeze({});
+const EMPTY_PRICES:Readonly<Record<string,number>>=Object.freeze({});
+const EMPTY_META:Readonly<Record<string,PriceMetadata>>=Object.freeze({});
+const EMPTY_DUCATS:Readonly<Record<string,number>>=Object.freeze({});
+const EMPTY_SAFETY:ReadonlyMap<string,Safety>=new Map();
 export const InventoryTradeContext=createContext<Readonly<Record<string,string>>>({});
 export const InventoryDucatContext=createContext<Readonly<Record<string,number>>>({});
 export const InventoryPriceMetadataContext=createContext<Readonly<Record<string,PriceMetadata>>>({});
@@ -38,13 +44,18 @@ export function useInventorySale({enabled,items,snapshot,en}:{enabled:boolean;it
  const pricePlatform=session.platform??'pc';
  const quotes=native?publicPrices.snapshot:fixtureQuotes;
  useEffect(()=>{let live=true;if(!native&&import.meta.env.DEV&&new URLSearchParams(location.search).get('qa')==='inventory-parity')void fetch('/qa/inventory-parity-quotes.json').then(r=>r.json()).then(data=>{if(live)setFixtureQuotes(data);});return()=>{live=false;};},[]);
- const tradeSlugs=useMemo(()=>inventoryMarketSlugs(quotes?.rows??[],data?.sources?.marketSlugs??{}),[quotes,data]);
- const prices=useMemo(()=>pricePlatform==='pc'?itemPrices(items.map(i=>i.id),data?.sources?.marketSlugs??{},quotes?.rows??[]):{},[items,data,quotes,pricePlatform]);
- const priceMetadata=useMemo(()=>pricePlatform==='pc'?inventoryPriceMetadata(items.map(i=>i.id),data?.sources?.marketSlugs??{},quotes?.rows??[],publicPrices.error):{},[items,data,quotes,pricePlatform,publicPrices.error]);
+ const tradeSlugs=useMemo(()=>enabled?inventoryMarketSlugs(quotes?.rows??[],data?.sources?.marketSlugs??{}):EMPTY_SLUGS,[enabled,quotes,data]);
+ const prices=useMemo(()=>!enabled?EMPTY_PRICES:pricePlatform==='pc'?itemPrices(items.map(i=>i.id),data?.sources?.marketSlugs??{},quotes?.rows??[]):EMPTY_PRICES,[enabled,items,data,quotes,pricePlatform]);
+ const priceMetadata=useMemo(()=>!enabled?EMPTY_META:pricePlatform==='pc'?inventoryPriceMetadata(items.map(i=>i.id),data?.sources?.marketSlugs??{},quotes?.rows??[],publicPrices.error):EMPTY_META,[enabled,items,data,quotes,pricePlatform,publicPrices.error]);
  const key=JSON.stringify([session.connected,session.ingameName,session.platform,revision]);
- useEffect(()=>{let live=true;
-  const json=async(path:string)=>{const r=await fetch(path);if(!r.ok)throw Error(en?'Crafting catalog unavailable':'制造目录不可用');return r.json();};
-  void Promise.all([json('/sale-crafting-index.json'),json('/mastery-sources.json')]).then(([index,sources])=>{if(live)setData({recipes:index.recipes,sources,ducats:index.ducats??{}});}).catch(e=>{if(live)setError(String(e));});
+ useEffect(()=>{
+  if(!enabled)return;
+  let live=true;
+  const unavailable=en?'Crafting catalog unavailable':'制造目录不可用';
+  void Promise.all([
+   fetchJsonCached<{recipes:SaleRecipe[];ducats?:Record<string,number>}>('/sale-crafting-index.json',unavailable),
+   fetchJsonCached<Sources>('/mastery-sources.json',unavailable),
+  ]).then(([index,sources])=>{if(live)setData({recipes:index.recipes,sources,ducats:index.ducats??{}});}).catch(e=>{if(live)setError(String(e));});
   return()=>{live=false;};
  },[enabled,en]);
  useEffect(()=>{if(!enabled)return;const refresh=()=>setRevision(n=>n+1);window.addEventListener('focus',refresh);const offOrders=subscribeMarketOrdersChanged(refresh);return()=>{window.removeEventListener('focus',refresh);offOrders();};},[enabled]);
@@ -58,11 +69,11 @@ export function useInventorySale({enabled,items,snapshot,en}:{enabled:boolean;it
   }).catch(e=>{if(live)setError(String(e));}).finally(()=>{if(live)setBusy(false);});
   return()=>{live=false;};
  },[enabled,key,revision]);
- const warmTargets=JSON.stringify(items.filter(i=>(snapshot?.counts[i.id]??0)>0).map(i=>tradeSlugs[i.id]).filter((s):s is string=>!!s));
+ const warmTargets=useMemo(()=>enabled?JSON.stringify(items.filter(i=>(snapshot?.counts[i.id]??0)>0).map(i=>tradeSlugs[i.id]).filter((s):s is string=>!!s)):'[]',[enabled,items,snapshot,tradeSlugs]);
  useEffect(()=>{if(enabled)void warmMarketPrices(JSON.parse(warmTargets),pricePlatform).catch(()=>{});},[enabled,warmTargets,pricePlatform]);
  const currentAccount=account?.key===key?account:null;
  const safety=useMemo(()=>{
-  if(!enabled)return new Map<string,Safety>();
+  if(!enabled)return EMPTY_SAFETY;
   const rows=items.filter(i=>i.category==='component'&&!!data?.sources?.marketSlugs[i.id]).map(i=>({id:i.id,owned:snapshot?.counts[i.id]??0}));
   return new Map(saleAvailability(rows,items,data?.recipes??null,data?.sources??null,snapshot,currentAccount?.market??null,currentAccount?.orders??null,onlyFavorites).map(r=>[r.id,{...r,onlyFavorites}]));
  },[enabled,items,snapshot,data,currentAccount,onlyFavorites]);
@@ -70,8 +81,8 @@ export function useInventorySale({enabled,items,snapshot,en}:{enabled:boolean;it
  const listedForItem=useMemo(()=>(id:string,explicitSlug?:string):number|null=>resolveListedForItem(id,safety,listedBySlug,tradeSlugs,explicitSlug),[safety,listedBySlug,tradeSlugs]);
  const overlistedCount=useMemo(()=>countOverlisted(safety),[safety]);
  const saleChoices:readonly [SaleFilterMode,string][]=[['all',en?'All owned parts':'全部已拥有部件'],['safe',en?'Safe to list':'可安全挂单'],['overlisted',en?'Overlisted':'超额挂单']];
- const controls=<div className="inventorySaleBar"><div className="inventorySaleControls"><div className="inventorySaleChoices" role="group" aria-label={en?'Selling filter':'挂单筛选'}>{saleChoices.map(([mode,label])=><button type="button" key={mode} className={'motionTabBtn'+(mode==='overlisted'&&overlistedCount>0?' hasOverlisted':'')} aria-pressed={saleMode===mode} onClick={()=>setSaleMode(mode)}>{saleMode===mode&&<TabPill layoutId="inventory-sale-pill"/>}<span className="motionTabLabel">{label}</span>{mode==='overlisted'&&overlistedCount>0&&<b className="inventoryOverlistedBadge">{overlistedCount}</b>}</button>)}</div><div className="inventoryCraftingReserve"><span>{en?'Keep for crafting':'制造预留'}</span><ThemeSelect label={en?'Keep for crafting':'制造预留'} value={onlyFavorites?'favorites':'unowned'} onChange={v=>setOnlyFavorites(v==='favorites')} options={[['unowned',en?'Unowned & unmastered':'未拥有且未精通'],['favorites',en?'Favorites only':'仅收藏']]}/></div>{saleMode!=='all'&&(!snapshot?.complete||!session.connected||busy)&&<span role="status">{!snapshot?.complete?(en?'Waiting for inventory':'等待库存数据'):!session.connected?(en?'Sign in and sync orders':'请登录并同步订单'):(en?'Verifying orders…':'正在核实卖单…')}</span>}{error&&<button type="button" className="inventorySyncRetry" title={error} disabled={!native||busy} onClick={()=>setRevision(n=>n+1)}>{en?'Retry sync':'重新同步'}</button>}</div>{onlyFavorites&&<div className="inventoryReserveWarning" role="status"><div><strong>{en?'Favorites only: other crafting needs are ignored':'仅按收藏预留：其他制造需求将被忽略'}</strong><p>{en?'Only your unowned favorites reserve parts. Parts needed for other items may be shown as safe to list.':'当前仅保留未拥有的收藏物品所需部件，其他未拥有或未精通物品所需部件可能会显示为可安全挂单。'}</p></div><button type="button" onClick={()=>setOnlyFavorites(false)}>{en?'Use unowned & unmastered':'切回未拥有且未精通'}</button></div>}</div>;
- return {safety,safeOnly,saleMode,setSaleMode,overlistedCount,listedBySlug,listedForItem,marketConnected:session.connected,controls,prices,priceMetadata,platform:pricePlatform,tradeSlugs,ducats:data?.ducats??{},priceState:publicPrices,canValue:!!snapshot?.complete&&(saleMode==='all'||account?.key===key)};
+ const controls=enabled?<div className="inventorySaleBar"><div className="inventorySaleControls"><div className="inventorySaleChoices" role="group" aria-label={en?'Selling filter':'挂单筛选'}>{saleChoices.map(([mode,label])=><button type="button" key={mode} className={'motionTabBtn'+(mode==='overlisted'&&overlistedCount>0?' hasOverlisted':'')} aria-pressed={saleMode===mode} onClick={()=>setSaleMode(mode)}>{saleMode===mode&&<TabPill layoutId="inventory-sale-pill"/>}<span className="motionTabLabel">{label}</span>{mode==='overlisted'&&overlistedCount>0&&<b className="inventoryOverlistedBadge">{overlistedCount}</b>}</button>)}</div><div className="inventoryCraftingReserve"><span>{en?'Keep for crafting':'制造预留'}</span><ThemeSelect label={en?'Keep for crafting':'制造预留'} value={onlyFavorites?'favorites':'unowned'} onChange={v=>setOnlyFavorites(v==='favorites')} options={[['unowned',en?'Unowned & unmastered':'未拥有且未精通'],['favorites',en?'Favorites only':'仅收藏']]}/></div>{saleMode!=='all'&&(!snapshot?.complete||!session.connected||busy)&&<span role="status">{!snapshot?.complete?(en?'Waiting for inventory':'等待库存数据'):!session.connected?(en?'Sign in and sync orders':'请登录并同步订单'):(en?'Verifying orders…':'正在核实卖单…')}</span>}{error&&<button type="button" className="inventorySyncRetry" title={error} disabled={!native||busy} onClick={()=>setRevision(n=>n+1)}>{en?'Retry sync':'重新同步'}</button>}</div>{onlyFavorites&&<div className="inventoryReserveWarning" role="status"><div><strong>{en?'Favorites only: other crafting needs are ignored':'仅按收藏预留：其他制造需求将被忽略'}</strong><p>{en?'Only your unowned favorites reserve parts. Parts needed for other items may be shown as safe to list.':'当前仅保留未拥有的收藏物品所需部件，其他未拥有或未精通物品所需部件可能会显示为可安全挂单。'}</p></div><button type="button" onClick={()=>setOnlyFavorites(false)}>{en?'Use unowned & unmastered':'切回未拥有且未精通'}</button></div>}</div>:null;
+ return {safety,safeOnly,saleMode,setSaleMode,overlistedCount,listedBySlug,listedForItem,marketConnected:session.connected,controls,prices,priceMetadata,platform:pricePlatform,tradeSlugs,ducats:enabled?(data?.ducats??EMPTY_DUCATS):EMPTY_DUCATS,priceState:publicPrices,canValue:!!snapshot?.complete&&(saleMode==='all'||account?.key===key)};
 }
 export function InventorySaleSummary({id,en}:{id:string;en:boolean}){
  const row=useContext(InventorySaleContext).get(id);

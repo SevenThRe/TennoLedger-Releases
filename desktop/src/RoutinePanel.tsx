@@ -1,7 +1,7 @@
 import {
   Bell,
   Check,
-  CheckCircle2,
+  ChevronDown,
   Clock,
   Flame,
   ListChecks,
@@ -43,13 +43,13 @@ import { countdown, missionZh } from './worldModel';
 import { worldResetTimes } from './worldRailModel';
 import './routinePanel.css';
 
-type TaskFilterTab = 'unfinished' | 'daily' | 'weekly' | 'done' | 'all';
+type TaskFilterTab = 'unfinished' | 'daily' | 'weekly' | 'done';
 
 type RoutinePanelProps = {
   onNavigate?: (page: string) => void;
 };
 
-const FILTER_TAB_ORDER: readonly TaskFilterTab[] = ['unfinished', 'daily', 'weekly', 'done', 'all'];
+const FILTER_TAB_ORDER: readonly TaskFilterTab[] = ['unfinished', 'daily', 'weekly', 'done'];
 const SOURCE_MODE_ORDER: readonly FissureRecommendationSource[] = ['smart', 'subscriptions'];
 const KNOWN_TIER_ICONS = new Set(['lith', 'meso', 'neo', 'axi', 'requiem']);
 
@@ -58,6 +58,88 @@ function fissureTierIconSrc(tier?: string | null): string | null {
   if (key === 'omnia') return '/reference/ui/multiRelic2.png';
   if (KNOWN_TIER_ICONS.has(key)) return `/reference/ui/fissure-tier-${key}.png`;
   return null;
+}
+
+function getTaskInlineCue(task: RoutineTask, en: boolean): string | null {
+  if (task.status === 'done') return null;
+  const summary = en ? task.summaryEn : task.summaryZh;
+  const detail = en ? task.detailEn : task.detailZh;
+
+  switch (task.id) {
+    case 'daily:sortie':
+    case 'weekly:archon': {
+      if (!detail) return null;
+      const stripped = detail.replace(/^(?:当前首领：|本周目标：|Boss:\s*|Target:\s*)/, '').trim();
+      return stripped || null;
+    }
+    case 'daily:standing':
+      return task.status !== 'unknown' ? summary : null;
+    case 'daily:focus':
+      if (task.status === 'unknown' || task.target <= 1) return null;
+      return en
+        ? `${Math.max(0, task.target - task.current).toLocaleString()} left`
+        : `剩 ${Math.max(0, task.target - task.current).toLocaleString()}`;
+    case 'daily:simaris':
+      return summary;
+    case 'weekly:netracells':
+      if (task.status === 'unknown') return null;
+      return en
+        ? `${Math.max(0, task.target - task.current)} left`
+        : `剩 ${Math.max(0, task.target - task.current)} 脉冲`;
+    case 'weekly:circuit':
+      if (task.status === 'unknown') return null;
+      if (summary.includes('尚未开始') || summary.includes('Not started')) return null;
+      return summary;
+    case 'weekly:calendar':
+      return task.status === 'in_progress' ? summary : null;
+    case 'weekly:vendors':
+      return task.status === 'in_progress'
+        ? en
+          ? `${task.current}/${task.target} done`
+          : `已兑 ${task.current}/${task.target}`
+        : null;
+    default:
+      return null;
+  }
+}
+
+function getTaskExpandableDetail(task: RoutineTask, en: boolean): string | null {
+  switch (task.id) {
+    case 'daily:standing':
+      return (en ? task.detailEn : task.detailZh) ?? null;
+    case 'weekly:netracells':
+      return (en ? task.detailEn : task.detailZh) ?? null;
+    case 'weekly:vendors':
+      return task.status === 'done' ? null : en ? task.summaryEn : task.summaryZh;
+    case 'weekly:maroo':
+    case 'weekly:calendar':
+    case 'weekly:circuit':
+    case 'weekly:nightwave':
+      return task.status === 'unknown' ? (en ? task.summaryEn : task.summaryZh) : null;
+    case 'daily:steel-incursions':
+      return task.status === 'done'
+        ? null
+        : en
+          ? '+5 Steel Essence each (up to +25/day)'
+          : '每个 +5 钢铁精华（每日最多 +25）';
+    default:
+      return null;
+  }
+}
+
+function formatCompactCount(n: number): string {
+  if (n >= 10_000) {
+    const k = n / 1000;
+    return `${Number.isInteger(k) ? k : k.toFixed(1)}k`;
+  }
+  return n.toLocaleString();
+}
+
+function formatCompactProgress(current: number, target: number): string {
+  if (target >= 10_000) {
+    return `${formatCompactCount(current)}/${formatCompactCount(target)}`;
+  }
+  return `${current.toLocaleString()}/${target.toLocaleString()}`;
 }
 
 export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
@@ -81,11 +163,22 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
 
   const [tab, setTab] = useState<TaskFilterTab>('unfinished');
   const [prefsOpen, setPrefsOpen] = useState(false);
+  const [fissuresExpanded, setFissuresExpanded] = useState(false);
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
 
   const tabRefs = useRef<Partial<Record<TaskFilterTab, HTMLButtonElement | null>>>({});
   const sourceRefs = useRef<Partial<Record<FissureRecommendationSource, HTMLButtonElement | null>>>({});
 
   useEscapeHandler(prefsOpen, () => setPrefsOpen(false));
+
+  const toggleExpanded = (id: string) => {
+    setExpandedIds(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const existingRoutineKeys = useMemo(
     () =>
@@ -232,51 +325,64 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
   };
 
   const filteredTasks = useMemo(() => {
-    return recommendation.tasks.filter(task => {
+    const list = recommendation.tasks.filter(task => {
       if (tab === 'unfinished') return task.status !== 'done';
       if (tab === 'daily') return task.period === 'daily';
       if (tab === 'weekly') return task.period === 'weekly';
-      if (tab === 'done') return task.status === 'done';
-      return true;
+      return task.status === 'done';
     });
+    if (tab === 'daily' || tab === 'weekly') {
+      return [...list].sort((a, b) => Number(a.status === 'done') - Number(b.status === 'done'));
+    }
+    return list;
   }, [recommendation.tasks, tab]);
+
+  const { dailyTasks, weeklyTasks, showGroupHeadings } = useMemo(() => {
+    if (tab !== 'unfinished' && tab !== 'done') {
+      return { dailyTasks: filteredTasks, weeklyTasks: [] as RoutineTask[], showGroupHeadings: false };
+    }
+    const daily = filteredTasks.filter(t => t.period === 'daily');
+    const weekly = filteredTasks.filter(t => t.period === 'weekly');
+    return {
+      dailyTasks: daily,
+      weeklyTasks: weekly,
+      showGroupHeadings: daily.length > 0 && weekly.length > 0,
+    };
+  }, [filteredTasks, tab]);
 
   const counts = useMemo(() => {
     const all = recommendation.tasks;
     return {
       unfinished: all.filter(t => t.status !== 'done').length,
-      daily: all.filter(t => t.period === 'daily').length,
       dailyUnfinished: all.filter(t => t.period === 'daily' && t.status !== 'done').length,
-      weekly: all.filter(t => t.period === 'weekly').length,
       weeklyUnfinished: all.filter(t => t.period === 'weekly' && t.status !== 'done').length,
       done: all.filter(t => t.status === 'done').length,
-      all: all.length,
     };
   }, [recommendation.tasks]);
 
   const { cryotic, fissures } = recommendation;
-  const topQuickAction = recommendation.quickActions[0] ?? null;
-  const topQuickInTodo = topQuickAction ? isQuickActionInTodo(topQuickAction) : false;
+  const topFissure = fissures.items[0] ?? null;
+  const focusActions = recommendation.quickActions.slice(0, 3);
+  const visibleFissures = fissuresExpanded ? fissures.items : fissures.items.slice(0, 3);
+  const hasAnyUnsyncedUnfinished = recommendation.tasks.some(
+    t => t.source === 'none' && t.status !== 'done',
+  );
 
   const strategyBadge =
     prefs.fissureSource === 'subscriptions'
       ? L('仅订阅', 'Subs')
       : fissures.cryoticExcavationActive
-        ? L('智能·挖掘', 'Smart·Exc')
-        : L('智能', 'Smart');
+        ? L('挖掘', 'Exc')
+        : null;
 
   const fissureStrategyLabel =
     fissures.strategy === 'subscriptions'
-      ? L('来源：通知订阅规则', 'Source: Subscriptions')
+      ? L('仅订阅', 'Subscriptions')
       : fissures.cryoticExcavationActive
         ? fissures.noExcavationAvailable
-          ? L('缺永冻 · 无挖掘，已回退偏好', 'Cryotic needed · Fallback')
-          : L('缺永冻 · 挖掘优先', 'Cryotic · Excavation priority')
-        : !cryotic.known
-          ? L('待同步库存 · 偏好快速模式', 'Unsynced · Preferred modes')
-          : cryotic.insufficient && !prefs.autoExcavationForCryotic
-            ? L('已关闭挖掘优先 · 偏好快速模式', 'Excavation priority off · Preferred')
-            : L('永冻充裕 · 偏好快速模式', 'Cryotic covered · Fast modes');
+          ? L('缺永冻 · 暂无挖掘', 'Cryotic · Fallback')
+          : L('缺永冻 · 挖掘优先', 'Cryotic · Excavation')
+        : null;
 
   const cryoticTooltip = useMemo(() => {
     if (!cryotic.known) {
@@ -306,45 +412,179 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
     };
   }, [now, en]);
 
-  const sourceBadge = (source: RoutineTask['source']) => {
-    if (source === 'inventory') return { label: L('库存同步', 'Synced'), cls: 'is-synced' };
-    if (source === 'session_log') return { label: L('本会话日志', 'EE.log'), cls: 'is-log' };
-    if (source === 'manual') return { label: L('手动打卡', 'Manual'), cls: 'is-manual' };
-    return { label: L('待同步', 'Unsynced'), cls: 'is-none' };
+  const renderTaskRow = (task: RoutineTask) => {
+    const pct = task.target > 0 ? Math.min(100, Math.round((task.current / task.target) * 100)) : 0;
+    const inTodo = isTaskInTodo(task);
+    const isVerifiedDone = task.source === 'inventory' && task.status === 'done';
+    const statusCls =
+      task.status === 'done'
+        ? ' is-done'
+        : task.status === 'in_progress'
+          ? ' is-progress'
+          : task.status === 'unknown'
+            ? ' is-unknown'
+            : ' is-todo';
+    const expectedResetMs =
+      task.period === 'daily' ? standardResets.dailyMs : standardResets.weeklyMs;
+    const taskResetMs = Date.parse(task.resetAt);
+    const hasDistinctReset =
+      Number.isFinite(taskResetMs) && Math.abs(taskResetMs - expectedResetMs) > 60_000;
+
+    const inlineCue = getTaskInlineCue(task, en);
+    const extraDetail = getTaskExpandableDetail(task, en);
+    const isExpanded = extraDetail !== null && expandedIds.has(task.id);
+    const showProgress =
+      task.target > 1 && (task.status !== 'unknown' || task.current > 0);
+    const title = en ? task.titleEn : task.titleZh;
+
+    const headlineContent = (
+      <div className="routineTaskHeadline">
+        <h3>{title}</h3>
+        {inlineCue && <span className="routineTaskCue">{inlineCue}</span>}
+        {(task.source === 'inventory' || task.source === 'session_log') && (
+          <span
+            className={'routineSourceDot ' + (task.source === 'inventory' ? 'is-synced' : 'is-log')}
+            title={
+              task.source === 'inventory'
+                ? L('已由库存同步', 'Synced from inventory')
+                : L('已由本会话日志识别', 'Detected from EE.log')
+            }
+          />
+        )}
+        {hasDistinctReset && (
+          <span
+            className="routineTaskTimer cmdTabular"
+            title={L('独立重置倒计时', 'Custom reset timer')}
+          >
+            <Clock size={11} aria-hidden="true" />
+            {task.countdownText}
+          </span>
+        )}
+        {extraDetail && (
+          <ChevronDown
+            size={13}
+            className={'routineTaskChevron' + (isExpanded ? ' is-open' : '')}
+            aria-hidden="true"
+          />
+        )}
+      </div>
+    );
+
+    return (
+      <article key={task.id} className={'routineTaskCard' + statusCls}>
+        <div className="routineTaskRow">
+          {isVerifiedDone ? (
+            <span
+              className="routineCheckToggle is-verified"
+              title={L('已由库存同步确认为完成', 'Verified complete via inventory sync')}
+              aria-label={L(`${title} 已同步完成`, `${title} verified done`)}
+            >
+              <Check size={12} aria-hidden="true" />
+            </span>
+          ) : (
+            <button
+              type="button"
+              className={'routineCheckToggle' + (task.status === 'done' ? ' is-checked' : '')}
+              aria-pressed={task.status === 'done'}
+              aria-label={
+                task.status === 'done'
+                  ? L(`取消标记「${title}」`, `Unmark ${title}`)
+                  : L(`标记完成「${title}」`, `Mark ${title} done`)
+              }
+              title={
+                task.status === 'done'
+                  ? L('点击取消打卡', 'Click to undo')
+                  : L('标记完成（重置后自动清零）', 'Mark done (resets automatically)')
+              }
+              onClick={() => toggleManualCheck(task.id, task.resetKey)}
+            >
+              {task.status === 'done' && <Check size={12} aria-hidden="true" />}
+            </button>
+          )}
+
+          {extraDetail ? (
+            <button
+              type="button"
+              className="routineTaskMain routineTaskMainBtn"
+              aria-expanded={isExpanded}
+              onClick={() => toggleExpanded(task.id)}
+            >
+              {headlineContent}
+            </button>
+          ) : (
+            <div className="routineTaskMain">{headlineContent}</div>
+          )}
+
+          <div className="routineTaskRight">
+            {showProgress && (
+              <div
+                className="routineMiniProgressWrap"
+                title={`${task.current.toLocaleString()} / ${task.target.toLocaleString()}`}
+              >
+                <div
+                  className="routineMiniProgressTrack"
+                  role="progressbar"
+                  aria-valuenow={task.current}
+                  aria-valuemin={0}
+                  aria-valuemax={task.target}
+                  aria-label={title}
+                >
+                  <div
+                    className="routineMiniProgressFill"
+                    style={{ transform: `scaleX(${pct / 100})` }}
+                  />
+                </div>
+                <span className="routineMiniProgressText cmdTabular">
+                  {formatCompactProgress(task.current, task.target)}
+                </span>
+              </div>
+            )}
+            <button
+              type="button"
+              className={'routineIconActionBtn' + (inTodo ? ' is-added' : '')}
+              onClick={() => handleAddTaskToTodo(task)}
+              aria-label={
+                inTodo
+                  ? L(`${title} 已在目标清单`, `${title} in Todo`)
+                  : L(`将「${title}」加入目标清单`, `Add ${title} to Todo`)
+              }
+              title={inTodo ? L('已在目标清单', 'In Todo') : L('加入目标清单', 'Add to Todo')}
+            >
+              {inTodo ? <Check size={13} aria-hidden="true" /> : <Plus size={13} aria-hidden="true" />}
+            </button>
+          </div>
+        </div>
+
+        {isExpanded && <p className="routineTaskExpanded">{extraDetail}</p>}
+      </article>
+    );
   };
 
   return (
     <section className="routinePage" aria-label={L('日常与周常总览', 'Daily & Weekly Routines')}>
       <header className="routineHeader">
         <div className="routineHeaderLeft">
-          <h1>{L('日常 / 周常推荐', 'Daily & Weekly Routine')}</h1>
-          <div className="routineStatPills">
-            <span className={'routineStatPill' + (counts.dailyUnfinished > 0 ? ' is-accent' : ' is-done')}>
-              <span>{L('未做日常', 'Daily')}</span>
-              <b className="cmdTabular">{counts.dailyUnfinished}</b>
+          <h1>{L('日常 / 周常', 'Daily & Weekly')}</h1>
+          <div className="routineResetInline">
+            <span title={L('每日重置倒计时 (UTC 00:00)', 'Daily reset (00:00 UTC)')}>
+              {L('日更', 'Daily')}{' '}
+              <b className="cmdTabular">{standardResets.dailyText}</b>
             </span>
-            <span className={'routineStatPill' + (counts.weeklyUnfinished > 0 ? ' is-gold' : ' is-done')}>
-              <span>{L('未做周常', 'Weekly')}</span>
-              <b className="cmdTabular">{counts.weeklyUnfinished}</b>
+            <span className="routineResetDot" aria-hidden="true">·</span>
+            <span title={L('每周重置倒计时 (周一 UTC 00:00)', 'Weekly reset (Mon 00:00 UTC)')}>
+              {L('周更', 'Weekly')}{' '}
+              <b className="cmdTabular">{standardResets.weeklyText}</b>
             </span>
-            {cryotic.known && (
-              <span
-                className={'routineStatPill ' + (cryotic.insufficient ? 'is-gold' : 'is-mint')}
-                title={cryoticTooltip}
-              >
-                <Snowflake size={12} aria-hidden="true" />
-                {cryotic.insufficient ? (
-                  <>
-                    <span>{L('缺永冻', 'Cryotic')}</span>
-                    <b className="cmdTabular">{cryotic.deficit.toLocaleString()}</b>
-                  </>
-                ) : (
-                  <span>{L('永冻充裕', 'Cryotic OK')}</span>
-                )}
-              </span>
-            )}
           </div>
+          {cryotic.known && cryotic.insufficient && (
+            <span className="routineStatPill is-gold" title={cryoticTooltip}>
+              <Snowflake size={12} aria-hidden="true" />
+              <span>{L('缺永冻', 'Cryotic')}</span>
+              <b className="cmdTabular">{cryotic.deficit.toLocaleString()}</b>
+            </span>
+          )}
         </div>
+
         <div className="routineHeaderActions">
           <button
             type="button"
@@ -354,17 +594,8 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
             aria-controls="routine-prefs-panel"
           >
             <SlidersHorizontal size={14} aria-hidden="true" />
-            <span>{L('推荐偏好', 'Preferences')}</span>
-            <span className="routinePrefsBadge">{strategyBadge}</span>
-          </button>
-          <button
-            type="button"
-            className="routineBtn"
-            onClick={handleAddAllUnfinishedToTodo}
-            disabled={counts.unfinished === 0}
-          >
-            <ListChecks size={14} aria-hidden="true" />
-            <span>{L('未做入清单', 'Add Unfinished')}</span>
+            <span>{L('偏好', 'Prefs')}</span>
+            {strategyBadge && <span className="routinePrefsBadge">{strategyBadge}</span>}
           </button>
           <button
             type="button"
@@ -373,7 +604,7 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
             title={L('打开置顶目标浮窗 (Alt+Shift+T)', 'Open Pinned Todo HUD (Alt+Shift+T)')}
           >
             <PictureInPicture2 size={14} aria-hidden="true" />
-            <span>{L('目标浮窗', 'Todo HUD')}</span>
+            <span>{L('浮窗', 'HUD')}</span>
           </button>
           <button type="button" className="routineBtn is-primary" onClick={handleAskOrdis}>
             <MessageSquare size={14} aria-hidden="true" />
@@ -382,67 +613,68 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
         </div>
       </header>
 
-      {/* Compact Ordis One-Line Recommendation Hero */}
-      <div className="routineHero">
+      {/* Compact Ordis Focus Strip */}
+      <div
+        className="routineHero"
+        title={en ? recommendation.headlineEn : recommendation.headlineZh}
+      >
         <div className="routineHeroAvatar">
           <OrdisAvatar
-            size={36}
+            size={28}
             mood={counts.unfinished > 0 ? 'ready' : 'idle'}
             appearance={ordisAppearance}
             reduced={reduced}
           />
         </div>
-        <div className="routineHeroBody">
-          <div className="routineHeroEyebrow">
-            <Sparkles size={12} aria-hidden="true" />
-            <span>{L('Ordis 今日建议', "Ordis Today's Pick")}</span>
-            <span
-              className={
-                'routineCryoticPill ' +
-                (cryotic.known
-                  ? cryotic.insufficient
-                    ? 'is-deficit'
-                    : 'is-covered'
-                  : 'is-unknown')
+        <div className="routineFocusLabel">
+          <Sparkles size={12} aria-hidden="true" />
+          <span>{L('今日优先', "Today's Focus")}</span>
+        </div>
+        {focusActions.length > 0 ? (
+          <div className="routineFocusChips">
+            {focusActions.map(action => {
+              const inTodo = isQuickActionInTodo(action);
+              const isMatchedTopFissure =
+                action.kind === 'fissure' &&
+                topFissure !== null &&
+                action.id === `fissure:${topFissure.event.id}`;
+              const isHighlight =
+                isMatchedTopFissure &&
+                fissures.cryoticExcavationActive &&
+                topFissure.reason === 'cryotic_excavation';
+              let chipLabel = en ? action.titleEn : action.titleZh;
+              if (isMatchedTopFissure) {
+                const suffix = topFissure.event.voidStorm
+                  ? L('·九重天', '·RJ')
+                  : topFissure.event.steelPath
+                    ? L('·钢铁', '·SP')
+                    : '';
+                chipLabel = `${topFissure.tierLabel}·${topFissure.missionLabel}${suffix}`;
               }
-              title={cryoticTooltip}
-            >
-              <Snowflake size={11} aria-hidden="true" />
-              {!cryotic.known
-                ? L('永冻待同步', 'Cryotic unsynced')
-                : cryotic.insufficient
-                  ? L(
-                      `永冻缺口 ${cryotic.deficit.toLocaleString()} · 挖掘优先`,
-                      `-${cryotic.deficit.toLocaleString()} Cryotic · Excavation`,
-                    )
-                  : L(
-                      `库存 ${cryotic.owned.toLocaleString()} 永冻 · 充裕`,
-                      `${cryotic.owned.toLocaleString()} Cryotic · Covered`,
-                    )}
-            </span>
+              const fullTitle = en ? action.titleEn : action.titleZh;
+              const fullSubtitle = en ? action.subtitleEn : action.subtitleZh;
+              return (
+                <button
+                  key={action.id}
+                  type="button"
+                  className={
+                    'routineFocusChip' +
+                    (inTodo ? ' is-added' : '') +
+                    (isHighlight ? ' is-highlight' : '')
+                  }
+                  onClick={() => handleAddQuickActionToTodo(action)}
+                  title={`${fullTitle} — ${fullSubtitle}`}
+                >
+                  {inTodo ? <Check size={12} aria-hidden="true" /> : <Plus size={12} aria-hidden="true" />}
+                  <span>{chipLabel}</span>
+                </button>
+              );
+            })}
           </div>
-          <p className="routineHeroHeadline">
+        ) : (
+          <p className="routineFocusEmpty">
             {en ? recommendation.headlineEn : recommendation.headlineZh}
           </p>
-        </div>
-        {topQuickAction && (
-          <button
-            type="button"
-            className={'routineHeroQuickBtn' + (topQuickInTodo ? ' is-added' : '')}
-            onClick={() => handleAddQuickActionToTodo(topQuickAction)}
-            title={
-              en
-                ? `${topQuickAction.titleEn} — ${topQuickAction.subtitleEn}`
-                : `${topQuickAction.titleZh} — ${topQuickAction.subtitleZh}`
-            }
-          >
-            {topQuickInTodo ? <Check size={13} aria-hidden="true" /> : <Plus size={13} aria-hidden="true" />}
-            <span className="routineHeroQuickLabel">
-              {topQuickInTodo
-                ? L('首推已在清单', 'Top Pick in Todo')
-                : L(`首推：${topQuickAction.titleZh}`, `Add: ${topQuickAction.titleEn}`)}
-            </span>
-          </button>
         )}
       </div>
 
@@ -680,19 +912,35 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
         <div className="routineSectionHeader">
           <div className="routineSectionTitle">
             <Flame size={15} className="routineSectionIcon" aria-hidden="true" />
-            <h2>{L('当前智能推荐裂缝', 'Recommended Fissures Right Now')}</h2>
-            <span className="routineStrategyTag">{fissureStrategyLabel}</span>
+            <h2>{L('推荐裂缝', 'Fissures')}</h2>
+            {fissureStrategyLabel && (
+              <span className="routineStrategyTag">{fissureStrategyLabel}</span>
+            )}
           </div>
-          {onNavigate && (
-            <button type="button" className="routineLinkBtn" onClick={() => onNavigate('world')}>
-              {L('全部裂缝与订阅 →', 'All fissures & alerts →')}
-            </button>
-          )}
+          <div className="routineSectionActions">
+            {fissures.items.length > 3 && (
+              <button
+                type="button"
+                className="routineLinkBtn is-muted"
+                onClick={() => setFissuresExpanded(v => !v)}
+                aria-expanded={fissuresExpanded}
+              >
+                {fissuresExpanded
+                  ? L('收起', 'Show less')
+                  : L(`更多 +${fissures.items.length - 3}`, `+${fissures.items.length - 3} more`)}
+              </button>
+            )}
+            {onNavigate && (
+              <button type="button" className="routineLinkBtn" onClick={() => onNavigate('world')}>
+                {L('全部 →', 'All →')}
+              </button>
+            )}
+          </div>
         </div>
 
-        {fissures.items.length > 0 ? (
+        {visibleFissures.length > 0 ? (
           <div className="routineFissureGrid">
-            {fissures.items.map(item => {
+            {visibleFissures.map(item => {
               const inTodo = isFissureInTodo(item);
               const tierIcon = fissureTierIconSrc(item.event.tier);
               const nodeMeta = nodes[item.event.nodeId];
@@ -707,53 +955,59 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
                     (item.reason === 'cryotic_excavation' ? ' is-cryotic' : '') +
                     (item.matchedSubscription ? ' is-subscribed' : '')
                   }
+                  title={en ? item.reasonEn : item.reasonZh}
                 >
                   <div className="routineFissureTop">
-                    <div className="routineFissureBadges">
-                      <span className="routineTag is-tier">
-                        {tierIcon && <img className="routineTierIcon" src={tierIcon} alt="" />}
-                        <span>{item.tierLabel}</span>
+                    <div className="routineFissurePrimary">
+                      {tierIcon && <img className="routineTierIcon" src={tierIcon} alt="" />}
+                      <span className="routineFissureTitle">
+                        {item.tierLabel} · {item.missionLabel}
                       </span>
-                      <span className="routineTag is-mode">{item.missionLabel}</span>
                       {item.event.steelPath && (
-                        <span className="routineTag is-sp" title={L('钢铁之路', 'Steel Path')}>
+                        <span className="routineModTag is-sp" title={L('钢铁之路', 'Steel Path')}>
                           <img className="routineSpIcon" src="/reference/ui/expert.png" alt="" />
-                          <span>{L('钢铁', 'Steel Path')}</span>
+                          <span>{L('钢铁', 'SP')}</span>
                         </span>
                       )}
                       {item.event.voidStorm && (
-                        <span className="routineTag is-storm">{L('九重天', 'Railjack')}</span>
+                        <span className="routineModTag is-storm">{L('九重天', 'RJ')}</span>
+                      )}
+                      {item.reason === 'cryotic_excavation' && (
+                        <span className="routineModTag is-cryo">{L('永冻', 'Cryo')}</span>
                       )}
                       {item.matchedSubscription && (
                         <span
-                          className="routineTag is-sub"
+                          className="routineSubBell"
                           title={L('命中裂缝通知订阅规则', 'Matches a fissure alert rule')}
                         >
-                          <Bell size={10} aria-hidden="true" />
-                          <span>{L('已订阅', 'Sub')}</span>
+                          <Bell size={11} aria-hidden="true" />
                         </span>
                       )}
                     </div>
-                    <span className={'routineCountdown' + (isSoon ? ' is-soon' : '')}>
-                      <Clock size={11} aria-hidden="true" />
+                    <span className={'routineCountdown cmdTabular' + (isSoon ? ' is-soon' : '')}>
                       {item.remaining}
                     </span>
                   </div>
-                  <div className="routineFissureNode" title={planetLabel ? `${nodeLabel}, ${planetLabel}` : nodeLabel}>
-                    <strong>{nodeLabel}</strong>
-                    {planetLabel && <span>{planetLabel}</span>}
-                  </div>
-                  <div className="routineFissureFooter">
-                    <span className="routineReason" title={en ? item.reasonEn : item.reasonZh}>
-                      {en ? item.reasonEn : item.reasonZh}
-                    </span>
+                  <div className="routineFissureBottom">
+                    <div
+                      className="routineFissureNode"
+                      title={planetLabel ? `${nodeLabel}, ${planetLabel}` : nodeLabel}
+                    >
+                      <strong>{nodeLabel}</strong>
+                      {planetLabel && <span>{planetLabel}</span>}
+                    </div>
                     <button
                       type="button"
-                      className={'routineAddBtn' + (inTodo ? ' is-added' : '')}
+                      className={'routineIconActionBtn' + (inTodo ? ' is-added' : '')}
                       onClick={() => handleAddFissureToTodo(item)}
+                      aria-label={
+                        inTodo
+                          ? L('已在目标清单', 'In Todo')
+                          : L(`加入目标清单：${item.tierLabel} ${item.missionLabel}`, `Add ${item.tierLabel} ${item.missionLabel} to Todo`)
+                      }
+                      title={inTodo ? L('已在目标清单', 'In Todo') : L('加入目标清单', 'Add to Todo')}
                     >
-                      {inTodo ? <Check size={12} aria-hidden="true" /> : <Plus size={12} aria-hidden="true" />}
-                      <span>{inTodo ? L('已在清单', 'In Todo') : L('加入清单', 'Add')}</span>
+                      {inTodo ? <Check size={13} aria-hidden="true" /> : <Plus size={13} aria-hidden="true" />}
                     </button>
                   </div>
                 </article>
@@ -764,64 +1018,68 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
           <div className="routineEmptyBox">
             {prefs.fissureSource === 'subscriptions'
               ? L(
-                  '当前没有命中通知订阅规则的活跃裂缝。可在「推荐偏好」切换为智能偏好或调整裂缝订阅规则。',
+                  '当前没有命中通知订阅规则的活跃裂缝。可在「偏好」切换为智能偏好或调整裂缝订阅规则。',
                   'No active fissures match your notification subscriptions. Switch to Smart Adaptive or edit rules.',
                 )
               : !prefs.includeNormal && !prefs.includeSteelPath && !prefs.includeVoidStorm
-                ? L('你已关闭所有裂缝难度/风暴范围，请在「推荐偏好」至少开启一项。', 'All fissure difficulty scopes are disabled in preferences.')
+                ? L('你已关闭所有裂缝难度/风暴范围，请在「偏好」至少开启一项。', 'All fissure difficulty scopes are disabled in preferences.')
                 : L('当前没有符合偏好条件的活跃裂缝。', 'No active fissures match your current preferences.')}
           </div>
         )}
       </section>
 
-      {/* Daily & Weekly Tasks Board */}
+      {/* Daily & Weekly Checklist */}
       <section className="routineSection">
         <div className="routineSectionHeader">
           <div className="routineSectionTitle">
             <Zap size={15} className="routineSectionIcon" aria-hidden="true" />
-            <h2>{L('每日 / 每周任务清单', 'Daily & Weekly Checklist')}</h2>
-            <div className="routineResetStrip">
-              <span className="routineResetPill" title={L('每日重置倒计时 (UTC 00:00)', 'Daily reset (00:00 UTC)')}>
-                <Clock size={11} aria-hidden="true" />
-                <span>{L('日更', 'Daily')}</span>
-                <b className="cmdTabular">{standardResets.dailyText}</b>
+            <h2>{L('任务清单', 'Checklist')}</h2>
+            {hasAnyUnsyncedUnfinished && (
+              <span className="routineSyncHint">
+                {L('未同步项可直接勾选', 'Click checkboxes to track manually')}
               </span>
-              <span className="routineResetPill" title={L('每周重置倒计时 (周一 UTC 00:00)', 'Weekly reset (Mon 00:00 UTC)')}>
-                <Clock size={11} aria-hidden="true" />
-                <span>{L('周更', 'Weekly')}</span>
-                <b className="cmdTabular">{standardResets.weeklyText}</b>
-              </span>
-            </div>
+            )}
           </div>
-          <div className="routineFilterTabs" role="tablist" aria-label={L('任务筛选', 'Task filter')}>
-            {(
-              [
-                ['unfinished', L(`未做 ${counts.unfinished}`, `Left ${counts.unfinished}`)],
-                ['daily', L(`每日 · 剩 ${counts.dailyUnfinished}`, `Daily · ${counts.dailyUnfinished} left`)],
-                ['weekly', L(`每周 · 剩 ${counts.weeklyUnfinished}`, `Weekly · ${counts.weeklyUnfinished} left`)],
-                ['done', L(`已完成 ${counts.done}`, `Done ${counts.done}`)],
-                ['all', L(`全部 ${counts.all}`, `All ${counts.all}`)],
-              ] as const
-            ).map(([key, label]) => (
-              <button
-                key={key}
-                ref={el => {
-                  tabRefs.current[key] = el;
-                }}
-                id={`routine-tab-${key}`}
-                type="button"
-                role="tab"
-                aria-selected={tab === key}
-                aria-controls="routine-task-panel"
-                tabIndex={tab === key ? 0 : -1}
-                className={'routineTabBtn motionTabBtn' + (tab === key ? ' is-active' : '')}
-                onClick={() => setTab(key)}
-                onKeyDown={e => handleTabKeyDown(e, key)}
-              >
-                {tab === key && <TabPill layoutId="routine-filter-tabs" />}
-                <span className="motionTabLabel cmdTabular">{label}</span>
-              </button>
-            ))}
+          <div className="routineChecklistControls">
+            <div className="routineFilterTabs" role="tablist" aria-label={L('任务筛选', 'Task filter')}>
+              {(
+                [
+                  ['unfinished', L(`未做 ${counts.unfinished}`, `Left ${counts.unfinished}`)],
+                  ['daily', L(`每日 ${counts.dailyUnfinished}`, `Daily ${counts.dailyUnfinished}`)],
+                  ['weekly', L(`每周 ${counts.weeklyUnfinished}`, `Weekly ${counts.weeklyUnfinished}`)],
+                  ['done', L(`已完成 ${counts.done}`, `Done ${counts.done}`)],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  ref={el => {
+                    tabRefs.current[key] = el;
+                  }}
+                  id={`routine-tab-${key}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === key}
+                  aria-controls="routine-task-panel"
+                  tabIndex={tab === key ? 0 : -1}
+                  className={'routineTabBtn motionTabBtn' + (tab === key ? ' is-active' : '')}
+                  onClick={() => setTab(key)}
+                  onKeyDown={e => handleTabKeyDown(e, key)}
+                >
+                  {tab === key && <TabPill layoutId="routine-filter-tabs" />}
+                  <span className="motionTabLabel cmdTabular">{label}</span>
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="routineBtn is-sm is-ghost"
+              onClick={handleAddAllUnfinishedToTodo}
+              disabled={counts.unfinished === 0}
+              title={L('将已确认未做的任务一键加入目标清单', 'Add verified unfinished tasks to Todo')}
+            >
+              <ListChecks size={13} aria-hidden="true" />
+              <span>{L('全部入清单', 'Add all')}</span>
+            </button>
           </div>
         </div>
 
@@ -830,121 +1088,31 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
           role="tabpanel"
           aria-labelledby={`routine-tab-${tab}`}
         >
-          <div className="routineTaskGrid">
-            {filteredTasks.map(task => {
-              const pct = task.target > 0 ? Math.min(100, Math.round((task.current / task.target) * 100)) : 0;
-              const badge = sourceBadge(task.source);
-              const inTodo = isTaskInTodo(task);
-              const isVerifiedDone = task.source === 'inventory' && task.status === 'done';
-              const statusCls =
-                task.status === 'done'
-                  ? ' is-done'
-                  : task.status === 'in_progress'
-                    ? ' is-progress'
-                    : task.status === 'unknown'
-                      ? ' is-unknown'
-                      : ' is-todo';
-              const expectedResetMs =
-                task.period === 'daily' ? standardResets.dailyMs : standardResets.weeklyMs;
-              const taskResetMs = Date.parse(task.resetAt);
-              const hasDistinctReset =
-                Number.isFinite(taskResetMs) && Math.abs(taskResetMs - expectedResetMs) > 60_000;
-
-              return (
-                <article key={task.id} className={'routineTaskCard' + statusCls}>
-                  <div className="routineTaskTop">
-                    <div className="routineTaskMeta">
-                      <span className={'routinePeriodTag ' + (task.period === 'daily' ? 'is-daily' : 'is-weekly')}>
-                        {task.period === 'daily' ? L('每日', 'Daily') : L('每周', 'Weekly')}
-                      </span>
-                      <span className={'routineSourceTag ' + badge.cls}>{badge.label}</span>
-                    </div>
-                    {hasDistinctReset && (
-                      <span className="routineCountdown" title={L('独立重置倒计时', 'Custom reset timer')}>
-                        <Clock size={11} aria-hidden="true" />
-                        {task.countdownText}
-                      </span>
-                    )}
+          {filteredTasks.length > 0 ? (
+            showGroupHeadings ? (
+              <div className="routineTaskGroups">
+                <div className="routineTaskGroup">
+                  <div className="routineGroupHeading">
+                    <span>{L('每日', 'Daily')}</span>
+                    <span className="cmdTabular">{dailyTasks.length}</span>
                   </div>
-
-                  <div className="routineTaskBody">
-                    <h3>{en ? task.titleEn : task.titleZh}</h3>
-                    <p className="routineTaskSummary">{en ? task.summaryEn : task.summaryZh}</p>
-                    {(en ? task.detailEn : task.detailZh) && (
-                      <p className="routineTaskDetail">{en ? task.detailEn : task.detailZh}</p>
-                    )}
+                  <div className="routineTaskList">{dailyTasks.map(renderTaskRow)}</div>
+                </div>
+                <div className="routineTaskGroup">
+                  <div className="routineGroupHeading">
+                    <span>{L('每周', 'Weekly')}</span>
+                    <span className="cmdTabular">{weeklyTasks.length}</span>
                   </div>
-
-                  {task.target > 1 && (
-                    <div className="routineTaskProgress">
-                      <div
-                        className="routineProgressTrack"
-                        role="progressbar"
-                        aria-valuenow={task.current}
-                        aria-valuemin={0}
-                        aria-valuemax={task.target}
-                        aria-label={en ? task.titleEn : task.titleZh}
-                      >
-                        <div
-                          className="routineProgressFill"
-                          style={{ transform: `scaleX(${pct / 100})` }}
-                        />
-                      </div>
-                      <span className="routineProgressText">
-                        {task.current.toLocaleString()} / {task.target.toLocaleString()}
-                      </span>
-                    </div>
-                  )}
-
-                  <div className="routineTaskActions">
-                    {isVerifiedDone ? (
-                      <span
-                        className="routineVerifiedBadge"
-                        title={L('已由库存同步确认为完成', 'Verified complete via inventory sync')}
-                      >
-                        <CheckCircle2 size={13} aria-hidden="true" />
-                        <span>{L('已同步完成', 'Synced Done')}</span>
-                      </span>
-                    ) : (
-                      <button
-                        type="button"
-                        className={'routineCheckBtn' + (task.status === 'done' ? ' is-checked' : '')}
-                        onClick={() => toggleManualCheck(task.id, task.resetKey)}
-                        title={
-                          task.status === 'done'
-                            ? L('点击取消手动打卡', 'Click to undo manual check')
-                            : L('手动标记完成（重置后自动清零）', 'Mark done manually (resets automatically)')
-                        }
-                      >
-                        <CheckCircle2 size={13} aria-hidden="true" />
-                        {task.status === 'done' ? (
-                          <>
-                            <span className="routineCheckDefault">{L('已打卡', 'Checked')}</span>
-                            <span className="routineCheckHover">{L('取消打卡', 'Undo')}</span>
-                          </>
-                        ) : (
-                          <span>{L('手动打卡', 'Mark Done')}</span>
-                        )}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className={'routineAddBtn' + (inTodo ? ' is-added' : '')}
-                      onClick={() => handleAddTaskToTodo(task)}
-                    >
-                      {inTodo ? <Check size={12} aria-hidden="true" /> : <Plus size={12} aria-hidden="true" />}
-                      <span>{inTodo ? L('已在清单', 'In Todo') : L('加入清单', 'Add')}</span>
-                    </button>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-
-          {filteredTasks.length === 0 && (
+                  <div className="routineTaskList">{weeklyTasks.map(renderTaskRow)}</div>
+                </div>
+              </div>
+            ) : (
+              <div className="routineTaskList">{filteredTasks.map(renderTaskRow)}</div>
+            )
+          ) : (
             <div className="routineEmptyBox">
               {tab === 'unfinished'
-                ? L('太棒了！当前所有已追踪的每日与每周任务均已完成。', 'All tracked daily & weekly tasks are done!')
+                ? L('当前所有已追踪的每日与每周任务均已完成。', 'All tracked daily & weekly tasks are done!')
                 : L('该分类下暂无任务。', 'No tasks in this filter.')}
             </div>
           )}

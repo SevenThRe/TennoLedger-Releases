@@ -141,9 +141,12 @@ import {
 } from './ordisDirectorModel';
 import {
   ORDIS_FOUNDRY_PREVIEW_EVENT,
-  formatFoundryReadyMessage,
+  buildFoundryOfficialNameMap,
+  formatFoundryReadyBatchMessage,
   reconcileFoundryCompletions,
+  selectPrimaryFoundryNotice,
   type FoundryCatalogItemLike,
+  type FoundryOfficialNameEntry,
   type FoundryWatcherState,
   type OrdisFoundryReadyNotice,
 } from './ordisFoundryModel';
@@ -600,6 +603,7 @@ export default function OrdisCompanion({
   const foundryCatalogRef = useRef<{
     catalog: FoundryCatalogItemLike[];
     meta: PendingRecipeMeta;
+    officialNames: Map<string, FoundryOfficialNameEntry>;
   } | null>(null);
   const foundryPrefsRef = useRef(foundryPrefs);
   foundryPrefsRef.current = foundryPrefs;
@@ -2198,8 +2202,11 @@ export default function OrdisCompanion({
   // Real-time Foundry completion watcher: strictly ignores items finished before app open,
   // showcases newly finished items with their Warframe artwork, and honors category/whitelist filters.
   const announceFoundryReady = useCallback(
-    (notice: OrdisFoundryReadyNotice) => {
+    (input: OrdisFoundryReadyNotice | readonly OrdisFoundryReadyNotice[]) => {
       if (hiddenRef.current) return;
+      const list = Array.isArray(input) ? input : [input];
+      if (list.length === 0) return;
+      const primary = selectPrimaryFoundryNotice(list);
       wakeIfDozing();
       void playOrdisSound('scan_complete');
       if (!reducedRef.current) {
@@ -2209,7 +2216,7 @@ export default function OrdisCompanion({
         startBehavior('spin_joy');
       }
       quipSeedRef.current += 1;
-      const text = formatFoundryReadyMessage(notice, enRef.current);
+      const text = formatFoundryReadyBatchMessage(list, enRef.current);
       showBubble(
         'foundry',
         { text },
@@ -2218,7 +2225,7 @@ export default function OrdisCompanion({
         {
           actionKind: 'foundry',
           actionLabel: enRef.current ? 'Click to inspect Foundry →' : '点击查看铸造厂 →',
-          foundryNotice: notice,
+          foundryNotice: primary,
         },
       );
     },
@@ -2236,14 +2243,18 @@ export default function OrdisCompanion({
 
       if (!foundryCatalogRef.current) {
         try {
-          const [catJson, resIdx] = await Promise.all([
+          const [catJson, resIdx, officialMod] = await Promise.all([
             fetchJsonCached<{ items?: FoundryCatalogItemLike[] }>('/catalog.json', 'Catalog unavailable'),
             fetchJsonCached<PendingRecipeMeta>('/resource-index.json', 'Resource index unavailable').catch(() => null),
+            import('./officialItemNamesData').catch(() => null),
           ]);
           if (!alive) return;
           foundryCatalogRef.current = {
             catalog: Array.isArray(catJson?.items) ? catJson.items : [],
             meta: resIdx ?? undefined,
+            officialNames: officialMod
+              ? buildFoundryOfficialNameMap(officialMod.officialItemNames)
+              : new Map(),
           };
         } catch {
           return;
@@ -2259,13 +2270,14 @@ export default function OrdisCompanion({
         entries,
         catalog: loaded.catalog,
         extraMeta: loaded.meta,
+        officialNames: loaded.officialNames,
         prefs: foundryPrefsRef.current,
         nowMs: Date.now(),
       });
       foundryWatcherRef.current = nextState;
 
       if (completedNotices.length > 0 && !quickAskOpenRef.current) {
-        announceFoundryReady(completedNotices[0]);
+        announceFoundryReady(completedNotices);
       }
     };
 

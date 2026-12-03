@@ -39,6 +39,10 @@ export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
       zh:'校准 Ordis 库存同步扫描播报：区分普通道具（蓝图/MOD/赋能/遗物/装备）与大宗资源及货币堆叠，不再将合金板、赤毒等资源增量误报为大量新增道具。',
       en:'Calibrated Ordis inventory scan chatter to separate discrete items (blueprints, mods, arcanes, relics, gear) from bulk resource/currency stacks so Alloy Plate or Kuva gains are not misreported as hundreds of new items.',
      },
+     {
+      zh:'修复铸造厂完工提醒偶尔只显示通用 `"Blueprint"` 或遗漏同批完成道具的问题：补充晶体/基因模板/武器部件的官方中英文命名解析，并支持一次汇总播报多件同时完工的道具。',
+      en:'Fixed Foundry completion alerts showing generic `"Blueprint"` or dropping simultaneous completions: now resolves official EN/ZH names for Focus Lenses, templates, and weapon parts and summarizes multi-item completion batches.',
+     },
     ],
    },
    {

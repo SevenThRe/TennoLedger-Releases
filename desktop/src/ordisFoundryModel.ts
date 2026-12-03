@@ -4,6 +4,7 @@
  * and supports master disable, category filtering, and explicit item whitelist.
  * Zero React/Tauri/DOM dependencies (ARCH001 pure model).
  */
+import { craftingNames } from './itemNames.ts';
 import type { PendingRecipeEntry, PendingRecipeMeta } from './pendingFoundryModel.ts';
 
 export const ORDIS_FOUNDRY_PREFS_KEY = 'tennoledger.ordis-foundry-reminders.v1';
@@ -31,6 +32,13 @@ export type OrdisFoundryPreferences = {
   whitelistIds: string[];
 };
 
+export const GENERIC_BLUEPRINT_ARTWORK = '/reference/artwork/7103cbbb3146baadbd3ca506.png';
+
+export type FoundryOfficialNameEntry = {
+  en: string;
+  zh: string;
+};
+
 export type FoundryCatalogItemLike = {
   id: string;
   name: string;
@@ -41,6 +49,7 @@ export type FoundryCatalogItemLike = {
   recipe?: {
     parts?: readonly { itemId: string }[];
   } | null;
+  displayParts?: readonly { itemId: string }[];
 };
 
 export type OrdisFoundryReadyNotice = {
@@ -233,12 +242,77 @@ function buildBlueprintToOutputMap(
   return out;
 }
 
+function canonicalLotusId(id: string): string {
+  return id.replace(/^\/Lotus\/StoreItems\//, '/Lotus/');
+}
+
+export function buildFoundryOfficialNameMap(
+  rows: readonly (readonly [string, string, string])[],
+): Map<string, FoundryOfficialNameEntry> {
+  const out = new Map<string, FoundryOfficialNameEntry>();
+  for (const [id, en, zh] of rows) {
+    if (typeof id !== 'string' || !id) continue;
+    const entry = { en: (en ?? '').trim(), zh: (zh ?? '').trim() };
+    const canon = canonicalLotusId(id);
+    if (!out.has(canon)) out.set(canon, entry);
+    if (canon !== id && !out.has(id)) out.set(id, entry);
+  }
+  return out;
+}
+
+const GENERIC_BLUEPRINT_RE = /^(?:blueprint|蓝图|设计图)$/i;
+const BARE_GENERIC_PART_RE =
+  /^(?:Blueprint|Chassis|Neuroptics|Systems|Barrel|Barrels|Receiver|Receivers|Stock|Stocks|Blade|Blades|Handle|Hilt|Guard|Disc|Chain|Carapace|Cerebrum|Link|String|Grip|Upper\s*Limb|Lower\s*Limb|Limbs|Ornament|Pouch|Stars|Boot|Gauntlet|Head|Parts|蓝图|设计图|机体|头部神经光元|系统|枪管|枪机|枪托|刀刃|爪刃|握柄|护手|圆盘|链条|外壳|头部|连接器|弓弦|握把|上弓臂|下弓臂|弓臂|饰物|袋|镖星|靴|拳套|部件)$/i;
+
+function isGenericBlueprintLabel(val: string | null | undefined): boolean {
+  const trimmed = (val ?? '').trim();
+  return !trimmed || GENERIC_BLUEPRINT_RE.test(trimmed);
+}
+
+function isBareGenericPartLabel(val: string | null | undefined): boolean {
+  const trimmed = (val ?? '').trim();
+  return !trimmed || BARE_GENERIC_PART_RE.test(trimmed);
+}
+
+function lookupOfficialName(
+  officialNames: ReadonlyMap<string, FoundryOfficialNameEntry> | undefined,
+  outputId: string,
+  jobItemType: string,
+): FoundryOfficialNameEntry | undefined {
+  if (!officialNames || officialNames.size === 0) return undefined;
+  const canonOut = canonicalLotusId(outputId);
+  const canonJob = canonicalLotusId(jobItemType);
+  const candidates = [
+    outputId,
+    canonOut,
+    jobItemType,
+    canonJob,
+    canonOut.replace(/Blueprint$/i, ''),
+    canonJob.replace(/Blueprint$/i, ''),
+  ];
+  let fallback: FoundryOfficialNameEntry | undefined;
+  for (const key of candidates) {
+    if (!key) continue;
+    const hit = officialNames.get(key);
+    if (!hit) continue;
+    if (!isGenericBlueprintLabel(hit.en) || !isGenericBlueprintLabel(hit.zh)) {
+      return hit;
+    }
+    if (!fallback) fallback = hit;
+  }
+  return fallback;
+}
+
 function fallbackDisplayName(itemId: string): string {
   const tail = itemId.split('/').pop() ?? itemId;
-  return tail
+  const stripped = tail
     .replace(/Blueprint$/i, '')
     .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .trim() || itemId;
+    .trim();
+  if (stripped && !isGenericBlueprintLabel(stripped)) {
+    return stripped;
+  }
+  return tail || itemId;
 }
 
 function makeJobKey(itemType: string, completionMs: number): string {
@@ -252,13 +326,14 @@ export function reconcileFoundryCompletions(params: {
   entries: readonly PendingRecipeEntry[] | null | undefined;
   catalog: readonly FoundryCatalogItemLike[];
   extraMeta?: PendingRecipeMeta;
+  officialNames?: ReadonlyMap<string, FoundryOfficialNameEntry>;
   prefs: OrdisFoundryPreferences;
   nowMs: number;
 }): {
   nextState: FoundryWatcherState | null;
   completedNotices: OrdisFoundryReadyNotice[];
 } {
-  const { prevState, scope, entries, catalog, extraMeta, prefs, nowMs } = params;
+  const { prevState, scope, entries, catalog, extraMeta, officialNames, prefs, nowMs } = params;
   const safeScope = scope.trim() || 'default';
   const safeNow = Number.isFinite(nowMs) ? Math.round(nowMs) : 0;
 
@@ -328,6 +403,20 @@ export function reconcileFoundryCompletions(params: {
 
   const bpToOutput = buildBlueprintToOutputMap(catalog, extraMeta);
   const catalogById = new Map(catalog.map(item => [item.id, item]));
+  const namingMap = new Map(
+    catalog.map(item => [
+      item.id,
+      {
+        id: item.id,
+        name: item.name,
+        ...(item.zh ? { zh: item.zh } : {}),
+        ...(item.recipe?.parts ? { recipe: { parts: [...item.recipe.parts] } } : {}),
+        ...(item.displayParts ? { displayParts: [...item.displayParts] } : {}),
+      },
+    ]),
+  );
+  const qualifyEn = craftingNames(namingMap, true);
+  const qualifyZh = craftingNames(namingMap, false);
   const completedNotices: OrdisFoundryReadyNotice[] = [];
 
   for (const [key, job] of trackedJobs.entries()) {
@@ -337,9 +426,49 @@ export function reconcileFoundryCompletions(params: {
     suppressedKeys.add(key);
 
     const outputId = bpToOutput.get(job.itemType) ?? job.itemType;
-    const catItem = catalogById.get(outputId) ?? catalogById.get(job.itemType);
-    const nameEn = catItem?.name?.trim() || fallbackDisplayName(outputId);
-    const nameZh = catItem?.zh?.trim() || nameEn;
+    const catOutput = catalogById.get(outputId);
+    const catItem = catOutput ?? catalogById.get(job.itemType);
+    const official = lookupOfficialName(officialNames, outputId, job.itemType);
+
+    let nameEn = '';
+    if (catOutput && !isGenericBlueprintLabel(catOutput.name)) {
+      const qEn = qualifyEn(outputId);
+      if (isBareGenericPartLabel(qEn) && official?.en && !isGenericBlueprintLabel(official.en)) {
+        nameEn = official.en;
+      } else {
+        nameEn = qEn;
+      }
+    } else if (official?.en && !isGenericBlueprintLabel(official.en)) {
+      nameEn = official.en;
+    } else if (catItem?.name?.trim() && !isGenericBlueprintLabel(catItem.name)) {
+      nameEn = qualifyEn(catItem.id);
+    } else {
+      nameEn = fallbackDisplayName(outputId);
+    }
+
+    const qZh = catOutput ? qualifyZh(outputId) : '';
+    const preferOfficialZh =
+      Boolean(official?.zh) &&
+      !isGenericBlueprintLabel(official?.zh) &&
+      (!catOutput ||
+        isGenericBlueprintLabel(catOutput.name) ||
+        isBareGenericPartLabel(qZh) ||
+        qZh === catOutput.name ||
+        !catOutput.zh?.trim());
+
+    let nameZh = '';
+    if (preferOfficialZh && official?.zh) {
+      nameZh = official.zh;
+    } else if (catOutput && qZh && !isGenericBlueprintLabel(qZh)) {
+      nameZh = qZh;
+    } else if (official?.zh && !isGenericBlueprintLabel(official.zh)) {
+      nameZh = official.zh;
+    } else if (catItem?.zh?.trim() && !isGenericBlueprintLabel(catItem.zh)) {
+      nameZh = qualifyZh(catItem.id);
+    } else {
+      nameZh = nameEn;
+    }
+
     const foundryCategory = classifyFoundryCategory({
       itemId: outputId,
       itemType: job.itemType,
@@ -376,6 +505,17 @@ export function reconcileFoundryCompletions(params: {
   };
 }
 
+export function selectPrimaryFoundryNotice(
+  notices: readonly OrdisFoundryReadyNotice[],
+): OrdisFoundryReadyNotice {
+  return (
+    notices.find(n => {
+      const img = n.image?.trim();
+      return Boolean(img) && img !== GENERIC_BLUEPRINT_ARTWORK;
+    }) ?? notices[0]
+  );
+}
+
 export function formatFoundryReadyMessage(
   notice: OrdisFoundryReadyNotice,
   en: boolean,
@@ -384,4 +524,33 @@ export function formatFoundryReadyMessage(
   return en
     ? `Operator, "${itemName}" has finished crafting in the Foundry—don't forget to claim it!`
     : `指挥官，「${itemName}」已经锻造完成，不要忘记去领取喔！`;
+}
+
+export function formatFoundryReadyBatchMessage(
+  notices: readonly OrdisFoundryReadyNotice[],
+  en: boolean,
+): string {
+  if (notices.length === 0) return '';
+  if (notices.length === 1) return formatFoundryReadyMessage(notices[0], en);
+
+  const labels = notices.map(n => (en ? n.nameEn : n.nameZh || n.nameEn));
+  if (notices.length <= 3) {
+    if (!en) {
+      return `指挥官，${labels.map(l => `「${l}」`).join('、')}已经锻造完成，不要忘记去领取喔！`;
+    }
+    const enList =
+      labels.length === 2
+        ? `"${labels[0]}" and "${labels[1]}"`
+        : `"${labels[0]}", "${labels[1]}", and "${labels[2]}"`;
+    return `Operator, ${enList} have finished crafting in the Foundry—don't forget to claim them!`;
+  }
+
+  if (!en) {
+    return `指挥官，${labels
+      .slice(0, 3)
+      .map(l => `「${l}」`)
+      .join('、')}等 ${notices.length} 件道具已经锻造完成，不要忘记去领取喔！`;
+  }
+  const rest = notices.length - 3;
+  return `Operator, "${labels[0]}", "${labels[1]}", "${labels[2]}" and ${rest} more ${rest === 1 ? 'item' : 'items'} have finished crafting in the Foundry—don't forget to claim them!`;
 }

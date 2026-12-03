@@ -13,7 +13,9 @@
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "test:mounted": "node tests/mounted/composer.test.mjs && node tests/mounted/assistant-drawer.test.mjs && node tests/mounted/startup-update.test.mjs && node tests/mounted/inventory-changes.test.mjs",
     "test:evals:mock": "node --experimental-strip-types tests/evals/run-evals.ts --mock",
-    "test:evals:live": "node --experimental-strip-types tests/evals/run-evals.ts --live"
+    "test:evals:live": "node --experimental-strip-types tests/evals/run-evals.ts --live",
+    "perf:static": "python ../tools/perf_static_audit.py",
+    "perf:bench": "node ../tools/perf_dynamic_bench.mjs"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4.0.112",

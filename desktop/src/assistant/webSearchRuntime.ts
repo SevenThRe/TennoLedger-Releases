@@ -502,6 +502,14 @@ export async function executeWebSearch(params: {
     }
   }
 
+  const unsupportedSiteFocus: 'overframe' | 'youtube' | undefined =
+    siteFocus === 'overframe' || siteFocus === 'youtube' ? siteFocus : undefined;
+  const degradedNote = unsupportedSiteFocus
+    ? lang === 'en'
+      ? `Zero-key built-in search cannot query ${unsupportedSiteFocus === 'overframe' ? 'Overframe' : 'YouTube'} directly; fell back to community sources (Wiki, r/Warframe, Bilibili). Configure a Relay or BYO Search provider in Settings to search it directly.`
+      : `内置免密源无法直接检索 ${unsupportedSiteFocus === 'overframe' ? 'Overframe' : 'YouTube'}，已回退至公开社区源（Wiki、r/Warframe、Bilibili）；如需直搜该站点请在设置中配置中转源或高级搜索 Key。`
+    : undefined;
+
   return {
     ok: results.length > 0 || allStatuses.some(s => s.ok),
     query,
@@ -510,6 +518,8 @@ export async function executeWebSearch(params: {
     results,
     sources: allStatuses,
     ...(proxyHint ? { proxyHint } : {}),
+    ...(unsupportedSiteFocus ? { unsupportedSiteFocus } : {}),
+    ...(degradedNote ? { degradedNote } : {}),
     ...(noticeZh ? { noticeZh } : {}),
     ...(noticeEn ? { noticeEn } : {}),
   };

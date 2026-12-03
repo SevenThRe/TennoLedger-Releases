@@ -35,6 +35,8 @@ export type OrdisFloatWindowFrameInput = {
   petSize?: number;
   showHoverChip: boolean;
   hasBubble: boolean;
+  hasQuickReply?: boolean;
+  hasChatHistory?: boolean;
   hasReaction: boolean;
   hasMenu: boolean;
   hasQuickAsk?: boolean;
@@ -77,12 +79,18 @@ const COMPACT_PAD = 24;
 const HOVER_SIDE_EXT = 280;
 const BUBBLE_SIDE_EXT = 250;
 const BUBBLE_VERT_EXT = 210;
+const QUICK_REPLY_SIDE_EXT = 320;
+const QUICK_REPLY_VERT_EXT = 324;
 const MENU_W = 240;
 const MENU_H = 352;
 const MENU_GAP = 10;
-const QUICK_ASK_W = 364;
-const QUICK_ASK_H = 98;
-const QUICK_ASK_CONFIRM_H = 148;
+export const ORDIS_CHAT_COMPACT_W = 364;
+export const ORDIS_CHAT_COMPACT_H = 168;
+export const ORDIS_CHAT_EXPANDED_W = 380;
+export const ORDIS_CHAT_EXPANDED_H = 440;
+const QUICK_ASK_W = ORDIS_CHAT_COMPACT_W;
+const QUICK_ASK_H = ORDIS_CHAT_COMPACT_H;
+const QUICK_ASK_CONFIRM_H = 212;
 const QUICK_ASK_GAP = 12;
 
 const FALLBACK_MONITOR: ScreenMonitorWorkArea = {
@@ -231,7 +239,8 @@ export function computeOrdisFloatWindowFrame(
 
   const spaceAboveLogical = (petY - monitor.y) / scale;
   const spaceBelowLogical = (monitor.y + monitor.height - (petY + petPhys)) / scale;
-  const bubbleBelow = spaceAboveLogical < 210 && spaceBelowLogical > spaceAboveLogical;
+  const minAboveForBubble = input.hasQuickReply ? 310 : 210;
+  const bubbleBelow = spaceAboveLogical < minAboveForBubble && spaceBelowLogical > spaceAboveLogical;
 
   let padLeft = COMPACT_PAD;
   let padRight = COMPACT_PAD;
@@ -251,14 +260,32 @@ export function computeOrdisFloatWindowFrame(
       else padTop = Math.max(padTop, BUBBLE_VERT_EXT);
     }
 
+    if (input.hasQuickReply) {
+      if (isOnRightHalf) padLeft = Math.max(padLeft, QUICK_REPLY_SIDE_EXT);
+      else padRight = Math.max(padRight, QUICK_REPLY_SIDE_EXT);
+      if (bubbleBelow) padBottom = Math.max(padBottom, QUICK_REPLY_VERT_EXT);
+      else padTop = Math.max(padTop, QUICK_REPLY_VERT_EXT);
+    }
+
     if (input.hasQuickAsk) {
-      const qaHeight = input.hasQuickAskConfirm ? QUICK_ASK_CONFIRM_H : QUICK_ASK_H;
-      const qaSideExt = QUICK_ASK_W + QUICK_ASK_GAP + 16;
+      const isExpandedChat = Boolean(input.hasChatHistory || input.hasQuickReply);
+      const qaWidth = isExpandedChat ? ORDIS_CHAT_EXPANDED_W : QUICK_ASK_W;
+      const qaHeight = isExpandedChat
+        ? ORDIS_CHAT_EXPANDED_H
+        : input.hasQuickAskConfirm
+          ? QUICK_ASK_CONFIRM_H
+          : QUICK_ASK_H;
+      const qaSideExt = qaWidth + QUICK_ASK_GAP + 16;
       if (isOnRightHalf) padLeft = Math.max(padLeft, qaSideExt);
       else padRight = Math.max(padRight, qaSideExt);
-      const extraVert = Math.max(24, Math.ceil((qaHeight - petSize) / 2) + 18);
-      padTop = Math.max(padTop, extraVert);
-      padBottom = Math.max(padBottom, extraVert);
+      const needVert = Math.max(24, qaHeight - petSize + 20);
+      if (spaceAboveLogical >= qaHeight - petSize + 16 || spaceAboveLogical >= spaceBelowLogical) {
+        padTop = Math.max(padTop, needVert);
+        padBottom = Math.max(padBottom, COMPACT_PAD);
+      } else {
+        padBottom = Math.max(padBottom, needVert);
+        padTop = Math.max(padTop, COMPACT_PAD);
+      }
     }
 
     if (input.hasMenu) {
@@ -320,13 +347,23 @@ export function computeOrdisFloatWindowFrame(
     y: Math.round(clampNum(menuRawY, 8, Math.max(8, windowLogicalH - MENU_H - 8))),
   };
 
-  const qaHeight = input.hasQuickAskConfirm ? QUICK_ASK_CONFIRM_H : QUICK_ASK_H;
+  const isExpandedChat = Boolean(input.hasChatHistory || input.hasQuickReply);
+  const qaWidth = isExpandedChat ? ORDIS_CHAT_EXPANDED_W : QUICK_ASK_W;
+  const qaHeight = isExpandedChat
+    ? ORDIS_CHAT_EXPANDED_H
+    : input.hasQuickAskConfirm
+      ? QUICK_ASK_CONFIRM_H
+      : QUICK_ASK_H;
+  const openDownward =
+    !(spaceAboveLogical >= qaHeight - petSize + 16 || spaceAboveLogical >= spaceBelowLogical);
   const quickAskRawX = isOnRightHalf
-    ? petLocalX - QUICK_ASK_W - QUICK_ASK_GAP
+    ? petLocalX - qaWidth - QUICK_ASK_GAP
     : petLocalX + petSize + QUICK_ASK_GAP;
-  const quickAskRawY = petLocalY + Math.round((petSize - qaHeight) / 2);
+  const quickAskRawY = openDownward
+    ? petLocalY
+    : petLocalY + petSize - qaHeight;
   const quickAskLocalPos: OrdisPosition = {
-    x: Math.round(clampNum(quickAskRawX, 8, Math.max(8, windowLogicalW - QUICK_ASK_W - 8))),
+    x: Math.round(clampNum(quickAskRawX, 8, Math.max(8, windowLogicalW - qaWidth - 8))),
     y: Math.round(clampNum(quickAskRawY, 8, Math.max(8, windowLogicalH - qaHeight - 8))),
   };
 

@@ -3,9 +3,20 @@ use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static CRED_LOCK: Mutex<()> = Mutex::new(());
+
+fn zeroize_bytes(bytes: &mut [u8]) {
+    for byte in bytes.iter_mut() {
+        unsafe {
+            std::ptr::write_volatile(byte, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(Ordering::SeqCst);
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -15,12 +26,15 @@ pub fn path(directory: &Path) -> PathBuf { directory.join("wm-session.dpapi") }
 fn valid(value: &SavedSession) -> bool {
     !value.token.is_empty() && value.token.len() <= 8192
         && value.token.bytes().all(|b| b.is_ascii_graphic())
-        && ["pc", "ps4", "xbox", "switch"].contains(&value.platform.as_str())
+        && ["pc", "ps4", "xbox", "switch", "mobile"].contains(&value.platform.as_str())
 }
 pub fn save(path: &Path, value: &SavedSession) -> Result<(), String> {
     if !valid(value) { return Err("市场登录记录无效".into()); }
-    let plain = serde_json::to_vec(value).map_err(|_| "无法保存市场登录")?;
-    let cipher = protect(&plain, false)?;
+    let _guard = CRED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut plain = serde_json::to_vec(value).map_err(|_| "无法保存市场登录")?;
+    let cipher_result = protect(&plain, false);
+    zeroize_bytes(&mut plain);
+    let cipher = cipher_result?;
     let mut bytes = b"TLWM1".to_vec(); bytes.extend(cipher);
     let parent = path.parent().ok_or("登录存储位置无效")?;
     std::fs::create_dir_all(parent).map_err(|_| "无法创建安全登录存储")?;
@@ -46,6 +60,7 @@ pub fn save(path: &Path, value: &SavedSession) -> Result<(), String> {
     Err("无法更新加密登录记录".into())
 }
 pub fn load(path: &Path) -> Result<Option<SavedSession>, String> {
+    let _guard = CRED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -54,12 +69,15 @@ pub fn load(path: &Path) -> Result<Option<SavedSession>, String> {
     if bytes.len() > 65536 || !bytes.starts_with(b"TLWM1") {
         return Err("保存的市场登录已损坏，请重新登录".into());
     }
-    let plain = protect(&bytes[5..], true)?;
-    let value: SavedSession = serde_json::from_slice(&plain).map_err(|_| "保存的市场登录无效，请重新登录")?;
+    let mut plain = protect(&bytes[5..], true)?;
+    let parsed: Result<SavedSession, _> = serde_json::from_slice(&plain);
+    zeroize_bytes(&mut plain);
+    let value = parsed.map_err(|_| "保存的市场登录无效，请重新登录")?;
     if !valid(&value) { return Err("保存的市场登录无效，请重新登录".into()); }
     Ok(Some(value))
 }
 pub fn clear(path: &Path) -> Result<(), String> {
+    let _guard = CRED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -80,7 +98,14 @@ fn protect(bytes: &[u8], decrypt: bool) -> Result<Vec<u8>, String> {
     let success=unsafe{if decrypt {CryptUnprotectData(&input,std::ptr::null_mut(),std::ptr::null(),std::ptr::null_mut(),std::ptr::null_mut(),1,&mut output)} else {CryptProtectData(&input,std::ptr::null(),std::ptr::null(),std::ptr::null_mut(),std::ptr::null_mut(),1,&mut output)}};
     if success==0 { return Err("Windows 无法保护或恢复此登录，请在当前用户下重新登录".into()); }
     let result=if output.bytes.is_null()||output.len==0 { Vec::new() } else { unsafe{std::slice::from_raw_parts(output.bytes,output.len as usize).to_vec()} };
-    if !output.bytes.is_null() { unsafe{LocalFree(output.bytes.cast());} }
+    if !output.bytes.is_null() {
+        unsafe {
+            if output.len > 0 {
+                zeroize_bytes(std::slice::from_raw_parts_mut(output.bytes, output.len as usize));
+            }
+            LocalFree(output.bytes.cast());
+        }
+    }
     Ok(result)
 }
 #[cfg(not(windows))]
@@ -117,5 +142,26 @@ fn protect(_: &[u8], _: bool) -> Result<Vec<u8>, String> { Err("此平台尚未�
         let cipher = protect(&[], false).unwrap();
         let plain = protect(&cipher, true).unwrap();
         assert!(plain.is_empty());
+    }
+    #[test]
+    fn valid_accepts_mobile_and_rejects_unknown_platforms() {
+        for platform in ["pc", "ps4", "xbox", "switch", "mobile"] {
+            assert!(
+                valid(&SavedSession {
+                    token: "tok".into(),
+                    platform: platform.into(),
+                }),
+                "expected valid platform {platform}"
+            );
+        }
+        for bad in ["", "steam", "PC"] {
+            assert!(
+                !valid(&SavedSession {
+                    token: "tok".into(),
+                    platform: bad.into(),
+                }),
+                "expected invalid platform {bad}"
+            );
+        }
     }
 }

@@ -61,6 +61,8 @@ export type WebSearchResponse = {
   results: WebSearchResultItem[];
   sources: WebSearchSourceStatus[];
   proxyHint?: 'international_unreachable';
+  unsupportedSiteFocus?: 'overframe' | 'youtube';
+  degradedNote?: string;
   noticeZh?: string;
   noticeEn?: string;
   error?: string;
@@ -251,7 +253,16 @@ export function buildBuiltinPublicSearchRequests(params: {
   ];
 
   if (params.siteFocus !== 'wiki') {
-    const redditQ = `${cleanWikiTerm} build`.trim();
+    const isBuildIntent =
+      params.siteFocus === 'builds' ||
+      params.siteFocus === 'overframe' ||
+      /\b(build|builds|mod|mods|modding|loadout|steel\s*path|arcane|archon|helminth|forma)\b|配卡|配装|MOD|赋能|钢铁/i.test(
+        params.query,
+      );
+    const redditQ =
+      isBuildIntent && !/\bbuild\b/i.test(cleanWikiTerm)
+        ? `${cleanWikiTerm} build`.trim()
+        : cleanWikiTerm;
     requests.push({
       id: 'reddit_warframe',
       region: 'international',
@@ -264,18 +275,13 @@ export function buildBuiltinPublicSearchRequests(params: {
       },
       timeoutMs: 8_000,
     });
-  }
 
-  if (
-    params.siteFocus !== 'wiki' &&
-    params.siteFocus !== 'overframe' &&
-    params.siteFocus !== 'youtube'
-  ) {
     const biliBase = /warframe|星际战甲/i.test(cleanWikiTerm)
       ? cleanWikiTerm
       : `Warframe ${cleanWikiTerm}`;
     const term =
-      (params.siteFocus === 'builds' || /配卡|攻略|build/i.test(params.query)) && !/配卡/i.test(biliBase)
+      (params.siteFocus === 'builds' || params.siteFocus === 'overframe' || /配卡|攻略|build/i.test(params.query)) &&
+      !/配卡/i.test(biliBase)
         ? `${biliBase} 配卡`
         : biliBase;
     requests.push({
@@ -655,17 +661,44 @@ const ALLOWED_EXCERPT_DOMAINS = [
   'forums.warframe.com',
 ] as const;
 
-export function isAllowedExcerptUrl(url: string): boolean {
-  if (!url || typeof url !== 'string') return false;
+const ALLOWED_EXTERNAL_COMMUNITY_DOMAINS = [
+  'overframe.gg',
+  'bilibili.com',
+  'reddit.com',
+  'youtube.com',
+  'youtu.be',
+  'forums.warframe.com',
+] as const;
+
+function parseSafeHttpsHost(url: string): { parsed: URL; host: string } | null {
+  if (!url || typeof url !== 'string') return null;
   try {
     const parsed = new URL(url.trim());
-    if (parsed.protocol !== 'https:') return false;
-    if (parsed.username || parsed.password) return false;
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username !== '' || parsed.password !== '' || parsed.port !== '') return null;
     const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
-    return ALLOWED_EXCERPT_DOMAINS.some(d => host === d || host.endsWith(`.${d}`));
+    if (!host) return null;
+    return { parsed, host };
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function isAllowedExcerptUrl(url: string): boolean {
+  const info = parseSafeHttpsHost(url);
+  if (!info) return false;
+  return ALLOWED_EXCERPT_DOMAINS.some(d => info.host === d || info.host.endsWith(`.${d}`));
+}
+
+export function isAllowedExternalCommunityUrl(url: string): boolean {
+  const info = parseSafeHttpsHost(url);
+  if (!info) return false;
+  return ALLOWED_EXTERNAL_COMMUNITY_DOMAINS.some(d => info.host === d || info.host.endsWith(`.${d}`));
+}
+
+export function extractWebSearchDomainBadge(url: string): string {
+  const info = parseSafeHttpsHost(url);
+  return info ? info.host : domainOf(url);
 }
 
 function extractRedditJsonExcerpt(payload: unknown, limit: number): string {

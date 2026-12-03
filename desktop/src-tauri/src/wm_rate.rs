@@ -1,13 +1,13 @@
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Mutex, OnceLock,
+    Condvar, Mutex, OnceLock,
 };
 use std::time::{Duration, Instant};
 
 const SLOT_SPACING: Duration = Duration::from_millis(370);
 const INTERACTIVE_GRACE: Duration = Duration::from_millis(750);
 const INTERACTIVE_BACKOFF_FAIL_FAST: Duration = Duration::from_secs(10);
-const BACKGROUND_SLEEP_STEP: Duration = Duration::from_millis(200);
+const BACKGROUND_SLEEP_STEP: Duration = Duration::from_millis(250);
 
 struct RateState {
     next_slot: Instant,
@@ -17,6 +17,7 @@ struct RateState {
 
 struct Limiter {
     state: Mutex<RateState>,
+    notify: Condvar,
     slot_spacing: Duration,
     interactive_grace: Duration,
     interactive_fail_fast: Duration,
@@ -45,6 +46,7 @@ impl Limiter {
                 backoff_until: None,
                 interactive_grace_until: None,
             }),
+            notify: Condvar::new(),
             slot_spacing,
             interactive_grace,
             interactive_fail_fast,
@@ -56,7 +58,7 @@ impl Limiter {
         let sleep_for = {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let now = Instant::now();
-            if let Some(until) = state.backoff_until {
+            let sleep_for = if let Some(until) = state.backoff_until {
                 if until > now {
                     let remaining = until - now;
                     if remaining > self.interactive_fail_fast {
@@ -81,7 +83,9 @@ impl Limiter {
                 state.next_slot = slot + self.slot_spacing;
                 state.interactive_grace_until = Some(slot + self.interactive_grace);
                 slot.saturating_duration_since(now)
-            }
+            };
+            self.notify.notify_all();
+            sleep_for
         };
         if !sleep_for.is_zero() {
             std::thread::sleep(sleep_for);
@@ -90,50 +94,48 @@ impl Limiter {
     }
 
     fn wait_background_cancellable(&self, stop: &AtomicBool) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             if stop.load(Ordering::Relaxed) {
                 return false;
             }
-            let wait_for = {
-                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let now = Instant::now();
-                let backoff_wait = match state.backoff_until {
-                    Some(until) if until > now => {
-                        Some((until - now).min(self.background_sleep_step))
-                    }
-                    Some(_) => {
-                        state.backoff_until = None;
-                        None
-                    }
-                    None => None,
-                };
-                if backoff_wait.is_some() {
-                    backoff_wait
+            let now = Instant::now();
+            let target = if let Some(until) = state.backoff_until {
+                if until > now {
+                    Some(until)
                 } else {
-                    if let Some(grace) = state.interactive_grace_until {
-                        if grace > now {
-                            Some((grace - now).min(self.background_sleep_step))
-                        } else {
-                            state.interactive_grace_until = None;
-                            if state.next_slot > now {
-                                Some((state.next_slot - now).min(self.background_sleep_step))
-                            } else {
-                                state.next_slot = now + self.slot_spacing;
-                                None
-                            }
-                        }
-                    } else if state.next_slot > now {
-                        // Do not pile up background slot reservations ahead of interactive calls.
-                        Some((state.next_slot - now).min(self.background_sleep_step))
-                    } else {
-                        state.next_slot = now + self.slot_spacing;
-                        None
-                    }
+                    state.backoff_until = None;
+                    None
                 }
-            };
-            match wait_for {
-                None => return true,
-                Some(delay) => std::thread::sleep(delay),
+            } else {
+                None
+            }
+            .or_else(|| {
+                if let Some(grace) = state.interactive_grace_until {
+                    if grace > now {
+                        Some(grace)
+                    } else {
+                        state.interactive_grace_until = None;
+                        (state.next_slot > now).then_some(state.next_slot)
+                    }
+                } else {
+                    (state.next_slot > now).then_some(state.next_slot)
+                }
+            });
+            match target {
+                None => {
+                    state.next_slot = now + self.slot_spacing;
+                    self.notify.notify_all();
+                    return true;
+                }
+                Some(deadline) => {
+                    let delay = (deadline - now).min(self.background_sleep_step);
+                    let (guard, _) = self
+                        .notify
+                        .wait_timeout(state, delay)
+                        .unwrap_or_else(|e| e.into_inner());
+                    state = guard;
+                }
             }
         }
     }
@@ -147,6 +149,7 @@ impl Limiter {
                 .map_or(until, |existing| existing.max(until)),
         );
         state.next_slot = state.next_slot.max(until);
+        self.notify.notify_all();
     }
 }
 

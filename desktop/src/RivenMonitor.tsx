@@ -8,15 +8,25 @@ import {native} from './api';
 import {useMarketSession} from './MarketAccount';
 import {useAccounts} from './AccountProvider';
 import type {Auction,Wanted} from './rivenModel';
-import {RivenMonitorEngine,rivenMonitorScope,type MonitorConfig} from './rivenMonitorModel';
+import {RivenMonitorEngine,rivenMonitorScope,rivenSearchBody,type MonitorConfig} from './rivenMonitorModel';
 const change='myframe-riven-monitor-changed';let engine:RivenMonitorEngine|undefined;
-export function rivenMonitorEngine(){return engine??=new RivenMonitorEngine(localStorage,async(weapon,platform)=>{if(!native)throw Error('请在桌面程序运行持续监控');const response=await invoke<{data:Auction[]}>('market_request',{action:'rivens',key:weapon,platform,token:'',body:{sort_by:'price_asc'}});return response.data;},()=>window.dispatchEvent(new Event(change)));}
+function rivenNotificationId(receipt:{id:string;configId:string;listingId:string;price:number|null}):string{
+ const clean=receipt.id.replace(/[\x00-\x1f\x7f]/g,'');
+ if(clean&&clean.length<=100)return clean;
+ const raw=`${receipt.configId}:${receipt.listingId}:${String(receipt.price)}`;
+ let h1=0x811c9dc5,h2=0x9e3779b9;
+ for(let i=0;i<raw.length;i++){const c=raw.charCodeAt(i);h1=Math.imul(h1^c,0x01000193)>>>0;h2=Math.imul(h2^(c+i),0x85ebca6b)>>>0;}
+ const cId=receipt.configId.replace(/[\x00-\x1f\x7f]/g,'').slice(0,24);
+ const lId=receipt.listingId.replace(/[\x00-\x1f\x7f]/g,'').slice(0,24);
+ return `${cId}:${lId}:${h1.toString(36)}-${h2.toString(36)}`.slice(0,100);
+}
+export function rivenMonitorEngine(){return engine??=new RivenMonitorEngine(localStorage,async(weapon,platform,wanted)=>{if(!native)throw Error('请在桌面程序运行持续监控');const body=typeof rivenSearchBody==='function'?rivenSearchBody(wanted):{sort_by:'price_asc'};const response=await invoke<{data:Auction[]}>('market_request',{action:'rivens',key:weapon,platform,token:'',body});return response.data;},()=>window.dispatchEvent(new Event(change)));}
 // Mount once beside the application root. Saved, enabled searches keep running
 // while the user visits other pages; disconnect/account changes isolate state.
 export function RivenMonitorRuntime(){
  const session=useMarketSession(),accounts=useAccounts(),scope=session.connected?rivenMonitorScope(session.ingameName,session.platform):null;
  useEffect(()=>{const monitor=rivenMonitorEngine();if(!native||!scope||!accounts.ready||accounts.switching){monitor.setDelivery(null);return;}
-  const expectedScope=accounts.scope;monitor.setDelivery(receipt=>invoke<{deliveryError?:string|null}>('world_notify_riven',{id:receipt.id,title:'Sniper · '+receipt.configName,body:`${receipt.weaponSlug} · ${receipt.price??'竞价'} 白金${typeof receipt.similarity==='number'?` · 匹配 ${receipt.similarity}%`:''} · ${receipt.link}`,expectedScope,enabled:true}));
+  const expectedScope=accounts.scope;monitor.setDelivery(receipt=>invoke<{deliveryError?:string|null}>('world_notify_riven',{id:rivenNotificationId(receipt),title:'Sniper · '+receipt.configName,body:`${receipt.weaponSlug} · ${receipt.price??'竞价'} 白金${typeof receipt.similarity==='number'?` · 匹配 ${receipt.similarity}%`:''} · ${receipt.link}`,expectedScope,enabled:true}));
   return()=>monitor.setDelivery(null);
  },[scope,accounts.scope,accounts.ready,accounts.switching]);
  useEffect(()=>{const monitor=rivenMonitorEngine();monitor.setScope(scope);if(!scope||!native)return;void monitor.tick();const timer=setInterval(()=>void monitor.tick(),30000);return()=>{clearInterval(timer);monitor.setScope(null);};},[scope]);return null;

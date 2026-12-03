@@ -42,7 +42,15 @@ export function CollectorControl({backgroundOnly=false}:{backgroundOnly?:boolean
  },[hydrated,syncTimestamp,reduced,backgroundOnly]);
  useEffect(()=>{if(reduced){clearSyncPulseTimers();syncPulsingRef.current=false;setSyncPulsing(false);}},[reduced]);
  useEffect(()=>()=>clearSyncPulseTimers(),[]);
- useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer);},[]);
+ useEffect(()=>{
+  if(backgroundOnly&&requested==null)return;
+  const intervalMs=requested!=null?1000:15_000;
+  const refresh=()=>{if(requested!=null||!document.hidden)setNow(Date.now());};
+  const timer=setInterval(refresh,intervalMs);
+  const onVis=()=>{if(!document.hidden)setNow(Date.now());};
+  document.addEventListener('visibilitychange',onVis);
+  return()=>{clearInterval(timer);document.removeEventListener('visibilitychange',onVis);};
+ },[backgroundOnly,requested]);
  useEffect(()=>{if(!native)return;let live=true;autoStart??=invoke<Status>('collector_status').then(s=>s.enabled&&!s.lastInventoryAt&&s.scanCode!=='helper-fetching'?invoke('collector_request_refresh'):false);void autoStart.catch(e=>{if(live)setError(String(e));});return()=>{live=false;};},[]);
  useEffect(()=>{if(requested==null)return;if(status.scanCode==='helper-fetching')attemptStarted.current=true;if(attemptStarted.current&&status.scanCode!=='helper-fetching'&&status.accountCode!=='synced'){setRequested(null);pending.current=false;setError(L('同步失败，保留上次数据。可重新尝试同步。','Sync failed. Last data retained; retry is available.'));return;}if(Date.parse(status.lastReadAt??'')>=requested){setRequested(null);pending.current=false;}else if(now-requested>60000){setRequested(null);pending.current=false;setError(L('同步尚未完成，请查看连接状态后重试。','Sync did not finish. Check connection status and retry.'));}},[requested,status.lastReadAt,status.scanCode,status.accountCode,now]);
  const fetching=status.scanCode==='helper-fetching',busy=requested!=null||fetching,fresh=freshAccount(status,now,Date.now());

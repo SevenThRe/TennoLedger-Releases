@@ -111,11 +111,10 @@ export default function SessionHistoryPopover({
         <div className="cmdSessionPopTitle">
           <History size={13} />
           <span>{L('历史对话', 'Conversations')}</span>
-          <span className="cmdPillMicro is-slate cmdTabular">{sessions.length}</span>
         </div>
         <button
           type="button"
-          className="cmdGhostCardBtn is-cyan"
+          className="cmdNewSessionBtn"
           disabled={disabled}
           onClick={() => {
             onNewSession();
@@ -202,7 +201,7 @@ export default function SessionHistoryPopover({
                       }}
                     >
                       <div className="cmdSessionTitleRow">
-                        {s.pinned && <Pin size={11} className="cmdGoldIcon" />}
+                        {s.pinned && <Pin size={11} className="cmdAccentIcon" />}
                         <span className="cmdSessionName">{s.title}</span>
                       </div>
                       <span className="cmdSessionMeta cmdTabular">

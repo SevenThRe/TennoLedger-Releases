@@ -159,8 +159,9 @@ export type AssistantExtendedToolResponse =
       ok: true;
       tool: 'manage_loadouts';
       data: {
-        action: 'list' | 'compare';
+        action: 'list' | 'compare' | 'save' | 'rename' | 'delete';
         totalSaved: number;
+        affectedId?: string;
         loadouts: {
           id: string;
           title: string;
@@ -174,7 +175,18 @@ export type AssistantExtendedToolResponse =
         }[];
       };
     }
-  | { ok: false; tool: 'manage_loadouts'; error: string };
+  | { ok: false; tool: 'manage_loadouts'; error: string }
+  | {
+      ok: true;
+      tool: 'ordis_perform';
+      data: {
+        performed: boolean;
+        cueId: string;
+        beats: number;
+        steps: readonly unknown[];
+      };
+    }
+  | { ok: false; tool: 'ordis_perform'; error: string };
 
 export type AssistantToolRunRecord = {
   tool:
@@ -183,6 +195,7 @@ export type AssistantToolRunRecord = {
     | 'propose_build_loadout'
     | 'prepare_missing_purchases'
     | 'manage_loadouts'
+    | 'ordis_perform'
     | string;
   args?: unknown;
   result: AssistantToolResponse | AssistantExtendedToolResponse;
@@ -298,7 +311,7 @@ export type AssistantValuationCard = {
 export type AssistantActionNoticeCard = {
   kind: 'action_notice';
   id: string;
-  actionKind: 'favorites' | 'navigate';
+  actionKind: 'favorites' | 'navigate' | 'market_status';
   title: string;
   detail: string;
   navigateTarget?: { page: AssistantAppPage; view?: string };
@@ -382,6 +395,8 @@ export type AssistantWebSearchCard = {
   usedLayer: WebSearchResponse['usedLayer'];
   results: WebSearchResultItem[];
   proxyHint?: 'international_unreachable';
+  unsupportedSiteFocus?: 'overframe' | 'youtube';
+  degradedNote?: string;
   noticeZh?: string;
   noticeEn?: string;
 };
@@ -1698,6 +1713,19 @@ export function extractAssistantCardsFromToolResults(
             ...(data.marketTarget ? { tradeTarget: data.marketTarget } : {}),
           });
         }
+      } else if (act.kind === 'set_market_status') {
+        const data = act.result;
+        if (data.applied) {
+          cards.push({
+            kind: 'action_notice',
+            id: `wm-status:${data.requestedStatus}:${data.currentStatus ?? ''}`,
+            actionKind: 'market_status',
+            title: `WM: ${data.requestedStatus === 'auto' ? 'Auto' : (data.currentStatus ?? data.requestedStatus)}`,
+            detail: data.autoMode
+              ? 'Auto presence enabled (In-Game while Warframe runs)'
+              : `Presence updated to ${data.currentStatus ?? data.requestedStatus}`,
+          });
+        }
       } else if (act.kind === 'todo') {
         const data = act.result;
         const affected = data.affectedTodo;
@@ -1746,7 +1774,7 @@ export function extractAssistantCardsFromToolResults(
       }
     } else if (run.result.tool === 'web_search') {
       const ws = run.result.data;
-      if (ws.results.length > 0 || ws.proxyHint) {
+      if (ws.results.length > 0 || ws.proxyHint || ws.degradedNote) {
         const key = `web-search:${ws.query.toLowerCase().slice(0, 40)}:${ws.results.length}`;
         if (!seenWebSearchIds.has(key)) {
           seenWebSearchIds.add(key);
@@ -1757,6 +1785,8 @@ export function extractAssistantCardsFromToolResults(
             usedLayer: ws.usedLayer,
             results: ws.results.slice(0, 8),
             ...(ws.proxyHint ? { proxyHint: ws.proxyHint } : {}),
+            ...(ws.unsupportedSiteFocus ? { unsupportedSiteFocus: ws.unsupportedSiteFocus } : {}),
+            ...(ws.degradedNote ? { degradedNote: ws.degradedNote } : {}),
             ...(ws.noticeZh ? { noticeZh: ws.noticeZh } : {}),
             ...(ws.noticeEn ? { noticeEn: ws.noticeEn } : {}),
           });

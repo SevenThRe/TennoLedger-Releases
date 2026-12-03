@@ -1,6 +1,11 @@
 import { invoke } from '@tauri-apps/api/core';
 import { native } from './api.ts';
-import { createTauriMarketProvider } from './assistantMarketRuntime.ts';
+import {
+  createTauriMarketProvider,
+  fetchAssistantMarketSession,
+} from './assistantMarketRuntime.ts';
+import type { WfmSessionInfo } from './assistantMarketModel.ts';
+import { parseMarketPresence } from './marketPresenceModel.ts';
 import type {
   AssistantCatalogItem,
   AssistantContext,
@@ -11,6 +16,7 @@ import type {
   AssistantMarketTradeTarget,
   AssistantNavigateTarget,
   AssistantToolHooks,
+  SetMarketStatusResult,
 } from './assistantModel.ts';
 import { buildFarmCatalog, type FarmCatalogItem } from './farmRoutesModel.ts';
 import { inventoryTradeTarget, openInventoryTrade } from './inventoryTrade.ts';
@@ -18,7 +24,7 @@ import type { Sources } from './masteryModel.ts';
 import type { PlannerMod } from './modPlannerModel.ts';
 import type { Relic } from './relicModel.ts';
 import type { DemandCatalog } from './resourceDemand.ts';
-import type { RivenCatalog } from './rivenModel.ts';
+import type { RivenCatalog, Auction } from './rivenModel.ts';
 import type { SyndicateMeta } from './standingModel.ts';
 import {
   ROUTINE_PREFS_STORAGE_KEY,
@@ -153,6 +159,209 @@ export function createTauriAssistantHooks(options: {
     },
 
     market: createTauriMarketProvider(),
+
+    async searchRivenAuctions(params): Promise<Auction[]> {
+      if (!native) {
+        throw new Error('Warframe.market 紫卡搜索仅在桌面客户端中可用');
+      }
+      const body: Record<string, unknown> = {
+        sort_by: params.sortBy ?? 'price_asc',
+      };
+      if (params.positiveStats?.length) body.positive_stats = [...params.positiveStats];
+      if (params.negativeStats?.length) body.negative_stats = [...params.negativeStats];
+      if (params.masteryRankMin !== undefined) body.mastery_rank_min = params.masteryRankMin;
+      if (params.masteryRankMax !== undefined) body.mastery_rank_max = params.masteryRankMax;
+      if (params.reRollsMin !== undefined) body.re_rolls_min = params.reRollsMin;
+      if (params.reRollsMax !== undefined) body.re_rolls_max = params.reRollsMax;
+      if (params.polarity) body.polarity = params.polarity;
+      if (params.buyoutPolicy) body.buyout_policy = params.buyoutPolicy;
+
+      const res = await invoke<{ data?: unknown }>('market_request', {
+        action: 'rivens',
+        key: params.weaponSlug,
+        platform: params.platform || 'pc',
+        token: '',
+        body,
+      });
+      return Array.isArray(res?.data) ? (res.data as Auction[]) : [];
+    },
+
+    async getMyAuctions(session: WfmSessionInfo): Promise<Auction[]> {
+      if (!native) {
+        throw new Error('Warframe.market 紫卡合约仅在桌面客户端中可用');
+      }
+      if (!session.connected || !session.accountId) {
+        throw new Error('尚未登录 Warframe.market 账号');
+      }
+      if (session.verified !== true) {
+        throw new Error('当前 Warframe.market 账号尚未完成游戏内验证');
+      }
+      const platform = session.platform || 'pc';
+      const res = await invoke<{ data?: unknown }>('market_request_scoped', {
+        action: 'auctions_mine',
+        key: '',
+        platform,
+        body: {},
+        expectedAccount: session.accountId,
+        expectedPlatform: platform,
+        ...(session.sessionGeneration != null
+          ? { expectedGeneration: session.sessionGeneration }
+          : {}),
+        forceRefresh: true,
+      });
+      return Array.isArray(res?.data) ? (res.data as Auction[]) : [];
+    },
+
+    async setMarketStatus({ status }): Promise<SetMarketStatusResult> {
+      if (!native) {
+        return {
+          available: false,
+          authenticated: false,
+          verified: false,
+          requestedStatus: status,
+          applied: false,
+          error: 'Warframe.market 在线状态控制仅在桌面客户端中可用',
+        };
+      }
+
+      const session = await fetchAssistantMarketSession();
+      if (!session.connected || !session.accountId) {
+        return {
+          available: true,
+          authenticated: false,
+          verified: false,
+          needsLogin: true,
+          requestedStatus: status,
+          applied: false,
+          error: '尚未登录 Warframe.market 账号，请先在市场页面登录后再切换状态',
+        };
+      }
+      if (session.verified !== true) {
+        return {
+          available: true,
+          authenticated: true,
+          verified: false,
+          requestedStatus: status,
+          applied: false,
+          error: '当前 Warframe.market 账号尚未完成游戏内验证',
+        };
+      }
+
+      const account = session.accountId;
+      const platform = session.platform || 'pc';
+      const expectedEpoch = session.sessionGeneration ?? null;
+
+      const checkEpochUnchanged = async (): Promise<boolean> => {
+        const fresh = await fetchAssistantMarketSession();
+        if (!fresh.connected || fresh.accountId !== account || fresh.platform !== platform) {
+          return false;
+        }
+        if (expectedEpoch !== null && fresh.sessionGeneration !== expectedEpoch) {
+          return false;
+        }
+        return true;
+      };
+
+      const callPresence = async (action: string, nextStatus: string | null = null) =>
+        parseMarketPresence(
+          await invoke('market_presence', {
+            action,
+            status: nextStatus,
+            expectedAccount: account,
+            expectedPlatform: platform,
+          }),
+          account,
+          platform,
+        );
+
+      let view = await callPresence('state');
+      if (!view.ready || !view.authenticated) {
+        if (!(await checkEpochUnchanged())) {
+          return {
+            available: true,
+            authenticated: true,
+            verified: true,
+            requestedStatus: status,
+            applied: false,
+            error: '市场登录会话已变化，已中止状态切换',
+          };
+        }
+        view = await callPresence('connect');
+        for (let i = 0; i < 16 && (!view.ready || !view.authenticated) && !view.error; i++) {
+          await new Promise(resolve => setTimeout(resolve, 250));
+          if (!(await checkEpochUnchanged())) {
+            return {
+              available: true,
+              authenticated: true,
+              verified: true,
+              requestedStatus: status,
+              applied: false,
+              error: '市场登录会话已变化，已中止状态切换',
+            };
+          }
+          view = await callPresence('state');
+        }
+      }
+
+      if (view.error) {
+        return {
+          available: true,
+          authenticated: true,
+          verified: true,
+          requestedStatus: status,
+          applied: false,
+          connected: view.connected,
+          ready: view.ready,
+          currentStatus: view.status,
+          autoMode: view.autoMode,
+          error: view.error,
+        };
+      }
+
+      if (!view.ready || !view.authenticated) {
+        return {
+          available: true,
+          authenticated: true,
+          verified: true,
+          requestedStatus: status,
+          applied: false,
+          connected: view.connected,
+          ready: view.ready,
+          currentStatus: view.status,
+          autoMode: view.autoMode,
+          error: 'Warframe.market 状态长连接尚未就绪，请稍后重试或打开市场页重连',
+        };
+      }
+
+      if (!(await checkEpochUnchanged())) {
+        return {
+          available: true,
+          authenticated: true,
+          verified: true,
+          requestedStatus: status,
+          applied: false,
+          error: '市场登录会话已变化，已中止状态切换',
+        };
+      }
+
+      view =
+        status === 'auto'
+          ? await callPresence('auto', 'true')
+          : await callPresence('set', status);
+
+      return {
+        available: true,
+        authenticated: true,
+        verified: true,
+        requestedStatus: status,
+        applied: !view.error,
+        currentStatus: view.status,
+        autoMode: view.autoMode,
+        connected: view.connected,
+        ready: view.ready,
+        ...(view.error ? { error: view.error } : {}),
+      };
+    },
   };
 }
 
@@ -474,6 +683,8 @@ export function buildLiveAssistantContext(
         missingOwnedGroups: snapshot.missingOwnedGroups ?? undefined,
         counts: snapshot.counts,
         pending: snapshot.pendingRecipes ?? undefined,
+        pendingEntries: snapshot.pendingRecipeEntries ?? undefined,
+        vendors: snapshot.vendors ?? undefined,
         upgradeCountsByRank: snapshot.upgradeCountsByRank ?? undefined,
         looseUnrankedMods: snapshot.looseUnrankedMods ?? undefined,
         unrankedEquipmentCounts: snapshot.unrankedEquipmentCounts ?? undefined,

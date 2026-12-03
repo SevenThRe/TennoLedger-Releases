@@ -13,7 +13,7 @@ const exports:any={};
 vm.runInNewContext(ts.transpileModule(readFileSync(new URL('../src/InventoryCard.tsx',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText,{exports,require:(name:string)=>{
  if(name==='react')return React;if(name==='react/jsx-runtime')return jsx;if(name==='./InventorySale')return contexts;
  if(name==='./inventoryPriceMetadata')return {referencePriceTitle};if(name==='./inventoryMarketModel')return {inventoryDucatRatio:()=>null};
- if(name==='./Artwork')return {default:()=>null,__esModule:true};if(name==='./UpgradePrices')return {default:()=>React.createElement('span',null,'rank-specific'),__esModule:true};
+ if(name==='./Artwork')return {default:()=>null,__esModule:true};if(name==='./FoundryCraftIcon')return {default:()=>null,__esModule:true};if(name==='./UpgradePrices')return {default:()=>React.createElement('span',null,'rank-specific'),__esModule:true};
  if(name.endsWith('.css'))return {};if(name==='./inventoryTrade')return {};throw Error(name);
 }});
 function render(meta:any,en:boolean,category='component',price:number|null=25){return renderToStaticMarkup(React.createElement(contexts.InventoryPriceContext.Provider,{value:{[id]:price}},React.createElement(contexts.InventoryPriceMetadataContext.Provider,{value:{[id]:meta}},React.createElement(exports.default,{item:{id,image:'',category},name:'Steflos Prime Barrel',count:1,en,onOpen:()=>{}}))));}

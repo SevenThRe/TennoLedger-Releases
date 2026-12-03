@@ -1558,12 +1558,13 @@ export function reconcileEconomySnapshot({
 
   if (chosenKind === 'kuva_spend' || chosenKind === 'aya_exchange') {
     const spentNow = Math.abs(delta);
+    const exchangeUnits = chosenKind === 'aya_exchange' ? Math.max(1, spentNow) : 1;
     const prevBal = oldValue ?? 0;
     const nextBal = newValue ?? 0;
     if (retainedCombo && retainedCombo.kind === chosenKind) {
       nextCombo = {
         kind: chosenKind,
-        count: retainedCombo.count + 1,
+        count: retainedCombo.count + exchangeUnits,
         totalSpent: retainedCombo.totalSpent + spentNow,
         initialBalance: retainedCombo.initialBalance,
         latestBalance: nextBal,
@@ -1572,7 +1573,7 @@ export function reconcileEconomySnapshot({
     } else {
       nextCombo = {
         kind: chosenKind,
-        count: 1,
+        count: exchangeUnits,
         totalSpent: spentNow,
         initialBalance: prevBal,
         latestBalance: nextBal,

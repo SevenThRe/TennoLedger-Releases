@@ -252,15 +252,18 @@ export function classifyAssistantError(
 
   if (
     statusCode === 429 ||
-    /\b(rate[_\s-]?limit|too\s+many\s+requests|throttl|overloaded|rpm|tpm)\b/i.test(rawMessage)
+    statusCode === 503 ||
+    /\b(rate[_\s-]?limit|too\s+many\s+requests|throttl|overloaded|high\s+demand|service\s+unavailable|temporarily\s+unavailable|server\s+is\s+busy|capacity|rpm|tpm)\b/i.test(
+      rawMessage,
+    )
   ) {
     return {
       category: 'rate_limited',
       statusCode,
-      titleZh: '触发服务商请求限流或服务器繁忙',
-      titleEn: 'Provider rate limit or server overloaded',
-      detailZh: '上游 API 暂时限流或过载，等待几秒后点击重试即可。',
-      detailEn: 'The provider is temporarily rate-limiting or overloaded. Wait a few seconds and retry.',
+      titleZh: '服务商服务器繁忙或触发限流',
+      titleEn: 'Provider overloaded or rate limited',
+      detailZh: '当前模型上游处于高峰拥堵或暂时限流（如 HTTP 503/429），等待几秒后重试或临时切换同服务商其他模型即可。',
+      detailEn: 'The model provider is temporarily experiencing high demand or rate limits (HTTP 503/429). Wait a few seconds and retry, or switch to another model.',
       action: 'retry',
       rawMessage,
     };

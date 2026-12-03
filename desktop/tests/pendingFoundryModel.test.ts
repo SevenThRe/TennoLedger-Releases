@@ -2,6 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {
  buildFoundryCraftIndex,
+ estimateCraftProgress,
+ formatCraftCountdownClock,
  formatCraftRemaining,
  foundryFilterFacts,
  getComponentCraftBadge,
@@ -10,6 +12,7 @@ import {
  normalizePendingEntries,
  type CraftItemLike,
 } from '../src/pendingFoundryModel.ts';
+import { readFoundryCraftProgress } from '../src/settingsModel.ts';
 
 const NOW_MS = Date.parse('2026-12-02T12:00:00Z');
 const PAST_ISO = '2026-12-02T11:30:00Z';
@@ -195,7 +198,7 @@ test('buildFoundryCraftIndex resolves blueprints, propagates exclusive parts, an
  );
  assert.deepEqual(
   getComponentCraftBadge(index, '/Lotus/Types/Recipes/WarframeRecipes/WispPrimeHelmetComponent', NOW_MS, true, true),
-  {phase: 'crafting', count: 1, remainingText: '5h'}
+  {phase: 'crafting', count: 1, remainingText: '5h', completionMs: Date.parse(FUTURE_HOURS_ISO)}
  );
 
  // Equinox 2-level exclusive chain: AnimaHelmetComponent -> AnimaComponent -> YinYang.
@@ -285,4 +288,79 @@ test('legacy pendingRecipes without timestamps keeps claimable unknown and craft
  });
  assert.equal(inventoryFoundryFilterState(legacyIndex, '/Lotus/Types/Items/MiscItems/Forma'), 'none');
  assert.equal(inventoryFoundryFilterState(legacyIndex, '/Lotus/Types/Recipes/WarframeRecipes/WispPrimeBlueprint'), null);
+});
+
+test('estimateCraftProgress computes exact percentage from recipe seconds and category fallbacks, and readFoundryCraftProgress validates modes', () => {
+ assert.equal(readFoundryCraftProgress(null), 'off');
+ assert.equal(readFoundryCraftProgress('bar'), 'bar');
+ assert.equal(readFoundryCraftProgress('card_fill'), 'card_fill');
+ assert.equal(readFoundryCraftProgress('invalid'), 'off');
+
+ const remainingShadeMs = (21 * 3600 + 7 * 60 + 22) * 1000;
+ const shadeProgress = estimateCraftProgress({
+  status: {
+   directClaimable: 0,
+   directCrafting: 1,
+   directUnknown: 0,
+   directNextCompletionMs: NOW_MS + remainingShadeMs,
+   partClaimable: 0,
+   partCrafting: 0,
+   partUnknown: 0,
+   partNextCompletionMs: null,
+   partItemIds: { claimable: [], crafting: [], unknown: [] },
+  },
+  nowMs: NOW_MS,
+  en: false,
+  recipeSeconds: 86_400,
+  category: 'companion',
+ });
+ assert.ok(shadeProgress);
+ assert.equal(shadeProgress.phase, 'crafting');
+ assert.equal(shadeProgress.percent, 11);
+ assert.equal(shadeProgress.isPart, false);
+
+ const claimableProgress = estimateCraftProgress({
+  status: {
+   directClaimable: 1,
+   directCrafting: 0,
+   directUnknown: 0,
+   directNextCompletionMs: null,
+   partClaimable: 0,
+   partCrafting: 0,
+   partUnknown: 0,
+   partNextCompletionMs: null,
+   partItemIds: { claimable: [], crafting: [], unknown: [] },
+  },
+  nowMs: NOW_MS,
+  en: true,
+  recipeSeconds: 259_200,
+  category: 'warframe',
+ });
+ assert.ok(claimableProgress);
+ assert.equal(claimableProgress.phase, 'claimable');
+ assert.equal(claimableProgress.percent, 100);
+});
+
+test('formatCraftCountdownClock renders live second-precision countdowns and returns null when finished', () => {
+ assert.equal(formatCraftCountdownClock(NOW_MS - 1000, NOW_MS, false), null);
+ assert.equal(formatCraftCountdownClock(NOW_MS, NOW_MS, true), null);
+ assert.equal(formatCraftCountdownClock(NOW_MS + 42_000, NOW_MS, false), '42秒');
+ assert.equal(formatCraftCountdownClock(NOW_MS + 42_000, NOW_MS, true), '42s');
+ assert.equal(formatCraftCountdownClock(NOW_MS + (7 * 60 + 5) * 1000, NOW_MS, false), '7分 05秒');
+ assert.equal(formatCraftCountdownClock(NOW_MS + (21 * 3600 + 7 * 60 + 22) * 1000, NOW_MS, false), '21小时 07分 22秒');
+ assert.equal(formatCraftCountdownClock(NOW_MS + (21 * 3600 + 7 * 60 + 22) * 1000, NOW_MS, true), '21h 07m 22s');
+ assert.equal(formatCraftCountdownClock(NOW_MS + (27 * 3600 + 4 * 60 + 9) * 1000, NOW_MS, false), '1天 03时 04分 09秒');
+
+ const index = buildFoundryCraftIndex(
+  items,
+  {
+   pendingRecipeEntries: [
+    { itemType: '/Lotus/Types/Recipes/WarframeRecipes/WispPrimeBlueprint', completionAt: FUTURE_HOURS_ISO },
+   ],
+  },
+  NOW_MS,
+ )!;
+ const badge = getInventoryCraftBadge(index, '/Lotus/Powersuits/Wisp/WispPrime', NOW_MS, false);
+ assert.equal(badge?.phase, 'crafting');
+ assert.equal(badge?.completionMs, Date.parse(FUTURE_HOURS_ISO));
 });

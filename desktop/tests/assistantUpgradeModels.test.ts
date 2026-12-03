@@ -29,9 +29,35 @@ import {
 import {
   COHESIVE_TOOL_NAMES,
   COHESIVE_TOOL_SCHEMAS,
+  ON_DEMAND_TOOL_NAMES,
   formatToolCallSummary,
   mapCohesiveToolToCanonical,
 } from '../src/assistant/toolSchemas.ts';
+import {
+  encodeLoadoutShareCode,
+  getRequiredPurchaseRank,
+  isPurchaseItemOwnedInSnapshot,
+  matchTradeReceivedForPurchaseItem,
+  resolveBuildLoadout,
+  resolveProposalToDraft,
+  type LoadoutCatalogItem,
+} from '../src/assistant/loadoutModel.ts';
+import {
+  buildBuiltinPublicSearchRequests,
+  extractWebSearchDomainBadge,
+  isAllowedExternalCommunityUrl,
+} from '../src/assistant/webSearchModel.ts';
+import { executeWebSearch } from '../src/assistant/webSearchRuntime.ts';
+import { fetchMissingPurchaseQuotes, type SavedLoadoutEntry } from '../src/assistant/loadoutRuntime.ts';
+import { executeManageLoadoutsAction } from '../src/assistantClient.ts';
+import {
+  executeAssistantTool,
+  getMyMarketOrders,
+  mapWithConcurrency,
+  proposeMarketOrders,
+  type AssistantContext,
+} from '../src/assistantModel.ts';
+import type { AssistantMarketProvider, WfmItemRecord, WfmOrderRecord, WfmSessionInfo } from '../src/assistantMarketModel.ts';
 
 test('v2 multi-profile config store isolates provider settings and migrates v1 cleanly', () => {
   const legacyV1 = JSON.stringify({
@@ -74,6 +100,13 @@ test('classifyAssistantError maps all key failure categories to actionable guida
   assert.equal(classifyAssistantError(new Error('HTTP 401 Invalid API key')).category, 'auth_invalid');
   assert.equal(classifyAssistantError(new Error('HTTP 402 Insufficient balance')).category, 'quota_exceeded');
   assert.equal(classifyAssistantError(new Error('HTTP 429 rate limit exceeded')).category, 'rate_limited');
+  assert.equal(
+    classifyAssistantError(
+      new Error('Failed after 3 attempts. Last error: AI_APICallError: This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.'),
+    ).category,
+    'rate_limited',
+  );
+  assert.equal(classifyAssistantError(new Error('HTTP 503 Service Unavailable')).category, 'rate_limited');
   assert.equal(
     classifyAssistantError(new Error('This model does not support tools')).category,
     'tools_unsupported',
@@ -515,6 +548,8 @@ test('isLikelyTextOnlyModel detects text-only models and allows vision-capable m
 
 test('14th cohesive tool manage_loadouts validates schema, formats summary, and appears in layered prompt', () => {
   assert.equal(COHESIVE_TOOL_NAMES.length, 14);
+  assert.equal(ON_DEMAND_TOOL_NAMES.length, 1);
+  assert.equal(COHESIVE_TOOL_NAMES.length + ON_DEMAND_TOOL_NAMES.length, 15);
   assert.ok(COHESIVE_TOOL_NAMES.includes('manage_loadouts'));
 
   assert.equal(
@@ -535,18 +570,491 @@ test('14th cohesive tool manage_loadouts validates schema, formats summary, and 
     }).success,
     false,
   );
+  // delete/rename/save fail closed when required fields are omitted
   assert.equal(
     COHESIVE_TOOL_SCHEMAS.manage_loadouts.safeParse({ action: 'delete' }).success,
     false,
   );
+  assert.equal(
+    COHESIVE_TOOL_SCHEMAS.manage_loadouts.safeParse({ action: 'delete', loadoutId: 'ld-1' }).success,
+    true,
+  );
+  assert.equal(
+    COHESIVE_TOOL_SCHEMAS.manage_loadouts.safeParse({ action: 'rename', loadoutId: 'ld-1', title: 'New Name' }).success,
+    true,
+  );
+  assert.equal(
+    COHESIVE_TOOL_SCHEMAS.manage_loadouts.safeParse({ action: 'save', shareCode: 'TLB1:abc' }).success,
+    true,
+  );
 
   assert.ok(formatToolCallSummary('manage_loadouts', { action: 'list', query: '托里德' }, false).includes('托里德'));
   assert.ok(formatToolCallSummary('manage_loadouts', { action: 'compare', loadoutIds: ['a', 'b'] }, true).includes('2'));
+  assert.ok(formatToolCallSummary('manage_loadouts', { action: 'save', title: 'Steel Path' }, true).includes('Steel Path'));
 
   const zhPrompt = buildLayeredSystemPrompt({ lang: 'zh', persona: 'ordis' });
   const enPrompt = buildLayeredSystemPrompt({ lang: 'en', persona: 'ordis' });
   assert.ok(zhPrompt.includes('14 个核心工具'));
   assert.ok(zhPrompt.includes('manage_loadouts'));
+  assert.ok(zhPrompt.includes('foundry'));
+  assert.ok(zhPrompt.includes('riven_search'));
+  assert.ok(zhPrompt.includes('set_market_status'));
   assert.ok(enPrompt.includes('14 Canonical Tools'));
   assert.ok(enPrompt.includes('manage_loadouts'));
+  assert.ok(enPrompt.includes('foundry'));
+  assert.ok(enPrompt.includes('riven_search'));
+  assert.ok(enPrompt.includes('set_market_status'));
+});
+
+test('new schemas, Riven binding, new equipment categories, and manage_loadouts CRUD work end-to-end', async () => {
+  // 1. query_account schemas & canonical mapping
+  assert.equal(COHESIVE_TOOL_SCHEMAS.query_account.safeParse({ section: 'foundry' }).success, true);
+  assert.equal(COHESIVE_TOOL_SCHEMAS.query_account.safeParse({ section: 'vendors' }).success, true);
+  assert.equal(
+    COHESIVE_TOOL_SCHEMAS.query_account.safeParse({
+      section: 'ledger',
+      days: 30,
+      since: '2026-11-01',
+      until: '2026-11-30',
+      limit: 100,
+    }).success,
+    true,
+  );
+  const mappedLedger = mapCohesiveToolToCanonical('query_account', {
+    section: 'ledger',
+    days: 14,
+    since: '2026-11-01',
+    limit: 50,
+  });
+  assert.equal(mappedLedger.canonicalArgs.dataset, 'ledger');
+  assert.equal((mappedLedger.canonicalArgs.where as Record<string, unknown>).days, 14);
+  assert.equal((mappedLedger.canonicalArgs.where as Record<string, unknown>).since, '2026-11-01');
+
+  // 2. Loadout Riven binding & new equipment categories (necramech, amp, k-drive, plexus)
+  const catalog: LoadoutCatalogItem[] = [
+    { id: '/Lotus/Powersuits/EntratiMech/NechroTech', name: 'Voidrig', zh: '虚空锐将', category: 'necramech', maxRank: 40 },
+    { id: '/Lotus/Weapons/Corpus/Operator/Amp', name: '777 Amp', zh: '777 增幅器', category: 'amp', maxRank: 30 },
+    { id: '/Lotus/Vehicles/Hoverboard/KDrive', name: 'K-Drive', zh: 'K 式悬浮板', category: 'k-drive', maxRank: 30 },
+    { id: '/Lotus/Ships/Crewship/Plexus', name: 'Plexus', zh: '星舰 Mod 槽位', category: 'plexus', maxRank: 30 },
+    { id: '/Lotus/Weapons/Tenno/Rifle/Torid', name: 'Torid', zh: '托里德', category: 'primary', maxRank: 30 },
+    { id: '/Lotus/Upgrades/Mods/Rifle/Serration', name: 'Serration', zh: '膛线', category: 'mod', mod: { fusionLimit: 10, baseDrain: 4, polarity: 'madurai' } },
+  ];
+
+  for (const eqQuery of ['Voidrig', '777 Amp', 'K-Drive', 'Plexus']) {
+    const res = resolveProposalToDraft(catalog, {
+      equipmentQuery: eqQuery,
+      mods: [{ name: 'Serration' }],
+    });
+    assert.ok(res.matchedEquipment, `expected equipment match for ${eqQuery}`);
+  }
+
+  const rivenProposal = resolveProposalToDraft(catalog, {
+    equipmentQuery: 'Torid',
+    mods: [
+      { rivenId: 'riv-torid-1', slotPolarity: 'madurai' },
+      { name: 'Serration', rank: 10 },
+    ],
+  });
+  assert.equal(rivenProposal.draft.slots.some(s => s.rivenId === 'riv-torid-1'), true);
+  const resolvedWithRiven = resolveBuildLoadout({
+    draft: rivenProposal.draft,
+    catalog,
+    inventory: {
+      counts: { '/Lotus/Upgrades/Mods/Rifle/Serration': 1 },
+      upgradeCountsByRank: { '/Lotus/Upgrades/Mods/Rifle/Serration': { '10': 1 } },
+      rivens: [
+        {
+          id: 'riv-torid-1',
+          name: 'Critacan',
+          weaponName: 'Torid',
+          weaponSlug: 'torid',
+          rank: 8,
+          maxRank: 8,
+          masteryLevel: 12,
+          rerolls: 15,
+          polarity: 'madurai',
+          attributes: [],
+          veiled: false,
+          tradeable: true,
+        },
+      ],
+    },
+  });
+  const rivenSlot = resolvedWithRiven.slots.find(s => s.rivenId === 'riv-torid-1');
+  assert.ok(rivenSlot);
+  assert.equal(rivenSlot.status, 'owned_ready');
+  assert.equal(rivenSlot.name, 'Torid Critacan');
+
+  // 3. manage_loadouts save/rename/delete CRUD with mock persistence store
+  const storeRows: SavedLoadoutEntry[] = [];
+  const store = {
+    async list() {
+      return [...storeRows];
+    },
+    async save(_scope: string | null | undefined, draft: typeof rivenProposal.draft) {
+      const id = draft.id ?? `ld-${storeRows.length + 1}`;
+      const entry: SavedLoadoutEntry = {
+        id,
+        accountScope: 'test',
+        equipmentId: draft.equipmentId,
+        title: draft.title,
+        draft: { ...draft, id },
+        createdAtMs: 1000,
+        updatedAtMs: 2000,
+      };
+      const idx = storeRows.findIndex(r => r.id === id);
+      if (idx >= 0) storeRows[idx] = entry;
+      else storeRows.push(entry);
+      return entry;
+    },
+    async rename(_scope: string | null | undefined, id: string, title: string) {
+      const idx = storeRows.findIndex(r => r.id === id);
+      if (idx < 0) return null;
+      storeRows[idx] = {
+        ...storeRows[idx],
+        title,
+        draft: { ...storeRows[idx].draft, title },
+        updatedAtMs: 3000,
+      };
+      return storeRows[idx];
+    },
+    async remove(_scope: string | null | undefined, id: string) {
+      const idx = storeRows.findIndex(r => r.id === id);
+      if (idx >= 0) storeRows.splice(idx, 1);
+    },
+  };
+
+  const shareCode = encodeLoadoutShareCode(rivenProposal.draft);
+  const saveRes = await executeManageLoadoutsAction({
+    args: { action: 'save', shareCode, title: 'Torid Custom' },
+    catalog,
+    en: true,
+    store,
+  });
+  assert.equal(saveRes.ok, true);
+  if (saveRes.ok && saveRes.tool === 'manage_loadouts') {
+    assert.equal(saveRes.data.action, 'save');
+    assert.equal(saveRes.data.totalSaved, 1);
+    const savedId = saveRes.data.loadouts[0].id;
+
+    const renameRes = await executeManageLoadoutsAction({
+      args: { action: 'rename', loadoutId: savedId, title: 'Torid Renamed' },
+      catalog,
+      en: true,
+      store,
+    });
+    assert.equal(renameRes.ok, true);
+    assert.equal(storeRows[0].title, 'Torid Renamed');
+
+    const delRes = await executeManageLoadoutsAction({
+      args: { action: 'delete', loadoutId: savedId },
+      catalog,
+      en: true,
+      store,
+    });
+    assert.equal(delRes.ok, true);
+    assert.equal(storeRows.length, 0);
+  }
+});
+
+test('market_read(riven_search, my_auctions), app_control(set_market_status), and bounded concurrency work cleanly', async () => {
+  const ctx: AssistantContext = {
+    catalog: [{ id: '/Lotus/Weapons/Tenno/Rifle/Torid', name: 'Torid', zh: '托里德', category: 'primary' }],
+    rivenCatalog: {
+      weapons: [{ id: '/Lotus/Weapons/Tenno/Rifle/Torid', slug: 'torid', name: 'Torid', omegaAtt: 1.3 }],
+      attributes: [{ slug: 'critical_chance', name: 'Critical Chance' }],
+    },
+  };
+
+  const session: WfmSessionInfo = {
+    connected: true,
+    verified: true,
+    accountId: 'acc-1',
+    ingameName: 'Operator',
+    platform: 'pc',
+  };
+
+  let inFlightBooks = 0;
+  let maxInFlightBooks = 0;
+  const items: WfmItemRecord[] = [1, 2, 3, 4, 5, 6].map(n => ({
+    id: `wfm-${n}`,
+    slug: `item_${n}`,
+    i18n: { en: { name: `Item ${n}` } },
+  }));
+  const myOrders: WfmOrderRecord[] = [1, 2, 3, 4, 5, 6].map(n => ({
+    id: `ord-${n}`,
+    itemId: `wfm-${n}`,
+    type: 'sell',
+    platinum: 50,
+    quantity: 1,
+    visible: true,
+  }));
+
+  const marketProvider: AssistantMarketProvider = {
+    async getSession() {
+      return session;
+    },
+    async getItems() {
+      return items;
+    },
+    async getBook(_s, _slug) {
+      inFlightBooks += 1;
+      maxInFlightBooks = Math.max(maxInFlightBooks, inFlightBooks);
+      await new Promise(resolve => setTimeout(resolve, 15));
+      inFlightBooks -= 1;
+      return [
+        {
+          id: 'b-1',
+          itemId: 'wfm-1',
+          type: 'sell',
+          platinum: 35,
+          quantity: 1,
+          visible: true,
+          user: { id: 'other', ingameName: 'Seller', status: 'ingame' },
+        },
+      ];
+    },
+    async getMyOrders() {
+      return myOrders;
+    },
+  };
+
+  // Bounded concurrency on getMyMarketOrders (cap 3, >1 concurrent)
+  const ordersRes = await getMyMarketOrders(ctx, { checkUndercuts: true }, marketProvider);
+  assert.equal(ordersRes.undercutsChecked, 6);
+  assert.ok(maxInFlightBooks >= 2 && maxInFlightBooks <= 3, `expected bounded concurrency 2..3, got ${maxInFlightBooks}`);
+
+  // Bounded concurrency on proposeMarketOrders
+  inFlightBooks = 0;
+  maxInFlightBooks = 0;
+  const planRes = await proposeMarketOrders(
+    ctx,
+    {
+      operations: [1, 2, 3, 4, 5].map(n => ({
+        kind: 'create' as const,
+        slug: `item_${n}`,
+        orderType: 'sell' as const,
+        platinum: 40,
+      })),
+    },
+    marketProvider,
+  );
+  assert.equal(planRes.plan?.operations.length, 5);
+  assert.ok(maxInFlightBooks >= 2 && maxInFlightBooks <= 3);
+
+  // Bounded concurrency in mapWithConcurrency & fetchMissingPurchaseQuotes preview
+  let mapPeak = 0;
+  let mapActive = 0;
+  const mapped = await mapWithConcurrency([1, 2, 3, 4, 5], 2, async x => {
+    mapActive += 1;
+    mapPeak = Math.max(mapPeak, mapActive);
+    await new Promise(r => setTimeout(r, 10));
+    mapActive -= 1;
+    return x * 2;
+  });
+  assert.deepEqual(mapped, [2, 4, 6, 8, 10]);
+  assert.equal(mapPeak, 2);
+
+  const quotes = await fetchMissingPurchaseQuotes({
+    items: [
+      {
+        itemId: '/Lotus/Upgrades/Mods/Rifle/Serration',
+        nameEn: 'Serration',
+        nameZh: '膛线',
+        slug: 'serration',
+        category: 'mod',
+        targetRank: 10,
+        maxRank: 10,
+        referencePrice: 15,
+      },
+    ],
+  });
+  assert.equal(quotes.length, 1);
+
+  // riven_search & my_auctions & set_market_status
+  const rivenRes = await executeAssistantTool(
+    ctx,
+    'market_read',
+    { kind: 'riven_search', query: '托里德', positiveStats: ['Critical Chance'] },
+    {
+      market: marketProvider,
+      async searchRivenAuctions(p) {
+        assert.equal(p.weaponSlug, 'torid');
+        assert.deepEqual(p.positiveStats, ['critical_chance']);
+        return [
+          {
+            id: 'auc-1',
+            visible: true,
+            closed: false,
+            starting_price: 400,
+            buyout_price: 550,
+            item: {
+              type: 'riven',
+              weapon_url_name: 'torid',
+              name: 'Critacan',
+              mod_rank: 8,
+              mastery_level: 14,
+              re_rolls: 12,
+              polarity: 'madurai',
+              attributes: [{ url_name: 'critical_chance', value: 150, positive: true }],
+            },
+            owner: { ingame_name: 'RivenSeller', status: 'ingame' },
+          },
+        ];
+      },
+    },
+  );
+  assert.equal(rivenRes.ok, true);
+  if (rivenRes.ok && rivenRes.tool === 'market_read' && rivenRes.data.kind === 'riven_search') {
+    assert.equal(rivenRes.data.result.found, true);
+    assert.equal(rivenRes.data.result.minBuyout, 550);
+  }
+
+  const myAucRes = await executeAssistantTool(
+    ctx,
+    'market_read',
+    { kind: 'my_auctions' },
+    {
+      market: marketProvider,
+      async getMyAuctions() {
+        return [];
+      },
+    },
+  );
+  assert.equal(myAucRes.ok, true);
+  if (myAucRes.ok && myAucRes.tool === 'market_read' && myAucRes.data.kind === 'my_auctions') {
+    assert.equal(myAucRes.data.result.authenticated, true);
+    assert.equal(myAucRes.data.result.totalAuctions, 0);
+  }
+
+  const statusRes = await executeAssistantTool(
+    ctx,
+    'app_action',
+    { kind: 'set_market_status', status: 'ingame' },
+    {
+      async setMarketStatus({ status }) {
+        return {
+          available: true,
+          authenticated: true,
+          verified: true,
+          requestedStatus: status,
+          applied: true,
+          currentStatus: status,
+          autoMode: false,
+          connected: true,
+          ready: true,
+        };
+      },
+    },
+  );
+  assert.equal(statusRes.ok, true);
+  if (statusRes.ok && statusRes.tool === 'app_action' && statusRes.data.kind === 'set_market_status') {
+    assert.equal(statusRes.data.result.applied, true);
+    assert.equal(statusRes.data.result.currentStatus, 'ingame');
+  }
+});
+
+test('web search Reddit intent, Layer 3 degradedNote/Bilibili, external URL allowlist, and MissingPurchaseCard rank verification', async () => {
+  // Non-build query with siteFocus: 'all' must NOT append " build" to Reddit query
+  const loreReqs = buildBuiltinPublicSearchRequests({
+    query: '1999 Hex lore quest',
+    siteFocus: 'all',
+    maxResults: 4,
+  });
+  const redditLore = loreReqs.find(r => r.id === 'reddit_warframe');
+  assert.ok(redditLore);
+  assert.equal(decodeURIComponent(redditLore.url).includes('build'), false);
+
+  // Build query with siteFocus: 'builds' DOES append " build"
+  const buildReqs = buildBuiltinPublicSearchRequests({
+    query: 'Torid Incarnon',
+    siteFocus: 'builds',
+    maxResults: 4,
+  });
+  const redditBuild = buildReqs.find(r => r.id === 'reddit_warframe');
+  assert.ok(redditBuild && decodeURIComponent(redditBuild.url).includes('build'));
+
+  // overframe / youtube still include Bilibili in zero-key Layer 3
+  const overframeReqs = buildBuiltinPublicSearchRequests({
+    query: 'Torid',
+    siteFocus: 'overframe',
+    maxResults: 4,
+  });
+  assert.ok(overframeReqs.some(r => r.id === 'bilibili_public'));
+
+  // Layer 3 returns unsupportedSiteFocus & degradedNote on overframe/youtube
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(JSON.stringify({ query: { search: [] }, data: { children: [], result: [] } }), {
+      status: 200,
+    })) as typeof fetch;
+  try {
+    const ws = await executeWebSearch({
+      query: 'Torid',
+      siteFocus: 'overframe',
+      lang: 'en',
+      configOverride: { enabled: true, relayUrl: '', advancedProvider: 'none', searxngUrl: '' },
+    });
+    assert.equal(ws.usedLayer, 'builtin_public');
+    assert.equal(ws.unsupportedSiteFocus, 'overframe');
+    assert.ok(ws.degradedNote && ws.degradedNote.includes('Overframe'));
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // Allowlisted external community URLs
+  assert.equal(isAllowedExternalCommunityUrl('https://overframe.gg/build/123/'), true);
+  assert.equal(isAllowedExternalCommunityUrl('https://www.bilibili.com/video/BV1xx411c7mD'), true);
+  assert.equal(isAllowedExternalCommunityUrl('https://www.reddit.com/r/Warframe/comments/abc/'), true);
+  assert.equal(isAllowedExternalCommunityUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ'), true);
+  assert.equal(isAllowedExternalCommunityUrl('https://evil.example.com/phish'), false);
+  assert.equal(isAllowedExternalCommunityUrl('http://overframe.gg/build/123/'), false);
+  assert.equal(extractWebSearchDomainBadge('https://www.bilibili.com/video/BV1'), 'bilibili.com');
+
+  // A-P2-1: MissingPurchaseCard rank verification
+  const maxPlan = {
+    itemId: '/Lotus/Upgrades/Mods/Rifle/Serration',
+    nameEn: 'Serration',
+    nameZh: '膛线',
+    rankMode: 'max' as const,
+    targetRank: 10,
+    maxRank: 10,
+  };
+  assert.equal(getRequiredPurchaseRank(maxPlan), 10);
+
+  // Owning only R0 must NOT mark max-rank item as ownedNow
+  assert.equal(
+    isPurchaseItemOwnedInSnapshot(maxPlan, {
+      counts: { '/Lotus/Upgrades/Mods/Rifle/Serration': 2 },
+      upgradeCountsByRank: { '/Lotus/Upgrades/Mods/Rifle/Serration': { '0': 2 } },
+    }),
+    false,
+  );
+  // Owning R10 DOES satisfy targetRank 10
+  assert.equal(
+    isPurchaseItemOwnedInSnapshot(maxPlan, {
+      counts: { '/Lotus/Upgrades/Mods/Rifle/Serration': 2 },
+      upgradeCountsByRank: { '/Lotus/Upgrades/Mods/Rifle/Serration': { '0': 1, '10': 1 } },
+    }),
+    true,
+  );
+  // Trade event without confirmed >= rank must NOT mark ownedNow
+  assert.equal(
+    matchTradeReceivedForPurchaseItem(maxPlan, [
+      { itemId: '/Lotus/Upgrades/Mods/Rifle/Serration', rank: null, rankKnown: false },
+    ]),
+    'needs_rank_verify',
+  );
+  assert.equal(
+    matchTradeReceivedForPurchaseItem(maxPlan, [
+      { itemId: '/Lotus/Upgrades/Mods/Rifle/Serration', rank: 0, rankKnown: true },
+    ]),
+    'needs_rank_verify',
+  );
+  assert.equal(
+    matchTradeReceivedForPurchaseItem(maxPlan, [
+      { itemId: '/Lotus/Upgrades/Mods/Rifle/Serration', rank: 10, rankKnown: true },
+    ]),
+    'confirmed',
+  );
 });

@@ -1,6 +1,11 @@
 export const zoomKey='myframe.uiZoom';
 export const appearanceKey='myframe.appearance';
+export const foundryCraftProgressKey='myframe.foundryCraftProgress';
 export const languageKey='myframe.language';
+export type FoundryCraftProgressStyle='off'|'bar'|'card_fill';
+export function readFoundryCraftProgress(raw:string|null):FoundryCraftProgressStyle{
+ return raw==='bar'||raw==='card_fill'?raw:'off';
+}
 export const packsKey='myframe.languagePacks';
 export const builtinLanguages=[{id:'zh-CN',name:'简体中文'},{id:'en',name:'English'}];
 export type LanguagePack={schemaVersion:1;id:string;name:string;messages:Record<string,string>};

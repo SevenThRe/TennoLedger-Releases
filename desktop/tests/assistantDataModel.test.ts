@@ -605,17 +605,17 @@ test('Canonical 6-primitive tool surface: ASSISTANT_TOOL_DEFINITIONS exposes exa
     'app_action',
     'resolve_wiki',
   ]);
-  assert.equal(QUERY_DATA_DATASETS.length, 13);
+  assert.equal(QUERY_DATA_DATASETS.length, 15);
   assert.equal(PLANNER_DOMAINS.length, 8);
 });
 
-test('query_data covers all 13 datasets with accurate filtering and enrichment', () => {
+test('query_data covers all 15 datasets with accurate filtering and enrichment', () => {
   const ctx = makeFullContext();
 
   // 1. schema
   const schema = queryAssistantData(ctx, { dataset: 'schema', now: NOW_MS });
   assert.equal(schema.dataset, 'schema');
-  assert.equal(schema.datasets.length, 13);
+  assert.equal(schema.datasets.length, 15);
   assert.equal(schema.planners.length, 8);
 
   // 2. catalog (list + detail)
@@ -1008,4 +1008,169 @@ test('executeAssistantTool routes all 6 canonical primitives cleanly and extract
   assert.equal(cards.some(c => c.kind === 'market_plan'), true);
   assert.equal(cards.some(c => c.kind === 'action_notice'), true);
   assert.equal(cards.some(c => c.kind === 'wiki'), true);
+});
+
+test('query_data(foundry, vendors, ledger date-range) exposes timers, weekly vendors, and filtered P&L', () => {
+  const ctx = makeFullContext();
+  const manyPendingEntries = Array.from({ length: 18 }, (_, idx) => ({
+    itemType: `/Lotus/Types/Recipes/TestItem${idx}`,
+    completionAt:
+      idx === 0
+        ? new Date(NOW_MS - 60_000).toISOString()
+        : new Date(NOW_MS + (idx + 1) * 3_600_000).toISOString(),
+  }));
+
+  const richCtx: AssistantContext = {
+    ...ctx,
+    inventory: {
+      ...ctx.inventory!,
+      pendingEntries: manyPendingEntries,
+      vendors: [
+        {
+          id: 'teshin',
+          capturedAt: NOW_ISO,
+          expiry: new Date(NOW_MS + 3 * 86_400_000).toISOString(),
+          error: null,
+          offers: [
+            {
+              itemId: '/Lotus/Types/Recipes/Components/FormaBlueprint',
+              expiry: new Date(NOW_MS + 3 * 86_400_000).toISOString(),
+              quantity: 3,
+              prices: [{ itemId: '/Lotus/Types/Items/MiscItems/SteelEssence', quantity: 75 }],
+              purchaseLimit: 1,
+              element: null,
+              bonusPercent: null,
+            },
+          ],
+        },
+        {
+          id: 'acrithis',
+          capturedAt: NOW_ISO,
+          expiry: new Date(NOW_MS + 3 * 86_400_000).toISOString(),
+          error: null,
+          offers: [],
+        },
+      ],
+      activity: {
+        capturedAt: NOW_ISO,
+        recentVendorPurchases: [
+          {
+            vendorType: 'Bird3VendorManifest',
+            itemId: '/Lotus/Types/Items/MiscItems/TauShard',
+            numPurchased: 1,
+            expiry: new Date(NOW_MS + 2 * 86_400_000).toISOString(),
+          },
+        ],
+      },
+    },
+    ledger: {
+      data: {
+        trades: [
+          {
+            id: 't-new-sale',
+            ts: new Date(NOW_MS - 2 * 86_400_000).toISOString(),
+            itemId: '/Lotus/Types/Recipes/WarframeRecipes/EmberPrimeBlueprint',
+            name: 'Ember Prime Blueprint',
+            side: 'sale',
+            quantity: 1,
+            platinum: 120,
+            partner: 'BuyerA',
+            category: 'Warframes',
+          },
+          {
+            id: 't-mid-buy',
+            ts: new Date(NOW_MS - 10 * 86_400_000).toISOString(),
+            itemId: '/Lotus/Upgrades/Mods/Rifle/PrimedCryoRounds',
+            name: 'Primed Cryo Rounds',
+            side: 'purchase',
+            quantity: 1,
+            platinum: 40,
+            partner: 'SellerB',
+            category: 'Mods',
+          },
+          {
+            id: 't-old-sale',
+            ts: new Date(NOW_MS - 45 * 86_400_000).toISOString(),
+            itemId: '/Lotus/Weapons/Tenno/Rifle/BratonPrime',
+            name: 'Braton Prime',
+            side: 'sale',
+            quantity: 1,
+            platinum: 60,
+            partner: 'BuyerC',
+            category: 'Primary',
+          },
+        ],
+      },
+      stats: {
+        revenue: 180,
+        expenses: 40,
+        netFlow: 140,
+        count: 3,
+        items: [],
+      },
+    },
+  };
+
+  // Foundry: no 15-item timeless truncation, exposes claimable + crafting timers
+  const invRes = queryAssistantData(richCtx, { dataset: 'inventory', now: NOW_MS });
+  assert.equal(invRes.dataset, 'inventory');
+  if (invRes.dataset === 'inventory') {
+    assert.equal(invRes.pendingCrafts.length, 18);
+    assert.equal(invRes.pendingCrafts[0].phase, 'claimable');
+    assert.equal(invRes.pendingCrafts[1].phase, 'crafting');
+    assert.ok(invRes.pendingCrafts[1].remainingMs && invRes.pendingCrafts[1].remainingMs > 0);
+  }
+
+  const foundryRes = queryAssistantData(richCtx, { dataset: 'foundry', now: NOW_MS });
+  assert.equal(foundryRes.dataset, 'foundry');
+  if (foundryRes.dataset === 'foundry') {
+    assert.equal(foundryRes.hasTimestamps, true);
+    assert.equal(foundryRes.totalJobs, 18);
+    assert.equal(foundryRes.claimableCount, 1);
+    assert.equal(foundryRes.craftingCount, 17);
+    assert.equal(foundryRes.jobs.length, 18);
+  }
+
+  // Vendors: exposes live vendor snapshots, Steel Path rotation & weekly checklist
+  const vendorsRes = queryAssistantData(richCtx, { dataset: 'vendors', now: NOW_MS });
+  assert.equal(vendorsRes.dataset, 'vendors');
+  if (vendorsRes.dataset === 'vendors') {
+    assert.equal(vendorsRes.vendors.length, 2);
+    assert.equal(vendorsRes.vendors[0].offers[0].quantity, 3);
+    assert.ok(vendorsRes.steelPathWeekly.currentName.length > 0);
+    assert.equal(
+      vendorsRes.weeklyChecklist.find(w => w.id === 'bird3')?.status,
+      '本周已兑换',
+    );
+  }
+
+  // Ledger date-range filtering
+  const ledger7d = queryAssistantData(richCtx, {
+    dataset: 'ledger',
+    where: { days: 7 },
+    now: NOW_MS,
+  });
+  assert.equal(ledger7d.dataset, 'ledger');
+  if (ledger7d.dataset === 'ledger') {
+    assert.equal(ledger7d.totalMatchedTrades, 1);
+    assert.equal(ledger7d.filteredSummary.revenue, 120);
+    assert.equal(ledger7d.filteredSummary.expenses, 0);
+    assert.equal(ledger7d.filteredSummary.netFlow, 120);
+  }
+
+  const ledgerWindow = queryAssistantData(richCtx, {
+    dataset: 'ledger',
+    where: {
+      since: new Date(NOW_MS - 15 * 86_400_000).toISOString().slice(0, 10),
+      until: new Date(NOW_MS - 5 * 86_400_000).toISOString().slice(0, 10),
+    },
+    limit: 50,
+    now: NOW_MS,
+  });
+  assert.equal(ledgerWindow.dataset, 'ledger');
+  if (ledgerWindow.dataset === 'ledger') {
+    assert.equal(ledgerWindow.totalMatchedTrades, 1);
+    assert.equal(ledgerWindow.recentTrades[0].id, 't-mid-buy');
+    assert.equal(ledgerWindow.filteredSummary.expenses, 40);
+  }
 });

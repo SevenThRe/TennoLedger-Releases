@@ -1,0 +1,454 @@
+/**
+ * Pure domain model for TennoLedger's declarative Ordis Choreography Pack Protocol v1.
+ * Allows players and external/local AIs (Claude, Cursor, Ollama, DeepSeek, etc.) to author,
+ * validate, import, export, and trigger custom multi-beat Ordis Rive performances via JSON
+ * without writing code or bloating LLM tool schemas.
+ * Zero React/Tauri/DOM dependencies (ARCH001 pure model).
+ */
+import {
+  ORDIS_DIRECTOR_ACTIONS,
+  ORDIS_DIRECTOR_MOODS,
+  ORDIS_DIRECTOR_PROP_NAMES,
+  ORDIS_DIRECTOR_SOUNDS,
+  normalizeDirectorStep,
+  type OrdisDirectorCue,
+  type OrdisDirectorStep,
+} from './ordisDirectorModel.ts';
+
+export const ORDIS_CHOREOGRAPHY_SCHEMA = 'tennoledger.ordis-choreography.v1' as const;
+export const ORDIS_CHOREOGRAPHY_STORAGE_KEY = 'tennoledger.ordis-choreography-packs.v1';
+export const ORDIS_CHOREOGRAPHY_SYNC_EVENT = 'tennoledger-ordis-choreography-sync';
+export const NATIVE_ORDIS_CHOREOGRAPHY_SYNC_EVENT = 'ordis-choreography-sync';
+
+export const MAX_CUSTOM_CHOREOGRAPHY_CLIPS = 48;
+export const MAX_CHOREOGRAPHY_STEPS = 12;
+export const MAX_CHOREOGRAPHY_TRIGGERS = 8;
+
+export type OrdisChoreographyClip = {
+  id: string;
+  name: string;
+  description?: string;
+  triggers: string[];
+  caption?: string;
+  steps: OrdisDirectorStep[];
+  source: 'builtin' | 'custom' | 'ai';
+  createdAtMs: number;
+};
+
+export type OrdisChoreographyPackV1 = {
+  schema: typeof ORDIS_CHOREOGRAPHY_SCHEMA;
+  name?: string;
+  exportedAt?: string;
+  clips: OrdisChoreographyClip[];
+};
+
+export type ParseChoreographyPackResult =
+  | {
+      ok: true;
+      clips: OrdisChoreographyClip[];
+      warnings: string[];
+    }
+  | {
+      ok: false;
+      clips: [];
+      warnings: string[];
+      error: string;
+    };
+
+export const BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS: readonly OrdisChoreographyClip[] = [
+  {
+    id: 'orokin-bow',
+    name: '奥罗金礼仪鞠躬 / Orokin Salutation',
+    description: '优雅歪头致意 + 眨眼 + 轻微低头鞠躬，适合打招呼或感谢指挥官',
+    triggers: ['鞠躬', '行礼', '致敬', 'salute', 'bow'],
+    caption: '指挥官，奥迪斯随时听候调遣！',
+    steps: [
+      { mood: 'curious', turnX: -0.55, lookY: -0.25, blink: true, durationMs: 420 },
+      { mood: 'happy', turnX: 0, lookY: 0.65, diveTilt: 0.45, durationMs: 780 },
+      { mood: 'happy', turnX: 0.4, lookY: -0.15, blink: true, action: 'spin_joy', durationMs: 1050 },
+    ],
+    source: 'builtin',
+    createdAtMs: 0,
+  },
+  {
+    id: 'market-jackpot',
+    name: '大单暴富炫耀 / Platinum Jackpot Show',
+    description: '借用白金杂耍热身 → 克隆尼篮筐暴扣 → 开心转圈庆祝',
+    triggers: ['炫富', '暴富', '庆祝大单', 'jackpot', 'show off'],
+    caption: '这波白金入账，奥迪斯的光学传感器都在发光！',
+    steps: [
+      { mood: 'smug', action: 'prop_juggle', propKind: 0, durationMs: 2450 },
+      { mood: 'happy', action: 'prop_dunk', propKind: 0, durationMs: 2420 },
+      { mood: 'happy', action: 'spin_joy', blink: true, durationMs: 1000 },
+    ],
+    source: 'builtin',
+    createdAtMs: 0,
+  },
+  {
+    id: 'glitch-bonk-apology',
+    name: '抽风撞屏道歉 / Glitch Bonk Apology',
+    description: '中枢信号抽风 → 一头撞上屏幕 → 歪头眨眼温柔道歉',
+    triggers: ['撞屏道歉', '表演撞墙', '卖蠢', 'bonk apology'],
+    caption: '警告——系统过热——哎哟！指挥官，你的显示器还结实吧？',
+    steps: [
+      { mood: 'glitch', action: 'idle_glitch', durationMs: 1250 },
+      { mood: 'glitch', action: 'screen_bonk', diveTilt: 0.75, durationMs: 2100 },
+      { mood: 'comfort', turnX: -0.45, lookY: 0.35, blink: true, sound: 'defeat_comfort', durationMs: 1350 },
+    ],
+    source: 'builtin',
+    createdAtMs: 0,
+  },
+];
+
+function sanitizeText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, maxLen);
+}
+
+export function slugifyChoreographyId(raw: string, fallbackIndex = 1): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 48);
+  return cleaned || `custom-clip-${fallbackIndex}`;
+}
+
+export function normalizeChoreographyClip(
+  raw: unknown,
+  fallbackSource: 'custom' | 'ai' = 'custom',
+  fallbackIndex = 1,
+): { clip: OrdisChoreographyClip | null; warning?: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { clip: null, warning: `Clip #${fallbackIndex} is not an object.` };
+  }
+  const rec = raw as Record<string, unknown>;
+  const rawSteps = Array.isArray(rec.steps)
+    ? rec.steps
+    : Array.isArray(rec.sequence)
+      ? rec.sequence
+      : [];
+
+  const steps: OrdisDirectorStep[] = [];
+  for (const item of rawSteps.slice(0, MAX_CHOREOGRAPHY_STEPS)) {
+    const normalized = normalizeDirectorStep(item);
+    if (normalized) steps.push(normalized);
+  }
+  if (steps.length === 0) {
+    return {
+      clip: null,
+      warning: `Clip #${fallbackIndex} has no valid steps (need at least 1 valid beat).`,
+    };
+  }
+
+  const name = sanitizeText(rec.name ?? rec.title ?? rec.id, 60) || `Custom Action #${fallbackIndex}`;
+  const rawId = sanitizeText(rec.id, 48);
+  const id = slugifyChoreographyId(rawId || name, fallbackIndex);
+  const description = sanitizeText(rec.description, 160) || undefined;
+  const caption = sanitizeText(rec.caption, 120) || undefined;
+
+  const rawTriggers = Array.isArray(rec.triggers)
+    ? rec.triggers
+    : typeof rec.triggers === 'string'
+      ? rec.triggers.split(/[,，\n]/)
+      : [];
+  const triggerSet = new Set<string>();
+  const triggers: string[] = [];
+  for (const item of rawTriggers) {
+    const t = sanitizeText(item, 32);
+    if (!t) continue;
+    const key = t.toLowerCase();
+    if (triggerSet.has(key)) continue;
+    triggerSet.add(key);
+    triggers.push(t);
+    if (triggers.length >= MAX_CHOREOGRAPHY_TRIGGERS) break;
+  }
+
+  const source: OrdisChoreographyClip['source'] =
+    rec.source === 'builtin' || rec.source === 'custom' || rec.source === 'ai'
+      ? rec.source
+      : fallbackSource;
+  const createdAtMs =
+    typeof rec.createdAtMs === 'number' && Number.isFinite(rec.createdAtMs) && rec.createdAtMs > 0
+      ? Math.round(rec.createdAtMs)
+      : Date.now();
+
+  return {
+    clip: {
+      id,
+      name,
+      ...(description ? { description } : {}),
+      triggers,
+      ...(caption ? { caption } : {}),
+      steps,
+      source,
+      createdAtMs,
+    },
+  };
+}
+
+/**
+ * Extracts a JSON payload from raw user input or LLM markdown output (```json ... ```).
+ */
+export function extractJsonCandidate(raw: string): string {
+  const trimmed = raw.trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenced && fenced[1]) {
+    return fenced[1].trim();
+  }
+  const firstObj = trimmed.indexOf('{');
+  const firstArr = trimmed.indexOf('[');
+  const start =
+    firstObj >= 0 && firstArr >= 0
+      ? Math.min(firstObj, firstArr)
+      : Math.max(firstObj, firstArr);
+  if (start > 0) {
+    const endChar = trimmed[start] === '[' ? ']' : '}';
+    const end = trimmed.lastIndexOf(endChar);
+    if (end > start) {
+      return trimmed.slice(start, end + 1);
+    }
+  }
+  return trimmed;
+}
+
+export function parseChoreographyPackJson(
+  raw: string,
+  fallbackSource: 'custom' | 'ai' = 'custom',
+): ParseChoreographyPackResult {
+  if (!raw || !raw.trim()) {
+    return { ok: false, clips: [], warnings: [], error: 'JSON 内容为空' };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(extractJsonCandidate(raw));
+  } catch (err) {
+    return {
+      ok: false,
+      clips: [],
+      warnings: [],
+      error: `JSON 解析失败：${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  const warnings: string[] = [];
+  let candidates: unknown[] = [];
+
+  if (Array.isArray(parsed)) {
+    candidates = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    const rec = parsed as Record<string, unknown>;
+    if (Array.isArray(rec.clips)) {
+      if (typeof rec.schema === 'string' && rec.schema !== ORDIS_CHOREOGRAPHY_SCHEMA) {
+        warnings.push(`Unknown schema "${rec.schema}", attempting v1 compatible import.`);
+      }
+      candidates = rec.clips;
+    } else if (Array.isArray(rec.steps) || Array.isArray(rec.sequence)) {
+      candidates = [rec];
+    } else {
+      return {
+        ok: false,
+        clips: [],
+        warnings,
+        error: '未找到有效的 clips 数组或 steps 动作序列',
+      };
+    }
+  } else {
+    return { ok: false, clips: [], warnings, error: 'JSON 根节点必须是对象或数组' };
+  }
+
+  const clips: OrdisChoreographyClip[] = [];
+  const seenIds = new Set<string>();
+  for (let i = 0; i < Math.min(candidates.length, MAX_CUSTOM_CHOREOGRAPHY_CLIPS); i++) {
+    const res = normalizeChoreographyClip(candidates[i], fallbackSource, i + 1);
+    if (res.warning) warnings.push(res.warning);
+    if (!res.clip) continue;
+    let uniqueId = res.clip.id;
+    let suffix = 2;
+    while (seenIds.has(uniqueId)) {
+      uniqueId = `${res.clip.id.slice(0, 42)}-${suffix++}`;
+    }
+    seenIds.add(uniqueId);
+    clips.push({ ...res.clip, id: uniqueId });
+  }
+
+  if (clips.length === 0) {
+    return {
+      ok: false,
+      clips: [],
+      warnings,
+      error: warnings[0] || '未能解析出任何有效动作片段（至少需要 1 个有效 steps 节拍）',
+    };
+  }
+
+  return { ok: true, clips, warnings };
+}
+
+export function parseStoredChoreographyClips(raw: string | null | undefined): OrdisChoreographyClip[] {
+  if (!raw || !raw.trim()) return [];
+  const res = parseChoreographyPackJson(raw, 'custom');
+  return res.ok ? res.clips : [];
+}
+
+export function serializeChoreographyPack(
+  clips: readonly OrdisChoreographyClip[],
+  packName = 'My Ordis Choreography Pack',
+): string {
+  const payload: OrdisChoreographyPackV1 = {
+    schema: ORDIS_CHOREOGRAPHY_SCHEMA,
+    name: packName,
+    exportedAt: new Date().toISOString(),
+    clips: clips.slice(0, MAX_CUSTOM_CHOREOGRAPHY_CLIPS),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+export function upsertChoreographyClips(
+  existing: readonly OrdisChoreographyClip[],
+  incoming: readonly OrdisChoreographyClip[],
+): OrdisChoreographyClip[] {
+  const byId = new Map<string, OrdisChoreographyClip>();
+  for (const clip of existing) {
+    byId.set(clip.id, clip);
+  }
+  for (const clip of incoming) {
+    byId.set(clip.id, { ...clip, source: clip.source === 'builtin' ? 'custom' : clip.source });
+  }
+  return Array.from(byId.values()).slice(-MAX_CUSTOM_CHOREOGRAPHY_CLIPS);
+}
+
+export function compileChoreographyClipToCue(clip: OrdisChoreographyClip): OrdisDirectorCue {
+  return {
+    id: `pack-${clip.id}-${Date.now()}-${Math.round(Math.random() * 1e5)}`,
+    source: 'custom_pack',
+    steps: clip.steps.map(step => ({ ...step })),
+    ...(clip.caption ? { caption: clip.caption } : {}),
+  };
+}
+
+/**
+ * Matches a user message against saved custom/built-in choreography clips by trigger phrase,
+ * exact clip name, or `#clip-id` / `/play <id>` syntax.
+ */
+export function matchChoreographyClipByText(
+  userText: string | null | undefined,
+  clips: readonly OrdisChoreographyClip[],
+): OrdisChoreographyClip | null {
+  if (!userText || !userText.trim() || clips.length === 0) return null;
+  const trimmed = userText.trim();
+  const lower = trimmed.toLowerCase();
+
+  // Direct slash/hash invocation: `/play orokin-bow` or `#orokin-bow`
+  const direct = lower.match(/^(?:\/play|\/act|#)\s*([a-z0-9\u4e00-\u9fa5_-]+)$/i);
+  if (direct && direct[1]) {
+    const idTarget = direct[1].toLowerCase();
+    const hit = clips.find(c => c.id.toLowerCase() === idTarget);
+    if (hit) return hit;
+  }
+
+  for (const clip of clips) {
+    if (clip.name && lower.includes(clip.name.toLowerCase())) {
+      return clip;
+    }
+    for (const trig of clip.triggers) {
+      if (trig.length >= 2 && lower.includes(trig.toLowerCase())) {
+        return clip;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Generates a self-contained protocol prompt + JSON template that players can copy into ANY
+ * local or cloud AI (Claude Code, Cursor, Ollama, DeepSeek, ChatGPT) to author custom Ordis
+ * choreography packs without needing any external SDK.
+ */
+export function buildLocalAiChoreographySpec(lang: 'zh' | 'en' = 'zh'): string {
+  const moods = ORDIS_DIRECTOR_MOODS.join(' | ');
+  const actions = ORDIS_DIRECTOR_ACTIONS.join(' | ');
+  const props = ORDIS_DIRECTOR_PROP_NAMES.join(' | ');
+  const sounds = ORDIS_DIRECTOR_SOUNDS.join(' | ');
+
+  if (lang === 'en') {
+    return [
+      '# TennoLedger Ordis Choreography Pack Protocol (v1)',
+      '',
+      'You are choreographing a live 2.5D Rive Ordis Sentinel desktop companion.',
+      'Return ONLY a valid JSON object matching `tennoledger.ordis-choreography.v1` (no extra prose):',
+      '',
+      '```json',
+      '{',
+      `  "schema": "${ORDIS_CHOREOGRAPHY_SCHEMA}",`,
+      '  "clips": [',
+      '    {',
+      '      "id": "my-custom-show",',
+      '      "name": "Short Display Name",',
+      '      "description": "What this choreography expresses",',
+      '      "triggers": ["keyword1", "keyword2"],',
+      '      "caption": "Optional short Ordis floating line (<=120 chars)",',
+      '      "steps": [',
+      '        { "mood": "curious", "turnX": -0.6, "lookY": -0.3, "blink": true, "durationMs": 450 },',
+      '        { "mood": "smug", "action": "prop_dunk", "prop": "platinum", "durationMs": 2400 },',
+      '        { "mood": "happy", "action": "spin_joy", "diveTilt": 0.35, "durationMs": 1000 }',
+      '      ]',
+      '    }',
+      '  ]',
+      '}',
+      '```',
+      '',
+      'Allowed step fields (1 to 12 beats per clip):',
+      `- mood: ${moods}`,
+      `- action: ${actions}`,
+      `- prop: ${props} (for prop_juggle / prop_dunk)`,
+      '- turnX: number (-1.0 left .. 1.0 right) — 2.5D body yaw',
+      '- lookY: number (-1.0 up .. 1.0 down) — optical eye pitch',
+      '- diveTilt: number (-1.0 .. 1.0) — aerodynamic pitch/nod',
+      '- facing: "left" | "right"',
+      '- blink: true (crisp eye blink at beat start)',
+      `- sound: ${sounds}`,
+      '- durationMs: integer 180..4500',
+    ].join('\n');
+  }
+
+  return [
+    '# TennoLedger Ordis 自定义动作包协议（v1）',
+    '',
+    '你正在为桌面 2.5D Rive 守护人偶 Ordis 编排多拍自定义演出。',
+    '请严格只输出符合 `tennoledger.ordis-choreography.v1` 协议的 JSON（可直接粘贴回 TennoLedger 导入）：',
+    '',
+    '```json',
+    '{',
+    `  "schema": "${ORDIS_CHOREOGRAPHY_SCHEMA}",`,
+    '  "clips": [',
+    '    {',
+    '      "id": "my-custom-show",',
+    '      "name": "动作名称（如：福马狂喜三连跳）",',
+    '      "description": "简要说明这套演出的情绪与节奏",',
+    '      "triggers": ["触发词1", "触发词2"],',
+    '      "caption": "可选：演出时 Ordis 浮现的一句台词（<=120字）",',
+    '      "steps": [',
+    '        { "mood": "curious", "turnX": -0.6, "lookY": -0.3, "blink": true, "durationMs": 450 },',
+    '        { "mood": "smug", "action": "prop_dunk", "prop": "platinum", "durationMs": 2400 },',
+    '        { "mood": "happy", "action": "spin_joy", "diveTilt": 0.35, "durationMs": 1000 }',
+    '      ]',
+    '    }',
+    '  ]',
+    '}',
+    '```',
+    '',
+    '每个动作片段支持 1~12 拍（steps），每拍可用字段：',
+    `- mood（表情情绪）：${moods}`,
+    `- action（骨骼演出）：${actions}`,
+    `- prop（道具，配合 prop_juggle / prop_dunk）：${props}`,
+    '- turnX：-1.0（左转）~ 1.0（右转）的 2.5D 机身偏航',
+    '- lookY：-1.0（抬头）~ 1.0（低头）的光学眼俯仰',
+    '- diveTilt：-1.0 ~ 1.0 的俯冲/点头倾角',
+    '- facing："left" | "right"',
+    '- blink：true（本拍开始时触发一次眨眼）',
+    `- sound（可选配对音效）：${sounds}`,
+    '- durationMs：180 ~ 4500 毫秒',
+  ].join('\n');
+}

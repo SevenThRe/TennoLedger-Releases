@@ -11,6 +11,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { native } from '../api.ts';
 import { summarizeMarketBook } from '../assistantMarketModel.ts';
 import { createTauriMarketProvider } from '../assistantMarketRuntime.ts';
+import { mapWithConcurrency } from '../assistantModel.ts';
 import {
   buildMissingPurchaseWhisper,
   evaluateOverpriceGuard,
@@ -165,6 +166,60 @@ export async function saveAdoptedLoadout(
   return entry;
 }
 
+export async function renameSavedLoadout(
+  scope: string | null | undefined,
+  id: string,
+  nextTitle: string,
+): Promise<SavedLoadoutEntry | null> {
+  const safeScope = sanitizeScope(scope);
+  const trimmedTitle = nextTitle.trim().slice(0, 120);
+  if (!trimmedTitle) {
+    throw new Error('配卡名称不能为空');
+  }
+  const existingList = await listSavedLoadouts(safeScope);
+  const existing = existingList.find(x => x.id === id.trim());
+  if (!existing) {
+    return null;
+  }
+  const nowMs = Date.now();
+  const updatedDraft: LoadoutDraft = {
+    ...existing.draft,
+    id: existing.id,
+    title: trimmedTitle,
+  };
+  const updatedEntry: SavedLoadoutEntry = {
+    ...existing,
+    title: trimmedTitle,
+    draft: updatedDraft,
+    updatedAtMs: nowMs,
+  };
+
+  if (native) {
+    await invoke('assistant_loadout_save', {
+      scope: safeScope,
+      loadout: {
+        id: updatedEntry.id,
+        equipmentId: updatedEntry.equipmentId,
+        title: updatedEntry.title,
+        sourceLabel: updatedEntry.sourceLabel ?? null,
+        sourceUrl: updatedEntry.sourceUrl ?? null,
+        loadoutJson: JSON.stringify(updatedEntry.draft),
+        createdAtMs: updatedEntry.createdAtMs,
+        updatedAtMs: updatedEntry.updatedAtMs,
+      },
+    });
+  } else {
+    const rest = existingList.filter(x => x.id !== updatedEntry.id);
+    rest.unshift(updatedEntry);
+    writeBrowserLoadouts(safeScope, rest);
+  }
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(LOADOUT_SAVED_EVENT, { detail: updatedEntry }));
+  }
+  return updatedEntry;
+}
+
 export async function deleteSavedLoadout(
   scope: string | null | undefined,
   id: string,
@@ -247,9 +302,11 @@ export async function fetchMissingPurchaseQuotes(params: {
   }
   const defaultRankMode = params.defaultRankMode ?? 'r0';
 
-  const results: MissingPurchaseItemPlan[] = [];
-  for (const item of params.items) {
-    if (params.abortSignal?.aborted) break;
+  const rawResults = await mapWithConcurrency<
+    (typeof params.items)[number],
+    MissingPurchaseItemPlan | null
+  >(params.items, 3, async (item): Promise<MissingPurchaseItemPlan | null> => {
+    if (params.abortSignal?.aborted) return null;
     const rankMode = item.rankMode ?? defaultRankMode;
     const desiredRank = rankMode === 'max' ? item.maxRank : 0;
 
@@ -270,7 +327,7 @@ export async function fetchMissingPurchaseQuotes(params: {
           rank: desiredRank,
         }),
       };
-      results.push({
+      return {
         itemId: item.itemId,
         nameEn: item.nameEn,
         nameZh: item.nameZh,
@@ -285,8 +342,7 @@ export async function fetchMissingPurchaseQuotes(params: {
         overpriced: false,
         overpriceRatio: null,
         ownedNow: false,
-      });
-      continue;
+      } satisfies MissingPurchaseItemPlan;
     }
 
     try {
@@ -294,7 +350,7 @@ export async function fetchMissingPurchaseQuotes(params: {
         provider.getBook(session, item.slug),
         params.abortSignal,
       );
-      if (params.abortSignal?.aborted) break;
+      if (params.abortSignal?.aborted) return null;
       const summary = summarizeMarketBook(rawOrders, { rank: desiredRank });
       const rawSells =
         summary.topIngameSells.length > 0
@@ -318,7 +374,7 @@ export async function fetchMissingPurchaseQuotes(params: {
       const firstPrice = offers[0]?.platinum ?? null;
       const guard = evaluateOverpriceGuard(firstPrice, item.referencePrice);
 
-      results.push({
+      return {
         itemId: item.itemId,
         nameEn: item.nameEn,
         nameZh: item.nameZh,
@@ -333,10 +389,10 @@ export async function fetchMissingPurchaseQuotes(params: {
         overpriced: guard.overpriced,
         overpriceRatio: guard.ratio,
         ownedNow: false,
-      });
+      } satisfies MissingPurchaseItemPlan;
     } catch (err) {
-      if (params.abortSignal?.aborted) break;
-      results.push({
+      if (params.abortSignal?.aborted) return null;
+      return {
         itemId: item.itemId,
         nameEn: item.nameEn,
         nameZh: item.nameZh,
@@ -352,9 +408,9 @@ export async function fetchMissingPurchaseQuotes(params: {
         overpriceRatio: null,
         ownedNow: false,
         error: err instanceof Error ? err.message : String(err),
-      });
+      } satisfies MissingPurchaseItemPlan;
     }
-  }
+  });
 
-  return results;
+  return rawResults.filter((r): r is MissingPurchaseItemPlan => r !== null);
 }

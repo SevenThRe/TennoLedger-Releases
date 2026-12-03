@@ -41,7 +41,8 @@ test('actual public loader rejects legacy IPC and seeds only WM package, without
 test('native inventory and analytics remain connected to shared PriceEngine source',()=>{
  const inventory=read('../src/InventorySale.tsx'),analytics=read('../src-tauri/src/market_analytics.rs');
  assert.match(inventory,/const quotes=native\?publicPrices.snapshot:fixtureQuotes/);
- assert.match(inventory,/pricePlatform==='pc'\?itemPrices/);
- assert.match(analytics,/Arc<PriceEngine>/);assert.match(analytics,/service.snapshot\(\)/);
+ assert.match(inventory,/useMarketPrices\(pricePlatform\)/);
+ assert.match(inventory,/itemPrices\(/);
+ assert.match(analytics,/Arc<PriceEngine>/);assert.match(analytics,/service\.snapshot_for_platform\(&platform\)/);
  assert.doesNotMatch(analytics,/price\.post|alecaframe|market-prices\.json/);
 });

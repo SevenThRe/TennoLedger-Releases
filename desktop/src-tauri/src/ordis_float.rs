@@ -434,9 +434,16 @@ pub async fn ordis_open_assistant(
     tab: Option<String>,
     prompt: Option<String>,
     auto_send: Option<bool>,
+    session_id: Option<String>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
+        if let Some(main) = app.get_webview_window("main") {
+            crate::app_preferences::reveal_main_window(&main);
+        }
+        if tab.as_deref() == Some("reveal") {
+            return Ok(());
+        }
         let normalized_tab = match tab.as_deref() {
             Some("todo") => "todo",
             Some("routine") => "routine",
@@ -445,9 +452,9 @@ pub async fn ordis_open_assistant(
         let clean_prompt = prompt
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
-        if let Some(main) = app.get_webview_window("main") {
-            crate::app_preferences::reveal_main_window(&main);
-        }
+        let clean_session_id = session_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         let _ = app.emit_to(
             "main",
             "ordis-open-assistant",
@@ -455,6 +462,7 @@ pub async fn ordis_open_assistant(
                 "tab": normalized_tab,
                 "prompt": clean_prompt,
                 "autoSend": auto_send.unwrap_or(true),
+                "sessionId": clean_session_id,
             }),
         );
         Ok(())
@@ -671,6 +679,9 @@ fn run_windows_quick_ask_hook(app: tauri::AppHandle) {
                 break;
             }
             if msg.message == WM_ORDIS_QUICK_ASK_TRIGGER {
+                if crate::world_notify::notification_game_foreground() {
+                    continue;
+                }
                 if let Some(window) = app.get_webview_window(ORDIS_WINDOW_LABEL) {
                     if window.is_visible().unwrap_or(false) {
                         let _ = app.emit_to(

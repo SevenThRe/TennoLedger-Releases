@@ -13,7 +13,7 @@ main p[role="status"]:not([class]){display:inline-flex;align-items:center;gap:8p
 .ordisPageHost:not([hidden]){display:flex;flex:1;min-height:0;width:100%;height:100%}
 .ordisLoadingShell,.ordisErrorFallback{display:flex;flex:1;flex-direction:column;align-items:center;justify-content:center;gap:12px;width:100%;min-height:240px;padding:32px;text-align:center;color:var(--color-text,#e6ecfa);background:var(--color-bg-1,#0c1424)}
 .ordisLoadingShell small,.ordisErrorFallback p{margin:0;color:var(--color-navigation-hover,#9db0c9);font-size:13px;max-width:420px}
-.ordisLoadingSpinner{width:28px;height:28px;border-radius:50%;border:2px solid rgba(56,217,255,.22);border-top-color:#38d9ff;animation:ordisSpin .85s linear infinite}
+.ordisLoadingSpinner{width:28px;height:28px;border-radius:50%;border:2px solid color-mix(in srgb,var(--color-tab-active,#5923cb) 24%,transparent);border-top-color:var(--color-tab-active,#5923cb);animation:ordisSpin .85s linear infinite}
 .ordisErrorActions{display:flex;gap:10px;align-items:center;margin-top:4px}
 @keyframes ordisSpin{to{transform:rotate(360deg)}}
-:root[data-motion-tier='reduced'] .ordisLoadingSpinner{animation:none;border-color:rgba(56,217,255,.45)}
+:root[data-motion-tier='reduced'] .ordisLoadingSpinner{animation:none;border-color:color-mix(in srgb,var(--color-tab-active,#5923cb) 45%,transparent)}

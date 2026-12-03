@@ -217,6 +217,36 @@ export async function executeMarketOrderPlan(
     }
 
     const selectedSet = new Set(selectedOpIds);
+    const selectedOrderOps = plan.operations.filter(
+      op =>
+        selectedSet.has(op.opId) &&
+        (op.kind === 'update' || op.kind === 'delete' || op.kind === 'close'),
+    );
+    if (selectedOrderOps.length > 0) {
+      const latestOrders = await fetchAssistantWfmMyOrders(freshSession);
+      const liveById = new Map(latestOrders.map(row => [row.id, row]));
+      for (const op of selectedOrderOps) {
+        const live = op.orderId ? liveById.get(op.orderId) : undefined;
+        const label = op.itemNameZh || op.itemNameEn || op.orderId || op.opId;
+        if (!live) {
+          throw new Error(
+            `订单「${label}」已不存在或已成交下架，请重新生成挂单方案`,
+          );
+        }
+        const priceChanged =
+          op.previousPlatinum != null && live.platinum !== op.previousPlatinum;
+        const qtyChanged =
+          op.previousQuantity != null && live.quantity !== op.previousQuantity;
+        const visChanged =
+          op.previousVisible != null && (live.visible !== false) !== op.previousVisible;
+        if (priceChanged || qtyChanged || visChanged) {
+          throw new Error(
+            `订单「${label}」已在其他位置被修改（当前 ${live.platinum}p ×${live.quantity}），已中止提交，请重新生成方案`,
+          );
+        }
+      }
+    }
+
     const receipts: MarketOrderExecutionReceipt[] = [];
     let sentAnyWrite = false;
     let needsRefresh = false;
@@ -270,16 +300,19 @@ export async function executeMarketOrderPlan(
           const visible = Boolean(patch.body.visible);
           try {
             await invokeScopedWrite(freshSession, 'update_group', 'all', { visible });
+            needsRefresh = true;
           } catch (err) {
             if (!isGroupEndpointUnsupported(err)) throw err;
+            attemptedNetwork = false;
             const latestOrders = await fetchAssistantWfmMyOrders(freshSession);
             const targets = latestOrders.filter(row => (row.visible !== false) !== visible);
             for (const target of targets) {
               await delay(WRITE_PACING_MS);
+              attemptedNetwork = true;
               await invokeScopedWrite(freshSession, 'update', target.id, { visible });
+              needsRefresh = true;
             }
           }
-          needsRefresh = true;
           const okReceipt: MarketOrderExecutionReceipt = {
             opId: op.opId,
             status: 'succeeded',
@@ -331,7 +364,7 @@ export async function executeMarketOrderPlan(
     }
 
     if (needsRefresh) {
-      await notifyMarketOrdersChanged({ kind: 'synced', source: 'assistant-market' });
+      await notifyMarketOrdersChanged({ kind: 'mutated', source: 'assistant-market' });
     }
 
     finalResult = {

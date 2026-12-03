@@ -64,6 +64,8 @@ import {
   type RivenGrade,
 } from './rivenQuality.ts';
 import { searchText } from './searchText.ts';
+import { formatCraftRemaining, normalizePendingEntries } from './pendingFoundryModel.ts';
+import { affordable, currencyIds, steelRotation, steelWeek, vendorExpired } from './vendorModel.ts';
 import { vendorGroup, vendorId, type VendorItem } from './vendorCatalogModel.ts';
 import type { WikiLanguage } from './wiki.ts';
 import { countdown, type VoidTrader } from './worldModel.ts';
@@ -77,6 +79,8 @@ export const QUERY_DATA_DATASETS = [
   'schema',
   'catalog',
   'inventory',
+  'foundry',
+  'vendors',
   'world',
   'resurgence',
   'baro',
@@ -116,6 +120,9 @@ export type QueryDataWhere = {
   minPrice?: number;
   maxPrice?: number;
   status?: string;
+  days?: number;
+  since?: string;
+  until?: string;
 };
 
 export type QueryDataInput = {
@@ -410,7 +417,17 @@ export type QueryDataResult =
         stela: number | null;
       };
       favoritesCount: number;
-      pendingCrafts: { itemId: string; name: string; zh?: string; quantity: number }[];
+      pendingCrafts: {
+        itemId: string;
+        outputItemId?: string;
+        name: string;
+        zh?: string;
+        quantity: number;
+        phase?: 'claimable' | 'crafting' | 'unknown';
+        completionAt?: string | null;
+        remainingMs?: number | null;
+        remainingText?: string | null;
+      }[];
       totalMatched: number;
       items: {
         id: string;
@@ -420,6 +437,72 @@ export type QueryDataResult =
         owned: number;
         favorite: boolean;
         price: number | null;
+      }[];
+    }
+  | {
+      dataset: 'foundry';
+      inventoryKnown: boolean;
+      hasTimestamps: boolean;
+      totalJobs: number;
+      claimableCount: number;
+      craftingCount: number;
+      unknownCount: number;
+      nextCompletionAt: string | null;
+      nextRemainingText: string | null;
+      jobs: {
+        itemId: string;
+        outputItemId?: string;
+        name: string;
+        zh?: string;
+        quantity: number;
+        phase: 'claimable' | 'crafting' | 'unknown';
+        completionAt: string | null;
+        remainingMs: number | null;
+        remainingText: string | null;
+      }[];
+    }
+  | {
+      dataset: 'vendors';
+      inventoryKnown: boolean;
+      steelPathWeekly: {
+        weekIndex: number;
+        currentName: string;
+        currentZh: string;
+        cost: number;
+        nextName: string;
+        nextZh: string;
+        expiry: string;
+        remaining: string;
+        steelEssenceOwned: number | null;
+        affordable: boolean | null;
+      };
+      vendors: {
+        id: string;
+        label: string;
+        capturedAt: string;
+        expiry: string | null;
+        expired: boolean;
+        remaining: string;
+        error: string | null;
+        totalOffers: number;
+        offers: {
+          itemId: string;
+          name: string;
+          zh?: string;
+          quantity: number;
+          expiry: string;
+          expired: boolean;
+          owned: number | null;
+          affordable: boolean | null;
+          element: string | null;
+          bonusPercent: number | null;
+          prices: { itemId: string; currency: string; quantity: number }[];
+        }[];
+      }[];
+      weeklyChecklist: {
+        id: string;
+        label: string;
+        status: string;
       }[];
     }
   | {
@@ -636,6 +719,17 @@ export type QueryDataResult =
         netFlow: number;
         tradeCount: number;
       };
+      filteredSummary: {
+        revenue: number;
+        expenses: number;
+        netFlow: number;
+        tradeCount: number;
+        purchaseCount: number;
+        saleCount: number;
+        days?: number;
+        since?: string;
+        until?: string;
+      };
       topProfitableItems: {
         itemId: string;
         name: string;
@@ -689,6 +783,180 @@ function clampInt(value: unknown, fallback: number, min: number, max: number): n
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
+
+const DAY_MS = 86_400_000;
+
+function parseLedgerDateBound(raw: string | undefined, isEnd: boolean): number | null {
+  const trimmed = (raw ?? '').trim();
+  if (!trimmed) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const ms = Date.parse(`${trimmed}${isEnd ? 'T23:59:59.999Z' : 'T00:00:00.000Z'}`);
+    return Number.isFinite(ms) ? ms : null;
+  }
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+type PendingFoundryJobRow = {
+  itemId: string;
+  outputItemId?: string;
+  name: string;
+  zh?: string;
+  quantity: number;
+  phase: 'claimable' | 'crafting' | 'unknown';
+  completionAt: string | null;
+  remainingMs: number | null;
+  remainingText: string | null;
+};
+
+function buildPendingFoundrySummary(
+  ctx: AssistantContext,
+  catalogById: ReadonlyMap<string, AssistantCatalogItem>,
+  now: number,
+  en: boolean,
+): {
+  hasTimestamps: boolean;
+  totalJobs: number;
+  claimableCount: number;
+  craftingCount: number;
+  unknownCount: number;
+  nextCompletionAt: string | null;
+  nextRemainingText: string | null;
+  jobs: PendingFoundryJobRow[];
+} {
+  const pendingMap = sanitizeCountMap(ctx.inventory?.pending);
+  const rawEntries = ctx.inventory?.pendingEntries;
+  const useEntries =
+    Array.isArray(rawEntries) && (rawEntries.length > 0 || Object.keys(pendingMap).length === 0);
+  const normalized = normalizePendingEntries({
+    pendingRecipes: Object.keys(pendingMap).length > 0 ? pendingMap : null,
+    ...(useEntries ? { pendingRecipeEntries: [...rawEntries] } : {}),
+  });
+
+  if (!normalized) {
+    return {
+      hasTimestamps: false,
+      totalJobs: 0,
+      claimableCount: 0,
+      craftingCount: 0,
+      unknownCount: 0,
+      nextCompletionAt: null,
+      nextRemainingText: null,
+      jobs: [],
+    };
+  }
+
+  const pendingOutputs = ctx.demandCatalog?.pendingRecipeOutputs;
+  const grouped = new Map<string, PendingFoundryJobRow>();
+  let claimableCount = 0;
+  let craftingCount = 0;
+  let unknownCount = 0;
+  let soonestMs: number | null = null;
+
+  for (const entry of normalized.entries) {
+    if (!entry || typeof entry.itemType !== 'string' || !entry.itemType) continue;
+    const itemType = entry.itemType;
+    const completionAt =
+      typeof entry.completionAt === 'string' && entry.completionAt.trim()
+        ? entry.completionAt.trim()
+        : null;
+    const parsedMs = completionAt ? Date.parse(completionAt) : Number.NaN;
+    const completionMs = Number.isFinite(parsedMs) ? parsedMs : null;
+    const phase: 'claimable' | 'crafting' | 'unknown' =
+      completionMs === null ? 'unknown' : completionMs <= now ? 'claimable' : 'crafting';
+
+    if (phase === 'claimable') claimableCount += 1;
+    else if (phase === 'crafting') {
+      craftingCount += 1;
+      if (completionMs !== null && (soonestMs === null || completionMs < soonestMs)) {
+        soonestMs = completionMs;
+      }
+    } else {
+      unknownCount += 1;
+    }
+
+    const remainingMs =
+      phase === 'crafting' && completionMs !== null
+        ? Math.max(0, completionMs - now)
+        : phase === 'claimable'
+          ? 0
+          : null;
+    const remainingText =
+      phase === 'crafting' && completionMs !== null
+        ? formatCraftRemaining(completionMs, now, en)
+        : phase === 'claimable'
+          ? en
+            ? 'Ready to claim'
+            : '可领取'
+          : null;
+
+    const key = `${itemType}|${phase}|${completionAt ?? ''}`;
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.quantity += 1;
+      continue;
+    }
+
+    const outputId = pendingOutputs?.[itemType]?.itemId;
+    const cat =
+      catalogById.get(itemType) ?? (outputId ? catalogById.get(outputId) : undefined);
+    const zh = cleanZh(cat?.zh);
+    grouped.set(key, {
+      itemId: itemType,
+      ...(outputId && outputId !== itemType ? { outputItemId: outputId } : {}),
+      name: cat?.name ?? itemType.split('/').at(-1) ?? itemType,
+      ...(zh ? { zh } : {}),
+      quantity: 1,
+      phase,
+      completionAt,
+      remainingMs,
+      remainingText,
+    });
+  }
+
+  const phaseOrder: Record<'claimable' | 'crafting' | 'unknown', number> = {
+    claimable: 0,
+    crafting: 1,
+    unknown: 2,
+  };
+  const jobs = [...grouped.values()].sort((a, b) => {
+    const pDiff = phaseOrder[a.phase] - phaseOrder[b.phase];
+    if (pDiff !== 0) return pDiff;
+    if (a.remainingMs !== null && b.remainingMs !== null && a.remainingMs !== b.remainingMs) {
+      return a.remainingMs - b.remainingMs;
+    }
+    return a.name.localeCompare(b.name);
+  });
+
+  return {
+    hasTimestamps: normalized.hasTimestamps,
+    totalJobs: claimableCount + craftingCount + unknownCount,
+    claimableCount,
+    craftingCount,
+    unknownCount,
+    nextCompletionAt: soonestMs !== null ? new Date(soonestMs).toISOString() : null,
+    nextRemainingText:
+      soonestMs !== null ? formatCraftRemaining(soonestMs, now, en) : null,
+    jobs,
+  };
+}
+
+const VENDOR_LABELS: Readonly<Record<string, { zh: string; en: string }>> = {
+  teshin: { zh: 'Teshin · 钢铁之路', en: 'Teshin · Steel Path' },
+  tenet: { zh: 'Ergo Glast · 信条武器', en: 'Ergo Glast · Tenet Weapons' },
+  coda: { zh: 'Eleanor · 终幕武器', en: 'Eleanor · Coda Weapons' },
+  acrithis: { zh: 'Acrithis · 双衍王境', en: 'Acrithis · Duviri' },
+  bird3: { zh: '鸟三 · 圣所', en: 'Bird 3 · Sanctum' },
+  palladino: { zh: 'Palladino · 钢铁守望', en: 'Palladino · Iron Wake' },
+};
+
+const WEEKLY_VENDOR_NAMES: Readonly<Record<string, [string, string]>> = {
+  EvergreenLoginRewardFusionBundle: ['30,000 Endo', '30,000 内融核心'],
+  RawModularPistolRandomMod: ['Kitgun Riven Mod', '组合枪紫卡'],
+  RawModularMeleeRandomMod: ['Zaw Riven Mod', 'Zaw 紫卡'],
+  RawRifleRandomMod: ['Rifle Riven Mod', '步枪紫卡'],
+  RawShotgunRandomMod: ['Shotgun Riven Mod', '霰弹枪紫卡'],
+};
 
 function isInventoryKnown(inv?: AssistantInventorySnapshot | null): boolean {
   if (!inv) return false;
@@ -1728,8 +1996,26 @@ export function queryAssistantData(
             name: 'inventory',
             available: invKnown,
             count: ctx.inventory?.counts ? Object.keys(ctx.inventory.counts).length : null,
-            summary: 'Balances (Platinum, Credits, Endo, Ducats, Aya, Void Traces, Stela), MR, pending crafts, owned stock.',
+            summary: 'Balances (Platinum, Credits, Endo, Ducats, Aya, Void Traces, Stela), MR, pending crafts with timers, owned stock.',
             filters: ['queries', 'where.category', 'where.favoriteOnly', 'where.tradeableOnly', 'where.minPrice', 'where.maxPrice'],
+          },
+          {
+            name: 'foundry',
+            available: invKnown || Boolean(ctx.inventory?.pendingEntries?.length || ctx.inventory?.pending),
+            count: Array.isArray(ctx.inventory?.pendingEntries)
+              ? ctx.inventory.pendingEntries.length
+              : ctx.inventory?.pending
+                ? Object.values(ctx.inventory.pending).reduce((a, b) => a + b, 0)
+                : null,
+            summary: 'Foundry active/claimable crafting queue with completion timestamps and remaining duration.',
+            filters: ['queries', 'where.status'],
+          },
+          {
+            name: 'vendors',
+            available: Boolean(ctx.inventory?.vendors?.length || true),
+            count: ctx.inventory?.vendors?.length ?? 0,
+            summary: 'Live weekly & rotating vendor inventories (Teshin, Acrithis, Bird 3, Palladino, Tenet, Coda) plus Steel Path weekly rotation.',
+            filters: ['queries'],
           },
           {
             name: 'world',
@@ -1791,8 +2077,8 @@ export function queryAssistantData(
             name: 'ledger',
             available: Boolean(ctx.ledger),
             count: ctx.ledger?.stats.count ?? null,
-            summary: 'Player trade history analytics (revenue, expenses, net Platinum flow), top profitable items, and recent trades.',
-            filters: ['queries', 'where.category', 'where.status'],
+            summary: 'Player trade history analytics (revenue, expenses, net Platinum flow), date-range filtering, top profitable items, and recent trades.',
+            filters: ['queries', 'where.category', 'where.status', 'where.days', 'where.since', 'where.until'],
           },
           {
             name: 'todos',
@@ -1900,20 +2186,8 @@ export function queryAssistantData(
 
     case 'inventory': {
       const counts = sanitizeCountMap(ctx.inventory?.counts);
-      const pending = sanitizeCountMap(ctx.inventory?.pending);
-      const pendingCrafts = Object.entries(pending)
-        .filter(([, q]) => q > 0)
-        .map(([itemId, quantity]) => {
-          const cat = catalogById.get(itemId);
-          const zh = cleanZh(cat?.zh);
-          return {
-            itemId,
-            name: cat?.name ?? itemId.split('/').at(-1) ?? itemId,
-            ...(zh ? { zh } : {}),
-            quantity,
-          };
-        })
-        .slice(0, 15);
+      const foundrySummary = buildPendingFoundrySummary(ctx, catalogById, now, en);
+      const pendingCrafts = foundrySummary.jobs;
 
       const rows = Object.entries(counts)
         .filter(([, qty]) => qty > 0)
@@ -1970,6 +2244,202 @@ export function queryAssistantData(
         pendingCrafts,
         totalMatched: rows.length,
         items: rows.slice(0, limit).map(({ slug: _slug, ...rest }) => rest),
+      };
+    }
+
+    case 'foundry': {
+      const foundryLimit = clampInt(input.limit, 50, 1, 100);
+      const summary = buildPendingFoundrySummary(ctx, catalogById, now, en);
+      const statusFilter = (where.status ?? '').trim().toLowerCase();
+      const filteredJobs = summary.jobs.filter(job => {
+        if (input.itemId && job.itemId !== input.itemId && job.outputItemId !== input.itemId) {
+          return false;
+        }
+        if (statusFilter && job.phase !== statusFilter) return false;
+        if (!matchesAnyQuery(input.queries, job.name, job.zh, job.itemId, job.outputItemId)) {
+          return false;
+        }
+        return true;
+      });
+      return {
+        dataset: 'foundry',
+        inventoryKnown: invKnown,
+        hasTimestamps: summary.hasTimestamps,
+        totalJobs: summary.totalJobs,
+        claimableCount: summary.claimableCount,
+        craftingCount: summary.craftingCount,
+        unknownCount: summary.unknownCount,
+        nextCompletionAt: summary.nextCompletionAt,
+        nextRemainingText: summary.nextRemainingText,
+        jobs: filteredJobs.slice(0, foundryLimit),
+      };
+    }
+
+    case 'vendors': {
+      const vendorLimit = clampInt(input.limit, 40, 1, 100);
+      const vendorById = new Map((ctx.vendorCatalog ?? []).map(v => [v.id, v]));
+      const invCounts = sanitizeCountMap(ctx.inventory?.counts);
+      const invSnapshot = invKnown
+        ? { complete: Boolean(ctx.inventory?.complete), counts: invCounts }
+        : null;
+
+      const resolveVendorItemNames = (rawId: string): { name: string; zh?: string } => {
+        const tail = rawId.split('/').at(-1) ?? rawId;
+        const weeklyOverride = WEEKLY_VENDOR_NAMES[tail];
+        if (weeklyOverride) {
+          return { name: weeklyOverride[0], zh: weeklyOverride[1] };
+        }
+        const normalizedId = vendorId(rawId);
+        const cat = catalogById.get(rawId) ?? catalogById.get(normalizedId);
+        const vItem = vendorById.get(rawId) ?? vendorById.get(normalizedId);
+        const name = cat?.name ?? vItem?.name ?? tail;
+        const zh = cleanZh(cat?.zh) ?? cleanZh(vItem?.zh);
+        return { name, ...(zh ? { zh } : {}) };
+      };
+
+      const resolveCurrencyLabel = (id: string): string => {
+        if (id === currencyIds.steel) return en ? 'Steel Essence' : '钢铁精华';
+        if (id === currencyIds.holokey) return en ? 'Corrupted Holokeys' : '堕落全息密钥';
+        if (id === currencyIds.coda) return en ? 'Live Heartcells' : '活体心肌';
+        const resolved = resolveVendorItemNames(id);
+        return en ? resolved.name : resolved.zh || resolved.name;
+      };
+
+      const week = steelWeek(now);
+      const currentSteel = steelRotation[week.index];
+      const nextSteel = steelRotation[(week.index + 1) % steelRotation.length];
+      const steelEssenceOwned = invKnown ? (invCounts[currencyIds.steel] ?? 0) : null;
+
+      const rawVendors = ctx.inventory?.vendors ?? [];
+      const vendors = rawVendors
+        .map(v => {
+          const labelMeta = VENDOR_LABELS[v.id.toLowerCase()];
+          const label = labelMeta ? (en ? labelMeta.en : labelMeta.zh) : v.id;
+          const expired = vendorExpired(v, now);
+          const offers = v.offers
+            .map(offer => {
+              const names = resolveVendorItemNames(offer.itemId);
+              const normalizedId = vendorId(offer.itemId);
+              const owned = invKnown
+                ? (invCounts[offer.itemId] ?? invCounts[normalizedId] ?? 0)
+                : null;
+              const offerExpired =
+                expired || (Number.isFinite(Date.parse(offer.expiry)) && Date.parse(offer.expiry) <= now);
+              return {
+                itemId: offer.itemId,
+                name: names.name,
+                ...(names.zh ? { zh: names.zh } : {}),
+                quantity: offer.quantity,
+                expiry: offer.expiry,
+                expired: offerExpired,
+                owned,
+                affordable: affordable(offer, invSnapshot),
+                element: offer.element,
+                bonusPercent: offer.bonusPercent,
+                prices: offer.prices.map(p => ({
+                  itemId: p.itemId,
+                  currency: resolveCurrencyLabel(p.itemId),
+                  quantity: p.quantity,
+                })),
+              };
+            })
+            .filter(offer =>
+              matchesAnyQuery(input.queries, label, v.id, offer.name, offer.zh, offer.itemId),
+            );
+          return {
+            id: v.id,
+            label,
+            capturedAt: v.capturedAt,
+            expiry: v.expiry,
+            expired,
+            remaining: v.expiry && !expired ? countdown(v.expiry, now, en) : '—',
+            error: v.error,
+            totalOffers: v.offers.length,
+            offers: offers.slice(0, vendorLimit),
+          };
+        })
+        .filter(
+          v =>
+            !input.queries?.length ||
+            v.offers.length > 0 ||
+            matchesAnyQuery(input.queries, v.label, v.id),
+        );
+
+      const recentPurchases = (ctx.inventory?.activity?.recentVendorPurchases ?? []).filter(
+        p => !p.expiry || (Number.isFinite(Date.parse(p.expiry)) && Date.parse(p.expiry) > now),
+      );
+      const hasPurchase = (pattern: RegExp) =>
+        recentPurchases.some(p => pattern.test(`${p.vendorType} ${p.itemId}`));
+
+      const weeklyChecklist = [
+        {
+          id: 'teshin',
+          label: en ? 'Teshin Steel Path Weekly' : 'Teshin 钢铁周常',
+          status: hasPurchase(/teshin|steelpath|hardmode/i)
+            ? en
+              ? 'purchased'
+              : '本周已兑换'
+            : en
+              ? 'pending'
+              : '未记录兑换',
+        },
+        {
+          id: 'bird3',
+          label: en ? 'Bird 3 Archon Shard' : '鸟三执刑官源力石',
+          status: hasPurchase(/bird3|entratilab|cavia|sanctum/i)
+            ? en
+              ? 'purchased'
+              : '本周已兑换'
+            : en
+              ? 'pending'
+              : '未记录兑换',
+        },
+        {
+          id: 'palladino',
+          label: en ? 'Palladino Iron Wake Riven/Kuva' : '钢铁守望裂罅/赤毒',
+          status: hasPurchase(/palladino|ironwake|redveil/i)
+            ? en
+              ? 'purchased'
+              : '本周已兑换'
+            : en
+              ? 'pending'
+              : '未记录兑换',
+        },
+        {
+          id: 'acrithis',
+          label: en ? 'Acrithis Duviri Weekly' : 'Acrithis 双衍王境周常',
+          status: vendors.some(v => v.id === 'acrithis')
+            ? en
+              ? 'snapshot synced'
+              : '已同步商店'
+            : hasPurchase(/acrithis|duviri/i)
+              ? en
+                ? 'purchased'
+                : '本周已兑换'
+              : en
+                ? 'check Duviri'
+                : '请游戏内查看',
+        },
+      ];
+
+      return {
+        dataset: 'vendors',
+        inventoryKnown: invKnown,
+        steelPathWeekly: {
+          weekIndex: week.index,
+          currentName: currentSteel.name,
+          currentZh: currentSteel.zh,
+          cost: currentSteel.cost,
+          nextName: nextSteel.name,
+          nextZh: nextSteel.zh,
+          expiry: week.expiry,
+          remaining: countdown(week.expiry, now, en),
+          steelEssenceOwned,
+          affordable:
+            steelEssenceOwned !== null ? steelEssenceOwned >= currentSteel.cost : null,
+        },
+        vendors,
+        weeklyChecklist,
       };
     }
 
@@ -2627,36 +3097,38 @@ export function queryAssistantData(
     }
 
     case 'ledger': {
+      const ledgerLimit = clampInt(input.limit, 20, 1, 100);
       const ledger = ctx.ledger;
       if (!ledger) {
         return {
           dataset: 'ledger',
           available: false,
           summary: { revenue: 0, expenses: 0, netFlow: 0, tradeCount: 0 },
+          filteredSummary: {
+            revenue: 0,
+            expenses: 0,
+            netFlow: 0,
+            tradeCount: 0,
+            purchaseCount: 0,
+            saleCount: 0,
+          },
           topProfitableItems: [],
           totalMatchedTrades: 0,
           recentTrades: [],
         };
       }
 
-      const topProfitableItems = ledger.stats.items
-        .map(it => {
-          const cat = catalogById.get(it.itemId);
-          const zh = cleanZh(cat?.zh);
-          return {
-            itemId: it.itemId,
-            name: it.name,
-            ...(zh ? { zh } : {}),
-            bought: it.bought,
-            sold: it.sold,
-            spent: it.spent,
-            received: it.received,
-            netProfit: it.received - it.spent,
-          };
-        })
-        .filter(it => matchesAnyQuery(input.queries, it.name, it.zh, it.itemId))
-        .sort((a, b) => b.netProfit - a.netProfit || b.received - a.received)
-        .slice(0, Math.min(limit, 10));
+      const explicitSinceMs = parseLedgerDateBound(where.since, false);
+      const explicitUntilMs = parseLedgerDateBound(where.until, true);
+      const daysVal =
+        typeof where.days === 'number' && Number.isFinite(where.days) && where.days > 0
+          ? Math.min(3650, Math.floor(where.days))
+          : undefined;
+      const daysSinceMs = daysVal !== undefined ? now - daysVal * DAY_MS : null;
+      const effectiveSinceMs =
+        explicitSinceMs !== null && daysSinceMs !== null
+          ? Math.max(explicitSinceMs, daysSinceMs)
+          : explicitSinceMs ?? daysSinceMs;
 
       const statusSide = (where.status ?? '').trim().toLowerCase();
       const trades = ledger.data.trades
@@ -2672,9 +3144,86 @@ export function queryAssistantData(
           }
           if (where.category && t.category.toLowerCase() !== where.category.toLowerCase()) return false;
           if ((statusSide === 'sale' || statusSide === 'purchase') && t.side !== statusSide) return false;
+          if (effectiveSinceMs !== null || explicitUntilMs !== null) {
+            const tsMs = Date.parse(t.ts);
+            if (!Number.isFinite(tsMs)) return false;
+            if (effectiveSinceMs !== null && tsMs < effectiveSinceMs) return false;
+            if (explicitUntilMs !== null && tsMs > explicitUntilMs) return false;
+          }
           return true;
         })
         .sort((a, b) => b.ts.localeCompare(a.ts));
+
+      let filteredRevenue = 0;
+      let filteredExpenses = 0;
+      let saleCount = 0;
+      let purchaseCount = 0;
+      const itemAgg = new Map<
+        string,
+        { itemId: string; name: string; zh?: string; bought: number; sold: number; spent: number; received: number }
+      >();
+      for (const t of trades) {
+        const qty = Number.isFinite(t.quantity) ? t.quantity : 0;
+        const plat = Number.isFinite(t.platinum) ? t.platinum : 0;
+        let agg = itemAgg.get(t.itemId);
+        if (!agg) {
+          agg = {
+            itemId: t.itemId,
+            name: t.name,
+            ...(t.zh ? { zh: t.zh } : {}),
+            bought: 0,
+            sold: 0,
+            spent: 0,
+            received: 0,
+          };
+          itemAgg.set(t.itemId, agg);
+        }
+        if (t.side === 'sale') {
+          filteredRevenue += plat;
+          saleCount += 1;
+          agg.sold += qty;
+          agg.received += plat;
+        } else {
+          filteredExpenses += plat;
+          purchaseCount += 1;
+          agg.bought += qty;
+          agg.spent += plat;
+        }
+      }
+
+      const hasDateOrSideFilter =
+        effectiveSinceMs !== null ||
+        explicitUntilMs !== null ||
+        Boolean(where.category) ||
+        statusSide === 'sale' ||
+        statusSide === 'purchase' ||
+        Boolean(input.itemId);
+
+      const topProfitableItems = (
+        hasDateOrSideFilter
+          ? [...itemAgg.values()].map(it => ({
+              ...it,
+              netProfit: it.received - it.spent,
+            }))
+          : ledger.stats.items
+              .map(it => {
+                const cat = catalogById.get(it.itemId);
+                const zh = cleanZh(cat?.zh);
+                return {
+                  itemId: it.itemId,
+                  name: it.name,
+                  ...(zh ? { zh } : {}),
+                  bought: it.bought,
+                  sold: it.sold,
+                  spent: it.spent,
+                  received: it.received,
+                  netProfit: it.received - it.spent,
+                };
+              })
+              .filter(it => matchesAnyQuery(input.queries, it.name, it.zh, it.itemId))
+      )
+        .sort((a, b) => b.netProfit - a.netProfit || b.received - a.received)
+        .slice(0, Math.min(ledgerLimit, 10));
 
       return {
         dataset: 'ledger',
@@ -2685,9 +3234,20 @@ export function queryAssistantData(
           netFlow: ledger.stats.netFlow,
           tradeCount: ledger.stats.count,
         },
+        filteredSummary: {
+          revenue: filteredRevenue,
+          expenses: filteredExpenses,
+          netFlow: filteredRevenue - filteredExpenses,
+          tradeCount: trades.length,
+          purchaseCount,
+          saleCount,
+          ...(daysVal !== undefined ? { days: daysVal } : {}),
+          ...(where.since?.trim() ? { since: where.since.trim() } : {}),
+          ...(where.until?.trim() ? { until: where.until.trim() } : {}),
+        },
         topProfitableItems,
         totalMatchedTrades: trades.length,
-        recentTrades: trades.slice(0, limit),
+        recentTrades: trades.slice(0, ledgerLimit),
       };
     }
 

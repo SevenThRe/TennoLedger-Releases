@@ -473,6 +473,25 @@ test('all OrdisSoundKind patterns respect <= 0.18 peak ceiling and distinct musi
     assert.notDeepEqual(accentFreqSignature.get('fissure'), accentFreqSignature.get('arbitration'));
     assert.notDeepEqual(accentFreqSignature.get('fissure'), accentFreqSignature.get('bounty'));
     assert.notDeepEqual(accentFreqSignature.get('bounty'), accentFreqSignature.get('default'));
+
+    // 6. Phase 2 interactive & defeat SFX cues stay within <= 0.18 peak gain and schedule valid audio nodes
+    const phase2Kinds: readonly OrdisSoundKind[] = [
+      'idle_glitch',
+      'prop_juggle',
+      'prop_dunk',
+      'screen_bonk',
+      'defeat_smug',
+      'defeat_comfort',
+    ];
+    for (const kind of phase2Kinds) {
+      ctx.resetRecordedNodes();
+      assert.equal(await playOrdisSound(kind), true, `${kind} should play when enabled`);
+      assertVoiceGainSafety(0.18);
+      assert.ok(
+        ctx.oscillators.length + ctx.bufferSources.length > 0,
+        `${kind} should schedule at least one audio source`,
+      );
+    }
   });
 });
 

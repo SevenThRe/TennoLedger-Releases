@@ -1,6 +1,6 @@
 import {analyticsPieData,analyticsPieRadius} from './analyticsPie';
 import {useEffect,useRef} from 'react';
-import * as echarts from 'echarts';
+import * as echarts from './echartsLite';
 import {useMotion} from './MotionProvider';
 import {chartAnimationConfig} from './motionModel';
 export default function MarketCategoryPie({rows,zh}:{rows:{type:string;value:number}[];zh:boolean}){

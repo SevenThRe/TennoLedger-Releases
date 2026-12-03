@@ -50,6 +50,7 @@ export type CraftBadgeInfo = {
  phase: FoundryCraftPhase;
  count: number;
  remainingText: string | null;
+ completionMs?: number | null;
 };
 
 function createEmptyStatus(): ItemCraftStatus {
@@ -261,6 +262,38 @@ export function formatCraftRemaining(
  return en ? `${minutes}m` : `${minutes}分`;
 }
 
+export function formatCraftCountdownClock(
+ completionMs: number,
+ nowMs: number,
+ en: boolean
+): string | null {
+ const remainingMs = completionMs - nowMs;
+ if (!Number.isFinite(remainingMs) || remainingMs <= 0) return null;
+ const totalSeconds = Math.ceil(remainingMs / 1000);
+ const days = Math.floor(totalSeconds / 86_400);
+ const hours = Math.floor((totalSeconds % 86_400) / 3600);
+ const minutes = Math.floor((totalSeconds % 3600) / 60);
+ const seconds = totalSeconds % 60;
+ const pad = (n: number) => String(n).padStart(2, '0');
+
+ if (days > 0) {
+  return en
+   ? `${days}d ${pad(hours)}h ${pad(minutes)}m ${pad(seconds)}s`
+   : `${days}天 ${pad(hours)}时 ${pad(minutes)}分 ${pad(seconds)}秒`;
+ }
+ if (hours > 0) {
+  return en
+   ? `${hours}h ${pad(minutes)}m ${pad(seconds)}s`
+   : `${hours}小时 ${pad(minutes)}分 ${pad(seconds)}秒`;
+ }
+ if (minutes > 0) {
+  return en
+   ? `${minutes}m ${pad(seconds)}s`
+   : `${minutes}分 ${pad(seconds)}秒`;
+ }
+ return en ? `${seconds}s` : `${seconds}秒`;
+}
+
 export function foundryFilterFacts(
  craftIndex: FoundryCraftIndex | null,
  itemId: string
@@ -294,7 +327,14 @@ function directCraftBadge(
    status.directNextCompletionMs !== null
     ? formatCraftRemaining(status.directNextCompletionMs, nowMs, en)
     : null;
-  return { phase: 'crafting', count: status.directCrafting, remainingText };
+  return status.directNextCompletionMs !== null
+   ? {
+      phase: 'crafting',
+      count: status.directCrafting,
+      remainingText,
+      completionMs: status.directNextCompletionMs,
+     }
+   : { phase: 'crafting', count: status.directCrafting, remainingText };
  }
  if (status.directUnknown > 0) {
   return { phase: 'unknown', count: status.directUnknown, remainingText: null };
@@ -320,7 +360,14 @@ export function getComponentCraftBadge(
    status.directNextCompletionMs !== null
     ? formatCraftRemaining(status.directNextCompletionMs, nowMs, en, compact)
     : null;
-  return { phase: 'crafting', count: status.directCrafting, remainingText };
+  return status.directNextCompletionMs !== null
+   ? {
+      phase: 'crafting',
+      count: status.directCrafting,
+      remainingText,
+      completionMs: status.directNextCompletionMs,
+     }
+   : { phase: 'crafting', count: status.directCrafting, remainingText };
  }
  if (status.directUnknown > 0) {
   return { phase: 'unknown', count: status.directUnknown, remainingText: null };
@@ -337,6 +384,115 @@ export function getInventoryCraftBadge(
  if (!craftIndex) return null;
  const status = craftIndex.byItemId.get(itemId) ?? craftIndex.byBlueprintId.get(itemId);
  return directCraftBadge(status, nowMs, en);
+}
+
+export type CraftProgressInfo = {
+ phase: 'crafting' | 'claimable';
+ percent: number;
+ remainingText: string | null;
+ totalSeconds: number;
+ isPart: boolean;
+};
+
+const FALLBACK_BUILD_SECONDS = [60, 3600, 21_600, 43_200, 86_400, 259_200, 302_400] as const;
+
+function resolveBuildDurationSeconds(
+ recipeSeconds: number | null | undefined,
+ remainingSeconds: number,
+ category?: string | null,
+ isPart = false
+): number {
+ if (typeof recipeSeconds === 'number' && Number.isFinite(recipeSeconds) && recipeSeconds > 0) {
+  return Math.max(recipeSeconds, remainingSeconds);
+ }
+ if (isPart && remainingSeconds <= 43_200) {
+  return 43_200;
+ }
+ if (!isPart && (category === 'warframe' || category === 'necramech' || category === 'archwing') && remainingSeconds <= 259_200) {
+  return 259_200;
+ }
+ if (!isPart && (category === 'sentinel' || category === 'companion') && remainingSeconds <= 86_400) {
+  return 86_400;
+ }
+ for (const bracket of FALLBACK_BUILD_SECONDS) {
+  if (remainingSeconds <= bracket) return bracket;
+ }
+ return Math.max(remainingSeconds, 86_400);
+}
+
+export function estimateCraftProgress(params: {
+ status: ItemCraftStatus | undefined;
+ nowMs: number;
+ en: boolean;
+ recipeSeconds?: number | null;
+ partRecipeSeconds?: number | null;
+ category?: string | null;
+}): CraftProgressInfo | null {
+ const { status, nowMs, en, recipeSeconds, partRecipeSeconds, category } = params;
+ if (!status) return null;
+ if (status.directClaimable > 0) {
+  return {
+   phase: 'claimable',
+   percent: 100,
+   remainingText: null,
+   totalSeconds: recipeSeconds && recipeSeconds > 0 ? recipeSeconds : 0,
+   isPart: false,
+  };
+ }
+ if (status.directCrafting > 0 && status.directNextCompletionMs !== null) {
+  const remainingMs = Math.max(0, status.directNextCompletionMs - nowMs);
+  if (remainingMs <= 0) {
+   return {
+    phase: 'claimable',
+    percent: 100,
+    remainingText: null,
+    totalSeconds: recipeSeconds && recipeSeconds > 0 ? recipeSeconds : 0,
+    isPart: false,
+   };
+  }
+  const remainingSeconds = remainingMs / 1000;
+  const totalSeconds = resolveBuildDurationSeconds(recipeSeconds, remainingSeconds, category, false);
+  const ratio = Math.min(1, Math.max(0, (totalSeconds - remainingSeconds) / totalSeconds));
+  return {
+   phase: 'crafting',
+   percent: Math.min(99, Math.max(0, Math.floor(ratio * 100))),
+   remainingText: formatCraftRemaining(status.directNextCompletionMs, nowMs, en),
+   totalSeconds,
+   isPart: false,
+  };
+ }
+ if (status.partClaimable > 0) {
+  return {
+   phase: 'claimable',
+   percent: 100,
+   remainingText: null,
+   totalSeconds: partRecipeSeconds && partRecipeSeconds > 0 ? partRecipeSeconds : 0,
+   isPart: true,
+  };
+ }
+ if (status.partCrafting > 0 && status.partNextCompletionMs !== null) {
+  const remainingMs = Math.max(0, status.partNextCompletionMs - nowMs);
+  if (remainingMs <= 0) {
+   return {
+    phase: 'claimable',
+    percent: 100,
+    remainingText: null,
+    totalSeconds: partRecipeSeconds && partRecipeSeconds > 0 ? partRecipeSeconds : 0,
+    isPart: true,
+   };
+  }
+  const remainingSeconds = remainingMs / 1000;
+  const totalSeconds = resolveBuildDurationSeconds(partRecipeSeconds, remainingSeconds, category, true);
+  const ratio = Math.min(1, Math.max(0, (totalSeconds - remainingSeconds) / totalSeconds));
+  return {
+   phase: 'crafting',
+   percent: Math.min(99, Math.max(0, Math.floor(ratio * 100))),
+   remainingText: formatCraftRemaining(status.partNextCompletionMs, nowMs, en),
+   totalSeconds,
+   isPart: true,
+  };
+ }
+ return null;
 }
 
 export function inventoryFoundryFilterState(

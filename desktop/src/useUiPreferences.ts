@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {normalizeZoom,zoomKey,appearanceKey,readAppearance,type Appearance} from './settingsModel';
+import {normalizeZoom,zoomKey,appearanceKey,readAppearance,foundryCraftProgressKey,readFoundryCraftProgress,type Appearance,type FoundryCraftProgressStyle} from './settingsModel';
 function stored(key:string){try{return localStorage.getItem(key);}catch{return null;}}
 function useStoredPreference<T>(key:string,read:(raw:string|null)=>T,serialize:(value:T)=>string){
  const [value,setValue]=useState(()=>read(stored(key)));
@@ -8,3 +8,4 @@ function useStoredPreference<T>(key:string,read:(raw:string|null)=>T,serialize:(
 }
 export const useZoom=()=>useStoredPreference(zoomKey,normalizeZoom,String);
 export const useAppearance=()=>useStoredPreference<Appearance>(appearanceKey,readAppearance,JSON.stringify);
+export const useFoundryCraftProgress=()=>useStoredPreference<FoundryCraftProgressStyle>(foundryCraftProgressKey,readFoundryCraftProgress,String);

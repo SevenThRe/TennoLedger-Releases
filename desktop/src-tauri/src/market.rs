@@ -3,18 +3,22 @@ use tauri::{Emitter, Manager};
 use std::path::PathBuf;
 use std::{
     collections::HashMap,
-    sync::{mpsc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        mpsc, Mutex, OnceLock,
+    },
     time::{Duration, Instant},
 };
 struct Gateway {
     client: reqwest::blocking::Client,
-    last_riven: Option<Instant>,
     cache: HashMap<String, (Instant, Value)>,
     session: Option<Session>,
     writes: HashMap<String, Instant>,
     credential_path: Option<PathBuf>,
     restore_attempt: Option<Instant>,
     restore_allowed: bool,
+    restore_in_flight: bool,
+    refresh_in_flight: bool,
     remembered: bool,
     remembered_platform: Option<String>,
     restore_failures: u32,
@@ -23,10 +27,21 @@ struct Gateway {
     session_error: Option<String>,
 }
 static GATE: OnceLock<Mutex<Gateway>> = OnceLock::new();
+static LAST_RIVEN: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+static CRED_IO_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
 static SESSION_STOP: OnceLock<Mutex<Option<mpsc::SyncSender<()>>>> = OnceLock::new();
-static SESSION_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-fn invalidate_presence() { SESSION_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst); crate::market_presence::invalidate(); }
+static SESSION_EPOCH: AtomicU64 = AtomicU64::new(1);
+const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+fn invalidate_presence_on(epoch_counter: &AtomicU64, notify_presence: bool) {
+    epoch_counter.fetch_add(1, Ordering::SeqCst);
+    if notify_presence {
+        crate::market_presence::invalidate();
+    }
+}
+fn invalidate_presence() {
+    invalidate_presence_on(&SESSION_EPOCH, true);
+}
 fn emit_session_changed() {
     if let Some(app) = APP_HANDLE.get() {
         let _ = app.emit("market-session-changed", ());
@@ -303,13 +318,14 @@ fn new_gateway()->Gateway {
                 .user_agent("MyFrame/0.5.0 (desktop companion)")
                 .build()
                 .expect("HTTP client"),
-            last_riven: None,
             cache: HashMap::new(),
             session: None,
             writes: HashMap::new(),
             credential_path: None,
             restore_attempt: None,
             restore_allowed: true,
+            restore_in_flight: false,
+            refresh_in_flight: false,
             remembered: false,
             remembered_platform: None,
             restore_failures: 0,
@@ -377,18 +393,51 @@ fn session_view(s: Option<&Session>) -> Value {
         None => json!({"connected":false}),
     }
 }
-fn pace(g: &mut Gateway, riven: bool) -> Result<(), String> {
-    crate::wm_rate::wait_interactive()?;
-    if riven {
-        if let Some(at) = g.last_riven {
-            let d = Duration::from_millis(6100);
-            if at.elapsed() < d {
-                std::thread::sleep(d - at.elapsed());
-            }
+fn wait_riven_cooldown() -> Result<(), String> {
+    let lock = LAST_RIVEN.get_or_init(|| Mutex::new(None));
+    let mut last = lock.lock().map_err(|_| "网络队列锁错误")?;
+    let d = Duration::from_millis(6100);
+    if let Some(at) = *last {
+        let elapsed = at.elapsed();
+        if elapsed < d {
+            std::thread::sleep(d - elapsed);
         }
-        g.last_riven = Some(Instant::now());
     }
+    *last = Some(Instant::now());
     Ok(())
+}
+fn pace(riven: bool) -> Result<(), String> {
+    if riven {
+        wait_riven_cooldown()?;
+    }
+    crate::wm_rate::wait_interactive()
+}
+fn cache_ttl(key: &str) -> Duration {
+    Duration::from_secs(if key.ends_with("/v2/items") { 3600 } else { 60 })
+}
+fn insert_cache(cache: &mut HashMap<String, (Instant, Value)>, key: String, value: Value) {
+    let now = Instant::now();
+    if cache.len() >= 100 && !cache.contains_key(&key) {
+        cache.retain(|k, (at, _)| now.saturating_duration_since(*at) < cache_ttl(k));
+        while cache.len() >= 100 {
+            let victim = cache
+                .iter()
+                .filter(|(k, _)| !k.ends_with("/v2/items"))
+                .min_by_key(|(_, (at, _))| *at)
+                .map(|(k, _)| k.clone())
+                .or_else(|| {
+                    cache
+                        .iter()
+                        .min_by_key(|(_, (at, _))| *at)
+                        .map(|(k, _)| k.clone())
+                });
+            let Some(k) = victim else {
+                break;
+            };
+            cache.remove(&k);
+        }
+    }
+    cache.insert(key, (now, value));
 }
 fn retry_after_seconds(headers: &reqwest::header::HeaderMap) -> u64 {
     headers
@@ -408,6 +457,18 @@ fn clear_opposite_group_write(
         let opposite = format!("update_group:{key}:{platform}:{}", json!({"visible": !vis}));
         writes.remove(&opposite);
     }
+}
+fn should_release_write_fingerprint(status: u16, result: &Result<Value, String>) -> bool {
+    result.is_ok()
+        || definite_rejection(status)
+        || result
+            .as_ref()
+            .err()
+            .is_some_and(|e| e.starts_with("市场业务拒绝："))
+}
+fn evict_platform_order_book_cache(cache: &mut HashMap<String, (Instant, Value)>, platform: &str) {
+    let prefix = format!("{platform}/v2/orders/item/");
+    cache.retain(|k, _| !k.starts_with(&prefix));
 }
 fn definite_rejection(status:u16)->bool {matches!(status,400|401|403|404|405|409|410|413|415|422|429)}
 fn error_codes(body:&Value)->Vec<String>{
@@ -460,18 +521,64 @@ fn http_error(status:u16,body:&Value,html:bool)->String{
     let detail=if codes.is_empty(){String::new()}else{format!(" [{}]",codes.join("; "))};
     format!("市场 HTTP {status}：{message}{detail}")
 }
+fn read_bounded_json_reader(
+    reader: impl std::io::Read,
+    content_length: Option<u64>,
+) -> Result<Value, String> {
+    use std::io::Read;
+    if content_length.is_some_and(|n| n > MAX_RESPONSE_BYTES as u64) {
+        return Err("市场响应体过大".into());
+    }
+    let mut bytes = Vec::new();
+    reader
+        .take((MAX_RESPONSE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "市场响应读取失败".to_string())?;
+    if bytes.len() > MAX_RESPONSE_BYTES {
+        return Err("市场响应体过大".into());
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "市场响应格式异常，请先刷新挂单".into())
+}
+fn read_bounded_json(r: reqwest::blocking::Response) -> Result<Value, String> {
+    let content_length = r.content_length();
+    read_bounded_json_reader(r, content_length)
+}
 fn response(r: reqwest::blocking::Response) -> Result<Value, String> {
-    let status=r.status();if status==reqwest::StatusCode::NO_CONTENT{return Ok(Value::Null);}
-    let html=is_html_response(&r);
-    let body=r.json::<Value>();
-    if !status.is_success(){return Err(http_error(status.as_u16(),&body.unwrap_or(Value::Null),html));}
-    let v=body.map_err(|_|"市场响应格式异常，请先刷新挂单")?;
-    if v.get("error").is_some_and(|e|!e.is_null())||v.get("errors").is_some_and(|e|!e.is_null()){
-        let codes=error_codes(&v);return Err(format!("市场业务拒绝：请检查账户权限和订单字段{}",if codes.is_empty(){String::new()}else{format!(" [{}]",codes.join("; "))}));
+    let status = r.status();
+    if status == reqwest::StatusCode::NO_CONTENT {
+        return Ok(Value::Null);
+    }
+    let html = is_html_response(&r);
+    let body = read_bounded_json(r);
+    if !status.is_success() {
+        return Err(http_error(status.as_u16(), &body.unwrap_or(Value::Null), html));
+    }
+    let v = body?;
+    if v.get("error").is_some_and(|e| !e.is_null())
+        || v.get("errors").is_some_and(|e| !e.is_null())
+    {
+        let codes = error_codes(&v);
+        return Err(format!(
+            "市场业务拒绝：请检查账户权限和订单字段{}",
+            if codes.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", codes.join("; "))
+            }
+        ));
     }
     Ok(v)
 }
-fn apply_rotated_token(g: &mut Gateway, new_token: String) {
+fn cred_io_lock() -> std::sync::MutexGuard<'static, ()> {
+    CRED_IO_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+fn stage_rotated_token(
+    g: &mut Gateway,
+    new_token: String,
+) -> Option<(PathBuf, crate::market_credentials::SavedSession)> {
     g.last_token_refresh = Some(Instant::now());
     let rotated_platform = match g.session.as_mut() {
         Some(session) if session.token != new_token => {
@@ -483,20 +590,102 @@ fn apply_rotated_token(g: &mut Gateway, new_token: String) {
     if let Some(platform) = rotated_platform {
         if g.remembered {
             if let Some(path) = g.credential_path.clone() {
-                match crate::market_credentials::save(
-                    &path,
-                    &crate::market_credentials::SavedSession {
+                return Some((
+                    path,
+                    crate::market_credentials::SavedSession {
                         token: new_token,
                         platform,
                     },
-                ) {
-                    Ok(()) => g.session_error = None,
-                    Err(error) => g.session_error = Some(error),
-                }
+                ));
+            }
+        }
+    }
+    None
+}
+#[cfg(test)]
+fn apply_rotated_token(g: &mut Gateway, new_token: String) {
+    if let Some((path, saved)) = stage_rotated_token(g, new_token) {
+        match crate::market_credentials::save(&path, &saved) {
+            Ok(()) => g.session_error = None,
+            Err(error) => g.session_error = Some(error),
+        }
+    }
+}
+fn persist_rotated_token_outside_gate_on(
+    target_gate: &Mutex<Gateway>,
+    epoch_counter: &AtomicU64,
+    session_epoch: u64,
+) {
+    let _io = cred_io_lock();
+    let pending = {
+        let Ok(g) = target_gate.lock() else {
+            return;
+        };
+        if epoch_counter.load(Ordering::SeqCst) != session_epoch || !g.remembered {
+            None
+        } else if let (Some(path), Some(session)) =
+            (g.credential_path.as_ref(), g.session.as_ref())
+        {
+            Some((
+                path.clone(),
+                crate::market_credentials::SavedSession {
+                    token: session.token.clone(),
+                    platform: session.platform.clone(),
+                },
+            ))
+        } else {
+            None
+        }
+    };
+    let Some((path, saved)) = pending else {
+        return;
+    };
+    let outcome = crate::market_credentials::save(&path, &saved);
+    if let Ok(mut g) = target_gate.lock() {
+        if epoch_counter.load(Ordering::SeqCst) == session_epoch {
+            match outcome {
+                Ok(()) => g.session_error = None,
+                Err(error) => g.session_error = Some(error),
             }
         }
     }
 }
+fn persist_rotated_token_outside_gate(session_epoch: u64) {
+    persist_rotated_token_outside_gate_on(gate(), &SESSION_EPOCH, session_epoch);
+}
+fn clear_expired_credentials_outside_gate_on(
+    target_gate: &Mutex<Gateway>,
+    epoch_counter: &AtomicU64,
+    expected_epoch: Option<u64>,
+    path: PathBuf,
+) {
+    let _io = cred_io_lock();
+    let should_clear = target_gate
+        .lock()
+        .map(|g| {
+            g.session.is_none()
+                && !g.remembered
+                && expected_epoch.is_none_or(|e| epoch_counter.load(Ordering::SeqCst) == e)
+        })
+        .unwrap_or(false);
+    if !should_clear {
+        return;
+    }
+    if let Err(error) = crate::market_credentials::clear(&path) {
+        if let Ok(mut g) = target_gate.lock() {
+            if g.session.is_none()
+                && !g.remembered
+                && expected_epoch.is_none_or(|e| epoch_counter.load(Ordering::SeqCst) == e)
+            {
+                g.session_error = Some(error);
+            }
+        }
+    }
+}
+fn clear_expired_credentials_outside_gate(path: PathBuf) {
+    clear_expired_credentials_outside_gate_on(gate(), &SESSION_EPOCH, None, path);
+}
+#[cfg(test)]
 fn handle_market_response_with(
     g: &mut Gateway,
     auth: bool,
@@ -549,17 +738,12 @@ fn handle_market_response_with(
             }
         }
     }
-    if write
-        && (definite_rejection(status)
-            || result
-                .as_ref()
-                .err()
-                .is_some_and(|e| e.starts_with("市场业务拒绝：")))
-    {
+    if write && should_release_write_fingerprint(status, &result) {
         g.writes.remove(fingerprint);
     }
     result
 }
+#[cfg(test)]
 fn handle_market_response(
     g: &mut Gateway,
     auth: bool,
@@ -570,8 +754,12 @@ fn handle_market_response(
 ) -> Result<Value, String> {
     handle_market_response_with(g, auth, is_v2, write, fingerprint, r, fetch_profile)
 }
-fn expire_session(g: &mut Gateway) {
-    invalidate_presence();
+fn expire_session_memory_on(
+    g: &mut Gateway,
+    epoch_counter: &AtomicU64,
+    notify_presence: bool,
+) -> Option<PathBuf> {
+    invalidate_presence_on(epoch_counter, notify_presence);
     g.session = None;
     g.cache.clear();
     g.writes.clear();
@@ -583,17 +771,54 @@ fn expire_session(g: &mut Gateway) {
     g.last_keepalive_attempt = None;
     g.restore_attempt = Some(Instant::now());
     g.session_error = Some("WM 登录已过期，请重新登录".into());
-    if let Some(path) = &g.credential_path {
-        if let Err(error) = crate::market_credentials::clear(path) {
+    g.credential_path.clone()
+}
+fn expire_session_memory(g: &mut Gateway) -> Option<PathBuf> {
+    expire_session_memory_on(g, &SESSION_EPOCH, true)
+}
+fn expire_session_for_epoch_on(
+    target_gate: &Mutex<Gateway>,
+    epoch_counter: &AtomicU64,
+    notify_presence: bool,
+    epoch: u64,
+) -> bool {
+    let clear_path = {
+        let Ok(mut g) = target_gate.lock() else {
+            return false;
+        };
+        if epoch_counter.load(Ordering::SeqCst) != epoch
+            || (g.session.is_none() && !g.remembered)
+        {
+            return false;
+        }
+        expire_session_memory_on(&mut g, epoch_counter, notify_presence)
+    };
+    if let Some(path) = clear_path {
+        clear_expired_credentials_outside_gate_on(target_gate, epoch_counter, None, path);
+    }
+    true
+}
+pub(crate) fn expire_session_for_epoch(epoch: u64) {
+    if expire_session_for_epoch_on(gate(), &SESSION_EPOCH, true, epoch) {
+        emit_session_changed();
+    }
+}
+#[cfg(test)]
+fn expire_session(g: &mut Gateway) {
+    if let Some(path) = expire_session_memory(g) {
+        if let Err(error) = crate::market_credentials::clear(&path) {
             g.session_error = Some(error);
         }
     }
 }
-fn fetch_profile(g: &mut Gateway, token: &str, platform: &str) -> Result<(Value, Option<String>), ProfileFetchError> {
-    pace(g, false).map_err(ProfileFetchError::Transient)?;
+fn fetch_profile_with_client(
+    client: &reqwest::blocking::Client,
+    token: &str,
+    platform: &str,
+) -> Result<(Value, Option<String>), ProfileFetchError> {
+    pace(false).map_err(ProfileFetchError::Transient)?;
     let mut trace = crate::diagnostics::RequestTrace::begin("session_validate", platform, true, None, &Value::Null);
-    let r = g
-        .client
+    let r = client
         .get("https://api.warframe.market/v2/me")
         .bearer_auth(token)
         .header("Accept", "application/json")
@@ -637,20 +862,9 @@ fn fetch_profile(g: &mut Gateway, token: &str, platform: &str) -> Result<(Value,
     }
     Ok((profile, rotated))
 }
-fn connect_inner(g: &mut Gateway, token: String, platform: String) -> Result<Value, ProfileFetchError> {
-    platform_check(&platform).map_err(ProfileFetchError::Transient)?;
-    let token = token_check(&token).map_err(ProfileFetchError::Transient)?;
-    let (profile, rotated) = fetch_profile(g, &token, &platform)?;
-    invalidate_presence();
-    g.session = Some(Session {
-        token: rotated.unwrap_or(token),
-        platform,
-        profile,
-    });
-    g.cache.clear();
-    g.last_token_refresh = Some(Instant::now());
-    g.restore_failures = 0;
-    Ok(session_view(g.session.as_ref()))
+#[cfg(test)]
+fn fetch_profile(g: &mut Gateway, token: &str, platform: &str) -> Result<(Value, Option<String>), ProfileFetchError> {
+    fetch_profile_with_client(&g.client, token, platform)
 }
 pub(crate) fn diagnostic_state()->Value {
     match gate().lock(){Ok(g)=>json!({"connected":g.session.is_some(),"verified":g.session.as_ref().and_then(|s|verification(&s.profile)),"platform":g.session.as_ref().map(|s|s.platform.as_str()),"remembered":g.remembered,"hasSessionError":g.session_error.is_some()}),Err(_)=>json!({"unavailable":true})}
@@ -666,6 +880,7 @@ fn session_status(g: &Gateway) -> Value {
     }
     view
 }
+#[cfg(test)]
 fn remember_session(g: &mut Gateway, path: PathBuf, remember: bool) {
     g.credential_path = Some(path.clone());
     g.restore_attempt = Some(Instant::now());
@@ -698,6 +913,7 @@ fn remember_session(g: &mut Gateway, path: PathBuf, remember: bool) {
         }),
     };
 }
+#[cfg(test)]
 fn restore_session_with(
     g: &mut Gateway,
     path: Option<PathBuf>,
@@ -771,8 +987,193 @@ fn restore_session_with(
         }
     }
 }
-fn restore_session(g: &mut Gateway, path: Option<PathBuf>) {
-    restore_session_with(g, path, connect_inner);
+enum InFlightFlag<'a> {
+    Restore(&'a Mutex<Gateway>),
+    Refresh(&'a Mutex<Gateway>),
+}
+impl Drop for InFlightFlag<'_> {
+    fn drop(&mut self) {
+        match self {
+            Self::Restore(target_gate) => {
+                if let Ok(mut g) = target_gate.lock() {
+                    g.restore_in_flight = false;
+                }
+            }
+            Self::Refresh(target_gate) => {
+                if let Ok(mut g) = target_gate.lock() {
+                    g.refresh_in_flight = false;
+                }
+            }
+        }
+    }
+}
+fn restore_session_with_gate(
+    target_gate: &Mutex<Gateway>,
+    epoch_counter: &AtomicU64,
+    notify_presence: bool,
+    path: Option<PathBuf>,
+    bypass_cooldown: bool,
+    fetch: impl FnOnce(&reqwest::blocking::Client, &str, &str) -> Result<(Value, Option<String>), ProfileFetchError>,
+) {
+    let snapshot = {
+        let Ok(mut g) = target_gate.lock() else {
+            return;
+        };
+        if let Some(path) = path {
+            g.credential_path = Some(path);
+        }
+        if !g.restore_allowed
+            || g.session.is_some()
+            || g.restore_in_flight
+            || (!bypass_cooldown
+                && g.restore_attempt
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(30)))
+        {
+            return;
+        }
+        let Some(cred_path) = g.credential_path.clone() else {
+            return;
+        };
+        g.restore_in_flight = true;
+        g.restore_attempt = Some(Instant::now());
+        (
+            g.client.clone(),
+            cred_path,
+            epoch_counter.load(Ordering::SeqCst),
+        )
+    };
+    let (client, cred_path, expected_epoch) = snapshot;
+    let in_flight = InFlightFlag::Restore(target_gate);
+
+    let loaded = {
+        let _io = cred_io_lock();
+        crate::market_credentials::load(&cred_path)
+    };
+    let saved = match loaded {
+        Ok(Some(saved)) => saved,
+        Ok(None) => {
+            if let Ok(mut g) = target_gate.lock() {
+                g.restore_in_flight = false;
+                std::mem::forget(in_flight);
+                if epoch_counter.load(Ordering::SeqCst) == expected_epoch {
+                    g.remembered = false;
+                    g.remembered_platform = None;
+                    g.restore_failures = 0;
+                    g.session_error = None;
+                }
+            }
+            return;
+        }
+        Err(error) => {
+            if let Ok(mut g) = target_gate.lock() {
+                g.restore_in_flight = false;
+                std::mem::forget(in_flight);
+                if epoch_counter.load(Ordering::SeqCst) == expected_epoch {
+                    g.remembered = false;
+                    g.remembered_platform = None;
+                    g.restore_failures = 0;
+                    g.session_error = Some(error);
+                }
+            }
+            return;
+        }
+    };
+
+    let original_token = saved.token.clone();
+    let saved_platform = saved.platform.clone();
+    let fetch_outcome = match platform_check(&saved_platform)
+        .and_then(|()| token_check(&original_token))
+    {
+        Ok(validated_token) => fetch(&client, &validated_token, &saved_platform),
+        Err(msg) => Err(ProfileFetchError::Expired(msg)),
+    };
+
+    enum RestoreFollowUp {
+        None,
+        PersistRotated(u64),
+        ClearExpired(PathBuf),
+    }
+
+    let follow_up = {
+        let Ok(mut g) = target_gate.lock() else {
+            return;
+        };
+        g.restore_in_flight = false;
+        std::mem::forget(in_flight);
+        if epoch_counter.load(Ordering::SeqCst) != expected_epoch
+            || g.session.is_some()
+            || !g.restore_allowed
+        {
+            return;
+        }
+        match fetch_outcome {
+            Ok((profile, rotated)) => {
+                let token_changed = rotated
+                    .as_ref()
+                    .is_some_and(|new_token| new_token != &original_token);
+                let final_token = rotated.unwrap_or(original_token);
+                invalidate_presence_on(epoch_counter, notify_presence);
+                let new_epoch = epoch_counter.load(Ordering::SeqCst);
+                g.session = Some(Session {
+                    token: final_token,
+                    platform: saved_platform.clone(),
+                    profile,
+                });
+                g.cache.clear();
+                g.remembered = true;
+                g.remembered_platform = Some(saved_platform);
+                g.session_error = None;
+                g.restore_failures = 0;
+                g.last_token_refresh = Some(Instant::now());
+                if token_changed {
+                    RestoreFollowUp::PersistRotated(new_epoch)
+                } else {
+                    RestoreFollowUp::None
+                }
+            }
+            Err(ProfileFetchError::Expired(_)) => {
+                g.remembered = false;
+                g.remembered_platform = None;
+                g.restore_allowed = false;
+                g.restore_failures = 0;
+                g.session_error = Some("保存的 WM 登录已过期，请重新登录".into());
+                RestoreFollowUp::ClearExpired(cred_path)
+            }
+            Err(ProfileFetchError::Transient(error)) => {
+                g.remembered = true;
+                g.remembered_platform = Some(saved_platform);
+                g.restore_allowed = true;
+                g.restore_failures = g.restore_failures.saturating_add(1);
+                g.session_error = Some(format!("暂时无法恢复 WM 登录：{error}"));
+                RestoreFollowUp::None
+            }
+        }
+    };
+
+    match follow_up {
+        RestoreFollowUp::None => {}
+        RestoreFollowUp::PersistRotated(new_epoch) => {
+            persist_rotated_token_outside_gate_on(target_gate, epoch_counter, new_epoch);
+        }
+        RestoreFollowUp::ClearExpired(path) => {
+            clear_expired_credentials_outside_gate_on(
+                target_gate,
+                epoch_counter,
+                Some(expected_epoch),
+                path,
+            );
+        }
+    }
+}
+fn restore_session_outside_gate(path: Option<PathBuf>, bypass_cooldown: bool) {
+    restore_session_with_gate(
+        gate(),
+        &SESSION_EPOCH,
+        true,
+        path,
+        bypass_cooldown,
+        fetch_profile_with_client,
+    );
 }
 // Do not rely on the installer or a UI unmount to flush a remembered login.
 // Opted-out sessions remain memory-only; never create a second credential copy.
@@ -792,8 +1193,9 @@ pub(crate) fn prepare_update(path:&std::path::Path)->Result<(),String>{
 }
 async fn read_session(path:Option<PathBuf>)->Result<Value,String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mut g=gate().lock().map_err(|_|"网络队列锁错误")?;
-        restore_session(&mut g,path);Ok(session_status(&g))
+        restore_session_outside_gate(path, false);
+        let g = gate().lock().map_err(|_| "网络队列锁错误")?;
+        Ok(session_status(&g))
     }).await.map_err(|_|"账户任务失败".to_string())?
 }
 #[tauri::command]
@@ -826,8 +1228,9 @@ fn logout_inner(g: &mut Gateway, path: Option<PathBuf>) -> Result<Value, String>
 }
 async fn logout(path:Option<PathBuf>)->Result<Value,String> {
     let result = tauri::async_runtime::spawn_blocking(move || {
-        let mut g=gate().lock().map_err(|_|"网络队列锁错误")?;
-        logout_inner(&mut g,path)
+        let _io = cred_io_lock();
+        let mut g = gate().lock().map_err(|_| "网络队列锁错误")?;
+        logout_inner(&mut g, path)
     }).await.map_err(|_|"账户任务失败".to_string())?;
     emit_session_changed();
     result
@@ -836,6 +1239,7 @@ async fn logout(path:Option<PathBuf>)->Result<Value,String> {
 pub async fn market_logout(app:tauri::AppHandle) -> Result<Value, String> {
     logout(Some(crate::market_credentials::path(&app.path().app_data_dir().map_err(|_|"登录存储位置不可用")?))).await
 }
+#[cfg(test)]
 fn refresh_connected_session_with(
     g: &mut Gateway,
     mut fetch: impl FnMut(&mut Gateway, &str, &str) -> Result<(Value, Option<String>), ProfileFetchError>,
@@ -872,6 +1276,119 @@ fn refresh_connected_session_with(
         }
     }
 }
+fn refresh_connected_session_with_gate(
+    target_gate: &Mutex<Gateway>,
+    epoch_counter: &AtomicU64,
+    notify_presence: bool,
+    fetch: impl FnOnce(&reqwest::blocking::Client, &str, &str) -> Result<(Value, Option<String>), ProfileFetchError>,
+) -> Result<(), ProfileFetchError> {
+    let snapshot = {
+        let Ok(mut g) = target_gate.lock() else {
+            return Err(ProfileFetchError::Transient("网络队列锁错误".into()));
+        };
+        if g.refresh_in_flight {
+            return Ok(());
+        }
+        let Some(session) = g.session.as_ref() else {
+            return Ok(());
+        };
+        let snap = (
+            g.client.clone(),
+            session.token.clone(),
+            session.platform.clone(),
+            session_account_id(&session.profile).map(str::to_string),
+            epoch_counter.load(Ordering::SeqCst),
+        );
+        g.refresh_in_flight = true;
+        snap
+    };
+    let (client, token, platform, expected, expected_epoch) = snapshot;
+    let in_flight = InFlightFlag::Refresh(target_gate);
+
+    let outcome = fetch(&client, &token, &platform);
+
+    enum RefreshFollowUp {
+        None,
+        PersistRotated,
+        ClearExpired(Option<PathBuf>),
+    }
+
+    let (result, follow_up) = {
+        let Ok(mut g) = target_gate.lock() else {
+            return Err(ProfileFetchError::Transient("网络队列锁错误".into()));
+        };
+        g.refresh_in_flight = false;
+        std::mem::forget(in_flight);
+        if epoch_counter.load(Ordering::SeqCst) != expected_epoch || g.session.is_none() {
+            return Ok(());
+        }
+        match outcome {
+            Ok((profile, rotated)) => {
+                if session_account_id(&profile).map(str::to_string) != expected {
+                    let msg = "WM 账号已变化，请重新登录".to_string();
+                    g.session_error = Some(msg.clone());
+                    (Err(ProfileFetchError::Transient(msg)), RefreshFollowUp::None)
+                } else {
+                    if let Some(session) = g.session.as_mut() {
+                        session.profile = profile;
+                    }
+                    g.session_error = None;
+                    if let Some(new_token) = rotated {
+                        let should_persist = stage_rotated_token(&mut g, new_token).is_some();
+                        (
+                            Ok(()),
+                            if should_persist {
+                                RefreshFollowUp::PersistRotated
+                            } else {
+                                RefreshFollowUp::None
+                            },
+                        )
+                    } else {
+                        g.last_token_refresh = Some(Instant::now());
+                        (Ok(()), RefreshFollowUp::None)
+                    }
+                }
+            }
+            Err(ProfileFetchError::Expired(err)) => {
+                let clear_path = expire_session_memory_on(&mut g, epoch_counter, notify_presence);
+                (
+                    Err(ProfileFetchError::Expired(err)),
+                    RefreshFollowUp::ClearExpired(clear_path),
+                )
+            }
+            Err(ProfileFetchError::Transient(err)) => {
+                g.session_error = Some(err.clone());
+                (Err(ProfileFetchError::Transient(err)), RefreshFollowUp::None)
+            }
+        }
+    };
+
+    match follow_up {
+        RefreshFollowUp::None => {}
+        RefreshFollowUp::PersistRotated => {
+            persist_rotated_token_outside_gate_on(target_gate, epoch_counter, expected_epoch);
+        }
+        RefreshFollowUp::ClearExpired(Some(path)) => {
+            clear_expired_credentials_outside_gate_on(
+                target_gate,
+                epoch_counter,
+                None,
+                path,
+            );
+        }
+        RefreshFollowUp::ClearExpired(None) => {}
+    }
+
+    result
+}
+fn refresh_connected_session_outside_gate() -> Result<(), ProfileFetchError> {
+    refresh_connected_session_with_gate(
+        gate(),
+        &SESSION_EPOCH,
+        true,
+        fetch_profile_with_client,
+    )
+}
 const KEEPALIVE_POLL: Duration = Duration::from_secs(60);
 const TOKEN_REFRESH_INTERVAL: Duration = Duration::from_secs(4 * 60 * 60);
 const KEEPALIVE_RETRY_COOLDOWN: Duration = Duration::from_secs(10 * 60);
@@ -903,13 +1420,11 @@ pub(crate) fn start_background_session_service(app: tauri::AppHandle) {
     let _ = std::thread::Builder::new()
         .name("wm-session-keepalive".into())
         .spawn(move || {
-            let initial_emit = match gate().lock() {
-                Ok(mut g) => {
-                    restore_session(&mut g, Some(cred_path.clone()));
-                    g.session.is_some() || g.remembered || g.session_error.is_some()
-                }
-                Err(_) => false,
-            };
+            restore_session_outside_gate(Some(cred_path.clone()), false);
+            let initial_emit = gate()
+                .lock()
+                .map(|g| g.session.is_some() || g.remembered || g.session_error.is_some())
+                .unwrap_or(false);
             if initial_emit {
                 emit_session_changed();
             }
@@ -919,33 +1434,50 @@ pub(crate) fn start_background_session_service(app: tauri::AppHandle) {
                     Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
-                let should_emit = match gate().lock() {
+                enum KeepaliveAction {
+                    None,
+                    Refresh,
+                    Restore,
+                }
+                let action = match gate().lock() {
                     Ok(mut g) => {
                         if g.session.is_some()
                             && g.remembered
+                            && !g.refresh_in_flight
                             && g.last_token_refresh
                                 .is_none_or(|at| at.elapsed() >= TOKEN_REFRESH_INTERVAL)
                             && g.last_keepalive_attempt
                                 .is_none_or(|at| at.elapsed() >= KEEPALIVE_RETRY_COOLDOWN)
                         {
                             g.last_keepalive_attempt = Some(Instant::now());
-                            let was_connected = g.session.is_some();
-                            let _ = refresh_connected_session_with(&mut g, fetch_profile);
-                            was_connected && g.session.is_none()
+                            KeepaliveAction::Refresh
                         } else if g.session.is_none()
                             && g.remembered
                             && g.restore_allowed
+                            && !g.restore_in_flight
                             && g.restore_attempt
                                 .is_none_or(|at| at.elapsed() >= restore_backoff(g.restore_failures))
                         {
-                            g.restore_attempt = None;
-                            restore_session(&mut g, Some(cred_path.clone()));
-                            g.session.is_some() || !g.remembered
+                            KeepaliveAction::Restore
                         } else {
-                            false
+                            KeepaliveAction::None
                         }
                     }
-                    Err(_) => false,
+                    Err(_) => KeepaliveAction::None,
+                };
+                let should_emit = match action {
+                    KeepaliveAction::None => false,
+                    KeepaliveAction::Refresh => {
+                        let outcome = refresh_connected_session_outside_gate();
+                        matches!(outcome, Err(ProfileFetchError::Expired(_)))
+                    }
+                    KeepaliveAction::Restore => {
+                        restore_session_outside_gate(Some(cred_path.clone()), true);
+                        gate()
+                            .lock()
+                            .map(|g| g.session.is_some() || !g.remembered)
+                            .unwrap_or(false)
+                    }
                 };
                 if should_emit {
                     emit_session_changed();
@@ -966,14 +1498,18 @@ pub(crate) fn stop_background_session_service() {
 pub async fn market_refresh_session(app: tauri::AppHandle) -> Result<Value, String> {
     let path = crate::market_credentials::path(&app.path().app_data_dir().map_err(|_| "登录存储位置不可用")?);
     let outcome = tauri::async_runtime::spawn_blocking(move || {
-        let mut g = gate().lock().map_err(|_| "网络队列锁错误")?;
-        if g.session.is_some() {
-            refresh_connected_session_with(&mut g, fetch_profile)
+        let connected = gate()
+            .lock()
+            .map_err(|_| "网络队列锁错误")?
+            .session
+            .is_some();
+        if connected {
+            refresh_connected_session_outside_gate()
                 .map_err(ProfileFetchError::into_message)?;
         } else {
-            g.restore_attempt = None;
-            restore_session(&mut g, Some(path));
+            restore_session_outside_gate(Some(path), true);
         }
+        let g = gate().lock().map_err(|_| "网络队列锁错误")?;
         Ok(session_status(&g))
     })
     .await
@@ -986,21 +1522,36 @@ pub async fn market_login(
     email: String,
     password: String,
     platform: String,
-    remember:Option<bool>,
-    app:tauri::AppHandle,
+    remember: Option<bool>,
+    app: tauri::AppHandle,
 ) -> Result<Value, String> {
-    let path=crate::market_credentials::path(&app.path().app_data_dir().map_err(|_|"登录存储位置不可用")?);
+    let path = crate::market_credentials::path(
+        &app.path()
+            .app_data_dir()
+            .map_err(|_| "登录存储位置不可用")?,
+    );
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         platform_check(&platform)?;
-        if !email.contains('@') || email.len() > 254 || password.is_empty() || password.len() > 1024
+        if !email.contains('@')
+            || email.len() > 254
+            || password.is_empty()
+            || password.len() > 1024
         {
             return Err("请输入有效邮箱和密码".into());
         }
-        let mut g = gate().lock().map_err(|_| "网络队列锁错误")?;
-        pace(&mut g, false)?;
-        let mut trace=crate::diagnostics::RequestTrace::begin("signin",&platform,false,None,&Value::Null);
-        let r = g
-            .client
+        let (client, login_epoch) = {
+            let g = gate().lock().map_err(|_| "网络队列锁错误")?;
+            (g.client.clone(), SESSION_EPOCH.load(Ordering::SeqCst))
+        };
+        pace(false)?;
+        let mut trace = crate::diagnostics::RequestTrace::begin(
+            "signin",
+            &platform,
+            false,
+            None,
+            &Value::Null,
+        );
+        let r = client
             .post("https://api.warframe.market/v1/auth/signin")
             .header("Authorization", "JWT")
             .header("auth_type", "header")
@@ -1009,9 +1560,13 @@ pub async fn market_login(
             .send()
             .map_err(|error| {
                 trace.network(&error);
-                if error.is_timeout() { "登录请求超时，请稍后重试" }
-                else if error.is_connect() { "无法连接 Warframe Market，请检查网络或代理设置" }
-                else { "登录请求发送失败，请检查网络连接" }
+                if error.is_timeout() {
+                    "登录请求超时，请稍后重试"
+                } else if error.is_connect() {
+                    "无法连接 Warframe Market，请检查网络或代理设置"
+                } else {
+                    "登录请求发送失败，请检查网络连接"
+                }
             })?;
         let token = r
             .headers()
@@ -1023,19 +1578,95 @@ pub async fn market_login(
             crate::wm_rate::backoff(retry_after_seconds(r.headers()));
         }
         let body = r.json::<Value>().ok();
-        let validation=validate_login_response(status,body.as_ref());
-        trace.response(status,false,&validation.as_ref().map(|_|Value::Null).map_err(|_|"authentication_rejected".to_string()));
+        let validation = validate_login_response(status, body.as_ref());
+        trace.response(
+            status,
+            false,
+            &validation
+                .as_ref()
+                .map(|_| Value::Null)
+                .map_err(|_| "authentication_rejected".to_string()),
+        );
         validation.map_err(|message| {
             // Some upstream validation messages echo input. Never echo credentials.
-            format!("{} [诊断编号 {}]",message.replace(&password,"[已隐藏]").replace(&email,"[已隐藏]"),trace.id())
+            format!(
+                "{} [诊断编号 {}]",
+                message
+                    .replace(&password, "[已隐藏]")
+                    .replace(&email, "[已隐藏]"),
+                trace.id()
+            )
         })?;
-        connect_inner(
-            &mut g,
-            token.ok_or("登录未返回会话；请到 Warframe Market 官网检查账户状态后重试登录")?,
-            platform,
-        )
-        .map_err(ProfileFetchError::into_message)?;
-        remember_session(&mut g,path,remember.unwrap_or(true));Ok(session_status(&g))
+        let raw_token = token.ok_or("登录未返回会话；请到 Warframe Market 官网检查账户状态后重试登录")?;
+        let validated_token = token_check(&raw_token)?;
+        let (profile, rotated) =
+            fetch_profile_with_client(&client, &validated_token, &platform)
+                .map_err(ProfileFetchError::into_message)?;
+        let final_token = rotated.unwrap_or(validated_token);
+        let remember_flag = remember.unwrap_or(true);
+
+        let new_epoch = {
+            let mut g = gate().lock().map_err(|_| "网络队列锁错误")?;
+            if SESSION_EPOCH.load(Ordering::SeqCst) != login_epoch {
+                return Err("市场会话状态已变化，请重试登录".into());
+            }
+            invalidate_presence();
+            let new_epoch = SESSION_EPOCH.load(Ordering::SeqCst);
+            g.session = Some(Session {
+                token: final_token.clone(),
+                platform: platform.clone(),
+                profile,
+            });
+            g.cache.clear();
+            g.writes.clear();
+            g.credential_path = Some(path.clone());
+            g.restore_attempt = Some(Instant::now());
+            g.restore_failures = 0;
+            g.last_token_refresh = Some(Instant::now());
+            g.last_keepalive_attempt = None;
+            g.remembered = remember_flag;
+            g.remembered_platform = remember_flag.then(|| platform.clone());
+            g.restore_allowed = remember_flag;
+            g.session_error = None;
+            new_epoch
+        };
+
+        {
+            let _io = cred_io_lock();
+            if SESSION_EPOCH.load(Ordering::SeqCst) == new_epoch {
+                if remember_flag {
+                    if let Err(error) = crate::market_credentials::save(
+                        &path,
+                        &crate::market_credentials::SavedSession {
+                            token: final_token,
+                            platform,
+                        },
+                    ) {
+                        let clear_res = crate::market_credentials::clear(&path);
+                        if let Ok(mut g) = gate().lock() {
+                            if SESSION_EPOCH.load(Ordering::SeqCst) == new_epoch {
+                                g.remembered = false;
+                                g.remembered_platform = None;
+                                g.restore_allowed = false;
+                                g.session_error = Some(match clear_res {
+                                    Ok(()) => error,
+                                    Err(clear_error) => format!("{error}；{clear_error}"),
+                                });
+                            }
+                        }
+                    }
+                } else if let Err(error) = crate::market_credentials::clear(&path) {
+                    if let Ok(mut g) = gate().lock() {
+                        if SESSION_EPOCH.load(Ordering::SeqCst) == new_epoch {
+                            g.session_error = Some(error);
+                        }
+                    }
+                }
+            }
+        }
+
+        let g = gate().lock().map_err(|_| "网络队列锁错误")?;
+        Ok(session_status(&g))
     })
     .await
     .map_err(|_| "登录任务失败")?;
@@ -1282,6 +1913,31 @@ fn listing_order_state(value:&Value)->Result<Value,String>{
     serde_json::to_value(state).map_err(|_|"订单校验失败".into())
 }
 
+fn release_write_fingerprint(write: bool, fingerprint: &str) {
+    if write {
+        if let Ok(mut g) = gate().lock() {
+            g.writes.remove(fingerprint);
+        }
+    }
+}
+fn extract_market_envelope(action: &str, path: &str, write: bool, result: &Value) -> Option<Value> {
+    let data = if path.starts_with("/v1/") {
+        match action {
+            "rivens" => result.pointer("/payload/auctions").cloned(),
+            "auction" | "auction_create" | "auction_update" | "auction_close" => result
+                .pointer("/payload/auction")
+                .cloned()
+                .or_else(|| result.get("payload").cloned()),
+            "auctions_mine" => result.pointer("/payload/auctions").cloned(),
+            _ => None,
+        }
+    } else {
+        result.get("data").cloned()
+    }
+    .or_else(|| if write { Some(Value::Null) } else { None })?;
+    Some(json!({"data": data, "fetchedAt": chrono::Utc::now().to_rfc3339()}))
+}
+#[cfg(test)]
 fn request(action: String, key: String, platform: String, token: String, body: Value) -> Result<Value, String> {
     request_scoped(action, key, platform, token, body, None, None, false)
 }
@@ -1293,7 +1949,7 @@ fn request_scoped(
     body: Value,
     expected: Option<(String, String, Option<u64>)>,
     guards: Option<(tauri::AppHandle, Value, Value)>,
-    force_refresh:bool,
+    force_refresh: bool,
 ) -> Result<Value, String> {
     let (method, mut path, auth) = route(&action, &key)?;
     platform_check(&platform)?;
@@ -1301,78 +1957,147 @@ fn request_scoped(
     if action == "rivens" {
         path = search_path(&key, &body)?;
     }
-    let mut g = gate().lock().map_err(|_| "网络队列锁错误")?;
-    // Compare while holding the same lock as login/logout and the actual request.
-    // A UI context check alone cannot protect a queued request during an account switch.
-    if let Some((account, expected_platform, generation)) = expected.as_ref() {
-        if generation.is_some_and(|epoch|epoch != SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst)) { return Err("市场会话已变化，请重新生成预览".into()); }
-        let session = g.session.as_ref().ok_or("请先登录Warframe Market")?;
-        authorize_context(&session.profile, &session.platform, account, expected_platform)?;
-        if &platform != expected_platform { return Err("任务平台与请求平台不匹配".into()); }
-    }
-    if auth {
-        let s = g.session.as_ref().ok_or("请先登录Warframe Market")?;
-        if s.platform != platform {
-            return Err("当前登录会话平台不匹配".into());
-        }
-        authorize_profile(&s.profile, method != "GET")?;
-        if action == "auctions_mine" {
-            path = format!(
-                "/v1/profile/{}/auctions",
-                segment(s.profile["slug"].as_str().ok_or("账户无市场标识")?)?
-            );
-        }
-    }
-    let ck = format!("{platform}{path}");
-    if !auth && !force_refresh {
-        if let Some((at, v)) = g.cache.get(&ck) {
-            if at.elapsed() < Duration::from_secs(if action == "items" { 3600 } else { 60 }) {
-                return Ok(v.clone());
-            }
-        }
-    }
-    if let Some((_, _, expected_orders)) = guards.as_ref() {
-        if !matches!(action.as_str(), "create"|"update") || expected.as_ref().and_then(|v|v.2).is_none() { return Err("批量任务验证参数无效".into()); }
-        let wanted=listing_order_state(expected_orders)?;
-        pace(&mut g, false)?;
-        let response=g.client.get("https://api.warframe.market/v2/orders/my").header("Platform",&platform)
-            .bearer_auth(&g.session.as_ref().ok_or("请先登录")?.token).send().map_err(|_|"上架前订单核对失败；未发送变更")?;
-        if !response.status().is_success(){return Err("上架前订单核对被拒绝；未发送变更".into());}
-        if let Some(new_token) = extract_rotated_token(response.headers()) {
-            apply_rotated_token(&mut g, new_token);
-        }
-        let value:Value=response.json().map_err(|_|"上架前订单数据无效；未发送变更")?;
-        if listing_order_state(value.get("data").ok_or("订单数据缺失")?)?!=wanted{return Err("订单已变化，请重新生成预览；未发送变更".into());}
+    if guards.is_some()
+        && (!matches!(action.as_str(), "create" | "update")
+            || expected.as_ref().and_then(|v| v.2).is_none())
+    {
+        return Err("批量任务验证参数无效".into());
     }
     let write = method != "GET";
     let fingerprint = format!("{action}:{key}:{platform}:{body}");
-    if write {
-        if g.writes
-            .get(&fingerprint)
-            .is_some_and(|at| at.elapsed() < Duration::from_secs(30))
-        {
-            return Err("相同写操作刚提交过；请刷新挂单确认结果后再操作".into());
+
+    let (client, mut token, session_epoch, has_session, verification_state, ck) = {
+        let mut g = gate().lock().map_err(|_| "网络队列锁错误")?;
+        let session_epoch = SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
+        // Compare while holding the same lock as login/logout before snapshotting credentials.
+        if let Some((account, expected_platform, generation)) = expected.as_ref() {
+            if generation.is_some_and(|epoch| epoch != session_epoch) {
+                return Err("市场会话已变化，请重新生成预览".into());
+            }
+            let session = g.session.as_ref().ok_or("请先登录Warframe Market")?;
+            authorize_context(&session.profile, &session.platform, account, expected_platform)?;
+            if &platform != expected_platform {
+                return Err("任务平台与请求平台不匹配".into());
+            }
         }
-        if g.writes.len() > 200 {
-            g.writes
-                .retain(|_, at| at.elapsed() < Duration::from_secs(30));
+        if auth {
+            let s = g.session.as_ref().ok_or("请先登录Warframe Market")?;
+            if s.platform != platform {
+                return Err("当前登录会话平台不匹配".into());
+            }
+            authorize_profile(&s.profile, write)?;
+            if action == "auctions_mine" {
+                path = format!(
+                    "/v1/profile/{}/auctions",
+                    segment(s.profile["slug"].as_str().ok_or("账户无市场标识")?)?
+                );
+            }
         }
-        g.writes.insert(fingerprint.clone(), Instant::now());
-    }
-    if let Err(error) = pace(&mut g, action == "rivens") {
+        let ck = format!("{platform}{path}");
+        if !auth && !force_refresh {
+            if let Some((at, v)) = g.cache.get(&ck) {
+                if at.elapsed() < cache_ttl(&ck) {
+                    return Ok(v.clone());
+                }
+            }
+        }
         if write {
-            g.writes.remove(&fingerprint);
+            if g.writes
+                .get(&fingerprint)
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(30))
+            {
+                return Err("相同写操作刚提交过；请刷新挂单确认结果后再操作".into());
+            }
+            if g.writes.len() > 200 {
+                g.writes
+                    .retain(|_, at| at.elapsed() < Duration::from_secs(30));
+            }
+            g.writes.insert(fingerprint.clone(), Instant::now());
         }
+        (
+            g.client.clone(),
+            g.session.as_ref().map(|s| s.token.clone()),
+            session_epoch,
+            g.session.is_some(),
+            g.session.as_ref().and_then(|s| verification(&s.profile)),
+            ck,
+        )
+    };
+
+    if let Some((app, expected_inventory, expected_orders)) = guards.as_ref() {
+        let guard_result: Result<(), String> = (|| {
+            let wanted = listing_order_state(expected_orders)?;
+            crate::wm_rate::wait_interactive()?;
+            if SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) != session_epoch {
+                return Err("市场会话已变化，请重新生成预览".into());
+            }
+            let guard_token = token.as_deref().ok_or("请先登录")?;
+            let response = client
+                .get("https://api.warframe.market/v2/orders/my")
+                .header("Platform", &platform)
+                .bearer_auth(guard_token)
+                .send()
+                .map_err(|_| "上架前订单核对失败；未发送变更".to_string())?;
+            if !response.status().is_success() {
+                return Err("上架前订单核对被拒绝；未发送变更".into());
+            }
+            let rotated_guard = extract_rotated_token(response.headers());
+            let value = read_bounded_json(response)
+                .map_err(|_| "上架前订单数据无效；未发送变更".to_string())?;
+            if let Some(new_token) = rotated_guard {
+                let should_persist = {
+                    let Ok(mut g) = gate().lock() else {
+                        return Err("网络队列锁错误".into());
+                    };
+                    SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) == session_epoch
+                        && stage_rotated_token(&mut g, new_token.clone()).is_some()
+                };
+                if should_persist {
+                    persist_rotated_token_outside_gate(session_epoch);
+                }
+                token = Some(new_token);
+            }
+            if listing_order_state(value.get("data").ok_or("订单数据缺失")?)? != wanted {
+                return Err("订单已变化，请重新生成预览；未发送变更".into());
+            }
+            let current = app
+                .state::<crate::AppState>()
+                .0
+                .lock()
+                .map_err(|_| "库存繁忙")?
+                .load_collection()?
+                .ok_or("库存不可用")?;
+            let current = serde_json::to_value(current).map_err(|_| "库存校验失败")?;
+            if &current != expected_inventory {
+                return Err("库存已变化，请重新生成预览；未发送变更".into());
+            }
+            Ok(())
+        })();
+        if let Err(error) = guard_result {
+            release_write_fingerprint(write, &fingerprint);
+            return Err(error);
+        }
+    }
+
+    if let Err(error) = pace(action == "rivens") {
+        release_write_fingerprint(write, &fingerprint);
         return Err(error);
     }
-    if let Some((app, expected_inventory, _))=guards.as_ref(){
-        let current=app.state::<crate::AppState>().0.lock().map_err(|_|"库存繁忙")?.load_collection()?.ok_or("库存不可用")?;
-        let current=serde_json::to_value(current).map_err(|_|"库存校验失败")?;
-        if &current!=expected_inventory{return Err("库存已变化，请重新生成预览；未发送变更".into());}
+    if (auth || expected.is_some())
+        && SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) != session_epoch
+    {
+        release_write_fingerprint(write, &fingerprint);
+        return Err("市场会话已变化，请重新生成预览".into());
     }
-    let mut trace=crate::diagnostics::RequestTrace::begin(&action,&platform,g.session.is_some(),g.session.as_ref().and_then(|s|verification(&s.profile)),&body);
-    let mut req = g
-        .client
+
+    let mut trace = crate::diagnostics::RequestTrace::begin(
+        &action,
+        &platform,
+        has_session,
+        verification_state,
+        &body,
+    );
+    let mut req = client
         .request(
             method.parse().unwrap(),
             format!("https://api.warframe.market{path}"),
@@ -1384,7 +2109,7 @@ fn request_scoped(
         .header("Language", if action == "items" { "zh-hans" } else { "en" })
         .header("auth_type", "header");
     if auth {
-        let t = &g.session.as_ref().unwrap().token;
+        let t = token.as_deref().ok_or("请先登录Warframe Market")?;
         req = req.header(
             "Authorization",
             format!(
@@ -1400,49 +2125,148 @@ fn request_scoped(
     if write && method != "DELETE" && action != "auction_close" {
         req = req.json(&body);
     }
-    let r = req
-        .send()
-        .map_err(|e|{trace.network(&e);format!("{} [诊断编号 {}]",if write{"市场连接失败或超时；写操作未自动重试，请先刷新挂单"}else{"无法读取 WM 数据，请检查网络或代理"},trace.id())})?;
-    let status=r.status().as_u16();let html=is_html_response(&r);
-    let had_session = g.session.is_some();
-    let result=handle_market_response(&mut g,auth,path.starts_with("/v2/"),write,&fingerprint,r);
-    let session_expired = had_session && g.session.is_none();
-    trace.response(status,html,&result);
+    let r = req.send().map_err(|e| {
+        trace.network(&e);
+        format!(
+            "{} [诊断编号 {}]",
+            if write {
+                "市场连接失败或超时；写操作未自动重试，请先刷新挂单"
+            } else {
+                "无法读取 WM 数据，请检查网络或代理"
+            },
+            trace.id()
+        )
+    })?;
+
+    let status = r.status().as_u16();
+    let html = is_html_response(&r);
+    let is_v2 = path.starts_with("/v2/");
+    let rotated = if auth && (200..300).contains(&status) {
+        extract_rotated_token(r.headers())
+    } else {
+        None
+    };
+    let retry_after = (status == 429).then(|| retry_after_seconds(r.headers()));
+    let result = response(r);
+    if let Some(seconds) = retry_after {
+        crate::wm_rate::backoff(seconds);
+    }
+
+    let v1_probe = if result.is_err() && status == 401 && auth && !html && !is_v2 {
+        let probe_target = {
+            let g = gate().lock().map_err(|_| "网络队列锁错误")?;
+            if SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) == session_epoch {
+                g.session.as_ref().map(|s| {
+                    (
+                        s.token.clone(),
+                        s.platform.clone(),
+                        session_account_id(&s.profile).map(str::to_string),
+                    )
+                })
+            } else {
+                None
+            }
+        };
+        probe_target.map(|(probe_token, probe_platform, expected_id)| {
+            (
+                expected_id,
+                fetch_profile_with_client(&client, &probe_token, &probe_platform),
+            )
+        })
+    } else {
+        None
+    };
+
+    let prepared_envelope = result
+        .as_ref()
+        .ok()
+        .and_then(|v| extract_market_envelope(&action, &path, write, v));
+
+    let (pending_save, pending_clear_path, session_expired) = {
+        let mut g = gate().lock().map_err(|_| "网络队列锁错误")?;
+        let epoch_matches =
+            SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) == session_epoch;
+        let mut pending_save = false;
+        let mut pending_clear_path = None;
+        let mut session_expired = false;
+
+        if result.is_ok() {
+            if let Some(new_token) = rotated {
+                if epoch_matches && stage_rotated_token(&mut g, new_token).is_some() {
+                    pending_save = true;
+                }
+            }
+            if action == "update_group" {
+                clear_opposite_group_write(&mut g.writes, &key, &platform, &body);
+            }
+            if matches!(
+                action.as_str(),
+                "create" | "update" | "delete" | "close" | "update_group"
+            ) {
+                evict_platform_order_book_cache(&mut g.cache, &platform);
+            }
+        } else if status == 401 && auth && !html && epoch_matches {
+            if is_v2 {
+                if g.session.is_some() {
+                    session_expired = true;
+                    pending_clear_path = expire_session_memory(&mut g);
+                }
+            } else if let Some((expected_id, probe_outcome)) = v1_probe {
+                match probe_outcome {
+                    Ok((profile, probe_rotated)) => {
+                        if session_account_id(&profile).map(str::to_string) == expected_id {
+                            if let Some(session) = g.session.as_mut() {
+                                session.profile = profile;
+                            }
+                            g.last_token_refresh = Some(Instant::now());
+                            if let Some(new_token) = probe_rotated {
+                                if stage_rotated_token(&mut g, new_token).is_some() {
+                                    pending_save = true;
+                                }
+                            }
+                        }
+                    }
+                    Err(ProfileFetchError::Expired(_)) => {
+                        if g.session.is_some() {
+                            session_expired = true;
+                            pending_clear_path = expire_session_memory(&mut g);
+                        }
+                    }
+                    Err(ProfileFetchError::Transient(_)) => {}
+                }
+            }
+        }
+
+        if write && should_release_write_fingerprint(status, &result) {
+            g.writes.remove(&fingerprint);
+        }
+
+        if !auth {
+            if let Some(ref env) = prepared_envelope {
+                insert_cache(&mut g.cache, ck, env.clone());
+            }
+        }
+
+        (pending_save, pending_clear_path, session_expired)
+    };
+
+    if pending_save {
+        persist_rotated_token_outside_gate(session_epoch);
+    }
+    if let Some(clear_path) = pending_clear_path {
+        clear_expired_credentials_outside_gate(clear_path);
+    }
+
+    trace.response(status, html, &result);
     if session_expired {
-        drop(g);
         emit_session_changed();
-        let message = result.err().unwrap_or_else(|| "WM 登录已过期，请重新登录".into());
+        let message = result
+            .err()
+            .unwrap_or_else(|| "WM 登录已过期，请重新登录".into());
         return Err(format!("{message} [诊断编号 {}]", trace.id()));
     }
-    let result=result.map_err(|e|format!("{e} [诊断编号 {}]",trace.id()))?;
-    if action == "update_group" {
-        clear_opposite_group_write(&mut g.writes, &key, &platform, &body);
-    }
-    let data = if path.starts_with("/v1/") {
-        match action.as_str() {
-            "rivens" => result.pointer("/payload/auctions").cloned(),
-            "auction" | "auction_create" | "auction_update" | "auction_close" => result
-                .pointer("/payload/auction")
-                .cloned()
-                .or_else(|| result.get("payload").cloned()),
-            "auctions_mine" => result.pointer("/payload/auctions").cloned(),
-            _ => None,
-        }
-    } else {
-        result.get("data").cloned()
-    }
-    .or_else(|| if write { Some(Value::Null) } else { None })
-    .ok_or("市场接口格式变化")?;
-    let envelope = json!({"data":data,"fetchedAt":chrono::Utc::now().to_rfc3339()});
-    if !auth {
-        if g.cache.len() >= 100 {
-            g.cache.clear();
-        }
-        g.cache.insert(ck, (Instant::now(), envelope.clone()));
-    } else {
-        g.cache.clear();
-    }
-    Ok(envelope)
+    let _ = result.map_err(|e| format!("{e} [诊断编号 {}]", trace.id()))?;
+    prepared_envelope.ok_or_else(|| "市场接口格式变化".into())
 }
 #[tauri::command]
 pub async fn market_request(
@@ -1451,10 +2275,22 @@ pub async fn market_request(
     platform: String,
     token: String,
     body: Value,
+    force_refresh: Option<bool>,
 ) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || request(action, key, platform, token, body))
-        .await
-        .map_err(|_| "市场任务失败".to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        request_scoped(
+            action,
+            key,
+            platform,
+            token,
+            body,
+            None,
+            None,
+            force_refresh.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|_| "市场任务失败".to_string())?
 }
 #[tauri::command]
 pub async fn market_request_scoped(
@@ -1809,6 +2645,133 @@ mod async_session_tests {
         logout_inner(&mut restarted,None).unwrap();
         std::fs::remove_dir(path.parent().unwrap()).unwrap();
     }
+
+    #[test]
+    fn restore_and_refresh_drop_gate_lock_during_http_and_prevent_stampede() {
+        let (_, path) = fixture();
+        crate::market_credentials::save(
+            &path,
+            &crate::market_credentials::SavedSession {
+                token: "restore-tok".into(),
+                platform: "pc".into(),
+            },
+        )
+        .unwrap();
+
+        let test_gate = std::sync::Arc::new(Mutex::new(new_gateway()));
+        let epoch_counter = std::sync::Arc::new(AtomicU64::new(1));
+        let fetch_calls = std::sync::Arc::new(AtomicU64::new(0));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = std::sync::Arc::new(Mutex::new(release_rx));
+
+        let g1 = std::sync::Arc::clone(&test_gate);
+        let e1 = std::sync::Arc::clone(&epoch_counter);
+        let c1 = std::sync::Arc::clone(&fetch_calls);
+        let p1 = path.clone();
+        let rx1 = std::sync::Arc::clone(&release_rx);
+        let t1 = std::thread::spawn(move || {
+            restore_session_with_gate(&g1, &e1, false, Some(p1), true, |_, _, _| {
+                c1.fetch_add(1, Ordering::SeqCst);
+                entered_tx.send(()).unwrap();
+                rx1.lock().unwrap().recv().unwrap();
+                Ok((
+                    json!({"id":"u1","slug":"u1","verification":true}),
+                    Some("rotated-tok".into()),
+                ))
+            });
+        });
+
+        entered_rx.recv().unwrap();
+        // Gate lock MUST NOT be held while HTTP fetch is in flight.
+        {
+            let guard = test_gate.try_lock().expect("gate lock must be free during HTTP");
+            assert!(guard.restore_in_flight);
+        }
+        // Concurrent restore must not stampede.
+        restore_session_with_gate(&test_gate, &epoch_counter, false, None, true, |_, _, _| {
+            panic!("concurrent restore should be suppressed while restore_in_flight")
+        });
+        assert_eq!(fetch_calls.load(Ordering::SeqCst), 1);
+
+        release_tx.send(()).unwrap();
+        t1.join().unwrap();
+
+        {
+            let guard = test_gate.lock().unwrap();
+            assert!(!guard.restore_in_flight);
+            assert_eq!(guard.session.as_ref().unwrap().token, "rotated-tok");
+        }
+        assert_eq!(
+            crate::market_credentials::load(&path).unwrap().unwrap().token,
+            "rotated-tok"
+        );
+
+        // Now test refresh_connected_session_with_gate: lock free during HTTP, no stampede,
+        // and epoch change aborts commit.
+        let (entered2_tx, entered2_rx) = mpsc::channel();
+        let (release2_tx, release2_rx) = mpsc::channel();
+        let g2 = std::sync::Arc::clone(&test_gate);
+        let e2 = std::sync::Arc::clone(&epoch_counter);
+        let t2 = std::thread::spawn(move || {
+            refresh_connected_session_with_gate(&g2, &e2, false, |_, _, _| {
+                entered2_tx.send(()).unwrap();
+                release2_rx.recv().unwrap();
+                Ok((
+                    json!({"id":"u1","slug":"u1","verification":true}),
+                    Some("stale-refresh-tok".into()),
+                ))
+            })
+            .unwrap();
+        });
+        entered2_rx.recv().unwrap();
+        {
+            let guard = test_gate.try_lock().expect("gate lock must be free during refresh HTTP");
+            assert!(guard.refresh_in_flight);
+        }
+        refresh_connected_session_with_gate(&test_gate, &epoch_counter, false, |_, _, _| {
+            panic!("concurrent refresh should be suppressed while refresh_in_flight")
+        })
+        .unwrap();
+        // Simulate session epoch change (e.g. logout/login) while refresh HTTP was in flight.
+        epoch_counter.fetch_add(1, Ordering::SeqCst);
+        release2_tx.send(()).unwrap();
+        t2.join().unwrap();
+        {
+            let guard = test_gate.lock().unwrap();
+            assert!(!guard.refresh_in_flight);
+            assert_eq!(guard.session.as_ref().unwrap().token, "rotated-tok");
+        }
+
+        crate::market_credentials::clear(&path).unwrap();
+        std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn expire_session_for_epoch_only_expires_matching_epoch_and_clears_dpapi() {
+        let (mut g, path) = fixture();
+        remember_session(&mut g, path.clone(), true);
+        let test_gate = Mutex::new(g);
+        let epoch_counter = AtomicU64::new(5);
+
+        // Mismatched epoch must be a no-op.
+        assert!(!expire_session_for_epoch_on(&test_gate, &epoch_counter, false, 4));
+        assert!(test_gate.lock().unwrap().session.is_some());
+        assert!(path.exists());
+
+        // Matching epoch expires memory, bumps epoch, and clears DPAPI file outside lock.
+        assert!(expire_session_for_epoch_on(&test_gate, &epoch_counter, false, 5));
+        {
+            let guard = test_gate.lock().unwrap();
+            assert!(guard.session.is_none());
+            assert!(!guard.remembered);
+            assert!(!guard.restore_allowed);
+        }
+        assert_eq!(epoch_counter.load(Ordering::SeqCst), 6);
+        assert!(!path.exists());
+
+        std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
 }
 
 #[cfg(test)] mod http_rejection_tests {
@@ -1833,6 +2796,51 @@ mod async_session_tests {
         assert!(handle_market_response(&mut g,true,true,true,key,refused).unwrap_err().contains("app.errors.forbidden"));assert!(!g.writes.contains_key(key));
         g.writes.insert(key.into(),Instant::now());let unknown=http_response(503,"{}");
         assert!(handle_market_response(&mut g,true,true,true,key,unknown).is_err());assert!(g.writes.contains_key(key));
+    }
+    #[test] fn successful_write_clears_dedup_while_uncertain_outcome_retains_it(){
+        let mut g = new_gateway();
+        let key = "create:item:pc:{}";
+
+        // 2xx success releases the write fingerprint immediately.
+        g.writes.insert(key.into(), Instant::now());
+        let ok = http_response(200, r#"{"data":{"id":"order-1"}}"#);
+        assert!(handle_market_response(&mut g, false, true, true, key, ok).is_ok());
+        assert!(!g.writes.contains_key(key));
+
+        // 2xx business rejection (`市场业务拒绝：`) also releases the write fingerprint.
+        g.writes.insert(key.into(), Instant::now());
+        let biz_err = http_response(200, r#"{"error":{"request":["app.errors.orderLimit"]}}"#);
+        assert!(handle_market_response(&mut g, false, true, true, key, biz_err)
+            .unwrap_err()
+            .starts_with("市场业务拒绝："));
+        assert!(!g.writes.contains_key(key));
+
+        // 2xx with unreadable/malformed body is uncertain -> retains 30s dedup guard.
+        g.writes.insert(key.into(), Instant::now());
+        let malformed_200 = http_response(200, "not-json");
+        assert!(handle_market_response(&mut g, false, true, true, key, malformed_200).is_err());
+        assert!(g.writes.contains_key(key));
+
+        // 500 server error is uncertain -> retains 30s dedup guard.
+        g.writes.insert(key.into(), Instant::now());
+        let server_err = http_response(500, "{}");
+        assert!(handle_market_response(&mut g, false, true, true, key, server_err).is_err());
+        assert!(g.writes.contains_key(key));
+    }
+    #[test] fn write_evicts_only_matching_platform_order_book_cache_entries(){
+        let mut cache = HashMap::new();
+        let now = Instant::now();
+        cache.insert("pc/v2/items".into(), (now, json!({"data": []})));
+        cache.insert("pc/v2/orders/item/nikana_prime_set".into(), (now, json!({"data": []})));
+        cache.insert("pc/v2/orders/item/glaive_prime_set".into(), (now, json!({"data": []})));
+        cache.insert("ps4/v2/orders/item/nikana_prime_set".into(), (now, json!({"data": []})));
+
+        evict_platform_order_book_cache(&mut cache, "pc");
+
+        assert!(cache.contains_key("pc/v2/items"));
+        assert!(!cache.contains_key("pc/v2/orders/item/nikana_prime_set"));
+        assert!(!cache.contains_key("pc/v2/orders/item/glaive_prime_set"));
+        assert!(cache.contains_key("ps4/v2/orders/item/nikana_prime_set"));
     }
     #[test] fn html_401_and_v1_401_do_not_wipe_saved_session(){
         let seq = temp_seq_401();
@@ -1883,5 +2891,80 @@ mod async_session_tests {
         assert!(!path.exists());
 
         std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn cache_evicts_expired_then_oldest_non_items_while_preserving_items() {
+        let mut cache = HashMap::new();
+        let now = Instant::now();
+        cache.insert("pc/v2/items".into(), (now, json!({"data": "catalog"})));
+        if let Some(expired_at) = now.checked_sub(Duration::from_secs(120)) {
+            for i in 0..10 {
+                cache.insert(
+                    format!("pc/v2/orders/item/expired_{i}"),
+                    (expired_at, json!({"i": i})),
+                );
+            }
+            for i in 0..89 {
+                cache.insert(
+                    format!("pc/v2/orders/item/fresh_{i}"),
+                    (now, json!({"i": i})),
+                );
+            }
+            assert_eq!(cache.len(), 100);
+            insert_cache(
+                &mut cache,
+                "pc/v2/orders/item/trigger".into(),
+                json!({"trigger": true}),
+            );
+            assert!(cache.contains_key("pc/v2/items"));
+            assert!(!cache.contains_key("pc/v2/orders/item/expired_0"));
+            assert_eq!(cache.len(), 91);
+            cache.clear();
+            cache.insert("pc/v2/items".into(), (now, json!({"data": "catalog"})));
+        }
+
+        std::thread::sleep(Duration::from_millis(5));
+        let oldest_book_at = Instant::now();
+        cache.insert(
+            "pc/v2/orders/item/oldest_book".into(),
+            (oldest_book_at, json!({"oldest": true})),
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        let newer_at = Instant::now();
+        for i in 0..98 {
+            cache.insert(
+                format!("pc/v2/orders/item/newer_{i}"),
+                (newer_at, json!({"i": i})),
+            );
+        }
+        assert_eq!(cache.len(), 100);
+        insert_cache(
+            &mut cache,
+            "pc/v2/orders/item/overflow".into(),
+            json!({"overflow": true}),
+        );
+        assert_eq!(cache.len(), 100);
+        assert!(cache.contains_key("pc/v2/items"));
+        assert!(!cache.contains_key("pc/v2/orders/item/oldest_book"));
+        assert!(cache.contains_key("pc/v2/orders/item/overflow"));
+    }
+
+    #[test]
+    fn bounded_response_reader_rejects_oversized_payloads() {
+        assert_eq!(
+            read_bounded_json_reader(&b"{\"data\":[]}"[..], None).unwrap()["data"],
+            json!([])
+        );
+        assert!(read_bounded_json_reader(
+            &b"{}"[..],
+            Some((MAX_RESPONSE_BYTES + 1) as u64)
+        )
+        .unwrap_err()
+        .contains("过大"));
+        let oversized = vec![b' '; MAX_RESPONSE_BYTES + 1];
+        assert!(read_bounded_json_reader(&oversized[..], None)
+            .unwrap_err()
+            .contains("过大"));
     }
 }

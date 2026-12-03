@@ -538,3 +538,64 @@ test('parseOrdisQuipPack validates, sanitizes, splits glitch spans, and prioriti
   });
   assert.ok(fallbackLang.templateKey?.startsWith('builtin:en:plat_gain:'));
 });
+
+test('bulk Aya exchange in a single snapshot counts every spent Aya into comboCount and accumulates across follow-up syncs', () => {
+  const prefs = defaultOrdisReactionPreferences();
+  const base0 = extractEconomyBaseline(
+    'acct-aya-bulk',
+    {
+      counts: { [AYA_ITEM_ID]: 72 },
+      playerProfile: { platinum: 10, endo: 99344, ducats: 0 },
+    },
+    1000,
+  );
+  const base1 = extractEconomyBaseline(
+    'acct-aya-bulk',
+    {
+      counts: { [AYA_ITEM_ID]: 66 },
+      playerProfile: { platinum: 10, endo: 99344, ducats: 0 },
+    },
+    10_000,
+  );
+  const r1 = reconcileEconomySnapshot({
+    prevBaseline: base0,
+    nextBaseline: base1,
+    pendingDedupe: null,
+    activeCombo: null,
+    prefs,
+    nowMs: 10_000,
+    en: false,
+    seed: 1,
+  });
+  assert.ok(r1.reaction);
+  assert.equal(r1.reaction.kind, 'aya_exchange');
+  assert.equal(r1.reaction.delta, -6);
+  assert.equal(r1.reaction.comboCount, 6);
+  assert.equal(r1.reaction.tier, 'large');
+  assert.equal(r1.nextCombo?.count, 6);
+  assert.equal(r1.nextCombo?.totalSpent, 6);
+
+  const base2 = extractEconomyBaseline(
+    'acct-aya-bulk',
+    {
+      counts: { [AYA_ITEM_ID]: 63 },
+      playerProfile: { platinum: 10, endo: 99344, ducats: 0 },
+    },
+    25_000,
+  );
+  const r2 = reconcileEconomySnapshot({
+    prevBaseline: r1.nextBaseline,
+    nextBaseline: base2,
+    pendingDedupe: r1.pendingDedupe,
+    activeCombo: r1.nextCombo,
+    prefs,
+    nowMs: 25_000,
+    en: false,
+    seed: 2,
+  });
+  assert.ok(r2.reaction);
+  assert.equal(r2.reaction.kind, 'aya_exchange');
+  assert.equal(r2.reaction.delta, -9);
+  assert.equal(r2.reaction.comboCount, 9);
+  assert.equal(r2.nextCombo?.count, 9);
+});

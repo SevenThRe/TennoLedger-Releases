@@ -2,7 +2,7 @@ import {useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {createPortal} from 'react-dom';
 import {useTranslation} from 'react-i18next';
 import {AnimatePresence,m} from 'motion/react';
-import * as echarts from 'echarts';
+import * as echarts from './echartsLite';
 import {MotionNumber,TabPill,modalBackdropProps,modalPanelProps,useMotion} from './MotionProvider';
 import {chartAnimationConfig} from './motionModel';
 import {invoke} from '@tauri-apps/api/core';

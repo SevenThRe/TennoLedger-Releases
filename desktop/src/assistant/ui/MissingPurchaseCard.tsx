@@ -17,7 +17,12 @@ import { native } from '../../api.ts';
 import { MOTION_DURATIONS, MOTION_EASE } from '../../motionModel.ts';
 import { MotionNumber, useMotion } from '../../MotionProvider.tsx';
 import { useCollectionSnapshot } from '../../useCollectionSnapshot.ts';
-import type { MissingPurchaseItemPlan } from '../loadoutModel.ts';
+import {
+  getRequiredPurchaseRank,
+  isPurchaseItemOwnedInSnapshot,
+  matchTradeReceivedForPurchaseItem,
+  type MissingPurchaseItemPlan,
+} from '../loadoutModel.ts';
 import { fetchMissingPurchaseQuotes } from '../loadoutRuntime.ts';
 import './ordisCards.css';
 
@@ -29,8 +34,22 @@ type MissingPurchaseCardProps = {
 };
 
 type GameTradeFinishedPayload = {
-  received?: { name?: string; rawName?: string; itemId?: string }[];
-  itemsReceived?: { name?: string; rawName?: string; itemId?: string }[];
+  received?: {
+    name?: string;
+    rawName?: string;
+    rawDisplayName?: string;
+    itemId?: string;
+    rank?: number | null;
+    rankKnown?: boolean;
+  }[];
+  itemsReceived?: {
+    name?: string;
+    rawName?: string;
+    rawDisplayName?: string;
+    itemId?: string;
+    rank?: number | null;
+    rankKnown?: boolean;
+  }[];
 };
 
 type ToastState = {
@@ -48,10 +67,6 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
     // Clipboard blocked or unavailable
   }
   return false;
-}
-
-function normalizeTradeItemName(value: string | undefined): string {
-  return (value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 }
 
 export default function MissingPurchaseCard({
@@ -73,6 +88,7 @@ export default function MissingPurchaseCard({
   const [autoCopyActive, setAutoCopyActive] = useState(false);
   const [confirmLowPlat, setConfirmLowPlat] = useState(false);
   const [tradeAcquiredIds, setTradeAcquiredIds] = useState<Record<string, boolean>>({});
+  const [tradeVerifyRankIds, setTradeVerifyRankIds] = useState<Record<string, boolean>>({});
   const [justOwnedIds, setJustOwnedIds] = useState<Record<string, boolean>>({});
   const [copiedItemId, setCopiedItemId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -86,6 +102,7 @@ export default function MissingPurchaseCard({
   useEffect(() => {
     setItems(initialItems.map(item => ({ ...item })));
     setTradeAcquiredIds({});
+    setTradeVerifyRankIds({});
     lastAutoCopiedKeyRef.current = '';
     prevOwnedSetRef.current = new Set(initialItems.filter(i => i.ownedNow).map(i => i.itemId));
   }, [initialItems]);
@@ -107,24 +124,25 @@ export default function MissingPurchaseCard({
   }, [snapshot, initialPlayerPlatinum]);
 
   const enrichedItems = useMemo(() => {
-    const counts = snapshot?.counts ?? null;
-    const byRank = (
-      snapshot as
-        | { upgradeCountsByRank?: Record<string, Record<string, number> | null> | null }
-        | null
-    )?.upgradeCountsByRank;
+    const purchaseSnap = snapshot as
+      | {
+          counts?: Record<string, number> | null;
+          upgradeCountsByRank?: Record<string, Record<string, number> | null> | null;
+        }
+      | null;
 
     return items.map(item => {
-      const fromSnapshot =
-        Boolean(counts && (counts[item.itemId] ?? 0) > 0) ||
-        Boolean(
-          byRank?.[item.itemId] &&
-            Object.values(byRank[item.itemId] ?? {}).some(v => typeof v === 'number' && v > 0),
-        );
-      const ownedNow = item.ownedNow || fromSnapshot || Boolean(tradeAcquiredIds[item.itemId]);
-      return { ...item, ownedNow };
+      const fromSnapshot = isPurchaseItemOwnedInSnapshot(item, purchaseSnap);
+      const requiredRank = getRequiredPurchaseRank(item);
+      const ownedNow =
+        item.ownedNow ||
+        fromSnapshot ||
+        (requiredRank <= 0 && Boolean(tradeAcquiredIds[item.itemId])) ||
+        (requiredRank > 0 && Boolean(tradeAcquiredIds[item.itemId]));
+      const needsRankVerify = !ownedNow && Boolean(tradeVerifyRankIds[item.itemId]);
+      return { ...item, ownedNow, needsRankVerify, requiredRank };
     });
-  }, [items, snapshot, tradeAcquiredIds]);
+  }, [items, snapshot, tradeAcquiredIds, tradeVerifyRankIds]);
 
   const remainingItems = useMemo(
     () => enrichedItems.filter(item => !item.ownedNow),
@@ -158,30 +176,66 @@ export default function MissingPurchaseCard({
       ];
       if (received.length === 0) return;
 
-      setTradeAcquiredIds(prev => {
-        let changed = false;
-        const next = { ...prev };
-        for (const item of items) {
-          if (next[item.itemId]) continue;
-          const itemEn = normalizeTradeItemName(item.nameEn);
-          const itemZh = normalizeTradeItemName(item.nameZh);
-          const matched = received.some(r => {
-            if (r.itemId && r.itemId === item.itemId) return true;
-            const rName = normalizeTradeItemName(r.name);
-            const rRaw = normalizeTradeItemName(r.rawName);
-            return (
-              (Boolean(itemEn) && (rName === itemEn || rRaw === itemEn)) ||
-              (Boolean(itemZh) && (rName === itemZh || rRaw === itemZh))
-            );
-          });
+      const confirmedIds: string[] = [];
+      const verifyRankItems: MissingPurchaseItemPlan[] = [];
 
-          if (matched) {
-            next[item.itemId] = true;
-            changed = true;
-          }
+      for (const item of items) {
+        const outcome = matchTradeReceivedForPurchaseItem(item, received);
+        if (outcome === 'confirmed') {
+          confirmedIds.push(item.itemId);
+        } else if (outcome === 'needs_rank_verify') {
+          verifyRankItems.push(item);
         }
-        return changed ? next : prev;
-      });
+      }
+
+      if (confirmedIds.length > 0) {
+        setTradeAcquiredIds(prev => {
+          let changed = false;
+          const next = { ...prev };
+          for (const id of confirmedIds) {
+            if (!next[id]) {
+              next[id] = true;
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+        setTradeVerifyRankIds(prev => {
+          let changed = false;
+          const next = { ...prev };
+          for (const id of confirmedIds) {
+            if (next[id]) {
+              delete next[id];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      }
+
+      if (verifyRankItems.length > 0) {
+        setTradeVerifyRankIds(prev => {
+          let changed = false;
+          const next = { ...prev };
+          for (const item of verifyRankItems) {
+            if (!next[item.itemId]) {
+              next[item.itemId] = true;
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+        const first = verifyRankItems[0];
+        const label = en ? first.nameEn : first.nameZh;
+        const reqRank = getRequiredPurchaseRank(first);
+        showToast(
+          L(
+            `收到「${label}」交易，但未确认其等级 >= R${reqRank}；请核对等级并同步库存`,
+            `Trade received "${label}", but rank >= R${reqRank} is unconfirmed. Verify rank or sync inventory.`,
+          ),
+          'warn',
+        );
+      }
     })
       .then(fn => {
         if (!active) {
@@ -196,7 +250,7 @@ export default function MissingPurchaseCard({
       active = false;
       unlisten?.();
     };
-  }, [items]);
+  }, [items, en, showToast]);
 
   // Automatic queue advancement + newly-owned visual highlight
   useEffect(() => {
@@ -573,6 +627,18 @@ export default function MissingPurchaseCard({
                           {L('满级', 'Max')}
                         </button>
                       </div>
+                    )}
+                    {item.needsRankVerify && (
+                      <span
+                        className="cmdPillMicro is-warn"
+                        title={L(
+                          `交易事件未确认等级 >= R${item.requiredRank}，请核对等级或同步库存`,
+                          `Trade event did not confirm rank >= R${item.requiredRank}; verify rank or sync inventory`,
+                        )}
+                      >
+                        <AlertTriangle size={10} />
+                        {L(`需核对 R${item.requiredRank}`, `Verify R${item.requiredRank}`)}
+                      </span>
                     )}
                   </div>
 

@@ -81,6 +81,7 @@ struct Runtime {
     binding: Option<(String, u64)>,
     unlinked_scope: Option<String>,
     unlinked_login: Option<LoginIdentity>,
+    last_login_scan_stamp: Option<(u64, Option<SystemTime>)>,
     observed_epoch: u64,
     error: Option<String>,
     code: String,
@@ -347,6 +348,7 @@ impl Capture {
             binding: None,
             unlinked_scope: None,
             unlinked_login: None,
+            last_login_scan_stamp: None,
             observed_epoch: 0,
             error: None,
             code: "waiting-account".into(),
@@ -438,6 +440,7 @@ impl Capture {
                         rt.binding = binding.clone();
                         rt.unlinked_scope = None;
                         rt.unlinked_login = None;
+                        rt.last_login_scan_stamp = None;
                         rt.observed_epoch = arb_state.scope_epoch;
                         changed = true;
                         dirty = true;
@@ -448,6 +451,7 @@ impl Capture {
                         rt.binding = binding.clone();
                         rt.unlinked_scope = None;
                         rt.unlinked_login = None;
+                        rt.last_login_scan_stamp = None;
                         rt.observed_epoch = arb_state.scope_epoch;
                         stream.reset();
                         dirty = false;
@@ -465,6 +469,7 @@ impl Capture {
                     rt.binding = binding.clone();
                     rt.unlinked_scope = None;
                     rt.unlinked_login = None;
+                    rt.last_login_scan_stamp = None;
                     rt.observed_epoch = arb_state.scope_epoch;
                     stream.reset();
                     dirty = false;
@@ -492,6 +497,7 @@ impl Capture {
                         if reset {
                             rt.parser.reset("日志被截断或轮换");
                             rt.unlinked_login = None;
+                            rt.last_login_scan_stamp = None;
                             dirty = true;
                             last_auto_opened_id = None;
                             changed = true;
@@ -555,6 +561,7 @@ impl Capture {
                                 rt.binding = None;
                                 rt.unlinked_scope = None;
                                 rt.unlinked_login = None;
+                                rt.last_login_scan_stamp = None;
                                 rt.code = "waiting-account".into();
                                 rt.error = None;
                                 stream.reset();
@@ -588,6 +595,7 @@ impl Capture {
                                     rt.binding = None;
                                     rt.unlinked_scope = None;
                                     rt.unlinked_login = None;
+                                    rt.last_login_scan_stamp = None;
                                     rt.code = "waiting-account".into();
                                     rt.error = None;
                                     stream.reset();
@@ -684,6 +692,7 @@ impl Capture {
                                             rt.binding = None;
                                             rt.unlinked_scope = None;
                                             rt.unlinked_login = None;
+                                            rt.last_login_scan_stamp = None;
                                             rt.code = "waiting-account".into();
                                             rt.error = None;
                                             stream.reset();
@@ -722,13 +731,20 @@ impl Capture {
                                     rt.unlinked_scope = db.active_scope().ok();
                                 };
                             }
-                            if rt.unlinked_login.is_none() {
-                                rt.unlinked_login = crate::player_identity::read(&path);
+                            if rt.unlinked_login.is_none() && do_disk_poll {
+                                if let Ok(meta) = std::fs::metadata(&path) {
+                                    let stamp = (meta.len(), meta.modified().ok());
+                                    if rt.last_login_scan_stamp != Some(stamp) {
+                                        rt.last_login_scan_stamp = Some(stamp);
+                                        rt.unlinked_login = crate::player_identity::read(&path);
+                                    }
+                                }
                             }
                             if rt.parser.account_boundary {
                                 rt.parser = Parser::new("live-ee-log", &UtcNow::key());
                                 rt.latest = None;
                                 rt.unlinked_login = None;
+                                rt.last_login_scan_stamp = None;
                                 stream.reset();
                                 dirty = false;
                                 last_auto_opened_id = None;
@@ -790,6 +806,7 @@ impl Capture {
                         }
                     }
                     Err(PollError::NotFound) => {
+                        rt.last_login_scan_stamp = None;
                         rt.error = None;
                         rt.code = "log-unavailable".into();
                     }
@@ -928,64 +945,79 @@ pub async fn arbitration_open_report(
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-pub fn arbitration_capture_status(
+pub async fn arbitration_capture_status(
     expected_scope: String,
     app: tauri::AppHandle,
-    state: tauri::State<AppState>,
-    capture: tauri::State<Arc<Capture>>,
-    collector: tauri::State<crate::collector::Collector>,
 ) -> Result<Status, String> {
-    let live_window_visible = is_live_window_visible(&app);
-    let rt = capture.0.lock().map_err(|_| "采集锁错误")?;
-    let arb_state = collector.arbitration_state();
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
-    db.require_expected_scope(Some(&expected_scope))?;
-    let current = if visible_for_scope(
-        rt.binding.as_ref(),
-        rt.unlinked_scope.as_deref(),
-        rt.parser.account_boundary,
-        rt.observed_epoch,
-        arb_state.scope_epoch,
-        &expected_scope,
-    ) {
-        rt.parser.active.clone().or_else(|| rt.latest.clone())
-    } else {
-        None
-    };
-    Ok(Status {
-        code: rt.code.clone(),
-        error: rt.error.clone(),
-        current: current.map(|mut r| {
-            r.retained_log.clear();
-            r.positions.clear();
-            r
-        }),
-        auto_open: auto_open(&db)?,
-        live_window_visible,
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("arbitration_capture_status");
+        let live_window_visible = is_live_window_visible(&app);
+        let capture = app.state::<Arc<Capture>>();
+        let collector = app.state::<crate::collector::Collector>();
+        let state = app.state::<AppState>();
+        let rt = capture.0.lock().map_err(|_| "采集锁错误")?;
+        let arb_state = collector.arbitration_state();
+        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        let current = if visible_for_scope(
+            rt.binding.as_ref(),
+            rt.unlinked_scope.as_deref(),
+            rt.parser.account_boundary,
+            rt.observed_epoch,
+            arb_state.scope_epoch,
+            &expected_scope,
+        ) {
+            rt.parser.active.clone().or_else(|| rt.latest.clone())
+        } else {
+            None
+        };
+        Ok(Status {
+            code: rt.code.clone(),
+            error: rt.error.clone(),
+            current: current.map(|mut r| {
+                r.retained_log.clear();
+                r.positions.clear();
+                r
+            }),
+            auto_open: auto_open(&db)?,
+            live_window_visible,
+        })
     })
+    .await
+    .map_err(|_| "仲裁采集状态读取任务失败".to_string())?
 }
 #[tauri::command]
-pub fn arbitration_set_auto_live(
+pub async fn arbitration_set_auto_live(
     enabled: bool,
-    state: tauri::State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    {
-        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
-        db.db.execute("INSERT INTO settings(key,value) VALUES('arbitration_auto_live',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[if enabled{"true"}else{"false"}]).map_err(|e|e.to_string())?;
-    }
-    let _ = app.emit("arbitration-updated", ());
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        {
+            let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+            db.db.execute("INSERT INTO settings(key,value) VALUES('arbitration_auto_live',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[if enabled{"true"}else{"false"}]).map_err(|e|e.to_string())?;
+        }
+        let _ = app.emit("arbitration-updated", ());
+        Ok(())
+    })
+    .await
+    .map_err(|_| "仲裁小窗设置任务失败".to_string())?
 }
 #[tauri::command]
-pub fn arbitration_history(
+pub async fn arbitration_history(
     expected_scope: String,
     filter: history::Filter,
-    state: tauri::State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<history::Page, String> {
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
-    db.require_expected_scope(Some(&expected_scope))?;
-    history::list(&db, &expected_scope, &filter)
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("arbitration_history");
+        let state = app.state::<AppState>();
+        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        history::list(&db, &expected_scope, &filter)
+    })
+    .await
+    .map_err(|_| "仲裁历史读取任务失败".to_string())?
 }
 #[tauri::command]
 pub async fn arbitration_export_run(expected_scope:String,id:String,format:String,png:Option<Vec<u8>>,window:tauri::WebviewWindow,state:tauri::State<'_,AppState>)->Result<Option<String>,String>{
@@ -1006,118 +1038,141 @@ pub async fn arbitration_export_run(expected_scope:String,id:String,format:Strin
     tauri::async_runtime::spawn_blocking(move||{let name=format!("TennoLedger-{id}.{extension}");let Some(path)=crate::save_dialog::choose(owner,&name)?else{return Ok(None)};if let Some(bytes)=image{crate::backup::write_bytes(&path,&bytes)?;}else{crate::backup::write(&path,&content)?;}Ok(Some(path.to_string_lossy().into_owned()))}).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-pub fn arbitration_run(
+pub async fn arbitration_run(
     expected_scope: String,
     id: String,
-    state: tauri::State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<Run, String> {
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
-    db.require_expected_scope(Some(&expected_scope))?;
-    history::get(&db, &expected_scope, &id)?.ok_or("仲裁记录不存在".into())
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("arbitration_run");
+        let state = app.state::<AppState>();
+        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        history::get(&db, &expected_scope, &id)?.ok_or("仲裁记录不存在".into())
+    })
+    .await
+    .map_err(|_| "仲裁详情读取任务失败".to_string())?
 }
 #[tauri::command]
-pub fn arbitration_metadata(
+pub async fn arbitration_metadata(
     expected_scope: String,
     id: String,
     metadata: Metadata,
-    state: tauri::State<AppState>,
-    capture: tauri::State<Arc<Capture>>,
     app: tauri::AppHandle,
 ) -> Result<Run, String> {
-    history::validate_metadata(&metadata)?;
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
-    db.require_expected_scope(Some(&expected_scope))?;
-    let mut r = history::get(&db, &expected_scope, &id)?.ok_or("仲裁记录不存在")?;
-    r.metadata = metadata;
-    db.db
-        .execute(
-            "UPDATE arbitration_runs SET payload=?1 WHERE scope=?2 AND id=?3",
-            rusqlite::params![
-                serde_json::to_string(&r).map_err(|e| e.to_string())?,
-                expected_scope,
-                id
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-    drop(db);
-    if let Ok(mut rt) = capture.0.lock() {
-        if rt.latest.as_ref().is_some_and(|latest| latest.id == r.id) {
-            rt.latest = Some(r.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        history::validate_metadata(&metadata)?;
+        let state = app.state::<AppState>();
+        let capture = app.state::<Arc<Capture>>();
+        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        let mut r = history::get(&db, &expected_scope, &id)?.ok_or("仲裁记录不存在")?;
+        r.metadata = metadata;
+        db.db
+            .execute(
+                "UPDATE arbitration_runs SET payload=?1 WHERE scope=?2 AND id=?3",
+                rusqlite::params![
+                    serde_json::to_string(&r).map_err(|e| e.to_string())?,
+                    expected_scope,
+                    id
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        drop(db);
+        if let Ok(mut rt) = capture.0.lock() {
+            if rt.latest.as_ref().is_some_and(|latest| latest.id == r.id) {
+                rt.latest = Some(r.clone());
+            }
         }
-    }
-    let _ = app.emit("arbitration-updated", ());
-    Ok(r)
+        let _ = app.emit("arbitration-updated", ());
+        Ok(r)
+    })
+    .await
+    .map_err(|_| "仲裁元数据更新任务失败".to_string())?
 }
 #[tauri::command]
-pub fn arbitration_delete(
+pub async fn arbitration_delete(
     expected_scope: String,
     id: String,
-    state: tauri::State<AppState>,
-    capture: tauri::State<Arc<Capture>>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let mut rt = capture.0.lock().map_err(|_| "采集锁错误")?;
-    if rt
-        .parser
-        .active
-        .as_ref()
-        .is_some_and(|r| r.id == id && r.status == "recording")
-        && rt
-            .binding
+    tauri::async_runtime::spawn_blocking(move || {
+        let capture = app.state::<Arc<Capture>>();
+        let state = app.state::<AppState>();
+        let mut rt = capture.0.lock().map_err(|_| "采集锁错误")?;
+        if rt
+            .parser
+            .active
             .as_ref()
-            .is_some_and(|(s, _)| s == &expected_scope)
-    {
-        return Err("当前局结束并离开任务后可删除".into());
-    }
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
-    db.require_expected_scope(Some(&expected_scope))?;
-    db.db
-        .execute(
-            "DELETE FROM arbitration_runs WHERE scope=?1 AND id=?2",
-            rusqlite::params![expected_scope, id],
-        )
-        .map_err(|e| e.to_string())?;
-    if rt.latest.as_ref().is_some_and(|r| r.id == id) {
-        rt.latest = None;
-    }
-    let _ = app.emit("arbitration-updated", ());
-    Ok(())
+            .is_some_and(|r| r.id == id && r.status == "recording")
+            && rt
+                .binding
+                .as_ref()
+                .is_some_and(|(s, _)| s == &expected_scope)
+        {
+            return Err("当前局结束并离开任务后可删除".into());
+        }
+        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        db.db
+            .execute(
+                "DELETE FROM arbitration_runs WHERE scope=?1 AND id=?2",
+                rusqlite::params![expected_scope, id],
+            )
+            .map_err(|e| e.to_string())?;
+        if rt.latest.as_ref().is_some_and(|r| r.id == id) {
+            rt.latest = None;
+        }
+        let _ = app.emit("arbitration-updated", ());
+        Ok(())
+    })
+    .await
+    .map_err(|_| "仲裁删除任务失败".to_string())?
 }
 #[tauri::command]
-pub fn arbitration_node_notes(
+pub async fn arbitration_node_notes(
     expected_scope: String,
-    state: tauri::State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
-    db.require_expected_scope(Some(&expected_scope))?;
-    history::node_notes(&db, &expected_scope)
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        history::node_notes(&db, &expected_scope)
+    })
+    .await
+    .map_err(|_| "节点备注读取任务失败".to_string())?
 }
 #[tauri::command]
-pub fn arbitration_save_node_note(
+pub async fn arbitration_save_node_note(
     expected_scope: String,
     node: String,
     note: String,
-    state: tauri::State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    if node.len() > 128 || note.chars().count() > 4000 {
-        return Err("节点备注超限".into());
-    }
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
-    db.require_expected_scope(Some(&expected_scope))?;
-    if note.trim().is_empty() {
-        db.db
-            .execute(
-                "DELETE FROM arbitration_node_notes WHERE scope=?1 AND node=?2",
-                rusqlite::params![expected_scope, node],
-            )
-            .map_err(|e| e.to_string())?;
-    } else {
-        db.db.execute("INSERT INTO arbitration_node_notes(scope,node,note) VALUES(?1,?2,?3) ON CONFLICT(scope,node) DO UPDATE SET note=excluded.note",rusqlite::params![expected_scope,node,note]).map_err(|e|e.to_string())?;
-    }
-    drop(db);
-    let _ = app.emit("arbitration-updated", ());
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        if node.len() > 128 || note.chars().count() > 4000 {
+            return Err("节点备注超限".into());
+        }
+        let state = app.state::<AppState>();
+        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        if note.trim().is_empty() {
+            db.db
+                .execute(
+                    "DELETE FROM arbitration_node_notes WHERE scope=?1 AND node=?2",
+                    rusqlite::params![expected_scope, node],
+                )
+                .map_err(|e| e.to_string())?;
+        } else {
+            db.db.execute("INSERT INTO arbitration_node_notes(scope,node,note) VALUES(?1,?2,?3) ON CONFLICT(scope,node) DO UPDATE SET note=excluded.note",rusqlite::params![expected_scope,node,note]).map_err(|e|e.to_string())?;
+        }
+        drop(db);
+        let _ = app.emit("arbitration-updated", ());
+        Ok(())
+    })
+    .await
+    .map_err(|_| "节点备注保存任务失败".to_string())?
 }
 #[tauri::command]
 pub fn arbitration_import_begin(

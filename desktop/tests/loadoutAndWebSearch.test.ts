@@ -372,19 +372,19 @@ test('webSearchModel builds layered requests, parses payloads, and classifies pr
   });
   assert.equal(wikiOnly.some(r => r.id === 'bilibili_public'), false);
 
-  const overframeOnly = buildBuiltinPublicSearchRequests({
+  const overframeFallback = buildBuiltinPublicSearchRequests({
     query: 'Torid',
     siteFocus: 'overframe',
     maxResults: 4,
   });
-  assert.equal(overframeOnly.some(r => r.id === 'bilibili_public'), false);
+  assert.equal(overframeFallback.some(r => r.id === 'bilibili_public'), true);
 
-  const youtubeOnly = buildBuiltinPublicSearchRequests({
+  const youtubeFallback = buildBuiltinPublicSearchRequests({
     query: 'Torid',
     siteFocus: 'youtube',
     maxResults: 4,
   });
-  assert.equal(youtubeOnly.some(r => r.id === 'bilibili_public'), false);
+  assert.equal(youtubeFallback.some(r => r.id === 'bilibili_public'), true);
 
   const advReq = buildAdvancedProviderRequest({
     config: cfg,

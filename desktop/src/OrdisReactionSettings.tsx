@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
-import { LocateFixed, Loader2, RotateCcw, Sparkles, Trash2 } from 'lucide-react';
+import { Hammer, LocateFixed, Loader2, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
 import { native } from './api';
+import { fetchJsonCached } from './staticDataCache';
+import { searchText } from './searchText';
 import { generateOrdisQuipPack } from './assistantClient';
 import {
   ASSISTANT_CONFIG_STORAGE_KEY,
@@ -19,6 +21,8 @@ import {
 } from './assistantRuntime';
 import { showErrorToast, showSuccessToast } from './appToast';
 import OrdisAiSettings from './OrdisAiSettings';
+import OrdisChoreographySettings from './OrdisChoreographySettings';
+import OrdisVoiceSettings from './OrdisVoiceSettings';
 import OrdisAvatar from './OrdisAvatar';
 import {
   ORDIS_STATE_SYNC_EVENT,
@@ -48,6 +52,15 @@ import {
   type OrdisIdleFrequency,
 } from './ordisIdleChatterModel';
 import { useOrdisIdlePrefs } from './useOrdisIdlePrefs';
+import {
+  ORDIS_FOUNDRY_CATEGORIES,
+  ORDIS_FOUNDRY_PREVIEW_EVENT,
+  type FoundryCatalogItemLike,
+  type OrdisFoundryCategory,
+  type OrdisFoundryFilterMode,
+  type OrdisFoundryReadyNotice,
+} from './ordisFoundryModel';
+import { useOrdisFoundryPrefs } from './useOrdisFoundryPrefs';
 import { useOrdisAppearance } from './useOrdisAppearance';
 import { useOrdisSoundEnabled } from './ordisAudio';
 import { useOrdisQuipPack, useOrdisReactionPrefs } from './useOrdisReactionPrefs';
@@ -169,6 +182,17 @@ const THRESHOLD_ITEMS: readonly ThresholdItem[] = [
   },
 ];
 
+const FOUNDRY_CATEGORY_LABELS: Readonly<
+  Record<OrdisFoundryCategory, { zh: string; en: string }>
+> = {
+  warframe: { zh: '战甲 / 曲翼', en: 'Warframes & Archwings' },
+  weapon: { zh: '主副近武器', en: 'Weapons' },
+  companion: { zh: '同伴与守护', en: 'Companions & Sentinels' },
+  upgrade: { zh: '福马 / 土豆 / 适配器', en: 'Forma, Potatoes & Adapters' },
+  component: { zh: '战甲与武器部件', en: 'Crafted Components' },
+  misc: { zh: '消耗品 / 材料 / 其他', en: 'Consumables & Misc' },
+};
+
 function readAssistantProfile() {
   try {
     const store = parseStoredAssistantConfigStore(
@@ -216,6 +240,16 @@ export default function OrdisReactionSettings() {
     update: updateIdlePrefs,
     reset: resetIdlePrefs,
   } = useOrdisIdlePrefs();
+  const {
+    prefs: foundryPrefs,
+    update: updateFoundryPrefs,
+    toggleCategory: toggleFoundryCategory,
+    addWhitelistId: addFoundryWhitelistId,
+    removeWhitelistId: removeFoundryWhitelistId,
+    reset: resetFoundryPrefs,
+  } = useOrdisFoundryPrefs();
+  const [foundryCatalog, setFoundryCatalog] = useState<FoundryCatalogItemLike[]>([]);
+  const [foundryQuery, setFoundryQuery] = useState('');
   const { pack, savePack, clearPack } = useOrdisQuipPack();
   const [ordisAppearance, setOrdisAppearance] = useOrdisAppearance();
   const [ordisSoundEnabled, setOrdisSoundEnabled] = useOrdisSoundEnabled();
@@ -441,9 +475,81 @@ export default function OrdisReactionSettings() {
     showSuccessToast(msg);
   };
 
+  const foundryCatalogById = useMemo(
+    () => new Map(foundryCatalog.map(item => [item.id, item])),
+    [foundryCatalog],
+  );
+
+  const foundrySearchMatches = useMemo(() => {
+    const q = foundryQuery.trim();
+    if (!q || foundryCatalog.length === 0) return [];
+    const out: FoundryCatalogItemLike[] = [];
+    for (const item of foundryCatalog) {
+      if (foundryPrefs.whitelistIds.includes(item.id)) continue;
+      if (searchText(q, item.name, item.zh ?? '', item.id)) {
+        out.push(item);
+        if (out.length >= 8) break;
+      }
+    }
+    return out;
+  }, [foundryCatalog, foundryQuery, foundryPrefs.whitelistIds]);
+
+  useEffect(() => {
+    if (foundryCatalog.length > 0) return;
+    if (!foundryQuery.trim() && foundryPrefs.whitelistIds.length === 0) return;
+    let alive = true;
+    void fetchJsonCached<{ items?: FoundryCatalogItemLike[] }>(
+      '/catalog.json',
+      'Catalog unavailable',
+    )
+      .then(data => {
+        if (alive && Array.isArray(data?.items)) {
+          setFoundryCatalog(data.items);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [foundryCatalog.length, foundryQuery, foundryPrefs.whitelistIds.length]);
+
+  const handlePreviewFoundryReminder = () => {
+    const firstId = foundryPrefs.whitelistIds[0];
+    const matched = firstId ? foundryCatalogById.get(firstId) : undefined;
+    const sample: OrdisFoundryReadyNotice = matched
+      ? {
+          id: `preview-${Date.now()}`,
+          itemId: matched.id,
+          itemType: matched.id,
+          nameEn: matched.name,
+          nameZh: matched.zh?.trim() || matched.name,
+          foundryCategory: 'warframe',
+          ...(matched.category ? { catalogCategory: matched.category } : {}),
+          ...(matched.image ? { image: matched.image } : {}),
+          ...(matched.imageUrl ? { imageUrl: matched.imageUrl } : {}),
+          completedAtMs: Date.now(),
+        }
+      : {
+          id: `preview-${Date.now()}`,
+          itemId: '/Lotus/Types/Items/MiscItems/Forma',
+          itemType: '/Lotus/Types/Recipes/Components/FormaBlueprint',
+          nameEn: 'Forma',
+          nameZh: 'Forma（福马）',
+          foundryCategory: 'upgrade',
+          catalogCategory: 'misc',
+          image: '/reference/artwork/2670d88b3149697b55f67891.png',
+          completedAtMs: Date.now(),
+        };
+    window.dispatchEvent(
+      new CustomEvent<OrdisFoundryReadyNotice>(ORDIS_FOUNDRY_PREVIEW_EVENT, { detail: sample }),
+    );
+  };
+
   return (
     <>
       <OrdisAiSettings />
+      <OrdisVoiceSettings />
+      <OrdisChoreographySettings />
 
       <section className="settingGroup ordisReactionSettings ordisCompanionGroup">
         <h2>{L('外观与悬浮显示', 'Appearance & Companion')}</h2>
@@ -663,6 +769,158 @@ export default function OrdisReactionSettings() {
             onChange={e => setOrdisSoundEnabled(e.target.checked)}
           />
         </label>
+      </section>
+
+      <section className="settingGroup ordisReactionSettings ordisFoundryReminderGroup">
+        <div className="settingsSectionHeader">
+          <h2>{L('铸造厂完工提醒', 'Foundry Completion Reminders')}</h2>
+          <div className="ordisFoundryHeaderActions">
+            <button
+              type="button"
+              className="ordisSettingsResetBtn"
+              disabled={!foundryPrefs.enabled}
+              onClick={handlePreviewFoundryReminder}
+            >
+              <Hammer size={13} aria-hidden="true" />
+              <span>{L('预览展示', 'Preview')}</span>
+            </button>
+            <button
+              type="button"
+              className="ordisSettingsResetBtn"
+              onClick={resetFoundryPrefs}
+            >
+              <RotateCcw size={13} aria-hidden="true" />
+              <span>{L('恢复默认', 'Reset defaults')}</span>
+            </button>
+          </div>
+        </div>
+
+        <label className="settingRow">
+          <div>
+            <span>{L('启用铸造厂完工提醒', 'Enable Foundry completion alerts')}</span>
+            <small>
+              {L(
+                '仅提醒打开软件后新锻造完成的道具（启动前已完工的不提醒），展示道具图标并提示领取',
+                'Only alerts for crafts that finish while TennoLedger is open (pre-finished items never spam)',
+              )}
+            </small>
+          </div>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={foundryPrefs.enabled}
+            onChange={e => updateFoundryPrefs({ enabled: e.target.checked })}
+          />
+        </label>
+
+        <div className={'settingRow' + (!foundryPrefs.enabled ? ' is-muted-row' : '')}>
+          <div>
+            <span>{L('过滤方式', 'Filter mode')}</span>
+            <small>
+              {L(
+                '按种类过滤（白名单道具始终放行），或仅提醒白名单内关注的道具',
+                'Filter by item category (whitelisted items always notify) or notify whitelist only',
+              )}
+            </small>
+          </div>
+          <ThemeSelect
+            label={L('过滤方式', 'Filter mode')}
+            disabled={!foundryPrefs.enabled}
+            value={foundryPrefs.mode}
+            options={[
+              ['categories', L('按道具种类过滤', 'Filter by category')],
+              ['whitelist', L('仅白名单道具', 'Whitelist only')],
+            ]}
+            onChange={v => updateFoundryPrefs({ mode: v as OrdisFoundryFilterMode })}
+          />
+        </div>
+
+        {foundryPrefs.mode === 'categories' && (
+          <div className={'ordisFoundryCategoryGrid' + (!foundryPrefs.enabled ? ' is-disabled' : '')}>
+            {ORDIS_FOUNDRY_CATEGORIES.map(cat => {
+              const checked = foundryPrefs.categories[cat];
+              return (
+                <label key={cat} className={'ordisFoundryCatChip' + (checked ? ' is-checked' : '')}>
+                  <input
+                    type="checkbox"
+                    disabled={!foundryPrefs.enabled}
+                    checked={checked}
+                    onChange={e => toggleFoundryCategory(cat, e.target.checked)}
+                  />
+                  <span>{en ? FOUNDRY_CATEGORY_LABELS[cat].en : FOUNDRY_CATEGORY_LABELS[cat].zh}</span>
+                </label>
+              );
+            })}
+          </div>
+        )}
+
+        <div className={'ordisFoundryWhitelistBox' + (!foundryPrefs.enabled ? ' is-disabled' : '')}>
+          <div className="ordisFoundryWhitelistHead">
+            <span>
+              {L('道具白名单', 'Item whitelist')} ({foundryPrefs.whitelistIds.length})
+            </span>
+            <small>
+              {foundryPrefs.mode === 'whitelist'
+                ? L('当前仅提醒以下白名单道具', 'Only items below will trigger reminders')
+                : L('即使对应种类被屏蔽，白名单道具仍会提醒', 'Always notify these items even if their category is muted')}
+            </small>
+          </div>
+
+          <div className="ordisFoundrySearchWrap">
+            <input
+              type="text"
+              className="ordisFoundrySearchInput"
+              disabled={!foundryPrefs.enabled}
+              value={foundryQuery}
+              onChange={e => setFoundryQuery(e.target.value)}
+              placeholder={L('搜索道具加入白名单（如 Forma、Wisp Prime、绝路）…', 'Search catalog item to whitelist (e.g. Forma, Wisp Prime)…')}
+            />
+            {foundrySearchMatches.length > 0 && (
+              <div className="ordisFoundrySearchList" role="listbox">
+                {foundrySearchMatches.map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="ordisFoundrySearchOption"
+                    onClick={() => {
+                      addFoundryWhitelistId(item.id);
+                      setFoundryQuery('');
+                    }}
+                  >
+                    <span>{en ? item.name : item.zh || item.name}</span>
+                    <Plus size={12} aria-hidden="true" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {foundryPrefs.whitelistIds.length > 0 && (
+            <div className="ordisFoundryWhitelistChips">
+              {foundryPrefs.whitelistIds.map(id => {
+                const item = foundryCatalogById.get(id);
+                const label = item
+                  ? en
+                    ? item.name
+                    : item.zh || item.name
+                  : id.split('/').pop() || id;
+                return (
+                  <span key={id} className="ordisFoundryWhitelistTag">
+                    <span>{label}</span>
+                    <button
+                      type="button"
+                      disabled={!foundryPrefs.enabled}
+                      aria-label={L(`移除 ${label}`, `Remove ${label}`)}
+                      onClick={() => removeFoundryWhitelistId(id)}
+                    >
+                      <X size={11} aria-hidden="true" />
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          )}
+        </div>
       </section>
 
       <section className="settingGroup ordisReactionSettings">

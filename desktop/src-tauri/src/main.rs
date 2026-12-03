@@ -64,6 +64,7 @@ struct AppState(Mutex<store::Store>);
 #[tauri::command]
 async fn world_status(app: tauri::AppHandle) -> Result<world::Status, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _perf = diagnostics::perf_scope("world_status");
         let scope = app
             .state::<AppState>()
             .0
@@ -77,7 +78,15 @@ async fn world_status(app: tauri::AppHandle) -> Result<world::Status, String> {
     .map_err(|_| "世界状态读取任务失败".to_string())?
 }
 #[tauri::command]
-fn world_set_subscriptions(settings:world::Settings,state:tauri::State<Arc<world::WorldService>>,store:tauri::State<AppState>)->Result<world::Status,String>{let scope=store.0.lock().map_err(|_|"数据库锁错误")?.active_scope()?;state.set_subscriptions(settings)?;Ok(state.status_for_scope(&scope))}
+async fn world_set_subscriptions(settings:world::Settings,app:tauri::AppHandle)->Result<world::Status,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _perf=diagnostics::perf_scope("world_set_subscriptions");
+        let scope=app.state::<AppState>().0.lock().map_err(|_|"数据库锁错误")?.active_scope()?;
+        let service=app.state::<Arc<world::WorldService>>();
+        service.set_subscriptions(settings)?;
+        Ok(service.status_for_scope(&scope))
+    }).await.map_err(|_|"世界订阅设置任务失败".to_string())?
+}
 #[tauri::command]
 async fn world_notify_riven(id:String,title:String,body:String,expected_scope:String,enabled:bool,app:tauri::AppHandle,state:tauri::State<'_,AppState>,world:tauri::State<'_,Arc<world::WorldService>>)->Result<world::Notice,String>{
  if !enabled||id.is_empty()||id.len()>100||id.chars().any(|c|c.is_control()){return Err("监控提醒未启用或标识无效".into());}
@@ -104,6 +113,7 @@ async fn crafting_readiness(
     app: tauri::AppHandle,
 ) -> Result<std::collections::BTreeMap<String, Option<bool>>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _perf = diagnostics::perf_scope("crafting_readiness");
         let state = app.state::<AppState>();
         let s = state
             .0
@@ -120,6 +130,7 @@ async fn crafting_readiness(
 #[tauri::command]
 async fn load_collection(app: tauri::AppHandle) -> Result<Option<collection::Snapshot>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _perf = diagnostics::perf_scope("load_collection");
         let state = app.state::<AppState>();
         let result = state.0.lock().map_err(|_| "数据库锁错误")?.load_collection();
         result
@@ -143,12 +154,20 @@ async fn inventory_changes(
     .map_err(|_| "库存变动读取任务失败".to_string())?
 }
 #[tauri::command]
-fn acknowledge_inventory_changes(revision:u64,expected_scope:String,state:tauri::State<AppState>,app:tauri::AppHandle)->Result<(),String>{use tauri::Emitter;state.0.lock().map_err(|_|"数据库锁错误")?.acknowledge_inventory_changes(revision,&expected_scope)?;let _=app.emit("collection-updated",());Ok(())}
+async fn acknowledge_inventory_changes(revision:u64,expected_scope:String,app:tauri::AppHandle)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _perf=diagnostics::perf_scope("acknowledge_inventory_changes");
+        app.state::<AppState>().0.lock().map_err(|_|"数据库锁错误")?.acknowledge_inventory_changes(revision,&expected_scope)?;
+        let _=app.emit("collection-updated",());
+        Ok(())
+    }).await.map_err(|_|"库存变动确认任务失败".to_string())?
+}
 #[tauri::command]
 async fn account_profiles(
     app: tauri::AppHandle,
 ) -> Result<Vec<account_scope::Profile>, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _perf = diagnostics::perf_scope("account_profiles");
         app.state::<AppState>()
             .0
             .lock()
@@ -159,19 +178,30 @@ async fn account_profiles(
     .map_err(|_| "账户档案读取任务失败".to_string())?
 }
 #[tauri::command]
-fn select_account(scope:String,expected_scope:Option<String>,collector:tauri::State<collector::Collector>,app:tauri::AppHandle)->Result<Option<collection::Snapshot>,String>{
- collector.select_account(&app,&scope,expected_scope.as_deref())
+async fn select_account(scope:String,expected_scope:Option<String>,app:tauri::AppHandle)->Result<Option<collection::Snapshot>,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _perf=diagnostics::perf_scope("select_account");
+        app.state::<collector::Collector>().select_account(&app,&scope,expected_scope.as_deref())
+    }).await.map_err(|_|"切换账户任务失败".to_string())?
 }
 #[tauri::command]
-fn set_collection_favorite(id:String,enabled:bool,expected_scope:Option<String>,state:tauri::State<AppState>)->Result<collection::Snapshot,String>{
-    if !collection::catalog_arc()?.items.iter().any(|item| item.id==id) {return Err("物品不在目录中".into());}
-    let db=state.0.lock().map_err(|_| "数据库锁错误")?;
-    db.with_expected_scope(expected_scope.as_deref(),|db|favorites::set(db,&id,enabled))
+async fn set_collection_favorite(id:String,enabled:bool,expected_scope:Option<String>,app:tauri::AppHandle)->Result<collection::Snapshot,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _perf=diagnostics::perf_scope("set_collection_favorite");
+        if !collection::catalog_arc()?.items.iter().any(|item| item.id==id) {return Err("物品不在目录中".into());}
+        let state=app.state::<AppState>();
+        let db=state.0.lock().map_err(|_| "数据库锁错误")?;
+        db.with_expected_scope(expected_scope.as_deref(),|db|favorites::set(db,&id,enabled))
+    }).await.map_err(|_|"收藏更新任务失败".to_string())?
 }
 #[tauri::command]
-fn import_collection(input:String,expected_scope:Option<String>,collector:tauri::State<collector::Collector>,app:tauri::AppHandle)->Result<collection::Snapshot,String>{
-    let s=collection::parse(&input)?;collector.mutate_account_storage(&app,expected_scope.as_deref(),|db|db.save_collection(&s))?;
-    use tauri::Emitter;let _=app.emit("collection-updated",());let _=app.emit("ledger-updated",());Ok(s)
+async fn import_collection(input:String,expected_scope:Option<String>,app:tauri::AppHandle)->Result<collection::Snapshot,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _perf=diagnostics::perf_scope("import_collection");
+        let s=collection::parse(&input)?;
+        app.state::<collector::Collector>().mutate_account_storage(&app,expected_scope.as_deref(),|db|db.save_collection(&s))?;
+        let _=app.emit("collection-updated",());let _=app.emit("ledger-updated",());Ok(s)
+    }).await.map_err(|_|"库存导入任务失败".to_string())?
 }
 #[tauri::command]
 async fn crafting_plan(
@@ -180,6 +210,7 @@ async fn crafting_plan(
     app: tauri::AppHandle,
 ) -> Result<collection::Plan, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _perf = diagnostics::perf_scope("crafting_plan");
         let state = app.state::<AppState>();
         let s = state
             .0
@@ -200,6 +231,7 @@ async fn crafting_tree(
     app: tauri::AppHandle,
 ) -> Result<workshop::TreePlan, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _perf = diagnostics::perf_scope("crafting_tree");
         let state = app.state::<AppState>();
         let s = state
             .0
@@ -216,6 +248,7 @@ async fn crafting_tree(
 #[tauri::command]
 async fn load_data(app: tauri::AppHandle) -> Result<domain::Dataset, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _perf = diagnostics::perf_scope("load_data");
         let state = app.state::<AppState>();
         let result = state.0.lock().map_err(|_| "数据库锁错误")?.load();
         result
@@ -224,30 +257,39 @@ async fn load_data(app: tauri::AppHandle) -> Result<domain::Dataset, String> {
     .map_err(|_| "账本读取任务失败".to_string())?
 }
 #[tauri::command]
-fn import_data(input: String, expected_scope:Option<String>,collector:tauri::State<collector::Collector>,app:tauri::AppHandle) -> Result<domain::Dataset, String> {
-    if serde_json::from_str::<serde_json::Value>(&input).ok().is_some_and(|v|v["kind"]=="myframe-backup") {
-        let b=backup::decode(&input)?;collector.mutate_account_storage(&app,expected_scope.as_deref(),|db|db.restore_backup(&b))?;
-        use tauri::Emitter;let _=app.emit("collection-updated",());let _=app.emit("ledger-updated",());return Ok(b.data);
-    }
-    let d = domain::parse(&input)?;
-    collector.mutate_account_storage(&app,expected_scope.as_deref(),|db|db.save(&d))?;
-    Ok(d)
+async fn import_data(input: String, expected_scope:Option<String>, app:tauri::AppHandle) -> Result<domain::Dataset, String> {
+    tauri::async_runtime::spawn_blocking(move||{
+        let _perf=diagnostics::perf_scope("import_data");
+        let collector=app.state::<collector::Collector>();
+        if serde_json::from_str::<serde_json::Value>(&input).ok().is_some_and(|v|v["kind"]=="myframe-backup") {
+            let b=backup::decode(&input)?;collector.mutate_account_storage(&app,expected_scope.as_deref(),|db|db.restore_backup(&b))?;
+            let _=app.emit("collection-updated",());let _=app.emit("ledger-updated",());return Ok(b.data);
+        }
+        let d = domain::parse(&input)?;
+        collector.mutate_account_storage(&app,expected_scope.as_deref(),|db|db.save(&d))?;
+        Ok(d)
+    }).await.map_err(|_|"账本导入任务失败".to_string())?
 }
 #[tauri::command]
-fn confirm_trade(input:String,expected_scope:Option<String>,state:tauri::State<AppState>)->Result<(),String>{
- let incoming=domain::parse(&input)?;
- if incoming.trades.len()!=1||!incoming.exchanges.is_empty()||!incoming.general_data_points.is_empty(){return Err("只允许确认一笔交易".into());}
- let db=state.0.lock().map_err(|_|"数据库锁错误")?;
- db.require_expected_scope(expected_scope.as_deref())?;
- let mut data=db.load()?;
- let trade=incoming.trades.into_iter().next().unwrap();
- if data.trades.iter().any(|t|t.id==trade.id){return Ok(());}
- if data.exchanges.iter().any(|e|game_events::matches_manual(e,&trade)){return Err("此笔交易已由游戏日志确认并记账，请刷新成交记录".into());}
- data.trades.push(trade);db.save(&data)
+async fn confirm_trade(input:String,expected_scope:Option<String>,app:tauri::AppHandle)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _perf=diagnostics::perf_scope("confirm_trade");
+        let incoming=domain::parse(&input)?;
+        if incoming.trades.len()!=1||!incoming.exchanges.is_empty()||!incoming.general_data_points.is_empty(){return Err("只允许确认一笔交易".into());}
+        let state=app.state::<AppState>();
+        let db=state.0.lock().map_err(|_|"数据库锁错误")?;
+        db.require_expected_scope(expected_scope.as_deref())?;
+        let mut data=db.load()?;
+        let trade=incoming.trades.into_iter().next().unwrap();
+        if data.trades.iter().any(|t|t.id==trade.id){return Ok(());}
+        if data.exchanges.iter().any(|e|game_events::matches_manual(e,&trade)){return Err("此笔交易已由游戏日志确认并记账，请刷新成交记录".into());}
+        data.trades.push(trade);db.save(&data)
+    }).await.map_err(|_|"确认交易任务失败".to_string())?
 }
 #[tauri::command]
 async fn load_ledger(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _perf = diagnostics::perf_scope("load_ledger");
         let state = app.state::<AppState>();
         let data = state.0.lock().map_err(|_| "数据库锁错误")?.load()?;
         let stats = domain::analyze(&data);
@@ -259,6 +301,7 @@ async fn load_ledger(app: tauri::AppHandle) -> Result<serde_json::Value, String>
 #[tauri::command]
 async fn analytics(app: tauri::AppHandle) -> Result<domain::Analytics, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let _perf = diagnostics::perf_scope("analytics");
         let state = app.state::<AppState>();
         let data = state.0.lock().map_err(|_| "数据库锁错误")?.load()?;
         Ok(domain::analyze(&data))
@@ -320,6 +363,11 @@ mod riven_export_url_tests {
 #[tauri::command]
 fn open_market_account_link(url:String)->Result<(),String>{
     if !["https://warframe.market/auth/signin","https://warframe.market/auth/registration","https://warframe.market/settings/account"].contains(&url.as_str()){return Err("Unsupported market account URL".into());}
+    open_browser_url(&reqwest::Url::parse(&url).map_err(|e|e.to_string())?)
+}
+#[tauri::command]
+fn open_voice_engine_link(url:String)->Result<(),String>{
+    if !["https://github.com/fishaudio/fish-speech/releases","https://github.com/ggml-org/whisper.cpp/releases","https://docs.siliconflow.cn/cn/api-reference/audio/create-speech"].contains(&url.as_str()){return Err("Unsupported voice engine URL".into());}
     open_browser_url(&reqwest::Url::parse(&url).map_err(|e|e.to_string())?)
 }
 
@@ -590,6 +638,7 @@ fn main() {
             world_notify::world_notification_trace,
             open_wiki,
             open_market_account_link,
+            open_voice_engine_link,
             open_riven_market,
             open_riven_source,
             load_data,
@@ -622,6 +671,7 @@ fn main() {
             app_preferences::app_focus_main_window,
             app_preferences::app_diagnostics,
             diagnostics::diagnostics_log_status,
+            diagnostics::diagnostics_perf_snapshot,
             diagnostics::diagnostics_client_event,
             diagnostics::diagnostics_export_report,
             diagnostics::diagnostics_open_logs,

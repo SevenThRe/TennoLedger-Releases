@@ -10,6 +10,8 @@ export const ORDIS_RIVE_ARTBOARD = 'OrdisSentinel';
 export const ORDIS_RIVE_STATE_MACHINE = 'OrdisStateMachine';
 export const ORDIS_RIVE_VIEW_MODEL = 'OrdisVM';
 
+export type OrdisPropKind = 0 | 1 | 2 | 3;
+
 export type OrdisRiveTargetParams = {
   mood: OrdisMood;
   facing: OrdisFacing;
@@ -20,6 +22,8 @@ export type OrdisRiveTargetParams = {
   flightVelocity?: { vx: number; vy: number } | null;
   diveTiltOverride?: number | null;
   turnXOverride?: number | null;
+  talking?: boolean;
+  propKind?: OrdisPropKind;
   reduced?: boolean;
 };
 
@@ -28,9 +32,11 @@ export type OrdisRiveTargets = {
   lookY: number;
   diveTilt: number;
   moodNum: number;
+  propKind: OrdisPropKind;
   alertActive: boolean;
   scanActive: boolean;
   voidOut: boolean;
+  talking: boolean;
   reducedMotion: boolean;
 };
 
@@ -57,6 +63,8 @@ const MOOD_TO_NUM: Readonly<Record<OrdisMood, number>> = {
   glitch: 4,
   happy: 5,
   docked: 6,
+  smug: 8,
+  comfort: 9,
 };
 
 const GAIN_REACTIONS: ReadonlySet<OrdisReactionKind> = new Set<OrdisReactionKind>([
@@ -152,14 +160,21 @@ export function resolveOrdisRiveTargets(params: OrdisRiveTargetParams): OrdisRiv
     params.diveTiltOverride,
   );
 
+  const moodNum = resolveMoodNum(params.mood, behavior, reactionKind);
+  const rawProp = params.propKind;
+  const propKind: OrdisPropKind =
+    rawProp === 1 || rawProp === 2 || rawProp === 3 ? rawProp : 0;
+
   return {
     turnX,
     lookY,
     diveTilt,
-    moodNum: resolveMoodNum(params.mood, behavior, reactionKind),
+    moodNum,
+    propKind,
     alertActive: behavior === 'alert_pulse',
     scanActive: behavior === 'scan_beam',
     voidOut: behavior === 'void_portal_out',
+    talking: Boolean(params.talking) && !reducedMotion && moodNum !== 7,
     reducedMotion,
   };
 }

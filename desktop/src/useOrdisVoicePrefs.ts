@@ -1,0 +1,133 @@
+import { useCallback, useEffect, useState } from 'react';
+import { emit, listen } from '@tauri-apps/api/event';
+import { native } from './api.ts';
+import {
+  NATIVE_ORDIS_VOICE_PREFS_EVENT,
+  NATIVE_ORDIS_VOICE_SPEAKING_EVENT,
+  ORDIS_VOICE_PREFS_EVENT,
+  ORDIS_VOICE_PREFS_KEY,
+  ORDIS_VOICE_SPEAKING_EVENT,
+  defaultOrdisVoicePrefs,
+  parseOrdisVoicePrefs,
+  serializeOrdisVoicePrefs,
+  type OrdisVoicePrefs,
+} from './ordisVoiceModel.ts';
+
+export function readOrdisVoicePrefs(): OrdisVoicePrefs {
+  if (typeof localStorage === 'undefined') return defaultOrdisVoicePrefs();
+  try {
+    return parseOrdisVoicePrefs(localStorage.getItem(ORDIS_VOICE_PREFS_KEY));
+  } catch {
+    return defaultOrdisVoicePrefs();
+  }
+}
+
+export function writeOrdisVoicePrefs(prefs: OrdisVoicePrefs): OrdisVoicePrefs {
+  const serialized = serializeOrdisVoicePrefs(prefs);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(ORDIS_VOICE_PREFS_KEY, serialized);
+    } catch {
+      // Ignore storage quota or private-mode errors.
+    }
+  }
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    try {
+      window.dispatchEvent(
+        new CustomEvent<OrdisVoicePrefs>(ORDIS_VOICE_PREFS_EVENT, { detail: prefs }),
+      );
+    } catch {
+      // Ignore non-browser test environments.
+    }
+  }
+  if (native) {
+    void emit(NATIVE_ORDIS_VOICE_PREFS_EVENT, prefs).catch(() => {});
+  }
+  return prefs;
+}
+
+export function useOrdisVoicePrefs() {
+  const [prefs, setPrefs] = useState<OrdisVoicePrefs>(readOrdisVoicePrefs);
+
+  useEffect(() => {
+    const reload = () => setPrefs(readOrdisVoicePrefs());
+    const onCustom = (e: Event) => {
+      const detail = (e as CustomEvent<OrdisVoicePrefs | undefined>).detail;
+      if (detail && typeof detail === 'object') {
+        setPrefs(detail);
+        return;
+      }
+      reload();
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === ORDIS_VOICE_PREFS_KEY || e.key === null) {
+        reload();
+      }
+    };
+    window.addEventListener(ORDIS_VOICE_PREFS_EVENT, onCustom);
+    window.addEventListener('storage', onStorage);
+    let disposed = false;
+    const offNative = native
+      ? listen<OrdisVoicePrefs>(NATIVE_ORDIS_VOICE_PREFS_EVENT, event => {
+          if (disposed) return;
+          if (event.payload && typeof event.payload === 'object') {
+            setPrefs(event.payload);
+          } else {
+            reload();
+          }
+        })
+      : null;
+    return () => {
+      disposed = true;
+      window.removeEventListener(ORDIS_VOICE_PREFS_EVENT, onCustom);
+      window.removeEventListener('storage', onStorage);
+      void offNative?.then(fn => fn()).catch(() => {});
+    };
+  }, []);
+
+  const update = useCallback((patch: Partial<OrdisVoicePrefs>) => {
+    setPrefs(prev => {
+      const next = { ...prev, ...patch };
+      writeOrdisVoicePrefs(next);
+      return next;
+    });
+  }, []);
+
+  const reset = useCallback(() => {
+    const next = defaultOrdisVoicePrefs();
+    writeOrdisVoicePrefs(next);
+    setPrefs(next);
+  }, []);
+
+  return { prefs, update, reset };
+}
+
+export function useOrdisVoiceSpeaking(): boolean {
+  const [speaking, setSpeaking] = useState(false);
+
+  useEffect(() => {
+    const onLocal = (e: Event) => {
+      const detail = (e as CustomEvent<{ speaking?: boolean } | undefined>).detail;
+      if (detail && typeof detail.speaking === 'boolean') {
+        setSpeaking(detail.speaking);
+      }
+    };
+    window.addEventListener(ORDIS_VOICE_SPEAKING_EVENT, onLocal);
+    let disposed = false;
+    const offNative = native
+      ? listen<{ speaking?: boolean }>(NATIVE_ORDIS_VOICE_SPEAKING_EVENT, event => {
+          if (disposed) return;
+          if (event.payload && typeof event.payload.speaking === 'boolean') {
+            setSpeaking(event.payload.speaking);
+          }
+        })
+      : null;
+    return () => {
+      disposed = true;
+      window.removeEventListener(ORDIS_VOICE_SPEAKING_EVENT, onLocal);
+      void offNative?.then(fn => fn()).catch(() => {});
+    };
+  }, []);
+
+  return speaking;
+}

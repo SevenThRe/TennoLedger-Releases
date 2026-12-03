@@ -106,7 +106,7 @@ impl Store {
  pub fn auto_collect(&self)->Result<bool,String>{let value:Option<String>=self.db.query_row("SELECT value FROM settings WHERE key='auto_collect'",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;Ok(value.as_deref()!=Some("false"))}
  pub fn set_auto_collect(&self,enabled:bool)->Result<(),String>{self.db.execute("INSERT INTO settings(key,value) VALUES('auto_collect',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[if enabled{"true"}else{"false"}]).map_err(|e|e.to_string())?;Ok(())}
  pub fn open(path:&std::path::Path)->Result<Self,String>{
-  let mut db=Connection::open(path).map_err(|e|e.to_string())?;db.execute_batch("PRAGMA journal_mode=WAL;").map_err(|e|e.to_string())?;
+  let mut db=Connection::open(path).map_err(|e|e.to_string())?;db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;").map_err(|e|e.to_string())?;
   let tx=db.transaction().map_err(|e|e.to_string())?;
   tx.execute_batch("CREATE TABLE IF NOT EXISTS documents(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS collection(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS account_documents(scope TEXT PRIMARY KEY,payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS account_collections(scope TEXT PRIMARY KEY,payload TEXT NOT NULL);").map_err(|e|e.to_string())?;
   for table in ["documents","collection","settings","account_documents","account_collections"]{
@@ -124,7 +124,16 @@ impl Store {
   let mut q=self.db.prepare("SELECT scope FROM account_documents UNION SELECT scope FROM account_collections UNION SELECT scope FROM arbitration_runs UNION SELECT scope FROM arbitration_node_notes").map_err(|e|e.to_string())?;
   for scope in q.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?{scopes.insert(scope.map_err(|e|e.to_string())?);}
   let mut accounts=vec![];for scope in scopes{accounts.push(crate::backup::AccountBackup{data:self.load_scope(&scope)?,collection:self.load_collection_for_scope(Some(&scope))?,inventory_changes:Some(self.inventory_changes_for(&scope)?),arbitration_runs:crate::arbitration_history::all(self,&scope)?,arbitration_node_notes:crate::arbitration_history::node_notes(self,&scope)?,account_scope:scope});}
-  crate::backup::encode_accounts(self.load()?,self.load_collection()?,active,accounts)
+  let active_account = accounts
+   .iter()
+   .find(|account| account.account_scope == active)
+   .ok_or_else(|| "备份缺少活动账户".to_string())?;
+  crate::backup::encode_accounts(
+   active_account.data.clone(),
+   active_account.collection.clone(),
+   active,
+   accounts,
+  )
  }
  pub fn restore_backup(&mut self,b:&crate::backup::Backup)->Result<(),String>{
   let tx=self.db.transaction().map_err(|e|e.to_string())?;

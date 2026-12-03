@@ -21,8 +21,8 @@ export type OrdisAlertAccent =
 
 export const ORDIS_TELEMETRY_FX_DURATION_MS: Readonly<Record<OrdisTelemetryFxMode, number>> = {
   scan_complete: 1500,
-  void_portal_out: 620,
-  void_portal_in: 680,
+  void_portal_out: 860,
+  void_portal_in: 900,
   alert_pulse: 1700,
 };
 

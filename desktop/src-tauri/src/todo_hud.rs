@@ -273,33 +273,43 @@ pub fn toggle_hud(app: &tauri::AppHandle, focus: bool) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn todo_load(scope: Option<String>, app: tauri::AppHandle) -> Result<String, String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let _guard = TODO_STORE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    load_from_dir(&dir, scope.as_deref())
+pub async fn todo_load(scope: Option<String>, app: tauri::AppHandle) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("todo_load");
+        let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        let _guard = TODO_STORE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        load_from_dir(&dir, scope.as_deref())
+    })
+    .await
+    .map_err(|_| "Todo 读取任务失败".to_string())?
 }
 
 #[tauri::command]
-pub fn todo_save(
+pub async fn todo_save(
     scope: Option<String>,
     payload: String,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let _guard = TODO_STORE_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let safe_scope = save_to_dir(&dir, scope.as_deref(), &payload)?;
-    let _ = app.emit(
-        "todo-updated",
-        serde_json::json!({
-            "scope": safe_scope,
-            "payload": payload,
-        }),
-    );
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("todo_save");
+        let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        let _guard = TODO_STORE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let safe_scope = save_to_dir(&dir, scope.as_deref(), &payload)?;
+        let _ = app.emit(
+            "todo-updated",
+            serde_json::json!({
+                "scope": safe_scope,
+                "payload": payload,
+            }),
+        );
+        Ok(())
+    })
+    .await
+    .map_err(|_| "Todo 保存任务失败".to_string())?
 }
 
 #[tauri::command]

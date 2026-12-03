@@ -1,12 +1,94 @@
 //! Bounded, schema-whitelisted local diagnostics. No raw bodies, credentials or auto-upload.
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
-use std::{io::Write,path::{Path,PathBuf},sync::{Mutex,OnceLock,atomic::{AtomicU64,Ordering}},time::Instant};
+use std::{collections::{BTreeMap,VecDeque},io::Write,path::{Path,PathBuf},sync::{Mutex,OnceLock,atomic::{AtomicU64,Ordering}},time::Instant};
 use tauri::Manager;
 const LIMIT:u64=2*1024*1024;
+const PERF_RING_LIMIT:usize=120;
+const PERF_SLOW_THRESHOLD_MS:f64=25.0;
 static STORE:OnceLock<Mutex<LogStore>>=OnceLock::new();
+static PERF:OnceLock<Mutex<PerfTelemetry>>=OnceLock::new();
 static SEQUENCE:AtomicU64=AtomicU64::new(1);
 static FAILURES:AtomicU64=AtomicU64::new(0);
+
+#[derive(Clone,Serialize)]
+struct PerfTimingEntry{
+    command:String,
+    elapsed_ms:f64,
+    at_ms:i64,
+}
+
+#[derive(Clone,Default)]
+struct PerfCommandAgg{
+    count:u64,
+    total_ms:f64,
+    max_ms:f64,
+    slow_count:u64,
+}
+
+#[derive(Default)]
+struct PerfTelemetry{
+    recent:VecDeque<PerfTimingEntry>,
+    commands:BTreeMap<&'static str,PerfCommandAgg>,
+}
+
+fn perf_store()->&'static Mutex<PerfTelemetry>{
+    PERF.get_or_init(||Mutex::new(PerfTelemetry::default()))
+}
+
+pub struct PerfScope{
+    command:&'static str,
+    start:Instant,
+}
+
+pub fn perf_scope(command:&'static str)->PerfScope{
+    PerfScope{command,start:Instant::now()}
+}
+
+impl Drop for PerfScope{
+    fn drop(&mut self){
+        let elapsed_ms=(self.start.elapsed().as_secs_f64()*1000.0*100.0).round()/100.0;
+        if let Ok(mut guard)=perf_store().lock(){
+            let agg=guard.commands.entry(self.command).or_default();
+            agg.count+=1;
+            agg.total_ms+=elapsed_ms;
+            if elapsed_ms>agg.max_ms{agg.max_ms=elapsed_ms;}
+            if elapsed_ms>=PERF_SLOW_THRESHOLD_MS{
+                agg.slow_count+=1;
+                if guard.recent.len()>=PERF_RING_LIMIT{guard.recent.pop_front();}
+                guard.recent.push_back(PerfTimingEntry{
+                    command:self.command.to_string(),
+                    elapsed_ms,
+                    at_ms:chrono::Utc::now().timestamp_millis(),
+                });
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn diagnostics_perf_snapshot()->Value{
+    let Ok(guard)=perf_store().lock() else {
+        return json!({"commands":[],"recentSlow":[]});
+    };
+    let mut commands:Vec<Value>=guard.commands.iter().map(|(command,agg)|{
+        let avg_ms=if agg.count>0{((agg.total_ms/agg.count as f64)*100.0).round()/100.0}else{0.0};
+        json!({
+            "command":command,
+            "count":agg.count,
+            "avgMs":avg_ms,
+            "maxMs":agg.max_ms,
+            "slowCount":agg.slow_count,
+        })
+    }).collect();
+    commands.sort_by(|a,b|{
+        let am=a["maxMs"].as_f64().unwrap_or(0.0);
+        let bm=b["maxMs"].as_f64().unwrap_or(0.0);
+        bm.partial_cmp(&am).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let recent_slow:Vec<PerfTimingEntry>=guard.recent.iter().rev().take(20).cloned().collect();
+    json!({"commands":commands,"recentSlow":recent_slow})
+}
 #[derive(Clone,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Event {

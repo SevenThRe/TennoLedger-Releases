@@ -31,7 +31,7 @@ export function evaluateMonitorMatch(auction:Auction,wanted:Wanted):{match:boole
 }
 type Storage={getItem:(key:string)=>string|null;setItem:(key:string,value:string)=>void};
 export function rivenMonitorScope(name:string|null|undefined,platform:string|undefined):string|null{
- return name?.trim()&&['pc','ps4','xbox','switch'].includes(platform??'')?JSON.stringify([platform,name.trim().toLowerCase()]):null;
+ return name?.trim()&&['pc','ps4','xbox','switch','mobile'].includes(platform??'')?JSON.stringify([platform,name.trim().toLowerCase()]):null;
 }
 export function validMonitorWanted(value:unknown):value is Wanted{
  if(!value||typeof value!=='object')return false;const w=value as Wanted;
@@ -53,56 +53,100 @@ export function parseMonitorData(input:string|null):MonitorData{
  data.receipts=value.receipts.filter(r=>r&&typeof r.id==='string'&&typeof r.configId==='string'&&typeof r.configName==='string'&&typeof r.listingId==='string'&&/^[a-zA-Z0-9_-]{1,100}$/.test(r.listingId)&&r.link===`https://warframe.market/auction/${r.listingId}`&&typeof r.weaponSlug==='string'&&(r.price===null||Number.isFinite(r.price)&&r.price>0)&&(r.similarity===undefined||typeof r.similarity==='number'&&Number.isFinite(r.similarity)&&r.similarity>=0&&r.similarity<=100)&&Number.isFinite(Date.parse(r.at))&&typeof r.read==='boolean');
  return data;
 }
+export const MAX_UNCACHED_WEAPONS_PER_TICK=3;
+const RATE_LIMIT_ERROR=/\b429\b|限流|rate.?limit|频率/i;
+const validApiAttr=(s:string)=>s.length>0&&s.length<=80&&!s.includes('..')&&!s.startsWith('/')&&!s.endsWith('/')&&!s.includes('//')&&/^[a-z0-9_/-]+$/.test(s);
+export function rivenSearchBody(wanted?:Wanted):Record<string,unknown>{
+ const body:Record<string,unknown>={sort_by:'price_asc'};
+ if(!wanted)return body;
+ const positive=[...new Set(wanted.required.map(s=>s.trim()).filter(validApiAttr))].slice(0,3);
+ if(positive.length)body.positive_stats=positive;
+ const neg=wanted.negative.trim();
+ if(neg&&!wanted.negativeOptional&&validApiAttr(neg))body.negative_stats=[neg];
+ if(wanted.maxPrice!=null||wanted.minPrice!=null)body.buyout_policy='with';
+ if(wanted.maxMastery!=null&&Number.isInteger(wanted.maxMastery)&&wanted.maxMastery>=0&&wanted.maxMastery<=999999)body.mastery_rank_max=wanted.maxMastery;
+ if(wanted.minRerolls!=null&&Number.isInteger(wanted.minRerolls)&&wanted.minRerolls>=0&&wanted.minRerolls<=999999)body.re_rolls_min=wanted.minRerolls;
+ if(wanted.maxRerolls!=null&&Number.isInteger(wanted.maxRerolls)&&wanted.maxRerolls>=0&&wanted.maxRerolls<=999999)body.re_rolls_max=wanted.maxRerolls;
+ return body;
+}
 export class RivenMonitorEngine{
- private scope:string|null=null;private data:MonitorData=empty();private generation=0;private running=false;private loadError='';
- private storage:Storage;private fetch:(weapon:string,platform:string)=>Promise<Auction[]>;private changed:()=>void;private now:()=>number;
+ private scope:string|null=null;private data:MonitorData=empty();private generation=0;private running=false;private pendingTick=false;private loadError='';
+ private storage:Storage;private fetch:(weapon:string,platform:string,wanted?:Wanted)=>Promise<Auction[]>;private changed:()=>void;private now:()=>number;
  private delivery:((receipt:MonitorReceipt)=>Promise<{deliveryError?:string|null}>)|null=null;private deliveryGeneration=0;
- constructor(storage:Storage,fetch:(weapon:string,platform:string)=>Promise<Auction[]>,changed:()=>void,now=Date.now){this.storage=storage;this.fetch=fetch;this.changed=changed;this.now=now;}
+ constructor(storage:Storage,fetch:(weapon:string,platform:string,wanted?:Wanted)=>Promise<Auction[]>,changed:()=>void,now=Date.now){this.storage=storage;this.fetch=fetch;this.changed=changed;this.now=now;}
  getSnapshot(){return {scope:this.scope,data:this.data,running:this.running,error:this.loadError};}
  setDelivery(delivery:((receipt:MonitorReceipt)=>Promise<{deliveryError?:string|null}>)|null){this.delivery=delivery;this.deliveryGeneration++;}
- setScope(scope:string|null){if(scope===this.scope)return;this.scope=scope;this.generation++;this.data=empty();this.loadError='';try{if(scope)this.data=parseMonitorData(this.storage.getItem('myframe.riven.monitor.v1:'+scope));}catch(e){this.loadError=String(e);}this.changed();}
+ setScope(scope:string|null){if(scope===this.scope)return;this.scope=scope;this.generation++;this.pendingTick=false;this.data=empty();this.loadError='';try{if(scope)this.data=parseMonitorData(this.storage.getItem('myframe.riven.monitor.v1:'+scope));}catch(e){this.loadError=String(e);}this.changed();}
  private persist(){if(!this.scope)throw Error('请先登录市场账号');if(this.loadError)throw Error(this.loadError);this.storage.setItem('myframe.riven.monitor.v1:'+this.scope,JSON.stringify(this.data));this.changed();}
  save(config:MonitorConfig){if(!validConfig(config))throw Error('名称、筛选或轮询间隔无效');if(!this.data.configs.some(c=>c.id===config.id)&&this.data.configs.length>=20)throw Error('最多保存20个查询');const old=this.data;const exists=this.data.configs.find(c=>c.id===config.id);this.data={...this.data,configs:[...this.data.configs.filter(c=>c.id!==config.id),structuredClone(config)],states:{...this.data.states}};if(exists&&JSON.stringify(exists.wanted)!==JSON.stringify(config.wanted))delete this.data.states[config.id];try{this.persist();}catch(e){this.data=old;throw e;}}
  toggle(id:string){const c=this.data.configs.find(c=>c.id===id);if(!c)return;this.save({...c,enabled:!c.enabled});}
  remove(id:string){const old=this.data;const states={...this.data.states};delete states[id];this.data={...this.data,configs:this.data.configs.filter(c=>c.id!==id),states};try{this.persist();}catch(e){this.data=old;throw e;}}
  markRead(id:string){const old=this.data;this.data={...this.data,receipts:this.data.receipts.map(r=>r.id===id?{...r,read:true}:r)};try{this.persist();}catch(e){this.data=old;throw e;}}
  async tick(){
-  if(this.running||!this.scope||this.loadError)return;const scope=this.scope,generation=this.generation,deliveryGeneration=this.deliveryGeneration;const platform=JSON.parse(scope)[0] as string;
-  this.running=true;this.changed();const books=new Map<string,Auction[]>();
-  try{for(const config of [...this.data.configs]){
-   if(generation!==this.generation)break;const current=this.data.configs.find(c=>c.id===config.id);const state=this.data.states[config.id]??initial();
-   if(!current?.enabled||state.nextCheck>this.now())continue;
-   try{
-    let rows=books.get(config.wanted.weaponSlug);if(!rows){rows=await this.fetch(config.wanted.weaponSlug,platform);if(!Array.isArray(rows))throw Error('挂牌来源格式变化');books.set(config.wanted.weaponSlug,rows);}
-    if(rows.length&&!rows.some(validAuction))throw Error('挂牌字段不完整，未建立推测基线');
-    if(generation!==this.generation)break;const latest=this.data.configs.find(c=>c.id===config.id);if(!latest?.enabled||JSON.stringify(latest.wanted)!==JSON.stringify(config.wanted))continue;
-    const seen=new Set(state.seen),receipts:MonitorReceipt[]=[];
-    for(const auction of rows){
-     if(!validAuction(auction)||auction.closed||!auction.visible)continue;
-     const key=auction.id+':'+String(auction.buyout_price);if(seen.has(key))continue;seen.add(key);
-     // The first successful sample establishes a baseline. Existing listings
-     // are not retrospectively presented as newly listed alerts.
-     if(!state.initialised)continue;
-     const evaluation=evaluateMonitorMatch(auction,config.wanted);
-     if(!evaluation.match)continue;
-     receipts.push({id:config.id+':'+key,configId:config.id,configName:config.name,listingId:auction.id,weaponSlug:config.wanted.weaponSlug,price:auction.buyout_price,similarity:evaluation.similarity,at:new Date(this.now()).toISOString(),read:false,link:`https://warframe.market/auction/${auction.id}`,deliveryStatus:config.notifySystem?'pending':'disabled'});
-    }
-    receipts.sort((a,b)=>(b.similarity??0)-(a.similarity??0)||(a.price??Number.POSITIVE_INFINITY)-(b.price??Number.POSITIVE_INFINITY));
-    const previous=this.data;
-    this.data={...this.data,receipts:[...receipts,...this.data.receipts].slice(0,200),states:{...this.data.states,[config.id]:{seen:[...seen].slice(-2000),initialised:true,lastChecked:new Date(this.now()).toISOString(),nextCheck:this.now()+config.intervalSeconds*1000,error:''}}};
-    try{this.persist();}catch(error){this.data=previous;throw error;}
-    if(config.notifySystem)for(const receipt of receipts){
+  if(this.running){if(this.scope&&!this.loadError)this.pendingTick=true;return;}
+  if(!this.scope||this.loadError)return;const scope=this.scope,generation=this.generation,deliveryGeneration=this.deliveryGeneration;const platform=JSON.parse(scope)[0] as string;
+  this.running=true;this.changed();const books=new Map<string,Auction[]>();let uncachedWeapons=0;
+  try{
+   const ordered=[...this.data.configs].sort((a,b)=>(this.data.states[a.id]?.nextCheck??0)-(this.data.states[b.id]?.nextCheck??0));
+   for(const config of ordered){
+    if(generation!==this.generation)break;const current=this.data.configs.find(c=>c.id===config.id);const state=this.data.states[config.id]??initial();
+    if(!current?.enabled||state.nextCheck>this.now())continue;
+    try{
+     const bookKey=config.wanted.weaponSlug+':'+JSON.stringify(rivenSearchBody(config.wanted));
+     let rows=books.get(bookKey);
+     if(!rows){
+      if(uncachedWeapons>=MAX_UNCACHED_WEAPONS_PER_TICK)continue;
+      uncachedWeapons++;
+      rows=await this.fetch(config.wanted.weaponSlug,platform,config.wanted);
+      if(!Array.isArray(rows))throw Error('挂牌来源格式变化');
+      books.set(bookKey,rows);
+     }
+     if(rows.length&&!rows.some(validAuction))throw Error('挂牌字段不完整，未建立推测基线');
+     if(generation!==this.generation)break;const latest=this.data.configs.find(c=>c.id===config.id);if(!latest?.enabled||JSON.stringify(latest.wanted)!==JSON.stringify(config.wanted))continue;
+     const seen=new Set(state.seen),receipts:MonitorReceipt[]=[];
+     for(const auction of rows){
+      if(!validAuction(auction)||auction.closed||!auction.visible)continue;
+      const key=auction.id+':'+String(auction.buyout_price);
+      if(seen.has(key)){seen.delete(key);seen.add(key);continue;}
+      seen.add(key);
+      // The first successful sample establishes a baseline. Existing listings
+      // are not retrospectively presented as newly listed alerts.
+      if(!state.initialised)continue;
+      const evaluation=evaluateMonitorMatch(auction,config.wanted);
+      if(!evaluation.match)continue;
+      receipts.push({id:config.id+':'+key,configId:config.id,configName:config.name,listingId:auction.id,weaponSlug:config.wanted.weaponSlug,price:auction.buyout_price,similarity:evaluation.similarity,at:new Date(this.now()).toISOString(),read:false,link:`https://warframe.market/auction/${auction.id}`,deliveryStatus:config.notifySystem?'pending':'disabled'});
+     }
+     receipts.sort((a,b)=>(b.similarity??0)-(a.similarity??0)||(a.price??Number.POSITIVE_INFINITY)-(b.price??Number.POSITIVE_INFINITY));
+     const previous=this.data;
+     this.data={...this.data,receipts:[...receipts,...this.data.receipts].slice(0,200),states:{...this.data.states,[config.id]:{seen:[...seen].slice(-2000),initialised:true,lastChecked:new Date(this.now()).toISOString(),nextCheck:this.now()+config.intervalSeconds*1000,error:''}}};
+     try{this.persist();}catch(error){this.data=previous;throw error;}
+     if(config.notifySystem)for(const receipt of receipts){
+      if(generation!==this.generation)break;
+      const activeConfig=this.data.configs.find(c=>c.id===config.id),allowed=activeConfig?.enabled===true&&activeConfig.notifySystem===true;
+      let deliveryError:string|undefined;
+      try{if(deliveryGeneration!==this.deliveryGeneration||!this.delivery||!allowed)throw Error('账号作用域已变化或通知未就绪，未投递');const outcome=await this.delivery(receipt);deliveryError=outcome.deliveryError??undefined;}catch(error){deliveryError=String(error);}
+      if(generation!==this.generation)break;
+      this.data={...this.data,receipts:this.data.receipts.map(row=>row.id===receipt.id?{...row,deliveryStatus:deliveryError?'failed':'accepted',deliveryError}:row)};
+      // Channel failures stay visible and never trigger automatic re-delivery.
+      try{this.persist();}catch{}
+     }
+    }catch(error){
      if(generation!==this.generation)break;
-     const activeConfig=this.data.configs.find(c=>c.id===config.id),allowed=activeConfig?.enabled===true&&activeConfig.notifySystem===true;
-     let deliveryError:string|undefined;
-     try{if(deliveryGeneration!==this.deliveryGeneration||!this.delivery||!allowed)throw Error('账号作用域已变化或通知未就绪，未投递');const outcome=await this.delivery(receipt);deliveryError=outcome.deliveryError??undefined;}catch(error){deliveryError=String(error);}
-     if(generation!==this.generation)break;
-     this.data={...this.data,receipts:this.data.receipts.map(row=>row.id===receipt.id?{...row,deliveryStatus:deliveryError?'failed':'accepted',deliveryError}:row)};
-     // Channel failures stay visible and never trigger automatic re-delivery.
-     try{this.persist();}catch{}
+     const latest=this.data.configs.find(c=>c.id===config.id);
+     if(latest&&JSON.stringify(latest.wanted)===JSON.stringify(config.wanted)){
+      this.data={...this.data,states:{...this.data.states,[config.id]:{...state,error:String(error),nextCheck:this.now()+Math.max(60000,config.intervalSeconds*1000)}}};
+      try{this.persist();}catch{}
+     }
+     if(RATE_LIMIT_ERROR.test(String(error)))break;
     }
-   }catch(error){if(generation!==this.generation)break;this.data={...this.data,states:{...this.data.states,[config.id]:{...state,error:String(error),nextCheck:this.now()+Math.max(60000,config.intervalSeconds*1000)}}};try{this.persist();}catch{} }
-  }}finally{this.running=false;this.changed();}
+   }
+  }finally{
+   this.running=false;
+   const rerun=this.pendingTick&&!!this.scope&&!this.loadError;
+   this.pendingTick=false;
+   this.changed();
+   if(rerun)void this.tick();
+  }
  }
 }
 

@@ -169,5 +169,59 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .ordisWebSearchFooter{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 
 /* Ordis Idle Behavior & Broadcast Settings */
-.ordisIdleChatterGroup .settingRow.is-muted-row{opacity:.52}
-@media(max-width:650px){.ordisAiRow2,.ordisPersonaChoiceRow{grid-template-columns:1fr}}
+.ordisIdleChatterGroup .settingRow.is-muted-row,.ordisFoundryReminderGroup .settingRow.is-muted-row{opacity:.52}
+.ordisFoundryHeaderActions{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ordisFoundryCategoryGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}
+.ordisFoundryCategoryGrid.is-disabled,.ordisFoundryWhitelistBox.is-disabled{opacity:.48;pointer-events:none}
+.ordisFoundryCatChip{display:inline-flex;align-items:center;gap:7px;padding:7px 10px;border-radius:8px;border:1px solid var(--ui-line,#ffffff1a);background:color-mix(in srgb,var(--color-bg-1,#121722) 84%,transparent);font-size:12px;cursor:pointer;user-select:none;transition:border-color 140ms ease,background-color 140ms ease}
+.ordisFoundryCatChip.is-checked{border-color:color-mix(in srgb,var(--color-tab-active,#38bdf8) 58%,transparent);background:color-mix(in srgb,var(--color-tab-active,#38bdf8) 12%,transparent)}
+.ordisFoundryCatChip input{margin:0;accent-color:var(--color-tab-active,#38bdf8)}
+.ordisFoundryWhitelistBox{margin-top:10px;padding-top:10px;border-top:1px solid var(--ui-line,#ffffff14);display:flex;flex-direction:column;gap:8px}
+.ordisFoundryWhitelistHead{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12.5px}
+.ordisFoundryWhitelistHead small{font-size:11.5px;color:var(--color-navigation,#8a8c95)}
+.ordisFoundrySearchWrap{position:relative;display:flex;flex-direction:column;gap:4px}
+.ordisFoundrySearchInput{width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--ui-line-strong,#ffffff24);background:color-mix(in srgb,var(--color-bg-1,#101520) 90%,transparent);color:var(--color-text,#eef2f9);font-size:12.5px}
+.ordisFoundrySearchList{display:flex;flex-direction:column;border-radius:8px;border:1px solid var(--ui-line-strong,#ffffff24);background:var(--color-bg-1,#101520);overflow:hidden}
+.ordisFoundrySearchOption{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 10px;border:0;background:transparent;color:var(--color-text,#eef2f9);font-size:12px;text-align:left;cursor:pointer}
+.ordisFoundrySearchOption:hover{background:color-mix(in srgb,var(--color-tab-active,#38bdf8) 14%,transparent)}
+.ordisFoundryWhitelistChips{display:flex;flex-wrap:wrap;gap:6px}
+.ordisFoundryWhitelistTag{display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:999px;border:1px solid color-mix(in srgb,var(--color-tab-active,#38bdf8) 45%,transparent);background:color-mix(in srgb,var(--color-tab-active,#38bdf8) 12%,transparent);font-size:11.5px}
+.ordisFoundryWhitelistTag button{display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;background:transparent;color:inherit;cursor:pointer;opacity:.75}
+.ordisFoundryWhitelistTag button:hover{opacity:1}
+/* Ordis Choreography Workshop & Voice Interaction Settings */
+.ordisChoreoLead{margin:4px 0 10px;line-height:1.5}
+.ordisChoreoAiRow{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.ordisChoreoAiRow .ordisFoundrySearchInput{flex:1;min-width:0}
+.ordisChoreoImportBar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.ordisChoreoJsonBox{display:flex;flex-direction:column;gap:8px;margin:8px 0;padding:10px;border-radius:10px;border:1px solid var(--ui-line,#ffffff1a);background:color-mix(in srgb,var(--color-bg-1,#101520) 86%,transparent)}
+.ordisChoreoTextarea{width:100%;resize:vertical;padding:8px 10px;border-radius:8px;border:1px solid var(--ui-line-strong,#ffffff24);background:var(--color-bg-0,#0b0f17);color:var(--color-text,#eef2f9);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;line-height:1.45}
+.ordisChoreoJsonFooter{display:flex;justify-content:flex-end}
+.ordisChoreoList{display:flex;flex-direction:column;gap:8px;margin-top:8px}
+.ordisChoreoCard{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 11px;border-radius:10px;border:1px solid var(--ui-line,#ffffff18);background:color-mix(in srgb,var(--color-bg-1,#121722) 82%,transparent)}
+.ordisChoreoCardMain{min-width:0;flex:1;display:flex;flex-direction:column;gap:4px}
+.ordisChoreoCardHead{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px}
+.ordisChoreoBadge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10.5px;border:1px solid var(--ui-line-strong,#ffffff24);color:var(--color-navigation,#9fb0c8)}
+.ordisChoreoBadge.is-custom{border-color:color-mix(in srgb,var(--color-tab-active,#38bdf8) 55%,transparent);color:#8beeff;background:color-mix(in srgb,var(--color-tab-active,#38bdf8) 12%,transparent)}
+.ordisChoreoDesc{font-size:11.5px;color:var(--color-navigation,#8a8c95)}
+.ordisChoreoTriggers{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
+.ordisChoreoTriggerChip{font-size:10.5px;padding:1px 6px;border-radius:6px;background:rgba(255,255,255,.06);color:var(--color-text,#dbe7f6)}
+.ordisChoreoCardActions{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
+.ordisSettingsResetBtn.is-danger:hover{border-color:rgba(248,113,113,.55);color:#fca5a5}
+.ordisVoiceSubPanel{margin-top:8px;padding:10px 12px;border-radius:10px;border:1px solid var(--ui-line,#ffffff16);background:color-mix(in srgb,var(--color-bg-1,#101520) 76%,transparent);display:flex;flex-direction:column;gap:10px}
+.ordisVoiceField{display:flex;flex-direction:column;gap:4px;min-width:0}
+.ordisVoiceField>label{font-size:11.5px;color:var(--color-navigation,#9fb0c8)}
+.ordisVoiceApiGrid{display:flex;flex-direction:column;gap:8px}
+.ordisVoiceKeyRow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.ordisVoiceKeyRow .ordisFoundrySearchInput{flex:1;min-width:180px}
+.ordisVoiceSliders{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.ordisVoiceSliderItem{display:flex;flex-direction:column;gap:4px;font-size:12px}
+.ordisVoiceSliderItem span{display:flex;justify-content:space-between;color:var(--color-navigation,#9fb0c8)}
+.ordisVoiceSliderItem b{color:var(--color-text,#eef2f9);font-weight:600}
+.ordisVoiceSliderItem input[type="range"]{width:100%;accent-color:var(--color-tab-active,#38bdf8)}
+.ordisVoiceDownloads{margin-top:12px;padding:9px 11px;border-radius:10px;border:1px dashed var(--ui-line-strong,#ffffff24);background:color-mix(in srgb,var(--color-bg-1,#101520) 64%,transparent)}
+.ordisVoiceEngineCard{display:flex;flex-direction:column;gap:5px;padding:9px 11px;border-radius:9px;border:1px solid var(--ui-line,#ffffff16);background:color-mix(in srgb,var(--color-bg-0,#0b0f17) 75%,transparent)}
+.ordisVoiceEngineHead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.ordisVoiceEngineHead>div{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:12.5px}
+.ordisVoiceEngineSummary{margin:0;font-size:12px;color:var(--color-text,#dce6f4);line-height:1.45}
+.ordisVoiceEngineHint{font-size:11px;color:var(--color-navigation,#8a8c95);line-height:1.45}
+@media(max-width:650px){.ordisAiRow2,.ordisPersonaChoiceRow,.ordisFoundryCategoryGrid,.ordisVoiceSliders{grid-template-columns:1fr}.ordisChoreoAiRow{flex-direction:column;align-items:stretch}}

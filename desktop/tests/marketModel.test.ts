@@ -167,3 +167,25 @@ test('arcane order counts match rank rather than aggregate copies or fusion cost
  assert.equal(orderOwned(market,local,{...snapshot,upgradeCountsByRank:undefined},null,{rank:5}),null);
  assert.equal(orderOwned(market,local,snapshot,null,{rank:6}),null);
 });
+
+test('loadOrderQuotes runs with bounded concurrency (default 3) and publishes all groups',async()=>{
+ const rows=['a','b','c','d','e','f','g'].map(itemId=>({itemId}));
+ let active=0,maxActive=0;
+ const result:Record<string,unknown>={};
+ await loadOrderQuotes(
+  rows,
+  r=>r.itemId,
+  async slug=>{
+   active++;
+   maxActive=Math.max(maxActive,active);
+   await new Promise(resolve=>setTimeout(resolve,5));
+   active--;
+   return [{rank:0,type:'sell',quantity:1,platinum:slug.charCodeAt(0),user:{status:'ingame'}}];
+  },
+  values=>Object.assign(result,values),
+  ()=>true,
+ );
+ assert.equal(maxActive,3);
+ assert.equal(Object.keys(result).length,7);
+ assert.equal(result[orderQuoteKey({itemId:'g'})],'g'.charCodeAt(0));
+});

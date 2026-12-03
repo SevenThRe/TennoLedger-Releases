@@ -39,15 +39,16 @@ export function useInventorySale({enabled,items,snapshot,en}:{enabled:boolean;it
  const [saleMode,setSaleMode]=useState<SaleFilterMode>('all');
  const safeOnly=saleMode==='safe';
  const [onlyFavorites,setOnlyFavorites]=useState(false),[revision,setRevision]=useState(0),[busy,setBusy]=useState(false),[error,setError]=useState('');
- const publicPrices=useMarketPrices();
- const [fixtureQuotes,setFixtureQuotes]=useState<{rows:MarketRankingRow[];fetchedAt:string}|null>(null);
  const pricePlatform=session.platform??'pc';
+ const publicPrices=useMarketPrices(pricePlatform);
+ const [fixtureQuotes,setFixtureQuotes]=useState<{rows:MarketRankingRow[];fetchedAt:string}|null>(null);
  const quotes=native?publicPrices.snapshot:fixtureQuotes;
  useEffect(()=>{let live=true;if(!native&&import.meta.env.DEV&&new URLSearchParams(location.search).get('qa')==='inventory-parity')void fetch('/qa/inventory-parity-quotes.json').then(r=>r.json()).then(data=>{if(live)setFixtureQuotes(data);});return()=>{live=false;};},[]);
  const tradeSlugs=useMemo(()=>enabled?inventoryMarketSlugs(quotes?.rows??[],data?.sources?.marketSlugs??{}):EMPTY_SLUGS,[enabled,quotes,data]);
- const prices=useMemo(()=>!enabled?EMPTY_PRICES:pricePlatform==='pc'?itemPrices(items.map(i=>i.id),data?.sources?.marketSlugs??{},quotes?.rows??[]):EMPTY_PRICES,[enabled,items,data,quotes,pricePlatform]);
- const priceMetadata=useMemo(()=>!enabled?EMPTY_META:pricePlatform==='pc'?inventoryPriceMetadata(items.map(i=>i.id),data?.sources?.marketSlugs??{},quotes?.rows??[],publicPrices.error):EMPTY_META,[enabled,items,data,quotes,pricePlatform,publicPrices.error]);
- const key=JSON.stringify([session.connected,session.ingameName,session.platform,revision]);
+ const prices=useMemo(()=>!enabled?EMPTY_PRICES:itemPrices(items.map(i=>i.id),data?.sources?.marketSlugs??{},quotes?.rows??[]),[enabled,items,data,quotes]);
+ const priceMetadata=useMemo(()=>!enabled?EMPTY_META:inventoryPriceMetadata(items.map(i=>i.id),data?.sources?.marketSlugs??{},quotes?.rows??[],publicPrices.error),[enabled,items,data,quotes,publicPrices.error]);
+ const key=JSON.stringify([session.connected,session.accountId??'',session.ingameName??'',pricePlatform,session.sessionGeneration??null]);
+ const marketCatalogRef=useRef<{platform:string;data:unknown[]}|null>(null);
  useEffect(()=>{
   if(!enabled)return;
   let live=true;
@@ -58,12 +59,23 @@ export function useInventorySale({enabled,items,snapshot,en}:{enabled:boolean;it
   ]).then(([index,sources])=>{if(live)setData({recipes:index.recipes,sources,ducats:index.ducats??{}});}).catch(e=>{if(live)setError(String(e));});
   return()=>{live=false;};
  },[enabled,en]);
- useEffect(()=>{if(!enabled)return;const refresh=()=>setRevision(n=>n+1);window.addEventListener('focus',refresh);const offOrders=subscribeMarketOrdersChanged(refresh);return()=>{window.removeEventListener('focus',refresh);offOrders();};},[enabled]);
  useEffect(()=>{
-  setAccount(null);setBusy(false);if(!enabled||!native||!session.connected)return;
+  if(!enabled)return;
+  let timer:ReturnType<typeof setTimeout>|null=null;
+  const unlisten=subscribeMarketOrdersChanged(()=>{
+   if(timer!==null)clearTimeout(timer);
+   timer=setTimeout(()=>{timer=null;setRevision(n=>n+1);},250);
+  });
+  return()=>{if(timer!==null)clearTimeout(timer);unlisten();};
+ },[enabled]);
+ useEffect(()=>{
+  setBusy(false);
+  if(!enabled||!native||!session.connected){setAccount(null);return;}
   let live=true;setBusy(true);setError('');
-  const request=(action:string)=>invoke<{data:any}>('market_request',{action,key:'',platform:session.platform??'pc',token:'',body:{}});
-  void Promise.all([request('items'),request('mine')]).then(([catalog,result])=>{
+  const request=(action:string)=>invoke<{data:any}>('market_request_scoped',{action,key:'',platform:pricePlatform,body:{},expectedAccount:session.accountId??'',expectedPlatform:pricePlatform,expectedGeneration:session.sessionGeneration??undefined});
+  const cachedCatalog=marketCatalogRef.current?.platform===pricePlatform?marketCatalogRef.current.data:null;
+  void(cachedCatalog?Promise.all([Promise.resolve({data:cachedCatalog}),request('mine')]):Promise.all([request('items'),request('mine')])).then(([catalog,result])=>{
+   if(!cachedCatalog&&Array.isArray(catalog.data))marketCatalogRef.current={platform:pricePlatform,data:catalog.data};
    const parsed=saleAccountResponse(catalog.data,result.data);
    if(live)setAccount({key,...parsed});
   }).catch(e=>{if(live)setError(String(e));}).finally(()=>{if(live)setBusy(false);});

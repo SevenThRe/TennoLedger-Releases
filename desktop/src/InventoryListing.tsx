@@ -10,7 +10,8 @@ import type {LiveCollection} from './useCollectionSnapshot';
 import {notifyMarketOrdersChanged} from './marketEvents';
 import ThemeSelect from './ThemeSelect';
 import './inventoryListing.css';
-const delay=()=>new Promise<void>(resolve=>setTimeout(resolve,500));
+const QUOTE_PREPARE_CONCURRENCY=3;
+const noopWait=async()=>{};
 export default function InventoryListing({items,filteredIds,en}:{items:ListingCatalogItem[];filteredIds?:string[];en:boolean}){
  const L=(zh:string,english:string)=>en?english:zh,session=useMarketSession(),accounts=useAccounts();
  const [open,setOpen]=useState(false),[options,setOptions]=useState<ListingOptions>({...defaultListingOptions}),[protect,setProtect]=useState(true),[scopeMode,setScopeMode]=useState('all'),[inputs,setInputs]=useState<ListingInputs|null>(null),[quotes,setQuotes]=useState<Record<string,ListingQuote>>({}),[selection,setSelection]=useState<Set<string>|undefined>(),[overrides,setOverrides]=useState<Record<string,{quantity:number;price:number}>>({}),[busy,setBusy]=useState(false),[running,setRunning]=useState(false),[progress,setProgress]=useState(''),[error,setError]=useState(''),[ack,setAck]=useState(false),[accountAck,setAccountAck]=useState(false),[results,setResults]=useState<ListingResult[]>([]),[journal,setJournal]=useState(''),[checkedOrders,setCheckedOrders]=useState<ListingOrder[]|null>(null),[presetName,setPresetName]=useState('Default'),[presets,setPresets]=useState<Record<string,{options:ListingOptions;protect:boolean}>>({});
@@ -27,28 +28,46 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
  async function prepare(){if(latch.current)return;latch.current=true;setBusy(true);setError('');setInputs(null);setResults([]);setAck(false);setAccountAck(false);setOverrides({});setSelection(undefined);const run=++generation.current,ctx={session:{...session},scope:accounts.scope};
   try{if(!native)throw Error('Desktop app required');validateListingOptions(options);assertListingSession(ctx.session);const data=await loadListingInputs(items,en,ctx.session,ctx.scope,protect);const loaded:Record<string,ListingQuote>={};
    const eligible=data.candidates.filter(c=>(scopeMode==='all'||c.parts.every(p=>filteredIds?.includes(p.id)))&&c.parts.every(p=>data.stock[p.id]!=null&&data.reserved[p.id]!=null&&data.stock[p.id]!-data.reserved[p.id]!-(data.listed[p.id]??0)>=p.quantity));
-   eligible.sort((a,b)=>(options.preferSets?Number(b.kind==='set')-Number(a.kind==='set'):Number(a.kind==='set')-Number(b.kind==='set'))||a.id.localeCompare(b.id));const limited=eligible.length>100;eligible.splice(100);if(limited)setError(L('本次仅核价前 100 项，其余项不会发布；可用当前部件筛选缩小范围','Only the first 100 candidates are quoted; remaining items will not post. Narrow the part filter if needed')); 
-   for(let i=0;i<eligible.length;i++){if(run!==generation.current||!alive.current)return;setProgress(`${i+1} / ${eligible.length}`);try{loaded[eligible[i].itemId]=await loadListingQuote(eligible[i],ctx.session);}catch{}await delay();}
+   eligible.sort((a,b)=>(options.preferSets?Number(b.kind==='set')-Number(a.kind==='set'):Number(a.kind==='set')-Number(b.kind==='set'))||a.id.localeCompare(b.id));const limited=eligible.length>100;eligible.splice(100);if(limited)setError(L('本次仅核价前 100 项，其余项不会发布；可用当前部件筛选缩小范围','Only the first 100 candidates are quoted; remaining items will not post. Narrow the part filter if needed'));
+   let nextIndex=0,doneCount=0;
+   const worker=async()=>{
+    while(run===generation.current&&alive.current){
+     const idx=nextIndex++;
+     if(idx>=eligible.length)return;
+     const candidate=eligible[idx];
+     try{
+      const quote=await loadListingQuote(candidate,ctx.session);
+      if(run===generation.current&&alive.current)loaded[candidate.itemId]=quote;
+     }catch{}
+     if(run===generation.current&&alive.current){
+      doneCount++;
+      setProgress(`${doneCount} / ${eligible.length}`);
+     }
+    }
+   };
+   await Promise.all(Array.from({length:Math.min(QUOTE_PREPARE_CONCURRENCY,eligible.length)},worker));
+   if(run!==generation.current||!alive.current)return;
    if(run!==generation.current||listingContext(ctx.session)!==listingContext(context.current.session)||ctx.scope!==context.current.scope)throw Error('Account changed');
    setInputs(data);setQuotes(loaded);setProgress('');
   }catch(e){setError(String(e));}finally{latch.current=false;if(alive.current)setBusy(false);}
  }
  async function execute(){if(latch.current||!inputs||!preview||!changes.length||!accountAck||warnings&&!ack||journal)return;latch.current=true;setRunning(true);setError('');
   const frozen=structuredClone(inputs),rows=structuredClone(changes),ctx=frozen.session;let expected=structuredClone(frozen.orders);const task=new InventoryListingRunner();runner.current=task;
+  const activeQuotes:Record<string,ListingQuote>={...quotes};
   const writeJournal=(row:ListingRow|null)=>{if(row){const value=JSON.stringify({at:new Date().toISOString(),account:ctx.accountId,platform:ctx.platform,scope:frozen.scope,row,orders:expected});localStorage.setItem(journalKey,value);setJournal(value);}else{localStorage.removeItem(journalKey);setJournal('');}};
   const read=async()=>decodeListingOrders((await listingRequest(ctx,'mine')).data);
-  let firstValidation=true;
-  const validate=async(currentRow:ListingRow)=>{if(listingContext(ctx)!==listingContext(context.current.session)||frozen.scope!==context.current.scope)throw Error('账号已变化 / Account changed');const live=await invoke<MarketSession>('market_session');if(listingContext(live)!==listingContext(ctx))throw Error('会话已变化 / Session changed');const snap=await invoke<LiveCollection|null>('load_collection');assertListingSnapshot(snap,frozen.scope);if(JSON.stringify(snap)!==JSON.stringify(frozen.snapshot))throw Error('库存已变化，请重新预览 / Inventory changed');if(listingOrdersFingerprint(await read())!==listingOrdersFingerprint(expected))throw Error('订单已变化，请重新预览 / Orders changed');for(const r of firstValidation?rows:[currentRow]){const q=await loadListingQuote(r.candidate,ctx),old=quotes[r.candidate.itemId];if(!old||Date.now()-old.at>120000||JSON.stringify(q.prices)!==JSON.stringify(old.prices))throw Error('报价已变化或过期，请重新预览 / Quote changed or expired');}firstValidation=false;};
-  try{await task.run(rows,{wait:delay,validate,journal:writeJournal,publish:r=>{if(alive.current)setResults(r);},reconcile:async()=>{setCheckedOrders(await read());return null;},write:async(row)=>{
+  let firstValidation=true,anyMutated=false;
+  const validate=async(currentRow:ListingRow)=>{if(listingContext(ctx)!==listingContext(context.current.session)||frozen.scope!==context.current.scope)throw Error('账号已变化 / Account changed');const live=await invoke<MarketSession>('market_session');if(listingContext(live)!==listingContext(ctx))throw Error('会话已变化 / Session changed');const snap=await invoke<LiveCollection|null>('load_collection');assertListingSnapshot(snap,frozen.scope);if(JSON.stringify(snap)!==JSON.stringify(frozen.snapshot))throw Error('库存已变化，请重新预览 / Inventory changed');if(listingOrdersFingerprint(await read())!==listingOrdersFingerprint(expected))throw Error('订单已变化，请重新预览 / Orders changed');const now=Date.now();for(const r of firstValidation?rows:[currentRow]){const old=activeQuotes[r.candidate.itemId];if(old&&Number.isFinite(old.at)&&old.at<=now+5000&&now-old.at<=120000)continue;const q=await loadListingQuote(r.candidate,ctx);if(!old||!Number.isFinite(q.at)||Date.now()-q.at>120000||JSON.stringify(q.prices)!==JSON.stringify(old.prices))throw Error('报价已变化或过期，请重新预览 / Quote changed or expired');activeQuotes[r.candidate.itemId]=q;}firstValidation=false;};
+  try{await task.run(rows,{wait:noopWait,validate,journal:writeJournal,publish:r=>{if(alive.current)setResults(r);},reconcile:async()=>{setCheckedOrders(await read());return null;},write:async(row)=>{
    const existing=expected.filter(o=>o.type==='sell'&&o.itemId===row.candidate.itemId);
    if(existing.length>1||existing.some(o=>o.rank!=null||o.subtype!=null||(o.perTrade??1)!==1||o.charges!=null||o.amberStars!=null||o.cyanStars!=null))throw Error('已有订单规格不明确 / Ambiguous existing order');
    const quantity=(existing[0]?.quantity??0)+row.quantity;if(quantity>9998)throw Error('订单总数量超过上限 / Quantity exceeds limit');
    const body=existing.length?{quantity,platinum:row.price}:{itemId:row.candidate.itemId,type:'sell',quantity,platinum:row.price,visible:true};
-   const response=await listingRequest(ctx,existing.length?'update':'create',existing[0]?.id??'',body,{inventory:frozen.snapshot,orders:expected});const value=response.data as {id?:string};if(!value?.id||existing[0]&&value.id!==existing[0].id)throw Error('订单回执无效 / Invalid receipt');
+   const response=await listingRequest(ctx,existing.length?'update':'create',existing[0]?.id??'',body,{inventory:frozen.snapshot,orders:expected});anyMutated=true;const value=response.data as {id?:string};if(!value?.id||existing[0]&&value.id!==existing[0].id)throw Error('订单回执无效 / Invalid receipt');
    const baseline=expected.filter(o=>o.id!==value.id);if(!existing.length&&baseline.length!==expected.length)throw Error('重复回执 / Duplicate receipt');
    const next={...existing[0],id:value.id,itemId:row.candidate.itemId,type:'sell',quantity,platinum:row.price!,visible:existing[0]?.visible??true},observed=await read();
-   if(listingOrdersFingerprint(observed)!==listingOrdersFingerprint([...baseline,next]))throw Error('回执后订单核对不一致 / Post-write mismatch');expected=observed;void notifyMarketOrdersChanged({kind:'mutated',source:'inventory-listing'});return {id:value.id};
-  }});}catch(e){setError(String(e));}finally{latch.current=false;if(alive.current)setRunning(false);}
+   if(listingOrdersFingerprint(observed)!==listingOrdersFingerprint([...baseline,next]))throw Error('回执后订单核对不一致 / Post-write mismatch');expected=observed;return {id:value.id};
+  }});}catch(e){setError(String(e));}finally{if(anyMutated)void notifyMarketOrdersChanged({kind:'mutated',source:'inventory-listing'});latch.current=false;if(alive.current)setRunning(false);}
  }
  const close=()=>{if(!running&&!busy){setOpen(false);invalidate();}};
  const activeProfile=accounts.profiles.find(p=>p.accountScope===accounts.scope);

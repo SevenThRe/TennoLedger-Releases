@@ -12,7 +12,13 @@ export type OrdisSoundKind =
   | 'void_portal_in'
   | 'scan_complete'
   | 'alert'
-  | 'glitch_micro';
+  | 'glitch_micro'
+  | 'idle_glitch'
+  | 'prop_juggle'
+  | 'prop_dunk'
+  | 'screen_bonk'
+  | 'defeat_smug'
+  | 'defeat_comfort';
 
 export type OrdisSoundAlertAccent =
   | 'fissure'
@@ -679,6 +685,236 @@ function playGlitchMicro(bus: AudioEngineBus, base: number): void {
   osc.stop(endAt + 0.02);
 }
 
+function playIdleGlitch(bus: AudioEngineBus, base: number): void {
+  // f0: short bandpass static crack + stepped pitch stutter, f33 (0.55s): servo double-chirp reboot.
+  scheduleNoiseSweep(bus, base, {
+    start: 0,
+    attack: 0.008,
+    duration: 0.065,
+    peak: 0.052,
+    freqStart: 2600,
+    freqEnd: 900,
+    q: 3.4,
+  });
+  scheduleFilteredTone(bus, base, {
+    type: 'square',
+    freqStart: 1320,
+    freqEnd: 460,
+    filterType: 'bandpass',
+    filterFreqStart: 1500,
+    q: 3.2,
+    start: 0.02,
+    attack: 0.006,
+    duration: 0.09,
+    peak: 0.048,
+  });
+  scheduleTone(bus, base, {
+    type: 'triangle',
+    freqStart: 540,
+    freqEnd: 1180,
+    start: 0.14,
+    attack: 0.008,
+    duration: 0.07,
+    peak: 0.044,
+  });
+  // Double head-shake recovery chirp at +0.55s.
+  scheduleTone(bus, base, {
+    type: 'sine',
+    freqStart: 880,
+    freqEnd: 1120,
+    start: 0.55,
+    attack: 0.008,
+    duration: 0.075,
+    peak: 0.052,
+  });
+  scheduleTone(bus, base, {
+    type: 'sine',
+    freqStart: 1046.5,
+    freqEnd: 1318.5,
+    start: 0.68,
+    attack: 0.008,
+    duration: 0.095,
+    peak: 0.058,
+  });
+}
+
+function playPropJuggle(bus: AudioEngineBus, base: number): void {
+  // Light rhythmic crystalline/metallic toss pips synced to Figure-8 inner launches across 2.4s.
+  const beats = [
+    { offset: 0.14, f0: 960, f1: 1280 },
+    { offset: 0.54, f0: 1080, f1: 1420 },
+    { offset: 0.94, f0: 990, f1: 1320 },
+    { offset: 1.34, f0: 1120, f1: 1480 },
+    { offset: 1.74, f0: 1020, f1: 1360 },
+  ];
+  for (const beat of beats) {
+    scheduleTone(bus, base, {
+      type: 'triangle',
+      freqStart: beat.f0,
+      freqEnd: beat.f1,
+      start: beat.offset,
+      attack: 0.006,
+      duration: 0.06,
+      peak: 0.042,
+    });
+  }
+}
+
+function playPropDunk(bus: AudioEngineBus, base: number): void {
+  // f3 (0.05s): Grineer steel hoop deploy clank.
+  scheduleFilteredTone(bus, base, {
+    type: 'sawtooth',
+    freqStart: 185,
+    freqEnd: 82,
+    filterType: 'lowpass',
+    filterFreqStart: 620,
+    filterFreqEnd: 220,
+    q: 3.5,
+    start: 0.05,
+    attack: 0.008,
+    duration: 0.14,
+    peak: 0.082,
+  });
+  // f25 (0.42s): upward shot release whoosh.
+  scheduleNoiseSweep(bus, base, {
+    start: 0.42,
+    attack: 0.015,
+    duration: 0.16,
+    peak: 0.045,
+    freqStart: 650,
+    freqEnd: 2100,
+    q: 2.2,
+  });
+  // f63 (1.05s): metallic steel chain-link net swish + bright green-lamp score chime.
+  scheduleNoiseSweep(bus, base, {
+    start: 1.05,
+    attack: 0.012,
+    duration: 0.19,
+    peak: 0.072,
+    freqStart: 3600,
+    freqEnd: 1350,
+    q: 3.8,
+  });
+  scheduleTone(bus, base, {
+    type: 'triangle',
+    freqStart: 1046.5,
+    start: 1.08,
+    attack: 0.008,
+    duration: 0.18,
+    peak: 0.078,
+  });
+  scheduleTone(bus, base, {
+    type: 'sine',
+    freqStart: 1567.98,
+    start: 1.18,
+    attack: 0.008,
+    duration: 0.3,
+    peak: 0.088,
+  });
+}
+
+function playScreenBonk(bus: AudioEngineBus, base: number): void {
+  // f11 (0.18s): fast Doppler rush toward camera.
+  scheduleNoiseSweep(bus, base, {
+    start: 0.18,
+    attack: 0.02,
+    duration: 0.16,
+    peak: 0.058,
+    freqStart: 420,
+    freqEnd: 2500,
+    q: 2.4,
+  });
+  // f21 (0.35s): muted glass thud + high-Q hairline glass crackle.
+  scheduleTone(bus, base, {
+    type: 'sine',
+    freqStart: 155,
+    freqEnd: 52,
+    start: 0.35,
+    attack: 0.006,
+    duration: 0.12,
+    peak: 0.135,
+  });
+  scheduleNoiseSweep(bus, base, {
+    start: 0.35,
+    attack: 0.008,
+    duration: 0.065,
+    peak: 0.072,
+    freqStart: 4800,
+    freqEnd: 2100,
+    q: 4.6,
+  });
+  // f33 (0.55s): comedic slow rubbery slide squeak down glass.
+  scheduleTone(bus, base, {
+    type: 'sine',
+    freqStart: 620,
+    freqEnd: 330,
+    start: 0.56,
+    attack: 0.03,
+    duration: 0.42,
+    peak: 0.038,
+  });
+  // f83 (1.38s): embarrassed shake-off recovery chirp.
+  scheduleTone(bus, base, {
+    type: 'triangle',
+    freqStart: 820,
+    freqEnd: 1180,
+    start: 1.38,
+    attack: 0.008,
+    duration: 0.11,
+    peak: 0.052,
+  });
+}
+
+function playDefeatSmug(bus: AudioEngineBus, base: number): void {
+  // Playful mischievous descending-rising Cephalon smirk chirp.
+  scheduleTone(bus, base, {
+    type: 'triangle',
+    freqStart: 987.77,
+    freqEnd: 783.99,
+    start: 0,
+    attack: 0.008,
+    duration: 0.12,
+    peak: 0.068,
+  });
+  scheduleTone(bus, base, {
+    type: 'sine',
+    freqStart: 880,
+    freqEnd: 1244.51,
+    start: 0.12,
+    attack: 0.008,
+    duration: 0.19,
+    peak: 0.072,
+  });
+}
+
+function playDefeatComfort(bus: AudioEngineBus, base: number): void {
+  // Warm gentle Orokin major-sixth swell (C5 -> E5 -> A5).
+  scheduleTone(bus, base, {
+    type: 'sine',
+    freqStart: 523.25,
+    start: 0,
+    attack: 0.028,
+    duration: 0.36,
+    peak: 0.068,
+  });
+  scheduleTone(bus, base, {
+    type: 'sine',
+    freqStart: 659.25,
+    start: 0.07,
+    attack: 0.028,
+    duration: 0.38,
+    peak: 0.064,
+  });
+  scheduleTone(bus, base, {
+    type: 'triangle',
+    freqStart: 880,
+    start: 0.14,
+    attack: 0.03,
+    duration: 0.42,
+    peak: 0.052,
+  });
+}
+
 export async function playOrdisSound(
   kind: OrdisSoundKind,
   accent: OrdisSoundAlertAccent = 'default',
@@ -708,6 +944,24 @@ export async function playOrdisSound(
         break;
       case 'glitch_micro':
         playGlitchMicro(bus, base);
+        break;
+      case 'idle_glitch':
+        playIdleGlitch(bus, base);
+        break;
+      case 'prop_juggle':
+        playPropJuggle(bus, base);
+        break;
+      case 'prop_dunk':
+        playPropDunk(bus, base);
+        break;
+      case 'screen_bonk':
+        playScreenBonk(bus, base);
+        break;
+      case 'defeat_smug':
+        playDefeatSmug(bus, base);
+        break;
+      case 'defeat_comfort':
+        playDefeatComfort(bus, base);
         break;
     }
     return true;

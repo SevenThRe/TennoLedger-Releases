@@ -5,24 +5,26 @@
    ========================================================================== */
 
 .ordisCardScope {
-  --cmd-surface-base: color-mix(in srgb, var(--color-bg-1, #101623) 95%, #060911);
-  --cmd-surface-panel: color-mix(in srgb, var(--color-bg-2, #171e30) 92%, transparent);
-  --cmd-surface-elevated: color-mix(in srgb, var(--color-bg-3, #20283e) 88%, transparent);
-  --cmd-surface-hover: color-mix(in srgb, var(--color-card-hover, #272f47) 92%, transparent);
-  --cmd-surface-input: color-mix(in srgb, var(--color-bg-1, #101623) 84%, transparent);
+  --cmd-surface-base: var(--color-bg-1, #101623);
+  --cmd-surface-panel: var(--color-bg-2, #171e30);
+  --cmd-surface-elevated: var(--color-card, var(--color-bg-3, #20283e));
+  --cmd-surface-hover: var(--color-card-hover, #272f47);
+  --cmd-surface-input: color-mix(in srgb, var(--color-bg-1, #101623) 55%, var(--color-bg-2, #171e30));
   --cmd-line: var(--theme-border, var(--ui-line, rgba(255, 255, 255, 0.12)));
-  --cmd-line-subtle: color-mix(in srgb, var(--theme-border, rgba(255, 255, 255, 0.14)) 70%, transparent);
-  --cmd-line-strong: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+  --cmd-line-subtle: color-mix(in srgb, var(--cmd-line) 58%, transparent);
+  --cmd-line-strong: var(--ui-line-strong, color-mix(in srgb, var(--cmd-line) 135%, rgba(255, 255, 255, 0.14)));
   --cmd-text: var(--color-text, #eef2f9);
   --cmd-text-secondary: var(--theme-muted, var(--color-navigation-hover, #b8c2d6));
-  --cmd-mint: color-mix(in srgb, var(--color-buy, #6ee7b7) 78%, #6ee7b7);
-  --cmd-mint-border: color-mix(in srgb, var(--cmd-mint) 38%, transparent);
-  --cmd-gold: color-mix(in srgb, var(--color-tab-lighter, #e6c27a) 35%, #e6c27a);
-  --cmd-gold-border: color-mix(in srgb, var(--cmd-gold) 42%, transparent);
   --cmd-accent: var(--color-tab-active, #5923cb);
-  --cmd-accent-soft: var(--color-tab-lighter, #b59dff);
-  --cmd-warn: #f59e0b;
-  --cmd-crimson: color-mix(in srgb, var(--color-sell, #ef8a8a) 78%, #ef8a8a);
+  --cmd-accent-soft: color-mix(in srgb, var(--color-tab-active, #5923cb) 52%, var(--color-text, #ffffff));
+  --cmd-accent-bg: color-mix(in srgb, var(--cmd-accent) 16%, transparent);
+  --cmd-accent-border: color-mix(in srgb, var(--cmd-accent-soft) 44%, var(--cmd-line));
+  --cmd-mint: color-mix(in srgb, var(--color-buy-active, #11a64f) 62%, #7de2b8);
+  --cmd-mint-border: color-mix(in srgb, var(--cmd-mint) 32%, transparent);
+  --cmd-gold: #e5b869;
+  --cmd-gold-border: rgba(229, 184, 105, 0.28);
+  --cmd-warn: #e5b869;
+  --cmd-crimson: color-mix(in srgb, var(--color-sell-active, #af2d2d) 65%, #f49c9c);
 
   color: var(--cmd-text);
   container-type: inline-size;
@@ -36,18 +38,14 @@ html[data-custom-theme='true'] .ordisCardScope svg {
 /* Standalone Bento Card fallback when rendered outside .cmdSheet */
 .ordisCardScope.cmdBentoCard {
   background: var(--cmd-surface-panel);
-  border: 1px solid var(--cmd-line);
-  border-left: 3px solid var(--cmd-line-strong);
+  border: 1px solid var(--cmd-line-subtle);
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 12px 14px;
 }
 
-.ordisCardScope.cmdBentoCard.is-gold {
-  border-left-color: var(--cmd-gold);
-}
-
+.ordisCardScope.cmdBentoCard.is-gold,
 .ordisCardScope.cmdBentoCard.is-accent {
-  border-left-color: var(--cmd-accent-soft);
+  border-color: var(--cmd-line-subtle);
 }
 
 .ordisCardScope .cmdBentoStack {
@@ -173,13 +171,13 @@ html[data-custom-theme='true'] .ordisCardScope svg {
 }
 
 .ordisCardScope .cmdGhostCardBtn.is-gold {
-  border-color: var(--cmd-gold-border);
-  background: color-mix(in srgb, var(--cmd-gold) 14%, transparent);
-  color: var(--cmd-gold);
+  border-color: var(--cmd-accent-border);
+  background: var(--cmd-accent-bg);
+  color: var(--cmd-accent-soft);
 }
 
 .ordisCardScope .cmdGhostCardBtn.is-gold:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--cmd-gold) 22%, transparent);
+  background: color-mix(in srgb, var(--cmd-accent) 24%, transparent);
 }
 
 .ordisCardScope .cmdGhostCardBtn.is-mint {
@@ -593,8 +591,8 @@ html[data-custom-theme='true'] .ordisCardScope svg {
 
 .ordisRankSwitchBtn.is-active,
 .ordisRankMiniSwitch button.is-active {
-  background: color-mix(in srgb, var(--cmd-gold) 24%, transparent);
-  color: var(--cmd-gold);
+  background: var(--cmd-accent-bg);
+  color: var(--cmd-accent-soft);
   font-weight: 600;
 }
 
@@ -656,8 +654,8 @@ html[data-custom-theme='true'] .ordisCardScope svg {
 }
 
 .ordisPurchaseRow.is-current {
-  border-color: var(--cmd-gold);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--cmd-gold) 30%, transparent);
+  border-color: var(--cmd-accent-border);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--cmd-accent) 24%, transparent);
 }
 
 .ordisPurchaseRow.is-owned {

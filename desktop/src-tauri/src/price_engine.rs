@@ -2,13 +2,14 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
+    io::Read,
     path::Path,
     sync::{
-        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
-        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, Weak,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 pub const ALGORITHM: &str = "median-online-sell-v1";
 pub const SOURCE: &str = "warframe.market / median-online-sell-v1";
@@ -16,6 +17,8 @@ const SEED_WM_PRICES: &str = include_str!("../../public/wm-prices.json");
 const SEED_RELIC_CATALOG: &str = include_str!("../../public/relic-catalog.json");
 const SEED_INVENTORY_SETS: &str = include_str!("../../public/inventory-sets.json");
 const SNAPSHOT_CACHE_TTL_SECONDS: i64 = 60;
+const MAX_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+const NOTIFY_THROTTLE: Duration = Duration::from_secs(3);
 
 fn seed_signature() -> String {
     format!(
@@ -35,6 +38,26 @@ fn stamp(t: i64) -> String {
 }
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+fn read_bounded_json_reader(reader: impl Read, content_length: Option<u64>) -> Result<Value, String> {
+    if content_length.is_some_and(|n| n > MAX_RESPONSE_BYTES as u64) {
+        return Err("WM response too large".into());
+    }
+    let mut bytes = Vec::new();
+    reader
+        .take((MAX_RESPONSE_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(err)?;
+    if bytes.len() > MAX_RESPONSE_BYTES {
+        return Err("WM response too large".into());
+    }
+    serde_json::from_slice(&bytes).map_err(err)
+}
+
+fn read_bounded_json(response: reqwest::blocking::Response) -> Result<Value, String> {
+    let content_length = response.content_length();
+    read_bounded_json_reader(response, content_length)
 }
 
 fn trim_upper_outliers(values: &mut Vec<(f64, Value)>) {
@@ -634,6 +657,197 @@ mod tests {
         drop(service);
         let _ = std::fs::remove_file(&path);
     }
+
+    #[test]
+    fn request_many_batches_and_schedules_past_cooldown_atomically() {
+        let path = std::env::temp_dir().join(format!(
+            "tenno-price-req-many-{}-{}.sqlite",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let service = PriceEngine::open(&path).unwrap();
+        let slug1 = "baza_prime_set".to_string();
+        let slug2 = "styanax_prime_blueprint".to_string();
+        {
+            let db = service.db.lock().unwrap();
+            db.execute("UPDATE price_quotes SET next_due=?1, priority=0", [now() + 3600])
+                .unwrap();
+        }
+        assert!(service.job().unwrap().is_none());
+
+        // Partial invalid batch rolls back without elevating priority or scheduling slug1.
+        assert!(service
+            .request_many(&[slug1.clone(), "nonexistent_slug_xyz".into()], "pc")
+            .is_err());
+        assert!(service.job().unwrap().is_none());
+
+        // Valid batch elevates priority and resets next_due past cooldown in one transaction.
+        service
+            .request_many(&[slug1.clone(), slug2.clone()], "pc")
+            .unwrap();
+        let first = service.job().unwrap().unwrap();
+        let second = service.job().unwrap().unwrap();
+        let picked = [first.0, second.0];
+        assert!(picked.contains(&slug1) && picked.contains(&slug2));
+
+        drop(service);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn notifier_is_throttled_while_revision_advances() {
+        let path = std::env::temp_dir().join(format!(
+            "tenno-price-notify-{}-{}.sqlite",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let service = PriceEngine::open(&path).unwrap();
+        let initial_rev = service.revision.load(Ordering::Acquire);
+        let calls = Arc::new(AtomicU64::new(0));
+        let calls_ref = Arc::clone(&calls);
+        service.set_notifier(move || {
+            calls_ref.fetch_add(1, Ordering::Relaxed);
+        });
+        let slug = "styanax_prime_blueprint";
+        service
+            .record(
+                slug,
+                "pc",
+                Ok(calculate(&json!([order("a", 10.)])).unwrap()),
+                now(),
+            )
+            .unwrap();
+        service
+            .record(
+                slug,
+                "pc",
+                Ok(calculate(&json!([order("a", 11.)])).unwrap()),
+                now() + 1,
+            )
+            .unwrap();
+        assert_eq!(service.revision.load(Ordering::Acquire), initial_rev + 2);
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        drop(service);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn trailing_notify_flushes_after_throttle_window() {
+        let path = std::env::temp_dir().join(format!(
+            "tenno-price-trailing-notify-{}-{}.sqlite",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let service = PriceEngine::open(&path).unwrap();
+        let calls = Arc::new(AtomicU64::new(0));
+        let calls_ref = Arc::clone(&calls);
+        service.set_notifier(move || {
+            calls_ref.fetch_add(1, Ordering::Relaxed);
+        });
+        let slug = "styanax_prime_blueprint";
+        service
+            .record(
+                slug,
+                "pc",
+                Ok(calculate(&json!([order("a", 10.)])).unwrap()),
+                now(),
+            )
+            .unwrap();
+        service
+            .record(
+                slug,
+                "pc",
+                Ok(calculate(&json!([order("a", 12.)])).unwrap()),
+                now() + 1,
+            )
+            .unwrap();
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+        assert!(service.pending_notify.load(Ordering::Acquire));
+
+        let deadline = Instant::now() + NOTIFY_THROTTLE + Duration::from_secs(2);
+        while calls.load(Ordering::Relaxed) < 2 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert!(!service.pending_notify.load(Ordering::Acquire));
+
+        service.stop();
+        drop(service);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn snapshot_for_platform_isolates_quotes_and_caches_per_platform() {
+        let path = std::env::temp_dir().join(format!(
+            "tenno-price-platform-snap-{}-{}.sqlite",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let service = PriceEngine::open(&path).unwrap();
+        let slug = "styanax_prime_blueprint";
+        service.request(slug, "mobile").unwrap();
+        service
+            .record(
+                slug,
+                "mobile",
+                Ok(calculate(&json!([order("m1", 42.)])).unwrap()),
+                now(),
+            )
+            .unwrap();
+        service
+            .record(
+                slug,
+                "pc",
+                Ok(calculate(&json!([order("p1", 15.)])).unwrap()),
+                now(),
+            )
+            .unwrap();
+
+        let pc = service.snapshot().unwrap();
+        let mobile = service.snapshot_for_platform("mobile").unwrap();
+        let defaulted = service.snapshot_for_platform("").unwrap();
+        assert_eq!(pc["platform"], "pc");
+        assert_eq!(mobile["platform"], "mobile");
+        assert_eq!(defaulted["platform"], "pc");
+        assert!(service.snapshot_for_platform("steam").is_err());
+
+        let pc_row = pc["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["slug"].as_str() == Some(slug))
+            .unwrap();
+        let mobile_row = mobile["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["slug"].as_str() == Some(slug))
+            .unwrap();
+        assert_eq!(pc_row["unitPrice"], 15.);
+        assert_eq!(mobile_row["unitPrice"], 42.);
+
+        drop(service);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn read_bounded_json_rejects_oversized_payload() {
+        assert_eq!(
+            read_bounded_json_reader(&b"{\"ok\":true}"[..], None).unwrap()["ok"],
+            true
+        );
+        assert!(read_bounded_json_reader(
+            &b"{}"[..],
+            Some((MAX_RESPONSE_BYTES + 1) as u64)
+        )
+        .unwrap_err()
+        .contains("too large"));
+        let large = vec![b' '; MAX_RESPONSE_BYTES + 1];
+        assert!(read_bounded_json_reader(&large[..], None)
+            .unwrap_err()
+            .contains("too large"));
+    }
 }
 
 pub struct PriceEngine {
@@ -642,9 +856,12 @@ pub struct PriceEngine {
     stop: AtomicBool,
     client: reqwest::blocking::Client,
     revision: AtomicU64,
-    snapshot_cache: Mutex<Option<(u64, i64, Value)>>,
+    snapshot_cache: Mutex<HashMap<String, (u64, i64, Value)>>,
     notifier: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
-    last_notified: AtomicI64,
+    last_notified: Mutex<Option<Instant>>,
+    pending_notify: AtomicBool,
+    notify_timer_armed: AtomicBool,
+    self_weak: Mutex<Option<Weak<Self>>>,
 }
 impl PriceEngine {
     pub fn set_notifier(&self, callback: impl Fn() + Send + Sync + 'static) {
@@ -652,30 +869,118 @@ impl PriceEngine {
             *slot = Some(Box::new(callback));
         }
     }
+    fn invoke_notifier(&self) {
+        if let Ok(slot) = self.notifier.lock() {
+            if let Some(cb) = slot.as_ref() {
+                cb();
+            }
+        }
+    }
+    pub(crate) fn flush_pending_notify(&self) {
+        if self.stop.load(Ordering::Relaxed) || !self.pending_notify.load(Ordering::Acquire) {
+            return;
+        }
+        let should_notify = if let Ok(mut last) = self.last_notified.lock() {
+            if !self.pending_notify.load(Ordering::Acquire) {
+                false
+            } else {
+                let now_inst = Instant::now();
+                if last.is_none_or(|prev| now_inst.duration_since(prev) >= NOTIFY_THROTTLE) {
+                    *last = Some(now_inst);
+                    self.pending_notify.store(false, Ordering::Release);
+                    true
+                } else {
+                    false
+                }
+            }
+        } else {
+            false
+        };
+        if should_notify {
+            self.invoke_notifier();
+        }
+    }
+    fn schedule_trailing_notify(&self) {
+        if self.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        if self
+            .notify_timer_armed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let weak = self.self_weak.lock().ok().and_then(|slot| slot.clone());
+        let Some(weak) = weak else {
+            self.notify_timer_armed.store(false, Ordering::Release);
+            return;
+        };
+        let _ = std::thread::Builder::new()
+            .name("price-notify-flush".into())
+            .spawn(move || loop {
+                let Some(engine) = weak.upgrade() else {
+                    break;
+                };
+                if engine.stop.load(Ordering::Relaxed)
+                    || !engine.pending_notify.load(Ordering::Acquire)
+                {
+                    engine.notify_timer_armed.store(false, Ordering::Release);
+                    break;
+                }
+                let remaining = engine
+                    .last_notified
+                    .lock()
+                    .ok()
+                    .and_then(|last| *last)
+                    .map(|prev| NOTIFY_THROTTLE.saturating_sub(prev.elapsed()))
+                    .unwrap_or(Duration::ZERO);
+                if !remaining.is_zero() {
+                    let step = remaining.min(Duration::from_millis(100));
+                    drop(engine);
+                    std::thread::sleep(step);
+                    continue;
+                }
+                engine.notify_timer_armed.store(false, Ordering::Release);
+                engine.flush_pending_notify();
+                if !engine.pending_notify.load(Ordering::Acquire)
+                    || engine
+                        .notify_timer_armed
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_err()
+                {
+                    break;
+                }
+            });
+    }
     fn bump_revision(&self) {
         self.revision.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut cache) = self.snapshot_cache.lock() {
-            *cache = None;
+            cache.clear();
         }
-        let ts = now();
-        let prev = self.last_notified.load(Ordering::Acquire);
-        if ts - prev >= 2
-            && self
-                .last_notified
-                .compare_exchange(prev, ts, Ordering::AcqRel, Ordering::Acquire)
-                .is_ok()
-        {
-            if let Ok(slot) = self.notifier.lock() {
-                if let Some(cb) = slot.as_ref() {
-                    cb();
-                }
+        let should_notify = if let Ok(mut last) = self.last_notified.lock() {
+            let now_inst = Instant::now();
+            if last.is_none_or(|prev| now_inst.duration_since(prev) >= NOTIFY_THROTTLE) {
+                *last = Some(now_inst);
+                self.pending_notify.store(false, Ordering::Release);
+                true
+            } else {
+                self.pending_notify.store(true, Ordering::Release);
+                false
             }
+        } else {
+            false
+        };
+        if should_notify {
+            self.invoke_notifier();
+        } else {
+            self.schedule_trailing_notify();
         }
     }
     pub fn open(path: &Path) -> Result<Arc<Self>, String> {
         let mut db = Connection::open(path).map_err(err)?;
         db.busy_timeout(Duration::from_secs(2)).map_err(err)?;
-        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS price_catalog(slug TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS price_quotes(slug TEXT NOT NULL,platform TEXT NOT NULL,required INTEGER NOT NULL DEFAULT 0,fetched INTEGER,attempted INTEGER,next_due INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,error TEXT,quote TEXT,priority INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(slug,platform)); CREATE TABLE IF NOT EXISTS price_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS price_observations(slug TEXT NOT NULL,platform TEXT NOT NULL,attempted INTEGER NOT NULL,price REAL,sample_count INTEGER,error TEXT,algorithm TEXT NOT NULL); CREATE INDEX IF NOT EXISTS price_observations_time ON price_observations(attempted); CREATE INDEX IF NOT EXISTS price_observations_slug_time ON price_observations(slug,platform,attempted DESC);").map_err(err)?;
+        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE IF NOT EXISTS price_catalog(slug TEXT PRIMARY KEY,data TEXT NOT NULL); CREATE TABLE IF NOT EXISTS price_quotes(slug TEXT NOT NULL,platform TEXT NOT NULL,required INTEGER NOT NULL DEFAULT 0,fetched INTEGER,attempted INTEGER,next_due INTEGER NOT NULL DEFAULT 0,failures INTEGER NOT NULL DEFAULT 0,error TEXT,quote TEXT,priority INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(slug,platform)); CREATE INDEX IF NOT EXISTS idx_price_quotes_due ON price_quotes(platform, next_due, priority DESC, required DESC); CREATE TABLE IF NOT EXISTS price_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS price_observations(slug TEXT NOT NULL,platform TEXT NOT NULL,attempted INTEGER NOT NULL,price REAL,sample_count INTEGER,error TEXT,algorithm TEXT NOT NULL); CREATE INDEX IF NOT EXISTS price_observations_time ON price_observations(attempted); CREATE INDEX IF NOT EXISTS price_observations_slug_time ON price_observations(slug,platform,attempted DESC);").map_err(err)?;
         let signature = seed_signature();
         let stored_signature: Option<String> = db
             .query_row(
@@ -758,16 +1063,23 @@ impl PriceEngine {
             .user_agent("TennoLedger/0.1.8 (Warframe companion; public reference prices)")
             .build()
             .map_err(err)?;
-        Ok(Arc::new(Self {
+        let engine = Arc::new(Self {
             db: Mutex::new(db),
             active: Mutex::new(HashSet::new()),
             stop: AtomicBool::new(false),
             client,
             revision: AtomicU64::new(if seeded { 1 } else { 0 }),
-            snapshot_cache: Mutex::new(None),
+            snapshot_cache: Mutex::new(HashMap::new()),
             notifier: Mutex::new(None),
-            last_notified: AtomicI64::new(0),
-        }))
+            last_notified: Mutex::new(None),
+            pending_notify: AtomicBool::new(false),
+            notify_timer_armed: AtomicBool::new(false),
+            self_weak: Mutex::new(None),
+        });
+        if let Ok(mut slot) = engine.self_weak.lock() {
+            *slot = Some(Arc::downgrade(&engine));
+        }
+        Ok(engine)
     }
     pub fn request(&self, slug: &str, platform: &str) -> Result<(), String> {
         if !["pc", "ps4", "xbox", "switch", "mobile"].contains(&platform) {
@@ -785,6 +1097,41 @@ impl PriceEngine {
             return Err("Unknown market item".into());
         }
         db.execute("INSERT INTO price_quotes(slug,platform,priority) VALUES(?1,?2,1) ON CONFLICT(slug,platform) DO UPDATE SET priority=1",params![slug,platform]).map_err(err)?;
+        Ok(())
+    }
+    pub fn request_many(&self, slugs: &[String], platform: &str) -> Result<(), String> {
+        if !["pc", "ps4", "xbox", "switch", "mobile"].contains(&platform) {
+            return Err("Invalid platform".into());
+        }
+        if slugs.is_empty() {
+            return Ok(());
+        }
+        let at = now();
+        let mut db = self.db.lock().map_err(err)?;
+        let tx = db.transaction().map_err(err)?;
+        {
+            let mut check = tx
+                .prepare_cached("SELECT EXISTS(SELECT 1 FROM price_catalog WHERE slug=?1)")
+                .map_err(err)?;
+            let mut upsert = tx
+                .prepare_cached(
+                    "INSERT INTO price_quotes(slug,platform,priority,next_due) VALUES(?1,?2,1,0) \
+                     ON CONFLICT(slug,platform) DO UPDATE SET priority=1, next_due=MIN(next_due, ?3)",
+                )
+                .map_err(err)?;
+            for slug in slugs {
+                let exists: bool = check
+                    .query_row([slug.as_str()], |r| r.get(0))
+                    .map_err(err)?;
+                if !exists {
+                    return Err("Unknown market item".into());
+                }
+                upsert
+                    .execute(params![slug.as_str(), platform, at])
+                    .map_err(err)?;
+            }
+        }
+        tx.commit().map_err(err)?;
         Ok(())
     }
     fn job(&self) -> Result<Option<(String, String)>, String> {
@@ -958,6 +1305,7 @@ impl PriceEngine {
             }
         }
         db.commit().map_err(err)?;
+        drop(connection);
         self.bump_revision();
         Ok(())
     }
@@ -982,18 +1330,15 @@ impl PriceEngine {
             crate::wm_rate::backoff(retry);
             return Err(format!("HTTP 429; retry after {retry}s"));
         }
-        let body: Value = response
-            .error_for_status()
-            .map_err(err)?
-            .json()
-            .map_err(err)?;
+        let response = response.error_for_status().map_err(err)?;
+        let body: Value = read_bounded_json(response)?;
         if body.get("error").is_some_and(|v| !v.is_null()) {
             return Err("WM error response".into());
         }
         calculate(&body["data"])
     }
     pub fn start(self: &Arc<Self>) {
-        for _ in 0..6 {
+        for _ in 0..2 {
             let service = Arc::clone(self);
             std::thread::spawn(move || {
                 while !service.stop.load(Ordering::Relaxed) {
@@ -1007,7 +1352,10 @@ impl PriceEngine {
                                 active.remove(&(slug, platform));
                             }
                         }
-                        _ => std::thread::sleep(Duration::from_millis(200)),
+                        _ => {
+                            service.flush_pending_notify();
+                            std::thread::sleep(Duration::from_millis(200));
+                        }
                     }
                 }
             });
@@ -1072,11 +1420,8 @@ impl PriceEngine {
             crate::wm_rate::backoff(retry);
             return Err(format!("HTTP 429; retry after {retry}s"));
         }
-        let body: Value = response
-            .error_for_status()
-            .map_err(err)?
-            .json()
-            .map_err(err)?;
+        let response = response.error_for_status().map_err(err)?;
+        let body: Value = read_bounded_json(response)?;
         let rows = body["data"]
             .as_array()
             .filter(|r| r.len() > 100)
@@ -1102,6 +1447,7 @@ impl PriceEngine {
         )
         .map_err(err)?;
         tx.commit().map_err(err)?;
+        drop(db);
         self.bump_revision();
         Ok(())
     }
@@ -1109,28 +1455,46 @@ impl PriceEngine {
         self.stop.store(true, Ordering::Relaxed);
     }
     pub fn snapshot(&self) -> Result<Value, String> {
+        self.snapshot_for_platform("pc")
+    }
+    pub fn snapshot_for_platform(&self, platform: &str) -> Result<Value, String> {
+        let platform = if platform.trim().is_empty() {
+            "pc"
+        } else {
+            platform
+        };
+        if !["pc", "ps4", "xbox", "switch", "mobile"].contains(&platform) {
+            return Err("Invalid platform".into());
+        }
         let rev = self.revision.load(Ordering::Acquire);
         let at = now();
         if let Ok(cache) = self.snapshot_cache.lock() {
-            if let Some((cached_rev, built_at, value)) = cache.as_ref() {
+            if let Some((cached_rev, built_at, value)) = cache.get(platform) {
                 if *cached_rev == rev && at - *built_at < SNAPSHOT_CACHE_TTL_SECONDS {
                     return Ok(value.clone());
                 }
             }
         }
         let db = self.db.lock().map_err(err)?;
-        let mut statement=db.prepare("SELECT c.data,q.fetched,q.attempted,q.quote,q.error,q.required FROM price_catalog c LEFT JOIN price_quotes q ON c.slug=q.slug AND q.platform='pc' ORDER BY c.slug").map_err(err)?;
+        let mut statement = db
+            .prepare(
+                "SELECT c.data,q.fetched,q.attempted,q.quote,q.error,q.required \
+                 FROM price_catalog c \
+                 LEFT JOIN price_quotes q ON c.slug=q.slug AND q.platform=?1 \
+                 ORDER BY c.slug",
+            )
+            .map_err(err)?;
         let mut rows = vec![];
         let expected: i64 = db
             .query_row(
-                "SELECT COUNT(*) FROM price_quotes WHERE required=1 AND platform='pc'",
-                [],
+                "SELECT COUNT(*) FROM price_quotes WHERE required=1 AND platform=?1",
+                [platform],
                 |r| r.get(0),
             )
             .map_err(err)?;
         let (mut found, mut fresh, mut priced, mut failed, mut empty) = (0, 0, 0, 0, 0);
         let records = statement
-            .query_map([], |r| {
+            .query_map([platform], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<i64>>(1)?,
@@ -1184,10 +1548,10 @@ impl PriceEngine {
         }
         drop(statement);
         drop(db);
-        let payload = json!({"rows":rows,"fetchedAt":stamp(at),"platform":"pc","source":SOURCE,"algorithm":ALGORITHM,"coverage":{"required":expected,"fresh":fresh,"priced":priced,"failed":failed,"noOrders":empty,"missingCatalog":expected-found,"complete":expected>0&&fresh==expected&&failed==0,"targetAgeSeconds":900}});
+        let payload = json!({"rows":rows,"fetchedAt":stamp(at),"platform":platform,"source":SOURCE,"algorithm":ALGORITHM,"coverage":{"required":expected,"fresh":fresh,"priced":priced,"failed":failed,"noOrders":empty,"missingCatalog":expected-found,"complete":expected>0&&fresh==expected&&failed==0,"targetAgeSeconds":900}});
         if self.revision.load(Ordering::Acquire) == rev {
             if let Ok(mut cache) = self.snapshot_cache.lock() {
-                *cache = Some((rev, at, payload.clone()));
+                cache.insert(platform.to_string(), (rev, at, payload.clone()));
             }
         }
         Ok(payload)

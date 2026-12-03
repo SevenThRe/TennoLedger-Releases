@@ -160,6 +160,7 @@ export class MarketOrderQueue{
  private draining=false;
  private seq=0;
  private generation=0;
+ private mutationSeq=0;
 
  constructor(io:OrderQueueIO){
   this.io=io;
@@ -195,6 +196,7 @@ export class MarketOrderQueue{
     if(existing.status==='queued'&&existing.kind==='update'){
      existing.body={...existing.body,...body};
      existing.label=spec.label;
+     this.mutationSeq++;
      this.emit();
      return existing.id;
     }
@@ -208,6 +210,7 @@ export class MarketOrderQueue{
     if(existing.status==='queued'&&existing.kind==='update_group'){
      existing.body={...existing.body,...body};
      existing.label=spec.label;
+     this.mutationSeq++;
      this.emit();
      return existing.id;
     }
@@ -224,6 +227,7 @@ export class MarketOrderQueue{
    status:'queued',
    context:{...spec.context},
   });
+  this.mutationSeq++;
   this.emit();
   if(!this.draining)void this.drain();
   return id;
@@ -259,6 +263,7 @@ export class MarketOrderQueue{
 
  reset():void{
   this.generation++;
+  this.mutationSeq++;
   this.tasks=[];
   this.failed=[];
   this.completed=0;
@@ -273,12 +278,13 @@ export class MarketOrderQueue{
   if(this.draining)return;
   this.draining=true;
   const runGeneration=this.generation;
+  let drainSeq=this.mutationSeq;
   let settledInRun=0;
   let drainContext:OrderQueueContext|null=null;
   try{
    while(runGeneration===this.generation){
     const next=this.tasks.find(t=>t.status==='queued');
-    if(!next)break;
+    if(!next){drainSeq=this.mutationSeq;break;}
     if(!sameOrderQueueContext(next.context,this.io.context())){
      this.tasks=this.tasks.filter(t=>t.status==='running');
      this.emit();
@@ -324,7 +330,7 @@ export class MarketOrderQueue{
    this.draining=false;
    this.emit();
   }
-  if(runGeneration===this.generation&&this.tasks.length===0&&settledInRun>0&&drainContext&&sameOrderQueueContext(drainContext,this.io.context())){
+  if(runGeneration===this.generation&&this.mutationSeq===drainSeq&&this.tasks.length===0&&settledInRun>0&&drainContext&&sameOrderQueueContext(drainContext,this.io.context())){
    await this.io.onDrain();
   }
  }

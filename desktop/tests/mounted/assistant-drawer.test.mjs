@@ -17,12 +17,16 @@ import { MotionProvider } from './MotionProvider';
 import AssistantDrawer from './AssistantDrawer';
 
 function App() {
+  const [reqSession, setReqSession] = React.useState(null);
+  window.setRequestedSession = setReqSession;
   return (
     <MotionProvider>
       <AssistantDrawer
         open={true}
         onClose={() => {}}
-        currentPage="market"
+        activePage="market"
+        requestedSession={reqSession}
+        onConsumeRequestedSession={() => setReqSession(null)}
         onNavigate={() => {}}
       />
     </MotionProvider>
@@ -37,6 +41,14 @@ createRoot(document.getElementById('root')).render(<App />);`,
   format: 'iife',
   jsx: 'automatic',
   plugins: [
+    {
+      name: 'zod-cjs-resolve',
+      setup(b) {
+        b.onResolve({ filter: /^zod$/ }, () => ({
+          path: require.resolve('zod'),
+        }));
+      },
+    },
     {
       name: 'asset-stub',
       setup(b) {
@@ -70,7 +82,7 @@ createRoot(document.getElementById('root')).render(<App />);`,
                 loader: 'js',
                 contents: `
                   export const runAssistantTurnStream = (...args) => window.mockRunStream(...args);
-                  export const fetchProviderModels = async () => ({ models: [], source: 'remote', fetchedAt: '' });
+                  export const fetchProviderModels = (...args) => window.mockFetchModels ? window.mockFetchModels(...args) : Promise.resolve({ models: [], source: 'remote', fetchedAt: '' });
                   export const testAssistantConnection = async () => ({ ok: true, latencyMs: 1, reply: 'OK', toolCalling: 'supported' });
                 `,
               };
@@ -103,7 +115,7 @@ createRoot(document.getElementById('root')).render(<App />);`,
                   export const createSessionId = () => 'sess-mounted-1';
                   export const deriveSessionTitle = t => t.slice(0, 24) || 'Chat';
                   export const listAssistantSessions = (...args) => window.mockListSessions(...args);
-                  export const loadAssistantSession = async () => null;
+                  export const loadAssistantSession = (...args) => window.mockLoadSession ? window.mockLoadSession(...args) : Promise.resolve(null);
                   export const saveAssistantTurn = (...args) => window.mockSaveTurn(...args);
                   export const updateAssistantMessageCards = async () => {};
                   export const renameAssistantSession = async () => {};
@@ -163,9 +175,9 @@ createRoot(document.getElementById('root')).render(<App />);`,
             case 'react-i18next':
               return { loader: 'js', contents: 'export const useTranslation = () => ({ i18n: { language: "en" } });' };
             case 'core':
-              return { loader: 'js', contents: 'export const invoke = async () => null;' };
+              return { loader: 'js', contents: 'export const invoke = async () => null; export class Channel {};' };
             case 'event':
-              return { loader: 'js', contents: 'export const listen = async () => () => {};' };
+              return { loader: 'js', contents: 'export const listen = async () => () => {}; export const emit = async () => {}; export const emitTo = async () => {};' };
             default:
               return { loader: 'js', contents: '' };
           }
@@ -631,4 +643,126 @@ function makeSamplePlanCard() {
   console.log('PASS FE-09: MissingPurchaseCard prop sync, exact trade matching, and BuildLoadoutCard id reuse');
 }
 
-console.log('PASS 3 mounted AssistantDrawer/Card regression suites');
+// ---------------------------------------------------------------------------
+// Scenario 4 (A-P0-1 & A-P2-2): Floating Ordis session handoff + dynamic tool count + remote model contextLength
+// ---------------------------------------------------------------------------
+{
+  const { dom, w } = setupDom();
+  const loadedSessionIds = [];
+  let fetchedModelsCount = 0;
+
+  w.localStorage.setItem(
+    'tennoledger.assistant.profiles.v2',
+    JSON.stringify({
+      version: 2,
+      activeProfileId: 'deepseek',
+      persona: 'ordis',
+      showDeveloperTrace: true,
+      profiles: {
+        deepseek: {
+          id: 'deepseek',
+          presetId: 'deepseek',
+          protocol: 'openai_compatible',
+          baseUrl: 'https://api.deepseek.com/v1',
+          model: 'deepseek-chat',
+          requiresApiKey: true,
+        },
+      },
+    }),
+  );
+
+  w.mockLoadStaticData = async () => ({ catalog: [{ id: 'i1' }], relics: [{ id: 'r1' }] });
+  w.mockListSessions = async () => [
+    { id: 'sess-existing', accountScope: 'acc-1', title: 'Old Workspace Session', pinned: false, messageCount: 2, createdAtMs: 1, updatedAtMs: 1 },
+    { id: 'sess-float-99', accountScope: 'acc-1', title: 'Floating Ordis Chat', pinned: false, messageCount: 2, createdAtMs: 2, updatedAtMs: 2 },
+  ];
+  w.mockLoadSession = async (_scope, id) => {
+    loadedSessionIds.push(id);
+    if (id === 'sess-existing') {
+      return {
+        id: 'sess-existing',
+        accountScope: 'acc-1',
+        title: 'Old Workspace Session',
+        pinned: false,
+        summaryUptoSeq: 0,
+        createdAtMs: 1,
+        updatedAtMs: 1,
+        messages: [
+          { id: 'm1', seq: 1, role: 'user', content: 'Old prompt', createdAtMs: 1 },
+          { id: 'm2', seq: 2, role: 'assistant', content: 'Old reply', createdAtMs: 2 },
+        ],
+      };
+    }
+    if (id === 'sess-float-99') {
+      return {
+        id: 'sess-float-99',
+        accountScope: 'acc-1',
+        title: 'Floating Ordis Chat',
+        pinned: false,
+        summaryUptoSeq: 0,
+        createdAtMs: 2,
+        updatedAtMs: 2,
+        messages: [
+          { id: 'fm1', seq: 1, role: 'user', content: 'Check Wisp Prime', createdAtMs: 2 },
+          { id: 'fm2', seq: 2, role: 'assistant', content: 'Floating Ordis Reply With Card', createdAtMs: 3 },
+        ],
+      };
+    }
+    return null;
+  };
+  w.mockFetchModels = async () => {
+    fetchedModelsCount += 1;
+    return {
+      models: [{ id: 'deepseek-chat', label: 'DeepSeek Chat', contextLength: 128000 }],
+      source: 'remote',
+      fetchedAt: '2026-12-03T00:00:00Z',
+    };
+  };
+  w.mockSaveTurn = async () => {};
+  w.mockRunStream = async () => ({
+    text: 'OK',
+    reasoning: '',
+    toolRuns: [],
+    cards: [],
+    followUps: [],
+    telemetry: {
+      profileId: 'deepseek',
+      modelId: 'deepseek-chat',
+      finishReason: 'stop',
+      totalDurationMs: 10,
+      steps: [],
+    },
+    finishReason: 'stop',
+    hitStepLimit: false,
+  });
+
+  w.eval(drawerBuilt.outputFiles[0].text);
+  await tick(80);
+
+  // Verify initial session loaded
+  assert.ok(loadedSessionIds.includes('sess-existing'), 'Initial workspace session should load');
+  assert.match(w.document.body.textContent, /Old reply/, 'Initial session message should render');
+
+  // Verify dynamic tool count in engineTelemetryTooltip (must NOT be hardcoded 14 when 15 schemas exist)
+  const brandEl = w.document.querySelector('.cmdBrand');
+  assert.ok(brandEl, 'Brand telemetry element should render');
+  assert.match(brandEl.getAttribute('title') ?? '', /\b15 tools\b/, 'A-P2-2: Engine tooltip must reflect dynamic tool count');
+
+  // Verify remote model contextLength (128000 * 0.45 = 57600 -> capped at 16000 -> "16k tok") vs 32k fallback (14.4k tok -> "14k tok")
+  assert.ok(fetchedModelsCount >= 1, 'A-P2-2: Should fetch remote models for contextLength lookup');
+  const budgetPill = w.document.querySelector('.cmdContextBudgetPill');
+  assert.ok(budgetPill, 'Developer context budget pill should render when showDeveloperTrace=true');
+  assert.match(budgetPill.textContent ?? '', /16k tok/, 'A-P2-2: Budget should reflect 128k contextLength (16k cap) rather than 32k fallback (14k)');
+
+  // Now simulate handoff from Floating Ordis while AssistantDrawer already has sess-existing open!
+  w.setRequestedSession({ key: 42, sessionId: 'sess-float-99' });
+  await tick(80);
+
+  assert.ok(loadedSessionIds.includes('sess-float-99'), 'A-P0-1: Must explicitly load requested floating session');
+  assert.match(w.document.body.textContent, /Floating Ordis Reply With Card/, 'A-P0-1: Workspace must switch to floating Ordis session messages');
+
+  dom.window.close();
+  console.log('PASS A-P0-1 & A-P2-2: Floating session handoff, dynamic tool count, and remote contextLength');
+}
+
+console.log('PASS 4 mounted AssistantDrawer/Card regression suites');

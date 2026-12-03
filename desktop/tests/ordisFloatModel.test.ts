@@ -4,6 +4,8 @@ import {
   clampDesktopPetPosition,
   computeOrdisFloatWindowFrame,
   defaultDesktopPetPosition,
+  ORDIS_CHAT_EXPANDED_H,
+  ORDIS_CHAT_EXPANDED_W,
   parseDesktopPetPosition,
   parseQuickAskShortcut,
   serializeDesktopPetPosition,
@@ -140,7 +142,7 @@ test('computeOrdisFloatWindowFrame stays compact when idle and preserves exact s
   assert.ok(withQuickAskConfirm.windowLogicalH >= withQuickAsk.windowLogicalH);
   assert.equal(withQuickAskConfirm.windowX + withQuickAskConfirm.petLocalX, petX);
   assert.equal(withQuickAskConfirm.windowY + withQuickAskConfirm.petLocalY, petY);
-  assert.ok(withQuickAskConfirm.quickAskLocalPos.y + 148 <= withQuickAskConfirm.windowLogicalH);
+  assert.ok(withQuickAskConfirm.quickAskLocalPos.y + 212 <= withQuickAskConfirm.windowLogicalH);
   assert.equal(parseQuickAskShortcut(null), 'double_shift');
   assert.equal(parseQuickAskShortcut('alt_space'), 'alt_space');
   assert.equal(parseQuickAskShortcut('ctrl_shift_space'), 'ctrl_shift_space');
@@ -152,4 +154,88 @@ test('parseDesktopPetPosition and serializeDesktopPetPosition round-trip safely 
   assert.deepEqual(parseDesktopPetPosition(raw), { petX: -512, petY: 221, dockedEdge: 'left' });
   assert.equal(parseDesktopPetPosition('not-json'), null);
   assert.equal(parseDesktopPetPosition('{"petX":"bad","petY":10}'), null);
+});
+
+test('hasQuickReply expands the floating window above Ordis with pixel-locked anchor and flips below near top edge', () => {
+  const monitors = [{ x: 0, y: 0, width: 1920, height: 1040, scaleFactor: 1, primary: true }];
+  const lowPet = computeOrdisFloatWindowFrame({
+    petX: 1680,
+    petY: 720,
+    monitors,
+    showHoverChip: false,
+    hasBubble: false,
+    hasQuickReply: true,
+    hasReaction: false,
+    hasMenu: false,
+    dragging: false,
+  });
+  assert.equal(lowPet.bubbleBelow, false);
+  assert.ok(lowPet.windowLogicalW >= 380);
+  assert.ok(lowPet.windowLogicalH >= 380);
+  assert.equal(lowPet.windowX + lowPet.petLocalX, 1680);
+  assert.equal(lowPet.windowY + lowPet.petLocalY, 720);
+
+  const highPet = computeOrdisFloatWindowFrame({
+    petX: 1680,
+    petY: 180,
+    monitors,
+    showHoverChip: false,
+    hasBubble: false,
+    hasQuickReply: true,
+    hasReaction: false,
+    hasMenu: false,
+    dragging: false,
+  });
+  assert.equal(highPet.bubbleBelow, true);
+  assert.equal(highPet.windowX + highPet.petLocalX, 1680);
+  assert.equal(highPet.windowY + highPet.petLocalY, 180);
+});
+
+test('hasChatHistory expands the unified floating chat bubble cleanly upward and downward without shifting pet anchor', () => {
+  const monitors: ScreenMonitorWorkArea[] = [
+    { x: 0, y: 0, width: 1920, height: 1040, scaleFactor: 1, primary: true },
+  ];
+
+  // Bottom-right pet: expands upward and leftward
+  const bottomRight = computeOrdisFloatWindowFrame({
+    petX: 1780,
+    petY: 820,
+    monitors,
+    showHoverChip: false,
+    hasBubble: false,
+    hasQuickAsk: true,
+    hasChatHistory: true,
+    hasReaction: false,
+    hasMenu: false,
+    dragging: false,
+  });
+  assert.equal(bottomRight.windowX + bottomRight.petLocalX, 1780);
+  assert.equal(bottomRight.windowY + bottomRight.petLocalY, 820);
+  assert.ok(bottomRight.windowLogicalW >= ORDIS_CHAT_EXPANDED_W + 68 + 16);
+  assert.ok(bottomRight.windowLogicalH >= ORDIS_CHAT_EXPANDED_H + 16);
+  assert.ok(bottomRight.quickAskLocalPos.x >= 8);
+  assert.ok(bottomRight.quickAskLocalPos.y >= 8);
+  assert.ok(bottomRight.quickAskLocalPos.x + ORDIS_CHAT_EXPANDED_W <= bottomRight.windowLogicalW);
+  assert.ok(bottomRight.quickAskLocalPos.y + ORDIS_CHAT_EXPANDED_H <= bottomRight.windowLogicalH);
+  assert.ok(bottomRight.quickAskLocalPos.x + ORDIS_CHAT_EXPANDED_W < bottomRight.petLocalX);
+
+  // Top-left pet: expands downward and rightward
+  const topLeft = computeOrdisFloatWindowFrame({
+    petX: 40,
+    petY: 36,
+    monitors,
+    showHoverChip: false,
+    hasBubble: false,
+    hasQuickAsk: true,
+    hasChatHistory: true,
+    hasReaction: false,
+    hasMenu: false,
+    dragging: false,
+  });
+  assert.equal(topLeft.windowX + topLeft.petLocalX, 40);
+  assert.equal(topLeft.windowY + topLeft.petLocalY, 36);
+  assert.ok(topLeft.quickAskLocalPos.x >= topLeft.petLocalX + 68);
+  assert.ok(topLeft.quickAskLocalPos.y >= 8);
+  assert.ok(topLeft.quickAskLocalPos.x + ORDIS_CHAT_EXPANDED_W <= topLeft.windowLogicalW);
+  assert.ok(topLeft.quickAskLocalPos.y + ORDIS_CHAT_EXPANDED_H <= topLeft.windowLogicalH);
 });

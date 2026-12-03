@@ -167,6 +167,14 @@ export type ResolvedBuildLoadout = {
   archonShardFrame?: ShardFrame;
 };
 
+export type RawBuildProposalSlotInput = {
+  name?: string;
+  itemId?: string;
+  rank?: number;
+  slotPolarity?: ModPolarity;
+  rivenId?: string;
+};
+
 export type RawBuildProposalInput = {
   equipmentId?: string;
   equipmentQuery?: string;
@@ -175,9 +183,9 @@ export type RawBuildProposalInput = {
   sourceUrl?: string;
   notes?: string;
   hasCatalystOrReactor?: boolean;
-  auraOrStance?: { name?: string; itemId?: string; rank?: number; slotPolarity?: ModPolarity };
-  exilus?: { name?: string; itemId?: string; rank?: number; slotPolarity?: ModPolarity };
-  mods: readonly { name?: string; itemId?: string; rank?: number; slotPolarity?: ModPolarity }[];
+  auraOrStance?: RawBuildProposalSlotInput;
+  exilus?: RawBuildProposalSlotInput;
+  mods: readonly RawBuildProposalSlotInput[];
   arcanes?: readonly { name?: string; itemId?: string; rank?: number }[];
 };
 
@@ -238,9 +246,17 @@ export function resolveTemplateForCategory(category: string | undefined, itemNam
   const cat = (category ?? '').trim().toLowerCase();
   if (cat === 'warframe') return 'warframe';
   if (cat === 'melee') return 'melee';
-  if (cat === 'sentinel' || cat === 'pet') return 'companion';
+  if (cat === 'sentinel' || cat === 'pet' || cat === 'necramech') return 'companion';
   if (cat === 'sentinelweapon') return 'companion_weapon';
-  if (cat === 'archwing' || cat === 'archgun' || cat === 'archmelee') return 'arch';
+  if (
+    cat === 'archwing' ||
+    cat === 'archgun' ||
+    cat === 'archmelee' ||
+    cat === 'k-drive' ||
+    cat === 'plexus'
+  ) {
+    return 'arch';
+  }
   if (/claws|利爪/i.test(itemName)) return 'companion_weapon';
   return 'gun';
 }
@@ -394,6 +410,10 @@ export function isModCompatibleWithEquipment(
   if (eqCat === 'archwing') return compat === 'archwing';
   if (eqCat === 'archgun') return compat === 'archgun';
   if (eqCat === 'archmelee') return compat === 'archmelee';
+  if (eqCat === 'necramech') return compat === 'necramech';
+  if (eqCat === 'k-drive') return compat === 'k-drive' || compat === 'kdrive';
+  if (eqCat === 'plexus') return compat === 'plexus' || compat === 'railjack';
+  if (eqCat === 'amp') return compat === 'amp';
   return true;
 }
 
@@ -627,6 +647,10 @@ const EQUIPMENT_CATEGORIES = new Set([
   'archwing',
   'archgun',
   'archmelee',
+  'necramech',
+  'amp',
+  'k-drive',
+  'plexus',
 ]);
 
 export function resolveProposalToDraft(
@@ -649,12 +673,24 @@ export function resolveProposalToDraft(
 
   const fillSlot = (
     slot: LoadoutSlotDraft | undefined,
-    spec: { itemId?: string; name?: string; rank?: number; slotPolarity?: ModPolarity } | undefined,
+    spec: RawBuildProposalSlotInput | undefined,
     cats: ReadonlySet<string>,
   ) => {
     if (!slot || !spec) return;
-    const hit = findBestCatalogMatch(catalog, spec, cats);
     if (spec.slotPolarity) slot.slotPolarity = normalizePolarity(spec.slotPolarity);
+    if (typeof spec.rivenId === 'string' && spec.rivenId.trim()) {
+      slot.rivenId = spec.rivenId.trim();
+      slot.itemId = null;
+      if (spec.name?.trim()) {
+        slot.unresolvedName = spec.name.trim();
+      }
+      slot.targetRank =
+        typeof spec.rank === 'number' && Number.isFinite(spec.rank)
+          ? Math.max(0, Math.min(8, Math.round(spec.rank)))
+          : 8;
+      return;
+    }
+    const hit = findBestCatalogMatch(catalog, spec, cats);
     if (hit) {
       slot.itemId = hit.id;
       const maxR =
@@ -790,21 +826,21 @@ export function resolveBuildLoadout(params: {
     }
 
     if (!slot.itemId) {
-      if (slot.unresolvedName) unresolvedCount += 1;
+      if (slot.rivenId || slot.unresolvedName) unresolvedCount += 1;
       return {
         ...slot,
-        name: slot.unresolvedName ?? '',
+        name: slot.unresolvedName ?? slot.rivenId ?? '',
         modPolarity: 'none',
         baseDrain: 0,
         maxRank: 0,
         effectiveDrain: 0,
         polarityMatch: 'neutral',
-        status: slot.unresolvedName ? 'unresolved' : 'empty',
+        status: slot.rivenId || slot.unresolvedName ? 'unresolved' : 'empty',
         ownedCount: null,
         ownedHighestRank: null,
         endoNeeded: 0,
         creditsNeeded: 0,
-        tradable: false,
+        tradable: Boolean(slot.rivenId),
         marketSlug: null,
         estimatedPrice: null,
         favorite: false,
@@ -1207,4 +1243,90 @@ export function decodeLoadoutShareCode(
   } catch {
     return null;
   }
+}
+
+export type PurchaseSnapshotLike = {
+  counts?: Readonly<Record<string, number>> | null;
+  upgradeCountsByRank?: Readonly<Record<string, Readonly<Record<string, number>> | null>> | null;
+} | null | undefined;
+
+export type TradeReceivedItemLike = {
+  name?: string;
+  rawName?: string;
+  rawDisplayName?: string;
+  itemId?: string;
+  rank?: number | null;
+  rankKnown?: boolean;
+};
+
+export function getRequiredPurchaseRank(
+  item: Pick<MissingPurchaseItemPlan, 'rankMode' | 'targetRank' | 'maxRank'>,
+): number {
+  if (item.rankMode !== 'max') return 0;
+  const target = item.targetRank > 0 ? item.targetRank : item.maxRank;
+  const cap = item.maxRank > 0 ? item.maxRank : target;
+  return Math.max(0, Math.min(cap, Math.round(target)));
+}
+
+export function isPurchaseItemOwnedInSnapshot(
+  item: Pick<MissingPurchaseItemPlan, 'itemId' | 'rankMode' | 'targetRank' | 'maxRank'>,
+  snapshot: PurchaseSnapshotLike,
+): boolean {
+  if (!snapshot) return false;
+  const requiredRank = getRequiredPurchaseRank(item);
+  const byRank = snapshot.upgradeCountsByRank as
+    | Record<string, Record<string, number> | null>
+    | null
+    | undefined;
+
+  if (requiredRank <= 0) {
+    if (snapshot.counts && (snapshot.counts[item.itemId] ?? 0) > 0) return true;
+    const ranksForItem = byRank?.[item.itemId];
+    return Boolean(
+      ranksForItem &&
+        Object.values(ranksForItem).some(v => typeof v === 'number' && v > 0),
+    );
+  }
+
+  const maxCheck = Math.max(item.maxRank, requiredRank);
+  const rankOwn = modRankOwnership(byRank, item.itemId, maxCheck);
+  if (rankOwn.known) {
+    return (rankOwn.owned ?? 0) > 0 && (rankOwn.highestRank ?? -1) >= requiredRank;
+  }
+  return false;
+}
+
+function normalizePurchaseTradeName(value: string | undefined): string {
+  return (value ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function matchTradeReceivedForPurchaseItem(
+  item: Pick<MissingPurchaseItemPlan, 'itemId' | 'nameEn' | 'nameZh' | 'rankMode' | 'targetRank' | 'maxRank'>,
+  received: readonly TradeReceivedItemLike[],
+): 'none' | 'confirmed' | 'needs_rank_verify' {
+  const itemEn = normalizePurchaseTradeName(item.nameEn);
+  const itemZh = normalizePurchaseTradeName(item.nameZh);
+  const matches = received.filter(r => {
+    if (r.itemId && r.itemId === item.itemId) return true;
+    const rName = normalizePurchaseTradeName(r.name);
+    const rRaw = normalizePurchaseTradeName(r.rawName);
+    const rDisp = normalizePurchaseTradeName(r.rawDisplayName);
+    return (
+      (Boolean(itemEn) && (rName === itemEn || rRaw === itemEn || rDisp === itemEn)) ||
+      (Boolean(itemZh) && (rName === itemZh || rRaw === itemZh || rDisp === itemZh))
+    );
+  });
+  if (matches.length === 0) return 'none';
+
+  const requiredRank = getRequiredPurchaseRank(item);
+  if (requiredRank <= 0) return 'confirmed';
+
+  const confirmedRanked = matches.some(
+    r =>
+      r.rankKnown !== false &&
+      typeof r.rank === 'number' &&
+      Number.isFinite(r.rank) &&
+      r.rank >= requiredRank,
+  );
+  return confirmedRanked ? 'confirmed' : 'needs_rank_verify';
 }

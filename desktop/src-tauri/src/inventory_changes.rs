@@ -1,6 +1,19 @@
 use crate::collection::{Catalog,Snapshot};
 use serde::{Deserialize,Serialize};
-use std::collections::{BTreeMap,BTreeSet};
+use std::collections::{BTreeMap,BTreeSet,HashMap,HashSet};
+use std::sync::OnceLock;
+
+fn tradeable_ids() -> Result<&'static HashSet<String>, String> {
+ static TRADEABLES: OnceLock<Result<HashSet<String>, String>> = OnceLock::new();
+ TRADEABLES
+  .get_or_init(|| {
+   serde_json::from_str::<HashMap<String, String>>(include_str!("../../public/inventory-tradables.json"))
+    .map(|map| map.into_keys().collect())
+    .map_err(|e| e.to_string())
+  })
+  .as_ref()
+  .map_err(Clone::clone)
+}
 #[derive(Clone,Default,Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
 pub struct Change {pub quantity:u64,pub first_seen:String,pub last_seen:String,pub arcane_copies:bool,
@@ -42,9 +55,9 @@ impl Changes {
     _=>{counts.remove(&item.id);unknown.insert(item.id.clone());}
    }
   }}
-  let tradeables: BTreeMap<String,String>=serde_json::from_str(include_str!("../../public/inventory-tradables.json")).map_err(|e|e.to_string())?;
+  let tradeables = tradeable_ids()?;
   if let Some(old)=&self.baseline {for (id,&quantity) in &counts {
-   if !tradeables.contains_key(id)&&id!=HARROW_CHASSIS{continue;}
+   if !tradeables.contains(id)&&id!=HARROW_CHASSIS{continue;}
    if self.unknown.contains(id){continue;}
    let added=quantity.saturating_sub(*old.get(id).unwrap_or(&0));if added==0{continue;}
    let arcane=categories.get(id.as_str())==Some(&"arcane");let upgraded=arcane||categories.get(id.as_str())==Some(&"mod");

@@ -7,6 +7,11 @@ export class VeiledSubmissions {
  get=(key:string)=>this.states.get(key)??empty;
  subscribe=(listener:()=>void)=>{this.listeners.add(listener);return()=>{this.listeners.delete(listener);};};
  private set(key:string,value:SubmissionState){this.states.set(key,value);this.listeners.forEach(listener=>listener());}
+ clear(key:string){
+  if(!this.states.has(key)||this.states.get(key)?.pending)return;
+  this.states.delete(key);
+  this.listeners.forEach(listener=>listener());
+ }
  async submit(key:string,create:()=>Promise<{data:unknown}>){
   const current=this.get(key);
   if(current.pending||current.receipt)return;

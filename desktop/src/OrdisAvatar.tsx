@@ -13,6 +13,8 @@ import {
   type OrdisMood,
 } from './ordisModel';
 import type { OrdisReactionKind } from './ordisReactionModel';
+import OrdisRiveAvatar from './OrdisRiveAvatar';
+import type { OrdisPropKind } from './ordisRiveModel';
 
 export type OrdisAvatarLook = {
   dx: number;
@@ -34,6 +36,9 @@ export type OrdisAvatarProps = {
   flightVelocity?: { vx: number; vy: number } | null;
   diveTiltOverride?: number | null;
   turnXOverride?: number | null;
+  talking?: boolean;
+  propKind?: OrdisPropKind;
+  useRive?: boolean;
   spinNonce?: number;
   className?: string;
 };
@@ -2191,6 +2196,12 @@ export default function OrdisAvatar({
   facing = 'right',
   behavior = 'none',
   dragInertia = ZERO_ORDIS_DRAG_INERTIA,
+  flightVelocity = null,
+  diveTiltOverride = null,
+  turnXOverride = null,
+  talking = false,
+  propKind = 0,
+  useRive = false,
   spinNonce = 0,
   className,
 }: OrdisAvatarProps) {
@@ -2198,6 +2209,7 @@ export default function OrdisAvatar({
   const uid = rawId.replace(/[^A-Za-z0-9_-]/g, '');
   const effectiveBehavior: OrdisBehavior = reduced ? 'none' : behavior;
   const effectiveInertia = reduced ? ZERO_ORDIS_DRAG_INERTIA : dragInertia;
+  const riveActive = useRive && appearance === 'sentinel';
 
   const sentinelSvg = (
     <span
@@ -2219,8 +2231,6 @@ export default function OrdisAvatar({
     </span>
   );
 
-  // Render the articulated SentinelDroneSvg directly across all sizes until an unwatermarked
-  // .riv asset ships, keeping icons identical everywhere with zero Rive splash/GPU overhead.
   const avatarContent =
     appearance === 'cephalon' ? (
       <CephalonCubeSvg
@@ -2234,6 +2244,24 @@ export default function OrdisAvatar({
         facing={facing}
         behavior={effectiveBehavior}
         dragInertia={effectiveInertia}
+      />
+    ) : riveActive ? (
+      <OrdisRiveAvatar
+        size={size}
+        mood={mood}
+        reactionKind={reactionKind}
+        look={look}
+        blinking={blinking}
+        reduced={reduced}
+        facing={facing}
+        behavior={effectiveBehavior}
+        dragInertia={effectiveInertia}
+        flightVelocity={flightVelocity}
+        diveTiltOverride={diveTiltOverride}
+        turnXOverride={turnXOverride}
+        talking={talking}
+        propKind={propKind}
+        fallback={sentinelSvg}
       />
     ) : (
       sentinelSvg
@@ -2250,9 +2278,11 @@ export default function OrdisAvatar({
     .join(' ');
 
   const targetRotateY =
-    appearance === 'sentinel'
-      ? spinNonce * 360
-      : (facing === 'left' ? 180 : 0) + spinNonce * 360;
+    riveActive
+      ? 0
+      : appearance === 'sentinel'
+        ? spinNonce * 360
+        : (facing === 'left' ? 180 : 0) + spinNonce * 360;
 
   const isGainReaction =
     reactionKind === 'plat_gain' ||
@@ -2261,7 +2291,7 @@ export default function OrdisAvatar({
     reactionKind === 'kuva_gain';
 
   const stageAnimate =
-    effectiveBehavior === 'void_portal_out'
+    !riveActive && effectiveBehavior === 'void_portal_out'
       ? {
           rotateY: targetRotateY,
           rotate: 0,
@@ -2272,7 +2302,7 @@ export default function OrdisAvatar({
           scaleY: [1, 1.14, 0.36],
           opacity: [1, 0.94, 0],
         }
-      : effectiveBehavior === 'void_portal_in'
+      : !riveActive && effectiveBehavior === 'void_portal_in'
         ? {
             rotateY: targetRotateY,
             rotate: 0,
@@ -2305,7 +2335,7 @@ export default function OrdisAvatar({
                 scaleY: 1,
                 opacity: 1,
               }
-            : effectiveBehavior === 'spin_joy'
+            : !riveActive && effectiveBehavior === 'spin_joy'
               ? {
                   rotateY: targetRotateY,
                   rotate: 0,
@@ -2316,7 +2346,7 @@ export default function OrdisAvatar({
                   scaleY: 1,
                   opacity: 1,
                 }
-              : effectiveBehavior === 'startle_wake'
+              : !riveActive && effectiveBehavior === 'startle_wake'
                 ? {
                     rotateY: targetRotateY,
                     rotate: 0,

@@ -2,7 +2,16 @@ use crate::{AppState,domain::Dataset};
 use serde_json::{json,Value};
 use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap,BTreeSet};
+use std::sync::OnceLock;
 use sha2::{Digest,Sha256};
+use tauri::Manager;
+static SHARE_CLIENT:OnceLock<reqwest::blocking::Client>=OnceLock::new();
+fn shared_client()->Result<&'static reqwest::blocking::Client,String>{
+ if let Some(client)=SHARE_CLIENT.get(){return Ok(client);}
+ let built=reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).user_agent("TennoLedger/0.1.0").build().map_err(|_|"无法创建统计连接")?;
+ let _=SHARE_CLIENT.set(built);
+ SHARE_CLIENT.get().ok_or_else(||"无法创建统计连接".to_string())
+}
 const FIELDS:&[&str]=&["played","relicOpened","trades","plat","ducats","endo","credits","aya","vitus"];
 fn selected(fields:&[String])->Result<(),String>{let unique:BTreeSet<_>=fields.iter().collect();if fields.is_empty()||fields.len()>FIELDS.len()||unique.len()!=fields.len()||fields.iter().any(|f|!FIELDS.contains(&f.as_str())){return Err("请选择有效统计字段".into());}Ok(())}
 fn snapshot(data:&Dataset,fields:&[String])->Result<Value,String>{
@@ -29,22 +38,44 @@ fn consents(db:&rusqlite::Connection,key:&str)->Result<Consents,String>{let valu
 fn granted_snapshot(data:&Dataset,id:&str,permissions:&Consents)->Result<Option<Value>,String>{permissions.get(id).map(|fields|snapshot(data,fields)).transpose()}
 fn bounded_json(reader:impl std::io::Read)->Result<Value,String>{use std::io::Read;let mut bytes=vec![];reader.take(2*1024*1024+1).read_to_end(&mut bytes).map_err(|_|"统计服务响应读取失败")?;if bytes.len()>2*1024*1024{return Err("统计服务响应过大".into());}serde_json::from_slice(&bytes).map_err(|_|"统计服务响应无效".into())}
 #[tauri::command]
-pub async fn stats_share(action:String,url:String,admin_token:String,expected_scope:String,id:Option<String>,fields:Option<Vec<String>>,expires_days:Option<u32>,title:Option<String>,state:tauri::State<'_,AppState>)->Result<Value,String>{
+pub async fn stats_share(action:String,url:String,admin_token:String,expected_scope:String,id:Option<String>,fields:Option<Vec<String>>,expires_days:Option<u32>,title:Option<String>,app:tauri::AppHandle)->Result<Value,String>{
  let base=service_url(&url)?;if admin_token.len()<32||admin_token.len()>512||!admin_token.bytes().all(|b|b.is_ascii_graphic()){return Err("管理密钥格式无效".into());}
- let (data,tag,consent_key,permissions)={let db=state.0.lock().map_err(|_|"数据库锁错误")?;db.require_expected_scope(Some(&expected_scope))?;let tag=client_tag(&db.db,&expected_scope)?;let key=format!("stats_share_consent:{tag}:{:x}",Sha256::digest(base.as_str().as_bytes()));let permissions=consents(&db.db,&key)?;(db.load()?,tag,key,permissions)};
- let creating=action=="create";let requested_fields=fields.clone();
- let mut result=tauri::async_runtime::spawn_blocking(move||{
-  let client=reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(20)).redirect(reqwest::redirect::Policy::none()).user_agent("TennoLedger/0.1.0").build().map_err(|_|"无法创建统计连接")?;
+ tauri::async_runtime::spawn_blocking(move||{
+  let state=app.state::<AppState>();
+  let (data,tag,consent_key,permissions)={let db=state.0.lock().map_err(|_|"数据库锁错误")?;db.require_expected_scope(Some(&expected_scope))?;let tag=client_tag(&db.db,&expected_scope)?;let key=format!("stats_share_consent:{tag}:{:x}",Sha256::digest(base.as_str().as_bytes()));let permissions=consents(&db.db,&key)?;(db.load()?,tag,key,permissions)};
+  let client=shared_client()?;
   let send=|method:reqwest::Method,path:&str,body:Option<Value>|->Result<Value,String>{let endpoint=base.join(path).map_err(|_|"统计路径无效")?;let mut request=client.request(method,endpoint).bearer_auth(&admin_token);if let Some(body)=body{request=request.json(&body);}let response=request.send().map_err(|_|"统计服务连接失败，请检查地址和网络")?;if !response.status().is_success(){return Err(format!("统计服务返回HTTP {}",response.status().as_u16()));}if response.content_length().is_some_and(|n|n>2*1024*1024){return Err("统计服务响应过大".into());}bounded_json(response)};
-  if action=="create"{let fields=fields.ok_or("请选择统计字段")?;let days=expires_days.unwrap_or(30);if !(1..=365).contains(&days){return Err("链接有效期应为1至365天".into());}let title=title.unwrap_or_else(||"TennoLedger".into());if title.len()>256||title.chars().count()>64||title.chars().any(char::is_control){return Err("分享名称无效".into());}return send(reqwest::Method::POST,"api/admin/shares",Some(json!({"clientTag":tag,"fields":fields,"title":title,"expiresAt":(chrono::Utc::now()+chrono::Duration::days(i64::from(days))).to_rfc3339(),"snapshot":snapshot(&data,&fields)?})));}
+  if action=="create"{
+   let fields=fields.ok_or("请选择统计字段")?;selected(&fields)?;
+   if permissions.len()>=1000{return Err("本地分享授权过多".into());}
+   let days=expires_days.unwrap_or(30);if !(1..=365).contains(&days){return Err("链接有效期应为1至365天".into());}
+   let title=title.unwrap_or_else(||"TennoLedger".into());if title.len()>256||title.chars().count()>64||title.chars().any(char::is_control){return Err("分享名称无效".into());}
+   let mut result=send(reqwest::Method::POST,"api/admin/shares",Some(json!({"clientTag":tag,"fields":fields,"title":title,"expiresAt":(chrono::Utc::now()+chrono::Duration::days(i64::from(days))).to_rfc3339(),"snapshot":snapshot(&data,&fields)?})))?;
+   let persist_result:Result<(),String>=(||{
+    let id=result["id"].as_str().filter(|id|id.len()==36&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')).ok_or("统计服务分享标识无效")?.to_owned();
+    let db=state.0.lock().map_err(|_|"数据库锁错误")?;
+    db.require_expected_scope(Some(&expected_scope))?;
+    let mut permissions=consents(&db.db,&consent_key)?;
+    if permissions.len()>=1000&&!permissions.contains_key(&id){return Err("本地分享授权过多".into());}
+    permissions.insert(id,fields.clone());
+    db.db.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![consent_key,serde_json::to_string(&permissions).map_err(|_|"授权保存失败")?]).map_err(|_|"本地分享授权保存失败")?;
+    Ok(())
+   })();
+   if let Err(err)=persist_result{
+    if let Some(created_id)=result["id"].as_str().filter(|id|!id.is_empty()&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')){
+     let _=send(reqwest::Method::DELETE,&format!("api/admin/shares/{created_id}"),None);
+    }
+    return Err(err);
+   }
+   result["fields"]=json!(fields);result["syncAuthorized"]=json!(true);
+   return Ok(result);
+  }
   let list=send(reqwest::Method::GET,"api/admin/shares",None)?;let remote=list["shares"].as_array().filter(|g|g.len()<=1000).ok_or("统计列表格式无效")?;let shares:Vec<Value>=remote.iter().filter(|g|g.is_object()&&g["clientTag"].as_str()==Some(tag.as_str())).cloned().map(|mut g|{let fields=g["id"].as_str().and_then(|id|permissions.get(id));g["syncAuthorized"]=json!(fields.is_some());if let Some(fields)=fields{g["fields"]=json!(fields);}g}).collect();
   if action=="list"{return Ok(json!({"shares":shares}));}
   if action=="revoke"{let id=id.ok_or("请选择分享")?;if !id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')||!shares.iter().any(|g|g["id"].as_str()==Some(&id)){return Err("此分享不属于当前账号".into());}return send(reqwest::Method::DELETE,&format!("api/admin/shares/{id}"),None);}
   if action=="update"{let mut updated=0;let mut skipped=0;for share in shares {if share["revoked"].as_bool()==Some(true)||share["expiresAt"].as_str().and_then(|s|chrono::DateTime::parse_from_rfc3339(s).ok()).is_none_or(|s|s<=chrono::Utc::now()){continue;}let id=share["id"].as_str().filter(|s|!s.is_empty()&&s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')).ok_or("分享标识无效")?;let Some(snapshot)=granted_snapshot(&data,id,&permissions)?else{skipped+=1;continue;};send(reqwest::Method::PUT,&format!("api/admin/shares/{id}"),Some(json!({"snapshot":snapshot})))?;updated+=1;}return Ok(json!({"updated":updated,"skippedWithoutLocalConsent":skipped}));}
   Err("未知统计操作".into())
- }).await.map_err(|_|"统计服务任务失败")??;
- if creating{let fields=requested_fields.ok_or("缺少本地授权字段")?;selected(&fields)?;let id=result["id"].as_str().filter(|id|id.len()==36&&id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')).ok_or("统计服务分享标识无效")?.to_owned();let db=state.0.lock().map_err(|_|"数据库锁错误")?;let mut permissions=consents(&db.db,&consent_key)?;if permissions.len()>=1000&&!permissions.contains_key(&id){return Err("本地分享授权过多".into());}permissions.insert(id,fields.clone());db.db.execute("INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![consent_key,serde_json::to_string(&permissions).map_err(|_|"授权保存失败")?]).map_err(|_|"本地分享授权保存失败")?;result["fields"]=json!(fields);result["syncAuthorized"]=json!(true);}
- Ok(result)
+ }).await.map_err(|_|"统计服务任务失败")?
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn fields_never_include_private_data(){let data=crate::domain::parse(r#"{"generalDataPoints":[{"ts":"2026-10-25T00:00:00Z","plat":100,"credits":400,"secret":"hidden"}]}"#).unwrap();let v=snapshot(&data,&vec!["plat".into()]).unwrap();let row=&v["generalDataPoints"][0];assert_eq!(row["plat"],100);assert!(row.get("credits").is_none());assert!(row.get("secret").is_none());assert!(v.get("trades").is_none());assert!(snapshot(&data,&vec!["partner".into()]).is_err());assert!(snapshot(&data,&vec!["plat".into(),"plat".into()]).is_err());}
  #[test]fn loopback_and_https_only(){assert!(service_url("http://127.0.0.1:4389").is_ok());assert!(service_url("https://stats.example.com").is_ok());for url in ["http://public.example.com","https://user:pass@example.com","https://example.com?token=x","https://example.com/private","file:///C:/a"]{assert!(service_url(url).is_err());}}

@@ -3,6 +3,7 @@ import { emit, listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useState } from 'react';
 import { useAccounts } from './AccountProvider';
 import { native } from './api';
+import type { AssistantAppPage } from './assistantModel';
 import OrdisCompanion from './OrdisCompanion';
 import { useCollectionSnapshot } from './useCollectionSnapshot';
 import type { TodoSummaryCounts } from './useTodos';
@@ -12,6 +13,7 @@ type CompanionSyncPayload = {
   assistantBusy?: boolean;
   lastAssistantCompletedAt?: number;
   todoSummary?: TodoSummaryCounts;
+  activePage?: AssistantAppPage;
 };
 
 const EMPTY_TODO_SUMMARY: TodoSummaryCounts = {
@@ -30,6 +32,7 @@ export default function OrdisFloatWindow() {
   const [assistantBusy, setAssistantBusy] = useState(false);
   const [lastAssistantCompletedAt, setLastAssistantCompletedAt] = useState(0);
   const [todoSummary, setTodoSummary] = useState<TodoSummaryCounts>(EMPTY_TODO_SUMMARY);
+  const [activePage, setActivePage] = useState<AssistantAppPage>('foundry');
 
   useEffect(() => {
     document.documentElement.dataset.ordisFloat = 'true';
@@ -52,6 +55,9 @@ export default function OrdisFloatWindow() {
       if (p.todoSummary && typeof p.todoSummary === 'object') {
         setTodoSummary(p.todoSummary);
       }
+      if (typeof p.activePage === 'string' && p.activePage) {
+        setActivePage(p.activePage);
+      }
     });
     void emit('ordis-companion-request-sync', {}).catch(() => {});
     return () => {
@@ -61,10 +67,16 @@ export default function OrdisFloatWindow() {
   }, []);
 
   const handleOpenAssistant = useCallback(
-    (tab?: 'copilot' | 'todo' | 'routine', prompt?: string, autoSend = true) => {
+    (
+      tab?: 'copilot' | 'todo' | 'routine',
+      prompt?: string,
+      autoSend = true,
+      sessionId?: string,
+    ) => {
       void invoke('ordis_open_assistant', {
         tab: tab ?? 'copilot',
         ...(prompt ? { prompt, autoSend } : {}),
+        ...(sessionId ? { sessionId } : {}),
       }).catch(() => {});
     },
     [],
@@ -85,6 +97,7 @@ export default function OrdisFloatWindow() {
       assistantBusy={assistantBusy}
       lastAssistantCompletedAt={lastAssistantCompletedAt}
       todoSummary={todoSummary}
+      activePage={activePage}
       collection={collection}
       accountScope={scope}
       onOpenAssistant={handleOpenAssistant}

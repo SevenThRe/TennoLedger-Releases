@@ -1,6 +1,6 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
-import * as echarts from 'echarts';
+import * as echarts from './echartsLite';
 import ThemeSelect from './ThemeSelect';
 import {useEscapeHandler} from './escapeStack';
 import {native} from './api';

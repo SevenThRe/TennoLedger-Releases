@@ -59,3 +59,5 @@
 @media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .collectionLoadingSpinner,:root:not([data-motion-tier='full']) .collectionReadSpinner{animation:none;border-style:dotted}}
 :root[data-window-inactive='true'] .collectionLoadingSpinner,
 :root[data-window-inactive='true'] .collectionReadSpinner{animation-play-state:paused !important}
+.itemGrid>.itemCard{content-visibility:auto;contain-intrinsic-size:auto 238px}
+.inventoryGrid>.inventoryCard{content-visibility:auto;contain-intrinsic-size:auto 148px}

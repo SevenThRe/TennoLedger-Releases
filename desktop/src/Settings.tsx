@@ -16,7 +16,8 @@ import {useEffect,useLayoutEffect,useRef,useState,type ReactNode} from 'react';
 import {useTranslation} from 'react-i18next';
 import {invoke} from '@tauri-apps/api/core';
 import {native} from './api';
-import {useZoom,useAppearance} from './useUiPreferences';
+import {useZoom,useAppearance,useFoundryCraftProgress} from './useUiPreferences';
+import type {FoundryCraftProgressStyle} from './settingsModel';
 import {useMasteryPreferences} from './masteryPreferences';
 import {useCollector} from './Collector';
 import AccountProfiles from './AccountProfiles';
@@ -34,7 +35,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
  const [tab,setTab]=useState(initialTab),[error,setError]=useState(''),[notice,setNotice]=useState(''),[working,setWorking]=useState(false);
  useEffect(()=>{setTab(initialTab);},[initialTab]);
  const [appPreferences,setAppPreferences,preferenceError,preferenceReady]=useAppPreferences();
- const [zoom,setZoom]=useZoom(),[appearance,setAppearance]=useAppearance(),[mastery,setMastery]=useMasteryPreferences();
+ const [zoom,setZoom]=useZoom(),[appearance,setAppearance]=useAppearance(),[craftProgressStyle,setCraftProgressStyle]=useFoundryCraftProgress(),[mastery,setMastery]=useMasteryPreferences();
  const {reduced}=useMotion();
  const collector=useCollector();
  const arbitration=useArbitrationRuns();
@@ -62,6 +63,8 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
    </>)}
    {group(L('库存与精通','Inventory & mastery'),<>
     {toggle(L('铸造厂、库存和遗物默认显示全部物品','Show all items by default in the Foundry, Inventory and Relic tabs'),appPreferences.fullInventoryExperienceEnabled,()=>setAppPreferences({...appPreferences,fullInventoryExperienceEnabled:!appPreferences.fullInventoryExperienceEnabled}),!preferenceReady)}
+    {toggle(L('铸造厂正在制造项目显示进度','Show build progress on crafting Foundry cards'),craftProgressStyle!=='off',()=>setCraftProgressStyle(craftProgressStyle==='off'?'bar':'off'),false,L('开启后，铸造厂中正在锻造或待领取的装备将按实时制造进度展示，支持进度条或整卡百分比填充两种样式。','When enabled, actively crafting or claimable Foundry cards visualize real-time build progress as either a progress bar or a full-card percentage fill.'))}
+    {craftProgressStyle!=='off'&&row(L('制造进度渲染样式','Build progress display style'),<ThemeSelect label={L('制造进度渲染样式','Build progress display style')} value={craftProgressStyle} options={[['bar',L('进度条','Progress bar')],['card_fill',L('整卡百分比填充','Full-card percentage fill')]]} onChange={v=>setCraftProgressStyle(v as FoundryCraftProgressStyle)}/>)}
     {toggle(L('隐藏创始人装备','Hide Founders items'),mastery.hideFounders,()=>setMastery({...mastery,hideFounders:!mastery.hideFounders}))}
     {toggle(L('计入需要 Forma 的等级经验','Include levels requiring Forma'),mastery.includeForma,()=>setMastery({...mastery,includeForma:!mastery.includeForma}))}
     {toggle(L('精通助手启用多重预段位进度条','Show multi-layer projected Mastery Rank bar'),mastery.showProjectedRank,()=>setMastery({...mastery,showProjectedRank:!mastery.showProjectedRank}))}

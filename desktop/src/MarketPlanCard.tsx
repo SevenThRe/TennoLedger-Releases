@@ -94,18 +94,23 @@ function computeLiveWarnings(
   }
 
   if ((op.kind === 'create' || op.kind === 'update') && op.orderType === 'sell') {
+    const perTrade =
+      Number.isInteger(op.perTrade) && (op.perTrade ?? 1) > 0 ? (op.perTrade ?? 1) : 1;
+    const effectiveLowest =
+      op.marketLowestSell != null ? op.marketLowestSell * perTrade : null;
     if (
       typeof platinum === 'number' &&
-      op.marketLowestSell != null &&
-      op.marketLowestSell > 0 &&
-      (platinum < op.marketLowestSell * 0.7 || (op.marketLowestSell >= 30 && platinum < 10))
+      effectiveLowest != null &&
+      effectiveLowest > 0 &&
+      (platinum < effectiveLowest * 0.7 || (effectiveLowest >= 30 && platinum < 10))
     ) {
-      const pct = Math.round((1 - platinum / op.marketLowestSell) * 100);
+      const pct = Math.round((1 - platinum / effectiveLowest) * 100);
+      const displayLowest = Number(effectiveLowest.toFixed(2));
       next.push({
         severity: 'danger',
         code: 'price_far_below_market',
-        messageZh: `挂牌价 ${platinum}p 明显低于当前游戏内最低卖价 ${op.marketLowestSell}p（低约 ${pct}%，可能亏白金），请仔细核对`,
-        messageEn: `Listed price ${platinum}p is ~${pct}% below the live in-game lowest sell (${op.marketLowestSell}p) — double-check to avoid losing Platinum`,
+        messageZh: `挂牌价 ${platinum}p 明显低于当前游戏内最低卖价 ${displayLowest}p（低约 ${pct}%，可能亏白金），请仔细核对`,
+        messageEn: `Listed price ${platinum}p is ~${pct}% below the live in-game lowest sell (${displayLowest}p) — double-check to avoid losing Platinum`,
       });
     }
     if (
@@ -125,6 +130,17 @@ function computeLiveWarnings(
   return next;
 }
 
+function parseIntInRange(raw: string, min: number, max: number): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const num = Number.parseInt(raw, 10);
+  if (!Number.isSafeInteger(num) || num < min || num > max) return null;
+  return num;
+}
+
+function isReceiptSettled(receipt: MarketOrderExecutionReceipt | undefined): boolean {
+  return receipt?.status === 'succeeded' || receipt?.status === 'uncertain';
+}
+
 export default function MarketPlanCard({
   card,
   en,
@@ -139,11 +155,6 @@ export default function MarketPlanCard({
   const L = (zh: string, english: string) => (en ? english : zh);
   const plan = card.plan;
 
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(
-    () => new Set(plan?.operations.map(op => op.opId) ?? []),
-  );
-  const [overrides, setOverrides] = useState<Record<string, MarketPlanOpOverride>>({});
-  const [phase, setPhase] = useState<PlanPhase>(() => card.executionPhase ?? 'idle');
   const [receipts, setReceipts] = useState<Record<string, MarketOrderExecutionReceipt>>(() => {
     if (card.executionReceipts && Object.keys(card.executionReceipts).length > 0) {
       return { ...card.executionReceipts };
@@ -153,6 +164,18 @@ export default function MarketPlanCard({
     }
     return {};
   });
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(
+    () =>
+      new Set(
+        (plan?.operations ?? [])
+          .filter(op => !isReceiptSettled(receipts[op.opId]))
+          .map(op => op.opId),
+      ),
+  );
+  const [overrides, setOverrides] = useState<Record<string, MarketPlanOpOverride>>({});
+  const [platinumDrafts, setPlatinumDrafts] = useState<Record<string, string>>({});
+  const [quantityDrafts, setQuantityDrafts] = useState<Record<string, string>>({});
+  const [phase, setPhase] = useState<PlanPhase>(() => card.executionPhase ?? 'idle');
   const [globalError, setGlobalError] = useState('');
 
   const selectedCount = useMemo(
@@ -203,8 +226,23 @@ export default function MarketPlanCard({
 
   const locked = phase !== 'idle';
 
+  function persistCardState(
+    nextPhase: 'completed' | 'cancelled' | undefined,
+    nextReceipts: Record<string, MarketOrderExecutionReceipt>,
+  ) {
+    const primaryReceipt =
+      Object.values(nextReceipts).find(
+        r => r.status !== 'skipped' && r.status !== 'running',
+      ) ?? Object.values(nextReceipts)[0];
+    onCardStateChange?.({
+      executionPhase: nextPhase,
+      executionReceipts: { ...nextReceipts },
+      ...(primaryReceipt ? { executionReceipt: primaryReceipt } : {}),
+    });
+  }
+
   function toggleRow(opId: string) {
-    if (locked) return;
+    if (locked || isReceiptSettled(receipts[opId])) return;
     setSelectedIds(prev => {
       const next = new Set(prev);
       if (next.has(opId)) next.delete(opId);
@@ -214,7 +252,7 @@ export default function MarketPlanCard({
   }
 
   function updateOverride(opId: string, patch: Partial<MarketPlanOpOverride>) {
-    if (locked) return;
+    if (locked || isReceiptSettled(receipts[opId])) return;
     setGlobalError('');
     setOverrides(prev => ({
       ...prev,
@@ -224,32 +262,70 @@ export default function MarketPlanCard({
 
   async function handleConfirmExecute() {
     if (!plan || locked || selectedCount === 0) return;
+    const preservedReceipts: Record<string, MarketOrderExecutionReceipt> = {};
+    for (const [opId, r] of Object.entries(receipts)) {
+      if (isReceiptSettled(r)) {
+        preservedReceipts[opId] = r;
+      }
+    }
+    let liveReceipts: Record<string, MarketOrderExecutionReceipt> = { ...preservedReceipts };
     setPhase('executing');
     setGlobalError('');
-    setReceipts({});
+    setPlatinumDrafts({});
+    setQuantityDrafts({});
+    setReceipts(liveReceipts);
+    persistCardState(undefined, liveReceipts);
     try {
       const result = await executeMarketOrderPlan(
         plan,
         [...selectedIds],
         overrides,
         receipt => {
-          setReceipts(prev => ({ ...prev, [receipt.opId]: receipt }));
+          if (receipt.status === 'skipped' && preservedReceipts[receipt.opId]) {
+            return;
+          }
+          liveReceipts = { ...liveReceipts, [receipt.opId]: receipt };
+          setReceipts(liveReceipts);
+          if (receipt.status !== 'running') {
+            persistCardState(undefined, liveReceipts);
+          }
         },
       );
-      const receiptMap: Record<string, MarketOrderExecutionReceipt> = {};
+      const finalReceipts: Record<string, MarketOrderExecutionReceipt> = {
+        ...preservedReceipts,
+      };
       for (const r of result.receipts) {
-        receiptMap[r.opId] = r;
+        if (r.status === 'skipped' && preservedReceipts[r.opId]) {
+          continue;
+        }
+        finalReceipts[r.opId] = r;
       }
-      setReceipts(receiptMap);
-      setPhase('completed');
-      onCardStateChange?.({
-        executionPhase: 'completed',
-        executionReceipts: receiptMap,
-        ...(result.receipts[0] ? { executionReceipt: result.receipts[0] } : {}),
-      });
+      setReceipts(finalReceipts);
+
+      const finalValues = Object.values(finalReceipts);
+      const hasUncertain = finalValues.some(r => r.status === 'uncertain');
+      const hasDefiniteFailure = finalValues.some(r => r.status === 'failed');
+
+      if (hasDefiniteFailure && !hasUncertain) {
+        setSelectedIds(prev => {
+          const next = new Set(prev);
+          for (const r of finalValues) {
+            if (isReceiptSettled(r)) {
+              next.delete(r.opId);
+            }
+          }
+          return next;
+        });
+        setPhase('idle');
+        persistCardState(undefined, finalReceipts);
+      } else {
+        setPhase('completed');
+        persistCardState('completed', finalReceipts);
+      }
     } catch (err) {
       setGlobalError(err instanceof Error ? err.message : String(err));
       setPhase('idle');
+      persistCardState(undefined, liveReceipts);
     }
   }
 
@@ -317,6 +393,7 @@ export default function MarketPlanCard({
               op.kind === 'close' && op.previousQuantity != null
                 ? op.previousQuantity
                 : WFM_QUANTITY_MAX;
+            const rowLocked = locked || isReceiptSettled(receipt);
 
             return (
               <div
@@ -335,7 +412,7 @@ export default function MarketPlanCard({
                     <input
                       type="checkbox"
                       checked={checked}
-                      disabled={locked}
+                      disabled={rowLocked}
                       aria-label={L(`选择 ${itemTitle}`, `Select ${itemTitle}`)}
                       onChange={() => toggleRow(op.opId)}
                     />
@@ -392,14 +469,24 @@ export default function MarketPlanCard({
                           min={WFM_PLATINUM_MIN}
                           max={WFM_PLATINUM_MAX}
                           step={1}
-                          disabled={locked || !checked}
+                          disabled={rowLocked || !checked}
                           aria-label={L(`${itemTitle} 白金价格`, `${itemTitle} Platinum price`)}
-                          value={effectivePlatinum}
+                          value={platinumDrafts[op.opId] ?? String(effectivePlatinum)}
                           onChange={e => {
-                            const num = Number.parseInt(e.target.value, 10);
-                            if (Number.isFinite(num)) {
+                            const raw = e.target.value;
+                            setPlatinumDrafts(prev => ({ ...prev, [op.opId]: raw }));
+                            const num = parseIntInRange(raw, WFM_PLATINUM_MIN, WFM_PLATINUM_MAX);
+                            if (num !== null) {
                               updateOverride(op.opId, { platinum: num });
                             }
+                          }}
+                          onBlur={() => {
+                            setPlatinumDrafts(prev => {
+                              if (!Object.hasOwn(prev, op.opId)) return prev;
+                              const next = { ...prev };
+                              delete next[op.opId];
+                              return next;
+                            });
                           }}
                         />
                         <span>p</span>
@@ -427,14 +514,24 @@ export default function MarketPlanCard({
                           min={WFM_QUANTITY_MIN}
                           max={maxQuantity}
                           step={1}
-                          disabled={locked || !checked}
+                          disabled={rowLocked || !checked}
                           aria-label={L(`${itemTitle} 数量`, `${itemTitle} quantity`)}
-                          value={effectiveQuantity}
+                          value={quantityDrafts[op.opId] ?? String(effectiveQuantity)}
                           onChange={e => {
-                            const num = Number.parseInt(e.target.value, 10);
-                            if (Number.isFinite(num)) {
+                            const raw = e.target.value;
+                            setQuantityDrafts(prev => ({ ...prev, [op.opId]: raw }));
+                            const num = parseIntInRange(raw, WFM_QUANTITY_MIN, maxQuantity);
+                            if (num !== null) {
                               updateOverride(op.opId, { quantity: num });
                             }
+                          }}
+                          onBlur={() => {
+                            setQuantityDrafts(prev => {
+                              if (!Object.hasOwn(prev, op.opId)) return prev;
+                              const next = { ...prev };
+                              delete next[op.opId];
+                              return next;
+                            });
                           }}
                         />
                       </label>
@@ -452,7 +549,7 @@ export default function MarketPlanCard({
                       className={
                         'cmdMarketVisToggle ' + (effectiveVisible ? 'is-visible' : 'is-hidden')
                       }
-                      disabled={locked || !checked}
+                      disabled={rowLocked || !checked}
                       title={L('切换订单在市场上的显示/隐藏状态', 'Toggle order visibility')}
                       onClick={() => updateOverride(op.opId, { visible: !effectiveVisible })}
                     >
@@ -526,6 +623,18 @@ export default function MarketPlanCard({
         </div>
       )}
 
+      {phase === 'idle' && failedCount > 0 && (
+        <div className="cmdMarketWarnBanner is-warn" role="status">
+          <AlertTriangle size={13} />
+          <span>
+            {L(
+              `部分操作失败：${succeededCount} 项已生效，${failedCount} 项失败 — 可修改或勾选剩余项后重试提交`,
+              `Partial failure: ${succeededCount} succeeded, ${failedCount} failed — adjust or select remaining items to retry`,
+            )}
+          </span>
+        </div>
+      )}
+
       <div className="cmdMarketPlanFooter">
         {phase === 'idle' && (
           <>
@@ -548,7 +657,7 @@ export default function MarketPlanCard({
               className="cmdGhostCardBtn"
               onClick={() => {
                 setPhase('cancelled');
-                onCardStateChange?.({ executionPhase: 'cancelled' });
+                persistCardState('cancelled', receipts);
               }}
             >
               {L('取消', 'Cancel')}

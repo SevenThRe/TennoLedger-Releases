@@ -31,6 +31,9 @@ export function writeOrdisReactionPrefs(prefs: OrdisReactionPreferences): OrdisR
   try {
     localStorage.setItem(ORDIS_REACTION_PREFS_KEY, serializeOrdisReactionPreferences(normalized));
     window.dispatchEvent(new Event(ORDIS_REACTION_PREFS_EVENT));
+    if (native) {
+      void emit('ordis-reaction-prefs-updated', { prefs: normalized }).catch(() => {});
+    }
   } catch {
     // Ignore storage quota or private-mode errors.
   }
@@ -47,9 +50,22 @@ export function useOrdisReactionPrefs() {
     };
     window.addEventListener(ORDIS_REACTION_PREFS_EVENT, reload);
     window.addEventListener('storage', onStorage);
+    let disposed = false;
+    const offNative = native
+      ? listen<{ prefs?: Partial<OrdisReactionPreferences> }>('ordis-reaction-prefs-updated', event => {
+          if (disposed) return;
+          if (event.payload?.prefs) {
+            setPrefs(normalizeOrdisReactionPreferences(event.payload.prefs));
+          } else {
+            reload();
+          }
+        })
+      : null;
     return () => {
+      disposed = true;
       window.removeEventListener(ORDIS_REACTION_PREFS_EVENT, reload);
       window.removeEventListener('storage', onStorage);
+      void offNative?.then(fn => fn()).catch(() => {});
     };
   }, []);
 

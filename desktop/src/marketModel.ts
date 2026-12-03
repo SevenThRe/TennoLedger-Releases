@@ -72,19 +72,28 @@ export function marketRankTradeQuotes(rows:Row[],rank:number,inGameOnly=true):Ro
  if(!Number.isInteger(rank)||rank<0||rank>100)return [];
  return marketTradeQuotes(rows.filter(row=>Number.isInteger(row?.rank)&&row.rank===rank),{rank},inGameOnly);
 }
-export async function loadOrderQuotes(rows:Row[],slugFor:(order:Row)=>string|undefined,fetchBook:(slug:string)=>Promise<Row[]>,publish:(values:Record<string,number|null|'error'>)=>void,current:()=>boolean){
+export async function loadOrderQuotes(rows:Row[],slugFor:(order:Row)=>string|undefined,fetchBook:(slug:string)=>Promise<Row[]>,publish:(values:Record<string,number|null|'error'>)=>void,current:()=>boolean,concurrency=3){
  const groups=new Map<string,Map<string,Row>>(),missing:Record<string,'error'>={};
  for(const order of rows){const key=orderQuoteKey(order),slug=slugFor(order);if(!slug){missing[key]='error';continue;}if(!groups.has(slug))groups.set(slug,new Map());groups.get(slug)!.set(key,order);}
  if(!current())return;
  if(Object.keys(missing).length)publish(missing);
- for(const [slug,targets] of groups){
-  if(!current())return;
-  let values:Record<string,number|null|'error'>;
-  try{const book=await fetchBook(slug);values=Object.fromEntries([...targets].map(([key,order])=>[key,orderLowest(book,order)]));}
-  catch{values=Object.fromEntries([...targets.keys()].map(key=>[key,'error' as const]));}
-  if(!current())return;
-  publish(values);
- }
+ const entries=[...groups.entries()];
+ if(!entries.length)return;
+ let index=0;
+ const limit=Math.max(1,Math.min(concurrency,entries.length));
+ const worker=async()=>{
+  while(current()){
+   const i=index++;
+   if(i>=entries.length)return;
+   const [slug,targets]=entries[i];
+   let values:Record<string,number|null|'error'>;
+   try{const book=await fetchBook(slug);values=Object.fromEntries([...targets].map(([key,order])=>[key,orderLowest(book,order)]));}
+   catch{values=Object.fromEntries([...targets.keys()].map(key=>[key,'error' as const]));}
+   if(!current())return;
+   publish(values);
+  }
+ };
+ await Promise.all(Array.from({length:limit},worker));
 }
 export function marketWhisper(name:string,order:Row):string{
  const amount=order.perTrade??1,player=order.user?.ingameName;

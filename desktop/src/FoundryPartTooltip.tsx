@@ -4,7 +4,7 @@ import {AnimatePresence,m} from 'motion/react';
 import {useEscapeHandler} from './escapeStack';
 import {popoverMotionProps,useMotion} from './MotionProvider';
 import {computeTooltipPosition,type RelicRarity} from './filterModel';
-import type {CraftBadgeInfo} from './pendingFoundryModel';
+import {formatCraftCountdownClock,type CraftBadgeInfo} from './pendingFoundryModel';
 import type {RelicSource} from './ownedRelicRewards';
 import {relicImage} from './relicImage';
 import {refinementLabel} from './relicLabels';
@@ -92,6 +92,20 @@ export default function FoundryPartTooltip({
  const {reduced}=useMotion();
  const cardRef=useRef<HTMLDivElement>(null);
  const [position,setPosition]=useState<{left:number;top:number;placement:'top'|'bottom'}>({left:8,top:8,placement:'top'});
+ const [tickNow,setTickNow]=useState(()=>Date.now());
+
+ useEffect(()=>{
+  const completionMs=target?.craft?.phase==='crafting'?target.craft.completionMs:null;
+  if(!target||typeof completionMs!=='number')return;
+  setTickNow(Date.now());
+  if(completionMs<=Date.now())return;
+  const timer=window.setInterval(()=>{
+   const now=Date.now();
+   setTickNow(now);
+   if(completionMs<=now)window.clearInterval(timer);
+  },1000);
+  return()=>window.clearInterval(timer);
+ },[target]);
 
  useLayoutEffect(()=>{
   if(!target||!target.anchor.isConnected)return;
@@ -168,18 +182,24 @@ export default function FoundryPartTooltip({
         {L('拥有','Owned')} {stockText}
        </span>
       </div>
-      {target.craft&&(
-       <div className={'foundryPartCraftBanner '+target.craft.phase}>
+      {target.craft&&(()=>{
+       const completionMs=target.craft.completionMs;
+       const effectivePhase=target.craft.phase==='crafting'&&typeof completionMs==='number'&&completionMs<=tickNow?'claimable':target.craft.phase;
+       const liveClock=effectivePhase==='crafting'&&typeof completionMs==='number'?formatCraftCountdownClock(completionMs,tickNow,en):null;
+       const displayRemaining=liveClock??target.craft.remainingText;
+       return (
+       <div className={'foundryPartCraftBanner '+effectivePhase}>
         <span>
-         {target.craft.phase==='claimable'
+         {effectivePhase==='claimable'
           ?L('铸造台：已锻造完毕，待领取','Foundry: Ready to claim')
-          :target.craft.phase==='crafting'&&target.craft.remainingText
-           ?L(`铸造台：锻造中 · 剩余 ${target.craft.remainingText}`,`Foundry: Crafting · ${target.craft.remainingText} left`)
+          :effectivePhase==='crafting'&&displayRemaining
+           ?L(`铸造台：锻造中 · 剩余 ${displayRemaining}`,`Foundry: Crafting · ${displayRemaining} left`)
            :L('铸造台：锻造中','Foundry: In progress')}
         </span>
         {target.craft.count>1&&<b>×{target.craft.count}</b>}
        </div>
-      )}
+       );
+      })()}
       {target.relics.length>0?(
        <div className="foundryPartRelicSection">
         <div className="foundryPartRelicCaption">

@@ -408,6 +408,27 @@ fn publish(state: &Arc<Mutex<PresenceView>>, view: PresenceView) {
         *target = view;
     }
 }
+fn apply_auto_command(
+    epoch: u64,
+    enabled: bool,
+    epoch_current: bool,
+    active: &mut Option<Active>,
+    auto_epoch: &mut Option<u64>,
+    auto_checked: &mut Instant,
+    output: &Arc<Mutex<PresenceView>>,
+) {
+    if !epoch_current {
+        return;
+    }
+    *auto_epoch = if enabled { Some(epoch) } else { None };
+    *auto_checked = Instant::now() - Duration::from_secs(10);
+    if let Some(a) = active.as_mut().filter(|a| a.epoch == epoch) {
+        a.protocol.view.auto_mode = enabled;
+        publish(output, a.protocol.view.clone());
+    } else if let Ok(mut target) = output.lock() {
+        target.auto_mode = enabled;
+    }
+}
 fn connect(credential: PresenceCredential) -> Result<Active, String> {
     if !crate::market::presence_epoch_current(credential.epoch) {
         return Err("市场会话已变化".into());
@@ -560,10 +581,13 @@ fn actor() -> &'static Actor {
                             active = None;
                             let account = credential.account_id.clone();
                             let platform = credential.platform.clone();
-                            desired = Some((account.clone(), platform.clone(), credential.epoch));
+                            let connect_epoch = credential.epoch;
+                            desired = Some((account.clone(), platform.clone(), connect_epoch));
                             retry_at = None;
                             match connect(credential) {
-                                Ok(next) => {
+                                Ok(mut next) => {
+                                    next.protocol.view.auto_mode =
+                                        auto_epoch == Some(next.epoch);
                                     publish(&output, next.protocol.view.clone());
                                     active = Some(next);
                                 }
@@ -580,6 +604,7 @@ fn actor() -> &'static Actor {
                                             account_id: account,
                                             platform,
                                             error: Some(error),
+                                            auto_mode: auto_epoch == Some(connect_epoch),
                                             ..Default::default()
                                         },
                                     );
@@ -587,15 +612,15 @@ fn actor() -> &'static Actor {
                             }
                         }
                         Command::Auto { epoch, enabled } => {
-                            if let Some(a) = active.as_mut() {
-                                if a.epoch == epoch && crate::market::presence_epoch_current(epoch)
-                                {
-                                    auto_epoch = if enabled { Some(epoch) } else { None };
-                                    a.protocol.view.auto_mode = enabled;
-                                    auto_checked = Instant::now() - Duration::from_secs(10);
-                                    publish(&output, a.protocol.view.clone());
-                                }
-                            }
+                            apply_auto_command(
+                                epoch,
+                                enabled,
+                                crate::market::presence_epoch_current(epoch),
+                                &mut active,
+                                &mut auto_epoch,
+                                &mut auto_checked,
+                                &output,
+                            );
                         }
                         Command::Set { epoch, status } => {
                             if let Some(a) = active.as_mut() {
@@ -750,6 +775,7 @@ fn actor() -> &'static Actor {
                     publish(&output, a.protocol.view.clone());
                 }
                 if disconnected {
+                    let disconnected_epoch = a.epoch;
                     let view = PresenceView {
                         account_id: a.protocol.view.account_id.clone(),
                         platform: a.protocol.view.platform.clone(),
@@ -761,11 +787,13 @@ fn actor() -> &'static Actor {
                             }
                             .into(),
                         ),
+                        auto_mode: !auth_failed && auto_epoch == Some(disconnected_epoch),
                         ..Default::default()
                     };
                     close_transport();
                     active = None;
                     if auth_failed {
+                        auto_epoch = None;
                         desired = None;
                         retry_at = None;
                     } else {
@@ -774,6 +802,9 @@ fn actor() -> &'static Actor {
                             Some(Instant::now() + Duration::from_secs((1u64 << backoff).min(600)));
                     }
                     publish(&output, view);
+                    if auth_failed {
+                        crate::market::expire_session_for_epoch(disconnected_epoch);
+                    }
                 }
             }
         });
@@ -973,5 +1004,56 @@ mod tests {
         ] {
             assert!(p.message(&ignored).is_none());
         }
+    }
+
+    #[test]
+    fn auto_command_updates_auto_epoch_and_view_even_when_disconnected() {
+        let output = Arc::new(Mutex::new(PresenceView {
+            account_id: "a".into(),
+            platform: "pc".into(),
+            error: Some("状态连接已断开，正在等待重连".into()),
+            ..Default::default()
+        }));
+        let mut active = None;
+        let mut auto_epoch = None;
+        let mut auto_checked = Instant::now();
+
+        apply_auto_command(
+            7,
+            true,
+            true,
+            &mut active,
+            &mut auto_epoch,
+            &mut auto_checked,
+            &output,
+        );
+        assert_eq!(auto_epoch, Some(7));
+        assert!(output.lock().unwrap().auto_mode);
+
+        // Stale epoch must be ignored.
+        apply_auto_command(
+            6,
+            false,
+            false,
+            &mut active,
+            &mut auto_epoch,
+            &mut auto_checked,
+            &output,
+        );
+        assert_eq!(auto_epoch, Some(7));
+        assert!(output.lock().unwrap().auto_mode);
+
+        // Disabling on current epoch clears auto_epoch and updates view.
+        apply_auto_command(
+            7,
+            false,
+            true,
+            &mut active,
+            &mut auto_epoch,
+            &mut auto_checked,
+            &output,
+        );
+        assert_eq!(auto_epoch, None);
+        assert!(!output.lock().unwrap().auto_mode);
     }
 }

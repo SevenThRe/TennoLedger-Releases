@@ -84,3 +84,22 @@ test('five second refreshes coalesce while pending and expire without a successf
  assert.equal(calls,1);reject(Error('IPC unavailable'));await assert.rejects(first,/IPC unavailable/);
  const stable=store.getSnapshot();assert.equal(store.getSnapshot(),stable);
 });
+
+test('per-platform stores isolate storage keys and accept mobile and console snapshots',async()=>{
+ const disk=new Map<string,string>();
+ const storage={getItem:(k:string)=>disk.get(k)??null,setItem:(k:string,v:string)=>{disk.set(k,v);}};
+ const mk=(platform:'pc'|'ps4'|'xbox'|'switch'|'mobile',price:number):PriceSnapshot=>({
+  platform,source:'test',fetchedAt:new Date(now).toISOString(),
+  rows:[{slug:'acceltra_prime_barrel',gameRef:'/Lotus/StoreItems/Test/Barrel',i18n:{en:{name:'Barrel'}},unitPrice:price,volume:5,totalValue:price*5}],
+ });
+ const pcStore=createMarketPriceStore(async()=>mk('pc',19),storage,()=>now,'pc');
+ const mobileStore=createMarketPriceStore(async()=>mk('mobile',31),storage,()=>now,'mobile');
+ await pcStore.refresh();
+ await mobileStore.refresh();
+ assert.equal(pcStore.getSnapshot().snapshot?.rows[0].unitPrice,19);
+ assert.equal(mobileStore.getSnapshot().snapshot?.rows[0].unitPrice,31);
+ assert.equal(parsePriceSnapshot(mk('mobile',31),now,'mobile')?.platform,'mobile');
+ assert.equal(parsePriceSnapshot(mk('pc',19),now,'mobile'),null);
+ assert.ok(disk.has('tennoledger.public-prices.pc.v1'));
+ assert.ok(disk.has('tennoledger.public-prices.mobile.v1'));
+});

@@ -8,6 +8,7 @@ import {useEffect,useRef,useState} from 'react';
 import {useTranslation} from 'react-i18next';
 import MarketIcon from './MarketIcon';
 import {invoke} from '@tauri-apps/api/core';
+import {listen} from '@tauri-apps/api/event';
 import {native} from './api';
 import {marketWriteDefinitelyRejected} from './marketActions';
 import type {MarketSession} from './MarketAccount';
@@ -35,8 +36,8 @@ export default function MarketBulk({session,platform,rows,filtered,marketFor,lab
  const dialog=useMarketBulkDialog(!!plan,running,()=>{setPlan(null);setResults([]);});
  useEffect(()=>{generation.current++;runner.current?.cancel();setPlan(null);setResults([]);setPreparing(false);setError('');},[scopeKey]);
  useEffect(()=>{alive.current=true;const cancel=()=>{generation.current++;runner.current?.cancel();setPlan(null);setResults([]);};window.addEventListener('market-session-changed',cancel);window.addEventListener('myframe-account-changed',cancel);return()=>{alive.current=false;cancel();window.removeEventListener('market-session-changed',cancel);window.removeEventListener('myframe-account-changed',cancel);onRunning(false);};},[]);
- const wait=()=>new Promise<void>(resolve=>setTimeout(resolve,150));
- const request=(ctx:BulkContext,action:string,key='',body:Row={})=>invoke<{data:unknown;fetchedAt:string}>('market_request_scoped',{action,key,platform:ctx.platform,body,expectedAccount:ctx.accountId,expectedPlatform:ctx.platform}).catch(error=>{if(/401|请先登录|会话已变化|账号或平台已变化/.test(String(error)))window.dispatchEvent(new Event('market-session-changed'));throw error;});
+ const wait=async()=>{};
+ const request=(ctx:BulkContext,action:string,key='',body:Row={},forceRefresh=false)=>invoke<{data:unknown;fetchedAt:string}>('market_request_scoped',{action,key,platform:ctx.platform,body,expectedAccount:ctx.accountId,expectedPlatform:ctx.platform,forceRefresh}).catch(error=>{if(/401|请先登录|会话已变化|账号或平台已变化/.test(String(error)))window.dispatchEvent(new Event('market-session-changed'));throw error;});
  async function prepare(selectedAction:BulkAction=action,selectedScope=scope){
   const action=selectedAction,scope=selectedScope;
   if(lock.current||disabled||!native||!context.accountId)return;lock.current=true;setPreparing(true);setCancellingPrepare(false);setError('');setPrepared(0);setPriceSource(preferences.bulkOrderPriceSource);setPlan(null);setResults([]);setHistoryView(false);onRunning(true);
@@ -51,7 +52,30 @@ export default function MarketBulk({session,platform,rows,filtered,marketFor,lab
    if(action==='prices'&&preferences.bulkOrderPriceSource==='aleca-public'){
     if(ctx.platform!=='pc')throw Error('Aleca公开缓存源仅确认PC，请切换实时来源');
     const slugs=[...new Set(selected.map(order=>marketFor(order)?.slug).filter((s):s is string=>typeof s==='string'&&!!s&&alecaCacheableSlug(s)))];
-    for(let i=0;i<slugs.length;i+=200){if(!current())return;await wait();if(!current())return;const reply=await invoke<AlecaPublicPrice[]>('market_aleca_prices',{slugs:slugs.slice(i,i+200),platform:ctx.platform});if(!current())return;for(const price of reply)alecaPrices.set(price.slug,price);}
+    for(let i=0;i<slugs.length;i+=200){if(!current())return;const reply=await invoke<AlecaPublicPrice[]>('market_aleca_prices',{slugs:slugs.slice(i,i+200),platform:ctx.platform});if(!current())return;for(const price of reply)alecaPrices.set(price.slug,price);}
+   }else if(action==='prices'&&preferences.bulkOrderPriceSource==='live'){
+    const slugs=[...new Set(selected.map(order=>marketFor(order)?.slug).filter((s):s is string=>typeof s==='string'&&!!s))];
+    let nextIndex=0;
+    const worker=async()=>{
+     while(current()){
+      const idx=nextIndex++;
+      if(idx>=slugs.length)return;
+      const slug=slugs[idx];
+      try{
+       const reply=await request(ctx,'book',slug,{},true),rows=decodeOrders(reply.data) as BulkQuote[];
+       if(!current())return;
+       books.set(slug,rows);
+       bookTimes.set(slug,reply.fetchedAt||new Date().toISOString());
+       saveMarketBook(localStorage,slug,ctx.platform,rows,reply.fetchedAt);
+      }catch{
+       books.set(slug,[]);
+       bookErrors.add(slug);
+      }
+      if(current())setPrepared(n=>n+1);
+     }
+    };
+    await Promise.all(Array.from({length:Math.min(3,slugs.length)},worker));
+    if(!current())return;
    }
    for(const order of selected){
     if(!current())return;
@@ -59,14 +83,13 @@ export default function MarketBulk({session,platform,rows,filtered,marketFor,lab
      const item=marketFor(order),price=alecaPrices.get(item?.slug??''),maxRank=item?.maxRank==null?null:Number(item.maxRank);prices.set(order.id,alecaBulkPrice(order,price,maxRank));if(price)bookTimes.set(item!.slug,price.fetchedAt);
     }else if(action==='prices'){
      const slug=marketFor(order)?.slug;
-     if(slug&&!books.has(slug)){
-      await wait();if(!current())return;
-      try{if(preferences.bulkOrderPriceSource==='local-cache'){const cached=readMarketBook<BulkQuote>(localStorage,slug,ctx.platform);if(!cached)throw Error('没有新鲜本地缓存');books.set(slug,cached.rows);bookTimes.set(slug,cached.fetchedAt);}else{const reply=await request(ctx,'book',slug),rows=decodeOrders(reply.data) as BulkQuote[];books.set(slug,rows);bookTimes.set(slug,reply.fetchedAt||new Date().toISOString());saveMarketBook(localStorage,slug,ctx.platform,rows,reply.fetchedAt);}}catch{books.set(slug,[]);bookErrors.add(slug);}
+     if(slug&&!books.has(slug)&&preferences.bulkOrderPriceSource==='local-cache'){
+      try{const cached=readMarketBook<BulkQuote>(localStorage,slug,ctx.platform);if(!cached)throw Error('没有新鲜本地缓存');books.set(slug,cached.rows);bookTimes.set(slug,cached.fetchedAt);}catch{books.set(slug,[]);bookErrors.add(slug);}
      }
      if(slug&&bookErrors.has(slug))priceErrors.add(order.id);
      prices.set(order.id,slug?matchingBulkPrice(order,books.get(slug)??[],ownIds,ctx.accountId):null);
     }else if(action==='fix')counts.set(order.id,inventory?owned(order,inventory):null);
-    if(current())setPrepared(n=>n+1);
+    if(current()&&preferences.bulkOrderPriceSource!=='live')setPrepared(n=>n+1);
    }
    if(!current())return;
    const next=buildBulkPlan(action,selected,latest,ctx,{id:crypto.randomUUID(),createdAt:new Date().toISOString(),label,prices,priceErrors,owned:counts,scope});
@@ -77,8 +100,17 @@ export default function MarketBulk({session,platform,rows,filtered,marketFor,lab
  async function execute(){
   if(!plan||session.verified!==true||historyView||lock.current||!sameBulkContext(plan.context,contextRef.current))return;lock.current=true;setRunning(true);setCancelling(false);setError('');onRunning(true);
   const task=new MarketBulkRunner();runner.current=task;const run=generation.current;
-  const publish=(value:BulkResult[])=>{try{localStorage.setItem('myframe.marketBulk.history.v1:'+JSON.stringify([plan.context.accountId,plan.context.platform]),JSON.stringify({plan,results:value}));}catch{if(alive.current&&run===generation.current)setError('任务结果无法保存在本地，请保留当前页面核对');}if(alive.current&&run===generation.current)setResults(value);};
+  const historyKey='myframe.marketBulk.history.v1:'+JSON.stringify([plan.context.accountId,plan.context.platform]);
+  let lastPersistedAt=0,lastResults:BulkResult[]|null=null,persistedLatest=false;
+  const persistResults=(value:BulkResult[])=>{try{localStorage.setItem(historyKey,JSON.stringify({plan,results:value}));lastPersistedAt=Date.now();persistedLatest=true;}catch{if(alive.current&&run===generation.current)setError('任务结果无法保存在本地，请保留当前页面核对');}};
+  const publish=(value:BulkResult[])=>{lastResults=value;persistedLatest=false;const isTerminal=value.every(r=>r.status!=='pending'&&r.status!=='running');if(isTerminal||Date.now()-lastPersistedAt>=1500)persistResults(value);if(alive.current&&run===generation.current)setResults(value);};
+  let cachedInventory:Row|null=null,inventoryDirty=false,stopCollectionListener:(()=>void)|null=null;
   try{
+   if(plan.action==='fix'){
+    if(native)stopCollectionListener=await listen('collection-updated',()=>{inventoryDirty=true;}).catch(()=>null);
+    inventoryDirty=false;
+    cachedInventory=await invoke<Row|null>('load_collection');
+   }
    let fallbackToPerOrder=false;
    if(canUseGroupVisibility(plan)){
     publish(groupVisibilityResults(plan,'running',''));
@@ -103,10 +135,10 @@ export default function MarketBulk({session,platform,rows,filtered,marketFor,lab
     }
    }
    if(!canUseGroupVisibility(plan)||fallbackToPerOrder){
-    await task.run(plan,{context:()=>contextRef.current,wait,read:async()=>decodeOrders((await request(plan.context,'mine')).data),validate:async item=>{if(plan.action!=='fix')return null;const fresh=await invoke<Row|null>('load_collection');const available=fresh?owned(item.order,fresh):null;return available!==item.inventoryOwned?'库存或账号已变化，请重新预览':null;},write:item=>request(plan.context,item.action!,item.order.id,item.body),publish});
+    await task.run(plan,{context:()=>contextRef.current,wait,read:async()=>decodeOrders((await request(plan.context,'mine')).data),validate:async item=>{if(plan.action!=='fix')return null;if(inventoryDirty){inventoryDirty=false;cachedInventory=await invoke<Row|null>('load_collection');}const available=cachedInventory?owned(item.order,cachedInventory):null;return available!==item.inventoryOwned?'库存或账号已变化，请重新预览':null;},write:item=>request(plan.context,item.action!,item.order.id,item.body),publish});
    }
    if(alive.current&&run===generation.current)try{await onRefresh();}catch(e){setError('任务已停止；刷新订单失败：'+String(e));}
-  }catch(e){if(alive.current&&run===generation.current)setError(String(e));}finally{lock.current=false;if(alive.current){setRunning(false);setCancelling(false);onRunning(false);}}
+  }catch(e){if(alive.current&&run===generation.current)setError(String(e));}finally{stopCollectionListener?.();if(lastResults&&!persistedLatest)persistResults(lastResults);lock.current=false;if(alive.current){setRunning(false);setCancelling(false);onRunning(false);}}
  }
  function showHistory(){try{const saved=JSON.parse(localStorage.getItem('myframe.marketBulk.history.v1:'+JSON.stringify([context.accountId,context.platform]))??'null');if(!saved?.plan||!sameBulkContext(saved.plan.context,context)||!Array.isArray(saved.plan.items)||saved.plan.items.length>5000||!Array.isArray(saved.results)||!Object.hasOwn(labels,saved.plan.action))throw Error('没有可显示的本账号任务结果');setHistoryView(true);setPriceSource(saved.plan.items.some((i:BulkItem)=>i.source?.startsWith('Aleca公开缓存'))?'aleca-public':saved.plan.items.some((i:BulkItem)=>i.source?.startsWith('本地最近报价缓存'))?'local-cache':'live');setPlan(saved.plan);setResults(saved.results);}catch(e){setError(String(e));}}
  const changed=plan?.items.filter(i=>i.action).length??0,finished=historyView||results.length>0&&!running;

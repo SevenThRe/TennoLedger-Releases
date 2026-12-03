@@ -77,17 +77,27 @@ const motionProxy = new Proxy(
   },
 );
 
-test('OrdisAvatar renders consistent SentinelDroneSvg without mounting OrdisRiveAvatar at sizes 20, 44, and 62', () => {
-  const avatarSource = readFileSync(new URL('../src/OrdisAvatar.tsx', import.meta.url), 'utf8');
-  assert.doesNotMatch(avatarSource, /OrdisRiveAvatar/, 'OrdisAvatar must not import or mount watermarked OrdisRiveAvatar');
-
-  // Deliberately omit './OrdisRiveAvatar' from mocks so any import immediately fails.
+test('OrdisAvatar renders lightweight SentinelDroneSvg by default and mounts OrdisRiveAvatar when useRive is enabled', () => {
   const avatarMod = loadTsx('../src/OrdisAvatar.tsx', {
     'motion/react': { m: motionProxy },
     './assets/ordis-classic-diamond.png': { __esModule: true, default: '/mock/classic-diamond.png' },
     './assets/ordis-sentinel-body.png': { __esModule: true, default: '/mock/sentinel-body.png' },
     './assets/ordis-sentinel-lid.png': { __esModule: true, default: '/mock/sentinel-lid.png' },
     './ordisModel': ordisModel,
+    './OrdisRiveAvatar': {
+      __esModule: true,
+      default: (props: { size: number; talking?: boolean; propKind?: number; fallback: React.ReactNode }) =>
+        React.createElement(
+          'span',
+          {
+            className: 'ordisRiveRoot',
+            'data-size': String(props.size),
+            'data-talking': String(Boolean(props.talking)),
+            'data-prop-kind': String(props.propKind ?? 0),
+          },
+          props.fallback,
+        ),
+    },
   });
   const OrdisAvatar = avatarMod.default;
 
@@ -107,20 +117,36 @@ test('OrdisAvatar renders consistent SentinelDroneSvg without mounting OrdisRive
       assert.match(html, /\/mock\/sentinel-body\.png/);
       assert.match(html, /\/mock\/sentinel-lid\.png/);
       assert.equal(html.includes('ordisRiveRoot'), false);
-      assert.equal(html.includes('ordisRiveCanvas'), false);
     }
   }
+
+  const riveHtml = renderToStaticMarkup(
+    React.createElement(OrdisAvatar, {
+      size: 62,
+      mood: 'smug',
+      appearance: 'sentinel',
+      useRive: true,
+      talking: true,
+      propKind: 3,
+      reduced: false,
+    }),
+  );
+  assert.match(riveHtml, /class="ordisRiveRoot"/);
+  assert.match(riveHtml, /data-talking="true"/);
+  assert.match(riveHtml, /data-prop-kind="3"/);
 
   const cephalonHtml = renderToStaticMarkup(
     React.createElement(OrdisAvatar, {
       size: 44,
       mood: 'ready',
       appearance: 'cephalon',
+      useRive: true,
       reduced: true,
     }),
   );
   assert.match(cephalonHtml, /class="ordisAvatarSvg is-cephalon/);
   assert.match(cephalonHtml, /\/mock\/classic-diamond\.png/);
+  assert.equal(cephalonHtml.includes('ordisRiveRoot'), false);
 });
 
 test('OrdisRiveAvatar enforces a 3-second load-timeout safeguard reporting handled_error', () => {

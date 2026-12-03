@@ -244,10 +244,26 @@ impl Default for Status {
 }
 fn db(path: &PathBuf) -> Result<Connection, String> {
     let c = Connection::open(path).map_err(|e| e.to_string())?;
-    c.busy_timeout(Duration::from_secs(5))
-        .map_err(|e| e.to_string())?;
+    c.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;",
+    )
+    .map_err(|e| e.to_string())?;
     c.execute_batch("CREATE TABLE IF NOT EXISTS world_preferences(key TEXT PRIMARY KEY,value TEXT NOT NULL);CREATE TABLE IF NOT EXISTS world_seen(id TEXT PRIMARY KEY,last_seen INTEGER NOT NULL);CREATE TABLE IF NOT EXISTS world_notices(id TEXT PRIMARY KEY,payload TEXT NOT NULL);CREATE TABLE IF NOT EXISTS world_cache(key TEXT PRIMARY KEY,payload TEXT NOT NULL,fetched_at INTEGER NOT NULL);CREATE TABLE IF NOT EXISTS world_external_receipts(id TEXT PRIMARY KEY,payload TEXT NOT NULL);").map_err(|e|e.to_string())?;
     Ok(c)
+}
+fn world_http_client() -> Result<&'static Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<Client, String>> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            Client::builder()
+                .user_agent("MyFrame/0.1.0 public-world-state")
+                .timeout(Duration::from_secs(15))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
 }
 fn preference(c: &Connection, key: &str) -> Option<String> {
     c.query_row(
@@ -527,12 +543,7 @@ impl WorldService {
     }
     fn refresh(&self, app: Option<&tauri::AppHandle>) -> Result<Status, String> {
         let now = Utc::now().timestamp();
-        let client = Client::builder()
-            .user_agent("MyFrame/0.1.0 public-world-state")
-            .timeout(Duration::from_secs(15))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| e.to_string())?;
+        let client = world_http_client()?;
         let mut reward_missions=None;
         let mut circuit = None;
         let mut void_traders = None;
@@ -542,7 +553,7 @@ impl WorldService {
         let mut conquests = None;
         let mut nightwave = None;
         let mut raw_world: Option<Value> = None;
-        let response = fetch(&client, WORLD_URL, 4 * 1024 * 1024)
+        let response = fetch(client, WORLD_URL, 4 * 1024 * 1024)
             .and_then(|body| {
                 serde_json::from_str::<Value>(&body).map_err(|_| "官方世界状态JSON无效".to_string())
             })
@@ -612,7 +623,7 @@ impl WorldService {
                     [now],
                 )
                 .map_err(|e| e.to_string())?;
-            match fetch(&client, BOUNTY_CYCLE_URL, 1024 * 1024) {
+            match fetch(client, BOUNTY_CYCLE_URL, 1024 * 1024) {
                 Ok(body) => match serde_json::from_str::<Value>(&body) {
                     Ok(parsed) if parsed["bounties"].is_object() => {
                         cycle_json = Some(parsed);
@@ -640,7 +651,7 @@ impl WorldService {
                     current.cycles.push(zariman);
                 }
             }
-            current.bounties = bounties::parse(raw, cycle_json.as_ref(), &nodes(), now);
+            current.bounties = bounties::parse(raw, cycle_json.as_ref(), nodes(), now);
         }
         let cached: Option<(String, i64)> = connection
             .query_row(
@@ -669,7 +680,7 @@ impl WorldService {
                     [now],
                 )
                 .map_err(|e| e.to_string())?;
-            match fetch(&client, ARBY_URL, 4 * 1024 * 1024) {
+            match fetch(client, ARBY_URL, 4 * 1024 * 1024) {
                 Ok(body) => match parse_schedule(&body, now) {
                     Ok(events) if !events.is_empty() => {
                         schedule = body;
@@ -704,49 +715,101 @@ impl WorldService {
         if self.stop.load(Ordering::SeqCst) {
             return Ok(current);
         }
-        let mut shared = self.status.lock().map_err(|_| "世界状态锁失败")?;
-        current.subscriptions = shared.subscriptions.clone();
-        current.notifications = shared.notifications.clone();
-        // Each provider has its own first-load baseline; stale official data cannot create pushes.
-        let notices = observe(
-            &mut connection,
-            &current,
-            now,
-            &mut *self.observed.lock().map_err(|_| "提醒状态锁失败")?,
-        )?;
-        for mut notice in notices {
-            notice.system_state = app.map(|_| crate::world_notify::policy_state(&current.subscriptions.delivery));
-            notice.delivery_error =
-                app.and_then(|app|{
-                    let endpoint=preference(&connection,"webhook_protected").and_then(|cipher|crate::world_notify::reveal_webhook(&cipher).ok());
-                    let mut effective=current.subscriptions.delivery.clone();
-                    if notice.kind=="bounty"{effective.sound_enabled=effective.sound_enabled&&current.subscriptions.bounty_preferences.sound_enabled;}
-                    crate::world_notify::deliver_configured(app,&notice,&effective,endpoint.as_deref(),false).err()
-                });
+        let mut notices = {
+            let mut shared = self.status.lock().map_err(|_| "世界状态锁失败")?;
+            current.subscriptions = shared.subscriptions.clone();
+            current.notifications = shared.notifications.clone();
+            // Each provider has its own first-load baseline; stale official data cannot create pushes.
+            let mut notices = observe(
+                &mut connection,
+                &current,
+                now,
+                &mut *self.observed.lock().map_err(|_| "提醒状态锁失败")?,
+            )?;
+            for notice in &mut notices {
+                notice.system_state = app
+                    .map(|_| crate::world_notify::policy_state(&current.subscriptions.delivery));
+                connection
+                    .execute(
+                        "INSERT OR REPLACE INTO world_notices VALUES(?,?)",
+                        params![
+                            notice.id,
+                            serde_json::to_string(&notice).map_err(|e| e.to_string())?
+                        ],
+                    )
+                    .map_err(|e| e.to_string())?;
+                current.notifications.insert(0, notice.clone());
+            }
+            current.notifications.truncate(100);
             connection
                 .execute(
-                    "INSERT OR REPLACE INTO world_notices VALUES(?,?)",
+                    "INSERT OR REPLACE INTO world_cache VALUES('status',?,?)",
                     params![
-                        notice.id,
-                        serde_json::to_string(&notice).map_err(|e| e.to_string())?
+                        serde_json::to_string(&current).map_err(|e| e.to_string())?,
+                        now
                     ],
                 )
                 .map_err(|e| e.to_string())?;
-            current.notifications.insert(0, notice);
-        }
-        current.notifications.truncate(100);
-        connection
-            .execute(
-                "INSERT OR REPLACE INTO world_cache VALUES('status',?,?)",
-                params![
-                    serde_json::to_string(&current).map_err(|e| e.to_string())?,
-                    now
-                ],
-            )
-            .map_err(|e| e.to_string())?;
-        *shared = current.clone();
-        drop(shared);
+            *shared = current.clone();
+            notices
+        };
         if let Some(app) = app {
+            if !notices.is_empty() {
+                let endpoint = preference(&connection, "webhook_protected")
+                    .and_then(|cipher| crate::world_notify::reveal_webhook(&cipher).ok());
+                let delivery_settings = current.subscriptions.delivery.clone();
+                let bounty_sound = current.subscriptions.bounty_preferences.sound_enabled;
+                let mut any_error = false;
+                for notice in &mut notices {
+                    let mut effective = delivery_settings.clone();
+                    if notice.kind == "bounty" {
+                        effective.sound_enabled = effective.sound_enabled && bounty_sound;
+                    }
+                    notice.delivery_error = crate::world_notify::deliver_configured(
+                        app,
+                        notice,
+                        &effective,
+                        endpoint.as_deref(),
+                        false,
+                    )
+                    .err();
+                    if notice.delivery_error.is_some() {
+                        any_error = true;
+                        connection
+                            .execute(
+                                "INSERT OR REPLACE INTO world_notices VALUES(?,?)",
+                                params![
+                                    notice.id,
+                                    serde_json::to_string(&notice).map_err(|e| e.to_string())?
+                                ],
+                            )
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+                if any_error {
+                    let mut shared = self.status.lock().map_err(|_| "世界状态锁失败")?;
+                    for notice in &notices {
+                        if notice.delivery_error.is_some() {
+                            if let Some(entry) =
+                                shared.notifications.iter_mut().find(|n| n.id == notice.id)
+                            {
+                                entry.delivery_error = notice.delivery_error.clone();
+                            }
+                        }
+                    }
+                    current = shared.clone();
+                    drop(shared);
+                    connection
+                        .execute(
+                            "INSERT OR REPLACE INTO world_cache VALUES('status',?,?)",
+                            params![
+                                serde_json::to_string(&current).map_err(|e| e.to_string())?,
+                                now
+                            ],
+                        )
+                        .map_err(|e| e.to_string())?;
+                }
+            }
             let _ = app.emit("world-updated", &current);
         }
         Ok(current)
@@ -931,7 +994,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), String> {
         return Err("订阅条件过多".into());
     }
     let nodes = nodes();
-    if let Some(p)=&s.arbitration_preferences {arbitration::validate(p,&nodes)?;}
+    if let Some(p)=&s.arbitration_preferences {arbitration::validate(p,nodes)?;}
     let planets: BTreeSet<_> = nodes
         .values()
         .filter_map(|n| n["planet"].as_str())
@@ -985,10 +1048,28 @@ pub fn validate_settings(s: &Settings) -> Result<(), String> {
     }
     Ok(())
 }
-fn nodes() -> BTreeMap<String, Value> {
-    let value: Value =
-        serde_json::from_str(include_str!("../../public/world-nodes.json")).unwrap_or(Value::Null);
-    serde_json::from_value(value.get("nodes").cloned().unwrap_or(value)).unwrap_or_default()
+fn nodes() -> &'static BTreeMap<String, Value> {
+    static NODES: std::sync::OnceLock<BTreeMap<String, Value>> = std::sync::OnceLock::new();
+    NODES.get_or_init(|| {
+        let value: Value = serde_json::from_str(include_str!("../../public/world-nodes.json"))
+            .unwrap_or(Value::Null);
+        serde_json::from_value(value.get("nodes").cloned().unwrap_or(value)).unwrap_or_default()
+    })
+}
+fn arbitration_tiers() -> &'static BTreeMap<String, String> {
+    static TIERS: std::sync::OnceLock<BTreeMap<String, String>> = std::sync::OnceLock::new();
+    TIERS.get_or_init(|| {
+        let raw: Value =
+            serde_json::from_str(include_str!("../../public/arbitration-tiers.json"))
+                .unwrap_or(Value::Null);
+        let tiers = raw.get("tiers").unwrap_or(&raw);
+        tiers
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+            .collect()
+    })
 }
 fn date(value: &Value) -> Option<i64> {
     if let Some(s) = value.as_str() {
@@ -1206,7 +1287,7 @@ pub fn parse_official(
             fissures.extend(
                 items
                     .iter()
-                    .filter_map(|r| event(r, "fissure", &nodes, now))
+                    .filter_map(|r| event(r, "fissure", nodes, now))
                     .map(|mut e| { e.void_storm = field == "VoidStorms"; e }),
             );
         }
@@ -1217,7 +1298,7 @@ pub fn parse_official(
         .as_array()
         .unwrap()
         .iter()
-        .filter_map(|r| event(r, "alert", &nodes, now))
+        .filter_map(|r| event(r, "alert", nodes, now))
         .collect();
     Ok((fissures, alerts, cycles(raw, now)))
 }
@@ -1361,9 +1442,7 @@ fn cycles(raw: &Value, now: i64) -> Vec<Cycle> {
 }
 pub fn parse_schedule(text: &str, now: i64) -> Result<Vec<Event>, String> {
     let nodes = nodes();
-    let raw: Value = serde_json::from_str(include_str!("../../public/arbitration-tiers.json"))
-        .unwrap_or(Value::Null);
-    let tiers = raw.get("tiers").unwrap_or(&raw);
+    let tiers = arbitration_tiers();
     let mut events = vec![];
     let mut seen=BTreeSet::new();
     let mut valid = 0;
@@ -1406,7 +1485,7 @@ pub fn parse_schedule(text: &str, now: i64) -> Result<Vec<Event>, String> {
             activation: iso(time),
             expiry: iso(time + 3600),
             rewards: vec![],
-            rating: tiers[node].as_str().map(str::to_owned),
+            rating: tiers.get(node).cloned(),
             predicted: true,
         });
     }
@@ -2197,7 +2276,7 @@ mod tests {
         s.alerts.clear();
         s.arbitrations.clear();
         s.cycles.clear();
-        s.bounties = bounties::parse(&raw, None, &nodes(), NOW);
+        s.bounties = bounties::parse(&raw, None, nodes(), NOW);
         s.subscriptions.bounty_preferences.subscriptions.push(sub);
 
         let mut c = database();

@@ -21,7 +21,11 @@ export type OrdisBehavior =
   | 'spin_joy'
   | 'void_portal_out'
   | 'void_portal_in'
-  | 'alert_pulse';
+  | 'alert_pulse'
+  | 'idle_glitch'
+  | 'prop_juggle'
+  | 'prop_dunk'
+  | 'screen_bonk';
 
 export type OrdisIdleBehavior =
   | 'look_around'
@@ -41,9 +45,13 @@ export const BEHAVIOR_DURATIONS_MS: Record<Exclude<OrdisBehavior, 'none' | 'doze
   chatter_bob: 2400,
   startle_wake: 650,
   spin_joy: 950,
-  void_portal_out: 620,
-  void_portal_in: 680,
+  void_portal_out: 860,
+  void_portal_in: 900,
   alert_pulse: 1700,
+  idle_glitch: 1300,
+  prop_juggle: 2500,
+  prop_dunk: 2380,
+  screen_bonk: 2050,
 };
 
 export type OrdisFacingInput = {
@@ -110,7 +118,9 @@ export type OrdisMood =
   | 'thinking'
   | 'glitch'
   | 'happy'
-  | 'docked';
+  | 'docked'
+  | 'smug'
+  | 'comfort';
 
 export type OrdisDockedEdge = 'none' | 'left' | 'right';
 
@@ -143,12 +153,15 @@ export type OrdisEyeLook = {
 export type OrdisMoodInput = {
   assistantBusy?: boolean;
   glitchActive?: boolean;
+  comfortActive?: boolean;
+  smugActive?: boolean;
   happyActive?: boolean;
   hovered?: boolean;
   dragging?: boolean;
   docked?: boolean;
   triggeredNowCount?: number;
   readyNowCount?: number;
+  autonomousMood?: 'idle' | 'curious' | 'happy' | null;
 };
 
 export type OrdisQuipKind =
@@ -432,12 +445,14 @@ export function computeOrdisEyeLook(
 
 export function resolveOrdisMood(input: OrdisMoodInput): OrdisMood {
   if (input.glitchActive) return 'glitch';
+  if (input.comfortActive) return 'comfort';
+  if (input.smugActive) return 'smug';
   if (input.assistantBusy) return 'thinking';
   if (input.happyActive) return 'happy';
   if (input.dragging || input.hovered) return 'curious';
   if ((input.triggeredNowCount ?? 0) > 0) return 'ready';
   if (input.docked) return 'docked';
-  return 'idle';
+  return input.autonomousMood ?? 'idle';
 }
 
 export function resolveOrdisFacing(input: OrdisFacingInput): OrdisFacing {

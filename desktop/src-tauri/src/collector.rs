@@ -618,21 +618,25 @@ fn resolve_sidecar(exe: &Path, resource_dir: Option<&Path>) -> Option<PathBuf> {
 #[tauri::command]
 pub fn collector_status(state:tauri::State<Collector>)->Status {state.status()}
 #[tauri::command]
-pub fn collector_set_enabled(enabled:bool,state:tauri::State<Collector>,app:tauri::AppHandle)->Result<Status,String>{
-    app.state::<AppState>().0.lock().map_err(|_|"database-lock")?.set_auto_collect(enabled)?;
-    if enabled {
-        let already_running={
-            let mut r=state.0.lock().unwrap_or_else(|e|e.into_inner());
-            let was_enabled=r.status.enabled;
-            r.status.enabled=true;
-            r.sync_ocr_gate();
-            if r.status.scan_code=="stopped"{r.status.scan_code="waiting-data".into();}
-            if !was_enabled{r.refresh_requested=true;r.manual_refresh_requested=true;}
-            was_enabled&&r.status.running&&r.child.is_some()
-        };
-        if !already_running {let _=state.start(&app);}
-    } else {state.stop();}
-    let status=state.status();let _=app.emit("collector-updated",&status);Ok(status)
+pub async fn collector_set_enabled(enabled:bool,app:tauri::AppHandle)->Result<Status,String>{
+    tauri::async_runtime::spawn_blocking(move||{
+        let _perf=crate::diagnostics::perf_scope("collector_set_enabled");
+        let state=app.state::<Collector>();
+        app.state::<AppState>().0.lock().map_err(|_|"database-lock")?.set_auto_collect(enabled)?;
+        if enabled {
+            let already_running={
+                let mut r=state.0.lock().unwrap_or_else(|e|e.into_inner());
+                let was_enabled=r.status.enabled;
+                r.status.enabled=true;
+                r.sync_ocr_gate();
+                if r.status.scan_code=="stopped"{r.status.scan_code="waiting-data".into();}
+                if !was_enabled{r.refresh_requested=true;r.manual_refresh_requested=true;}
+                was_enabled&&r.status.running&&r.child.is_some()
+            };
+            if !already_running {let _=state.start(&app);}
+        } else {state.stop();}
+        let status=state.status();let _=app.emit("collector-updated",&status);Ok(status)
+    }).await.map_err(|_|"采集开关任务失败".to_string())?
 }
 
 #[tauri::command]

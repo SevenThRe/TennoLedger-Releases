@@ -100,18 +100,21 @@ export const ToolSummaryPill = memo(function ToolSummaryPill({
       : undefined;
   const tokLabel = formatTokenCount(totalTokens);
 
-  if (toolList.length === 0 && !showDeveloperTrace && !tokLabel) return null;
+  if (toolList.length === 0 && !showDeveloperTrace) return null;
 
   const hasError = toolList.some(t => t.status === 'error');
   const duration = telemetry?.totalDurationMs ?? elapsedMs;
-  const secStr = typeof duration === 'number' && duration >= 100 ? ` · ${(duration / 1000).toFixed(1)}s` : '';
-  const tokStr = tokLabel ? ` · ${tokLabel} tok` : '';
+  const secStr =
+    showDeveloperTrace && typeof duration === 'number' && duration >= 100
+      ? ` · ${(duration / 1000).toFixed(1)}s`
+      : '';
+  const tokStr = showDeveloperTrace && tokLabel ? ` · ${tokLabel} tok` : '';
 
   const headline =
     toolList.length > 0
       ? en
-        ? `Used ${toolList.length} local ${toolList.length === 1 ? 'engine' : 'engines'}${secStr}${tokStr}`
-        : `已调用 ${toolList.length} 项本地引擎${secStr}${tokStr}`
+        ? `Checked ${toolList.length} local ${toolList.length === 1 ? 'source' : 'sources'}${secStr}${tokStr}`
+        : `已查询 ${toolList.length} 项本地数据${secStr}${tokStr}`
       : en
         ? `Direct reply${secStr}${tokStr}`
         : `直出回复${secStr}${tokStr}`;

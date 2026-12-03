@@ -644,7 +644,7 @@ export function analyzeMyOrders(
 
     const suggestedPrice =
       order.type === 'sell' && lowestSell !== null
-        ? computeCompetitiveSellPrice(lowestSell)
+        ? computeCompetitiveSellPrice(lowestSell * perTrade)
         : null;
 
     entries.push({
@@ -696,21 +696,52 @@ export function analyzeMyOrders(
 function buildPriceAnomalyWarning(
   platinum: number,
   marketLowestSell: number | null,
+  perTrade = 1,
 ): MarketOrderWarning | null {
   if (marketLowestSell === null || !Number.isFinite(marketLowestSell) || marketLowestSell <= 0) {
     return null;
   }
-  const threshold = marketLowestSell * 0.7;
-  if (platinum < threshold || (marketLowestSell >= 30 && platinum < 10)) {
-    const pct = Math.round((1 - platinum / marketLowestSell) * 100);
+  const normalizedPerTrade = Number.isInteger(perTrade) && perTrade > 0 ? perTrade : 1;
+  const effectiveLowest = marketLowestSell * normalizedPerTrade;
+  const threshold = effectiveLowest * 0.7;
+  if (platinum < threshold || (effectiveLowest >= 30 && platinum < 10)) {
+    const pct = Math.round((1 - platinum / effectiveLowest) * 100);
+    const displayLowest = Number(effectiveLowest.toFixed(2));
     return {
       severity: 'danger',
       code: 'price_far_below_market',
-      messageZh: `挂牌价 ${platinum}p 明显低于当前游戏内最低卖价 ${marketLowestSell}p（低约 ${pct}%，可能亏白金），请仔细核对`,
-      messageEn: `Listed price ${platinum}p is ~${pct}% below the live in-game lowest sell (${marketLowestSell}p) — double-check to avoid losing Platinum`,
+      messageZh: `挂牌价 ${platinum}p 明显低于当前游戏内最低卖价 ${displayLowest}p（低约 ${pct}%，可能亏白金），请仔细核对`,
+      messageEn: `Listed price ${platinum}p is ~${pct}% below the live in-game lowest sell (${displayLowest}p) — double-check to avoid losing Platinum`,
     };
   }
   return null;
+}
+
+function hasVariantDimensions(wfmItem: WfmItemRecord | undefined): boolean {
+  if (!wfmItem) return false;
+  return (
+    wfmItem.maxRank != null ||
+    (wfmItem.subtypes?.length ?? 0) > 0 ||
+    wfmItem.maxCharges != null ||
+    wfmItem.maxAmberStars != null ||
+    wfmItem.maxCyanStars != null
+  );
+}
+
+function resolveMarketLowestSell(
+  wfmItem: WfmItemRecord | undefined,
+  quoteKey: string,
+  lowestSellByQuoteKey: Readonly<Record<string, number | null | undefined>>,
+  lowestSellBySlug: Readonly<Record<string, number | null | undefined>>,
+): number | null {
+  const rawLowest = hasVariantDimensions(wfmItem)
+    ? (lowestSellByQuoteKey[quoteKey] ?? null)
+    : (lowestSellByQuoteKey[quoteKey] ??
+        (wfmItem?.slug ? lowestSellBySlug[wfmItem.slug] : undefined) ??
+        null);
+  return typeof rawLowest === 'number' && Number.isFinite(rawLowest) && rawLowest > 0
+    ? rawLowest
+    : null;
 }
 
 function buildStockWarning(quantity: number, ownedCount: number | null): MarketOrderWarning | null {
@@ -933,12 +964,12 @@ export function buildMarketOrderActionPlan(
         ...validatedExtras,
       };
       const quoteKey = orderQuoteKey(syntheticOrder);
-      const rawLowest =
-        lowestSellByQuoteKey[quoteKey] ?? lowestSellBySlug[wfmItem.slug] ?? null;
-      const marketLowestSell =
-        typeof rawLowest === 'number' && Number.isFinite(rawLowest) && rawLowest > 0
-          ? rawLowest
-          : null;
+      const marketLowestSell = resolveMarketLowestSell(
+        wfmItem,
+        quoteKey,
+        lowestSellByQuoteKey,
+        lowestSellBySlug,
+      );
 
       const ownedCount = inventory
         ? orderOwned(wfmItem, catalogItem, inventory, masterySources, syntheticOrder)
@@ -946,7 +977,11 @@ export function buildMarketOrderActionPlan(
 
       const warnings: MarketOrderWarning[] = [];
       if (orderType === 'sell') {
-        const priceWarn = buildPriceAnomalyWarning(op.platinum, marketLowestSell);
+        const priceWarn = buildPriceAnomalyWarning(
+          op.platinum,
+          marketLowestSell,
+          validatedExtras.perTrade ?? 1,
+        );
         if (priceWarn) warnings.push(priceWarn);
         const stockWarn = buildStockWarning(quantity, ownedCount);
         if (stockWarn) warnings.push(stockWarn);
@@ -1025,14 +1060,12 @@ export function buildMarketOrderActionPlan(
     const itemNameEn = wfmItem ? englishNameOf(wfmItem) : existing.itemId;
     const itemNameZh = wfmItem ? marketDisplayName(wfmItem, local, 'zh-CN') : itemNameEn;
     const quoteKey = orderQuoteKey(existing);
-    const rawLowest =
-      lowestSellByQuoteKey[quoteKey] ??
-      (wfmItem?.slug ? lowestSellBySlug[wfmItem.slug] : undefined) ??
-      null;
-    const marketLowestSell =
-      typeof rawLowest === 'number' && Number.isFinite(rawLowest) && rawLowest > 0
-        ? rawLowest
-        : null;
+    const marketLowestSell = resolveMarketLowestSell(
+      wfmItem,
+      quoteKey,
+      lowestSellByQuoteKey,
+      lowestSellBySlug,
+    );
     const ownedCount =
       inventory && wfmItem
         ? orderOwned(wfmItem, local, inventory, masterySources, existing)
@@ -1136,7 +1169,11 @@ export function buildMarketOrderActionPlan(
       });
     }
     if (existing.type === 'sell') {
-      const priceWarn = buildPriceAnomalyWarning(nextPlatinum, marketLowestSell);
+      const priceWarn = buildPriceAnomalyWarning(
+        nextPlatinum,
+        marketLowestSell,
+        existing.perTrade ?? 1,
+      );
       if (priceWarn) warnings.push(priceWarn);
       const stockWarn = buildStockWarning(nextQuantity, ownedCount);
       if (stockWarn) warnings.push(stockWarn);

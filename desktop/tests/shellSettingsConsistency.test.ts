@@ -164,7 +164,7 @@ test('Settings, OverlaySettings, MenuScaleSettings, and AccountProfiles use Them
   'react-i18next':{useTranslation:()=>({i18n:{language:'en'}})},
   '@tauri-apps/api/core':{invoke:async()=>true},
   './api':{native:false},
-  './useUiPreferences':{useZoom:()=>[100,()=>{}],useAppearance:()=>[{accent:'violet',reducedMotion:false},()=>{}]},
+  './useUiPreferences':{useZoom:()=>[100,()=>{}],useAppearance:()=>[{accent:'violet',reducedMotion:false},()=>{}],useFoundryCraftProgress:()=>['bar',()=>{}]},
   './masteryPreferences':{useMasteryPreferences:()=>[{hideFounders:false,includeForma:false},()=>{}]},
   './Collector':{useCollector:()=>({status:{enabled:false,code:'idle',scanCode:'idle'},setStatus:()=>{}})},
   './AccountProfiles':{__esModule:true,default:()=>null},
@@ -195,7 +195,7 @@ test('Settings, OverlaySettings, MenuScaleSettings, and AccountProfiles use Them
   ),
  );
  assert.equal(settingsHtml.includes('<select'),false);
- assert.equal(settingsSelects.length,3);
+ assert.equal(settingsSelects.length,4);
  assert.equal(settingsSelects[0].label,'When closing window');
  assert.equal(settingsSelects[0].value,'ask');
  assert.deepEqual(Array.from(settingsSelects[0].options,o=>o[0]),['ask','minimize','close']);
@@ -203,10 +203,13 @@ test('Settings, OverlaySettings, MenuScaleSettings, and AccountProfiles use Them
  assert.equal(updatedCloseAction,'minimize');
  assert.equal(settingsSelects[1].label,'Interface scale');
  assert.equal(settingsSelects[1].value,'100');
- assert.equal(settingsSelects[2].label,'Interface language');
- assert.equal(settingsSelects[2].value,'auto');
- assert.deepEqual(Array.from(settingsSelects[2].options,o=>o[0]),['auto','zh-CN','en']);
- settingsSelects[2].onChange('zh-CN');
+ assert.equal(settingsSelects[2].label,'Build progress display style');
+ assert.equal(settingsSelects[2].value,'bar');
+ assert.deepEqual(Array.from(settingsSelects[2].options,o=>o[0]),['bar','card_fill']);
+ assert.equal(settingsSelects[3].label,'Interface language');
+ assert.equal(settingsSelects[3].value,'auto');
+ assert.deepEqual(Array.from(settingsSelects[3].options,o=>o[0]),['auto','zh-CN','en']);
+ settingsSelects[3].onChange('zh-CN');
  assert.equal(changedLanguage,'zh-CN');
  assert.match(settingsHtml,/Reduce motion/);
  assert.match(settingsHtml,/id="settings-tab-ordis"/);

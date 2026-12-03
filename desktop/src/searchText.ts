@@ -1,10 +1,11 @@
 import {pinyin} from 'pinyin-pro';
 const normalize=(s:string)=>s.normalize('NFKC').toLowerCase().replace(/ü/g,'v').normalize('NFD').replace(/\p{M}/gu,'').replace(/[^\p{L}\p{N}]/gu,'');
+const HAN_RE=/\p{Script=Han}/u;
 const cache=new Map<string,{plain:string;units:string[][]}[]>(),readings=new Map<string,string[]>();
 function index(fields:readonly string[]){
- const key=JSON.stringify(fields);const found=cache.get(key);if(found)return found;
+ const key=fields.join('\0');const found=cache.get(key);if(found)return found;
  const value=fields.filter(Boolean).map(text=>{const plain=normalize(text);return {plain,units:[...plain].map(c=>{
-  if(!/\p{Script=Han}/u.test(c))return [c];
+  if(!HAN_RE.test(c))return [c];
   let values=readings.get(c);if(!values){values=[...new Set([c,...pinyin(c,{toneType:'none',type:'array',multiple:true,v:true})].map(normalize))];readings.set(c,values);}return values;
  })};});
  if(cache.size>=20000)cache.delete(cache.keys().next().value!);cache.set(key,value);return value;
@@ -28,6 +29,17 @@ function phonetic(units:string[][],term:string){
 export function searchText(query:string,...fields:string[]):boolean{
  if(!query.trim())return true;
  const alternatives=query.split('|').map(s=>s.trim()).filter(Boolean);if(!alternatives.length)return true;
- const data=index(fields);
- return alternatives.some(part=>part.split(/\s+/u).map(normalize).filter(Boolean).every(term=>data.some(entry=>entry.plain.includes(term)||phonetic(entry.units,term))));
+ let normalizedFields:string[]|null=null;
+ let indexedData:{plain:string;units:string[][]}[]|null=null;
+ const getPlainFields=()=>normalizedFields??=(fields.filter(Boolean).map(normalize));
+ const getIndexedData=()=>indexedData??=index(fields);
+ return alternatives.some(part=>{
+  const terms=part.split(/\s+/u).map(normalize).filter(Boolean);
+  if(!terms.length)return true;
+  const plainFields=getPlainFields();
+  if(terms.every(term=>plainFields.some(plain=>plain.includes(term))))return true;
+  if(!plainFields.some(plain=>HAN_RE.test(plain)))return false;
+  const data=getIndexedData();
+  return terms.every(term=>data.some(entry=>entry.plain.includes(term)||(HAN_RE.test(entry.plain)&&phonetic(entry.units,term))));
+ });
 }

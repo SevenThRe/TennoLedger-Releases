@@ -1,5 +1,5 @@
 import './layoutCorrections.css';
-import {useState,useEffect,useRef} from 'react';
+import {useState,useEffect,useMemo,useRef} from 'react';
 import {AnimatePresence,m} from 'motion/react';
 import {popoverMotionProps,useMotion} from './MotionProvider';
 import {MOTION_DURATIONS,MOTION_EASE} from './motionModel';
@@ -103,22 +103,31 @@ function TimersRail({onNavigate}:{onNavigate?:WorldRailProps['onNavigate']}){
  </section>;
 }
 function FissureRail(){
- const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh,a=useArbitrations(),nodes=useWorldNodes(),world=useWorld(),{reduced}=useMotion(),p=a.status.subscriptions;
+ const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh,nodes=useWorldNodes(),world=useWorld(),{reduced}=useMotion(),p=world.status.subscriptions;
+ const [now,setNow]=useState(()=>Date.now());
+ useEffect(()=>{
+  const refresh=()=>{if(!document.hidden)setNow(Date.now());};
+  const tick=setInterval(refresh,1000);
+  const onVis=()=>{if(!document.hidden)setNow(Date.now());};
+  document.addEventListener('visibilitychange',onVis);
+  return()=>{clearInterval(tick);document.removeEventListener('visibilitychange',onVis);};
+ },[]);
+ const canEdit=world.loaded&&!world.busy&&(native||worldQA);
  const [tier,setTier]=useState<string>(()=>loadFissureTier()),[mode,setMode]=useState<FissureMode>(()=>loadFissureMode()),[preferencesOpen,setPreferencesOpen]=useState(false),[error,setError]=useState('');
  useEscapeHandler(preferencesOpen,()=>setPreferencesOpen(false));
  useEffect(()=>{if(!preferencesOpen)return;const close=(event:PointerEvent)=>{if(!(event.target instanceof Element)||!event.target.closest('.railFissurePreferences,.railFissureHeading>.railIconButton,.themeSelectMenu'))setPreferencesOpen(false);};document.addEventListener('pointerdown',close);return()=>{document.removeEventListener('pointerdown',close);};},[preferencesOpen]);
  const updateMode=(next:string)=>{const value=next as FissureMode;setMode(value);saveFissureMode(value);};
  const updateTier=(next:string)=>{setTier(next);saveFissureTier(next);};
- const rows=a.status.fissures.filter(event=>active(event,a.now)&&(tier==='all'||event.tier?.toLowerCase()===tier)&&matchesFissureMode(event,mode));
+ const rows=world.status.fissures.filter(event=>active(event,now)&&(tier==='all'||event.tier?.toLowerCase()===tier)&&matchesFissureMode(event,mode));
  async function save(patch:Partial<typeof p>){try{await world.save({...p,...patch});setError('');}catch(e){setError(String(e));}}
  const change=(id:string,patch:Partial<FissureRule>)=>void save({fissureRules:p.fissureRules.map(rule=>rule.id===id?{...rule,...patch}:rule)});
- const planets=[...new Set(Object.values(nodes).map(node=>node.planet).filter(Boolean))].sort();
- const modeOptions=fissureModes.map(value=>[value,fissureModeLabel(value,en)] as const);
- const tierOptions=[['all',L('所有遗物','All relics')],...fissureTiers.map(value=>[value,fissureTierLabel(value,en)] as const)] as const;
- const ruleTierOptions=[['all',L('任意遗物','Any tier')],...fissureTiers.map(value=>[value,fissureTierLabel(value,en)] as const)] as const;
- const ruleMissionOptions=[['all',L('任意任务','Any mission')],...Object.entries(missionZh).filter(([id])=>id!=='Unknown').map(([id,name])=>[id,en?id:name] as const)] as const;
- const rulePlanetOptions=[['all',L('任意星球','Any planet')],...planets.map(planet=>[planet,en?planet:Object.values(nodes).find(node=>node.planet===planet)?.planetZh||planet] as const)] as const;
- const ruleDifficultyOptions=[['all',L('任意难度','Any difficulty')],['normal',L('普通','Normal')],['steelPath',L('钢铁','Steel Path')]] as const;
+ const planets=useMemo(()=>[...new Set(Object.values(nodes).map(node=>node.planet).filter(Boolean))].sort(),[nodes]);
+ const modeOptions=useMemo(()=>fissureModes.map(value=>[value,fissureModeLabel(value,en)] as const),[en]);
+ const tierOptions=useMemo(()=>[['all',L('所有遗物','All relics')],...fissureTiers.map(value=>[value,fissureTierLabel(value,en)] as const)] as const,[en]);
+ const ruleTierOptions=useMemo(()=>[['all',L('任意遗物','Any tier')],...fissureTiers.map(value=>[value,fissureTierLabel(value,en)] as const)] as const,[en]);
+ const ruleMissionOptions=useMemo(()=>[['all',L('任意任务','Any mission')],...Object.entries(missionZh).filter(([id])=>id!=='Unknown').map(([id,name])=>[id,en?id:name] as const)] as const,[en]);
+ const rulePlanetOptions=useMemo(()=>[['all',L('任意星球','Any planet')],...planets.map(planet=>[planet,en?planet:Object.values(nodes).find(node=>node.planet===planet)?.planetZh||planet] as const)] as const,[planets,nodes,en]);
+ const ruleDifficultyOptions=useMemo(()=>[['all',L('任意难度','Any difficulty')],['normal',L('普通','Normal')],['steelPath',L('钢铁','Steel Path')]] as const,[en]);
  const isAlertMatch=(event:WorldEvent)=>p.fissureEnabled&&(Boolean(p.fissureAll)||p.fissureRules.some(rule=>matchesFissure(event,rule)));
  const activeRuleCount=p.fissureAll?1:p.fissureRules.length;
  return <section className="worldRailContent railFissureRail" aria-label={L('裂缝','Fissures')}><div className="railFissureHeading"><h3>{L('裂缝','Fissures')}<span className="railCount">{rows.length}</span></h3><ThemeSelect label={L('裂缝难度筛选','Fissure difficulty filter')} value={mode} options={modeOptions} onChange={updateMode}/><ThemeSelect label={L('裂缝等级筛选','Fissure tier filter')} value={tier} options={tierOptions} onChange={updateTier}/><button type="button" className={'railIconButton'+(p.fissureEnabled?' enabled':'')+(preferencesOpen?' selected':'')} title={p.fissureEnabled?L(`裂缝提醒已开启（${p.fissureAll?'全部裂缝':`${p.fissureRules.length} 条规则`}）`,`Fissure alerts on (${p.fissureAll?'all fissures':`${p.fissureRules.length} rules`})`):L('裂缝提醒：未开启','Fissure alerts: Off')} aria-label={L('裂缝提醒偏好','Fissure reminder preferences')} aria-expanded={preferencesOpen} onClick={()=>setPreferencesOpen(v=>!v)}><PanelIcon name={p.fissureEnabled?'bellActive':'bell'}/></button></div>{error&&<p role="alert" className="railNotice">{error}</p>}
@@ -126,24 +135,24 @@ function FissureRail(){
    {preferencesOpen&&<m.section key="rail-fissure-prefs" className="railFissurePreferences" aria-label={L('裂缝订阅设置','Fissure alert settings')} {...popoverMotionProps(reduced,'bottom')}>
     <div className="railAlertHeader"><strong>{L('裂缝提醒','New fissure alerts')}{p.fissureEnabled&&activeRuleCount>0&&<span className="railAlertBadge">{p.fissureAll?L('全部','All'):activeRuleCount}</span>}</strong><button type="button" className="railIconButton" aria-label={L('关闭提醒设置','Close alert settings')} onClick={()=>setPreferencesOpen(false)}><PanelIcon name="close"/></button></div>
     <div className="railAlertToggles">
-     <label className={'railAlertSwitch'+(p.fissureEnabled?' active':'')}><input type="checkbox" disabled={!a.canEdit} checked={p.fissureEnabled} onChange={()=>void save({fissureEnabled:!p.fissureEnabled})}/><span>{p.fissureEnabled?L('提醒已开启','Notifications on'):L('提醒已关闭','Notifications off')}</span></label>
-     <label className={'railAlertSwitch'+(p.fissureAll?' active':'')}><input type="checkbox" disabled={!a.canEdit} checked={p.fissureAll??false} onChange={()=>void save({fissureAll:!p.fissureAll})}/><span>{L('订阅全部裂缝','All fissures')}</span></label>
+     <label className={'railAlertSwitch'+(p.fissureEnabled?' active':'')}><input type="checkbox" disabled={!canEdit} checked={p.fissureEnabled} onChange={()=>void save({fissureEnabled:!p.fissureEnabled})}/><span>{p.fissureEnabled?L('提醒已开启','Notifications on'):L('提醒已关闭','Notifications off')}</span></label>
+     <label className={'railAlertSwitch'+(p.fissureAll?' active':'')}><input type="checkbox" disabled={!canEdit} checked={p.fissureAll??false} onChange={()=>void save({fissureAll:!p.fissureAll})}/><span>{L('订阅全部裂缝','All fissures')}</span></label>
     </div>
     <p className="railAlertHint">{L('当新裂缝命中下方任意规则时触发提醒，独立于上方筛选。','Notify when a new fissure matches any rule below. Separate from view filters.')}</p>
     {!p.fissureAll&&<div className="railAlertRuleList">
      <AnimatePresence initial={false}>
       {p.fissureRules.map(rule=><m.fieldset className="railAlertRule" key={rule.id} initial={reduced?{opacity:0}:{opacity:0,y:-4}} animate={{opacity:1,y:0}} exit={reduced?{opacity:0}:{opacity:0,y:-4}} transition={reduced?{duration:MOTION_DURATIONS.t1Fade,ease:'easeOut'}:{duration:0.15,ease:MOTION_EASE.outExpo}}>
-       <label><span>{L('遗物','Relic')}</span><ThemeSelect label={L('订阅遗物等级','Subscribed relic tier')} disabled={!a.canEdit} value={rule.type} options={ruleTierOptions} onChange={value=>change(rule.id,{type:value})}/></label>
-       <label><span>{L('任务','Mission')}</span><ThemeSelect label={L('订阅任务类型','Subscribed mission type')} disabled={!a.canEdit} value={rule.mode} options={ruleMissionOptions} onChange={value=>change(rule.id,{mode:value})}/></label>
-       <label><span>{L('星球','Location')}</span><ThemeSelect label={L('订阅星球','Subscribed planet')} disabled={!a.canEdit} value={rule.location} options={rulePlanetOptions} onChange={value=>change(rule.id,{location:value})}/></label>
-       <label><span>{L('难度','Mode')}</span><ThemeSelect label={L('订阅难度','Subscribed difficulty')} disabled={!a.canEdit} value={rule.steelPath} options={ruleDifficultyOptions} onChange={value=>change(rule.id,{steelPath:value})}/></label>
-       <button type="button" className="railIconButton railRuleDelete" disabled={!a.canEdit} title={L('删除此条规则','Remove this alert rule')} aria-label={L('删除此条规则','Remove this alert rule')} onClick={()=>{const rules=p.fissureRules.filter(item=>item.id!==rule.id);void save({fissureRules:rules,fissureEnabled:rules.length?p.fissureEnabled:false});}}><PanelIcon name="close"/></button>
+       <label><span>{L('遗物','Relic')}</span><ThemeSelect label={L('订阅遗物等级','Subscribed relic tier')} disabled={!canEdit} value={rule.type} options={ruleTierOptions} onChange={value=>change(rule.id,{type:value})}/></label>
+       <label><span>{L('任务','Mission')}</span><ThemeSelect label={L('订阅任务类型','Subscribed mission type')} disabled={!canEdit} value={rule.mode} options={ruleMissionOptions} onChange={value=>change(rule.id,{mode:value})}/></label>
+       <label><span>{L('星球','Location')}</span><ThemeSelect label={L('订阅星球','Subscribed planet')} disabled={!canEdit} value={rule.location} options={rulePlanetOptions} onChange={value=>change(rule.id,{location:value})}/></label>
+       <label><span>{L('难度','Mode')}</span><ThemeSelect label={L('订阅难度','Subscribed difficulty')} disabled={!canEdit} value={rule.steelPath} options={ruleDifficultyOptions} onChange={value=>change(rule.id,{steelPath:value})}/></label>
+       <button type="button" className="railIconButton railRuleDelete" disabled={!canEdit} title={L('删除此条规则','Remove this alert rule')} aria-label={L('删除此条规则','Remove this alert rule')} onClick={()=>{const rules=p.fissureRules.filter(item=>item.id!==rule.id);void save({fissureRules:rules,fissureEnabled:rules.length?p.fissureEnabled:false});}}><PanelIcon name="close"/></button>
       </m.fieldset>)}
      </AnimatePresence>
-     <button type="button" className="railAddRuleBtn" disabled={!a.canEdit||p.fissureRules.length>=20} onClick={()=>void save({fissureRules:[...p.fissureRules,{id:crypto.randomUUID(),type:'all',mode:'all',location:'all',steelPath:'all'}],fissureEnabled:true})}><PanelIcon name="plus"/>{L('添加规则','Add rule')}</button>
+     <button type="button" className="railAddRuleBtn" disabled={!canEdit||p.fissureRules.length>=20} onClick={()=>void save({fissureRules:[...p.fissureRules,{id:crypto.randomUUID(),type:'all',mode:'all',location:'all',steelPath:'all'}],fissureEnabled:true})}><PanelIcon name="plus"/>{L('添加规则','Add rule')}</button>
     </div>}
    </m.section>}
   </AnimatePresence>
-  <div className="railFissureGroups">{groupRailFissures(rows).map(group=><section className="railFissureGroup" key={group.tier}><div className="railTierHeading"><img src={group.tier==='omnia'?'/reference/ui/multiRelic2.png':'/reference/ui/fissure-tier-'+group.tier+'.png'} alt=""/><strong>{en&&group.tier==='requiem'?'Req.':fissureTierLabel(group.tier,en)}</strong></div><div className="railFissureRows">{group.missions.map(event=>{const matched=isAlertMatch(event);return <article className={'railFissure'+(matched?' alertMatch':'')} key={event.id}><div className="railFissureIdentity"><strong>{event.steelPath&&<img className="railSteelPath" src="/reference/ui/expert.png" alt={L('钢铁之路','Steel Path')}/>} {en?event.missionType:missionZh[event.missionType]??event.missionType}{event.voidStorm&&<span className="railStormBadge">{L('九重天','Railjack')}</span>}{matched&&<span className="railMatchBell" title={L('命中裂缝订阅规则','Matches a fissure alert rule')}><PanelIcon name="bellActive"/></span>}</strong><span title={`${en?nodes[event.nodeId]?.name||event.node:nodes[event.nodeId]?.zh||event.node}, ${en?event.planet:nodes[event.nodeId]?.planetZh||event.planet}`}>{en?event.planet:nodes[event.nodeId]?.planetZh||event.planet}</span></div><time className={Date.parse(event.expiry)-a.now<300000?'soon':''}>{Date.parse(event.expiry)-a.now<300000&&<PanelIcon name="clock"/>}{railTime(event.expiry,a.now)}</time></article>;})}</div></section>)}{!rows.length&&<p className="railNotice">{a.status.updatedAt?L('暂无符合条件的裂缝','No matching fissures'):!native&&!worldQA?L('请在桌面程序查看实时世界状态','Open the desktop app for live world state'):a.status.error?L('裂缝数据暂不可用','Fissure data unavailable'):L('正在读取裂缝…','Loading fissures…')}</p>}</div>{a.status.stale&&a.status.updatedAt&&<p className="railNotice">{L('世界事件：上次保存的数据','World events: last saved data')}</p>}{a.status.error&&<details className="railSourceError"><summary>{L('数据源状态','Source status')}</summary><p>{a.status.error}</p></details>}
+  <div className="railFissureGroups">{groupRailFissures(rows).map(group=><section className="railFissureGroup" key={group.tier}><div className="railTierHeading"><img src={group.tier==='omnia'?'/reference/ui/multiRelic2.png':'/reference/ui/fissure-tier-'+group.tier+'.png'} alt=""/><strong>{en&&group.tier==='requiem'?'Req.':fissureTierLabel(group.tier,en)}</strong></div><div className="railFissureRows">{group.missions.map(event=>{const matched=isAlertMatch(event);return <article className={'railFissure'+(matched?' alertMatch':'')} key={event.id}><div className="railFissureIdentity"><strong>{event.steelPath&&<img className="railSteelPath" src="/reference/ui/expert.png" alt={L('钢铁之路','Steel Path')}/>} {en?event.missionType:missionZh[event.missionType]??event.missionType}{event.voidStorm&&<span className="railStormBadge">{L('九重天','Railjack')}</span>}{matched&&<span className="railMatchBell" title={L('命中裂缝订阅规则','Matches a fissure alert rule')}><PanelIcon name="bellActive"/></span>}</strong><span title={`${en?nodes[event.nodeId]?.name||event.node:nodes[event.nodeId]?.zh||event.node}, ${en?event.planet:nodes[event.nodeId]?.planetZh||event.planet}`}>{en?event.planet:nodes[event.nodeId]?.planetZh||event.planet}</span></div><time className={Date.parse(event.expiry)-now<300000?'soon':''}>{Date.parse(event.expiry)-now<300000&&<PanelIcon name="clock"/>}{railTime(event.expiry,now)}</time></article>;})}</div></section>)}{!rows.length&&<p className="railNotice">{world.status.updatedAt?L('暂无符合条件的裂缝','No matching fissures'):!native&&!worldQA?L('请在桌面程序查看实时世界状态','Open the desktop app for live world state'):world.status.error?L('裂缝数据暂不可用','Fissure data unavailable'):L('正在读取裂缝…','Loading fissures…')}</p>}</div>{world.status.stale&&world.status.updatedAt&&<p className="railNotice">{L('世界事件：上次保存的数据','World events: last saved data')}</p>}{world.status.error&&<details className="railSourceError"><summary>{L('数据源状态','Source status')}</summary><p>{world.status.error}</p></details>}
  </section>;
 }

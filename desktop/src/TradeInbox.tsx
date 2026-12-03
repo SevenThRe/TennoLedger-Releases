@@ -10,10 +10,11 @@ import {invoke} from '@tauri-apps/api/core';
 import {native} from './api';
 import {useAccounts} from './AccountProvider';
 import {accountStorageKey,legacyScope} from './accountScopeModel';
+import {fetchJsonCached} from './staticDataCache';
 const storage='myframe.tradeInbox.v1',handledKey='myframe.tradeInbox.handled.v1';
 function handled(key:string):string[]{try{const rows=JSON.parse(localStorage.getItem(key)||'[]');return Array.isArray(rows)?rows.filter((id:unknown)=>typeof id==='string').slice(-2000):[];}catch{return [];}}
 function remember(id:string,key:string){localStorage.setItem(key,JSON.stringify([...new Set([...handled(key),id])].slice(-2000)));}
-function pending(key:string,known:string):Candidate[]{try{const rows=JSON.parse(localStorage.getItem(key)||'[]');return Array.isArray(rows)?rows.filter(r=>r&&typeof r.id==='string'&&typeof r.name==='string'&&Number.isSafeInteger(r.quantity)&&r.quantity>0&&Number.isFinite(r.platinum)&&!handled(known).includes(r.id)).slice(-100):[];}catch{return [];}}
+function pending(key:string,known:string):Candidate[]{try{const rows=JSON.parse(localStorage.getItem(key)||'[]');if(!Array.isArray(rows))return [];const handledSet=new Set(handled(known));return rows.filter(r=>r&&typeof r.id==='string'&&typeof r.name==='string'&&Number.isSafeInteger(r.quantity)&&r.quantity>0&&Number.isFinite(r.platinum)&&!handledSet.has(r.id)).slice(-100);}catch{return [];}}
 export default function TradeInbox(){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh;
  const {scope}=useAccounts(),pendingStorage=accountStorageKey(storage,scope),handledStorage=accountStorageKey(handledKey,scope);
@@ -21,7 +22,7 @@ export default function TradeInbox(){
  const confirmation=useMemo(()=>new TradeConfirmation(),[scope]);
  const [catalog,setCatalog]=useState<TradeCatalogItem[]>([]),[events,setEvents]=useState<GameTradeFinished[]>([]);
  const resolveItem=useMemo(()=>tradeItemResolver(catalog),[catalog]);
- useEffect(()=>{let live=true;void fetch('/catalog.json').then(r=>{if(!r.ok)throw Error('物品目录未加载');return r.json();}).then(data=>{if(live&&Array.isArray(data.items))setCatalog(data.items);}).catch(()=>{});return()=>{live=false;};},[]);
+ useEffect(()=>{let live=true;void fetchJsonCached<{items?:TradeCatalogItem[]}>('/catalog.json','物品目录未加载').then(data=>{if(live&&Array.isArray(data.items))setCatalog(data.items);}).catch(()=>{});return()=>{live=false;};},[]);
  // The key travels with the rows: an account switch cannot persist an old render into the new bucket.
  const [bucket,setBucket]=useState(()=>({key:pendingStorage,rows:pending(pendingStorage,handledStorage)}));
  const rows=bucket.key===pendingStorage?bucket.rows:[];

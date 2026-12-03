@@ -56,17 +56,16 @@ function ResultCardRenderer({
 
   if (card.kind === 'todo_action') {
     const isReady = card.status === 'ready';
-    const tone = isReady ? 'is-mint' : card.status === 'completed' ? 'is-muted' : 'is-gold';
     const badge = en ? card.badgeEn : card.badgeZh;
     return (
-      <div className={`cmdBentoCard ${tone}`}>
+      <div className="cmdBentoCard">
         <div className="cmdBentoRow">
           <div className="cmdBentoMain">
             <div className="cmdBentoTitleLine">
-              <ListChecks size={14} className={isReady ? 'cmdMintIcon' : 'cmdGoldIcon'} />
+              <ListChecks size={14} className={isReady ? 'cmdMintIcon' : 'cmdAccentIcon'} />
               <strong>{card.title}</strong>
               {badge && (
-                <span className={`cmdPillMicro ${isReady ? 'is-mint' : 'is-gold'}`}>{badge}</span>
+                <span className={`cmdPillMicro ${isReady ? 'is-mint' : 'is-slate'}`}>{badge}</span>
               )}
             </div>
             {card.detail && <p className="cmdBentoSub">{card.detail}</p>}
@@ -81,7 +80,7 @@ function ResultCardRenderer({
             </button>
             <button
               type="button"
-              className="cmdGhostCardBtn is-gold"
+              className="cmdGhostCardBtn is-accent"
               onClick={onOpenHud}
             >
               <PictureInPicture2 size={12} />
@@ -123,8 +122,6 @@ function ResultCardRenderer({
   }
 
   if (card.kind === 'item_inspect') {
-    const accentTone =
-      card.prime || card.favorite ? 'is-gold' : card.owned && card.owned > 0 ? 'is-mint' : 'is-slate';
     const displayName =
       card.zh && card.zh !== card.name
         ? en
@@ -132,11 +129,11 @@ function ResultCardRenderer({
           : `${card.zh} · ${card.name}`
         : card.zh || card.name;
     return (
-      <div className={`cmdBentoCard ${accentTone}`}>
+      <div className="cmdBentoCard">
         <div className="cmdBentoStack">
           <div className="cmdBentoRow">
             <div className="cmdBentoTitleLine">
-              {card.favorite && <Star size={13} className="cmdGoldIcon" />}
+              {card.favorite && <Star size={13} className="cmdAccentIcon" />}
               <strong>{displayName}</strong>
             </div>
             <div className="cmdPillRow">
@@ -169,7 +166,7 @@ function ResultCardRenderer({
               {card.tradeTarget && (
                 <button
                   type="button"
-                  className="cmdGhostCardBtn is-gold"
+                  className="cmdGhostCardBtn is-accent"
                   onClick={() => onOpenTrade(card.tradeTarget!)}
                 >
                   <Store size={12} />
@@ -232,11 +229,11 @@ function ResultCardRenderer({
 
   if (card.kind === 'relic_plan') {
     return (
-      <div className={'cmdBentoCard ' + (card.favoriteMatch ? 'is-gold' : 'is-accent')}>
+      <div className="cmdBentoCard">
         <div className="cmdBentoStack">
           <div className="cmdBentoRow">
             <div className="cmdBentoTitleLine">
-              <Flame size={13} className="cmdGoldIcon" />
+              <Flame size={13} className="cmdAccentIcon" />
               <strong>{card.name}</strong>
               {card.vaulted === true && (
                 <span className="cmdPillMicro is-muted">{L('入库', 'Vaulted')}</span>
@@ -276,11 +273,11 @@ function ResultCardRenderer({
   if (card.kind === 'mastery_summary') {
     const pct = card.percent !== null ? Math.max(0, Math.min(100, card.percent)) : null;
     return (
-      <div className="cmdBentoCard is-gold">
+      <div className="cmdBentoCard">
         <div className="cmdBentoStack">
           <div className="cmdBentoRow">
             <div className="cmdBentoTitleLine">
-              <Award size={14} className="cmdGoldIcon" />
+              <Award size={14} className="cmdAccentIcon" />
               <strong className="cmdTabular">
                 {card.masteryRank !== null
                   ? `MR ${card.masteryRank}`
@@ -320,11 +317,11 @@ function ResultCardRenderer({
 
   if (card.kind === 'valuation_summary') {
     return (
-      <div className="cmdBentoCard is-gold">
+      <div className="cmdBentoCard">
         <div className="cmdBentoStack">
           <div className="cmdBentoRow">
             <div className="cmdBentoTitleLine">
-              <Coins size={14} className="cmdGoldIcon" />
+              <Coins size={14} className="cmdAccentIcon" />
               <strong>{L('库存估值快照', 'Inventory Valuation')}</strong>
             </div>
             <div className="cmdPillRow">
@@ -355,13 +352,12 @@ function ResultCardRenderer({
   }
 
   if (card.kind === 'daily_priority') {
-    const tone = card.urgency === 'high' ? 'is-gold' : 'is-mint';
     return (
-      <div className={`cmdBentoCard ${tone}`}>
+      <div className="cmdBentoCard">
         <div className="cmdBentoRow">
           <div className="cmdBentoMain">
             <div className="cmdBentoTitleLine">
-              <Zap size={13} className={card.urgency === 'high' ? 'cmdGoldIcon' : 'cmdMintIcon'} />
+              <Zap size={13} className={card.urgency === 'high' ? 'cmdAccentIcon' : 'cmdMintIcon'} />
               <strong>{card.title}</strong>
             </div>
             {card.detail && <p className="cmdBentoSub">{card.detail}</p>}
@@ -392,27 +388,29 @@ function ResultCardRenderer({
           : `${card.nameZh} · ${card.nameEn}`
         : card.nameZh || card.nameEn;
     return (
-      <div className="cmdBentoCard is-gold">
+      <div className="cmdBentoCard">
         <div className="cmdBentoStack">
           <div className="cmdBentoRow">
             <div className="cmdBentoTitleLine">
-              <Store size={13} className="cmdGoldIcon" />
+              <Store size={13} className="cmdAccentIcon" />
               <strong>{displayName}</strong>
               {card.rank !== undefined && (
-                <span className="cmdPillMicro is-slate cmdTabular">R{card.rank}</span>
+                <span className="cmdPillMicro is-muted cmdTabular">R{card.rank}</span>
               )}
               {card.subtype && (
-                <span className="cmdPillMicro is-slate">
+                <span className="cmdPillMicro is-muted">
                   {en ? card.subtype : marketSubtypeLabel(card.subtype)}
                 </span>
               )}
-              <span className="cmdPillMicro is-muted">{card.platform.toUpperCase()}</span>
+              <span className="cmdBentoSub">
+                {card.platform.toUpperCase()} · {L(`卖 ${card.totalIngameSellers} / 买 ${card.totalIngameBuyers}`, `${card.totalIngameSellers}S / ${card.totalIngameBuyers}B`)}
+              </span>
             </div>
             <div className="cmdBentoActions">
               {card.tradeTarget && (
                 <button
                   type="button"
-                  className="cmdGhostCardBtn is-gold"
+                  className="cmdGhostCardBtn is-accent"
                   onClick={() => onOpenTrade(card.tradeTarget!)}
                 >
                   <Store size={12} />
@@ -421,37 +419,38 @@ function ResultCardRenderer({
               )}
             </div>
           </div>
-          <div className="cmdChipWrap cmdTabular">
-            <span className="cmdPillMicro is-gold">
-              {L('最低卖价', 'Lowest Sell')}:{' '}
-              {card.lowestIngameSell !== null ? `${card.lowestIngameSell}p` : '—'}
-            </span>
-            <span className="cmdPillMicro is-mint">
-              {L('最高买价', 'Highest Buy')}:{' '}
-              {card.highestIngameBuy !== null ? `${card.highestIngameBuy}p` : '—'}
-            </span>
-            {card.spread !== null && (
-              <span className="cmdPillMicro is-slate">
-                {L('价差', 'Spread')}: {card.spread}p
+          <div className="cmdMetricStrip cmdTabular">
+            <div className="cmdMetricItem">
+              <span className="cmdMetricLabel">{L('最低卖价', 'Lowest Sell')}</span>
+              <span className="cmdMetricVal">
+                {card.lowestIngameSell !== null ? `${card.lowestIngameSell}p` : '—'}
               </span>
+            </div>
+            <div className="cmdMetricItem">
+              <span className="cmdMetricLabel">{L('最高买价', 'Highest Buy')}</span>
+              <span className="cmdMetricVal is-mint">
+                {card.highestIngameBuy !== null ? `${card.highestIngameBuy}p` : '—'}
+              </span>
+            </div>
+            {card.spread !== null && (
+              <div className="cmdMetricItem">
+                <span className="cmdMetricLabel">{L('价差', 'Spread')}</span>
+                <span className="cmdMetricVal">{card.spread}p</span>
+              </div>
             )}
             {card.suggestedCompetitiveSell !== null && (
-              <span className="cmdPillMicro is-accent">
-                {L('建议卖价', 'Suggested')}: {card.suggestedCompetitiveSell}p
-              </span>
+              <div className="cmdMetricItem">
+                <span className="cmdMetricLabel">{L('建议卖价', 'Suggested')}</span>
+                <span className="cmdMetricVal is-accent">{card.suggestedCompetitiveSell}p</span>
+              </div>
             )}
             {card.owned !== null && (
-              <span className="cmdPillMicro is-slate">
-                {L('库存', 'Stock')} ×{card.owned}
-              </span>
+              <div className="cmdMetricItem">
+                <span className="cmdMetricLabel">{L('库存', 'Stock')}</span>
+                <span className="cmdMetricVal">×{card.owned}</span>
+              </div>
             )}
           </div>
-          <p className="cmdBentoSub cmdTabular">
-            {L(
-              `游戏中卖家 ${card.totalIngameSellers} 位 · 游戏中买家 ${card.totalIngameBuyers} 位`,
-              `${card.totalIngameSellers} in-game sellers · ${card.totalIngameBuyers} in-game buyers`,
-            )}
-          </p>
         </div>
       </div>
     );
@@ -466,34 +465,31 @@ function ResultCardRenderer({
           : s === 'intact_share'
             ? L('4人完整车', '4-man Intact')
             : L('留阿耶观望', 'Hold Aya');
+    const summaryParts = [
+      card.totalAya !== null ? L(`阿耶 ${card.totalAya}`, `${card.totalAya} Aya`) : null,
+      card.maxRefinableRadiants !== null
+        ? L(`可精炼 ${card.maxRefinableRadiants} 颗`, `${card.maxRefinableRadiants} Rad`)
+        : null,
+      card.bestTotalEstimatedPlatinum !== null
+        ? `≈${Math.round(card.bestTotalEstimatedPlatinum)}p`
+        : null,
+    ].filter(Boolean);
     return (
-      <div className="cmdBentoCard is-gold">
+      <div className="cmdBentoCard">
         <div className="cmdBentoStack">
           <div className="cmdBentoRow">
             <div className="cmdBentoTitleLine">
-              <Sparkles size={14} className="cmdGoldIcon" />
+              <Sparkles size={14} className="cmdAccentIcon" />
               <strong>{L('阿耶 → Prime 重生收益测算', 'Aya → Prime Resurgence Plan')}</strong>
-              <span className="cmdPillMicro is-slate cmdTabular">
-                {L(`轮换 ${card.rotationCountdown}`, `Ends ${card.rotationCountdown}`)}
+              <span className="cmdBentoSub cmdTabular">
+                {L(`剩余 ${card.rotationCountdown}`, `Ends ${card.rotationCountdown}`)}
               </span>
             </div>
-            <div className="cmdPillRow">
-              {card.totalAya !== null && (
-                <span className="cmdPillMicro is-gold cmdTabular">
-                  {L(`阿耶 ${card.totalAya}`, `${card.totalAya} Aya`)}
-                </span>
-              )}
-              {card.maxRefinableRadiants !== null && (
-                <span className="cmdPillMicro is-mint cmdTabular">
-                  {L(`可精炼 ${card.maxRefinableRadiants} 颗`, `${card.maxRefinableRadiants} Rad`)}
-                </span>
-              )}
-              {card.bestTotalEstimatedPlatinum !== null && (
-                <span className="cmdPillMicro is-accent cmdTabular">
-                  ≈{Math.round(card.bestTotalEstimatedPlatinum)}p
-                </span>
-              )}
-            </div>
+            {summaryParts.length > 0 && (
+              <div className="cmdInlineMetaRow cmdTabular">
+                {summaryParts.join(' · ')}
+              </div>
+            )}
           </div>
           {card.topPicks.length > 0 && (
             <div className="cmdChipWrap">
@@ -513,12 +509,12 @@ function ResultCardRenderer({
 
   if (card.kind === 'action_notice') {
     return (
-      <div className="cmdBentoCard is-mint">
+      <div className="cmdBentoCard">
         <div className="cmdBentoRow">
           <div className="cmdBentoMain">
             <div className="cmdBentoTitleLine">
               {card.actionKind === 'favorites' ? (
-                <Star size={13} className="cmdGoldIcon" />
+                <Star size={13} className="cmdAccentIcon" />
               ) : (
                 <Package size={13} className="cmdMintIcon" />
               )}
@@ -530,7 +526,7 @@ function ResultCardRenderer({
             {card.tradeTarget && (
               <button
                 type="button"
-                className="cmdGhostCardBtn is-gold"
+                className="cmdGhostCardBtn is-accent"
                 onClick={() => onOpenTrade(card.tradeTarget!)}
               >
                 <Store size={12} />

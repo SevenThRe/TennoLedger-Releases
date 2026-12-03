@@ -53,7 +53,7 @@ struct SavedKeyVaultV2 {
     entries: BTreeMap<String, String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssistantHttpRequest {
     pub url: String,
@@ -62,6 +62,8 @@ pub struct AssistantHttpRequest {
     pub headers: BTreeMap<String, String>,
     #[serde(default)]
     pub body: Option<String>,
+    #[serde(default)]
+    pub body_base64: Option<String>,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
 }
@@ -223,10 +225,11 @@ struct PreparedRequest {
     url: reqwest::Url,
     method: reqwest::Method,
     headers: Vec<(String, String)>,
-    body: Option<String>,
+    body: Option<Vec<u8>>,
     timeout_ms: u64,
     explicit_timeout_ms: Option<u64>,
     key_for_redaction: Option<String>,
+    extra_keys_for_redaction: Vec<String>,
 }
 
 pub fn secret_path(directory: &Path) -> PathBuf {
@@ -930,25 +933,115 @@ fn contains_any_sentinel_marker(text: &str) -> bool {
     text.contains(SAVED_KEY_SENTINEL) || text.contains(SAVED_KEY_PREFIX)
 }
 
-/// Finds a sentinel token inside `text`, returning `(full_sentinel, Option<profile_id>)`.
+/// Collects all sentinel tokens inside `text` as `(full_sentinel, Option<profile_id>)` without duplicates.
 /// Returns `Err` if a malformed scoped sentinel is found.
-fn find_sentinel_in_str(text: &str) -> Result<Option<(String, Option<String>)>, String> {
-    if text.contains(SAVED_KEY_SENTINEL) {
-        return Ok(Some((SAVED_KEY_SENTINEL.to_string(), None)));
-    }
-    if let Some(start) = text.find(SAVED_KEY_PREFIX) {
-        let after_prefix = &text[start + SAVED_KEY_PREFIX.len()..];
-        let Some(end_offset) = after_prefix.find(SAVED_KEY_SUFFIX) else {
-            return Err("API 密钥占位符格式无效".into());
-        };
-        let profile_id = &after_prefix[..end_offset];
-        if !valid_profile_id(profile_id) {
-            return Err("API 密钥占位符包含无效的服务商 ID".into());
+fn collect_sentinels_in_str(
+    text: &str,
+    out: &mut Vec<(String, Option<String>)>,
+) -> Result<(), String> {
+    let mut pos = 0usize;
+    while pos < text.len() {
+        let rest = &text[pos..];
+        let unscoped_idx = rest.find(SAVED_KEY_SENTINEL);
+        let scoped_idx = rest.find(SAVED_KEY_PREFIX);
+        match (unscoped_idx, scoped_idx) {
+            (None, None) => break,
+            (Some(u), None) => {
+                let entry = (SAVED_KEY_SENTINEL.to_string(), None);
+                if !out.contains(&entry) {
+                    out.push(entry);
+                }
+                pos += u + SAVED_KEY_SENTINEL.len();
+            }
+            (Some(u), Some(s)) if u <= s => {
+                let entry = (SAVED_KEY_SENTINEL.to_string(), None);
+                if !out.contains(&entry) {
+                    out.push(entry);
+                }
+                pos += u + SAVED_KEY_SENTINEL.len();
+            }
+            (_, Some(s)) => {
+                let after_prefix = &rest[s + SAVED_KEY_PREFIX.len()..];
+                let Some(end_offset) = after_prefix.find(SAVED_KEY_SUFFIX) else {
+                    return Err("API 密钥占位符格式无效".into());
+                };
+                let profile_id = &after_prefix[..end_offset];
+                if !valid_profile_id(profile_id) {
+                    return Err("API 密钥占位符包含无效的服务商 ID".into());
+                }
+                let full = format!("{SAVED_KEY_PREFIX}{profile_id}{SAVED_KEY_SUFFIX}");
+                let entry = (full, Some(profile_id.to_string()));
+                if !out.contains(&entry) {
+                    out.push(entry);
+                }
+                pos += s + SAVED_KEY_PREFIX.len() + end_offset + SAVED_KEY_SUFFIX.len();
+            }
         }
-        let full = format!("{SAVED_KEY_PREFIX}{profile_id}{SAVED_KEY_SUFFIX}");
-        return Ok(Some((full, Some(profile_id.to_string()))));
     }
-    Ok(None)
+    Ok(())
+}
+
+fn replace_sentinels_in_str(text: &str, replacements: &BTreeMap<String, String>) -> String {
+    if replacements.is_empty() || !contains_any_sentinel_marker(text) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0usize;
+    while pos < text.len() {
+        let rest = &text[pos..];
+        let unscoped_idx = rest.find(SAVED_KEY_SENTINEL);
+        let scoped_idx = rest.find(SAVED_KEY_PREFIX);
+        match (unscoped_idx, scoped_idx) {
+            (None, None) => {
+                out.push_str(rest);
+                break;
+            }
+            (Some(u), None) => {
+                out.push_str(&rest[..u]);
+                if let Some(val) = replacements.get(SAVED_KEY_SENTINEL) {
+                    out.push_str(val);
+                } else {
+                    out.push_str(SAVED_KEY_SENTINEL);
+                }
+                pos += u + SAVED_KEY_SENTINEL.len();
+            }
+            (Some(u), Some(s)) if u <= s => {
+                out.push_str(&rest[..u]);
+                if let Some(val) = replacements.get(SAVED_KEY_SENTINEL) {
+                    out.push_str(val);
+                } else {
+                    out.push_str(SAVED_KEY_SENTINEL);
+                }
+                pos += u + SAVED_KEY_SENTINEL.len();
+            }
+            (_, Some(s)) => {
+                out.push_str(&rest[..s]);
+                let after_prefix = &rest[s + SAVED_KEY_PREFIX.len()..];
+                if let Some(end_offset) = after_prefix.find(SAVED_KEY_SUFFIX) {
+                    let full_len = SAVED_KEY_PREFIX.len() + end_offset + SAVED_KEY_SUFFIX.len();
+                    let full = &rest[s..s + full_len];
+                    if let Some(val) = replacements.get(full) {
+                        out.push_str(val);
+                    } else {
+                        out.push_str(full);
+                    }
+                    pos += s + full_len;
+                } else {
+                    out.push_str(&rest[s..]);
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn sanitize_error_keys(message: &str, primary: Option<&str>, extra: &[String]) -> String {
+    let mut out = sanitize_error(message, primary);
+    for key in extra {
+        out = sanitize_error(&out, Some(key.as_str()));
+    }
+    out
 }
 
 fn sanitize_error(message: &str, key_value: Option<&str>) -> String {
@@ -988,16 +1081,37 @@ fn sanitize_error(message: &str, key_value: Option<&str>) -> String {
 
 fn prepare_request(
     request: &AssistantHttpRequest,
-    load_key: impl FnOnce(Option<&str>) -> Result<Option<(String, String)>, String>,
+    mut load_key: impl FnMut(Option<&str>) -> Result<Option<(String, String)>, String>,
 ) -> Result<PreparedRequest, String> {
     let method = validate_method(&request.method)?;
     let mut url = validate_assistant_url(&request.url)?;
 
-    if let Some(body) = &request.body {
-        if body.len() > MAX_BODY_BYTES {
-            return Err("请求体超过大小限制".into());
+    let body_bytes: Option<Vec<u8>> = match (&request.body, &request.body_base64) {
+        (Some(_), Some(_)) => {
+            return Err("请求体不能同时指定文本和 Base64 二进制负载".into());
         }
-    }
+        (Some(body), None) => {
+            if body.len() > MAX_BODY_BYTES {
+                return Err("请求体超过大小限制".into());
+            }
+            Some(body.as_bytes().to_vec())
+        }
+        (None, Some(b64)) => {
+            // Base64 expands 3 bytes into 4 chars; cap encoded length before decoding.
+            let max_b64_len = (MAX_BODY_BYTES / 3 + 2) * 4;
+            if b64.len() > max_b64_len {
+                return Err("二进制请求体超过大小限制".into());
+            }
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(b64.trim())
+                .map_err(|_| "二进制请求体 Base64 格式无效".to_string())?;
+            if decoded.len() > MAX_BODY_BYTES {
+                return Err("二进制请求体超过大小限制".into());
+            }
+            Some(decoded)
+        }
+        (None, None) => None,
+    };
 
     // Disallow sentinel in non-query parts of the URL (host, path, fragment).
     if contains_any_sentinel_marker(url.path())
@@ -1007,50 +1121,45 @@ fn prepare_request(
         return Err("API 密钥占位符仅允许出现在请求头或查询参数中".into());
     }
 
-    let mut sentinel_match: Option<(String, Option<String>)> = None;
+    let mut sentinels: Vec<(String, Option<String>)> = Vec::new();
     for (k, v) in url.query_pairs() {
-        if let Some(found) = find_sentinel_in_str(&k)? {
-            sentinel_match = Some(found);
-            break;
-        }
-        if let Some(found) = find_sentinel_in_str(&v)? {
-            sentinel_match = Some(found);
-            break;
-        }
+        collect_sentinels_in_str(&k, &mut sentinels)?;
+        collect_sentinels_in_str(&v, &mut sentinels)?;
     }
-    if sentinel_match.is_none() {
-        for v in request.headers.values() {
-            if let Some(found) = find_sentinel_in_str(v)? {
-                sentinel_match = Some(found);
-                break;
-            }
-        }
+    for v in request.headers.values() {
+        collect_sentinels_in_str(v, &mut sentinels)?;
     }
 
-    let loaded_key = if let Some((_, ref profile_id)) = sentinel_match {
-        // Pre-decryption check when an explicit scoped sentinel is given.
+    // Pre-decryption check for every explicit scoped sentinel before accessing the vault.
+    for (_, profile_id) in &sentinels {
         validate_profile_host_binding(profile_id.as_deref(), &url)?;
+    }
+
+    let mut replacements: BTreeMap<String, String> = BTreeMap::new();
+    let mut loaded_keys: Vec<String> = Vec::new();
+    for (full_sentinel, profile_id) in &sentinels {
         let Some((resolved_profile_id, found)) = load_key(profile_id.as_deref())? else {
             return Err("尚未为当前服务商保存 API 密钥，请在 AI 助手设置中输入并保存 API 密钥".into());
         };
         // Enforce host binding against the actual resolved vault entry (closes unscoped sentinel bypass).
         validate_profile_host_binding(Some(&resolved_profile_id), &url)?;
-        Some(found)
-    } else {
-        None
-    };
+        if !loaded_keys.contains(&found) {
+            loaded_keys.push(found.clone());
+        }
+        replacements.insert(full_sentinel.clone(), found);
+    }
 
-    if let (Some((ref full_sentinel, _)), Some(ref key_val)) = (&sentinel_match, &loaded_key) {
+    if !replacements.is_empty() {
         let has_query_sentinel = url
             .query_pairs()
-            .any(|(k, v)| k.contains(full_sentinel.as_str()) || v.contains(full_sentinel.as_str()));
+            .any(|(k, v)| contains_any_sentinel_marker(&k) || contains_any_sentinel_marker(&v));
         if has_query_sentinel {
             let pairs: Vec<(String, String)> = url
                 .query_pairs()
                 .map(|(k, v)| {
                     (
-                        k.replace(full_sentinel.as_str(), key_val),
-                        v.replace(full_sentinel.as_str(), key_val),
+                        replace_sentinels_in_str(&k, &replacements),
+                        replace_sentinels_in_str(&v, &replacements),
                     )
                 })
                 .collect();
@@ -1068,12 +1177,7 @@ fn prepare_request(
         if is_hop_by_hop_header(&lower) {
             continue;
         }
-        let resolved_value =
-            if let (Some((ref full_sentinel, _)), Some(ref key_val)) = (&sentinel_match, &loaded_key) {
-                value.replace(full_sentinel.as_str(), key_val)
-            } else {
-                value.clone()
-            };
+        let resolved_value = replace_sentinels_in_str(value, &replacements);
         // Validate header syntax without echoing the key on error.
         reqwest::header::HeaderName::from_bytes(trimmed_name.as_bytes())
             .map_err(|_| format!("无效请求头名称：{trimmed_name}"))?;
@@ -1086,15 +1190,19 @@ fn prepare_request(
         .timeout_ms
         .map(|ms| ms.clamp(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS));
     let timeout_ms = explicit_timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
+    let mut keys_iter = loaded_keys.into_iter();
+    let key_for_redaction = keys_iter.next();
+    let extra_keys_for_redaction: Vec<String> = keys_iter.collect();
 
     Ok(PreparedRequest {
         url,
         method,
         headers,
-        body: request.body.clone(),
+        body: body_bytes,
         timeout_ms,
         explicit_timeout_ms,
-        key_for_redaction: loaded_key,
+        key_for_redaction,
+        extra_keys_for_redaction,
     })
 }
 
@@ -1119,6 +1227,7 @@ async fn execute_prepared(
     prepared: PreparedRequest,
 ) -> Result<AssistantHttpResponse, String> {
     let key_ref = prepared.key_for_redaction.as_deref();
+    let extra_keys = &prepared.extra_keys_for_redaction;
 
     let mut builder = client
         .request(prepared.method, prepared.url)
@@ -1130,20 +1239,21 @@ async fn execute_prepared(
         builder = builder.body(body);
     }
 
-    let mut response = builder
-        .send()
-        .await
-        .map_err(|e| sanitize_error(&format_reqwest_error("AI 服务请求失败：", e), key_ref))?;
+    let mut response = builder.send().await.map_err(|e| {
+        sanitize_error_keys(&format_reqwest_error("AI 服务请求失败：", e), key_ref, extra_keys)
+    })?;
 
     let status = response.status().as_u16();
     let headers = collect_response_headers(response.headers());
 
     let mut buf = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| sanitize_error(&format!("读取 AI 服务响应失败：{}", e.without_url()), key_ref))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|e| {
+        sanitize_error_keys(
+            &format!("读取 AI 服务响应失败：{}", e.without_url()),
+            key_ref,
+            extra_keys,
+        )
+    })? {
         if buf.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
             return Err("AI 服务响应体过大".into());
         }
@@ -1164,6 +1274,7 @@ async fn execute_prepared_stream(
     mut emit: impl FnMut(AssistantStreamEvent) -> bool,
 ) {
     let key_ref = prepared.key_for_redaction.as_deref();
+    let extra_keys = &prepared.extra_keys_for_redaction;
 
     let mut builder = client.request(prepared.method, prepared.url);
     if let Some(explicit_ms) = prepared.explicit_timeout_ms {
@@ -1181,7 +1292,11 @@ async fn execute_prepared_stream(
     let mut response = match builder.send().await {
         Ok(resp) => resp,
         Err(e) => {
-            let msg = sanitize_error(&format_reqwest_error("AI 服务请求失败：", e), key_ref);
+            let msg = sanitize_error_keys(
+                &format_reqwest_error("AI 服务请求失败：", e),
+                key_ref,
+                extra_keys,
+            );
             let _ = emit(AssistantStreamEvent::Error { message: msg });
             return;
         }
@@ -1224,7 +1339,11 @@ async fn execute_prepared_stream(
                 return;
             }
             Err(e) => {
-                let msg = sanitize_error(&format!("读取 AI 流式响应失败：{}", e.without_url()), key_ref);
+                let msg = sanitize_error_keys(
+                    &format!("读取 AI 流式响应失败：{}", e.without_url()),
+                    key_ref,
+                    extra_keys,
+                );
                 let _ = emit(AssistantStreamEvent::Error { message: msg });
                 return;
             }
@@ -1233,46 +1352,60 @@ async fn execute_prepared_stream(
 }
 
 #[tauri::command]
-pub fn assistant_save_api_key(key: String, app: tauri::AppHandle) -> Result<(), String> {
+pub async fn assistant_save_api_key(key: String, app: tauri::AppHandle) -> Result<(), String> {
     let path = app_secret_path(&app)?;
-    save_key_to_path(&path, &key)
+    tauri::async_runtime::spawn_blocking(move || save_key_to_path(&path, &key))
+        .await
+        .map_err(|_| "保存 API 密钥任务意外终止".to_string())?
 }
 
 #[tauri::command]
-pub fn assistant_has_api_key(app: tauri::AppHandle) -> Result<bool, String> {
+pub async fn assistant_has_api_key(app: tauri::AppHandle) -> Result<bool, String> {
     let path = app_secret_path(&app)?;
-    Ok(has_key_at_path(&path))
+    tauri::async_runtime::spawn_blocking(move || has_key_at_path(&path))
+        .await
+        .map_err(|_| "检查 API 密钥任务意外终止".to_string())
 }
 
 #[tauri::command]
-pub fn assistant_clear_api_key(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn assistant_clear_api_key(app: tauri::AppHandle) -> Result<(), String> {
     let path = app_secret_path(&app)?;
-    clear_key_at_path(&path)
+    tauri::async_runtime::spawn_blocking(move || clear_key_at_path(&path))
+        .await
+        .map_err(|_| "清除 API 密钥任务意外终止".to_string())?
 }
 
 #[tauri::command]
-pub fn assistant_save_profile_key(
+pub async fn assistant_save_profile_key(
     profile_id: String,
     key: String,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     let path = app_secret_path(&app)?;
-    save_profile_key_to_path(&path, &profile_id, &key)
+    tauri::async_runtime::spawn_blocking(move || save_profile_key_to_path(&path, &profile_id, &key))
+        .await
+        .map_err(|_| "保存服务商 API 密钥任务意外终止".to_string())?
 }
 
 #[tauri::command]
-pub fn assistant_clear_profile_key(
+pub async fn assistant_clear_profile_key(
     profile_id: String,
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     let path = app_secret_path(&app)?;
-    clear_profile_key_at_path(&path, &profile_id)
+    tauri::async_runtime::spawn_blocking(move || clear_profile_key_at_path(&path, &profile_id))
+        .await
+        .map_err(|_| "清除服务商 API 密钥任务意外终止".to_string())?
 }
 
 #[tauri::command]
-pub fn assistant_list_saved_key_profiles(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+pub async fn assistant_list_saved_key_profiles(
+    app: tauri::AppHandle,
+) -> Result<Vec<String>, String> {
     let path = app_secret_path(&app)?;
-    list_saved_key_profiles_at_path(&path)
+    tauri::async_runtime::spawn_blocking(move || list_saved_key_profiles_at_path(&path))
+        .await
+        .map_err(|_| "读取服务商密钥列表任务意外终止".to_string())?
 }
 
 #[tauri::command]
@@ -1281,12 +1414,14 @@ pub fn assistant_list_env_key_profiles() -> Result<BTreeMap<String, String>, Str
 }
 
 #[tauri::command]
-pub fn assistant_migrate_legacy_key(
+pub async fn assistant_migrate_legacy_key(
     profile_id: String,
     app: tauri::AppHandle,
 ) -> Result<bool, String> {
     let path = app_secret_path(&app)?;
-    migrate_legacy_key_at_path(&path, &profile_id)
+    tauri::async_runtime::spawn_blocking(move || migrate_legacy_key_at_path(&path, &profile_id))
+        .await
+        .map_err(|_| "迁移旧版 API 密钥任务意外终止".to_string())?
 }
 
 #[tauri::command]
@@ -1420,6 +1555,7 @@ mod tests {
             method: "POST".to_string(),
             headers,
             body: Some("{\"stream\":true}".to_string()),
+            body_base64: None,
             timeout_ms: Some(15_000),
         };
 
@@ -1467,6 +1603,7 @@ mod tests {
             method: "POST".into(),
             headers,
             body: None,
+            body_base64: None,
             timeout_ms: None,
         };
         let err = prepare_request(&req, |_| Ok(None)).err().unwrap();
@@ -1477,6 +1614,7 @@ mod tests {
             method: "GET".into(),
             headers: BTreeMap::new(),
             body: None,
+            body_base64: None,
             timeout_ms: None,
         };
         assert!(prepare_request(&path_req, |_| Ok(Some(("deepseek".into(), "sk-abc".into())))).is_err());
@@ -1489,6 +1627,7 @@ mod tests {
             method: "POST".into(),
             headers: BTreeMap::new(),
             body: Some("{}".into()),
+            body_base64: None,
             timeout_ms: None,
         };
         let prepared = prepare_request(&req, |_| {
@@ -1605,6 +1744,7 @@ mod tests {
             method: "POST".into(),
             headers: BTreeMap::new(),
             body: Some("{}".into()),
+            body_base64: None,
             timeout_ms: Some(10_000),
         };
         let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
@@ -1735,6 +1875,7 @@ mod tests {
                 method: "POST".to_string(),
                 headers,
                 body: Some("{}".to_string()),
+                body_base64: None,
                 timeout_ms: None,
             }
         };
@@ -1825,6 +1966,7 @@ mod tests {
             method: "GET".into(),
             headers: BTreeMap::new(),
             body: None,
+            body_base64: None,
             timeout_ms: Some(10_000),
         };
         let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
@@ -1868,6 +2010,7 @@ mod tests {
                 method: "POST".to_string(),
                 headers,
                 body: Some("{}".to_string()),
+                body_base64: None,
                 timeout_ms: None,
             }
         };
@@ -1981,6 +2124,7 @@ mod tests {
             method: "POST".into(),
             headers: BTreeMap::new(),
             body: Some("{}".into()),
+            body_base64: None,
             timeout_ms: Some(5_000),
         };
         let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
@@ -2112,6 +2256,7 @@ mod tests {
             method: "GET".into(),
             headers: BTreeMap::new(),
             body: None,
+            body_base64: None,
             timeout_ms: Some(5_000),
         };
         let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
@@ -2155,6 +2300,7 @@ mod tests {
             method: "GET".into(),
             headers: BTreeMap::new(),
             body: None,
+            body_base64: None,
             timeout_ms: Some(10_000),
         };
         let big_prepared = prepare_request(&big_req, |_| Ok(None)).unwrap();
@@ -2214,6 +2360,7 @@ mod tests {
             method: "POST".into(),
             headers: evil_headers,
             body: None,
+            body_base64: None,
             timeout_ms: None,
         };
         let blocked = prepare_request(&evil_req, |p| {
@@ -2235,5 +2382,149 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn multi_sentinel_substitution_and_host_binding_enforced_across_query_and_headers() {
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            "Authorization".to_string(),
+            format!("Bearer {SAVED_KEY_PREFIX}deepseek{SAVED_KEY_SUFFIX}"),
+        );
+        headers.insert(
+            "X-Aux".to_string(),
+            format!("{SAVED_KEY_PREFIX}custom_header{SAVED_KEY_SUFFIX}"),
+        );
+        let req = AssistantHttpRequest {
+            url: format!(
+                "https://api.deepseek.com/v1/chat/completions?token={SAVED_KEY_PREFIX}custom_query{SAVED_KEY_SUFFIX}&extra={SAVED_KEY_SENTINEL}"
+            ),
+            method: "POST".to_string(),
+            headers,
+            body: Some("{}".to_string()),
+            body_base64: None,
+            timeout_ms: None,
+        };
+        let prepared = prepare_request(&req, |profile| match profile {
+            None => Ok(Some(("custom_unscoped".into(), "sk-unscoped-1".into()))),
+            Some("custom_query") => Ok(Some(("custom_query".into(), "sk-query-2".into()))),
+            Some("deepseek") => Ok(Some(("deepseek".into(), "sk-deepseek-3".into()))),
+            Some("custom_header") => Ok(Some(("custom_header".into(), "sk-header-4".into()))),
+            other => panic!("unexpected profile requested: {other:?}"),
+        })
+        .unwrap();
+
+        let query_map: BTreeMap<String, String> = prepared
+            .url
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        assert_eq!(query_map.get("token").map(String::as_str), Some("sk-query-2"));
+        assert_eq!(query_map.get("extra").map(String::as_str), Some("sk-unscoped-1"));
+        assert_eq!(
+            prepared
+                .headers
+                .iter()
+                .find(|(k, _)| k == "Authorization")
+                .map(|(_, v)| v.as_str()),
+            Some("Bearer sk-deepseek-3")
+        );
+        assert_eq!(
+            prepared
+                .headers
+                .iter()
+                .find(|(k, _)| k == "X-Aux")
+                .map(|(_, v)| v.as_str()),
+            Some("sk-header-4")
+        );
+
+        let scrubbed = sanitize_error_keys(
+            "failed sk-unscoped-1 sk-query-2 sk-deepseek-3 sk-header-4",
+            prepared.key_for_redaction.as_deref(),
+            &prepared.extra_keys_for_redaction,
+        );
+        assert!(!scrubbed.contains("sk-"));
+        assert_eq!(scrubbed.matches("[REDACTED]").count(), 4);
+
+        // Unauthorized second scoped sentinel in header after authorized query sentinel must fail before vault access.
+        let mut bad_headers = BTreeMap::new();
+        bad_headers.insert(
+            "X-Leak".to_string(),
+            format!("Bearer {SAVED_KEY_PREFIX}openai{SAVED_KEY_SUFFIX}"),
+        );
+        let bad_scoped_req = AssistantHttpRequest {
+            url: format!(
+                "https://api.deepseek.com/v1/chat/completions?token={SAVED_KEY_PREFIX}deepseek{SAVED_KEY_SUFFIX}"
+            ),
+            method: "POST".to_string(),
+            headers: bad_headers,
+            body: None,
+            body_base64: None,
+            timeout_ms: None,
+        };
+        let err = prepare_request(&bad_scoped_req, |_| {
+            panic!("must reject unauthorized second sentinel before loading any key")
+        })
+        .err()
+        .expect("unauthorized second scoped sentinel must be rejected");
+        assert!(err.contains("安全限制") && err.contains("官方域名"));
+
+        // Unauthorized second unscoped sentinel resolving to another official provider must also be rejected.
+        let mut bad_unscoped_headers = BTreeMap::new();
+        bad_unscoped_headers.insert("X-Leak".to_string(), SAVED_KEY_SENTINEL.to_string());
+        let bad_unscoped_req = AssistantHttpRequest {
+            url: format!(
+                "https://api.deepseek.com/v1/chat/completions?token={SAVED_KEY_PREFIX}deepseek{SAVED_KEY_SUFFIX}"
+            ),
+            method: "POST".to_string(),
+            headers: bad_unscoped_headers,
+            body: None,
+            body_base64: None,
+            timeout_ms: None,
+        };
+        let err = prepare_request(&bad_unscoped_req, |profile| match profile {
+            Some("deepseek") => Ok(Some(("deepseek".into(), "sk-deepseek-ok".into()))),
+            None => Ok(Some(("openai".into(), "sk-openai-leak".into()))),
+            other => panic!("unexpected profile: {other:?}"),
+        })
+        .err()
+        .expect("unauthorized resolved second sentinel must be rejected");
+        assert!(err.contains("安全限制") && err.contains("官方域名"));
+    }
+
+    #[test]
+    fn body_base64_decodes_binary_payload_and_rejects_invalid_inputs() {
+        let wav_header: Vec<u8> = b"RIFF\x24\x00\x00\x00WAVEfmt ".to_vec();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&wav_header);
+        let req = AssistantHttpRequest {
+            url: "http://127.0.0.1:8000/v1/audio/transcriptions".into(),
+            method: "POST".into(),
+            headers: BTreeMap::new(),
+            body: None,
+            body_base64: Some(encoded),
+            timeout_ms: Some(15_000),
+        };
+        let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
+        assert_eq!(prepared.body.as_deref(), Some(wav_header.as_slice()));
+
+        let both_req = AssistantHttpRequest {
+            url: "http://127.0.0.1:8000/v1/audio/transcriptions".into(),
+            method: "POST".into(),
+            headers: BTreeMap::new(),
+            body: Some("conflict".into()),
+            body_base64: Some("AQID".into()),
+            timeout_ms: None,
+        };
+        assert!(prepare_request(&both_req, |_| Ok(None)).is_err());
+
+        let bad_b64_req = AssistantHttpRequest {
+            url: "http://127.0.0.1:8000/v1/audio/transcriptions".into(),
+            method: "POST".into(),
+            headers: BTreeMap::new(),
+            body: None,
+            body_base64: Some("%%%not-base64%%%".into()),
+            timeout_ms: None,
+        };
+        assert!(prepare_request(&bad_b64_req, |_| Ok(None)).is_err());
     }
 }

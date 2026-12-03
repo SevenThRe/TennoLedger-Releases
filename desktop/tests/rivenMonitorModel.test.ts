@@ -23,6 +23,7 @@ test('pause/delete and platform/account isolation survive restart; equal-weapon 
  engine.setScope(rivenMonitorScope('Other','pc'));assert.equal(engine.getSnapshot().data.configs.length,0);
  engine.setScope(scope);assert.equal(engine.getSnapshot().data.configs.length,1);assert.equal(engine.getSnapshot().data.configs[0].enabled,false);
  assert.equal(rivenMonitorScope(null,'pc'),null);assert.equal(rivenMonitorScope('Player','bad'),null);
+ assert.equal(rivenMonitorScope('Player','mobile'),JSON.stringify(['mobile','player']));
 });
 test('account switch discards an in-flight response and malformed storage stays intact',async()=>{
  let resolve!:(rows:Auction[])=>void;const store=storage(),engine=new RivenMonitorEngine(store,()=>new Promise(r=>{resolve=r;}),()=>{});

@@ -167,15 +167,15 @@ class UpdateHost {
    throw;
   }
  }
- static bool Rollback(Plan plan,string stage) {
+ static bool Rollback(Plan plan,string root,string stage) {
   var failures=new List<string>();
   foreach(var e in (plan.remove??new Entry[0]).Reverse())try {
-   var dest=Target(plan.root,e.path);var backup=Target(Path.Combine(stage,"backup"),e.path);
+   var dest=Target(root,e.path);var backup=Target(Path.Combine(stage,"backup"),e.path);
    var current=File.Exists(dest)?Hash(dest):null;if(current==e.before)continue;
    RestoreFile(backup,dest,e.before);
   }catch(Exception ex){failures.Add(e.path+": "+ex.Message);}
   foreach(var e in plan.files.Reverse())try {
-   var dest=Target(plan.root,e.path);var backup=Target(Path.Combine(stage,"backup"),e.path);
+   var dest=Target(root,e.path);var backup=Target(Path.Combine(stage,"backup"),e.path);
    var current=File.Exists(dest)?Hash(dest):null;
    if(current==e.before)continue;
    if(e.before==null) {
@@ -190,7 +190,7 @@ class UpdateHost {
   return failures.Count==0;
  }
  static int Main(string[] args) {
-  string stage=null;Plan plan=null;bool trusted=false,locked=false,mutating=false;Process launched=null;FileStream guard=null;
+  string stage=null,root=null;Plan plan=null;bool trusted=false,locked=false,mutating=false;Process launched=null;FileStream guard=null;
   try {
    bool recover=(args.Length==2&&args[1]=="--recover")||(args.Length==4&&args[1]=="--recover"&&args[2]=="--caller");
    int callerPid=0;
@@ -198,7 +198,7 @@ class UpdateHost {
    if(args.Length!=1&&!recover)throw new IOException("Expected update stage");
    stage=Path.GetFullPath(args[0]).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);NoLinks(stage);
    plan=new JavaScriptSerializer().Deserialize<Plan>(File.ReadAllText(Path.Combine(stage,"plan.json")));
-   var root=Path.GetFullPath(plan.root).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
+   root=Path.GetFullPath(plan.root).TrimEnd(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar);
    if(plan.token.Length<8||plan.token.Any(c=>!Char.IsLetterOrDigit(c)&&c!='-'))throw new IOException("Invalid stage token");
    if(!String.Equals(stage,Path.Combine(root,".tennoledger-update",plan.token),StringComparison.OrdinalIgnoreCase))throw new IOException("Stage escaped install directory");
    var targetExe=Path.GetFullPath(Path.Combine(root,"myframe-desktop.exe"));
@@ -231,7 +231,7 @@ class UpdateHost {
      if(!IsAppRunning(root,stage,0))LaunchNormal(root);
      return 0;
     }
-    if(!Rollback(plan,stage))return 1;
+    if(!Rollback(plan,root,stage))return 1;
     TryDeletePending(root,plan.token);
     Launch(root,null);return 0;
    }
@@ -280,11 +280,11 @@ class UpdateHost {
     }
     if(trusted&&locked) {
      File.WriteAllText(Path.Combine(stage,"error.txt"),error.Message);
-     bool restored=!mutating||Rollback(plan,stage);
+     bool restored=!mutating||Rollback(plan,root,stage);
      if(!mutating)State(stage,"rolled-back");
      if(restored){
-      TryDeletePending(plan.root,plan.token);
-      if(!IsAppRunning(plan.root,stage,0))Launch(plan.root,null);
+      TryDeletePending(root,plan.token);
+      if(!IsAppRunning(root,stage,0))Launch(root,null);
      }
     }
    }catch{}

@@ -55,6 +55,21 @@ impl RivenMode {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayerDefeatKind {
+    Killed,
+    Downed,
+    MissionFailed,
+}
+impl PlayerDefeatKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Killed => "killed",
+            Self::Downed => "downed",
+            Self::MissionFailed => "mission_failed",
+        }
+    }
+}
 #[derive(Debug)]
 enum Event {
     Relic { offset: u64 },
@@ -67,6 +82,11 @@ enum Event {
     RivenOpened { mode: RivenMode },
     RivenClosed,
     ActivityCompleted { kind: String, stage: Option<u8>, tag: Option<String> },
+    PlayerDefeat {
+        kind: PlayerDefeatKind,
+        killer: Option<String>,
+        weapon: Option<String>,
+    },
 }
 #[derive(Default)]
 struct Parser {
@@ -80,6 +100,102 @@ struct Parser {
     recommendation: Option<(chrono::DateTime<chrono::Utc>, bool)>,
     pending_sortie_stage: Option<u8>,
     pending_hard_daily: Option<String>,
+    local_player_name: Option<String>,
+    last_defeat_at: Option<chrono::DateTime<chrono::Utc>>,
+    last_mission_failed_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+fn parse_logged_in_name(line: &str) -> Option<Option<String>> {
+    let (prefix, message) = line.split_once(" Sys [Info]: ")?;
+    let timestamp = prefix.trim();
+    if timestamp.is_empty()
+        || !timestamp.chars().all(|c| c.is_ascii_digit() || c == '.')
+        || !timestamp.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0)
+    {
+        return None;
+    }
+    if let Some(rest) = message.strip_prefix("Logged in ") {
+        let name = rest.split('(').next()?.trim();
+        if !name.is_empty()
+            && name.len() <= 64
+            && name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Some(Some(name.to_owned()));
+        }
+        return Some(None);
+    }
+    if message.starts_with("Logged out") {
+        return Some(None);
+    }
+    None
+}
+fn clean_combat_label(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_end_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | ')' | ']'));
+    let cleaned: String = trimmed
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect();
+    let final_str = cleaned.trim();
+    if final_str.is_empty() {
+        None
+    } else {
+        Some(final_str.to_owned())
+    }
+}
+fn parse_player_combat_defeat(
+    line: &str,
+    local_player_name: &str,
+) -> Option<(PlayerDefeatKind, Option<String>, Option<String>)> {
+    let (prefix, message) = line.split_once(" Game [Info]: ")?;
+    let timestamp = prefix.trim();
+    if timestamp.is_empty()
+        || !timestamp.chars().all(|c| c.is_ascii_digit() || c == '.')
+        || !timestamp.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.0)
+    {
+        return None;
+    }
+    let (subject, kind, tail) = if let Some((subj, rest)) = message.split_once(" was killed by ") {
+        (subj.trim(), PlayerDefeatKind::Killed, rest)
+    } else if let Some((subj, rest)) = message.split_once(" was downed ") {
+        (subj.trim(), PlayerDefeatKind::Downed, rest)
+    } else if let Some(subj) = message.trim_end().strip_suffix(" was downed") {
+        (subj.trim(), PlayerDefeatKind::Downed, "")
+    } else {
+        return None;
+    };
+    if !subject.eq_ignore_ascii_case(local_player_name) {
+        return None;
+    }
+    let after_from = tail
+        .split_once(" from an ")
+        .or_else(|| tail.split_once(" from a "))
+        .map(|(_, r)| r);
+    let (killer_raw, weapon_raw) = if let Some(rest) = after_from {
+        if let Some((k, w)) = rest
+            .split_once(" using an ")
+            .or_else(|| rest.split_once(" using a "))
+        {
+            (Some(k), Some(w))
+        } else {
+            (Some(rest), None)
+        }
+    } else if let Some((_, w)) = tail
+        .split_once(" using an ")
+        .or_else(|| tail.split_once(" using a "))
+    {
+        (None, Some(w))
+    } else {
+        (None, None)
+    };
+    Some((
+        kind,
+        killer_raw.and_then(clean_combat_label),
+        weapon_raw.and_then(clean_combat_label),
+    ))
 }
 fn is_trade_confirm_start(line: &str) -> bool {
     line.contains("Are you sure you want to accept this trade? You are offering")
@@ -110,6 +226,39 @@ fn is_riven_cycle_dialog(line: &str) -> bool {
 impl Parser {
     fn line(&mut self, line: &str, offset: u64, now: chrono::DateTime<chrono::Utc>) -> Vec<Event> {
         let mut out = vec![];
+        if let Some(updated_login) = parse_logged_in_name(line) {
+            self.local_player_name = updated_login;
+        }
+        if let Some(local_name) = self.local_player_name.as_deref() {
+            if let Some((kind, killer, weapon)) = parse_player_combat_defeat(line, local_name) {
+                let debounced = self
+                    .last_defeat_at
+                    .is_some_and(|at| now.signed_duration_since(at).num_seconds() < 4);
+                if !debounced {
+                    self.last_defeat_at = Some(now);
+                    out.push(Event::PlayerDefeat {
+                        kind,
+                        killer,
+                        weapon,
+                    });
+                }
+            }
+        }
+        if line.contains("EndOfMatch.lua: Mission Failed")
+            || line.contains("GiveMissionRewards. success=false")
+        {
+            let debounced = self
+                .last_mission_failed_at
+                .is_some_and(|at| now.signed_duration_since(at).num_seconds() < 15);
+            if !debounced {
+                self.last_mission_failed_at = Some(now);
+                out.push(Event::PlayerDefeat {
+                    kind: PlayerDefeatKind::MissionFailed,
+                    killer: None,
+                    weapon: None,
+                });
+            }
+        }
         if self
             .trade
             .as_ref()
@@ -941,6 +1090,22 @@ fn dispatch_events(
                     }),
                 );
             }
+            Event::PlayerDefeat {
+                kind,
+                killer,
+                weapon,
+            } => {
+                let _ = app.emit(
+                    "game-player-defeat",
+                    json!({
+                        "accountScope": scope,
+                        "capturedAt": at.to_rfc3339(),
+                        "kind": kind.as_str(),
+                        "killer": killer,
+                        "weapon": weapon,
+                    }),
+                );
+            }
         }
     }
 }
@@ -1048,6 +1213,8 @@ impl Watcher {
                         pending.clear();
                         discard = false;
                         parser = Parser::default();
+                        parser.local_player_name =
+                            crate::player_identity::read(&path).map(|id| id.name);
                         dedup.clear();
                         live.skip_to_latest();
                         last_disk_poll = Some(Instant::now());
@@ -1734,5 +1901,89 @@ mod tests {
             ev2.as_slice(),
             [Event::ActivityCompleted { kind, stage: None, tag: Some(tag) }] if kind == "hardDaily" && tag == "HardDaily7"
         ));
+    }
+
+    #[test]
+    fn emits_player_defeat_only_for_local_player_and_mission_failed() {
+        let mut p = Parser::default();
+        let t0 = chrono::Utc::now();
+        p.line("10.100 Sys [Info]: Logged in TennoPrime (acc123)", 1, t0);
+
+        // Squadmate death and chat spoofing must be ignored.
+        assert!(p
+            .line(
+                "20.200 Game [Info]: SquadMate was killed by 480/1200 damage from a LEVEL 145 BOMBARD using a Ogris",
+                2,
+                t0
+            )
+            .is_empty());
+        assert!(p
+            .line(
+                "21.000 Chat [Info]: TennoPrime was killed by 999 damage from a Stalker",
+                3,
+                t0
+            )
+            .is_empty());
+
+        // Real local player killed line.
+        let ev_kill = p.line(
+            "30.500 Game [Info]: TennoPrime was killed by 480/1200 damage from a LEVEL 145 CORRUPTED BOMBARD using a Ogris",
+            4,
+            t0,
+        );
+        assert!(matches!(
+            ev_kill.as_slice(),
+            [Event::PlayerDefeat {
+                kind: PlayerDefeatKind::Killed,
+                killer: Some(k),
+                weapon: Some(w),
+            }] if k == "LEVEL 145 CORRUPTED BOMBARD" && w == "Ogris"
+        ));
+
+        // Debounced within 4s.
+        assert!(p
+            .line(
+                "31.000 Game [Info]: TennoPrime was downed at 400 health from a Butcher",
+                5,
+                t0 + chrono::Duration::seconds(1)
+            )
+            .is_empty());
+
+        // Downed after debounce window.
+        let ev_down = p.line(
+            "40.000 Game [Info]: tennoprime was downed at 400 health from an Arson Eximus",
+            6,
+            t0 + chrono::Duration::seconds(6),
+        );
+        assert!(matches!(
+            ev_down.as_slice(),
+            [Event::PlayerDefeat {
+                kind: PlayerDefeatKind::Downed,
+                killer: Some(k),
+                weapon: None,
+            }] if k == "Arson Eximus"
+        ));
+
+        // Mission Failed + GiveMissionRewards. success=false deduplicates to one event.
+        let ev_fail = p.line(
+            "55.000 Script [Info]: EndOfMatch.lua: Mission Failed",
+            7,
+            t0 + chrono::Duration::seconds(20),
+        );
+        assert!(matches!(
+            ev_fail.as_slice(),
+            [Event::PlayerDefeat {
+                kind: PlayerDefeatKind::MissionFailed,
+                killer: None,
+                weapon: None,
+            }]
+        ));
+        assert!(p
+            .line(
+                "55.200 Script [Info]: EndOfMatch.lua: GiveMissionRewards. success=false",
+                8,
+                t0 + chrono::Duration::seconds(21),
+            )
+            .is_empty());
     }
 }

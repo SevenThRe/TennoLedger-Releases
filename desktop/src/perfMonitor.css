@@ -1,0 +1,150 @@
+.perfMonitorHud {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 260;
+  width: 310px;
+  max-width: calc(100vw - 32px);
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--ui-line-strong, rgba(255, 255, 255, 0.2)) 80%, transparent);
+  background: color-mix(in srgb, var(--color-bg-1, #111623) 94%, transparent);
+  color: var(--color-text, #eef3ff);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.perfMonitorHud.is-collapsed {
+  width: auto;
+}
+
+.perfMonitorHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.08));
+}
+
+.perfMonitorHud.is-collapsed .perfMonitorHeader {
+  border-bottom: 0;
+}
+
+.perfMonitorHeader strong {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.perfMonitorBadge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.perfMonitorBadge.is-good {
+  background: rgba(88, 209, 152, 0.2);
+  color: #7ee5b3;
+}
+
+.perfMonitorBadge.is-warn {
+  background: rgba(235, 190, 74, 0.22);
+  color: #f4d374;
+}
+
+.perfMonitorBadge.is-jank {
+  background: rgba(235, 96, 96, 0.24);
+  color: #ff9c9c;
+}
+
+.perfMonitorActions {
+  display: flex;
+  gap: 4px;
+}
+
+.perfMonitorActions button,
+.perfMonitorFooter button {
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.14));
+  background: transparent;
+  color: inherit;
+  border-radius: 5px;
+  padding: 2px 6px;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.perfMonitorActions button:hover,
+.perfMonitorFooter button:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.perfMonitorBody {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.perfMonitorGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.perfMonitorGrid > div {
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.perfMonitorGrid span {
+  font-size: 10px;
+  color: var(--color-navigation-hover, #9aa6be);
+}
+
+.perfMonitorSection {
+  border-top: 1px solid var(--ui-line, rgba(255, 255, 255, 0.08));
+  padding-top: 6px;
+}
+
+.perfMonitorSectionTitle {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--color-navigation-hover, #9aa6be);
+  margin-bottom: 4px;
+}
+
+.perfMonitorSection ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.perfMonitorSection li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.perfMonitorSection li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.perfMonitorFooter {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  border-top: 1px solid var(--ui-line, rgba(255, 255, 255, 0.08));
+  padding-top: 6px;
+}

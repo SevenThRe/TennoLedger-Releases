@@ -5,6 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Mutex;
+use tauri::Manager;
 
 const DB_FILE_NAME: &str = "assistant-sessions.sqlite3";
 const LEGACY_MAX_SCOPE_LEN: usize = 64;
@@ -795,109 +796,179 @@ impl AssistantSessionStore {
 }
 
 #[tauri::command]
-pub fn assistant_loadout_list(
+pub async fn assistant_loadout_list(
     scope: Option<String>,
     limit: Option<u32>,
-    state: tauri::State<'_, AssistantSessionStore>,
+    app: tauri::AppHandle,
 ) -> Result<Vec<SavedLoadoutRecord>, String> {
-    state.list_loadouts(scope.as_deref(), limit.unwrap_or(100))
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_loadout_list");
+        app.state::<AssistantSessionStore>()
+            .list_loadouts(scope.as_deref(), limit.unwrap_or(100))
+    })
+    .await
+    .map_err(|_| "配卡读取任务失败".to_string())?
 }
 
 #[tauri::command]
-pub fn assistant_loadout_save(
+pub async fn assistant_loadout_save(
     scope: Option<String>,
     loadout: SaveLoadoutInput,
-    state: tauri::State<'_, AssistantSessionStore>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
-    state.save_loadout(scope.as_deref(), &loadout)
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_loadout_save");
+        app.state::<AssistantSessionStore>()
+            .save_loadout(scope.as_deref(), &loadout)
+    })
+    .await
+    .map_err(|_| "配卡保存任务失败".to_string())?
 }
 
 #[tauri::command]
-pub fn assistant_loadout_delete(
+pub async fn assistant_loadout_delete(
     scope: Option<String>,
     id: String,
-    state: tauri::State<'_, AssistantSessionStore>,
+    app: tauri::AppHandle,
 ) -> Result<bool, String> {
-    state.delete_loadout(scope.as_deref(), &id)
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AssistantSessionStore>()
+            .delete_loadout(scope.as_deref(), &id)
+    })
+    .await
+    .map_err(|_| "配卡删除任务失败".to_string())?
 }
 
 #[tauri::command]
-pub fn assistant_session_list(
+pub async fn assistant_session_list(
     scope: Option<String>,
     limit: Option<u32>,
     query: Option<String>,
-    state: tauri::State<'_, AssistantSessionStore>,
+    app: tauri::AppHandle,
 ) -> Result<Vec<SessionSummary>, String> {
-    state.list(scope.as_deref(), limit.unwrap_or(50), query.as_deref())
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_session_list");
+        app.state::<AssistantSessionStore>().list(
+            scope.as_deref(),
+            limit.unwrap_or(50),
+            query.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| "会话列表读取任务失败".to_string())?
 }
 
 #[tauri::command]
-pub fn assistant_session_load(
+pub async fn assistant_session_load(
     scope: Option<String>,
     session_id: String,
-    state: tauri::State<'_, AssistantSessionStore>,
+    app: tauri::AppHandle,
 ) -> Result<Option<SessionDetail>, String> {
-    state.load(scope.as_deref(), &session_id)
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_session_load");
+        app.state::<AssistantSessionStore>()
+            .load(scope.as_deref(), &session_id)
+    })
+    .await
+    .map_err(|_| "会话加载任务失败".to_string())?
 }
 
 #[tauri::command]
-pub fn assistant_session_upsert_turn(
+pub async fn assistant_session_upsert_turn(
     scope: Option<String>,
     session: SessionUpsertInput,
     messages: Vec<PersistedMessage>,
-    state: tauri::State<'_, AssistantSessionStore>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
-    state.upsert_turn(scope.as_deref(), &session, &messages)
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_session_upsert_turn");
+        app.state::<AssistantSessionStore>()
+            .upsert_turn(scope.as_deref(), &session, &messages)
+    })
+    .await
+    .map_err(|_| "会话保存任务失败".to_string())?
 }
 
 #[tauri::command]
-pub fn assistant_session_update_cards(
+pub async fn assistant_session_update_cards(
     scope: Option<String>,
     session_id: String,
     message_id: String,
     cards_json: String,
-    state: tauri::State<'_, AssistantSessionStore>,
+    app: tauri::AppHandle,
 ) -> Result<bool, String> {
-    state.update_cards(scope.as_deref(), &session_id, &message_id, &cards_json)
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AssistantSessionStore>().update_cards(
+            scope.as_deref(),
+            &session_id,
+            &message_id,
+            &cards_json,
+        )
+    })
+    .await
+    .map_err(|_| "卡片更新任务失败".to_string())?
 }
 
 #[tauri::command]
-pub fn assistant_session_rename(
+pub async fn assistant_session_rename(
     scope: Option<String>,
     session_id: String,
     title: String,
-    state: tauri::State<'_, AssistantSessionStore>,
+    app: tauri::AppHandle,
 ) -> Result<bool, String> {
-    state.rename(scope.as_deref(), &session_id, &title)
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AssistantSessionStore>()
+            .rename(scope.as_deref(), &session_id, &title)
+    })
+    .await
+    .map_err(|_| "会话重命名任务失败".to_string())?
 }
 
 #[tauri::command]
-pub fn assistant_session_pin(
+pub async fn assistant_session_pin(
     scope: Option<String>,
     session_id: String,
     pinned: bool,
-    state: tauri::State<'_, AssistantSessionStore>,
+    app: tauri::AppHandle,
 ) -> Result<bool, String> {
-    state.set_pinned(scope.as_deref(), &session_id, pinned)
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AssistantSessionStore>()
+            .set_pinned(scope.as_deref(), &session_id, pinned)
+    })
+    .await
+    .map_err(|_| "会话置顶任务失败".to_string())?
 }
 
 #[tauri::command]
-pub fn assistant_session_delete(
+pub async fn assistant_session_delete(
     scope: Option<String>,
     session_id: String,
-    state: tauri::State<'_, AssistantSessionStore>,
+    app: tauri::AppHandle,
 ) -> Result<bool, String> {
-    state.delete(scope.as_deref(), &session_id)
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AssistantSessionStore>()
+            .delete(scope.as_deref(), &session_id)
+    })
+    .await
+    .map_err(|_| "会话删除任务失败".to_string())?
 }
 
 #[tauri::command]
-pub fn assistant_session_truncate_from(
+pub async fn assistant_session_truncate_from(
     scope: Option<String>,
     session_id: String,
     from_seq: i64,
-    state: tauri::State<'_, AssistantSessionStore>,
+    app: tauri::AppHandle,
 ) -> Result<usize, String> {
-    state.truncate_from(scope.as_deref(), &session_id, from_seq)
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AssistantSessionStore>().truncate_from(
+            scope.as_deref(),
+            &session_id,
+            from_seq,
+        )
+    })
+    .await
+    .map_err(|_| "会话截断任务失败".to_string())?
 }
 
 #[cfg(test)]

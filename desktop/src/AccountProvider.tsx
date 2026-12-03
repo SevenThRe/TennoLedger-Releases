@@ -1,4 +1,4 @@
-import {createContext,useCallback,useContext,useEffect,useRef,useState,type ReactNode} from 'react';
+import {createContext,useCallback,useContext,useEffect,useMemo,useRef,useState,type ReactNode} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
 import {native} from './api';
@@ -19,5 +19,6 @@ export default function AccountProvider({children}:{children:ReactNode}){
    if(!alive.current)return;setScope(next);setProfiles(old=>old.map(p=>({...p,active:p.accountScope===next})));setReady(true);window.dispatchEvent(new Event('myframe-account-changed'));window.dispatchEvent(new Event('myframe-collection-updated'));window.dispatchEvent(new Event('trades-updated'));
   }catch(e){if(alive.current)setError(String(e));throw e;}finally{pending.current=false;if(alive.current){setSwitching(false);void refresh();}}
  },[refresh]);
- return <Context.Provider value={{scope,profiles,ready,switching,error,refresh,select}}>{children}</Context.Provider>;
+ const value=useMemo(()=>({scope,profiles,ready,switching,error,refresh,select}),[scope,profiles,ready,switching,error,refresh,select]);
+ return <Context.Provider value={value}>{children}</Context.Provider>;
 }

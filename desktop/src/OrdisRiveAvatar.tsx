@@ -30,6 +30,7 @@ import {
   ORDIS_RIVE_STATE_MACHINE,
   ORDIS_RIVE_VIEW_MODEL,
   resolveOrdisRiveTargets,
+  type OrdisPropKind,
 } from './ordisRiveModel';
 
 RuntimeLoader.setWasmUrl(riveWASMResource);
@@ -56,6 +57,8 @@ export type OrdisRiveAvatarProps = {
   flightVelocity?: { vx: number; vy: number } | null;
   diveTiltOverride?: number | null;
   turnXOverride?: number | null;
+  talking?: boolean;
+  propKind?: OrdisPropKind;
   fallback: ReactNode;
 };
 
@@ -100,6 +103,8 @@ function OrdisRiveAvatarInner({
   flightVelocity,
   diveTiltOverride,
   turnXOverride,
+  talking = false,
+  propKind = 0,
   fallback,
 }: OrdisRiveAvatarProps) {
   const [loaded, setLoaded] = useState(false);
@@ -154,16 +159,22 @@ function OrdisRiveAvatarInner({
   const lookYProp = useViewModelInstanceNumber('lookY', viewModelInstance);
   const diveTiltProp = useViewModelInstanceNumber('diveTilt', viewModelInstance);
   const moodProp = useViewModelInstanceNumber('mood', viewModelInstance);
+  const propKindProp = useViewModelInstanceNumber('propKind', viewModelInstance);
 
   const alertActiveProp = useViewModelInstanceBoolean('alertActive', viewModelInstance);
   const scanActiveProp = useViewModelInstanceBoolean('scanActive', viewModelInstance);
   const voidOutProp = useViewModelInstanceBoolean('voidOut', viewModelInstance);
+  const talkingProp = useViewModelInstanceBoolean('talking', viewModelInstance);
   const reducedMotionProp = useViewModelInstanceBoolean('reducedMotion', viewModelInstance);
 
   const blinkTrigger = useViewModelInstanceTrigger('blink', viewModelInstance);
   const pokeTrigger = useViewModelInstanceTrigger('poke', viewModelInstance);
   const spinJoyTrigger = useViewModelInstanceTrigger('spinJoy', viewModelInstance);
   const voidInTrigger = useViewModelInstanceTrigger('voidIn', viewModelInstance);
+  const idleGlitchTrigger = useViewModelInstanceTrigger('idleGlitch', viewModelInstance);
+  const propJuggleTrigger = useViewModelInstanceTrigger('propJuggle', viewModelInstance);
+  const propDunkTrigger = useViewModelInstanceTrigger('propDunk', viewModelInstance);
+  const screenBonkTrigger = useViewModelInstanceTrigger('screenBonk', viewModelInstance);
 
   const targets = useMemo(
     () =>
@@ -177,6 +188,8 @@ function OrdisRiveAvatarInner({
         flightVelocity,
         diveTiltOverride,
         turnXOverride,
+        talking,
+        propKind,
         reduced,
       }),
     [
@@ -189,6 +202,8 @@ function OrdisRiveAvatarInner({
       flightVelocity,
       diveTiltOverride,
       turnXOverride,
+      talking,
+      propKind,
       reduced,
     ],
   );
@@ -326,6 +341,11 @@ function OrdisRiveAvatarInner({
 
   useEffect(() => {
     if (!viewModelInstance) return;
+    propKindProp.setValue(targets.propKind);
+  }, [viewModelInstance, propKindProp, targets.propKind]);
+
+  useEffect(() => {
+    if (!viewModelInstance) return;
     alertActiveProp.setValue(targets.alertActive);
   }, [viewModelInstance, alertActiveProp, targets.alertActive]);
 
@@ -338,6 +358,11 @@ function OrdisRiveAvatarInner({
     if (!viewModelInstance) return;
     voidOutProp.setValue(targets.voidOut);
   }, [viewModelInstance, voidOutProp, targets.voidOut]);
+
+  useEffect(() => {
+    if (!viewModelInstance) return;
+    talkingProp.setValue(targets.talking);
+  }, [viewModelInstance, talkingProp, targets.talking]);
 
   useEffect(() => {
     if (!viewModelInstance) return;
@@ -368,15 +393,35 @@ function OrdisRiveAvatarInner({
     if (behavior === 'void_portal_in' && prevBehavior !== 'void_portal_in') {
       voidInTrigger.trigger();
     }
+    if (behavior === 'idle_glitch' && prevBehavior !== 'idle_glitch') {
+      idleGlitchTrigger.trigger();
+    }
+    if (behavior === 'prop_juggle' && prevBehavior !== 'prop_juggle') {
+      propKindProp.setValue(targets.propKind);
+      propJuggleTrigger.trigger();
+    }
+    if (behavior === 'prop_dunk' && prevBehavior !== 'prop_dunk') {
+      propKindProp.setValue(targets.propKind);
+      propDunkTrigger.trigger();
+    }
+    if (behavior === 'screen_bonk' && prevBehavior !== 'screen_bonk') {
+      screenBonkTrigger.trigger();
+    }
   }, [
     viewModelInstance,
     reduced,
     blinking,
     behavior,
+    targets.propKind,
+    propKindProp,
     blinkTrigger,
     pokeTrigger,
     spinJoyTrigger,
     voidInTrigger,
+    idleGlitchTrigger,
+    propJuggleTrigger,
+    propDunkTrigger,
+    screenBonkTrigger,
   ]);
 
   if (failed) {

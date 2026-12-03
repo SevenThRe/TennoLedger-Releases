@@ -123,12 +123,20 @@ test('resolveOrdisRiveTargets maps mood numbers, reaction overrides, behavior fl
     ['glitch', 4],
     ['happy', 5],
     ['docked', 6],
+    ['smug', 8],
+    ['comfort', 9],
   ] as const;
 
   for (const [mood, expectedNum] of moods) {
     const out = resolveOrdisRiveTargets({ mood, facing: 'right' });
     assert.equal(out.moodNum, expectedNum);
   }
+
+  // propKind mapping & fallback
+  assert.equal(resolveOrdisRiveTargets({ mood: 'idle', facing: 'right' }).propKind, 0);
+  assert.equal(resolveOrdisRiveTargets({ mood: 'idle', facing: 'right', propKind: 1 }).propKind, 1);
+  assert.equal(resolveOrdisRiveTargets({ mood: 'idle', facing: 'right', propKind: 2 }).propKind, 2);
+  assert.equal(resolveOrdisRiveTargets({ mood: 'idle', facing: 'right', propKind: 3 }).propKind, 3);
 
   // Behavior & reaction overrides
   assert.equal(
@@ -230,4 +238,38 @@ test('computeOrdisSwoopFrame executes 4-beat aerodynamic swoop choreography', ()
   assert.equal(Number.isFinite(zeroDist.x), true);
   assert.equal(Number.isFinite(zeroDist.y), true);
   assert.equal(Number.isFinite(zeroDist.diveTilt), true);
+});
+
+test('resolveOrdisRiveTargets enables talking vocal pulse unless reducedMotion or doze is active', () => {
+  const active = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'right',
+    talking: true,
+    reduced: false,
+  });
+  assert.equal(active.talking, true);
+
+  const reduced = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'right',
+    talking: true,
+    reduced: true,
+  });
+  assert.equal(reduced.talking, false);
+
+  const dozing = resolveOrdisRiveTargets({
+    mood: 'idle',
+    behavior: 'doze',
+    facing: 'right',
+    talking: true,
+    reduced: false,
+  });
+  assert.equal(dozing.moodNum, 7);
+  assert.equal(dozing.talking, false);
+
+  const silent = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'right',
+  });
+  assert.equal(silent.talking, false);
 });

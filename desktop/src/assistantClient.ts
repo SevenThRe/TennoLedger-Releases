@@ -1,4 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
+import { emit } from '@tauri-apps/api/event';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
@@ -40,20 +41,28 @@ import {
 import { buildFollowUpChips, type FollowUpChip } from './assistant/suggestionsModel.ts';
 import {
   COHESIVE_TOOL_SCHEMAS,
+  ON_DEMAND_TOOL_SCHEMAS,
   dispatchCohesiveTool,
   formatToolCallSummary,
   type CanonicalCohesiveToolName,
   type CohesiveToolName,
 } from './assistant/toolSchemas.ts';
 import {
+  decodeLoadoutShareCode,
   encodeLoadoutShareCode,
   resolveBuildLoadout,
   resolveProposalToDraft,
+  type LoadoutCatalogItem,
+  type LoadoutDraft,
   type RawBuildProposalInput,
 } from './assistant/loadoutModel.ts';
 import {
+  deleteSavedLoadout,
   fetchMissingPurchaseQuotes,
   listSavedLoadouts,
+  renameSavedLoadout,
+  saveAdoptedLoadout,
+  type SavedLoadoutEntry,
 } from './assistant/loadoutRuntime.ts';
 import { executeWebSearch } from './assistant/webSearchRuntime.ts';
 import { searchText } from './searchText.ts';
@@ -61,7 +70,42 @@ import {
   parseOrdisQuipPack,
   type OrdisQuipPack,
 } from './ordisReactionModel.ts';
+import {
+  NATIVE_ORDIS_DIRECTOR_EVENT,
+  ORDIS_DIRECTOR_EVENT,
+  buildDirectorCueFromToolArgs,
+  deriveDirectorCueFromToolResult,
+  extractOrdisDirectorTags,
+  shouldEnableOrdisPerformTool,
+  splitStreamedDirectorPrefix,
+  type OrdisDirectorCue,
+} from './ordisDirectorModel.ts';
+import {
+  BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS,
+  ORDIS_CHOREOGRAPHY_STORAGE_KEY,
+  buildLocalAiChoreographySpec,
+  compileChoreographyClipToCue,
+  matchChoreographyClipByText,
+  parseChoreographyPackJson,
+  parseStoredChoreographyClips,
+  type OrdisChoreographyClip,
+} from './ordisChoreographyPackModel.ts';
 import type { WikiLanguage } from './wiki.ts';
+
+function dispatchOrdisDirectorCue(cue: OrdisDirectorCue): void {
+  if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    try {
+      window.dispatchEvent(
+        new CustomEvent<OrdisDirectorCue>(ORDIS_DIRECTOR_EVENT, { detail: cue }),
+      );
+    } catch {
+      // Ignore non-browser environments.
+    }
+  }
+  if (native) {
+    void emit(NATIVE_ORDIS_DIRECTOR_EVENT, cue).catch(() => {});
+  }
+}
 
 type AssistantHttpResponse = {
   status: number;
@@ -585,18 +629,265 @@ export function createLanguageModel(
   }
 }
 
+export type ManageLoadoutsStoreHooks = {
+  list: (scope?: string | null) => Promise<SavedLoadoutEntry[]>;
+  save: (scope: string | null | undefined, draft: LoadoutDraft) => Promise<SavedLoadoutEntry>;
+  rename: (
+    scope: string | null | undefined,
+    id: string,
+    title: string,
+  ) => Promise<SavedLoadoutEntry | null>;
+  remove: (scope: string | null | undefined, id: string) => Promise<void>;
+};
+
+const DEFAULT_LOADOUT_STORE_HOOKS: ManageLoadoutsStoreHooks = {
+  list: listSavedLoadouts,
+  save: saveAdoptedLoadout,
+  rename: renameSavedLoadout,
+  remove: deleteSavedLoadout,
+};
+
+function formatSavedLoadoutSummary(
+  entry: SavedLoadoutEntry,
+  catalogById: ReadonlyMap<string, LoadoutCatalogItem>,
+  en: boolean,
+  includeMods: boolean,
+) {
+  const eq = catalogById.get(entry.equipmentId);
+  const equipmentName =
+    (en ? eq?.name : eq?.zh || eq?.name) || entry.draft.equipmentName || entry.equipmentId;
+  const equippedSlots = entry.draft.slots.filter(s => s.itemId || s.rivenId || s.unresolvedName);
+  const modNames = includeMods
+    ? equippedSlots.map(s => {
+        if (s.rivenId) return `Riven (${s.rivenId})`;
+        const mod = s.itemId ? catalogById.get(s.itemId) : undefined;
+        const label =
+          (en ? mod?.name : mod?.zh || mod?.name) || s.unresolvedName || s.itemId || 'Mod';
+        return `${label} (R${s.targetRank})`;
+      })
+    : undefined;
+  return {
+    id: entry.id,
+    title: entry.title,
+    equipmentId: entry.equipmentId,
+    equipmentName,
+    modCount: equippedSlots.length,
+    ...(entry.sourceLabel ? { sourceLabel: entry.sourceLabel } : {}),
+    shareCode: encodeLoadoutShareCode(entry.draft),
+    updatedAtMs: entry.updatedAtMs,
+    ...(modNames ? { mods: modNames } : {}),
+  };
+}
+
+export async function executeManageLoadoutsAction(params: {
+  args: z.infer<typeof COHESIVE_TOOL_SCHEMAS.manage_loadouts>;
+  catalog: readonly LoadoutCatalogItem[];
+  accountScope?: string;
+  en: boolean;
+  store?: ManageLoadoutsStoreHooks;
+}): Promise<AssistantToolRunRecord['result']> {
+  const { args, catalog, accountScope, en, store = DEFAULT_LOADOUT_STORE_HOOKS } = params;
+  const catalogById = new Map(catalog.map(item => [item.id, item]));
+
+  try {
+    if (args.action === 'save') {
+      let draft: LoadoutDraft | null = null;
+      if (args.shareCode?.trim()) {
+        draft = decodeLoadoutShareCode(args.shareCode, catalog);
+        if (!draft) {
+          return {
+            ok: false,
+            tool: 'manage_loadouts',
+            error: en
+              ? 'Invalid TLB1 share code; could not decode loadout.'
+              : '分享码格式无效（需以 TLB1: 开头），无法解码保存。',
+          };
+        }
+      } else if (args.loadout) {
+        const proposed = resolveProposalToDraft(catalog, args.loadout as RawBuildProposalInput);
+        if (!proposed.matchedEquipment && !proposed.draft.equipmentId) {
+          return {
+            ok: false,
+            tool: 'manage_loadouts',
+            error: en
+              ? `Could not match equipment "${args.loadout.equipmentQuery || args.loadout.equipmentId || ''}" in local catalog.`
+              : `未能从本地目录匹配到装备「${args.loadout.equipmentQuery || args.loadout.equipmentId || ''}」。`,
+          };
+        }
+        draft = proposed.draft;
+      }
+
+      if (!draft) {
+        return {
+          ok: false,
+          tool: 'manage_loadouts',
+          error: en
+            ? 'Provide either `shareCode` or `loadout` for action="save".'
+            : '保存配卡时请提供 `shareCode` 或 `loadout` 参数。',
+        };
+      }
+
+      const nextDraft: LoadoutDraft = {
+        ...draft,
+        ...(args.loadoutId?.trim() ? { id: args.loadoutId.trim() } : {}),
+        ...(args.title?.trim() ? { title: args.title.trim() } : {}),
+      };
+      const entry = await store.save(accountScope, nextDraft);
+      const saved = await store.list(accountScope);
+      return {
+        ok: true,
+        tool: 'manage_loadouts',
+        data: {
+          action: 'save',
+          totalSaved: saved.length,
+          affectedId: entry.id,
+          loadouts: [formatSavedLoadoutSummary(entry, catalogById, en, true)],
+        },
+      };
+    }
+
+    if (args.action === 'rename') {
+      const id = args.loadoutId?.trim() ?? '';
+      const title = args.title?.trim() ?? '';
+      if (!id || !title) {
+        return {
+          ok: false,
+          tool: 'manage_loadouts',
+          error: en
+            ? 'Both `loadoutId` and `title` are required for action="rename".'
+            : '重命名配卡需要提供 `loadoutId` 和新的 `title`。',
+        };
+      }
+      const updated = await store.rename(accountScope, id, title);
+      if (!updated) {
+        return {
+          ok: false,
+          tool: 'manage_loadouts',
+          error: en ? `Saved loadout "${id}" not found.` : `未找到 ID 为「${id}」的已保存配卡。`,
+        };
+      }
+      const saved = await store.list(accountScope);
+      return {
+        ok: true,
+        tool: 'manage_loadouts',
+        data: {
+          action: 'rename',
+          totalSaved: saved.length,
+          affectedId: updated.id,
+          loadouts: [formatSavedLoadoutSummary(updated, catalogById, en, false)],
+        },
+      };
+    }
+
+    if (args.action === 'delete') {
+      const id = args.loadoutId?.trim() ?? '';
+      if (!id) {
+        return {
+          ok: false,
+          tool: 'manage_loadouts',
+          error: en ? '`loadoutId` is required for action="delete".' : '删除配卡需要提供 `loadoutId`。',
+        };
+      }
+      const before = await store.list(accountScope);
+      if (!before.some(entry => entry.id === id)) {
+        return {
+          ok: false,
+          tool: 'manage_loadouts',
+          error: en ? `Saved loadout "${id}" not found.` : `未找到 ID 为「${id}」的已保存配卡。`,
+        };
+      }
+      await store.remove(accountScope, id);
+      const after = await store.list(accountScope);
+      return {
+        ok: true,
+        tool: 'manage_loadouts',
+        data: {
+          action: 'delete',
+          totalSaved: after.length,
+          affectedId: id,
+          loadouts: [],
+        },
+      };
+    }
+
+    const saved = await store.list(accountScope);
+    const query = args.query?.trim() ?? '';
+
+    let filtered = saved;
+    if (query) {
+      filtered = saved.filter(entry => {
+        const eq = catalogById.get(entry.equipmentId);
+        return searchText(
+          query,
+          entry.title,
+          entry.draft.equipmentName ?? '',
+          eq?.name ?? '',
+          eq?.zh ?? '',
+          entry.sourceLabel ?? '',
+          entry.equipmentId,
+        );
+      });
+    }
+
+    const selected =
+      args.action === 'compare'
+        ? (() => {
+            if (args.loadoutIds && args.loadoutIds.length > 0) {
+              const byId = new Map(saved.map(e => [e.id, e]));
+              const picked = args.loadoutIds
+                .map(id => byId.get(id))
+                .filter((e): e is NonNullable<typeof e> => Boolean(e));
+              return picked.slice(0, 3);
+            }
+            return filtered.slice(0, 3);
+          })()
+        : filtered.slice(0, 15);
+
+    return {
+      ok: true,
+      tool: 'manage_loadouts',
+      data: {
+        action: args.action,
+        totalSaved: saved.length,
+        loadouts: selected.map(entry =>
+          formatSavedLoadoutSummary(entry, catalogById, en, args.action === 'compare'),
+        ),
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      tool: 'manage_loadouts',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 function buildCohesiveSdkTools(params: {
   ctx: AssistantContext;
   hooks?: AssistantToolHooks;
   lang: WikiLanguage;
   accountScope?: string;
   abortSignal?: AbortSignal;
+  enableOrdisPerform?: boolean;
   toolRuns: AssistantToolRunRecord[];
   stepTraces: AssistantStepTrace[];
   onToolActivity?: (activity: AssistantToolActivity) => void;
   onCardsUpdate?: (cards: AssistantResultCard[]) => void;
 }) {
-  const { ctx, hooks, lang, accountScope, abortSignal, toolRuns, stepTraces, onToolActivity, onCardsUpdate } = params;
+  const {
+    ctx,
+    hooks,
+    lang,
+    accountScope,
+    abortSignal,
+    enableOrdisPerform = false,
+    toolRuns,
+    stepTraces,
+    onToolActivity,
+    onCardsUpdate,
+  } = params;
+  let toolResultCueDispatched = false;
   const en = lang === 'en';
   const liveCtx: AssistantContext = { ...ctx };
   const wrappedHooks: AssistantToolHooks | undefined = hooks
@@ -661,6 +952,15 @@ function buildCohesiveSdkTools(params: {
       }
     }
 
+    // Layer 2 (0 token, 0 RTT): deterministically map meaningful business tool results to Ordis choreography.
+    if (!toolResultCueDispatched && name !== 'ordis_perform' && fullResult.ok) {
+      const derivedCue = deriveDirectorCueFromToolResult(name, fullResult);
+      if (derivedCue) {
+        toolResultCueDispatched = true;
+        dispatchOrdisDirectorCue(derivedCue);
+      }
+    }
+
     return compacted.payload;
   };
 
@@ -689,6 +989,7 @@ function buildCohesiveSdkTools(params: {
       siteFocus: args.siteFocus ?? 'builds',
       maxResults: args.maxResults ?? 6,
       lang: args.lang ?? (en ? 'en' : 'zh'),
+      fetchTopPages: true,
       abortSignal,
     });
     const fullResult: AssistantToolRunRecord['result'] = ws.ok || ws.results.length > 0 || ws.proxyHint
@@ -762,12 +1063,13 @@ function buildCohesiveSdkTools(params: {
       summary: loadout.summary,
       warnings,
       slots: loadout.slots
-        .filter(s => s.itemId || s.unresolvedName)
+        .filter(s => s.itemId || s.rivenId || s.unresolvedName)
         .map(s => ({
           slotKind: s.slotKind,
           name: s.zh || s.name,
           nameEn: s.name,
           itemId: s.itemId,
+          ...(s.rivenId ? { rivenId: s.rivenId } : {}),
           targetRank: s.targetRank,
           maxRank: s.maxRank,
           status: s.status,
@@ -911,87 +1213,50 @@ function buildCohesiveSdkTools(params: {
     const startedAt = Date.now();
     onToolActivity?.({ tool: 'manage_loadouts', summary, status: 'running' });
 
-    try {
-      const saved = await listSavedLoadouts(accountScope);
-      const catalogById = new Map(liveCtx.catalog.map(item => [item.id, item]));
-      const query = args.query?.trim() ?? '';
+    const fullResult = await executeManageLoadoutsAction({
+      args,
+      catalog: liveCtx.catalog,
+      accountScope,
+      en,
+    });
 
-      let filtered = saved;
-      if (query) {
-        filtered = saved.filter(entry => {
-          const eq = catalogById.get(entry.equipmentId);
-          return searchText(
-            query,
-            entry.title,
-            entry.draft.equipmentName ?? '',
-            eq?.name ?? '',
-            eq?.zh ?? '',
-            entry.sourceLabel ?? '',
-            entry.equipmentId,
-          );
-        });
-      }
+    toolRuns.push({ tool: 'manage_loadouts', args, result: fullResult });
+    return recordTraceAndEmit('manage_loadouts', args, summary, startedAt, fullResult);
+  };
 
-      const selected =
-        args.action === 'compare'
-          ? (() => {
-              if (args.loadoutIds && args.loadoutIds.length > 0) {
-                const byId = new Map(saved.map(e => [e.id, e]));
-                const picked = args.loadoutIds
-                  .map(id => byId.get(id))
-                  .filter((e): e is NonNullable<typeof e> => Boolean(e));
-                return picked.slice(0, 3);
-              }
-              return filtered.slice(0, 3);
-            })()
-          : filtered.slice(0, 15);
+  const runOrdisPerformTool = async (
+    args: z.infer<typeof ON_DEMAND_TOOL_SCHEMAS.ordis_perform>,
+  ) => {
+    const summary = formatToolCallSummary('ordis_perform', args, en);
+    const startedAt = Date.now();
+    onToolActivity?.({ tool: 'ordis_perform', summary, status: 'running' });
 
-      const formatted = selected.map(entry => {
-        const eq = catalogById.get(entry.equipmentId);
-        const equipmentName =
-          (en ? eq?.name : eq?.zh || eq?.name) || entry.draft.equipmentName || entry.equipmentId;
-        const equippedSlots = entry.draft.slots.filter(s => s.itemId || s.unresolvedName);
-        const modNames =
-          args.action === 'compare'
-            ? equippedSlots.map(s => {
-                const mod = s.itemId ? catalogById.get(s.itemId) : undefined;
-                const label = (en ? mod?.name : mod?.zh || mod?.name) || s.unresolvedName || s.itemId || 'Mod';
-                return `${label} (R${s.targetRank})`;
-              })
-            : undefined;
-        return {
-          id: entry.id,
-          title: entry.title,
-          equipmentId: entry.equipmentId,
-          equipmentName,
-          modCount: equippedSlots.length,
-          ...(entry.sourceLabel ? { sourceLabel: entry.sourceLabel } : {}),
-          shareCode: encodeLoadoutShareCode(entry.draft),
-          updatedAtMs: entry.updatedAtMs,
-          ...(modNames ? { mods: modNames } : {}),
-        };
-      });
-
-      const fullResult: AssistantToolRunRecord['result'] = {
-        ok: true,
-        tool: 'manage_loadouts',
-        data: {
-          action: args.action,
-          totalSaved: saved.length,
-          loadouts: formatted,
-        },
-      };
-      toolRuns.push({ tool: 'manage_loadouts', args, result: fullResult });
-      return recordTraceAndEmit('manage_loadouts', args, summary, startedAt, fullResult);
-    } catch (err) {
+    const cue = buildDirectorCueFromToolArgs(args, 'tool');
+    if (!cue) {
       const errRes: AssistantToolRunRecord['result'] = {
         ok: false,
-        tool: 'manage_loadouts',
-        error: err instanceof Error ? err.message : String(err),
+        tool: 'ordis_perform',
+        error: en
+          ? 'Provide at least one mood, action, prop, axis override (turnX/lookY/diveTilt), or sequence beat.'
+          : '请至少指定一个 mood、action、prop、轴向参数（turnX/lookY/diveTilt）或 sequence 动作节拍。',
       };
-      toolRuns.push({ tool: 'manage_loadouts', args, result: errRes });
-      return recordTraceAndEmit('manage_loadouts', args, summary, startedAt, errRes);
+      toolRuns.push({ tool: 'ordis_perform', args, result: errRes });
+      return recordTraceAndEmit('ordis_perform', args, summary, startedAt, errRes);
     }
+
+    dispatchOrdisDirectorCue(cue);
+    const fullResult: AssistantToolRunRecord['result'] = {
+      ok: true,
+      tool: 'ordis_perform',
+      data: {
+        performed: true,
+        cueId: cue.id,
+        beats: cue.steps.length,
+        steps: cue.steps,
+      },
+    };
+    toolRuns.push({ tool: 'ordis_perform', args, result: fullResult });
+    return recordTraceAndEmit('ordis_perform', args, summary, startedAt, fullResult);
   };
 
   return {
@@ -1003,7 +1268,7 @@ function buildCohesiveSdkTools(params: {
     }),
     query_account: tool({
       description:
-        'Query personal TennoLedger account data by section: balances (Plat/Credits/Endo/Ducats/Aya/Void Traces/Stela/MR), stock, rivens (disposition & roll grades), shards (Archon Shards & fusion caps), mods, or ledger (trade P&L & history).',
+        'Query personal TennoLedger account data by section: balances (Plat/Credits/Endo/Ducats/Aya/Void Traces/Stela/MR), stock, foundry (active/claimable craft timers), vendors (Teshin/Acrithis/Bird 3/Palladino/Tenet/Coda & Steel Path weekly), rivens (disposition & roll grades), shards (Archon Shards & fusion caps), mods, or ledger (trade P&L & date-filtered history).',
       inputSchema: COHESIVE_TOOL_SCHEMAS.query_account,
       execute: async args => runTool('query_account', args),
     }),
@@ -1027,7 +1292,7 @@ function buildCohesiveSdkTools(params: {
     }),
     market_read: tool({
       description:
-        'Live read-only Warframe.market API query. kind="book" fetches real-time in-game lowest sell, highest buy, spread, and suggested competitive sell price. kind="my_orders" (with optional checkUndercuts:true) audits live account orders.',
+        'Live read-only Warframe.market API query. kind="book" fetches real-time in-game lowest sell, highest buy, spread, and suggested competitive sell price. kind="my_orders" (with optional checkUndercuts:true) audits live orders. kind="riven_search" searches live Riven auctions by weapon/stats. kind="my_auctions" reads active Riven contracts.',
       inputSchema: COHESIVE_TOOL_SCHEMAS.market_read,
       execute: async args => runTool('market_read', args),
     }),
@@ -1045,7 +1310,7 @@ function buildCohesiveSdkTools(params: {
     }),
     app_control: tool({
       description:
-        'Safe local TennoLedger app control: kind="favorite" (list/add/remove tracked favorites) or kind="navigate" (switch TennoLedger page/sub-view or open a Warframe.market trade modal).',
+        'Safe local TennoLedger app control: kind="favorite" (list/add/remove tracked favorites), kind="navigate" (switch TennoLedger page/sub-view or open a Warframe.market trade modal), or kind="set_market_status" (update WM online status: ingame/online/invisible/auto).',
       inputSchema: COHESIVE_TOOL_SCHEMAS.app_control,
       execute: async args => runTool('app_control', args),
     }),
@@ -1063,7 +1328,7 @@ function buildCohesiveSdkTools(params: {
     }),
     propose_build_loadout: tool({
       description:
-        'Validate a Warframe/Weapon/Companion/Sentinel/Archwing build against local catalog.json, calculate exact capacity/Forma & 3-state owned/underleveled/missing reconciliation, and render an interactive Overframe-style card.',
+        'Validate a Warframe/Weapon/Companion/Sentinel/Archwing/Necramech/Amp/K-Drive/Plexus build (including optional bound rivenId) against local catalog.json, calculate exact capacity/Forma & 3-state owned/underleveled/missing reconciliation, and render an interactive Overframe-style card.',
       inputSchema: COHESIVE_TOOL_SCHEMAS.propose_build_loadout,
       execute: async args => runProposeBuildLoadoutTool(args),
     }),
@@ -1075,10 +1340,20 @@ function buildCohesiveSdkTools(params: {
     }),
     manage_loadouts: tool({
       description:
-        'Read or compare the player’s saved Mod loadouts for the current account (action="list" with optional query filter, or action="compare" to compare up to 3 builds side by side with equipment, mod count, mod list, sourceLabel, and shareCode).',
+        'Manage saved Mod loadouts for the current account: action="list", "compare" (up to 3 builds), "save" (from shareCode or structured loadout), "rename" (by loadoutId + title), or "delete" (by loadoutId).',
       inputSchema: COHESIVE_TOOL_SCHEMAS.manage_loadouts,
       execute: async args => runManageLoadoutsTool(args),
     }),
+    ...(enableOrdisPerform
+      ? {
+          ordis_perform: tool({
+            description:
+              'Direct the live Rive Ordis Sentinel desktop puppet with moods, preset actions (juggle, Grineer hoop dunk, screen bonk, Nova wormhole, glitch, spin), currency props, or custom 1-6 beat choreography sequences controlling 2.5D turnX, lookY, diveTilt, blink, and SFX.',
+            inputSchema: ON_DEMAND_TOOL_SCHEMAS.ordis_perform,
+            execute: async args => runOrdisPerformTool(args),
+          }),
+        }
+      : {}),
   };
 }
 
@@ -1100,7 +1375,7 @@ function isTransientStreamError(err: unknown): boolean {
   }
   const msg = err instanceof Error ? err.message : String(err);
   if (/\babort(?:ed)?\b/i.test(msg)) return false;
-  return /\b(?:429|502|503|504)\b|rate.?limit|too many requests|bad gateway|service unavailable|gateway timeout|timed?\s*out|timeout|etimedout|econnreset/i.test(
+  return /\b(?:429|502|503|504)\b|rate.?limit|too many requests|high demand|overloaded|bad gateway|service unavailable|temporarily unavailable|gateway timeout|timed?\s*out|timeout|etimedout|econnreset/i.test(
     msg,
   );
 }
@@ -1181,6 +1456,31 @@ export async function runAssistantTurnStream(
       createAssistantFetch({ stream: true }),
     );
 
+  const latestUserText =
+    [...messages].reverse().find(m => m.role === 'user')?.content ?? '';
+  const enableOrdisPerform = shouldEnableOrdisPerformTool(latestUserText);
+
+  // Zero-token custom choreography trigger: if the player's prompt matches one of their saved
+  // (or built-in) choreography clips, trigger it directly on live Rive Ordis.
+  if (latestUserText.trim()) {
+    try {
+      const storedRaw =
+        typeof localStorage !== 'undefined'
+          ? localStorage.getItem(ORDIS_CHOREOGRAPHY_STORAGE_KEY)
+          : null;
+      const customClips = parseStoredChoreographyClips(storedRaw);
+      const matchedClip = matchChoreographyClipByText(latestUserText, [
+        ...customClips,
+        ...BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS,
+      ]);
+      if (matchedClip) {
+        dispatchOrdisDirectorCue(compileChoreographyClipToCue(matchedClip));
+      }
+    } catch {
+      // Ignore storage errors in non-browser contexts.
+    }
+  }
+
   const toolRuns: AssistantToolRunRecord[] = [];
   const stepTraces: AssistantStepTrace[] = [];
   const tools = buildCohesiveSdkTools({
@@ -1189,13 +1489,19 @@ export async function runAssistantTurnStream(
     lang,
     accountScope,
     abortSignal,
+    enableOrdisPerform,
     toolRuns,
     stepTraces,
     onToolActivity,
     onCardsUpdate,
   });
 
-  const system = buildLayeredSystemPrompt({ lang, persona, ambient });
+  const system = buildLayeredSystemPrompt({
+    lang,
+    persona,
+    ambient,
+    enableOrdisPerform,
+  });
 
   const formattedMessages = messages.map(m => {
     if (m.role === 'user' && m.images && m.images.length > 0) {
@@ -1221,6 +1527,7 @@ export async function runAssistantTurnStream(
     return { role: m.role, content: m.content };
   });
 
+  let rawFullText = '';
   let fullText = '';
   let fullReasoning = '';
   let firstTokenMs: number | undefined;
@@ -1228,6 +1535,8 @@ export async function runAssistantTurnStream(
   let inputTokens: number | undefined;
   let outputTokens: number | undefined;
   let reasoningTokens: number | undefined;
+  let inlineTagCueFired = false;
+  let autoGlitchSpanFired = false;
 
   for (let attempt = 0; attempt < 2; attempt++) {
     let emittedTextDelta = false;
@@ -1250,8 +1559,40 @@ export async function runAssistantTurnStream(
               firstTokenMs = Math.max(1, Date.now() - startedAt);
             }
           }
-          fullText += part.text;
-          onTextDelta?.(part.text, fullText);
+          rawFullText += part.text;
+          const filtered = splitStreamedDirectorPrefix(rawFullText, {
+            snapshot: ctx.inventory,
+            seed: startedAt,
+          });
+          if (filtered.cue && !inlineTagCueFired) {
+            inlineTagCueFired = true;
+            dispatchOrdisDirectorCue(filtered.cue);
+          }
+          if (
+            !filtered.pendingTag &&
+            !inlineTagCueFired &&
+            !autoGlitchSpanFired &&
+            persona === 'ordis' &&
+            !toolRuns.some(r => r.tool === 'ordis_perform') &&
+            /【[^】]{2,36}】/.test(filtered.visibleText)
+          ) {
+            autoGlitchSpanFired = true;
+            dispatchOrdisDirectorCue({
+              id: `glitch-${Date.now()}`,
+              source: 'glitch_span',
+              steps: [{ action: 'idle_glitch', durationMs: 1250 }],
+            });
+          }
+          if (!filtered.pendingTag) {
+            const nextVisible = filtered.visibleText;
+            const cleanDelta = nextVisible.startsWith(fullText)
+              ? nextVisible.slice(fullText.length)
+              : part.text;
+            fullText = nextVisible;
+            if (cleanDelta.length > 0) {
+              onTextDelta?.(cleanDelta, fullText);
+            }
+          }
         } else if (part.type === 'reasoning-delta') {
           if (firstTokenMs === undefined && part.text.length > 0) {
             firstTokenMs = Math.max(1, Date.now() - startedAt);
@@ -1284,13 +1625,29 @@ export async function runAssistantTurnStream(
         !abortSignal?.aborted &&
         isTransientStreamError(err);
       if (canRetry) {
+        rawFullText = '';
         fullText = '';
         fullReasoning = '';
+        inlineTagCueFired = false;
+        autoGlitchSpanFired = false;
         await waitWithAbort(TRANSIENT_RETRY_DELAY_MS, abortSignal);
         continue;
       }
       throw redactErrorForThrow(err, [inlineApiKey]);
     }
+  }
+
+  // Final safety flush in case stream ended right on a partial prefix.
+  if (rawFullText.length > 0 && fullText.length === 0) {
+    const finalParsed = extractOrdisDirectorTags(rawFullText, {
+      snapshot: ctx.inventory,
+      seed: startedAt,
+    });
+    if (finalParsed.cue && !inlineTagCueFired) {
+      inlineTagCueFired = true;
+      dispatchOrdisDirectorCue(finalParsed.cue);
+    }
+    fullText = finalParsed.cleanText;
   }
 
   if (abortSignal?.aborted && !fullText.trim()) {
@@ -1641,4 +1998,61 @@ export async function generateOrdisQuipPack(params: {
     );
   }
   return parsed;
+}
+
+export async function generateOrdisChoreographyClip(params: {
+  config: AssistantConfig;
+  profileId?: string;
+  hasSavedKey: boolean;
+  inlineApiKey?: string;
+  lang: 'zh' | 'en';
+  idea: string;
+  abortSignal?: AbortSignal;
+}): Promise<OrdisChoreographyClip> {
+  const { config, profileId, hasSavedKey, inlineApiKey = '', lang, idea, abortSignal } = params;
+  const trimmedIdea = idea.trim();
+  if (!trimmedIdea) {
+    throw new Error(lang === 'en' ? 'Describe the choreography idea first.' : '请先输入想编排的动作描述。');
+  }
+  const validation = validateAssistantConfig(config, hasSavedKey, inlineApiKey);
+  if (!validation.ok) {
+    const first = validation.errors[0];
+    throw new Error(lang === 'en' ? first.messageEn : first.messageZh);
+  }
+
+  const resolvedApiKey = resolveApiKeyForRequest(
+    config,
+    hasSavedKey,
+    inlineApiKey,
+    profileId ?? config.presetId,
+  );
+  const customFetch = createAssistantFetch({ timeoutMs: 45_000, stream: false });
+  const model = createLanguageModel(config, resolvedApiKey, customFetch);
+
+  const spec = buildLocalAiChoreographySpec(lang);
+  const prompt =
+    lang === 'en'
+      ? `${spec}\n\nUser choreography request:\n${trimmedIdea}\n\nGenerate exactly 1 creative multi-beat clip (3 to 7 beats) in valid JSON only.`
+      : `${spec}\n\n玩家动作编排需求：\n${trimmedIdea}\n\n请严格只输出包含 1 个富有表现力的多拍动作片段（3~7 拍）的合法 JSON，不要附带任何额外解释。`;
+
+  const result = await generateText({
+    model,
+    prompt,
+    maxOutputTokens: 1200,
+    abortSignal,
+  });
+
+  const parsed = parseChoreographyPackJson(result.text, 'ai');
+  if (!parsed.ok || parsed.clips.length === 0) {
+    throw new Error(
+      lang === 'en'
+        ? `Model returned invalid choreography JSON (${parsed.ok ? 'empty' : parsed.error}). Please retry.`
+        : `模型返回的动作 JSON 无效（${parsed.ok ? '无有效节拍' : parsed.error}），请重试。`,
+    );
+  }
+  return {
+    ...parsed.clips[0],
+    source: 'ai',
+    createdAtMs: Date.now(),
+  };
 }

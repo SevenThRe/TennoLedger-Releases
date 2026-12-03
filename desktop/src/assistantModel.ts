@@ -17,8 +17,10 @@ import {
 import type { ShardFrame } from './archonModel.ts';
 import type { PlannerMod } from './modPlannerModel.ts';
 import type { DemandCatalog } from './resourceDemand.ts';
-import type { Riven, RivenCatalog } from './rivenModel.ts';
+import type { Riven, RivenCatalog, Auction } from './rivenModel.ts';
 import type { VendorItem } from './vendorCatalogModel.ts';
+import type { PendingRecipeEntry } from './pendingFoundryModel.ts';
+import type { VendorSnapshot } from './vendorModel.ts';
 import {
   arbitrationFactionZh,
   arbitrationPreferences,
@@ -69,6 +71,7 @@ import {
   orderOwned,
   orderQuoteKey,
 } from './marketModel.ts';
+import { defaultMarketExtras } from './marketSpecial.ts';
 import {
   candidates as masteryCandidates,
   progress as masteryProgress,
@@ -276,6 +279,8 @@ export type AssistantInventorySnapshot = {
   missingOwnedGroups?: readonly string[] | null;
   counts?: Readonly<Record<string, number>>;
   pending?: Readonly<Record<string, number>>;
+  pendingEntries?: readonly PendingRecipeEntry[] | null;
+  vendors?: readonly VendorSnapshot[] | null;
   upgradeCountsByRank?: Readonly<Record<string, Readonly<Record<string, number>> | null>> | null;
   looseUnrankedMods?: Readonly<Record<string, number | null>> | null;
   unrankedEquipmentCounts?: Readonly<Record<string, number | null>> | null;
@@ -1110,14 +1115,97 @@ export const CANONICAL_ASSISTANT_TOOL_NAMES = [
 
 export type AssistantToolName = (typeof CANONICAL_ASSISTANT_TOOL_NAMES)[number];
 
+export type RivenSearchInput = {
+  weapon?: string;
+  query?: string;
+  positiveStats?: readonly string[];
+  negativeStats?: readonly string[];
+  masteryRankMin?: number;
+  masteryRankMax?: number;
+  reRollsMin?: number;
+  reRollsMax?: number;
+  polarity?: 'madurai' | 'vazarin' | 'naramon' | 'zenurik' | 'unairu' | 'penjaga';
+  buyoutPolicy?: 'direct' | 'with' | 'without';
+  sortBy?: 'price_asc' | 'price_desc';
+  limit?: number;
+  lang?: WikiLanguage;
+};
+
+export type FormattedRivenAuction = {
+  id: string;
+  rivenName: string;
+  weaponSlug: string;
+  startingPrice: number;
+  buyoutPrice: number | null;
+  visible: boolean;
+  closed: boolean;
+  rank: number;
+  masteryLevel: number;
+  rerolls: number;
+  polarity: string;
+  attributes: { slug: string; name: string; value: number; positive: boolean }[];
+  ownerIngameName?: string;
+  ownerStatus?: string;
+  note?: string;
+};
+
+export type RivenSearchResult = {
+  available: boolean;
+  found: boolean;
+  platform: string;
+  weaponSlug: string | null;
+  weaponName?: string;
+  totalCount: number;
+  minBuyout: number | null;
+  medianBuyout: number | null;
+  auctions: FormattedRivenAuction[];
+  error?: string;
+};
+
+export type MyAuctionsResult = {
+  available: boolean;
+  authenticated: boolean;
+  verified: boolean;
+  needsLogin?: boolean;
+  error?: string;
+  session: WfmSessionInfo;
+  totalAuctions: number;
+  openCount: number;
+  closedCount: number;
+  visibleCount: number;
+  auctions: FormattedRivenAuction[];
+};
+
+export type SetMarketStatusInput = {
+  status: 'ingame' | 'online' | 'invisible' | 'auto';
+  lang?: WikiLanguage;
+};
+
+export type SetMarketStatusResult = {
+  available: boolean;
+  authenticated: boolean;
+  verified: boolean;
+  needsLogin?: boolean;
+  requestedStatus: 'ingame' | 'online' | 'invisible' | 'auto';
+  applied: boolean;
+  currentStatus?: string | null;
+  autoMode?: boolean;
+  connected?: boolean;
+  ready?: boolean;
+  error?: string;
+};
+
 export type MarketReadResult =
   | { kind: 'book'; result: QueryMarketBookResult }
-  | { kind: 'my_orders'; result: GetMyMarketOrdersResult };
+  | { kind: 'my_orders'; result: GetMyMarketOrdersResult }
+  | { kind: 'riven_search'; result: RivenSearchResult }
+  | { kind: 'my_auctions'; result: MyAuctionsResult };
 
 export type AppActionResult =
   | { kind: 'favorite'; result: ManageFavoritesResult }
   | { kind: 'todo'; result: ManageTodosResult }
-  | { kind: 'navigate'; result: NavigateAppResult };
+  | { kind: 'navigate'; result: NavigateAppResult }
+  | { kind: 'set_market_status'; result: SetMarketStatusResult };
 
 export type AssistantToolDefinition = {
   name: AssistantToolName;
@@ -1137,6 +1225,21 @@ export type AssistantToolHooks = {
   openMarketTrade?: (target: AssistantMarketTradeTarget) => Promise<void> | void;
   saveTodos?: (nextTodos: TodoItem[]) => Promise<void> | void;
   market?: AssistantMarketProvider;
+  searchRivenAuctions?: (params: {
+    weaponSlug: string;
+    positiveStats?: readonly string[];
+    negativeStats?: readonly string[];
+    masteryRankMin?: number;
+    masteryRankMax?: number;
+    reRollsMin?: number;
+    reRollsMax?: number;
+    polarity?: string;
+    buyoutPolicy?: 'direct' | 'with' | 'without';
+    sortBy?: 'price_asc' | 'price_desc';
+    platform?: string;
+  }) => Promise<Auction[]>;
+  getMyAuctions?: (session: WfmSessionInfo) => Promise<Auction[]>;
+  setMarketStatus?: (input: SetMarketStatusInput) => Promise<SetMarketStatusResult>;
 };
 
 export type AssistantToolResultMap = {
@@ -4262,6 +4365,345 @@ export async function queryMarketBook(
   };
 }
 
+export async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const cap = Math.max(1, Math.min(items.length, Math.floor(concurrency)));
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+
+  const runWorker = async () => {
+    while (true) {
+      const idx = cursor;
+      cursor += 1;
+      if (idx >= items.length) return;
+      results[idx] = await worker(items[idx], idx);
+    }
+  };
+
+  await Promise.all(Array.from({ length: cap }, () => runWorker()));
+  return results;
+}
+
+function formatRivenAuctionEntry(
+  a: Auction,
+  attrNames: ReadonlyMap<string, string>,
+): FormattedRivenAuction {
+  return {
+    id: a.id,
+    rivenName: a.item.name,
+    weaponSlug: a.item.weapon_url_name,
+    startingPrice: a.starting_price,
+    buyoutPrice: a.buyout_price ?? null,
+    visible: a.visible !== false,
+    closed: Boolean(a.closed),
+    rank: a.item.mod_rank,
+    masteryLevel: a.item.mastery_level,
+    rerolls: a.item.re_rolls,
+    polarity: a.item.polarity,
+    attributes: (a.item.attributes ?? []).map(attr => ({
+      slug: attr.url_name,
+      name: attrNames.get(attr.url_name) ?? attr.url_name,
+      value: attr.value,
+      positive: attr.positive,
+    })),
+    ...(a.owner?.ingame_name ? { ownerIngameName: a.owner.ingame_name } : {}),
+    ...(a.owner?.status ? { ownerStatus: a.owner.status } : {}),
+    ...(a.note ? { note: a.note } : {}),
+  };
+}
+
+function resolveRivenWeaponSlug(
+  ctx: AssistantContext,
+  rawWeapon?: string,
+  rawQuery?: string,
+): { slug: string; name?: string } | null {
+  const input = (rawWeapon ?? rawQuery ?? '').trim();
+  if (!input) return null;
+  const lower = input.toLowerCase();
+  const weapons = ctx.rivenCatalog?.weapons ?? [];
+  const exactSlug = weapons.find(w => w.slug && w.slug.toLowerCase() === lower);
+  if (exactSlug?.slug) return { slug: exactSlug.slug, name: exactSlug.name };
+
+  const catMatch = ctx.catalog.find(
+    c => c.name.toLowerCase() === lower || (c.zh && c.zh.toLowerCase() === lower),
+  );
+  if (catMatch) {
+    const byId = weapons.find(w => w.id && w.id === catMatch.id && w.slug);
+    if (byId?.slug) return { slug: byId.slug, name: catMatch.zh || catMatch.name };
+    const byName = weapons.find(w => w.name.toLowerCase() === catMatch.name.toLowerCase() && w.slug);
+    if (byName?.slug) return { slug: byName.slug, name: catMatch.zh || catMatch.name };
+  }
+
+  const fuzzyWeapon = weapons.find(w => w.slug && searchText(input, w.name, w.slug));
+  if (fuzzyWeapon?.slug) return { slug: fuzzyWeapon.slug, name: fuzzyWeapon.name };
+
+  const slugCandidate = lower.replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+  if (slugCandidate && /^[a-z0-9_]+$/.test(slugCandidate)) {
+    return { slug: slugCandidate };
+  }
+  return null;
+}
+
+function resolveRivenAttributeSlugs(
+  ctx: AssistantContext,
+  rawStats?: readonly string[],
+): string[] | undefined {
+  if (!Array.isArray(rawStats) || rawStats.length === 0) return undefined;
+  const attrs = ctx.rivenCatalog?.attributes ?? [];
+  const resolved: string[] = [];
+  for (const raw of rawStats.slice(0, 3)) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    const exact = attrs.find(a => a.slug.toLowerCase() === lower);
+    if (exact) {
+      resolved.push(exact.slug);
+      continue;
+    }
+    const fuzzy = attrs.find(a => searchText(trimmed, a.name, a.slug));
+    if (fuzzy) {
+      resolved.push(fuzzy.slug);
+      continue;
+    }
+    const cleanSlug = lower.replace(/[^a-z0-9_]+/g, '_').replace(/^_+|_+$/g, '');
+    if (cleanSlug) resolved.push(cleanSlug);
+  }
+  return resolved.length > 0 ? resolved : undefined;
+}
+
+export async function searchMarketRivens(
+  ctx: AssistantContext,
+  input: RivenSearchInput,
+  hooks?: Pick<AssistantToolHooks, 'market' | 'searchRivenAuctions'>,
+): Promise<RivenSearchResult> {
+  const lang = input.lang ?? ctx.defaultLang ?? 'zh';
+  const limit = clampInt(input.limit, 10, 1, 20);
+  if (!hooks?.searchRivenAuctions) {
+    return {
+      available: false,
+      found: false,
+      platform: 'pc',
+      weaponSlug: null,
+      totalCount: 0,
+      minBuyout: null,
+      medianBuyout: null,
+      auctions: [],
+      error:
+        lang === 'en'
+          ? 'Live Riven auction search is only available in the desktop app.'
+          : 'Warframe.market 紫卡实时搜索仅在桌面客户端中可用。',
+    };
+  }
+
+  let platform = 'pc';
+  try {
+    if (hooks.market) {
+      const s = await hooks.market.getSession();
+      if (s?.platform) platform = s.platform;
+    }
+  } catch {
+    // Default to pc when session check fails
+  }
+
+  const weapon = resolveRivenWeaponSlug(ctx, input.weapon, input.query);
+  if (!weapon) {
+    return {
+      available: true,
+      found: false,
+      platform,
+      weaponSlug: null,
+      totalCount: 0,
+      minBuyout: null,
+      medianBuyout: null,
+      auctions: [],
+      error:
+        lang === 'en'
+          ? 'Please specify a valid Riven weapon name or slug (e.g. "Torid" or "torid").'
+          : '请提供有效的紫卡武器名称或标识（例如「托里德」或 "torid"）。',
+    };
+  }
+
+  const positiveStats = resolveRivenAttributeSlugs(ctx, input.positiveStats);
+  const negativeStats = resolveRivenAttributeSlugs(ctx, input.negativeStats);
+
+  try {
+    const rawAuctions = await hooks.searchRivenAuctions({
+      weaponSlug: weapon.slug,
+      ...(positiveStats ? { positiveStats } : {}),
+      ...(negativeStats ? { negativeStats } : {}),
+      ...(input.masteryRankMin !== undefined ? { masteryRankMin: input.masteryRankMin } : {}),
+      ...(input.masteryRankMax !== undefined ? { masteryRankMax: input.masteryRankMax } : {}),
+      ...(input.reRollsMin !== undefined ? { reRollsMin: input.reRollsMin } : {}),
+      ...(input.reRollsMax !== undefined ? { reRollsMax: input.reRollsMax } : {}),
+      ...(input.polarity ? { polarity: input.polarity } : {}),
+      ...(input.buyoutPolicy ? { buyoutPolicy: input.buyoutPolicy } : {}),
+      ...(input.sortBy ? { sortBy: input.sortBy } : {}),
+      platform,
+    });
+
+    const active = rawAuctions.filter(a => a && a.item?.type === 'riven' && !a.closed && a.visible !== false);
+    const prices = active
+      .map(a => a.buyout_price)
+      .filter((p): p is number => typeof p === 'number' && Number.isFinite(p) && p > 0)
+      .sort((a, b) => a - b);
+    const minBuyout = prices.length > 0 ? prices[0] : null;
+    const medianBuyout =
+      prices.length > 0
+        ? prices.length % 2 === 1
+          ? prices[(prices.length - 1) / 2]
+          : (prices[prices.length / 2 - 1] + prices[prices.length / 2]) / 2
+        : null;
+
+    const attrNames = new Map((ctx.rivenCatalog?.attributes ?? []).map(a => [a.slug, a.name]));
+    return {
+      available: true,
+      found: active.length > 0,
+      platform,
+      weaponSlug: weapon.slug,
+      ...(weapon.name ? { weaponName: weapon.name } : {}),
+      totalCount: active.length,
+      minBuyout,
+      medianBuyout,
+      auctions: active.slice(0, limit).map(a => formatRivenAuctionEntry(a, attrNames)),
+    };
+  } catch (err) {
+    return {
+      available: true,
+      found: false,
+      platform,
+      weaponSlug: weapon.slug,
+      ...(weapon.name ? { weaponName: weapon.name } : {}),
+      totalCount: 0,
+      minBuyout: null,
+      medianBuyout: null,
+      auctions: [],
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
+export async function getMyMarketAuctions(
+  ctx: AssistantContext,
+  input: { limit?: number; lang?: WikiLanguage },
+  hooks?: Pick<AssistantToolHooks, 'market' | 'getMyAuctions'>,
+): Promise<MyAuctionsResult> {
+  const lang = input.lang ?? ctx.defaultLang ?? 'zh';
+  const fallbackSession: WfmSessionInfo = { connected: false, platform: 'pc' };
+  const limit = clampInt(input.limit, 20, 1, 50);
+
+  if (!hooks?.market || !hooks?.getMyAuctions) {
+    return {
+      available: false,
+      authenticated: false,
+      verified: false,
+      needsLogin: false,
+      session: fallbackSession,
+      totalAuctions: 0,
+      openCount: 0,
+      closedCount: 0,
+      visibleCount: 0,
+      auctions: [],
+      error:
+        lang === 'en'
+          ? 'Warframe.market contracts query is only available in the desktop app.'
+          : 'Warframe.market 紫卡合约查询仅在桌面客户端中可用。',
+    };
+  }
+
+  let session: WfmSessionInfo;
+  try {
+    session = await hooks.market.getSession();
+  } catch (err) {
+    return {
+      available: false,
+      authenticated: false,
+      verified: false,
+      needsLogin: false,
+      session: fallbackSession,
+      totalAuctions: 0,
+      openCount: 0,
+      closedCount: 0,
+      visibleCount: 0,
+      auctions: [],
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  if (!session.connected) {
+    return {
+      available: true,
+      authenticated: false,
+      verified: false,
+      needsLogin: true,
+      session,
+      totalAuctions: 0,
+      openCount: 0,
+      closedCount: 0,
+      visibleCount: 0,
+      auctions: [],
+      error:
+        lang === 'en'
+          ? 'Not signed in to Warframe.market yet. Please sign in on the Market page first.'
+          : '尚未登录 Warframe.market 账号，请先在软件的「市场」页面登录后再查看紫卡合约。',
+    };
+  }
+
+  if (session.verified !== true) {
+    return {
+      available: true,
+      authenticated: true,
+      verified: false,
+      needsLogin: false,
+      session,
+      totalAuctions: 0,
+      openCount: 0,
+      closedCount: 0,
+      visibleCount: 0,
+      auctions: [],
+      error:
+        lang === 'en'
+          ? 'Your Warframe.market account is not verified yet.'
+          : '当前 Warframe.market 账号尚未完成游戏内验证。',
+    };
+  }
+
+  try {
+    const raw = await hooks.getMyAuctions(session);
+    const attrNames = new Map((ctx.rivenCatalog?.attributes ?? []).map(a => [a.slug, a.name]));
+    const formatted = raw.map(a => formatRivenAuctionEntry(a, attrNames));
+    const openCount = formatted.filter(a => !a.closed).length;
+    const visibleCount = formatted.filter(a => !a.closed && a.visible).length;
+    return {
+      available: true,
+      authenticated: true,
+      verified: true,
+      session,
+      totalAuctions: formatted.length,
+      openCount,
+      closedCount: formatted.length - openCount,
+      visibleCount,
+      auctions: formatted.slice(0, limit),
+    };
+  } catch (err) {
+    return {
+      available: true,
+      authenticated: true,
+      verified: true,
+      session,
+      totalAuctions: 0,
+      openCount: 0,
+      closedCount: 0,
+      visibleCount: 0,
+      auctions: [],
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+}
+
 export async function getMyMarketOrders(
   ctx: AssistantContext,
   input: GetMyMarketOrdersInput,
@@ -4375,18 +4817,29 @@ export async function getMyMarketOrders(
     const toCheck = sellOrders.slice(0, checkLimit);
     const bookCache = new Map<string, WfmOrderRecord[]>();
 
+    const uniqueSlugs: string[] = [];
+    const seenSlugs = new Set<string>();
+    for (const order of toCheck) {
+      const wfmItem = byWfmId.get(order.itemId);
+      if (!wfmItem?.slug || seenSlugs.has(wfmItem.slug)) continue;
+      seenSlugs.add(wfmItem.slug);
+      uniqueSlugs.push(wfmItem.slug);
+    }
+
+    await mapWithConcurrency(uniqueSlugs, 3, async slug => {
+      try {
+        const book = await market.getBook(session, slug);
+        bookCache.set(slug, book);
+      } catch {
+        // Skip failed quote lookup
+      }
+    });
+
     for (const order of toCheck) {
       const wfmItem = byWfmId.get(order.itemId);
       if (!wfmItem?.slug) continue;
-      let book = bookCache.get(wfmItem.slug);
-      if (!book) {
-        try {
-          book = await market.getBook(session, wfmItem.slug);
-          bookCache.set(wfmItem.slug, book);
-        } catch {
-          continue;
-        }
-      }
+      const book = bookCache.get(wfmItem.slug);
+      if (!book) continue;
       const summary = summarizeMarketBook(book, order, session.accountId);
       lowestByOrderKey[orderQuoteKey(order)] = summary.lowestIngameSell;
       undercutsChecked += 1;
@@ -4512,19 +4965,30 @@ export async function proposeMarketOrders(
   const lowestSellBySlug: Record<string, number | null> = {};
   const bookCache = new Map<string, WfmOrderRecord[]>();
 
-  const loadBook = async (slug: string): Promise<WfmOrderRecord[] | null> => {
-    if (bookCache.has(slug)) return bookCache.get(slug)!;
-    if (bookCache.size >= MAX_UNDERCUT_CHECKS) return null;
-    try {
-      const book = await market.getBook(session, slug);
-      bookCache.set(slug, book);
-      return book;
-    } catch {
-      return null;
-    }
+  const ops = input.operations.slice(0, MAX_MARKET_PLAN_OPS);
+  type PreparedPlanLookup =
+    | {
+        kind: 'create';
+        op: (typeof ops)[number];
+        resolved: NonNullable<ReturnType<typeof resolveWfmItem>>;
+      }
+    | {
+        kind: 'update';
+        existing: WfmOrderRecord;
+        slug: string;
+      };
+
+  const prepared: PreparedPlanLookup[] = [];
+  const uniqueSlugs: string[] = [];
+  const queuedSlugs = new Set<string>();
+
+  const queueSlug = (slug: string) => {
+    if (!slug || queuedSlugs.has(slug) || uniqueSlugs.length >= MAX_UNDERCUT_CHECKS) return;
+    queuedSlugs.add(slug);
+    uniqueSlugs.push(slug);
   };
 
-  for (const op of input.operations.slice(0, MAX_MARKET_PLAN_OPS)) {
+  for (const op of ops) {
     if (op.kind === 'create') {
       const lookup =
         (op.wfmItemId ?? '').trim() ||
@@ -4534,34 +4998,69 @@ export async function proposeMarketOrders(
       if (!lookup) continue;
       const resolved = resolveWfmItem(lookup, wfmItems, ctx.catalog, ctx.tradableSlugs);
       if (!resolved) continue;
-      const book = await loadBook(resolved.wfmItem.slug);
+      queueSlug(resolved.wfmItem.slug);
+      prepared.push({ kind: 'create', op, resolved });
+    } else if (op.kind === 'update' && op.orderId) {
+      const existing = myOrderById.get(op.orderId.trim());
+      if (!existing) continue;
+      const wfmItem = byWfmId.get(existing.itemId);
+      if (!wfmItem?.slug) continue;
+      queueSlug(wfmItem.slug);
+      prepared.push({ kind: 'update', existing, slug: wfmItem.slug });
+    }
+  }
+
+  await mapWithConcurrency(uniqueSlugs, 3, async slug => {
+    try {
+      const book = await market.getBook(session, slug);
+      bookCache.set(slug, book);
+    } catch {
+      // Skip failed quote lookup
+    }
+  });
+
+  for (const entry of prepared) {
+    if (entry.kind === 'create') {
+      const { op, resolved } = entry;
+      const book = bookCache.get(resolved.wfmItem.slug);
       if (!book) continue;
+      const defaultExtras = defaultMarketExtras({
+        maxRank: resolved.wfmItem.maxRank ?? undefined,
+        subtypes: resolved.wfmItem.subtypes,
+        maxCharges: resolved.wfmItem.maxCharges ?? undefined,
+        maxAmberStars: resolved.wfmItem.maxAmberStars ?? undefined,
+        maxCyanStars: resolved.wfmItem.maxCyanStars ?? undefined,
+        bulkTradable: resolved.wfmItem.bulkTradable,
+      });
       const target = {
         ...(op.rank !== undefined
           ? { rank: op.rank }
           : resolved.wfmItem.maxRank != null
             ? { rank: 0 }
             : {}),
-        ...(op.subtype
-          ? { subtype: op.subtype }
-          : resolved.wfmItem.subtypes?.length
-            ? { subtype: resolved.wfmItem.subtypes[0] }
-            : {}),
+        ...(defaultExtras.subtype !== undefined ? { subtype: defaultExtras.subtype } : {}),
+        ...(defaultExtras.charges !== undefined ? { charges: defaultExtras.charges } : {}),
+        ...(defaultExtras.amberStars !== undefined
+          ? { amberStars: defaultExtras.amberStars }
+          : {}),
+        ...(defaultExtras.cyanStars !== undefined
+          ? { cyanStars: defaultExtras.cyanStars }
+          : {}),
+        ...(op.subtype ? { subtype: op.subtype } : {}),
+        ...(op.charges !== undefined ? { charges: op.charges } : {}),
+        ...(op.amberStars !== undefined ? { amberStars: op.amberStars } : {}),
+        ...(op.cyanStars !== undefined ? { cyanStars: op.cyanStars } : {}),
       };
       const summary = summarizeMarketBook(book, target, session.accountId);
       const key = orderQuoteKey({ itemId: resolved.wfmItem.id, ...target });
       lowestSellByQuoteKey[key] = summary.lowestIngameSell;
       lowestSellBySlug[resolved.wfmItem.slug] = summary.lowestIngameSell;
-    } else if (op.kind === 'update' && op.orderId) {
-      const existing = myOrderById.get(op.orderId.trim());
-      if (!existing) continue;
-      const wfmItem = byWfmId.get(existing.itemId);
-      if (!wfmItem?.slug) continue;
-      const book = await loadBook(wfmItem.slug);
+    } else {
+      const book = bookCache.get(entry.slug);
       if (!book) continue;
-      const summary = summarizeMarketBook(book, existing, session.accountId);
-      lowestSellByQuoteKey[orderQuoteKey(existing)] = summary.lowestIngameSell;
-      lowestSellBySlug[wfmItem.slug] = summary.lowestIngameSell;
+      const summary = summarizeMarketBook(book, entry.existing, session.accountId);
+      lowestSellByQuoteKey[orderQuoteKey(entry.existing)] = summary.lowestIngameSell;
+      lowestSellBySlug[entry.slug] = summary.lowestIngameSell;
     }
   }
 
@@ -4593,6 +5092,8 @@ const VALID_QUERY_DATASETS = new Set<QueryDataDataset>([
   'schema',
   'catalog',
   'inventory',
+  'foundry',
+  'vendors',
   'world',
   'resurgence',
   'baro',
@@ -4630,6 +5131,8 @@ export const ASSISTANT_TOOL_DEFINITIONS: readonly AssistantToolDefinition[] = [
             'schema',
             'catalog',
             'inventory',
+            'foundry',
+            'vendors',
             'world',
             'resurgence',
             'baro',
@@ -4666,12 +5169,15 @@ export const ASSISTANT_TOOL_DEFINITIONS: readonly AssistantToolDefinition[] = [
             minPrice: { type: 'number', minimum: 0 },
             maxPrice: { type: 'number', minimum: 0 },
             status: { type: 'string' },
+            days: { type: 'integer', minimum: 1, maximum: 3650 },
+            since: { type: 'string' },
+            until: { type: 'string' },
           },
           additionalProperties: false,
         },
         sortBy: { type: 'string' },
         sortDir: { type: 'string', enum: ['asc', 'desc'] },
-        limit: { type: 'integer', minimum: 1, maximum: 30 },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
         detail: {
           type: 'boolean',
           description: 'When true on catalog/relics with a single query, returns deep item inspection or target relic lookup.',
@@ -4742,11 +5248,11 @@ export const ASSISTANT_TOOL_DEFINITIONS: readonly AssistantToolDefinition[] = [
   {
     name: 'market_read',
     description:
-      'Live read-only Warframe.market API query. Use kind="book" to fetch live in-game lowest sell, highest buy, spread, and suggested competitive sell price for an item (always call before pricing or listing). Use kind="my_orders" (optionally checkUndercuts:true) to inspect the player’s live WM account orders and undercut status.',
+      'Live read-only Warframe.market API query. Use kind="book" to fetch live in-game lowest sell, highest buy, spread, and suggested competitive sell price for an item. Use kind="my_orders" (optionally checkUndercuts:true) to inspect active WM orders. Use kind="riven_search" to search live WM Riven auctions by weapon/stats, and kind="my_auctions" to inspect the user’s active Riven contracts.',
     inputSchema: {
       type: 'object',
       properties: {
-        kind: { type: 'string', enum: ['book', 'my_orders'] },
+        kind: { type: 'string', enum: ['book', 'my_orders', 'riven_search', 'my_auctions'] },
         query: { type: 'string' },
         slug: { type: 'string' },
         itemId: { type: 'string' },
@@ -4755,6 +5261,17 @@ export const ASSISTANT_TOOL_DEFINITIONS: readonly AssistantToolDefinition[] = [
         orderType: { type: 'string', enum: ['all', 'sell', 'buy'] },
         checkUndercuts: { type: 'boolean' },
         maxUndercutChecks: { type: 'integer', minimum: 1, maximum: MAX_UNDERCUT_CHECKS },
+        weapon: { type: 'string' },
+        positiveStats: { type: 'array', items: { type: 'string' } },
+        negativeStats: { type: 'array', items: { type: 'string' } },
+        masteryRankMin: { type: 'integer', minimum: 0, maximum: 18 },
+        masteryRankMax: { type: 'integer', minimum: 0, maximum: 18 },
+        reRollsMin: { type: 'integer', minimum: 0, maximum: 999999 },
+        reRollsMax: { type: 'integer', minimum: 0, maximum: 999999 },
+        polarity: { type: 'string', enum: ['madurai', 'vazarin', 'naramon', 'zenurik', 'unairu', 'penjaga'] },
+        buyoutPolicy: { type: 'string', enum: ['direct', 'with', 'without'] },
+        sortBy: { type: 'string', enum: ['price_asc', 'price_desc'] },
+        limit: { type: 'integer', minimum: 1, maximum: 50 },
         lang: { type: 'string', enum: ['zh', 'en'] },
       },
       required: ['kind'],
@@ -4808,11 +5325,12 @@ export const ASSISTANT_TOOL_DEFINITIONS: readonly AssistantToolDefinition[] = [
   {
     name: 'app_action',
     description:
-      'Safe local TennoLedger app control: kind="favorite" (list/add/remove tracked favorites), kind="todo" (list/add/update/increment/complete/remove/reorder tactical TodoList tasks with live world triggers like cycle/bounty_reward/arbitration/fissure/reward_mission), or kind="navigate" (switch TennoLedger page/sub-view or open a Warframe.market trade modal).',
+      'Safe local TennoLedger app control: kind="favorite" (list/add/remove tracked favorites), kind="todo" (list/add/update/increment/complete/remove/reorder tactical TodoList tasks), kind="navigate" (switch TennoLedger page/sub-view or open a Warframe.market trade modal), or kind="set_market_status" (update WM online status: ingame/online/invisible/auto).',
     inputSchema: {
       type: 'object',
       properties: {
-        kind: { type: 'string', enum: ['favorite', 'todo', 'navigate'] },
+        kind: { type: 'string', enum: ['favorite', 'todo', 'navigate', 'set_market_status'] },
+        status: { type: 'string', enum: ['ingame', 'online', 'invisible', 'auto'] },
         action: { type: 'string' },
         itemIds: { type: 'array', items: { type: 'string' } },
         queries: { type: 'array', items: { type: 'string' } },
@@ -4937,7 +5455,7 @@ export async function executeAssistantTool(
           ok: false,
           tool: name,
           error:
-            '`dataset` must be one of schema, catalog, inventory, world, resurgence, baro, relics, prices, rivens, shards, mods, ledger, todos',
+            '`dataset` must be one of schema, catalog, inventory, foundry, vendors, world, resurgence, baro, relics, prices, rivens, shards, mods, ledger, todos',
         };
       }
       if (rawArgs.itemId !== undefined && typeof rawArgs.itemId !== 'string') {
@@ -4993,6 +5511,11 @@ export async function executeAssistantTool(
               ? { maxPrice: rawWhere.maxPrice }
               : {}),
             ...(typeof rawWhere.status === 'string' ? { status: rawWhere.status } : {}),
+            ...(typeof rawWhere.days === 'number' && Number.isFinite(rawWhere.days) && rawWhere.days >= 1
+              ? { days: rawWhere.days }
+              : {}),
+            ...(typeof rawWhere.since === 'string' ? { since: rawWhere.since } : {}),
+            ...(typeof rawWhere.until === 'string' ? { until: rawWhere.until } : {}),
           }
         : undefined;
 
@@ -5103,11 +5626,80 @@ export async function executeAssistantTool(
     }
 
     case 'market_read': {
-      if (rawArgs.kind !== 'book' && rawArgs.kind !== 'my_orders') {
-        return { ok: false, tool: name, error: '`kind` must be "book" or "my_orders"' };
+      if (
+        rawArgs.kind !== 'book' &&
+        rawArgs.kind !== 'my_orders' &&
+        rawArgs.kind !== 'riven_search' &&
+        rawArgs.kind !== 'my_auctions'
+      ) {
+        return {
+          ok: false,
+          tool: name,
+          error: '`kind` must be "book", "my_orders", "riven_search", or "my_auctions"',
+        };
       }
       if (rawArgs.lang !== undefined && !isValidLang(rawArgs.lang)) {
         return { ok: false, tool: name, error: '`lang` must be "zh" or "en"' };
+      }
+
+      if (rawArgs.kind === 'riven_search') {
+        if (rawArgs.weapon !== undefined && typeof rawArgs.weapon !== 'string') {
+          return { ok: false, tool: name, error: '`weapon` must be a string' };
+        }
+        if (rawArgs.query !== undefined && typeof rawArgs.query !== 'string') {
+          return { ok: false, tool: name, error: '`query` must be a string' };
+        }
+        if (rawArgs.positiveStats !== undefined && !isStringArray(rawArgs.positiveStats)) {
+          return { ok: false, tool: name, error: '`positiveStats` must be an array of strings' };
+        }
+        if (rawArgs.negativeStats !== undefined && !isStringArray(rawArgs.negativeStats)) {
+          return { ok: false, tool: name, error: '`negativeStats` must be an array of strings' };
+        }
+        const result = await searchMarketRivens(
+          ctx,
+          {
+            weapon: rawArgs.weapon,
+            query: rawArgs.query,
+            positiveStats: rawArgs.positiveStats,
+            negativeStats: rawArgs.negativeStats,
+            masteryRankMin:
+              typeof rawArgs.masteryRankMin === 'number' ? rawArgs.masteryRankMin : undefined,
+            masteryRankMax:
+              typeof rawArgs.masteryRankMax === 'number' ? rawArgs.masteryRankMax : undefined,
+            reRollsMin: typeof rawArgs.reRollsMin === 'number' ? rawArgs.reRollsMin : undefined,
+            reRollsMax: typeof rawArgs.reRollsMax === 'number' ? rawArgs.reRollsMax : undefined,
+            polarity:
+              typeof rawArgs.polarity === 'string'
+                ? (rawArgs.polarity as RivenSearchInput['polarity'])
+                : undefined,
+            buyoutPolicy:
+              rawArgs.buyoutPolicy === 'direct' ||
+              rawArgs.buyoutPolicy === 'with' ||
+              rawArgs.buyoutPolicy === 'without'
+                ? rawArgs.buyoutPolicy
+                : undefined,
+            sortBy:
+              rawArgs.sortBy === 'price_asc' || rawArgs.sortBy === 'price_desc'
+                ? rawArgs.sortBy
+                : undefined,
+            limit: typeof rawArgs.limit === 'number' ? rawArgs.limit : undefined,
+            lang: rawArgs.lang,
+          },
+          hooks,
+        );
+        return { ok: true, tool: name, data: { kind: 'riven_search', result } };
+      }
+
+      if (rawArgs.kind === 'my_auctions') {
+        const result = await getMyMarketAuctions(
+          ctx,
+          {
+            limit: typeof rawArgs.limit === 'number' ? rawArgs.limit : undefined,
+            lang: rawArgs.lang,
+          },
+          hooks,
+        );
+        return { ok: true, tool: name, data: { kind: 'my_auctions', result } };
       }
 
       if (rawArgs.kind === 'book') {
@@ -5262,8 +5854,61 @@ export async function executeAssistantTool(
     }
 
     case 'app_action': {
-      if (rawArgs.kind !== 'favorite' && rawArgs.kind !== 'todo' && rawArgs.kind !== 'navigate') {
-        return { ok: false, tool: name, error: '`kind` must be "favorite", "todo", or "navigate"' };
+      if (
+        rawArgs.kind !== 'favorite' &&
+        rawArgs.kind !== 'todo' &&
+        rawArgs.kind !== 'navigate' &&
+        rawArgs.kind !== 'set_market_status'
+      ) {
+        return {
+          ok: false,
+          tool: name,
+          error: '`kind` must be "favorite", "todo", "navigate", or "set_market_status"',
+        };
+      }
+
+      if (rawArgs.kind === 'set_market_status') {
+        const status = rawArgs.status;
+        if (
+          status !== 'ingame' &&
+          status !== 'online' &&
+          status !== 'invisible' &&
+          status !== 'auto'
+        ) {
+          return {
+            ok: false,
+            tool: name,
+            error: '`status` must be "ingame", "online", "invisible", or "auto"',
+          };
+        }
+        if (rawArgs.lang !== undefined && !isValidLang(rawArgs.lang)) {
+          return { ok: false, tool: name, error: '`lang` must be "zh" or "en"' };
+        }
+        if (!hooks?.setMarketStatus) {
+          return {
+            ok: true,
+            tool: name,
+            data: {
+              kind: 'set_market_status',
+              result: {
+                available: false,
+                authenticated: false,
+                verified: false,
+                requestedStatus: status,
+                applied: false,
+                error:
+                  rawArgs.lang === 'en'
+                    ? 'Warframe.market status control is only available in the desktop app.'
+                    : 'Warframe.market 在线状态切换仅在桌面客户端中可用。',
+              },
+            },
+          };
+        }
+        const result = await hooks.setMarketStatus({
+          status,
+          lang: rawArgs.lang,
+        });
+        return { ok: true, tool: name, data: { kind: 'set_market_status', result } };
       }
 
       if (rawArgs.kind === 'favorite') {

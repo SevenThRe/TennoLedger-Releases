@@ -1,10 +1,11 @@
 //! Windows-only transport to the Microsoft Toolkit host, embedded in the app.
 use crate::{world::Notice, world_notify::ClientDiagnostics};
 use std::{collections::HashMap, io::{BufRead, BufReader, Write}, os::windows::process::CommandExt,
-    path::PathBuf, process::{Child, ChildStdin, Command, Stdio}, sync::{Arc, Mutex, OnceLock, mpsc}, time::Duration};
+    path::PathBuf, process::{Child, ChildStdin, Command, Stdio}, sync::{Arc, Mutex, OnceLock, atomic::{AtomicBool, Ordering}, mpsc}, time::Duration};
 use tauri::{Emitter, Manager};
 type Pending = Arc<Mutex<HashMap<String, mpsc::SyncSender<Result<(), String>>>>>;
-struct Host { child: Mutex<Child>, input: Mutex<ChildStdin>, pending: Pending }
+struct LiveHost { child: Child, input: ChildStdin, pending: Pending, alive: Arc<AtomicBool> }
+struct HostState { live: Mutex<Option<LiveHost>>, send_lock: Mutex<()>, shutting_down: AtomicBool }
 
 static CUSTOM_NOTIFICATIONS_DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -38,14 +39,14 @@ fn install() -> Result<std::path::PathBuf, String> {
     ];
     for (name, bytes) in files {
         let path = dir.join(name);
-        if std::fs::read(&path).ok().as_deref() != Some(*bytes) {
+        let same_size = std::fs::metadata(&path).map(|m| m.len() == bytes.len() as u64).unwrap_or(false);
+        if !same_size || std::fs::read(&path).ok().as_deref() != Some(*bytes) {
             std::fs::write(&path, bytes).map_err(|e| format!("无法更新通知组件 {}：{e}", path.display()))?;
         }
     }
     Ok(dir.join("TennoLedger.Notifications.exe"))
 }
-pub fn register(app: &tauri::AppHandle) -> Result<(), String> {
-    if app.try_state::<Host>().is_some() { return Ok(()); }
+fn spawn_host(app: &tauri::AppHandle) -> Result<LiveHost, String> {
     let exe = install()?;
     let mut child = Command::new(exe).args(["--parent-pid", &std::process::id().to_string()]).creation_flags(0x08000000)
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
@@ -54,6 +55,8 @@ pub fn register(app: &tauri::AppHandle) -> Result<(), String> {
     let output = child.stdout.take().ok_or("通知组件输出不可用")?;
     let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
     let waiting = pending.clone();
+    let alive = Arc::new(AtomicBool::new(true));
+    let alive_flag = alive.clone();
     let handle = app.clone();
     let (ready_tx, ready_rx) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
@@ -68,7 +71,7 @@ pub fn register(app: &tauri::AppHandle) -> Result<(), String> {
                 "fatal" => { let _ = ready_tx.try_send(Err(event["error"].as_str().unwrap_or("通知组件失败").to_owned())); }
                 "accepted" | "failed" => {
                     let error = event["error"].as_str().unwrap_or("Windows 通知发送失败").to_owned();
-                    if let Some(tx) = waiting.lock().unwrap().remove(id) {
+                    if let Some(tx) = waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(id) {
                         let _ = tx.send(if kind == "accepted" { Ok(()) } else { Err(error) });
                     } else if kind == "failed" {
                         if let Some(service) = handle.try_state::<Arc<crate::world::WorldService>>() {
@@ -89,12 +92,48 @@ pub fn register(app: &tauri::AppHandle) -> Result<(), String> {
                 _ => {}
             }
         }
-        for (_, tx) in waiting.lock().unwrap().drain() { let _ = tx.send(Err("通知组件已退出".into())); }
+        alive_flag.store(false, Ordering::Release);
+        for (_, tx) in waiting.lock().unwrap_or_else(|e| e.into_inner()).drain() { let _ = tx.send(Err("通知组件已退出".into())); }
     });
     let result = ready_rx.recv_timeout(Duration::from_secs(10)).map_err(|e| format!("通知组件初始化超时或退出：{e}"))
         .and_then(|r| r);
-    if let Err(error) = result { let _ = child.kill(); let _ = child.wait(); return Err(error); }
-    app.manage(Host { child: Mutex::new(child), input: Mutex::new(input), pending });
+    if let Err(error) = result {
+        alive.store(false, Ordering::Release);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok(LiveHost { child, input, pending, alive })
+}
+pub fn register(app: &tauri::AppHandle) -> Result<(), String> {
+    if let Some(state) = app.try_state::<HostState>() {
+        let is_alive = {
+            let mut guard = state.live.lock().unwrap_or_else(|e| e.into_inner());
+            guard.as_mut().is_some_and(|h| {
+                h.alive.load(Ordering::Acquire) && h.child.try_wait().map(|s| s.is_none()).unwrap_or(false)
+            })
+        };
+        if is_alive || state.shutting_down.load(Ordering::Acquire) { return Ok(()); }
+        let live = spawn_host(app)?;
+        let mut guard = state.live.lock().unwrap_or_else(|e| e.into_inner());
+        if state.shutting_down.load(Ordering::Acquire) {
+            let mut live = live;
+            live.alive.store(false, Ordering::Release);
+            drop(live.input);
+            let _ = live.child.kill();
+            let _ = live.child.wait();
+            return Ok(());
+        }
+        if let Some(mut old) = guard.replace(live) {
+            old.alive.store(false, Ordering::Release);
+            drop(old.input);
+            let _ = old.child.kill();
+            let _ = old.child.wait();
+        }
+        return Ok(());
+    }
+    let live = spawn_host(app)?;
+    app.manage(HostState { live: Mutex::new(Some(live)), send_lock: Mutex::new(()), shutting_down: AtomicBool::new(false) });
     Ok(())
 }
 fn build_host_payload(notice: &Notice, sound: bool, icon: &str) -> serde_json::Value {
@@ -103,19 +142,71 @@ fn build_host_payload(notice: &Notice, sound: bool, icon: &str) -> serde_json::V
 
 pub fn send(app: &tauri::AppHandle, notice: &Notice) -> Result<(), String> {send_with_sound(app,notice,true,crate::world_notify::notice_icon(notice))}
 pub fn send_with_sound(app: &tauri::AppHandle, notice: &Notice,sound:bool,icon:&str) -> Result<(), String> {
-    let host = app.try_state::<Host>().ok_or("Windows 通知组件未就绪")?;
+    let state = app.try_state::<HostState>().ok_or("Windows 通知组件未就绪")?;
+    let _send_guard = state.send_lock.lock().unwrap_or_else(|e| e.into_inner());
+    if state.shutting_down.load(Ordering::Acquire) {
+        return Err("Windows 通知组件正在关闭".into());
+    }
+    let needs_respawn = {
+        let mut guard = state.live.lock().unwrap_or_else(|e| e.into_inner());
+        let alive = guard.as_mut().is_some_and(|h| {
+            h.alive.load(Ordering::Acquire) && h.child.try_wait().map(|s| s.is_none()).unwrap_or(false)
+        });
+        if !alive {
+            if let Some(mut old) = guard.take() {
+                old.alive.store(false, Ordering::Release);
+                drop(old.input);
+                let _ = old.child.kill();
+                let _ = old.child.wait();
+            }
+            true
+        } else {
+            false
+        }
+    };
+    if needs_respawn {
+        let new_live = spawn_host(app)?;
+        let mut guard = state.live.lock().unwrap_or_else(|e| e.into_inner());
+        if state.shutting_down.load(Ordering::Acquire) {
+            let mut new_live = new_live;
+            new_live.alive.store(false, Ordering::Release);
+            drop(new_live.input);
+            let _ = new_live.child.kill();
+            let _ = new_live.child.wait();
+            return Err("Windows 通知组件正在关闭".into());
+        }
+        *guard = Some(new_live);
+    }
     let (tx, rx) = mpsc::sync_channel(1);
-    host.pending.lock().unwrap().insert(notice.id.clone(), tx);
     let payload = build_host_payload(notice, sound, icon);
-    let write = writeln!(host.input.lock().unwrap(), "{payload}").map_err(|e| format!("通知组件通信失败：{e}"));
-    let result = write.and_then(|_| rx.recv_timeout(Duration::from_secs(5))
+    let (pending, write_res) = {
+        let mut guard = state.live.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(live) = guard.as_mut() else {
+            return Err("Windows 通知组件未就绪".into());
+        };
+        let pending = Arc::clone(&live.pending);
+        pending.lock().unwrap_or_else(|e| e.into_inner()).insert(notice.id.clone(), tx);
+        let write_res = writeln!(live.input, "{payload}").map_err(|e| format!("通知组件通信失败：{e}"));
+        if write_res.is_err() {
+            live.alive.store(false, Ordering::Release);
+        }
+        (pending, write_res)
+    };
+    let result = write_res.and_then(|_| rx.recv_timeout(Duration::from_secs(5))
         .map_err(|e| format!("通知组件未确认接收：{e}"))).and_then(|r| r);
-    host.pending.lock().unwrap().remove(&notice.id);
+    pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&notice.id);
     result
 }
 pub fn shutdown(app: &tauri::AppHandle) {
-    if let Some(host) = app.try_state::<Host>() {
-        let mut child = host.child.lock().unwrap(); let _ = child.kill(); let _ = child.wait();
+    if let Some(state) = app.try_state::<HostState>() {
+        state.shutting_down.store(true, Ordering::Release);
+        let mut guard = state.live.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut live) = guard.take() {
+            live.alive.store(false, Ordering::Release);
+            drop(live.input);
+            let _ = live.child.kill();
+            let _ = live.child.wait();
+        }
     }
 }
 

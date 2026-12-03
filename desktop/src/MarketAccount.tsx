@@ -6,8 +6,7 @@ import {createPortal} from 'react-dom';
 import {visibleBounds} from './viewportBounds';
 import MarketPresence from './MarketPresence';
 import {MarketActionGate} from './marketActions';
-import {rivenInventoryRefresh as latestRefresh} from './rivenInventoryRefresh';
-import {useState,useEffect,useRef} from 'react';
+import {useState,useEffect,useRef,useSyncExternalStore} from 'react';
 import {useTranslation} from 'react-i18next';
 import MarketIcon from './MarketIcon';
 import {invoke} from '@tauri-apps/api/core';
@@ -16,17 +15,53 @@ import {native} from './api';
 import './marketAccount.css';
 export type MarketSession={accountId?:string|null;sessionGeneration?:number;connected:boolean;ingameName?:string|null;verified?:boolean|null;verificationReason?:string;platform?:string;remembered?:boolean;restoring?:boolean;sessionError?:string|null;};
 const disconnected:MarketSession={connected:false};
+let currentSession:MarketSession={...disconnected,restoring:native};
+const sessionSubscribers=new Set<()=>void>();
+let inFlightSession:Promise<void>|null=null;
+let pendingSessionRefresh=false;
+let detachSessionStore:(()=>void)|null=null;
+function emitSession(){for(const listener of sessionSubscribers)listener();}
+function getSessionSnapshot():MarketSession{return currentSession;}
+function refreshSessionStore(forceFollowUp=false):Promise<void>{
+ if(!native)return Promise.resolve();
+ if(inFlightSession){if(forceFollowUp)pendingSessionRefresh=true;return inFlightSession;}
+ const req=invoke<MarketSession>('market_session')
+  .then(next=>{if(sessionSubscribers.size>0){currentSession=next;emitSession();}})
+  .catch(error=>{if(sessionSubscribers.size>0){currentSession={...currentSession,restoring:false,sessionError:String(error)};emitSession();}})
+  .finally(()=>{
+   if(inFlightSession===req)inFlightSession=null;
+   if(pendingSessionRefresh&&sessionSubscribers.size>0){pendingSessionRefresh=false;void refreshSessionStore();}
+   else{pendingSessionRefresh=false;}
+  });
+ inFlightSession=req;
+ return req;
+}
+function attachSessionStore(){
+ if(detachSessionStore||typeof window==='undefined')return;
+ let alive=true;
+ const onPoll=()=>{if(alive)void refreshSessionStore();};
+ const onChanged=()=>{if(alive)void refreshSessionStore(true);};
+ onPoll();
+ const retry=window.setInterval(onPoll,30000);
+ window.addEventListener('market-session-changed',onChanged);
+ const off=native?listen('market-session-changed',onChanged):null;
+ if(off)void off.catch(()=>{});
+ detachSessionStore=()=>{
+  alive=false;
+  pendingSessionRefresh=false;
+  window.clearInterval(retry);
+  window.removeEventListener('market-session-changed',onChanged);
+  if(off)void off.then(unlisten=>unlisten()).catch(()=>{});
+  detachSessionStore=null;
+ };
+}
+function subscribeSessionStore(listener:()=>void){
+ sessionSubscribers.add(listener);
+ attachSessionStore();
+ return()=>{sessionSubscribers.delete(listener);if(sessionSubscribers.size===0)detachSessionStore?.();};
+}
 export function useMarketSession(){
- const [session,setSession]=useState<MarketSession>({...disconnected,restoring:native});
- useEffect(()=>{
-  const reader=latestRefresh(()=>invoke<MarketSession>('market_session'),setSession,()=>{},error=>{if(error)setSession(previous=>({...previous,restoring:false,sessionError:error}));});
-  const refresh=()=>{if(native)void reader.refresh();};
-  refresh();const retry=window.setInterval(refresh,30000);window.addEventListener('market-session-changed',refresh);
-  const off=native?listen('market-session-changed',refresh):null;
-  if(off)void off.catch(()=>{});
-  return()=>{window.clearInterval(retry);reader.dispose();window.removeEventListener('market-session-changed',refresh);if(off)void off.then(unlisten=>unlisten()).catch(()=>{});};
- },[]);
- return session;
+ return useSyncExternalStore(subscribeSessionStore,getSessionSnapshot,getSessionSnapshot);
 }
 export const sessionChanged=()=>window.dispatchEvent(new Event('market-session-changed'));
 export default function MarketAccount({platform:marketPlatform,initiallyOpen=true}:{platform?:string;initiallyOpen?:boolean}={}){
@@ -67,7 +102,7 @@ export default function MarketAccount({platform:marketPlatform,initiallyOpen=tru
     <button className="marketLoginSubmit" type="button" disabled={busy} onClick={()=>void auth('refresh')}>{busy?L('恢复中…','Restoring…'):L('重试恢复','Retry restore')}</button>
     <button className="marketRecoverySwitch" type="button" disabled={busy} onClick={()=>{setForceCredentials(true);setError('');}}>{L('改用密码登录','Use password')}</button>
    </div>:native?<form onSubmit={e=>{e.preventDefault();void auth('login');}}>
-    {marketPlatform===undefined&&<label>{L('平台','Platform')}<ThemeSelect label={L('平台','Platform')} value={platform} disabled={busy} onChange={setPlatform} options={['pc','ps4','xbox','switch'].map(x=>[x,x])}/></label>}
+    {marketPlatform===undefined&&<label>{L('平台','Platform')}<ThemeSelect label={L('平台','Platform')} value={platform} disabled={busy} onChange={setPlatform} options={['pc','ps4','xbox','switch','mobile'].map(x=>[x,x])}/></label>}
     <label>{L('电子邮箱','Email')}<input type="email" autoComplete="username" value={email} disabled={busy} onChange={e=>setEmail(e.target.value)} required autoFocus/></label>
     <label>{L('密码','Password')}<input type="password" autoComplete="off" value={password} disabled={busy} onChange={e=>setPassword(e.target.value)} required/></label>
     <label className="marketRemember" title={L('使用 Windows 用户加密保存会话，不保存密码','Store the session with Windows user encryption; never store your password')}><input type="checkbox" checked={remember} disabled={busy} onChange={e=>setRemember(e.target.checked)}/>{L('记住登录','Remember me')}</label>

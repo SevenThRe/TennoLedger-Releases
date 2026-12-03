@@ -1,7 +1,146 @@
 //! Decode only inventory-owned randomized mods; fingerprints never leave this module.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::OnceLock;
+
+#[derive(Deserialize)]
+struct RawWeapon {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    category: Option<String>,
+    #[serde(default)]
+    slug: Option<String>,
+    #[serde(rename = "omegaAtt", default)]
+    omega_att: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct RawAttribute {
+    #[serde(default)]
+    slug: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawMultiplier {
+    #[serde(rename = "goodModifiersCount")]
+    good_modifiers_count: Option<u64>,
+    #[serde(rename = "badModifiersCount")]
+    bad_modifiers_count: Option<u64>,
+    #[serde(rename = "goodModifierMultiplier")]
+    good_modifier_multiplier: Option<f64>,
+    #[serde(rename = "badModifierMultiplier")]
+    bad_modifier_multiplier: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct RawRivenCatalog {
+    #[serde(default)]
+    types: HashMap<String, Value>,
+    #[serde(default)]
+    weapons: Vec<RawWeapon>,
+    #[serde(default)]
+    attributes: Vec<RawAttribute>,
+    #[serde(default)]
+    multipliers: Vec<RawMultiplier>,
+}
+
+struct WeaponEntry {
+    id: Option<String>,
+    name: Option<String>,
+    category: Option<String>,
+    slug: Option<String>,
+    omega_att: Option<f64>,
+}
+
+struct MultiplierEntry {
+    good: f64,
+    bad: f64,
+}
+
+struct RivenCatalog {
+    types: HashMap<String, Value>,
+    weapons: Vec<WeaponEntry>,
+    weapons_by_id: HashMap<String, usize>,
+    weapon_slugs: HashSet<String>,
+    attribute_slugs: HashSet<String>,
+    multipliers: HashMap<(u64, u64), MultiplierEntry>,
+    weapons_by_variant_key: HashMap<String, Vec<usize>>,
+}
+
+fn riven_catalog() -> &'static RivenCatalog {
+    static CATALOG: OnceLock<RivenCatalog> = OnceLock::new();
+    CATALOG.get_or_init(|| {
+        let raw: RawRivenCatalog =
+            serde_json::from_str(include_str!("../../public/riven-catalog.json"))
+                .expect("bundled riven catalogue");
+        let mut weapons = Vec::with_capacity(raw.weapons.len());
+        let mut weapons_by_id = HashMap::with_capacity(raw.weapons.len());
+        let mut weapon_slugs = HashSet::with_capacity(raw.weapons.len());
+        let mut weapons_by_variant_key: HashMap<String, Vec<usize>> = HashMap::new();
+        for w in raw.weapons {
+            let idx = weapons.len();
+            if let Some(id) = w.id.as_ref() {
+                weapons_by_id.entry(id.clone()).or_insert(idx);
+            }
+            if let Some(slug) = w.slug.as_ref() {
+                weapon_slugs.insert(slug.clone());
+            }
+            if w.id.is_some() && w.omega_att.is_some() {
+                if let Some(name) = w.name.as_deref() {
+                    let exact = weapons_by_variant_key.entry(name.to_owned()).or_default();
+                    if exact.last() != Some(&idx) {
+                        exact.push(idx);
+                    }
+                    if !name.contains("Garuda") && !name.contains("Valkyr") {
+                        for part in name.split(' ') {
+                            let by_part =
+                                weapons_by_variant_key.entry(part.to_owned()).or_default();
+                            if by_part.last() != Some(&idx) {
+                                by_part.push(idx);
+                            }
+                        }
+                    }
+                }
+            }
+            weapons.push(WeaponEntry {
+                id: w.id,
+                name: w.name,
+                category: w.category,
+                slug: w.slug,
+                omega_att: w.omega_att,
+            });
+        }
+        let attribute_slugs = raw
+            .attributes
+            .into_iter()
+            .filter_map(|a| a.slug)
+            .collect();
+        let mut multipliers = HashMap::with_capacity(raw.multipliers.len());
+        for m in raw.multipliers {
+            if let (Some(g_cnt), Some(b_cnt), Some(good), Some(bad)) = (
+                m.good_modifiers_count,
+                m.bad_modifiers_count,
+                m.good_modifier_multiplier,
+                m.bad_modifier_multiplier,
+            ) {
+                multipliers.entry((g_cnt, b_cnt)).or_insert(MultiplierEntry { good, bad });
+            }
+        }
+        RivenCatalog {
+            types: raw.types,
+            weapons,
+            weapons_by_id,
+            weapon_slugs,
+            attribute_slugs,
+            multipliers,
+            weapons_by_variant_key,
+        }
+    })
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RivenAttribute {
@@ -75,8 +214,7 @@ fn n(v: &Value, k: &str) -> Option<u32> {
     v[k].as_u64().and_then(|x| u32::try_from(x).ok())
 }
 pub fn normalize(input: &Value) -> Vec<OwnedRiven> {
-    let cat: Value = serde_json::from_str(include_str!("../../public/riven-catalog.json"))
-        .expect("bundled riven catalogue");
+    let cat = riven_catalog();
     let mut seen = BTreeSet::new();
     let mut out = vec![];
     for group in ["Upgrades", "RawUpgrades"] {
@@ -84,7 +222,9 @@ pub fn normalize(input: &Value) -> Vec<OwnedRiven> {
             let Some(kind) = e["ItemType"].as_str() else {
                 continue;
             };
-            let t = &cat["types"][kind];
+            let Some(t) = cat.types.get(kind) else {
+                continue;
+            };
             if t.is_null() {
                 continue;
             }
@@ -142,7 +282,7 @@ pub fn normalize(input: &Value) -> Vec<OwnedRiven> {
             if invalid_fingerprint {
                 r.blocked_reason = Some("紫卡指纹缺失或损坏，无法判断揭示状态".into());
             } else if !veiled {
-                let result = decode(&fp, t, &cat, &mut r);
+                let result = decode(&fp, t, cat, &mut r);
                 r.blocked_reason = result.err();
                 r.tradeable = r.blocked_reason.is_none();
             }
@@ -151,31 +291,53 @@ pub fn normalize(input: &Value) -> Vec<OwnedRiven> {
     }
     out
 }
-fn decode(fp: &Value, t: &Value, cat: &Value, r: &mut OwnedRiven) -> Result<(), String> {
-    decode_base(fp, t, cat, r)?;
+fn decode(fp: &Value, t: &Value, cat: &RivenCatalog, r: &mut OwnedRiven) -> Result<(), String> {
+    decode_base(fp, None, t, cat, r)?;
     let base_name = r.weapon_name.clone().unwrap_or_default();
-    for weapon in cat["weapons"].as_array().into_iter().flatten().filter(|weapon| {
-        let name=weapon["name"].as_str().unwrap_or("");
-        name==base_name || (!name.contains("Garuda") && !name.contains("Valkyr") && name.split(' ').any(|part| part==base_name))
-    }) {
-        let (Some(id),Some(name),Some(disposition))=(weapon["id"].as_str(),weapon["name"].as_str(),weapon["omegaAtt"].as_f64()) else {continue;};
-        let mut fingerprint=fp.clone();
-        fingerprint["compat"]=Value::String(id.into());
-        let mut preview=r.clone();
-        preview.weapon_previews.clear();
-        preview.attributes.clear();
-        // A variant need not have its own market slug to support in-game preview.
-        let result=decode_base(&fingerprint,t,cat,&mut preview);
-        if result.as_ref().is_err_and(|error| error!="武器尚未映射市场目录") {continue;}
-        let attributes=preview.attributes;
-        if attributes.len()!=r.attributes.len() {continue;}
-        r.weapon_previews.push(RivenWeaponPreview{weapon_id:id.into(),weapon_name:name.into(),disposition,attributes});
+    if let Some(indices) = cat.weapons_by_variant_key.get(&base_name) {
+        for &idx in indices {
+            let weapon = &cat.weapons[idx];
+            let (Some(id), Some(name), Some(disposition)) = (
+                weapon.id.as_deref(),
+                weapon.name.as_deref(),
+                weapon.omega_att,
+            ) else {
+                continue;
+            };
+            let mut preview = r.clone();
+            preview.weapon_previews.clear();
+            preview.attributes.clear();
+            // A variant need not have its own market slug to support in-game preview.
+            let result = decode_base(fp, Some(id), t, cat, &mut preview);
+            if result.as_ref().is_err_and(|error| error != "武器尚未映射市场目录") {
+                continue;
+            }
+            let attributes = preview.attributes;
+            if attributes.len() != r.attributes.len() {
+                continue;
+            }
+            r.weapon_previews.push(RivenWeaponPreview {
+                weapon_id: id.into(),
+                weapon_name: name.into(),
+                disposition,
+                attributes,
+            });
+        }
     }
-    r.weapon_previews.sort_by_key(|p| p.weapon_name!=base_name);
+    r.weapon_previews.sort_by_key(|p| p.weapon_name != base_name);
     Ok(())
 }
-fn decode_base(fp: &Value, t: &Value, cat: &Value, r: &mut OwnedRiven) -> Result<(), String> {
-    let compat = match fp["compat"].as_str().ok_or("缺少紫卡武器")? {
+fn decode_base(
+    fp: &Value,
+    compat_override: Option<&str>,
+    t: &Value,
+    cat: &RivenCatalog,
+    r: &mut OwnedRiven,
+) -> Result<(), String> {
+    let compat = match compat_override
+        .or_else(|| fp["compat"].as_str())
+        .ok_or("缺少紫卡武器")?
+    {
         "/Lotus/Weapons/Tenno/Melee/Dagger/DarkDaggerBase" => {
             "/Lotus/Weapons/Tenno/Melee/Dagger/DarkDagger"
         }
@@ -184,27 +346,21 @@ fn decode_base(fp: &Value, t: &Value, cat: &Value, r: &mut OwnedRiven) -> Result
         }
         x => x,
     };
-    let w = cat["weapons"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|w| w["id"] == compat)
+    let w = cat
+        .weapons_by_id
+        .get(compat)
+        .map(|&idx| &cat.weapons[idx])
         .ok_or("紫卡武器目录尚未收录")?;
-    r.weapon_name = w["name"].as_str().map(str::to_owned);
-    if let Some(category) = w["category"].as_str() {
+    r.weapon_name = w.name.clone();
+    if let Some(category) = w.category.as_deref() {
         r.category = Some(category.to_lowercase());
     }
-    r.weapon_slug = w["slug"].as_str().map(str::to_owned);
+    r.weapon_slug = w.slug.clone();
     let buffs = fp["buffs"].as_array().ok_or("紫卡正面词条缺失")?;
     let curses = fp["curses"].as_array().cloned().unwrap_or_default();
-    let multi = cat["multipliers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|m| {
-            m["goodModifiersCount"].as_u64() == Some(buffs.len() as u64)
-                && m["badModifiersCount"].as_u64() == Some(curses.len() as u64)
-        })
+    let multi = cat
+        .multipliers
+        .get(&(buffs.len() as u64, curses.len() as u64))
         .ok_or("紫卡词条数量无效")?;
     if ["lvl", "lvlReq", "rerolls"]
         .iter()
@@ -225,14 +381,8 @@ fn decode_base(fp: &Value, t: &Value, cat: &Value, r: &mut OwnedRiven) -> Result
                 .filter(|n| *n >= 0 && *n <= 1_073_741_820)
                 .ok_or("紫卡随机词条数值无效")?;
             let base = s["baseValue"].as_f64().ok_or("紫卡词条不在目录中")?;
-            let disposition = w["omegaAtt"].as_f64().ok_or("武器倾向缺失")?;
-            let factor = multi[if positive {
-                "goodModifierMultiplier"
-            } else {
-                "badModifierMultiplier"
-            }]
-            .as_f64()
-            .unwrap();
+            let disposition = w.omega_att.ok_or("武器倾向缺失")?;
+            let factor = if positive { multi.good } else { multi.bad };
             let loc = s["localizationString"].as_str().unwrap_or("");
             let mut v = 90.0 * base * disposition * factor;
             if !positive && tag == "WeaponMeleeComboPointsOnHitMod" && v > 0.0 {
@@ -300,8 +450,7 @@ fn invalid_attribute(a:&RivenAttribute, rank:u32)->bool {
                         || ranges.iter().flatten().any(|v| !v.is_finite() || v.abs()>100000.0))
 }
 pub fn validate(rivens: &[OwnedRiven]) -> Result<(), String> {
-    let cat: Value = serde_json::from_str(include_str!("../../public/riven-catalog.json"))
-        .expect("bundled catalogue");
+    let cat = riven_catalog();
     let mut ids = BTreeSet::new();
     if rivens.len() > 10000 {
         return Err("紫卡数量超限".into());
@@ -334,13 +483,9 @@ pub fn validate(rivens: &[OwnedRiven]) -> Result<(), String> {
                 || r.attributes.iter().filter(|a| a.positive).count() < 2
                 || !(8..=16).contains(&r.mastery_level)
                 || !["madurai", "vazarin", "naramon"].contains(&r.polarity.as_str())
-                || r.attributes.iter().any(|a| {
-                    !cat["attributes"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|x| x["slug"] == a.slug)
-                })
+                || r.attributes
+                    .iter()
+                    .any(|a| !cat.attribute_slugs.contains(&a.slug))
                 || r.attributes
                     .iter()
                     .map(|a| &a.slug)
@@ -348,11 +493,10 @@ pub fn validate(rivens: &[OwnedRiven]) -> Result<(), String> {
                     .len()
                     != r.attributes.len()
                 || r.attributes.iter().filter(|a| !a.positive).count() > 1
-                || !cat["weapons"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|w| w["slug"].as_str() == r.weapon_slug.as_deref()))
+                || !r
+                    .weapon_slug
+                    .as_deref()
+                    .is_some_and(|slug| cat.weapon_slugs.contains(slug)))
         {
             return Err("紫卡交易资料不完整".into());
         }

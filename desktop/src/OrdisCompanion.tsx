@@ -3392,6 +3392,15 @@ export default function OrdisCompanion({
     };
   }, []);
 
+  // Abort active voice capture whenever Quick Ask closes or Ordis is hidden.
+  useEffect(() => {
+    if ((!quickAskOpen || hidden) && voiceCaptureRef.current) {
+      voiceCaptureRef.current.abort();
+      voiceCaptureRef.current = null;
+      setVoiceCaptureState('idle');
+    }
+  }, [quickAskOpen, hidden]);
+
   // Auto-grow composer textarea cleanly up to 76px.
   useEffect(() => {
     const el = quickAskInputRef.current;

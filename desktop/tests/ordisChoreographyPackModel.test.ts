@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import {
   BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS,
   ORDIS_CHOREOGRAPHY_SCHEMA,
@@ -10,7 +11,16 @@ import {
   serializeChoreographyPack,
   upsertChoreographyClips,
 } from '../src/ordisChoreographyPackModel.ts';
-import { parseOrdisDirectorCue } from '../src/ordisDirectorModel.ts';
+import {
+  ORDIS_DIRECTOR_EVENT,
+  extractOrdisDirectorTags,
+  parseOrdisDirectorCue,
+  splitStreamedDirectorPrefix,
+  type OrdisDirectorCue,
+} from '../src/ordisDirectorModel.ts';
+import { runAssistantTurnStream } from '../src/assistantClient.ts';
+import type { AssistantConfig } from '../src/assistantConfigModel.ts';
+import { createDeterministicEvalContext } from './evals/scorer.ts';
 
 test('built-in choreography clips compile cleanly into validated custom_pack director cues', () => {
   assert.ok(BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS.length >= 3);
@@ -109,4 +119,223 @@ test('buildLocalAiChoreographySpec emits self-contained protocol instructions in
   assert.ok(zh.includes('turnX'));
   assert.ok(en.includes(ORDIS_CHOREOGRAPHY_SCHEMA));
   assert.ok(en.includes('screen_bonk'));
+});
+
+const TEST_ASSISTANT_CONFIG: AssistantConfig = {
+  presetId: 'openai',
+  protocol: 'openai',
+  baseUrl: 'https://api.openai.com/v1',
+  model: 'gpt-4.1-mini',
+  requiresApiKey: true,
+};
+
+const TEST_USAGE = {
+  inputTokens: { total: 10, noCache: 10, cacheRead: 0, cacheWrite: 0 },
+  outputTokens: { total: 10, text: 10, reasoning: 0 },
+};
+
+async function captureDirectorEvents<T>(
+  fn: (cues: OrdisDirectorCue[]) => Promise<T>,
+): Promise<T> {
+  const cues: OrdisDirectorCue[] = [];
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const fakeWindow = new EventTarget();
+  fakeWindow.addEventListener(ORDIS_DIRECTOR_EVENT, evt => {
+    const detail = (evt as CustomEvent<OrdisDirectorCue>).detail;
+    if (detail) cues.push(detail);
+  });
+  Object.defineProperty(globalThis, 'window', {
+    value: fakeWindow,
+    configurable: true,
+    writable: true,
+  });
+  try {
+    return await fn(cues);
+  } finally {
+    if (prevWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window;
+    } else {
+      Object.defineProperty(globalThis, 'window', {
+        value: prevWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
+  }
+}
+
+test('custom pack trigger matches cleanly while [em:...] prefix stripping stays independent of cue dispatch', () => {
+  const matched = matchChoreographyClipByText('/play orokin-bow', BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS);
+  assert.ok(matched);
+  assert.equal(matched.id, 'orokin-bow');
+
+  const partial = splitStreamedDirectorPrefix('[em:hap');
+  assert.equal(partial.pendingTag, true);
+  assert.equal(partial.visibleText, '');
+
+  const streamed = splitStreamedDirectorPrefix('[em:happy] 指挥官，奥罗金礼仪已就位！');
+  assert.equal(streamed.pendingTag, false);
+  assert.equal(streamed.visibleText, '指挥官，奥罗金礼仪已就位！');
+  assert.ok(streamed.cue);
+
+  const extracted = extractOrdisDirectorTags('[em:smug] 一切尽在掌握。');
+  assert.equal(extracted.cleanText, '一切尽在掌握。');
+  assert.ok(extracted.cue);
+});
+
+test('runAssistantTurnStream suppresses Layer 1/2/glitch/fallback cues when a custom choreography clip fires while still stripping [em:...]', async () => {
+  const ctx = createDeterministicEvalContext();
+
+  await captureDirectorEvents(async cues => {
+    let streamCalls = 0;
+    const model = new MockLanguageModelV4({
+      doStream: async () => {
+        streamCalls += 1;
+        if (streamCalls === 1) {
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                {
+                  type: 'tool-call',
+                  toolCallId: 'tc-todos',
+                  toolName: 'manage_todos',
+                  input: JSON.stringify({ action: 'list' }),
+                },
+                {
+                  type: 'finish',
+                  finishReason: { unified: 'tool-calls', raw: undefined },
+                  usage: TEST_USAGE,
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: 'text-start', id: 'txt-1' },
+              { type: 'text-delta', id: 'txt-1', delta: '[em:hap' },
+              { type: 'text-delta', id: 'txt-1', delta: 'py] 指挥官，【故障吐槽】一切就绪！' },
+              { type: 'text-end', id: 'txt-1' },
+              {
+                type: 'finish',
+                finishReason: { unified: 'stop', raw: undefined },
+                usage: TEST_USAGE,
+              },
+            ],
+          }),
+        };
+      },
+    });
+
+    const deltas: string[] = [];
+    const result = await runAssistantTurnStream({
+      config: TEST_ASSISTANT_CONFIG,
+      hasSavedKey: false,
+      lang: 'zh',
+      persona: 'ordis',
+      messages: [{ role: 'user', content: '/play orokin-bow 顺便看下待办' }],
+      ctx,
+      modelOverride: model,
+      onTextDelta: delta => deltas.push(delta),
+    });
+
+    assert.equal(result.text, '指挥官，【故障吐槽】一切就绪！');
+    assert.equal(deltas.join(''), '指挥官，【故障吐槽】一切就绪！');
+    assert.equal(cues.length, 1, 'Only the custom choreography pack cue should fire');
+    assert.equal(cues[0].source, 'custom_pack');
+  });
+
+  // Post-stream safety flush must also strip [em:...] without dispatching a cue when custom pack fired.
+  await captureDirectorEvents(async cues => {
+    const model = new MockLanguageModelV4({
+      doStream: async () => ({
+        stream: simulateReadableStream({
+          chunks: [
+            { type: 'text-start', id: 'txt-2' },
+            { type: 'text-delta', id: 'txt-2', delta: '[em:smug]' },
+            { type: 'text-end', id: 'txt-2' },
+            {
+              type: 'finish',
+              finishReason: { unified: 'stop', raw: undefined },
+              usage: TEST_USAGE,
+            },
+          ],
+        }),
+      }),
+    });
+
+    const result = await runAssistantTurnStream({
+      config: TEST_ASSISTANT_CONFIG,
+      hasSavedKey: false,
+      lang: 'zh',
+      persona: 'ordis',
+      messages: [{ role: 'user', content: '/play orokin-bow' }],
+      ctx,
+      modelOverride: model,
+    });
+
+    assert.equal(result.text, '');
+    assert.equal(cues.length, 1);
+    assert.equal(cues[0].source, 'custom_pack');
+  });
+
+  // Control case: normal prompt without custom pack trigger still dispatches Layer 2 and Layer 1 cues.
+  await captureDirectorEvents(async cues => {
+    let streamCalls = 0;
+    const model = new MockLanguageModelV4({
+      doStream: async () => {
+        streamCalls += 1;
+        if (streamCalls === 1) {
+          return {
+            stream: simulateReadableStream({
+              chunks: [
+                {
+                  type: 'tool-call',
+                  toolCallId: 'tc-todos-2',
+                  toolName: 'manage_todos',
+                  input: JSON.stringify({ action: 'list' }),
+                },
+                {
+                  type: 'finish',
+                  finishReason: { unified: 'tool-calls', raw: undefined },
+                  usage: TEST_USAGE,
+                },
+              ],
+            }),
+          };
+        }
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              { type: 'text-start', id: 'txt-3' },
+              { type: 'text-delta', id: 'txt-3', delta: '[em:happy] 待办列表已就绪。' },
+              { type: 'text-end', id: 'txt-3' },
+              {
+                type: 'finish',
+                finishReason: { unified: 'stop', raw: undefined },
+                usage: TEST_USAGE,
+              },
+            ],
+          }),
+        };
+      },
+    });
+
+    const result = await runAssistantTurnStream({
+      config: TEST_ASSISTANT_CONFIG,
+      hasSavedKey: false,
+      lang: 'zh',
+      persona: 'ordis',
+      messages: [{ role: 'user', content: '帮我看看今天的待办列表' }],
+      ctx,
+      modelOverride: model,
+    });
+
+    assert.equal(result.text, '待办列表已就绪。');
+    assert.deepEqual(
+      cues.map(c => c.source),
+      ['tool_result', 'inline_tag'],
+    );
+  });
 });

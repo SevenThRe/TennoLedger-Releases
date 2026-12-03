@@ -1,6 +1,6 @@
 /**
  * Pure domain model for Ordis Voice Interaction (STT voice input -> LLM + optional TTS voice reply).
- * Zero installer bloat: built-in zero-MB system/browser voice + optional API/local Fish Speech & Whisper.
+ * Zero installer bloat: optional cloud API / local Fish Speech & Whisper (+ experimental browser STT fallback).
  * Zero React/Tauri/DOM dependencies (ARCH001 pure model).
  */
 import {
@@ -21,8 +21,47 @@ export const ORDIS_VOICE_STT_KEY_PROFILE = 'voice_stt';
 export const ORDIS_VOICE_TTS_KEY_PROFILE = 'voice_tts';
 
 export type OrdisSttProvider = 'browser' | 'whisper_api';
-export type OrdisTtsProvider = 'system' | 'openai_tts' | 'fish_speech_local';
+export type OrdisTtsProvider = 'openai_tts' | 'fish_speech_local';
 export type OrdisSttLang = 'auto' | 'zh-CN' | 'en-US';
+
+export type OrdisSttPreset = {
+  id: string;
+  labelZh: string;
+  labelEn: string;
+  baseUrl: string;
+  model: string;
+};
+
+export const ORDIS_STT_PRESETS: readonly OrdisSttPreset[] = [
+  {
+    id: 'local_whisper',
+    labelZh: '本地 Whisper',
+    labelEn: 'Local Whisper',
+    baseUrl: 'http://127.0.0.1:8000/v1',
+    model: 'whisper-1',
+  },
+  {
+    id: 'siliconflow_sensevoice',
+    labelZh: '硅基流动 SenseVoice',
+    labelEn: 'SiliconFlow SenseVoice',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    model: 'FunAudioLLM/SenseVoiceSmall',
+  },
+  {
+    id: 'groq',
+    labelZh: 'Groq Whisper',
+    labelEn: 'Groq Whisper',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    model: 'whisper-large-v3-turbo',
+  },
+  {
+    id: 'openai',
+    labelZh: 'OpenAI Whisper',
+    labelEn: 'OpenAI Whisper',
+    baseUrl: 'https://api.openai.com/v1',
+    model: 'whisper-1',
+  },
+];
 
 export type OrdisVoicePrefs = {
   sttEnabled: boolean;
@@ -107,14 +146,14 @@ function clamp(v: number, min: number, max: number): number {
 export function defaultOrdisVoicePrefs(): OrdisVoicePrefs {
   return {
     sttEnabled: true,
-    sttProvider: 'browser',
+    sttProvider: 'whisper_api',
     sttBaseUrl: 'http://127.0.0.1:8000/v1',
     sttModel: 'whisper-1',
     sttLang: 'auto',
     sttAutoSend: true,
 
     ttsEnabled: false,
-    ttsProvider: 'system',
+    ttsProvider: 'fish_speech_local',
     ttsBaseUrl: 'http://127.0.0.1:8080',
     ttsModel: 'tts-1',
     ttsVoice: '',
@@ -126,6 +165,25 @@ export function defaultOrdisVoicePrefs(): OrdisVoicePrefs {
   };
 }
 
+export function buildTtsProviderSwitchPatch(
+  nextProvider: OrdisTtsProvider,
+): Pick<OrdisVoicePrefs, 'ttsProvider' | 'ttsBaseUrl' | 'ttsModel' | 'ttsVoice'> {
+  if (nextProvider === 'openai_tts') {
+    return {
+      ttsProvider: 'openai_tts',
+      ttsBaseUrl: 'https://api.siliconflow.cn/v1',
+      ttsModel: 'fishaudio/fish-speech-1.5',
+      ttsVoice: 'fishaudio/fish-speech-1.5:alex',
+    };
+  }
+  return {
+    ttsProvider: 'fish_speech_local',
+    ttsBaseUrl: 'http://127.0.0.1:8080',
+    ttsModel: '',
+    ttsVoice: '',
+  };
+}
+
 export function parseOrdisVoicePrefs(raw: string | null | undefined): OrdisVoicePrefs {
   const base = defaultOrdisVoicePrefs();
   if (!raw || !raw.trim()) return base;
@@ -133,6 +191,16 @@ export function parseOrdisVoicePrefs(raw: string | null | undefined): OrdisVoice
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return base;
     const rec = parsed as Record<string, unknown>;
+    const hasValidTtsProvider =
+      rec.ttsProvider === 'openai_tts' || rec.ttsProvider === 'fish_speech_local';
+    const migratedFromLegacyTts = !hasValidTtsProvider;
+    const ttsProvider: OrdisTtsProvider = hasValidTtsProvider
+      ? (rec.ttsProvider as OrdisTtsProvider)
+      : 'fish_speech_local';
+    const rawTtsBaseUrl =
+      typeof rec.ttsBaseUrl === 'string' && rec.ttsBaseUrl.trim()
+        ? rec.ttsBaseUrl.trim().slice(0, 300)
+        : '';
     return {
       sttEnabled: typeof rec.sttEnabled === 'boolean' ? rec.sttEnabled : base.sttEnabled,
       sttProvider:
@@ -154,22 +222,17 @@ export function parseOrdisVoicePrefs(raw: string | null | undefined): OrdisVoice
       sttAutoSend: typeof rec.sttAutoSend === 'boolean' ? rec.sttAutoSend : base.sttAutoSend,
 
       ttsEnabled: typeof rec.ttsEnabled === 'boolean' ? rec.ttsEnabled : base.ttsEnabled,
-      ttsProvider:
-        rec.ttsProvider === 'system' ||
-        rec.ttsProvider === 'openai_tts' ||
-        rec.ttsProvider === 'fish_speech_local'
-          ? rec.ttsProvider
-          : base.ttsProvider,
-      ttsBaseUrl:
-        typeof rec.ttsBaseUrl === 'string' && rec.ttsBaseUrl.trim()
-          ? rec.ttsBaseUrl.trim().slice(0, 300)
-          : base.ttsBaseUrl,
+      ttsProvider,
+      ttsBaseUrl: rawTtsBaseUrl || 'http://127.0.0.1:8080',
       ttsModel:
         typeof rec.ttsModel === 'string' && rec.ttsModel.trim()
           ? rec.ttsModel.trim().slice(0, 120)
           : base.ttsModel,
-      ttsVoice:
-        typeof rec.ttsVoice === 'string' ? rec.ttsVoice.trim().slice(0, 120) : base.ttsVoice,
+      ttsVoice: migratedFromLegacyTts
+        ? ''
+        : typeof rec.ttsVoice === 'string'
+          ? rec.ttsVoice.trim().slice(0, 120)
+          : base.ttsVoice,
       ttsRate:
         typeof rec.ttsRate === 'number' && Number.isFinite(rec.ttsRate)
           ? Math.round(clamp(rec.ttsRate, 0.6, 1.6) * 100) / 100

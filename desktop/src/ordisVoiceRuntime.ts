@@ -1,7 +1,7 @@
 /**
  * Runtime audio engine for Ordis Voice Interaction:
- *   - STT: Browser Web Speech API (0 MB) OR Microphone PCM->WAV + Whisper-compatible API via Tauri proxy
- *   - TTS: System speechSynthesis (0 MB) OR OpenAI / SiliconFlow / Local Fish Speech binary audio via Tauri proxy
+ *   - STT: Microphone PCM->WAV + Whisper-compatible API via Tauri proxy (or experimental Browser Web Speech API)
+ *   - TTS: OpenAI / SiliconFlow / Local Fish Speech binary audio via Tauri proxy
  *   - Optional Cephalon Comms Web Audio DSP filter + live `speaking` broadcast for Rive lip-sync
  */
 import { Channel, invoke } from '@tauri-apps/api/core';
@@ -74,6 +74,8 @@ type WindowWithSpeech = Window & {
   webkitAudioContext?: typeof AudioContext;
 };
 
+const MAX_VOICE_CAPTURE_MS = 60_000;
+
 let activeAudioCtx: AudioContext | null = null;
 let activeSourceNode: AudioBufferSourceNode | null = null;
 let activeSpeakRequestId: string | null = null;
@@ -125,15 +127,6 @@ function ensureVoiceAudioContext(): AudioContext {
   return activeAudioCtx;
 }
 
-export function listSystemSpeechVoices(): SpeechSynthesisVoice[] {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
-  try {
-    return window.speechSynthesis.getVoices();
-  } catch {
-    return [];
-  }
-}
-
 export function isBrowserSpeechRecognitionSupported(): boolean {
   if (typeof window === 'undefined') return false;
   const w = window as WindowWithSpeech;
@@ -156,13 +149,6 @@ export function stopOrdisSpeech(): void {
       // ignore already stopped source
     }
     activeSourceNode = null;
-  }
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    try {
-      window.speechSynthesis.cancel();
-    } catch {
-      // ignore synthesis errors
-    }
   }
   broadcastSpeakingState(false);
 }
@@ -329,51 +315,6 @@ export async function speakOrdisText(
   stopOrdisSpeech();
   const seq = ++activeSpeakSeq;
 
-  if (prefs.ttsProvider === 'system') {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      throw new Error(
-        lang === 'en'
-          ? 'System Speech Synthesis is unavailable in this environment.'
-          : '当前环境不支持系统语音合成。',
-      );
-    }
-    const utter = new SpeechSynthesisUtterance(cleanText);
-    utter.lang = lang === 'en' ? 'en-US' : 'zh-CN';
-    utter.rate = prefs.ttsRate;
-    utter.pitch = prefs.ttsPitch;
-    utter.volume = prefs.ttsVolume;
-
-    const voices = listSystemSpeechVoices();
-    if (prefs.ttsVoice) {
-      const picked = voices.find(v => v.name === prefs.ttsVoice || v.voiceURI === prefs.ttsVoice);
-      if (picked) utter.voice = picked;
-    } else {
-      const prefix = lang === 'en' ? 'en' : 'zh';
-      const fallbackVoice = voices.find(v => v.lang.toLowerCase().startsWith(prefix));
-      if (fallbackVoice) utter.voice = fallbackVoice;
-    }
-
-    await new Promise<void>((resolve, reject) => {
-      utter.onstart = () => {
-        if (seq === activeSpeakSeq) broadcastSpeakingState(true);
-      };
-      utter.onend = () => {
-        if (seq === activeSpeakSeq) broadcastSpeakingState(false);
-        resolve();
-      };
-      utter.onerror = ev => {
-        if (seq === activeSpeakSeq) broadcastSpeakingState(false);
-        if (ev.error === 'canceled' || ev.error === 'interrupted') {
-          resolve();
-          return;
-        }
-        reject(new Error(ev.error || 'Speech synthesis error'));
-      };
-      window.speechSynthesis.speak(utter);
-    });
-    return;
-  }
-
   const savedProfiles = await listSavedAssistantKeyProfiles().catch(() => [] as string[]);
   const hasSavedKey = savedProfiles.includes(ORDIS_VOICE_TTS_KEY_PROFILE);
   const spec = buildTtsRequestSpec(prefs, cleanText, hasSavedKey);
@@ -529,18 +470,34 @@ export function startOrdisVoiceCapture(
   let mediaStream: MediaStream | null = null;
   let captureCtx: AudioContext | null = null;
   let processor: ScriptProcessorNode | null = null;
+  let silentGain: GainNode | null = null;
   let sourceNode: MediaStreamAudioSourceNode | null = null;
+  let maxCaptureTimer: ReturnType<typeof setTimeout> | null = null;
   const pcmChunks: Float32Array[] = [];
   let sampleRate = 48000;
 
   const cleanupRecording = () => {
+    if (maxCaptureTimer !== null) {
+      clearTimeout(maxCaptureTimer);
+      maxCaptureTimer = null;
+    }
     try {
       processor?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      silentGain?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
       sourceNode?.disconnect();
     } catch {
       // ignore
     }
     processor = null;
+    silentGain = null;
     sourceNode = null;
     if (mediaStream) {
       for (const track of mediaStream.getTracks()) track.stop();
@@ -673,6 +630,13 @@ export function startOrdisVoiceCapture(
     }
   };
 
+  const stop = () => {
+    if (stopped || aborted) return;
+    stopped = true;
+    cleanupRecording();
+    void transcribeRecordedAudio();
+  };
+
   void (async () => {
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       callbacks.onError(
@@ -696,13 +660,19 @@ export function startOrdisVoiceCapture(
       sampleRate = captureCtx.sampleRate || 48000;
       sourceNode = captureCtx.createMediaStreamSource(mediaStream);
       processor = captureCtx.createScriptProcessor(4096, 1, 1);
+      silentGain = captureCtx.createGain();
+      silentGain.gain.value = 0;
       processor.onaudioprocess = ev => {
         if (stopped || aborted) return;
         const ch0 = ev.inputBuffer.getChannelData(0);
         pcmChunks.push(new Float32Array(ch0));
       };
       sourceNode.connect(processor);
-      processor.connect(captureCtx.destination);
+      processor.connect(silentGain);
+      silentGain.connect(captureCtx.destination);
+      maxCaptureTimer = setTimeout(() => {
+        stop();
+      }, MAX_VOICE_CAPTURE_MS);
     } catch (err) {
       cleanupRecording();
       callbacks.onError(
@@ -715,12 +685,7 @@ export function startOrdisVoiceCapture(
   })();
 
   return {
-    stop: () => {
-      if (stopped || aborted) return;
-      stopped = true;
-      cleanupRecording();
-      void transcribeRecordedAudio();
-    },
+    stop,
     abort: () => {
       if (aborted) return;
       aborted = true;
@@ -733,7 +698,7 @@ export function startOrdisVoiceCapture(
 
 export async function probeLocalVoiceService(
   baseUrl: string,
-  kind: 'fish_speech' | 'whisper',
+  kind: 'fish_speech' | 'whisper' | 'openai_tts',
   lang: 'zh' | 'en' = 'zh',
 ): Promise<{ ok: boolean; message: string }> {
   const clean = baseUrl.trim().replace(/\/+$/, '');
@@ -741,47 +706,81 @@ export async function probeLocalVoiceService(
   if (!urlCheck.ok) {
     return { ok: false, message: lang === 'en' ? urlCheck.messageEn : urlCheck.messageZh };
   }
+  const stripped = clean.replace(/\/audio\/(?:transcriptions|speech)$/i, '');
+  const fishRootUrl = clean.replace(/\/v1(?:\/tts)?$/i, '') + '/';
   const probeUrl =
     kind === 'fish_speech'
       ? clean.replace(/\/v1(?:\/tts)?$/i, '') + '/v1/health'
-      : /\/v1$/i.test(clean)
-        ? `${clean}/models`
-        : `${clean}/v1/models`;
+      : /\/v1$/i.test(stripped)
+        ? `${stripped}/models`
+        : `${stripped}/v1/models`;
 
-  try {
+  const savedProfiles = await listSavedAssistantKeyProfiles().catch(() => [] as string[]);
+  const profileId =
+    kind === 'whisper' ? ORDIS_VOICE_STT_KEY_PROFILE : ORDIS_VOICE_TTS_KEY_PROFILE;
+  const headers: Record<string, string> = {};
+  if (savedProfiles.includes(profileId)) {
+    headers.Authorization = `Bearer ${buildProfileKeySentinel(profileId)}`;
+  }
+
+  const doGetStatus = async (url: string): Promise<number> => {
     if (native) {
       const resp = await invoke<AssistantHttpResponse>('assistant_http_request', {
         request: {
-          url: probeUrl,
+          url,
           method: 'GET',
-          headers: {},
+          headers,
           timeoutMs: 6000,
         },
       });
-      if (resp.status >= 200 && resp.status < 500) {
+      return resp.status;
+    }
+    const res = await fetch(url, { method: 'GET', headers });
+    return res.status;
+  };
+
+  try {
+    let status = await doGetStatus(probeUrl);
+    if (status === 404 && kind === 'fish_speech' && isLoopbackBaseUrl(clean)) {
+      const fallbackStatus = await doGetStatus(fishRootUrl);
+      if (fallbackStatus >= 200 && fallbackStatus < 300) {
         return {
           ok: true,
           message:
             lang === 'en'
-              ? `Service reachable (HTTP ${resp.status})`
-              : `本地语音服务已连通（HTTP ${resp.status}）`,
+              ? `Service reachable (HTTP ${fallbackStatus})`
+              : `语音服务已连通（HTTP ${fallbackStatus}）`,
         };
       }
+      status = fallbackStatus;
+    }
+
+    if (status === 401 || status === 403) {
       return {
         ok: false,
         message:
           lang === 'en'
-            ? `Service returned HTTP ${resp.status}`
-            : `服务返回异常状态码 HTTP ${resp.status}`,
+            ? `Authentication failed (HTTP ${status}); check your voice API key`
+            : `鉴权失败（HTTP ${status}），请检查语音 API 密钥是否正确`,
       };
     }
-    const res = await fetch(probeUrl);
+
+    if (status >= 200 && status < 300) {
+      return {
+        ok: true,
+        message:
+          lang === 'en'
+            ? `Service reachable (HTTP ${status})`
+            : `语音服务已连通（HTTP ${status}）`,
+      };
+    }
+
     return {
-      ok: res.status >= 200 && res.status < 500,
+      ok: false,
       message:
         lang === 'en'
-          ? `Service responded HTTP ${res.status}`
-          : `服务已响应（HTTP ${res.status}）`,
+          ? `Service returned HTTP ${status}`
+          : `服务返回异常状态码 HTTP ${status}`,
     };
   } catch (e) {
     return {

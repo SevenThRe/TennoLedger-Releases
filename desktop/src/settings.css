@@ -211,6 +211,11 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .ordisVoiceField{display:flex;flex-direction:column;gap:4px;min-width:0}
 .ordisVoiceField>label{font-size:11.5px;color:var(--color-navigation,#9fb0c8)}
 .ordisVoiceApiGrid{display:flex;flex-direction:column;gap:8px}
+.ordisVoicePresetRow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.settingsPage button.ordisVoicePresetChip{display:inline-flex;align-items:center;height:26px;padding:0 9px;margin:0;border-radius:999px;border:1px solid var(--ui-line,#ffffff18);background:color-mix(in srgb,var(--color-bg-1,#101623) 82%,transparent);color:var(--color-navigation-hover,#ccccce);font-size:11.5px;line-height:1;white-space:nowrap;transition:border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
+.settingsPage button.ordisVoicePresetChip:hover{border-color:rgba(56,217,255,.45);color:var(--color-text,#fff);background:color-mix(in srgb,var(--color-card-hover,#272f47) 75%,var(--color-bg-1,#101623))}
+.settingsPage button.ordisVoicePresetChip.is-active{border-color:rgba(56,217,255,.62);background:rgba(56,217,255,.14);color:#dff8ff;font-weight:500}
+.ordisVoiceWarnNote{margin:0;padding:7px 10px;border-radius:8px;border:1px solid rgba(230,194,122,.32);background:rgba(230,194,122,.09);color:#f2d594;font-size:11.5px;line-height:1.5}
 .ordisVoiceKeyRow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .ordisVoiceKeyRow .ordisFoundrySearchInput{flex:1;min-width:180px}
 .ordisVoiceSliders{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}

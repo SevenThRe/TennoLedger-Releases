@@ -23,15 +23,16 @@ import {
 import { showErrorToast, showSuccessToast } from './appToast';
 import ThemeSelect from './ThemeSelect';
 import {
+  ORDIS_STT_PRESETS,
   ORDIS_VOICE_OPTIONAL_ENGINES,
   ORDIS_VOICE_STT_KEY_PROFILE,
   ORDIS_VOICE_TTS_KEY_PROFILE,
+  buildTtsProviderSwitchPatch,
   type OrdisSttLang,
   type OrdisSttProvider,
   type OrdisTtsProvider,
 } from './ordisVoiceModel';
 import {
-  listSystemSpeechVoices,
   probeLocalVoiceService,
   speakOrdisText,
   stopOrdisSpeech,
@@ -46,7 +47,6 @@ export default function OrdisVoiceSettings() {
 
   const { prefs, update, reset } = useOrdisVoicePrefs();
   const speaking = useOrdisVoiceSpeaking();
-  const [systemVoices, setSystemVoices] = useState<SpeechSynthesisVoice[]>(listSystemSpeechVoices);
   const [savedProfiles, setSavedProfiles] = useState<string[]>([]);
   const [sttKeyDraft, setSttKeyDraft] = useState('');
   const [ttsKeyDraft, setTtsKeyDraft] = useState('');
@@ -55,18 +55,6 @@ export default function OrdisVoiceSettings() {
   const [testingVoice, setTestingVoice] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
-
-  useEffect(() => {
-    const refreshVoices = () => setSystemVoices(listSystemSpeechVoices());
-    refreshVoices();
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.addEventListener?.('voiceschanged', refreshVoices);
-      return () => {
-        window.speechSynthesis.removeEventListener?.('voiceschanged', refreshVoices);
-      };
-    }
-    return undefined;
-  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -124,9 +112,15 @@ export default function OrdisVoiceSettings() {
     setStatusMsg('');
     setErrorMsg('');
     try {
+      const kind =
+        which === 'stt'
+          ? 'whisper'
+          : prefs.ttsProvider === 'fish_speech_local'
+            ? 'fish_speech'
+            : 'openai_tts';
       const res = await probeLocalVoiceService(
         which === 'stt' ? prefs.sttBaseUrl : prefs.ttsBaseUrl,
-        which === 'stt' ? 'whisper' : 'fish_speech',
+        kind,
         lang,
       );
       if (res.ok) {
@@ -175,14 +169,6 @@ export default function OrdisVoiceSettings() {
       showErrorToast(err instanceof Error ? err.message : String(err));
     }
   };
-
-  const voiceSelectOptions: [string, string][] = [
-    ['', L('跟随系统默认音色', 'System default voice')],
-    ...systemVoices.slice(0, 40).map<[string, string]>(v => [
-      v.name,
-      `${v.name} (${v.lang})`,
-    ]),
-  ];
 
   return (
     <section className="settingGroup ordisVoiceGroup">
@@ -245,8 +231,20 @@ export default function OrdisVoiceSettings() {
                 label={L('语音识别引擎', 'STT Engine')}
                 value={prefs.sttProvider}
                 options={[
-                  ['browser', L('浏览器内置实时识别（0 MB 免配置）', 'Browser Built-in Speech (0 MB)')],
-                  ['whisper_api', L('Whisper 兼容 API（本地 / OpenAI / Groq）', 'Whisper-Compatible API (Local / Cloud)')],
+                  [
+                    'whisper_api',
+                    L(
+                      'Whisper 兼容 API（推荐 · 本地 / 硅基流动 / OpenAI / Groq）',
+                      'Whisper-Compatible API (Recommended · Local / SiliconFlow / OpenAI / Groq)',
+                    ),
+                  ],
+                  [
+                    'browser',
+                    L(
+                      '浏览器内置语音（实验性 · Windows WebView2 可能不可用）',
+                      'Browser Built-in Speech (Experimental · May fail in Windows WebView2)',
+                    ),
+                  ],
                 ]}
                 onChange={v => update({ sttProvider: v as OrdisSttProvider })}
               />
@@ -266,6 +264,15 @@ export default function OrdisVoiceSettings() {
               />
             </div>
           </div>
+
+          {prefs.sttProvider === 'browser' && (
+            <p className="ordisVoiceWarnNote" role="note">
+              {L(
+                '注意：Windows 桌面端 WebView2 内置语音识别常因无法连接 Google 识别服务而报 network 错误，推荐切换为 Whisper 兼容 API（本地 Whisper 或硅基流动 / Groq / OpenAI）。',
+                'Note: Browser built-in speech often fails with a "network" error inside Windows WebView2. Switching to a Whisper-compatible API (local Whisper or SiliconFlow / Groq / OpenAI) is recommended.',
+              )}
+            </p>
+          )}
 
           <label className="settingRow">
             <div>
@@ -287,6 +294,27 @@ export default function OrdisVoiceSettings() {
 
           {prefs.sttProvider === 'whisper_api' && (
             <div className="ordisVoiceApiGrid">
+              <div
+                className="ordisVoicePresetRow"
+                role="group"
+                aria-label={L('STT 快捷预设', 'STT Quick Presets')}
+              >
+                {ORDIS_STT_PRESETS.map(preset => {
+                  const active =
+                    prefs.sttBaseUrl.trim().replace(/\/+$/, '') === preset.baseUrl.replace(/\/+$/, '') &&
+                    prefs.sttModel.trim() === preset.model;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className={`ordisVoicePresetChip${active ? ' is-active' : ''}`}
+                      onClick={() => update({ sttBaseUrl: preset.baseUrl, sttModel: preset.model })}
+                    >
+                      {en ? preset.labelEn : preset.labelZh}
+                    </button>
+                  );
+                })}
+              </div>
               <div className="ordisAiRow2">
                 <div className="ordisVoiceField">
                   <label>{L('Whisper 接口地址', 'Whisper Base URL')}</label>
@@ -318,7 +346,7 @@ export default function OrdisVoiceSettings() {
                   placeholder={
                     hasSttKey
                       ? L('已保存 STT 密钥（留空保持不变）', 'STT key saved (leave blank to keep)')
-                      : L('本地 Whisper 可留空；云端 OpenAI/Groq 填入 API Key', 'Optional for local Whisper; required for cloud API')
+                      : L('本地 Whisper 可留空；云端硅基流动 / OpenAI / Groq 填入 API Key', 'Optional for local Whisper; required for cloud API')
                   }
                 />
                 <button
@@ -363,12 +391,12 @@ export default function OrdisVoiceSettings() {
         <div>
           <span>
             <Volume2 size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} aria-hidden="true" />
-            {L('启用 Ordis 语音回复（可选，不增加主安装包体积）', 'Enable Ordis Voice Replies (Opt-in, 0 MB Installer Overhead)')}
+            {L('启用 Ordis 神经语音回复（可选 · 0 MB 安装包增量）', 'Enable Ordis Neural Voice Replies (Opt-in · 0 MB Installer Overhead)')}
           </span>
           <small>
             {L(
-              '支持 0 MB Windows 系统语音、云端 TTS API，或按需下载连接本地 Fish Speech 神经语音引擎',
-              'Supports zero-MB system TTS, cloud TTS APIs, or optional locally downloaded Fish Speech',
+              '仅使用高质量云端 TTS API（OpenAI / 硅基流动等）或按需下载的本地 Fish Speech 神经语音引擎，不增加主安装包体积',
+              'Uses high-quality cloud TTS APIs (OpenAI / SiliconFlow) or optional locally downloaded Fish Speech with 0 MB installer overhead',
             )}
           </small>
         </div>
@@ -389,131 +417,108 @@ export default function OrdisVoiceSettings() {
                 label={L('语音合成引擎', 'TTS Provider')}
                 value={prefs.ttsProvider}
                 options={[
-                  ['system', L('Windows 系统语音（0 MB 零下载）', 'System Speech (0 MB Instant)')],
-                  ['openai_tts', L('OpenAI / 硅基流动兼容 TTS API', 'OpenAI / SiliconFlow Compatible TTS API')],
                   ['fish_speech_local', L('本地 Fish Speech 服务（按需下载）', 'Local Fish Speech Server (Optional Download)')],
+                  ['openai_tts', L('OpenAI / 硅基流动兼容 TTS API（0 MB 本地占用）', 'OpenAI / SiliconFlow Compatible TTS API (0 MB)')],
                 ]}
-                onChange={v => {
-                  const nextProvider = v as OrdisTtsProvider;
-                  update({
-                    ttsProvider: nextProvider,
-                    ...(nextProvider === 'fish_speech_local'
-                      ? { ttsBaseUrl: 'http://127.0.0.1:8080' }
-                      : nextProvider === 'openai_tts' && prefs.ttsBaseUrl.includes('127.0.0.1:8080')
-                        ? { ttsBaseUrl: 'https://api.siliconflow.cn/v1', ttsModel: 'fishaudio/fish-speech-1.5', ttsVoice: 'fishaudio/fish-speech-1.5:alex' }
-                        : {}),
-                  });
-                }}
+                onChange={v => update(buildTtsProviderSwitchPatch(v as OrdisTtsProvider))}
               />
             </div>
 
-            {prefs.ttsProvider === 'system' ? (
+            <div className="ordisVoiceField">
+              <label>
+                {prefs.ttsProvider === 'fish_speech_local'
+                  ? L('参考音色 ID（reference_id，可选）', 'Reference Voice ID (optional)')
+                  : L('音色 Voice ID', 'Voice ID')}
+              </label>
+              <input
+                type="text"
+                className="ordisFoundrySearchInput"
+                value={prefs.ttsVoice}
+                onChange={e => update({ ttsVoice: e.target.value })}
+                placeholder={
+                  prefs.ttsProvider === 'fish_speech_local'
+                    ? 'ordis'
+                    : 'fishaudio/fish-speech-1.5:alex'
+                }
+              />
+            </div>
+          </div>
+
+          <div className="ordisVoiceApiGrid">
+            <div className="ordisAiRow2">
               <div className="ordisVoiceField">
-                <label>{L('系统音色', 'System Voice')}</label>
-                <ThemeSelect
-                  label={L('系统音色', 'System Voice')}
-                  value={prefs.ttsVoice}
-                  options={voiceSelectOptions}
-                  onChange={v => update({ ttsVoice: v })}
-                />
-              </div>
-            ) : (
-              <div className="ordisVoiceField">
-                <label>
-                  {prefs.ttsProvider === 'fish_speech_local'
-                    ? L('参考音色 ID（reference_id，可选）', 'Reference Voice ID (optional)')
-                    : L('音色 Voice ID', 'Voice ID')}
-                </label>
+                <label>{L('TTS 接口地址', 'TTS Base URL')}</label>
                 <input
                   type="text"
                   className="ordisFoundrySearchInput"
-                  value={prefs.ttsVoice}
-                  onChange={e => update({ ttsVoice: e.target.value })}
-                  placeholder={prefs.ttsProvider === 'fish_speech_local' ? 'ordis' : 'alloy'}
+                  value={prefs.ttsBaseUrl}
+                  onChange={e => update({ ttsBaseUrl: e.target.value })}
+                  placeholder={
+                    prefs.ttsProvider === 'fish_speech_local'
+                      ? 'http://127.0.0.1:8080'
+                      : 'https://api.siliconflow.cn/v1'
+                  }
                 />
               </div>
-            )}
-          </div>
-
-          {prefs.ttsProvider !== 'system' && (
-            <div className="ordisVoiceApiGrid">
-              <div className="ordisAiRow2">
+              {prefs.ttsProvider === 'openai_tts' && (
                 <div className="ordisVoiceField">
-                  <label>{L('TTS 接口地址', 'TTS Base URL')}</label>
+                  <label>{L('TTS 模型', 'TTS Model')}</label>
                   <input
                     type="text"
                     className="ordisFoundrySearchInput"
-                    value={prefs.ttsBaseUrl}
-                    onChange={e => update({ ttsBaseUrl: e.target.value })}
-                    placeholder={
-                      prefs.ttsProvider === 'fish_speech_local'
-                        ? 'http://127.0.0.1:8080'
-                        : 'https://api.siliconflow.cn/v1'
-                    }
+                    value={prefs.ttsModel}
+                    onChange={e => update({ ttsModel: e.target.value })}
+                    placeholder="tts-1 / fishaudio/fish-speech-1.5"
                   />
                 </div>
-                {prefs.ttsProvider === 'openai_tts' && (
-                  <div className="ordisVoiceField">
-                    <label>{L('TTS 模型', 'TTS Model')}</label>
-                    <input
-                      type="text"
-                      className="ordisFoundrySearchInput"
-                      value={prefs.ttsModel}
-                      onChange={e => update({ ttsModel: e.target.value })}
-                      placeholder="tts-1 / fishaudio/fish-speech-1.5"
-                    />
-                  </div>
-                )}
-              </div>
+              )}
+            </div>
 
-              <div className="ordisVoiceKeyRow">
-                <input
-                  type="password"
-                  className="ordisFoundrySearchInput"
-                  value={ttsKeyDraft}
-                  onChange={e => setTtsKeyDraft(e.target.value)}
-                  placeholder={
-                    hasTtsKey
-                      ? L('已保存 TTS 密钥（留空保持不变）', 'TTS key saved (leave blank to keep)')
-                      : L('本地 Fish Speech 可留空；云端 TTS 填入 API Key', 'Optional for local Fish Speech; required for cloud TTS')
-                  }
-                />
+            <div className="ordisVoiceKeyRow">
+              <input
+                type="password"
+                className="ordisFoundrySearchInput"
+                value={ttsKeyDraft}
+                onChange={e => setTtsKeyDraft(e.target.value)}
+                placeholder={
+                  hasTtsKey
+                    ? L('已保存 TTS 密钥（留空保持不变）', 'TTS key saved (leave blank to keep)')
+                    : L('本地 Fish Speech 可留空；云端 TTS 填入 API Key', 'Optional for local Fish Speech; required for cloud TTS')
+                }
+              />
+              <button
+                type="button"
+                className="ordisSettingsResetBtn"
+                disabled={savingKey === 'tts' || !ttsKeyDraft.trim()}
+                onClick={() => void handleSaveKey('tts')}
+              >
+                <KeyRound size={12} aria-hidden="true" />
+                <span>{L('保存密钥', 'Save Key')}</span>
+              </button>
+              {hasTtsKey && (
                 <button
                   type="button"
-                  className="ordisSettingsResetBtn"
-                  disabled={savingKey === 'tts' || !ttsKeyDraft.trim()}
-                  onClick={() => void handleSaveKey('tts')}
+                  className="ordisSettingsResetBtn is-danger"
+                  onClick={() => void handleClearKey('tts')}
                 >
-                  <KeyRound size={12} aria-hidden="true" />
-                  <span>{L('保存密钥', 'Save Key')}</span>
+                  <Trash2 size={12} aria-hidden="true" />
                 </button>
-                {hasTtsKey && (
-                  <button
-                    type="button"
-                    className="ordisSettingsResetBtn is-danger"
-                    onClick={() => void handleClearKey('tts')}
-                  >
-                    <Trash2 size={12} aria-hidden="true" />
-                  </button>
+              )}
+              <button
+                type="button"
+                className="ordisSettingsResetBtn"
+                disabled={probing === 'tts'}
+                onClick={() => void handleProbe('tts')}
+              >
+                {probing === 'tts' ? (
+                  <Loader2 size={12} className="ordisSpin" aria-hidden="true" />
+                ) : (
+                  <Activity size={12} aria-hidden="true" />
                 )}
-                {prefs.ttsProvider === 'fish_speech_local' && (
-                  <button
-                    type="button"
-                    className="ordisSettingsResetBtn"
-                    disabled={probing === 'tts'}
-                    onClick={() => void handleProbe('tts')}
-                  >
-                    {probing === 'tts' ? (
-                      <Loader2 size={12} className="ordisSpin" aria-hidden="true" />
-                    ) : (
-                      <Activity size={12} aria-hidden="true" />
-                    )}
-                    <span>{L('检测本地服务', 'Check Local Service')}</span>
-                  </button>
-                )}
-              </div>
+                <span>{L('检测连通', 'Ping')}</span>
+              </button>
             </div>
-          )}
+          </div>
 
           <div className="ordisVoiceSliders">
             <label className="ordisVoiceSliderItem">
@@ -562,25 +567,23 @@ export default function OrdisVoiceSettings() {
             />
           </label>
 
-          {prefs.ttsProvider !== 'system' && (
-            <label className="settingRow">
-              <div>
-                <span>{L('中枢通讯滤波（Ordis 腔调音效）', 'Cephalon Comms DSP Filter')}</span>
-                <small>
-                  {L(
-                    '通过 Web Audio 实时添加轻微轨道器通讯频段滤波与全息泛音，让任意 TTS 音色更有中枢质感',
-                    'Applies subtle Orbiter comms bandpass & holographic shimmer to neural TTS playback',
-                  )}
-                </small>
-              </div>
-              <input
-                type="checkbox"
-                role="switch"
-                checked={prefs.ttsCephalonFilter}
-                onChange={e => update({ ttsCephalonFilter: e.target.checked })}
-              />
-            </label>
-          )}
+          <label className="settingRow">
+            <div>
+              <span>{L('中枢通讯滤波（Ordis 腔调音效）', 'Cephalon Comms DSP Filter')}</span>
+              <small>
+                {L(
+                  '通过 Web Audio 实时添加轻微轨道器通讯频段滤波与全息泛音，让任意 TTS 音色更有中枢质感',
+                  'Applies subtle Orbiter comms bandpass & holographic shimmer to neural TTS playback',
+                )}
+              </small>
+            </div>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={prefs.ttsCephalonFilter}
+              onChange={e => update({ ttsCephalonFilter: e.target.checked })}
+            />
+          </label>
         </div>
       )}
 

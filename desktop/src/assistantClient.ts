@@ -870,6 +870,7 @@ function buildCohesiveSdkTools(params: {
   accountScope?: string;
   abortSignal?: AbortSignal;
   enableOrdisPerform?: boolean;
+  suppressToolResultCue?: boolean;
   toolRuns: AssistantToolRunRecord[];
   stepTraces: AssistantStepTrace[];
   onToolActivity?: (activity: AssistantToolActivity) => void;
@@ -887,7 +888,7 @@ function buildCohesiveSdkTools(params: {
     onToolActivity,
     onCardsUpdate,
   } = params;
-  let toolResultCueDispatched = false;
+  let toolResultCueDispatched = Boolean(params.suppressToolResultCue);
   const en = lang === 'en';
   const liveCtx: AssistantContext = { ...ctx };
   const wrappedHooks: AssistantToolHooks | undefined = hooks
@@ -1462,6 +1463,7 @@ export async function runAssistantTurnStream(
 
   // Zero-token custom choreography trigger: if the player's prompt matches one of their saved
   // (or built-in) choreography clips, trigger it directly on live Rive Ordis.
+  let customPackCueFired = false;
   if (latestUserText.trim()) {
     try {
       const storedRaw =
@@ -1475,6 +1477,7 @@ export async function runAssistantTurnStream(
       ]);
       if (matchedClip) {
         dispatchOrdisDirectorCue(compileChoreographyClipToCue(matchedClip));
+        customPackCueFired = true;
       }
     } catch {
       // Ignore storage errors in non-browser contexts.
@@ -1490,6 +1493,7 @@ export async function runAssistantTurnStream(
     accountScope,
     abortSignal,
     enableOrdisPerform,
+    suppressToolResultCue: customPackCueFired,
     toolRuns,
     stepTraces,
     onToolActivity,
@@ -1564,11 +1568,12 @@ export async function runAssistantTurnStream(
             snapshot: ctx.inventory,
             seed: startedAt,
           });
-          if (filtered.cue && !inlineTagCueFired) {
+          if (filtered.cue && !inlineTagCueFired && !customPackCueFired) {
             inlineTagCueFired = true;
             dispatchOrdisDirectorCue(filtered.cue);
           }
           if (
+            !customPackCueFired &&
             !filtered.pendingTag &&
             !inlineTagCueFired &&
             !autoGlitchSpanFired &&
@@ -1643,7 +1648,7 @@ export async function runAssistantTurnStream(
       snapshot: ctx.inventory,
       seed: startedAt,
     });
-    if (finalParsed.cue && !inlineTagCueFired) {
+    if (finalParsed.cue && !inlineTagCueFired && !customPackCueFired) {
       inlineTagCueFired = true;
       dispatchOrdisDirectorCue(finalParsed.cue);
     }

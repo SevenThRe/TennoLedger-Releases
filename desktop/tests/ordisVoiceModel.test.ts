@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ORDIS_STT_PRESETS,
   ORDIS_VOICE_TTS_KEY_PROFILE,
   buildMultipartFormData,
   buildSttEndpointUrl,
+  buildTtsProviderSwitchPatch,
   buildTtsRequestSpec,
   defaultOrdisVoicePrefs,
   encodePcm16Wav,
@@ -16,7 +18,12 @@ import { buildProfileKeySentinel } from '../src/assistantConfigModel.ts';
 test('parseOrdisVoicePrefs clamps bounds, preserves defaults, and survives malformed JSON', () => {
   const def = defaultOrdisVoicePrefs();
   assert.equal(def.sttEnabled, true);
+  assert.equal(def.sttProvider, 'whisper_api');
   assert.equal(def.ttsEnabled, false);
+  assert.equal(def.ttsProvider, 'fish_speech_local');
+  assert.equal(def.ttsBaseUrl, 'http://127.0.0.1:8080');
+  assert.equal(def.ttsVoice, '');
+  assert.equal(def.ttsModel, 'tts-1');
 
   const corrupted = parseOrdisVoicePrefs('{bad-json');
   assert.deepEqual(corrupted, def);
@@ -26,6 +33,7 @@ test('parseOrdisVoicePrefs clamps bounds, preserves defaults, and survives malfo
       sttProvider: 'whisper_api',
       ttsEnabled: true,
       ttsProvider: 'fish_speech_local',
+      ttsVoice: 'ordis_cn',
       ttsRate: 9.5,
       ttsVolume: 0.01,
       ttsCephalonFilter: false,
@@ -34,12 +42,96 @@ test('parseOrdisVoicePrefs clamps bounds, preserves defaults, and survives malfo
   assert.equal(clamped.sttProvider, 'whisper_api');
   assert.equal(clamped.ttsEnabled, true);
   assert.equal(clamped.ttsProvider, 'fish_speech_local');
+  assert.equal(clamped.ttsVoice, 'ordis_cn');
   assert.equal(clamped.ttsRate, 1.6);
   assert.equal(clamped.ttsVolume, 0.1);
   assert.equal(clamped.ttsCephalonFilter, false);
 
   const rt = parseOrdisVoicePrefs(serializeOrdisVoicePrefs(clamped));
   assert.deepEqual(rt, clamped);
+});
+
+test('parseOrdisVoicePrefs migrates legacy system/invalid ttsProvider cleanly', () => {
+  const migratedSystem = parseOrdisVoicePrefs(
+    JSON.stringify({
+      ttsEnabled: true,
+      ttsProvider: 'system',
+      ttsBaseUrl: '',
+      ttsVoice: 'Microsoft Xiaoxiao Online (Natural) - Chinese (Mainland)',
+    }),
+  );
+  assert.equal(migratedSystem.ttsEnabled, true);
+  assert.equal(migratedSystem.ttsProvider, 'fish_speech_local');
+  assert.equal(migratedSystem.ttsBaseUrl, 'http://127.0.0.1:8080');
+  assert.equal(migratedSystem.ttsVoice, '');
+
+  const migratedInvalid = parseOrdisVoicePrefs(
+    JSON.stringify({
+      ttsProvider: 'legacy_edge',
+      ttsBaseUrl: '   ',
+      ttsVoice: 'Some OS Voice',
+    }),
+  );
+  assert.equal(migratedInvalid.ttsProvider, 'fish_speech_local');
+  assert.equal(migratedInvalid.ttsBaseUrl, 'http://127.0.0.1:8080');
+  assert.equal(migratedInvalid.ttsVoice, '');
+
+  // Valid openai_tts prefs keep their voice and endpoint intact
+  const keptCloud = parseOrdisVoicePrefs(
+    JSON.stringify({
+      ttsProvider: 'openai_tts',
+      ttsBaseUrl: 'https://api.siliconflow.cn/v1',
+      ttsModel: 'fishaudio/fish-speech-1.5',
+      ttsVoice: 'fishaudio/fish-speech-1.5:alex',
+    }),
+  );
+  assert.equal(keptCloud.ttsProvider, 'openai_tts');
+  assert.equal(keptCloud.ttsBaseUrl, 'https://api.siliconflow.cn/v1');
+  assert.equal(keptCloud.ttsModel, 'fishaudio/fish-speech-1.5');
+  assert.equal(keptCloud.ttsVoice, 'fishaudio/fish-speech-1.5:alex');
+});
+
+test('buildTtsProviderSwitchPatch prevents stale voice/baseUrl/model leakage across providers', () => {
+  const start = defaultOrdisVoicePrefs();
+  const toCloud = { ...start, ...buildTtsProviderSwitchPatch('openai_tts') };
+  assert.equal(toCloud.ttsProvider, 'openai_tts');
+  assert.equal(toCloud.ttsBaseUrl, 'https://api.siliconflow.cn/v1');
+  assert.equal(toCloud.ttsModel, 'fishaudio/fish-speech-1.5');
+  assert.equal(toCloud.ttsVoice, 'fishaudio/fish-speech-1.5:alex');
+
+  const backToLocal = { ...toCloud, ...buildTtsProviderSwitchPatch('fish_speech_local') };
+  assert.equal(backToLocal.ttsProvider, 'fish_speech_local');
+  assert.equal(backToLocal.ttsBaseUrl, 'http://127.0.0.1:8080');
+  assert.equal(backToLocal.ttsModel, '');
+  assert.equal(backToLocal.ttsVoice, '');
+});
+
+test('ORDIS_STT_PRESETS exposes all 4 recommended Whisper-compatible endpoints', () => {
+  assert.equal(ORDIS_STT_PRESETS.length, 4);
+  const byUrl = new Map(ORDIS_STT_PRESETS.map(p => [p.baseUrl, p]));
+
+  const local = byUrl.get('http://127.0.0.1:8000/v1');
+  assert.ok(local);
+  assert.equal(local.model, 'whisper-1');
+
+  const sf = byUrl.get('https://api.siliconflow.cn/v1');
+  assert.ok(sf);
+  assert.equal(sf.model, 'FunAudioLLM/SenseVoiceSmall');
+
+  const groq = byUrl.get('https://api.groq.com/openai/v1');
+  assert.ok(groq);
+  assert.equal(groq.model, 'whisper-large-v3-turbo');
+
+  const openai = byUrl.get('https://api.openai.com/v1');
+  assert.ok(openai);
+  assert.equal(openai.model, 'whisper-1');
+
+  for (const preset of ORDIS_STT_PRESETS) {
+    assert.ok(preset.id.length > 0);
+    assert.ok(preset.labelZh.length > 0);
+    assert.ok(preset.labelEn.length > 0);
+    assert.ok(buildSttEndpointUrl(preset.baseUrl).endsWith('/audio/transcriptions'));
+  }
 });
 
 test('prepareTextForOrdisSpeech strips director tags, code fences, links, and tables cleanly', () => {

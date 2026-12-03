@@ -21,6 +21,57 @@ export type ChangelogRelease={
 
 export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
  {
+  version:'0.1.19',
+  subtitle:{
+   zh:'Ordis Rive 骨骼重制、自定义动作包与语音交互、AI 配卡与助手升级、市场安全加固及全栈性能优化',
+   en:'Rebuilt Rive Ordis animations, custom choreography packs & voice interaction, upgraded AI copilot, market security hardening, and full-stack performance tuning',
+  },
+  sections:[
+   {
+    id:'ordis-rive-voice-choreo',
+    title:{zh:'Ordis 骨骼演出、自定义动作包、语音交互与铸造提醒',en:'Ordis Rive Shows, Custom Choreography, Voice & Foundry Alerts'},
+    items:[
+     {
+      zh:'重制 Ordis Sentinel Rive 骨骼演出：新增借用玩家真实白金/杜卡德/Endo/赤毒余额的 8 字杂耍与克隆尼装甲篮筐投篮、撞击屏幕、Nova 虫洞跃迁特效、闲置抽风/心情轮换及战斗阵亡嘲讽/安慰互动，并同步配套程序化音效。',
+      en:'Upgraded Ordis Sentinel Rive shows with real-balance Figure-8 currency juggling, Grineer armored hoop dunking, screen bonk, Nova Worm Hole warp, idle glitch/mood rotation, and combat defeat taunt/comfort reactions with synced SFX.',
+     },
+     {
+      zh:'上线三层解耦 AI 动作导演与自定义动作包协议（v1）：常规对话零工具 Schema 污染，支持一句话 AI 编排动作或复制协议给本地 AI 导入/导出 JSON，触发自定义多拍演出时自动防打断。',
+      en:'Introduced the 3-layer decoupled AI Puppet Director and Choreography Pack Protocol v1 for zero-bloat normal chats, AI-generated or local-AI JSON choreography packs, and uninterrupted multi-beat playback.',
+     },
+     {
+      zh:'新增语音交互与实时铸造厂完成提醒：支持 Whisper 兼容 API 语音转文字（内置一键预设、静音防回声与 60s 保护）以及按需启用的 OpenAI/硅基流动/本地 Fish Speech 神经语音回复与中枢通讯滤波；仅提醒打开软件后新完成的铸造道具，支持按种类过滤与白名单。',
+      en:'Added voice interaction (Whisper-compatible STT with presets & safety cap + opt-in OpenAI/SiliconFlow/local Fish Speech TTS with Cephalon comms DSP filter) and live Foundry completion reminders with category filters and whitelist.',
+     },
+    ],
+   },
+   {
+    id:'ai-copilot-expansion',
+    title:{zh:'AI 助手工具扩展与体验升级',en:'AI Copilot Tools & Multi-Profile Enhancements'},
+    items:[
+     {
+      zh:'新增 `manage_loadouts` 配装管理、按需挂载的 `ordis_perform` 表演工具，以及 `market_read` 紫卡检索与 `app_control` 市场在线状态控制，并完善多服务商 DPAPI 密钥隔离、滚动摘要与缺卡采购卡片。',
+      en:'Added manage_loadouts CRUD, on-demand ordis_perform, Riven market search, and market status controls alongside multi-profile DPAPI key isolation, rolling summaries, and missing-purchase cards.',
+     },
+    ],
+   },
+   {
+    id:'perf-market-stability',
+    title:{zh:'全栈性能优化与市场 / 更新链路加固',en:'Full-Stack Performance & Market/Updater Hardening'},
+    items:[
+     {
+      zh:'前端接入路由级懒加载、ECharts 按需拆包、上下文切片与按需性能监控 HUD；Rust 后端进一步异步化高频命令并引入目录与 HTTP 客户端缓存。',
+      en:'Added route-level lazy loading, tree-shaken ECharts, sliced context providers, an opt-in performance monitor HUD, and further async Rust commands with cached catalog/HTTP clients.',
+     },
+     {
+      zh:'加固 Warframe.market 凭据安全、令牌轮换、紫卡限流与多平台（含 mobile）交易回归修复，并修复增量更新器恢复/回滚路径规范化问题。',
+      en:'Hardened Warframe.market credential handling, token rotation, Riven rate limiting, and mobile platform support, plus normalized root paths in the incremental updater rollback flow.',
+     },
+    ],
+   },
+  ],
+ },
+ {
   version:'0.1.18',
   subtitle:{
    zh:'全屏桌面独立悬浮 Ordis、中枢工作台升级、顶栏居中快捷搜索、日常周常建议、性能与卡死根因彻底修复',

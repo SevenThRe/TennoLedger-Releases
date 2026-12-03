@@ -544,6 +544,72 @@ test('telemetry scan detection fires immediately for weekly/daily completions an
   assert.equal(createActivityCompletedScanEvent({ kind: 'unknown' }, false), null);
 });
 
+test('inventory telemetry scan excludes bulk stackable resources (Alloy Plate, Nano Spores, etc.) from discrete item count', () => {
+  const before = extractTelemetryBaseline('acc-1', {
+    capturedAt: '2026-12-03T10:00:00Z',
+    counts: {
+      '/Lotus/Types/Items/MiscItems/AlloyPlate': 100_000,
+      '/Lotus/Types/Items/MiscItems/Nanospores': 80_000,
+      '/Lotus/Types/Gameplay/Zariman/Resources/ZarimanMiscItemA': 25,
+      '/Lotus/Types/Recipes/WarframeRecipes/PriestChassisBlueprint': 4,
+      '/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod': 10,
+    },
+  });
+  assert.ok(before);
+  // Only discrete items (Harrow Chassis + Serration) count toward itemCount, not 180,025 bulk resources!
+  assert.equal(before.itemCount, 14);
+
+  // Mission drops +1200 Alloy Plate, +900 Nano Spores, +1 Harrow Chassis, +2 Mods
+  const afterLoot = extractTelemetryBaseline('acc-1', {
+    capturedAt: '2026-12-03T10:05:00Z',
+    counts: {
+      '/Lotus/Types/Items/MiscItems/AlloyPlate': 101_200,
+      '/Lotus/Types/Items/MiscItems/Nanospores': 80_900,
+      '/Lotus/Types/Gameplay/Zariman/Resources/ZarimanMiscItemA': 30,
+      '/Lotus/Types/Recipes/WarframeRecipes/PriestChassisBlueprint': 5,
+      '/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod': 12,
+    },
+  });
+  assert.ok(afterLoot);
+  assert.equal(afterLoot.itemCount, 17);
+
+  const lootScan = detectTelemetryScanEvent({
+    prev: before,
+    next: afterLoot,
+    lastInventoryScanAtMs: 1_000_000,
+    nowMs: 1_000_000 + INVENTORY_SYNC_SCAN_COOLDOWN_MS,
+    en: false,
+    seed: 0,
+  });
+  assert.equal(lootScan.event?.reason, 'inventory_sync');
+  assert.ok(lootScan.event?.text.includes('+3'));
+  assert.equal(lootScan.event?.text.includes('2100'), false);
+  assert.equal(lootScan.event?.text.includes('2103'), false);
+
+  // Mission with ONLY bulk resources (+1200 Alloy Plate + +900 Nano Spores, 0 new gear/mods) reports material types, never +2100 items
+  const afterResourcesOnly = extractTelemetryBaseline('acc-1', {
+    capturedAt: '2026-12-03T10:10:00Z',
+    counts: {
+      '/Lotus/Types/Items/MiscItems/AlloyPlate': 101_200,
+      '/Lotus/Types/Items/MiscItems/Nanospores': 80_900,
+      '/Lotus/Types/Gameplay/Zariman/Resources/ZarimanMiscItemA': 25,
+      '/Lotus/Types/Recipes/WarframeRecipes/PriestChassisBlueprint': 4,
+      '/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod': 10,
+    },
+  });
+  const resourceOnlyScan = detectTelemetryScanEvent({
+    prev: before,
+    next: afterResourcesOnly,
+    lastInventoryScanAtMs: 1_000_000,
+    nowMs: 1_000_000 + INVENTORY_SYNC_SCAN_COOLDOWN_MS,
+    en: false,
+    seed: 0,
+  });
+  assert.equal(resourceOnlyScan.event?.reason, 'inventory_sync');
+  assert.ok(resourceOnlyScan.event?.text.includes('2 类材料'));
+  assert.equal(resourceOnlyScan.event?.text.includes('2100'), false);
+});
+
 test('formatOrdisWorldNotice maps every WorldNotice kind to crisp tags, accents, and clickability', () => {
   const cases: ReadonlyArray<{
     kind: string;

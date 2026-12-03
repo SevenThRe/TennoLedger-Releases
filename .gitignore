@@ -36,6 +36,7 @@ desktop/src-tauri/gen/
 desktop/src-tauri/icons/
 desktop/src-tauri/collector-bin/
 desktop/src-tauri/helper-bin/*.exe
+desktop/src-tauri/helper-bin/*.pak
 desktop/src-tauri/helper-bin/LICENSE.txt
 desktop/src-tauri/notification-host/*.dll
 desktop/src-tauri/notification-host/*.exe

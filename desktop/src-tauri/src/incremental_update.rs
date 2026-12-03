@@ -1,13 +1,17 @@
 //! Signed, per-file updates. Unchanged local files never enter the download plan.
 use base64::Engine;
 #[path="update_diagnostics.rs"] mod diagnostics;
-use std::time::Instant;
+use std::time::{Duration,Instant};
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeSet,fs,io::Read,path::{Path,PathBuf},sync::{atomic::{AtomicU64,Ordering},Mutex}};
+use std::{collections::BTreeSet,fs,io::{BufReader,Read},path::{Path,PathBuf},sync::{atomic::{AtomicU64,AtomicUsize,Ordering},Mutex}};
 use tauri::{Emitter,Manager};
 use crate::update_mirrors::{ordered_mirrors,MirrorId};
 const MAX_FILE:u64=512*1024*1024;
+const PARALLEL_CHUNK_SIZE:u64=4*1024*1024;
+const PARALLEL_WORKERS:usize=4;
+const CHUNK_MAX_ATTEMPTS:usize=3;
+const PROGRESS_EMIT_INTERVAL:Duration=Duration::from_millis(100);
 static ATOMIC_TMP_SEQ:AtomicU64=AtomicU64::new(1);
 #[derive(Clone,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,7 +47,8 @@ fn validate(m:&Manifest)->Result<(),String>{
 fn changed_files(manifest:&Manifest,root:&Path)->Result<Vec<FileEntry>,String>{
  let mut changed=vec![];for file in &manifest.files{if hash(&target(root,&file.path)?)?.as_deref()!=Some(file.sha256.as_str()){changed.push(file.clone());}}Ok(changed)
 }
-fn client()->Result<reqwest::blocking::Client,String>{reqwest::blocking::Client::builder().connect_timeout(std::time::Duration::from_secs(10)).timeout(std::time::Duration::from_secs(300)).build().map_err(|e|diagnostics::transport("client",&e,Instant::now()))}
+fn client()->Result<reqwest::blocking::Client,String>{reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(300)).build().map_err(|e|diagnostics::transport("client",&e,Instant::now()))}
+fn chunk_client()->Result<reqwest::blocking::Client,String>{reqwest::blocking::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(45)).pool_max_idle_per_host(PARALLEL_WORKERS+2).build().map_err(|e|diagnostics::transport("client",&e,Instant::now()))}
 fn bounded(mut response:reqwest::blocking::Response,max:u64,stage:&str,start:Instant)->Result<Vec<u8>,String>{
  if !response.status().is_success(){return Err(diagnostics::failure(stage,"http",start,Some(response.status().as_u16()),vec![]));}
  if response.content_length().is_some_and(|n|n>max){return Err(diagnostics::failure(stage,"size",start,None,vec![]));}
@@ -130,24 +135,153 @@ fn fetch_verified_manifest(http:&reqwest::blocking::Client,mirrors:&[MirrorId],k
  let endpoints:Vec<_>=owned.iter().map(|(m,manifest_url,sig_url)|(*m,manifest_url.as_str(),sig_url.as_str())).collect();
  fetch_verified_manifest_from_endpoints(http,&endpoints,key)
 }
-fn download_range_bytes_with_progress(http:&reqwest::blocking::Client,url:&str,f:&FileEntry,archive_size:u64,downloaded:u64,total:u64,mut on_progress:impl FnMut(u64,u64))->Result<Vec<u8>,String>{
- let end=f.offset+f.compressed_size-1;
- let started=Instant::now();
- let response=http.get(url).header(reqwest::header::RANGE,format!("bytes={}-{}",f.offset,end)).send().map_err(|e|diagnostics::transport("archive",&e,started))?;
- if !response.status().is_success(){return Err(diagnostics::failure("archive","http",started,Some(response.status().as_u16()),vec![]));}
- let range=format!("bytes {}-{}/{}",f.offset,end,archive_size);
- if response.status()!=reqwest::StatusCode::PARTIAL_CONTENT||response.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v|v.to_str().ok())!=Some(range.as_str()){return Err(diagnostics::failure("archive","range",started,None,vec![]));}
- let mut response=response;let mut compressed=Vec::new();let mut buffer=[0;65536];
- loop{let n=response.read(&mut buffer).map_err(|e|diagnostics::io("archive",&e,started))?;if n==0{break;}compressed.extend_from_slice(&buffer[..n]);if compressed.len()as u64>f.compressed_size{return Err(diagnostics::failure("archive","size",started,None,vec![]));}
-  on_progress(downloaded+compressed.len()as u64,total);
+#[cfg(windows)]
+fn write_all_at(file:&fs::File,mut offset:u64,mut data:&[u8])->std::io::Result<()>{
+ use std::os::windows::fs::FileExt;
+ while !data.is_empty(){
+  let n=file.seek_write(data,offset)?;
+  if n==0{return Err(std::io::Error::new(std::io::ErrorKind::WriteZero,"short positional write"));}
+  offset+=n as u64;
+  data=&data[n..];
  }
- if compressed.len() as u64!=f.compressed_size{return Err(diagnostics::failure("archive","body",started,None,vec![]));}
- Ok(compressed)
+ Ok(())
 }
-fn download_range_bytes(http:&reqwest::blocking::Client,url:&str,f:&FileEntry,archive_size:u64,downloaded:u64,total:u64,app:&tauri::AppHandle)->Result<Vec<u8>,String>{
- download_range_bytes_with_progress(http,url,f,archive_size,downloaded,total,|done,all|{
-  let _=app.emit("incremental-progress",serde_json::json!({"downloaded":done,"total":all}));
+#[cfg(unix)]
+fn write_all_at(file:&fs::File,mut offset:u64,mut data:&[u8])->std::io::Result<()>{
+ use std::os::unix::fs::FileExt;
+ while !data.is_empty(){
+  let n=file.write_at(data,offset)?;
+  if n==0{return Err(std::io::Error::new(std::io::ErrorKind::WriteZero,"short positional write"));}
+  offset+=n as u64;
+  data=&data[n..];
+ }
+ Ok(())
+}
+fn download_span_bytes(http:&reqwest::blocking::Client,url:&str,abs_start:u64,len:u64,archive_size:u64,mut on_chunk:impl FnMut(u64))->Result<Vec<u8>,String>{
+ let end=abs_start+len-1;
+ let started=Instant::now();
+ let response=http.get(url).header(reqwest::header::RANGE,format!("bytes={abs_start}-{end}")).send().map_err(|e|diagnostics::transport("archive",&e,started))?;
+ if !response.status().is_success(){return Err(diagnostics::failure("archive","http",started,Some(response.status().as_u16()),vec![]));}
+ let range=format!("bytes {abs_start}-{end}/{archive_size}");
+ if response.status()!=reqwest::StatusCode::PARTIAL_CONTENT||response.headers().get(reqwest::header::CONTENT_RANGE).and_then(|v|v.to_str().ok())!=Some(range.as_str()){return Err(diagnostics::failure("archive","range",started,None,vec![]));}
+ let mut response=response;
+ let mut out=Vec::with_capacity(len.min(PARALLEL_CHUNK_SIZE) as usize);
+ let mut buffer=[0u8;65536];
+ loop{
+  let n=response.read(&mut buffer).map_err(|e|diagnostics::io("archive",&e,started))?;
+  if n==0{break;}
+  out.extend_from_slice(&buffer[..n]);
+  if out.len() as u64>len{return Err(diagnostics::failure("archive","size",started,None,vec![]));}
+  on_chunk(n as u64);
+ }
+ if out.len() as u64!=len{return Err(diagnostics::failure("archive","body",started,None,vec![]));}
+ Ok(out)
+}
+fn download_range_bytes_with_progress(http:&reqwest::blocking::Client,url:&str,f:&FileEntry,archive_size:u64,downloaded:u64,total:u64,mut on_progress:impl FnMut(u64,u64))->Result<Vec<u8>,String>{
+ let mut acc=0u64;
+ download_span_bytes(http,url,f.offset,f.compressed_size,archive_size,|n|{
+  acc+=n;
+  on_progress(downloaded+acc,total);
  })
+}
+fn download_entry_parallel_to_file(
+ http:&reqwest::blocking::Client,
+ primary_url:&str,
+ fallback_url:&str,
+ f:&FileEntry,
+ archive_size:u64,
+ chunk_size:u64,
+ gz_path:&Path,
+ downloaded_before:u64,
+ total:u64,
+ on_progress:&(impl Fn(u64,u64)+Sync),
+)->Result<bool,String>{
+ use std::sync::atomic::AtomicBool;
+ let chunk_len=chunk_size.max(1);
+ let chunk_count=f.compressed_size.div_ceil(chunk_len) as usize;
+ let out_file=fs::OpenOptions::new().create(true).truncate(true).write(true).read(true).open(gz_path).map_err(|e|e.to_string())?;
+ out_file.set_len(f.compressed_size).map_err(|e|e.to_string())?;
+
+ let next_chunk=AtomicUsize::new(0);
+ let prefer_fallback=AtomicBool::new(false);
+ let bytes_done=AtomicU64::new(0);
+ let failed=AtomicBool::new(false);
+ let first_error:Mutex<Option<String>>=Mutex::new(None);
+ let last_emit:Mutex<Instant>=Mutex::new(Instant::now()-PROGRESS_EMIT_INTERVAL);
+ let workers=chunk_count.min(PARALLEL_WORKERS).max(1);
+
+ std::thread::scope(|scope|{
+  for _ in 0..workers{
+   scope.spawn(||{
+    loop{
+     if failed.load(Ordering::Acquire){break;}
+     let idx=next_chunk.fetch_add(1,Ordering::Relaxed);
+     if idx>=chunk_count{break;}
+     let rel_start=(idx as u64)*chunk_len;
+     let len=(f.compressed_size-rel_start).min(chunk_len);
+     let abs_start=f.offset+rel_start;
+
+     let mut chunk_err:Option<String>=None;
+     let mut downloaded_chunk:Option<Vec<u8>>=None;
+     for attempt in 0..CHUNK_MAX_ATTEMPTS{
+      if failed.load(Ordering::Acquire){return;}
+      let use_fallback_first=prefer_fallback.load(Ordering::Relaxed);
+      let urls=if use_fallback_first{[fallback_url,primary_url]}else{[primary_url,fallback_url]};
+      let mut succeeded=false;
+      for (slot,url) in urls.into_iter().enumerate(){
+       if failed.load(Ordering::Acquire){return;}
+       let mut attempt_added=0u64;
+       match download_span_bytes(http,url,abs_start,len,archive_size,|delta|{
+        attempt_added+=delta;
+        let done_now=bytes_done.fetch_add(delta,Ordering::Relaxed)+delta;
+        if let Ok(mut last)=last_emit.try_lock(){
+         if last.elapsed()>=PROGRESS_EMIT_INTERVAL{
+          *last=Instant::now();
+          on_progress((downloaded_before+done_now).min(total),total);
+         }
+        }
+       }){
+        Ok(bytes)=>{
+         if slot==1{prefer_fallback.store(!use_fallback_first,Ordering::Relaxed);}
+         downloaded_chunk=Some(bytes);
+         succeeded=true;
+         break;
+        }
+        Err(err)=>{
+         if attempt_added>0{bytes_done.fetch_sub(attempt_added,Ordering::Relaxed);}
+         if chunk_err.is_none(){chunk_err=Some(err);}
+        }
+       }
+      }
+      if succeeded{break;}
+      if attempt+1<CHUNK_MAX_ATTEMPTS{std::thread::sleep(Duration::from_millis(300*(attempt as u64+1)));}
+     }
+
+     let Some(bytes)=downloaded_chunk else{
+      failed.store(true,Ordering::Release);
+      if let Ok(mut guard)=first_error.lock(){
+       if guard.is_none(){*guard=Some(chunk_err.unwrap_or_else(||"分片下载失败".into()));}
+      }
+      break;
+     };
+     if let Err(err)=write_all_at(&out_file,rel_start,&bytes){
+      failed.store(true,Ordering::Release);
+      if let Ok(mut guard)=first_error.lock(){
+       if guard.is_none(){*guard=Some(err.to_string());}
+      }
+      break;
+     }
+    }
+   });
+  }
+ });
+
+ if let Some(err)=first_error.into_inner().ok().flatten(){
+  return Err(err);
+ }
+ out_file.sync_all().map_err(|e|e.to_string())?;
+ on_progress((downloaded_before+f.compressed_size).min(total),total);
+ Ok(prefer_fallback.load(Ordering::Relaxed))
 }
 #[tauri::command]pub async fn incremental_check(app:tauri::AppHandle)->Result<Option<Offer>,String>{tauri::async_runtime::spawn_blocking(move||{
  if app.config().identifier.starts_with("org.myframe.acceptance."){return Ok(None);}
@@ -170,29 +304,50 @@ fn download_range_bytes(http:&reqwest::blocking::Client,url:&str,f:&FileEntry,ar
 #[tauri::command]pub async fn incremental_download(app:tauri::AppHandle)->Result<(),String>{tauri::async_runtime::spawn_blocking(move||{
  let service=app.state::<Service>();let mut guard=service.0.try_lock().map_err(|_|"更新操作正在进行")?;let p=guard.as_mut().ok_or("请先检查更新")?;
  p.downloaded=false;no_links(&p.stage)?;fs::create_dir_all(&p.stage).map_err(|e|e.to_string())?;
- let http=client()?;let total:u64=p.changed.iter().map(|f|f.compressed_size).sum();let mut downloaded=0;let mut changes=vec![];
+ let http=chunk_client()?;let total:u64=p.changed.iter().map(|f|f.compressed_size).sum();let mut downloaded=0;let mut changes=vec![];
  let mut active_mirror=p.mirror;
+ let emit_progress=|done:u64,all:u64|{
+  let _=app.emit("incremental-progress",serde_json::json!({"downloaded":done,"total":all}));
+ };
  for f in &p.changed{
   let before=hash(&target(&p.root,&f.path)?)?;
   let primary_url=active_mirror.archive_url(&p.manifest.version);
-  let compressed=match download_range_bytes(&http,&primary_url,f,p.manifest.archive_size,downloaded,total,&app){
-   Ok(bytes)=>bytes,
-   Err(primary_err)=>{
-    let fallback=active_mirror.alternate();
-    let fallback_url=fallback.archive_url(&p.manifest.version);
-    match download_range_bytes(&http,&fallback_url,f,p.manifest.archive_size,downloaded,total,&app){
-     Ok(bytes)=>{active_mirror=fallback;bytes}
-     Err(_)=>return Err(primary_err),
-    }
-   }
+  let fallback=active_mirror.alternate();
+  let fallback_url=fallback.archive_url(&p.manifest.version);
+  let gz_tmp=p.stage.join(".download.gz");
+  let used_fallback=download_entry_parallel_to_file(
+   &http,
+   &primary_url,
+   &fallback_url,
+   f,
+   p.manifest.archive_size,
+   PARALLEL_CHUNK_SIZE,
+   &gz_tmp,
+   downloaded,
+   total,
+   &emit_progress,
+  );
+  let used_fallback=match used_fallback{
+   Ok(flag)=>flag,
+   Err(err)=>{let _=fs::remove_file(&gz_tmp);return Err(err);}
   };
+  if used_fallback{active_mirror=fallback;}
+
   let started=Instant::now();
   let dest=target(&p.stage.join("files"),&f.path)?;fs::create_dir_all(dest.parent().unwrap()).map_err(|e|e.to_string())?;
-  let mut output=fs::File::create(&dest).map_err(|e|e.to_string())?;let mut decoder=flate2::read::GzDecoder::new(compressed.as_slice());
-  let written=std::io::copy(&mut decoder.by_ref().take(f.size+1),&mut output).map_err(|e|e.to_string())?;output.sync_all().map_err(|e|e.to_string())?;
+  let decompress_res=(||->Result<u64,String>{
+   let gz_file=fs::File::open(&gz_tmp).map_err(|e|e.to_string())?;
+   let mut output=fs::File::create(&dest).map_err(|e|e.to_string())?;
+   let mut decoder=flate2::read::GzDecoder::new(BufReader::with_capacity(256*1024,gz_file));
+   let written=std::io::copy(&mut decoder.by_ref().take(f.size+1),&mut output).map_err(|e|e.to_string())?;
+   output.sync_all().map_err(|e|e.to_string())?;
+   Ok(written)
+  })();
+  let _=fs::remove_file(&gz_tmp);
+  let written=decompress_res?;
   if written!=f.size||hash(&dest)?.as_deref()!=Some(f.sha256.as_str()){return Err(diagnostics::failure("archive","hash",started,None,vec![]));}
   changes.push(Change{path:f.path.clone(),sha256:f.sha256.clone(),size:f.size,before});downloaded+=f.compressed_size;
-  let _=app.emit("incremental-progress",serde_json::json!({"downloaded":downloaded,"total":total}));
+  emit_progress(downloaded,total);
  }
  p.mirror=active_mirror;
  let mut remove=vec![];for path in &p.removed{if let Some(before)=hash(&target(&p.root,path)?)?{remove.push(serde_json::json!({"path":path,"before":before}));}}
@@ -488,5 +643,83 @@ pub fn recover_if_needed()->Result<bool,String>{
   let bad_range=download_range_bytes_with_progress(&http,&range_url,&entry,100,0,4,|_,_|{}).unwrap_err();
   assert!(bad_range.contains("\"range\""));
   sr.join().unwrap();
+ }
+ #[test]fn parallel_chunked_download_reassembles_chunks_and_fails_over_to_fallback(){
+  use std::{io::Write as _,net::TcpListener,sync::{Arc,atomic::{AtomicBool,Ordering}},time::Duration};
+  let payload:Vec<u8>=(0..10_000usize).map(|i|((i*31+7)&0xff) as u8).collect();
+  let prefix_len=128u64;
+  let archive_size=prefix_len+payload.len() as u64+64;
+  let payload_for_fb=payload.clone();
+
+  // Primary listener returns 503 on every request -> workers must fail over to fallback cleanly.
+  let lp=TcpListener::bind("127.0.0.1:0").unwrap();let ap=lp.local_addr().unwrap();
+  lp.set_nonblocking(true).unwrap();
+  let stop_p=Arc::new(AtomicBool::new(false));
+  let stop_p_ref=Arc::clone(&stop_p);
+  let tp=std::thread::spawn(move||{
+   while !stop_p_ref.load(Ordering::Relaxed){
+    if let Ok((mut s,_))=lp.accept(){
+     let mut b=[0u8;1024];let _=s.read(&mut b);
+     let _=write!(s,"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    }else{
+     std::thread::sleep(Duration::from_millis(5));
+    }
+   }
+  });
+
+  // Fallback listener serves exact Range slices.
+  let lf=TcpListener::bind("127.0.0.1:0").unwrap();let af=lf.local_addr().unwrap();
+  lf.set_nonblocking(true).unwrap();
+  let stop_f=Arc::new(AtomicBool::new(false));
+  let stop_f_ref=Arc::clone(&stop_f);
+  let tf=std::thread::spawn(move||{
+   while !stop_f_ref.load(Ordering::Relaxed){
+    if let Ok((mut s,_))=lf.accept(){
+     let mut b=[0u8;2048];let n=s.read(&mut b).unwrap_or(0);
+     let req=String::from_utf8_lossy(&b[..n]);
+     if let Some(line)=req.lines().find(|l|l.to_ascii_lowercase().starts_with("range: bytes=")){
+      let spec=line.split("bytes=").nth(1).unwrap_or("").trim();
+      let mut parts=spec.split('-');
+      let start:u64=parts.next().unwrap().parse().unwrap();
+      let end:u64=parts.next().unwrap().parse().unwrap();
+      let rel_s=(start-prefix_len) as usize;
+      let rel_e=(end-prefix_len) as usize;
+      let slice=&payload_for_fb[rel_s..=rel_e];
+      let header=format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{archive_size}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",slice.len());
+      let _=s.write_all(header.as_bytes());
+      let _=s.write_all(slice);
+     }
+    }else{
+     std::thread::sleep(Duration::from_millis(5));
+    }
+   }
+  });
+
+  let dir=std::env::temp_dir().join(format!("tennoledger-parallel-{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap()));
+  fs::create_dir_all(&dir).unwrap();
+  let gz_path=dir.join("out.gz");
+  let entry=FileEntry{path:"myframe-desktop.exe".into(),sha256:"0".repeat(64),size:payload.len() as u64,compressed_size:payload.len() as u64,offset:prefix_len};
+  let http=reqwest::blocking::Client::builder().no_proxy().timeout(Duration::from_secs(5)).build().unwrap();
+  let last_done=AtomicU64::new(0);
+  let used_fb=download_entry_parallel_to_file(
+   &http,
+   &format!("http://{ap}/archive.bin"),
+   &format!("http://{af}/archive.bin"),
+   &entry,
+   archive_size,
+   1024,
+   &gz_path,
+   0,
+   payload.len() as u64,
+   &|done,_|{last_done.store(done,Ordering::Relaxed);},
+  ).unwrap();
+  stop_p.store(true,Ordering::Relaxed);
+  stop_f.store(true,Ordering::Relaxed);
+  tp.join().unwrap();
+  tf.join().unwrap();
+  assert!(used_fb);
+  assert_eq!(last_done.load(Ordering::Relaxed),payload.len() as u64);
+  assert_eq!(fs::read(&gz_path).unwrap(),payload);
+  let _=fs::remove_dir_all(&dir);
  }
 }

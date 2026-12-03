@@ -106,6 +106,20 @@ def _write_file(zf: zipfile.ZipFile, rel: str, path: Path) -> str:
         raise ValueError(f"Symlink not allowed in portable archive: {rel}")
     if not path.is_file():
         raise ValueError(f"Missing portable payload file: {path}")
+    # Store pre-compressed .pak imagery without redundant deflate pass; stream to keep RAM low.
+    if path.suffix.lower() == ".pak":
+        info = zipfile.ZipInfo(filename=rel, date_time=FIXED_ZIP_TIME)
+        info.compress_type = zipfile.ZIP_STORED
+        info.external_attr = 0o644 << 16
+        hasher = hashlib.sha256()
+        with zf.open(info, mode="w", force_zip64=True) as dst, path.open("rb") as src:
+            while True:
+                chunk = src.read(1024 * 1024)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+                dst.write(chunk)
+        return hasher.hexdigest()
     return _write_bytes(zf, rel, path.read_bytes())
 
 

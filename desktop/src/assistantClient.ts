@@ -320,12 +320,29 @@ function redactErrorForThrow(err: unknown, secrets: readonly (string | null | un
       status?: unknown;
       responseBody?: unknown;
       cause?: unknown;
+      lastError?: unknown;
+      errors?: unknown;
     };
     const cleanBody =
       typeof rec.responseBody === 'string'
         ? redactSecrets(rec.responseBody, secrets)
         : rec.responseBody;
-    if (cleanMsg === err.message && cleanBody === rec.responseBody) {
+    const cleanCause = rec.cause !== undefined ? redactErrorForThrow(rec.cause, secrets) : undefined;
+    const cleanLastError =
+      rec.lastError !== undefined ? redactErrorForThrow(rec.lastError, secrets) : undefined;
+    const cleanErrors = Array.isArray(rec.errors)
+      ? rec.errors.map(item => redactErrorForThrow(item, secrets))
+      : rec.errors;
+    const errorsUnchanged =
+      !Array.isArray(rec.errors) ||
+      (Array.isArray(cleanErrors) && cleanErrors.every((item, i) => item === (rec.errors as unknown[])[i]));
+    if (
+      cleanMsg === err.message &&
+      cleanBody === rec.responseBody &&
+      cleanCause === rec.cause &&
+      cleanLastError === rec.lastError &&
+      errorsUnchanged
+    ) {
       return err;
     }
     const sanitized = new Error(cleanMsg) as Error & {
@@ -333,12 +350,16 @@ function redactErrorForThrow(err: unknown, secrets: readonly (string | null | un
       status?: unknown;
       responseBody?: unknown;
       cause?: unknown;
+      lastError?: unknown;
+      errors?: unknown;
     };
     sanitized.name = err.name;
     if (rec.statusCode !== undefined) sanitized.statusCode = rec.statusCode;
     if (rec.status !== undefined) sanitized.status = rec.status;
     if (cleanBody !== undefined) sanitized.responseBody = cleanBody;
-    if (rec.cause !== undefined) sanitized.cause = redactErrorForThrow(rec.cause, secrets);
+    if (cleanCause !== undefined) sanitized.cause = cleanCause;
+    if (cleanLastError !== undefined) sanitized.lastError = cleanLastError;
+    if (cleanErrors !== undefined) sanitized.errors = cleanErrors;
     return sanitized;
   }
   return err;
@@ -1359,12 +1380,52 @@ function buildCohesiveSdkTools(params: {
 }
 
 const MAX_ASSISTANT_STEPS = 12;
-const TRANSIENT_RETRY_DELAY_MS = 700;
+const TRANSIENT_RETRY_DELAY_MS = 1500;
+
+function unwrapStreamError(err: unknown): unknown {
+  let current: unknown = err;
+  for (let depth = 0; depth < 8; depth++) {
+    if (!current || typeof current !== 'object') break;
+    const rec = current as Record<string, unknown>;
+    if (rec.lastError && typeof rec.lastError === 'object') {
+      current = rec.lastError;
+      continue;
+    }
+    if (Array.isArray(rec.errors) && rec.errors.length > 0) {
+      const last = rec.errors[rec.errors.length - 1];
+      if (last && typeof last === 'object' && last !== current) {
+        current = last;
+        continue;
+      }
+    }
+    break;
+  }
+  return current;
+}
 
 function isTransientStreamError(err: unknown): boolean {
   if (!err) return false;
-  if (err instanceof Error && err.name === 'AbortError') return false;
-  const rec = typeof err === 'object' ? (err as Record<string, unknown>) : null;
+  const target = unwrapStreamError(err);
+  if (
+    (err instanceof Error && err.name === 'AbortError') ||
+    (target instanceof Error && target.name === 'AbortError')
+  ) {
+    return false;
+  }
+  const rec = typeof target === 'object' && target !== null ? (target as Record<string, unknown>) : null;
+  const msg = target instanceof Error ? target.message : String(target);
+  const body = typeof rec?.responseBody === 'string' ? rec.responseBody : '';
+  const combined = body ? `${msg} ${body}` : msg;
+  if (/\babort(?:ed)?\b/i.test(combined)) return false;
+  // Do not burn retries or wait on hard billing / free-tier zero-quota errors.
+  if (
+    /\b(exceeded\s+your\s+current\s+quota|quota\s+exceeded\s+for\s+metric|insufficient[_\s-]?(?:balance|quota|funds)|insufficient_quota|billing)\b/i.test(
+      combined,
+    ) ||
+    (/\blimit:\s*0\b/i.test(combined) && /\b(quota|free_tier)\b/i.test(combined))
+  ) {
+    return false;
+  }
   const status =
     typeof rec?.statusCode === 'number'
       ? rec.statusCode
@@ -1374,10 +1435,8 @@ function isTransientStreamError(err: unknown): boolean {
   if (status !== null && (status === 429 || status === 502 || status === 503 || status === 504)) {
     return true;
   }
-  const msg = err instanceof Error ? err.message : String(err);
-  if (/\babort(?:ed)?\b/i.test(msg)) return false;
   return /\b(?:429|502|503|504)\b|rate.?limit|too many requests|high demand|overloaded|bad gateway|service unavailable|temporarily unavailable|gateway timeout|timed?\s*out|timeout|etimedout|econnreset/i.test(
-    msg,
+    combined,
   );
 }
 
@@ -1552,6 +1611,7 @@ export async function runAssistantTurnStream(
         messages: formattedMessages,
         tools,
         stopWhen: stepCountIs(MAX_ASSISTANT_STEPS),
+        maxRetries: 0,
         abortSignal,
       });
 
@@ -1884,6 +1944,7 @@ export async function testAssistantConnection(params: {
       model,
       prompt: 'Reply with OK.',
       maxOutputTokens: 16,
+      maxRetries: 0,
       abortSignal,
     });
   } catch (err) {
@@ -1915,6 +1976,7 @@ export async function testAssistantConnection(params: {
           }),
         },
         maxOutputTokens: 64,
+        maxRetries: 0,
         abortSignal,
       });
       if (called || (probe.toolCalls && probe.toolCalls.length > 0)) {

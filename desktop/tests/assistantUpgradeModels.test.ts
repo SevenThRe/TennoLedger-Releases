@@ -123,6 +123,33 @@ test('classifyAssistantError maps all key failure categories to actionable guida
   const abortErr = new Error('aborted');
   abortErr.name = 'AbortError';
   assert.equal(classifyAssistantError(abortErr).category, 'aborted');
+
+  const retryWrappedQuota = Object.assign(
+    new Error('Failed after 3 attempts. Last error: Resource has been exhausted (e.g. check quota).'),
+    {
+      name: 'AI_RetryError',
+      lastError: Object.assign(new Error('Resource has been exhausted (e.g. check quota).'), {
+        statusCode: 429,
+        responseBody: JSON.stringify({
+          error: {
+            code: 429,
+            status: 'RESOURCE_EXHAUSTED',
+            message:
+              'You exceeded your current quota, please check your plan and billing details. Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 0',
+          },
+        }),
+      }),
+    },
+  );
+  const classifiedQuota = classifyAssistantError(retryWrappedQuota);
+  assert.equal(classifiedQuota.category, 'quota_exceeded');
+  assert.equal(classifiedQuota.statusCode, 429);
+  assert.match(classifiedQuota.rawMessage, /exceeded your current quota/i);
+
+  const bareCapacity400 = Object.assign(new Error('Invalid capacity parameter for request'), {
+    statusCode: 400,
+  });
+  assert.equal(classifyAssistantError(bareCapacity400).category, 'unknown');
 });
 
 test('payload budgeter compacts oversized tool outputs deterministically', () => {

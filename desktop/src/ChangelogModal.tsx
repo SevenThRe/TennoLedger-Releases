@@ -21,6 +21,57 @@ export type ChangelogRelease={
 
 export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
  {
+  version:'0.1.20',
+  subtitle:{
+   zh:'Ordis Rive 修复与库存扫描校准、Gemini 错误诊断与重试修复、图鉴资源外置分包及 4 并发极速增量更新',
+   en:'Ordis Rive CSP fix & inventory scan calibration, Gemini error diagnostics & retry fix, external reference artwork pack & 4-way parallel updater',
+  },
+  sections:[
+   {
+    id:'ordis-rive-csp-chatter',
+    title:{zh:'Ordis Rive 修复与库存扫描校准',en:'Ordis Rive CSP Fix & Inventory Scan Calibration'},
+    items:[
+     {
+      zh:'修复 Tauri CSP `img-src` 缺少 `blob:` 导致 Ordis Sentinel Rive 内嵌 11 张部件与货币贴图被拦截、回退至旧静态图的问题，正式安装包现可完整呈现全部 Rive 骨骼演出与道具杂耍/投篮动画。',
+      en:'Added `blob:` to Tauri CSP `img-src` so all 11 embedded part & currency textures inside `ordis-sentinel.riv` decode cleanly in release builds instead of falling back to the legacy static avatar.',
+     },
+     {
+      zh:'校准 Ordis 库存同步扫描播报：区分普通道具（蓝图/MOD/赋能/遗物/装备）与大宗资源及货币堆叠，不再将合金板、赤毒等资源增量误报为大量新增道具。',
+      en:'Calibrated Ordis inventory scan chatter to separate discrete items (blueprints, mods, arcanes, relics, gear) from bulk resource/currency stacks so Alloy Plate or Kuva gains are not misreported as hundreds of new items.',
+     },
+    ],
+   },
+   {
+    id:'ai-diagnostics-retry',
+    title:{zh:'AI 助手与 Gemini 错误诊断 / 重试修复',en:'AI Copilot & Gemini Error Diagnostics / Retry Fix'},
+    items:[
+     {
+      zh:'消除 Vercel AI SDK 内置重试与外层重试叠加导致的 6 倍请求放大风暴（改为单层精准退避，不对硬性配额不足重试），降低触发 Gemini 免费版 RPM/TPM 限流的概率。',
+      en:'Eliminated the 6x double-retry amplification between AI SDK and outer stream handling (single backoff pass, skipping hard quota exhaustion) to avoid burning Gemini free-tier RPM/TPM limits.',
+     },
+     {
+      zh:'完整解包 `AI_RetryError` 底层状态码与上游报错正文，准确区分 Gemini 配额用尽（`limit: 0` / `quota_exceeded`）与临时限流（`503/429`），并在对话错误卡片、悬浮窗快聊与设置页直接展示脱敏后的 HTTP 状态码和原始报错详情（支持一键复制详情）。',
+      en:'Unwrapped underlying `AI_RetryError` status codes and upstream response bodies to distinguish Gemini quota exhaustion (`limit: 0`) from transient `503/429` limits, displaying sanitized HTTP status codes and raw error details with one-click copy.',
+     },
+    ],
+   },
+   {
+    id:'reference-pack-parallel-updater',
+    title:{zh:'图鉴资源外置分包与极速增量更新',en:'External Reference Pack & 4-Way Parallel Updater'},
+    items:[
+     {
+      zh:'新增无锁索引打包格式 `helper/reference-assets.pak`（`TLPK0001`），将约 248 MB 不变 Warframe 图鉴与集团资源从主程序外置，大幅缩减 `myframe-desktop.exe` 体积及后续增量热更新下载量。',
+      en:'Externalized ~248 MB of immutable Warframe reference and syndicate artwork into lock-free indexed `helper/reference-assets.pak` (`TLPK0001`), dramatically shrinking `myframe-desktop.exe` and future incremental update payloads.',
+     },
+     {
+      zh:'增量更新下载器升级为 4 并发分片 Range 下载（4 MB/片 + 自动重试与主备镜像切换），并优化 GitHub/GitLab 镜像测速排序（GitHub 延迟 >= 800ms 且 GitLab 明显更快时自动优先使用 GitLab 镜像）。',
+      en:'Upgraded the incremental updater to 4-way parallel 4 MB HTTP Range chunks with automatic retries/failover and smart GitLab mirror promotion whenever GitHub latency exceeds 800 ms.',
+     },
+    ],
+   },
+  ],
+ },
+ {
   version:'0.1.19',
   subtitle:{
    zh:'Ordis Rive 骨骼重制、自定义动作包与语音交互、AI 配卡与助手升级、市场安全加固及全栈性能优化',

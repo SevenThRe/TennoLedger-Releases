@@ -2478,6 +2478,22 @@ html[data-custom-theme='true'] .cmdSheet .cmdMarketInlineField.is-qty input[type
   color: var(--cmd-text-secondary);
 }
 
+.cmdErrorCardRaw {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(6, 10, 18, 0.56);
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-size: 11px;
+  line-height: 1.45;
+  color: rgba(255, 214, 220, 0.86);
+  word-break: break-word;
+  user-select: text;
+  max-height: 92px;
+  overflow-y: auto;
+}
+
 .cmdErrorCardActions {
   display: flex;
   flex-wrap: wrap;

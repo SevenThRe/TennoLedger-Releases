@@ -18,8 +18,11 @@ def build(exe,output,version):
             with path.open('rb') as f:digest=hashlib.file_digest(f,'sha256').hexdigest()
             if digest not in seen:
                 offset=archive.tell()
-                with gzip.GzipFile(fileobj=archive,mode='wb',filename='',mtime=0,compresslevel=6) as packed:
-                    with path.open('rb') as incoming:shutil.copyfileobj(incoming,packed)
+                # .pak archives contain pre-compressed PNG/JPG/WebP imagery; level 1 keeps 100% gzip
+                # compatibility with older clients while avoiding wasted CPU time during release builds.
+                level=1 if path.suffix.lower()=='.pak' else 6
+                with gzip.GzipFile(fileobj=archive,mode='wb',filename='',mtime=0,compresslevel=level) as packed:
+                    with path.open('rb') as incoming:shutil.copyfileobj(incoming,packed,length=1024*1024)
                 seen[digest]=(offset,archive.tell()-offset)
             offset,length=seen[digest]
             entries.append(dict(path=rel,sha256=digest,size=path.stat().st_size,compressed_size=length,offset=offset))

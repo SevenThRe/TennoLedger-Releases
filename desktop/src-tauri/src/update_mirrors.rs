@@ -171,13 +171,27 @@ fn probe_endpoint(client: &reqwest::blocking::Client, id: MirrorId, url: &str) -
 
 pub fn rank_mirrors(probes: &[MirrorProbe]) -> Vec<MirrorId> {
     let mut ranked: Vec<&MirrorProbe> = probes.iter().collect();
-    // Default to GitHub whenever it is reachable; fall back to GitLab when GitHub fails the probe.
+    // Prefer GitHub when healthy/comparable; automatically promote GitLab when GitHub is
+    // degraded (>= 800 ms) and GitLab is meaningfully faster (by >= 500 ms).
+    let gh_ms = probes
+        .iter()
+        .find(|p| p.id == MirrorId::Github && p.reachable)
+        .and_then(|p| p.latency_ms);
+    let gl_ms = probes
+        .iter()
+        .find(|p| p.id == MirrorId::Gitlab && p.reachable)
+        .and_then(|p| p.latency_ms);
+    let prefer_gitlab_for_speed = matches!(
+        (gh_ms, gl_ms),
+        (Some(gh), Some(gl)) if gh >= 800 && gl.saturating_add(500) < gh
+    );
+
     ranked.sort_by_key(|probe| {
         (
             !probe.reachable,
             match probe.id {
-                MirrorId::Github => 0u8,
-                MirrorId::Gitlab => 1u8,
+                MirrorId::Github => if prefer_gitlab_for_speed { 1u8 } else { 0u8 },
+                MirrorId::Gitlab => if prefer_gitlab_for_speed { 0u8 } else { 1u8 },
             },
         )
     });
@@ -300,6 +314,30 @@ mod tests {
             vec![MirrorId::Github, MirrorId::Gitlab]
         );
         assert_eq!(select_recommended(&both_ok_gitlab_faster), Some(MirrorId::Github));
+
+        let github_severely_slow = vec![
+            MirrorProbe {
+                id: MirrorId::Github,
+                reachable: true,
+                latency_ms: Some(1850),
+                status: Some(200),
+                error_kind: None,
+                release_url: MirrorId::Github.release_page_url(),
+            },
+            MirrorProbe {
+                id: MirrorId::Gitlab,
+                reachable: true,
+                latency_ms: Some(180),
+                status: Some(200),
+                error_kind: None,
+                release_url: MirrorId::Gitlab.release_page_url(),
+            },
+        ];
+        assert_eq!(
+            rank_mirrors(&github_severely_slow),
+            vec![MirrorId::Gitlab, MirrorId::Github]
+        );
+        assert_eq!(select_recommended(&github_severely_slow), Some(MirrorId::Gitlab));
 
         let none_ok = vec![
             MirrorProbe {

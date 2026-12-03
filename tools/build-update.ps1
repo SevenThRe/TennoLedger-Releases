@@ -91,6 +91,9 @@ if(-not $SkipPrepare){
  if($ResourceArchive){$prepare+=@('-ResourceArchive',(Resolve-Path -LiteralPath $ResourceArchive).Path)}
  & $psExe @prepare
  if($LASTEXITCODE -ne 0){throw 'Build preparation failed'}
+}else{
+ & $Python (Join-Path $PSScriptRoot 'build_reference_pack.py')
+ if($LASTEXITCODE -ne 0){throw 'Reference artwork pack build failed'}
 }
 if(-not(Test-Path -LiteralPath (Join-Path $root 'desktop/node_modules'))){
  Push-Location (Join-Path $root 'desktop');try{& npm ci;if($LASTEXITCODE -ne 0){throw 'npm ci failed'}}finally{Pop-Location}

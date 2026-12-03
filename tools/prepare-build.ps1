@@ -12,6 +12,8 @@ if($ResourceArchive){$arguments+=@('--archive',(Resolve-Path -LiteralPath $Resou
 if($LASTEXITCODE -ne 0){throw 'Build resource preparation failed'}
 & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'fetch_helper.ps1')
 if($LASTEXITCODE -ne 0){throw 'Helper preparation failed'}
+& $Python (Join-Path $PSScriptRoot 'build_reference_pack.py')
+if($LASTEXITCODE -ne 0){throw 'Reference artwork pack build failed'}
 $collector=Join-Path $root 'desktop/src-tauri/collector-bin/myframe-collector/myframe-collector.exe'
 if($RebuildCollector -or -not(Test-Path -LiteralPath $collector)){
  $hasBuildDependencies=& $Python -c 'import PyInstaller,rapidocr_onnxruntime,setuptools'

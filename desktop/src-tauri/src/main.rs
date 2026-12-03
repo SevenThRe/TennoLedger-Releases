@@ -29,6 +29,7 @@ mod inventory_changes;
 mod updates;
 mod update_mirrors;
 mod incremental_update;
+mod reference_pack;
 #[cfg(feature="diagnostics")] mod update_fixture;
 mod workshop;
 mod market;
@@ -442,6 +443,7 @@ fn main() {
         }
     }
     #[cfg(feature="diagnostics")] update_fixture::apply(&mut context).expect("invalid updater acceptance fixture");
+    reference_pack::attach(&mut context);
     tauri::Builder::default()
         .manage(incremental_update::Service::default())
         .manage(assistant_proxy::AssistantProxyState::new().expect("assistant proxy client init failed"))

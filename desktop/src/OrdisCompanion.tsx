@@ -4008,12 +4008,17 @@ export default function OrdisCompanion({
           const classified = errorMod.classifyAssistantError(err, {
             isLocalEndpoint: configMod.isLoopbackBaseUrl(activeProfile.baseUrl),
           });
+          const baseDetail = en ? classified.detailEn : classified.detailZh;
+          const rawSnippet =
+            classified.rawMessage && classified.rawMessage !== baseDetail
+              ? `\n[${classified.statusCode ? `HTTP ${classified.statusCode} · ` : ''}${classified.rawMessage.slice(0, 160)}]`
+              : '';
           patchAsst({
             status: 'error',
             toolLabel: null,
             retryPrompt: effectivePrompt,
             errorTitle: en ? classified.titleEn : classified.titleZh,
-            errorDetail: en ? classified.detailEn : classified.detailZh,
+            errorDetail: `${baseDetail}${rawSnippet}`,
             errorAction: classified.action,
           });
         }

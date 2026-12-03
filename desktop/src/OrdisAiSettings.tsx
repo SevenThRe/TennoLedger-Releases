@@ -347,7 +347,12 @@ export default function OrdisAiSettings() {
         isLocalEndpoint,
         redactTokens: inlineKey ? [inlineKey] : undefined,
       });
-      setModelsError(en ? diag.detailEn || diag.titleEn : diag.detailZh || diag.titleZh);
+      const baseText = en ? diag.detailEn || diag.titleEn : diag.detailZh || diag.titleZh;
+      const rawNote =
+        diag.rawMessage && diag.rawMessage !== baseText
+          ? ` (${diag.statusCode ? `HTTP ${diag.statusCode}: ` : ''}${diag.rawMessage.slice(0, 140)})`
+          : '';
+      setModelsError(`${baseText}${rawNote}`);
     } finally {
       if (modelsAbortRef.current === ctrl) {
         modelsAbortRef.current = null;
@@ -400,9 +405,14 @@ export default function OrdisAiSettings() {
         isLocalEndpoint,
         redactTokens: inlineKey ? [inlineKey] : undefined,
       });
+      const baseText = en ? diag.detailEn || diag.titleEn : diag.detailZh || diag.titleZh;
+      const rawNote =
+        diag.rawMessage && diag.rawMessage !== baseText
+          ? ` (${diag.statusCode ? `HTTP ${diag.statusCode}: ` : ''}${diag.rawMessage.slice(0, 140)})`
+          : '';
       setNotice({
         tone: 'error',
-        text: en ? diag.detailEn || diag.titleEn : diag.detailZh || diag.titleZh,
+        text: `${baseText}${rawNote}`,
       });
     } finally {
       if (testAbortRef.current === ctrl) {

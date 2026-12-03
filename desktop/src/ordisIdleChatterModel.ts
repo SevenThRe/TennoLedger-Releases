@@ -1402,7 +1402,11 @@ export type OrdisTelemetryCollectionInput = {
 export type OrdisTelemetryBaseline = {
   scope: string;
   capturedAt: string;
+  /** Total quantity of discrete non-resource items (blueprints, mods, arcanes, relics, gear). */
   itemCount: number;
+  /** Distinct tracked discrete & bulk resource counts for accurate per-mission gain diffing. */
+  discreteCounts?: Readonly<Record<string, number>>;
+  resourceCounts?: Readonly<Record<string, number>>;
   sortieCount: number;
   lastSortieRewardAt: string | null;
   periodicDoneCount: number;
@@ -1412,6 +1416,46 @@ export type OrdisTelemetryBaseline = {
   calendarChallengeDay: number;
   endlessXpTotal: number;
 };
+
+const BULK_RESOURCE_PREFIXES: readonly string[] = [
+  '/lotus/types/items/miscitems/',
+  '/lotus/types/items/gems/',
+  '/lotus/types/items/fish/',
+  '/lotus/types/items/plants/',
+  '/lotus/types/items/research/',
+  '/lotus/types/items/deimos/',
+  '/lotus/types/items/solaris/',
+  '/lotus/types/items/ostron/',
+  '/lotus/types/items/railjackmiscitems/',
+  '/lotus/types/items/tokens/',
+  '/lotus/types/items/relayrebuild/',
+  '/lotus/types/items/events/',
+  '/lotus/types/gameplay/',
+  '/lotus/types/pickups/',
+  '/lotus/types/jadeshadowspart2mission/',
+  '/lotus/types/game/nemesis/',
+  'currency:',
+];
+
+/**
+ * Returns true when an inventory ID represents a bulk-stacking resource or currency
+ * (e.g. Alloy Plate, Nano Spores, Kuva, Vitus Essence, open-world minerals/fish) whose
+ * raw stack delta (+1200, +900) must NOT be counted as "+2100 items" in Ordis scan summaries.
+ */
+export function isBulkResourceOrCurrencyId(itemId: string): boolean {
+  const lower = itemId.trim().toLowerCase();
+  if (!lower) return true;
+  for (const prefix of BULK_RESOURCE_PREFIXES) {
+    if (lower.startsWith(prefix)) return true;
+  }
+  return (
+    lower === 'credits' ||
+    lower === 'platinum' ||
+    lower === 'endo' ||
+    lower === 'ducats' ||
+    lower === 'kuva'
+  );
+}
 
 export type OrdisTelemetryScanEvent = {
   id: string;
@@ -1438,10 +1482,17 @@ export function extractTelemetryBaseline(
   if (!capturedAt) return null;
 
   let itemCount = 0;
+  const discreteCounts: Record<string, number> = {};
+  const resourceCounts: Record<string, number> = {};
   if (collection.counts && typeof collection.counts === 'object') {
-    for (const val of Object.values(collection.counts)) {
-      if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
-        itemCount += Math.trunc(val);
+    for (const [id, val] of Object.entries(collection.counts)) {
+      if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) continue;
+      const qty = Math.trunc(val);
+      if (isBulkResourceOrCurrencyId(id)) {
+        resourceCounts[id] = qty;
+      } else {
+        discreteCounts[id] = qty;
+        itemCount += qty;
       }
     }
   }
@@ -1482,6 +1533,8 @@ export function extractTelemetryBaseline(
     scope: scope.trim() || 'default',
     capturedAt,
     itemCount,
+    discreteCounts,
+    resourceCounts,
     sortieCount,
     lastSortieRewardAt,
     periodicDoneCount,
@@ -1645,30 +1698,84 @@ export function detectTelemetryScanEvent(input: {
 
   // 3. Throttled general inventory sync scan (3-min cooldown, skipped if economy reaction already fired).
   if (prev.capturedAt !== next.capturedAt) {
-    const itemDelta = next.itemCount - prev.itemCount;
+    const hasPerItemMaps =
+      Boolean(prev.discreteCounts) &&
+      Boolean(next.discreteCounts) &&
+      prev.discreteCounts !== next.discreteCounts;
+
+    let discreteAdded = 0;
+    let discreteChanged = false;
+    if (hasPerItemMaps && prev.discreteCounts && next.discreteCounts) {
+      for (const [id, nextQty] of Object.entries(next.discreteCounts)) {
+        const prevQty = prev.discreteCounts[id] ?? 0;
+        if (nextQty > prevQty) {
+          discreteAdded += nextQty - prevQty;
+          discreteChanged = true;
+        } else if (nextQty !== prevQty) {
+          discreteChanged = true;
+        }
+      }
+      if (!discreteChanged) {
+        for (const id of Object.keys(prev.discreteCounts)) {
+          if (!(id in next.discreteCounts)) {
+            discreteChanged = true;
+            break;
+          }
+        }
+      }
+    } else {
+      const rawDelta = next.itemCount - prev.itemCount;
+      discreteAdded = rawDelta > 0 ? rawDelta : 0;
+      discreteChanged = rawDelta !== 0;
+    }
+
+    let resourceKindsUpdated = 0;
+    if (prev.resourceCounts && next.resourceCounts && prev.resourceCounts !== next.resourceCounts) {
+      for (const [id, nextQty] of Object.entries(next.resourceCounts)) {
+        const prevQty = prev.resourceCounts[id] ?? 0;
+        if (nextQty > prevQty) resourceKindsUpdated += 1;
+      }
+    }
+
+    // Never report an initial/empty-to-full baseline import as "+N items gained".
+    const isInitialFill = prev.itemCount === 0 && Object.keys(prev.resourceCounts ?? {}).length === 0;
+    if (isInitialFill) {
+      discreteAdded = 0;
+      resourceKindsUpdated = 0;
+    }
+
+    const anyInventoryChange = discreteChanged || resourceKindsUpdated > 0;
     const firstRealRefresh = lastInventoryScanAtMs <= 0;
     const cooldownElapsed =
       Number.isFinite(nowMs) &&
       Number.isFinite(lastInventoryScanAtMs) &&
       nowMs - lastInventoryScanAtMs >= INVENTORY_SYNC_SCAN_COOLDOWN_MS;
 
-    if (!suppressedByEconomyReaction && cooldownElapsed && (itemDelta !== 0 || firstRealRefresh)) {
+    if (!suppressedByEconomyReaction && cooldownElapsed && (anyInventoryChange || firstRealRefresh)) {
       const variants = en
         ? [
-            itemDelta > 0
-              ? `Orbiter inventory scan synced (+${itemDelta} items logged). Everything neatly cataloged, Operator!`
-              : 'Orbiter inventory telemetry refreshed! All blueprints and stock counts are up to date.',
-            itemDelta > 0
-              ? `Fresh haul archived (+${itemDelta} items)! TennoLedger inventory is aligned with the Orbiter.`
-              : 'Telemetry sweep complete—your Orbiter manifest is synced and verified, Operator.',
+            discreteAdded > 0
+              ? `Orbiter inventory scan synced (+${discreteAdded} items logged). Everything neatly cataloged, Operator!`
+              : resourceKindsUpdated > 0
+                ? `Orbiter resource telemetry synced (${resourceKindsUpdated} material types updated). Everything cataloged, Operator!`
+                : 'Orbiter inventory telemetry refreshed! All blueprints and stock counts are up to date.',
+            discreteAdded > 0
+              ? `Fresh haul archived (+${discreteAdded} items)! TennoLedger inventory is aligned with the Orbiter.`
+              : resourceKindsUpdated > 0
+                ? `Resource haul scanned (${resourceKindsUpdated} material stockpiles updated)! Inventory aligned with the Orbiter.`
+                : 'Telemetry sweep complete—your Orbiter manifest is synced and verified, Operator.',
           ]
         : [
-            itemDelta > 0
-              ? `轨道舱库存遥测已同步（新增入账 +${itemDelta} 件物品），账本已全部归档完毕！`
-              : '轨道舱库存扫描完成！指挥官的最新蓝图与物资快照已同步更新。',
-            itemDelta > 0
-              ? `战利品清单扫描完毕（+${itemDelta} 件变动）！奥迪斯已为您更新最新库存账目。`
-              : '例行遥测同步完毕！轨道舱清单与当前账本完全对齐，指挥官。',
+            discreteAdded > 0
+              ? `轨道舱库存遥测已同步（新增入账 +${discreteAdded} 件战利品），账本已全部归档完毕！`
+              : resourceKindsUpdated > 0
+                ? `轨道舱物资遥测已同步（已更新 ${resourceKindsUpdated} 类材料储备），账本已全部归档完毕！`
+                : '轨道舱库存扫描完成！指挥官的最新蓝图与物资快照已同步更新。',
+            discreteAdded > 0
+              ? `战利品清单扫描完毕（+${discreteAdded} 件物品入库）！奥迪斯已为您更新最新库存账目。`
+              : resourceKindsUpdated > 0
+                ? `战利品扫描完毕（${resourceKindsUpdated} 类资源储备已更新）！奥迪斯已为您同步最新库存。`
+                : '例行遥测同步完毕！轨道舱清单与当前账本完全对齐，指挥官。',
           ];
       const text = variants[safeSeed % variants.length];
       return {

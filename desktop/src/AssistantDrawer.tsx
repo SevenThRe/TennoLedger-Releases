@@ -1783,6 +1783,15 @@ export default function AssistantDrawer({
                         </strong>
                       </div>
                       <p className="cmdErrorCardDesc">{msg.content}</p>
+                      {msg.errorInfo?.rawMessage &&
+                        msg.errorInfo.rawMessage !== msg.content && (
+                          <div className="cmdErrorCardRaw">
+                            {msg.errorInfo.statusCode
+                              ? `HTTP ${msg.errorInfo.statusCode} · `
+                              : ''}
+                            {msg.errorInfo.rawMessage.slice(0, 320)}
+                          </div>
+                        )}
                       <div className="cmdErrorCardActions">
                         {msg.errorInfo?.action === 'open_settings' && (
                           <button
@@ -1812,6 +1821,24 @@ export default function AssistantDrawer({
                           >
                             <RotateCcw size={12} />
                             <span>{L('立即重试', 'Retry Now')}</span>
+                          </button>
+                        )}
+                        {msg.errorInfo?.rawMessage && (
+                          <button
+                            type="button"
+                            className="cmdGhostCardBtn"
+                            onClick={() => {
+                              const rawDetail = `${msg.errorInfo?.statusCode ? `HTTP ${msg.errorInfo.statusCode} · ` : ''}${msg.errorInfo?.rawMessage ?? ''}`;
+                              void navigator.clipboard
+                                ?.writeText(rawDetail)
+                                .then(() => {
+                                  setActionNotice(L('已复制完整错误信息', 'Copied error details'));
+                                })
+                                .catch(() => {});
+                            }}
+                          >
+                            <Copy size={12} />
+                            <span>{L('复制详情', 'Copy error')}</span>
                           </button>
                         )}
                       </div>

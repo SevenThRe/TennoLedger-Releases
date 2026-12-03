@@ -136,3 +136,11 @@ test('static JSON, snapshot, ledger, collector, and world polling performance in
  assert.match(saleSrc,/const EMPTY_SAFETY/);
  assert.match(saleSrc,/if\(!enabled\)return;/);
 });
+
+test('tauri.conf.json CSP allows blob: images and WASM eval required by Rive Sentinel avatars',()=>{
+ const tauriConf=JSON.parse(read('../src-tauri/tauri.conf.json')) as {app?:{security?:{csp?:string}}};
+ const csp=tauriConf.app?.security?.csp??'';
+ assert.match(csp,/\bscript-src\b[^;]*'wasm-unsafe-eval'/);
+ assert.match(csp,/\bimg-src\b[^;]*\bblob:/);
+ assert.match(csp,/\bconnect-src\b[^;]*\bblob:/);
+});

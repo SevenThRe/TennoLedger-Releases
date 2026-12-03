@@ -74,6 +74,8 @@ if ($FrontendOnly) {
 }
 
 Write-Output '=== [2/2] Building Pre Tauri release binary (custom-protocol) ==='
+& python (Join-Path $PSScriptRoot 'build_reference_pack.py')
+if ($LASTEXITCODE -ne 0) { throw 'Reference artwork pack build failed' }
 . (Join-Path $PSScriptRoot 'import-msvc.ps1')
 & cargo build --manifest-path $manifestPath --release --features custom-protocol,pre-build --bin myframe-desktop --locked
 if ($LASTEXITCODE -ne 0) { throw 'Cargo release build failed for myframe-desktop' }

@@ -34,24 +34,47 @@ export type ClassifiedAssistantError = {
   rawMessage: string;
 };
 
+function unwrapRetryError(err: unknown): unknown {
+  let current: unknown = err;
+  for (let depth = 0; depth < 8; depth++) {
+    if (!current || typeof current !== 'object') break;
+    const rec = current as Record<string, unknown>;
+    if (rec.lastError && typeof rec.lastError === 'object') {
+      current = rec.lastError;
+      continue;
+    }
+    if (Array.isArray(rec.errors) && rec.errors.length > 0) {
+      const last = rec.errors[rec.errors.length - 1];
+      if (last && typeof last === 'object' && last !== current) {
+        current = last;
+        continue;
+      }
+    }
+    break;
+  }
+  return current;
+}
+
+function readNumericStatus(obj: unknown): number | undefined {
+  if (!obj || typeof obj !== 'object') return undefined;
+  const rec = obj as Record<string, unknown>;
+  if (typeof rec.statusCode === 'number' && Number.isFinite(rec.statusCode)) {
+    return rec.statusCode;
+  }
+  if (typeof rec.status === 'number' && Number.isFinite(rec.status)) {
+    return rec.status;
+  }
+  return undefined;
+}
+
 function extractStatusCode(err: unknown, rawMessage: string): number | undefined {
-  if (err && typeof err === 'object') {
-    const rec = err as Record<string, unknown>;
-    if (typeof rec.statusCode === 'number' && Number.isFinite(rec.statusCode)) {
-      return rec.statusCode;
-    }
-    if (typeof rec.status === 'number' && Number.isFinite(rec.status)) {
-      return rec.status;
-    }
-    const cause = rec.cause;
-    if (cause && typeof cause === 'object') {
-      const causeRec = cause as Record<string, unknown>;
-      if (typeof causeRec.statusCode === 'number' && Number.isFinite(causeRec.statusCode)) {
-        return causeRec.statusCode;
-      }
-      if (typeof causeRec.status === 'number' && Number.isFinite(causeRec.status)) {
-        return causeRec.status;
-      }
+  const unwrapped = unwrapRetryError(err);
+  for (const candidate of [unwrapped, err]) {
+    const direct = readNumericStatus(candidate);
+    if (direct !== undefined) return direct;
+    if (candidate && typeof candidate === 'object' && 'cause' in candidate) {
+      const causeStatus = readNumericStatus((candidate as { cause?: unknown }).cause);
+      if (causeStatus !== undefined) return causeStatus;
     }
   }
   const match = rawMessage.match(/\b(?:HTTP|status(?:\s+code)?)\s*[:(]?\s*([45]\d{2})\b/i);
@@ -62,33 +85,55 @@ function extractStatusCode(err: unknown, rawMessage: string): number | undefined
   return undefined;
 }
 
-function extractRawMessage(err: unknown): string {
-  if (typeof err === 'string') return err.trim();
-  if (err instanceof Error) {
-    const rec = err as Error & { responseBody?: unknown; cause?: unknown };
-    if (typeof rec.responseBody === 'string' && rec.responseBody.trim()) {
-      try {
-        const parsed = JSON.parse(rec.responseBody) as {
-          error?: { message?: unknown } | string;
-          message?: unknown;
-        };
-        const apiMsg =
-          typeof parsed?.error === 'string'
-            ? parsed.error
-            : parsed?.error && typeof parsed.error === 'object' && typeof parsed.error.message === 'string'
-              ? parsed.error.message
-              : typeof parsed?.message === 'string'
-                ? parsed.message
-                : '';
-        if (apiMsg.trim()) {
-          return `${err.message}: ${apiMsg.trim()}`;
-        }
-      } catch {
-        // Non-JSON response body
-      }
-    }
-    return err.message.trim();
+function extractApiBodyMessage(responseBody: unknown): string {
+  if (typeof responseBody !== 'string' || !responseBody.trim()) return '';
+  try {
+    const parsed = JSON.parse(responseBody) as {
+      error?: { message?: unknown } | string;
+      message?: unknown;
+    };
+    const apiMsg =
+      typeof parsed?.error === 'string'
+        ? parsed.error
+        : parsed?.error && typeof parsed.error === 'object' && typeof parsed.error.message === 'string'
+          ? parsed.error.message
+          : typeof parsed?.message === 'string'
+            ? parsed.message
+            : '';
+    return apiMsg.trim();
+  } catch {
+    return '';
   }
+}
+
+function extractRawMessage(err: unknown): string {
+  const target = unwrapRetryError(err);
+  if (typeof target === 'string') return target.trim();
+  if (target && typeof target === 'object') {
+    const rec = target as { message?: unknown; responseBody?: unknown; data?: unknown };
+    const baseMessage =
+      target instanceof Error
+        ? target.message.trim()
+        : typeof rec.message === 'string'
+          ? rec.message.trim()
+          : '';
+    const bodyMsg =
+      extractApiBodyMessage(rec.responseBody) ||
+      (rec.data &&
+      typeof rec.data === 'object' &&
+      'error' in rec.data &&
+      (rec.data as { error?: { message?: unknown } }).error &&
+      typeof (rec.data as { error?: { message?: unknown } }).error?.message === 'string'
+        ? String((rec.data as { error?: { message?: unknown } }).error?.message).trim()
+        : '');
+    if (bodyMsg) {
+      if (!baseMessage) return bodyMsg;
+      if (!baseMessage.includes(bodyMsg)) return `${baseMessage}: ${bodyMsg}`;
+    }
+    if (baseMessage) return baseMessage;
+  }
+  if (typeof err === 'string') return err.trim();
+  if (err instanceof Error) return err.message.trim();
   if (err && typeof err === 'object' && 'message' in err) {
     return String((err as { message?: unknown }).message ?? '').trim();
   }
@@ -179,17 +224,19 @@ export function classifyAssistantError(
 
   if (
     statusCode === 402 ||
-    /\b(insufficient[_\s-]?(balance|quota|funds)|credit\s+balance|billing|payment\s+required|余额不足|欠费)\b/i.test(
+    /\b(insufficient[_\s-]?(balance|quota|funds)|insufficient_quota|credit\s+balance|billing|payment\s+required|exceeded\s+your\s+current\s+quota|quota\s+exceeded\s+for\s+metric|余额不足|欠费)\b/i.test(
       rawMessage,
-    )
+    ) ||
+    (/\bresource_exhausted\b/i.test(rawMessage) && /\bquota\b/i.test(rawMessage)) ||
+    (/\blimit:\s*0\b/i.test(rawMessage) && /\b(quota|free_tier)\b/i.test(rawMessage))
   ) {
     return {
       category: 'quota_exceeded',
       statusCode,
-      titleZh: '服务商账户余额或额度不足',
+      titleZh: '服务商账户余额或免费额度已用尽',
       titleEn: 'Insufficient provider balance or quota',
-      detailZh: '当前服务商返回额度耗尽或欠费提示，请充值或切换到其他已配置的服务商。',
-      detailEn: 'Your provider reported insufficient quota or balance. Top up or switch to another configured provider.',
+      detailZh: '上游返回额度耗尽、免费配额受限（如 limit: 0）或欠费提示，请检查服务商配额/账单，或切换同服务商其他模型/配置。',
+      detailEn: 'Your provider reported exhausted quota, a zero free-tier limit, or insufficient balance. Check billing/quota or switch models/providers.',
       action: 'open_settings',
       rawMessage,
     };
@@ -253,7 +300,7 @@ export function classifyAssistantError(
   if (
     statusCode === 429 ||
     statusCode === 503 ||
-    /\b(rate[_\s-]?limit|too\s+many\s+requests|throttl|overloaded|high\s+demand|service\s+unavailable|temporarily\s+unavailable|server\s+is\s+busy|capacity|rpm|tpm)\b/i.test(
+    /\b(rate[_\s-]?limit|too\s+many\s+requests|throttl|overloaded|high\s+demand|service\s+unavailable|temporarily\s+unavailable|server\s+is\s+busy|(?:at|over|server|model|service)\s+capacity|rpm|tpm)\b/i.test(
       rawMessage,
     )
   ) {

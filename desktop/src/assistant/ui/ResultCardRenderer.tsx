@@ -28,7 +28,18 @@ import { marketSubtypeLabel } from '../../marketSpecial';
 import AppActionProposalCard from './AppActionProposalCard';
 import BuildLoadoutCard from './BuildLoadoutCard';
 import MissingPurchaseCard from './MissingPurchaseCard';
+import ToolForgeVerificationCard from './ToolForgeVerificationCard';
 import WebSearchCard from './WebSearchCard';
+import WidgetSandboxCard from './WidgetSandboxCard';
+import { APP_OPEN_ITEM_DETAIL_EVENT } from '../appCapabilitiesModel';
+import {
+  reverifyCustomTool,
+  reverifyStandingWatcher,
+  setCustomToolFlags,
+  verifyAndSaveCustomTool,
+  verifyAndSaveStandingWatcher,
+} from '../agentNative/toolForgeRuntime';
+import type { StandingWatcherEventKind, ToolVerificationCase } from '../agentNative/contractsModel';
 
 export type ResultCardRendererProps = {
   card: AssistantResultCard;
@@ -873,6 +884,198 @@ function ResultCardRenderer({
           <p className="cmdBentoSub">{en ? cmp.summaryEn : cmp.summaryZh}</p>
         </div>
       </div>
+    );
+  }
+
+  if (card.kind === 'widget_sandbox') {
+    const promptHandler = onAskFollowUp ?? onQuickPrompt;
+    return (
+      <WidgetSandboxCard
+        spec={card.spec}
+        en={en}
+        auditTrace={card.auditTrace}
+        pinnedToPalette={card.pinnedToPalette}
+        onNavigate={(page, view) =>
+          onQuickNavigate({
+            page: page as AssistantNavigateTarget['page'],
+            ...(view ? { view } : {}),
+          })
+        }
+        onOpenItemDetail={itemIdOrQuery => {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent(APP_OPEN_ITEM_DETAIL_EVENT, {
+                detail: { itemId: itemIdOrQuery, query: itemIdOrQuery },
+              }),
+            );
+          }
+        }}
+        onStageAction={action => {
+          promptHandler?.(
+            en
+              ? `Execute or propose staged action "${action.labelEn}" (${action.actionId})`
+              : `请执行或发起确认暂存动作「${action.labelZh}」（${action.actionId}）`,
+          );
+        }}
+        onAskFollowUp={promptHandler}
+        onSaveAsTool={spec => {
+          promptHandler?.(
+            en
+              ? `Forge and verify "${spec.titleEn}" via tool_forge and pin it to Ctrl+K.`
+              : `请用 tool_forge 将「${spec.titleZh}」自验证并保存为 Ctrl+K 快捷工具。`,
+          );
+        }}
+      />
+    );
+  }
+
+  if (card.kind === 'tool_forge_verification') {
+    const promptHandler = onAskFollowUp ?? onQuickPrompt;
+    const rawCandidate = card.rawCandidateArgs;
+    const forgeTarget = card.target;
+    return (
+      <ToolForgeVerificationCard
+        target={forgeTarget}
+        report={card.report}
+        auditTrace={card.auditTrace}
+        en={en}
+        pinnedToPalette={card.pinnedToPalette}
+        onRunTool={
+          forgeTarget.kind === 'tool'
+            ? () => {
+                const name = forgeTarget.record.toolName;
+                promptHandler?.(
+                  en
+                    ? `Run ${name} now and summarize the output.`
+                    : `请立即调用 ${name} 并展示最新计算结果。`,
+                );
+              }
+            : undefined
+        }
+        onTogglePin={
+          forgeTarget.kind === 'tool'
+            ? async nextPinned => {
+                const updated = await setCustomToolFlags({
+                  accountScope,
+                  id: forgeTarget.record.id,
+                  pinnedToPalette: nextPinned,
+                });
+                if (!updated) {
+                  throw new Error(
+                    en
+                      ? `Custom tool "${forgeTarget.record.toolName}" could not be updated.`
+                      : `未能更新自创工具「${forgeTarget.record.toolName}」的固定状态。`,
+                  );
+                }
+                onCardStateChange?.(card.id, {
+                  target: { kind: 'tool', record: updated },
+                  pinnedToPalette: updated.pinnedToPalette,
+                });
+              }
+            : undefined
+        }
+        onApproveTaintedSave={
+          rawCandidate && card.report?.taintBlocked
+            ? async () => {
+                if (forgeTarget.kind === 'tool') {
+                  const res = await verifyAndSaveCustomTool({
+                    accountScope,
+                    toolName: String(rawCandidate.toolName ?? forgeTarget.record.toolName),
+                    titleZh: String(rawCandidate.titleZh ?? forgeTarget.record.titleZh),
+                    titleEn: String(rawCandidate.titleEn ?? forgeTarget.record.titleEn),
+                    description: String(rawCandidate.description ?? forgeTarget.record.description),
+                    inputSchema:
+                      rawCandidate.inputSchema && typeof rawCandidate.inputSchema === 'object'
+                        ? rawCandidate.inputSchema
+                        : { type: 'object', properties: {} },
+                    sandboxCode: String(rawCandidate.sandboxCode ?? forgeTarget.record.sandboxCode),
+                    verificationCases: Array.isArray(rawCandidate.verificationCases)
+                      ? (rawCandidate.verificationCases as ToolVerificationCase[])
+                      : [],
+                    pinnedToPalette:
+                      typeof rawCandidate.pinnedToPalette === 'boolean'
+                        ? rawCandidate.pinnedToPalette
+                        : true,
+                    taintedByExternalData: true,
+                    explicitUserApproval: true,
+                  });
+                  if (res.saved && res.record) {
+                    onCardStateChange?.(card.id, {
+                      target: { kind: 'tool', record: res.record },
+                      report: res.report,
+                      pinnedToPalette: res.record.pinnedToPalette,
+                    });
+                    return true;
+                  }
+                  onCardStateChange?.(card.id, { report: res.report });
+                  throw new Error(
+                    res.report.repairGuidance ||
+                      (en
+                        ? 'Custom tool verification failed and was not saved.'
+                        : '自创工具核验未通过，未保存。'),
+                  );
+                } else {
+                  const res = await verifyAndSaveStandingWatcher({
+                    accountScope,
+                    watcherName: String(rawCandidate.watcherName ?? forgeTarget.record.watcherName),
+                    titleZh: String(rawCandidate.titleZh ?? forgeTarget.record.titleZh),
+                    titleEn: String(rawCandidate.titleEn ?? forgeTarget.record.titleEn),
+                    description: String(rawCandidate.description ?? forgeTarget.record.description),
+                    triggerEvents: Array.isArray(rawCandidate.triggerEvents)
+                      ? (rawCandidate.triggerEvents as StandingWatcherEventKind[])
+                      : ['world_tick'],
+                    conditionCode: String(rawCandidate.conditionCode ?? forgeTarget.record.conditionCode),
+                    cooldownMs:
+                      typeof rawCandidate.cooldownMs === 'number'
+                        ? rawCandidate.cooldownMs
+                        : forgeTarget.record.cooldownMs,
+                    verificationCases: Array.isArray(rawCandidate.verificationCases)
+                      ? (rawCandidate.verificationCases as ToolVerificationCase[])
+                      : [],
+                    taintedByExternalData: true,
+                    explicitUserApproval: true,
+                  });
+                  if (res.saved && res.record) {
+                    onCardStateChange?.(card.id, {
+                      target: { kind: 'watcher', record: res.record },
+                      report: res.report,
+                    });
+                    return true;
+                  }
+                  onCardStateChange?.(card.id, { report: res.report });
+                  throw new Error(
+                    res.report.repairGuidance ||
+                      (en
+                        ? 'Standing watcher verification failed and was not saved.'
+                        : '常驻观察器核验未通过，未保存。'),
+                  );
+                }
+              }
+            : undefined
+        }
+        onReverify={async () => {
+          if (forgeTarget.kind === 'tool') {
+            const res = await reverifyCustomTool({
+              accountScope,
+              tool: forgeTarget.record,
+            });
+            onCardStateChange?.(card.id, {
+              target: { kind: 'tool', record: res.record },
+              report: res.report,
+              pinnedToPalette: res.record.pinnedToPalette,
+            });
+          } else {
+            const res = await reverifyStandingWatcher({
+              accountScope,
+              watcher: forgeTarget.record,
+            });
+            onCardStateChange?.(card.id, {
+              target: { kind: 'watcher', record: res.record },
+              report: res.report,
+            });
+          }
+        }}
+      />
     );
   }
 

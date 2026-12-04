@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import {
   ORDIS_STT_PRESETS,
   ORDIS_VOICE_TTS_KEY_PROFILE,
+  DEFAULT_ORDIS_WAKE_PHRASES,
+  analyzeVoiceFrameFeatures,
+  appendRecentTtsUtterance,
   buildMultipartFormData,
   buildSttEndpointUrl,
   buildTtsProviderSwitchPatch,
@@ -12,7 +15,11 @@ import {
   convertOrdisTagsToVoiceMarkup,
   createLruCache,
   defaultOrdisVoicePrefs,
+  detectParalinguisticCue,
   encodePcm16Wav,
+  isLikelyOrdisSelfEcho,
+  markRecentTtsUtteranceEnded,
+  matchesOrdisWakePhrase,
   parseOrdisVoicePrefs,
   prepareTextForOrdisSpeech,
   serializeOrdisVoicePrefs,
@@ -23,10 +30,10 @@ import { buildProfileKeySentinel } from '../src/assistantConfigModel.ts';
 test('parseOrdisVoicePrefs clamps bounds, preserves defaults, and survives malformed JSON', () => {
   const def = defaultOrdisVoicePrefs();
   assert.equal(def.sttEnabled, true);
-  assert.equal(def.sttProvider, 'whisper_api');
+  assert.equal(def.sttProvider, 'browser');
   assert.equal(def.ttsEnabled, false);
-  assert.equal(def.ttsProvider, 'fish_speech_local');
-  assert.equal(def.ttsBaseUrl, 'http://127.0.0.1:8080');
+  assert.equal(def.ttsProvider, 'windows_sapi');
+  assert.equal(def.ttsBaseUrl, '');
   assert.equal(def.ttsVoice, '');
   assert.equal(def.ttsModel, 'tts-1');
 
@@ -66,8 +73,8 @@ test('parseOrdisVoicePrefs migrates legacy system/invalid ttsProvider cleanly', 
     }),
   );
   assert.equal(migratedSystem.ttsEnabled, true);
-  assert.equal(migratedSystem.ttsProvider, 'fish_speech_local');
-  assert.equal(migratedSystem.ttsBaseUrl, 'http://127.0.0.1:8080');
+  assert.equal(migratedSystem.ttsProvider, 'windows_sapi');
+  assert.equal(migratedSystem.ttsBaseUrl, '');
   assert.equal(migratedSystem.ttsVoice, '');
 
   const migratedInvalid = parseOrdisVoicePrefs(
@@ -77,8 +84,8 @@ test('parseOrdisVoicePrefs migrates legacy system/invalid ttsProvider cleanly', 
       ttsVoice: 'Some OS Voice',
     }),
   );
-  assert.equal(migratedInvalid.ttsProvider, 'fish_speech_local');
-  assert.equal(migratedInvalid.ttsBaseUrl, 'http://127.0.0.1:8080');
+  assert.equal(migratedInvalid.ttsProvider, 'windows_sapi');
+  assert.equal(migratedInvalid.ttsBaseUrl, '');
   assert.equal(migratedInvalid.ttsVoice, '');
 
   // Valid openai_tts prefs keep their voice and endpoint intact
@@ -405,4 +412,192 @@ test('createLruCache evicts least-recently-used entries and computeFloatRmsLevel
   assert.equal(computeFloatRmsLevel(new Float32Array(256)), 0);
   const loud = new Float32Array(256).fill(0.5);
   assert.ok(Math.abs(computeFloatRmsLevel(loud) - 0.5) < 0.001);
+});
+
+test('DEFAULT_ORDIS_WAKE_PHRASES requires compound wake phrases and ignores bare third-person Ordis mentions', () => {
+  assert.deepEqual(DEFAULT_ORDIS_WAKE_PHRASES, [
+    'hey ordis',
+    'ok ordis',
+    'hi ordis',
+    '你好奥迪斯',
+    '嗨奥迪斯',
+    '嘿奥迪斯',
+    '呼叫奥迪斯',
+  ]);
+
+  assert.deepEqual(matchesOrdisWakePhrase('Hey Ordis, check Wisp Prime'), {
+    matched: true,
+    strippedPrompt: 'check Wisp Prime',
+  });
+  assert.deepEqual(matchesOrdisWakePhrase('OK Ordis! Open foundry'), {
+    matched: true,
+    strippedPrompt: 'Open foundry',
+  });
+  assert.deepEqual(matchesOrdisWakePhrase('你好，奥迪斯，帮我看看毒妈配卡'), {
+    matched: true,
+    strippedPrompt: '帮我看看毒妈配卡',
+  });
+  assert.deepEqual(matchesOrdisWakePhrase('呼叫奥迪斯：现在地球是白天吗'), {
+    matched: true,
+    strippedPrompt: '现在地球是白天吗',
+  });
+
+  assert.deepEqual(matchesOrdisWakePhrase('Ordis kept all Orbiter systems ready.'), {
+    matched: false,
+    strippedPrompt: '',
+  });
+  assert.deepEqual(matchesOrdisWakePhrase('奥迪斯已经替您清点好货舱了。'), {
+    matched: false,
+    strippedPrompt: '',
+  });
+});
+
+test('isLikelyOrdisSelfEcho suppresses Ordis speaker bleed while extracting novel user barge-in commands', () => {
+  let ring = appendRecentTtsUtterance(
+    [],
+    'Operator, Ordis is scanning Void Fissure telemetry on Mars.',
+    1000,
+  );
+  assert.equal(ring.length, 1);
+  assert.equal(ring[0].endedAtMs, null);
+
+  // Speaker bleed of Ordis's own active speech is flagged as echo
+  const bleedEn = isLikelyOrdisSelfEcho({
+    transcript: 'Ordis is scanning Void Fissure',
+    recentUtterances: ring,
+    activeSpeaking: true,
+    systemOutputPeak: 0.35,
+    nowMs: 1800,
+  });
+  assert.equal(bleedEn.isEcho, true);
+  assert.ok(bleedEn.similarity >= 0.9);
+  assert.equal(bleedEn.novelCommandText, '');
+
+  // Genuine user barge-in with wake phrase + novel command passes through
+  const bargeEn = isLikelyOrdisSelfEcho({
+    transcript: 'Hey Ordis, open the foundry right now',
+    recentUtterances: ring,
+    activeSpeaking: true,
+    systemOutputPeak: 0.35,
+    nowMs: 1900,
+  });
+  assert.equal(bargeEn.isEcho, false);
+  assert.equal(bargeEn.novelCommandText, 'open the foundry right now');
+
+  // Chinese vocative bleed vs Chinese wake barge-in
+  let zhRing = appendRecentTtsUtterance(
+    [],
+    '你好指挥官，奥迪斯，正在为您扫描火星虚空裂缝数据。',
+    2000,
+  );
+  const bleedZh = isLikelyOrdisSelfEcho({
+    transcript: '奥迪斯，正在为您扫描火星虚空裂缝',
+    recentUtterances: zhRing,
+    activeSpeaking: true,
+    nowMs: 2600,
+  });
+  assert.equal(bleedZh.isEcho, true);
+  assert.equal(bleedZh.novelCommandText, '');
+
+  const bargeZh = isLikelyOrdisSelfEcho({
+    transcript: '你好奥迪斯，帮我查一下毒妈配卡',
+    recentUtterances: zhRing,
+    activeSpeaking: true,
+    nowMs: 2700,
+  });
+  assert.equal(bargeZh.isEcho, false);
+  assert.equal(bargeZh.novelCommandText, '帮我查一下毒妈配卡');
+
+  // Post-playback echo window expires cleanly after echoWindowMs
+  zhRing = markRecentTtsUtteranceEnded(zhRing, 3000);
+  assert.equal(zhRing[0].endedAtMs, 3000);
+  const withinTail = isLikelyOrdisSelfEcho({
+    transcript: '正在为您扫描火星虚空裂缝',
+    recentUtterances: zhRing,
+    activeSpeaking: false,
+    nowMs: 5000,
+  });
+  assert.equal(withinTail.isEcho, true);
+
+  const expired = isLikelyOrdisSelfEcho({
+    transcript: '正在为您扫描火星虚空裂缝',
+    recentUtterances: zhRing,
+    activeSpeaking: false,
+    nowMs: 11000,
+  });
+  assert.equal(expired.isEcho, false);
+  assert.equal(expired.similarity, 0);
+});
+
+test('analyzeVoiceFrameFeatures accepts human speech band and rejects DC offset, 50Hz hum, and desk clicks', () => {
+  // 220 Hz voiced speech tone at 48 kHz
+  const voiced = new Float32Array(2048);
+  for (let i = 0; i < voiced.length; i += 1) {
+    voiced[i] = 0.12 * Math.sin((2 * Math.PI * 220 * i) / 48000);
+  }
+  const speechFeat = analyzeVoiceFrameFeatures(voiced, 48000);
+  assert.equal(speechFeat.isSpeechLike, true);
+  assert.ok(speechFeat.rms >= 0.08);
+  assert.ok(speechFeat.zcr >= 0.01 && speechFeat.zcr <= 0.38);
+
+  // Steady DC hum
+  const dcHum = new Float32Array(2048).fill(0.18);
+  const dcFeat = analyzeVoiceFrameFeatures(dcHum, 48000);
+  assert.equal(dcFeat.isSpeechLike, false);
+  assert.equal(dcFeat.zcr, 0);
+
+  // 50 Hz mains hum
+  const mainsHum = new Float32Array(2048);
+  for (let i = 0; i < mainsHum.length; i += 1) {
+    mainsHum[i] = 0.08 * Math.sin((2 * Math.PI * 50 * i) / 48000);
+  }
+  const mainsFeat = analyzeVoiceFrameFeatures(mainsHum, 48000);
+  assert.equal(mainsFeat.isSpeechLike, false);
+
+  // Sharp transient desk tap / keycap click
+  const deskClick = new Float32Array(2048);
+  deskClick[100] = 0.95;
+  deskClick[101] = -0.88;
+  deskClick[102] = 0.62;
+  deskClick[103] = -0.4;
+  const clickFeat = analyzeVoiceFrameFeatures(deskClick, 48000);
+  assert.equal(clickFeat.isSpeechLike, false);
+  assert.ok(clickFeat.peak >= 0.9);
+});
+
+test('detectParalinguisticCue distinguishes sigh, laugh, and energetic projection', () => {
+  const sighHistory = [
+    { rms: 0.088, zcr: 0.16, durationMs: 100 },
+    { rms: 0.076, zcr: 0.17, durationMs: 100 },
+    { rms: 0.064, zcr: 0.15, durationMs: 100 },
+    { rms: 0.052, zcr: 0.16, durationMs: 100 },
+    { rms: 0.041, zcr: 0.14, durationMs: 100 },
+    { rms: 0.031, zcr: 0.15, durationMs: 100 },
+    { rms: 0.022, zcr: 0.13, durationMs: 100 },
+  ];
+  assert.equal(detectParalinguisticCue(sighHistory), 'sigh');
+
+  const laughHistory = [
+    { rms: 0.09, zcr: 0.06, durationMs: 60 },
+    { rms: 0.012, zcr: 0.03, durationMs: 150 },
+    { rms: 0.11, zcr: 0.07, durationMs: 60 },
+    { rms: 0.014, zcr: 0.03, durationMs: 160 },
+    { rms: 0.085, zcr: 0.06, durationMs: 60 },
+  ];
+  assert.equal(detectParalinguisticCue(laughHistory), 'laugh');
+
+  const energeticHistory = [
+    { rms: 0.24, zcr: 0.05, durationMs: 120 },
+    { rms: 0.21, zcr: 0.06, durationMs: 120 },
+    { rms: 0.26, zcr: 0.05, durationMs: 120 },
+    { rms: 0.22, zcr: 0.06, durationMs: 120 },
+  ];
+  assert.equal(detectParalinguisticCue(energeticHistory), 'energetic');
+
+  const calmSpeech = [
+    { rms: 0.06, zcr: 0.04, durationMs: 150 },
+    { rms: 0.07, zcr: 0.05, durationMs: 150 },
+    { rms: 0.05, zcr: 0.04, durationMs: 150 },
+  ];
+  assert.equal(detectParalinguisticCue(calmSpeech), null);
 });

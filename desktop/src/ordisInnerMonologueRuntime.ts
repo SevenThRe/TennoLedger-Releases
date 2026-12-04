@@ -17,6 +17,7 @@ import {
 import type { LocalHabitProfile } from './assistant/habitProfilerModel.ts';
 import type { OrdisEpisodeKind, OrdisMemoryEntry } from './assistant/memoryModel.ts';
 import { recordOrdisEpisode } from './assistant/memoryRuntime.ts';
+import { extractOrdisDirectorTags } from './ordisDirectorModel.ts';
 import type { OrdisEmotionState } from './ordisEmotionModel.ts';
 import {
   buildFallbackProactiveQuip,
@@ -33,6 +34,7 @@ import {
   type InterruptibilityDecision,
 } from './ordisInterruptibilityModel.ts';
 import type { OrdisQuip } from './ordisModel.ts';
+import { splitOrdisGlitchLine } from './ordisReactionModel.ts';
 
 const PROACTIVE_LLM_TIMEOUT_MS = 8_000;
 const PROACTIVE_LLM_MAX_TOKENS = 120;
@@ -158,13 +160,22 @@ export async function generateProactiveOrdisLine(params: {
       maxRetries: 0,
       abortSignal: controller.signal,
     });
-    const clean = sanitizeGeneratedLine(result.text ?? '', params.lang);
+    const stripped = extractOrdisDirectorTags(result.text ?? '').cleanText;
+    const clean = sanitizeGeneratedLine(stripped, params.lang);
     if (!clean) {
       return { text: fallbackText, quip: fallbackQuip, usedLlm: false };
     }
+    const split = splitOrdisGlitchLine(clean);
+    const quip: OrdisQuip = {
+      text: split.text || clean,
+      ...(split.glitchText ? { glitchText: split.glitchText } : {}),
+      ...(split.afterGlitchText ? { afterGlitchText: split.afterGlitchText } : {}),
+    };
+    const realizedText =
+      [quip.text, quip.glitchText ?? '', quip.afterGlitchText ?? ''].join('').trim() || clean;
     return {
-      text: clean,
-      quip: { text: clean },
+      text: realizedText,
+      quip,
       usedLlm: true,
     };
   } catch {
@@ -197,6 +208,8 @@ export async function runInnerMonologueEvaluation(params: {
   userBusyInUi: boolean;
   lastSpokenByKindMs?: Readonly<Record<string, number>>;
   lastAnyProactiveMs?: number;
+  minGlobalCooldownMs?: number;
+  thresholdBoost?: number;
   memories?: readonly OrdisMemoryEntry[];
   habitProfile?: LocalHabitProfile | null;
   emotionState?: OrdisEmotionState | null;
@@ -230,6 +243,8 @@ export async function runInnerMonologueEvaluation(params: {
     interruptibility,
     lastSpokenByKindMs: params.lastSpokenByKindMs,
     lastAnyProactiveMs: params.lastAnyProactiveMs,
+    minGlobalCooldownMs: params.minGlobalCooldownMs,
+    thresholdBoost: params.thresholdBoost,
     memories: params.memories,
     habitProfile: params.habitProfile,
     emotionState: params.emotionState,

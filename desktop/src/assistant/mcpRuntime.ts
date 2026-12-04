@@ -1,13 +1,19 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { z } from 'zod';
 import { native } from '../api.ts';
 import type { AssistantToolRunRecord } from '../assistantConfigModel.ts';
+import type { AssistantContext, AssistantToolHooks } from '../assistantModel.ts';
+import type { WikiLanguage } from '../wiki.ts';
 import { DEFAULT_CAPABILITY_REGISTRY } from './capabilities/index.ts';
 import type {
   CapabilityRegistry,
+  CapabilityRuntimeAdapters,
   McpToolManifestEntry,
   OrdisCapabilityDescriptor,
 } from './capabilityRegistryModel.ts';
+import { fetchMissingPurchaseQuotes } from './loadoutRuntime.ts';
+import { executeWebSearch } from './webSearchRuntime.ts';
 import {
   DEFAULT_LOCAL_MCP_PORT,
   MCP_SERVERS_STORAGE_KEY,
@@ -25,8 +31,20 @@ import {
 } from './mcpModel.ts';
 
 export const MCP_SERVERS_UPDATED_EVENT = 'tennoledger:mcp-servers-updated';
+export const MCP_INVOKE_FRONTEND_TOOL_EVENT = 'mcp-invoke-frontend-tool';
 
 export type McpInvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+
+export type McpListenFn = <T>(
+  event: string,
+  handler: (evt: { payload: T }) => void,
+) => Promise<() => void>;
+
+export type McpFrontendToolInvokePayload = {
+  requestId: string;
+  toolName: string;
+  arguments: Record<string, unknown>;
+};
 
 export type McpRuntimeAdapterOptions = {
   invokeImpl?: McpInvokeFn;
@@ -40,12 +58,115 @@ function resolveInvoke(options?: McpRuntimeAdapterOptions): McpInvokeFn | null {
   return <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
 }
 
+export const LOCAL_MCP_EXCLUDED_READ_TOOLS: ReadonlySet<string> = new Set([
+  'inspect_game_screen',
+  'semantic_ui',
+  'delegate_subtask',
+  'sandbox_exec',
+]);
+
 export function exportLocalMcpReadOnlyManifest(
   registry: CapabilityRegistry = DEFAULT_CAPABILITY_REGISTRY,
 ): McpToolManifestEntry[] {
   return registry
     .exportMcpToolManifest()
-    .filter(entry => entry.annotations.readOnlyHint === true);
+    .filter(
+      entry =>
+        entry.annotations.readOnlyHint === true &&
+        !LOCAL_MCP_EXCLUDED_READ_TOOLS.has(entry.name),
+    );
+}
+
+export function buildLocalMcpReadOnlyRuntime(
+  overrides?: Partial<CapabilityRuntimeAdapters>,
+): CapabilityRuntimeAdapters {
+  return {
+    executeWebSearch: req => executeWebSearch(req),
+    fetchMissingPurchaseQuotes: req => fetchMissingPurchaseQuotes(req),
+    createAbortError: () => Object.assign(new Error('Request aborted'), { name: 'AbortError' }),
+    isAbortError: err => err instanceof Error && err.name === 'AbortError',
+    ...overrides,
+  };
+}
+
+export async function executeLocalMcpReadOnlyTool(params: {
+  toolName: string;
+  args: Record<string, unknown>;
+  registry?: CapabilityRegistry;
+  resolveContext: () => Promise<{
+    assistantCtx: AssistantContext;
+    hooks?: AssistantToolHooks;
+    lang: WikiLanguage;
+    en: boolean;
+    accountScope?: string;
+    runtime?: Partial<CapabilityRuntimeAdapters>;
+  } | null>;
+}): Promise<{ contentJson: string; isError: boolean }> {
+  const reg = params.registry ?? DEFAULT_CAPABILITY_REGISTRY;
+  const desc = reg.getByToolName(params.toolName);
+  if (
+    !desc ||
+    desc.safetyTier !== 'read' ||
+    LOCAL_MCP_EXCLUDED_READ_TOOLS.has(desc.toolName) ||
+    reg.isMutatingToolCall(params.toolName, params.args) ||
+    !desc.execute
+  ) {
+    return {
+      contentJson: JSON.stringify({
+        ok: false,
+        error: `Unsupported read-only tool: ${params.toolName}`,
+      }),
+      isError: true,
+    };
+  }
+  const parsed = desc.inputSchema.safeParse(params.args);
+  if (!parsed.success) {
+    return {
+      contentJson: JSON.stringify({ ok: false, error: parsed.error.message }),
+      isError: true,
+    };
+  }
+  if (reg.isMutatingToolCall(params.toolName, parsed.data)) {
+    return {
+      contentJson: JSON.stringify({
+        ok: false,
+        error: `Mutating option blocked over read-only MCP: ${params.toolName}`,
+      }),
+      isError: true,
+    };
+  }
+  const resolved = await params.resolveContext();
+  if (!resolved) {
+    return {
+      contentJson: JSON.stringify({ ok: false, error: 'Static catalog unavailable' }),
+      isError: true,
+    };
+  }
+  const runtime = buildLocalMcpReadOnlyRuntime(resolved.runtime);
+  const out = await desc.execute(
+    {
+      assistantCtx: resolved.assistantCtx,
+      hooks: resolved.hooks,
+      runtime,
+      lang: resolved.lang,
+      en: resolved.en,
+      accountScope: resolved.accountScope,
+    },
+    parsed.data as Record<string, unknown>,
+  );
+  const rawOut = out.modelPayloadSource ?? out.fullResult;
+  const sanitized =
+    rawOut && typeof rawOut === 'object' && !Array.isArray(rawOut)
+      ? Object.fromEntries(
+          Object.entries(rawOut as Record<string, unknown>).filter(
+            ([k]) => k !== '__ordisMultimodalImage',
+          ),
+        )
+      : rawOut;
+  return {
+    contentJson: JSON.stringify(sanitized),
+    isError: !out.fullResult.ok,
+  };
 }
 
 export async function startLocalMcpServer(
@@ -107,6 +228,107 @@ export async function getLocalMcpClientConfigSnippet(
     throw new Error('ERR::MCP_SERVER_NOT_RUNNING');
   }
   return await invokeFn<string>('mcp_server_get_client_config');
+}
+
+export function installLocalMcpFrontendToolBridge(
+  executeReadOnlyTool: (
+    toolName: string,
+    args: Record<string, unknown>,
+  ) => Promise<{ contentJson: string; isError: boolean }>,
+  options?: McpRuntimeAdapterOptions & {
+    registry?: CapabilityRegistry;
+    listenImpl?: McpListenFn;
+  },
+): () => void {
+  const invokeFn = resolveInvoke(options);
+  const isNative = options?.forceNative ?? native;
+  const listenFn: McpListenFn | null =
+    options?.listenImpl ??
+    (isNative
+      ? <T>(event: string, handler: (evt: { payload: T }) => void) =>
+          listen<T>(event, handler)
+      : null);
+
+  if (!invokeFn || !listenFn) {
+    return () => {};
+  }
+
+  let disposed = false;
+  let unlistenFn: (() => void) | null = null;
+
+  const handleInvokeRequest = async (rawPayload: unknown): Promise<void> => {
+    if (disposed || !rawPayload || typeof rawPayload !== 'object') return;
+    const payload = rawPayload as Record<string, unknown>;
+    const requestId = typeof payload.requestId === 'string' ? payload.requestId.trim() : '';
+    if (!requestId) return;
+
+    const toolName = typeof payload.toolName === 'string' ? payload.toolName.trim() : '';
+    const safeArgs =
+      payload.arguments && typeof payload.arguments === 'object' && !Array.isArray(payload.arguments)
+        ? (payload.arguments as Record<string, unknown>)
+        : {};
+
+    const reg = options?.registry ?? DEFAULT_CAPABILITY_REGISTRY;
+    const allowedTools = exportLocalMcpReadOnlyManifest(reg);
+    const isAllowed =
+      Boolean(toolName) &&
+      allowedTools.some(entry => entry.name === toolName) &&
+      !reg.isMutatingToolCall(toolName, safeArgs);
+
+    if (!isAllowed) {
+      await invokeFn('mcp_server_deliver_tool_result', {
+        requestId,
+        contentJson: JSON.stringify({
+          ok: false,
+          error: `Tool "${toolName}" is not permitted by the read-only local MCP manifest.`,
+        }),
+        isError: true,
+      }).catch(() => {});
+      return;
+    }
+
+    try {
+      const result = await executeReadOnlyTool(toolName, safeArgs);
+      const contentJson =
+        typeof result?.contentJson === 'string'
+          ? result.contentJson
+          : JSON.stringify(result ?? null);
+      await invokeFn('mcp_server_deliver_tool_result', {
+        requestId,
+        contentJson,
+        isError: Boolean(result?.isError),
+      }).catch(() => {});
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      await invokeFn('mcp_server_deliver_tool_result', {
+        requestId,
+        contentJson: JSON.stringify({ ok: false, error: errMsg }),
+        isError: true,
+      }).catch(() => {});
+    }
+  };
+
+  void listenFn<McpFrontendToolInvokePayload>(MCP_INVOKE_FRONTEND_TOOL_EVENT, evt => {
+    if (disposed) return;
+    void handleInvokeRequest(evt.payload);
+  })
+    .then(unlisten => {
+      if (disposed) {
+        unlisten();
+      } else {
+        unlistenFn = unlisten;
+      }
+    })
+    .catch(() => {});
+
+  return () => {
+    disposed = true;
+    if (unlistenFn) {
+      const fn = unlistenFn;
+      unlistenFn = null;
+      fn();
+    }
+  };
 }
 
 export function loadExternalMcpServers(): ExternalMcpServerConfig[] {

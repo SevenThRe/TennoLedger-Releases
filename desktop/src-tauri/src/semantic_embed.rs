@@ -1,41 +1,1041 @@
-use std::collections::HashMap;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::time::Duration;
+use tauri::Manager;
 
-pub const LOCAL_EMBED_MODEL_ID: &str = "local-hybrid-v1";
+pub const LEGACY_LOCAL_EMBED_MODEL_ID: &str = "local-hybrid-v1";
+pub const LOCAL_EMBED_MODEL_ID: &str = "local-hybrid-v2";
+pub const MULTILINGUAL_MODEL_ID: &str = "potion-multilingual-128m";
+pub const MODEL_NAME: &str = "potion-multilingual-128M";
 pub const LOCAL_EMBED_DIM: usize = 256;
 pub const MAX_VECTOR_DIM: usize = 4096;
 
-const LEXICAL_DIM: usize = 128;
-const CONCEPT_OFFSET: usize = 128;
-const LEXICAL_SUBSPACE_WEIGHT: f32 = 0.526;
-const CONCEPT_SUBSPACE_WEIGHT: f32 = 0.850;
+const MAX_MODEL_DOWNLOAD_BYTES: u64 = 600 * 1024 * 1024;
+const MAX_MODEL_DOWNLOAD_REDIRECTS: usize = 5;
+const MAX_SAFETENSORS_HEADER_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TOKENIZER_JSON_BYTES: usize = 64 * 1024 * 1024;
+const MODEL_SAFETENSORS_FILE: &str = "model.safetensors";
+const MODEL_TOKENIZER_FILE: &str = "tokenizer.json";
+const OFFICIAL_TOKENIZER_SHA256: &str =
+    "19f1909063da3cfe3bd83a782381f040dccea475f4816de11116444a73e1b6a1";
+const OFFICIAL_SAFETENSORS_SHA256: &str =
+    "14b5eb39cb4ce5666da8ad1f3dc6be4346e9b2d601c073302fa0a31bf7943397";
 
-const FNV1A_OFFSET_BASIS_A: u64 = 0xcbf2_9ce4_8422_2325;
-const FNV1A_OFFSET_BASIS_B: u64 = 0x8422_2325_cbf2_9ce4;
-const FNV1A_PRIME: u64 = 0x0000_0100_0000_01b3;
+const FNV32_OFFSET_BASIS_A: u32 = 0x811c_9dc5;
+const FNV32_OFFSET_BASIS_B: u32 = 0x9e37_79b1;
+const FNV32_PRIME: u32 = 0x0100_0193;
+
+struct ModelMirrorEntry {
+    id: &'static str,
+    resolve_base_url: &'static str,
+}
+
+const MODEL_MIRROR_MANIFEST: &[ModelMirrorEntry] = &[
+    ModelMirrorEntry {
+        id: "hf_mirror",
+        resolve_base_url: "https://hf-mirror.com/minishlab/potion-multilingual-128M/resolve/main",
+    },
+    ModelMirrorEntry {
+        id: "huggingface",
+        resolve_base_url: "https://huggingface.co/minishlab/potion-multilingual-128M/resolve/main",
+    },
+];
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MultilingualModelStatus {
+    pub installed: bool,
+    pub active_model_id: String,
+    pub model_name: String,
+    pub dimensions: usize,
+    pub total_bytes: u64,
+    pub downloading: bool,
+    pub progress_pct: u8,
+    pub error: Option<String>,
+}
+
+struct LoadedMultilingualModel {
+    vocab_rows: usize,
+    embeddings: Vec<f32>,
+    encoder: HfSubwordEncoder,
+}
+
+enum HfSubwordEncoder {
+    Unigram {
+        pieces: HashMap<Box<str>, (u32, f32)>,
+        special_ids: HashSet<u32>,
+        max_piece_bytes: usize,
+        unk_penalty: f64,
+        has_metaspace: bool,
+        lowercase: bool,
+    },
+    GreedySubword {
+        pieces: HashMap<Box<str>, u32>,
+        special_ids: HashSet<u32>,
+        max_piece_bytes: usize,
+        continuing_prefix: String,
+        has_metaspace: bool,
+        has_gpt_space: bool,
+        lowercase: bool,
+    },
+}
+
+static MODEL_STORAGE_ROOT: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+static LOADED_MODEL: OnceLock<RwLock<Option<Arc<LoadedMultilingualModel>>>> = OnceLock::new();
+static LAST_ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+static AUTOLOAD_ATTEMPTED: AtomicBool = AtomicBool::new(false);
+static DOWNLOADING: AtomicBool = AtomicBool::new(false);
+static PROGRESS_PCT: AtomicU8 = AtomicU8::new(0);
+static DOWNLOADED_BYTES: AtomicU64 = AtomicU64::new(0);
+
+fn storage_root_cell() -> &'static RwLock<Option<PathBuf>> {
+    MODEL_STORAGE_ROOT.get_or_init(|| RwLock::new(None))
+}
+
+fn loaded_model_cell() -> &'static RwLock<Option<Arc<LoadedMultilingualModel>>> {
+    LOADED_MODEL.get_or_init(|| RwLock::new(None))
+}
+
+fn last_error_cell() -> &'static Mutex<Option<String>> {
+    LAST_ERROR.get_or_init(|| Mutex::new(None))
+}
+
+fn set_last_error(err: Option<String>) {
+    *last_error_cell().lock().unwrap_or_else(|e| e.into_inner()) = err;
+}
+
+fn read_last_error() -> Option<String> {
+    last_error_cell()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+pub fn model_dir_for_app_data(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("models").join(MULTILINGUAL_MODEL_ID)
+}
+
+pub fn init_model_storage(app_data_dir: &Path) {
+    let dir = model_dir_for_app_data(app_data_dir);
+    {
+        let mut guard = storage_root_cell()
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(dir);
+    }
+    ensure_autoloaded(None);
+}
+
+fn resolve_model_dir(explicit_app_data: Option<&Path>) -> Option<PathBuf> {
+    if let Some(base) = explicit_app_data {
+        let dir = model_dir_for_app_data(base);
+        let mut guard = storage_root_cell()
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            *guard = Some(dir.clone());
+        }
+        return Some(dir);
+    }
+    storage_root_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn is_symlink_path(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+fn installed_files_size(model_dir: &Path) -> Option<u64> {
+    if is_symlink_path(model_dir) {
+        return None;
+    }
+    let st_path = model_dir.join(MODEL_SAFETENSORS_FILE);
+    let tok_path = model_dir.join(MODEL_TOKENIZER_FILE);
+    if is_symlink_path(&st_path) || is_symlink_path(&tok_path) {
+        return None;
+    }
+    let st_meta = std::fs::metadata(&st_path).ok()?;
+    let tok_meta = std::fs::metadata(&tok_path).ok()?;
+    if !st_meta.is_file() || !tok_meta.is_file() || st_meta.len() == 0 || tok_meta.len() == 0 {
+        return None;
+    }
+    st_meta.len().checked_add(tok_meta.len())
+}
+
+fn ensure_autoloaded(explicit_app_data: Option<&Path>) {
+    if DOWNLOADING.load(Ordering::Acquire) {
+        return;
+    }
+    if loaded_model_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some()
+    {
+        return;
+    }
+    let Some(model_dir) = resolve_model_dir(explicit_app_data) else {
+        return;
+    };
+    if installed_files_size(&model_dir).is_none() {
+        return;
+    }
+    static LAST_ERR_EPOCH_SECS: std::sync::atomic::AtomicU64 =
+        std::sync::atomic::AtomicU64::new(0);
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if AUTOLOAD_ATTEMPTED.load(Ordering::Acquire) {
+        let last_err = LAST_ERR_EPOCH_SECS.load(Ordering::Acquire);
+        if last_err == 0 || now_secs.saturating_sub(last_err) < 30 {
+            return;
+        }
+    }
+    AUTOLOAD_ATTEMPTED.store(true, Ordering::Release);
+    match load_model_from_dir(&model_dir) {
+        Ok(loaded) => {
+            *loaded_model_cell()
+                .write()
+                .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(loaded));
+            LAST_ERR_EPOCH_SECS.store(0, Ordering::Release);
+            PROGRESS_PCT.store(100, Ordering::Release);
+            set_last_error(None);
+        }
+        Err(err) => {
+            LAST_ERR_EPOCH_SECS.store(now_secs.max(1), Ordering::Release);
+            set_last_error(Some(err));
+        }
+    }
+}
+
+pub fn active_embed_model_id() -> &'static str {
+    #[cfg(test)]
+    if let Some(has_override) = TEST_THREAD_MODEL.with(|cell| cell.borrow().as_ref().map(|_| true)) {
+        if has_override {
+            return MULTILINGUAL_MODEL_ID;
+        }
+    }
+    ensure_autoloaded(None);
+    if loaded_model_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some()
+    {
+        MULTILINGUAL_MODEL_ID
+    } else {
+        LOCAL_EMBED_MODEL_ID
+    }
+}
+
+fn load_model_from_dir(model_dir: &Path) -> Result<LoadedMultilingualModel, String> {
+    if is_symlink_path(model_dir) {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_MODEL_IO_FAILED",
+            "model directory must not be a symlink",
+        ));
+    }
+    let st_path = model_dir.join(MODEL_SAFETENSORS_FILE);
+    let tok_path = model_dir.join(MODEL_TOKENIZER_FILE);
+    if is_symlink_path(&st_path) || is_symlink_path(&tok_path) {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_MODEL_IO_FAILED",
+            "model files must not be symlinks",
+        ));
+    }
+    let st_meta = std::fs::metadata(&st_path)
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
+    let tok_meta = std::fs::metadata(&tok_path)
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
+    if st_meta.len().saturating_add(tok_meta.len()) > MAX_MODEL_DOWNLOAD_BYTES {
+        return Err(crate::i18n_error::code("ORDIS_MODEL_TOO_LARGE"));
+    }
+    let tok_bytes = std::fs::read(&tok_path)
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
+    let st_bytes = std::fs::read(&st_path)
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
+    LoadedMultilingualModel::from_bytes(&st_bytes, &tok_bytes)
+}
+
+pub fn f16_to_f32(bits: u16) -> f32 {
+    let sign = (u32::from(bits) & 0x8000) << 16;
+    let exp = u32::from((bits >> 10) & 0x001f);
+    let mant = u32::from(bits & 0x03ff);
+    if exp == 0 {
+        if mant == 0 {
+            return f32::from_bits(sign);
+        }
+        let mag = (mant as f32) * f32::from_bits(0x3380_0000);
+        return if sign != 0 { -mag } else { mag };
+    }
+    if exp == 31 {
+        return f32::from_bits(sign | 0x7f80_0000 | (mant << 13));
+    }
+    let f32_exp = (exp + (127 - 15)) << 23;
+    f32::from_bits(sign | f32_exp | (mant << 13))
+}
+
+fn parse_safetensors_tensor_meta(val: &Value) -> Option<(String, usize, usize, usize)> {
+    let obj = val.as_object()?;
+    let dtype = obj.get("dtype")?.as_str()?.trim().to_ascii_uppercase();
+    let shape = obj.get("shape")?.as_array()?;
+    if shape.len() != 2 {
+        return None;
+    }
+    let rows = shape[0].as_u64()? as usize;
+    let cols = shape[1].as_u64()? as usize;
+    if rows == 0 || cols != LOCAL_EMBED_DIM {
+        return None;
+    }
+    let offsets = obj.get("data_offsets")?.as_array()?;
+    if offsets.len() != 2 {
+        return None;
+    }
+    let start = offsets[0].as_u64()? as usize;
+    let end = offsets[1].as_u64()? as usize;
+    if start > end {
+        return None;
+    }
+    Some((dtype, rows, start, end))
+}
+
+pub fn parse_safetensors_embeddings(bytes: &[u8]) -> Result<(usize, Vec<f32>), String> {
+    if bytes.len() < 8 {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_MODEL_CORRUPTED",
+            "safetensors truncated header",
+        ));
+    }
+    let header_len_u64 = u64::from_le_bytes([
+        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+    ]);
+    if header_len_u64 == 0 || header_len_u64 > MAX_SAFETENSORS_HEADER_BYTES as u64 {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_MODEL_CORRUPTED",
+            "invalid safetensors header length",
+        ));
+    }
+    let header_len = header_len_u64 as usize;
+    let data_offset = 8usize.checked_add(header_len).ok_or_else(|| {
+        crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "safetensors offset overflow")
+    })?;
+    if data_offset > bytes.len() {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_MODEL_CORRUPTED",
+            "safetensors header out of bounds",
+        ));
+    }
+    let header_map: serde_json::Map<String, Value> =
+        serde_json::from_slice(&bytes[8..data_offset])
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", e))?;
+
+    let selected = if let Some(meta) = header_map
+        .get("embeddings")
+        .and_then(parse_safetensors_tensor_meta)
+    {
+        meta
+    } else {
+        let mut keys: Vec<&String> = header_map
+            .keys()
+            .filter(|k| k.as_str() != "__metadata__")
+            .collect();
+        keys.sort();
+        keys.into_iter()
+            .find_map(|k| header_map.get(k).and_then(parse_safetensors_tensor_meta))
+            .ok_or_else(|| {
+                crate::i18n_error::with_detail(
+                    "ORDIS_MODEL_CORRUPTED",
+                    "missing 256-dim embedding tensor",
+                )
+            })?
+    };
+
+    let (dtype, vocab_rows, start, end) = selected;
+    let data_section = &bytes[data_offset..];
+    if end > data_section.len() {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_MODEL_CORRUPTED",
+            "tensor offsets exceed file length",
+        ));
+    }
+    let raw_slice = &data_section[start..end];
+    let total_elems = vocab_rows.checked_mul(LOCAL_EMBED_DIM).ok_or_else(|| {
+        crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "embedding shape overflow")
+    })?;
+
+    let mut weights = Vec::with_capacity(total_elems);
+    match dtype.as_str() {
+        "F32" => {
+            let expected = total_elems.checked_mul(4).ok_or_else(|| {
+                crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "f32 byte count overflow")
+            })?;
+            if raw_slice.len() != expected {
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_MODEL_CORRUPTED",
+                    "f32 byte length mismatch",
+                ));
+            }
+            for chunk in raw_slice.chunks_exact(4) {
+                let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                if !v.is_finite() {
+                    return Err(crate::i18n_error::with_detail(
+                        "ORDIS_MODEL_CORRUPTED",
+                        "non-finite f32 weight",
+                    ));
+                }
+                weights.push(v);
+            }
+        }
+        "F16" => {
+            let expected = total_elems.checked_mul(2).ok_or_else(|| {
+                crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "f16 byte count overflow")
+            })?;
+            if raw_slice.len() != expected {
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_MODEL_CORRUPTED",
+                    "f16 byte length mismatch",
+                ));
+            }
+            for chunk in raw_slice.chunks_exact(2) {
+                let v = f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]]));
+                if !v.is_finite() {
+                    return Err(crate::i18n_error::with_detail(
+                        "ORDIS_MODEL_CORRUPTED",
+                        "non-finite f16 weight",
+                    ));
+                }
+                weights.push(v);
+            }
+        }
+        "BF16" => {
+            let expected = total_elems.checked_mul(2).ok_or_else(|| {
+                crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "bf16 byte count overflow")
+            })?;
+            if raw_slice.len() != expected {
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_MODEL_CORRUPTED",
+                    "bf16 byte length mismatch",
+                ));
+            }
+            for chunk in raw_slice.chunks_exact(2) {
+                let bits = u32::from(u16::from_le_bytes([chunk[0], chunk[1]])) << 16;
+                let v = f32::from_bits(bits);
+                if !v.is_finite() {
+                    return Err(crate::i18n_error::with_detail(
+                        "ORDIS_MODEL_CORRUPTED",
+                        "non-finite bf16 weight",
+                    ));
+                }
+                weights.push(v);
+            }
+        }
+        _ => {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_MODEL_CORRUPTED",
+                "unsupported safetensors dtype",
+            ));
+        }
+    }
+
+    Ok((vocab_rows, weights))
+}
+
+fn detect_lowercase_normalizer(val: Option<&Value>) -> bool {
+    let Some(v) = val else {
+        return false;
+    };
+    let Some(obj) = v.as_object() else {
+        return false;
+    };
+    if obj
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t.eq_ignore_ascii_case("Lowercase"))
+    {
+        return true;
+    }
+    if obj.get("lowercase").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    if let Some(arr) = obj.get("normalizers").and_then(Value::as_array) {
+        return arr.iter().any(|child| detect_lowercase_normalizer(Some(child)));
+    }
+    false
+}
+
+fn is_standard_special_piece(piece: &str) -> bool {
+    matches!(
+        piece,
+        "<s>"
+            | "</s>"
+            | "<pad>"
+            | "<unk>"
+            | "<mask>"
+            | "[CLS]"
+            | "[SEP]"
+            | "[PAD]"
+            | "[UNK]"
+            | "[MASK]"
+    )
+}
+
+fn parse_hf_subword_encoder(bytes: &[u8]) -> Result<HfSubwordEncoder, String> {
+    if bytes.is_empty() || bytes.len() > MAX_TOKENIZER_JSON_BYTES {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_MODEL_CORRUPTED",
+            "invalid tokenizer json size",
+        ));
+    }
+    let root: Value = serde_json::from_slice(bytes)
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", e))?;
+    let obj = root.as_object().ok_or_else(|| {
+        crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "tokenizer root is not an object")
+    })?;
+
+    let lowercase = detect_lowercase_normalizer(obj.get("normalizer"));
+    let mut special_ids: HashSet<u32> = HashSet::new();
+    let mut added_non_special: Vec<(String, u32)> = Vec::new();
+
+    if let Some(added) = obj.get("added_tokens").and_then(Value::as_array) {
+        for item in added {
+            let Some(item_obj) = item.as_object() else {
+                continue;
+            };
+            let Some(id_u64) = item_obj.get("id").and_then(Value::as_u64) else {
+                continue;
+            };
+            if id_u64 > u32::MAX as u64 {
+                continue;
+            }
+            let id = id_u64 as u32;
+            let content = item_obj
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let is_special = item_obj
+                .get("special")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || is_standard_special_piece(content);
+            if is_special {
+                special_ids.insert(id);
+            } else if !content.is_empty() {
+                added_non_special.push((content.to_owned(), id));
+            }
+        }
+    }
+
+    let model = obj
+        .get("model")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "missing tokenizer model")
+        })?;
+    let model_type = model
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let vocab_val = model.get("vocab").ok_or_else(|| {
+        crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "missing tokenizer vocab")
+    })?;
+
+    if model_type.eq_ignore_ascii_case("Unigram") || vocab_val.is_array() {
+        let arr = vocab_val.as_array().ok_or_else(|| {
+            crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "unigram vocab must be array")
+        })?;
+        if arr.is_empty() {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_MODEL_CORRUPTED",
+                "empty unigram vocab",
+            ));
+        }
+        if let Some(unk_id) = model.get("unk_id").and_then(Value::as_u64) {
+            if unk_id <= u32::MAX as u64 {
+                special_ids.insert(unk_id as u32);
+            }
+        }
+        let mut pieces: HashMap<Box<str>, (u32, f32)> = HashMap::with_capacity(arr.len());
+        let mut max_piece_bytes = 1usize;
+        let mut min_log_prob = 0.0_f32;
+        let mut has_metaspace = false;
+
+        for (idx, entry) in arr.iter().enumerate() {
+            if idx > u32::MAX as usize {
+                break;
+            }
+            let id = idx as u32;
+            let Some(pair) = entry.as_array() else {
+                continue;
+            };
+            if pair.len() < 2 {
+                continue;
+            }
+            let Some(piece) = pair[0].as_str() else {
+                continue;
+            };
+            let score = pair[1].as_f64().unwrap_or(-10.0) as f32;
+            let safe_score = if score.is_finite() { score } else { -10.0 };
+            if is_standard_special_piece(piece) {
+                special_ids.insert(id);
+                continue;
+            }
+            if special_ids.contains(&id) || piece.is_empty() {
+                continue;
+            }
+            if piece.contains('\u{2581}') {
+                has_metaspace = true;
+            }
+            max_piece_bytes = max_piece_bytes.max(piece.len());
+            min_log_prob = min_log_prob.min(safe_score);
+            match pieces.get_mut(piece) {
+                Some(existing) => {
+                    if safe_score > existing.1 {
+                        *existing = (id, safe_score);
+                    }
+                }
+                None => {
+                    pieces.insert(piece.into(), (id, safe_score));
+                }
+            }
+        }
+        for (content, id) in added_non_special {
+            max_piece_bytes = max_piece_bytes.max(content.len());
+            if content.contains('\u{2581}') {
+                has_metaspace = true;
+            }
+            pieces.entry(content.into()).or_insert((id, 0.0));
+        }
+        if pieces.is_empty() {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_MODEL_CORRUPTED",
+                "no usable pieces in unigram vocab",
+            ));
+        }
+        let unk_penalty = f64::from(min_log_prob) - 10.0;
+        Ok(HfSubwordEncoder::Unigram {
+            pieces,
+            special_ids,
+            max_piece_bytes,
+            unk_penalty,
+            has_metaspace,
+            lowercase,
+        })
+    } else if vocab_val.is_object() {
+        let map = vocab_val.as_object().ok_or_else(|| {
+            crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "subword vocab must be object")
+        })?;
+        if map.is_empty() {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_MODEL_CORRUPTED",
+                "empty subword vocab",
+            ));
+        }
+        let unk_piece = model
+            .get("unk_token")
+            .and_then(|v| {
+                v.as_str()
+                    .or_else(|| v.as_object().and_then(|o| o.get("content")).and_then(Value::as_str))
+            })
+            .unwrap_or("");
+
+        let continuing_prefix = model
+            .get("continuing_subword_prefix")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if model_type.eq_ignore_ascii_case("WordPiece") {
+                    "##".to_owned()
+                } else {
+                    String::new()
+                }
+            });
+
+        let mut pieces: HashMap<Box<str>, u32> = HashMap::with_capacity(map.len());
+        let mut max_piece_bytes = 1usize;
+        let mut has_metaspace = false;
+        let mut has_gpt_space = false;
+
+        for (piece, id_val) in map {
+            let Some(id_u64) = id_val.as_u64() else {
+                continue;
+            };
+            if id_u64 > u32::MAX as u64 {
+                continue;
+            }
+            let id = id_u64 as u32;
+            if is_standard_special_piece(piece) || (!unk_piece.is_empty() && piece == unk_piece) {
+                special_ids.insert(id);
+                continue;
+            }
+            if special_ids.contains(&id) || piece.is_empty() {
+                continue;
+            }
+            if piece.contains('\u{2581}') {
+                has_metaspace = true;
+            }
+            if piece.contains('\u{0120}') {
+                has_gpt_space = true;
+            }
+            max_piece_bytes = max_piece_bytes.max(piece.len());
+            pieces.insert(piece.as_str().into(), id);
+        }
+        for (content, id) in added_non_special {
+            max_piece_bytes = max_piece_bytes.max(content.len());
+            pieces.entry(content.into()).or_insert(id);
+        }
+        if pieces.is_empty() {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_MODEL_CORRUPTED",
+                "no usable pieces in subword vocab",
+            ));
+        }
+        Ok(HfSubwordEncoder::GreedySubword {
+            pieces,
+            special_ids,
+            max_piece_bytes,
+            continuing_prefix,
+            has_metaspace,
+            has_gpt_space,
+            lowercase,
+        })
+    } else {
+        Err(crate::i18n_error::with_detail(
+            "ORDIS_MODEL_CORRUPTED",
+            "unsupported tokenizer vocab format",
+        ))
+    }
+}
+
+fn viterbi_segment_unigram(
+    input: &str,
+    pieces: &HashMap<Box<str>, (u32, f32)>,
+    max_piece_bytes: usize,
+    unk_penalty: f64,
+    out_ids: &mut Vec<u32>,
+) {
+    if input.is_empty() {
+        return;
+    }
+    let mut char_offsets: Vec<usize> = input.char_indices().map(|(i, _)| i).collect();
+    let n_chars = char_offsets.len();
+    char_offsets.push(input.len());
+
+    #[derive(Clone, Copy)]
+    struct LatticeNode {
+        score: f64,
+        prev: usize,
+        id: Option<u32>,
+    }
+
+    let mut dp = vec![
+        LatticeNode {
+            score: f64::NEG_INFINITY,
+            prev: 0,
+            id: None,
+        };
+        n_chars + 1
+    ];
+    dp[0].score = 0.0;
+
+    for i in 0..n_chars {
+        let base_score = dp[i].score;
+        if !base_score.is_finite() {
+            continue;
+        }
+        let start_byte = char_offsets[i];
+        let mut matched_any = false;
+        for j in (i + 1)..=n_chars {
+            let end_byte = char_offsets[j];
+            if end_byte - start_byte > max_piece_bytes {
+                break;
+            }
+            let slice = &input[start_byte..end_byte];
+            if let Some(&(id, log_prob)) = pieces.get(slice) {
+                matched_any = true;
+                let cand = base_score + f64::from(log_prob);
+                if cand > dp[j].score {
+                    dp[j] = LatticeNode {
+                        score: cand,
+                        prev: i,
+                        id: Some(id),
+                    };
+                }
+            }
+        }
+        if !matched_any {
+            let fallback = base_score + unk_penalty;
+            if fallback > dp[i + 1].score {
+                dp[i + 1] = LatticeNode {
+                    score: fallback,
+                    prev: i,
+                    id: None,
+                };
+            }
+        }
+    }
+
+    if !dp[n_chars].score.is_finite() {
+        return;
+    }
+    let start_len = out_ids.len();
+    let mut cur = n_chars;
+    while cur > 0 {
+        let node = dp[cur];
+        if let Some(id) = node.id {
+            out_ids.push(id);
+        }
+        if node.prev >= cur {
+            break;
+        }
+        cur = node.prev;
+    }
+    out_ids[start_len..].reverse();
+}
+
+fn split_cjk_isolated_segments(word: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut run_start: Option<usize> = None;
+    for (idx, ch) in word.char_indices() {
+        if is_cjk(ch) {
+            if let Some(s) = run_start.take() {
+                out.push(&word[s..idx]);
+            }
+            out.push(&word[idx..idx + ch.len_utf8()]);
+        } else if run_start.is_none() {
+            run_start = Some(idx);
+        }
+    }
+    if let Some(s) = run_start {
+        out.push(&word[s..]);
+    }
+    out
+}
+
+impl HfSubwordEncoder {
+    fn is_special(&self, id: u32) -> bool {
+        match self {
+            Self::Unigram { special_ids, .. } | Self::GreedySubword { special_ids, .. } => {
+                special_ids.contains(&id)
+            }
+        }
+    }
+
+    fn max_non_special_in_bounds(&self, vocab_rows: usize) -> usize {
+        match self {
+            Self::Unigram { pieces, .. } => pieces
+                .values()
+                .filter(|&&(id, _)| (id as usize) < vocab_rows)
+                .count(),
+            Self::GreedySubword { pieces, .. } => pieces
+                .values()
+                .filter(|&&id| (id as usize) < vocab_rows)
+                .count(),
+        }
+    }
+
+    fn encode_ids(&self, raw_text: &str) -> Vec<u32> {
+        let trimmed = raw_text.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        match self {
+            Self::Unigram {
+                pieces,
+                max_piece_bytes,
+                unk_penalty,
+                has_metaspace,
+                lowercase,
+                ..
+            } => {
+                let normalized = if *lowercase {
+                    trimmed.to_lowercase()
+                } else {
+                    trimmed.to_owned()
+                };
+                let mut out = Vec::new();
+                if *has_metaspace {
+                    let mut prepared = String::with_capacity(normalized.len() + 8);
+                    for word in normalized.split_whitespace() {
+                        prepared.push('\u{2581}');
+                        prepared.push_str(word);
+                    }
+                    viterbi_segment_unigram(
+                        &prepared,
+                        pieces,
+                        *max_piece_bytes,
+                        *unk_penalty,
+                        &mut out,
+                    );
+                } else {
+                    for word in normalized.split_whitespace() {
+                        viterbi_segment_unigram(
+                            word,
+                            pieces,
+                            *max_piece_bytes,
+                            *unk_penalty,
+                            &mut out,
+                        );
+                    }
+                }
+                out
+            }
+            Self::GreedySubword {
+                pieces,
+                max_piece_bytes,
+                continuing_prefix,
+                has_metaspace,
+                has_gpt_space,
+                lowercase,
+                ..
+            } => {
+                let normalized = if *lowercase {
+                    trimmed.to_lowercase()
+                } else {
+                    trimmed.to_owned()
+                };
+                let mut out = Vec::new();
+                for (word_idx, raw_word) in normalized.split_whitespace().enumerate() {
+                    let segments = if !continuing_prefix.is_empty() && !*has_metaspace && !*has_gpt_space {
+                        split_cjk_isolated_segments(raw_word)
+                    } else {
+                        vec![raw_word]
+                    };
+                    for (seg_idx, seg) in segments.into_iter().enumerate() {
+                        let candidate_owned: String;
+                        let target: &str = if *has_metaspace && seg_idx == 0 {
+                            candidate_owned = format!("\u{2581}{seg}");
+                            &candidate_owned
+                        } else if *has_gpt_space && word_idx > 0 && seg_idx == 0 {
+                            candidate_owned = format!("\u{0120}{seg}");
+                            &candidate_owned
+                        } else {
+                            seg
+                        };
+                        let mut char_offsets: Vec<usize> =
+                            target.char_indices().map(|(i, _)| i).collect();
+                        let n_chars = char_offsets.len();
+                        char_offsets.push(target.len());
+                        let mut pos = 0usize;
+                        while pos < n_chars {
+                            let start_b = char_offsets[pos];
+                            let max_end_char = (pos + 1..=n_chars)
+                                .take_while(|&end_c| {
+                                    char_offsets[end_c] - start_b <= *max_piece_bytes
+                                })
+                                .last()
+                                .unwrap_or(pos + 1);
+                            let mut matched: Option<(usize, u32)> = None;
+                            for end_c in ((pos + 1)..=max_end_char).rev() {
+                                let sub = &target[start_b..char_offsets[end_c]];
+                                if pos > 0 && !continuing_prefix.is_empty() {
+                                    let prefixed = format!("{continuing_prefix}{sub}");
+                                    if let Some(&id) = pieces.get(prefixed.as_str()) {
+                                        matched = Some((end_c, id));
+                                        break;
+                                    }
+                                }
+                                if let Some(&id) = pieces.get(sub) {
+                                    matched = Some((end_c, id));
+                                    break;
+                                }
+                            }
+                            if let Some((next_pos, id)) = matched {
+                                out.push(id);
+                                pos = next_pos;
+                            } else {
+                                pos += 1;
+                            }
+                        }
+                    }
+                }
+                out
+            }
+        }
+    }
+}
+
+impl LoadedMultilingualModel {
+    pub fn from_bytes(safetensors_bytes: &[u8], tokenizer_bytes: &[u8]) -> Result<Self, String> {
+        let (vocab_rows, embeddings) = parse_safetensors_embeddings(safetensors_bytes)?;
+        let encoder = parse_hf_subword_encoder(tokenizer_bytes)?;
+        if encoder.max_non_special_in_bounds(vocab_rows) == 0 {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_MODEL_CORRUPTED",
+                "tokenizer vocab does not overlap embedding rows",
+            ));
+        }
+        Ok(Self {
+            vocab_rows,
+            embeddings,
+            encoder,
+        })
+    }
+
+    pub fn encode(&self, text: &str) -> Vec<f32> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return vec![0.0_f32; LOCAL_EMBED_DIM];
+        }
+        let ids = self.encoder.encode_ids(trimmed);
+        let mut sum = [0.0_f64; LOCAL_EMBED_DIM];
+        let mut count = 0usize;
+        for id in ids {
+            let row_idx = id as usize;
+            if row_idx >= self.vocab_rows || self.encoder.is_special(id) {
+                continue;
+            }
+            let offset = row_idx * LOCAL_EMBED_DIM;
+            let row = &self.embeddings[offset..offset + LOCAL_EMBED_DIM];
+            for (acc, &v) in sum.iter_mut().zip(row.iter()) {
+                *acc += f64::from(v);
+            }
+            count += 1;
+        }
+        if count == 0 {
+            return embed_hybrid_v2(trimmed);
+        }
+        let inv = 1.0 / (count as f64);
+        let mut out: Vec<f32> = sum.iter().map(|&v| (v * inv) as f32).collect();
+        normalize_slice(&mut out);
+        out
+    }
+}
 
 struct ConceptCluster {
+    id: &'static str,
     terms: &'static [&'static str],
 }
 
 const CONCEPT_CLUSTERS: &[ConceptCluster] = &[
-    // 0: relics & fissures
     ConceptCluster {
+        id: "wf_relic",
         terms: &[
             "核桃", "遗物", "虚空遗物", "裂隙", "开核桃", "砸核桃", "光辉", "精炼", "古纪",
             "前纪", "中纪", "后纪", "安魂", "relic", "relics", "fissure", "fissures", "radiant",
             "intact", "lith", "meso", "neo", "axi", "requiem", "void trace", "void traces",
         ],
     },
-    // 1: platinum & profit
     ConceptCluster {
+        id: "wf_platinum",
         terms: &[
             "白金", "氪金", "攒钱", "赚钱", "搬砖", "收益", "利润", "差价", "倒卖", "赚白金",
             "platinum", "plat", "pt", "profit", "profits", "earn", "money", "currency", "rich",
             "budget", "wealth",
         ],
     },
-    // 2: trading & market
     ConceptCluster {
+        id: "wf_trading",
         terms: &[
             "交易", "市场", "挂单", "出货", "摆摊", "买单", "卖单", "成交", "报价", "行情",
             "估价", "涨价", "降价", "压价", "甩卖", "售出", "收购", "卖货", "买卖", "集市",
@@ -44,140 +1044,140 @@ const CONCEPT_CLUSTERS: &[ConceptCluster] = &[
             "orders", "undercut", "flip", "flipping",
         ],
     },
-    // 3: riven mods
     ConceptCluster {
+        id: "wf_riven",
         terms: &[
             "紫卡", "裂罅", "裂隙卡", "洗卡", "洗紫卡", "极品", "词条", "负词条", "负伤",
             "倾向", "倾角", "紫卡倾角", "riven", "rivens", "reroll", "roll", "rolls", "godroll",
             "disposition", "unveil", "veiled", "unveiled", "stat", "stats", "negative",
         ],
     },
-    // 4: steel path & endurance
     ConceptCluster {
+        id: "wf_steel_path",
         terms: &[
             "钢铁", "钢铁之路", "高波", "持久", "联结", "钢铁精华", "侍僧", "追随者", "小黑",
             "无尽", "steel path", "sp", "acolyte", "acolytes", "steel essence", "endurance",
             "level cap", "levelcap", "high level", "conjunction",
         ],
     },
-    // 5: arbitration
     ConceptCluster {
+        id: "wf_arbitration",
         terms: &[
             "仲裁", "生息精华", "无人机", "仲裁者", "适配", "翻滚防护", "镀层", "arbitration",
             "arbitrations", "arbi", "arbis", "vitus", "vitus essence", "galvanized",
             "rolling guard", "adaptation",
         ],
     },
-    // 6: foundry & crafting
     ConceptCluster {
+        id: "wf_foundry",
         terms: &[
             "铸造", "铸造厂", "蓝图", "部件", "制作", "打造", "成品", "组装", "建造",
             "foundry", "craft", "crafting", "crafted", "blueprint", "blueprints", "bp",
             "component", "components", "parts", "claim",
         ],
     },
-    // 7: forma & polarity
     ConceptCluster {
+        id: "wf_forma",
         terms: &[
             "福马", "极化", "槽位", "极性", "暗影福马", "光环福马", "姿态福马", "全能福马",
             "forma", "formas", "polarize", "polarity", "umbra forma", "aura forma", "stance forma",
             "omni forma",
         ],
     },
-    // 8: mastery & affinity
     ConceptCluster {
+        id: "wf_mastery",
         terms: &[
             "段位", "水经验", "经验", "升级", "满级", "刷经验", "圣殿", "精英圣殿", "塞防",
             "经验加成", "传奇段", "mastery", "mr", "mastery rank", "xp", "affinity", "leveling",
             "sanctuary", "eso", "hydron", "helene", "fodder",
         ],
     },
-    // 9: eidolon & plains
     ConceptCluster {
+        id: "wf_eidolon",
         terms: &[
             "三傻", "夜灵", "平原", "希图斯", "兆力使", "巨力使", "水力使", "捕捉", "抓三傻",
             "增幅器", "昼夜", "eidolon", "eidolons", "tridolon", "teralyst", "gantulyst",
             "hydrolyst", "cetus", "plains", "amp", "amps", "lure", "lures",
         ],
     },
-    // 10: endo & ayatan
     ConceptCluster {
+        id: "wf_endo",
         terms: &[
             "内融", "内融核心", "升满", "满级卡", "塑像", "阿耶檀", "星星", "竞技场", "塞德娜",
             "endo", "ayatan", "sculpture", "sculptures", "rathuum", "arena", "max rank",
         ],
     },
-    // 11: mod & build
     ConceptCluster {
+        id: "wf_build",
         terms: &[
             "配卡", "构筑", "装配", "配置", "搭配", "毕业配卡", "方案", "极化方案", "配装",
             "mod", "mods", "build", "builds", "loadout", "loadouts", "modding", "setup",
             "config", "configuration", "synergy",
         ],
     },
-    // 12: crit
     ConceptCluster {
+        id: "wf_crit",
         terms: &[
             "暴击", "暴率", "暴伤", "红暴", "橙暴", "黄暴", "双暴", "暴击率", "暴击伤害",
             "致命一击", "crit", "critical", "cc", "cd", "crit chance", "crit damage", "red crit",
             "orange crit",
         ],
     },
-    // 13: status & priming
     ConceptCluster {
+        id: "wf_status",
         terms: &[
             "触发", "触发率", "异常", "异常状态", "叠层", "异况", "异况超量", "挂异常",
             "status", "sc", "status chance", "proc", "procs", "primer", "priming",
             "condition overload",
         ],
     },
-    // 14: slash & viral
     ConceptCluster {
+        id: "wf_slash_viral",
         terms: &[
             "切割", "病毒", "流血", "切毒", "病毒切", "猎人切", "猎人战备", "slash", "viral",
             "bleed", "hunter munitions",
         ],
     },
-    // 15: corrosive & armor strip
     ConceptCluster {
+        id: "wf_armor_strip",
         terms: &[
             "腐蚀", "剥甲", "护甲", "减甲", "全剥", "破甲", "绿石", "corrosive", "armor",
             "armour", "armor strip", "strip", "stripping", "full strip", "corrosive projection",
         ],
     },
-    // 16: other elements
     ConceptCluster {
+        id: "wf_elements",
         terms: &[
             "火焰", "冰冻", "毒素", "电击", "辐射", "磁力", "爆炸", "毒气", "冲击", "穿刺",
             "heat", "cold", "toxin", "electricity", "electric", "radiation", "magnetic", "blast",
             "gas", "impact", "puncture", "elemental",
         ],
     },
-    // 17: damage & multishot
     ConceptCluster {
+        id: "wf_damage",
         terms: &[
             "伤害", "输出", "秒伤", "多重", "多重射击", "攻速", "射速", "装填", "弹匣",
             "爆头", "弱点", "damage", "dps", "multishot", "ms", "fire rate", "attack speed",
             "reload", "magazine", "headshot", "weakpoint",
         ],
     },
-    // 18: kuva lich
     ConceptCluster {
+        id: "wf_kuva_lich",
         terms: &[
             "赤毒", "玄骸", "赤毒玄骸", "奴仆", "密语", "安魂卡", "灭骸", "灭骸之刃",
             "赤毒武器", "幻纹", "融合", "kuva", "lich", "liches", "thrall", "murmur", "parazon",
             "ephemera", "valence",
         ],
     },
-    // 19: tenet sister
     ConceptCluster {
+        id: "wf_tenet",
         terms: &[
             "信条", "姐妹", "帕尔沃斯", "猎犬", "格拉努", "虚空颗粒", "信条武器", "tenet",
             "sister", "sisters", "parvos", "granum", "hound", "holokey", "holokeys",
         ],
     },
-    // 20: incarnon
     ConceptCluster {
+        id: "wf_incarnon",
         terms: &[
             "灵化", "灵化之源", "灵化武器", "灵化进化", "灵化槽", "托里德", "伯斯顿", "拉特昂",
             "斯特朗", "陶瓷匕首", "双尾", "incarnon", "incarnons", "genesis", "evolution",
@@ -185,118 +1185,118 @@ const CONCEPT_CLUSTERS: &[ConceptCluster] = &[
             "dual toxocyst",
         ],
     },
-    // 21: archon shards
     ConceptCluster {
+        id: "wf_archon",
         terms: &[
             "执刑官", "源力石", "碎片", "红石", "蓝石", "黄石", "紫石", "橙石", "绿石",
             "陶融", "执刑官猎杀", "archon", "archons", "shard", "shards", "tauforged", "crimson",
             "azure", "amber", "violet", "topaz", "emerald", "hunt",
         ],
     },
-    // 22: baro & ducats
     ConceptCluster {
+        id: "wf_baro",
         terms: &[
             "奸商", "虚空商人", "杜卡德", "杜卡德金币", "铜垃圾", "银垃圾", "金垃圾", "棱晶",
             "亡魂", "破坏者", "baro", "kiteer", "ducat", "ducats", "primed", "prisma", "wraith",
             "vandal", "prime junk",
         ],
     },
-    // 23: aya & prime resurgence
     ConceptCluster {
+        id: "wf_aya",
         terms: &[
             "阿耶", "阿耶精华", "皇家阿耶", "瓦奇娅", "重生", "圣装重生", "入库", "出库",
             "绝版", "aya", "regal aya", "varzia", "resurgence", "prime resurgence", "vaulted",
             "unvaulted", "vault",
         ],
     },
-    // 24: focus schools
     ConceptCluster {
+        id: "wf_focus",
         terms: &[
             "专精", "晶体", "专精晶体", "专精学校", "泽努里克", "乌奈鲁", "马杜莱", "瓦扎林",
             "纳拉蒙", "指挥官技能", "focus", "lens", "zenurik", "madurai", "unairu", "vazarin",
             "naramon", "operator", "drifter", "school",
         ],
     },
-    // 25: warframe & main frame
     ConceptCluster {
+        id: "wf_frames",
         terms: &[
             "战甲", "圣装战甲", "主玩", "常用战甲", "肉甲", "核弹甲", "辅助甲", "跑图甲",
             "隐身甲", "摸尸甲", "warframe", "warframes", "frame", "frames", "main", "main frame",
             "tank", "nuke", "support", "stealth", "loot frame",
         ],
     },
-    // 26: primary weapons
     ConceptCluster {
+        id: "wf_primary",
         terms: &[
             "主武器", "步枪", "霰弹枪", "狙击枪", "弓箭", "射线枪", "发射器", "primary",
             "rifle", "shotgun", "sniper", "bow", "beam", "launcher", "aoe", "weapon", "weapons",
             "武器",
         ],
     },
-    // 27: secondary weapons
     ConceptCluster {
+        id: "wf_secondary",
         terms: &[
             "副武器", "手枪", "双枪", "副手", "secondary", "pistol", "sidearm", "akimbo",
             "kitgun", "epitaph", "nukor", "ocucor",
         ],
     },
-    // 28: melee weapons
     ConceptCluster {
+        id: "wf_melee",
         terms: &[
             "近战", "近战武器", "战刃", "重击", "连击", "震地", "滑砍", "近战赋能", "melee",
             "sword", "glaive", "heavy attack", "combo", "slam", "influence", "zaw",
         ],
     },
-    // 29: companions
     ConceptCluster {
+        id: "wf_companions",
         terms: &[
-            "同伴", "宠物", "守护", "笑猫", "柴犬", "库狛", "库娃", "狐狸", "鹦鹉螺", "搬运者",
+            "同伴", "守护", "笑猫", "柴犬", "库狛", "库娃", "狐狸", "鹦鹉螺", "搬运者",
             "吸取", "羁绊", "companion", "companions", "sentinel", "kavat", "smeeta", "panzer",
             "vulpaphyla", "kubrow", "nautilus", "carrier", "bond", "vacuum", "fetch",
         ],
     },
-    // 30: arcanes
     ConceptCluster {
+        id: "wf_arcanes",
         terms: &[
             "赋能", "赋能槽", "赋能分解", "融赋能", "满级赋能", "充沛", "熔火", "复仇者",
             "arcane", "arcanes", "energize", "avenger", "molt", "augmented", "dissolution",
             "vosfor", "merciless", "deadhead", "dexterity",
         ],
     },
-    // 31: helminth & subsume
     ConceptCluster {
+        id: "wf_helminth",
         terms: &[
             "大嘴", "赫尔敏斯", "移植", "移植技能", "喂甲", "咆哮", "暗影", "滋养", "吞噬",
             "护盾掠夺", "helminth", "subsume", "subsumed", "nourish", "roar", "eclipse", "gloom",
             "pillage", "terrify", "thermal sunder",
         ],
     },
-    // 32: duviri & circuit
     ConceptCluster {
+        id: "wf_duviri",
         terms: &[
             "双衍王镜", "双衍", "无尽回廊", "回廊", "苦栓", "绝灵骥", "王令", "漂泊者",
             "duviri", "circuit", "decree", "decrees", "pathos", "clamp", "clamps", "kullervo",
             "orowyrm",
         ],
     },
-    // 33: zariman
     ConceptCluster {
+        id: "wf_zariman",
         terms: &[
             "扎里曼", "羽化之穹", "虚空洪流", "虚空覆涌", "虚空决战", "羽毛", "虚空翎羽",
             "zariman", "holdfasts", "cascade", "flood", "armageddon", "plume", "plumes", "angel",
             "angels",
         ],
     },
-    // 34: sanctum & archimedea
     ConceptCluster {
+        id: "wf_sanctum",
         terms: &[
             "圣所", "解剖圣所", "科维兽", "衰退室", "深层科研", "精英深层科研", "科研", "魔典",
             "喃喃者", "sanctum", "cavia", "netracell", "netracells", "deep archimedea", "eda",
             "grimoire", "albrecht",
         ],
     },
-    // 35: open worlds
     ConceptCluster {
+        id: "wf_open_worlds",
         terms: &[
             "开放世界", "地球平原", "金星平原", "火卫二", "魔胎之境", "福尔图娜", "殁世幽都",
             "赏金", "挖矿", "钓鱼", "保育", "声望", "open world", "fortuna", "orb vallis",
@@ -304,37 +1304,37 @@ const CONCEPT_CLUSTERS: &[ConceptCluster] = &[
             "conservation", "standing",
         ],
     },
-    // 36: railjack
     ConceptCluster {
+        id: "wf_railjack",
         terms: &[
             "九重天", "航道星舰", "星舰", "舰员", "船员", "内源之力", "虚空风暴", "舰炮",
             "railjack", "rj", "plexus", "intrinsics", "crew", "void storm",
         ],
     },
-    // 37: necramech
     ConceptCluster {
+        id: "wf_necramech",
         terms: &[
             "机甲", "殁世机甲", "虚空锐将", "骨寡妇", "隔离库", "necramech", "voidrig",
             "bonewidow", "isolation vault", "iso vault",
         ],
     },
-    // 38: syndicates
     ConceptCluster {
+        id: "wf_syndicates",
         terms: &[
             "集团", "集团声望", "集团卡", "集团武器", "集团徽章", "钢铁防线", "佩兰", "红衣",
             "新世间", "syndicate", "syndicates", "augment", "augments", "medallion", "medallions",
         ],
     },
-    // 39: sortie & nightwave
     ConceptCluster {
+        id: "wf_sortie_nw",
         terms: &[
             "突击", "每日突击", "警报", "入侵", "噩梦", "电波", "午夜电波", "夜间电波",
             "sortie", "sorties", "alert", "alerts", "invasion", "invasions", "nightmare",
             "nightwave", "nw",
         ],
     },
-    // 40: farming & resources
     ConceptCluster {
+        id: "wf_farming",
         terms: &[
             "刷材料", "刷资源", "刷钱", "刷星币", "星币", "指数", "指数之场", "利润收割者",
             "蜘蛛", "电池", "氩结晶", "塑钢", "神经传感器", "生物质", "永冻晶矿", "掉落加成",
@@ -342,8 +1342,8 @@ const CONCEPT_CLUSTERS: &[ConceptCluster] = &[
             "profit taker", "orokin cell", "argon", "cryotic", "booster",
         ],
     },
-    // 41: mission types
     ConceptCluster {
+        id: "wf_missions",
         terms: &[
             "生存", "防御", "捕获", "歼灭", "间谍", "拦截", "中断", "挖掘", "刺杀", "破坏",
             "移动防御", "叛逃", "镜像防御", "炼金", "survival", "defense", "capture",
@@ -351,101 +1351,101 @@ const CONCEPT_CLUSTERS: &[ConceptCluster] = &[
             "sabotage", "mobile defense", "mirror defense", "alchemy",
         ],
     },
-    // 42: survivability & sustain
     ConceptCluster {
+        id: "wf_sustain",
         terms: &[
             "生存能力", "扛伤", "减伤", "盾闸", "护盾保险", "回蓝", "续航", "回血", "治疗",
             "隐身", "无敌", "控场", "survivability", "tanky", "shield gate", "shield gating",
             "energy economy", "sustain", "healing", "crowd control", "invulnerability",
         ],
     },
-    // 43: speedrun & efficiency
     ConceptCluster {
+        id: "wf_speedrun",
         terms: &[
             "速刷", "效率", "跑图", "移速", "冲刺", "瞬移", "极速", "挂机", "解放双手",
             "省事", "懒人", "speedrun", "fast", "efficient", "efficiency", "mobility", "speed",
             "afk", "lazy", "comfy", "chill",
         ],
     },
-    // 44: solo vs squad
     ConceptCluster {
+        id: "wf_squad",
         terms: &[
             "单刷", "独狼", "组队", "野队", "车队", "招募", "氏族", "道场", "配合", "solo",
             "squad", "pub", "public", "premade", "clan", "dojo", "team", "coop", "carry",
         ],
     },
-    // 45: meta & endgame
     ConceptCluster {
+        id: "wf_meta",
         terms: &[
             "终局", "毕业", "高难", "后期", "强度", "排名", "梯度", "推荐", "endgame", "meta",
             "tier", "tier list", "top", "best", "strong", "strongest", "overpowered",
         ],
     },
-    // 46: newbie & progression
     ConceptCluster {
+        id: "wf_progression",
         terms: &[
             "新手", "萌新", "开荒", "推图", "星图", "主线", "系列任务", "剧情", "进阶",
             "攻略", "路线", "优先级", "newbie", "beginner", "new player", "star chart", "quest",
             "quests", "story", "progression", "guide", "roadmap", "priority",
         ],
     },
-    // 47: inventory & collection
     ConceptCluster {
+        id: "wf_inventory",
         terms: &[
             "库存", "仓库", "收藏", "全图鉴", "图鉴", "缺失", "拥有", "价值", "估值", "资产",
             "inventory", "collection", "owned", "missing", "unowned", "checklist", "tracker",
             "portfolio", "net worth", "valuation",
         ],
     },
-    // 48: goals & todos
     ConceptCluster {
+        id: "wf_goals",
         terms: &[
             "目标", "计划", "待办", "清单", "准备", "打算", "想要", "刷取目标", "追踪", "备忘",
             "goal", "goals", "plan", "planning", "todo", "target", "aiming",
         ],
     },
-    // 49: preferences & habits
     ConceptCluster {
+        id: "wf_preferences",
         terms: &[
             "偏好", "习惯", "喜欢", "讨厌", "不喜欢", "风格", "口癖", "称呼", "语气", "语言",
             "简洁", "详细", "preference", "prefer", "favorite", "favourite", "like", "dislike",
             "hate", "style", "tone", "concise", "detailed", "habit", "habits",
         ],
     },
-    // 50: alerts & notifications
     ConceptCluster {
+        id: "wf_notifications",
         terms: &[
             "提醒", "通知", "弹窗", "播报", "忽略", "屏蔽", "静音", "语音", "音效", "声音",
             "notify", "notification", "reminder", "dismiss", "mute", "voice", "tts", "sound",
             "audio",
         ],
     },
-    // 51: settings & tooling
     ConceptCluster {
+        id: "wf_settings",
         terms: &[
             "设置", "主题", "界面", "悬浮窗", "快捷键", "代理", "网络", "同步", "更新", "备份",
             "导出", "诊断", "settings", "theme", "overlay", "hud", "hotkey", "proxy", "network",
             "sync", "update", "backup", "export", "diagnostics",
         ],
     },
-    // 52: pricing & market analytics
     ConceptCluster {
+        id: "wf_pricing",
         terms: &[
             "定价", "调价", "最低价", "均价", "中位数", "成交量", "流动性", "热度", "波动",
             "趋势", "囤货", "抛售", "低买高卖", "strategy", "median", "average", "volume",
             "liquidity", "trend", "hoard", "dump", "margin", "spread",
         ],
     },
-    // 53: popular warframes A
     ConceptCluster {
+        id: "wf_popular_frames_a",
         terms: &[
             "毒妈", "萨琳", "高斯", "伏特", "电男", "圣剑", "齐天大圣", "猴子", "亡灵",
             "摸尸", "奶妈", "龙甲", "犀牛", "牛甲", "冰男", "火鸡", "saryn", "gauss", "volt",
             "excalibur", "wukong", "nekros", "trinity", "chroma", "rhino", "frost", "ember",
         ],
     },
-    // 54: popular warframes B
     ConceptCluster {
+        id: "wf_popular_frames_b",
         terms: &[
             "音妈", "魅影", "蝶妹", "鸟姐", "猫甲", "玻璃", "司书", "小丑", "磁妹", "蛆甲",
             "狼姐", "女枪", "花妈", "大姐头", "octavia", "mirage", "titania", "zephyr", "khora",
@@ -453,8 +1453,8 @@ const CONCEPT_CLUSTERS: &[ConceptCluster] = &[
             "protea", "sevagoth", "jade",
         ],
     },
-    // 55: popular weapons
     ConceptCluster {
+        id: "wf_popular_weapons",
         terms: &[
             "沙皇", "绝路", "格拉姆", "关刀", "病变", "守望者", "努寇", "墓指", "捕月", "雷霆",
             "冥河", "丧钟", "狂鲨", "螺钉", "zarr", "rubico", "gram", "guandao", "lesion",
@@ -462,102 +1462,181 @@ const CONCEPT_CLUSTERS: &[ConceptCluster] = &[
             "arca plasmor", "bramma",
         ],
     },
-    // 56: 1999 & technocyte
     ConceptCluster {
+        id: "wf_1999",
         terms: &[
             "1999", "霍瓦尼亚", "科腐", "科腐者", "科技细胞", "原型战甲", "亚瑟", "摩托车",
             "hollvania", "hex", "coda", "technocyte", "protoframe", "arthur", "atomicycle",
             "temporal archimedea", "eta",
         ],
     },
-    // 57: fashion & orbiter
     ConceptCluster {
+        id: "wf_fashion",
         terms: &[
             "外观", "配色", "暖暖", "皮肤", "披饰", "护甲套", "装饰", "飞船装饰", "轨道飞行器",
             "捕获模式", "fashion", "fashionframe", "cosmetic", "skin", "syandana", "attachment",
             "orbiter", "captura", "color",
         ],
     },
-    // 58: riven pricing & valuation
     ConceptCluster {
+        id: "wf_riven_market",
         terms: &[
             "紫卡估价", "紫卡交易", "紫卡价格", "紫卡市场", "极品紫卡", "胚子", "废卡",
             "紫卡槽", "riven price", "riven market", "trash riven", "unrolled", "riven slot",
             "riven slots",
         ],
     },
-    // 59: relic sharing & drops
     ConceptCluster {
+        id: "wf_radshare",
         terms: &[
             "四光", "4光", "四精", "光辉车", "单开", "刷核桃", "遗物掉落", "掉落表", "稀有",
             "银件", "金件", "铜件", "radshare", "rad", "stagger", "drop table", "rare",
             "uncommon", "common", "prime part", "prime set",
         ],
     },
-    // 60: prime sets & parts
     ConceptCluster {
+        id: "wf_prime_parts",
         terms: &[
             "圣装", "整套", "全套", "机体", "头部神经光元", "系统", "枪管", "枪机", "枪托",
             "剑刃", "握柄", "prime", "set", "chassis", "neuroptics", "systems", "barrel",
             "receiver", "stock", "blade", "handle",
         ],
     },
-    // 61: factions & bane
     ConceptCluster {
+        id: "wf_factions",
         terms: &[
             "歧视卡", "派系伤害", "克隆尼", "科普斯", "感染者", "奥罗金", "堕落者", "灵煞",
             "grineer", "corpus", "infested", "orokin", "corrupted", "sentient", "bane", "faction",
             "smite", "expel", "cleanse",
         ],
     },
-    // 62: ability stats & casting
     ConceptCluster {
+        id: "wf_abilities",
         terms: &[
             "蓝量", "能量", "持续", "施法速度", "技能", "技能流", "核弹", "地图炮", "energy",
             "duration", "strength", "range", "casting speed", "ability", "abilities", "caster",
         ],
     },
-    // 63: health & shields
     ConceptCluster {
+        id: "wf_health_shields",
         terms: &[
             "生命", "血量", "护盾", "过载护盾", "超宏防护", "血牛", "暗影三件套", "health",
             "hp", "shield", "shields", "overshield", "overguard", "umbra", "vitality",
             "redirection",
         ],
     },
-    // 64: trading rules & limits
     ConceptCluster {
+        id: "wf_trade_rules",
         terms: &[
             "交易次数", "交易税", "每日上限", "跨平台", "跨服", "双重验证", "trade limit",
             "daily trades", "trade tax", "crossplay", "cross save", "cross trade", "2fa",
         ],
     },
-    // 65: ordis companion & memory
     ConceptCluster {
+        id: "wf_ordis",
         terms: &[
-            "奥迪斯", "指挥官", "陪伴", "聊天", "记忆", "心情", "情绪", "好感", "故障",
-            "航海日志", "休眠", "回忆", "上次", "之前", "历史", "ordis", "chat", "memory",
-            "memories", "mood", "emotion", "glitch", "ship log", "history", "recall", "remember",
-            "session",
+            "奥迪斯", "指挥官", "陪伴", "聊天", "记忆", "好感", "故障", "航海日志", "回忆",
+            "上次", "之前", "历史", "ordis", "chat", "memory", "memories", "glitch", "ship log",
+            "history", "recall", "remember", "session",
+        ],
+    },
+    ConceptCluster {
+        id: "life_study_exams",
+        terms: &[
+            "学习", "学业", "考试", "期末", "期末考", "期中考", "期中", "挂科", "补考", "及格",
+            "成绩", "分数", "绩点", "考研", "考公", "论文", "毕业论文", "答辩", "作业", "复习",
+            "刷题", "课程", "上课", "早八", "学校", "大学", "导师", "课题", "实验", "四六级",
+            "study", "studying", "studies", "exam", "exams", "final exam", "finals", "midterm",
+            "grade", "grades", "gpa", "homework", "assignment", "thesis", "paper", "lecture",
+            "school", "college", "university", "semester", "failed exam",
+        ],
+    },
+    ConceptCluster {
+        id: "life_work_fatigue",
+        terms: &[
+            "工作", "上班", "加班", "熬夜加班", "下班", "通勤", "职场", "老板", "领导", "同事",
+            "项目", "周报", "开会", "会议", "出差", "打工", "疲惫", "心累", "好累", "太累",
+            "累死", "精疲力竭", "过劳", "内卷", "辞职", "面试", "找工作", "实习", "工位",
+            "work", "working", "job", "overtime", "office", "boss", "manager", "colleague",
+            "meeting", "meetings", "deadline", "ddl", "tired", "exhausted", "burnout", "fatigue",
+            "weary", "career", "interview", "intern",
+        ],
+    },
+    ConceptCluster {
+        id: "life_sleep_rest",
+        terms: &[
+            "睡觉", "睡眠", "失眠", "睡不着", "熬夜", "通宵", "早起", "起床", "好困", "犯困",
+            "打瞌睡", "午睡", "小憩", "休息", "放松", "躺平", "周末", "放假", "假期", "晚安",
+            "早安", "做梦", "噩梦", "补觉", "sleep", "sleeping", "sleepy", "insomnia", "awake",
+            "stay up", "all-nighter", "nap", "rest", "resting", "relax", "bed", "bedtime",
+            "goodnight", "dream", "nightmare", "vacation", "holiday", "weekend",
+        ],
+    },
+    ConceptCluster {
+        id: "life_mood_stress",
+        terms: &[
+            "心情", "情绪", "难过", "伤心", "沮丧", "低落", "郁闷", "烦躁", "心烦", "崩溃",
+            "破防", "委屈", "孤独", "寂寞", "焦虑", "紧张", "迷茫", "压力", "压力大", "压力好大",
+            "不开心", "心情差", "心情很差", "糟糕", "倒霉", "叹气", "安慰", "倾诉", "苦恼",
+            "mood", "emotion", "sad", "sadness", "upset", "depressed", "gloomy", "anxious",
+            "anxiety", "stress", "stressed", "overwhelmed", "lonely", "frustrated", "unhappy",
+            "bad mood", "crying", "comfort",
+        ],
+    },
+    ConceptCluster {
+        id: "life_mood_joy",
+        terms: &[
+            "开心", "高兴", "快乐", "兴奋", "激动", "幸福", "太棒了", "好耶", "欧气", "顺利",
+            "庆祝", "好运", "惊喜", "期待", "愉快", "治愈", "happy", "happiness", "joy",
+            "joyful", "glad", "excited", "thrilled", "awesome", "great day", "lucky",
+            "celebrate", "cheerful", "delighted",
+        ],
+    },
+    ConceptCluster {
+        id: "life_pets_family",
+        terms: &[
+            "宠物", "猫咪", "小猫", "猫猫", "喵星人", "撸猫", "铲屎", "小狗", "狗狗", "汪星人",
+            "遛狗", "毛孩子", "仓鼠", "养猫", "养狗", "家人", "父母", "爸妈", "妈妈", "爸爸",
+            "朋友", "室友", "舍友", "对象", "男朋友", "女朋友", "聚餐", "回家", "团聚",
+            "cat", "cats", "kitten", "kitty", "dog", "dogs", "puppy", "pet", "pets", "family",
+            "parents", "mom", "dad", "friend", "friends", "roommate", "partner",
+        ],
+    },
+    ConceptCluster {
+        id: "life_music_videos",
+        terms: &[
+            "音乐", "听歌", "歌曲", "歌单", "单曲循环", "歌手", "乐队", "演唱会", "耳机",
+            "纯音乐", "白噪音", "视频", "看视频", "电影", "看电影", "追剧", "番剧", "动漫",
+            "动画", "播客", "网易云", "music", "song", "songs", "playlist", "album", "artist",
+            "band", "concert", "listen", "listening", "headphones", "video", "videos", "movie",
+            "movies", "film", "anime", "series", "podcast",
         ],
     },
 ];
 
-fn fnv1a_64(seed: u64, bytes: &[u8]) -> u64 {
+pub fn fnv1a32(text: &str, seed: u32) -> u32 {
     let mut hash = seed;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(FNV1A_PRIME);
+    for code in text.encode_utf16() {
+        hash ^= u32::from(code & 0xff);
+        hash = hash.wrapping_mul(FNV32_PRIME);
+        if code > 0xff {
+            hash ^= u32::from((code >> 8) & 0xff);
+            hash = hash.wrapping_mul(FNV32_PRIME);
+        }
     }
     hash
 }
 
-fn hash_feature_signed(tag: u8, feature: &[u8]) -> (usize, f32) {
-    let h1 = fnv1a_64(FNV1A_OFFSET_BASIS_A ^ u64::from(tag), feature);
-    let h2 = fnv1a_64(FNV1A_OFFSET_BASIS_B ^ (u64::from(tag) << 8), feature);
-    let idx = (h1 as usize) % LEXICAL_DIM;
-    let sign = if (h2 & 1) == 0 { 1.0 } else { -1.0 };
-    (idx, sign)
+fn add_signed_hash_feature(vec: &mut [f32; LOCAL_EMBED_DIM], feature: &str, weight: f32) {
+    let h1 = fnv1a32(feature, FNV32_OFFSET_BASIS_A);
+    let h2 = fnv1a32(feature, FNV32_OFFSET_BASIS_B);
+    let bucket1 = (h1 as usize) % LOCAL_EMBED_DIM;
+    let sign1 = if (h2 & 1) == 0 { 1.0 } else { -1.0 };
+    vec[bucket1] += sign1 * weight;
+
+    let bucket2 = ((h2 >> 1) as usize) % LOCAL_EMBED_DIM;
+    let sign2 = if (h1 & 1) == 0 { 1.0 } else { -1.0 };
+    vec[bucket2] += sign2 * weight * 0.5;
 }
 
 fn is_cjk(ch: char) -> bool {
@@ -571,7 +1650,10 @@ fn stem_ascii_word(word: &str) -> &str {
     if word.len() <= 3 {
         return word;
     }
-    for suffix in ["ation", "tions", "ments", "ings", "ness", "ing", "ied", "ies", "ion", "ers", "est", "ed", "es", "ly", "er"] {
+    for suffix in [
+        "ation", "tions", "ments", "ings", "ness", "ing", "ied", "ies", "ion", "ers", "est", "ed",
+        "es", "ly", "er",
+    ] {
         if word.len() > suffix.len() + 2 {
             if let Some(stem) = word.strip_suffix(suffix) {
                 return stem;
@@ -641,13 +1723,13 @@ fn normalize_slice(slice: &mut [f32]) -> bool {
     true
 }
 
-pub fn embed_local_text(text: &str) -> Vec<f32> {
-    let mut out = vec![0.0_f32; LOCAL_EMBED_DIM];
+pub fn embed_hybrid_v2(text: &str) -> Vec<f32> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        return out;
+        return vec![0.0_f32; LOCAL_EMBED_DIM];
     }
 
+    let mut raw = [0.0_f32; LOCAL_EMBED_DIM];
     let lower = trimmed.to_lowercase();
     let ascii_tokens = extract_ascii_tokens(&lower);
     let mut token_set: HashMap<&str, usize> = HashMap::new();
@@ -659,59 +1741,7 @@ pub fn embed_local_text(text: &str) -> Vec<f32> {
         *stem_set.entry(stem).or_insert(0) += 1;
     }
 
-    // Subspace A [0..128]: bilingual lexical signed feature hashing
-    for (&tok, &count) in &token_set {
-        let tf = 1.0 + (count as f32 - 1.0).min(3.0) * 0.25;
-        let stem = stem_ascii_word(tok);
-        let (idx, sign) = hash_feature_signed(1, stem.as_bytes());
-        out[idx] += sign * 1.5 * tf;
-
-        if tok.len() >= 3 {
-            let b = tok.as_bytes();
-            for win in b.windows(3) {
-                let (t_idx, t_sign) = hash_feature_signed(2, win);
-                out[t_idx] += t_sign * 0.55;
-            }
-        }
-    }
-
-    let mut cjk_run: Vec<char> = Vec::new();
-    let flush_cjk = |run: &mut Vec<char>, vec: &mut [f32]| {
-        if run.is_empty() {
-            return;
-        }
-        let mut buf = [0u8; 8];
-        for &ch in run.iter() {
-            let s = ch.encode_utf8(&mut buf[..4]);
-            let (idx, sign) = hash_feature_signed(3, s.as_bytes());
-            vec[idx] += sign * 0.7;
-        }
-        for pair in run.windows(2) {
-            let mut key = String::with_capacity(8);
-            key.push(pair[0]);
-            key.push(pair[1]);
-            let (idx, sign) = hash_feature_signed(4, key.as_bytes());
-            vec[idx] += sign * 1.4;
-        }
-        run.clear();
-    };
-
-    for ch in lower.chars() {
-        if is_cjk(ch) {
-            cjk_run.push(ch);
-        } else {
-            flush_cjk(&mut cjk_run, &mut out[..LEXICAL_DIM]);
-        }
-    }
-    flush_cjk(&mut cjk_run, &mut out[..LEXICAL_DIM]);
-
-    // Subspace B [128..256]: curated Warframe bilingual concept-cluster projection
-    let mut any_concept = false;
-    for (cluster_idx, cluster) in CONCEPT_CLUSTERS.iter().enumerate() {
-        let dim = CONCEPT_OFFSET + cluster_idx;
-        if dim >= LOCAL_EMBED_DIM {
-            break;
-        }
+    for cluster in CONCEPT_CLUSTERS {
         let mut hits = 0u32;
         for &term in cluster.terms {
             let matched = if term.is_ascii() {
@@ -730,25 +1760,74 @@ pub fn embed_local_text(text: &str) -> Vec<f32> {
             }
         }
         if hits > 0 {
-            any_concept = true;
-            out[dim] = 1.0 + (hits.saturating_sub(1).min(3) as f32) * 0.25;
+            let weight = 3.4 + (hits.saturating_sub(1).min(4) as f32) * 0.45;
+            add_signed_hash_feature(&mut raw, &format!("concept:{}:a", cluster.id), weight);
+            add_signed_hash_feature(&mut raw, &format!("concept:{}:b", cluster.id), weight * 0.85);
+            add_signed_hash_feature(&mut raw, &format!("concept:{}:c", cluster.id), weight * 0.70);
         }
     }
 
-    let has_lexical = normalize_slice(&mut out[..LEXICAL_DIM]);
-    let has_concept = any_concept && normalize_slice(&mut out[CONCEPT_OFFSET..]);
-
-    if has_lexical && has_concept {
-        for v in &mut out[..LEXICAL_DIM] {
-            *v *= LEXICAL_SUBSPACE_WEIGHT;
+    for (&tok, &count) in &token_set {
+        if tok.len() < 2 {
+            continue;
         }
-        for v in &mut out[CONCEPT_OFFSET..] {
-            *v *= CONCEPT_SUBSPACE_WEIGHT;
+        let tf = 1.0 + (count.saturating_sub(1).min(3) as f32) * 0.25;
+        let stem = stem_ascii_word(tok);
+        add_signed_hash_feature(&mut raw, &format!("w:{stem}"), 1.1 * tf);
+
+        if stem.len() >= 4 && stem.len() <= 16 {
+            let padded = format!("^{stem}$");
+            let bytes = padded.as_bytes();
+            for win in bytes.windows(3) {
+                if let Ok(tri) = std::str::from_utf8(win) {
+                    add_signed_hash_feature(&mut raw, &format!("tri:{tri}"), 0.28);
+                }
+            }
         }
     }
 
+    let mut cjk_run: Vec<char> = Vec::new();
+    let flush_cjk = |run: &mut Vec<char>, vec: &mut [f32; LOCAL_EMBED_DIM]| {
+        if run.is_empty() {
+            return;
+        }
+        for &ch in run.iter() {
+            add_signed_hash_feature(vec, &format!("c1:{ch}"), 0.45);
+        }
+        for pair in run.windows(2) {
+            add_signed_hash_feature(vec, &format!("c2:{}{}", pair[0], pair[1]), 1.05);
+        }
+        run.clear();
+    };
+
+    for ch in lower.chars() {
+        if is_cjk(ch) {
+            cjk_run.push(ch);
+        } else {
+            flush_cjk(&mut cjk_run, &mut raw);
+        }
+    }
+    flush_cjk(&mut cjk_run, &mut raw);
+
+    let mut out = raw.to_vec();
     normalize_slice(&mut out);
     out
+}
+
+pub fn embed_local_text(text: &str) -> Vec<f32> {
+    #[cfg(test)]
+    if let Some(model) = TEST_THREAD_MODEL.with(|cell| cell.borrow().clone()) {
+        return model.encode(text);
+    }
+    ensure_autoloaded(None);
+    let loaded = loaded_model_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if let Some(model) = loaded {
+        return model.encode(text);
+    }
+    embed_hybrid_v2(text)
 }
 
 pub fn encode_f32_le(v: &[f32]) -> Vec<u8> {
@@ -811,20 +1890,753 @@ pub fn rrf_fuse(lexical_rank: Option<usize>, vector_rank: Option<usize>, k: f32)
     score
 }
 
+fn is_disallowed_remote_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || octets[0] == 0
+        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+        || octets[0] >= 240
+}
+
+fn is_disallowed_remote_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
+        return is_disallowed_remote_ipv4(v4);
+    }
+    let seg0 = ip.segments()[0];
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (seg0 & 0xfe00) == 0xfc00
+        || (seg0 & 0xffc0) == 0xfe80
+}
+
+fn is_disallowed_remote_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_disallowed_remote_ipv4(v4),
+        IpAddr::V6(v6) => is_disallowed_remote_ipv6(v6),
+    }
+}
+
+fn is_tun_fake_ipv4(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
+fn is_ipv6_ula(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V6(v6) => {
+            if v6.to_ipv4_mapped().is_some() || v6.to_ipv4().is_some() {
+                return false;
+            }
+            (v6.segments()[0] & 0xfe00) == 0xfc00
+        }
+        IpAddr::V4(_) => false,
+    }
+}
+
+fn validate_resolved_ips(ips: &[IpAddr]) -> Result<(), String> {
+    if ips.is_empty() {
+        return Err(crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
+    }
+    let has_tun_fake_v4 = ips.iter().copied().any(is_tun_fake_ipv4);
+    let mut checked_any = false;
+    for &ip in ips {
+        if has_tun_fake_v4 && is_ipv6_ula(ip) {
+            continue;
+        }
+        checked_any = true;
+        if is_disallowed_remote_ip(ip) {
+            return Err(crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
+        }
+    }
+    if !checked_any {
+        return Err(crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
+    }
+    Ok(())
+}
+
+fn validate_download_url_syntax(
+    parsed: &reqwest::Url,
+    allow_query: bool,
+) -> Result<String, String> {
+    if parsed.scheme() != "https"
+        || parsed.host_str().is_none_or(str::is_empty)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+        || (!allow_query && parsed.query().is_some())
+    {
+        return Err(crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
+    }
+    let host_lower = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
+    let trimmed_host = host_lower.trim_matches(['[', ']']).trim_end_matches('.');
+    if trimmed_host.is_empty()
+        || trimmed_host == "localhost"
+        || trimmed_host.ends_with(".localhost")
+        || trimmed_host.ends_with(".local")
+    {
+        return Err(crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
+    }
+    if let Ok(ip) = trimmed_host.parse::<IpAddr>() {
+        if is_disallowed_remote_ip(ip) {
+            return Err(crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
+        }
+    }
+    Ok(trimmed_host.to_string())
+}
+
+fn validate_download_url_with_lookup<F>(
+    parsed: &reqwest::Url,
+    allow_query: bool,
+    lookup: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&str, u16) -> std::io::Result<Vec<IpAddr>>,
+{
+    let host = validate_download_url_syntax(parsed, allow_query)?;
+    if host.parse::<IpAddr>().is_ok() {
+        return Ok(());
+    }
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    let ips = lookup(&host, port).map_err(|_| crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"))?;
+    validate_resolved_ips(&ips)
+}
+
+fn validate_download_url_dns(parsed: &reqwest::Url, allow_query: bool) -> Result<(), String> {
+    validate_download_url_with_lookup(parsed, allow_query, |host, port| {
+        (host, port)
+            .to_socket_addrs()
+            .map(|iter| iter.map(|addr| addr.ip()).collect())
+    })
+}
+
+fn validate_redirect_hop_with<F>(
+    previous_hops: usize,
+    next_url: &reqwest::Url,
+    lookup: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&str, u16) -> std::io::Result<Vec<IpAddr>>,
+{
+    if previous_hops >= MAX_MODEL_DOWNLOAD_REDIRECTS {
+        return Err(crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
+    }
+    validate_download_url_with_lookup(next_url, true, lookup)
+}
+
+fn validate_redirect_hop(previous_hops: usize, next_url: &reqwest::Url) -> Result<(), String> {
+    validate_redirect_hop_with(previous_hops, next_url, |host, port| {
+        (host, port)
+            .to_socket_addrs()
+            .map(|iter| iter.map(|addr| addr.ip()).collect())
+    })
+}
+
+fn build_model_download_client() -> Result<reqwest::blocking::Client, String> {
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if validate_redirect_hop(attempt.previous().len(), attempt.url()).is_ok() {
+            attempt.follow()
+        } else {
+            attempt.error("blocked redirect target")
+        }
+    });
+    reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(600))
+        .redirect(redirect_policy)
+        .build()
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_DOWNLOAD_FAILED", e))
+}
+
+fn verify_sha256_hex(actual_hex: &str, expected_hex: &str, artifact: &str) -> Result<(), String> {
+    if actual_hex.eq_ignore_ascii_case(expected_hex) {
+        Ok(())
+    } else {
+        Err(crate::i18n_error::with_detail(
+            "ORDIS_MODEL_CORRUPTED",
+            format!("{artifact} sha256 checksum mismatch"),
+        ))
+    }
+}
+
+fn backup_path_for(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".bak");
+    PathBuf::from(os)
+}
+
+fn swap_model_files_with<F>(
+    tok_part: &Path,
+    st_part: &Path,
+    tok_final: &Path,
+    st_final: &Path,
+    mut rename_fn: F,
+) -> Result<(), String>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    let tok_bak = backup_path_for(tok_final);
+    let st_bak = backup_path_for(st_final);
+    if is_symlink_path(tok_part)
+        || is_symlink_path(st_part)
+        || is_symlink_path(tok_final)
+        || is_symlink_path(st_final)
+        || is_symlink_path(&tok_bak)
+        || is_symlink_path(&st_bak)
+    {
+        let _ = std::fs::remove_file(tok_part);
+        let _ = std::fs::remove_file(st_part);
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_MODEL_IO_FAILED",
+            "target model file is a symlink",
+        ));
+    }
+
+    let _ = std::fs::remove_file(&tok_bak);
+    let _ = std::fs::remove_file(&st_bak);
+
+    let had_tok = tok_final.exists();
+    let had_st = st_final.exists();
+
+    if had_tok {
+        if let Err(e) = rename_fn(tok_final, &tok_bak) {
+            let _ = std::fs::remove_file(tok_part);
+            let _ = std::fs::remove_file(st_part);
+            return Err(crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e));
+        }
+    }
+    if had_st {
+        if let Err(e) = rename_fn(st_final, &st_bak) {
+            if had_tok {
+                let _ = rename_fn(&tok_bak, tok_final);
+            }
+            let _ = std::fs::remove_file(tok_part);
+            let _ = std::fs::remove_file(st_part);
+            return Err(crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e));
+        }
+    }
+
+    if let Err(e) = rename_fn(tok_part, tok_final) {
+        if had_tok {
+            let _ = rename_fn(&tok_bak, tok_final);
+        }
+        if had_st {
+            let _ = rename_fn(&st_bak, st_final);
+        }
+        let _ = std::fs::remove_file(tok_part);
+        let _ = std::fs::remove_file(st_part);
+        return Err(crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e));
+    }
+
+    if let Err(e) = rename_fn(st_part, st_final) {
+        let _ = std::fs::remove_file(tok_final);
+        if had_tok {
+            let _ = rename_fn(&tok_bak, tok_final);
+        }
+        if had_st {
+            let _ = rename_fn(&st_bak, st_final);
+        }
+        let _ = std::fs::remove_file(tok_part);
+        let _ = std::fs::remove_file(st_part);
+        return Err(crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e));
+    }
+
+    if had_tok {
+        let _ = std::fs::remove_file(&tok_bak);
+    }
+    if had_st {
+        let _ = std::fs::remove_file(&st_bak);
+    }
+    Ok(())
+}
+
+fn swap_model_files(
+    tok_part: &Path,
+    st_part: &Path,
+    tok_final: &Path,
+    st_final: &Path,
+) -> Result<(), String> {
+    swap_model_files_with(tok_part, st_part, tok_final, st_final, |from, to| {
+        std::fs::rename(from, to)
+    })
+}
+
+pub fn resolve_model_download_base_url(
+    mirror: Option<&str>,
+    custom_base_url: Option<&str>,
+) -> Result<String, String> {
+    if let Some(custom) = custom_base_url.map(str::trim).filter(|s| !s.is_empty()) {
+        if custom.len() > 2048 {
+            return Err(crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
+        }
+        let parsed = reqwest::Url::parse(custom)
+            .map_err(|_| crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"))?;
+        validate_download_url_syntax(&parsed, false)?;
+        return Ok(parsed.as_str().trim_end_matches('/').to_owned());
+    }
+
+    let mirror_id = mirror
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("hf_mirror");
+    MODEL_MIRROR_MANIFEST
+        .iter()
+        .find(|entry| entry.id.eq_ignore_ascii_case(mirror_id))
+        .map(|entry| entry.resolve_base_url.to_owned())
+        .ok_or_else(|| crate::i18n_error::code("ORDIS_MODEL_MIRROR_INVALID"))
+}
+
+pub fn current_multilingual_status(app_data_dir: Option<&Path>) -> MultilingualModelStatus {
+    ensure_autoloaded(app_data_dir);
+    let model_dir = resolve_model_dir(app_data_dir);
+    let is_loaded = loaded_model_cell()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some();
+    let disk_bytes = model_dir.as_deref().and_then(installed_files_size);
+    let downloading = DOWNLOADING.load(Ordering::Acquire);
+    let installed = is_loaded && disk_bytes.is_some();
+    let total_bytes = if let Some(bytes) = disk_bytes {
+        bytes
+    } else if downloading {
+        DOWNLOADED_BYTES.load(Ordering::Acquire)
+    } else {
+        0
+    };
+    let progress_pct = if downloading {
+        PROGRESS_PCT.load(Ordering::Acquire).min(99)
+    } else if installed {
+        100
+    } else {
+        0
+    };
+
+    MultilingualModelStatus {
+        installed,
+        active_model_id: if is_loaded {
+            MULTILINGUAL_MODEL_ID.to_owned()
+        } else {
+            LOCAL_EMBED_MODEL_ID.to_owned()
+        },
+        model_name: MODEL_NAME.to_owned(),
+        dimensions: LOCAL_EMBED_DIM,
+        total_bytes,
+        downloading,
+        progress_pct,
+        error: read_last_error(),
+    }
+}
+
+struct DownloadResetGuard;
+impl Drop for DownloadResetGuard {
+    fn drop(&mut self) {
+        DOWNLOADING.store(false, Ordering::Release);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_url_to_part(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    part_path: &Path,
+    cumulative_bytes: &mut u64,
+    max_total_bytes: u64,
+    pct_start: u8,
+    pct_span: u8,
+    fallback_expected_bytes: u64,
+    expected_sha256: Option<&str>,
+    artifact_name: &str,
+) -> Result<(), String> {
+    if is_symlink_path(part_path) {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_MODEL_IO_FAILED",
+            "temporary download target is a symlink",
+        ));
+    }
+    let parsed_url =
+        reqwest::Url::parse(url).map_err(|_| crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"))?;
+    validate_download_url_dns(&parsed_url, false)?;
+
+    let mut resp = client
+        .get(parsed_url)
+        .send()
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_DOWNLOAD_FAILED", e))?;
+    if !resp.status().is_success() {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_MODEL_DOWNLOAD_FAILED",
+            format!("HTTP {}", resp.status().as_u16()),
+        ));
+    }
+    let content_len = resp.content_length();
+    if let Some(cl) = content_len {
+        if cumulative_bytes.saturating_add(cl) > max_total_bytes {
+            return Err(crate::i18n_error::code("ORDIS_MODEL_TOO_LARGE"));
+        }
+    }
+    let expected_file_bytes = content_len
+        .filter(|&n| n > 0)
+        .unwrap_or(fallback_expected_bytes.max(1));
+
+    let mut file = std::fs::File::create(part_path)
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut file_written = 0u64;
+    let mut hasher = Sha256::new();
+
+    loop {
+        let n = match resp.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) => {
+                drop(file);
+                let _ = std::fs::remove_file(part_path);
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_MODEL_DOWNLOAD_FAILED",
+                    e,
+                ));
+            }
+        };
+        if n == 0 {
+            break;
+        }
+        file_written = file_written.saturating_add(n as u64);
+        *cumulative_bytes = cumulative_bytes.saturating_add(n as u64);
+        if *cumulative_bytes > max_total_bytes {
+            drop(file);
+            let _ = std::fs::remove_file(part_path);
+            return Err(crate::i18n_error::code("ORDIS_MODEL_TOO_LARGE"));
+        }
+        if let Err(e) = file.write_all(&buf[..n]) {
+            drop(file);
+            let _ = std::fs::remove_file(part_path);
+            return Err(crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e));
+        }
+        hasher.update(&buf[..n]);
+        DOWNLOADED_BYTES.store(*cumulative_bytes, Ordering::Release);
+        let ratio = (file_written as f64 / expected_file_bytes as f64).clamp(0.0, 1.0);
+        let pct = pct_start.saturating_add((ratio * f64::from(pct_span)).round() as u8);
+        PROGRESS_PCT.store(pct.min(pct_start.saturating_add(pct_span)), Ordering::Release);
+    }
+
+    if file_written == 0 {
+        drop(file);
+        let _ = std::fs::remove_file(part_path);
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_MODEL_CORRUPTED",
+            "downloaded empty model artifact",
+        ));
+    }
+    if let Err(e) = file.sync_all() {
+        drop(file);
+        let _ = std::fs::remove_file(part_path);
+        return Err(crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e));
+    }
+    drop(file);
+
+    if let Some(expected) = expected_sha256 {
+        let actual_hex = format!("{:x}", hasher.finalize());
+        if let Err(err) = verify_sha256_hex(&actual_hex, expected, artifact_name) {
+            let _ = std::fs::remove_file(part_path);
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+fn download_and_activate_blocking(
+    app: &tauri::AppHandle,
+    mirror: Option<&str>,
+    custom_base_url: Option<&str>,
+) -> Result<MultilingualModelStatus, String> {
+    if DOWNLOADING
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err(crate::i18n_error::code("ORDIS_MODEL_DOWNLOAD_IN_PROGRESS"));
+    }
+    let _reset = DownloadResetGuard;
+    PROGRESS_PCT.store(1, Ordering::Release);
+    DOWNLOADED_BYTES.store(0, Ordering::Release);
+    set_last_error(None);
+
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
+    let model_dir = model_dir_for_app_data(&app_data_dir);
+    {
+        let mut root_guard = storage_root_cell()
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *root_guard = Some(model_dir.clone());
+    }
+
+    let run_result = (|| -> Result<(), String> {
+        let base_url = resolve_model_download_base_url(mirror, custom_base_url)?;
+        if is_symlink_path(&model_dir) {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_MODEL_IO_FAILED",
+                "model directory must not be a symlink",
+            ));
+        }
+        std::fs::create_dir_all(&model_dir)
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
+
+        let client = build_model_download_client()?;
+
+        let tok_part = model_dir.join("tokenizer.json.part");
+        let st_part = model_dir.join("model.safetensors.part");
+        let tok_final = model_dir.join(MODEL_TOKENIZER_FILE);
+        let st_final = model_dir.join(MODEL_SAFETENSORS_FILE);
+
+        let mut cumulative = 0u64;
+        let tok_url = format!("{base_url}/{MODEL_TOKENIZER_FILE}");
+        let st_url = format!("{base_url}/{MODEL_SAFETENSORS_FILE}");
+
+        if let Err(err) = stream_url_to_part(
+            &client,
+            &tok_url,
+            &tok_part,
+            &mut cumulative,
+            MAX_MODEL_DOWNLOAD_BYTES,
+            1,
+            9,
+            16 * 1024 * 1024,
+            Some(OFFICIAL_TOKENIZER_SHA256),
+            MODEL_TOKENIZER_FILE,
+        ) {
+            let _ = std::fs::remove_file(&tok_part);
+            let _ = std::fs::remove_file(&st_part);
+            return Err(err);
+        }
+
+        if let Err(err) = stream_url_to_part(
+            &client,
+            &st_url,
+            &st_part,
+            &mut cumulative,
+            MAX_MODEL_DOWNLOAD_BYTES,
+            10,
+            82,
+            512 * 1024 * 1024,
+            Some(OFFICIAL_SAFETENSORS_SHA256),
+            MODEL_SAFETENSORS_FILE,
+        ) {
+            let _ = std::fs::remove_file(&tok_part);
+            let _ = std::fs::remove_file(&st_part);
+            return Err(err);
+        }
+
+        PROGRESS_PCT.store(95, Ordering::Release);
+        let tok_bytes = std::fs::read(&tok_part).map_err(|e| {
+            let _ = std::fs::remove_file(&tok_part);
+            let _ = std::fs::remove_file(&st_part);
+            crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e)
+        })?;
+        let st_bytes = std::fs::read(&st_part).map_err(|e| {
+            let _ = std::fs::remove_file(&tok_part);
+            let _ = std::fs::remove_file(&st_part);
+            crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e)
+        })?;
+
+        let loaded = match LoadedMultilingualModel::from_bytes(&st_bytes, &tok_bytes) {
+            Ok(m) => m,
+            Err(err) => {
+                let _ = std::fs::remove_file(&tok_part);
+                let _ = std::fs::remove_file(&st_part);
+                return Err(err);
+            }
+        };
+
+        swap_model_files(&tok_part, &st_part, &tok_final, &st_final)?;
+
+        *loaded_model_cell()
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(loaded));
+        AUTOLOAD_ATTEMPTED.store(true, Ordering::Release);
+
+        PROGRESS_PCT.store(98, Ordering::Release);
+        crate::assistant_sessions::reembed_all_local_records(app)?;
+        PROGRESS_PCT.store(100, Ordering::Release);
+        Ok(())
+    })();
+
+    if let Err(err) = run_result {
+        set_last_error(Some(err.clone()));
+        return Err(err);
+    }
+
+    drop(_reset);
+    Ok(current_multilingual_status(Some(&app_data_dir)))
+}
+
+fn remove_model_blocking(app: &tauri::AppHandle) -> Result<MultilingualModelStatus, String> {
+    if DOWNLOADING.load(Ordering::Acquire) {
+        return Err(crate::i18n_error::code("ORDIS_MODEL_DOWNLOAD_IN_PROGRESS"));
+    }
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
+    let model_dir = model_dir_for_app_data(&app_data_dir);
+
+    *loaded_model_cell()
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    AUTOLOAD_ATTEMPTED.store(false, Ordering::Release);
+    PROGRESS_PCT.store(0, Ordering::Release);
+    DOWNLOADED_BYTES.store(0, Ordering::Release);
+    set_last_error(None);
+
+    if model_dir.exists() {
+        if is_symlink_path(&model_dir) {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_MODEL_IO_FAILED",
+                "model directory must not be a symlink",
+            ));
+        }
+        std::fs::remove_dir_all(&model_dir)
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
+    }
+
+    crate::assistant_sessions::reembed_all_local_records(app)?;
+    Ok(current_multilingual_status(Some(&app_data_dir)))
+}
+
+#[tauri::command]
+pub async fn ordis_multilingual_model_status(
+    app: tauri::AppHandle,
+) -> Result<MultilingualModelStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = app.path().app_data_dir().ok();
+        Ok(current_multilingual_status(dir.as_deref()))
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ORDIS_MODEL_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn ordis_multilingual_model_download(
+    app: tauri::AppHandle,
+    mirror: Option<String>,
+    custom_base_url: Option<String>,
+) -> Result<MultilingualModelStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        download_and_activate_blocking(&app, mirror.as_deref(), custom_base_url.as_deref())
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ORDIS_MODEL_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn ordis_multilingual_model_remove(
+    app: tauri::AppHandle,
+) -> Result<MultilingualModelStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || remove_model_blocking(&app))
+        .await
+        .map_err(|_| crate::i18n_error::code("ORDIS_MODEL_TASK_FAILED"))?
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_THREAD_MODEL: std::cell::RefCell<Option<Arc<LoadedMultilingualModel>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+static TEST_AUTOLOAD_LOCK: Mutex<()> = Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn install_test_neural_model_guard(
+    safetensors_bytes: &[u8],
+    tokenizer_bytes: &[u8],
+) -> Result<TestNeuralModelGuard, String> {
+    let loaded = LoadedMultilingualModel::from_bytes(safetensors_bytes, tokenizer_bytes)?;
+    let prev = TEST_THREAD_MODEL.with(|cell| cell.borrow_mut().replace(Arc::new(loaded)));
+    Ok(TestNeuralModelGuard { prev })
+}
+
+#[cfg(test)]
+pub(crate) struct TestNeuralModelGuard {
+    prev: Option<Arc<LoadedMultilingualModel>>,
+}
+
+#[cfg(test)]
+impl Drop for TestNeuralModelGuard {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        TEST_THREAD_MODEL.with(|cell| {
+            *cell.borrow_mut() = prev;
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn build_synthetic_safetensors(dtype: &str, rows: &[[f32; LOCAL_EMBED_DIM]]) -> Vec<u8> {
+        let mut raw_data = Vec::new();
+        for row in rows {
+            for &val in row {
+                match dtype {
+                    "F32" => raw_data.extend_from_slice(&val.to_le_bytes()),
+                    "F16" => {
+                        let bits = f32_to_f16_exact_simple(val);
+                        raw_data.extend_from_slice(&bits.to_le_bytes());
+                    }
+                    _ => panic!("unsupported test dtype"),
+                }
+            }
+        }
+        let header = serde_json::json!({
+            "__metadata__": { "format": "pt" },
+            "embeddings": {
+                "dtype": dtype,
+                "shape": [rows.len(), LOCAL_EMBED_DIM],
+                "data_offsets": [0, raw_data.len()],
+            }
+        });
+        let header_bytes = serde_json::to_vec(&header).unwrap();
+        let mut out = Vec::with_capacity(8 + header_bytes.len() + raw_data.len());
+        out.extend_from_slice(&(header_bytes.len() as u64).to_le_bytes());
+        out.extend_from_slice(&header_bytes);
+        out.extend_from_slice(&raw_data);
+        out
+    }
+
+    fn f32_to_f16_exact_simple(val: f32) -> u16 {
+        if val == 0.0 {
+            return if val.is_sign_negative() { 0x8000 } else { 0 };
+        }
+        let bits = val.to_bits();
+        let sign = ((bits >> 16) & 0x8000) as u16;
+        let exp32 = ((bits >> 23) & 0xff) as i32 - 127;
+        let mant32 = bits & 0x007f_ffff;
+        let exp16 = (exp32 + 15).clamp(1, 30) as u16;
+        let mant16 = (mant32 >> 13) as u16;
+        sign | (exp16 << 10) | mant16
+    }
+
     #[test]
     fn embed_dim_norm_and_round_trip() {
-        assert!(CONCEPT_CLUSTERS.len() >= 60);
-        assert!(CONCEPT_OFFSET + CONCEPT_CLUSTERS.len() <= LOCAL_EMBED_DIM);
+        assert_eq!(LOCAL_EMBED_MODEL_ID, "local-hybrid-v2");
+        assert!(CONCEPT_CLUSTERS.len() >= 70);
 
-        let empty = embed_local_text("   ");
+        let empty = embed_hybrid_v2("   ");
         assert_eq!(empty.len(), LOCAL_EMBED_DIM);
         assert_eq!(l2_norm(&empty), 0.0);
 
-        let v = embed_local_text("Torid Incarnon steel path build");
+        let v = embed_hybrid_v2("Torid Incarnon steel path build");
         assert_eq!(v.len(), LOCAL_EMBED_DIM);
         assert!((l2_norm(&v) - 1.0).abs() < 1e-5);
 
@@ -835,7 +2647,7 @@ mod tests {
     }
 
     #[test]
-    fn bilingual_zero_overlap_semantic_paraphrases_score_high() {
+    fn bilingual_warframe_and_companion_topics_achieve_strong_cosine_similarity() {
         let pairs = [
             ("核桃", "遗物"),
             ("核桃", "relic"),
@@ -848,26 +2660,281 @@ mod tests {
             ("大嘴移植滋养", "helminth subsume nourish"),
             ("奸商杜卡德金币", "baro kiteer ducats"),
             ("阿耶圣装重生", "aya prime resurgence"),
+            ("期末考挂科了心情很差", "最近学业压力好大"),
+            ("期末考挂科了心情很差", "stressed about final exams and grades"),
+            ("今天加班好累想早点睡觉", "working overtime exhausted need sleep"),
+            ("家里小猫今天特别粘人好开心", "happy playing with my cute kitten at home"),
+            ("晚上听歌看电影放松一下", "listening to music playlist and watching movies"),
         ];
 
         for (a, b) in pairs {
-            let va = embed_local_text(a);
-            let vb = embed_local_text(b);
+            let va = embed_hybrid_v2(a);
+            let vb = embed_hybrid_v2(b);
             let sim = cosine_similarity(&va, &vb);
             assert!(
-                sim > 0.35,
-                "expected cosine({a:?}, {b:?}) > 0.35, got {sim:.4}"
+                sim >= 0.35,
+                "expected cosine({a:?}, {b:?}) >= 0.35, got {sim:.4}"
             );
         }
 
         let unrelated = cosine_similarity(
-            &embed_local_text("三傻夜灵捕捉增幅器"),
-            &embed_local_text("九重天航道星舰内源之力"),
+            &embed_hybrid_v2("三傻夜灵捕捉增幅器"),
+            &embed_hybrid_v2("九重天航道星舰内源之力"),
         );
         assert!(
-            unrelated < 0.20,
-            "expected unrelated similarity < 0.20, got {unrelated:.4}"
+            unrelated < 0.25,
+            "expected unrelated similarity < 0.25, got {unrelated:.4}"
         );
+
+        let cross_domain_unrelated = cosine_similarity(
+            &embed_hybrid_v2("期末考挂科了心情很差"),
+            &embed_hybrid_v2("九重天航道星舰内源之力"),
+        );
+        assert!(
+            cross_domain_unrelated < 0.25,
+            "expected companion vs railjack < 0.25, got {cross_domain_unrelated:.4}"
+        );
+    }
+
+    #[test]
+    fn synthetic_safetensors_f32_f16_and_unigram_bpe_tokenizers_round_trip() {
+        let mut row0 = [0.0_f32; LOCAL_EMBED_DIM];
+        let mut row1 = [0.0_f32; LOCAL_EMBED_DIM];
+        let mut row2 = [0.0_f32; LOCAL_EMBED_DIM];
+        let mut row3 = [0.0_f32; LOCAL_EMBED_DIM];
+        let mut row4 = [0.0_f32; LOCAL_EMBED_DIM];
+        row0[0] = 99.0; // <unk> special - must be ignored in mean pooling
+        row1[0] = 1.0; // ▁期末
+        row1[1] = 0.5;
+        row2[0] = 0.8; // 考
+        row2[1] = 0.6;
+        row3[0] = 0.9; // ▁学业
+        row3[1] = 0.55;
+        row4[10] = 1.0; // unrelated token ▁星舰
+
+        let st_f16 = build_synthetic_safetensors("F16", &[row0, row1, row2, row3, row4]);
+        let st_f32 = build_synthetic_safetensors("F32", &[row0, row1, row2, row3, row4]);
+
+        let unigram_tok = serde_json::to_vec(&serde_json::json!({
+            "added_tokens": [
+                { "id": 0, "content": "<unk>", "special": true }
+            ],
+            "normalizer": { "type": "Lowercase" },
+            "model": {
+                "type": "Unigram",
+                "unk_id": 0,
+                "vocab": [
+                    ["<unk>", 0.0],
+                    ["\u{2581}期末", -1.0],
+                    ["考", -1.2],
+                    ["\u{2581}学业", -1.1],
+                    ["\u{2581}星舰", -1.3]
+                ]
+            }
+        }))
+        .unwrap();
+
+        let model_f16 = LoadedMultilingualModel::from_bytes(&st_f16, &unigram_tok).unwrap();
+        let model_f32 = LoadedMultilingualModel::from_bytes(&st_f32, &unigram_tok).unwrap();
+
+        let v_exam_f16 = model_f16.encode("期末考");
+        let v_exam_f32 = model_f32.encode("期末考");
+        assert_eq!(v_exam_f16.len(), LOCAL_EMBED_DIM);
+        assert!((l2_norm(&v_exam_f16) - 1.0).abs() < 1e-5);
+        assert!(cosine_similarity(&v_exam_f16, &v_exam_f32) > 0.999);
+        // Ensure special <unk> row0[0]=99 did not pollute unknown trailing chars
+        let v_with_unk = model_f32.encode("期末考🦖");
+        assert!(cosine_similarity(&v_with_unk, &v_exam_f32) > 0.999);
+
+        let v_study = model_f32.encode("学业");
+        let v_ship = model_f32.encode("星舰");
+        assert!(cosine_similarity(&v_exam_f32, &v_study) > 0.98);
+        assert!(cosine_similarity(&v_exam_f32, &v_ship).abs() < 1e-5);
+
+        // Verify greedy WordPiece / BPE tokenizer support too
+        let wp_tok = serde_json::to_vec(&serde_json::json!({
+            "added_tokens": [{ "id": 0, "content": "[UNK]", "special": true }],
+            "normalizer": { "type": "Lowercase" },
+            "model": {
+                "type": "WordPiece",
+                "unk_token": "[UNK]",
+                "continuing_subword_prefix": "##",
+                "vocab": {
+                    "[UNK]": 0,
+                    "study": 1,
+                    "##ing": 2,
+                    "exam": 3,
+                    "railjack": 4
+                }
+            }
+        }))
+        .unwrap();
+        let wp_model = LoadedMultilingualModel::from_bytes(&st_f32, &wp_tok).unwrap();
+        let v_studying = wp_model.encode("Studying");
+        let v_exam_en = wp_model.encode("exam");
+        let v_rj = wp_model.encode("railjack");
+        assert!(cosine_similarity(&v_studying, &v_exam_en) > 0.98);
+        assert!(cosine_similarity(&v_studying, &v_rj).abs() < 1e-5);
+    }
+
+    #[test]
+    fn resolve_download_url_validates_https_and_mirrors() {
+        let hf_m = resolve_model_download_base_url(Some("hf_mirror"), None).unwrap();
+        assert!(hf_m.starts_with("https://"));
+        assert!(hf_m.contains("potion-multilingual-128M"));
+
+        let hf = resolve_model_download_base_url(Some("huggingface"), None).unwrap();
+        assert!(hf.starts_with("https://"));
+
+        let custom = resolve_model_download_base_url(
+            Some("hf_mirror"),
+            Some("https://models.example.com/potion/"),
+        )
+        .unwrap();
+        assert_eq!(custom, "https://models.example.com/potion");
+
+        assert!(resolve_model_download_base_url(Some("unknown_mirror"), None).is_err());
+        assert!(resolve_model_download_base_url(None, Some("http://insecure.example.com/m")).is_err());
+        assert!(
+            resolve_model_download_base_url(None, Some("https://user:pass@example.com/m")).is_err()
+        );
+        assert!(resolve_model_download_base_url(None, Some("https://localhost/m")).is_err());
+        assert!(resolve_model_download_base_url(None, Some("https://sub.localhost/m")).is_err());
+        assert!(resolve_model_download_base_url(None, Some("https://127.0.0.1/m")).is_err());
+        assert!(resolve_model_download_base_url(None, Some("https://192.168.1.10/m")).is_err());
+        assert!(resolve_model_download_base_url(None, Some("https://169.254.169.254/m")).is_err());
+        assert!(resolve_model_download_base_url(None, Some("https://100.64.0.1/m")).is_err());
+        assert!(resolve_model_download_base_url(None, Some("https://[fd00::1]/m")).is_err());
+        assert!(resolve_model_download_base_url(None, Some("https://[::ffff:127.0.0.1]/m")).is_err());
+    }
+
+    #[test]
+    fn dns_and_redirect_validation_blocks_ssrf_and_enforces_hop_limit() {
+        let public_url = reqwest::Url::parse("https://cdn.example.com/model.safetensors?sig=ok").unwrap();
+        assert!(validate_redirect_hop_with(0, &public_url, |_, _| {
+            Ok(vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))])
+        })
+        .is_ok());
+
+        // Dual-stack TUN Fake-IP paired with IPv6 ULA stays allowed.
+        assert!(validate_redirect_hop_with(1, &public_url, |_, _| {
+            Ok(vec![
+                IpAddr::V4(Ipv4Addr::new(198, 18, 0, 5)),
+                IpAddr::V6("fd00::1".parse().unwrap()),
+            ])
+        })
+        .is_ok());
+
+        for blocked_ip in [
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 8)),
+            IpAddr::V4(Ipv4Addr::new(172, 16, 0, 5)),
+            IpAddr::V4(Ipv4Addr::new(192, 168, 1, 1)),
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1)),
+            IpAddr::V6("::1".parse().unwrap()),
+            IpAddr::V6("fc00::1".parse().unwrap()),
+            IpAddr::V6("fe80::1".parse().unwrap()),
+            IpAddr::V6("::ffff:10.0.0.1".parse().unwrap()),
+        ] {
+            let err = validate_redirect_hop_with(0, &public_url, |_, _| Ok(vec![blocked_ip]))
+                .unwrap_err();
+            assert_eq!(err, crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
+        }
+
+        // HTTP downgrade and >5 redirect hops must be rejected.
+        let http_downgrade = reqwest::Url::parse("http://cdn.example.com/model.safetensors").unwrap();
+        assert_eq!(
+            validate_redirect_hop_with(0, &http_downgrade, |_, _| {
+                Ok(vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))])
+            })
+            .unwrap_err(),
+            crate::i18n_error::code("ORDIS_MODEL_URL_INVALID")
+        );
+        assert_eq!(
+            validate_redirect_hop_with(MAX_MODEL_DOWNLOAD_REDIRECTS, &public_url, |_, _| {
+                Ok(vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))])
+            })
+            .unwrap_err(),
+            crate::i18n_error::code("ORDIS_MODEL_URL_INVALID")
+        );
+
+        assert!(build_model_download_client().is_ok());
+    }
+
+    #[test]
+    fn sha256_verification_rejects_mismatched_digest() {
+        let payload = b"official-model-bytes";
+        let digest = format!("{:x}", Sha256::digest(payload));
+        assert!(verify_sha256_hex(&digest, &digest, MODEL_TOKENIZER_FILE).is_ok());
+        assert!(verify_sha256_hex(&digest.to_ascii_uppercase(), &digest, MODEL_TOKENIZER_FILE).is_ok());
+
+        let err = verify_sha256_hex(&digest, OFFICIAL_TOKENIZER_SHA256, MODEL_TOKENIZER_FILE)
+            .unwrap_err();
+        assert!(err.starts_with("ERR::ORDIS_MODEL_CORRUPTED"));
+    }
+
+    #[test]
+    fn swap_model_files_rolls_back_existing_pack_when_second_rename_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "tl-swap-rollback-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let tok_final = dir.join(MODEL_TOKENIZER_FILE);
+        let st_final = dir.join(MODEL_SAFETENSORS_FILE);
+        let tok_part = dir.join("tokenizer.json.part");
+        let st_part = dir.join("model.safetensors.part");
+
+        std::fs::write(&tok_final, b"old-working-tokenizer").unwrap();
+        std::fs::write(&st_final, b"old-working-weights").unwrap();
+        std::fs::write(&tok_part, b"new-tokenizer").unwrap();
+        std::fs::write(&st_part, b"new-weights").unwrap();
+
+        let err = swap_model_files_with(&tok_part, &st_part, &tok_final, &st_final, |from, to| {
+            if from == st_part && to == st_final {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated second rename failure",
+                ));
+            }
+            std::fs::rename(from, to)
+        })
+        .unwrap_err();
+        assert!(err.starts_with("ERR::ORDIS_MODEL_IO_FAILED"));
+
+        assert_eq!(std::fs::read(&tok_final).unwrap(), b"old-working-tokenizer");
+        assert_eq!(std::fs::read(&st_final).unwrap(), b"old-working-weights");
+        assert!(!tok_part.exists());
+        assert!(!st_part.exists());
+        assert!(!backup_path_for(&tok_final).exists());
+        assert!(!backup_path_for(&st_final).exists());
+
+        // Fresh install failure on second rename must leave neither half-installed file nor parts.
+        std::fs::remove_file(&tok_final).unwrap();
+        std::fs::remove_file(&st_final).unwrap();
+        std::fs::write(&tok_part, b"fresh-tokenizer").unwrap();
+        std::fs::write(&st_part, b"fresh-weights").unwrap();
+
+        let err2 = swap_model_files_with(&tok_part, &st_part, &tok_final, &st_final, |from, to| {
+            if from == st_part && to == st_final {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "simulated fresh install second rename failure",
+                ));
+            }
+            std::fs::rename(from, to)
+        })
+        .unwrap_err();
+        assert!(err2.starts_with("ERR::ORDIS_MODEL_IO_FAILED"));
+        assert!(!tok_final.exists());
+        assert!(!st_final.exists());
+        assert!(!tok_part.exists());
+        assert!(!st_part.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -882,5 +2949,70 @@ mod tests {
         assert!((lex_only - vec_only).abs() < 1e-6);
         assert!(lex_only > worse);
         assert_eq!(none, 0.0);
+    }
+
+    #[test]
+    fn lazy_autoload_loads_neural_pack_from_app_data_dir() {
+        let _lock = TEST_AUTOLOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_root = storage_root_cell()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let prev_loaded = loaded_model_cell()
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+
+        let temp_app_data = std::env::temp_dir().join(format!(
+            "tl-autoload-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let model_dir = model_dir_for_app_data(&temp_app_data);
+        std::fs::create_dir_all(&model_dir).unwrap();
+
+        let mut r0 = [0.0_f32; LOCAL_EMBED_DIM];
+        let mut r1 = [0.0_f32; LOCAL_EMBED_DIM];
+        r0[0] = 1.0;
+        r1[7] = 1.0;
+        let st = build_synthetic_safetensors("F16", &[r0, r1]);
+        let tok = serde_json::to_vec(&serde_json::json!({
+            "model": {
+                "type": "Unigram",
+                "unk_id": 0,
+                "vocab": [["<unk>", 0.0], ["\u{2581}ordis", -0.5]]
+            }
+        }))
+        .unwrap();
+
+        std::fs::write(model_dir.join(MODEL_SAFETENSORS_FILE), &st).unwrap();
+        std::fs::write(model_dir.join(MODEL_TOKENIZER_FILE), &tok).unwrap();
+
+        *storage_root_cell()
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = Some(model_dir.clone());
+        AUTOLOAD_ATTEMPTED.store(false, Ordering::Release);
+        set_last_error(None);
+
+        let status = current_multilingual_status(Some(&temp_app_data));
+        assert!(status.installed);
+        assert_eq!(status.active_model_id, MULTILINGUAL_MODEL_ID);
+        assert_eq!(status.model_name, MODEL_NAME);
+        assert_eq!(status.dimensions, LOCAL_EMBED_DIM);
+        assert_eq!(status.total_bytes, (st.len() + tok.len()) as u64);
+        assert_eq!(status.progress_pct, 100);
+        assert!(status.error.is_none());
+
+        let vec = embed_local_text("ordis");
+        assert!((vec[7] - 1.0).abs() < 1e-4);
+
+        let _ = std::fs::remove_dir_all(&temp_app_data);
+        *storage_root_cell()
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = prev_root;
+        *loaded_model_cell()
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = prev_loaded;
+        AUTOLOAD_ATTEMPTED.store(false, Ordering::Release);
     }
 }

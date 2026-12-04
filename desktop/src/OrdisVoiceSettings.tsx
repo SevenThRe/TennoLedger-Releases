@@ -23,6 +23,7 @@ import {
   saveAssistantProfileKey,
 } from './assistantRuntime';
 import { showErrorToast, showSuccessToast } from './appToast';
+import { localizeBackendError } from './backendErrorModel';
 import ThemeSelect from './ThemeSelect';
 import {
   ORDIS_STT_PRESETS,
@@ -33,11 +34,15 @@ import {
   type OrdisSttLang,
   type OrdisSttProvider,
   type OrdisTtsProvider,
+  type OrdisVoicePackStatus,
 } from './ordisVoiceModel';
 import {
+  downloadOrdisVoicePack,
   enumerateOrdisAudioDevices,
+  getOrdisVoicePackStatus,
   getOrdisVoiceSidecarStatus,
   probeLocalVoiceService,
+  removeOrdisVoicePack,
   speakOrdisText,
   startOrdisVoiceSidecar,
   stopOrdisSpeech,
@@ -71,8 +76,19 @@ export default function OrdisVoiceSettings() {
 
   const [sidecarStatus, setSidecarStatus] = useState<OrdisVoiceSidecarStatus | null>(null);
   const [sidecarBusy, setSidecarBusy] = useState<'status' | 'start' | 'stop' | null>(null);
+  const [voicePackStatus, setVoicePackStatus] = useState<OrdisVoicePackStatus | null>(null);
+  const [voicePackBusy, setVoicePackBusy] = useState<'status' | 'hf_mirror' | 'github' | 'remove' | null>(null);
   const [pttShortcut, setPttShortcut] = useState<string>('Alt+V');
   const [savingPtt, setSavingPtt] = useState(false);
+
+  const refreshVoicePack = useCallback(async () => {
+    try {
+      const st = await getOrdisVoicePackStatus();
+      setVoicePackStatus(st);
+    } catch {
+      // ignore non-native status probe failure
+    }
+  }, []);
 
   const refreshDevices = useCallback(async () => {
     setLoadingDevices(true);
@@ -113,6 +129,7 @@ export default function OrdisVoiceSettings() {
       })
       .catch(() => {});
     void refreshDevices();
+    void refreshVoicePack();
     if (native) {
       void invoke<{ quickAsk?: string; ptt?: string }>('ordis_float_get_shortcuts')
         .then(res => {
@@ -125,7 +142,71 @@ export default function OrdisVoiceSettings() {
     return () => {
       alive = false;
     };
-  }, [refreshDevices]);
+  }, [refreshDevices, refreshVoicePack]);
+
+  useEffect(() => {
+    if (!voicePackStatus?.downloading) return;
+    const timer = window.setInterval(() => {
+      void refreshVoicePack();
+    }, 1000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [voicePackStatus?.downloading, refreshVoicePack]);
+
+  const handleDownloadVoicePack = async (mirror: 'hf_mirror' | 'github') => {
+    setVoicePackBusy(mirror);
+    setStatusMsg('');
+    setErrorMsg('');
+    try {
+      const st = await downloadOrdisVoicePack(mirror);
+      setVoicePackStatus(st);
+      if (st.error) {
+        const localized = localizeBackendError(st.error, lang);
+        setErrorMsg(localized);
+        showErrorToast(localized);
+      } else {
+        const msg = st.installed
+          ? st.engineKind === 'silero_vad_onnx'
+            ? L(
+                'Silero VAD 离线模型已校验并预置到本地目录',
+                'Silero VAD ONNX model verified and pre-staged locally',
+              )
+            : L('本地离线语音包已安装就绪', 'Local offline voice pack installed')
+          : L('已开始下载本地离线语音模型文件', 'Started downloading local offline voice model');
+        setStatusMsg(msg);
+        showSuccessToast(msg);
+      }
+    } catch (err) {
+      const msg = localizeBackendError(err, lang);
+      setErrorMsg(msg);
+      showErrorToast(msg);
+    } finally {
+      setVoicePackBusy(null);
+    }
+  };
+
+  const handleRemoveVoicePack = async () => {
+    setVoicePackBusy('remove');
+    setStatusMsg('');
+    setErrorMsg('');
+    try {
+      const st = await removeOrdisVoicePack();
+      setVoicePackStatus(st);
+      const msg = L(
+        '已移除离线语音包，已自动回退至内置零配置 SAPI 中枢合成',
+        'Removed offline voice pack; built-in SAPI Cephalon Synth active',
+      );
+      setStatusMsg(msg);
+      showSuccessToast(msg);
+    } catch (err) {
+      const msg = localizeBackendError(err, lang);
+      setErrorMsg(msg);
+      showErrorToast(msg);
+    } finally {
+      setVoicePackBusy(null);
+    }
+  };
 
   const handlePttShortcutChange = async (nextShortcut: string) => {
     setPttShortcut(nextShortcut);
@@ -326,7 +407,7 @@ export default function OrdisVoiceSettings() {
   const showTtsNetworkFields = prefs.ttsProvider !== 'windows_sapi';
 
   return (
-    <section className="settingGroup ordisVoiceGroup">
+    <section className="settingGroup ordisVoiceGroup" data-setting-section="ordis-voice">
       <div className="settingsSectionHeader">
         <h2>{L('语音交互与可选语音包', 'Voice Interaction & Optional Voice Packs')}</h2>
         <div className="ordisFoundryHeaderActions">
@@ -379,7 +460,7 @@ export default function OrdisVoiceSettings() {
 
       {prefs.sttEnabled && (
         <div className="ordisVoiceSubPanel">
-          <div className="ordisAiRow2">
+          <div className="ordisFieldGrid2">
             <div className="ordisVoiceField">
               <label>{L('语音识别引擎 (STT)', 'STT Engine')}</label>
               <ThemeSelect
@@ -420,7 +501,7 @@ export default function OrdisVoiceSettings() {
             </div>
           </div>
 
-          <div className="ordisAiRow2">
+          <div className="ordisFieldGrid2">
             <div className="ordisVoiceField">
               <label>{L('音频输入设备（麦克风）', 'Audio Input Device (Microphone)')}</label>
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
@@ -442,6 +523,24 @@ export default function OrdisVoiceSettings() {
                   <RefreshCw size={12} className={loadingDevices ? 'ordisSpin' : ''} aria-hidden="true" />
                 </button>
               </div>
+            </div>
+
+            <div className="ordisVoiceField">
+              <label>{L('全局按键说话快捷键 (Push-to-Talk)', 'Global Push-to-Talk Shortcut')}</label>
+              <ThemeSelect
+                label={L('全局按键说话快捷键', 'Global Push-to-Talk Shortcut')}
+                value={pttShortcut}
+                options={[
+                  ['Alt+V', L('Alt+V（默认 · 不抢游戏焦点）', 'Alt+V (Default · Non-activating)')],
+                  ['Ctrl+Shift+V', 'Ctrl+Shift+V'],
+                  ['CapsLock', L('CapsLock（单键按住说话）', 'CapsLock (Single-key hold)')],
+                  ['F8', L('F8（单键按住说话）', 'F8 (Single-key hold)')],
+                  ['off', L('关闭全局 PTT', 'Off (Disable global PTT)')],
+                ]}
+                onChange={v => {
+                  if (!savingPtt) void handlePttShortcutChange(v);
+                }}
+              />
             </div>
           </div>
 
@@ -471,26 +570,6 @@ export default function OrdisVoiceSettings() {
               onChange={e => update({ sttAutoSend: e.target.checked })}
             />
           </label>
-
-          <div className="ordisAiRow2" style={{ marginTop: 8 }}>
-            <div className="ordisVoiceField">
-              <label>{L('全局按键说话快捷键 (Push-to-Talk)', 'Global Push-to-Talk Shortcut')}</label>
-              <ThemeSelect
-                label={L('全局按键说话快捷键', 'Global Push-to-Talk Shortcut')}
-                value={pttShortcut}
-                options={[
-                  ['Alt+V', L('Alt+V（默认 · 不抢游戏焦点）', 'Alt+V (Default · Non-activating)')],
-                  ['Ctrl+Shift+V', 'Ctrl+Shift+V'],
-                  ['CapsLock', L('CapsLock（单键按住说话）', 'CapsLock (Single-key hold)')],
-                  ['F8', L('F8（单键按住说话）', 'F8 (Single-key hold)')],
-                  ['off', L('关闭全局 PTT', 'Off (Disable global PTT)')],
-                ]}
-                onChange={v => {
-                  if (!savingPtt) void handlePttShortcutChange(v);
-                }}
-              />
-            </div>
-          </div>
 
           <label className="settingRow">
             <div>
@@ -588,7 +667,7 @@ export default function OrdisVoiceSettings() {
                     );
                   })}
                 </div>
-                <div className="ordisAiRow2">
+                <div className="ordisFieldGrid2">
                   <div className="ordisVoiceField">
                     <label>{L('Whisper 接口地址', 'Whisper Base URL')}</label>
                     <input
@@ -684,7 +763,7 @@ export default function OrdisVoiceSettings() {
 
       {prefs.ttsEnabled && (
         <div className="ordisVoiceSubPanel">
-          <div className="ordisAiRow2">
+          <div className={prefs.ttsProvider !== 'windows_sapi' ? 'ordisFieldGrid2' : 'ordisVoiceField'}>
             <div className="ordisVoiceField">
               <label>{L('语音合成引擎 (TTS)', 'TTS Provider')}</label>
               <ThemeSelect
@@ -832,6 +911,95 @@ export default function OrdisVoiceSettings() {
             </div>
           )}
 
+          {(prefs.ttsProvider === 'ordis_voice_local' ||
+            prefs.ttsProvider === 'windows_sapi' ||
+            prefs.ttsProvider === 'sherpa_onnx_local') && (
+            <div className="ordisVoiceEngineCard" style={{ marginTop: 8 }}>
+              <div className="ordisVoiceEngineHead">
+                <div>
+                  <strong>
+                    {L('本地离线语音增强包（按需下载）', 'Local Offline Voice Pack (On-Demand)')}
+                  </strong>
+                  <span className="ordisChoreoBadge">
+                    {voicePackStatus?.downloading
+                      ? L(
+                          `下载中 ${Math.round(voicePackStatus.progressPct)}%`,
+                          `Downloading ${Math.round(voicePackStatus.progressPct)}%`,
+                        )
+                      : voicePackStatus?.installed
+                        ? voicePackStatus.engineKind === 'silero_vad_onnx'
+                          ? L(
+                              `已预置 VAD 模型${voicePackStatus.totalBytes > 0 ? ` · ${(voicePackStatus.totalBytes / (1024 * 1024)).toFixed(1)} MB` : ''}`,
+                              `VAD Model Pre-staged${voicePackStatus.totalBytes > 0 ? ` · ${(voicePackStatus.totalBytes / (1024 * 1024)).toFixed(1)} MB` : ''}`,
+                            )
+                          : L(
+                              `已安装${voicePackStatus.totalBytes > 0 ? ` · ${(voicePackStatus.totalBytes / (1024 * 1024)).toFixed(1)} MB` : ''}`,
+                              `Installed${voicePackStatus.totalBytes > 0 ? ` · ${(voicePackStatus.totalBytes / (1024 * 1024)).toFixed(1)} MB` : ''}`,
+                            )
+                        : L('内置 SAPI 中枢合成已就绪', 'Built-in SAPI Cephalon Synth Active')}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="ordisSettingsResetBtn"
+                    disabled={voicePackBusy !== null || Boolean(voicePackStatus?.downloading)}
+                    onClick={() => void handleDownloadVoicePack('hf_mirror')}
+                  >
+                    {voicePackBusy === 'hf_mirror' || voicePackStatus?.downloading ? (
+                      <Loader2 size={12} className="ordisSpin" aria-hidden="true" />
+                    ) : (
+                      <Download size={12} aria-hidden="true" />
+                    )}
+                    <span>{L('下载 (HF 镜像)', 'Download (HF Mirror)')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ordisSettingsResetBtn"
+                    disabled={voicePackBusy !== null || Boolean(voicePackStatus?.downloading)}
+                    onClick={() => void handleDownloadVoicePack('github')}
+                  >
+                    {voicePackBusy === 'github' ? (
+                      <Loader2 size={12} className="ordisSpin" aria-hidden="true" />
+                    ) : (
+                      <Download size={12} aria-hidden="true" />
+                    )}
+                    <span>{L('下载 (GitHub)', 'Download (GitHub)')}</span>
+                  </button>
+                  {voicePackStatus?.installed && (
+                    <button
+                      type="button"
+                      className="ordisSettingsResetBtn is-danger"
+                      disabled={voicePackBusy !== null || Boolean(voicePackStatus?.downloading)}
+                      onClick={() => void handleRemoveVoicePack()}
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
+                      <span>{L('移除语音包', 'Remove')}</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              <small className="ordisVoiceEngineHint">
+                {voicePackStatus?.error
+                  ? localizeBackendError(voicePackStatus.error, lang)
+                  : voicePackStatus?.downloading
+                    ? L(
+                        `正在后台下载并校验 Silero VAD 离线模型文件（${voicePackStatus.progressPct.toFixed(0)}%），当前发声仍使用内置 SAPI 中枢滤波。`,
+                        `Downloading and verifying Silero VAD ONNX model (${voicePackStatus.progressPct.toFixed(0)}%) in background; speech synthesis continues using built-in SAPI Cephalon DSP.`,
+                      )
+                    : voicePackStatus?.installed
+                      ? L(
+                          `${voicePackStatus.engineKind === 'silero_vad_onnx' ? 'Silero VAD ONNX 模型已校验并预置（供本地语音服务使用，当前发声与收音仍由内置 SAPI / Web Audio 中枢滤波处理）' : `离线语音包已安装（${voicePackStatus.engineKind}）`}${voicePackStatus.packDir ? ` · ${voicePackStatus.packDir}` : ''}`,
+                          `${voicePackStatus.engineKind === 'silero_vad_onnx' ? 'Silero VAD ONNX model verified and pre-staged for local voice runtimes (live audio capture and speech synthesis use built-in Web Audio / SAPI Cephalon DSP)' : `Offline voice pack installed (${voicePackStatus.engineKind})`}${voicePackStatus.packDir ? ` · ${voicePackStatus.packDir}` : ''}`,
+                        )
+                      : L(
+                          '默认使用 Windows 零配置 SAPI 中枢滤波；也可按需预下载并校验 Silero VAD ONNX 模型供本地语音服务使用（主安装包 0 MB 增量）。',
+                          'Zero-config SAPI Cephalon Synth works out of the box; optionally pre-stage the verified Silero VAD ONNX model for local voice runtimes.',
+                        )}
+              </small>
+            </div>
+          )}
+
           {prefs.ttsProvider === 'windows_sapi' && (
             <p className="ordisVoiceWarnNote" role="note">
               {L(
@@ -843,7 +1011,7 @@ export default function OrdisVoiceSettings() {
 
           {showTtsNetworkFields && (
             <div className="ordisVoiceApiGrid">
-              <div className="ordisAiRow2">
+              <div className={prefs.ttsProvider === 'openai_tts' || prefs.ttsProvider === 'sherpa_onnx_local' ? 'ordisFieldGrid2' : 'ordisVoiceField'}>
                 <div className="ordisVoiceField">
                   <label>{L('TTS 接口地址', 'TTS Base URL')}</label>
                   <input
@@ -928,37 +1096,35 @@ export default function OrdisVoiceSettings() {
           )}
 
           {/* Audio Output Device Picker */}
-          <div className="ordisAiRow2" style={{ marginTop: 8 }}>
-            <div className="ordisVoiceField">
-              <label>{L('音频输出设备（扬声器 / 耳机）', 'Audio Output Device (Speaker / Headset)')}</label>
-              <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                <div style={{ flex: 1 }}>
-                  <ThemeSelect
-                    label={L('音频输出设备', 'Audio Output Device')}
-                    value={prefs.ttsOutputDeviceId}
-                    options={outputDeviceOptions}
-                    onChange={v => update({ ttsOutputDeviceId: v })}
-                  />
-                </div>
-                <button
-                  type="button"
-                  className="ordisSettingsResetBtn"
-                  disabled={loadingDevices}
-                  title={L('刷新音频设备列表', 'Refresh audio devices')}
-                  onClick={() => void refreshDevices()}
-                >
-                  <RefreshCw size={12} className={loadingDevices ? 'ordisSpin' : ''} aria-hidden="true" />
-                </button>
+          <div className="ordisVoiceField" style={{ marginTop: 8 }}>
+            <label>{L('音频输出设备（扬声器 / 耳机）', 'Audio Output Device (Speaker / Headset)')}</label>
+            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+              <div style={{ flex: 1 }}>
+                <ThemeSelect
+                  label={L('音频输出设备', 'Audio Output Device')}
+                  value={prefs.ttsOutputDeviceId}
+                  options={outputDeviceOptions}
+                  onChange={v => update({ ttsOutputDeviceId: v })}
+                />
               </div>
-              {!sinkIdSupported && (
-                <small>
-                  {L(
-                    '当前 WebView 不支持指定独立输出设备，将跟随系统默认播放设备。',
-                    'Custom output sink routing is not supported in this runtime; using system default.',
-                  )}
-                </small>
-              )}
+              <button
+                type="button"
+                className="ordisSettingsResetBtn"
+                disabled={loadingDevices}
+                title={L('刷新音频设备列表', 'Refresh audio devices')}
+                onClick={() => void refreshDevices()}
+              >
+                <RefreshCw size={12} className={loadingDevices ? 'ordisSpin' : ''} aria-hidden="true" />
+              </button>
             </div>
+            {!sinkIdSupported && (
+              <small>
+                {L(
+                  '当前 WebView 不支持指定独立输出设备，将跟随系统默认播放设备。',
+                  'Custom output sink routing is not supported in this runtime; using system default.',
+                )}
+              </small>
+            )}
           </div>
 
           {/* Speed, Pitch, Volume Sliders */}

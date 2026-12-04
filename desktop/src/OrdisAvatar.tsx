@@ -14,7 +14,8 @@ import {
 } from './ordisModel';
 import type { OrdisReactionKind } from './ordisReactionModel';
 import OrdisRiveAvatar from './OrdisRiveAvatar';
-import type { OrdisPropKind } from './ordisRiveModel';
+import type { OrdisBodyZone, OrdisPropKind } from './ordisRiveModel';
+import './ordisAvatar.css';
 
 export type OrdisAvatarLook = {
   dx: number;
@@ -40,6 +41,10 @@ export type OrdisAvatarProps = {
   voiceLevel?: number;
   glitchVoice?: boolean;
   propKind?: OrdisPropKind;
+  valence?: number;
+  energy?: number;
+  beatOnset?: boolean;
+  onPartInteract?: (zone: OrdisBodyZone, gesture: 'poke' | 'headpat') => void;
   useRive?: boolean;
   spinNonce?: number;
   className?: string;
@@ -2238,6 +2243,10 @@ export default function OrdisAvatar({
   voiceLevel,
   glitchVoice,
   propKind = 0,
+  valence,
+  energy,
+  beatOnset,
+  onPartInteract,
   useRive = false,
   spinNonce = 0,
   className,
@@ -2301,6 +2310,10 @@ export default function OrdisAvatar({
         voiceLevel={voiceLevel}
         glitchVoice={glitchVoice}
         propKind={propKind}
+        valence={valence}
+        energy={energy}
+        beatOnset={beatOnset}
+        onPartInteract={onPartInteract}
         fallback={sentinelSvg}
       />
     ) : (

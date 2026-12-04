@@ -59,14 +59,18 @@ import {
 import {
   APP_LANGUAGE_UPDATED_EVENT,
   APP_OPEN_ITEM_DETAIL_EVENT,
+  ORDIS_UI_SPOTLIGHT_EVENT,
+  ORDIS_UI_SPOTLIGHT_TAURI_EVENT,
   SAFE_DIRECT_APP_PREF_KEYS,
   formatVerifiedProposalRecordPreview,
+  resolveOrdisSpotlightSelector,
   resolveProposalTargetId,
   type AppActionProposalOperation,
   type AppCapabilitiesHooks,
   type AppExportKind,
   type AppPreferencePatchInput,
   type ProposalTargetPreview,
+  type WikiArticleSummaryResult,
 } from './appCapabilitiesModel.ts';
 import { fetchAssistantMarketSession } from '../assistantMarketRuntime.ts';
 import { deleteSavedLoadout, listSavedLoadouts } from './loadoutRuntime.ts';
@@ -833,6 +837,78 @@ export function createAppCapabilitiesHooks(options: {
         event: APP_OPEN_ITEM_DETAIL_EVENT,
         ...detail,
       };
+    },
+
+    async spotlightUi({ spotlightTarget, page, spotlightLabel, durationMs }) {
+      const cleanTarget = spotlightTarget?.trim() || '';
+      if (!cleanTarget) {
+        return { ok: false, dispatched: false, error: '`spotlightTarget` is required' };
+      }
+      const targetSelector = resolveOrdisSpotlightSelector(cleanTarget);
+      const cleanLabel = spotlightLabel?.trim() || '';
+      const labelZh = cleanLabel || `请查看此处：${cleanTarget}`;
+      const labelEn = cleanLabel || `Focus here: ${cleanTarget}`;
+      const effectiveDurationMs =
+        typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs > 0
+          ? Math.round(durationMs)
+          : 6500;
+      const cleanPage = page?.trim() || undefined;
+      const detail = {
+        targetSelector,
+        page: cleanPage,
+        labelZh,
+        labelEn,
+        durationMs: effectiveDurationMs,
+      };
+      dispatchBrowserEvent(ORDIS_UI_SPOTLIGHT_EVENT, detail);
+      const hasLocalDom = typeof window !== 'undefined';
+      const searchStr =
+        hasLocalDom && typeof window.location?.search === 'string' ? window.location.search : '';
+      const hashStr =
+        hasLocalDom && typeof window.location?.hash === 'string' ? window.location.hash : '';
+      const sp = new URLSearchParams(searchStr);
+      const isAuxiliaryWindow =
+        sp.get('ordisFloat') === '1' ||
+        sp.get('todoHud') === '1' ||
+        sp.get('arbLive') === '1' ||
+        hashStr.includes('ordis-float') ||
+        hashStr.includes('todo-hud');
+      if (isNative && (!hasLocalDom || isAuxiliaryWindow)) {
+        void emitFn(ORDIS_UI_SPOTLIGHT_TAURI_EVENT, detail).catch(() => {});
+      }
+      return {
+        ok: true,
+        dispatched: true,
+        event: ORDIS_UI_SPOTLIGHT_EVENT,
+        ...detail,
+      };
+    },
+
+    async fetchWikiArticleSummary({ url, title, lang }) {
+      if (!isNative) return null;
+      const cleanUrl = url?.trim() || '';
+      if (!cleanUrl) return null;
+      try {
+        const res = await invokeFn<WikiArticleSummaryResult | null>('fetch_wiki_article_summary', {
+          url: cleanUrl,
+          title: title?.trim() || null,
+          lang: lang ?? null,
+        });
+        if (!res || typeof res !== 'object' || typeof res.summary !== 'string') {
+          return null;
+        }
+        return {
+          url: typeof res.url === 'string' ? res.url : cleanUrl,
+          title: typeof res.title === 'string' ? res.title : (title ?? ''),
+          summary: res.summary,
+          sections: Array.isArray(res.sections)
+            ? res.sections.filter((s): s is string => typeof s === 'string')
+            : [],
+          sourceHost: typeof res.sourceHost === 'string' ? res.sourceHost : '',
+        };
+      } catch {
+        return null;
+      }
     },
 
     async readMarketAnalytics(platform) {

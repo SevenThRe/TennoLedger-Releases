@@ -338,6 +338,25 @@ function setupDom() {
   w.Document.prototype.getAnimations = () => [];
   if (w.ShadowRoot) w.ShadowRoot.prototype.getAnimations = () => [];
   if (w.Node) w.Node.prototype.getAnimations = () => [];
+  w.localStorage.setItem(
+    'tennoledger.assistant.profiles.v2',
+    JSON.stringify({
+      version: 2,
+      activeProfileId: 'deepseek',
+      persona: 'ordis',
+      showDeveloperTrace: false,
+      profiles: {
+        deepseek: {
+          id: 'deepseek',
+          presetId: 'deepseek',
+          protocol: 'openai_compatible',
+          baseUrl: 'https://api.deepseek.com/v1',
+          model: 'deepseek-chat',
+          requiresApiKey: true,
+        },
+      },
+    }),
+  );
   return { dom, w };
 }
 

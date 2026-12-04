@@ -78,7 +78,12 @@ enum Event {
     Recommendation { offset: u64, after_reward: bool },
     RecommendationClosed,
     Trade { offset: u64, lines: Vec<String> },
-    Conversation { offset: u64, player: String },
+    Conversation {
+        offset: u64,
+        player: String,
+        raw_text: Option<String>,
+        notify_world: bool,
+    },
     RivenOpened { mode: RivenMode },
     RivenClosed,
     ActivityCompleted { kind: String, stage: Option<u8>, tag: Option<String> },
@@ -86,11 +91,17 @@ enum Event {
         kind: PlayerDefeatKind,
         killer: Option<String>,
         weapon: Option<String>,
+        failure_reason: Option<String>,
     },
     MissionState {
         phase: String,
         mission_tag: Option<String>,
         era: Option<String>,
+    },
+    CombatTelemetry {
+        kind: String,
+        subject: Option<String>,
+        detail: Option<String>,
     },
 }
 struct PendingTrade {
@@ -114,6 +125,9 @@ struct Parser {
     local_player_name: Option<String>,
     last_defeat_at: Option<chrono::DateTime<chrono::Utc>>,
     last_mission_failed_at: Option<chrono::DateTime<chrono::Utc>>,
+    last_hunter_spawn_at: Option<chrono::DateTime<chrono::Utc>>,
+    last_host_migration_at: Option<chrono::DateTime<chrono::Utc>>,
+    pending_failure_reason: Option<String>,
     mission_tag: Option<String>,
     last_mission_phase: Option<(String, chrono::DateTime<chrono::Utc>)>,
 }
@@ -223,6 +237,143 @@ fn sanitize_whisper_player(raw: &str) -> Option<String> {
         Some(cleaned)
     }
 }
+
+fn is_valid_whisper_player(player: &str) -> bool {
+    !player.is_empty()
+        && player.len() <= 64
+        && player
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
+fn sanitize_whisper_raw_text(raw: &str) -> Option<String> {
+    let mut collapsed = String::new();
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        if ch.is_control()
+            || matches!(ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            || ('\u{e000}'..='\u{f8ff}').contains(&ch)
+        {
+            if !collapsed.is_empty() && !prev_space {
+                collapsed.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !collapsed.is_empty() && !prev_space {
+                collapsed.push(' ');
+                prev_space = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_space = false;
+        }
+    }
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.chars().take(240).collect())
+    }
+}
+
+fn parse_whisper_log_line(
+    line: &str,
+    local_player_name: Option<&str>,
+) -> Option<(String, Option<String>, bool)> {
+    if let Some(after_tab) = line
+        .split("ChatRedux::AddTab: Adding tab with channel name: F")
+        .nth(1)
+    {
+        let (player_part, index_part) = after_tab.split_once(" to index")?;
+        let player = player_part.trim();
+        if !is_valid_whisper_player(player) {
+            return None;
+        }
+        let after_digits = index_part
+            .trim_start()
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .trim_start();
+        let raw_text = after_digits
+            .strip_prefix(':')
+            .or_else(|| after_digits.strip_prefix(", message="))
+            .or_else(|| after_digits.strip_prefix("message="))
+            .or_else(|| after_digits.strip_prefix(", text="))
+            .or_else(|| after_digits.strip_prefix("text="))
+            .and_then(sanitize_whisper_raw_text);
+        return Some((player.to_owned(), raw_text, true));
+    }
+
+    if line.contains("ChatRedux::") {
+        let after_f = line
+            .split("channel name: F")
+            .nth(1)
+            .or_else(|| line.split("channel=F").nth(1))
+            .or_else(|| line.split("[F").nth(1));
+        if let Some(rest) = after_f {
+            let end_idx = rest
+                .find(|c: char| matches!(c, ':' | ']' | ',' | ' '))
+                .unwrap_or(rest.len());
+            let player = rest[..end_idx].trim();
+            if is_valid_whisper_player(player)
+                && !local_player_name.is_some_and(|me| me.eq_ignore_ascii_case(player))
+            {
+                let tail = rest[end_idx..].trim_start_matches(']').trim_start();
+                let msg_candidate = tail
+                    .strip_prefix("message=")
+                    .or_else(|| tail.strip_prefix(", message="))
+                    .or_else(|| tail.strip_prefix("text="))
+                    .or_else(|| tail.strip_prefix(", text="))
+                    .or_else(|| tail.strip_prefix(':'));
+                if let Some(clean_msg) = msg_candidate.and_then(sanitize_whisper_raw_text) {
+                    return Some((player.to_owned(), Some(clean_msg), false));
+                }
+            }
+        }
+    }
+
+    if let Some((_, chat_body)) = line.split_once(" Chat [Info]: ") {
+        let trimmed = chat_body.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("Whisper from ") {
+            if let Some((player_part, msg_part)) = rest.split_once(':') {
+                let player = player_part.trim();
+                if is_valid_whisper_player(player)
+                    && !local_player_name.is_some_and(|me| me.eq_ignore_ascii_case(player))
+                {
+                    if let Some(clean_msg) = sanitize_whisper_raw_text(msg_part) {
+                        return Some((player.to_owned(), Some(clean_msg), false));
+                    }
+                }
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("[F") {
+            if let Some((channel_player, after_bracket)) = rest.split_once(']') {
+                let player = channel_player.trim();
+                if is_valid_whisper_player(player)
+                    && !local_player_name.is_some_and(|me| me.eq_ignore_ascii_case(player))
+                {
+                    let after_trim = after_bracket.trim_start();
+                    let msg_raw = if let Some((speaker, msg)) = after_trim.split_once(':') {
+                        let spk = speaker.trim();
+                        if !spk.is_empty()
+                            && local_player_name.is_some_and(|me| me.eq_ignore_ascii_case(spk))
+                        {
+                            return None;
+                        }
+                        msg
+                    } else {
+                        after_trim
+                    };
+                    if let Some(clean_msg) = sanitize_whisper_raw_text(msg_raw) {
+                        return Some((player.to_owned(), Some(clean_msg), false));
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
 fn parse_mission_tag(line: &str) -> Option<String> {
     let raw = if let Some((_, rest)) = line.split_once("activeMissionTag=") {
         rest.split(|c: char| c.is_whitespace() || matches!(c, ',' | '"' | '\'' | ')' | '}' | ']'))
@@ -248,6 +399,150 @@ fn parse_mission_tag(line: &str) -> Option<String> {
         Some(cleaned)
     }
 }
+fn parse_mission_failure_reason(line: &str) -> Option<&'static str> {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("chat [") {
+        return None;
+    }
+    if lower.contains("defense target destroyed")
+        || lower.contains("defenseagent") && lower.contains("died")
+        || lower.contains("artifact destroyed")
+        || lower.contains("cryopod") && lower.contains("destroyed")
+    {
+        return Some("defense_object_destroyed");
+    }
+    if lower.contains("lifesupport") && (lower.contains("depleted") || lower.contains("expired"))
+        || lower.contains("out of life support")
+    {
+        return Some("life_support_depleted");
+    }
+    if lower.contains("rescuetarget") && (lower.contains("died") || lower.contains("bleedout"))
+        || lower.contains("hostage died")
+    {
+        return Some("rescue_bleedout");
+    }
+    if lower.contains("spydestroyed")
+        || lower.contains("vault data purged")
+        || lower.contains("data destruction complete")
+    {
+        return Some("spy_data_purged");
+    }
+    if lower.contains("mission timer expired") || lower.contains("failtimerexpired") {
+        return Some("time_expired");
+    }
+    None
+}
+
+fn parse_hunter_or_boss_spawn(line: &str) -> Option<&'static str> {
+    if line.contains("Chat [") {
+        return None;
+    }
+    if !(line.contains("Script [Info]:")
+        || line.contains("Game [Info]:")
+        || line.contains("AI [Info]:"))
+    {
+        return None;
+    }
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("sigil")
+        || lower.contains("skin")
+        || lower.contains("noggle")
+        || lower.contains("glyph")
+        || lower.contains("emblem")
+        || lower.contains("killed")
+        || lower.contains("died")
+        || lower.contains("defeated")
+    {
+        return None;
+    }
+    let has_spawn_signal = lower.contains("spawn")
+        || lower.contains("transmission")
+        || lower.contains("incoming")
+        || lower.contains("appeared")
+        || lower.contains("created") && lower.contains("agent");
+    if !has_spawn_signal {
+        return None;
+    }
+    if lower.contains("shadowstalker") || lower.contains("shadow stalker") {
+        Some("Shadow Stalker")
+    } else if lower.contains("stalker") {
+        Some("Stalker")
+    } else if lower.contains("torment") && lower.contains("acolyte") {
+        Some("Acolyte (Torment)")
+    } else if lower.contains("violence") && lower.contains("acolyte") {
+        Some("Acolyte (Violence)")
+    } else if lower.contains("malice") && lower.contains("acolyte") {
+        Some("Acolyte (Malice)")
+    } else if lower.contains("mania") && lower.contains("acolyte") {
+        Some("Acolyte (Mania)")
+    } else if lower.contains("angst") && lower.contains("acolyte") {
+        Some("Acolyte (Angst)")
+    } else if lower.contains("misery") && lower.contains("acolyte") {
+        Some("Acolyte (Misery)")
+    } else if lower.contains("acolyte") || lower.contains("heavyacolyte") {
+        Some("Steel Path Acolyte")
+    } else if lower.contains("kuvalich") || lower.contains("kuva lich") {
+        Some("Kuva Lich")
+    } else if lower.contains("parvossister") || lower.contains("sister of parvos") {
+        Some("Sister of Parvos")
+    } else if lower.contains("zanukahunter") {
+        Some("Zanuka Hunter")
+    } else if lower.contains("grustrag") {
+        Some("The Grustrag Three")
+    } else {
+        None
+    }
+}
+
+fn parse_squad_or_host_event(
+    line: &str,
+    local_player_name: Option<&str>,
+) -> Option<(String, Option<String>, Option<String>)> {
+    if line.contains("Chat [") {
+        return None;
+    }
+    if line.contains("HostMigration::")
+        || line.contains("Net [Info]: Migrating host")
+        || line.contains("Starting host migration")
+    {
+        let phase = if line.contains("Complete") || line.contains("Finished") {
+            "completed"
+        } else {
+            "started"
+        };
+        return Some(("host_migration".into(), None, Some(phase.into())));
+    }
+    if let Some((_, rest)) = line
+        .split_once("AddSquadMember: ")
+        .or_else(|| line.split_once("Squad: Adding member "))
+    {
+        let raw_name = rest
+            .split(|c: char| matches!(c, ',' | '(' | ' ' | '\t' | '['))
+            .next()
+            .unwrap_or("");
+        if let Some(clean_p) = sanitize_whisper_player(raw_name) {
+            if !local_player_name.is_some_and(|me| me.eq_ignore_ascii_case(&clean_p)) {
+                return Some(("squad_join".into(), Some(clean_p), None));
+            }
+        }
+    }
+    if let Some((_, rest)) = line
+        .split_once("RemoveSquadMember: ")
+        .or_else(|| line.split_once("Squad: Removing member "))
+    {
+        let raw_name = rest
+            .split(|c: char| matches!(c, ',' | '(' | ' ' | '\t' | '['))
+            .next()
+            .unwrap_or("");
+        if let Some(clean_p) = sanitize_whisper_player(raw_name) {
+            if !local_player_name.is_some_and(|me| me.eq_ignore_ascii_case(&clean_p)) {
+                return Some(("squad_leave".into(), Some(clean_p), None));
+            }
+        }
+    }
+    None
+}
+
 fn is_orbiter_return_line(line: &str) -> bool {
     if line.contains("Chat [") {
         return false;
@@ -338,8 +633,48 @@ impl Parser {
                         kind,
                         killer,
                         weapon,
+                        failure_reason: None,
                     });
                 }
+            }
+        }
+        if let Some(reason) = parse_mission_failure_reason(line) {
+            self.pending_failure_reason = Some(reason.to_owned());
+        }
+        if let Some(hunter) = parse_hunter_or_boss_spawn(line) {
+            let debounced = self
+                .last_hunter_spawn_at
+                .is_some_and(|at| now.signed_duration_since(at).num_seconds() < 20);
+            if !debounced {
+                self.last_hunter_spawn_at = Some(now);
+                out.push(Event::CombatTelemetry {
+                    kind: "hunter_spawn".into(),
+                    subject: Some(hunter.to_owned()),
+                    detail: self.mission_tag.clone(),
+                });
+            }
+        }
+        if let Some((sq_kind, sq_subj, sq_detail)) =
+            parse_squad_or_host_event(line, self.local_player_name.as_deref())
+        {
+            if sq_kind == "host_migration" {
+                let debounced = self
+                    .last_host_migration_at
+                    .is_some_and(|at| now.signed_duration_since(at).num_seconds() < 8);
+                if !debounced {
+                    self.last_host_migration_at = Some(now);
+                    out.push(Event::CombatTelemetry {
+                        kind: sq_kind,
+                        subject: sq_subj,
+                        detail: sq_detail,
+                    });
+                }
+            } else {
+                out.push(Event::CombatTelemetry {
+                    kind: sq_kind,
+                    subject: sq_subj,
+                    detail: sq_detail,
+                });
             }
         }
         if line.contains("EndOfMatch.lua: Mission Failed")
@@ -350,10 +685,22 @@ impl Parser {
                 .is_some_and(|at| now.signed_duration_since(at).num_seconds() < 15);
             if !debounced {
                 self.last_mission_failed_at = Some(now);
+                let reason = self
+                    .pending_failure_reason
+                    .take()
+                    .or_else(|| parse_mission_failure_reason(line).map(str::to_owned));
+                if let Some(ref r) = reason {
+                    out.push(Event::CombatTelemetry {
+                        kind: "mission_failure_reason".into(),
+                        subject: Some(r.clone()),
+                        detail: self.mission_tag.clone(),
+                    });
+                }
                 out.push(Event::PlayerDefeat {
                     kind: PlayerDefeatKind::MissionFailed,
                     killer: None,
                     weapon: None,
+                    failure_reason: reason,
                 });
             }
         }
@@ -495,24 +842,14 @@ impl Parser {
             self.recommendation = None;
             out.push(Event::RecommendationClosed);
         }
-        if let Some(player) = line
-            .split("ChatRedux::AddTab: Adding tab with channel name: F")
-            .nth(1)
-            .and_then(|text| {
-                text.split_once(" to index")
-                    .map(|(player, _)| player.trim())
-            })
-            .filter(|player| {
-                !player.is_empty()
-                    && player.len() <= 64
-                    && player
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-            })
+        if let Some((player, raw_text, notify_world)) =
+            parse_whisper_log_line(line, self.local_player_name.as_deref())
         {
             out.push(Event::Conversation {
                 offset,
-                player: player.to_owned(),
+                player,
+                raw_text,
+                notify_world,
             });
         }
         let ok_cancel = line.contains("Dialog::CreateOkCancel(description=");
@@ -1090,14 +1427,21 @@ fn whisper_payload(
     id: &str,
     scope: &str,
     player: &str,
+    raw_text: Option<&str>,
     at: chrono::DateTime<chrono::Utc>,
 ) -> Value {
-    json!({
+    let mut payload = json!({
         "id": id,
         "accountScope": scope,
         "player": player,
         "capturedAt": at.to_rfc3339(),
-    })
+    });
+    if let Some(clean_text) = raw_text.and_then(sanitize_whisper_raw_text) {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("rawText".into(), Value::String(clean_text));
+        }
+    }
+    payload
 }
 
 fn should_show_recommendation_overlay(era: Option<&str>) -> bool {
@@ -1222,6 +1566,8 @@ fn dispatch_events(
             Event::Conversation {
                 offset: position,
                 player,
+                raw_text,
+                notify_world,
             } => {
                 let id = format!(
                     "conversation-{:x}",
@@ -1230,11 +1576,13 @@ fn dispatch_events(
                 if let Some(safe_player) = sanitize_whisper_player(&player) {
                     let _ = app.emit(
                         "game-whisper-received",
-                        whisper_payload(&id, scope, &safe_player, at),
+                        whisper_payload(&id, scope, &safe_player, raw_text.as_deref(), at),
                     );
                 }
-                if let Some(world) = app.try_state::<Arc<crate::world::WorldService>>() {
-                    let _ = world.publish_conversation(app, id, scope, &player);
+                if notify_world {
+                    if let Some(world) = app.try_state::<Arc<crate::world::WorldService>>() {
+                        let _ = world.publish_conversation(app, id, scope, &player);
+                    }
                 }
             }
             Event::RivenOpened { mode } => {
@@ -1279,6 +1627,7 @@ fn dispatch_events(
                 kind,
                 killer,
                 weapon,
+                failure_reason,
             } => {
                 let _ = app.emit(
                     "game-player-defeat",
@@ -1288,6 +1637,7 @@ fn dispatch_events(
                         "kind": kind.as_str(),
                         "killer": killer,
                         "weapon": weapon,
+                        "failureReason": failure_reason,
                     }),
                 );
             }
@@ -1305,6 +1655,22 @@ fn dispatch_events(
                         era.as_deref(),
                         at,
                     ),
+                );
+            }
+            Event::CombatTelemetry {
+                kind,
+                subject,
+                detail,
+            } => {
+                let _ = app.emit(
+                    "game-combat-telemetry",
+                    json!({
+                        "accountScope": scope,
+                        "capturedAt": at.to_rfc3339(),
+                        "kind": kind,
+                        "subject": subject,
+                        "detail": detail,
+                    }),
                 );
             }
         }
@@ -1559,7 +1925,15 @@ mod tests {
         let mut p = Parser::default();
         let now = chrono::Utc::now();
         assert!(
-            matches!(&p.line("ChatRedux::AddTab: Adding tab with channel name: FFixture-1 to index 3",9,now)[0],Event::Conversation{offset:9,player}if player=="Fixture-1")
+            matches!(
+                &p.line("ChatRedux::AddTab: Adding tab with channel name: FFixture-1 to index 3", 9, now)[0],
+                Event::Conversation {
+                    offset: 9,
+                    player,
+                    raw_text: None,
+                    notify_world: true,
+                } if player == "Fixture-1"
+            )
         );
         for line in [
             "ChatRedux::AddTab: Adding tab with channel name: CRecruiting to index 2",
@@ -2142,6 +2516,7 @@ mod tests {
                 kind: PlayerDefeatKind::Killed,
                 killer: Some(k),
                 weapon: Some(w),
+                failure_reason: None,
             }] if k == "LEVEL 145 CORRUPTED BOMBARD" && w == "Ogris"
         ));
 
@@ -2166,6 +2541,7 @@ mod tests {
                 kind: PlayerDefeatKind::Downed,
                 killer: Some(k),
                 weapon: None,
+                failure_reason: None,
             }] if k == "Arson Eximus"
         ));
 
@@ -2181,6 +2557,7 @@ mod tests {
                 kind: PlayerDefeatKind::MissionFailed,
                 killer: None,
                 weapon: None,
+                failure_reason: None,
             }
         )));
         assert!(ev_fail.iter().any(|ev| matches!(
@@ -2435,10 +2812,147 @@ mod tests {
 
         assert_eq!(sanitize_whisper_player(" Tenno_Prime-1\n\r "), Some("Tenno_Prime-1".into()));
         assert_eq!(sanitize_whisper_player("   \x07\n "), None);
-        let w_payload = whisper_payload("conv-1", "acct-1", "Tenno_Prime-1", t0);
+        let w_payload = whisper_payload("conv-1", "acct-1", "Tenno_Prime-1", None, t0);
         assert_eq!(w_payload["id"], "conv-1");
         assert_eq!(w_payload["accountScope"], "acct-1");
         assert_eq!(w_payload["player"], "Tenno_Prime-1");
         assert!(w_payload["capturedAt"].as_str().is_some());
+        assert!(w_payload.get("rawText").is_none());
+    }
+
+    #[test]
+    fn whisper_payload_and_parser_extract_sanitized_capped_raw_text() {
+        let t0 = chrono::Utc::now();
+        let noisy = format!(
+            "  Hi!\x07\r\nI want to buy: \"Torid\"\u{202e} for 120 platinum {}  ",
+            "x".repeat(260)
+        );
+        let payload = whisper_payload("conv-wfm", "acct-1", "Buyer_Prime", Some(&noisy), t0);
+        let raw_text = payload["rawText"].as_str().expect("expected rawText field");
+        assert!(raw_text.starts_with("Hi! I want to buy: \"Torid\" for 120 platinum "));
+        assert_eq!(raw_text.chars().count(), 240);
+        assert!(!raw_text.chars().any(char::is_control));
+
+        let empty_payload = whisper_payload("conv-empty", "acct-1", "Buyer_Prime", Some(" \r\n\x07 "), t0);
+        assert!(empty_payload.get("rawText").is_none());
+
+        let mut p = Parser::default();
+        p.line("1.000 Sys [Info]: Logged in LocalCommander (acc1)", 1, t0);
+
+        let ev_tab_msg = p.line(
+            "12.340 Script [Info]: ChatRedux::AddTab: Adding tab with channel name: FTrader_One to index 4: Hi! I want to buy: \"Glaive Prime Set\" for 320 platinum.",
+            2,
+            t0,
+        );
+        assert!(matches!(
+            ev_tab_msg.as_slice(),
+            [Event::Conversation {
+                offset: 2,
+                player,
+                raw_text: Some(text),
+                notify_world: true,
+            }] if player == "Trader_One" && text == "Hi! I want to buy: \"Glaive Prime Set\" for 320 platinum."
+        ));
+
+        let ev_chat_msg = p.line(
+            "15.500 Chat [Info]: [FTrader_One] Trader_One: Can you do 300p?",
+            3,
+            t0,
+        );
+        assert!(matches!(
+            ev_chat_msg.as_slice(),
+            [Event::Conversation {
+                offset: 3,
+                player,
+                raw_text: Some(text),
+                notify_world: false,
+            }] if player == "Trader_One" && text == "Can you do 300p?"
+        ));
+
+        // Self outgoing message inside [FTrader_One] tab must be ignored
+        assert!(p
+            .line(
+                "16.100 Chat [Info]: [FTrader_One] LocalCommander: Sure inv",
+                4,
+                t0,
+            )
+            .is_empty());
+    }
+
+    #[test]
+    fn emits_combat_telemetry_for_hunters_squad_host_migration_and_failure_reasons() {
+        let mut p = Parser::default();
+        let t0 = chrono::Utc::now();
+        p.line("1.000 Sys [Info]: Logged in TennoHost (acc1)", 1, t0);
+        p.line("activeMissionTag=SolNode748_HardDaily", 2, t0);
+
+        let ev_join = p.line("5.000 Game [Info]: AddSquadMember: SquadAlly_99, slot=1", 3, t0);
+        assert!(matches!(
+            ev_join.as_slice(),
+            [Event::CombatTelemetry { kind, subject: Some(subj), .. }]
+                if kind == "squad_join" && subj == "SquadAlly_99"
+        ));
+
+        // Self join ignored
+        assert!(p
+            .line("5.100 Game [Info]: AddSquadMember: TennoHost, slot=0", 4, t0)
+            .is_empty());
+
+        let ev_hunter = p.line(
+            "18.000 Script [Info]: NemesisTransmission: Spawning Acolyte Violence",
+            5,
+            t0 + chrono::Duration::seconds(10),
+        );
+        assert!(matches!(
+            ev_hunter.as_slice(),
+            [Event::CombatTelemetry { kind, subject: Some(subj), .. }]
+                if kind == "hunter_spawn" && subj == "Acolyte (Violence)"
+        ));
+        // Cosmetic or death lines mentioning hunter names without a spawn signal must NOT fire
+        assert!(p
+            .line(
+                "19.000 Script [Info]: Equipped Stalker Sigil on Warframe",
+                55,
+                t0 + chrono::Duration::seconds(15),
+            )
+            .is_empty());
+
+        let ev_hm = p.line(
+            "25.000 Net [Info]: Starting host migration",
+            6,
+            t0 + chrono::Duration::seconds(20),
+        );
+        assert!(matches!(
+            ev_hm.as_slice(),
+            [Event::CombatTelemetry { kind, detail: Some(det), .. }]
+                if kind == "host_migration" && det == "started"
+        ));
+
+        p.line(
+            "40.000 Game [Info]: Defense target destroyed",
+            7,
+            t0 + chrono::Duration::seconds(35),
+        );
+        let ev_fail = p.line(
+            "40.500 Script [Info]: EndOfMatch.lua: Mission Failed",
+            8,
+            t0 + chrono::Duration::seconds(36),
+        );
+        assert!(ev_fail.iter().any(|e| matches!(
+            e,
+            Event::PlayerDefeat {
+                kind: PlayerDefeatKind::MissionFailed,
+                failure_reason: Some(r),
+                ..
+            } if r == "defense_object_destroyed"
+        )));
+        assert!(ev_fail.iter().any(|e| matches!(
+            e,
+            Event::CombatTelemetry {
+                kind,
+                subject: Some(r),
+                ..
+            } if kind == "mission_failure_reason" && r == "defense_object_destroyed"
+        )));
     }
 }

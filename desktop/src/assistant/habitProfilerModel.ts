@@ -549,7 +549,69 @@ const WORKFLOW_HABIT_LABELS: Readonly<Record<string, { zh: string; en: string; t
     en: 'Riven workflow: compares stat rolls systematically before choosing',
     topicKey: 'proc:workflow_riven_compare',
   },
+  build_loadout_plan: {
+    zh: '配卡流程：常通过结构化配卡方案迭代装备构筑',
+    en: 'Build workflow: iterates equipment mod builds via structured loadouts',
+    topicKey: 'proc:workflow_build_plan',
+  },
+  screen_vision_check: {
+    zh: '看屏协同：习惯直接截图投喂面板或洗卡界面',
+    en: 'Vision workflow: shares live screen captures for builds and rolls',
+    topicKey: 'proc:workflow_screen_vision',
+  },
 };
+
+export function deriveWorkflowActionsFromToolRuns(
+  runs: readonly { tool: string; args?: unknown }[] | null | undefined,
+): HabitWorkflowActionSample[] {
+  if (!Array.isArray(runs) || runs.length === 0) return [];
+  const counts = new Map<string, number>();
+  const bump = (action: string) => {
+    counts.set(action, (counts.get(action) ?? 0) + 1);
+  };
+
+  for (const run of runs) {
+    if (!run || typeof run.tool !== 'string') continue;
+    const tool = run.tool.trim();
+    const args =
+      run.args && typeof run.args === 'object' && !Array.isArray(run.args)
+        ? (run.args as Record<string, unknown>)
+        : null;
+
+    if (tool === 'compare_riven_rolls') {
+      bump('riven_roll_compare');
+    } else if (tool === 'manage_arbitrations') {
+      bump('arbitration_check');
+    } else if (tool === 'plan_relics_and_economy' || tool === 'run_planner') {
+      const domain = typeof args?.domain === 'string' ? args.domain : typeof args?.mode === 'string' ? args.mode : '';
+      if (domain === 'inventory_value' || domain === 'sellable') {
+        bump('market_bulk_sell');
+      } else if (!domain || domain === 'relics' || domain === 'aya_exchange' || domain === 'radshare') {
+        bump('relic_radshare');
+      }
+    } else if (tool === 'market_read') {
+      const mode = typeof args?.mode === 'string' ? args.mode : typeof args?.kind === 'string' ? args.kind : '';
+      if (mode === 'undercuts' || mode === 'undercut') {
+        bump('wfm_undercut');
+      }
+    } else if (tool === 'propose_market_orders') {
+      const ops = Array.isArray(args?.operations) ? args.operations : [];
+      const rawJson = args ? JSON.stringify(args).toLowerCase() : '';
+      if (rawJson.includes('undercut')) {
+        bump('wfm_undercut');
+      }
+      if (ops.length >= 2 || (!rawJson.includes('undercut') && ops.length > 0)) {
+        bump('market_bulk_sell');
+      }
+    } else if (tool === 'propose_build_loadout') {
+      bump('build_loadout_plan');
+    } else if (tool === 'inspect_game_screen') {
+      bump('screen_vision_check');
+    }
+  }
+
+  return [...counts.entries()].map(([action, count]) => ({ action, count }));
+}
 
 function normalizeProceduralKey(raw: string): string {
   return raw

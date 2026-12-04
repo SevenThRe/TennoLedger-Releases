@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   LOCAL_EMBED_DIM,
+  LOCAL_EMBED_MODEL_ID,
   cosineSimilarity,
   embedLocalText,
   l2Norm,
@@ -26,7 +27,9 @@ import {
 } from '../src/assistant/memoryReflectionModel.ts';
 import {
   clearOrdisEpisodes,
+  fetchRemoteEmbedding,
   getLastOrbiterShipLog,
+  getMultilingualModelStatus,
   listOrdisEpisodes,
   listOrdisMemories,
   recordOrdisEpisode,
@@ -44,6 +47,7 @@ import {
   searchAssistantSessionsHybrid,
 } from '../src/assistant/sessionRuntime.ts';
 import {
+  maybeRunAutomaticSleepReflection,
   prepareOrdisMemoryAndEmotion,
   shouldRunBackgroundSemanticConsolidation,
 } from '../src/assistant/useOrdisChatRuntime.ts';
@@ -578,7 +582,7 @@ test('search_past_sessions tool registration, browser hybrid search, and useOrdi
     }
 
     // 2. Opt-out semantic consolidation policy
-    const cfg = defaultAssistantConfig();
+    const cfg = { ...defaultAssistantConfig(), model: 'test-chat-model' };
     assert.equal(
       shouldRunBackgroundSemanticConsolidation({ config: cfg, hasSavedKey: true }, 'I main Gauss Prime for speedruns'),
       true,
@@ -679,4 +683,164 @@ test('rankEpisodesHybridLocal and rankSessionsHybridLocal handle empty and cross
   assert.ok(epHits[0].vectorScore > 0.2);
 
   assert.deepEqual(rankSessionsHybridLocal([], 'anything'), []);
+});
+
+test('local-hybrid-v2 companion life clusters, api_hybrid vector sync & DeepSeek guard, Ship Log turn-1 injection, and 6h auto sleep reflection', async () => {
+  const restore = installMockLocalStorage();
+  const prevFetch = globalThis.fetch;
+  try {
+    assert.equal(LOCAL_EMBED_MODEL_ID, 'local-hybrid-v2');
+    const mlStatus = await getMultilingualModelStatus();
+    assert.equal(mlStatus.installed, false);
+    assert.equal(mlStatus.activeModelId, 'local-hybrid-v2');
+
+    // 1. Companion life clusters align personal exam/stress topics with zero shared characters
+    const simExamStress = cosineSimilarity(
+      embedLocalText('期末考挂科了心情很差'),
+      embedLocalText('最近学业压力好大'),
+    );
+    assert.ok(simExamStress > 0.45, `Expected exam/stress similarity > 0.45, got ${simExamStress}`);
+
+    const lifeHits = rankMemoriesHybridLocal(
+      [
+        makeMemory('m-exam', '期末考挂科了心情很差', { category: 'fact', importance: 3 }),
+        makeMemory('m-eidolon', '每晚打三傻攒赋能', { category: 'playstyle', importance: 4 }),
+      ],
+      '最近学业压力好大',
+    );
+    assert.equal(lifeHits[0].record.id, 'm-exam');
+
+    // 2. DeepSeek preset without custom embedding host skips futile /embeddings 404 call
+    let fetchCalls = 0;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      fetchCalls += 1;
+      void input;
+      const bodyObj = init?.body ? (JSON.parse(String(init.body)) as { input?: string }) : {};
+      const txt = bodyObj.input ?? '';
+      const vec = txt.includes('AlphaVectorTarget') || txt.includes('QueryAlpha')
+        ? [1, 0, 0, 0]
+        : [0, 1, 0, 0];
+      return new Response(JSON.stringify({ data: [{ embedding: vec }] }), { status: 200 });
+    }) as typeof fetch;
+
+    const deepseekEmbed = await fetchRemoteEmbedding({
+      config: {
+        ...defaultAssistantConfig(),
+        presetId: 'deepseek',
+        baseUrl: 'https://api.deepseek.com/v1',
+        embeddingMode: 'api_hybrid',
+      },
+      hasSavedKey: false,
+      inlineApiKey: 'sk-ds-key',
+      input: '期末考挂科了心情很差',
+    });
+    assert.equal(deepseekEmbed, null);
+    assert.equal(fetchCalls, 0, 'DeepSeek official host must skip /embeddings request');
+
+    // 3. api_hybrid upsertOrdisMemory syncs remote vector & searchOrdisMemoriesHybrid passes queryVector
+    const scope = 'acct-api-hybrid';
+    const embedConfig = {
+      config: {
+        ...defaultAssistantConfig(),
+        presetId: 'openai' as const,
+        protocol: 'openai' as const,
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4.1-mini',
+        embeddingMode: 'api_hybrid' as const,
+        embeddingModelId: 'text-embedding-3-small',
+      },
+      hasSavedKey: false,
+      inlineApiKey: 'sk-openai-test',
+    };
+
+    await upsertOrdisMemory({
+      accountScope: scope,
+      category: 'fact',
+      content: 'UnrelatedBetaNote',
+      embeddingConfig: embedConfig,
+    });
+    const targetEntry = await upsertOrdisMemory({
+      accountScope: scope,
+      category: 'fact',
+      content: 'AlphaVectorTarget',
+      embeddingConfig: embedConfig,
+    });
+    assert.equal(fetchCalls, 2);
+
+    const apiHits = await searchOrdisMemoriesHybrid({
+      accountScope: scope,
+      query: 'QueryAlpha',
+      limit: 2,
+      embeddingConfig: embedConfig,
+    });
+    assert.equal(fetchCalls, 3);
+    assert.equal(apiHits[0].record.id, targetEntry.id);
+    assert.ok(apiHits[0].vectorScore > 0.9);
+
+    // 4. Turn-1 Ship Log injection + 6h automatic sleep reflection gate
+    const reflectScope = 'acct-auto-reflect';
+    const baseNow = 1_705_000_000_000;
+    for (let i = 0; i < 4; i += 1) {
+      await recordOrdisEpisode({
+        accountScope: reflectScope,
+        episode: {
+          id: `ep-auto-${i}`,
+          kind: i === 0 ? 'milestone' : 'chat_turn',
+          title: `Torid 极化进度 ${i + 1}`,
+          summary: '讨论托里德灵化暴击配卡与钢铁生存实测',
+          entities: ['Torid'],
+          importance: i === 0 ? 5 : 3,
+          occurredAtMs: baseNow - i * 1_000,
+        },
+      });
+    }
+
+    const reflectCfg = { ...defaultAssistantConfig(), model: 'test-chat-model' };
+    // Without API key -> skipped
+    const skippedNoKey = await maybeRunAutomaticSleepReflection({
+      accountScope: reflectScope,
+      lang: 'zh',
+      llm: { config: reflectCfg, hasSavedKey: false },
+      nowMs: baseNow,
+    });
+    assert.equal(skippedNoKey, null);
+
+    // With API key & >= 4 episodes -> runs and saves Ship Log
+    const ranFirst = await maybeRunAutomaticSleepReflection({
+      accountScope: reflectScope,
+      lang: 'zh',
+      llm: { config: reflectCfg, hasSavedKey: true },
+      nowMs: baseNow,
+    });
+    assert.ok(ranFirst);
+
+    // Within 6 hours -> throttled
+    const throttled = await maybeRunAutomaticSleepReflection({
+      accountScope: reflectScope,
+      lang: 'zh',
+      llm: { config: reflectCfg, hasSavedKey: true },
+      nowMs: baseNow + 2 * 3_600_000,
+    });
+    assert.equal(throttled, null);
+
+    // Turn 1 of session injects Orbiter Ship Log; turn 2 omits it
+    const turn1Mind = await prepareOrdisMemoryAndEmotion({
+      accountScope: reflectScope,
+      query: '今天刷什么好',
+      lang: 'zh',
+      isFirstSessionTurn: true,
+    });
+    assert.match(turn1Mind.memoryBlock, /\[轨道飞行器航海日志\]/);
+
+    const turn2Mind = await prepareOrdisMemoryAndEmotion({
+      accountScope: reflectScope,
+      query: '今天刷什么好',
+      lang: 'zh',
+      isFirstSessionTurn: false,
+    });
+    assert.doesNotMatch(turn2Mind.memoryBlock, /\[轨道飞行器航海日志\]/);
+  } finally {
+    globalThis.fetch = prevFetch;
+    restore();
+  }
 });

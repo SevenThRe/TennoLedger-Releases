@@ -1,13 +1,10 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, m } from 'motion/react';
-import { modalBackdropProps, modalPanelProps, popoverMotionProps, useMotion } from './MotionProvider';
+import { modalBackdropProps, modalPanelProps, useMotion } from './MotionProvider';
 import {
-  Check,
   ChevronDown,
   Globe,
   Loader2,
-  RefreshCw,
-  Search,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
@@ -20,14 +17,13 @@ import { native } from './api';
 import {
   ASSISTANT_PROTOCOLS,
   ASSISTANT_PROVIDER_PRESETS,
-  filterProviderModels,
-  getAssistantPreset,
   isLoopbackBaseUrl,
   validateAssistantBaseUrl,
   type AssistantConfig,
   type AssistantPresetId,
   type AssistantProfileCapabilities,
   type AssistantProtocol,
+  type AssistantReasoningEffort,
   type AssistantRemoteModel,
 } from './assistantConfigModel';
 import type { AssistantPersona } from './assistant/promptModel';
@@ -46,6 +42,7 @@ import {
   type WebSearchConnectivityReport,
 } from './assistant/webSearchRuntime';
 import { useEscapeHandler } from './escapeStack';
+import ModelPickerSelect from './ModelPickerSelect';
 import ThemeSelect from './ThemeSelect';
 
 export type SettingsNotice = {
@@ -85,13 +82,6 @@ type ProviderSettingsModalProps = {
   onModelFilterChange: (next: string) => void;
 };
 
-function formatContextLen(ctx?: number): string | null {
-  if (!ctx || !Number.isFinite(ctx) || ctx <= 0) return null;
-  if (ctx >= 1_000_000) return `${Math.round(ctx / 100_000) / 10}M`;
-  if (ctx >= 1_000) return `${Math.round(ctx / 1_000)}k`;
-  return String(ctx);
-}
-
 export default function ProviderSettingsModal({
   open,
   en,
@@ -108,8 +98,6 @@ export default function ProviderSettingsModal({
   remoteModels,
   modelsLoading,
   modelsError,
-  modelPickerOpen,
-  modelFilter,
   onClose,
   onSelectPreset,
   onConfigChange,
@@ -121,12 +109,9 @@ export default function ProviderSettingsModal({
   onTestConnection,
   onFetchModels,
   onModelPickerOpenChange,
-  onModelFilterChange,
 }: ProviderSettingsModalProps) {
   const L = (zh: string, english: string) => (en ? english : zh);
   const { reduced } = useMotion();
-  const modelListId = useId();
-  const filterInputRef = useRef<HTMLInputElement>(null);
 
   const [wsConfig, setWsConfig] = useState<WebSearchConfig>(() => loadStoredWebSearchConfig());
   const [wsSavedProviders, setWsSavedProviders] = useState<string[]>([]);
@@ -266,36 +251,16 @@ export default function ProviderSettingsModal({
     }
   };
 
-  // Close picker first on Escape, otherwise close the Settings modal without closing Command Center.
   useEscapeHandler(open, () => {
-    if (modelPickerOpen) {
-      onModelPickerOpenChange(false);
-      return true;
-    }
     onClose();
     return true;
   });
 
-  useEffect(() => {
-    if (modelPickerOpen) {
-      setTimeout(() => filterInputRef.current?.focus(), 20);
-    }
-  }, [modelPickerOpen]);
-
-  const activePreset = useMemo(() => getAssistantPreset(config.presetId), [config.presetId]);
   const isLocalEndpoint = useMemo(() => isLoopbackBaseUrl(config.baseUrl), [config.baseUrl]);
-
-  const pickerModels = useMemo<AssistantRemoteModel[]>(() => {
-    if (remoteModels.length > 0) return remoteModels;
-    return (activePreset?.suggestedModels ?? []).map(id => ({ id, label: id }));
-  }, [remoteModels, activePreset]);
-
-  const filteredPickerModels = useMemo(
-    () => filterProviderModels(pickerModels, modelFilter),
-    [pickerModels, modelFilter],
-  );
+  const pickerModels = useMemo<AssistantRemoteModel[]>(() => remoteModels, [remoteModels]);
 
   const keyRequired = config.requiresApiKey && !isLocalEndpoint;
+  const canConfigureModel = !keyRequired || hasSavedKey || Boolean(inlineKey.trim());
 
   return (
     <AnimatePresence>
@@ -407,159 +372,7 @@ export default function ProviderSettingsModal({
             </label>
           </div>
 
-          {/* 3. Live Model Combobox */}
-          <div className="cmdFieldGroup">
-            <div className="cmdFieldHeader">
-              <span className="cmdFieldLabel">
-                {L('对话模型 ID', 'Model ID')}
-                {capabilities?.checkedModel === config.model.trim() &&
-                  capabilities.toolCalling === 'supported' && (
-                    <span className="cmdCapBadge is-mint">
-                      {L('支持本地引擎', 'Tools OK')}
-                    </span>
-                  )}
-                {capabilities?.checkedModel === config.model.trim() &&
-                  capabilities.toolCalling === 'unsupported' && (
-                    <span className="cmdCapBadge is-warn">
-                      {L('不支持工具调用', 'No Tools')}
-                    </span>
-                  )}
-              </span>
-              <span className="cmdFieldHint">
-                {remoteModels.length > 0
-                  ? L(`已拉取 ${remoteModels.length} 个在线模型`, `${remoteModels.length} live models loaded`)
-                  : L('可手动输入或在线拉取列表', 'Type manually or fetch live list')}
-              </span>
-            </div>
-
-            <div className="cmdModelComboRow">
-              <div className="cmdModelInputWrap">
-                <input
-                  type="text"
-                  className="cmdInput cmdMono"
-                  list={modelListId}
-                  placeholder="deepseek-chat / gpt-4.1-mini / claude-sonnet-4"
-                  value={config.model}
-                  onChange={e => onConfigChange({ ...config, model: e.target.value })}
-                  onFocus={() => {
-                    if (pickerModels.length > 0) onModelPickerOpenChange(true);
-                  }}
-                />
-                {pickerModels.length > 0 && (
-                  <button
-                    type="button"
-                    className="cmdModelDropToggle"
-                    aria-label={L('展开模型列表', 'Toggle model list')}
-                    aria-expanded={modelPickerOpen}
-                    onClick={() => onModelPickerOpenChange(!modelPickerOpen)}
-                  >
-                    <ChevronDown size={14} className={modelPickerOpen ? 'cmdRot180' : undefined} />
-                  </button>
-                )}
-              </div>
-
-              <button
-                type="button"
-                className="cmdBtnSecondary"
-                disabled={modelsLoading}
-                onClick={() => onFetchModels({ silent: false, forceOpenPicker: true })}
-              >
-                {modelsLoading ? (
-                  <Loader2 size={13} className="cmdSpin" />
-                ) : (
-                  <RefreshCw size={13} />
-                )}
-                <span>{L('拉取模型', 'Fetch')}</span>
-                {remoteModels.length > 0 && (
-                  <span className="cmdCountBadgeMint">{remoteModels.length}</span>
-                )}
-              </button>
-            </div>
-
-            <datalist id={modelListId}>
-              {pickerModels.map(m => (
-                <option key={m.id} value={m.id}>
-                  {m.label !== m.id ? m.label : undefined}
-                </option>
-              ))}
-            </datalist>
-
-            {modelsError && <p className="cmdInlineError">{modelsError}</p>}
-
-            <AnimatePresence>
-              {modelPickerOpen && pickerModels.length > 0 && (
-                <m.div
-                  key="provider-model-popover"
-                  className="cmdModelPopover"
-                  role="listbox"
-                  aria-label={L('选择模型', 'Select model')}
-                  {...popoverMotionProps(reduced, 'bottom')}
-                >
-                <div className="cmdModelSearchBar">
-                  <Search size={13} />
-                  <input
-                    ref={filterInputRef}
-                    type="text"
-                    className="cmdModelSearchInput"
-                    placeholder={L('搜索模型 ID 或名称…', 'Filter models…')}
-                    value={modelFilter}
-                    onChange={e => onModelFilterChange(e.target.value)}
-                  />
-                  {modelFilter && (
-                    <button
-                      type="button"
-                      className="cmdMiniClearBtn"
-                      aria-label={L('清空筛选', 'Clear filter')}
-                      onClick={() => onModelFilterChange('')}
-                    >
-                      <X size={12} />
-                    </button>
-                  )}
-                </div>
-
-                <div className="cmdModelOptions">
-                  {filteredPickerModels.length === 0 ? (
-                    <div className="cmdModelEmpty">
-                      {L('没有匹配的模型，可直接在上方输入框填写任意模型 ID', 'No matching models; type any ID directly above.')}
-                    </div>
-                  ) : (
-                    filteredPickerModels.slice(0, 120).map(item => {
-                      const active = config.model.trim() === item.id;
-                      const ctxStr = formatContextLen(item.contextLength);
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          role="option"
-                          aria-selected={active}
-                          className={'cmdModelOption' + (active ? ' is-selected' : '')}
-                          onClick={() => {
-                            onConfigChange({ ...config, model: item.id });
-                            onModelPickerOpenChange(false);
-                          }}
-                        >
-                          <div className="cmdModelOptionMain">
-                            <span className="cmdModelOptionId">{item.id}</span>
-                            {item.label && item.label !== item.id && (
-                              <span className="cmdModelOptionLabel">{item.label}</span>
-                            )}
-                          </div>
-                          <div className="cmdModelOptionMeta">
-                            {item.ownedBy && <span className="cmdMicroTag">{item.ownedBy}</span>}
-                            {ctxStr && <span className="cmdMicroTag cmdTabular">{ctxStr}</span>}
-                            {active && <Check size={14} className="cmdMintIcon" />}
-                          </div>
-                        </button>
-                      );
-                    })
-                  )}
-                </div>
-              </m.div>
-              )}
-            </AnimatePresence>
-          </div>
-
-          {/* 4. API Key & Windows DPAPI Security Bar */}
+          {/* 3. API Key & Windows DPAPI Security Bar */}
           <div className="cmdFieldGroup">
             <div className="cmdFieldHeader">
               <span className="cmdFieldLabel">API Key</span>
@@ -635,6 +448,69 @@ export default function ProviderSettingsModal({
                 )}
               </p>
             )}
+          </div>
+
+          {/* 4. Tiered Live Model Picker */}
+          <div className="cmdFieldGroup mpTierStack">
+            <div className="mpTierSlot">
+              <div className="mpTierHeader">
+                <span className="mpTierTitle">{L('主力对话模型', 'Primary')}</span>
+                {config.model.trim() ? (
+                  <span className="mpTierBadge is-ready">{L('已配置', 'ready')}</span>
+                ) : (
+                  <span className="mpTierBadge is-needed">{L('必填', 'needed')}</span>
+                )}
+                {capabilities?.checkedModel === config.model.trim() &&
+                  capabilities.toolCalling === 'supported' && (
+                    <span className="cmdCapBadge is-mint">
+                      {L('支持本地引擎', 'Tools OK')}
+                    </span>
+                  )}
+                {capabilities?.checkedModel === config.model.trim() &&
+                  capabilities.toolCalling === 'unsupported' && (
+                    <span className="cmdCapBadge is-warn">
+                      {L('不支持工具调用', 'No Tools')}
+                    </span>
+                  )}
+              </div>
+              <p className="mpTierDesc">
+                {L('主对话、配卡推演与工具编排（右侧可选推理深度）', 'Main chat, build reasoning & tool orchestration')}
+              </p>
+              <div className="mpTierControlRow">
+                <ModelPickerSelect
+                  label={L('主力对话模型', 'Primary model')}
+                  value={canConfigureModel ? config.model : ''}
+                  models={pickerModels}
+                  presetId={config.presetId}
+                  disabled={!canConfigureModel}
+                  loading={modelsLoading}
+                  en={en}
+                  placeholder={L('选择模型...', 'Pick a model...')}
+                  disabledPlaceholder={L('请先在上方填写并保存 API Key', 'Save API key above first')}
+                  onChange={nextModel => onConfigChange({ ...config, model: nextModel })}
+                  onRequestFetch={() => onFetchModels({ silent: false, forceOpenPicker: false })}
+                />
+                <ThemeSelect
+                  label={L('推理深度', 'Reasoning effort')}
+                  disabled={!canConfigureModel}
+                  value={config.reasoningEffort ?? ''}
+                  options={[
+                    ['', '—'],
+                    ['low', L('低', 'Low')],
+                    ['medium', L('中', 'Med')],
+                    ['high', L('高', 'High')],
+                  ]}
+                  onChange={value =>
+                    onConfigChange({
+                      ...config,
+                      reasoningEffort: (value || undefined) as AssistantReasoningEffort | undefined,
+                    })
+                  }
+                />
+              </div>
+            </div>
+
+            {modelsError && <p className="cmdInlineError">{modelsError}</p>}
           </div>
 
           {/* 5. Ordis Persona & Developer Diagnostics */}

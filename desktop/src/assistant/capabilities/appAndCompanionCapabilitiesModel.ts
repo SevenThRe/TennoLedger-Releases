@@ -23,6 +23,7 @@ import {
   executeSearchPastSessionsToolAction,
 } from '../appCapabilitiesModel.ts';
 import type { OrdisCapabilityDescriptor } from '../capabilityRegistryModel.ts';
+import { containsSensitiveSecret } from '../memoryModel.ts';
 import {
   createCanonicalExecutor,
   extractFirstQuery,
@@ -122,9 +123,10 @@ export const appControlSchema = z.object({
       'update_app_preference',
       'check_app_update',
       'open_item_detail',
+      'highlight_ui',
     ])
     .describe(
-      'favorite: list/add/remove tracked favorite items; navigate: switch TennoLedger page/sub-view (including settings tabs) or open WM trade modal; set_market_status: update WM online status; sync_inventory: trigger live Warframe inventory sync; window_control: open/hide/toggle/focus/status for todo_hud, arbitration_live, ordis_float, main_window, or overlay_preview; routine_check: mark/unmark a manual Routine Advisor task; system_status: read collector/OCR/diagnostics/preferences/account profiles/themes/updater status; switch_account: switch active Warframe account scope; update_app_preference: update theme, accent, language (zh/en), reducedMotion, uiZoom, perfMonitor, Ordis voice/reactions/idle-chatter/choreography prefs, or safe desktop UI appPrefs immediately; check_app_update: read-only non-destructive check of TennoLedger update status; open_item_detail: navigate & open item detail modal by itemId/query.',
+      'favorite: list/add/remove tracked favorite items; navigate: switch TennoLedger page/sub-view (including settings tabs, optional spotlightTarget/spotlightLabel) or open WM trade modal; set_market_status: update WM online status; sync_inventory: trigger live Warframe inventory sync; window_control: open/hide/toggle/focus/status for todo_hud, arbitration_live, ordis_float, main_window, or overlay_preview; routine_check: mark/unmark a manual Routine Advisor task; system_status: read collector/OCR/diagnostics/preferences/account profiles/themes/updater status; switch_account: switch active Warframe account scope; update_app_preference: update theme, accent, language (zh/en), reducedMotion, uiZoom, perfMonitor, Ordis voice/reactions/idle-chatter/choreography prefs, or safe desktop UI appPrefs immediately; check_app_update: read-only non-destructive check of TennoLedger update status; open_item_detail: navigate & open item detail modal by itemId/query; highlight_ui: spotlight a UI control on screen with an explanatory callout.',
     ),
   action: z.enum(['list', 'add', 'remove']).optional().describe('Required for kind="favorite".'),
   itemIds: z.array(z.string().min(1)).optional().describe('Exact Lotus itemIds for favorite add/remove.'),
@@ -211,6 +213,14 @@ export const appControlSchema = z.object({
     .string()
     .optional()
     .describe('For kind="open_item_detail": item name or search keyword.'),
+  spotlightTarget: z
+    .string()
+    .optional()
+    .describe('CSS data-ordis-target key, page id, or element label to spotlight on screen.'),
+  spotlightLabel: z
+    .string()
+    .optional()
+    .describe('Short guidance callout shown next to the spotlight ring.'),
   lang: z.enum(['zh', 'en']).optional().describe('Preferred display language.'),
 });
 
@@ -278,9 +288,15 @@ export const proposeAppActionsSchema = z.object({
 
 export const manageMemorySchema = z.object({
   action: z
-    .enum(['list', 'remember', 'forget'])
+    .enum(['list', 'remember', 'forget', 'update_core'])
     .describe(
-      'list=recall stored long-term memories, remember=save/update a persistent preference, goal, playstyle, or fact, forget=delete by id or query.',
+      'list=recall stored long-term memories, remember=save/update a persistent preference, goal, playstyle, or fact, update_core=evolve Ordis Core Persona or Operator Relationship Bond block, forget=delete by id or query.',
+    ),
+  coreSlot: z
+    .enum(['persona', 'operator_bond'])
+    .optional()
+    .describe(
+      'Core memory slot when action="update_core" (or remember with coreSlot): "persona" for Ordis evolving voice/rapport style, "operator_bond" for relationship trust & life context with the Operator.',
     ),
   id: z.string().optional().describe('Existing memory id (optional for remember, or target for forget).'),
   category: z
@@ -290,7 +306,7 @@ export const manageMemorySchema = z.object({
   content: z
     .string()
     .optional()
-    .describe('Concise, concrete fact or preference to remember (required when action="remember").'),
+    .describe('Concise, concrete fact or core block text (required when action="remember" or "update_core").'),
   importance: z.number().int().min(1).max(5).optional().describe('Importance priority 1..5 (default 3).'),
   pinned: z.boolean().optional().describe('Pin so this memory is always recalled regardless of query.'),
   query: z.string().optional().describe('Optional keyword filter for list or forget.'),
@@ -526,6 +542,19 @@ export const APP_AND_COMPANION_CAPABILITY_DESCRIPTORS: readonly OrdisCapabilityD
             ? 'Opening item detail modal'
             : '打开物品详情弹窗';
       }
+      if (rec.kind === 'highlight_ui') {
+        const spot =
+          typeof rec.spotlightTarget === 'string' && rec.spotlightTarget.trim()
+            ? rec.spotlightTarget.trim()
+            : firstQuery;
+        return spot
+          ? en
+            ? `Highlighting UI: ${spot}`
+            : `聚光指引界面：${spot}`
+          : en
+            ? 'Highlighting UI control'
+            : '聚光指引界面控件';
+      }
       return en ? 'Navigating TennoLedger view' : '切换软件视图 / 打开交易';
     },
     execute: createCanonicalExecutor('app_control', appControlSchema),
@@ -650,16 +679,22 @@ export const APP_AND_COMPANION_CAPABILITY_DESCRIPTORS: readonly OrdisCapabilityD
     mutating: true,
     isMutatingCall: args => {
       const act = typeof args.action === 'string' ? args.action.trim().toLowerCase() : 'list';
-      return act === 'remember' || act === 'forget';
+      return act === 'remember' || act === 'forget' || act === 'update_core';
     },
     description:
-      'Manage Ordis persistent cross-session long-term memories (list/remember/forget): save user preferences, build goals, playstyle habits, and milestones across sessions, or recall/delete them.',
-    promptSummaryEn: 'Recall, remember, or forget persistent cross-session user preferences, goals, and habits.',
-    promptSummaryZh: '读取、写入或遗忘跨会话的长期用户偏好、目标、流派与里程碑记忆。',
+      'Manage Ordis persistent cross-session long-term memories (list/remember/update_core/forget): save user preferences, build goals, playstyle habits, life context, or evolve Core Persona / Operator Relationship Bond blocks across sessions.',
+    promptSummaryEn:
+      'Recall, remember, evolve core persona/bond blocks, or forget persistent cross-session memories.',
+    promptSummaryZh:
+      '读取、写入、演进核心人格/关系羁绊区块或遗忘跨会话的长期记忆。',
     inputSchema: manageMemorySchema,
     formatCallSummary: (rec, en) => {
       const firstQuery = extractFirstQuery(rec);
       const act = String(rec.action ?? 'list');
+      if (act === 'update_core' || typeof rec.coreSlot === 'string') {
+        const slot = rec.coreSlot === 'persona' ? 'persona' : 'operator_bond';
+        return en ? `Updating Ordis core memory (${slot})` : `更新 Ordis 核心记忆区块（${slot}）`;
+      }
       if (act === 'remember') return en ? 'Saving to Ordis long-term memory' : '写入 Ordis 长期记忆';
       if (act === 'forget') return en ? 'Forgetting Ordis memory entry' : '删除 Ordis 长期记忆条目';
       return firstQuery
@@ -671,11 +706,102 @@ export const APP_AND_COMPANION_CAPABILITY_DESCRIPTORS: readonly OrdisCapabilityD
           : '读取 Ordis 长期记忆';
     },
     execute: async (ctx, rawArgs) => {
-      const fullResult = await executeMemoryToolAction(
-        rawArgs as Record<string, unknown>,
-        ctx.hooks?.capabilities,
-        ctx.en,
-      );
+      const rec = rawArgs as Record<string, unknown>;
+      const act = typeof rec.action === 'string' ? rec.action.trim().toLowerCase() : 'list';
+      const hasCoreSlot = rec.coreSlot === 'persona' || rec.coreSlot === 'operator_bond';
+      if (act === 'update_core' || (act === 'remember' && hasCoreSlot)) {
+        const capHooks = ctx.hooks?.capabilities;
+        if (!capHooks?.memoryAction) {
+          return {
+            fullResult: {
+              ok: false,
+              tool: 'manage_memory',
+              error: ctx.en ? 'Long-term memory store unavailable' : 'Ordis 长期记忆存储当前不可用',
+            },
+          };
+        }
+        const slot: 'persona' | 'operator_bond' =
+          rec.coreSlot === 'persona' ? 'persona' : 'operator_bond';
+        const cleanContent = typeof rec.content === 'string' ? rec.content.trim() : '';
+        if (!cleanContent) {
+          return {
+            fullResult: {
+              ok: false,
+              tool: 'manage_memory',
+              error: ctx.en
+                ? '`content` is required when updating core memory'
+                : '更新核心记忆区块时必须提供 content 内容',
+            },
+          };
+        }
+        if (containsSensitiveSecret(cleanContent)) {
+          return {
+            fullResult: {
+              ok: false,
+              tool: 'manage_memory',
+              error: ctx.en
+                ? 'Refusing to store sensitive credentials in core memory'
+                : '拒绝将敏感凭据写入核心记忆',
+            },
+          };
+        }
+        const topicKey = `core:${slot}` as const;
+        try {
+          let existingId = typeof rec.id === 'string' && rec.id.trim() ? rec.id.trim() : undefined;
+          if (!existingId) {
+            const listed = (await capHooks.memoryAction({ action: 'list', limit: 50 })) as
+              | Record<string, unknown>
+              | undefined;
+            const listItems = Array.isArray(listed?.memories)
+              ? listed.memories
+              : Array.isArray(listed?.items)
+                ? listed.items
+                : [];
+            const found = listItems.find(
+              item =>
+                item &&
+                typeof item === 'object' &&
+                (item as Record<string, unknown>).topicKey === topicKey &&
+                typeof (item as Record<string, unknown>).id === 'string',
+            ) as { id: string } | undefined;
+            if (found?.id) {
+              existingId = found.id;
+            }
+          }
+          const payload = await capHooks.memoryAction({
+            action: 'remember',
+            ...(existingId ? { id: existingId } : {}),
+            category: slot === 'persona' ? 'preference' : 'fact',
+            content: `[core:${slot}] ${cleanContent}`,
+            importance: 5,
+            pinned: false,
+          });
+          return {
+            fullResult: {
+              ok: true,
+              tool: 'manage_memory',
+              data: {
+                action: 'update_core',
+                coreSlot: slot,
+                topicKey,
+                summary: ctx.en
+                  ? `Updated Ordis core memory (${slot})`
+                  : `已更新 Ordis 核心记忆区块（${slot}）`,
+                payload,
+              },
+            },
+          };
+        } catch (err) {
+          return {
+            fullResult: {
+              ok: false,
+              tool: 'manage_memory',
+              error: err instanceof Error ? err.message : String(err),
+            },
+          };
+        }
+      }
+      const fullResult = await executeMemoryToolAction(rec, ctx.hooks?.capabilities, ctx.en);
       return { fullResult };
     },
   },

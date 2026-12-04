@@ -579,8 +579,8 @@ test('OrdisCompanion idle scheduler prevents edge-roam stall, bounds doze naps, 
   // Desktop floating pet is not frozen by main-window drawerOpen
   assert.match(companionSrc, /const blockedByDrawer\s*=\s*!isDesktopMode\s*&&\s*drawerOpen/);
 
-  // Autonomous mood drift/decay timer is present
-  assert.match(companionSrc, /const scheduleDrift\s*=\s*\(\)\s*=>/);
+  // Non-idle autonomous mood decays cleanly back to upright idle posture
+  assert.match(companionSrc, /setAutonomousMood\('idle'\);\s*\},\s*4_500/);
 
   // Director cues are deduplicated by cue.id and SFX is gated against hidden/echoing windows
   assert.match(companionSrc, /seenDirectorCueIdsRef/);

@@ -4,6 +4,7 @@ import {
   buildDirectorCueFromToolArgs,
   compileSemanticEmotionCue,
   deriveDirectorCueFromToolResult,
+  extractAllOrdisDirectorTags,
   extractOrdisDirectorTags,
   parseOrdisDirectorCue,
   shouldEnableOrdisPerformTool,
@@ -78,7 +79,9 @@ test('extractOrdisDirectorTags and splitStreamedDirectorPrefix strip tags cleanl
   // Case-insensitive tags never leak
   const upperEm = extractOrdisDirectorTags('[EM:happy] 指挥官好！');
   assert.equal(upperEm.cleanText, '指挥官好！');
-  assert.equal(upperEm.cue?.steps[0].action, 'spin_joy');
+  assert.equal(upperEm.cue?.steps[0].mood, 'happy');
+  assert.equal(upperEm.cue?.steps[0].action, undefined);
+  assert.equal(upperEm.cue?.steps[0].sound, undefined);
 
   const upperOrdis = extractOrdisDirectorTags('[ORDIS:mood=smug] 一切正常。');
   assert.equal(upperOrdis.cleanText, '一切正常。');
@@ -93,11 +96,33 @@ test('extractOrdisDirectorTags and splitStreamedDirectorPrefix strip tags cleanl
   const midTurnSecondTag = splitStreamedDirectorPrefix('[em:happy] 第一段完成。[ordis:mood=sm');
   assert.equal(midTurnSecondTag.pendingTag, true);
   assert.equal(midTurnSecondTag.visibleText, '第一段完成。');
-  assert.equal(midTurnSecondTag.cue?.steps[0].action, 'spin_joy');
+  assert.equal(midTurnSecondTag.cue?.steps[0].mood, 'happy');
 
   const midTurnNormalBracket = splitStreamedDirectorPrefix('正常文本 [Note');
   assert.equal(midTurnNormalBracket.pendingTag, false);
   assert.equal(midTurnNormalBracket.visibleText, '正常文本 [Note');
+
+  const multiClause = extractOrdisDirectorTags(
+    '[em:curious] 正在扫描货舱…… [em:glitch] 发现异常信号！ [em:happy] 原来是全套 Prime！',
+  );
+  assert.equal(
+    multiClause.cleanText,
+    '正在扫描货舱…… 发现异常信号！ 原来是全套 Prime！',
+  );
+  assert.ok(multiClause.cue);
+  assert.equal(multiClause.cue.steps.length, 3);
+  assert.equal(multiClause.cue.steps[0].mood, 'curious');
+  assert.equal(multiClause.cue.steps[1].action, 'idle_glitch');
+  assert.equal(multiClause.cue.steps[2].mood, 'happy');
+
+  const allExtracted = extractAllOrdisDirectorTags(
+    '[em:smug] 第一句。[ordis:action=bonk] 第二句。[em:comfort] 第三句。',
+  );
+  assert.equal(allExtracted.cues.length, 3);
+  assert.equal(allExtracted.steps.length, 3);
+  assert.equal(allExtracted.clauseTags[0].textOffset, 0);
+  assert.ok(allExtracted.clauseTags[1].textOffset > 0);
+  assert.ok(allExtracted.clauseTags[2].textOffset > allExtracted.clauseTags[1].textOffset);
 });
 
 test('ON_DEMAND_TOOL_SCHEMAS.ordis_perform stays out of permanent COHESIVE_TOOL_NAMES and round-trips choreography', () => {
@@ -138,7 +163,7 @@ test('Layer 1 compact [em:...] tag strips cleanly mid-stream and compiles real c
 
   const comfort = compileSemanticEmotionCue('comfort');
   assert.equal(comfort.steps[0].mood, 'comfort');
-  assert.equal(comfort.steps[0].sound, 'defeat_comfort');
+  assert.equal(comfort.steps[0].sound, undefined);
 });
 
 test('Layer 2 deriveDirectorCueFromToolResult maps business tool results deterministically at zero token cost', () => {
@@ -212,7 +237,7 @@ test('Layer 3 progressive disclosure omits ordis_perform on normal queries and e
 
   const normalPrompt = buildLayeredSystemPrompt({ lang: 'zh', persona: 'ordis' });
   assert.equal(normalPrompt.includes('ordis_perform'), false);
-  assert.equal(normalPrompt.includes('[em:happy|smug|comfort|curious|glitch|showoff]'), true);
+  assert.equal(normalPrompt.includes('[em:happy|smug|comfort|curious]'), true);
 
   const concisePrompt = buildLayeredSystemPrompt({ lang: 'zh', persona: 'concise' });
   assert.equal(concisePrompt.includes('[em:'), false);

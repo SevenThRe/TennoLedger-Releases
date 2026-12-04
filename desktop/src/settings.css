@@ -10,7 +10,7 @@
 .settingsPage .settingGroup{box-sizing:border-box;display:flex;flex-direction:column;flex-shrink:0;margin:0;padding:10px 14px;gap:0;background:var(--color-bg-2,#171e30);border:1px solid var(--ui-line,#ffffff14);border-radius:10px;overflow:hidden}
 .settingsPage .settingGroup h2{padding:1px 2px 7px;margin:0;font-size:14px;font-weight:600;line-height:20px;color:inherit;border:0}
 .settingsPage .settingRow{box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0;min-height:40px;padding:8px 2px;border:0;border-radius:0;background:transparent;font-size:15px;line-height:20px;font-weight:400}
-.settingsPage .settingRow+.settingRow{border-top:1px solid var(--ui-line,#ffffff14)}.settingsPage label.settingRow:has(>input[role=switch]){flex-direction:row-reverse;justify-content:flex-end;cursor:pointer}.settingsPage label.settingRow:has(>input:disabled){color:var(--color-navigation,#8a8c95);cursor:default}.settingRow>div:first-child{min-width:0}.settingRow small{display:block;font-size:12px;line-height:18px;color:var(--color-navigation-hover,#ccccce)}
+.settingsPage .settingRow+.settingRow,.settingsPage .settingGroup>:not(h2):not(.settingsSectionHeader):not(.settingsHint)+.settingRow{border-top:1px solid var(--ui-line,#ffffff14)}.settingsPage label.settingRow:has(>input[role=switch]){flex-direction:row-reverse;justify-content:flex-end;cursor:pointer}.settingsPage label.settingRow:has(>input:disabled){color:var(--color-navigation,#8a8c95);cursor:default}.settingRow>div:first-child{min-width:0}.settingRow small{display:block;font-size:12px;line-height:18px;color:var(--color-navigation-hover,#ccccce)}
 .settingsPage input[type=checkbox][role=switch]{appearance:none;box-sizing:border-box;position:relative;display:inline-block;flex:0 0 auto;width:34px;height:20px;min-width:34px;margin:0;padding:0;border:1px solid var(--color-navigation,#8a8c95);border-radius:20px;background:var(--color-bg-1,#101623);cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease}
 .settingsPage input[type=checkbox][role=switch]:before{content:'';position:absolute;width:12px;height:12px;top:50%;left:3px;border:0;border-radius:50%;background:var(--color-navigation-hover,#ccccce);transform:translateY(-50%);transition:transform var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease}
 .settingsPage input[type=checkbox][role=switch]:checked{border-color:var(--color-tab-hover,#5e44af);background:var(--color-tab,#432289)}.settingsPage input[type=checkbox][role=switch]:checked:before{background:var(--color-text,#fff);transform:translate(14px,-50%)}.settingsPage input[type=checkbox][role=switch]:disabled{opacity:.45;cursor:default}.settingsPage input:focus-visible{outline:2px solid var(--color-tab-hover,#5e44af);outline-offset:3px}
@@ -35,8 +35,20 @@
 .motionTierPreviewLabel{display:inline-block;white-space:nowrap}
 
 /* Ordis Companion & Real-Time Economy Reaction Settings */
-.ordisReactionSettings .ordisSettingsResetBtn{display:inline-flex;align-items:center;gap:5px;flex:none;white-space:nowrap;height:28px;padding:0 10px;border:1px solid var(--ui-line-strong,#ffffff24);border-radius:7px;background:var(--color-bg-1,#101623);color:var(--color-navigation-hover,#ccccce);font-size:12px;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
-.ordisReactionSettings .ordisSettingsResetBtn:hover{background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
+.ordisSettingsSubNav{position:sticky;top:-2px;z-index:8;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:5px;margin-bottom:2px;border-radius:11px;background:var(--color-bg-2,#171e30);border:1px solid var(--ui-line-strong,#ffffff24);box-shadow:0 -8px 0 8px var(--color-bg-1,#101623),0 8px 16px rgba(4,8,18,.4)}
+.settingsPage button.ordisSettingsSubTab{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 10px;margin:0;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--color-navigation-hover,#ccccce);font-size:12.5px;font-weight:500;white-space:nowrap;transition:color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease}
+.settingsPage button.ordisSettingsSubTab:hover{color:var(--color-text,#fff);background:color-mix(in srgb,var(--color-card-hover,#272f47) 65%,transparent)}
+.settingsPage button.ordisSettingsSubTab[aria-selected=true]{color:var(--color-text,#fff);font-weight:600;background:color-mix(in srgb,var(--color-tab,#432289) 38%,var(--color-bg-1,#101623));border-color:color-mix(in srgb,var(--color-tab-lighter,#a68df2) 52%,var(--ui-line-strong,#ffffff24))}
+.settingsPage button.ordisSettingsResetBtn{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;white-space:nowrap;height:30px;padding:0 10px;margin:0;border:1px solid var(--ui-line-strong,#ffffff24);border-radius:7px;background:var(--color-bg-1,#101623);color:var(--color-navigation-hover,#ccccce);font-size:12px;font-weight:500;line-height:1;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
+.settingsPage button.ordisSettingsResetBtn:hover:not(:disabled){background:var(--color-card-hover,#272f47);color:var(--color-text,#fff);border-color:rgba(56,217,255,.4)}
+.ordisSizeControl{display:flex;flex-direction:column;align-items:flex-end;gap:6px;min-width:262px;flex:none}
+.ordisSizeSliderWrap{display:flex;align-items:center;gap:8px;width:100%}
+.ordisSizeSliderWrap input[type=range]{flex:1;accent-color:var(--color-tab-lighter,#38d9ff)}
+.ordisSizeValue{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;min-width:54px;white-space:nowrap;text-align:right;color:var(--color-text,#fff)}
+.ordisSizePresetRow{display:flex;gap:5px;flex-wrap:nowrap;justify-content:flex-end}
+.settingsPage button.ordisSizePresetBtn{display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;height:25px;padding:0 8px;margin:0;border-radius:6px;border:1px solid var(--ui-line-strong,#ffffff24);background:var(--color-bg-1,#101623);color:var(--color-navigation-hover,#ccccce);font-size:11.5px;transition:border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
+.settingsPage button.ordisSizePresetBtn:hover{background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
+.settingsPage button.ordisSizePresetBtn.is-active{border-color:color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 68%,var(--ui-line-strong,#ffffff24));background:color-mix(in srgb,var(--color-tab,#432289) 34%,var(--color-bg-1,#101623));color:var(--color-text,#fff);font-weight:600}
 .ordisAppearanceSection{display:flex;flex-direction:column;gap:8px;padding:10px 2px 4px;margin-top:2px;border-top:1px solid var(--ui-line,#ffffff14)}
 .ordisAppearanceHeading{display:flex;flex-direction:column;gap:2px}
 .ordisAppearanceHeading>span{font-size:14.5px;font-weight:500;line-height:20px;color:var(--color-text,#fff)}
@@ -90,7 +102,7 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .ordisLinkSep{color:var(--color-navigation,#8a8c95)}
 .ordisLinkModel{font-family:'JetBrains Mono','Cascadia Code',Consolas,monospace;font-size:12px;color:#8beeff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
 .ordisLinkStatusBadges{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
-.ordisStatusBadge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:500;line-height:16px}
+.ordisStatusBadge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:500;line-height:16px;background:color-mix(in srgb,var(--color-bg-1,#101623) 76%,transparent);border:1px solid var(--ui-line,#ffffff18);color:var(--color-navigation-hover,#ccccce)}
 .ordisStatusBadge.is-mint{background:rgba(110,231,183,.12);border:1px solid rgba(110,231,183,.34);color:#6ee7b7}
 .ordisStatusBadge.is-cyan{background:rgba(56,217,255,.12);border:1px solid rgba(56,217,255,.36);color:#8beeff}
 .ordisStatusBadge.is-gold{background:rgba(230,194,122,.12);border:1px solid rgba(230,194,122,.36);color:#f2d594}
@@ -113,6 +125,12 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .ordisKeyDot.is-mint{background:#6ee7b7;box-shadow:0 0 6px rgba(110,231,183,.7)}
 .ordisKeyDot.is-cyan{background:#38d9ff;box-shadow:0 0 6px rgba(56,217,255,.75)}
 .ordisAiRow2{display:grid;grid-template-columns:180px minmax(0,1fr);gap:10px}
+.ordisFieldGrid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.ordisSubCard{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:9px;background:color-mix(in srgb,var(--color-bg-1,#101623) 78%,transparent);border:1px solid var(--ui-line,#ffffff18)}
+.ordisListItemCard{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--color-bg-1,#101623) 76%,transparent);border:1px solid var(--ui-line,#ffffff18);flex-wrap:wrap}
+.ordisListItemCard.is-accent{border-color:rgba(56,217,255,.34)}
+.ordisPromptBanner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:10px;border:1px solid rgba(230,194,122,.36);background:color-mix(in srgb,rgba(230,194,122,.1) 60%,var(--color-bg-2,#171e30))}
+.ordisTextInput{height:33px;width:100%;font-size:13px!important}
 .ordisAiInlineRow{display:flex;align-items:center;gap:7px;min-width:0}
 .ordisAiInlineRow>input,.ordisModelInputWrap{flex:1;min-width:0}
 .ordisMonoInput{font-family:'JetBrains Mono','Cascadia Code',Consolas,monospace;font-size:12.5px!important;height:33px;width:100%}
@@ -127,6 +145,8 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .settingsPage button.ordisAiActionBtn.is-cyan:hover:not(:disabled){background:rgba(56,217,255,.22);border-color:rgba(56,217,255,.68);color:#fff}
 .settingsPage button.ordisAiActionBtn.is-crimson{border-color:rgba(239,138,138,.36);background:transparent;color:#ef8a8a}
 .settingsPage button.ordisAiActionBtn.is-crimson:hover:not(:disabled){background:rgba(239,138,138,.12)}
+.settingsPage button.ordisAiActionBtn.is-mint{border-color:rgba(110,231,183,.38);background:rgba(110,231,183,.12);color:#6ee7b7}
+.settingsPage button.ordisAiActionBtn.is-mint:hover:not(:disabled){background:rgba(110,231,183,.2);color:#fff}
 .ordisModelPopover{border-radius:9px;border:1px solid rgba(56,217,255,.28);background:var(--color-bg-1,#101623);overflow:hidden;display:flex;flex-direction:column}
 .ordisModelSearchBar{display:flex;align-items:center;gap:6px;padding:6px 9px;border-bottom:1px solid var(--ui-line,#ffffff14);color:var(--color-navigation,#8a8c95)}
 .settingsPage input.ordisModelSearchInput{flex:1;min-width:0;min-height:22px;border:0!important;background:transparent!important;padding:0!important;font-size:12.5px!important;outline:none}
@@ -218,7 +238,7 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .ordisVoiceWarnNote{margin:0;padding:7px 10px;border-radius:8px;border:1px solid rgba(230,194,122,.32);background:rgba(230,194,122,.09);color:#f2d594;font-size:11.5px;line-height:1.5}
 .ordisVoiceKeyRow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .ordisVoiceKeyRow .ordisFoundrySearchInput{flex:1;min-width:180px}
-.ordisVoiceSliders{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.ordisVoiceSliders{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .ordisVoiceSliderItem{display:flex;flex-direction:column;gap:4px;font-size:12px}
 .ordisVoiceSliderItem span{display:flex;justify-content:space-between;color:var(--color-navigation,#9fb0c8)}
 .ordisVoiceSliderItem b{color:var(--color-text,#eef2f9);font-weight:600}
@@ -229,7 +249,7 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .ordisVoiceEngineHead>div{display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:12.5px}
 .ordisVoiceEngineSummary{margin:0;font-size:12px;color:var(--color-text,#dce6f4);line-height:1.45}
 .ordisVoiceEngineHint{font-size:11px;color:var(--color-navigation,#8a8c95);line-height:1.45}
-@media(max-width:650px){.ordisAiRow2,.ordisPersonaChoiceRow,.ordisFoundryCategoryGrid,.ordisVoiceSliders{grid-template-columns:1fr}.ordisChoreoAiRow{flex-direction:column;align-items:stretch}}
+@media(max-width:650px){.ordisAiRow2,.ordisFieldGrid2,.ordisPersonaChoiceRow,.ordisFoundryCategoryGrid,.ordisVoiceSliders{grid-template-columns:1fr}.ordisSettingsSubNav{grid-template-columns:repeat(2,minmax(0,1fr))}.ordisChoreoAiRow{flex-direction:column;align-items:stretch}}
 /* Settings cross-tab search */
 .settingsHeaderSearch{position:relative;display:flex;align-items:center;gap:6px;flex:0 1 280px;margin-left:auto;margin-right:10px;padding:0 10px;height:32px;border-radius:8px;border:1px solid var(--ui-line-strong,#ffffff24);background:var(--color-bg-2,#171e30);color:var(--color-navigation-hover,#ccccce)}
 .settingsHeaderSearch>input{flex:1;min-width:0;min-height:0!important;height:28px;border:0!important;background:transparent!important;padding:0!important;color:var(--color-text,#fff)!important;font-size:13px!important;outline:none}

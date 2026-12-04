@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_ORDIS_CHATTER_INTERVAL_MIN,
+  DEFAULT_ORDIS_MOTION_INTERVAL_MIN,
   INVENTORY_SYNC_SCAN_COOLDOWN_MS,
   ORDIS_IDLE_FREQUENCY_INTERVALS_MS,
   ORDIS_IDLE_PREFS_KEY,
@@ -18,7 +20,10 @@ import {
   parseOrdisIdlePrefs,
   pickOrdisIdleChatter,
   pickVoidPortalArrivalQuip,
+  resolveAutonomousMotionDelayMs,
   resolveIdleChatterDelayMs,
+  resolveInnerMonologueThresholdBoost,
+  resolveProactiveSpeechCooldownMs,
   serializeOrdisIdlePrefs,
   type OrdisAlertAccent,
   type OrdisIdleCategory,
@@ -54,13 +59,15 @@ function isInsideSafeEdgeBand(
   return nearLeft || nearRight || nearBottom;
 }
 
-test('4-field Ordis idle prefs handle defaults, migration from legacy idleMotion, and takeover check', () => {
+test('Ordis idle prefs handle dual interval sliders, legacy migration, and takeover check', () => {
   assert.equal(ORDIS_IDLE_PREFS_KEY, 'tennoledger.ordis-idle-chatter.v1');
   const defaults = defaultOrdisIdlePrefs();
   assert.deepEqual(defaults, {
     enabled: true,
     frequency: 'normal',
+    chatterIntervalMinutes: DEFAULT_ORDIS_CHATTER_INTERVAL_MIN,
     autonomousMotion: true,
+    motionIntervalMinutes: DEFAULT_ORDIS_MOTION_INTERVAL_MIN,
     takeoverNotifications: true,
   });
 
@@ -69,7 +76,7 @@ test('4-field Ordis idle prefs handle defaults, migration from legacy idleMotion
   assert.deepEqual(parseOrdisIdlePrefs('{bad-json'), defaults);
   assert.deepEqual(parseOrdisIdlePrefs('[]'), defaults);
 
-  // Legacy schema migration: idleMotion -> autonomousMotion, drops legacy categories
+  // Legacy schema migration: idleMotion -> autonomousMotion, maps legacy frequency -> chatterIntervalMinutes
   const migrated = parseOrdisIdlePrefs(
     JSON.stringify({
       enabled: false,
@@ -81,27 +88,40 @@ test('4-field Ordis idle prefs handle defaults, migration from legacy idleMotion
   assert.deepEqual(migrated, {
     enabled: false,
     frequency: 'chatty',
+    chatterIntervalMinutes: 5,
     autonomousMotion: false,
+    motionIntervalMinutes: DEFAULT_ORDIS_MOTION_INTERVAL_MIN,
     takeoverNotifications: true,
   });
 
-  // Explicit autonomousMotion takes precedence over legacy idleMotion
+  // Explicit autonomousMotion and slider values clamp and round-trip cleanly
   const explicit = normalizeOrdisIdlePrefs({
     idleMotion: false,
     autonomousMotion: true,
     takeoverNotifications: false,
-    frequency: 'low',
+    chatterIntervalMinutes: 40,
+    motionIntervalMinutes: 12,
   });
   assert.deepEqual(explicit, {
     enabled: true,
     frequency: 'low',
+    chatterIntervalMinutes: 40,
     autonomousMotion: true,
+    motionIntervalMinutes: 12,
     takeoverNotifications: false,
   });
   assert.deepEqual(parseOrdisIdlePrefs(serializeOrdisIdlePrefs(explicit)), explicit);
 
+  const clampedBounds = normalizeOrdisIdlePrefs({
+    chatterIntervalMinutes: 999,
+    motionIntervalMinutes: -10,
+  });
+  assert.equal(clampedBounds.chatterIntervalMinutes, 60);
+  assert.equal(clampedBounds.motionIntervalMinutes, 1);
+
   const invalidFreq = parseOrdisIdlePrefs(JSON.stringify({ frequency: 'hyper-fast' }));
   assert.equal(invalidFreq.frequency, 'normal');
+  assert.equal(invalidFreq.chatterIntervalMinutes, 20);
 
   assert.equal(isOrdisNotificationTakeoverActive({ takeoverNotifications: true }, false), true);
   assert.equal(isOrdisNotificationTakeoverActive({ takeoverNotifications: true }, true), false);
@@ -109,7 +129,7 @@ test('4-field Ordis idle prefs handle defaults, migration from legacy idleMotion
   assert.equal(isOrdisNotificationTakeoverActive({ takeoverNotifications: false }, true), false);
 });
 
-test('resolveIdleChatterDelayMs respects bounds for low, normal, and chatty frequencies', () => {
+test('resolveIdleChatterDelayMs, resolveAutonomousMotionDelayMs, and proactive cooldowns scale with sliders', () => {
   for (const freq of ['low', 'normal', 'chatty'] as const) {
     const bounds = ORDIS_IDLE_FREQUENCY_INTERVALS_MS[freq];
     assert.equal(resolveIdleChatterDelayMs(freq, 0), bounds.minMs);
@@ -119,6 +139,23 @@ test('resolveIdleChatterDelayMs respects bounds for low, normal, and chatty freq
     const mid = resolveIdleChatterDelayMs(freq, 0.5);
     assert.ok(mid >= bounds.minMs && mid <= bounds.maxMs);
   }
+
+  assert.equal(resolveIdleChatterDelayMs({ chatterIntervalMinutes: 20 }, 0), 20 * 60_000);
+  assert.ok(resolveIdleChatterDelayMs({ chatterIntervalMinutes: 45 }, 0) > resolveIdleChatterDelayMs({ chatterIntervalMinutes: 20 }, 1));
+
+  assert.equal(resolveAutonomousMotionDelayMs({ motionIntervalMinutes: 5 }, false, 0), 5 * 60_000);
+  assert.ok(
+    resolveAutonomousMotionDelayMs({ motionIntervalMinutes: 5 }, true, 0) >
+      resolveAutonomousMotionDelayMs({ motionIntervalMinutes: 5 }, false, 0),
+  );
+  assert.equal(resolveAutonomousMotionDelayMs({ motionIntervalMinutes: 15 }, false, 0), 15 * 60_000);
+
+  assert.equal(resolveProactiveSpeechCooldownMs({ chatterIntervalMinutes: 20 }), 10 * 60_000);
+  assert.equal(resolveProactiveSpeechCooldownMs({ chatterIntervalMinutes: 60 }), 30 * 60_000);
+  assert.ok(
+    resolveInnerMonologueThresholdBoost({ chatterIntervalMinutes: 60 }) >
+      resolveInnerMonologueThresholdBoost({ chatterIntervalMinutes: 5 }),
+  );
 });
 
 test('local 46-line Ordis corpus weights pun/weird majority (~67%), covers all 4 categories, and avoids repeats', () => {
@@ -683,7 +720,7 @@ test('computeVoidPortalTarget jumps to far safe edge anchor (>= 38% diagonal) on
 });
 
 test('telemetry scan detection fires immediately for weekly/daily completions and throttles inventory sync', () => {
-  assert.equal(INVENTORY_SYNC_SCAN_COOLDOWN_MS, 180_000);
+  assert.equal(INVENTORY_SYNC_SCAN_COOLDOWN_MS, 1_200_000);
   assert.equal(extractTelemetryBaseline('acc-1', null), null);
   assert.equal(extractTelemetryBaseline('acc-1', {}), null);
 

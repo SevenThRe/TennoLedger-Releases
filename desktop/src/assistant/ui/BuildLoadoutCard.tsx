@@ -55,6 +55,26 @@ function rarityClass(rarity: string | undefined): string {
   return 'is-common';
 }
 
+function critTierDisplay(
+  tier: 'normal' | 'yellow' | 'orange' | 'red' | 'red_plus' | undefined,
+  en: boolean,
+): { text: string; toneClass: string } | null {
+  switch (tier) {
+    case 'yellow':
+      return { text: en ? 'Yellow Crit' : '黄暴 T1', toneClass: 'is-gold' };
+    case 'orange':
+      return { text: en ? 'Orange Crit' : '橙暴 T2', toneClass: 'is-warn' };
+    case 'red':
+      return { text: en ? 'Red Crit' : '红暴 T3', toneClass: 'is-warn' };
+    case 'red_plus':
+      return { text: en ? 'Red+ Crit' : '超红暴 T4+', toneClass: 'is-warn' };
+    case 'normal':
+      return { text: en ? 'Normal Hit' : '普通命中', toneClass: '' };
+    default:
+      return null;
+  }
+}
+
 function slotKindLabel(kind: ResolvedLoadoutSlot['slotKind'], en: boolean): string {
   switch (kind) {
     case 'aura':
@@ -493,6 +513,12 @@ export default function BuildLoadoutCard({
             <span className="cmdRewardChip">
               {L('效率', 'EFF')} <strong>{statSummary.efficiencyPct}%</strong>
             </span>
+            {statSummary.estimatedEhp && (
+              <span className="cmdPillMicro is-mint">
+                EHP <strong>{Math.round(statSummary.estimatedEhp.totalEhp).toLocaleString()}</strong> ·{' '}
+                {Math.round(statSummary.estimatedEhp.healthDrPct)}% DR
+              </span>
+            )}
             {statSummary.archonShardBonuses.length > 0 && (
               <span className="cmdPillMicro is-gold">
                 {L('源力石', 'Shards')}: {statSummary.archonShardBonuses.join(' · ')}
@@ -509,15 +535,36 @@ export default function BuildLoadoutCard({
             <span className="cmdPillMicro is-mint">
               {L('持续 DPS', 'Sustain')} {statSummary.sustainedDpsIndex.toLocaleString()}
             </span>
+            {statSummary.vsArmoredDpsIndex !== undefined && (
+              <span className="cmdRewardChip">
+                {L('对甲 DPS', 'Armored DPS')} <strong>{statSummary.vsArmoredDpsIndex.toLocaleString()}</strong>
+              </span>
+            )}
             <span className="cmdRewardChip">
               {L('双暴', 'Crit')} {statSummary.critChancePct}% / {statSummary.critMultiplier}x
             </span>
+            {(() => {
+              const badge = critTierDisplay(statSummary.critTierLabel, en);
+              return badge ? (
+                <span className={`cmdPillMicro ${badge.toneClass}`.trim()}>
+                  {badge.text}
+                </span>
+              ) : null;
+            })()}
             <span className="cmdRewardChip">
               {L('触发', 'Status')} {statSummary.statusChancePct}%
+              {statSummary.procsPerSecond !== undefined && (
+                <> · {statSummary.procsPerSecond}/s</>
+              )}
             </span>
             {statSummary.multishotMult > 1 && (
               <span className="cmdRewardChip">
                 {L('多重', 'MS')} {statSummary.multishotMult}x
+              </span>
+            )}
+            {statSummary.conditionOverloadActive && (
+              <span className="cmdPillMicro is-gold">
+                {L('异况超量', 'CO')}
               </span>
             )}
             {statSummary.activeElements.length > 0 && (

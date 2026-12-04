@@ -39,6 +39,7 @@ export type InnerMonologueEvaluationInput = {
   lastSpokenByKindMs?: Readonly<Record<string, number>>;
   lastAnyProactiveMs?: number;
   minGlobalCooldownMs?: number;
+  thresholdBoost?: number;
   memories?: readonly OrdisMemoryEntry[];
   habitProfile?: LocalHabitProfile | null;
   emotionState?: OrdisEmotionState | null;
@@ -69,14 +70,14 @@ const BASE_MOTIVATION_BY_KIND: Readonly<Record<InnerMonologueTriggerKind, number
 };
 
 const DEFAULT_COOLDOWN_MS_BY_KIND: Readonly<Record<InnerMonologueTriggerKind, number>> = {
-  goal_triggered: 10 * 60 * 1000,
-  rare_drop: 60 * 1000,
-  defeat_streak: 3 * 60 * 1000,
-  arbitration_milestone: 3 * 60 * 1000,
+  goal_triggered: 15 * 60 * 1000,
+  rare_drop: 6 * 60 * 1000,
+  defeat_streak: 10 * 60 * 1000,
+  arbitration_milestone: 8 * 60 * 1000,
   returning_gap: 6 * 60 * 60 * 1000,
-  foundry_ready: 5 * 60 * 1000,
-  mission_debrief: 2 * 60 * 1000,
-  idle_reflection: 8 * 60 * 1000,
+  foundry_ready: 10 * 60 * 1000,
+  mission_debrief: 15 * 60 * 1000,
+  idle_reflection: 30 * 60 * 1000,
 };
 
 const EPISODE_WORTHY_KINDS: ReadonlySet<InnerMonologueTriggerKind> = new Set([
@@ -88,20 +89,57 @@ const EPISODE_WORTHY_KINDS: ReadonlySet<InnerMonologueTriggerKind> = new Set([
   'returning_gap',
 ]);
 
-function extractSearchTerms(candidate: InnerMonologueCandidate): string[] {
+const CJK_STOP_BIGRAMS: ReadonlySet<string> = new Set([
+  '指挥',
+  '挥官',
+  '正在',
+  '已经',
+  '一个',
+  '一些',
+  '现在',
+  '目前',
+  '可以',
+  '需要',
+  '准备',
+  '完成',
+  '触发',
+  '提醒',
+]);
+
+export function extractSearchTerms(candidate: InnerMonologueCandidate): string[] {
   const raw: string[] = [];
+  const pushCjkTerms = (text: string) => {
+    const cjkRuns = text.match(/[\u4e00-\u9fff]{2,}/g);
+    if (!cjkRuns) return;
+    for (const run of cjkRuns) {
+      if (run.length <= 4 && !CJK_STOP_BIGRAMS.has(run) && run !== '指挥官') {
+        raw.push(run);
+      }
+      for (let i = 0; i + 1 < run.length && raw.length < 40; i += 1) {
+        const bg = run.slice(i, i + 2);
+        if (!CJK_STOP_BIGRAMS.has(bg)) {
+          raw.push(bg);
+        }
+      }
+    }
+  };
+
   for (const e of candidate.entities ?? []) {
     const clean = e.trim().toLowerCase();
-    if (clean.length >= 2) raw.push(clean);
+    if (clean.length >= 2) {
+      raw.push(clean);
+      pushCjkTerms(clean);
+    }
   }
   const combined = `${candidate.title} ${candidate.detail}`.toLowerCase();
-  const tokens = combined
-    .split(/[^a-z0-9\u4e00-\u9fff]+/i)
+  const asciiTokens = combined
+    .split(/[^a-z0-9]+/i)
     .map(t => t.trim())
     .filter(t => t.length >= 3);
-  for (const tok of tokens.slice(0, 12)) {
+  for (const tok of asciiTokens.slice(0, 12)) {
     raw.push(tok);
   }
+  pushCjkTerms(combined);
   return [...new Set(raw)];
 }
 
@@ -180,6 +218,7 @@ export function evaluateInnerMonologueCandidate(
     lastSpokenByKindMs,
     lastAnyProactiveMs = 0,
     minGlobalCooldownMs,
+    thresholdBoost = 0,
     memories,
     habitProfile,
     emotionState,
@@ -224,7 +263,7 @@ export function evaluateInnerMonologueCandidate(
 
   const effectiveGlobalCooldown =
     minGlobalCooldownMs ??
-    (candidate.priority === 'critical' || candidate.priority === 'high' ? 10_000 : 45_000);
+    (candidate.priority === 'critical' || candidate.priority === 'high' ? 30_000 : 300_000);
   if (lastAnyProactiveMs > 0 && nowMs - lastAnyProactiveMs < effectiveGlobalCooldown) {
     return {
       speak: false,
@@ -268,12 +307,16 @@ export function evaluateInnerMonologueCandidate(
   }
 
   const audioOnly = interruptibility.action === 'audio_only_fullscreen';
-  const threshold =
+  const safeBoost = Number.isFinite(thresholdBoost)
+    ? Math.max(0, Math.min(25, Math.round(thresholdBoost)))
+    : 0;
+  const baseThreshold =
     interruptibility.action === 'audio_only_fullscreen'
-      ? 70
+      ? 74
       : interruptibility.action === 'audio_or_minimal_combat'
-        ? 68
-        : 45;
+        ? 72
+        : 62;
+  const threshold = Math.min(92, baseThreshold + safeBoost);
 
   if (motivationScore < threshold) {
     return {

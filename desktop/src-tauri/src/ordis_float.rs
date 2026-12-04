@@ -3,7 +3,7 @@
 //! independent of the main TennoLedger window bounds or minimized state.
 
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use tauri::{Emitter, Manager};
 
 pub const ORDIS_WINDOW_LABEL: &str = "ordis-float";
@@ -39,6 +39,30 @@ static HOOK_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static WINDOW_OP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static BOUNDS_SEQ: AtomicU64 = AtomicU64::new(0);
+static PERCHED_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
+static PERCHED_REL_WIN_X: AtomicI32 = AtomicI32::new(0);
+static PERCHED_REL_WIN_Y: AtomicI32 = AtomicI32::new(-96);
+static PERCHED_PET_WIDTH: AtomicI32 = AtomicI32::new(116);
+static PERCHED_LAST_EMIT_MS: AtomicU64 = AtomicU64::new(0);
+
+pub fn compute_perched_window_origin(
+    target_left: i32,
+    target_top: i32,
+    target_width: i32,
+    rel_win_x: i32,
+    rel_win_y: i32,
+    pet_width: i32,
+) -> Option<(i32, i32)> {
+    if target_width < MIN_DESKTOP_WINDOW_WIDTH {
+        return None;
+    }
+    let max_rel_x = (target_width - pet_width.max(64) - 120).max(16);
+    let clamped_rel_x = rel_win_x.clamp(-64, max_rel_x);
+    Some((
+        target_left.saturating_add(clamped_rel_x),
+        target_top.saturating_add(rel_win_y),
+    ))
+}
 
 fn ptt_label_store() -> &'static std::sync::Mutex<String> {
     PTT_SHORTCUT_LABEL.get_or_init(|| std::sync::Mutex::new(DEFAULT_PTT_SHORTCUT.into()))
@@ -392,15 +416,44 @@ pub struct OrdisWindowGeometry {
     pub monitors: Vec<OrdisMonitorInfo>,
 }
 
+pub use crate::world_notify::query_os_idle_ms;
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopWindowRect {
+    pub hwnd: isize,
     pub x: i32,
     pub y: i32,
     pub width: i32,
     pub height: i32,
     pub is_foreground: bool,
     pub category: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackedWindowBounds {
+    pub hwnd: isize,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub minimized: bool,
+    pub visible: bool,
+    pub category: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopEnvironmentSnapshot {
+    pub os_idle_ms: u64,
+    pub tracked_window: Option<TrackedWindowBounds>,
+    pub media_playing: bool,
+    pub media_app: Option<String>,
+    pub media_title: Option<String>,
+    pub audio_peak: f32,
+    pub beat_onset: bool,
+    pub bpm_estimate: u16,
 }
 
 pub fn is_valid_desktop_window_rect(x: i32, y: i32, width: i32, height: i32) -> bool {
@@ -527,6 +580,47 @@ pub fn filter_desktop_window_rects(candidates: Vec<DesktopWindowRect>) -> Vec<De
         .collect()
 }
 
+pub fn is_perch_anchor_occluded(
+    seen_opaque_rects: &[(i32, i32, i32, i32)],
+    left: i32,
+    top: i32,
+    width: i32,
+) -> bool {
+    let anchor_x = left.saturating_add(width / 2);
+    let anchor_y = top.saturating_add(8);
+    seen_opaque_rects
+        .iter()
+        .any(|&(rx1, ry1, rx2, ry2)| {
+            anchor_x >= rx1 && anchor_x < rx2 && anchor_y >= ry1 && anchor_y < ry2
+        })
+}
+
+pub fn cull_occluded_desktop_windows(
+    candidates: Vec<DesktopWindowRect>,
+) -> Vec<DesktopWindowRect> {
+    let mut seen_opaque_rects: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(candidates.len());
+    let mut results = Vec::with_capacity(MAX_DESKTOP_WINDOW_EDGES);
+    for w in candidates {
+        if !is_valid_desktop_window_rect(w.x, w.y, w.width, w.height) {
+            continue;
+        }
+        let occluded = is_perch_anchor_occluded(&seen_opaque_rects, w.x, w.y, w.width);
+        seen_opaque_rects.push((
+            w.x,
+            w.y,
+            w.x.saturating_add(w.width),
+            w.y.saturating_add(w.height),
+        ));
+        if !occluded {
+            results.push(w);
+            if results.len() >= MAX_DESKTOP_WINDOW_EDGES {
+                break;
+            }
+        }
+    }
+    results
+}
+
 #[cfg(windows)]
 fn query_pid_basename(pid: u32) -> Option<String> {
     use windows::core::PWSTR;
@@ -588,12 +682,13 @@ fn enumerate_visible_desktop_windows() -> Vec<DesktopWindowRect> {
         self_pid: u32,
         game_pid: Option<u32>,
         fg_hwnd: HWND,
+        seen_opaque_rects: Vec<(i32, i32, i32, i32)>,
         out: Vec<DesktopWindowRect>,
     }
 
     unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         let state = &mut *(lparam.0 as *mut EnumState);
-        if state.out.len() >= MAX_DESKTOP_WINDOW_EDGES {
+        if state.out.len() >= MAX_DESKTOP_WINDOW_EDGES || state.seen_opaque_rects.len() >= 64 {
             return BOOL(0);
         }
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
@@ -650,6 +745,15 @@ fn enumerate_visible_desktop_windows() -> Vec<DesktopWindowRect> {
             return BOOL(1);
         }
 
+        let occluded =
+            is_perch_anchor_occluded(&state.seen_opaque_rects, rect.left, rect.top, width);
+        state
+            .seen_opaque_rects
+            .push((rect.left, rect.top, rect.right, rect.bottom));
+        if occluded {
+            return BOOL(1);
+        }
+
         let category = if state.game_pid == Some(win_pid) {
             "warframe"
         } else {
@@ -657,6 +761,7 @@ fn enumerate_visible_desktop_windows() -> Vec<DesktopWindowRect> {
         };
 
         state.out.push(DesktopWindowRect {
+            hwnd: hwnd.0 as isize,
             x: rect.left,
             y: rect.top,
             width,
@@ -676,12 +781,88 @@ fn enumerate_visible_desktop_windows() -> Vec<DesktopWindowRect> {
         self_pid: std::process::id(),
         game_pid: crate::helper_inventory::game_pid(),
         fg_hwnd: unsafe { GetForegroundWindow() },
+        seen_opaque_rects: Vec::with_capacity(24),
         out: Vec::with_capacity(MAX_DESKTOP_WINDOW_EDGES),
     };
     unsafe {
         let _ = EnumWindows(Some(enum_proc), LPARAM(&mut state as *mut EnumState as isize));
     }
     state.out
+}
+
+#[cfg(windows)]
+pub fn inspect_tracked_window_bounds(hwnd_val: isize) -> Option<TrackedWindowBounds> {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible,
+    };
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmGetWindowAttribute(
+            hwnd: HWND,
+            dw_attribute: u32,
+            pv_attribute: *mut std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    if hwnd_val == 0 {
+        return None;
+    }
+    let hwnd = HWND(hwnd_val as *mut std::ffi::c_void);
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return None;
+    }
+    let mut win_pid = 0u32;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut win_pid));
+    }
+    if win_pid == 0 || win_pid == std::process::id() {
+        return None;
+    }
+
+    let minimized = unsafe { IsIconic(hwnd) }.as_bool();
+    const DWMWA_CLOAKED: u32 = 14;
+    let mut cloaked: u32 = 0;
+    let is_cloaked = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        ) == 0
+            && cloaked != 0
+    };
+    let visible = unsafe { IsWindowVisible(hwnd) }.as_bool() && !is_cloaked;
+
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return None;
+    }
+    let width = (rect.right - rect.left).max(0);
+    let height = (rect.bottom - rect.top).max(0);
+    let category = if crate::helper_inventory::game_pid() == Some(win_pid) {
+        "warframe"
+    } else {
+        classify_desktop_window_category(query_pid_basename(win_pid).as_deref())
+    };
+
+    Some(TrackedWindowBounds {
+        hwnd: hwnd_val,
+        x: rect.left,
+        y: rect.top,
+        width,
+        height,
+        minimized,
+        visible,
+        category: category.to_owned(),
+    })
+}
+
+#[cfg(not(windows))]
+pub fn inspect_tracked_window_bounds(_hwnd_val: isize) -> Option<TrackedWindowBounds> {
+    None
 }
 
 #[cfg(not(windows))]
@@ -692,6 +873,59 @@ fn enumerate_visible_desktop_windows() -> Vec<DesktopWindowRect> {
 #[tauri::command]
 pub fn ordis_float_list_window_edges() -> Vec<DesktopWindowRect> {
     filter_desktop_window_rects(enumerate_visible_desktop_windows())
+}
+
+#[tauri::command]
+pub async fn ordis_environment_snapshot(
+    include_window_perch: bool,
+    include_media: bool,
+    tracked_hwnd: Option<isize>,
+) -> Result<DesktopEnvironmentSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let os_idle_ms = query_os_idle_ms();
+        let tracked_window = if include_window_perch {
+            if let Some(hwnd_val) = tracked_hwnd.filter(|&h| h != 0) {
+                inspect_tracked_window_bounds(hwnd_val)
+            } else {
+                let visible = enumerate_visible_desktop_windows();
+                visible
+                    .iter()
+                    .find(|w| w.is_foreground)
+                    .or_else(|| visible.first())
+                    .map(|w| TrackedWindowBounds {
+                        hwnd: w.hwnd,
+                        x: w.x,
+                        y: w.y,
+                        width: w.width,
+                        height: w.height,
+                        minimized: false,
+                        visible: true,
+                        category: w.category.clone(),
+                    })
+            }
+        } else {
+            None
+        };
+
+        let media_sample = if include_media {
+            crate::audio_session::sample_media_environment_with_beat()
+        } else {
+            crate::audio_session::MediaEnvironmentSample::default()
+        };
+
+        Ok(DesktopEnvironmentSnapshot {
+            os_idle_ms,
+            tracked_window,
+            media_playing: media_sample.playing,
+            media_app: media_sample.app,
+            media_title: media_sample.title,
+            audio_peak: media_sample.audio_peak,
+            beat_onset: media_sample.beat_onset,
+            bpm_estimate: media_sample.bpm_estimate,
+        })
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ORDIS_ENV_TASK_FAILED"))?
 }
 
 fn collect_monitors(app: &tauri::AppHandle) -> Vec<OrdisMonitorInfo> {
@@ -992,6 +1226,25 @@ pub async fn ordis_float_set_bounds(
 }
 
 #[tauri::command]
+pub fn ordis_float_set_perched_target(
+    hwnd: Option<isize>,
+    rel_win_x: Option<i32>,
+    rel_win_y: Option<i32>,
+    pet_width: Option<i32>,
+) -> Result<bool, String> {
+    let target = hwnd.unwrap_or(0);
+    if target == 0 {
+        PERCHED_TARGET_HWND.store(0, Ordering::SeqCst);
+        return Ok(false);
+    }
+    PERCHED_REL_WIN_X.store(rel_win_x.unwrap_or(24), Ordering::Relaxed);
+    PERCHED_REL_WIN_Y.store(rel_win_y.unwrap_or(-96), Ordering::Relaxed);
+    PERCHED_PET_WIDTH.store(pet_width.unwrap_or(116).clamp(64, 320), Ordering::Relaxed);
+    PERCHED_TARGET_HWND.store(target, Ordering::SeqCst);
+    Ok(true)
+}
+
+#[tauri::command]
 pub fn ordis_float_cursor_pos() -> Result<(i32, i32), String> {
     read_cursor_pos()
 }
@@ -1154,6 +1407,132 @@ pub fn shutdown() {
 const WM_ORDIS_QUICK_ASK_TRIGGER: u32 = 0x8001; // WM_APP + 1
 #[cfg(windows)]
 const WM_ORDIS_PTT_STATE: u32 = 0x8003; // WM_APP + 3
+#[cfg(windows)]
+const WM_ORDIS_PERCH_SYNC: u32 = 0x8004; // WM_APP + 4
+#[cfg(windows)]
+const WM_ORDIS_PERCH_DETACHED: u32 = 0x8005; // WM_APP + 5
+
+#[cfg(windows)]
+mod win_event_ffi {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::HWND;
+
+    pub type HWINEVENTHOOK = *mut c_void;
+    pub type WinEventProc = unsafe extern "system" fn(
+        h_win_event_hook: HWINEVENTHOOK,
+        event: u32,
+        hwnd: HWND,
+        id_object: i32,
+        id_child: i32,
+        id_event_thread: u32,
+        dwms_event_time: u32,
+    );
+
+    pub const EVENT_SYSTEM_MINIMIZESTART: u32 = 0x0016;
+    pub const EVENT_OBJECT_DESTROY: u32 = 0x8001;
+    pub const EVENT_OBJECT_HIDE: u32 = 0x8003;
+    pub const EVENT_OBJECT_LOCATIONCHANGE: u32 = 0x800B;
+    pub const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
+    pub const WINEVENT_SKIPOWNPROCESS: u32 = 0x0002;
+
+    #[link(name = "user32")]
+    extern "system" {
+        pub fn SetWinEventHook(
+            event_min: u32,
+            event_max: u32,
+            hmod_win_event_proc: *mut c_void,
+            pfn_win_event_proc: Option<WinEventProc>,
+            id_process: u32,
+            id_thread: u32,
+            dw_flags: u32,
+        ) -> HWINEVENTHOOK;
+        pub fn UnhookWinEvent(h_win_event_hook: HWINEVENTHOOK) -> i32;
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn perched_win_event_proc(
+    _hook: win_event_ffi::HWINEVENTHOOK,
+    event: u32,
+    hwnd: windows::Win32::Foundation::HWND,
+    id_object: i32,
+    id_child: i32,
+    _id_event_thread: u32,
+    dwms_event_time: u32,
+) {
+    use windows::Win32::Foundation::{LPARAM, RECT, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, IsIconic, IsWindowVisible, PostThreadMessageW,
+    };
+
+    if id_object != 0 || id_child != 0 {
+        return;
+    }
+    let tracked = PERCHED_TARGET_HWND.load(Ordering::Relaxed);
+    if tracked == 0 || hwnd.0 as isize != tracked {
+        return;
+    }
+
+    let tid = HOOK_THREAD_ID.load(Ordering::Relaxed);
+    if event == win_event_ffi::EVENT_SYSTEM_MINIMIZESTART
+        || event == win_event_ffi::EVENT_OBJECT_DESTROY
+        || event == win_event_ffi::EVENT_OBJECT_HIDE
+        || IsIconic(hwnd).as_bool()
+        || !IsWindowVisible(hwnd).as_bool()
+    {
+        PERCHED_TARGET_HWND.store(0, Ordering::SeqCst);
+        if tid != 0 {
+            let _ = PostThreadMessageW(
+                tid,
+                WM_ORDIS_PERCH_DETACHED,
+                WPARAM(tracked as usize),
+                LPARAM(0),
+            );
+        }
+        return;
+    }
+
+    if event != win_event_ffi::EVENT_OBJECT_LOCATIONCHANGE {
+        return;
+    }
+
+    let mut rect = RECT::default();
+    if GetWindowRect(hwnd, &mut rect).is_err() {
+        return;
+    }
+    let width = rect.right - rect.left;
+    let rel_x = PERCHED_REL_WIN_X.load(Ordering::Relaxed);
+    let rel_y = PERCHED_REL_WIN_Y.load(Ordering::Relaxed);
+    let pet_w = PERCHED_PET_WIDTH.load(Ordering::Relaxed);
+
+    if compute_perched_window_origin(rect.left, rect.top, width, rel_x, rel_y, pet_w).is_none() {
+        PERCHED_TARGET_HWND.store(0, Ordering::SeqCst);
+        if tid != 0 {
+            let _ = PostThreadMessageW(
+                tid,
+                WM_ORDIS_PERCH_DETACHED,
+                WPARAM(tracked as usize),
+                LPARAM(0),
+            );
+        }
+        return;
+    }
+
+    let now_u64 = u64::from(dwms_event_time);
+    let prev_emit = PERCHED_LAST_EMIT_MS.load(Ordering::Relaxed);
+    if now_u64.wrapping_sub(prev_emit) >= 16 && tid != 0 {
+        PERCHED_LAST_EMIT_MS.store(now_u64, Ordering::Relaxed);
+        // Pack the tracked window's true top-left (rect.left, rect.top) so the frontend applies
+        // pet offset + frame padding once through WINDOW_OP_LOCK / BOUNDS_SEQ / multi-monitor clamp.
+        let packed_xy = ((i64::from(rect.left) & 0xFFFF_FFFF) | (i64::from(rect.top) << 32)) as isize;
+        let _ = PostThreadMessageW(
+            tid,
+            WM_ORDIS_PERCH_SYNC,
+            WPARAM(tracked as usize),
+            LPARAM(packed_xy),
+        );
+    }
+}
 
 #[cfg(windows)]
 std::thread_local! {
@@ -1312,6 +1691,31 @@ fn run_windows_quick_ask_hook(app: tauri::AppHandle) {
         return;
     };
 
+    let win_event_flags =
+        win_event_ffi::WINEVENT_OUTOFCONTEXT | win_event_ffi::WINEVENT_SKIPOWNPROCESS;
+    let sys_event_hook = unsafe {
+        win_event_ffi::SetWinEventHook(
+            win_event_ffi::EVENT_SYSTEM_MINIMIZESTART,
+            win_event_ffi::EVENT_SYSTEM_MINIMIZESTART,
+            std::ptr::null_mut(),
+            Some(perched_win_event_proc),
+            0,
+            0,
+            win_event_flags,
+        )
+    };
+    let obj_event_hook = unsafe {
+        win_event_ffi::SetWinEventHook(
+            win_event_ffi::EVENT_OBJECT_DESTROY,
+            win_event_ffi::EVENT_OBJECT_LOCATIONCHANGE,
+            std::ptr::null_mut(),
+            Some(perched_win_event_proc),
+            0,
+            0,
+            win_event_flags,
+        )
+    };
+
     if !HOOK_SHUTDOWN.load(Ordering::SeqCst) {
         loop {
             let status = unsafe { GetMessageW(&mut msg, None, 0, 0) };
@@ -1330,6 +1734,33 @@ fn run_windows_quick_ask_hook(app: tauri::AppHandle) {
                     serde_json::json!({
                         "active": active,
                         "shortcut": shortcut,
+                    }),
+                );
+            } else if msg.message == WM_ORDIS_PERCH_SYNC {
+                let tracked_hwnd = msg.wParam.0 as isize;
+                let packed = msg.lParam.0 as i64;
+                let win_x = (packed & 0xFFFF_FFFF) as i32;
+                let win_y = (packed >> 32) as i32;
+                let bounds = inspect_tracked_window_bounds(tracked_hwnd);
+                let _ = app.emit_to(
+                    ORDIS_WINDOW_LABEL,
+                    "ordis-perched-window-sync",
+                    serde_json::json!({
+                        "hwnd": tracked_hwnd,
+                        "winX": win_x,
+                        "winY": win_y,
+                        "detached": false,
+                        "trackedWindow": bounds,
+                    }),
+                );
+            } else if msg.message == WM_ORDIS_PERCH_DETACHED {
+                let tracked_hwnd = msg.wParam.0 as isize;
+                let _ = app.emit_to(
+                    ORDIS_WINDOW_LABEL,
+                    "ordis-perched-window-sync",
+                    serde_json::json!({
+                        "hwnd": tracked_hwnd,
+                        "detached": true,
                     }),
                 );
             } else if msg.message == WM_ORDIS_QUICK_ASK_TRIGGER {
@@ -1351,6 +1782,12 @@ fn run_windows_quick_ask_hook(app: tauri::AppHandle) {
     }
 
     unsafe {
+        if !sys_event_hook.is_null() {
+            let _ = win_event_ffi::UnhookWinEvent(sys_event_hook);
+        }
+        if !obj_event_hook.is_null() {
+            let _ = win_event_ffi::UnhookWinEvent(obj_event_hook);
+        }
         let _ = UnhookWindowsHookEx(hook_handle);
     }
     HOOK_THREAD_ID.store(0, Ordering::SeqCst);
@@ -1580,6 +2017,7 @@ mod tests {
 
         let mut candidates = Vec::new();
         candidates.push(DesktopWindowRect {
+            hwnd: 101,
             x: 10,
             y: 10,
             width: 100,
@@ -1588,6 +2026,7 @@ mod tests {
             category: "other".into(),
         });
         candidates.push(DesktopWindowRect {
+            hwnd: 102,
             x: -32000,
             y: -32000,
             width: 1200,
@@ -1597,6 +2036,7 @@ mod tests {
         });
         for idx in 0..15 {
             candidates.push(DesktopWindowRect {
+                hwnd: 200 + idx as isize,
                 x: idx * 40,
                 y: idx * 20,
                 width: 800,
@@ -1613,10 +2053,113 @@ mod tests {
         assert!(!filtered[1].is_foreground);
 
         let serialized = serde_json::to_value(&filtered[0]).unwrap();
+        assert_eq!(serialized["hwnd"], 200);
         assert_eq!(serialized["isForeground"], true);
         assert_eq!(serialized["category"], "editor");
         assert_eq!(serialized["width"], 800);
         assert_eq!(serialized["height"], 600);
+    }
+
+    #[test]
+    fn z_order_culling_skips_windows_whose_top_perch_anchor_is_occluded() {
+        let z_ordered = vec![
+            DesktopWindowRect {
+                hwnd: 1001,
+                x: 100,
+                y: 50,
+                width: 800,
+                height: 600,
+                is_foreground: true,
+                category: "editor".into(),
+            },
+            DesktopWindowRect {
+                hwnd: 1002,
+                x: 200,
+                y: 120,
+                width: 800,
+                height: 600,
+                is_foreground: false,
+                category: "browser".into(),
+            },
+            DesktopWindowRect {
+                hwnd: 1003,
+                x: 600,
+                y: 400,
+                width: 600,
+                height: 500,
+                is_foreground: false,
+                category: "chat".into(),
+            },
+            DesktopWindowRect {
+                hwnd: 1004,
+                x: 1050,
+                y: 60,
+                width: 800,
+                height: 600,
+                is_foreground: false,
+                category: "media".into(),
+            },
+            DesktopWindowRect {
+                hwnd: 1005,
+                x: 150,
+                y: 10,
+                width: 800,
+                height: 600,
+                is_foreground: false,
+                category: "warframe".into(),
+            },
+        ];
+
+        let culled = cull_occluded_desktop_windows(z_ordered);
+        let hwnds: Vec<isize> = culled.iter().map(|w| w.hwnd).collect();
+        assert_eq!(hwnds, vec![1001, 1004, 1005]);
+
+        assert_eq!(inspect_tracked_window_bounds(0), None);
+        let snap = DesktopEnvironmentSnapshot {
+            os_idle_ms: 4200,
+            tracked_window: Some(TrackedWindowBounds {
+                hwnd: 1001,
+                x: 100,
+                y: 50,
+                width: 800,
+                height: 600,
+                minimized: false,
+                visible: true,
+                category: "editor".into(),
+            }),
+            media_playing: true,
+            media_app: Some("Spotify".into()),
+            media_title: Some("Sleeping in the Cold Below".into()),
+            audio_peak: 0.62,
+            beat_onset: true,
+            bpm_estimate: 118,
+        };
+        let json = serde_json::to_value(&snap).unwrap();
+        assert_eq!(json["osIdleMs"], 4200);
+        assert_eq!(json["trackedWindow"]["hwnd"], 1001);
+        assert_eq!(json["trackedWindow"]["minimized"], false);
+        assert_eq!(json["trackedWindow"]["visible"], true);
+        assert_eq!(json["mediaPlaying"], true);
+        assert_eq!(json["mediaApp"], "Spotify");
+        assert_eq!(json["mediaTitle"], "Sleeping in the Cold Below");
+        assert!((json["audioPeak"].as_f64().unwrap() - 0.62).abs() < 1e-4);
+        assert_eq!(json["beatOnset"], true);
+        assert_eq!(json["bpmEstimate"], 118);
+
+        assert_eq!(
+            compute_perched_window_origin(200, 140, 900, 40, -96, 116),
+            Some((240, 44))
+        );
+        // Secondary monitor above primary (negative top coordinate) remains supported
+        assert_eq!(
+            compute_perched_window_origin(100, -500, 1280, 40, -96, 116),
+            Some((140, -596))
+        );
+        // Narrow tool window (< MIN_DESKTOP_WINDOW_WIDTH) detaches cleanly
+        assert_eq!(
+            compute_perched_window_origin(100, 100, 120, 40, -96, 116),
+            None
+        );
     }
 
     #[test]

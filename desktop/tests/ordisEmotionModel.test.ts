@@ -6,6 +6,7 @@ import {
   defaultOrdisEmotionState,
   formatEmotionBlockForPrompt,
   localDayKey,
+  mapEmotionMoodToAvatarMood,
   resolveAffinityTier,
 } from '../src/ordisEmotionModel.ts';
 
@@ -66,4 +67,30 @@ test('emotion decay shifts mood softly over idle hours and reset preserves glitc
   assert.equal(reset.mood, 'idle');
   assert.equal(reset.affinity, 50);
   assert.equal(reset.glitchIntensity, 'subtle');
+});
+
+test('mapEmotionMoodToAvatarMood maps sleepy to doze, formatEmotionBlockForPrompt includes valence/energy, and rapid fling spam nudges affinity by -1', () => {
+  assert.equal(mapEmotionMoodToAvatarMood('sleepy') as string, 'doze');
+  assert.notEqual(mapEmotionMoodToAvatarMood('sleepy'), 'docked');
+  assert.equal(mapEmotionMoodToAvatarMood('proud'), 'smug');
+  assert.equal(mapEmotionMoodToAvatarMood('concerned'), 'comfort');
+
+  const t0 = 1_700_000_000_000;
+  let state = defaultOrdisEmotionState(t0);
+  const enBlock = formatEmotionBlockForPrompt(state, 'en', t0);
+  const zhBlock = formatEmotionBlockForPrompt(state, 'zh', t0);
+  assert.match(enBlock, /valence=\+0\.20/);
+  assert.match(enBlock, /energy=0\.55/);
+  assert.match(zhBlock, /效价=\+0\.20/);
+  assert.match(zhBlock, /活力=0\.55/);
+
+  state = applyEmotionEvent(state, { type: 'physical_fling', bounceCount: 4 }, t0 + 1_000);
+  const afterFirstHarsh = state.affinity;
+  state = applyEmotionEvent(state, { type: 'physical_fling', bounceCount: 4 }, t0 + 4_000);
+  assert.equal(state.affinity, afterFirstHarsh - 1);
+  assert.equal(state.mood, 'glitched');
+
+  const beforeConstructive = state.affinity;
+  state = applyEmotionEvent(state, { type: 'negative_feedback' }, t0 + 8_000);
+  assert.ok(state.affinity >= beforeConstructive);
 });

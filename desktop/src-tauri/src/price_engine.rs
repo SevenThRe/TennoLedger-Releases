@@ -60,6 +60,24 @@ fn read_bounded_json(response: reqwest::blocking::Response) -> Result<Value, Str
     read_bounded_json_reader(response, content_length)
 }
 
+fn trim_upper_outliers_f64(values: &mut Vec<f64>) {
+    let n = values.len();
+    if n <= 1 {
+        return;
+    }
+    for i in 2..n {
+        let prev = values[i - 1];
+        let curr = values[i];
+        if curr >= prev * 2.0 && curr - prev >= 8.0 {
+            values.truncate(i);
+            return;
+        }
+    }
+    if n == 2 && values[1] >= values[0] * 2.0 && values[1] - values[0] >= 8.0 {
+        values.truncate(1);
+    }
+}
+
 fn trim_upper_outliers(values: &mut Vec<(f64, Value)>) {
     let n = values.len();
     if n <= 1 {
@@ -104,11 +122,16 @@ fn round_price(price: f64) -> f64 {
 pub fn calculate(data: &Value) -> Result<Value, String> {
     let orders = data.as_array().ok_or("Invalid WM orders array")?;
     let mut sell: BTreeMap<String, (f64, Value)> = BTreeMap::new();
+    let mut offline_sell: BTreeMap<String, f64> = BTreeMap::new();
     let mut buy: Vec<f64> = vec![];
     for o in orders {
-        if o["visible"].as_bool() != Some(true)
-            || !matches!(o["user"]["status"].as_str(), Some("online" | "ingame"))
-        {
+        if o["visible"].as_bool() != Some(true) {
+            continue;
+        }
+        let status = o["user"]["status"].as_str();
+        let is_online = matches!(status, Some("online" | "ingame"));
+        let is_offline = status == Some("offline");
+        if !is_online && !is_offline {
             continue;
         }
         if o.get("rank")
@@ -149,10 +172,19 @@ pub fn calculate(data: &Value) -> Result<Value, String> {
         let Some(seller) = o["user"]["id"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
+        if is_offline {
+            if o["type"] == "sell" {
+                let entry = offline_sell.entry(seller.into()).or_insert(unit);
+                if unit < *entry {
+                    *entry = unit;
+                }
+            }
+            continue;
+        }
         if o["type"] == "buy" {
             buy.push(unit);
         } else if o["type"] == "sell" {
-            let evidence = json!({"sellerId":seller,"orderId":o["id"],"unitPrice":unit,"platinum":p,"perTrade":pack,"status":o["user"]["status"]});
+            let evidence = json!({"sellerId":seller,"orderId":o["id"],"unitPrice":unit,"platinum":p,"perTrade":pack,"status":status});
             let entry = sell
                 .entry(seller.into())
                 .or_insert((unit, evidence.clone()));
@@ -165,6 +197,19 @@ pub fn calculate(data: &Value) -> Result<Value, String> {
     values.sort_by(|a, b| a.0.total_cmp(&b.0));
     values.truncate(5);
     trim_upper_outliers(&mut values);
+    if !values.is_empty() && offline_sell.len() >= 4 {
+        let mut offline_prices: Vec<f64> = offline_sell.into_values().collect();
+        offline_prices.sort_by(f64::total_cmp);
+        offline_prices.truncate(5);
+        trim_upper_outliers_f64(&mut offline_prices);
+        if let Some(offline_median) = median_f64(&offline_prices).filter(|m| *m > 0.) {
+            let anchor_cap = (offline_median * 2.8).max(offline_median + 15.0);
+            let near_offline = values[0].0 <= (offline_median * 1.8).max(offline_median + 5.0);
+            if values.len() <= 2 || near_offline {
+                values.retain(|v| v.0 < anchor_cap);
+            }
+        }
+    }
     let count = values.len();
     let unit_prices: Vec<f64> = values.iter().map(|v| v.0).collect();
     let median = median_f64(&unit_prices);
@@ -415,6 +460,49 @@ mod tests {
         .unwrap();
         assert_eq!(lowball["price"], 11.);
         assert_eq!(lowball["sampleCount"], 5);
+
+        // Off-peak single 60p anchor bot (e.g. damaged_necramech_weapon_stock) against >=4 offline 5p sellers -> rejected, never 60p.
+        let mut stock_orders = vec![order("lys_bot", 60.)];
+        for (idx, p) in [4., 5., 5., 5., 5., 6.].into_iter().enumerate() {
+            let mut off = order(&format!("off-{idx}"), p);
+            off["user"]["status"] = json!("offline");
+            stock_orders.push(off);
+        }
+        let stock_quote = calculate(&json!(stock_orders)).unwrap();
+        assert!(stock_quote["price"].is_null());
+        assert_eq!(stock_quote["sampleCount"], 0);
+
+        // 1 real online seller (10p) + 3 escalating anchor bots [10, 30, 44, 60] against >=4 offline ~9p sellers -> keeps 10p!
+        let mut barrel_orders = vec![
+            order("real", 10.),
+            order("bot1", 30.),
+            order("bot2", 44.),
+            order("bot3", 60.),
+        ];
+        for (idx, p) in [8., 9., 9., 10., 10.].into_iter().enumerate() {
+            let mut off = order(&format!("b-off-{idx}"), p);
+            off["user"]["status"] = json!("offline");
+            barrel_orders.push(off);
+        }
+        let barrel_quote = calculate(&json!(barrel_orders)).unwrap();
+        assert_eq!(barrel_quote["price"], 10.);
+        assert_eq!(barrel_quote["sampleCount"], 1);
+
+        // Genuine liquid vault shift (>=3 online sellers all at [40, 42, 45, 48] above stale offline 7p) -> preserved!
+        let mut vaulted_orders = vec![
+            order("v1", 40.),
+            order("v2", 42.),
+            order("v3", 45.),
+            order("v4", 48.),
+        ];
+        for (idx, p) in [6., 7., 7., 8.].into_iter().enumerate() {
+            let mut off = order(&format!("v-off-{idx}"), p);
+            off["user"]["status"] = json!("offline");
+            vaulted_orders.push(off);
+        }
+        let vaulted_quote = calculate(&json!(vaulted_orders)).unwrap();
+        assert_eq!(vaulted_quote["price"], 43.5);
+        assert_eq!(vaulted_quote["sampleCount"], 4);
     }
     #[test]
     fn historical_spike_guard_blocks_thin_bot_spikes_and_allows_sustained_or_liquid_shifts() {
@@ -1349,6 +1437,30 @@ impl PriceEngine {
                 )
                 .map_err(err)?;
             transaction.commit().map_err(err)?;
+            seeded = true;
+        }
+        let guard_rev: Option<String> = db
+            .query_row(
+                "SELECT value FROM price_meta WHERE key='thin_bot_guard_rev'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        if guard_rev.as_deref() != Some("v1") {
+            let tx = db.transaction().map_err(err)?;
+            tx.execute(
+                "UPDATE price_quotes SET fetched=NULL, quote=NULL, next_due=0 \
+                 WHERE quote IS NOT NULL AND COALESCE(CAST(json_extract(quote, '$.sampleCount') AS INTEGER), 0) <= 2",
+                [],
+            )
+            .map_err(err)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO price_meta VALUES('thin_bot_guard_rev','v1')",
+                [],
+            )
+            .map_err(err)?;
+            tx.commit().map_err(err)?;
             seeded = true;
         }
         let client = reqwest::blocking::Client::builder()

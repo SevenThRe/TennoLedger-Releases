@@ -7,6 +7,7 @@ import {
   executeExtendedAccountQuery,
   executeExtendedAppControl,
   executeExtendedMarketRead,
+  type AppCapabilitiesHooks,
 } from '../appCapabilitiesModel.ts';
 import {
   executeAssistantTool,
@@ -232,6 +233,10 @@ export const resolveWikiSchema = z.object({
     .enum(['auto', 'zh', 'en'])
     .optional()
     .describe('Preferred Wiki language (zh -> Huiji Wiki, en -> Official Wiki).'),
+  includeSummary: z
+    .boolean()
+    .optional()
+    .describe('Fetch live verified Wiki article text summary & mechanics sections (default true).'),
   openBrowser: z
     .boolean()
     .optional()
@@ -411,15 +416,151 @@ export function mapCanonicalArgs(
         },
       };
 
-    case 'app_control':
+    case 'app_control': {
+      const { spotlightTarget: _spotTarget, spotlightLabel: _spotLabel, ...canonicalArgs } = rawArgs;
       return {
         canonicalTool: 'app_action',
-        canonicalArgs: rawArgs,
+        canonicalArgs,
       };
+    }
 
-    case 'resolve_wiki':
-      return { canonicalTool: 'resolve_wiki', canonicalArgs: rawArgs };
+    case 'resolve_wiki': {
+      const { includeSummary: _incSummary, ...canonicalArgs } = rawArgs;
+      return { canonicalTool: 'resolve_wiki', canonicalArgs };
+    }
   }
+}
+
+function firstValidHttpUrl(candidates: readonly unknown[]): string {
+  for (const cand of candidates) {
+    if (typeof cand === 'string') {
+      const trimmed = cand.trim();
+      if (/^https?:\/\//i.test(trimmed)) return trimmed;
+    }
+  }
+  return '';
+}
+
+function extractVerifiedWikiTargetFromRecord(
+  rec: Record<string, unknown>,
+  lang: 'zh' | 'en',
+  fallbackQuery?: string,
+): { url: string; title?: string } | null {
+  const primaryObj =
+    rec.primary && typeof rec.primary === 'object' && !Array.isArray(rec.primary)
+      ? (rec.primary as Record<string, unknown>)
+      : undefined;
+  const alternateObj =
+    rec.alternate && typeof rec.alternate === 'object' && !Array.isArray(rec.alternate)
+      ? (rec.alternate as Record<string, unknown>)
+      : undefined;
+  const itemObj =
+    rec.item && typeof rec.item === 'object' && !Array.isArray(rec.item)
+      ? (rec.item as Record<string, unknown>)
+      : undefined;
+
+  const directCandidates =
+    lang === 'en'
+      ? [
+          primaryObj?.url,
+          rec.officialUrl,
+          rec.enUrl,
+          rec.wikiUrlEn,
+          rec.primaryUrl,
+          rec.preferredUrl,
+          rec.url,
+          rec.wikiUrl,
+          alternateObj?.url,
+          rec.huijiUrl,
+          rec.zhUrl,
+        ]
+      : [
+          primaryObj?.url,
+          rec.huijiUrl,
+          rec.zhUrl,
+          rec.wikiUrlZh,
+          rec.primaryUrl,
+          rec.preferredUrl,
+          rec.url,
+          rec.wikiUrl,
+          alternateObj?.url,
+          rec.officialUrl,
+          rec.enUrl,
+        ];
+  let url = firstValidHttpUrl(directCandidates);
+
+  if (!url && rec.wiki && typeof rec.wiki === 'object' && !Array.isArray(rec.wiki)) {
+    const wikiObj = rec.wiki as Record<string, unknown>;
+    url = firstValidHttpUrl(
+      lang === 'en'
+        ? [wikiObj.en, wikiObj.officialUrl, wikiObj.primaryUrl, wikiObj.url, wikiObj.zh, wikiObj.huijiUrl]
+        : [wikiObj.zh, wikiObj.huijiUrl, wikiObj.primaryUrl, wikiObj.url, wikiObj.en, wikiObj.officialUrl],
+    );
+  }
+
+  if (!url && rec.links) {
+    if (Array.isArray(rec.links)) {
+      const preferredLink = rec.links.find(
+        item =>
+          item &&
+          typeof item === 'object' &&
+          String((item as Record<string, unknown>).lang ?? '').toLowerCase() === lang &&
+          typeof (item as Record<string, unknown>).url === 'string',
+      ) as Record<string, unknown> | undefined;
+      const fallbackLink = rec.links.find(
+        item =>
+          item &&
+          typeof item === 'object' &&
+          typeof (item as Record<string, unknown>).url === 'string',
+      ) as Record<string, unknown> | undefined;
+      url = firstValidHttpUrl([preferredLink?.url, fallbackLink?.url]);
+    } else if (typeof rec.links === 'object') {
+      const linksObj = rec.links as Record<string, unknown>;
+      url = firstValidHttpUrl(
+        lang === 'en'
+          ? [linksObj.en, linksObj.official, linksObj.primary, linksObj.zh, linksObj.huiji]
+          : [linksObj.zh, linksObj.huiji, linksObj.primary, linksObj.en, linksObj.official],
+      );
+    }
+  }
+
+  const rawTitleCandidates =
+    lang === 'en'
+      ? [rec.title, itemObj?.name, rec.name, rec.nameEn, rec.query, fallbackQuery, itemObj?.zh, rec.zh]
+      : [rec.title, itemObj?.zh, rec.zh, rec.nameZh, itemObj?.name, rec.name, rec.query, fallbackQuery];
+  let title: string | undefined;
+  for (const t of rawTitleCandidates) {
+    if (typeof t === 'string' && t.trim()) {
+      title = t.trim();
+      break;
+    }
+  }
+
+  return url ? { url, ...(title ? { title } : {}) } : null;
+}
+
+function extractVerifiedWikiTarget(
+  rawData: unknown,
+  lang: 'zh' | 'en',
+  fallbackQuery?: string,
+): { url: string; title?: string } | null {
+  if (!rawData || typeof rawData !== 'object' || Array.isArray(rawData)) return null;
+  const rec = rawData as Record<string, unknown>;
+  const direct = extractVerifiedWikiTargetFromRecord(rec, lang, fallbackQuery);
+  if (direct) return direct;
+
+  for (const listKey of ['items', 'matches', 'results']) {
+    const arr = rec[listKey];
+    if (Array.isArray(arr) && arr.length > 0 && arr[0] && typeof arr[0] === 'object') {
+      const nested = extractVerifiedWikiTargetFromRecord(
+        arr[0] as Record<string, unknown>,
+        lang,
+        fallbackQuery,
+      );
+      if (nested) return nested;
+    }
+  }
+  return null;
 }
 
 const EXTENDED_APP_CONTROL_KINDS = new Set([
@@ -431,6 +572,7 @@ const EXTENDED_APP_CONTROL_KINDS = new Set([
   'update_app_preference',
   'check_app_update',
   'open_item_detail',
+  'highlight_ui',
 ]);
 
 export async function dispatchCanonicalToolWithSchema(
@@ -569,6 +711,33 @@ export async function dispatchCanonicalToolWithSchema(
           }
         }
       }
+      if (
+        kind === 'highlight_ui' &&
+        typeof nextRec.page === 'string' &&
+        nextRec.page.trim() &&
+        hooks?.navigateApp
+      ) {
+        try {
+          await Promise.resolve(
+            hooks.navigateApp({
+              page: nextRec.page.trim() as AssistantAppPage,
+              ...(typeof nextRec.view === 'string' && nextRec.view.trim()
+                ? { view: nextRec.view.trim() }
+                : {}),
+            }),
+          );
+        } catch (err) {
+          return {
+            canonicalTool: 'app_action',
+            canonicalArgs: nextRec,
+            result: {
+              ok: false,
+              tool: 'extended_app_control',
+              error: err instanceof Error ? err.message : String(err),
+            },
+          };
+        }
+      }
       const extRes = await executeExtendedAppControl(nextRec, hooks?.capabilities, en);
       return {
         canonicalTool: 'app_action',
@@ -579,7 +748,86 @@ export async function dispatchCanonicalToolWithSchema(
   }
 
   const mapped = mapCanonicalArgs(toolName, parsedRec);
-  const result = await executeAssistantTool(ctx, mapped.canonicalTool, mapped.canonicalArgs, hooks);
+  let result: AssistantToolResponse | AssistantExtendedToolResponse = await executeAssistantTool(
+    ctx,
+    mapped.canonicalTool,
+    mapped.canonicalArgs,
+    hooks,
+  );
+
+  if (
+    toolName === 'app_control' &&
+    parsedRec.kind === 'navigate' &&
+    result.ok &&
+    typeof parsedRec.spotlightTarget === 'string' &&
+    parsedRec.spotlightTarget.trim() &&
+    hooks?.capabilities?.spotlightUi
+  ) {
+    const spotRes = await hooks.capabilities
+      .spotlightUi({
+        spotlightTarget: parsedRec.spotlightTarget.trim(),
+        ...(typeof parsedRec.page === 'string' && parsedRec.page.trim()
+          ? { page: parsedRec.page.trim() }
+          : {}),
+        ...(typeof parsedRec.spotlightLabel === 'string' && parsedRec.spotlightLabel.trim()
+          ? { spotlightLabel: parsedRec.spotlightLabel.trim() }
+          : {}),
+      })
+      .catch(() => null);
+    if (spotRes && result.data && typeof result.data === 'object' && !Array.isArray(result.data)) {
+      const enrichedData: Record<string, unknown> = {
+        ...(result.data as Record<string, unknown>),
+        spotlight: spotRes,
+      };
+      result = {
+        ...result,
+        data: enrichedData,
+      } as unknown as AssistantToolResponse;
+    }
+  }
+
+  if (
+    toolName === 'resolve_wiki' &&
+    result.ok &&
+    parsedRec.includeSummary !== false &&
+    hooks?.capabilities?.fetchWikiArticleSummary
+  ) {
+    const resolvedLang: 'zh' | 'en' =
+      parsedRec.lang === 'en' ? 'en' : parsedRec.lang === 'zh' ? 'zh' : en ? 'en' : 'zh';
+    const fallbackQuery = typeof parsedRec.query === 'string' ? parsedRec.query.trim() : undefined;
+    const wikiTarget = extractVerifiedWikiTarget(result.data, resolvedLang, fallbackQuery);
+    if (wikiTarget) {
+      const article = await hooks.capabilities
+        .fetchWikiArticleSummary({
+          url: wikiTarget.url,
+          ...(wikiTarget.title ? { title: wikiTarget.title } : {}),
+          lang: resolvedLang,
+        })
+        .catch(() => null);
+      if (
+        article &&
+        typeof article.summary === 'string' &&
+        article.summary.trim() &&
+        result.data &&
+        typeof result.data === 'object' &&
+        !Array.isArray(result.data)
+      ) {
+        const enrichedWikiData: Record<string, unknown> = {
+          ...(result.data as Record<string, unknown>),
+          articleSummary: article.summary.trim(),
+          articleSections: Array.isArray(article.sections) ? article.sections : [],
+          untrustedExternalContent: true,
+          ...(article.sourceHost ? { articleSourceHost: article.sourceHost } : {}),
+          ...(article.title ? { articleTitle: article.title } : {}),
+        };
+        result = {
+          ...result,
+          data: enrichedWikiData,
+        } as unknown as AssistantToolResponse;
+      }
+    }
+  }
+
   return {
     canonicalTool: mapped.canonicalTool,
     canonicalArgs: mapped.canonicalArgs,
@@ -742,9 +990,11 @@ export const CORE_CAPABILITY_DESCRIPTORS: readonly OrdisCapabilityDescriptor<any
     safetyTier: 'read',
     isMutatingCall: args => Boolean(args.openBrowser),
     description:
-      'Resolve verified Warframe Wiki links (Huiji Wiki for zh, Official Wiki for en). Set openBrowser:true ONLY if the user explicitly asks to open it in their browser.',
-    promptSummaryEn: 'Resolve verified Huiji/Official Warframe Wiki links (optionally open in browser).',
-    promptSummaryZh: '解析已核验的灰机/官方 Warframe Wiki 链接（仅在用户要求时打开浏览器）。',
+      'Resolve verified Warframe Wiki links (Huiji Wiki for zh, Official Wiki for en) and optionally fetch verified live Wiki article summary & mechanics sections. Set openBrowser:true ONLY if the user explicitly asks to open it in their browser.',
+    promptSummaryEn:
+      'Resolve verified Huiji/Official Warframe Wiki links with live article summary & mechanics sections.',
+    promptSummaryZh:
+      '解析已核验的灰机/官方 Warframe Wiki 链接并读取词条摘要与机制章节（仅在用户要求时打开浏览器）。',
     inputSchema: resolveWikiSchema,
     formatCallSummary: (rec, en) => {
       const firstQuery = extractFirstQuery(rec);
@@ -756,7 +1006,30 @@ export const CORE_CAPABILITY_DESCRIPTORS: readonly OrdisCapabilityDescriptor<any
           ? 'Resolving verified Wiki links'
           : '解析已核验 Wiki 链接';
     },
-    execute: createCanonicalExecutor('resolve_wiki', resolveWikiSchema),
+    execute: async (ctx, args) => {
+      const extraAppHooks = (ctx as { appHooks?: AppCapabilitiesHooks }).appHooks;
+      const mergedHooks: AssistantToolHooks | undefined = extraAppHooks
+        ? {
+            ...ctx.hooks,
+            capabilities: {
+              ...extraAppHooks,
+              ...ctx.hooks?.capabilities,
+            },
+          }
+        : ctx.hooks;
+      const dispatched = await dispatchCanonicalToolWithSchema(
+        ctx.assistantCtx,
+        'resolve_wiki',
+        resolveWikiSchema,
+        args,
+        mergedHooks,
+      );
+      return {
+        fullResult: dispatched.result,
+        recordedToolName: dispatched.canonicalTool,
+        recordedArgs: dispatched.canonicalArgs,
+      };
+    },
   },
   {
     id: 'core.web_search',

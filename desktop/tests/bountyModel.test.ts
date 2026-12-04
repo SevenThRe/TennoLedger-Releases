@@ -18,6 +18,7 @@ import {
  filterCatalogRewardRows,
  findActiveBountyMatches,
  findMatchingSubscription,
+ formatBountyInlineChipName,
  formatPlatinum,
  formatPlatinumNumber,
  groupRewardsByRarity,
@@ -555,4 +556,20 @@ test('real bounty catalog matches expected tradable subset in wm-prices snapshot
  assert.equal(resolveBountyItemPrice({itemId:'/Lotus/Types/Items/MiscItems/SchismKey',en:'Aya',quantity:1},index).state,'untradable');
  assert.equal(resolveBountyItemPrice({itemId:'@endo:600',en:'600 Endo',quantity:1},index).state,'untradable');
  assert.equal(resolveBountyItemPrice({itemId:'@credits:4500',en:'4,500 Credits',quantity:1},index).state,'untradable');
+
+ // Isolation Vault Damaged Necramech Weapon parts map strictly to damaged_necramech_weapon_* (never voidrig_set / built mech) and keep distinct compact labels
+ const stockPrice=resolveBountyItemPrice({
+  itemId:'/Lotus/Types/Gameplay/InfestedMicroplanet/Resources/Mechs/DamagedMechWeaponStockItem',
+  en:'Damaged Necramech Weapon Stock',
+  quantity:1,
+ },index);
+ assert.equal(stockPrice.slug,'damaged_necramech_weapon_stock');
+ assert.equal(
+  formatBountyInlineChipName({zh:'损坏的殁世机甲武器 枪托',en:'Damaged Necramech Weapon Stock',quantity:1},false),
+  '机甲武器·枪托',
+ );
+ assert.equal(
+  formatBountyInlineChipName({zh:'损坏的殁世机甲 外壳',en:'Damaged Necramech Casing',quantity:1},false),
+  '损坏机甲·外壳',
+ );
 });

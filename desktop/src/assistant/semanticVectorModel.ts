@@ -4,7 +4,7 @@
  * so browser fallback and pure unit tests perform genuine cross-lingual semantic retrieval.
  */
 
-export const LOCAL_EMBED_MODEL_ID = 'local-hybrid-v1';
+export const LOCAL_EMBED_MODEL_ID = 'local-hybrid-v2';
 export const LOCAL_EMBED_DIM = 256;
 export const DEFAULT_RRF_K = 60;
 export const MAX_REMOTE_EMBED_DIM = 4096;
@@ -91,6 +91,12 @@ const WARFRAME_CONCEPT_CLUSTERS: readonly ConceptCluster[] = [
   { id: 'laetum', terms: ['laetum', 'felarx', 'phenmor', '风鸣', '菲拉克斯', '凤鸣'] },
   { id: 'burston', terms: ['burston', 'strun', 'latron', 'boar', 'dual toxocyst', '布斯顿', '斯特朗', '拉特昂', '野猪', '双子毒囊'] },
   { id: 'magistar', terms: ['magistar', 'ceramic dagger', 'praedos', 'okina', '执法者', '陶瓷匕首', '双镰'] },
+  { id: 'life_study_exam', terms: ['study', 'studying', 'exam', 'exams', 'final', 'finals', 'midterm', 'grade', 'grades', 'fail', 'failed', 'flunk', 'homework', 'thesis', 'paper', 'academic', 'school', 'college', 'university', 'course', 'class', 'gpa', '学业', '学习', '考试', '期末', '期末考', '期中', '挂科', '及格', '不及格', '成绩', '分数', '绩点', '论文', '作业', '毕设', '考研', '复习', '学校', '大学', '上课', '课程'] },
+  { id: 'life_work_overtime', terms: ['work', 'working', 'job', 'office', 'overtime', 'deadline', 'boss', 'meeting', 'shift', 'commute', 'career', 'workload', 'burnout', '上班', '工作', '加班', '赶工', '死线', '老板', '领导', '开会', '通勤', '打工', '职场', '社畜', '项目', '出差', '下班'] },
+  { id: 'life_sleep_rest', terms: ['sleep', 'sleeping', 'insomnia', 'stay up', 'all-nighter', 'late night', 'nap', 'rest', 'tired', 'exhausted', 'fatigue', 'sleepy', 'drowsy', 'bed', '睡觉', '睡眠', '失眠', '熬夜', '通宵', '晚睡', '休息', '困', '犯困', '好累', '疲惫', '累死', '精疲力尽', '补觉', '早睡'] },
+  { id: 'life_mood_stress', terms: ['mood', 'sad', 'upset', 'depressed', 'down', 'anxious', 'anxiety', 'stress', 'stressed', 'pressure', 'frustrated', 'annoyed', 'happy', 'glad', 'excited', 'joy', 'cheer', 'comfort', '心情', '情绪', '难过', '伤心', '低落', '沮丧', '郁闷', '烦躁', '心烦', '焦虑', '压力', '压力大', '压力好大', '很差', '糟糕', '崩溃', '委屈', '开心', '高兴', '快乐', '兴奋', '安慰'] },
+  { id: 'life_pets_family', terms: ['pet', 'pets', 'cat', 'cats', 'kitten', 'dog', 'dogs', 'puppy', 'family', 'parents', 'mom', 'dad', 'friend', 'friends', 'roommate', 'partner', '宠物', '猫', '猫咪', '小猫', '撸猫', '狗', '狗狗', '小狗', '遛狗', '家人', '父母', '爸妈', '妈妈', '爸爸', '朋友', '室友', '对象'] },
+  { id: 'life_music_media', terms: ['music', 'song', 'songs', 'playlist', 'album', 'listen', 'listening', 'bgm', 'video', 'videos', 'movie', 'anime', 'stream', 'podcast', '音乐', '听歌', '歌曲', '歌单', '专辑', '旋律', '伴奏', '视频', '电影', '番剧', '动漫', '直播', '播客'] },
 ];
 
 const FNV_OFFSET_BASIS = 0x811c9dc5;
@@ -385,7 +391,8 @@ export function rankMemoriesHybridLocal<T extends HybridRankableMemory>(
     options?.queryVector && isValidEmbeddingVector(options.queryVector)
       ? normalizeVector(options.queryVector)
       : null;
-  const queryVec = cleanQuery ? (customQueryVec ?? embedLocalText(cleanQuery)) : null;
+  const localQueryVec = cleanQuery ? embedLocalText(cleanQuery) : null;
+  const queryVec = cleanQuery ? (customQueryVec ?? localQueryVec) : null;
 
   const lexicalScored: { id: string; score: number }[] = [];
   const vectorScored: { id: string; score: number }[] = [];
@@ -400,13 +407,14 @@ export function rankMemoriesHybridLocal<T extends HybridRankableMemory>(
       }
       if (queryVec) {
         const storedVec = options?.vectorsById?.get(entry.id);
-        const docVec =
-          storedVec && storedVec.length === queryVec.length
-            ? storedVec
-            : customQueryVec
-              ? null
-              : embedLocalText(text);
-        const sim = docVec ? Math.max(0, cosineSimilarity(queryVec, docVec)) : 0;
+        let sim = 0;
+        if (storedVec && storedVec.length === queryVec.length) {
+          sim = Math.max(0, cosineSimilarity(queryVec, storedVec));
+        } else if (!customQueryVec && localQueryVec) {
+          sim = Math.max(0, cosineSimilarity(localQueryVec, embedLocalText(text)));
+        } else if (localQueryVec) {
+          sim = Math.max(0, cosineSimilarity(localQueryVec, embedLocalText(text))) * 0.85;
+        }
         vectorScoreById.set(entry.id, sim);
         if (sim >= 0.08) {
           vectorScored.push({ id: entry.id, score: sim });
@@ -432,6 +440,8 @@ export function rankMemoriesHybridLocal<T extends HybridRankableMemory>(
     const rrf = cleanQuery ? rrfFuse(lexicalRank, vectorRank, DEFAULT_RRF_K) * 100 : 0;
     const semanticDirect = vectorScore * 3.0;
     const pinnedBoost = entry.pinned ? 1.8 : 0;
+    const coreBoost =
+      entry.topicKey === 'core:persona' || entry.topicKey === 'core:operator_bond' ? 1.2 : 0;
     const importanceBoost = Math.max(1, Math.min(5, entry.importance)) * 0.22;
     const confidenceBoost = Math.max(0, Math.min(1, entry.confidence ?? 0.75)) * 0.35;
     const seenBoost = Math.min(5, Math.max(0, (entry.seenCount ?? 1) - 1)) * 0.08;
@@ -444,6 +454,7 @@ export function rankMemoriesHybridLocal<T extends HybridRankableMemory>(
         (rrf +
           semanticDirect +
           pinnedBoost +
+          coreBoost +
           importanceBoost +
           confidenceBoost +
           seenBoost +

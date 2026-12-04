@@ -122,10 +122,14 @@ export function useOrdisIdlePrefs() {
 
   const update = useCallback((patch: Partial<OrdisIdleChatterPreferences>) => {
     const current = readOrdisIdlePrefs();
-    const next = writeOrdisIdlePrefs({
+    const merged: Partial<OrdisIdleChatterPreferences> = {
       ...current,
       ...patch,
-    });
+    };
+    if (patch.chatterIntervalMinutes !== undefined && patch.frequency === undefined) {
+      delete merged.frequency;
+    }
+    const next = writeOrdisIdlePrefs(normalizeOrdisIdlePrefs(merged));
     setPrefs(next);
   }, []);
 

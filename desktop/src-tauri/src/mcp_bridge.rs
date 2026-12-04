@@ -1,12 +1,12 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 pub const DEFAULT_MCP_PORT: u16 = 17891;
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -28,7 +28,16 @@ const CLIENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 static SERVER_STATE: OnceLock<Mutex<Option<McpServerHandle>>> = OnceLock::new();
 static SYNCED_MANIFEST: OnceLock<Mutex<Vec<serde_json::Value>>> = OnceLock::new();
+static PENDING_FRONTEND_CALLS: OnceLock<Mutex<HashMap<String, mpsc::Sender<(String, bool)>>>> =
+    OnceLock::new();
 static KEY_SEQ: AtomicU64 = AtomicU64::new(1);
+static CALL_SEQ: AtomicU64 = AtomicU64::new(1);
+const FRONTEND_TOOL_TIMEOUT: Duration = Duration::from_secs(8);
+const MAX_PENDING_FRONTEND_CALLS: usize = 32;
+
+fn pending_frontend_calls() -> &'static Mutex<HashMap<String, mpsc::Sender<(String, bool)>>> {
+    PENDING_FRONTEND_CALLS.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -48,14 +57,32 @@ enum McpBackend {
         store: Arc<crate::assistant_sessions::AssistantSessionStore>,
         default_scope: Option<String>,
     },
+    #[cfg(test)]
+    DirectBridged {
+        store: Arc<crate::assistant_sessions::AssistantSessionStore>,
+        default_scope: Option<String>,
+        dispatcher:
+            Arc<dyn Fn(&str, &serde_json::Value) -> Result<(String, bool), String> + Send + Sync>,
+    },
 }
 
 impl McpBackend {
+    fn supports_frontend_bridge(&self) -> bool {
+        match self {
+            McpBackend::App(_) => true,
+            #[cfg(test)]
+            McpBackend::Direct { .. } => false,
+            #[cfg(test)]
+            McpBackend::DirectBridged { .. } => true,
+        }
+    }
+
     fn active_scope(&self) -> Option<String> {
         match self {
             McpBackend::App(app) => crate::active_account_scope(app),
             #[cfg(test)]
-            McpBackend::Direct { default_scope, .. } => default_scope.clone(),
+            McpBackend::Direct { default_scope, .. }
+            | McpBackend::DirectBridged { default_scope, .. } => default_scope.clone(),
         }
     }
 
@@ -69,7 +96,9 @@ impl McpBackend {
                 f(store.inner())
             }
             #[cfg(test)]
-            McpBackend::Direct { store, .. } => f(store.as_ref()),
+            McpBackend::Direct { store, .. } | McpBackend::DirectBridged { store, .. } => {
+                f(store.as_ref())
+            }
         }
     }
 }
@@ -78,6 +107,7 @@ struct McpServerHandle {
     port: u16,
     url: String,
     auth_key: String,
+    has_frontend_bridge: bool,
     shutdown_flag: Arc<AtomicBool>,
     join_handle: Option<std::thread::JoinHandle<()>>,
 }
@@ -274,7 +304,7 @@ fn filter_readonly_manifest(manifest: Vec<serde_json::Value>) -> Vec<serde_json:
             .get("name")
             .and_then(serde_json::Value::as_str)
             .map(str::trim)
-            .filter(|n| valid_tool_name(n) && is_executable_builtin_tool(n))
+            .filter(|n| valid_tool_name(n))
         else {
             continue;
         };
@@ -333,8 +363,43 @@ fn filter_readonly_manifest(manifest: Vec<serde_json::Value>) -> Vec<serde_json:
     filtered
 }
 
-fn merged_exposed_tools() -> Vec<serde_json::Value> {
-    builtin_mcp_tools()
+fn merged_exposed_tools(include_synced: bool) -> Vec<serde_json::Value> {
+    let mut out = builtin_mcp_tools();
+    if !include_synced {
+        return out;
+    }
+    let mut seen: HashSet<String> = out
+        .iter()
+        .filter_map(|t| t.get("name").and_then(serde_json::Value::as_str).map(str::to_string))
+        .collect();
+    let synced = synced_manifest_state()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    for item in synced {
+        if out.len() >= MAX_MANIFEST_TOOLS {
+            break;
+        }
+        let Some(name) = item.get("name").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if seen.insert(name.to_string()) {
+            out.push(item);
+        }
+    }
+    out
+}
+
+fn is_synced_readonly_tool(tool_name: &str) -> bool {
+    if is_executable_builtin_tool(tool_name) {
+        return false;
+    }
+    let guard = synced_manifest_state()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    guard.iter().any(|entry| {
+        entry.get("name").and_then(serde_json::Value::as_str) == Some(tool_name)
+    })
 }
 
 fn update_synced_manifest(manifest: Vec<serde_json::Value>) -> usize {
@@ -343,11 +408,69 @@ fn update_synced_manifest(manifest: Vec<serde_json::Value>) -> usize {
         .lock()
         .unwrap_or_else(|p| p.into_inner());
     *guard = filtered;
-    builtin_mcp_tools().len()
+    drop(guard);
+    merged_exposed_tools(true).len()
 }
 
-fn current_tool_count() -> usize {
-    builtin_mcp_tools().len()
+fn current_tool_count(include_synced: bool) -> usize {
+    merged_exposed_tools(include_synced).len()
+}
+
+fn execute_synced_frontend_tool(
+    backend: &McpBackend,
+    tool_name: &str,
+    args: &serde_json::Value,
+) -> Option<Result<(String, bool), String>> {
+    if !backend.supports_frontend_bridge() || !is_synced_readonly_tool(tool_name) {
+        return None;
+    }
+    match backend {
+        McpBackend::App(app) => {
+            let seq = CALL_SEQ.fetch_add(1, Ordering::Relaxed);
+            let req_id = format!("mcp-fe-{}-{}", std::process::id(), seq);
+            let (tx, rx) = mpsc::channel::<(String, bool)>();
+            {
+                let mut pending = pending_frontend_calls()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if pending.len() >= MAX_PENDING_FRONTEND_CALLS {
+                    return Some(Err("Too many concurrent MCP frontend tool calls".into()));
+                }
+                pending.insert(req_id.clone(), tx);
+            }
+            struct PendingCallGuard(String);
+            impl Drop for PendingCallGuard {
+                fn drop(&mut self) {
+                    let mut pending = pending_frontend_calls()
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner());
+                    pending.remove(&self.0);
+                }
+            }
+            let _guard = PendingCallGuard(req_id.clone());
+
+            let emit_payload = serde_json::json!({
+                "requestId": req_id,
+                "toolName": tool_name,
+                "arguments": args,
+            });
+            let emitted = app
+                .emit_to("main", "mcp-invoke-frontend-tool", &emit_payload)
+                .is_ok()
+                || app.emit("mcp-invoke-frontend-tool", &emit_payload).is_ok();
+            if !emitted {
+                return Some(Err("Frontend workspace bridge unavailable".into()));
+            }
+            match rx.recv_timeout(FRONTEND_TOOL_TIMEOUT) {
+                Ok((content_json, is_error)) => Some(Ok((content_json, is_error))),
+                Err(_) => Some(Err("Frontend tool execution timed out".into())),
+            }
+        }
+        #[cfg(test)]
+        McpBackend::Direct { .. } => None,
+        #[cfg(test)]
+        McpBackend::DirectBridged { dispatcher, .. } => Some(dispatcher(tool_name, args)),
+    }
 }
 
 fn execute_builtin_tool(
@@ -534,7 +657,7 @@ fn handle_jsonrpc_body(backend: &McpBackend, body: &[u8]) -> serde_json::Value {
         "tools/list" => jsonrpc_ok(
             id,
             serde_json::json!({
-                "tools": merged_exposed_tools()
+                "tools": merged_exposed_tools(backend.supports_frontend_bridge())
             }),
         ),
         "tools/call" => {
@@ -570,11 +693,27 @@ fn handle_jsonrpc_body(backend: &McpBackend, body: &[u8]) -> serde_json::Value {
                         "isError": true
                     }),
                 ),
-                None => jsonrpc_error(
-                    id,
-                    -32601,
-                    "Tool not found or not permitted in read-only MCP server",
-                ),
+                None => match execute_synced_frontend_tool(backend, tool_name, &arguments) {
+                    Some(Ok((content_text, is_error))) => jsonrpc_ok(
+                        id,
+                        serde_json::json!({
+                            "content": [{ "type": "text", "text": content_text }],
+                            "isError": is_error
+                        }),
+                    ),
+                    Some(Err(err_text)) => jsonrpc_ok(
+                        id,
+                        serde_json::json!({
+                            "content": [{ "type": "text", "text": err_text }],
+                            "isError": true
+                        }),
+                    ),
+                    None => jsonrpc_error(
+                        id,
+                        -32601,
+                        "Tool not found or not permitted in read-only MCP server",
+                    ),
+                },
             }
         }
         _ => jsonrpc_error(id, -32601, "Method not found"),
@@ -875,6 +1014,7 @@ fn start_server_with_backend(
         update_synced_manifest(entries);
     }
 
+    let has_frontend_bridge = backend.supports_frontend_bridge();
     let requested_port = port.unwrap_or(DEFAULT_MCP_PORT);
     let mut guard = server_state().lock().unwrap_or_else(|p| p.into_inner());
 
@@ -884,7 +1024,7 @@ fn start_server_with_backend(
                 running: true,
                 url: existing.url.clone(),
                 port: existing.port,
-                tool_count: current_tool_count(),
+                tool_count: current_tool_count(existing.has_frontend_bridge),
                 auth_header_preview: mask_auth_header_preview(&existing.auth_key),
             });
         }
@@ -955,7 +1095,7 @@ fn start_server_with_backend(
         running: true,
         url: url.clone(),
         port: actual_port,
-        tool_count: current_tool_count(),
+        tool_count: current_tool_count(has_frontend_bridge),
         auth_header_preview: mask_auth_header_preview(&auth_key),
     };
 
@@ -963,6 +1103,7 @@ fn start_server_with_backend(
         port: actual_port,
         url,
         auth_key,
+        has_frontend_bridge,
         shutdown_flag,
         join_handle: Some(join_handle),
     });
@@ -1486,14 +1627,14 @@ pub fn mcp_server_status() -> McpServerStatus {
             running: true,
             url: handle.url.clone(),
             port: handle.port,
-            tool_count: current_tool_count(),
+            tool_count: current_tool_count(handle.has_frontend_bridge),
             auth_header_preview: mask_auth_header_preview(&handle.auth_key),
         },
         None => McpServerStatus {
             running: false,
             url: String::new(),
             port: DEFAULT_MCP_PORT,
-            tool_count: current_tool_count(),
+            tool_count: current_tool_count(true),
             auth_header_preview: String::new(),
         },
     }
@@ -1502,6 +1643,25 @@ pub fn mcp_server_status() -> McpServerStatus {
 #[tauri::command]
 pub fn mcp_server_sync_manifest(manifest: Vec<serde_json::Value>) -> usize {
     update_synced_manifest(manifest)
+}
+
+#[tauri::command]
+pub fn mcp_server_deliver_tool_result(
+    request_id: String,
+    content_json: String,
+    is_error: bool,
+) -> bool {
+    let sender = {
+        let mut pending = pending_frontend_calls()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        pending.remove(request_id.trim())
+    };
+    if let Some(tx) = sender {
+        tx.send((content_json, is_error)).is_ok()
+    } else {
+        false
+    }
 }
 
 #[tauri::command]
@@ -1808,6 +1968,7 @@ mod tests {
                     created_at_ms: 1_700_000_000_000,
                     updated_at_ms: 1_700_000_000_000,
                     last_used_at_ms: Some(1_700_000_000_000),
+                    ..Default::default()
                 },
             )
             .expect("memory upsert failed");
@@ -2153,5 +2314,88 @@ mod tests {
         assert!(mcp_server_stop());
         assert!(!mcp_server_status().running);
         assert!(!mcp_server_stop());
+    }
+
+    #[test]
+    fn synced_readonly_manifest_merges_and_executes_via_frontend_bridge() {
+        let _lock = TEST_SERVER_MUTEX.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = mcp_server_stop();
+        update_synced_manifest(Vec::new());
+
+        let store = Arc::new(
+            AssistantSessionStore::open(std::path::Path::new(":memory:"))
+                .expect("in-memory sqlite failed"),
+        );
+        let manifest = vec![
+            serde_json::json!({
+                "name": "search_catalog",
+                "description": "Search Warframe item catalog",
+                "inputSchema": { "type": "object", "properties": { "queries": { "type": "array" } } },
+                "annotations": { "readOnlyHint": true, "destructiveHint": false }
+            }),
+            serde_json::json!({
+                "name": "propose_app_actions",
+                "description": "Mutating tool must be excluded",
+                "inputSchema": { "type": "object", "properties": {} },
+                "annotations": { "readOnlyHint": false, "destructiveHint": true }
+            }),
+        ];
+
+        let status = start_server_with_backend(
+            Some(0),
+            Some(manifest),
+            McpBackend::DirectBridged {
+                store,
+                default_scope: Some("bridge-scope".into()),
+                dispatcher: Arc::new(|tool_name, args| {
+                    Ok((
+                        serde_json::json!({
+                            "bridgedTool": tool_name,
+                            "receivedArgs": args
+                        })
+                        .to_string(),
+                        false,
+                    ))
+                }),
+            },
+        )
+        .expect("bridged server start failed");
+
+        assert_eq!(status.tool_count, 7);
+        let auth_key = current_server_key_for_test();
+
+        tauri::async_runtime::block_on(async {
+            let client = build_loopback_test_client();
+            let discovered = discover_tools_with_client(&client, &status.url, Some(&auth_key))
+                .await
+                .expect("discover failed");
+            let names: Vec<String> = discovered["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|t| t.get("name").and_then(serde_json::Value::as_str).map(str::to_string))
+                .collect();
+            assert_eq!(names.len(), 7);
+            assert!(names.contains(&"search_catalog".to_string()));
+            assert!(!names.contains(&"propose_app_actions".to_string()));
+
+            let call_res = call_tool_with_client(
+                &client,
+                &status.url,
+                "search_catalog",
+                serde_json::json!({ "queries": ["Torid"] }),
+                Some(&auth_key),
+            )
+            .await
+            .expect("bridged call failed");
+            assert_eq!(call_res["isError"], false);
+            let payload: serde_json::Value =
+                serde_json::from_str(call_res["content"].as_str().unwrap()).unwrap();
+            assert_eq!(payload["bridgedTool"], "search_catalog");
+            assert_eq!(payload["receivedArgs"]["queries"][0], "Torid");
+        });
+
+        assert!(mcp_server_stop());
+        update_synced_manifest(Vec::new());
     }
 }

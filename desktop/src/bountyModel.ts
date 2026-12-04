@@ -814,6 +814,28 @@ export function formatPlatinum(value:number):string{
  return `${formatPlatinumNumber(value)}p`;
 }
 
+export function formatBountyInlineChipName(
+ reward:Pick<BountyReward,'zh'|'en'|'quantity'>,
+ en=false,
+):string{
+ const raw=en?reward.en:reward.zh;
+ if((reward.zh.includes('债券')||reward.en.includes('Debt-Bond'))&&reward.quantity>1){
+  return `${reward.quantity}× ${raw}`;
+ }
+ if(!en){
+  const weaponMatch=/^损坏的殁世机甲武器\s*(.+)$/.exec(raw);
+  if(weaponMatch)return `机甲武器·${weaponMatch[1].trim()}`;
+  const mechMatch=/^损坏的殁世机甲\s*(.+)$/.exec(raw);
+  if(mechMatch)return `损坏机甲·${mechMatch[1].trim()}`;
+ }else{
+  const weaponEn=/^Damaged Necramech Weapon\s+(.+)$/i.exec(raw);
+  if(weaponEn)return `Dmg Weapon ${weaponEn[1].trim()}`;
+  const mechEn=/^Damaged Necramech\s+(.+)$/i.exec(raw);
+  if(mechEn)return `Dmg Mech ${mechEn[1].trim()}`;
+ }
+ return raw;
+}
+
 export function sortCatalogRewardRows(
  rows:readonly BountyCatalogRewardRow[],
  sortMode:BountySortMode,

@@ -1,0 +1,199 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  PERCHED_PAUSE_MAX_MS,
+  PERCHED_PAUSE_MIN_MS,
+  computeActiveWindowAvoidanceOffset,
+  computeDesktopCursorGaze,
+  createOrdisFlingState,
+  findWindowPerchTarget,
+  shouldLaunchOrdisFling,
+  stepOrdisFling,
+  stepPerchedTitlebarWalk,
+} from '../src/ordisFloatPhysicsModel.ts';
+
+test('stepPerchedTitlebarWalk stays within safe titlebar bounds away from Windows caption buttons', () => {
+  const windowWidth = 1000;
+  const petSize = 100;
+  const maxAllowed = Math.max(24, windowWidth - petSize - 148);
+  assert.equal(maxAllowed, 752);
+
+  const clampedHigh = stepPerchedTitlebarWalk({
+    currentOffsetX: 940,
+    targetOffsetX: 980,
+    nextPauseUntilMs: 0,
+    windowWidth,
+    petSize,
+    nowMs: 1000,
+    dtSec: 0.016,
+    seed: 0.42,
+  });
+  assert.equal(clampedHigh.offsetX, maxAllowed);
+  assert.equal(clampedHigh.walking, false);
+  assert.ok(clampedHigh.nextPauseUntilMs >= 1000 + PERCHED_PAUSE_MIN_MS);
+  assert.ok(clampedHigh.nextPauseUntilMs <= 1000 + PERCHED_PAUSE_MAX_MS);
+
+  const clampedLow = stepPerchedTitlebarWalk({
+    currentOffsetX: -20,
+    targetOffsetX: null,
+    nextPauseUntilMs: 5000,
+    windowWidth,
+    petSize,
+    nowMs: 1000,
+    dtSec: 0.016,
+    seed: 0.25,
+  });
+  assert.equal(clampedLow.offsetX, 16);
+  assert.equal(clampedLow.walking, false);
+  assert.equal(clampedLow.walkBobY, 0);
+});
+
+test('stepPerchedTitlebarWalk strolls at ~42 px/s, produces step bobbing, and pauses calmly on arrival', () => {
+  const step1 = stepPerchedTitlebarWalk({
+    currentOffsetX: 100,
+    targetOffsetX: 300,
+    nextPauseUntilMs: 0,
+    windowWidth: 1200,
+    petSize: 96,
+    nowMs: 2000,
+    dtSec: 0.5,
+    seed: 1,
+  });
+  assert.equal(step1.walking, true);
+  assert.equal(step1.facing, 'right');
+  assert.ok(Math.abs(step1.offsetX - 121) < 0.05);
+  assert.ok(Math.abs(step1.walkBobY) <= 1.8);
+
+  const stepLeft = stepPerchedTitlebarWalk({
+    currentOffsetX: 300,
+    targetOffsetX: 100,
+    nextPauseUntilMs: 0,
+    windowWidth: 1200,
+    petSize: 96,
+    nowMs: 2500,
+    dtSec: 1.0,
+    seed: 2,
+  });
+  assert.equal(stepLeft.walking, true);
+  assert.equal(stepLeft.facing, 'left');
+  assert.ok(Math.abs(stepLeft.offsetX - 258) < 0.05);
+
+  let bobValues = new Set<number>();
+  let offset = 80;
+  let now = 3000;
+  for (let i = 0; i < 8; i += 1) {
+    const frame = stepPerchedTitlebarWalk({
+      currentOffsetX: offset,
+      targetOffsetX: 400,
+      nextPauseUntilMs: 0,
+      windowWidth: 1200,
+      petSize: 96,
+      nowMs: now,
+      dtSec: 0.1,
+      seed: i,
+    });
+    assert.equal(frame.walking, true);
+    bobValues.add(frame.walkBobY);
+    offset = frame.offsetX;
+    now += 100;
+  }
+  assert.ok(bobValues.size >= 4);
+
+  const arrive = stepPerchedTitlebarWalk({
+    currentOffsetX: 295,
+    targetOffsetX: 300,
+    nextPauseUntilMs: 0,
+    windowWidth: 1200,
+    petSize: 96,
+    nowMs: 5000,
+    dtSec: 0.2,
+    seed: 9,
+  });
+  assert.equal(arrive.offsetX, 300);
+  assert.equal(arrive.targetOffsetX, null);
+  assert.equal(arrive.walking, false);
+  assert.equal(arrive.walkBobY, 0);
+  assert.ok(
+    arrive.nextPauseUntilMs >= 5000 + PERCHED_PAUSE_MIN_MS &&
+      arrive.nextPauseUntilMs <= 5000 + PERCHED_PAUSE_MAX_MS,
+  );
+});
+
+test('stepPerchedTitlebarWalk picks a new target after pause expires and handles narrow or non-finite inputs', () => {
+  const resumed = stepPerchedTitlebarWalk({
+    currentOffsetX: 40,
+    targetOffsetX: null,
+    nextPauseUntilMs: 8000,
+    windowWidth: 1100,
+    petSize: 96,
+    nowMs: 8500,
+    dtSec: 0.05,
+    seed: 0.73,
+  });
+  assert.equal(resumed.walking, true);
+  assert.ok(resumed.targetOffsetX !== null);
+  assert.ok(resumed.targetOffsetX >= 16 && resumed.targetOffsetX <= 1100 - 96 - 148);
+
+  const narrow = stepPerchedTitlebarWalk({
+    currentOffsetX: 20,
+    targetOffsetX: null,
+    nextPauseUntilMs: 0,
+    windowWidth: 220,
+    petSize: 96,
+    nowMs: 1000,
+    dtSec: 0.05,
+    seed: 0.5,
+  });
+  assert.ok(narrow.offsetX >= 16 && narrow.offsetX <= 24);
+  assert.equal(narrow.walking, false);
+
+  const nonFinite = stepPerchedTitlebarWalk({
+    currentOffsetX: Number.NaN,
+    targetOffsetX: Number.POSITIVE_INFINITY,
+    nextPauseUntilMs: Number.NaN,
+    windowWidth: Number.NaN,
+    petSize: Number.NaN,
+    nowMs: Number.NaN,
+    dtSec: Number.NaN,
+    seed: Number.NaN,
+  });
+  assert.equal(Number.isFinite(nonFinite.offsetX), true);
+  assert.equal(Number.isFinite(nonFinite.walkBobY), true);
+});
+
+test('gaze, fling, window perch, and foreground avoidance physics remain bounded and deterministic', () => {
+  const gaze = computeDesktopCursorGaze({
+    cursorX: 520,
+    cursorY: 300,
+    petX: 300,
+    petY: 260,
+    petSizeLogical: 96,
+    scaleFactor: 1,
+    isOnRightHalf: false,
+    prevFacing: 'left',
+  });
+  assert.equal(gaze.engaged, true);
+  assert.equal(gaze.facing, 'right');
+  assert.ok(gaze.look.dx > 0);
+
+  assert.equal(shouldLaunchOrdisFling(0.5, 0.5), false);
+  assert.equal(shouldLaunchOrdisFling(8, -6), true);
+
+  let fling = createOrdisFlingState(100, 100, -18, 6);
+  const bounced = stepOrdisFling(fling, { minX: 95, maxX: 800, minY: 50, maxY: 600 }, 16);
+  assert.equal(bounced.hitEdge, 'left');
+  assert.ok(bounced.state.vx > 0);
+
+  const perch = findWindowPerchTarget(420, 190, 96, [
+    { x: 300, y: 292, width: 800, height: 500, isForeground: true, category: 'app' },
+  ]);
+  assert.ok(perch !== null);
+  assert.equal(perch.y, 196);
+
+  const avoid = computeActiveWindowAvoidanceOffset(
+    { x: 500, y: 350, width: 96, height: 96 },
+    { x: 200, y: 150, width: 900, height: 600, isForeground: true, category: 'game' },
+    { minX: 8, maxX: 1800, minY: 8, maxY: 980 },
+  );
+  assert.equal(avoid.shouldMove, true);
+});

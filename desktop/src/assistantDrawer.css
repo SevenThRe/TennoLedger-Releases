@@ -2774,6 +2774,23 @@ html[data-custom-theme='true'] .cmdSheet .cmdMarketInlineField.is-qty input[type
   padding: 0;
 }
 
+.ordisComposerImgSnip {
+  position: absolute;
+  bottom: 2px;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(12, 16, 24, 0.85);
+  color: #7dd3fc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
 .ordisAttachImgBtn {
   display: inline-flex;
   align-items: center;

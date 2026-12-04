@@ -24,6 +24,37 @@ export const APP_ACTION_PROPOSAL_KINDS = [
 
 export const APP_OPEN_ITEM_DETAIL_EVENT = 'tennoledger-open-item-detail';
 export const APP_LANGUAGE_UPDATED_EVENT = 'language-updated';
+export const ORDIS_UI_SPOTLIGHT_EVENT = 'tennoledger:ordis-ui-spotlight';
+export const ORDIS_UI_SPOTLIGHT_TAURI_EVENT = 'tennoledger:ordis-ui-spotlight';
+
+export type OrdisUiSpotlightDetail = {
+  targetSelector: string;
+  page?: string;
+  labelZh: string;
+  labelEn: string;
+  durationMs: number;
+};
+
+export type WikiArticleSummaryResult = {
+  url: string;
+  title: string;
+  summary: string;
+  sections: string[];
+  sourceHost: string;
+};
+
+export function resolveOrdisSpotlightSelector(rawTarget: string): string {
+  const clean = rawTarget.trim();
+  if (!clean) return '';
+  if (clean.startsWith('[') || clean.startsWith('.') || clean.startsWith('#')) {
+    return clean;
+  }
+  const escaped = clean.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  if (/^[A-Za-z0-9_-]+$/.test(clean)) {
+    return `[data-ordis-target="${escaped}"], [data-page="${escaped}"], #${escaped}`;
+  }
+  return `[data-ordis-target="${escaped}"]`;
+}
 
 export type AppExportKind =
   | 'backup'
@@ -105,7 +136,8 @@ export type ExtendedAppControlResult = {
     | 'switch_account'
     | 'update_app_preference'
     | 'check_app_update'
-    | 'open_item_detail';
+    | 'open_item_detail'
+    | 'highlight_ui';
   ok: boolean;
   summary: string;
   data?: Record<string, unknown>;
@@ -156,6 +188,17 @@ export type AppCapabilitiesHooks = {
     query?: string;
     page?: string;
   }) => Promise<Record<string, unknown>>;
+  spotlightUi?: (params: {
+    spotlightTarget: string;
+    page?: string;
+    spotlightLabel?: string;
+    durationMs?: number;
+  }) => Promise<Record<string, unknown>>;
+  fetchWikiArticleSummary?: (params: {
+    url: string;
+    title?: string;
+    lang?: 'zh' | 'en';
+  }) => Promise<WikiArticleSummaryResult | null>;
   readMarketAnalytics?: (platform?: string) => Promise<unknown>;
   readRivenComps?: (params: {
     weaponSlug: string;
@@ -1050,6 +1093,64 @@ export async function executeExtendedAppControl(
           summary: en
             ? `Opened item detail: ${query || itemId}`
             : `已打开物品详情：${query || itemId}`,
+          data: res,
+        },
+      };
+    }
+
+    if (kind === 'highlight_ui') {
+      const spotlightTarget =
+        typeof args.spotlightTarget === 'string' && args.spotlightTarget.trim()
+          ? args.spotlightTarget.trim()
+          : typeof args.query === 'string' && args.query.trim()
+            ? args.query.trim()
+            : typeof args.page === 'string' && args.page.trim()
+              ? args.page.trim()
+              : '';
+      if (!spotlightTarget) {
+        return {
+          ok: false,
+          tool: 'extended_app_control',
+          error: en
+            ? '`spotlightTarget` is required for highlight_ui'
+            : '视觉聚光指引需要提供 `spotlightTarget`',
+        };
+      }
+      if (!capHooks?.spotlightUi) {
+        return {
+          ok: false,
+          tool: 'extended_app_control',
+          error: en ? 'UI spotlight hook unavailable' : '界面视觉聚光接口不可用',
+        };
+      }
+      const res = await capHooks.spotlightUi({
+        spotlightTarget,
+        ...(typeof args.page === 'string' && args.page.trim() ? { page: args.page.trim() } : {}),
+        ...(typeof args.spotlightLabel === 'string' && args.spotlightLabel.trim()
+          ? { spotlightLabel: args.spotlightLabel.trim() }
+          : {}),
+      });
+      if (res.ok === false) {
+        return {
+          ok: false,
+          tool: 'extended_app_control',
+          error:
+            typeof res.error === 'string' && res.error.trim()
+              ? res.error.trim()
+              : en
+                ? `Could not highlight UI target "${spotlightTarget}"`
+                : `无法聚光标记「${spotlightTarget}」`,
+        };
+      }
+      return {
+        ok: true,
+        tool: 'extended_app_control',
+        data: {
+          kind: 'highlight_ui',
+          ok: true,
+          summary: en
+            ? `Spotlit UI element: ${spotlightTarget}`
+            : `已在界面高亮指引：${spotlightTarget}`,
           data: res,
         },
       };

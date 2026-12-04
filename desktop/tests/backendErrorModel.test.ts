@@ -376,3 +376,59 @@ test('createLocalizedBackendError String(e) returns bare localized message witho
   assert.equal(String(enErr).startsWith('Error:'), false);
   assert.equal(hasBackendErrorCode(zhErr, 'ACCOUNT_SWITCHED'), true);
 });
+
+test('all ordis_tool_store.rs ORDIS_* error codes (including dynamic validate_identifier codes) localize cleanly in EN/ZH', () => {
+  const ordisToolCodes = [
+    'ORDIS_CUSTOM_TOOL_LIMIT_REACHED',
+    'ORDIS_STANDING_WATCHER_LIMIT_REACHED',
+    'ORDIS_TOOL_CODE_EMPTY',
+    'ORDIS_TOOL_DB_DIR_FAILED',
+    'ORDIS_TOOL_DB_INIT_FAILED',
+    'ORDIS_TOOL_DB_LOCK_FAILED',
+    'ORDIS_TOOL_DB_OPEN_FAILED',
+    'ORDIS_TOOL_DB_READ_FAILED',
+    'ORDIS_TOOL_DB_TX_FAILED',
+    'ORDIS_TOOL_DB_WRITE_FAILED',
+    'ORDIS_TOOL_ID_INVALID',
+    'ORDIS_TOOL_IDENTIFIER_INVALID',
+    'ORDIS_TOOL_NAME_INVALID',
+    'ORDIS_TOOL_PAYLOAD_TOO_LARGE',
+    'ORDIS_TOOL_SCOPE_INVALID',
+    'ORDIS_TOOL_SCOPE_MISMATCH',
+    'ORDIS_TOOL_SDK_VERSION_INVALID',
+    'ORDIS_TOOL_TASK_FAILED',
+    'ORDIS_TOOL_VERIFY_STATUS_INVALID',
+    'ORDIS_WATCHER_CODE_EMPTY',
+    'ORDIS_WATCHER_IDENTIFIER_INVALID',
+    'ORDIS_WATCHER_NAME_INVALID',
+  ];
+  for (const code of ordisToolCodes) {
+    assert.ok(code in BACKEND_ERROR_CATALOG, `Missing catalog entry for ${code}`);
+    const en = localizeBackendError(`ERR::${code}`, 'en');
+    const zh = localizeBackendError(`ERR::${code}`, 'zh');
+    assert.equal(en.includes(BACKEND_ERROR_PREFIX), false);
+    assert.equal(zh.includes(BACKEND_ERROR_PREFIX), false);
+    assert.equal(CJK_RE.test(en), false, `EN template leaked CJK for ${code}: ${en}`);
+    assert.ok(zh.length > 0 && en.length > 0);
+  }
+
+  const payloadErr =
+    'ERR::ORDIS_TOOL_PAYLOAD_TOO_LARGE::{"field":"sandboxCode","maxBytes":131072}';
+  assert.equal(
+    localizeBackendError(payloadErr, 'en'),
+    'Custom tool field (sandbox code) exceeds maximum size (131072 bytes)',
+  );
+  assert.equal(
+    localizeBackendError(payloadErr, 'zh'),
+    '自定义工具字段（沙箱代码）超过最大长度限制（131072 字节）',
+  );
+
+  assert.equal(
+    localizeBackendError('ERR::ORDIS_VOICE_PACK_DOWNLOAD_FAILED', 'en'),
+    'Failed to download local offline voice pack',
+  );
+  assert.equal(
+    localizeBackendError('ERR::ORDIS_VOICE_PACK_DOWNLOAD_FAILED::{"detail":"HTTP 404"}', 'en'),
+    'Failed to download local offline voice pack: HTTP 404',
+  );
+});

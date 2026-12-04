@@ -21,28 +21,36 @@ import { setNotificationDucking } from './notificationSound.ts';
 import { setOrdisSfxDucking } from './ordisAudio.ts';
 import type { OrdisMood } from './ordisModel.ts';
 import {
+  DEFAULT_ORDIS_WAKE_PHRASES,
   NATIVE_ORDIS_VOICE_SPEAKING_EVENT,
   NATIVE_ORDIS_VOICE_STOP_ALL_EVENT,
   ORDIS_VOICE_SPEAKING_EVENT,
   ORDIS_VOICE_STOP_ALL_EVENT,
   ORDIS_VOICE_STT_KEY_PROFILE,
   ORDIS_VOICE_TTS_KEY_PROFILE,
+  analyzeVoiceFrameFeatures,
+  appendRecentTtsUtterance,
   buildMultipartFormData,
   buildSttEndpointUrl,
   buildTtsRequestSpec,
   buildWarframeSttPrompt,
-  computeFloatRmsLevel,
   computePcmRmsAmplitude,
   convertOrdisTagsToVoiceMarkup,
   createLruCache,
+  detectParalinguisticCue,
   encodePcm16Wav,
-  matchesOrdisWakePhrase,
+  findWakePhraseInTranscript,
+  isLikelyOrdisSelfEcho,
+  markRecentTtsUtteranceEnded,
   resolveOrdisMoodProsody,
   resolveSttRecognitionLang,
   splitGlitchSpeechSegments,
   splitStreamingSentences,
+  type OrdisVoicePackStatus,
   type OrdisVoicePrefs,
   type OrdisVoiceProsody,
+  type ParalinguisticCue,
+  type RecentTtsUtterance,
 } from './ordisVoiceModel.ts';
 
 type AssistantStreamEvent =
@@ -139,15 +147,19 @@ const ttsAudioCache = createLruCache<string, CachedAudioEntry>(TTS_LRU_CAPACITY)
 
 let activeAudioCtx: AudioContext | null = null;
 let activeSinkId = '';
-let activeSourceNode: AudioBufferSourceNode | null = null;
+const activeScheduledSources = new Set<AudioBufferSourceNode>();
+const activeScheduledTimers = new Set<ReturnType<typeof setTimeout>>();
+const activeStopCallbacks = new Set<() => void>();
+const activePlaybackResolves = new Set<() => void>();
+let activeTurnBusDispose: (() => void) | null = null;
 let activeFetchCancels = new Set<() => void>();
 let activeSpeakRequestIds = new Set<string>();
-let activePlaybackResolve: (() => void) | null = null;
 let activeLevelRafId = 0;
 let activeLevelFallbackTimer: ReturnType<typeof setInterval> | null = null;
 let activeSpeakSeq = 0;
 let activeWasapiDucked = false;
 let cachedSidecarToken = '';
+let recentTtsUtterances: RecentTtsUtterance[] = [];
 
 let currentTelemetry: LocalVoiceTelemetry = {
   speaking: false,
@@ -213,6 +225,22 @@ function runWhenSpeechIdle(start: () => void): void {
 
 export function clearOrdisTtsCache(): void {
   ttsAudioCache.clear();
+}
+
+export function getRecentOrdisTtsUtterances(): readonly RecentTtsUtterance[] {
+  return recentTtsUtterances;
+}
+
+export function clearRecentOrdisTtsUtterances(): void {
+  recentTtsUtterances = [];
+}
+
+function recordTtsUtteranceStarted(text: string): void {
+  recentTtsUtterances = appendRecentTtsUtterance(recentTtsUtterances, text, Date.now());
+}
+
+function recordTtsUtterancesEnded(): void {
+  recentTtsUtterances = markRecentTtsUtteranceEnded(recentTtsUtterances, Date.now());
 }
 
 export function getOrdisTtsCacheStats(): { size: number; hits: number; misses: number } {
@@ -591,10 +619,92 @@ export async function stopOrdisVoiceSidecar(
   return normalizeSidecarStatusPayload(raw, fallbackUrl);
 }
 
+function defaultVoicePackStatus(error: string | null = null): OrdisVoicePackStatus {
+  return {
+    installed: false,
+    packDir: '',
+    engineKind: 'sapi_cephalon_dsp',
+    totalBytes: 0,
+    downloading: false,
+    progressPct: 0,
+    error,
+  };
+}
+
+export function normalizeVoicePackStatusPayload(raw: unknown): OrdisVoicePackStatus {
+  if (!raw || typeof raw !== 'object') {
+    return defaultVoicePackStatus();
+  }
+  const rec = raw as Record<string, unknown>;
+  const engineKind =
+    rec.engineKind === 'sherpa_onnx' ||
+    rec.engineKind === 'ordis_voice_bin' ||
+    rec.engineKind === 'silero_vad_onnx'
+      ? rec.engineKind
+      : 'sapi_cephalon_dsp';
+  return {
+    installed: Boolean(rec.installed),
+    packDir: typeof rec.packDir === 'string' ? rec.packDir : '',
+    engineKind,
+    totalBytes:
+      typeof rec.totalBytes === 'number' && Number.isFinite(rec.totalBytes)
+        ? Math.max(0, Math.round(rec.totalBytes))
+        : 0,
+    downloading: Boolean(rec.downloading),
+    progressPct:
+      typeof rec.progressPct === 'number' && Number.isFinite(rec.progressPct)
+        ? Math.max(0, Math.min(100, Number(rec.progressPct.toFixed(1))))
+        : 0,
+    error: typeof rec.error === 'string' && rec.error.trim() ? rec.error.trim() : null,
+  };
+}
+
+export async function getOrdisVoicePackStatus(): Promise<OrdisVoicePackStatus> {
+  if (!native) {
+    return defaultVoicePackStatus();
+  }
+  try {
+    const raw = await invoke<unknown>('ordis_voice_pack_status');
+    return normalizeVoicePackStatusPayload(raw);
+  } catch (err) {
+    return defaultVoicePackStatus(err instanceof Error ? err.message : String(err));
+  }
+}
+
+export async function downloadOrdisVoicePack(
+  mirror: 'hf_mirror' | 'github' = 'hf_mirror',
+): Promise<OrdisVoicePackStatus> {
+  if (!native) {
+    return defaultVoicePackStatus(
+      'Offline voice pack download requires the desktop Tauri runtime.',
+    );
+  }
+  const raw = await invoke<unknown>('ordis_voice_pack_download', { mirror });
+  return normalizeVoicePackStatusPayload(raw);
+}
+
+export async function removeOrdisVoicePack(): Promise<OrdisVoicePackStatus> {
+  if (!native) {
+    return defaultVoicePackStatus();
+  }
+  const raw = await invoke<unknown>('ordis_voice_pack_remove');
+  return normalizeVoicePackStatusPayload(raw);
+}
+
 export function stopOrdisSpeech(options?: { broadcast?: boolean; clearAlerts?: boolean }): void {
   ensureStopAllListener();
+  for (const onStop of Array.from(activeStopCallbacks)) {
+    try {
+      onStop();
+    } catch {
+      // ignore snapshot callback error
+    }
+  }
+  activeStopCallbacks.clear();
+
   activeSpeakSeq += 1;
   stopLocalLevelMeter();
+  recordTtsUtterancesEnded();
 
   if (options?.clearAlerts !== false) {
     while (pendingAlertQueue.length > 0) {
@@ -621,21 +731,37 @@ export function stopOrdisSpeech(options?: { broadcast?: boolean; clearAlerts?: b
   }
   activeSpeakRequestIds.clear();
 
-  if (activeSourceNode) {
+  for (const timer of Array.from(activeScheduledTimers)) {
+    clearTimeout(timer);
+  }
+  activeScheduledTimers.clear();
+
+  for (const src of Array.from(activeScheduledSources)) {
     try {
-      activeSourceNode.onended = null;
-      activeSourceNode.stop();
-      activeSourceNode.disconnect();
+      src.onended = null;
+      src.stop();
+      src.disconnect();
     } catch {
       // ignore already stopped source
     }
-    activeSourceNode = null;
   }
-  if (activePlaybackResolve) {
-    const settle = activePlaybackResolve;
-    activePlaybackResolve = null;
+  activeScheduledSources.clear();
+
+  if (activeTurnBusDispose) {
+    const disposeBus = activeTurnBusDispose;
+    activeTurnBusDispose = null;
+    try {
+      disposeBus();
+    } catch {
+      // ignore
+    }
+  }
+
+  for (const settle of Array.from(activePlaybackResolves)) {
     settle();
   }
+  activePlaybackResolves.clear();
+
   void applyAudioDucking(false);
   publishSpeakingTransition(false, false);
   if (options?.broadcast !== false) {
@@ -986,224 +1112,251 @@ function makeGlitchDistortionCurve(intensity = 1.3): Float32Array<ArrayBuffer> {
   return curve;
 }
 
-function triggerMicroGlitchZap(ctx: AudioContext, destination: AudioNode, volume: number): void {
+function triggerMicroGlitchZap(
+  ctx: AudioContext,
+  destination: AudioNode,
+  volume: number,
+  whenSec?: number,
+): void {
   if (typeof ctx.createOscillator !== 'function') return;
   try {
-    const now = ctx.currentTime;
+    const startAt =
+      typeof whenSec === 'number' && Number.isFinite(whenSec)
+        ? Math.max(ctx.currentTime, whenSec)
+        : ctx.currentTime;
     const osc = ctx.createOscillator();
     const zapGain = ctx.createGain();
     osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(1420, now);
-    osc.frequency.exponentialRampToValueAtTime(340, now + 0.048);
+    osc.frequency.setValueAtTime(1420, startAt);
+    osc.frequency.exponentialRampToValueAtTime(340, startAt + 0.048);
     const peak = Math.max(0.01, Math.min(0.14, volume * 0.12));
-    zapGain.gain.setValueAtTime(peak, now);
-    zapGain.gain.exponentialRampToValueAtTime(0.001, now + 0.052);
+    zapGain.gain.setValueAtTime(peak, startAt);
+    zapGain.gain.exponentialRampToValueAtTime(0.001, startAt + 0.052);
     osc.connect(zapGain);
     zapGain.connect(destination);
-    osc.start(now);
-    osc.stop(now + 0.055);
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        zapGain.disconnect();
+      } catch {
+        // ignore
+      }
+    };
+    osc.start(startAt);
+    osc.stop(startAt + 0.055);
   } catch {
     // ignore unsupported mock audio nodes
   }
 }
 
-async function playAudioBytesWithOptionalCephalonDsp(
-  bytes: Uint8Array,
+type PersistentCephalonDspBus = {
+  ctx: AudioContext;
+  bypassInput: AudioNode;
+  getNormalInput: () => AudioNode;
+  getGlitchInput: () => AudioNode;
+  masterGain: GainNode;
+  analyser: AnalyserNode | null;
+  applySegmentVoicing: (prosody: OrdisVoiceProsody | undefined, glitchVoice: boolean) => void;
+  dispose: () => void;
+};
+
+/**
+ * Builds one persistent Cephalon Web Audio DSP graph reused across all sentences of a turn,
+ * lazily allocating the Cephalon filter/ring-mod chain and glitch distortion branch only when needed.
+ */
+function createPersistentCephalonDspBus(
+  ctx: AudioContext,
   prefs: OrdisVoicePrefs,
-  seq: number,
-  options?: {
-    glitchVoice?: boolean;
-    prosody?: OrdisVoiceProsody;
-    keepSpeakingAfter?: boolean;
-    skipLocalCephalonFilter?: boolean;
-    playMicroZap?: boolean;
-    onPlaybackStart?: () => void;
-  },
-): Promise<void> {
-  const ctx = await ensureVoiceAudioContext(prefs.ttsOutputDeviceId);
-  if (ctx.state === 'suspended') {
-    await ctx.resume();
-  }
-  if (seq !== activeSpeakSeq) return;
+): PersistentCephalonDspBus {
+  const masterGain = ctx.createGain();
+  masterGain.gain.value = Math.min(1, Math.max(0.1, prefs.ttsVolume));
 
-  const copy = new ArrayBuffer(bytes.byteLength);
-  new Uint8Array(copy).set(bytes);
-  const decoded = await ctx.decodeAudioData(copy);
-  if (seq !== activeSpeakSeq) return;
+  let comp: DynamicsCompressorNode | null = null;
+  let hp: BiquadFilterNode | null = null;
+  let presence: BiquadFilterNode | null = null;
+  let lp: BiquadFilterNode | null = null;
+  let dry: GainNode | null = null;
+  let metallicDelay: DelayNode | null = null;
+  let metallicFeedback: GainNode | null = null;
+  let wet: GainNode | null = null;
+  let ringOsc: OscillatorNode | null = null;
+  let ringDepth: GainNode | null = null;
+  let ringModGain: GainNode | null = null;
+  let glitchBand: BiquadFilterNode | null = null;
+  let glitchShaper: WaveShaperNode | null = null;
 
-  const prosody = options?.prosody;
-  const glitchVoice = Boolean(options?.glitchVoice);
+  const ensureCephalonChain = (): DynamicsCompressorNode => {
+    if (comp) return comp;
 
-  const src = ctx.createBufferSource();
-  src.buffer = decoded;
-  const applyPlaybackRate =
-    prefs.ttsProvider === 'fish_speech_local' ||
-    prefs.ttsProvider === 'ordis_voice_local';
-  const rateScale = applyPlaybackRate ? prefs.ttsRate * (prosody?.speed ?? 1) : (prosody?.speed ?? 1);
-  src.playbackRate.value = Math.min(1.55, Math.max(0.7, rateScale));
+    comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -15;
+    comp.ratio.value = 4.5;
 
-  const combinedPitch = prefs.ttsPitch * (prosody?.pitch ?? 1);
-  const glitchDetuneCents = glitchVoice && !options?.skipLocalCephalonFilter ? -135 : 0;
-  const totalDetune = (combinedPitch - 1) * 400 + glitchDetuneCents;
-  if (Math.abs(totalDetune) > 2 && 'detune' in src && src.detune) {
-    src.detune.value = Math.max(-600, Math.min(600, totalDetune));
-  }
-
-  const outGain = ctx.createGain();
-  outGain.gain.value = Math.min(1, Math.max(0.1, prefs.ttsVolume));
-
-  // Avoid double-filtering when `ordis_voice_local` already applied server-side Cephalon DSP.
-  const applyGlitchDsp = glitchVoice && !options?.skipLocalCephalonFilter;
-  const applyCephalon = (prefs.ttsCephalonFilter || applyGlitchDsp) && !options?.skipLocalCephalonFilter;
-  if (applyCephalon) {
-    const hp = ctx.createBiquadFilter();
+    hp = ctx.createBiquadFilter();
     hp.type = 'highpass';
-    hp.frequency.value = glitchVoice ? 210 : 240;
+    hp.frequency.value = 235;
 
-    const presence = ctx.createBiquadFilter();
+    presence = ctx.createBiquadFilter();
     presence.type = 'peaking';
-    presence.frequency.value = glitchVoice ? 1750 : 2150;
-    presence.Q.value = glitchVoice ? 1.9 : 1.4;
-    presence.gain.value = glitchVoice ? 5.6 : 3.5;
+    presence.frequency.value = 2100;
+    presence.Q.value = 1.45;
+    presence.gain.value = 3.6;
 
-    const lp = ctx.createBiquadFilter();
+    lp = ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.value = glitchVoice ? 4300 : 5400;
+    lp.frequency.value = 5300;
 
-    const dry = ctx.createGain();
-    dry.gain.value = glitchVoice ? 0.78 : 0.84;
+    dry = ctx.createGain();
+    dry.gain.value = 0.84;
 
-    const delay = ctx.createDelay(0.05);
-    delay.delayTime.value = glitchVoice ? 0.011 : 0.014;
-    const wet = ctx.createGain();
-    wet.gain.value = Math.min(0.45, Math.max(0.06, prosody?.cephalonWet ?? (glitchVoice ? 0.3 : 0.16)));
+    metallicDelay = ctx.createDelay(0.05);
+    metallicDelay.delayTime.value = 0.0135;
 
-    const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = glitchVoice ? -18 : -14;
-    comp.ratio.value = glitchVoice ? 6 : 4;
+    metallicFeedback = ctx.createGain();
+    metallicFeedback.gain.value = 0.16;
 
-    src.connect(hp);
-    let chainTail: AudioNode = hp;
+    wet = ctx.createGain();
+    wet.gain.value = 0.16;
 
-    if (applyGlitchDsp) {
-      const band = ctx.createBiquadFilter();
-      band.type = 'bandpass';
-      band.frequency.value = 1480;
-      band.Q.value = 1.5;
-      chainTail.connect(band);
-      chainTail = band;
+    comp.connect(hp);
+    hp.connect(presence);
+    presence.connect(lp);
+    lp.connect(dry);
+    lp.connect(metallicDelay);
+    metallicDelay.connect(wet);
+    metallicDelay.connect(metallicFeedback);
+    metallicFeedback.connect(metallicDelay);
+    dry.connect(masterGain);
+    wet.connect(masterGain);
 
-      if (typeof ctx.createWaveShaper === 'function') {
-        try {
-          const shaper = ctx.createWaveShaper();
-          shaper.curve = makeGlitchDistortionCurve(prosody?.glitchIntensity || 1.3);
-          shaper.oversample = '2x';
-          chainTail.connect(shaper);
-          chainTail = shaper;
-        } catch {
-          // ignore if mock AudioContext lacks full WaveShaper support
+    if (typeof ctx.createOscillator === 'function') {
+      try {
+        const modGain = ctx.createGain();
+        const modParam = modGain.gain as unknown as AudioParam | undefined;
+        if (modParam && typeof modParam.setValueAtTime === 'function') {
+          modGain.gain.value = 0;
+          const osc = ctx.createOscillator();
+          osc.type = 'sine';
+          osc.frequency.value = 68;
+          const depth = ctx.createGain();
+          depth.gain.value = 0.032;
+          osc.connect(depth);
+          depth.connect(modParam);
+          lp.connect(modGain);
+          modGain.connect(masterGain);
+          osc.start();
+          ringOsc = osc;
+          ringDepth = depth;
+          ringModGain = modGain;
         }
+      } catch {
+        ringOsc = null;
+        ringDepth = null;
+        ringModGain = null;
       }
     }
 
-    chainTail.connect(presence);
-    presence.connect(lp);
-    lp.connect(dry);
-    lp.connect(delay);
-    delay.connect(wet);
-    dry.connect(comp);
-    wet.connect(comp);
-    comp.connect(outGain);
-  } else {
-    src.connect(outGain);
-  }
+    return comp;
+  };
+
+  const ensureGlitchInput = (): BiquadFilterNode => {
+    if (glitchBand) return glitchBand;
+    const chainInput = ensureCephalonChain();
+    glitchBand = ctx.createBiquadFilter();
+    glitchBand.type = 'bandpass';
+    glitchBand.frequency.value = 1480;
+    glitchBand.Q.value = 1.5;
+
+    if (typeof ctx.createWaveShaper === 'function') {
+      try {
+        const shaper = ctx.createWaveShaper();
+        shaper.curve = makeGlitchDistortionCurve(1.3);
+        shaper.oversample = '2x';
+        glitchBand.connect(shaper);
+        shaper.connect(chainInput);
+        glitchShaper = shaper;
+      } catch {
+        glitchBand.connect(chainInput);
+      }
+    } else {
+      glitchBand.connect(chainInput);
+    }
+    return glitchBand;
+  };
 
   let analyser: AnalyserNode | null = null;
   if (typeof ctx.createAnalyser === 'function') {
     try {
       analyser = ctx.createAnalyser();
       analyser.fftSize = 256;
-      outGain.connect(analyser);
+      masterGain.connect(analyser);
       analyser.connect(ctx.destination);
     } catch {
       analyser = null;
-      outGain.connect(ctx.destination);
+      masterGain.connect(ctx.destination);
     }
   } else {
-    outGain.connect(ctx.destination);
+    masterGain.connect(ctx.destination);
   }
 
-  activeSourceNode = src;
-  publishSpeakingTransition(true, glitchVoice);
+  let disposed = false;
 
-  stopLocalLevelMeter();
-  if (analyser) {
-    const sampleBuf = new Uint8Array(analyser.fftSize);
-    const sampleFrame = () => {
-      if (seq !== activeSpeakSeq || !analyser) {
-        stopLocalLevelMeter();
-        return;
+  return {
+    ctx,
+    bypassInput: masterGain,
+    getNormalInput() {
+      return prefs.ttsCephalonFilter ? ensureCephalonChain() : masterGain;
+    },
+    getGlitchInput() {
+      return ensureGlitchInput();
+    },
+    masterGain,
+    analyser,
+    applySegmentVoicing(prosody, glitchVoice) {
+      if (!dry || !wet || !metallicDelay) return;
+      dry.gain.value = glitchVoice ? 0.78 : 0.84;
+      wet.gain.value = Math.min(
+        0.45,
+        Math.max(0.06, prosody?.cephalonWet ?? (glitchVoice ? 0.3 : 0.16)),
+      );
+      metallicDelay.delayTime.value = glitchVoice ? 0.011 : 0.0135;
+      if (ringDepth) {
+        ringDepth.gain.value = glitchVoice ? 0.048 : 0.032;
       }
-      analyser.getByteTimeDomainData(sampleBuf);
-      const level = computePcmRmsAmplitude(sampleBuf);
-      notifyLocalVoiceListeners({
-        speaking: true,
-        voiceLevel: level,
-        glitchVoice,
-      });
-      publishThrottledNativeVoiceLevel(level, glitchVoice);
-      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-        activeLevelRafId = window.requestAnimationFrame(sampleFrame);
-      }
-    };
-    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-      activeLevelRafId = window.requestAnimationFrame(sampleFrame);
-    } else {
-      activeLevelFallbackTimer = setInterval(sampleFrame, 16);
-    }
-  }
-
-  await new Promise<void>(resolve => {
-    let settled = false;
-    const settle = () => {
-      if (settled) return;
-      settled = true;
-      src.onended = null;
-      stopLocalLevelMeter();
-      if (activeSourceNode === src) {
-        activeSourceNode = null;
-      }
-      if (activePlaybackResolve === settle) {
-        activePlaybackResolve = null;
-      }
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
       try {
-        outGain.disconnect();
-        analyser?.disconnect();
+        ringOsc?.stop();
       } catch {
         // ignore
       }
-      resolve();
-    };
-    activePlaybackResolve = settle;
-    src.onended = () => {
-      if (seq === activeSpeakSeq && !options?.keepSpeakingAfter) {
-        publishSpeakingTransition(false, false);
+      for (const node of [
+        ringOsc,
+        ringDepth,
+        ringModGain,
+        glitchShaper,
+        glitchBand,
+        metallicFeedback,
+        metallicDelay,
+        wet,
+        dry,
+        lp,
+        presence,
+        hp,
+        comp,
+        masterGain,
+        analyser,
+      ]) {
+        try {
+          node?.disconnect();
+        } catch {
+          // ignore
+        }
       }
-      settle();
-    };
-    try {
-      if (applyGlitchDsp && options?.playMicroZap !== false) {
-        triggerMicroGlitchZap(ctx, outGain, prefs.ttsVolume);
-      }
-      options?.onPlaybackStart?.();
-      src.start(0);
-    } catch {
-      if (seq === activeSpeakSeq && !options?.keepSpeakingAfter) {
-        publishSpeakingTransition(false, false);
-      }
-      settle();
-    }
-  });
+    },
+  };
 }
 
 function buildTtsCacheKey(
@@ -1477,9 +1630,28 @@ export type OrdisSegmentPlayEvent = {
 export type OrdisSpeechStreamer = {
   push: (delta: string) => void;
   setMood?: (mood: OrdisMood) => void;
+  getSpokenTextPrefix: () => string;
   finish: () => Promise<void>;
   cancel: () => void;
 };
+
+function joinSpokenSegments(parts: readonly string[]): string {
+  let acc = '';
+  for (const raw of parts) {
+    const seg = raw.trim();
+    if (!seg) continue;
+    if (!acc) {
+      acc = seg;
+      continue;
+    }
+    const prevEnd = acc[acc.length - 1] ?? '';
+    const nextStart = seg[0] ?? '';
+    const needsSpace =
+      /[A-Za-z0-9.,!?;:'")\]-]/.test(prevEnd) && /[A-Za-z0-9("'[]/.test(nextStart);
+    acc = needsSpace ? `${acc} ${seg}` : `${acc}${seg}`;
+  }
+  return acc;
+}
 
 /**
  * Incremental streaming TTS pipeline:
@@ -1550,6 +1722,9 @@ function createDeferredSpeechStreamer(options: OrdisSpeechStreamerOptions): Ordi
       await inner.finish();
     },
     cancel,
+    getSpokenTextPrefix(): string {
+      return inner?.getSpokenTextPrefix() ?? '';
+    },
   };
 }
 
@@ -1565,10 +1740,29 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
   let textBuffer = '';
   let finishedInput = false;
   let cancelled = false;
+  let doneSettled = false;
   let mutedByVc = false;
   let prepPromise: Promise<{ hasSavedKey: boolean; sidecarToken: string; muted: boolean }> | null = null;
   let firstError: Error | null = null;
   let segmentPlayIndex = 0;
+
+  // Deterministic fallback spoken list for non-clock mock AudioContexts
+  const spokenSegments: string[] = [];
+  // Sample-accurate Web Audio clock schedule ledger
+  type ScheduledClockSegment = {
+    text: string;
+    startTime: number;
+    endTime: number;
+    ended: boolean;
+  };
+  const scheduledClockSegments: ScheduledClockSegment[] = [];
+  let hasAudioClockSchedule = false;
+  let frozenSpokenPrefix: string | null = null;
+
+  let turnDspBus: PersistentCephalonDspBus | null = null;
+  let nextScheduledTime = 0;
+  let meterRunningForTurn = false;
+  let currentGlitchFlag = false;
 
   type PlaybackTask = {
     bytes: Uint8Array;
@@ -1579,17 +1773,93 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
     skipLocalCephalonFilter: boolean;
   };
 
-  // Synthesis queue: up to 2 sentences in-flight concurrently, played strictly in FIFO order.
   const pendingSentences: string[] = [];
   const inFlightJobs: Array<{
     sentence: string;
     liveStreamPlayback: boolean;
     done: Promise<SynthesizedSentenceItem | null>;
   }> = [];
-  const liveFrameQueue: PlaybackTask[] = [];
-  let playbackRunning = false;
+  const playbackQueue: PlaybackTask[] = [];
+  const activeScheduledPromises = new Set<Promise<void>>();
+  let playbackLoopRunning = false;
   let synthLoopRunning = false;
   let finishResolvers: Array<{ resolve: () => void; reject: (err: Error) => void }> = [];
+
+  const computeLiveSpokenPrefix = (): string => {
+    if (frozenSpokenPrefix !== null) return frozenSpokenPrefix;
+    if (!hasAudioClockSchedule || !turnDspBus) {
+      return joinSpokenSegments(spokenSegments);
+    }
+    const nowAudio = turnDspBus.ctx.currentTime;
+    const parts: string[] = [];
+    for (const seg of scheduledClockSegments) {
+      const clean = seg.text.trim();
+      if (!clean) continue;
+      if (seg.ended || nowAudio >= seg.endTime) {
+        parts.push(clean);
+      } else if (nowAudio > seg.startTime) {
+        const span = seg.endTime - seg.startTime;
+        const ratio =
+          span > 1e-6 ? Math.min(1, Math.max(0, (nowAudio - seg.startTime) / span)) : 1;
+        const chars = Math.min(clean.length, Math.max(0, Math.round(clean.length * ratio)));
+        if (chars > 0) {
+          const partial = clean.slice(0, chars).trimEnd();
+          if (partial) parts.push(partial);
+        }
+      }
+    }
+    return joinSpokenSegments(parts);
+  };
+
+  const snapshotPrefixOnInterrupt = () => {
+    if (frozenSpokenPrefix === null) {
+      frozenSpokenPrefix = computeLiveSpokenPrefix();
+    }
+  };
+  activeStopCallbacks.add(snapshotPrefixOnInterrupt);
+
+  const disposeTurnAudio = () => {
+    activeStopCallbacks.delete(snapshotPrefixOnInterrupt);
+    if (turnDspBus) {
+      const bus = turnDspBus;
+      turnDspBus = null;
+      if (activeTurnBusDispose === bus.dispose) {
+        activeTurnBusDispose = null;
+      }
+      bus.dispose();
+    }
+    meterRunningForTurn = false;
+  };
+
+  const startTurnLevelMeter = (bus: PersistentCephalonDspBus) => {
+    if (meterRunningForTurn || !bus.analyser) return;
+    meterRunningForTurn = true;
+    const analyser = bus.analyser;
+    const sampleBuf = new Uint8Array(analyser.fftSize);
+    stopLocalLevelMeter();
+    const sampleFrame = () => {
+      if (seq !== activeSpeakSeq || !turnDspBus || turnDspBus !== bus) {
+        stopLocalLevelMeter();
+        return;
+      }
+      analyser.getByteTimeDomainData(sampleBuf);
+      const level = computePcmRmsAmplitude(sampleBuf);
+      notifyLocalVoiceListeners({
+        speaking: true,
+        voiceLevel: level,
+        glitchVoice: currentGlitchFlag,
+      });
+      publishThrottledNativeVoiceLevel(level, currentGlitchFlag);
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        activeLevelRafId = window.requestAnimationFrame(sampleFrame);
+      }
+    };
+    if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+      activeLevelRafId = window.requestAnimationFrame(sampleFrame);
+    } else {
+      activeLevelFallbackTimer = setInterval(sampleFrame, 16);
+    }
+  };
 
   const ensurePrep = () => {
     if (!prepPromise) {
@@ -1605,6 +1875,9 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
         ]);
         if (seq === activeSpeakSeq && !cancelled) {
           await applyAudioDucking(true, prefs);
+          if (cancelled || seq !== activeSpeakSeq) {
+            await applyAudioDucking(false);
+          }
         }
         return {
           hasSavedKey: savedProfiles.includes(ORDIS_VOICE_TTS_KEY_PROFILE),
@@ -1617,71 +1890,270 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
   };
 
   const checkDone = () => {
-    if (
-      cancelled ||
-      seq !== activeSpeakSeq ||
-      (finishedInput &&
-        pendingSentences.length === 0 &&
-        inFlightJobs.length === 0 &&
-        liveFrameQueue.length === 0 &&
-        !playbackRunning &&
-        !synthLoopRunning)
-    ) {
-      if (seq === activeSpeakSeq && !cancelled) {
-        void applyAudioDucking(false);
-        publishSpeakingTransition(false, false);
+    if (doneSettled) return;
+    const naturalDone =
+      finishedInput &&
+      pendingSentences.length === 0 &&
+      inFlightJobs.length === 0 &&
+      playbackQueue.length === 0 &&
+      activeScheduledPromises.size === 0 &&
+      !playbackLoopRunning &&
+      !synthLoopRunning;
+
+    if (!cancelled && seq === activeSpeakSeq && !naturalDone) {
+      return;
+    }
+
+    if (cancelled || seq !== activeSpeakSeq) {
+      snapshotPrefixOnInterrupt();
+    } else if (hasAudioClockSchedule) {
+      // Mark all segments ended before tearing down turnDspBus so post-finish getSpokenTextPrefix() is exact.
+      for (const seg of scheduledClockSegments) {
+        seg.ended = true;
       }
-      releaseSpeechPlayback(seq);
-      const waiters = finishResolvers;
-      finishResolvers = [];
-      for (const w of waiters) {
-        if (firstError && !cancelled) {
-          w.reject(firstError);
-        } else {
-          w.resolve();
-        }
+      frozenSpokenPrefix = joinSpokenSegments(
+        scheduledClockSegments.map(s => s.text.trim()).filter(Boolean),
+      );
+    }
+
+    doneSettled = true;
+    disposeTurnAudio();
+    if (seq === activeSpeakSeq && !cancelled) {
+      stopLocalLevelMeter();
+      recordTtsUtterancesEnded();
+      void applyAudioDucking(false);
+      publishSpeakingTransition(false, false);
+    }
+    releaseSpeechPlayback(seq);
+    const waiters = finishResolvers;
+    finishResolvers = [];
+    for (const w of waiters) {
+      if (firstError && !cancelled) {
+        w.reject(firstError);
+      } else {
+        w.resolve();
       }
     }
   };
 
-  const drainLiveFrames = async () => {
-    if (playbackRunning) return;
-    playbackRunning = true;
+  const ensureTurnBus = async (): Promise<PersistentCephalonDspBus | null> => {
+    const ctx = await ensureVoiceAudioContext(prefs.ttsOutputDeviceId);
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    if (cancelled || seq !== activeSpeakSeq) return null;
+    if (!turnDspBus || turnDspBus.ctx !== ctx) {
+      turnDspBus?.dispose();
+      turnDspBus = createPersistentCephalonDspBus(ctx, prefs);
+      activeTurnBusDispose = turnDspBus.dispose;
+      nextScheduledTime = 0;
+    }
+    return turnDspBus;
+  };
+
+  const decodeAndScheduleTask = async (task: PlaybackTask, playIndex: number): Promise<void> => {
+    const bus = await ensureTurnBus();
+    if (!bus || cancelled || seq !== activeSpeakSeq) return;
+
+    const copy = new ArrayBuffer(task.bytes.byteLength);
+    new Uint8Array(copy).set(task.bytes);
+    const decoded = await bus.ctx.decodeAudioData(copy);
+    if (cancelled || seq !== activeSpeakSeq) return;
+
+    const glitchVoice = Boolean(task.glitchVoice);
+    const src = bus.ctx.createBufferSource();
+    src.buffer = decoded;
+
+    const applyPlaybackRate =
+      prefs.ttsProvider === 'fish_speech_local' ||
+      prefs.ttsProvider === 'ordis_voice_local';
+    const rateScale = applyPlaybackRate
+      ? prefs.ttsRate * (task.prosody?.speed ?? 1)
+      : (task.prosody?.speed ?? 1);
+    const playbackRate = Math.min(1.55, Math.max(0.7, rateScale));
+    src.playbackRate.value = playbackRate;
+
+    const combinedPitch = prefs.ttsPitch * (task.prosody?.pitch ?? 1);
+    const glitchDetuneCents = glitchVoice && !task.skipLocalCephalonFilter ? -135 : 0;
+    const rawDetune = (combinedPitch - 1) * 400 + glitchDetuneCents;
+    let appliedDetune = 0;
+    if (Math.abs(rawDetune) > 2 && 'detune' in src && src.detune) {
+      appliedDetune = Math.max(-600, Math.min(600, rawDetune));
+      src.detune.value = appliedDetune;
+    }
+
+    const applyGlitchDsp = glitchVoice && !task.skipLocalCephalonFilter;
+    if (task.skipLocalCephalonFilter) {
+      src.connect(bus.bypassInput);
+    } else if (applyGlitchDsp) {
+      src.connect(bus.getGlitchInput());
+    } else {
+      src.connect(bus.getNormalInput());
+    }
+
+    const rawDuration = (decoded as { duration?: unknown }).duration;
+    const hasValidDuration =
+      typeof rawDuration === 'number' && Number.isFinite(rawDuration) && rawDuration > 0;
+
+    let startFired = false;
+    const fireSegmentStart = () => {
+      if (startFired || cancelled || seq !== activeSpeakSeq) return;
+      startFired = true;
+      bus.applySegmentVoicing(task.prosody, glitchVoice);
+      currentGlitchFlag = glitchVoice;
+      const cleanSeg = task.text.trim();
+      if (cleanSeg) {
+        if (!hasValidDuration) {
+          spokenSegments.push(cleanSeg);
+        }
+        recordTtsUtteranceStarted(cleanSeg);
+      }
+      publishSpeakingTransition(true, glitchVoice);
+      startTurnLevelMeter(bus);
+      options.onSegmentPlayStart?.({
+        text: task.text,
+        glitch: glitchVoice,
+        mood: task.mood,
+        index: playIndex,
+      });
+    };
+
+    if (hasValidDuration) {
+      hasAudioClockSchedule = true;
+      const effectiveRate = playbackRate * Math.pow(2, appliedDetune / 1200);
+      const startAt = Math.max(bus.ctx.currentTime + 0.008, nextScheduledTime);
+      const segDuration = (rawDuration as number) / Math.max(0.25, effectiveRate);
+      const endAt = startAt + segDuration;
+      nextScheduledTime = endAt;
+
+      const clockEntry: ScheduledClockSegment = {
+        text: task.text,
+        startTime: startAt,
+        endTime: endAt,
+        ended: false,
+      };
+      scheduledClockSegments.push(clockEntry);
+
+      const delayMs = Math.max(0, (startAt - bus.ctx.currentTime) * 1000);
+      let startTimer: ReturnType<typeof setTimeout> | null = null;
+      if (delayMs <= 16) {
+        fireSegmentStart();
+      } else {
+        startTimer = setTimeout(() => {
+          if (startTimer !== null) activeScheduledTimers.delete(startTimer);
+          startTimer = null;
+          fireSegmentStart();
+        }, delayMs);
+        activeScheduledTimers.add(startTimer);
+      }
+
+      const endedPromise = new Promise<void>(resolve => {
+        let settled = false;
+        const settle = () => {
+          if (settled) return;
+          settled = true;
+          if (startTimer !== null) {
+            clearTimeout(startTimer);
+            activeScheduledTimers.delete(startTimer);
+            startTimer = null;
+          }
+          src.onended = null;
+          activeScheduledSources.delete(src);
+          activePlaybackResolves.delete(settle);
+          try {
+            src.disconnect();
+          } catch {
+            // ignore
+          }
+          resolve();
+        };
+        activePlaybackResolves.add(settle);
+        activeScheduledSources.add(src);
+        src.onended = () => {
+          if (!cancelled && seq === activeSpeakSeq) {
+            fireSegmentStart();
+            clockEntry.ended = true;
+          }
+          settle();
+        };
+        try {
+          if (applyGlitchDsp) {
+            triggerMicroGlitchZap(bus.ctx, bus.masterGain, prefs.ttsVolume, startAt);
+          }
+          src.start(startAt);
+        } catch {
+          clockEntry.ended = true;
+          settle();
+        }
+      });
+
+      activeScheduledPromises.add(endedPromise);
+      void endedPromise.finally(() => {
+        activeScheduledPromises.delete(endedPromise);
+        checkDone();
+      });
+      return;
+    }
+
+    // Fallback for unit-test mocks whose decodeAudioData returns `{}` without duration
+    await new Promise<void>(resolve => {
+      let settled = false;
+      const settle = () => {
+        if (settled) return;
+        settled = true;
+        src.onended = null;
+        activeScheduledSources.delete(src);
+        activePlaybackResolves.delete(settle);
+        try {
+          src.disconnect();
+        } catch {
+          // ignore
+        }
+        resolve();
+      };
+      activePlaybackResolves.add(settle);
+      activeScheduledSources.add(src);
+      src.onended = () => {
+        settle();
+      };
+      try {
+        if (applyGlitchDsp) {
+          triggerMicroGlitchZap(bus.ctx, bus.masterGain, prefs.ttsVolume);
+        }
+        fireSegmentStart();
+        src.start(0);
+      } catch {
+        settle();
+      }
+    });
+  };
+
+  const drainPlaybackQueue = async () => {
+    if (playbackLoopRunning) return;
+    playbackLoopRunning = true;
     try {
-      while (liveFrameQueue.length > 0 && !cancelled && seq === activeSpeakSeq) {
-        const task = liveFrameQueue.shift();
+      while (playbackQueue.length > 0 && !cancelled && seq === activeSpeakSeq) {
+        while (activeScheduledPromises.size >= 4 && !cancelled && seq === activeSpeakSeq) {
+          await Promise.race(activeScheduledPromises);
+        }
+        if (cancelled || seq !== activeSpeakSeq) break;
+        const task = playbackQueue.shift();
         if (!task) break;
-        const moreComing =
-          liveFrameQueue.length > 0 ||
-          inFlightJobs.length > 0 ||
-          pendingSentences.length > 0 ||
-          !finishedInput;
         const playIndex = segmentPlayIndex;
         segmentPlayIndex += 1;
-        await playAudioBytesWithOptionalCephalonDsp(task.bytes, prefs, seq, {
-          glitchVoice: task.glitchVoice,
-          prosody: task.prosody,
-          keepSpeakingAfter: moreComing,
-          skipLocalCephalonFilter: task.skipLocalCephalonFilter,
-          onPlaybackStart: () => {
-            if (!cancelled && seq === activeSpeakSeq) {
-              options.onSegmentPlayStart?.({
-                text: task.text,
-                glitch: task.glitchVoice,
-                mood: task.mood,
-                index: playIndex,
-              });
-            }
-          },
-        });
+        await decodeAndScheduleTask(task, playIndex);
       }
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err));
       if (!firstError) firstError = error;
       options.onError?.(error);
     } finally {
-      playbackRunning = false;
-      checkDone();
+      playbackLoopRunning = false;
+      if (playbackQueue.length > 0 && !cancelled && seq === activeSpeakSeq) {
+        void drainPlaybackQueue();
+      } else {
+        checkDone();
+      }
     }
   };
 
@@ -1720,7 +2192,7 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
               ? (frame, prosody, fallbackText, effectiveMood) => {
                   if (cancelled || seq !== activeSpeakSeq) return;
                   const isGlitch = frame.mode === 'glitch';
-                  liveFrameQueue.push({
+                  playbackQueue.push({
                     bytes: frame.wavBytes,
                     text: frame.text || fallbackText,
                     mood: isGlitch ? 'glitch' : effectiveMood,
@@ -1728,7 +2200,7 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
                     prosody,
                     skipLocalCephalonFilter: true,
                   });
-                  void drainLiveFrames();
+                  void drainPlaybackQueue();
                 }
               : undefined,
           });
@@ -1759,7 +2231,7 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
           if (!current.liveStreamPlayback) {
             for (const frame of result.frames) {
               const isGlitch = frame.mode === 'glitch';
-              liveFrameQueue.push({
+              playbackQueue.push({
                 bytes: frame.wavBytes,
                 text: frame.text || result.fallbackText,
                 mood: isGlitch ? 'glitch' : result.mood,
@@ -1769,10 +2241,10 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
               });
             }
           }
-          await drainLiveFrames();
+          void drainPlaybackQueue();
         } else if (result.kind === 'segments') {
           for (const seg of result.segments) {
-            liveFrameQueue.push({
+            playbackQueue.push({
               bytes: seg.bytes,
               text: seg.text,
               mood: seg.mood,
@@ -1781,9 +2253,9 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
               skipLocalCephalonFilter: seg.skipLocalCephalonFilter,
             });
           }
-          await drainLiveFrames();
+          void drainPlaybackQueue();
         } else {
-          liveFrameQueue.push({
+          playbackQueue.push({
             bytes: result.segment.bytes,
             text: result.segment.text,
             mood: result.segment.mood,
@@ -1791,7 +2263,7 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
             prosody: result.segment.prosody,
             skipLocalCephalonFilter: result.segment.skipLocalCephalonFilter,
           });
-          await drainLiveFrames();
+          void drainPlaybackQueue();
         }
       }
     } finally {
@@ -1806,7 +2278,6 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
 
   const enqueueExtractedSentences = (flush: boolean) => {
     if (cancelled || seq !== activeSpeakSeq) return;
-    // Avoid splitting an incomplete director tag or bracketed glitch span mid-delta.
     if (!flush) {
       const lastOpenSq = textBuffer.lastIndexOf('[');
       if (lastOpenSq >= 0 && textBuffer.indexOf(']', lastOpenSq) === -1) {
@@ -1836,20 +2307,17 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
     setMood(nextMood: OrdisMood): void {
       activeMood = nextMood;
     },
+    getSpokenTextPrefix(): string {
+      return computeLiveSpokenPrefix();
+    },
     finish(): Promise<void> {
       if (cancelled || seq !== activeSpeakSeq) {
+        checkDone();
         return Promise.resolve();
       }
       finishedInput = true;
       enqueueExtractedSentences(true);
-      if (
-        pendingSentences.length === 0 &&
-        inFlightJobs.length === 0 &&
-        liveFrameQueue.length === 0 &&
-        !playbackRunning &&
-        !synthLoopRunning
-      ) {
-        checkDone();
+      if (doneSettled) {
         return firstError ? Promise.reject(firstError) : Promise.resolve();
       }
       return new Promise<void>((resolve, reject) => {
@@ -1859,9 +2327,10 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
     },
     cancel(): void {
       if (cancelled) return;
+      snapshotPrefixOnInterrupt();
       cancelled = true;
       pendingSentences.length = 0;
-      liveFrameQueue.length = 0;
+      playbackQueue.length = 0;
       if (seq === activeSpeakSeq) {
         stopOrdisSpeech();
       }
@@ -1927,8 +2396,8 @@ export type OrdisWakeWordHandle = {
 };
 
 /**
- * Opt-in hands-free wake-phrase listener ("Hey Ordis" / "奥迪斯") backed by continuous
- * browser SpeechRecognition + echo-cancelled microphone track and Discord/VC auto-pause.
+ * Opt-in hands-free wake-phrase listener backed by continuous
+ * browser SpeechRecognition and Discord/VC auto-pause.
  */
 export function startOrdisWakeWordListener(options: {
   prefs: OrdisVoicePrefs;
@@ -1962,6 +2431,26 @@ export function startOrdisWakeWordListener(options: {
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
   let vcPollTimer: ReturnType<typeof setInterval> | null = null;
   let lastTriggerAtMs = 0;
+
+  if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+    const preferredMic = options.prefs.sttInputDeviceId.trim();
+    const audioConstraint: MediaTrackConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+      ...(preferredMic ? { deviceId: { exact: preferredMic } } : {}),
+    };
+    void navigator.mediaDevices
+      .getUserMedia({ audio: audioConstraint })
+      .then(stream => {
+        if (stopped) {
+          for (const track of stream.getTracks()) track.stop();
+          return;
+        }
+        aecStream = stream;
+      })
+      .catch(() => {});
+  }
 
   const stopRecognitionInstance = () => {
     if (!rec) return;
@@ -2025,18 +2514,51 @@ export function startOrdisWakeWordListener(options: {
       }
       const trimmed = transcript.trim();
       if (!trimmed) return;
-      const match = matchesOrdisWakePhrase(trimmed, options.phrases);
-      if (!match.matched) return;
-      if (!sawFinal && match.strippedPrompt.length === 0) return;
+      const wakeCandidate = findWakePhraseInTranscript(trimmed, options.phrases);
+      if (!wakeCandidate.matched) return;
+      if (!sawFinal && wakeCandidate.strippedPrompt.length === 0) return;
+      if (Date.now() - lastTriggerAtMs < 1500) return;
 
-      const now = Date.now();
-      if (now - lastTriggerAtMs < 1500) return;
-      lastTriggerAtMs = now;
+      const evaluateWakeWithEchoGuard = (nativeOutputPeak: number) => {
+        if (stopped || paused || vcPaused) return;
+        const checkNow = Date.now();
+        if (checkNow - lastTriggerAtMs < 1500) return;
 
-      if (options.prefs.bargeInEnabled !== false) {
-        stopOrdisSpeech();
+        const activeSpeaking = currentTelemetry.speaking || isSpeechPlaybackBusy();
+        const outputPeak = Math.max(
+          Number.isFinite(nativeOutputPeak) ? nativeOutputPeak : 0,
+          currentTelemetry.speaking ? currentTelemetry.voiceLevel : 0,
+        );
+        const echoCheck = isLikelyOrdisSelfEcho({
+          transcript: trimmed,
+          recentUtterances: recentTtsUtterances,
+          activeSpeaking,
+          systemOutputPeak: outputPeak,
+          nowMs: checkNow,
+        });
+        if (echoCheck.isEcho) return;
+
+        const customPhrases =
+          options.phrases && options.phrases !== DEFAULT_ORDIS_WAKE_PHRASES;
+        const promptToDeliver = customPhrases
+          ? wakeCandidate.strippedPrompt
+          : echoCheck.novelCommandText;
+        if (!sawFinal && promptToDeliver.length === 0) return;
+
+        lastTriggerAtMs = checkNow;
+        if (options.prefs.bargeInEnabled !== false) {
+          stopOrdisSpeech();
+        }
+        options.onWakeTriggered(promptToDeliver);
+      };
+
+      if (native) {
+        void invoke<number>('audio_session_output_level')
+          .catch(() => 0)
+          .then(peak => evaluateWakeWithEchoGuard(typeof peak === 'number' ? peak : 0));
+      } else {
+        evaluateWakeWithEchoGuard(0);
       }
-      options.onWakeTriggered(match.strippedPrompt);
     };
 
     instance.onerror = ev => {
@@ -2075,29 +2597,6 @@ export function startOrdisWakeWordListener(options: {
       scheduleRestart(900);
     }
   };
-
-  // Acquire an echo-cancelled mic track when available so browser AEC attenuates Ordis TTS output.
-  if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
-    const preferredMic = options.prefs.sttInputDeviceId.trim();
-    const audioConstraint: MediaTrackConstraints = {
-      echoCancellation: true,
-      noiseSuppression: true,
-      autoGainControl: true,
-      ...(preferredMic ? { deviceId: { exact: preferredMic } } : {}),
-    };
-    void navigator.mediaDevices
-      .getUserMedia({ audio: audioConstraint })
-      .then(stream => {
-        if (stopped) {
-          for (const track of stream.getTracks()) track.stop();
-          return;
-        }
-        aecStream = stream;
-      })
-      .catch(() => {
-        // Continue with SpeechRecognition even if auxiliary AEC stream fails.
-      });
-  }
 
   const syncVcMuteState = async () => {
     if (stopped || !native || !options.prefs.muteOnVoiceChat) return;
@@ -2201,9 +2700,14 @@ export function enqueueOrdisVoiceAlert(
   });
 }
 
+export type OrdisVoiceCaptureResultMeta = {
+  paralinguisticCue?: ParalinguisticCue | null;
+};
+
 export type OrdisVoiceCaptureHandle = {
   stop: () => void;
   abort: () => void;
+  readonly lastDetectedParalinguisticCue?: ParalinguisticCue | null;
 };
 
 const PCM_CAPTURE_WORKLET_CODE = `
@@ -2247,7 +2751,8 @@ export function startOrdisVoiceCapture(
     onInterim?: (text: string) => void;
     onTranscribing?: () => void;
     onLevel?: (rmsLevel: number) => void;
-    onResult: (finalText: string) => void;
+    onParalinguisticCue?: (cue: ParalinguisticCue) => void;
+    onResult: (finalText: string, meta?: OrdisVoiceCaptureResultMeta) => void;
     onError: (message: string) => void;
     onEnd: () => void;
   },
@@ -2338,7 +2843,7 @@ export function startOrdisVoiceCapture(
       if (!ended && !aborted) {
         const cleaned = finalBuffer.trim();
         if (cleaned) {
-          callbacks.onResult(cleaned);
+          callbacks.onResult(cleaned, { paralinguisticCue: null });
         }
       }
       endOnce();
@@ -2389,6 +2894,8 @@ export function startOrdisVoiceCapture(
   let sourceNode: MediaStreamAudioSourceNode | null = null;
   let maxCaptureTimer: ReturnType<typeof setTimeout> | null = null;
   const pcmChunks: Float32Array[] = [];
+  const frameHistory: Array<{ rms: number; zcr: number; durationMs: number }> = [];
+  let lastDetectedParalinguisticCue: ParalinguisticCue | null = null;
   let sampleRate = 48000;
   let speechMsAccum = 0;
   let silenceMsAccum = 0;
@@ -2569,7 +3076,7 @@ export function startOrdisVoiceCapture(
           uiLang === 'en' ? 'No speech recognized.' : '未识别到有效语音内容。',
         );
       } else {
-        callbacks.onResult(transcript);
+        callbacks.onResult(transcript, { paralinguisticCue: lastDetectedParalinguisticCue });
       }
     } catch (err) {
       if (!aborted) {
@@ -2590,18 +3097,31 @@ export function startOrdisVoiceCapture(
   const handlePcmChunk = (chunk: Float32Array) => {
     if (stopped || aborted) return;
     pcmChunks.push(chunk);
-    const rms = computeFloatRmsLevel(chunk);
-    callbacks.onLevel?.(rms);
+    const features = analyzeVoiceFrameFeatures(chunk, sampleRate, VAD_SPEECH_RMS_THRESHOLD);
+    callbacks.onLevel?.(features.rms);
+
+    const chunkMs = (chunk.length / Math.max(8000, sampleRate)) * 1000;
+    frameHistory.push({ rms: features.rms, zcr: features.zcr, durationMs: chunkMs });
+    if (frameHistory.length > 160) {
+      frameHistory.shift();
+    }
+    const detectedCue = detectParalinguisticCue(frameHistory);
+    if (detectedCue && detectedCue !== lastDetectedParalinguisticCue) {
+      lastDetectedParalinguisticCue = detectedCue;
+      sawSpeech = true;
+      callbacks.onParalinguisticCue?.(detectedCue);
+    }
 
     if (prefs.vadEnabled) {
-      const chunkMs = (chunk.length / Math.max(8000, sampleRate)) * 1000;
-      if (rms >= VAD_SPEECH_RMS_THRESHOLD) {
+      if (features.isSpeechLike) {
         speechMsAccum += chunkMs;
         silenceMsAccum = 0;
         if (speechMsAccum >= VAD_MIN_SPEECH_MS) {
           sawSpeech = true;
         }
-      } else if (sawSpeech) {
+      } else if (!sawSpeech) {
+        speechMsAccum = Math.max(0, speechMsAccum - chunkMs);
+      } else if (features.rms < VAD_SPEECH_RMS_THRESHOLD * 1.15) {
         silenceMsAccum += chunkMs;
         if (silenceMsAccum >= Math.max(400, prefs.vadSilenceMs)) {
           stop();
@@ -2732,6 +3252,9 @@ export function startOrdisVoiceCapture(
       stopped = true;
       cleanupRecording();
       endOnce();
+    },
+    get lastDetectedParalinguisticCue() {
+      return lastDetectedParalinguisticCue;
     },
   };
 }

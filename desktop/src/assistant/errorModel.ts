@@ -373,19 +373,36 @@ export function classifyAssistantError(
   }
 
   if (
-    statusCode === 429 ||
     statusCode === 503 ||
-    /\b(rate[_\s-]?limit|too\s+many\s+requests|throttl|overloaded|high\s+demand|service\s+unavailable|temporarily\s+unavailable|server\s+is\s+busy|(?:at|over|server|model|service)\s+capacity|rpm|tpm)\b/i.test(
+    /\b(overloaded|high\s+demand|service\s+unavailable|temporarily\s+unavailable|server\s+is\s+busy|(?:at|over|server|model|service)\s+capacity)\b/i.test(
       rawMessage,
     )
   ) {
     return {
       category: 'rate_limited',
+      statusCode: statusCode ?? 503,
+      titleZh: '上游模型正处于高峰拥堵（代理与网络已连通）',
+      titleEn: 'Upstream model overloaded (network & proxy connected)',
+      detailZh:
+        '请求已通过本地网络与系统代理正常抵达服务商服务器，但当前模型官方算力拥堵（HTTP 503）。请稍后重试，或在设置中拉取并切换同厂商其他模型。',
+      detailEn:
+        'Your request reached the provider through your network/proxy, but this model is experiencing high demand (HTTP 503). Retry shortly or switch to another model from this provider.',
+      action: 'retry',
+      rawMessage,
+    };
+  }
+
+  if (
+    statusCode === 429 ||
+    /\b(rate[_\s-]?limit|too\s+many\s+requests|throttl|rpm|tpm)\b/i.test(rawMessage)
+  ) {
+    return {
+      category: 'rate_limited',
       statusCode,
-      titleZh: '服务商服务器繁忙或触发限流',
-      titleEn: 'Provider overloaded or rate limited',
-      detailZh: '当前模型上游处于高峰拥堵或暂时限流（如 HTTP 503/429），等待几秒后重试或临时切换同服务商其他模型即可。',
-      detailEn: 'The model provider is temporarily experiencing high demand or rate limits (HTTP 503/429). Wait a few seconds and retry, or switch to another model.',
+      titleZh: '服务商触发速率限制（代理与网络已连通）',
+      titleEn: 'Provider rate limited (network & proxy connected)',
+      detailZh: '当前密钥或模型触发请求频率限制（HTTP 429），等待几秒后重试或切换同厂商其他模型即可。',
+      detailEn: 'The provider enforced a rate limit (HTTP 429). Wait a few seconds and retry, or switch to another model.',
       action: 'retry',
       rawMessage,
     };
@@ -458,4 +475,19 @@ export function classifyAssistantError(
     action: 'retry',
     rawMessage,
   };
+}
+
+export function formatAssistantErrorMessage(
+  err: unknown,
+  lang: 'zh' | 'en',
+  options?: { isLocalEndpoint?: boolean; redactTokens?: readonly (string | null | undefined)[] },
+): string {
+  const diag = classifyAssistantError(err, options);
+  const en = lang === 'en';
+  const title = en ? diag.titleEn : diag.titleZh;
+  const detail = en ? diag.detailEn : diag.detailZh;
+  if (diag.category === 'unknown') {
+    return detail || title;
+  }
+  return detail ? `${title}：${detail}` : title;
 }

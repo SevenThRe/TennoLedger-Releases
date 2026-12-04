@@ -8,11 +8,17 @@ import {
   defaultAssistantConfig,
   extractAssistantCardsFromToolResults,
   filterProviderModels,
+  formatCompactContextWindow,
+  formatModelPricePair,
   getAssistantPreset,
   getOfficialPresetHostWarning,
+  humanizeModelTitle,
+  isOrdisAiReady,
   OFFICIAL_PRESET_HOST_SUFFIXES,
   parseProviderModelsResponse,
   parseStoredAssistantConfig,
+  resolveModelPickerMeta,
+  resolveModelVendorSlug,
   serializeAssistantConfig,
   validateAssistantBaseUrl,
   validateAssistantConfig,
@@ -44,7 +50,7 @@ test('ships all 16 expected multi-provider presets with valid protocols and defa
   );
 
   assert.equal(getAssistantPreset('deepseek')?.baseUrl, 'https://api.deepseek.com/v1');
-  assert.equal(getAssistantPreset('deepseek')?.defaultModel, 'deepseek-chat');
+  assert.equal(getAssistantPreset('deepseek')?.defaultModel, '');
   assert.equal(getAssistantPreset('openai')?.protocol, 'openai');
   assert.equal(getAssistantPreset('anthropic')?.protocol, 'anthropic');
   assert.equal(getAssistantPreset('google')?.protocol, 'google');
@@ -54,32 +60,36 @@ test('ships all 16 expected multi-provider presets with valid protocols and defa
   assert.equal(getAssistantPreset('siliconflow')?.baseUrl, 'https://api.siliconflow.cn/v1');
   assert.equal(getAssistantPreset('openrouter')?.baseUrl, 'https://openrouter.ai/api/v1');
   assert.equal(getAssistantPreset('groq')?.baseUrl, 'https://api.groq.com/openai/v1');
-  assert.equal(getAssistantPreset('groq')?.defaultModel, 'llama-3.3-70b-versatile');
+  assert.equal(getAssistantPreset('groq')?.defaultModel, '');
   assert.equal(getAssistantPreset('xai')?.baseUrl, 'https://api.x.ai/v1');
-  assert.equal(getAssistantPreset('xai')?.defaultModel, 'grok-3-mini');
+  assert.equal(getAssistantPreset('xai')?.defaultModel, '');
   assert.equal(getAssistantPreset('volcengine')?.baseUrl, 'https://ark.cn-beijing.volces.com/api/v3');
-  assert.equal(getAssistantPreset('volcengine')?.defaultModel, 'doubao-seed-1-6-250615');
+  assert.equal(getAssistantPreset('volcengine')?.defaultModel, '');
   assert.equal(getAssistantPreset('minimax')?.baseUrl, 'https://api.minimaxi.com/v1');
-  assert.equal(getAssistantPreset('minimax')?.defaultModel, 'MiniMax-M1');
+  assert.equal(getAssistantPreset('minimax')?.defaultModel, '');
   assert.equal(getAssistantPreset('ollama')?.requiresApiKey, false);
   assert.equal(getAssistantPreset('ollama')?.baseUrl, 'http://127.0.0.1:11434/v1');
   assert.equal(getAssistantPreset('lmstudio')?.requiresApiKey, false);
   assert.equal(getAssistantPreset('lmstudio')?.baseUrl, 'http://127.0.0.1:1234/v1');
   assert.equal(getAssistantPreset('custom')?.baseUrl, '');
   assert.equal(getAssistantPreset('custom')?.defaultModel, '');
+  for (const preset of ASSISTANT_PROVIDER_PRESETS) {
+    assert.equal(preset.defaultModel, '', `preset ${preset.id} must not hardcode defaultModel`);
+    assert.equal(preset.suggestedModels, undefined, `preset ${preset.id} must not hardcode suggestedModels`);
+  }
 });
 
-test('defaultAssistantConfig and applyPresetToConfig switch providers cleanly', () => {
+test('defaultAssistantConfig and applyPresetToConfig switch providers cleanly without hardcoded models', () => {
   const initial = defaultAssistantConfig();
   assert.equal(initial.presetId, 'deepseek');
   assert.equal(initial.protocol, 'openai-compatible');
-  assert.equal(initial.model, 'deepseek-chat');
+  assert.equal(initial.model, '');
 
   const anthropic = applyPresetToConfig(initial, 'anthropic');
   assert.equal(anthropic.presetId, 'anthropic');
   assert.equal(anthropic.protocol, 'anthropic');
   assert.equal(anthropic.baseUrl, 'https://api.anthropic.com/v1');
-  assert.equal(anthropic.model, 'claude-sonnet-4-20250514');
+  assert.equal(anthropic.model, '');
   assert.equal(anthropic.requiresApiKey, true);
 
   const ollama = applyPresetToConfig(anthropic, 'ollama');
@@ -145,7 +155,7 @@ test('validateAssistantBaseUrl enforces HTTPS for remote hosts and allows HTTP o
 });
 
 test('validateAssistantConfig checks baseUrl, model, and API key rules across cloud and local presets', () => {
-  const deepseek = defaultAssistantConfig();
+  const deepseek = { ...defaultAssistantConfig(), model: 'test-chat-model' };
   const missingKey = validateAssistantConfig(deepseek, false, '');
   assert.equal(missingKey.ok, false);
   assert.equal(missingKey.errors.some(e => e.field === 'apiKey'), true);
@@ -153,7 +163,7 @@ test('validateAssistantConfig checks baseUrl, model, and API key rules across cl
   assert.equal(validateAssistantConfig(deepseek, true, '').ok, true);
   assert.equal(validateAssistantConfig(deepseek, false, 'sk-inline-key').ok, true);
 
-  const ollama = applyPresetToConfig(deepseek, 'ollama');
+  const ollama = { ...applyPresetToConfig(deepseek, 'ollama'), model: 'local-chat-model' };
   assert.equal(validateAssistantConfig(ollama, false, '').ok, true);
 
   const emptyModel = validateAssistantConfig({ ...ollama, model: '  ' }, false, '');
@@ -161,10 +171,10 @@ test('validateAssistantConfig checks baseUrl, model, and API key rules across cl
   assert.equal(emptyModel.errors.some(e => e.field === 'model'), true);
 });
 
-test('google preset defaults to gemini-2.5-flash and omits dead legacy prompt builder', () => {
+test('google preset has empty defaultModel until live models are fetched', () => {
   const google = getAssistantPreset('google');
-  assert.equal(google.defaultModel, 'gemini-2.5-flash');
-  assert.ok(google.suggestedModels.includes('gemini-2.5-pro'));
+  assert.equal(google?.defaultModel, '');
+  assert.equal(google?.suggestedModels, undefined);
 });
 
 test('buildModelsEndpointRequest constructs protocol-specific URLs, auth headers, and Ollama fallback', () => {
@@ -819,4 +829,61 @@ test('getOfficialPresetHostWarning detects mismatched relay hosts and matches Ru
   );
   assert.equal(getOfficialPresetHostWarning({ presetId: 'openai', baseUrl: '' }).mismatch, false);
   assert.equal(getOfficialPresetHostWarning({ presetId: 'openai', baseUrl: 'not-a-url' }).mismatch, false);
+});
+
+test('isOrdisAiReady disables AI cleanly when cloud API key or model is missing and enables on saved/inline/local config', () => {
+  const unpickedCloud = defaultAssistantConfig();
+  assert.equal(isOrdisAiReady(unpickedCloud, true), false);
+
+  const cloudCfg = { ...unpickedCloud, model: 'test-chat-model' };
+  assert.equal(isOrdisAiReady(cloudCfg, false), false);
+  assert.equal(isOrdisAiReady(cloudCfg, false, '   '), false);
+  assert.equal(isOrdisAiReady(cloudCfg, true), true);
+  assert.equal(isOrdisAiReady(cloudCfg, false, 'sk-test-inline-key'), true);
+
+  const ollamaCfg = { ...applyPresetToConfig(cloudCfg, 'ollama'), model: 'local-chat-model' };
+  assert.equal(isOrdisAiReady(ollamaCfg, false), true);
+
+  assert.equal(isOrdisAiReady({ ...cloudCfg, model: '   ' }, true), false);
+  assert.equal(isOrdisAiReady({ ...cloudCfg, baseUrl: 'http://example.com/v1' }, true), false);
+});
+
+test('resolveModelPickerMeta and parseProviderModelsResponse format 2x2 title, vendor·id, live pricing, and context window', () => {
+  const parsed = parseProviderModelsResponse('openai-compatible', {
+    data: [
+      {
+        id: 'google/gemini-3.6-flash',
+        name: 'Google: Gemini 3.6 Flash',
+        pricing: { prompt: '0.00000075', completion: '0.00000375' },
+        top_provider: { context_length: 1_048_576 },
+      },
+      {
+        id: 'deepseek-chat',
+        owned_by: 'system',
+        context_length: 128_000,
+      },
+    ],
+  });
+  const gem = parsed.find(m => m.id === 'google/gemini-3.6-flash');
+  assert.ok(gem);
+  const gemMeta = resolveModelPickerMeta(gem, 'openrouter');
+  assert.equal(gemMeta.title, 'Gemini 3.6 Flash');
+  assert.equal(gemMeta.subtitle, 'google · gemini-3.6-flash');
+  assert.equal(gemMeta.priceLabel, '$0.75/$3.75');
+  assert.equal(gemMeta.contextLabel, '1M');
+
+  const ds = parsed.find(m => m.id === 'deepseek-chat');
+  assert.ok(ds);
+  const dsMeta = resolveModelPickerMeta(ds, 'deepseek');
+  assert.equal(dsMeta.title, 'DeepSeek Chat');
+  assert.equal(dsMeta.subtitle, 'deepseek · deepseek-chat');
+  assert.equal(dsMeta.contextLabel, '128K');
+  assert.ok(dsMeta.priceLabel);
+
+  assert.equal(humanizeModelTitle('claude-sonnet-4-20250514'), 'Claude Sonnet 4');
+  assert.equal(resolveModelVendorSlug({ id: 'gpt-4.1-mini', ownedBy: 'system' }), 'openai');
+  assert.equal(formatCompactContextWindow(1_000_000), '1M');
+  assert.equal(formatCompactContextWindow(200_000), '200K');
+  assert.equal(formatModelPricePair({ input: 0.3, output: 2.5 }), '$0.3/$2.50');
+  assert.equal(formatModelPricePair({ input: 2, output: 10 }), '$2.00/$10.00');
 });

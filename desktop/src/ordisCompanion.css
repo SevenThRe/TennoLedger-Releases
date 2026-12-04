@@ -1746,6 +1746,8 @@ html[data-custom-theme='true'] .ordisPetRoot button.ordisBubbleClose {
   position: fixed;
   z-index: 660;
   min-width: 224px;
+  max-height: calc(100vh - 56px);
+  overflow-y: auto;
   padding: 6px;
   border-radius: 12px;
   background: color-mix(in srgb, var(--color-bg-1, #0f1625) 95%, #050811);
@@ -3342,6 +3344,24 @@ textarea.ordisChatInput::placeholder {
   cursor: pointer;
 }
 
+.ordisQuickAsk button.ordisQuickImgSnip {
+  position: absolute;
+  bottom: 2px;
+  right: 2px;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--color-bg-1, #101623) 86%, transparent);
+  color: #7dd3fc;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
 .ordisQuickAsk button.ordisQuickAskImgBtn {
   flex: none;
   display: inline-flex;
@@ -3997,6 +4017,433 @@ html[data-custom-theme='true'] .ordisQuickCardHost .cmdMarketInlineField.is-qty 
   color: var(--cmd-text-muted);
 }
 
+/* ============================================================================
+ * 9. Beat-Sync Sway, Image Drag-Drop Ring, Bubble Ask & Quick-Ask Markdown/Trace Parity
+ * ============================================================================ */
+@keyframes ordisBeatSyncSway {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) rotate(calc(var(--ordis-beat-amp, 0.35) * -2.2deg));
+  }
+  25% {
+    transform: translate3d(0, calc(var(--ordis-beat-amp, 0.35) * -4.5px), 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(0, 0, 0) rotate(calc(var(--ordis-beat-amp, 0.35) * 2.2deg));
+  }
+  75% {
+    transform: translate3d(0, calc(var(--ordis-beat-amp, 0.35) * -4.5px), 0) rotate(0deg);
+  }
+}
+
+.ordisPetRoot:not(.is-reduced):not(.is-dragging) .ordisFloatBody.is-beat-sync {
+  animation: ordisBeatSyncSway 0.92s var(--ease-in-out-sine, ease-in-out) infinite;
+}
+
+:root[data-motion-tier='reduced'] .ordisFloatBody.is-beat-sync,
+:root[data-reduced-motion='true'] .ordisFloatBody.is-beat-sync {
+  animation: none;
+}
+
+.ordisDragDropRing {
+  position: absolute;
+  inset: -7px;
+  border-radius: 999px;
+  pointer-events: none;
+  border: 2px dashed rgba(56, 232, 255, 0.92);
+  box-shadow: 0 0 18px rgba(56, 232, 255, 0.48);
+  background: radial-gradient(circle, rgba(56, 232, 255, 0.16) 0%, rgba(56, 232, 255, 0) 72%);
+  z-index: 7;
+}
+
+.ordisQuickAsk.is-image-drag-over {
+  outline: 2px dashed rgba(56, 232, 255, 0.85);
+  outline-offset: -3px;
+}
+
+.ordisCommsHeaderActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.ordisBubble button.ordisBubbleAskBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 19px;
+  padding: 0 6px;
+  margin: 0;
+  border-radius: 999px;
+  border: 1px solid var(--ordis-accent-border);
+  background: var(--ordis-accent-bg);
+  color: var(--ordis-accent-soft);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.ordisBubble button.ordisBubbleAskBtn:hover {
+  background: var(--ordis-accent-bg-strong);
+  color: var(--ordis-text);
+}
+
+.ordisReplyContextChip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--ordis-accent-bg);
+  border: 1px solid var(--ordis-accent-border);
+  color: var(--ordis-text-secondary);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.ordisReplyContextText {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ordisQuickAsk button.ordisReplyContextDismiss {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ordis-text-muted);
+  cursor: pointer;
+}
+
+.ordisQuickAsk button.ordisReplyContextDismiss:hover {
+  background: var(--ordis-glass-elev);
+  color: var(--ordis-text);
+}
+
+.ordisAiDisabledCard {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 2px 0 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--ordis-glass-card);
+  border: 1px solid var(--ordis-line-strong);
+}
+
+.ordisAiDisabledTitle {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ordis-text);
+}
+
+.ordisAiDisabledDesc {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--ordis-text-muted);
+}
+
+.ordisQuickAsk button.ordisAiDisabledPrimaryBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 11px;
+  margin: 2px 0 0;
+  border-radius: 7px;
+  border: 1px solid var(--ordis-accent-border);
+  background: var(--ordis-accent);
+  color: var(--color-text-bg, #ffffff);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+
+.ordisQuickAsk button.ordisAiDisabledPrimaryBtn:hover {
+  opacity: 0.92;
+}
+
+.ordisQuickAsk {
+  --cmd-surface-base: var(--color-bg-1, #101623);
+  --cmd-surface-panel: var(--color-bg-2, #171e30);
+  --cmd-surface-elevated: var(--color-card, var(--color-bg-3, #20283e));
+  --cmd-surface-card: var(--color-card, var(--color-bg-3, #20283e));
+  --cmd-surface-hover: var(--color-card-hover, #272f47);
+  --cmd-surface-input: color-mix(in srgb, var(--color-bg-1, #101623) 55%, var(--color-bg-2, #171e30));
+  --cmd-line: var(--theme-border, var(--ui-line, rgba(255, 255, 255, 0.12)));
+  --cmd-line-subtle: color-mix(in srgb, var(--cmd-line) 58%, transparent);
+  --cmd-line-strong: var(--ui-line-strong, color-mix(in srgb, var(--cmd-line) 135%, rgba(255, 255, 255, 0.14)));
+  --cmd-text: var(--color-text, #eef2f9);
+  --cmd-text-secondary: var(--color-navigation-hover, #c4ccdc);
+  --cmd-text-muted: var(--color-navigation, #8a94a8);
+  --cmd-accent: var(--color-tab-active, #5923cb);
+  --cmd-accent-hover: var(--color-tab-hover, #5e44af);
+  --cmd-accent-text: var(--color-text-bg, #ffffff);
+  --cmd-accent-soft: color-mix(in srgb, var(--color-tab-active, #5923cb) 52%, var(--color-text, #ffffff));
+  --cmd-accent-bg: color-mix(in srgb, var(--cmd-accent) 16%, transparent);
+  --cmd-accent-bg-strong: color-mix(in srgb, var(--cmd-accent) 26%, transparent);
+  --cmd-accent-border: color-mix(in srgb, var(--cmd-accent-soft) 44%, var(--cmd-line));
+  --cmd-mint: color-mix(in srgb, var(--color-buy-active, #11a64f) 62%, #7de2b8);
+  --cmd-crimson: color-mix(in srgb, var(--color-sell-active, #af2d2d) 65%, #f49c9c);
+  --cmd-gold: var(--ordis-gold, #e5b869);
+  --cmd-radius-pill: 999px;
+  --cmd-font-mono: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+
+.ordisQuickAsk .cmdMarkdown {
+  font-size: 12.5px;
+  line-height: 1.58;
+  color: var(--ordis-text);
+  overflow-wrap: anywhere;
+}
+
+.ordisQuickAsk .cmdMarkdown p {
+  margin: 0 0 7px;
+}
+
+.ordisQuickAsk .cmdMarkdown p:last-child {
+  margin-bottom: 0;
+}
+
+.ordisQuickAsk .cmdMarkdown h1,
+.ordisQuickAsk .cmdMarkdown h2,
+.ordisQuickAsk .cmdMarkdown h3,
+.ordisQuickAsk .cmdMarkdown h4 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 8px 0 4px;
+  color: var(--ordis-text);
+}
+
+.ordisQuickAsk .cmdMarkdown ul,
+.ordisQuickAsk .cmdMarkdown ol {
+  margin: 3px 0 7px;
+  padding-left: 17px;
+}
+
+.ordisQuickAsk .cmdMarkdown li + li {
+  margin-top: 3px;
+}
+
+.ordisQuickAsk .cmdMarkdown .cmdMdInlineCode {
+  font-family: var(--cmd-font-mono);
+  font-size: 11.5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--cmd-surface-elevated);
+  border: 1px solid var(--cmd-line-subtle);
+  color: var(--ordis-text);
+}
+
+.ordisQuickAsk .ordisCodeBlockWrap {
+  position: relative;
+  margin: 6px 0;
+}
+
+.ordisQuickAsk button.ordisCodeCopyBtn {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 6px;
+  margin: 0;
+  border-radius: 5px;
+  border: 1px solid var(--cmd-line-subtle);
+  background: var(--cmd-surface-panel);
+  color: var(--cmd-text-muted);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.ordisQuickAsk .cmdMarkdown pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--cmd-surface-input);
+  border: 1px solid var(--cmd-line);
+  overflow-x: auto;
+  font-family: var(--cmd-font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.ordisQuickAsk .cmdMarkdown .cmdTableWrap {
+  overflow-x: auto;
+  margin: 6px 0;
+  border-radius: 7px;
+  border: 1px solid var(--cmd-line);
+}
+
+.ordisQuickAsk .cmdMarkdown table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ordisQuickAsk .cmdMarkdown th {
+  background: var(--cmd-surface-panel);
+  color: var(--cmd-text-secondary);
+  font-weight: 600;
+  text-align: left;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--cmd-line);
+  white-space: nowrap;
+}
+
+.ordisQuickAsk .cmdMarkdown td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--cmd-line-subtle);
+}
+
+.ordisQuickAsk .cmdMarkdown tr:last-child td {
+  border-bottom: 0;
+}
+
+.ordisQuickAsk .cmdMarkdown .cmdMdLink,
+.ordisQuickAsk button.cmdMdLink {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--cmd-accent-soft);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.ordisQuickAsk .cmdToolSummary {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin-bottom: 3px;
+}
+
+.ordisQuickAsk button.cmdToolSummaryPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 21px;
+  padding: 0 6px;
+  margin: 0;
+  border-radius: 6px;
+  border: 1px solid var(--cmd-line-subtle);
+  background: var(--cmd-surface-panel);
+  color: var(--cmd-text-muted);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.ordisQuickAsk button.cmdToolSummaryPill:hover {
+  color: var(--cmd-text);
+  background: var(--cmd-surface-hover);
+}
+
+.ordisQuickAsk .cmdToolSummaryList {
+  margin: 0;
+  padding: 6px 9px;
+  list-style: none;
+  border-radius: 7px;
+  background: var(--cmd-surface-panel);
+  border: 1px solid var(--cmd-line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+}
+
+.ordisQuickAsk .cmdToolSummaryItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--cmd-text-secondary);
+}
+
+.ordisQuickAsk .cmdReasoningBox {
+  margin-bottom: 5px;
+  border-radius: 7px;
+  border: 1px solid var(--cmd-line-subtle);
+  background: transparent;
+  overflow: hidden;
+}
+
+.ordisQuickAsk button.cmdReasoningToggle {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: var(--cmd-text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.ordisQuickAsk .cmdReasoningBody {
+  padding: 5px 8px 7px;
+  border-top: 1px solid var(--cmd-line-subtle);
+  color: var(--cmd-text-muted);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.ordisQuickAsk .cmdRot180 {
+  transform: rotate(180deg);
+}
+
+.ordisQuickAsk .cmdStepLimitRow {
+  margin-top: 6px;
+  display: flex;
+  align-items: center;
+}
+
+.ordisQuickAsk button.cmdStepLimitBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  margin: 0;
+  border-radius: var(--cmd-radius-pill);
+  border: 1px solid var(--cmd-accent-border);
+  background: var(--cmd-accent-bg);
+  color: var(--cmd-accent-soft);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ordisQuickAsk button.cmdStepLimitBtn:hover {
+  background: var(--cmd-accent-bg-strong);
+  color: var(--cmd-text);
+}
+
 /* Reduced-motion opaque fallback for frosted glass surfaces + background window pause */
 :root[data-motion-tier='reduced'] .ordisHoverDock,
 :root[data-reduced-motion='true'] .ordisHoverDock,
@@ -4029,3 +4476,59 @@ html[data-custom-theme='true'] .ordisQuickCardHost .cmdMarketInlineField.is-qty 
 :root[data-window-inactive='true'] .ordisDozeZ {
   animation-play-state: paused !important;
 }
+
+.settingsCard.ordisAiCard {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--ui-line, rgba(148, 163, 184, 0.16));
+  background: color-mix(in srgb, var(--color-bg-2, #151d2e) 76%, transparent);
+}
+
+.ordisAiHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ui-line, rgba(148, 163, 184, 0.12));
+  flex-wrap: wrap;
+}
+
+.ordisAiHeaderTitle {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  flex: 1 1 280px;
+  min-width: 0;
+}
+
+.ordisAiHeaderTitle h3 {
+  margin: 0 0 3px;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.35;
+}
+
+.ordisAiHeaderTitle p {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.48;
+  opacity: 0.78;
+}
+
+.ordisAiHeaderIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-top: 1px;
+  border-radius: 8px;
+  flex: none;
+  color: var(--color-tab-lighter, #5eead4);
+  background: color-mix(in srgb, var(--color-tab-lighter, #38bdf8) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #38bdf8) 28%, transparent);
+}
+

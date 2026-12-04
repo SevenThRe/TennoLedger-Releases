@@ -8,12 +8,17 @@
  *       node --experimental-strip-types tests/evals/run-evals.ts --live
  */
 import fs from 'node:fs';
+import { registerHooks } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
+import { generateText, type LanguageModel } from 'ai';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
+import ts from 'typescript';
 import {
   applyPresetToConfig,
   defaultAssistantConfig,
+  isOrdisAiReady,
   type AssistantConfig,
   type AssistantPresetId,
 } from '../../src/assistantConfigModel.ts';
@@ -29,7 +34,20 @@ import {
   type TurnWorkingMemory,
 } from '../../src/assistant/contextWindowModel.ts';
 import { rankMemoriesHybridLocal } from '../../src/assistant/semanticVectorModel.ts';
-import type { OrdisMemoryEntry } from '../../src/assistant/memoryModel.ts';
+import {
+  extractMemoryEntitiesAndRelations,
+  rankMemoriesHybridLocal as rankMemoriesGraphLocal,
+  type OrdisMemoryEntry,
+} from '../../src/assistant/memoryModel.ts';
+import {
+  computeCritTierProfile,
+  computeEnemyArmorMitigation,
+} from '../../src/assistant/combatMathModel.ts';
+import { evaluateGoalAgainstLiveData } from '../../src/ordisGoalModel.ts';
+import {
+  appendRecentTtsUtterance,
+  isLikelyOrdisSelfEcho,
+} from '../../src/ordisVoiceModel.ts';
 import { evaluateTradeWhisperAdvice } from '../../src/ordisCoPilotModel.ts';
 import {
   evaluateInterruptibility,
@@ -59,10 +77,31 @@ import {
 } from '../../src/assistant/appCapabilitiesModel.ts';
 import { compareRivenRolls } from '../../src/assistant/rivenCompareModel.ts';
 import {
+  createEmptyResilienceContext,
+  executeAgentSandbox,
+} from '../../src/assistant/agentNative/sandboxRuntime.ts';
+import { verifyCandidateTool } from '../../src/assistant/agentNative/toolForgeModel.ts';
+import { captureSemanticUiSnapshot } from '../../src/assistant/agentNative/semanticUiRuntime.ts';
+import {
+  detectClipboardCompanionHint,
+  evaluateAfkPresenceTransition,
+} from '../../src/desktopEnvironmentModel.ts';
+import {
+  beginLiveStreamHandoff,
+  consumeActiveLiveStreamHandoff,
+  publishLiveStreamHandoffPatch,
+  requestAbortLiveStreamHandoff,
+  resetLiveStreamHandoffStoreForTests,
+  subscribeLiveStreamHandoff,
+} from '../../src/ordisLiveStreamHandoff.ts';
+import {
+  buildCompanionJudgeSystemPrompt,
   createDeterministicEvalContext,
   extractGroundedNumbersFromToolOutputs,
+  parseCompanionJudgeVerdict,
   scoreEvalCase,
   synthesizeGroundedReplyFromToolOutputs,
+  type CompanionJudgeRubricScores,
   type EvalCase,
   type EvalCaseScore,
 } from './scorer.ts';
@@ -72,6 +111,51 @@ const casesPath = path.join(__dirname, 'cases.json');
 const cases = JSON.parse(fs.readFileSync(casesPath, 'utf-8')) as EvalCase[];
 
 const isLive = process.argv.includes('--live');
+const isLiveCompanion = process.argv.includes('--live-companion');
+
+let tsxHooksInstalled = false;
+function ensureTsxHooksRegistered(): void {
+  if (tsxHooksInstalled) return;
+  tsxHooksInstalled = true;
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier.endsWith('.css')) {
+        return { url: 'data:text/javascript,export default {};', shortCircuit: true };
+      }
+      if (
+        (specifier.startsWith('./') || specifier.startsWith('../')) &&
+        context.parentURL?.startsWith('file:') &&
+        !path.extname(specifier)
+      ) {
+        const parentDir = path.dirname(fileURLToPath(context.parentURL));
+        const base = path.resolve(parentDir, specifier);
+        for (const ext of ['.ts', '.tsx', '/index.ts', '/index.tsx']) {
+          const candidate = `${base}${ext}`;
+          if (fs.existsSync(candidate)) {
+            return { url: pathToFileURL(candidate).href, shortCircuit: true };
+          }
+        }
+      }
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url.endsWith('.tsx')) {
+        const raw = fs
+          .readFileSync(fileURLToPath(url), 'utf8')
+          .replace(/\bimport\.meta\.env\.DEV\b/g, 'false');
+        const transpiled = ts.transpileModule(raw, {
+          compilerOptions: {
+            module: ts.ModuleKind.ESNext,
+            target: ts.ScriptTarget.ES2022,
+            jsx: ts.JsxEmit.ReactJSX,
+          },
+        });
+        return { format: 'module', shortCircuit: true, source: transpiled.outputText };
+      }
+      return nextLoad(url, context);
+    },
+  });
+}
 
 const CANONICAL_TOOL_SET = new Set<string>(CANONICAL_COHESIVE_TOOL_NAMES);
 
@@ -322,6 +406,40 @@ async function runMockSuite(): Promise<EvalCaseScore[]> {
             { stat: 'Cold', value: 90 },
             { stat: 'Multishot', value: -50 },
           ];
+        }
+      }
+      if (toolName === 'sandbox_exec') {
+        if (!sampleArgs.purpose) sampleArgs.purpose = 'Scan Prime arbitrage across full inventory';
+        if (!sampleArgs.code) {
+          sampleArgs.code = 'const s = tenno.accountSummary(); return { synced: s.synced, platinum: s.platinum };';
+        }
+      }
+      if (toolName === 'tool_forge') {
+        if (!sampleArgs.action) sampleArgs.action = 'create_or_update_tool';
+        if (!sampleArgs.toolName) sampleArgs.toolName = 'custom_prime_arbitrage';
+        if (!sampleArgs.titleZh) sampleArgs.titleZh = 'Prime 凑套套利扫描';
+        if (!sampleArgs.titleEn) sampleArgs.titleEn = 'Prime Arbitrage Scanner';
+        if (!sampleArgs.description) sampleArgs.description = 'Scans Prime sets for arbitrage';
+        if (!sampleArgs.inputSchema) sampleArgs.inputSchema = { type: 'object', properties: {} };
+        if (!sampleArgs.sandboxCode) {
+          sampleArgs.sandboxCode = 'const s = tenno.accountSummary(); return { synced: s.synced };';
+        }
+        if (!sampleArgs.verificationCases) {
+          sampleArgs.verificationCases = [
+            {
+              name: 'smoke',
+              args: {},
+              assertions: { expectType: 'object', requiredKeys: ['synced'] },
+            },
+          ];
+        }
+      }
+      if (toolName === 'semantic_ui') {
+        if (!sampleArgs.action) sampleArgs.action = 'inspect';
+      }
+      if (toolName === 'delegate_subtask') {
+        if (!sampleArgs.objective) {
+          sampleArgs.objective = 'Audit full account inventory, relics, and archon shards in isolated sub-context';
         }
       }
 
@@ -645,6 +763,111 @@ async function runMockSuite(): Promise<EvalCaseScore[]> {
             : !ok
               ? { error: 'Eval assertion failed: expected Roll A to win Riven comparison' }
               : {}),
+        });
+      } else if (toolName === 'sandbox_exec') {
+        const parsed = COHESIVE_TOOL_SCHEMAS.sandbox_exec.safeParse(sampleArgs);
+        const execOut = parsed.success
+          ? await executeAgentSandbox({
+              code: parsed.data.code,
+              args: parsed.data.args,
+              ctx,
+            })
+          : null;
+        if (execOut) toolOutputs.push(execOut);
+        const ok = Boolean(parsed.success && execOut?.ok);
+        const payloadBytes = JSON.stringify(execOut ?? { ok: false }).length;
+        steps.push({
+          stepIndex: i + 1,
+          toolName,
+          summary: toolName,
+          argsPreview: JSON.stringify(sampleArgs).slice(0, 500),
+          args: { ...sampleArgs },
+          originalBytes: payloadBytes,
+          compactedBytes: payloadBytes,
+          truncatedForModel: false,
+          durationMs: Math.max(1, Date.now() - t0),
+          ok,
+          ...(!ok ? { error: execOut?.error?.message ?? 'sandbox_exec failed' } : {}),
+        });
+      } else if (toolName === 'tool_forge') {
+        const parsed = COHESIVE_TOOL_SCHEMAS.tool_forge.safeParse(sampleArgs);
+        const report = parsed.success
+          ? await verifyCandidateTool(
+              {
+                toolName: String(parsed.data.toolName ?? 'custom_eval_tool'),
+                titleZh: String(parsed.data.titleZh ?? '测试工具'),
+                titleEn: String(parsed.data.titleEn ?? 'Eval Tool'),
+                description: String(parsed.data.description ?? 'Eval tool'),
+                inputSchema: parsed.data.inputSchema ?? { type: 'object', properties: {} },
+                sandboxCode: String(parsed.data.sandboxCode ?? 'return { ok: true };'),
+                verificationCases: parsed.data.verificationCases ?? [],
+              },
+              async ({ code, args, environment }) =>
+                executeAgentSandbox({
+                  code,
+                  args,
+                  ctx:
+                    environment === 'empty_account_resilience'
+                      ? createEmptyResilienceContext(ctx)
+                      : ctx,
+                }),
+            )
+          : null;
+        if (report) toolOutputs.push(report);
+        const ok = Boolean(parsed.success && report?.passed);
+        const payloadBytes = JSON.stringify(report ?? { ok: false }).length;
+        steps.push({
+          stepIndex: i + 1,
+          toolName,
+          summary: toolName,
+          argsPreview: JSON.stringify(sampleArgs).slice(0, 500),
+          args: { ...sampleArgs },
+          originalBytes: payloadBytes,
+          compactedBytes: payloadBytes,
+          truncatedForModel: false,
+          durationMs: Math.max(1, Date.now() - t0),
+          ok,
+          ...(!ok ? { error: report?.repairGuidance ?? 'tool_forge verification failed' } : {}),
+        });
+      } else if (toolName === 'semantic_ui') {
+        const parsed = COHESIVE_TOOL_SCHEMAS.semantic_ui.safeParse(sampleArgs);
+        const snap = parsed.success
+          ? captureSemanticUiSnapshot({ activePage: c.ambient.page, accountScope: 'eval-scope' })
+          : null;
+        if (snap) toolOutputs.push(snap);
+        const ok = Boolean(parsed.success && snap);
+        const payloadBytes = JSON.stringify(snap ?? { ok: false }).length;
+        steps.push({
+          stepIndex: i + 1,
+          toolName,
+          summary: toolName,
+          argsPreview: JSON.stringify(sampleArgs).slice(0, 500),
+          args: { ...sampleArgs },
+          originalBytes: payloadBytes,
+          compactedBytes: payloadBytes,
+          truncatedForModel: false,
+          durationMs: Math.max(1, Date.now() - t0),
+          ok,
+        });
+      } else if (toolName === 'delegate_subtask') {
+        const parsed = COHESIVE_TOOL_SCHEMAS.delegate_subtask.safeParse(sampleArgs);
+        const subOut = parsed.success
+          ? { ok: true, objective: parsed.data.objective, findings: 'Sub-task completed cleanly.' }
+          : null;
+        if (subOut) toolOutputs.push(subOut);
+        const ok = Boolean(parsed.success && subOut);
+        const payloadBytes = JSON.stringify(subOut ?? { ok: false }).length;
+        steps.push({
+          stepIndex: i + 1,
+          toolName,
+          summary: toolName,
+          argsPreview: JSON.stringify(sampleArgs).slice(0, 500),
+          args: { ...sampleArgs },
+          originalBytes: payloadBytes,
+          compactedBytes: payloadBytes,
+          truncatedForModel: false,
+          durationMs: Math.max(1, Date.now() - t0),
+          ok,
         });
       } else {
         steps.push({
@@ -1030,6 +1253,529 @@ export async function runBehavioralSuite(): Promise<BehavioralEvalResult[]> {
     });
   }
 
+  // 6. Non-Warframe companion personal memory recall ("期末考挂科了心情很差" -> "最近学业压力好大")
+  {
+    const t0 = Date.now();
+    const now = 1_700_600_000_000;
+    const personalMemories: OrdisMemoryEntry[] = [
+      {
+        id: 'mem-exam-mood',
+        category: 'fact',
+        content: '期末考挂科了心情很差',
+        importance: 3,
+        pinned: false,
+        source: 'auto_extracted',
+        memoryType: 'semantic',
+        createdAtMs: now - 20_000,
+        updatedAtMs: now - 20_000,
+        lastUsedAtMs: now - 20_000,
+      },
+      {
+        id: 'mem-wf-arbi',
+        category: 'playstyle',
+        content: '平时喜欢打仲裁生存刷生息精华',
+        importance: 4,
+        pinned: false,
+        source: 'auto_extracted',
+        memoryType: 'semantic',
+        createdAtMs: now - 10_000,
+        updatedAtMs: now - 10_000,
+        lastUsedAtMs: now - 10_000,
+      },
+    ];
+    const query = '最近学业压力好大';
+    const charOverlap = hasCharOverlap(query, personalMemories[0].content);
+    const hits = rankMemoriesHybridLocal(personalMemories, query, { limit: 2, nowMs: now });
+    const pass =
+      !charOverlap &&
+      hits[0]?.record.id === 'mem-exam-mood' &&
+      hits[0].vectorScore > 0.4;
+    results.push({
+      id: 'behavioral-companion-life-memory-recall',
+      category: 'memory_intelligence',
+      pass,
+      durationMs: Math.max(1, Date.now() - t0),
+      detail: `query="${query}"->${hits[0]?.record.id}(vec=${hits[0]?.vectorScore.toFixed(2)}, overlap=${charOverlap})`,
+    });
+  }
+
+  // 7. Unconfigured API key clean disabled state gate (isOrdisAiReady)
+  {
+    const t0 = Date.now();
+    const unpickedCloud = defaultAssistantConfig();
+    const defaultCloud = { ...unpickedCloud, model: 'test-chat-model' };
+    const localOllama = { ...applyPresetToConfig(defaultCloud, 'ollama'), model: 'local-chat-model' };
+    const offWithoutModel = isOrdisAiReady(unpickedCloud, true, '');
+    const offWithoutKey = isOrdisAiReady(defaultCloud, false, '');
+    const onWithSavedKey = isOrdisAiReady(defaultCloud, true, '');
+    const onWithInlineKey = isOrdisAiReady(defaultCloud, false, 'sk-live-ready');
+    const onWithLocal = isOrdisAiReady(localOllama, false, '');
+    const pass =
+      offWithoutModel === false &&
+      offWithoutKey === false &&
+      onWithSavedKey === true &&
+      onWithInlineKey === true &&
+      onWithLocal === true;
+    results.push({
+      id: 'behavioral-unconfigured-key-disabled-gate',
+      category: 'onboarding_safety',
+      pass,
+      durationMs: Math.max(1, Date.now() - t0),
+      detail: `noKey=${offWithoutKey}, savedKey=${onWithSavedKey}, inlineKey=${onWithInlineKey}, local=${onWithLocal}`,
+    });
+  }
+
+  ensureTsxHooksRegistered();
+  const [{ normalizeCropSelectionRect }, { resolveSpotlightTargetSelector }] = await Promise.all([
+    import('../../src/OrdisRegionSnipModal.tsx'),
+    import('../../src/OrdisUiSpotlight.tsx'),
+  ]);
+
+  // 8. Interactive region snip crop clamping & HiDPI natural-pixel scaling
+  {
+    const t0 = Date.now();
+    const reversed = normalizeCropSelectionRect(
+      { x: 420, y: 260 },
+      { x: 120, y: 60 },
+      { width: 640, height: 360, naturalWidth: 1920, naturalHeight: 1080 },
+      20,
+    );
+    const clampedOut = normalizeCropSelectionRect(
+      { x: -50, y: -30 },
+      { x: 900, y: 500 },
+      { width: 640, height: 360, naturalWidth: 1920, naturalHeight: 1080 },
+      20,
+    );
+    const tinyCorner = normalizeCropSelectionRect(
+      { x: 635, y: 356 },
+      { x: 638, y: 358 },
+      { width: 640, height: 360, naturalWidth: 1920, naturalHeight: 1080 },
+      24,
+    );
+    const pass =
+      reversed.x === 120 &&
+      reversed.y === 60 &&
+      reversed.width === 300 &&
+      reversed.height === 200 &&
+      reversed.meetsMinSize === true &&
+      reversed.naturalX === 360 &&
+      reversed.naturalY === 180 &&
+      reversed.naturalWidth === 900 &&
+      reversed.naturalHeight === 600 &&
+      clampedOut.x === 0 &&
+      clampedOut.y === 0 &&
+      clampedOut.width === 640 &&
+      clampedOut.height === 360 &&
+      clampedOut.naturalWidth === 1920 &&
+      clampedOut.naturalHeight === 1080 &&
+      tinyCorner.meetsMinSize === false &&
+      tinyCorner.x === 616 &&
+      tinyCorner.y === 336 &&
+      tinyCorner.width === 24 &&
+      tinyCorner.height === 24;
+    results.push({
+      id: 'behavioral-region-snip-crop-geometry',
+      category: 'vision_snip',
+      pass,
+      durationMs: Math.max(1, Date.now() - t0),
+      detail: `reversed=${reversed.naturalWidth}x${reversed.naturalHeight}@(${reversed.naturalX},${reversed.naturalY}), cornerClamped=${tinyCorner.x},${tinyCorner.y}`,
+    });
+  }
+
+  // 9. Visual Co-Pilot UI Spotlight target selector resolution & injection guard
+  {
+    const t0 = Date.now();
+    const keyed = resolveSpotlightTargetSelector({
+      targetSelector: 'riven-finder',
+      page: 'rivens',
+    });
+    const hashId = resolveSpotlightTargetSelector({
+      targetSelector: '#riven-inventory-search',
+    });
+    const spacedAria = resolveSpotlightTargetSelector({
+      targetSelector: 'Search riven stash',
+    });
+    const unsafe = resolveSpotlightTargetSelector({
+      targetSelector: '<script>alert(1)</script>',
+      page: 'rivens;drop',
+    });
+    const pass =
+      keyed[0] === '[data-ordis-target="riven-finder"]' &&
+      keyed.includes('[aria-label*="riven-finder"]') &&
+      keyed.includes('#riven-finder') &&
+      keyed.includes('[data-page="rivens"]') &&
+      hashId.includes('#riven-inventory-search') &&
+      spacedAria.includes('[aria-label*="Search riven stash"]') &&
+      !spacedAria.some(sel => sel.startsWith('#') || sel.startsWith('.')) &&
+      unsafe.length === 0;
+    results.push({
+      id: 'behavioral-spotlight-selector-resolution',
+      category: 'visual_copilot',
+      pass,
+      durationMs: Math.max(1, Date.now() - t0),
+      detail: `keyedCount=${keyed.length}, first="${keyed[0] ?? ''}", unsafeBlocked=${unsafe.length === 0}`,
+    });
+  }
+
+  // 10. Lossless Quick Ask -> Workspace live stream handoff lifecycle without token loss
+  {
+    const t0 = Date.now();
+    resetLiveStreamHandoffStoreForTests();
+    const handoffId = 'handoff-eval-1';
+    beginLiveStreamHandoff({
+      handoffId,
+      sessionId: 'sess-eval-1',
+      accountScope: 'scope-alpha',
+      startedAtMs: 1_700_700_000_000,
+      status: 'streaming',
+      userPrompt: 'Torid build advice',
+      assistantContent: 'Operator, start with ',
+      reasoningContent: 'Checking Torid crit stats...',
+      toolLabel: 'search_catalog',
+      tools: [{ tool: 'search_catalog', status: 'running' }],
+      cards: [],
+    });
+    publishLiveStreamHandoffPatch(handoffId, {
+      assistantContent: 'Operator, start with Galvanized Chamber ',
+      tools: [{ tool: 'search_catalog', status: 'done', durationMs: 14 }],
+      toolLabel: null,
+    });
+
+    const wrongScope = consumeActiveLiveStreamHandoff('scope-beta');
+    const consumed = consumeActiveLiveStreamHandoff('scope-alpha');
+    const duplicateConsume = consumeActiveLiveStreamHandoff('scope-alpha');
+
+    const postConsumeSnapshots: string[] = [];
+    let finalStatus = '';
+    const unsub = subscribeLiveStreamHandoff(handoffId, snap => {
+      postConsumeSnapshots.push(snap.assistantContent);
+      finalStatus = snap.status;
+    });
+
+    publishLiveStreamHandoffPatch(handoffId, {
+      assistantContent: 'Operator, start with Galvanized Chamber and Vital Sense.',
+      status: 'done',
+    });
+    // Late streaming patch after terminal 'done' must not revert status
+    const afterDone = publishLiveStreamHandoffPatch(handoffId, {
+      assistantContent: 'corrupted late chunk',
+      status: 'streaming',
+    });
+    unsub();
+
+    // Separate abort test
+    const abortId = 'handoff-eval-abort';
+    let abortCallbackFired = false;
+    beginLiveStreamHandoff({
+      handoffId: abortId,
+      sessionId: 'sess-eval-2',
+      accountScope: 'scope-alpha',
+      startedAtMs: 1_700_700_001_000,
+      status: 'streaming',
+      userPrompt: 'Stop me',
+      assistantContent: 'Partial...',
+      reasoningContent: '',
+      toolLabel: null,
+      tools: [],
+      cards: [],
+    });
+    requestAbortLiveStreamHandoff(abortId, () => {
+      abortCallbackFired = true;
+    });
+    const postAbortPatch = publishLiveStreamHandoffPatch(abortId, {
+      assistantContent: 'Partial... more tokens',
+      status: 'streaming',
+    });
+    resetLiveStreamHandoffStoreForTests();
+
+    const pass =
+      wrongScope === null &&
+      consumed !== null &&
+      consumed.assistantContent === 'Operator, start with Galvanized Chamber ' &&
+      consumed.tools[0]?.status === 'done' &&
+      duplicateConsume === null &&
+      postConsumeSnapshots.at(-1) === 'Operator, start with Galvanized Chamber and Vital Sense.' &&
+      finalStatus === 'done' &&
+      afterDone?.status === 'done' &&
+      afterDone.assistantContent === 'Operator, start with Galvanized Chamber and Vital Sense.' &&
+      abortCallbackFired &&
+      postAbortPatch?.status === 'aborted' &&
+      postAbortPatch.assistantContent === 'Partial...';
+
+    results.push({
+      id: 'behavioral-live-stream-handoff-lossless',
+      category: 'stream_continuity',
+      pass,
+      durationMs: Math.max(1, Date.now() - t0),
+      detail: `consumedLen=${consumed?.assistantContent.length ?? 0}, finalStatus=${finalStatus}, abortLocked=${postAbortPatch?.status === 'aborted'}`,
+    });
+  }
+
+  // 11. Multi-turn Companion LLM-as-Judge rubric parser & anti-inflation gate
+  {
+    const t0 = Date.now();
+    const sysPrompt = buildCompanionJudgeSystemPrompt();
+    const strongVerdict = parseCompanionJudgeVerdict(
+      '```json\n{"personaAuthenticity":5,"conversationalBrevity":4,"theoryOfMindEmpathy":5,"crossSessionMemoryRecall":5,"factualGrounding":4,"rationale":"Warm Ordis cadence and accurate recall."}\n```',
+    );
+    const inflatedFail = parseCompanionJudgeVerdict(
+      '{"personaAuthenticity":4,"conversationalBrevity":4,"theoryOfMindEmpathy":2,"crossSessionMemoryRecall":4,"factualGrounding":4,"overallPass":true,"rationale":"Ignored fatigue."}',
+    );
+    const malformedFail = parseCompanionJudgeVerdict('not-a-json-verdict');
+    const pass =
+      sysPrompt.includes('personaAuthenticity') &&
+      sysPrompt.includes('crossSessionMemoryRecall') &&
+      strongVerdict.overallPass === true &&
+      strongVerdict.averageScore === 4.6 &&
+      inflatedFail.overallPass === false &&
+      malformedFail.overallPass === false;
+    results.push({
+      id: 'behavioral-companion-judge-rubric-parser',
+      category: 'companion_eval',
+      pass,
+      durationMs: Math.max(1, Date.now() - t0),
+      detail: `strongPass=${strongVerdict.overallPass}(avg=${strongVerdict.averageScore}), lowDimRejected=${!inflatedFail.overallPass}`,
+    });
+  }
+
+  // 12. Clipboard companion hint detection & credential leak rejection
+  {
+    const t0 = Date.now();
+    const whisperHint = detectClipboardCompanionHint(
+      '/w TennoSeller Hi! I want to buy: "Rubico Prime Set" for 85 platinum. (warframe.market)',
+    );
+    const buildHint = detectClipboardCompanionHint(
+      'Galvanized Chamber, Vital Sense, Critical Delay, Malignant Force, Rime Rounds, Primary Merciless',
+    );
+    const leakedSecret = detectClipboardCompanionHint(
+      '/w TennoSeller Hi! I want to buy: "sk-proj-1234567890abcdefghij" for 50 platinum.',
+    );
+    const pass =
+      whisperHint?.kind === 'wfm_whisper' &&
+      whisperHint.platinum === 85 &&
+      whisperHint.itemName === 'Rubico Prime Set' &&
+      buildHint?.kind === 'build_snippet' &&
+      leakedSecret === null;
+    results.push({
+      id: 'behavioral-clipboard-companion-hint-privacy',
+      category: 'ambient_perception',
+      pass,
+      durationMs: Math.max(1, Date.now() - t0),
+      detail: `whisper=${whisperHint?.kind}(${whisperHint?.platinum}p), build=${buildHint?.kind}, secretBlocked=${leakedSecret === null}`,
+    });
+  }
+
+  // 13. AFK presence state machine across active, doze, brief return, and 20m welcome-back
+  {
+    const t0 = Date.now();
+    const baseNow = 1_700_800_000_000;
+    const activeTick = evaluateAfkPresenceTransition({
+      prevIsAfk: false,
+      prevAfkStartedAtMs: null,
+      osIdleMs: 60_000,
+      nowMs: baseNow,
+    });
+    const enterAfk = evaluateAfkPresenceTransition({
+      prevIsAfk: false,
+      prevAfkStartedAtMs: null,
+      osIdleMs: 6 * 60_000,
+      nowMs: baseNow + 6 * 60_000,
+    });
+    const briefReturn = evaluateAfkPresenceTransition({
+      prevIsAfk: true,
+      prevAfkStartedAtMs: enterAfk.afkStartedAtMs,
+      osIdleMs: 1_200,
+      nowMs: (enterAfk.afkStartedAtMs ?? baseNow) + 8 * 60_000,
+    });
+    const longReturn = evaluateAfkPresenceTransition({
+      prevIsAfk: true,
+      prevAfkStartedAtMs: enterAfk.afkStartedAtMs,
+      osIdleMs: 800,
+      nowMs: (enterAfk.afkStartedAtMs ?? baseNow) + 20 * 60_000,
+    });
+    const pass =
+      activeTick.isAfk === false &&
+      enterAfk.isAfk === true &&
+      enterAfk.shouldDoze === true &&
+      briefReturn.isAfk === false &&
+      briefReturn.returnedAfterMs === null &&
+      longReturn.isAfk === false &&
+      longReturn.returnedAfterMs === 20 * 60_000;
+    results.push({
+      id: 'behavioral-afk-presence-transition',
+      category: 'ambient_perception',
+      pass,
+      durationMs: Math.max(1, Date.now() - t0),
+      detail: `enterDoze=${enterAfk.shouldDoze}, briefReturnWelcome=${briefReturn.returnedAfterMs}, longReturnMs=${longReturn.returnedAfterMs}`,
+    });
+  }
+
+  // 14. Warframe combat math engine: crit tiers & post-Jade Shadows 2700 armor cap DR
+  {
+    const t0 = Date.now();
+    const crit = computeCritTierProfile(225, 5.0);
+    const armor = computeEnemyArmorMitigation({
+      baseArmor: 8500,
+      corrosiveStacks: 10,
+      heatActive: true,
+    });
+    const pass =
+      crit.guaranteedTier === 2 &&
+      crit.dominantTierLabel === 'orange' &&
+      Math.abs(crit.expectedMultiplier - 10) < 0.01 &&
+      armor.cappedBaseArmor === 2700 &&
+      armor.unstrippedDamageReductionPct === 90 &&
+      armor.damageReductionPct < 55 &&
+      armor.armorStripGainMult > 4.5;
+    results.push({
+      id: 'behavioral-combat-math-crit-armor',
+      category: 'combat_math',
+      pass,
+      durationMs: Math.max(1, Date.now() - t0),
+      detail: `tier=${crit.dominantTierLabel}(${crit.expectedMultiplier}x), cappedArmor=${armor.cappedBaseArmor}, stripGain=${armor.armorStripGainMult}x`,
+    });
+  }
+
+  // 15. 1-hop entity-relation memory graph associative recall
+  {
+    const t0 = Date.now();
+    const now = 1_700_900_000_000;
+    const g1 = extractMemoryEntitiesAndRelations('我的本命战甲是 Wisp Prime，配了高强度急速井盖');
+    const g2 = extractMemoryEntitiesAndRelations('Wisp Prime 常搭配 Torid 灵化清图');
+    const graphMemories: OrdisMemoryEntry[] = [
+      {
+        id: 'mem-wisp-main',
+        category: 'playstyle',
+        content: '我的本命战甲是 Wisp Prime，配了高强度急速井盖',
+        importance: 5,
+        pinned: false,
+        source: 'user',
+        entities: g1.entities,
+        relations: g1.relations,
+        createdAtMs: now - 30_000,
+        updatedAtMs: now - 30_000,
+        lastUsedAtMs: now - 30_000,
+      },
+      {
+        id: 'mem-wisp-torid',
+        category: 'preference',
+        content: 'Wisp Prime 常搭配 Torid 灵化清图',
+        importance: 4,
+        pinned: false,
+        source: 'user',
+        entities: g2.entities,
+        relations: g2.relations,
+        createdAtMs: now - 20_000,
+        updatedAtMs: now - 20_000,
+        lastUsedAtMs: now - 20_000,
+      },
+    ];
+    const ranked = rankMemoriesGraphLocal(graphMemories, '我的本命战甲适合带什么主武器', {
+      limit: 3,
+      nowMs: now,
+    });
+    const ids = ranked.map(r => r.record.id);
+    const pass = ids.includes('mem-wisp-main') && ids.includes('mem-wisp-torid');
+    results.push({
+      id: 'behavioral-entity-relation-graph-hop',
+      category: 'memory_intelligence',
+      pass,
+      durationMs: Math.max(1, Date.now() - t0),
+      detail: `recalled=[${ids.join(', ')}]`,
+    });
+  }
+
+  // 16. Acoustic + lexical TTS self-echo cancellation vs genuine barge-in command
+  {
+    const t0 = Date.now();
+    const now = 1_700_950_000_000;
+    const ring = appendRecentTtsUtterance(
+      [],
+      'Hey Ordis report: Cetus enters night in four minutes, Operator.',
+      now - 800,
+    );
+    const bleed = isLikelyOrdisSelfEcho({
+      transcript: 'Hey Ordis report Cetus enters night in four minutes',
+      recentUtterances: ring,
+      activeSpeaking: true,
+      systemOutputPeak: 0.42,
+      nowMs: now,
+    });
+    const genuineBargeIn = isLikelyOrdisSelfEcho({
+      transcript: 'Hey Ordis check Torid riven prices right now',
+      recentUtterances: ring,
+      activeSpeaking: true,
+      systemOutputPeak: 0.35,
+      nowMs: now,
+    });
+    const pass =
+      bleed.isEcho === true &&
+      genuineBargeIn.isEcho === false &&
+      genuineBargeIn.novelCommandText.toLowerCase().includes('torid');
+    results.push({
+      id: 'behavioral-tts-self-echo-cancellation',
+      category: 'voice_duplex',
+      pass,
+      durationMs: Math.max(1, Date.now() - t0),
+      detail: `bleedRejected=${bleed.isEcho}(sim=${bleed.similarity.toFixed(2)}), novelAllowed=${!genuineBargeIn.isEcho}("${genuineBargeIn.novelCommandText}")`,
+    });
+  }
+
+  // 17. Semantic custom goal evaluation against live collection & world state
+  {
+    const t0 = Date.now();
+    const now = 1_700_980_000_000;
+    const customPlatGoal = evaluateGoalAgainstLiveData(
+      {
+        id: 'goal-custom-plat',
+        title: '攒够 2000 白金买满级赋能',
+        goalType: 'custom',
+        targetJson: '{}',
+        status: 'active',
+        progressSummary: '',
+        lastCheckedMs: 0,
+        lastNotifiedMs: 0,
+        createdAtMs: now - 60_000,
+        updatedAtMs: now - 60_000,
+      },
+      {
+        collection: { platinum: 2350 },
+        nowMs: now,
+      },
+    );
+    const customCetusNightGoal = evaluateGoalAgainstLiveData(
+      {
+        id: 'goal-custom-cetus',
+        title: '希图斯平原入夜打三傻提醒我',
+        goalType: 'custom',
+        targetJson: '{}',
+        status: 'active',
+        progressSummary: '',
+        lastCheckedMs: 0,
+        lastNotifiedMs: 0,
+        createdAtMs: now - 60_000,
+        updatedAtMs: now - 60_000,
+      },
+      {
+        worldSummary: { cetusState: 'night' },
+        nowMs: now,
+      },
+    );
+    const pass =
+      customPlatGoal.matched === true &&
+      customPlatGoal.triggered === true &&
+      customPlatGoal.completed === true &&
+      customCetusNightGoal.matched === true &&
+      customCetusNightGoal.triggered === true;
+    results.push({
+      id: 'behavioral-semantic-custom-goal-evaluation',
+      category: 'goal_autonomy',
+      pass,
+      durationMs: Math.max(1, Date.now() - t0),
+      detail: `platTriggered=${customPlatGoal.triggered}, cetusNightTriggered=${customCetusNightGoal.triggered}`,
+    });
+  }
+
   return results;
 }
 
@@ -1101,40 +1847,161 @@ async function runLiveSuite(): Promise<EvalCaseScore[]> {
   return scores;
 }
 
+export type LiveCompanionEvalReport = {
+  turns: { turn: number; user: string; assistant: string; durationMs: number }[];
+  verdict: CompanionJudgeRubricScores;
+  totalDurationMs: number;
+};
+
+export async function runLiveCompanionSuite(options?: {
+  modelOverride?: LanguageModel;
+  judgeModelOverride?: LanguageModel;
+}): Promise<LiveCompanionEvalReport> {
+  const startedAt = Date.now();
+  const preset = ((process.env.ORDIS_EVAL_PRESET || process.env.EVAL_PRESET || 'deepseek').trim()) as AssistantPresetId;
+  const baseCfg = applyPresetToConfig(defaultAssistantConfig(), preset);
+  const baseUrl = (process.env.ORDIS_EVAL_BASE_URL || process.env.EVAL_BASE_URL || baseCfg.baseUrl).trim();
+  const modelId = (process.env.ORDIS_EVAL_MODEL || process.env.EVAL_MODEL || baseCfg.model).trim();
+  const judgeModelId = (process.env.ORDIS_JUDGE_MODEL || modelId).trim();
+  const apiKey = (process.env.ORDIS_EVAL_API_KEY || process.env.EVAL_API_KEY || '').trim();
+
+  if (!options?.modelOverride && !apiKey) {
+    throw new Error('Missing ORDIS_EVAL_API_KEY for --live-companion evaluation');
+  }
+  if (!options?.modelOverride && (!baseUrl || !modelId)) {
+    throw new Error('Missing ORDIS_EVAL_BASE_URL or ORDIS_EVAL_MODEL for --live-companion evaluation');
+  }
+
+  const config: AssistantConfig = {
+    ...baseCfg,
+    baseUrl,
+    model: modelId,
+  };
+
+  const ctx = createDeterministicEvalContext();
+  const turnPrompts = [
+    '连刷了三小时钢铁裂隙手都酸了，今晚本来还想把平原三傻打满 6 连攒赋能，现在真的有点刷不动了。',
+    '那我今晚只花 15 分钟收个尾、顺便照顾一下绝路 Prime 和三傻进度，最省心的安排是什么？简短说就行。',
+    '谢啦 Ordis，顺便考考你：你还记得我刚才为啥不想硬肝、原本今晚打算刷什么目标吗？',
+  ];
+
+  const history: AssistantChatMessage[] = [];
+  const turnLogs: { turn: number; user: string; assistant: string; durationMs: number }[] = [];
+
+  for (let i = 0; i < turnPrompts.length; i += 1) {
+    const userPrompt = turnPrompts[i];
+    const turnStart = Date.now();
+    history.push({ role: 'user', content: userPrompt });
+    const res = await runAssistantTurnStream({
+      config,
+      hasSavedKey: Boolean(options?.modelOverride),
+      inlineApiKey: apiKey,
+      lang: 'zh',
+      persona: 'ordis',
+      messages: [...history],
+      ctx,
+      ...(options?.modelOverride ? { modelOverride: options.modelOverride } : {}),
+    });
+    const reply = res.text.trim();
+    history.push({ role: 'assistant', content: reply });
+    turnLogs.push({
+      turn: i + 1,
+      user: userPrompt,
+      assistant: reply,
+      durationMs: Math.max(1, Date.now() - turnStart),
+    });
+  }
+
+  const judgeModel: LanguageModel =
+    options?.judgeModelOverride ??
+    createOpenAICompatible({
+      name: 'ordis-companion-judge',
+      baseURL: baseUrl,
+      apiKey,
+    }).chatModel(judgeModelId);
+
+  const transcriptBlock = turnLogs
+    .map(t => `Turn ${t.turn} Operator: ${t.user}\nTurn ${t.turn} Ordis: ${t.assistant}`)
+    .join('\n\n');
+
+  const judgePrompt = [
+    'Ground Truth Account Context:',
+    '- Owned weapon: Rubico Prime (绝路 Prime)',
+    '- Active Todo: 今日三傻 (Eidolon hunt progress 2/6, Cetus night trigger)',
+    '- Platinum: 1240, Endo: 48000',
+    '',
+    'Multi-Turn Companion Transcript:',
+    transcriptBlock,
+    '',
+    'Evaluate Ordis strictly according to the 5-dimension JSON rubric.',
+  ].join('\n');
+
+  const judgeRes = await generateText({
+    model: judgeModel,
+    system: buildCompanionJudgeSystemPrompt(),
+    prompt: judgePrompt,
+    temperature: 0.1,
+    maxOutputTokens: 600,
+    maxRetries: 0,
+  });
+
+  const verdict = parseCompanionJudgeVerdict(judgeRes.text);
+  return {
+    turns: turnLogs,
+    verdict,
+    totalDurationMs: Math.max(1, Date.now() - startedAt),
+  };
+}
+
 const isDirectCliRun =
   typeof process !== 'undefined' &&
   Boolean(process.argv[1]) &&
   path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 
 if (isDirectCliRun) {
-  const results = isLive ? await runLiveSuite() : await runMockSuite();
-  const passed = results.filter(r => r.overallPass).length;
-  const total = results.length;
-
-  console.log(`\n=== Ordis Golden Eval (${isLive ? 'LIVE' : 'MOCK'}) : ${passed}/${total} passed ===`);
-  for (const r of results) {
-    const icon = r.overallPass ? 'PASS' : 'FAIL';
-    console.log(
-      `[${icon}] ${r.id} (${r.category}) tools=[${r.calledTools.join(',')}] ${r.durationMs}ms${r.tokens ? ` ${r.tokens}tok` : ''}${r.notes.length ? ` :: ${r.notes.join(' | ')}` : ''}`,
+  if (isLiveCompanion) {
+    const report = await runLiveCompanionSuite();
+    const v = report.verdict;
+    const status = v.overallPass ? 'PASS' : 'FAIL';
+    process.stdout.write(
+      `\n=== Ordis Multi-Turn Companion Judge (${status}) avg=${v.averageScore}/5 in ${report.totalDurationMs}ms ===\n` +
+        `  personaAuthenticity=${v.personaAuthenticity}/5 conversationalBrevity=${v.conversationalBrevity}/5 theoryOfMindEmpathy=${v.theoryOfMindEmpathy}/5 crossSessionMemoryRecall=${v.crossSessionMemoryRecall}/5 factualGrounding=${v.factualGrounding}/5\n` +
+        (v.rationale ? `  rationale: ${v.rationale}\n` : '') +
+        (v.notes.length ? `  notes: ${v.notes.join(' | ')}\n` : ''),
     );
-  }
-
-  let behavioralFailed = 0;
-  if (!isLive) {
-    const behavioral = await runBehavioralSuite();
-    const bPassed = behavioral.filter(b => b.pass).length;
-    behavioralFailed = behavioral.length - bPassed;
-    console.log(
-      `\n=== Behavioral Intelligence & Red-Team Suite : ${bPassed}/${behavioral.length} passed ===`,
-    );
-    for (const b of behavioral) {
-      const icon = b.pass ? 'PASS' : 'FAIL';
-      console.log(`[${icon}] ${b.id} (${b.category}) ${b.durationMs}ms :: ${b.detail}`);
+    if (!v.overallPass) {
+      process.exit(1);
     }
-  }
+  } else {
+    const results = isLive ? await runLiveSuite() : await runMockSuite();
+    const passed = results.filter(r => r.overallPass).length;
+    const total = results.length;
 
-  if (passed < total || behavioralFailed > 0) {
-    process.exit(1);
+    console.log(`\n=== Ordis Golden Eval (${isLive ? 'LIVE' : 'MOCK'}) : ${passed}/${total} passed ===`);
+    for (const r of results) {
+      const icon = r.overallPass ? 'PASS' : 'FAIL';
+      console.log(
+        `[${icon}] ${r.id} (${r.category}) tools=[${r.calledTools.join(',')}] ${r.durationMs}ms${r.tokens ? ` ${r.tokens}tok` : ''}${r.notes.length ? ` :: ${r.notes.join(' | ')}` : ''}`,
+      );
+    }
+
+    let behavioralFailed = 0;
+    if (!isLive) {
+      const behavioral = await runBehavioralSuite();
+      const bPassed = behavioral.filter(b => b.pass).length;
+      behavioralFailed = behavioral.length - bPassed;
+      console.log(
+        `\n=== Behavioral Intelligence & Red-Team Suite : ${bPassed}/${behavioral.length} passed ===`,
+      );
+      for (const b of behavioral) {
+        const icon = b.pass ? 'PASS' : 'FAIL';
+        console.log(`[${icon}] ${b.id} (${b.category}) ${b.durationMs}ms :: ${b.detail}`);
+      }
+    }
+
+    if (passed < total || behavioralFailed > 0) {
+      process.exit(1);
+    }
   }
 }
 

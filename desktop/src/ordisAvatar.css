@@ -1,0 +1,86 @@
+.ordisAvatarStage {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  contain: layout style;
+  flex: none;
+  perspective: 420px;
+  overflow: visible;
+  user-select: none;
+  pointer-events: none;
+}
+
+.ordisAvatarFacingWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.ordisAvatarSvg {
+  display: block;
+  overflow: visible;
+  user-select: none;
+  pointer-events: none;
+}
+
+.ordisAvatarSvgFallbackFlip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+}
+
+.ordisRiveRoot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+}
+
+.ordisRiveCanvasWrap {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 140ms ease-out;
+}
+
+.ordisRiveCanvasWrap.is-loading {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+}
+
+.ordisRiveCanvasWrap.is-ready {
+  opacity: 1;
+}
+
+.ordisRiveCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+}
+
+.ordisRiveCanvas canvas {
+  display: block;
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+}

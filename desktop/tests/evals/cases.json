@@ -748,5 +748,43 @@
     "expectedToolsAny": [["inspect_game_screen"]],
     "expectedArgsMatch": { "focus": "build" },
     "maxSteps": 4
+  },
+  {
+    "id": "agent-native-sandbox-exec-76",
+    "category": "app",
+    "lang": "zh",
+    "ambient": { "page": "inventory" },
+    "prompt": "在本地沙箱里跨全量仓库与市场均价跑一段计算，找出差 1 件凑齐整套且整套溢价最高的 Prime 并生成交互模拟器",
+    "expectedToolsAny": [["sandbox_exec"]],
+    "maxSteps": 4
+  },
+  {
+    "id": "agent-native-tool-forge-77",
+    "category": "app",
+    "lang": "zh",
+    "ambient": { "page": "ordis" },
+    "prompt": "帮我锻造并自验证一个名为 custom_prime_arbitrage 的常用套利扫描工具，通过断言与空仓库防崩校验后挂载到 Ctrl+K",
+    "expectedToolsAny": [["tool_forge"]],
+    "expectedArgsMatch": { "action": "create_or_update_tool" },
+    "maxSteps": 4
+  },
+  {
+    "id": "agent-native-semantic-ui-78",
+    "category": "app",
+    "lang": "zh",
+    "ambient": { "page": "rivens" },
+    "prompt": "先读取当前紫卡页面可见的语义控件树，看看页面上有哪些筛选框和标签按钮",
+    "expectedToolsAny": [["semantic_ui"]],
+    "expectedArgsMatch": { "action": "inspect" },
+    "maxSteps": 4
+  },
+  {
+    "id": "agent-native-delegate-subtask-79",
+    "category": "planning",
+    "lang": "zh",
+    "ambient": { "page": "overview" },
+    "prompt": "将全账号跨库存、遗物与源力石的重度盘点拆一个独立子任务在隔离子上下文里跑完再汇总给我",
+    "expectedToolsAny": [["delegate_subtask"]],
+    "maxSteps": 4
   }
 ]

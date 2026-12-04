@@ -22,6 +22,7 @@ import {
   listEnvAssistantKeyProfiles,
   listSavedAssistantKeyProfiles,
 } from './assistantRuntime';
+import { formatAssistantErrorMessage } from './assistant/errorModel';
 import { showErrorToast, showSuccessToast } from './appToast';
 import {
   BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS,
@@ -115,7 +116,7 @@ export default function OrdisChoreographySettings() {
       setFeedback(msg);
       showSuccessToast(msg);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = formatAssistantErrorMessage(err, lang);
       setErrorMsg(msg);
       showErrorToast(msg);
     } finally {
@@ -361,10 +362,23 @@ export default function OrdisChoreographySettings() {
         </p>
       )}
 
-      <div className="ordisChoreoList">
-        {clips.map(clip => renderClipRow(clip, false))}
-        {BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS.map(clip => renderClipRow(clip, true))}
-      </div>
+      <details className="ordisWebSearchDetails" style={{ marginTop: 8 }}>
+        <summary>
+          <span className="ordisWebSearchSummaryLeft">
+            <strong>
+              {L(
+                `动作清单预览（自定义 ${clips.length} 套 · 内置 ${BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS.length} 套）`,
+                `Clip Library (${clips.length} custom · ${BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS.length} built-in)`,
+              )}
+            </strong>
+            <small>{L('点击展开试演或删除', 'Expand to preview or remove')}</small>
+          </span>
+        </summary>
+        <div className="ordisChoreoList">
+          {clips.map(clip => renderClipRow(clip, false))}
+          {BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS.map(clip => renderClipRow(clip, true))}
+        </div>
+      </details>
     </section>
   );
 }

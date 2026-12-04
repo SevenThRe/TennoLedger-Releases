@@ -60,7 +60,8 @@ export type PaletteActionId =
   | 'open-arb-live'
   | 'open-shortcuts'
   | 'toggle-nav-rail'
-  | 'toggle-world-rail';
+  | 'toggle-world-rail'
+  | `custom-tool:${string}`;
 
 export type PaletteEntry =
   | {
@@ -254,6 +255,7 @@ export function queryCommandPalette(
     maxItems?: number;
     recentIds?: readonly string[];
     trackers?: readonly PaletteTrackerItem[];
+    customActions?: readonly Extract<PaletteEntry, { kind: 'action' }>[] ;
   } = {},
 ): PaletteEntry[] {
   const { scope, term } = parsePaletteQuery(query);
@@ -261,6 +263,10 @@ export function queryCommandPalette(
   const maxItems = options.maxItems ?? 12;
   const recentIds = options.recentIds ?? [];
   const trackers = options.trackers ?? [];
+  const allActions: readonly Extract<PaletteEntry, { kind: 'action' }>[] =
+    options.customActions && options.customActions.length > 0
+      ? [...options.customActions, ...PALETTE_ACTIONS]
+      : PALETTE_ACTIONS;
 
   const allowedPages = PALETTE_PAGES.filter(
     (entry) => statsTabEnabled || entry.target.page !== 'overview',
@@ -269,10 +275,10 @@ export function queryCommandPalette(
   // Scoped prefix modes
   if (scope === 'action') {
     return term
-      ? PALETTE_ACTIONS.filter((a) =>
+      ? allActions.filter((a) =>
           searchText(term, a.zh, a.en, a.subtitleZh, a.subtitleEn, ...a.keywords),
         )
-      : [...PALETTE_ACTIONS];
+      : [...allActions];
   }
 
   if (scope === 'setting') {
@@ -331,7 +337,7 @@ export function queryCommandPalette(
         PALETTE_SETTINGS.map((s) => [s.id, s]),
       );
       const actionMap = new Map<string, Extract<PaletteEntry, { kind: 'action' }>>(
-        PALETTE_ACTIONS.map((a) => [a.id, a]),
+        allActions.map((a) => [a.id, a]),
       );
       const catalogMap = new Map<string, PaletteCatalogItem>(
         catalog.map((item) => [`item:${item.id}`, item]),
@@ -373,7 +379,7 @@ export function queryCommandPalette(
         }
       }
     }
-    const restActions = PALETTE_ACTIONS.filter((a) => !seen.has(a.id));
+    const restActions = allActions.filter((a) => !seen.has(a.id));
     const restPages = allowedPages.filter((p) => !seen.has(p.id)).slice(0, 8);
     return [...recentEntries, ...restActions, ...restPages];
   }
@@ -385,7 +391,7 @@ export function queryCommandPalette(
   const matchedSettings = PALETTE_SETTINGS.filter((s) =>
     searchText(term, s.zh, s.en, s.subtitleZh, s.subtitleEn, ...s.keywords),
   );
-  const matchedActions = PALETTE_ACTIONS.filter((a) =>
+  const matchedActions = allActions.filter((a) =>
     searchText(term, a.zh, a.en, a.subtitleZh, a.subtitleEn, ...a.keywords),
   );
   const matchedTrackers: Extract<PaletteEntry, { kind: 'tracker' }>[] = trackers

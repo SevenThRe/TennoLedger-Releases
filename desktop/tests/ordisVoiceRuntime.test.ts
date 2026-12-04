@@ -8,13 +8,22 @@ import {
 } from '../src/ordisVoiceModel.ts';
 import {
   clearOrdisTtsCache,
+  clearRecentOrdisTtsUtterances,
   createOrdisSpeechStreamer,
+  downloadOrdisVoicePack,
   enqueueOrdisVoiceAlert,
   getOrdisTtsCacheStats,
+  getOrdisVoicePackStatus,
+  getRecentOrdisTtsUtterances,
+  normalizeVoicePackStatusPayload,
+  removeOrdisVoicePack,
   speakOrdisText,
+  startOrdisVoiceCapture,
+  startOrdisWakeWordListener,
   stopOrdisSpeech,
   subscribeLocalVoiceLevel,
   type LocalVoiceTelemetry,
+  type OrdisVoiceCaptureResultMeta,
 } from '../src/ordisVoiceRuntime.ts';
 import { getOrdisSfxDuckFactor } from '../src/ordisAudio.ts';
 
@@ -151,15 +160,23 @@ function withMockBrowserVoiceEnv(
 
   const dispatched: Array<{ type: string; detail: unknown }> = [];
   const fetchCalls: Array<{ url: string; body: string }> = [];
+  const createdContexts: MockVoiceAudioContext[] = [];
   const wav = makeTinyWavBytes();
 
   let fetchHandler = async (_url: string, _init?: RequestInit): Promise<Response> => {
     return new Response(wav, { status: 200, headers: { 'Content-Type': 'audio/wav' } });
   };
 
-  g.AudioContext = MockVoiceAudioContext;
+  class TrackedMockVoiceAudioContext extends MockVoiceAudioContext {
+    constructor() {
+      super();
+      createdContexts.push(this);
+    }
+  }
+
+  g.AudioContext = TrackedMockVoiceAudioContext;
   g.window = {
-    AudioContext: MockVoiceAudioContext,
+    AudioContext: TrackedMockVoiceAudioContext,
     dispatchEvent(ev: Event) {
       dispatched.push({
         type: ev.type,
@@ -192,6 +209,10 @@ function withMockBrowserVoiceEnv(
     .finally(() => {
       stopOrdisSpeech({ broadcast: false });
       clearOrdisTtsCache();
+      clearRecentOrdisTtsUtterances();
+      for (const ctx of createdContexts) {
+        ctx.state = 'closed';
+      }
       if (hadWindow) g.window = origWindow;
       else delete g.window;
       if (hadAudio) g.AudioContext = origAudioContext;
@@ -282,14 +303,22 @@ test('createOrdisSpeechStreamer pipelines incremental deltas and supports instan
     await streamer.finish();
 
     assert.equal(fetchCalls.length, 3);
+    assert.equal(
+      streamer.getSpokenTextPrefix(),
+      '指挥官，第一句已经准备好了。这是第二句内容！最后一段收尾',
+    );
     assert.equal(getOrdisSfxDuckFactor(), 1);
 
-    // Barge-in cancellation settles immediately and restores ducking
+    // Barge-in cancellation settles immediately, restores ducking, and preserves only played prefix
     const streamer2 = createOrdisSpeechStreamer({ prefs, lang: 'en' });
-    streamer2.push('First long sentence for cancellation check. Second sentence follows.');
+    streamer2.push('First long sentence for cancellation check. Second sentence follows. Third sentence.');
     const donePromise = streamer2.finish();
+    await new Promise(resolve => setTimeout(resolve, 8));
+    const spokenBeforeStop = streamer2.getSpokenTextPrefix();
     stopOrdisSpeech({ broadcast: false });
     await donePromise;
+    assert.equal(streamer2.getSpokenTextPrefix(), spokenBeforeStop);
+    assert.equal(streamer2.getSpokenTextPrefix().includes('Third sentence'), false);
     assert.equal(getOrdisSfxDuckFactor(), 1);
   });
 });
@@ -310,4 +339,402 @@ test('enqueueOrdisVoiceAlert queues normal alerts and barges in on high priority
     await enqueueOrdisVoiceAlert('Urgent fissure alert!', prefs, { priority: 'high', lang: 'en' });
     assert.equal(fetchCalls.length, 3);
   });
+});
+
+test('createOrdisSpeechStreamer reuses one persistent Cephalon DSP bus, schedules gapless startAt, and interpolates audio-clock prefix on barge-in', async () => {
+  const g = globalThis as Record<string, unknown>;
+  const origWindow = g.window;
+  const origAudioContext = g.AudioContext;
+  const origFetch = g.fetch;
+  const hadWindow = 'window' in g;
+  const hadAudio = 'AudioContext' in g;
+  const hadFetch = 'fetch' in g;
+
+  let compressorCount = 0;
+  let analyserCount = 0;
+  const scheduledStarts: number[] = [];
+  const pendingEndCallbacks: Array<() => void> = [];
+  let activeClockCtx: ClockMockAudioContext | null = null;
+
+  class ClockSourceNode extends MockNode {
+    buffer: AudioBuffer | null = null;
+    playbackRate = { value: 1 };
+    detune = { value: 0 };
+    onended: (() => void) | null = null;
+    autoEnd = true;
+    private timer: ReturnType<typeof setTimeout> | null = null;
+
+    start(when = 0): void {
+      scheduledStarts.push(Number(when.toFixed(4)));
+      if (this.autoEnd) {
+        this.timer = setTimeout(() => {
+          this.timer = null;
+          this.onended?.();
+        }, 18);
+      } else {
+        pendingEndCallbacks.push(() => this.onended?.());
+      }
+    }
+
+    stop(): void {
+      if (this.timer) {
+        clearTimeout(this.timer);
+        this.timer = null;
+      }
+    }
+  }
+
+  let holdSourcesOpen = false;
+  class ClockMockAudioContext extends MockVoiceAudioContext {
+    override currentTime = 0;
+
+    constructor() {
+      super();
+      activeClockCtx = this;
+    }
+
+    override async decodeAudioData(_buf: ArrayBuffer): Promise<AudioBuffer> {
+      return { duration: 0.4 } as AudioBuffer;
+    }
+
+    override createBufferSource(): MockSourceNode {
+      const node = new ClockSourceNode();
+      node.autoEnd = !holdSourcesOpen;
+      return node as unknown as MockSourceNode;
+    }
+
+    override createDynamicsCompressor(): MockCompressorNode {
+      compressorCount += 1;
+      return super.createDynamicsCompressor();
+    }
+
+    override createAnalyser(): MockAnalyserNode {
+      analyserCount += 1;
+      return super.createAnalyser();
+    }
+  }
+
+  const wav = makeTinyWavBytes();
+  g.AudioContext = ClockMockAudioContext;
+  g.window = {
+    AudioContext: ClockMockAudioContext,
+    dispatchEvent: () => true,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  g.fetch = async () =>
+    new Response(wav, { status: 200, headers: { 'Content-Type': 'audio/wav' } });
+
+  try {
+    clearOrdisTtsCache();
+    const prefs = {
+      ...defaultOrdisVoicePrefs(),
+      ttsEnabled: true,
+      ...buildTtsProviderSwitchPatch('fish_speech_local'),
+      ttsRate: 1.0,
+      ttsPitch: 1.0,
+      ttsCephalonFilter: true,
+    };
+
+    // Part 1: Full 3-sentence turn reuses ONE DSP bus and schedules gapless startAt times
+    const s1 = createOrdisSpeechStreamer({ prefs, lang: 'en' });
+    s1.push('First clause ready. Second clause scanning. Third clause done.');
+    await s1.finish();
+
+    assert.equal(compressorCount, 1);
+    assert.equal(analyserCount, 1);
+    assert.deepEqual(scheduledStarts, [0.008, 0.408, 0.808]);
+    assert.equal(
+      s1.getSpokenTextPrefix(),
+      'First clause ready. Second clause scanning. Third clause done.',
+    );
+
+    // Part 2: Mid-sentence audio-clock barge-in interpolates exact character prefix
+    scheduledStarts.length = 0;
+    holdSourcesOpen = true;
+    if (activeClockCtx) activeClockCtx.currentTime = 1.0;
+
+    const s2 = createOrdisSpeechStreamer({ prefs, lang: 'en' });
+    s2.push('Alpha complete! Beta1234567890123456. Gamma queued.');
+    const finishP = s2.finish();
+
+    // Wait for all 3 segments to decode and schedule ahead of time ([1.008..1.408], [1.408..1.808], [1.808..2.208])
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.equal(scheduledStarts.length, 3);
+    assert.deepEqual(scheduledStarts, [1.008, 1.408, 1.808]);
+
+    // Advance AudioContext clock to exact 50% of sentence 2 ("Beta1234567890123456." = 21 chars -> ~11 chars)
+    if (activeClockCtx) activeClockCtx.currentTime = 1.608;
+    s2.cancel();
+    await finishP;
+
+    const interruptedPrefix = s2.getSpokenTextPrefix();
+    assert.equal(interruptedPrefix, 'Alpha complete! Beta1234567');
+
+    // Advancing AudioContext clock later does not mutate the frozen interrupted prefix
+    if (activeClockCtx) activeClockCtx.currentTime = 9.5;
+    assert.equal(s2.getSpokenTextPrefix(), interruptedPrefix);
+  } finally {
+    stopOrdisSpeech({ broadcast: false });
+    clearOrdisTtsCache();
+    clearRecentOrdisTtsUtterances();
+    if (activeClockCtx) {
+      (activeClockCtx as ClockMockAudioContext).state = 'closed';
+    }
+    if (hadWindow) g.window = origWindow;
+    else delete g.window;
+    if (hadAudio) g.AudioContext = origAudioContext;
+    else delete g.AudioContext;
+    if (hadFetch) g.fetch = origFetch;
+    else delete g.fetch;
+  }
+});
+
+test('startOrdisWakeWordListener blocks Ordis TTS self-echo bleed and allows novel barge-in commands', async () => {
+  await withMockBrowserVoiceEnv(async () => {
+    const g = globalThis as Record<string, unknown>;
+    let activeRecognition: {
+      onresult: ((ev: unknown) => void) | null;
+      abort: () => void;
+    } | null = null;
+
+    class MockSpeechRecognition {
+      lang = 'en-US';
+      continuous = true;
+      interimResults = true;
+      maxAlternatives = 1;
+      onresult: ((ev: unknown) => void) | null = null;
+      onerror: ((ev: unknown) => void) | null = null;
+      onend: (() => void) | null = null;
+      start(): void {
+        activeRecognition = this;
+      }
+      stop(): void {}
+      abort(): void {}
+    }
+
+    (g.window as Record<string, unknown>).SpeechRecognition = MockSpeechRecognition;
+
+    const prefs = {
+      ...defaultOrdisVoicePrefs(),
+      ttsEnabled: true,
+      wakeWordEnabled: true,
+      ...buildTtsProviderSwitchPatch('fish_speech_local'),
+    };
+
+    await speakOrdisText('Operator, Ordis, scanning Void Fissure telemetry.', prefs, 'en');
+    assert.ok(getRecentOrdisTtsUtterances().length >= 1);
+
+    const triggeredPrompts: string[] = [];
+    const handle = startOrdisWakeWordListener({
+      prefs,
+      lang: 'en',
+      onWakeTriggered: prompt => triggeredPrompts.push(prompt),
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(activeRecognition !== null);
+
+    // 1. Speaker bleed from Ordis's recent TTS must NOT self-wake
+    activeRecognition?.onresult?.({
+      resultIndex: 0,
+      results: {
+        length: 1,
+        0: { isFinal: true, 0: { transcript: 'Ordis, scanning Void Fissure' } },
+      },
+    });
+    assert.equal(triggeredPrompts.length, 0);
+
+    // 2. Genuine user wake + novel command passes through
+    activeRecognition?.onresult?.({
+      resultIndex: 0,
+      results: {
+        length: 1,
+        0: { isFinal: true, 0: { transcript: 'Hey Ordis, check Wisp Prime' } },
+      },
+    });
+    assert.deepEqual(triggeredPrompts, ['check Wisp Prime']);
+
+    handle.stop();
+  });
+});
+
+test('startOrdisVoiceCapture rejects desk-tap spikes for VAD and reports paralinguistic cues cleanly', async () => {
+  const g = globalThis as Record<string, unknown>;
+  const origWindow = g.window;
+  const origNavigator = g.navigator;
+  const origFetch = g.fetch;
+  const hadWindow = 'window' in g;
+  const hadNavigator = 'navigator' in g;
+  const hadFetch = 'fetch' in g;
+
+  let processorCallback: ((ev: { inputBuffer: { getChannelData: (ch: number) => Float32Array } }) => void) | null = null;
+
+  class MockCaptureAudioContext {
+    sampleRate = 16000;
+    destination = new MockNode();
+    createMediaStreamSource(): MockNode {
+      return new MockNode();
+    }
+    createGain(): MockGainNode {
+      return new MockGainNode();
+    }
+    createScriptProcessor(): MockNode & {
+      onaudioprocess: ((ev: { inputBuffer: { getChannelData: (ch: number) => Float32Array } }) => void) | null;
+    } {
+      const proc = new MockNode() as MockNode & {
+        onaudioprocess: ((ev: { inputBuffer: { getChannelData: (ch: number) => Float32Array } }) => void) | null;
+      };
+      proc.onaudioprocess = null;
+      setTimeout(() => {
+        processorCallback = proc.onaudioprocess;
+      }, 0);
+      return proc;
+    }
+    async close(): Promise<void> {}
+  }
+
+  g.window = {
+    AudioContext: MockCaptureAudioContext,
+    dispatchEvent: () => true,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  Object.defineProperty(g, 'navigator', {
+    configurable: true,
+    writable: true,
+    value: {
+      mediaDevices: {
+        async getUserMedia() {
+          return {
+            getTracks: () => [{ stop() {} }],
+          };
+        },
+      },
+    },
+  });
+  g.fetch = async () =>
+    new Response(JSON.stringify({ text: 'Haha open relic planner' }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+  try {
+    const prefs = {
+      ...defaultOrdisVoicePrefs(),
+      sttProvider: 'whisper_api' as const,
+      sttBaseUrl: 'http://127.0.0.1:8000/v1',
+      vadEnabled: true,
+      vadSilenceMs: 400,
+    };
+
+    const cues: string[] = [];
+    let finalText = '';
+    let finalMeta: OrdisVoiceCaptureResultMeta | undefined;
+    let endedResolve: (() => void) | null = null;
+    const endedPromise = new Promise<void>(resolve => {
+      endedResolve = resolve;
+    });
+
+    const handle = startOrdisVoiceCapture(prefs, 'en', {
+      onParalinguisticCue: cue => cues.push(cue),
+      onResult: (text, meta) => {
+        finalText = text;
+        finalMeta = meta;
+      },
+      onError: err => {
+        throw new Error(`Unexpected capture error: ${err}`);
+      },
+      onEnd: () => endedResolve?.(),
+    });
+
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.ok(processorCallback !== null);
+
+    const feedChunk = (samples: Float32Array) => {
+      processorCallback?.({ inputBuffer: { getChannelData: () => samples } });
+    };
+
+    // 1. Sharp single-spike desk click (60ms = 960 samples at 16kHz) followed by 500ms silence must NOT trigger VAD auto-stop
+    const clickFrame = new Float32Array(960);
+    clickFrame[10] = 0.95;
+    clickFrame[11] = -0.9;
+    feedChunk(clickFrame);
+    for (let i = 0; i < 9; i += 1) {
+      feedChunk(new Float32Array(960));
+    }
+    assert.equal(finalText, '');
+
+    // 2. Three rhythmic laugh bursts (60ms voiced @ 220Hz separated by 120ms valleys) + trailing silence
+    const makeVoicedBurst = () => {
+      const buf = new Float32Array(960);
+      for (let i = 0; i < buf.length; i += 1) {
+        buf[i] = 0.14 * Math.sin((2 * Math.PI * 220 * i) / 16000);
+      }
+      return buf;
+    };
+    const silent60ms = new Float32Array(960);
+
+    feedChunk(makeVoicedBurst());
+    feedChunk(silent60ms);
+    feedChunk(silent60ms);
+    feedChunk(makeVoicedBurst());
+    feedChunk(silent60ms);
+    feedChunk(silent60ms);
+    feedChunk(makeVoicedBurst());
+
+    assert.deepEqual(cues, ['laugh']);
+    assert.equal(handle.lastDetectedParalinguisticCue, 'laugh');
+
+    // Feed 480ms of trailing silence to trigger VAD auto-stop and Whisper transcription
+    for (let i = 0; i < 8; i += 1) {
+      feedChunk(silent60ms);
+    }
+
+    await endedPromise;
+    assert.equal(finalText, 'Haha open relic planner');
+    assert.equal(finalMeta?.paralinguisticCue, 'laugh');
+  } finally {
+    if (hadWindow) g.window = origWindow;
+    else delete g.window;
+    if (hadNavigator) {
+      Object.defineProperty(g, 'navigator', {
+        configurable: true,
+        writable: true,
+        value: origNavigator,
+      });
+    } else {
+      delete g.navigator;
+    }
+    if (hadFetch) g.fetch = origFetch;
+    else delete g.fetch;
+  }
+});
+
+test('offline voice pack Tauri wrappers return clean non-native fallbacks', async () => {
+  const status = await getOrdisVoicePackStatus();
+  assert.equal(status.installed, false);
+  assert.equal(status.engineKind, 'sapi_cephalon_dsp');
+  assert.equal(status.downloading, false);
+
+  const dl = await downloadOrdisVoicePack('hf_mirror');
+  assert.equal(dl.installed, false);
+  assert.ok(typeof dl.error === 'string' && dl.error.length > 0);
+
+  const removed = await removeOrdisVoicePack();
+  assert.equal(removed.installed, false);
+
+  const staged = normalizeVoicePackStatusPayload({
+    installed: true,
+    packDir: 'C:\\Users\\Test\\voice-packs',
+    engineKind: 'silero_vad_onnx',
+    totalBytes: 1_820_000,
+    downloading: false,
+    progressPct: 100,
+    error: 'ERR::ORDIS_VOICE_PACK_DOWNLOAD_FAILED::{"detail":"HTTP 502"}',
+  });
+  assert.equal(staged.installed, true);
+  assert.equal(staged.engineKind, 'silero_vad_onnx');
+  assert.equal(staged.totalBytes, 1_820_000);
+  assert.equal(staged.error, 'ERR::ORDIS_VOICE_PACK_DOWNLOAD_FAILED::{"detail":"HTTP 502"}');
 });

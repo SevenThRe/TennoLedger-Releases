@@ -28,6 +28,7 @@ import {
  extractNarmerHighlights,
  filterCatalogRewardRows,
  findMatchingSubscription,
+ formatBountyInlineChipName,
  formatPlatinum,
  formatPlatinumNumber,
  groupRewardsByRarity,
@@ -130,11 +131,7 @@ function formatRewardName(reward:Pick<BountyReward,'zh'|'en'|'quantity'|'categor
 }
 
 function formatInlineChipName(reward:Pick<BountyReward,'zh'|'en'|'quantity'>,en:boolean):string{
- const name=en?reward.en:reward.zh;
- if((reward.zh.includes('债券')||reward.en.includes('Debt-Bond'))&&reward.quantity>1){
-  return `${reward.quantity}× ${name}`;
- }
- return name;
+ return formatBountyInlineChipName(reward,en);
 }
 
 function formatChance(chance:number):string{
@@ -952,6 +949,7 @@ export default function Bounties({
                 const tracked=isTracked(target);
                 const hit=isItemHit(entry.syndicate,entry.tierKey,entry.reward);
                 const chipLabel=formatInlineChipName(entry.reward,en);
+                const fullName=en?entry.reward.en:entry.reward.zh;
                 const price=resolveBountyItemPrice(entry.reward,priceIndex);
                 const priceTag=price.state==='priced'&&price.totalPrice!==null?` · ${formatPlatinum(price.totalPrice)}`:'';
                 return (
@@ -961,7 +959,7 @@ export default function Bounties({
                   className={'bountyInlineLootChip'+(tracked?' tracked':'')+(hit?' hit':'')}
                   disabled={!b.canEdit}
                   aria-pressed={!!tracked}
-                  title={`${tierLabel(entry.tierKey,en)} · ${rarityShortLabel(entry.reward.rarity,en)} · ${chipLabel} · ${formatChance(entry.reward.chance)}${priceTag}`}
+                  title={`${tierLabel(entry.tierKey,en)} · ${rarityShortLabel(entry.reward.rarity,en)} · ${fullName} · ${formatChance(entry.reward.chance)}${priceTag}`}
                   onClick={()=>void b.toggleSubscription(target)}
                  >
                   <RewardThumb reward={entry.reward} itemIcons={b.itemIcons} size="xs"/>

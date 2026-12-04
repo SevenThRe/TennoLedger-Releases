@@ -313,14 +313,22 @@ export function applyEmotionEvent(
     case 'physical_poke': {
       const combo = Math.max(1, Math.round(event.comboCount ?? 1));
       const isHeavyCombo = combo >= 4;
+      const isRapidSpam =
+        combo >= 5 && base.lastInteractionDay !== null && nowMs - base.lastInteractionMs <= 10_000;
       const mood: OrdisEmotionMood = isHeavyCombo
         ? 'glitched'
         : combo >= 3
           ? 'excited'
           : 'happy';
-      const valenceDelta = isHeavyCombo ? (base.affinity >= 300 ? 0.02 : -0.04) : 0.06;
+      const valenceDelta = isRapidSpam
+        ? -0.08
+        : isHeavyCombo
+          ? base.affinity >= 300
+            ? 0.02
+            : -0.04
+          : 0.06;
       const energyDelta = isHeavyCombo ? 0.14 : 0.08;
-      const affinityGain = isHeavyCombo ? 1 : 2;
+      const affinityGain = isRapidSpam ? -1 : isHeavyCombo ? 1 : 2;
       return {
         ...base,
         mood,
@@ -337,12 +345,18 @@ export function applyEmotionEvent(
     case 'physical_fling': {
       const bounces = Math.max(1, Math.round(event.bounceCount ?? 1));
       const isDizzy = bounces >= 3;
+      const isRapidSpam =
+        base.lastInteractionDay !== null &&
+        nowMs - base.lastInteractionMs <= 15_000 &&
+        (isDizzy || base.mood === 'glitched' || base.mood === 'excited');
+      const affinityDelta = isRapidSpam ? -1 : isDizzy ? 0 : 2;
+      const valenceDelta = isRapidSpam ? -0.1 : isDizzy ? -0.05 : 0.05;
       return {
         ...base,
-        mood: isDizzy ? 'glitched' : 'excited',
-        valence: clampValence(base.valence + (isDizzy ? -0.05 : 0.05)),
+        mood: isDizzy || isRapidSpam ? 'glitched' : 'excited',
+        valence: clampValence(base.valence + valenceDelta),
         energy: clampEnergy(base.energy + (isDizzy ? 0.2 : 0.15)),
-        affinity: clampAffinity(base.affinity + (isDizzy ? 1 : 2)),
+        affinity: clampAffinity(base.affinity + affinityDelta),
         streakDays,
         lastInteractionDay: today,
         lastInteractionMs: nowMs,
@@ -446,11 +460,24 @@ export function mapEmotionMoodToAvatarMood(mood: OrdisEmotionMood): OrdisMood {
     case 'glitched':
       return 'glitch';
     case 'sleepy':
-      return 'docked';
+      return 'doze' as unknown as OrdisMood;
     case 'idle':
     default:
       return 'idle';
   }
+}
+
+function describeValenceSummary(valence: number, en: boolean): string {
+  if (valence >= 0.45) return en ? 'warm' : '温暖愉悦';
+  if (valence >= 0.1) return en ? 'steady' : '平稳友善';
+  if (valence >= -0.2) return en ? 'neutral' : '克制中立';
+  return en ? 'strained' : '受挫紧绷';
+}
+
+function describeEnergySummary(energy: number, en: boolean): string {
+  if (energy >= 0.7) return en ? 'lively' : '充沛';
+  if (energy >= 0.35) return en ? 'balanced' : '均衡';
+  return en ? 'low-power' : '低功耗';
 }
 
 export function formatEmotionBlockForPrompt(
@@ -462,11 +489,13 @@ export function formatEmotionBlockForPrompt(
   const tier = resolveAffinityTier(decayed.affinity);
   const hoursIdle = Math.max(0, (nowMs - decayed.lastInteractionMs) / 3_600_000);
   const en = lang === 'en';
+  const valenceStr = `${decayed.valence >= 0 ? '+' : ''}${decayed.valence.toFixed(2)}`;
+  const energyStr = decayed.energy.toFixed(2);
   if (en) {
     const gapNote =
       hoursIdle >= 24 ? `; returning after ${Math.round(hoursIdle)}h apart` : '';
-    return `Current mood=${decayed.mood}, affinity=${decayed.affinity}/1000 (Tier ${tier.tier}: ${tier.labelEn}), streak=${decayed.streakDays}d, turns=${decayed.totalTurns}${gapNote}. Let tone reflect bond warmth without inventing stats.`;
+    return `Current mood=${decayed.mood}, valence=${valenceStr} (${describeValenceSummary(decayed.valence, true)}), energy=${energyStr} (${describeEnergySummary(decayed.energy, true)}), affinity=${decayed.affinity}/1000 (Tier ${tier.tier}: ${tier.labelEn}), streak=${decayed.streakDays}d, turns=${decayed.totalTurns}${gapNote}. Let tone reflect bond warmth without inventing stats.`;
   }
   const gapNote = hoursIdle >= 24 ? `；距上次交流已过 ${Math.round(hoursIdle)} 小时` : '';
-  return `当前心境=${MOOD_LABEL_ZH[decayed.mood]}（${decayed.mood}），羁绊=${decayed.affinity}/1000（Lv.${tier.tier} ${tier.labelZh}），连续陪伴 ${decayed.streakDays} 天，累计对话 ${decayed.totalTurns} 轮${gapNote}。请让语气自然流露相应温度。`;
+  return `当前心境=${MOOD_LABEL_ZH[decayed.mood]}（${decayed.mood}），效价=${valenceStr}（${describeValenceSummary(decayed.valence, false)}），活力=${energyStr}（${describeEnergySummary(decayed.energy, false)}），羁绊=${decayed.affinity}/1000（Lv.${tier.tier} ${tier.labelZh}），连续陪伴 ${decayed.streakDays} 天，累计对话 ${decayed.totalTurns} 轮${gapNote}。请让语气自然流露相应温度。`;
 }

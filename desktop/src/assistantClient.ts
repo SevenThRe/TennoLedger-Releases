@@ -16,6 +16,7 @@ import {
   extractAssistantCardsFromToolResults,
   getAssistantPreset,
   isLoopbackBaseUrl,
+  isOrdisAiReady,
   parseProviderModelsResponse,
   rankProviderModelsForChat,
   selectProbeCandidateModelIds,
@@ -98,6 +99,17 @@ import {
   buildRegistryWithExternalMcpTools,
   loadExternalMcpServers,
 } from './assistant/mcpRuntime.ts';
+import {
+  augmentRegistryWithVerifiedCustomTools,
+  bindLiveContextToDefaultSandboxExecutor,
+  createAgentNativeToolHandlers,
+} from './assistant/agentNative/agentNativeBridgeRuntime.ts';
+import {
+  buildSubtaskSystemPrompt,
+  compactPayloadElastic,
+  resolveModelElasticProfile,
+  type ModelElasticProfile,
+} from './assistant/agentNative/modelElasticProfileModel.ts';
 import { searchText } from './searchText.ts';
 import {
   parseOrdisQuipPack,
@@ -122,10 +134,40 @@ import {
   parseStoredChoreographyClips,
   type OrdisChoreographyClip,
 } from './ordisChoreographyPackModel.ts';
+import {
+  ORDIS_IDLE_PREFS_KEY,
+  parseOrdisIdlePrefs,
+} from './ordisIdleChatterModel.ts';
 import type { OrdisMood } from './ordisModel.ts';
 import type { WikiLanguage } from './wiki.ts';
 
+let lastPassiveChatStuntAtMs = 0;
+
+function shouldThrottlePassiveChatStunt(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false;
+    const raw = localStorage.getItem(ORDIS_IDLE_PREFS_KEY);
+    const prefs = parseOrdisIdlePrefs(raw);
+    if (!prefs.autonomousMotion) return true;
+    const cooldownMs = Math.max(60_000, prefs.motionIntervalMinutes * 30_000);
+    const now = Date.now();
+    if (lastPassiveChatStuntAtMs > 0 && now - lastPassiveChatStuntAtMs < cooldownMs) {
+      return true;
+    }
+    lastPassiveChatStuntAtMs = now;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function dispatchOrdisDirectorCue(cue: OrdisDirectorCue): void {
+  if (
+    (cue.source === 'tool_result' || cue.source === 'glitch_span') &&
+    shouldThrottlePassiveChatStunt()
+  ) {
+    return;
+  }
   if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
     try {
       window.dispatchEvent(
@@ -1062,6 +1104,37 @@ export function wrapUntrustedExternalDataPayload(
   return out;
 }
 
+function isDirectUntrustedExternalToolName(toolName: string): boolean {
+  return (
+    toolName === 'web_search' ||
+    toolName === 'resolve_wiki' ||
+    toolName === 'inspect_game_screen' ||
+    isExternalMcpToolName(toolName)
+  );
+}
+
+export function buildStepCeilingToolDigest(
+  toolRuns: readonly AssistantToolRunRecord[],
+): string {
+  return toolRuns
+    .slice(-6)
+    .map(r => {
+      const isUntrusted =
+        isDirectUntrustedExternalToolName(r.tool) ||
+        (r.tool === 'delegate_subtask' &&
+          r.result.ok &&
+          Boolean(
+            (r.result.data as { sawUntrustedExternalData?: boolean } | undefined)
+              ?.sawUntrustedExternalData,
+          ));
+      const safeResult = isUntrusted
+        ? wrapUntrustedExternalDataPayload(r.result, r.tool)
+        : r.result;
+      return `${r.tool}: ${JSON.stringify(compactToolResultForModel(safeResult, 1200).payload)}`;
+    })
+    .join('\n');
+}
+
 const TRIVIAL_TOOL_OR_DOMAIN_INTENT_RE =
   /[?？#]|(?:\d)|(?:warframe|prime|riven|mod\b|mods\b|relic|aya\b|baro|endo|plat(?:inum)?|kuva|ducat|arbi(?:tration)?|todo|build|loadout|price|order|sell|buy|farm|wiki|search|sync|foundry|shard|vendor|ledger|trade|steel\s*path|cetus|eidolon|bounty|fissure|circuit|incarnon|forma|arcane|undercut|auction|sniper|memory|session|perform|juggle|dunk|bonk|glitch|check|find|show|list|open|switch|delete|remove|update|change|set\b|add\b|remember|forget|compare|continue|go\s+on|do\s+it|how\b|what\b|where\b|which\b|why\b|who\b|when\b)|(?:星际战甲|紫卡|裂罅|配卡|遗物|核桃|阿耶|巴罗|白金|价格|盘口|卖单|买单|订单|压价|挂单|改价|下架|库存|铸造|待办|仲裁|同步|收藏|跳转|打开|切换|设置|记住|忘掉|遗忘|历史|查询|查一下|查下|帮我|帮忙|算一下|搜索|搜一下|对比|比较|表演|跳舞|投篮|洗卡|留哪|刷图|挖矿|段位|赋能|源力石|账本|交易|商店|周期|裂缝|赏金|灵化|极化|继续|确认|删掉|删除|修改|怎么|多少|什么|哪个|哪些|哪里|为啥|为什么|几)/i;
 
@@ -1258,6 +1331,12 @@ export function buildCohesiveSdkTools(params: {
   onDeferredMultimodalImage?: (img: { mediaType: string; base64: string }) => void;
   suppressToolResultCue?: boolean;
   registry?: CapabilityRegistry;
+  activeModelId?: string;
+  surface?: AssistantSurface;
+  activePage?: string;
+  activeSubView?: string;
+  elasticProfile?: ModelElasticProfile;
+  subtaskModel?: LanguageModel;
   toolRuns: AssistantToolRunRecord[];
   stepTraces: AssistantStepTrace[];
   onToolActivity?: (activity: AssistantToolActivity) => void;
@@ -1275,6 +1354,12 @@ export function buildCohesiveSdkTools(params: {
     allowMultimodalToolContent = true,
     onDeferredMultimodalImage,
     registry = DEFAULT_CAPABILITY_REGISTRY,
+    activeModelId = 'ordis',
+    surface,
+    activePage,
+    activeSubView,
+    elasticProfile,
+    subtaskModel,
     toolRuns,
     stepTraces,
     onToolActivity,
@@ -1330,6 +1415,19 @@ export function buildCohesiveSdkTools(params: {
       }
     : undefined;
 
+  const turnSandboxExecutor = bindLiveContextToDefaultSandboxExecutor(liveCtx, wrappedHooks);
+  const agentNativeHandlers = createAgentNativeToolHandlers({
+    liveCtx,
+    hooks: wrappedHooks,
+    accountScope,
+    activeModelId,
+    en,
+    surface,
+    activePage,
+    activeSubView,
+    sandboxExecutor: turnSandboxExecutor,
+  });
+
   const runtimeAdapters: CapabilityRuntimeAdapters = {
     executeWebSearch: req => executeWebSearch(req),
     fetchMissingPurchaseQuotes: req => fetchMissingPurchaseQuotes(req),
@@ -1344,6 +1442,121 @@ export function buildCohesiveSdkTools(params: {
     dispatchDirectorCue: cue => dispatchOrdisDirectorCue(cue),
     createAbortError,
     isAbortError,
+    isTurnTaintedByExternalData: () => turnSawUntrustedExternalData,
+    executeSandbox: req => agentNativeHandlers.executeSandbox(req),
+    executeToolForge: req => agentNativeHandlers.executeToolForge(req),
+    executeSemanticUi: req => agentNativeHandlers.executeSemanticUi(req),
+    executeDelegateSubtask: subtaskModel
+      ? async req => {
+          const subToolRuns: AssistantToolRunRecord[] = [];
+          const subStepTraces: AssistantStepTrace[] = [];
+          let subSawUntrustedExternalData = false;
+          const subRegistry = registry.clone();
+          const subTools = compileRegistryToToolMap({
+            registry: subRegistry,
+            filter: { safetyTier: 'read', includeOnDemand: false },
+            toolFactory: def =>
+              tool({
+                description: def.description,
+                inputSchema: def.inputSchema,
+                execute: def.execute,
+              }),
+            executeDescriptor: async (desc, subArgs) => {
+              if (desc.toolName === 'delegate_subtask' || !desc.execute) {
+                return { ok: false, error: 'Recursive delegation disabled' };
+              }
+              if (subRegistry.isMutatingToolCall(desc.toolName, subArgs)) {
+                return {
+                  ok: false,
+                  code: 'subtask_mutating_call_blocked',
+                  error: 'Mutating tool calls are disabled inside delegated read-only sub-tasks.',
+                };
+              }
+              const subOut = await desc.execute(
+                {
+                  assistantCtx: liveCtx,
+                  hooks: wrappedHooks,
+                  lang,
+                  en,
+                  accountScope,
+                  abortSignal,
+                  runtime: {
+                    executeWebSearch: wReq => executeWebSearch(wReq),
+                    executeSandbox: sReq => agentNativeHandlers.executeSandbox(sReq),
+                    isTurnTaintedByExternalData: () => subSawUntrustedExternalData,
+                    createAbortError,
+                    isAbortError,
+                  },
+                },
+                subArgs,
+              );
+              subToolRuns.push({
+                tool: desc.toolName,
+                args: subArgs,
+                result: subOut.fullResult,
+              });
+              subStepTraces.push({
+                stepIndex: subStepTraces.length + 1,
+                toolName: desc.toolName,
+                summary: desc.toolName,
+                argsPreview: '',
+                originalBytes: 0,
+                compactedBytes: 0,
+                truncatedForModel: false,
+                durationMs: 1,
+                ok: subOut.fullResult.ok,
+              });
+              let subPayload = subOut.modelPayloadSource ?? subOut.fullResult;
+              if (desc.toolName === 'web_search' && subOut.fullResult.ok) {
+                subSawUntrustedExternalData = true;
+                subPayload = wrapUntrustedExternalDataPayload(subPayload, 'web_search');
+              } else if (desc.toolName === 'resolve_wiki' && subOut.fullResult.ok) {
+                subSawUntrustedExternalData = true;
+                subPayload = wrapUntrustedExternalDataPayload(subPayload, 'resolve_wiki');
+              } else if (desc.toolName === 'inspect_game_screen' && subOut.fullResult.ok) {
+                subSawUntrustedExternalData = true;
+                subPayload = wrapUntrustedExternalDataPayload(subPayload, 'inspect_game_screen');
+              } else if (isExternalMcpToolName(desc.toolName)) {
+                subSawUntrustedExternalData = true;
+                subPayload = wrapUntrustedExternalDataPayload(subPayload, `mcp:${desc.toolName}`);
+              }
+              return subPayload;
+            },
+          });
+          delete subTools.delegate_subtask;
+          const promptText = req.contextNotes
+            ? `${req.objective}\n\n[Context Notes]\n${req.contextNotes}`
+            : req.objective;
+          const subRes = await generateText({
+            model: subtaskModel,
+            system: buildSubtaskSystemPrompt(en ? 'en' : 'zh'),
+            prompt: promptText,
+            tools: subTools,
+            stopWhen: stepCountIs(8),
+            maxRetries: 0,
+            abortSignal,
+          });
+          if (subSawUntrustedExternalData) {
+            turnSawUntrustedExternalData = true;
+          }
+          const fullResult: AssistantToolRunRecord['result'] = {
+            ok: true,
+            tool: 'delegate_subtask',
+            data: {
+              objective: req.objective,
+              findings: subRes.text.trim(),
+              toolCallCount: subToolRuns.length,
+              ...(subSawUntrustedExternalData ? { sawUntrustedExternalData: true } : {}),
+            },
+          };
+          return {
+            fullResult,
+            modelPayloadSource: subSawUntrustedExternalData
+              ? wrapUntrustedExternalDataPayload(fullResult.data, 'delegate_subtask')
+              : fullResult.data,
+          };
+        }
+      : undefined,
   };
 
   const recordTraceAndEmit = (
@@ -1380,7 +1593,9 @@ export function buildCohesiveSdkTools(params: {
       const { __ordisMultimodalImage: _stripped, ...rest } = rec;
       compactionInput = rest;
     }
-    const compacted = compactToolResultForModel(compactionInput, modelPayloadMaxChars);
+    const compacted = elasticProfile
+      ? compactPayloadElastic(compactionInput, elasticProfile)
+      : compactToolResultForModel(compactionInput, modelPayloadMaxChars);
     let argsPreview = '';
     try {
       argsPreview = JSON.stringify(args ?? {}).slice(0, 500);
@@ -1413,7 +1628,7 @@ export function buildCohesiveSdkTools(params: {
       durationMs,
     });
 
-    if (onCardsUpdate && fullResult.ok) {
+    if (onCardsUpdate && (fullResult.ok || fullResult.tool === 'tool_forge')) {
       const incrementalCards = extractAssistantCardsFromToolResults(toolRuns);
       if (incrementalCards.length > 0) {
         onCardsUpdate(incrementalCards);
@@ -1458,6 +1673,7 @@ export function buildCohesiveSdkTools(params: {
 
     if (
       turnSawUntrustedExternalData &&
+      toolName !== 'tool_forge' &&
       registry.isMutatingToolCall(toolName, args)
     ) {
       const errMessage = en
@@ -1525,6 +1741,9 @@ export function buildCohesiveSdkTools(params: {
     if (toolName === 'web_search' && fullResult.ok) {
       turnSawUntrustedExternalData = true;
       modelPayloadSource = wrapUntrustedExternalDataPayload(modelPayloadSource, 'web_search');
+    } else if (toolName === 'resolve_wiki' && fullResult.ok) {
+      turnSawUntrustedExternalData = true;
+      modelPayloadSource = wrapUntrustedExternalDataPayload(modelPayloadSource, 'resolve_wiki');
     } else if (toolName === 'inspect_game_screen' && fullResult.ok) {
       turnSawUntrustedExternalData = true;
       if (
@@ -1550,6 +1769,17 @@ export function buildCohesiveSdkTools(params: {
     } else if (isExternalMcpToolName(toolName)) {
       turnSawUntrustedExternalData = true;
       modelPayloadSource = wrapUntrustedExternalDataPayload(modelPayloadSource, `mcp:${toolName}`);
+    } else if (
+      toolName === 'delegate_subtask' &&
+      fullResult.ok &&
+      fullResult.data &&
+      typeof fullResult.data === 'object' &&
+      Boolean((fullResult.data as { sawUntrustedExternalData?: boolean }).sawUntrustedExternalData)
+    ) {
+      turnSawUntrustedExternalData = true;
+      if (modelPayloadSource === fullResult.data || modelPayloadSource === fullResult) {
+        modelPayloadSource = wrapUntrustedExternalDataPayload(modelPayloadSource, 'delegate_subtask');
+      }
     }
 
     toolRuns.push({
@@ -1662,7 +1892,8 @@ export function buildToolResultModelOutput(
 }
 
 const MAX_ASSISTANT_STEPS = 12;
-const TRANSIENT_RETRY_DELAY_MS = 1500;
+const TRANSIENT_RETRY_DELAY_MS = 1400;
+const MAX_TRANSIENT_STREAM_RETRIES = 2;
 
 function unwrapStreamError(err: unknown): unknown {
   let current: unknown = err;
@@ -1827,6 +2058,7 @@ export type RunAssistantTurnParams = {
 };
 
 const ORDIS_GLITCH_SPAN_RE = /【[^】]{2,36}】|\[[A-Z][A-Z0-9\s!?.,'"-]{2,36}\]/;
+const STREAM_DIRECTOR_TAG_RE = /\[(?:em:[a-z_]{3,16}|ordis:[^\]]{1,220})\]/gi;
 
 export async function runAssistantTurnStream(
   params: RunAssistantTurnParams,
@@ -1927,7 +2159,20 @@ export async function runAssistantTurnStream(
     }
   }
 
-  let effectiveRegistry = registry;
+  const elasticProfile = resolveModelElasticProfile({
+    modelId: activeModelId,
+    protocol: config.protocol,
+    contextLength,
+    surface,
+  });
+  const maxTurnSteps = elasticProfile.maxAgentSteps;
+
+  const turnSandboxExecForRegistry = bindLiveContextToDefaultSandboxExecutor(ctx, hooks);
+  let effectiveRegistry = await augmentRegistryWithVerifiedCustomTools({
+    baseRegistry: registry,
+    accountScope,
+    sandboxExecutor: turnSandboxExecForRegistry,
+  });
   const candidateMcpServers =
     externalMcpServers ??
     (typeof localStorage !== 'undefined' && localStorage.getItem(MCP_SERVERS_STORAGE_KEY)
@@ -1937,7 +2182,7 @@ export async function runAssistantTurnStream(
     candidateMcpServers.length > 0 &&
     candidateMcpServers.some(s => s.enabled && s.allowDirectRead && s.discoveredTools.length > 0)
   ) {
-    effectiveRegistry = buildRegistryWithExternalMcpTools(registry, candidateMcpServers);
+    effectiveRegistry = buildRegistryWithExternalMcpTools(effectiveRegistry, candidateMcpServers);
   }
 
   const toolRuns: AssistantToolRunRecord[] = [];
@@ -1963,6 +2208,12 @@ export async function runAssistantTurnStream(
     },
     suppressToolResultCue: customPackCueFired,
     registry: effectiveRegistry,
+    activeModelId,
+    surface,
+    activePage: ambient?.page,
+    activeSubView: ambient?.subView,
+    elasticProfile,
+    subtaskModel: elasticProfile.enableSubtaskDelegation ? model : undefined,
     toolRuns,
     stepTraces,
     onToolActivity,
@@ -2001,12 +2252,14 @@ export async function runAssistantTurnStream(
   let outputTokens: number | undefined;
   let reasoningTokens: number | undefined;
   let inlineTagCueFired = false;
+  let dispatchedCueCount = 0;
+  let lastTagDispatchAt = 0;
   let autoGlitchSpanFired = false;
   let detectedMood: OrdisMood = 'idle';
   let llmStepCount = 0;
 
-  let transientRetried = false;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  let transientRetryCount = 0;
+  for (let attempt = 0; attempt < 4; attempt++) {
     pendingUserMultimodalImages.length = 0;
     let emittedTextDelta = false;
     let streamError: unknown = null;
@@ -2057,9 +2310,11 @@ export async function runAssistantTurnStream(
             ],
           };
         },
-        stopWhen: stepCountIs(MAX_ASSISTANT_STEPS),
+        stopWhen: stepCountIs(maxTurnSteps),
         maxRetries: 0,
-        ...(surface === 'floating' ? { maxOutputTokens: 480 } : {}),
+        ...(surface === 'floating' && elasticProfile.floatingMaxOutputTokens !== undefined
+          ? { maxOutputTokens: elasticProfile.floatingMaxOutputTokens }
+          : {}),
         ...(effectiveTemperature !== undefined ? { temperature: effectiveTemperature } : {}),
         ...(streamProviderOptions ? { providerOptions: streamProviderOptions } : {}),
         abortSignal,
@@ -2088,20 +2343,31 @@ export async function runAssistantTurnStream(
             snapshot: ctx.inventory,
             seed: startedAt,
           });
-          if (filtered.cue) {
-            const cueHasGlitch = filtered.cue.steps.some(
-              step => step.mood === 'glitch' || step.action === 'idle_glitch',
-            );
-            const firstMood = filtered.cue.steps[0]?.mood;
-            if (cueHasGlitch) {
-              detectedMood = 'glitch';
-            } else if (firstMood) {
-              detectedMood = firstMood;
+          const completedTags = rawFullText.match(STREAM_DIRECTOR_TAG_RE) ?? [];
+          while (dispatchedCueCount < completedTags.length && dispatchedCueCount < 6) {
+            const rawTag = completedTags[dispatchedCueCount];
+            dispatchedCueCount += 1;
+            const compiledTag = extractOrdisDirectorTags(rawTag, {
+              snapshot: ctx.inventory,
+              seed: startedAt + dispatchedCueCount - 1,
+            });
+            if (compiledTag.cue) {
+              const cueHasGlitch = compiledTag.cue.steps.some(
+                step => step.mood === 'glitch' || step.action === 'idle_glitch',
+              );
+              const stepMood = compiledTag.cue.steps[0]?.mood;
+              if (cueHasGlitch) {
+                detectedMood = 'glitch';
+              } else if (stepMood) {
+                detectedMood = stepMood;
+              }
+              if (!customPackCueFired) {
+                inlineTagCueFired = true;
+                lastTagDispatchAt = Date.now();
+                void lastTagDispatchAt;
+                dispatchOrdisDirectorCue(compiledTag.cue);
+              }
             }
-          }
-          if (filtered.cue && !inlineTagCueFired && !customPackCueFired) {
-            inlineTagCueFired = true;
-            dispatchOrdisDirectorCue(filtered.cue);
           }
           if (
             !customPackCueFired &&
@@ -2241,13 +2507,13 @@ export async function runAssistantTurnStream(
       }
 
       const canRetry =
-        !transientRetried &&
+        transientRetryCount < MAX_TRANSIENT_STREAM_RETRIES &&
         safeToReattempt &&
         isTransientStreamError(err);
       if (canRetry) {
-        transientRetried = true;
+        transientRetryCount += 1;
         resetAttemptState();
-        await waitWithAbort(TRANSIENT_RETRY_DELAY_MS, abortSignal);
+        await waitWithAbort(TRANSIENT_RETRY_DELAY_MS * transientRetryCount, abortSignal);
         continue;
       }
       throw redactErrorForThrow(err, [inlineApiKey]);
@@ -2277,24 +2543,12 @@ export async function runAssistantTurnStream(
   const hitStepCeiling =
     !abortSignal?.aborted &&
     (finishReason === 'tool-calls' ||
-      (llmStepCount >= MAX_ASSISTANT_STEPS &&
+      (llmStepCount >= maxTurnSteps &&
         (fullText.trim().length === 0 || finishReason === 'length')));
 
   if (hitStepCeiling && toolRuns.length > 0 && !fullText.trim()) {
     try {
-      const digest = toolRuns
-        .slice(-6)
-        .map(r => {
-          const isUntrusted =
-            r.tool === 'web_search' ||
-            r.tool === 'inspect_game_screen' ||
-            isExternalMcpToolName(r.tool);
-          const safeResult = isUntrusted
-            ? wrapUntrustedExternalDataPayload(r.result, r.tool)
-            : r.result;
-          return `${r.tool}: ${JSON.stringify(compactToolResultForModel(safeResult, 1200).payload)}`;
-        })
-        .join('\n');
+      const digest = buildStepCeilingToolDigest(toolRuns);
       const synthMessages = [
         ...formattedMessages,
         {
@@ -2345,7 +2599,7 @@ export async function runAssistantTurnStream(
   const hitStepLimit =
     !abortSignal?.aborted &&
     (finishReason === 'tool-calls' ||
-      (llmStepCount >= MAX_ASSISTANT_STEPS &&
+      (llmStepCount >= maxTurnSteps &&
         (fullText.trim().length === 0 || finishReason === 'length')));
   const estimatedCostUsd = estimateTurnCostUsd({
     modelId: activeModelId,
@@ -2396,6 +2650,8 @@ export async function runBackgroundMemoryConsolidationLlm(params: {
   userText: string;
   assistantText: string;
   lang: WikiLanguage;
+  customPrompt?: { system: string; prompt: string };
+  onRawText?: (rawText: string) => void;
   modelOverride?: LanguageModel;
   abortSignal?: AbortSignal;
 }): Promise<MemoryConsolidationOp[]> {
@@ -2404,8 +2660,9 @@ export async function runBackgroundMemoryConsolidationLlm(params: {
     if (!params.modelOverride && !targetModelId) return [];
     const targetConfig: AssistantConfig = { ...params.config, model: targetModelId };
     if (!params.modelOverride) {
-      const validation = validateAssistantConfig(targetConfig, params.hasSavedKey, params.inlineApiKey ?? '');
-      if (!validation.ok) return [];
+      if (!isOrdisAiReady(targetConfig, params.hasSavedKey, params.inlineApiKey ?? '')) {
+        return [];
+      }
     }
     const model =
       params.modelOverride ??
@@ -2417,27 +2674,60 @@ export async function runBackgroundMemoryConsolidationLlm(params: {
           params.inlineApiKey ?? '',
           params.profileId ?? targetConfig.presetId,
         ),
-        createAssistantFetch({ timeoutMs: 12_000, stream: false }),
+        createAssistantFetch({ timeoutMs: 18_000, stream: false }),
       );
-    const { system, prompt } = buildLlmMemoryConsolidationPrompt({
-      existingEntries: params.existingEntries,
-      userText: params.userText,
-      assistantText: params.assistantText,
-      lang: params.lang,
-    });
+    const { system, prompt } =
+      params.customPrompt ??
+      buildLlmMemoryConsolidationPrompt({
+        existingEntries: params.existingEntries,
+        userText: params.userText,
+        assistantText: params.assistantText,
+        lang: params.lang,
+      });
     const res = await generateText({
       model,
       system,
       prompt,
-      maxOutputTokens: 380,
+      maxOutputTokens: 1024,
       ...(isReasoningOnlyModelId(targetModelId) ? {} : { temperature: 0.1 }),
       maxRetries: 0,
       abortSignal: params.abortSignal,
     });
+    params.onRawText?.(res.text);
     return parseLlmConsolidationJson(res.text);
   } catch {
     return [];
   }
+}
+
+export async function runSleepReflectionLlm(params: {
+  config: AssistantConfig;
+  profileId?: string;
+  hasSavedKey: boolean;
+  inlineApiKey?: string;
+  system: string;
+  prompt: string;
+  modelOverride?: LanguageModel;
+  abortSignal?: AbortSignal;
+}): Promise<string> {
+  let rawOutput = '';
+  await runBackgroundMemoryConsolidationLlm({
+    config: params.config,
+    profileId: params.profileId,
+    hasSavedKey: params.hasSavedKey,
+    inlineApiKey: params.inlineApiKey,
+    existingEntries: [],
+    userText: '',
+    assistantText: '',
+    lang: 'en',
+    customPrompt: { system: params.system, prompt: params.prompt },
+    onRawText: text => {
+      rawOutput = text;
+    },
+    modelOverride: params.modelOverride,
+    abortSignal: params.abortSignal,
+  });
+  return rawOutput;
 }
 
 /**
@@ -3064,11 +3354,7 @@ export async function testAssistantConnection(params: {
       if (isTransportOrNetworkFailure(fetchErr, fetchDiag.category)) {
         throw redactedErr;
       }
-      const preset = getAssistantPreset(config.presetId);
-      const fallbackIds = [preset?.defaultModel, ...(preset?.suggestedModels ?? [])].filter(
-        (id): id is string => Boolean(id && id.trim()),
-      );
-      catalogModels = fallbackIds.map(id => ({ id, label: id }));
+      catalogModels = [];
     }
 
     const candidateIds = selectProbeCandidateModelIds(catalogModels, {
@@ -3243,7 +3529,29 @@ export async function generateOrdisQuipPack(params: {
       abortSignal,
     });
   } catch (err) {
-    throw redactErrorForThrow(err, [inlineApiKey]);
+    if (!abortSignal?.aborted && isTransientStreamError(err)) {
+      const fallbackId = config.fallbackModelId?.trim();
+      const retryModel =
+        fallbackId && fallbackId !== config.model.trim()
+          ? createLanguageModel({ ...config, model: fallbackId }, resolvedApiKey, customFetch)
+          : model;
+      if (retryModel === model) {
+        await waitWithAbort(TRANSIENT_RETRY_DELAY_MS, abortSignal);
+      }
+      try {
+        result = await generateText({
+          model: retryModel,
+          prompt,
+          maxOutputTokens: 1900,
+          maxRetries: 0,
+          abortSignal,
+        });
+      } catch (retryErr) {
+        throw redactErrorForThrow(retryErr, [inlineApiKey]);
+      }
+    } else {
+      throw redactErrorForThrow(err, [inlineApiKey]);
+    }
   }
 
   const parsed = parseOrdisQuipPack(result.text, {
@@ -3306,7 +3614,29 @@ export async function generateOrdisChoreographyClip(params: {
       abortSignal,
     });
   } catch (err) {
-    throw redactErrorForThrow(err, [inlineApiKey]);
+    if (!abortSignal?.aborted && isTransientStreamError(err)) {
+      const fallbackId = config.fallbackModelId?.trim();
+      const retryModel =
+        fallbackId && fallbackId !== config.model.trim()
+          ? createLanguageModel({ ...config, model: fallbackId }, resolvedApiKey, customFetch)
+          : model;
+      if (retryModel === model) {
+        await waitWithAbort(TRANSIENT_RETRY_DELAY_MS, abortSignal);
+      }
+      try {
+        result = await generateText({
+          model: retryModel,
+          prompt,
+          maxOutputTokens: 1200,
+          maxRetries: 0,
+          abortSignal,
+        });
+      } catch (retryErr) {
+        throw redactErrorForThrow(retryErr, [inlineApiKey]);
+      }
+    } else {
+      throw redactErrorForThrow(err, [inlineApiKey]);
+    }
   }
 
   const parsed = parseChoreographyPackJson(result.text, 'ai');

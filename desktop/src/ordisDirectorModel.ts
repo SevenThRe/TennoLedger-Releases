@@ -341,7 +341,7 @@ export function compileSemanticEmotionCue(
       return {
         id,
         source: 'inline_tag',
-        steps: [{ mood: 'happy', action: 'spin_joy', durationMs: 1100 }],
+        steps: [{ mood: 'happy', turnX: 0.22, lookY: -0.12, blink: true, durationMs: 1200 }],
       };
     case 'smug':
       return {
@@ -350,11 +350,10 @@ export function compileSemanticEmotionCue(
         steps: [
           {
             mood: 'smug',
-            turnX: 0.36,
-            lookY: -0.14,
+            turnX: 0.32,
+            lookY: -0.12,
             blink: true,
-            sound: 'defeat_smug',
-            durationMs: 2200,
+            durationMs: 1800,
           },
         ],
       };
@@ -365,9 +364,8 @@ export function compileSemanticEmotionCue(
         steps: [
           {
             mood: 'comfort',
-            lookY: 0.22,
-            sound: 'defeat_comfort',
-            durationMs: 2400,
+            lookY: 0.2,
+            durationMs: 2000,
           },
         ],
       };
@@ -394,8 +392,7 @@ export function compileSemanticEmotionCue(
   }
 }
 
-const COMPACT_EM_TAG_RE = /\[em:([a-z_]{3,16})\]/gi;
-const LEGACY_ORDIS_TAG_RE = /\[ordis:([^\]]{1,220})\]/gi;
+const INLINE_DIRECTOR_TAG_RE = /\[(em|ordis):([^\]]{1,220})\]/gi;
 
 function parseInlineTagBody(body: string): OrdisDirectorStep | null {
   const parts = body.split(/[;,]+/).map(s => s.trim()).filter(Boolean);
@@ -420,9 +417,81 @@ function parseInlineTagBody(body: string): OrdisDirectorStep | null {
   return normalizeDirectorStep(rawObj);
 }
 
+export type ExtractedDirectorClauseTag = {
+  cue: OrdisDirectorCue;
+  textOffset: number;
+};
+
+export function extractAllOrdisDirectorTags(
+  rawText: string,
+  options?: { snapshot?: EconomySnapshotInput; seed?: number },
+): {
+  cleanText: string;
+  cues: OrdisDirectorCue[];
+  steps: OrdisDirectorStep[];
+  clauseTags: ExtractedDirectorClauseTag[];
+} {
+  if (!rawText || !/\[(?:em|ordis):/i.test(rawText)) {
+    return { cleanText: rawText, cues: [], steps: [], clauseTags: [] };
+  }
+
+  const cues: OrdisDirectorCue[] = [];
+  const steps: OrdisDirectorStep[] = [];
+  const clauseTags: ExtractedDirectorClauseTag[] = [];
+  const baseSeed = options?.seed ?? 0;
+
+  let cleanAccum = '';
+  let lastIndex = 0;
+  let tagOrdinal = 0;
+  INLINE_DIRECTOR_TAG_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = INLINE_DIRECTOR_TAG_RE.exec(rawText)) !== null) {
+    cleanAccum += rawText.slice(lastIndex, match.index);
+    lastIndex = match.index + match[0].length;
+    const prefix = match[1].toLowerCase();
+    const body = match[2].trim();
+    const textOffset = cleanAccum.replace(/^\s+/, '').length;
+
+    if (prefix === 'em') {
+      const key = body.toLowerCase();
+      if (EMOTION_SET.has(key) && steps.length < MAX_STEPS) {
+        const cue = compileSemanticEmotionCue(
+          key as OrdisSemanticEmotion,
+          options?.snapshot,
+          baseSeed + tagOrdinal,
+        );
+        tagOrdinal += 1;
+        cues.push(cue);
+        clauseTags.push({ cue, textOffset });
+        for (const s of cue.steps) {
+          if (steps.length < MAX_STEPS) steps.push(s);
+        }
+      }
+    } else if (steps.length < MAX_STEPS) {
+      const step = parseInlineTagBody(body);
+      if (step) {
+        const cue: OrdisDirectorCue = {
+          id: `tag-${Date.now()}-${tagOrdinal}-${Math.round(Math.random() * 1e6)}`,
+          source: 'inline_tag',
+          steps: [step],
+        };
+        tagOrdinal += 1;
+        cues.push(cue);
+        clauseTags.push({ cue, textOffset });
+        steps.push(step);
+      }
+    }
+  }
+
+  cleanAccum += rawText.slice(lastIndex);
+  const cleanText = cleanAccum.replace(/^\s+/, '').replace(/[ \t]{2,}/g, ' ');
+  return { cleanText, cues, steps, clauseTags };
+}
+
 /**
- * Strips `[em:...]` (Layer 1 compact emotion tag) and `[ordis:...]` control tags from text
- * and compiles the corresponding Rive choreography cue.
+ * Strips `[em:...]` and `[ordis:...]` control tags across all clauses in document order
+ * and compiles the combined Rive choreography sequence.
  */
 export function extractOrdisDirectorTags(
   rawText: string,
@@ -431,44 +500,21 @@ export function extractOrdisDirectorTags(
   cleanText: string;
   cue: OrdisDirectorCue | null;
 } {
-  if (!rawText || !/\[(?:em|ordis):/i.test(rawText)) {
-    return { cleanText: rawText, cue: null };
+  const { cleanText, cues, steps } = extractAllOrdisDirectorTags(rawText, options);
+  if (steps.length === 0) {
+    return { cleanText, cue: null };
   }
-
-  let compiledCue: OrdisDirectorCue | null = null;
-  let working = rawText.replace(COMPACT_EM_TAG_RE, (_full, rawEm: string) => {
-    const key = rawEm.trim().toLowerCase();
-    if (!compiledCue && EMOTION_SET.has(key)) {
-      compiledCue = compileSemanticEmotionCue(
-        key as OrdisSemanticEmotion,
-        options?.snapshot,
-        options?.seed ?? 0,
-      );
-    }
-    return '';
-  });
-
-  const legacySteps: OrdisDirectorStep[] = [];
-  working = working.replace(LEGACY_ORDIS_TAG_RE, (_full, body: string) => {
-    if (legacySteps.length < MAX_STEPS) {
-      const step = parseInlineTagBody(body);
-      if (step) legacySteps.push(step);
-    }
-    return '';
-  });
-
-  const cleanText = working.replace(/^\s+/, '');
-  if (legacySteps.length > 0) {
-    return {
-      cleanText,
-      cue: {
-        id: `tag-${Date.now()}-${Math.round(Math.random() * 1e6)}`,
-        source: 'inline_tag',
-        steps: legacySteps,
-      },
-    };
+  if (cues.length === 1) {
+    return { cleanText, cue: cues[0] };
   }
-  return { cleanText, cue: compiledCue };
+  return {
+    cleanText,
+    cue: {
+      id: `multi-${Date.now()}-${Math.round(Math.random() * 1e6)}`,
+      source: 'inline_tag',
+      steps,
+    },
+  };
 }
 
 /**

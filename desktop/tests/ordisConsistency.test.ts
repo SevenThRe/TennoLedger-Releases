@@ -291,7 +291,9 @@ test('OrdisCompanion guards ordis_float_set_bounds on desktopMonitors.length > 0
   assert.match(boundsEffectMatch[0], /invoke\('ordis_float_focus'\)/);
 
   // openQuickAsk must defer native focus until expanded bounds resolve rather than racing SetWindowPos.
-  const openQuickAskMatch = companionSource.match(/const openQuickAsk = useCallback\(\(\) => \{[\s\S]*?\}, \[isDesktopMode\]\);/);
+  const openQuickAskMatch = companionSource.match(
+    /const openQuickAsk = useCallback\(\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\},\s*\[[^\]]*isDesktopMode[^\]]*\],?\s*\);/,
+  );
   assert.ok(openQuickAskMatch, 'expected openQuickAsk callback');
   assert.doesNotMatch(
     openQuickAskMatch[0],
@@ -299,4 +301,29 @@ test('OrdisCompanion guards ordis_float_set_bounds on desktopMonitors.length > 0
     'openQuickAsk must not call ordis_float_focus before expanded ordis_float_set_bounds resolves',
   );
   assert.match(openQuickAskMatch[0], /pendingQuickAskFocusRef\.current = true/);
+  assert.match(openQuickAskMatch[0], /setReplyingToBubble\(/);
+});
+
+test('OrdisCompanion and OrdisRiveAvatar eliminate 60fps React voice re-renders and wire unified Quick Ask & sensory pipeline', () => {
+  const companionSource = readFileSync(new URL('../src/OrdisCompanion.tsx', import.meta.url), 'utf8');
+  const riveAvatarSource = readFileSync(new URL('../src/OrdisRiveAvatar.tsx', import.meta.url), 'utf8');
+
+  assert.doesNotMatch(companionSource, /useOrdisLocalVoiceLevel/);
+  assert.match(companionSource, /voiceLevel=\{undefined\}/);
+  assert.match(riveAvatarSource, /NATIVE_ORDIS_VOICE_SPEAKING_EVENT/);
+  assert.match(riveAvatarSource, /subscribeLocalVoiceLevel/);
+
+  assert.match(companionSource, /recordCompanionUtterance\(/);
+  assert.match(companionSource, /readRecentCompanionUtterances\(\)/);
+  assert.match(companionSource, /ordisAiDisabledCard/);
+  assert.match(companionSource, /<MarkdownMessage/);
+  assert.match(companionSource, /<ToolSummaryPill/);
+  assert.match(companionSource, /<ReasoningAccordion/);
+  assert.match(companionSource, /cmdStepLimitBtn/);
+  assert.match(companionSource, /fetchDesktopEnvironmentSnapshot\(/);
+  assert.match(companionSource, /evaluateAfkPresenceTransition\(/);
+  assert.match(companionSource, /capture_authorized_window_image/);
+  assert.match(companionSource, /detectClipboardCompanionHint\(/);
+  assert.match(companionSource, /\[被指挥官打断\]/);
+  assert.match(companionSource, /\[interrupted by Operator\]/);
 });

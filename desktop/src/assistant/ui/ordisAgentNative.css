@@ -1,0 +1,440 @@
+/* ==========================================================================
+   Agent-Native 2.0 UI Styles: WidgetSandboxCard & ToolForgeVerificationCard
+   22-Slot Custom Theme & Three-Tier Reduced-Motion Compatible
+   ========================================================================== */
+
+.ordisCardScope .cmdPillMicro.is-crimson {
+  background: color-mix(in srgb, var(--cmd-crimson) 15%, transparent);
+  border-color: color-mix(in srgb, var(--cmd-crimson) 38%, transparent);
+  color: var(--cmd-crimson);
+}
+
+.ordisCardScope .cmdPillMicro.is-accent {
+  background: var(--cmd-accent-bg);
+  border-color: var(--cmd-accent-border);
+  color: var(--cmd-accent-soft);
+}
+
+.ordisCardScope .cmdPillMicro.is-slate {
+  background: color-mix(in srgb, var(--cmd-text) 8%, transparent);
+  border-color: var(--cmd-line-subtle);
+  color: var(--cmd-text-secondary);
+}
+
+.ordisCardScope .cmdGhostCardBtn.is-accent {
+  border-color: var(--cmd-accent-border);
+  background: var(--cmd-accent-bg);
+  color: var(--cmd-accent-soft);
+}
+
+.ordisCardScope .cmdGhostCardBtn.is-accent:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cmd-accent) 24%, transparent);
+  border-color: var(--cmd-accent-soft);
+}
+
+.ordisCardScope .cmdGhostCardBtn.is-crimson {
+  border-color: color-mix(in srgb, var(--cmd-crimson) 42%, transparent);
+  background: color-mix(in srgb, var(--cmd-crimson) 14%, transparent);
+  color: var(--cmd-crimson);
+}
+
+.ordisCardScope .cmdGhostCardBtn.is-crimson:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cmd-crimson) 22%, transparent);
+}
+
+.ordisCardScope .cmdGhostCardBtn.is-active {
+  border-color: var(--cmd-mint-border);
+  background: color-mix(in srgb, var(--cmd-mint) 16%, transparent);
+  color: var(--cmd-mint);
+}
+
+.ordisCardScope .cmdCrimsonIcon {
+  color: var(--cmd-crimson);
+  flex-shrink: 0;
+}
+
+.ordisCardScope .cmdAccentIcon {
+  color: var(--cmd-accent-soft);
+  flex-shrink: 0;
+}
+
+.ordisCardScope .cmdMutedIcon {
+  color: var(--cmd-text-secondary);
+  flex-shrink: 0;
+}
+
+.ordisChevron {
+  transition: transform var(--motion-t1-fast, 110ms) cubic-bezier(0.16, 1, 0.3, 1);
+  flex-shrink: 0;
+}
+
+.ordisChevron.is-open {
+  transform: rotate(180deg);
+}
+
+@keyframes ordisAgentSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ordisSpinIcon {
+  animation: ordisAgentSpin 0.85s linear infinite;
+  flex-shrink: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Widget Sandbox Card
+   -------------------------------------------------------------------------- */
+
+.ordisWidgetCard {
+  position: relative;
+  overflow: hidden;
+}
+
+.ordisWidgetHeaderMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ordisWidgetToolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ordisWidgetFrameShell {
+  border-radius: 8px;
+  border: 1px solid var(--cmd-line);
+  background: var(--cmd-surface-input);
+  overflow: hidden;
+}
+
+.ordisWidgetFrameShell.is-expanded {
+  border-color: var(--cmd-accent-border);
+}
+
+.ordisWidgetIframe {
+  display: block;
+  width: 100%;
+  min-height: 120px;
+  max-height: 680px;
+  border: 0;
+  background: transparent;
+}
+
+.ordisWidgetStatusBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 5px 9px;
+  border-top: 1px solid var(--cmd-line-subtle);
+  background: color-mix(in srgb, var(--cmd-surface-base) 55%, transparent);
+  font-size: 11px;
+  color: var(--cmd-text-secondary);
+}
+
+.ordisWidgetIsolateNote {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10.5px;
+  color: var(--cmd-text-secondary);
+}
+
+.ordisMonoTag {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--cmd-surface-input);
+  border: 1px solid var(--cmd-line-subtle);
+  color: var(--cmd-text-secondary);
+}
+
+/* --------------------------------------------------------------------------
+   Shared Audit Trace & Code Drawer
+   -------------------------------------------------------------------------- */
+
+.ordisAuditDrawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--cmd-line-subtle);
+  background: color-mix(in srgb, var(--cmd-surface-base) 68%, var(--cmd-surface-panel));
+}
+
+.ordisAuditMetricRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ordisAuditMetricChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  background: var(--cmd-surface-panel);
+  border: 1px solid var(--cmd-line-subtle);
+  color: var(--cmd-text-secondary);
+}
+
+.ordisAuditMetricChip strong {
+  color: var(--cmd-text);
+  font-weight: 600;
+}
+
+.ordisAuditSubList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--cmd-text-secondary);
+}
+
+.ordisAuditRpcItem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 7px;
+  border-radius: 5px;
+  background: var(--cmd-surface-panel);
+  border: 1px solid var(--cmd-line-subtle);
+}
+
+.ordisCodeBlockWrap {
+  display: flex;
+  flex-direction: column;
+  border-radius: 7px;
+  border: 1px solid var(--cmd-line-subtle);
+  background: var(--cmd-surface-base);
+  overflow: hidden;
+}
+
+.ordisCodeBlockHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--cmd-line-subtle);
+  background: color-mix(in srgb, var(--cmd-surface-panel) 75%, transparent);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--cmd-text-secondary);
+}
+
+.ordisCodePre {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 220px;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.48;
+  color: var(--cmd-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* --------------------------------------------------------------------------
+   Tool Forge 4-Stage Verification Card
+   -------------------------------------------------------------------------- */
+
+.ordisForgeStageGrid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+@container (max-width: 500px) {
+  .ordisForgeStageGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 280px) {
+  .ordisForgeStageGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.ordisForgeStageTile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--cmd-surface-input);
+  border: 1px solid var(--cmd-line-subtle);
+  transition: border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.ordisForgeStageTile.is-passed {
+  border-color: var(--cmd-mint-border);
+  background: color-mix(in srgb, var(--cmd-mint) 6%, var(--cmd-surface-input));
+}
+
+.ordisForgeStageTile.is-failed {
+  border-color: color-mix(in srgb, var(--cmd-crimson) 40%, transparent);
+  background: color-mix(in srgb, var(--cmd-crimson) 7%, var(--cmd-surface-input));
+}
+
+.ordisForgeStageTile.is-blocked {
+  border-color: color-mix(in srgb, var(--cmd-gold) 46%, transparent);
+  background: color-mix(in srgb, var(--cmd-gold) 8%, var(--cmd-surface-input));
+}
+
+.ordisForgeStageHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--cmd-text-secondary);
+}
+
+.ordisForgeStageValue {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cmd-text);
+}
+
+.ordisForgeViolations {
+  margin: 0;
+  padding: 6px 9px 6px 22px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--cmd-crimson) 38%, transparent);
+  background: color-mix(in srgb, var(--cmd-crimson) 9%, transparent);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--cmd-text);
+}
+
+.ordisForgeCaseList {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.ordisForgeCaseRow {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--cmd-surface-input);
+  border: 1px solid var(--cmd-line-subtle);
+}
+
+.ordisForgeCaseRow.is-failed {
+  border-color: color-mix(in srgb, var(--cmd-crimson) 38%, transparent);
+}
+
+.ordisForgeCaseTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ordisForgeCaseTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--cmd-text);
+}
+
+.ordisForgeCasePreview {
+  margin: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--cmd-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ordisForgeCaseError {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.42;
+  color: var(--cmd-crimson);
+}
+
+.ordisTaintGateBanner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--cmd-gold) 52%, var(--cmd-line));
+  background: color-mix(in srgb, var(--cmd-gold) 11%, var(--cmd-surface-input));
+}
+
+.ordisTaintGateLead {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--cmd-text);
+}
+
+.ordisForgeRepairBanner {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px dashed color-mix(in srgb, var(--cmd-accent-soft) 42%, transparent);
+  background: color-mix(in srgb, var(--cmd-accent) 9%, transparent);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--cmd-text-secondary);
+}
+
+.ordisActionErrorNote {
+  margin: 0;
+  font-size: 11px;
+  color: var(--cmd-crimson);
+}
+
+/* Reduced Motion Tiering: preserve Tier 1 color feedback, disable scale/spin overshoot */
+:root[data-reduced-motion='true'] .ordisCardScope .cmdGhostCardBtn:active:not(:disabled) {
+  transform: none;
+}
+
+:root[data-reduced-motion='true'] .ordisChevron {
+  transition: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-reduced-motion='false']) .ordisCardScope .cmdGhostCardBtn:active:not(:disabled) {
+    transform: none;
+  }
+
+  :root:not([data-reduced-motion='false']) .ordisChevron {
+    transition: none;
+  }
+}

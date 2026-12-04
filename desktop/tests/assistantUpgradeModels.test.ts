@@ -78,7 +78,7 @@ test('v2 multi-profile config store isolates provider settings and migrates v1 c
 
   const switched = switchActiveAssistantProfile(migrated, 'deepseek');
   assert.equal(switched.activeProfileId, 'deepseek');
-  assert.equal(getActiveAssistantProfile(switched).model, 'deepseek-chat');
+  assert.equal(getActiveAssistantProfile(switched).model, '');
 
   const updated = updateActiveAssistantProfile(switched, { model: 'deepseek-reasoner' });
   const withCaps = updateActiveProfileCapabilities(updated, {

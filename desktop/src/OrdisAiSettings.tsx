@@ -1,15 +1,15 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
   ChevronDown,
   Copy,
+  Download,
   Globe,
   Loader2,
   Pencil,
   Pin,
   Play,
-  Plug,
   Plus,
   RefreshCw,
   Search,
@@ -32,6 +32,7 @@ import {
   fetchProviderModels,
   readAssistantTelemetryStats,
   resetAssistantTelemetryStats,
+  runSleepReflectionLlm,
   testAssistantConnection,
   type AssistantCumulativeTelemetryStats,
 } from './assistantClient';
@@ -41,13 +42,13 @@ import {
   ASSISTANT_PROFILES_STORAGE_KEY,
   ASSISTANT_PROTOCOLS,
   ASSISTANT_PROVIDER_PRESETS,
-  filterProviderModels,
   formatUsdCost,
   getActiveAssistantProfile,
   getAssistantPreset,
   getOfficialPresetHostWarning,
   getProviderEnvVarHints,
   isLoopbackBaseUrl,
+  isOrdisAiReady,
   lookupModelPricingPerMillion,
   parseStoredAssistantConfigStore,
   serializeAssistantConfig,
@@ -66,7 +67,11 @@ import {
   type AssistantReasoningEffort,
   type AssistantRemoteModel,
 } from './assistantConfigModel';
-import { classifyAssistantError, isAbortError } from './assistant/errorModel';
+import {
+  classifyAssistantError,
+  formatAssistantErrorMessage,
+  isAbortError,
+} from './assistant/errorModel';
 import type { AssistantPersona } from './assistant/promptModel';
 import {
   WEB_SEARCH_ADVANCED_PROVIDERS,
@@ -120,12 +125,16 @@ import {
   clearAutoLearnedOrdisMemories,
   clearOrdisMemories,
   deleteOrdisMemory,
+  downloadMultilingualModel,
   getLastOrbiterShipLog,
+  getMultilingualModelStatus,
   getOrdisAutoLearnEnabled,
   listOrdisMemories,
   listOrdisRecentQueries,
+  listOrdisWorkflowActions,
   loadOrdisEmotionState,
   recordOrdisEmotionEvent,
+  removeMultilingualModel,
   runOrdisSleepTimeReflection,
   saveOrdisEmotionState,
   setOrdisAutoLearnEnabled,
@@ -133,6 +142,12 @@ import {
   upsertOrdisMemory,
   type OrdisSleepReflectionResult,
 } from './assistant/memoryRuntime';
+import { LOCAL_EMBED_MODEL_ID } from './assistant/semanticVectorModel';
+import type {
+  MultilingualMirrorSource,
+  MultilingualModelStatus,
+} from './desktopEnvironmentModel';
+import { useDesktopEnvironmentPrefs } from './useDesktopEnvironmentPrefs';
 import {
   defaultOrdisEmotionState,
   resolveAffinityTier,
@@ -157,6 +172,7 @@ import {
   startLocalMcpServer,
   stopLocalMcpServer,
 } from './assistant/mcpRuntime';
+import ModelPickerSelect from './ModelPickerSelect';
 import OrdisAvatar from './OrdisAvatar';
 import ThemeSelect from './ThemeSelect';
 import { useOrdisAppearance } from './useOrdisAppearance';
@@ -225,14 +241,13 @@ function modelCacheKey(protocol: AssistantProtocol, baseUrl: string): string | n
   return `${protocol}|${checked.normalizedUrl}`;
 }
 
-function formatContextLen(ctx?: number): string | null {
-  if (!ctx || !Number.isFinite(ctx) || ctx <= 0) return null;
-  if (ctx >= 1_000_000) return `${Math.round(ctx / 100_000) / 10}M`;
-  if (ctx >= 1_000) return `${Math.round(ctx / 1_000)}k`;
-  return String(ctx);
-}
+export type OrdisAiSettingsSection = 'all' | 'perception' | 'ai' | 'memory' | 'mcp';
 
-export default function OrdisAiSettings() {
+export default function OrdisAiSettings({
+  section = 'all',
+}: {
+  section?: OrdisAiSettingsSection;
+} = {}) {
   const { i18n } = useTranslation();
   const { reduced } = useMotion();
   const [ordisAppearance] = useOrdisAppearance();
@@ -240,13 +255,29 @@ export default function OrdisAiSettings() {
   const lang: 'zh' | 'en' = en ? 'en' : 'zh';
   const L = (zh: string, english: string) => (en ? english : zh);
 
-  const modelListId = useId();
-  const filterInputRef = useRef<HTMLInputElement>(null);
+  const apiKeyInputRef = useRef<HTMLInputElement>(null);
   const modelsAbortRef = useRef<AbortController | null>(null);
   const testAbortRef = useRef<AbortController | null>(null);
+  const autoFetchedKeyRef = useRef<string>('');
 
   const [configStore, setConfigStore] = useState<AssistantConfigStoreV2>(loadConfigStore);
   const activeProfile = useMemo(() => getActiveAssistantProfile(configStore), [configStore]);
+  const { prefs: desktopEnvPrefs, update: updateDesktopEnvPrefs } = useDesktopEnvironmentPrefs(
+    activeProfile.agenticVisionConsent,
+  );
+
+  const [mlModelStatus, setMlModelStatus] = useState<MultilingualModelStatus>(() => ({
+    installed: false,
+    activeModelId: LOCAL_EMBED_MODEL_ID,
+    modelName: 'potion-multilingual-128M',
+    dimensions: 256,
+    totalBytes: 0,
+    downloading: false,
+    progressPct: 0,
+    error: null,
+  }));
+  const [mlMirror, setMlMirror] = useState<MultilingualMirrorSource>('hf_mirror');
+  const [mlBusy, setMlBusy] = useState(false);
 
   const [savedKeyProfiles, setSavedKeyProfiles] = useState<string[]>([]);
   const [envKeyProfiles, setEnvKeyProfiles] = useState<Record<string, string>>({});
@@ -260,8 +291,6 @@ export default function OrdisAiSettings() {
   const [remoteModels, setRemoteModels] = useState<AssistantRemoteModel[]>([]);
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelsError, setModelsError] = useState('');
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [modelFilter, setModelFilter] = useState('');
 
   // Web search configuration state
   const [wsConfig, setWsConfig] = useState<WebSearchConfig>(loadStoredWebSearchConfig);
@@ -358,6 +387,7 @@ export default function OrdisAiSettings() {
       } | null,
     ) => {
       const recentQueries = listOrdisRecentQueries(accountScope);
+      const workflowActions = listOrdisWorkflowActions(accountScope);
       const computed = buildLocalHabitProfile(
         {
           recentTrades: sources?.ledger?.data.trades.slice(-60),
@@ -371,6 +401,7 @@ export default function OrdisAiSettings() {
           todos: sources?.todos ?? [],
           favorites: collectionSnapshot?.favorites,
           recentQueries,
+          workflowActions,
         },
         lang,
         320,
@@ -579,6 +610,69 @@ export default function OrdisAiSettings() {
   useEffect(() => {
     void refreshLocalMcpStatus();
   }, [refreshLocalMcpStatus]);
+
+  const refreshMultilingualStatus = useCallback(async () => {
+    try {
+      const status = await getMultilingualModelStatus();
+      if (mountedRef.current) {
+        setMlModelStatus(status);
+      }
+    } catch {
+      // Keep last known status
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshMultilingualStatus();
+  }, [refreshMultilingualStatus]);
+
+  useEffect(() => {
+    if (!mlModelStatus.downloading && !mlBusy) return;
+    const timer = window.setInterval(() => {
+      void refreshMultilingualStatus();
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [mlBusy, mlModelStatus.downloading, refreshMultilingualStatus]);
+
+  const handleDownloadMultilingualPack = async () => {
+    setMlBusy(true);
+    setMlModelStatus(prev => ({ ...prev, error: null, downloading: true }));
+    try {
+      const status = await downloadMultilingualModel(mlMirror);
+      if (mountedRef.current) {
+        setMlModelStatus(status);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setMlModelStatus(prev => ({
+          ...prev,
+          downloading: false,
+          error: localizeBackendError(err, lang),
+        }));
+      }
+    } finally {
+      if (mountedRef.current) setMlBusy(false);
+    }
+  };
+
+  const handleRemoveMultilingualPack = async () => {
+    setMlBusy(true);
+    try {
+      const status = await removeMultilingualModel();
+      if (mountedRef.current) {
+        setMlModelStatus(status);
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setMlModelStatus(prev => ({
+          ...prev,
+          error: localizeBackendError(err, lang),
+        }));
+      }
+    } finally {
+      if (mountedRef.current) setMlBusy(false);
+    }
+  };
 
   const handleToggleLocalMcpServer = async () => {
     setMcpServerBusy(true);
@@ -899,6 +993,7 @@ export default function OrdisAiSettings() {
   const handleRunSleepReflection = async () => {
     setReflectionBusy(true);
     setMemoryError('');
+    const canUseLlm = isOrdisAiReady(activeProfile, hasEffectiveKey, inlineKey);
     try {
       const result = await runOrdisSleepTimeReflection({
         accountScope,
@@ -914,13 +1009,26 @@ export default function OrdisAiSettings() {
                 inlineApiKey: inlineKey,
               }
             : undefined,
+        ...(canUseLlm
+          ? {
+              llmReflector: promptInput =>
+                runSleepReflectionLlm({
+                  config: activeProfile,
+                  profileId: activeProfile.id,
+                  hasSavedKey: hasEffectiveKey,
+                  inlineApiKey: inlineKey,
+                  system: promptInput.system,
+                  prompt: promptInput.prompt,
+                }),
+            }
+          : {}),
       });
       if (!mountedRef.current) return;
       setReflectionResult(result);
       setLastShipLog(result.shipLog);
       await reloadMemoryAndEmotion();
     } catch (err) {
-      setMemoryError(localizeBackendError(err, lang));
+      setMemoryError(formatAssistantErrorMessage(err, lang));
     } finally {
       if (mountedRef.current) setReflectionBusy(false);
     }
@@ -1098,12 +1206,6 @@ export default function OrdisAiSettings() {
     };
   }, [refreshKeyStatus, activeProfile.id]);
 
-  useEffect(() => {
-    if (modelPickerOpen) {
-      setTimeout(() => filterInputRef.current?.focus(), 20);
-    }
-  }, [modelPickerOpen]);
-
   const currentModelsKey = useMemo(
     () => modelCacheKey(activeProfile.protocol, activeProfile.baseUrl),
     [activeProfile.protocol, activeProfile.baseUrl],
@@ -1122,26 +1224,24 @@ export default function OrdisAiSettings() {
   const envVarName = envKeyProfiles[activeProfile.id] ?? null;
   const hasEffectiveKey = hasDpapiKey || Boolean(envVarName);
   const keyRequired = activeProfile.requiresApiKey && !isLocalEndpoint;
+  const canConfigureModel = !keyRequired || hasEffectiveKey || Boolean(inlineKey.trim());
+  const hasUnsavedInlineKey = Boolean(inlineKey.trim()) && native && !hasDpapiKey;
   const hostWarning = useMemo(
     () => getOfficialPresetHostWarning(activeProfile),
     [activeProfile.presetId, activeProfile.baseUrl],
   );
-  const validation = useMemo(
-    () => validateAssistantConfig(activeProfile, hasEffectiveKey, inlineKey),
+  const persistedValidation = useMemo(
+    () => validateAssistantConfig(activeProfile, hasEffectiveKey, native ? '' : inlineKey),
+    [activeProfile, hasEffectiveKey, inlineKey],
+  );
+  const aiReady = useMemo(
+    () => isOrdisAiReady(activeProfile, hasEffectiveKey, native ? '' : inlineKey),
     [activeProfile, hasEffectiveKey, inlineKey],
   );
   const activePreset = useMemo(() => getAssistantPreset(activeProfile.presetId), [activeProfile.presetId]);
   const envHints = useMemo(() => getProviderEnvVarHints(activeProfile.presetId), [activeProfile.presetId]);
 
-  const pickerModels = useMemo<AssistantRemoteModel[]>(() => {
-    if (remoteModels.length > 0) return remoteModels;
-    return (activePreset?.suggestedModels ?? []).map(id => ({ id, label: id }));
-  }, [remoteModels, activePreset]);
-
-  const filteredPickerModels = useMemo(
-    () => filterProviderModels(pickerModels, modelFilter),
-    [pickerModels, modelFilter],
-  );
+  const pickerModels = useMemo<AssistantRemoteModel[]>(() => remoteModels, [remoteModels]);
 
   const commitStore = (updater: (prev: AssistantConfigStoreV2) => AssistantConfigStoreV2) => {
     setConfigStore(prev => {
@@ -1156,7 +1256,6 @@ export default function OrdisAiSettings() {
     testAbortRef.current?.abort();
     setNotice(null);
     setModelsError('');
-    setModelPickerOpen(false);
     setInlineKey('');
     commitStore(prev => switchActiveAssistantProfile(prev, presetId));
   };
@@ -1166,7 +1265,6 @@ export default function OrdisAiSettings() {
     testAbortRef.current?.abort();
     setNotice(null);
     setModelsError('');
-    setModelPickerOpen(false);
     setInlineKey('');
     const { protocol, baseUrl, model } = activeProfile;
     commitStore(prev => {
@@ -1241,8 +1339,9 @@ export default function OrdisAiSettings() {
       notifyConfigUpdated();
       setNotice({
         tone: 'ok',
-        text: L('API Key 已通过 Windows DPAPI 加密保存', 'API key encrypted via Windows DPAPI'),
+        text: L('API Key 已通过 Windows DPAPI 加密保存，正在拉取实时可用模型…', 'API key encrypted via Windows DPAPI; fetching live models…'),
       });
+      void handleFetchModels({ hasKeyOverride: true, silentOpen: true });
     } catch (err) {
       setNotice({
         tone: 'error',
@@ -1280,7 +1379,11 @@ export default function OrdisAiSettings() {
     }
   };
 
-  const handleFetchModels = async () => {
+  const handleFetchModels = async (opts?: {
+    hasKeyOverride?: boolean;
+    catalogOnly?: boolean;
+    silentOpen?: boolean;
+  }) => {
     const key = modelCacheKey(activeProfile.protocol, activeProfile.baseUrl);
     if (!key) {
       setModelsError(L('请先填写有效的 API Base URL', 'Enter a valid API Base URL first'));
@@ -1291,21 +1394,24 @@ export default function OrdisAiSettings() {
     modelsAbortRef.current = ctrl;
     setModelsLoading(true);
     setModelsError('');
-    setNotice({
-      tone: 'neutral',
-      text: isLocalEndpoint
-        ? L('正在拉取本地模型列表…', 'Fetching local models…')
-        : L('正在拉取并实测可用对话模型…', 'Fetching & verifying usable chat models…'),
-    });
+    if (!opts?.catalogOnly) {
+      setNotice({
+        tone: 'neutral',
+        text: isLocalEndpoint
+          ? L('正在拉取本地模型列表…', 'Fetching local models…')
+          : L('正在拉取并实测可用对话模型…', 'Fetching & verifying usable chat models…'),
+      });
+    }
     const prevModel = activeProfile.model.trim();
+    const effectiveSavedKey = opts?.hasKeyOverride ?? hasEffectiveKey;
     try {
       const result = await fetchProviderModels({
         config: activeProfile,
         profileId: activeProfile.id,
-        hasSavedKey: hasEffectiveKey,
+        hasSavedKey: effectiveSavedKey,
         inlineApiKey: inlineKey,
         lang,
-        verifyAvailability: !isLocalEndpoint,
+        verifyAvailability: !opts?.catalogOnly && !isLocalEndpoint,
         currentModelId: prevModel,
         abortSignal: ctrl.signal,
       });
@@ -1319,14 +1425,17 @@ export default function OrdisAiSettings() {
         settingsModelsCache.set(key, { models: result.models, fetchedAt: Date.now() });
       }
       setRemoteModels(result.models);
-      setModelPickerOpen(true);
 
       const totalChatCount = result.models.length;
       const currentIsVerifiedAvailable =
         prevModel.length > 0 && availableModels.some(m => m.id === prevModel);
       const shouldAutoSelect =
+        !opts?.catalogOnly &&
         result.models.length > 0 &&
-        (!prevModel || (result.verified && availableModels.length > 0 && !currentIsVerifiedAvailable));
+        Boolean(prevModel) &&
+        result.verified &&
+        availableModels.length > 0 &&
+        !currentIsVerifiedAvailable;
 
       if (shouldAutoSelect) {
         const picked = availableModels[0] ?? result.models[0];
@@ -1402,6 +1511,18 @@ export default function OrdisAiSettings() {
     }
   };
 
+  useEffect(() => {
+    if (section !== 'all' && section !== 'ai') return;
+    if (!currentModelsKey) return;
+    if (keyRequired && !hasEffectiveKey) return;
+    if (getCachedSettingsModels(currentModelsKey, isLocalEndpoint)) return;
+    const fetchSig = `${activeProfile.id}|${currentModelsKey}|${hasEffectiveKey ? '1' : '0'}`;
+    if (autoFetchedKeyRef.current === fetchSig) return;
+    autoFetchedKeyRef.current = fetchSig;
+    void handleFetchModels({ catalogOnly: true, silentOpen: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section, activeProfile.id, currentModelsKey, keyRequired, hasEffectiveKey, isLocalEndpoint]);
+
   const handleTestConnection = async () => {
     testAbortRef.current?.abort();
     const ctrl = new AbortController();
@@ -1411,17 +1532,30 @@ export default function OrdisAiSettings() {
     setNotice({ tone: 'neutral', text: L('正在测试连接与工具能力…', 'Testing connection & tools…') });
     const targetProfileId = activeProfile.id;
     const targetModel = activeProfile.model.trim();
+    const typedInline = inlineKey.trim();
     try {
       const result = await testAssistantConnection({
         config: activeProfile,
         profileId: targetProfileId,
         hasSavedKey: hasEffectiveKey,
-        inlineApiKey: inlineKey,
+        inlineApiKey: typedInline,
         lang,
         autoSwitchOnModelError: !isLocalEndpoint,
         abortSignal: ctrl.signal,
       });
       if (ctrl.signal.aborted) return;
+      let autoSavedNote = '';
+      if (typedInline && native) {
+        try {
+          await saveAssistantProfileKey(targetProfileId, typedInline);
+          setInlineKey('');
+          await refreshKeyStatus();
+          notifyConfigUpdated();
+          autoSavedNote = L(' · 密钥已自动加密保存', ' · Key encrypted & saved');
+        } catch {
+          // Keep test result visible even if vault write failed
+        }
+      }
       const effectiveModel = result.resolvedModel || targetModel;
       commitStore(prev => {
         const updated =
@@ -1442,12 +1576,12 @@ export default function OrdisAiSettings() {
         text:
           result.toolCalling === 'supported'
             ? L(
-                `${switchPrefix}连接正常 · ${result.latencyMs}ms · 支持本地引擎`,
-                `${switchPrefix}Connected · ${result.latencyMs}ms · Tools OK`,
+                `${switchPrefix}连接正常 · ${result.latencyMs}ms · 支持本地引擎${autoSavedNote}`,
+                `${switchPrefix}Connected · ${result.latencyMs}ms · Tools OK${autoSavedNote}`,
               )
             : L(
-                `${switchPrefix}连接正常 · ${result.latencyMs}ms（${result.toolCallingWarningZh ?? '工具调用受限'}）`,
-                `${switchPrefix}Connected · ${result.latencyMs}ms (${result.toolCallingWarningEn ?? 'limited tools'})`,
+                `${switchPrefix}连接正常 · ${result.latencyMs}ms（${result.toolCallingWarningZh ?? '工具调用受限'}）${autoSavedNote}`,
+                `${switchPrefix}Connected · ${result.latencyMs}ms (${result.toolCallingWarningEn ?? 'limited tools'})${autoSavedNote}`,
               ),
       });
     } catch (err) {
@@ -1596,46 +1730,115 @@ export default function OrdisAiSettings() {
         .trim()
     : activeProfile.presetId;
 
+  const showAiSections = section === 'all' || section === 'ai';
+  const showMemorySections = section === 'all' || section === 'memory';
+  const showPerceptionSection = section === 'all' || section === 'perception';
+  const showMcpSection = section === 'all' || section === 'mcp';
+
+  const memoryCategoryOptions = useMemo(
+    () => ORDIS_MEMORY_CATEGORIES.map(cat => [cat, formatMemoryCategoryLabel(cat)] as const),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [en],
+  );
+
   return (
     <>
-      {/* 1. AI Provider & Model Link */}
-      <section className="settingGroup ordisAiSettingsGroup">
-        <div className="settingsSectionHeader">
-          <h2>{L('AI 模型与接口链路', 'AI Model & Provider Link')}</h2>
-          <button
-            type="button"
-            className="ordisAiActionBtn is-cyan"
-            disabled={testBusy}
-            onClick={() => void handleTestConnection()}
-          >
-            {testBusy ? <Loader2 size={13} className="ordisSpin" /> : <Zap size={13} />}
-            <span>{L('测试连接', 'Test Connection')}</span>
-          </button>
-        </div>
+      {showAiSections && (
+        <>
+          {!aiReady && (
+            <section role="status" className="ordisPromptBanner">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, flex: '1 1 300px' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span className="ordisStatusBadge is-gold">
+                    <ShieldAlert size={11} />
+                    {hasUnsavedInlineKey
+                      ? L('密钥待点击保存', 'Unsaved Key Draft')
+                      : !hasEffectiveKey && keyRequired
+                        ? L('AI 功能已关闭', 'AI Disabled')
+                        : L('待选择可用模型', 'Select a Model')}
+                  </span>
+                  <strong style={{ fontSize: 13 }}>
+                    {hasUnsavedInlineKey
+                      ? L('请点击下方「保存」将密钥写入本地 DPAPI', 'Click Save below to encrypt your API key')
+                      : !hasEffectiveKey && keyRequired
+                        ? L('配置 API 密钥以开启 Ordis 智能对话', 'Save an API Key to Enable Ordis AI')
+                        : L('密钥已就绪，请拉取并选择一个对话模型', 'API Key Ready — Fetch & Select a Model')}
+                  </strong>
+                </div>
+                <p className="ordisAiFieldHint" style={{ margin: 0, lineHeight: 1.5 }}>
+                  {L(
+                    '未完成密钥与模型配置前，云端对话、语义记忆提炼与主动独白保持关闭，本地桌宠陪伴与游戏提醒不受影响。',
+                    'Cloud chat, semantic memory consolidation, and LLM inner monologue stay off until an API key and model are saved. Zero-key companion & game alerts remain active.',
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="ordisAiActionBtn is-cyan"
+                onClick={() => {
+                  if (!hasEffectiveKey && keyRequired) {
+                    apiKeyInputRef.current?.focus();
+                  } else {
+                    void handleFetchModels();
+                  }
+                }}
+              >
+                <Zap size={13} />
+                <span>
+                  {!hasEffectiveKey && keyRequired
+                    ? L('填写 API 密钥', 'Enter API Key')
+                    : L('拉取可用模型', 'Fetch Live Models')}
+                </span>
+              </button>
+            </section>
+          )}
 
-        {/* Link Telemetry Summary Bar */}
-        <div className={'ordisLinkStatusBar' + (validation.ok ? ' is-ready' : ' is-warn')}>
-          <div className="ordisLinkStatusMain">
-            <i className={'ordisLinkDot ' + (validation.ok ? 'is-ready' : 'is-warn')} aria-hidden="true" />
-            <strong className="ordisLinkProvider">{activePresetLabel}</strong>
-            <span className="ordisLinkSep" aria-hidden="true">/</span>
-            <code className="ordisLinkModel">
-              {activeProfile.model.trim() || L('未指定模型', 'No model')}
-            </code>
-          </div>
-          <div className="ordisLinkStatusBadges">
-            {hasDpapiKey ? (
-              <span className="ordisStatusBadge is-mint">
-                <ShieldCheck size={11} />
-                {L('DPAPI 已加密', 'DPAPI')}
-              </span>
-            ) : envVarName ? (
-              <span className="ordisStatusBadge is-cyan">
-                <Terminal size={11} />
-                ENV · {envVarName}
-              </span>
-            ) : isLocalEndpoint ? (
-              <span className="ordisStatusBadge is-gold">
+          {/* 1. AI Provider & Model Link */}
+          <section className="settingGroup ordisAiSettingsGroup" data-setting-section="ordis-ai">
+            <div className="settingsSectionHeader">
+              <h2>{L('AI 模型与接口链路', 'AI Model & Provider Link')}</h2>
+              <button
+                type="button"
+                className="ordisAiActionBtn is-cyan"
+                disabled={testBusy || (!canConfigureModel && keyRequired)}
+                onClick={() => void handleTestConnection()}
+              >
+                {testBusy ? <Loader2 size={13} className="ordisSpin" /> : <Zap size={13} />}
+                <span>{L('测试连接', 'Test Connection')}</span>
+              </button>
+            </div>
+
+            {/* Link Telemetry Summary Bar */}
+            <div className={'ordisLinkStatusBar' + (persistedValidation.ok ? ' is-ready' : ' is-warn')}>
+              <div className="ordisLinkStatusMain">
+                <i className={'ordisLinkDot ' + (persistedValidation.ok ? 'is-ready' : 'is-warn')} aria-hidden="true" />
+                <strong className="ordisLinkProvider">{activePresetLabel}</strong>
+                <span className="ordisLinkSep" aria-hidden="true">/</span>
+                <code className="ordisLinkModel">
+                  {canConfigureModel && activeProfile.model.trim()
+                    ? activeProfile.model.trim()
+                    : L('未指定模型', 'No model')}
+                </code>
+              </div>
+              <div className="ordisLinkStatusBadges">
+                {hasUnsavedInlineKey && (
+                  <span className="ordisStatusBadge is-gold">
+                    <ShieldAlert size={11} />
+                    {L('草稿未保存', 'Unsaved draft')}
+                  </span>
+                )}
+                {hasDpapiKey ? (
+                  <span className="ordisStatusBadge is-mint">
+                    <ShieldCheck size={11} />
+                    {L('DPAPI 已加密', 'DPAPI')}
+                  </span>
+                ) : envVarName ? (
+                  <span className="ordisStatusBadge is-cyan">
+                    <Terminal size={11} />
+                    ENV · {envVarName}
+                  </span>
+                ) : isLocalEndpoint ? (
+                  <span className="ordisStatusBadge is-gold">
                 {L('本地免密', 'Local')}
               </span>
             ) : !keyRequired ? (
@@ -1811,138 +2014,6 @@ export default function OrdisAiSettings() {
           </div>
         )}
 
-        {/* Model Combobox */}
-        <div className="ordisAiFieldBlock">
-          <div className="ordisAiFieldHead">
-            <span className="ordisAiFieldLabel">{L('对话模型 ID', 'Model ID')}</span>
-            <span className="ordisAiFieldHint">
-              {remoteModels.length > 0
-                ? L(`已拉取 ${remoteModels.length} 个在线模型`, `${remoteModels.length} live models`)
-                : L('支持手动输入或在线拉取', 'Type manually or fetch list')}
-            </span>
-          </div>
-          <div className="ordisAiInlineRow">
-            <div className="ordisModelInputWrap">
-              <input
-                type="text"
-                className="ordisMonoInput"
-                list={modelListId}
-                placeholder="deepseek-chat / gpt-4.1-mini / claude-sonnet-4"
-                value={activeProfile.model}
-                onChange={e => handleConfigChange({ ...activeProfile, model: e.target.value })}
-                onFocus={() => {
-                  if (pickerModels.length > 0) setModelPickerOpen(true);
-                }}
-              />
-              {pickerModels.length > 0 && (
-                <button
-                  type="button"
-                  className="ordisModelDropBtn"
-                  aria-label={L('展开模型列表', 'Toggle model list')}
-                  aria-expanded={modelPickerOpen}
-                  onClick={() => setModelPickerOpen(v => !v)}
-                >
-                  <ChevronDown size={14} className={modelPickerOpen ? 'ordisRot180' : undefined} />
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              className="ordisAiActionBtn"
-              disabled={modelsLoading}
-              onClick={() => void handleFetchModels()}
-            >
-              {modelsLoading ? <Loader2 size={13} className="ordisSpin" /> : <RefreshCw size={13} />}
-              <span>{L('拉取模型', 'Fetch')}</span>
-            </button>
-          </div>
-
-          <datalist id={modelListId}>
-            {pickerModels.map(m => (
-              <option key={m.id} value={m.id}>
-                {m.label !== m.id ? m.label : undefined}
-              </option>
-            ))}
-          </datalist>
-
-          {modelsError && <p className="ordisInlineNotice is-error">{modelsError}</p>}
-
-          {modelPickerOpen && pickerModels.length > 0 && (
-            <div className="ordisModelPopover" role="listbox" aria-label={L('选择模型', 'Select model')}>
-              <div className="ordisModelSearchBar">
-                <Search size={13} />
-                <input
-                  ref={filterInputRef}
-                  type="text"
-                  className="ordisModelSearchInput"
-                  placeholder={L('搜索模型 ID 或名称…', 'Filter models…')}
-                  value={modelFilter}
-                  onChange={e => setModelFilter(e.target.value)}
-                />
-                {modelFilter && (
-                  <button
-                    type="button"
-                    className="ordisMiniIconBtn"
-                    aria-label={L('清空筛选', 'Clear filter')}
-                    onClick={() => setModelFilter('')}
-                  >
-                    <X size={12} />
-                  </button>
-                )}
-              </div>
-              <div className="ordisModelOptions">
-                {filteredPickerModels.length === 0 ? (
-                  <div className="ordisModelEmpty">
-                    {L('无匹配项，可直接在上方输入任意模型 ID', 'No match; type any ID directly above.')}
-                  </div>
-                ) : (
-                  filteredPickerModels.slice(0, 120).map(item => {
-                    const selected = activeProfile.model.trim() === item.id;
-                    const ctx = formatContextLen(item.contextLength);
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        role="option"
-                        aria-selected={selected}
-                        className={'ordisModelOption' + (selected ? ' is-selected' : '')}
-                        onClick={() => {
-                          handleConfigChange({ ...activeProfile, model: item.id });
-                          setModelPickerOpen(false);
-                        }}
-                      >
-                        <span className="ordisModelOptionMain">
-                          <span className="ordisModelOptionId">{item.id}</span>
-                          {item.label && item.label !== item.id && (
-                            <span className="ordisModelOptionLabel">{item.label}</span>
-                          )}
-                        </span>
-                        <span className="ordisModelOptionMeta">
-                          {item.availability === 'available' && (
-                            <span className="ordisStatusBadge is-mint">
-                              {item.latencyMs
-                                ? L(`可用 · ${item.latencyMs}ms`, `OK · ${item.latencyMs}ms`)
-                                : L('可用', 'OK')}
-                            </span>
-                          )}
-                          {item.availability === 'busy' && (
-                            <span className="ordisStatusBadge is-gold">
-                              {L('拥堵', 'Busy')}
-                            </span>
-                          )}
-                          {item.ownedBy && <span className="ordisMicroTag">{item.ownedBy}</span>}
-                          {ctx && <span className="ordisMicroTag">{ctx}</span>}
-                          {selected && <Check size={13} className="ordisCyanIcon" />}
-                        </span>
-                      </button>
-                    );
-                  })
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-
         {/* API Key with System Env Auto-Detection */}
         <div className="ordisAiFieldBlock">
           <div className="ordisAiFieldHead">
@@ -1968,6 +2039,7 @@ export default function OrdisAiSettings() {
 
           <div className="ordisAiInlineRow">
             <input
+              ref={apiKeyInputRef}
               type="password"
               className="ordisMonoInput"
               autoComplete="off"
@@ -2053,162 +2125,200 @@ export default function OrdisAiSettings() {
           </small>
         </div>
 
-        {/* Advanced Routing, Sampling & Cost Telemetry */}
+        {/* Tiered Model Setup */}
+        <div className="ordisSubCard mpTierStack">
+          <div className="ordisAiFieldHead">
+            <span className="ordisAiFieldLabel">
+              {L('模型分层配置', 'Set up your models')}
+            </span>
+            <span className="ordisAiFieldHint">
+              {!canConfigureModel
+                ? L('填写上方 API Key 后解锁实时模型列表', 'Save API key above to load live models')
+                : pickerModels.length > 0
+                  ? L(`已同步 ${pickerModels.length} 个在线模型`, `${pickerModels.length} live models loaded`)
+                  : L('展开下拉框即可自动拉取在线列表', 'Open dropdown to fetch live list')}
+            </span>
+          </div>
+
+          <div className="mpTierSlot">
+            <div className="mpTierHeader">
+              <span className="mpTierTitle">{L('主力对话模型', 'Primary')}</span>
+              {activeProfile.model.trim() ? (
+                <span className="mpTierBadge is-ready">{L('已配置', 'ready')}</span>
+              ) : (
+                <span className="mpTierBadge is-needed">{L('必填', 'needed')}</span>
+              )}
+            </div>
+            <p className="mpTierDesc">
+              {L('主对话、复杂配卡推演与工具编排（右侧可选推理深度）', 'Main chat, build reasoning & tool orchestration')}
+            </p>
+            <div className="mpTierControlRow">
+              <ModelPickerSelect
+                label={L('主力对话模型', 'Primary model')}
+                value={canConfigureModel ? activeProfile.model : ''}
+                models={pickerModels}
+                presetId={activeProfile.presetId}
+                disabled={!canConfigureModel}
+                loading={modelsLoading}
+                en={en}
+                placeholder={L('选择模型...', 'Pick a model...')}
+                disabledPlaceholder={L('请先在上方填写并保存 API Key', 'Save API key above first')}
+                onChange={nextModel => handleConfigChange({ ...activeProfile, model: nextModel })}
+                onRequestFetch={() => void handleFetchModels({ catalogOnly: false, silentOpen: true })}
+              />
+              <ThemeSelect
+                label={L('推理深度', 'Reasoning effort')}
+                disabled={!canConfigureModel}
+                value={activeProfile.reasoningEffort ?? ''}
+                options={[
+                  ['', '—'],
+                  ['low', L('低', 'Low')],
+                  ['medium', L('中', 'Med')],
+                  ['high', L('高', 'High')],
+                ]}
+                onChange={value =>
+                  handleConfigChange({
+                    ...activeProfile,
+                    reasoningEffort: (value || undefined) as AssistantReasoningEffort | undefined,
+                  })
+                }
+              />
+            </div>
+          </div>
+
+          <div className="mpTierSlot">
+            <div className="mpTierHeader">
+              <span className="mpTierTitle">{L('轻量快速模型', 'Fast')}</span>
+              <span className="mpTierBadge">{L('可选', 'optional')}</span>
+            </div>
+            <p className="mpTierDesc">
+              {L('后台语义记忆沉淀、主动独白与低延迟轻任务', 'Memory consolidation & low-latency tasks')}
+            </p>
+            <div className="mpTierControlRow is-single">
+              <ModelPickerSelect
+                label={L('轻量快速模型', 'Fast model')}
+                value={canConfigureModel ? activeProfile.fastModelId ?? '' : ''}
+                models={pickerModels}
+                presetId={activeProfile.presetId}
+                disabled={!canConfigureModel}
+                loading={modelsLoading}
+                en={en}
+                subtleEmpty
+                allowClear
+                placeholder={L('复用主力模型（默认）...', 'Reuse Primary (default)...')}
+                clearOptionLabel={L('复用主力对话模型', 'Reuse Primary model')}
+                clearOptionSubLabel={L('不单独指定轻量模型', 'Default routing')}
+                disabledPlaceholder={L('请先配置 API Key', 'Save API key first')}
+                onChange={nextModel =>
+                  handleConfigChange({
+                    ...activeProfile,
+                    fastModelId: nextModel.trim() || undefined,
+                  })
+                }
+                onRequestFetch={() => void handleFetchModels({ catalogOnly: true, silentOpen: true })}
+              />
+            </div>
+          </div>
+
+          <div className="mpTierSlot">
+            <div className="mpTierHeader">
+              <span className="mpTierTitle">{L('容灾备用模型', 'Fallback')}</span>
+              <span className="mpTierBadge">{L('可选', 'optional')}</span>
+            </div>
+            <p className="mpTierDesc">
+              {L('主力模型遇到 HTTP 429 / 503 高峰拥堵时自动无感切换', 'Auto-failover on HTTP 429 / 503 high demand')}
+            </p>
+            <div className="mpTierControlRow is-single">
+              <ModelPickerSelect
+                label={L('容灾备用模型', 'Fallback model')}
+                value={canConfigureModel ? activeProfile.fallbackModelId ?? '' : ''}
+                models={pickerModels}
+                presetId={activeProfile.presetId}
+                disabled={!canConfigureModel}
+                loading={modelsLoading}
+                en={en}
+                subtleEmpty
+                allowClear
+                placeholder={L('选择备用模型（可选）...', 'Pick fallback model (optional)...')}
+                clearOptionLabel={L('不启用备用切换', 'Disable fallback routing')}
+                clearOptionSubLabel={L('仅使用主力模型重试', 'Retry Primary only')}
+                disabledPlaceholder={L('请先配置 API Key', 'Save API key first')}
+                onChange={nextModel =>
+                  handleConfigChange({
+                    ...activeProfile,
+                    fallbackModelId: nextModel.trim() || undefined,
+                  })
+                }
+                onRequestFetch={() => void handleFetchModels({ catalogOnly: true, silentOpen: true })}
+              />
+            </div>
+          </div>
+
+          {modelsError && <p className="ordisInlineNotice is-error">{modelsError}</p>}
+        </div>
+
+        {/* Sampling & Cost Telemetry */}
         <details className="ordisWebSearchDetails" style={{ marginTop: 8 }}>
           <summary>
             <span className="ordisWebSearchSummaryLeft">
               <Zap size={14} />
-              <strong>{L('容灾降级模型、采样参数与费用统计', 'Fallback Routing, Sampling & Cost Telemetry')}</strong>
+              <strong>{L('采样温度与累计费用遥测', 'Sampling Temperature & Cost Telemetry')}</strong>
               <small>
-                {activeProfile.fallbackModelId
-                  ? L(`降级: ${activeProfile.fallbackModelId}`, `Fallback: ${activeProfile.fallbackModelId}`)
-                  : L('429/503 自动切换 · 缓存命中率', 'Auto-fallback on 429/503 · Prompt cache')}
+                {L(
+                  `累计 ${telemetryStats.turns} 轮 · 缓存与费用统计`,
+                  `${telemetryStats.turns} turns · Prompt cache & cost stats`,
+                )}
               </small>
             </span>
             <ChevronDown size={14} className="ordisWebSearchChevron" aria-hidden="true" />
           </summary>
 
           <div className="ordisWebSearchBody">
-            <div className="ordisAiRow2">
-              <label className="ordisAiFieldBlock">
+            <label className="ordisAiFieldBlock">
+              <div className="ordisAiFieldHead">
                 <span className="ordisAiFieldLabel">
-                  {L('容灾降级模型 ID（可选）', 'Fallback Model ID (Optional)')}
+                  {L('采样温度 (Temperature)', 'Temperature')}
                 </span>
+                <span className="ordisAiFieldHint">
+                  {activeProfile.temperature !== undefined
+                    ? activeProfile.temperature.toFixed(2)
+                    : L('默认', 'Default')}
+                </span>
+              </div>
+              <div className="ordisAiInlineRow">
                 <input
-                  type="text"
-                  className="ordisMonoInput"
-                  list={modelListId}
-                  placeholder={L('主模型 429/503/配额不足时自动切换', 'Auto-route on 429/503/quota')}
-                  value={activeProfile.fallbackModelId ?? ''}
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.1}
+                  aria-label={L('采样温度', 'Temperature')}
+                  value={activeProfile.temperature ?? 0.7}
                   onChange={e =>
                     handleConfigChange({
                       ...activeProfile,
-                      fallbackModelId: e.target.value.trim() || undefined,
+                      temperature: Number(e.target.value),
                     })
                   }
+                  style={{ flex: 1 }}
                 />
-              </label>
-
-              <label className="ordisAiFieldBlock">
-                <span className="ordisAiFieldLabel">
-                  {L('轻量快速模型 ID（后台记忆沉淀）', 'Fast Model ID (Memory Consolidation)')}
-                </span>
-                <input
-                  type="text"
-                  className="ordisMonoInput"
-                  list={modelListId}
-                  placeholder={L('如 gpt-4.1-mini / gemini-2.5-flash-lite', 'e.g. gpt-4.1-mini / gemini-2.5-flash-lite')}
-                  value={activeProfile.fastModelId ?? ''}
-                  onChange={e =>
-                    handleConfigChange({
-                      ...activeProfile,
-                      fastModelId: e.target.value.trim() || undefined,
-                    })
-                  }
-                />
-              </label>
-            </div>
-
-            <div className="ordisAiRow2">
-              <label className="ordisAiFieldBlock">
-                <div className="ordisAiFieldHead">
-                  <span className="ordisAiFieldLabel">
-                    {L('采样温度 (Temperature)', 'Temperature')}
-                  </span>
-                  <span className="ordisAiFieldHint">
-                    {activeProfile.temperature !== undefined
-                      ? activeProfile.temperature.toFixed(2)
-                      : L('默认', 'Default')}
-                  </span>
-                </div>
-                <div className="ordisAiInlineRow">
-                  <input
-                    type="range"
-                    min={0}
-                    max={2}
-                    step={0.1}
-                    aria-label={L('采样温度', 'Temperature')}
-                    value={activeProfile.temperature ?? 0.7}
-                    onChange={e =>
+                {activeProfile.temperature !== undefined && (
+                  <button
+                    type="button"
+                    className="ordisAiActionBtn"
+                    onClick={() =>
                       handleConfigChange({
                         ...activeProfile,
-                        temperature: Number(e.target.value),
+                        temperature: undefined,
                       })
                     }
-                    style={{ flex: 1 }}
-                  />
-                  {activeProfile.temperature !== undefined && (
-                    <button
-                      type="button"
-                      className="ordisAiActionBtn"
-                      onClick={() =>
-                        handleConfigChange({
-                          ...activeProfile,
-                          temperature: undefined,
-                        })
-                      }
-                    >
-                      {L('重置', 'Reset')}
-                    </button>
-                  )}
-                </div>
-              </label>
-
-              <div className="ordisAiFieldBlock">
-                <span className="ordisAiFieldLabel">
-                  {L('推理深度 (Reasoning Effort)', 'Reasoning Effort')}
-                </span>
-                <ThemeSelect
-                  label={L('推理深度', 'Reasoning Effort')}
-                  value={activeProfile.reasoningEffort ?? ''}
-                  options={[
-                    ['', L('默认（交由模型自动决定）', 'Default (Auto)')],
-                    ['low', L('低（低延迟）', 'Low (Fast)')],
-                    ['medium', L('中（均衡）', 'Medium (Balanced)')],
-                    ['high', L('高（深度推演）', 'High (Deep)')],
-                  ]}
-                  onChange={value =>
-                    handleConfigChange({
-                      ...activeProfile,
-                      reasoningEffort: (value || undefined) as AssistantReasoningEffort | undefined,
-                    })
-                  }
-                />
+                  >
+                    {L('重置', 'Reset')}
+                  </button>
+                )}
               </div>
-            </div>
-
-            <label className="settingRow">
-              <div>
-                <span>{L('启用后台 LLM 语义记忆提炼', 'Enable Background LLM Semantic Memory')}</span>
-                <small>
-                  {L(
-                    '在本地正则提取之外，异步调用轻量模型提炼隐含偏好与目标冲突（失败时自动无感回退）。',
-                    'Runs async semantic extraction using the fast/main model after turns in addition to local regex (gracefully falls back on error).',
-                  )}
-                </small>
-              </div>
-              <input
-                type="checkbox"
-                role="switch"
-                checked={activeProfile.semanticMemoryEnabled !== false}
-                onChange={e =>
-                  handleConfigChange({
-                    ...activeProfile,
-                    semanticMemoryEnabled: e.target.checked,
-                  })
-                }
-              />
             </label>
 
-            <div
-              className="ordisAiFieldBlock"
-              style={{
-                padding: '8px 10px',
-                borderRadius: 8,
-                background: 'rgba(15, 23, 42, 0.3)',
-                border: '1px solid rgba(148, 163, 184, 0.16)',
-              }}
-            >
+            <div className="ordisSubCard">
               <div className="ordisAiFieldHead">
                 <span className="ordisAiFieldLabel">
                   {L('估算单价与累计缓存/费用遥测', 'Model Pricing & Cumulative Cache/Cost Telemetry')}
@@ -2225,7 +2335,7 @@ export default function OrdisAiSettings() {
                   <span>{L('清零统计', 'Reset Stats')}</span>
                 </button>
               </div>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 {activeModelPricing ? (
                   <span className="ordisStatusBadge is-cyan">
                     {L(
@@ -2328,6 +2438,37 @@ export default function OrdisAiSettings() {
           </div>
         </div>
 
+        <div className="ordisAiFieldBlock" style={{ opacity: configStore.persona === 'concise' ? 0.52 : 1 }}>
+          <span className="ordisAiFieldLabel">
+            {L('Ordis 【人格故障闪烁】台词风格', 'Ordis Glitch Persona Intensity')}
+          </span>
+          <div
+            style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}
+            role="radiogroup"
+            aria-label={L('Ordis 人格故障闪烁强度', 'Ordis Glitch Intensity')}
+          >
+            {(
+              [
+                ['classic', L('经典裂变（原汁原味）', 'Classic (Authentic)')],
+                ['subtle', L('轻度偶尔闪烁', 'Subtle')],
+                ['off', L('关闭裂变（温和纯助手）', 'Off')],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                role="radio"
+                disabled={configStore.persona === 'concise'}
+                aria-checked={emotionState.glitchIntensity === value}
+                className={`ordisProviderChip${emotionState.glitchIntensity === value ? ' is-active' : ''}`}
+                onClick={() => void handleGlitchIntensityChange(value)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <label className="settingRow">
           <div>
             <span>{L('展开显示工具 Trace 与 Token 明细', 'Show tool Trace & Token usage')}</span>
@@ -2391,7 +2532,7 @@ export default function OrdisAiSettings() {
               />
             </label>
 
-            <div className="ordisAiRow2">
+            <div className={wsConfig.advancedProvider !== 'none' ? 'ordisFieldGrid2' : 'ordisAiFieldBlock'}>
               <div className="ordisAiFieldBlock">
                 <span className="ordisAiFieldLabel">
                   {L('进阶：自备搜索引擎（可选）', 'Advanced: BYO Search Engine')}
@@ -2493,1068 +2634,1111 @@ export default function OrdisAiSettings() {
           </div>
         </details>
       </section>
+        </>
+      )}
 
-      {/* 4. Long-Term Memory, Learned Habits & Emotional State */}
-      <section
-        className="settingGroup ordisAiSettingsGroup"
-        aria-label={L('长期记忆与习惯画像', 'Long-Term Memory & Learned Habits')}
-      >
-        <div className="settingsSectionHeader">
-          <div>
-            <h2>{L('长期记忆与习惯画像', 'Long-Term Memory & Learned Habits')}</h2>
-            <small className="ordisAiFieldHint">
+      {showMemorySections && (
+        <>
+          {/* 4. Long-Term Memory, Learned Habits & Emotional State */}
+          <section
+            className="settingGroup ordisAiSettingsGroup"
+            data-setting-section="ordis-memory"
+            aria-label={L('长期记忆与习惯画像', 'Long-Term Memory & Learned Habits')}
+          >
+            <div className="settingsSectionHeader">
+              <h2>{L('长期记忆与习惯画像', 'Long-Term Memory & Learned Habits')}</h2>
+              <span className="ordisStatusBadge is-cyan">
+                Lv.{resolveAffinityTier(emotionState.affinity).tier}{' '}
+                {en
+                  ? resolveAffinityTier(emotionState.affinity).labelEn
+                  : resolveAffinityTier(emotionState.affinity).labelZh}
+              </span>
+            </div>
+            <p className="settingsHint">
               {L(
                 '自动沉淀偏好与目标、冲突自动合并更新、零 Token 本地习惯画像（按当前账号隔离持久化）。',
                 'Auto-learns preferences & goals with conflict consolidation and a zero-token local habit profile (isolated per account).',
               )}
-            </small>
-          </div>
-          <span className="ordisStatusBadge is-cyan">
-            Lv.{resolveAffinityTier(emotionState.affinity).tier}{' '}
-            {en
-              ? resolveAffinityTier(emotionState.affinity).labelEn
-              : resolveAffinityTier(emotionState.affinity).labelZh}
-          </span>
-        </div>
+            </p>
 
-        <label className="settingRow">
-          <div>
-            <span>{L('自动沉淀偏好习惯', 'Auto-Learn Preferences')}</span>
-            <small>
-              {L(
-                '每轮对话结束后在本地自动提取明确偏好、流派切换与目标，并在表达改变时自动更新或遗忘（置顶记忆受保护，绝不保存密钥）。',
-                'Automatically extracts explicit preferences, playstyle shifts, and goals locally after each turn, updating conflicts and forgetting negated items (pinned entries stay protected; secrets are rejected).',
-              )}
-            </small>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            aria-label={L('自动沉淀偏好习惯', 'Auto-Learn Preferences')}
-            checked={autoLearnEnabled}
-            onChange={e => handleToggleAutoLearn(e.target.checked)}
-          />
-        </label>
-
-        <label className="settingRow">
-          <div>
-            <span>{L('自动语义记忆提炼', 'Automatic Semantic Memory Consolidation')}</span>
-            <small>
-              {L(
-                '默认在配置 API Key 后于后台自动执行语义冲突消解与记忆提炼，关闭后仅使用零 Token 本地规则提取。',
-                'Automatically refines preferences and resolves conflicts in the background when an API key is configured; disable for local-only rules.',
-              )}
-            </small>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            aria-label={L('自动语义记忆提炼', 'Automatic Semantic Memory Consolidation')}
-            checked={activeProfile.semanticMemoryEnabled !== false}
-            onChange={e =>
-              handleConfigChange({
-                ...activeProfile,
-                semanticMemoryEnabled: e.target.checked,
-              })
-            }
-          />
-        </label>
-
-        <label className="settingRow">
-          <div>
-            <span>{L('情景事件记忆', 'Episodic Timeline Memory')}</span>
-            <small>
-              {L(
-                '按账号记录近期重要对话与活动时间线，用于跨会话回溯与轨道飞行器航海日志。',
-                'Records recent notable interactions and milestones per account for cross-session timeline recall and the Orbiter Ship Log.',
-              )}
-            </small>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            aria-label={L('情景事件记忆', 'Episodic Timeline Memory')}
-            checked={activeProfile.episodicMemoryEnabled !== false}
-            onChange={e =>
-              handleConfigChange({
-                ...activeProfile,
-                episodicMemoryEnabled: e.target.checked,
-              })
-            }
-          />
-        </label>
-
-        <div className="ordisAiRow2">
-          <div className="ordisAiFieldBlock">
-            <span className="ordisAiFieldLabel">
-              {L('向量检索模式', 'Vector Retrieval Mode')}
-            </span>
-            <ThemeSelect
-              label={L('向量检索模式', 'Vector Retrieval Mode')}
-              value={activeProfile.embeddingMode ?? 'local_hybrid'}
-              options={[
-                ['local_hybrid', L('本地混合向量（零成本 · 中英双语）', 'Local Hybrid Vector (Zero-Cost · Bilingual)')],
-                ['api_hybrid', L('远程 Embedding API + 本地混合兜底', 'Remote Embedding API + Local Hybrid Fallback')],
-              ]}
-              onChange={value =>
-                handleConfigChange({
-                  ...activeProfile,
-                  embeddingMode: value as AssistantEmbeddingMode,
-                })
-              }
-            />
-          </div>
-
-          {activeProfile.embeddingMode === 'api_hybrid' && (
-            <label className="ordisAiFieldBlock">
-              <span className="ordisAiFieldLabel">
-                {L('Embedding 模型名（可选）', 'Embedding Model ID (Optional)')}
-              </span>
+            <label className="settingRow">
+              <div>
+                <span>{L('自动沉淀偏好习惯', 'Auto-Learn Preferences')}</span>
+                <small>
+                  {L(
+                    '每轮对话结束后在本地自动提取明确偏好、流派切换与目标，并在表达改变时自动更新或遗忘（置顶记忆受保护，绝不保存密钥）。',
+                    'Automatically extracts explicit preferences, playstyle shifts, and goals locally after each turn, updating conflicts and forgetting negated items (pinned entries stay protected; secrets are rejected).',
+                  )}
+                </small>
+              </div>
               <input
-                type="text"
-                className="ordisMonoInput"
-                placeholder="text-embedding-3-small"
-                value={activeProfile.embeddingModelId ?? ''}
+                type="checkbox"
+                role="switch"
+                aria-label={L('自动沉淀偏好习惯', 'Auto-Learn Preferences')}
+                checked={autoLearnEnabled}
+                onChange={e => handleToggleAutoLearn(e.target.checked)}
+              />
+            </label>
+
+            <label className="settingRow">
+              <div>
+                <span className="settingRowHeading">
+                  <span>{L('自动语义记忆提炼', 'Automatic Semantic Memory Consolidation')}</span>
+                  {!aiReady && (
+                    <span className="ordisStatusBadge is-muted">
+                      {L('需配置模型连接', 'Requires AI Link')}
+                    </span>
+                  )}
+                </span>
+                <small>
+                  {L(
+                    '配置 API Key 后于后台自动执行语义冲突消解与记忆提炼；未配置或关闭时使用零 Token 本地规则提取。',
+                    'Refines preferences and resolves conflicts in the background when an API key is configured; uses zero-token local rules otherwise.',
+                  )}
+                </small>
+              </div>
+              <input
+                type="checkbox"
+                role="switch"
+                disabled={!aiReady}
+                aria-label={L('自动语义记忆提炼', 'Automatic Semantic Memory Consolidation')}
+                checked={aiReady && activeProfile.semanticMemoryEnabled !== false}
                 onChange={e =>
                   handleConfigChange({
                     ...activeProfile,
-                    embeddingModelId: e.target.value || undefined,
+                    semanticMemoryEnabled: e.target.checked,
                   })
                 }
               />
             </label>
-          )}
-        </div>
 
-        {/* Zero-Token Local Habit Profile Preview */}
-        <div
-          className="ordisAiFieldBlock"
-          style={{
-            padding: '10px 12px',
-            borderRadius: 10,
-            background: 'rgba(15, 23, 42, 0.32)',
-            border: '1px solid rgba(56, 217, 255, 0.18)',
-          }}
-        >
-          <div className="ordisAiFieldHead">
-            <span
-              className="ordisAiFieldLabel"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
-            >
-              <Sparkles size={13} />
-              <span>{L('零 Token 本地习惯画像（只读预览）', 'Zero-Token Local Habit Profile (Read-Only)')}</span>
-            </span>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <span className="ordisStatusBadge is-mint">
-                {L(`${habitProfile.charCount}/320 字符 · 0 Token`, `${habitProfile.charCount}/320 chars · 0 LLM tokens`)}
-              </span>
-              <button
-                type="button"
-                className="ordisAiActionBtn"
-                disabled={habitRefreshing}
-                onClick={() => void reloadHabitProfile()}
-              >
-                {habitRefreshing ? <Loader2 size={12} className="ordisSpin" /> : <RefreshCw size={12} />}
-                <span>{L('刷新画像', 'Refresh')}</span>
-              </button>
-            </div>
-          </div>
-
-          {habitProfile.signals.length === 0 ? (
-            <p className="ordisAiFieldHint" style={{ margin: '4px 0 0' }}>
-              {L(
-                '当前账号暂无足够本地遥测数据。随着记账交易、保存配卡、活跃待办、收藏和对话积累，Ordis 会在本地免费提炼你的习惯画像。',
-                'Not enough local telemetry yet. As trades, saved loadouts, active todos, favorites, and queries accumulate, Ordis synthesizes your habit profile locally at zero token cost.',
-              )}
-            </p>
-          ) : (
-            <>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-                {habitProfile.signals.map(sig => (
-                  <span key={sig.key} className="ordisStatusBadge is-cyan">
-                    {en ? sig.labelEn : sig.labelZh}
-                  </span>
-                ))}
+            <label className="settingRow">
+              <div>
+                <span>{L('情景事件记忆', 'Episodic Timeline Memory')}</span>
+                <small>
+                  {L(
+                    '按账号记录近期重要对话与活动时间线，用于跨会话回溯与轨道飞行器航海日志。',
+                    'Records recent notable interactions and milestones per account for cross-session timeline recall and the Orbiter Ship Log.',
+                  )}
+                </small>
               </div>
-              {habitProfile.promptBlock && (
-                <pre
-                  aria-label={L('注入提示词的习惯画像预览', 'Injected habit profile prompt preview')}
-                  style={{
-                    margin: '6px 0 0',
-                    padding: '8px 10px',
-                    borderRadius: 8,
-                    background: 'rgba(2, 6, 23, 0.45)',
-                    border: '1px solid rgba(148, 163, 184, 0.14)',
-                    fontSize: 11.5,
-                    lineHeight: 1.45,
-                    whiteSpace: 'pre-wrap',
-                    wordBreak: 'break-word',
-                    color: 'var(--color-navigation-hover, #cbd5e1)',
-                  }}
-                >
-                  {habitProfile.promptBlock}
-                </pre>
-              )}
-            </>
-          )}
-        </div>
-
-        <div className="ordisAiRow2">
-          <div className="ordisAiFieldBlock">
-            <span className="ordisAiFieldLabel">
-              {L('当前羁绊与情感状态', 'Bond Affinity & Mood')}
-            </span>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-              <span className="ordisStatusBadge is-mint">
-                {L('心情', 'Mood')}: {formatEmotionMoodLabel(emotionState.mood)}
-              </span>
-              <span className="ordisStatusBadge">
-                {L('羁绊', 'Affinity')}: {emotionState.affinity}/1000
-              </span>
-              <span className="ordisStatusBadge">
-                {L('连续陪伴', 'Streak')}: {emotionState.streakDays}{L('天', 'd')}
-              </span>
-              <span className="ordisStatusBadge">
-                {L('效价 / 能量', 'Valence / Energy')}: {emotionState.valence.toFixed(2)} / {emotionState.energy.toFixed(2)}
-              </span>
-            </div>
-            <div style={{ marginTop: 6, height: 6, borderRadius: 999, background: 'rgba(148,163,184,0.2)', overflow: 'hidden' }}>
-              <div
-                style={{
-                  width: `${Math.min(100, Math.max(0, (emotionState.affinity / 1000) * 100))}%`,
-                  height: '100%',
-                  background: 'linear-gradient(90deg, #22d3ee, #34d399)',
-                }}
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label={L('情景事件记忆', 'Episodic Timeline Memory')}
+                checked={activeProfile.episodicMemoryEnabled !== false}
+                onChange={e =>
+                  handleConfigChange({
+                    ...activeProfile,
+                    episodicMemoryEnabled: e.target.checked,
+                  })
+                }
               />
-            </div>
-            <div className="ordisAiInlineRow" style={{ marginTop: 8 }}>
-              <button
-                type="button"
-                className="ordisAiActionBtn is-crimson"
-                disabled={memoryBusy}
-                onClick={() => void handleResetEmotion()}
-              >
-                <RefreshCw size={12} />
-                <span>{L('重置情感状态', 'Reset Emotion State')}</span>
-              </button>
-            </div>
-          </div>
+            </label>
 
-          <div className="ordisAiFieldBlock">
-            <span className="ordisAiFieldLabel">
-              {L('Ordis 【人格故障闪烁】台词风格', 'Ordis Glitch Persona Intensity')}
-            </span>
-            <div
-              style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}
-              role="radiogroup"
-              aria-label={L('Ordis 人格故障闪烁强度', 'Ordis Glitch Intensity')}
-            >
-              {(
-                [
-                  ['classic', L('经典裂变（原汁原味）', 'Classic (Authentic)')],
-                  ['subtle', L('轻度偶尔闪烁', 'Subtle')],
-                  ['off', L('关闭裂变（温和纯助手）', 'Off')],
-                ] as const
-              ).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  role="radio"
-                  aria-checked={emotionState.glitchIntensity === value}
-                  className={`ordisProviderChip${emotionState.glitchIntensity === value ? ' is-active' : ''}`}
-                  onClick={() => void handleGlitchIntensityChange(value)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <div className="ordisAiFieldBlock" style={{ marginTop: 6 }}>
-          <div className="ordisAiFieldHead">
-            <span className="ordisAiFieldLabel">
-              {L(`长期记忆库 (${memories.length} 条)`, `Long-Term Memories (${memories.length})`)}
-            </span>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-              <button
-                type="button"
-                className={`ordisAiActionBtn${showSupersededMemories ? ' is-cyan' : ''}`}
-                disabled={memoryBusy}
-                onClick={() => setShowSupersededMemories(v => !v)}
-              >
-                <span>
-                  {showSupersededMemories
-                    ? L('隐藏历史演变', 'Hide Superseded')
-                    : L('历史演变', 'Show History')}
+            <div className={activeProfile.embeddingMode === 'api_hybrid' ? 'ordisFieldGrid2' : 'ordisAiFieldBlock'}>
+              <div className="ordisAiFieldBlock">
+                <span className="ordisAiFieldLabel">
+                  {L('向量检索模式', 'Vector Retrieval Mode')}
                 </span>
-              </button>
-              <button
-                type="button"
-                className="ordisAiActionBtn is-cyan"
-                disabled={memoryBusy || reflectionBusy}
-                onClick={() => void handleRunSleepReflection()}
-              >
-                {reflectionBusy ? <Loader2 size={12} className="ordisSpin" /> : <Sparkles size={12} />}
-                <span>{L('执行休眠期记忆整理', 'Run Sleep-Time Reflection')}</span>
-              </button>
-              {autoLearnedCount > 0 && (
-                <button
-                  type="button"
-                  className="ordisAiActionBtn"
-                  disabled={memoryBusy}
-                  onClick={() => void handleClearAutoMemories()}
-                >
-                  <Trash2 size={12} />
-                  <span>{L(`清空自动学习 (${autoLearnedCount})`, `Clear Auto-Learned (${autoLearnedCount})`)}</span>
-                </button>
+                <ThemeSelect
+                  label={L('向量检索模式', 'Vector Retrieval Mode')}
+                  value={activeProfile.embeddingMode ?? 'local_hybrid'}
+                  options={[
+                    ['local_hybrid', L('本地混合向量（零成本 · 中英双语）', 'Local Hybrid Vector (Zero-Cost · Bilingual)')],
+                    ['api_hybrid', L('远程 Embedding API + 本地混合兜底', 'Remote Embedding API + Local Hybrid Fallback')],
+                  ]}
+                  onChange={value =>
+                    handleConfigChange({
+                      ...activeProfile,
+                      embeddingMode: value as AssistantEmbeddingMode,
+                    })
+                  }
+                />
+              </div>
+
+              {activeProfile.embeddingMode === 'api_hybrid' && (
+                <label className="ordisAiFieldBlock">
+                  <span className="ordisAiFieldLabel">
+                    {L('Embedding 模型名（可选）', 'Embedding Model ID (Optional)')}
+                  </span>
+                  <input
+                    type="text"
+                    className="ordisMonoInput"
+                    placeholder="text-embedding-3-small"
+                    value={activeProfile.embeddingModelId ?? ''}
+                    onChange={e =>
+                      handleConfigChange({
+                        ...activeProfile,
+                        embeddingModelId: e.target.value || undefined,
+                      })
+                    }
+                  />
+                </label>
               )}
-              {memories.length > 0 && (
+            </div>
+
+            {/* On-Demand Multilingual Neural Embedding Pack */}
+            <div className="ordisSubCard">
+              <div className="ordisAiFieldHead">
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <span className="ordisAiFieldLabel">
+                    {L('多语言神经语义模型（按需下载）', 'Multilingual Neural Semantic Pack (On-Demand)')}
+                  </span>
+                  <small className="ordisAiFieldHint" style={{ margin: 0 }}>
+                    {L(
+                      'potion-multilingual-128M · MIT · 支持中英等 101 种语言，显著提升跨语言与生活近况记忆召回精度。',
+                      'potion-multilingual-128M · MIT · Supports 101 languages for sharper personal & Warframe semantic recall.',
+                    )}
+                  </small>
+                </div>
+                <span className={`ordisStatusBadge ${mlModelStatus.installed ? 'is-mint' : 'is-cyan'}`}>
+                  {mlModelStatus.installed
+                    ? L('已启用多语言神经检索', 'Multilingual Neural Active')
+                    : L('当前：内置轻量混合检索', 'Current: Built-in Lightweight Hybrid')}
+                </span>
+              </div>
+
+              <div className="ordisAiInlineRow" style={{ flexWrap: 'wrap' }}>
+                {!mlModelStatus.installed ? (
+                  <>
+                    <div style={{ minWidth: 196 }}>
+                      <ThemeSelect
+                        label={L('下载镜像源', 'Download Mirror')}
+                        value={mlMirror}
+                        options={[
+                          ['hf_mirror', L('HF-Mirror 国内加速', 'HF-Mirror (CN Mirror)')],
+                          ['huggingface', L('HuggingFace 官方', 'HuggingFace Official')],
+                        ]}
+                        onChange={val => setMlMirror(val as MultilingualMirrorSource)}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="ordisAiActionBtn is-cyan"
+                      disabled={mlBusy || mlModelStatus.downloading || !native}
+                      onClick={() => void handleDownloadMultilingualPack()}
+                    >
+                      {mlBusy || mlModelStatus.downloading ? (
+                        <Loader2 size={12} className="ordisSpin" />
+                      ) : (
+                        <Download size={12} />
+                      )}
+                      <span>
+                        {mlModelStatus.downloading
+                          ? L(
+                              `下载中 ${Math.round(mlModelStatus.progressPct)}%…`,
+                              `Downloading ${Math.round(mlModelStatus.progressPct)}%…`,
+                            )
+                          : L('按需下载并启用', 'Download & Enable')}
+                      </span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {mlModelStatus.totalBytes > 0 && (
+                      <span className="ordisStatusBadge">
+                        {(mlModelStatus.totalBytes / (1024 * 1024)).toFixed(1)} MB · {mlModelStatus.dimensions}d
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      className="ordisAiActionBtn is-crimson"
+                      disabled={mlBusy || mlModelStatus.downloading}
+                      onClick={() => void handleRemoveMultilingualPack()}
+                    >
+                      {mlBusy ? <Loader2 size={12} className="ordisSpin" /> : <Trash2 size={12} />}
+                      <span>{L('移除模型包', 'Remove Model Pack')}</span>
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {mlModelStatus.error && (
+                <p role="alert" className="ordisInlineNotice is-error">
+                  {mlModelStatus.error}
+                </p>
+              )}
+            </div>
+
+            {/* Bond Affinity & Mood Summary + Collapsible Zero-Token Habit Profile */}
+            <div className="ordisSubCard">
+              <div className="ordisAiFieldHead">
+                <span className="ordisAiFieldLabel">
+                  {L('当前羁绊与情感状态', 'Bond Affinity & Mood')}
+                </span>
                 <button
                   type="button"
                   className="ordisAiActionBtn is-crimson"
                   disabled={memoryBusy}
-                  onClick={() => void handleClearMemories()}
+                  onClick={() => void handleResetEmotion()}
                 >
-                  <Trash2 size={12} />
-                  <span>{L('清空全部', 'Clear All')}</span>
+                  <RefreshCw size={12} />
+                  <span>{L('重置情感状态', 'Reset Emotion State')}</span>
                 </button>
-              )}
-            </div>
-          </div>
-
-          {(reflectionResult || lastShipLog) && (
-            <div
-              style={{
-                marginTop: 6,
-                marginBottom: 4,
-                padding: '8px 10px',
-                borderRadius: 8,
-                background: 'rgba(15, 23, 42, 0.36)',
-                border: '1px solid rgba(56, 217, 255, 0.22)',
-              }}
-            >
-              <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                <span className="ordisAiFieldLabel">
-                  {en
-                    ? (reflectionResult?.shipLog ?? lastShipLog)!.headlineEn
-                    : (reflectionResult?.shipLog ?? lastShipLog)!.headlineZh}
-                </span>
-                {reflectionResult && (
-                  <>
-                    <span className="ordisStatusBadge is-mint">
-                      {L(`新增 ${reflectionResult.addedCount}`, `+${reflectionResult.addedCount} added`)}
-                    </span>
-                    <span className="ordisStatusBadge is-cyan">
-                      {L(
-                        `更新 ${reflectionResult.updatedCount + reflectionResult.supersededCount}`,
-                        `${reflectionResult.updatedCount + reflectionResult.supersededCount} updated`,
-                      )}
-                    </span>
-                    <span className="ordisStatusBadge is-muted">
-                      {L(`归档 ${reflectionResult.prunedCount}`, `${reflectionResult.prunedCount} archived`)}
-                    </span>
-                  </>
-                )}
               </div>
-              <ul style={{ margin: '6px 0 0', paddingLeft: 16, fontSize: 12, lineHeight: 1.45 }}>
-                {(en
-                  ? (reflectionResult?.shipLog ?? lastShipLog)!.bulletsEn
-                  : (reflectionResult?.shipLog ?? lastShipLog)!.bulletsZh
-                ).map((line, idx) => (
-                  <li key={idx}>{line}</li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {memoryError && (
-            <p role="alert" className="ordisInlineNotice is-error" style={{ marginBottom: 4 }}>
-              {memoryError}
-            </p>
-          )}
-
-          <div className="ordisAiInlineRow">
-            <select
-              className="ordisMonoInput"
-              style={{ maxWidth: 132 }}
-              aria-label={L('记忆分类', 'Memory category')}
-              value={newMemoryCategory}
-              onChange={e => setNewMemoryCategory(e.target.value as OrdisMemoryCategory)}
-            >
-              {ORDIS_MEMORY_CATEGORIES.map(cat => (
-                <option key={cat} value={cat}>
-                  {formatMemoryCategoryLabel(cat)}
-                </option>
-              ))}
-            </select>
-            <input
-              type="text"
-              className="ordisMonoInput"
-              placeholder={L('添加一条想让 Ordis 一直记住的偏好或目标…', 'Add a persistent preference, goal, or fact for Ordis…')}
-              value={newMemoryContent}
-              onChange={e => setNewMemoryContent(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleAddMemory();
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="ordisAiActionBtn is-cyan"
-              disabled={memoryBusy || !newMemoryContent.trim()}
-              onClick={() => void handleAddMemory()}
-            >
-              <span>{L('添加记忆', 'Add Memory')}</span>
-            </button>
-          </div>
-
-          {memories.length === 0 ? (
-            <p className="ordisAiFieldHint" style={{ marginTop: 6 }}>
-              {L(
-                '暂无持久记忆。开启自动沉淀后 Ordis 会在对话中自动记录偏好，也可以在此手动添加。',
-                'No saved memories yet. With Auto-Learn enabled Ordis learns preferences from chat, or add one manually above.',
-              )}
-            </p>
-          ) : (
-            <ul style={{ listStyle: 'none', margin: '6px 0 0', padding: 0, display: 'grid', gap: 6 }}>
-              {memories.map(entry => {
-                const isEditing = editingMemoryId === entry.id;
-                const srcBadge = formatMemorySourceBadge(entry.source);
-                const typeBadge = formatMemoryTypeBadge(entry.memoryType);
-                const expired = isMemoryEntryExpired(entry);
-                const recallCount = entry.recallCount ?? 0;
-                const lastUsedLabel = formatShortTimestamp(entry.lastUsedAtMs);
-                return (
-                  <li
-                    key={entry.id}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 8,
-                      padding: '7px 10px',
-                      borderRadius: 8,
-                      background: 'rgba(15, 23, 42, 0.35)',
-                      opacity: expired ? 0.65 : 1,
-                      border: entry.pinned
-                        ? '1px solid rgba(56, 217, 255, 0.34)'
-                        : '1px solid rgba(148, 163, 184, 0.16)',
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    {isEditing ? (
-                      <div className="ordisAiInlineRow" style={{ flex: 1, minWidth: 220 }}>
-                        <select
-                          className="ordisMonoInput"
-                          style={{ maxWidth: 118 }}
-                          aria-label={L('编辑记忆分类', 'Edit memory category')}
-                          value={editingMemoryCategory}
-                          onChange={e => setEditingMemoryCategory(e.target.value as OrdisMemoryCategory)}
-                        >
-                          {ORDIS_MEMORY_CATEGORIES.map(cat => (
-                            <option key={cat} value={cat}>
-                              {formatMemoryCategoryLabel(cat)}
-                            </option>
-                          ))}
-                        </select>
-                        <input
-                          type="text"
-                          className="ordisMonoInput"
-                          aria-label={L('编辑记忆内容', 'Edit memory content')}
-                          value={editingMemoryContent}
-                          onChange={e => setEditingMemoryContent(e.target.value)}
-                          onKeyDown={e => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              void handleSaveEditMemory(entry);
-                            } else if (e.key === 'Escape') {
-                              handleCancelEditMemory();
-                            }
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="ordisAiActionBtn is-cyan"
-                          disabled={memoryBusy || !editingMemoryContent.trim()}
-                          aria-label={L('保存记忆', 'Save memory')}
-                          onClick={() => void handleSaveEditMemory(entry)}
-                        >
-                          <Check size={12} />
-                          <span>{L('保存', 'Save')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="ordisAiActionBtn"
-                          disabled={memoryBusy}
-                          aria-label={L('取消编辑', 'Cancel edit')}
-                          onClick={handleCancelEditMemory}
-                        >
-                          <X size={12} />
-                        </button>
-                      </div>
-                    ) : (
-                      <>
-                        <span style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 180, flexWrap: 'wrap' }}>
-                          <span className={`ordisStatusBadge ${typeBadge.toneClass}`}>{typeBadge.label}</span>
-                          <span className={`ordisStatusBadge ${srcBadge.toneClass}`}>{srcBadge.label}</span>
-                          <span className="ordisStatusBadge">{formatMemoryCategoryLabel(entry.category)}</span>
-                          {expired && (
-                            <span className="ordisStatusBadge is-muted">
-                              {L('历史演变', 'Superseded')}
-                            </span>
-                          )}
-                          <span
-                            style={{
-                              flex: 1,
-                              minWidth: 120,
-                              wordBreak: 'break-word',
-                              textDecoration: expired ? 'line-through' : 'none',
-                            }}
-                          >
-                            {entry.content}
-                          </span>
-                          <span className="ordisAiFieldHint">
-                            {L(`召回 ${recallCount} 次`, `Recalled ${recallCount}x`)}
-                            {lastUsedLabel ? ` · ${lastUsedLabel}` : ''}
-                            {isAutoMemorySource(entry.source) && entry.seenCount && entry.seenCount > 1
-                              ? ` · ×${entry.seenCount}`
-                              : ''}
-                            {isAutoMemorySource(entry.source) && entry.confidence !== undefined
-                              ? ` · ${Math.round(entry.confidence * 100)}%`
-                              : ''}
-                          </span>
-                        </span>
-                        <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                          <button
-                            type="button"
-                            className={`ordisAiActionBtn${entry.pinned ? ' is-cyan' : ''}`}
-                            disabled={memoryBusy}
-                            title={L('置顶记忆不会被自动遗忘或清理', 'Pinned memories are protected from auto-delete & pruning')}
-                            onClick={() => void handleToggleMemoryPin(entry)}
-                          >
-                            <Pin size={12} />
-                            <span>{entry.pinned ? L('已置顶', 'Pinned') : L('置顶', 'Pin')}</span>
-                          </button>
-                          <button
-                            type="button"
-                            className="ordisAiActionBtn"
-                            disabled={memoryBusy}
-                            aria-label={L('编辑记忆', 'Edit memory')}
-                            onClick={() => handleStartEditMemory(entry)}
-                          >
-                            <Pencil size={12} />
-                          </button>
-                          <button
-                            type="button"
-                            className="ordisAiActionBtn is-crimson"
-                            disabled={memoryBusy}
-                            aria-label={L('删除记忆', 'Delete memory')}
-                            onClick={() => void handleDeleteMemory(entry.id)}
-                          >
-                            <Trash2 size={12} />
-                          </button>
-                        </span>
-                      </>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-        </div>
-      </section>
-
-      <section className="settingsCard ordisAiCard" aria-label={L('主动陪伴与长期目标', 'Proactive Autonomy & Persistent Goals')}>
-        <div className="ordisAiHeader">
-          <div className="ordisAiHeaderTitle">
-            <span className="ordisAiHeaderIcon" aria-hidden="true">
-              <Zap size={16} />
-            </span>
-            <div>
-              <h3>{L('主动陪伴与长期目标', 'Proactive Autonomy & Persistent Goals')}</h3>
-              <p>
-                {L(
-                  '结合任务阶段与全屏打扰门控主动播报目标达成、仲裁里程碑与私聊参考；可在对话中让 Ordis 自动创建或管理追踪目标。',
-                  'Context-aware proactive Inner Monologue gated by game mission phase and exclusive fullscreen status, plus persistent cross-session goals.',
-                )}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            className="ordisAiActionBtn"
-            disabled={goalsBusy}
-            onClick={() => void reloadGoals()}
-          >
-            <RefreshCw size={12} />
-            <span>{L('刷新目标', 'Refresh Goals')}</span>
-          </button>
-        </div>
-
-        <label className="settingRow">
-          <div>
-            <span>{L('启用 LLM 主动内心独白', 'LLM-Powered Proactive Inner Monologue')}</span>
-            <small>
-              {L(
-                '默认关闭。开启后，在目标触发或重要里程碑时会优先使用轻量快模型（限 120 Token、8 秒超时）生成个性化 Ordis 主动台词，离线或失败时自动回退零 Token 本地台词；关闭时完全零 Token 消耗。',
-                'Off by default. When enabled, goal hits and key milestones use your fast/active model (capped at 120 tokens, 8s timeout) to craft bespoke Ordis lines, failing closed to zero-token local lines offline. Consumes small LLM tokens per trigger.',
-              )}
-            </small>
-          </div>
-          <input
-            type="checkbox"
-            role="switch"
-            aria-label={L('启用 LLM 主动内心独白', 'LLM-Powered Proactive Inner Monologue')}
-            checked={activeProfile.proactiveLlmEnabled === true}
-            onChange={e =>
-              handleConfigChange({
-                ...activeProfile,
-                proactiveLlmEnabled: e.target.checked,
-              })
-            }
-          />
-        </label>
-
-        <div className="ordisAiFieldBlock" style={{ marginTop: 10 }}>
-          <div className="ordisAiFieldHead">
-            <span className="ordisAiFieldLabel">
-              <ShieldCheck size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} aria-hidden="true" />
-              {L('隐私与看屏授权（Agentic Vision Consent）', 'Privacy & Vision Consent (Agentic Screen Inspection)')}
-            </span>
-          </div>
-          <ThemeSelect
-            label={L('隐私与看屏授权', 'Agentic Vision Consent')}
-            value={activeProfile.agenticVisionConsent ?? 'off'}
-            options={[
-              ['off', L('关闭（默认 · 禁止 AI 主动截屏）', 'Off (Default · Block agentic screen capture)')],
-              [
-                'warframe_only',
-                L('仅允许 Warframe 窗口（推荐 · 仅抓取游戏画面）', 'Warframe Window Only (Recommended)'),
-              ],
-              [
-                'active_window',
-                L('允许前景窗口（跳过 TennoLedger，抓取当前活动窗口）', 'Active Foreground Window (Skips TennoLedger)'),
-              ],
-            ]}
-            onChange={value => {
-              const nextConsent = value as AgenticVisionConsent;
-              handleConfigChange({
-                ...activeProfile,
-                agenticVisionConsent: nextConsent,
-              });
-              if (native) {
-                const rustConsent =
-                  nextConsent === 'active_window' ? 'active_foreground' : nextConsent;
-                void invoke('set_vision_consent', { consent: rustConsent }).catch(() => {});
-              }
-            }}
-          />
-          <p className="ordisAiFieldHint" style={{ margin: '5px 0 0' }}>
-            {L(
-              '严格最小权限原则：默认完全关闭。仅当您手动授权后，Ordis 才可在对话中调用 inspect_game_screen 读取当前画面；绝不会在后台静默录屏，也不会采集窗口标题隐私。',
-              'Fail-closed privacy guard: disabled by default. Ordis can only invoke inspect_game_screen when explicitly authorized here; no background screen recording and no raw window title capture.',
-            )}
-          </p>
-        </div>
-
-        <div className="ordisAiFieldBlock" style={{ marginTop: 8 }}>
-          <div className="ordisAiFieldHead">
-            <span className="ordisAiFieldLabel">
-              {L(`持续追踪目标 (${goals.length} 项)`, `Persistent Goals (${goals.length})`)}
-            </span>
-            <span className="ordisStatusBadge is-cyan">
-              {L(
-                `进行中 ${goals.filter(g => g.status === 'active').length}`,
-                `${goals.filter(g => g.status === 'active').length} active`,
-              )}
-            </span>
-          </div>
-
-          {goals.length === 0 ? (
-            <p className="ordisAiFieldHint" style={{ margin: '4px 0 0' }}>
-              {L(
-                '当前账号暂无长期追踪目标。您可以直接对 Ordis 说「帮我盯着 Wisp Prime 套装，跌到 70p 以下提醒我」来创建。',
-                'No persistent goals yet. Ask Ordis to watch a WFM price threshold, track Prime parts, or follow a Mastery Rank milestone.',
-              )}
-            </p>
-          ) : (
-            <ul style={{ listStyle: 'none', padding: 0, margin: '6px 0 0', display: 'flex', flexDirection: 'column', gap: 6 }}>
-              {goals.map(goal => (
-                <li
-                  key={goal.id}
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                <span className="ordisStatusBadge is-mint">
+                  {L('心情', 'Mood')}: {formatEmotionMoodLabel(emotionState.mood)}
+                </span>
+                <span className="ordisStatusBadge">
+                  {L('羁绊', 'Affinity')}: {emotionState.affinity}/1000
+                </span>
+                <span className="ordisStatusBadge">
+                  {L('连续陪伴', 'Streak')}: {emotionState.streakDays}{L('天', 'd')}
+                </span>
+                <span className="ordisStatusBadge">
+                  {L('效价 / 能量', 'Valence / Energy')}: {emotionState.valence.toFixed(2)} / {emotionState.energy.toFixed(2)}
+                </span>
+              </div>
+              <div style={{ height: 6, borderRadius: 999, background: 'var(--ui-line-strong, rgba(148,163,184,0.22))', overflow: 'hidden' }}>
+                <div
                   style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    padding: '8px 10px',
-                    borderRadius: 8,
-                    background: 'rgba(15, 23, 42, 0.34)',
-                    border: '1px solid rgba(148, 163, 184, 0.16)',
-                    flexWrap: 'wrap',
+                    width: `${Math.min(100, Math.max(0, (emotionState.affinity / 1000) * 100))}%`,
+                    height: '100%',
+                    background: 'linear-gradient(90deg, #22d3ee, #34d399)',
                   }}
-                >
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flex: 1, minWidth: 180 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                      <span className="ordisStatusBadge is-cyan">{formatGoalTypeLabel(goal.goalType)}</span>
-                      <span
-                        className={`ordisStatusBadge ${
-                          goal.status === 'completed'
-                            ? 'is-mint'
-                            : goal.status === 'paused'
-                              ? 'is-muted'
-                              : 'is-gold'
-                        }`}
-                      >
-                        {goal.status === 'completed'
-                          ? L('已完成', 'Completed')
-                          : goal.status === 'paused'
-                            ? L('已暂停', 'Paused')
-                            : L('追踪中', 'Active')}
-                      </span>
-                      <strong
-                        style={{
-                          fontSize: 12.5,
-                          textDecoration: goal.status === 'completed' ? 'line-through' : 'none',
-                        }}
-                      >
-                        {goal.title}
-                      </strong>
-                    </div>
-                    {goal.progressSummary && (
-                      <span className="ordisAiFieldHint" style={{ margin: 0 }}>
-                        {goal.progressSummary}
-                      </span>
-                    )}
-                  </div>
-                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                />
+              </div>
+
+              <details className="ordisWebSearchDetails" style={{ marginTop: 4 }}>
+                <summary>
+                  <span className="ordisWebSearchSummaryLeft">
+                    <Sparkles size={13} />
+                    <strong>{L('零 Token 本地习惯画像预览', 'Zero-Token Local Habit Profile')}</strong>
+                    <small>
+                      {L(`${habitProfile.charCount}/320 字符 · 0 Token`, `${habitProfile.charCount}/320 chars · 0 tokens`)}
+                    </small>
+                  </span>
+                  <ChevronDown size={14} className="ordisWebSearchChevron" aria-hidden="true" />
+                </summary>
+                <div className="ordisWebSearchBody">
+                  <div className="ordisAiFieldHead">
+                    <span className="ordisAiFieldHint">
+                      {habitProfile.signals.length === 0
+                        ? L('随交易、配卡与待办积累自动提炼本地习惯。', 'Synthesized locally from trades, loadouts, and todos.')
+                        : L(`已识别 ${habitProfile.signals.length} 项游戏习惯信号`, `${habitProfile.signals.length} habit signals active`)}
+                    </span>
                     <button
                       type="button"
-                      className={`ordisAiActionBtn${goal.status === 'completed' ? ' is-mint' : ''}`}
-                      disabled={goalsBusy}
-                      aria-label={
-                        goal.status === 'completed'
-                          ? L('重新激活目标', 'Reactivate goal')
-                          : L('标记目标完成', 'Complete goal')
-                      }
-                      onClick={() => void handleCompleteGoal(goal)}
+                      className="ordisAiActionBtn"
+                      disabled={habitRefreshing}
+                      onClick={() => void reloadHabitProfile()}
                     >
-                      <Check size={12} />
-                      <span>
-                        {goal.status === 'completed' ? L('恢复', 'Reopen') : L('完成', 'Complete')}
-                      </span>
+                      {habitRefreshing ? <Loader2 size={12} className="ordisSpin" /> : <RefreshCw size={12} />}
+                      <span>{L('刷新画像', 'Refresh')}</span>
                     </button>
+                  </div>
+                  {habitProfile.signals.length > 0 && (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {habitProfile.signals.map(sig => (
+                        <span key={sig.key} className="ordisStatusBadge is-cyan">
+                          {en ? sig.labelEn : sig.labelZh}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </details>
+            </div>
+
+            <div className="ordisAiFieldBlock">
+              <div className="ordisAiFieldHead">
+                <span className="ordisAiFieldLabel">
+                  {L(`长期记忆库 (${memories.length} 条)`, `Long-Term Memories (${memories.length})`)}
+                </span>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className={`ordisAiActionBtn${showSupersededMemories ? ' is-cyan' : ''}`}
+                    disabled={memoryBusy || (memories.length === 0 && !showSupersededMemories)}
+                    onClick={() => setShowSupersededMemories(v => !v)}
+                  >
+                    <span>
+                      {showSupersededMemories
+                        ? L('隐藏历史演变', 'Hide Superseded')
+                        : L('历史演变', 'Show History')}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ordisAiActionBtn is-cyan"
+                    disabled={memoryBusy || reflectionBusy || memories.length === 0}
+                    onClick={() => void handleRunSleepReflection()}
+                  >
+                    {reflectionBusy ? <Loader2 size={12} className="ordisSpin" /> : <Sparkles size={12} />}
+                    <span>{L('执行休眠期记忆整理', 'Run Sleep-Time Reflection')}</span>
+                  </button>
+                  {autoLearnedCount > 0 && (
+                    <button
+                      type="button"
+                      className="ordisAiActionBtn"
+                      disabled={memoryBusy}
+                      onClick={() => void handleClearAutoMemories()}
+                    >
+                      <Trash2 size={12} />
+                      <span>{L(`清空自动学习 (${autoLearnedCount})`, `Clear Auto-Learned (${autoLearnedCount})`)}</span>
+                    </button>
+                  )}
+                  {memories.length > 0 && (
                     <button
                       type="button"
                       className="ordisAiActionBtn is-crimson"
-                      disabled={goalsBusy}
-                      aria-label={L('删除目标', 'Delete goal')}
-                      onClick={() => void handleDeleteGoal(goal.id)}
+                      disabled={memoryBusy}
+                      onClick={() => void handleClearMemories()}
                     >
                       <Trash2 size={12} />
+                      <span>{L('清空全部', 'Clear All')}</span>
                     </button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </section>
+                  )}
+                </div>
+              </div>
 
-      <section
-        className="settingsCard ordisAiCard"
-        aria-label={L('双向 MCP 生态（对外服务 & 外部工具）', 'Bidirectional MCP Ecosystem (Local Server & External Tools)')}
-      >
-        <div className="ordisAiHeader">
-          <div className="ordisAiHeaderTitle">
-            <span className="ordisAiHeaderIcon" aria-hidden="true">
-              <Plug size={16} />
-            </span>
-            <div>
-              <h3>{L('双向 MCP 生态（对外服务 & 外部工具）', 'Bidirectional MCP Ecosystem (Local Server & External Tools)')}</h3>
-              <p>
-                {L(
-                  '对外以只读本地 MCP Server 暴露 TennoLedger 能力给外部客户端，同时按最小权限接入受信任的外部 MCP 只读工具（带防注入隔离）。',
-                  'Expose TennoLedger read-only capabilities via a local MCP server while mounting external read-only MCP tools inside an untrusted-data sandbox.',
-                )}
-              </p>
-            </div>
-          </div>
-          <span className={`ordisStatusBadge ${mcpStatus.running ? 'is-mint' : 'is-muted'}`}>
-            {mcpStatus.running ? L('服务运行中', 'Server Running') : L('服务已停止', 'Server Stopped')}
-          </span>
-        </div>
-
-        {mcpNotice && (
-          <p
-            role={mcpNotice.tone === 'error' ? 'alert' : 'status'}
-            className={`ordisInlineNotice ${mcpNotice.tone === 'error' ? 'is-error' : mcpNotice.tone === 'ok' ? 'is-ok' : ''}`}
-            style={{ marginBottom: 8 }}
-          >
-            {mcpNotice.text}
-          </p>
-        )}
-
-        <div className="ordisAiFieldBlock">
-          <div className="ordisAiFieldHead">
-            <span className="ordisAiFieldLabel">
-              <Server size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} aria-hidden="true" />
-              {L('本地只读 MCP Server', 'Local Read-Only MCP Server')}
-            </span>
-            <span className="ordisStatusBadge is-cyan">
-              {L(
-                `本地直连只读工具 ${mcpStatus.running ? mcpStatus.toolCount : 6} 个`,
-                `${mcpStatus.running ? mcpStatus.toolCount : 6} local read-only tools`,
-              )}
-            </span>
-          </div>
-
-          <div className="ordisAiInlineRow" style={{ flexWrap: 'wrap' }}>
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-              <span>{L('监听端口', 'Port')}</span>
-              <input
-                type="number"
-                min={1024}
-                max={65535}
-                className="ordisMonoInput"
-                style={{ width: 108 }}
-                aria-label={L('本地 MCP 服务端口', 'Local MCP server port')}
-                value={mcpPortInput}
-                disabled={mcpStatus.running || mcpServerBusy || !native}
-                onChange={e => setMcpPortInput(e.target.value)}
-              />
-            </label>
-            <button
-              type="button"
-              className={`ordisAiActionBtn ${mcpStatus.running ? 'is-crimson' : 'is-cyan'}`}
-              disabled={mcpServerBusy || !native}
-              onClick={() => void handleToggleLocalMcpServer()}
-            >
-              {mcpServerBusy ? (
-                <Loader2 size={12} className="spin" />
-              ) : mcpStatus.running ? (
-                <Square size={12} />
-              ) : (
-                <Play size={12} />
-              )}
-              <span>
-                {mcpStatus.running
-                  ? L('停止本地 MCP', 'Stop Local MCP')
-                  : L('启动本地 MCP', 'Start Local MCP')}
-              </span>
-            </button>
-            <button
-              type="button"
-              className="ordisAiActionBtn"
-              disabled={!mcpStatus.running || !native}
-              onClick={() => void handleCopyLocalMcpConfig()}
-            >
-              {mcpCopied ? <Check size={12} /> : <Copy size={12} />}
-              <span>
-                {mcpCopied
-                  ? L('已复制配置', 'Config Copied')
-                  : L('复制客户端连接配置', 'Copy Client Config')}
-              </span>
-            </button>
-          </div>
-
-          <p className="ordisAiFieldHint" style={{ marginTop: 6 }}>
-            {mcpStatus.running
-              ? L(
-                  `监听地址：${mcpStatus.url} · 鉴权预览：${mcpStatus.authHeaderPreview || 'Bearer ***'}（仅绑定 127.0.0.1，仅开放 readOnlyHint 工具）`,
-                  `Listening on ${mcpStatus.url} · Auth preview: ${mcpStatus.authHeaderPreview || 'Bearer ***'} (127.0.0.1 loopback only, readOnlyHint tools only)`,
-                )
-              : L(
-                  '仅绑定本机回环 127.0.0.1 并生成随机 Bearer Token；仅导出只读能力，绝不开放写操作给外部 MCP 客户端。',
-                  'Binds strictly to 127.0.0.1 with a random Bearer token and exposes read-only capabilities only.',
-                )}
-          </p>
-        </div>
-
-        <div className="ordisAiFieldBlock" style={{ marginTop: 10 }}>
-          <div className="ordisAiFieldHead">
-            <span className="ordisAiFieldLabel">
-              <Globe size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} aria-hidden="true" />
-              {L(`外部 MCP 服务器 (${mcpServers.length})`, `External MCP Servers (${mcpServers.length})`)}
-            </span>
-          </div>
-
-          <div className="ordisAiInlineRow" style={{ flexWrap: 'wrap' }}>
-            <input
-              type="text"
-              className="ordisMonoInput"
-              style={{ flex: '1 1 140px', minWidth: 140 }}
-              aria-label={L('外部 MCP 名称', 'External MCP server name')}
-              placeholder={L('名称（如 Wiki MCP）', 'Name (e.g. Wiki MCP)')}
-              value={newMcpName}
-              onChange={e => setNewMcpName(e.target.value)}
-            />
-            <input
-              type="url"
-              className="ordisMonoInput"
-              style={{ flex: '2 1 220px', minWidth: 200 }}
-              aria-label={L('外部 MCP 地址', 'External MCP server URL')}
-              placeholder="https://mcp.example.com/mcp"
-              value={newMcpUrl}
-              onChange={e => setNewMcpUrl(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  handleAddExternalMcpServer();
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="ordisAiActionBtn is-cyan"
-              disabled={!newMcpName.trim() || !newMcpUrl.trim()}
-              onClick={handleAddExternalMcpServer}
-            >
-              <Plus size={12} />
-              <span>{L('添加', 'Add')}</span>
-            </button>
-          </div>
-
-          <label
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              marginTop: 6,
-              fontSize: 12,
-              cursor: 'pointer',
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={newMcpAllowRead}
-              onChange={e => setNewMcpAllowRead(e.target.checked)}
-            />
-            <span>
-              {L(
-                '允许直接调用只读工具（仅 readOnlyHint=true 且非破坏性工具会挂载，返回内容自动进入防注入沙箱）',
-                'Allow direct read-only tools (only readOnlyHint=true non-destructive tools mount; outputs are sandboxed)',
-              )}
-            </span>
-          </label>
-
-          {mcpServers.length === 0 ? (
-            <p className="ordisAiFieldHint" style={{ marginTop: 6 }}>
-              {L(
-                '尚未配置外部 MCP 服务器。添加后可探测工具列表，远程地址须使用 HTTPS，本地回环允许 HTTP。',
-                'No external MCP servers configured yet. Remote endpoints require HTTPS; loopback allows HTTP.',
-              )}
-            </p>
-          ) : (
-            <ul style={{ listStyle: 'none', padding: 0, margin: '8px 0 0', display: 'grid', gap: 6 }}>
-              {mcpServers.map(server => {
-                const isDiscovering = discoveringServerId === server.id;
-                const readTools = server.discoveredTools.filter(
-                  t => classifyExternalMcpSafetyTier(t, server.allowDirectRead) === 'read',
-                );
-                return (
-                  <li
-                    key={server.id}
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: 6,
-                      padding: '8px 10px',
-                      borderRadius: 8,
-                      background: 'rgba(15, 23, 42, 0.34)',
-                      border: server.enabled
-                        ? '1px solid rgba(56, 217, 255, 0.28)'
-                        : '1px solid rgba(148, 163, 184, 0.16)',
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        flexWrap: 'wrap',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                        <input
-                          type="checkbox"
-                          role="switch"
-                          aria-label={L(`启用 ${server.name}`, `Enable ${server.name}`)}
-                          checked={server.enabled}
-                          onChange={e => handleToggleExternalMcpEnabled(server.id, e.target.checked)}
-                        />
-                        <strong style={{ fontSize: 12.5 }}>{server.name}</strong>
-                        <code style={{ fontSize: 11.5, opacity: 0.85 }}>{server.url}</code>
+              {(reflectionResult || lastShipLog) && (
+                <div className="ordisSubCard">
+                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                    <span className="ordisAiFieldLabel">
+                      {en
+                        ? (reflectionResult?.shipLog ?? lastShipLog)!.headlineEn
+                        : (reflectionResult?.shipLog ?? lastShipLog)!.headlineZh}
+                    </span>
+                    {reflectionResult && (
+                      <>
+                        <span className="ordisStatusBadge is-mint">
+                          {L(`新增 ${reflectionResult.addedCount}`, `+${reflectionResult.addedCount} added`)}
+                        </span>
                         <span className="ordisStatusBadge is-cyan">
                           {L(
-                            `已发现 ${server.discoveredTools.length} · 挂载 ${readTools.length}`,
-                            `${server.discoveredTools.length} discovered · ${readTools.length} mounted`,
+                            `更新 ${reflectionResult.updatedCount + reflectionResult.supersededCount}`,
+                            `${reflectionResult.updatedCount + reflectionResult.supersededCount} updated`,
                           )}
                         </span>
-                      </div>
+                        <span className="ordisStatusBadge is-muted">
+                          {L(`归档 ${reflectionResult.prunedCount}`, `${reflectionResult.prunedCount} archived`)}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                  <ul style={{ margin: '2px 0 0', paddingLeft: 16, fontSize: 12, lineHeight: 1.45 }}>
+                    {(en
+                      ? (reflectionResult?.shipLog ?? lastShipLog)!.bulletsEn
+                      : (reflectionResult?.shipLog ?? lastShipLog)!.bulletsZh
+                    ).map((line, idx) => (
+                      <li key={idx}>{line}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11.5 }}>
-                          <input
-                            type="checkbox"
-                            checked={server.allowDirectRead}
-                            onChange={e =>
-                              handleToggleExternalMcpDirectRead(server.id, e.target.checked)
-                            }
-                          />
-                          <span>{L('只读直执', 'Direct Read')}</span>
-                        </label>
+              {memoryError && (
+                <p role="alert" className="ordisInlineNotice is-error">
+                  {memoryError}
+                </p>
+              )}
+
+              <div className="ordisAiInlineRow">
+                <div style={{ minWidth: 112, flex: 'none' }}>
+                  <ThemeSelect
+                    label={L('记忆分类', 'Memory category')}
+                    value={newMemoryCategory}
+                    options={memoryCategoryOptions}
+                    onChange={val => setNewMemoryCategory(val as OrdisMemoryCategory)}
+                  />
+                </div>
+                <input
+                  type="text"
+                  className="ordisTextInput"
+                  placeholder={L('添加一条想让 Ordis 一直记住的偏好或目标…', 'Add a persistent preference, goal, or fact for Ordis…')}
+                  value={newMemoryContent}
+                  onChange={e => setNewMemoryContent(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleAddMemory();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  className="ordisAiActionBtn is-cyan"
+                  disabled={memoryBusy || !newMemoryContent.trim()}
+                  onClick={() => void handleAddMemory()}
+                >
+                  <span>{L('添加记忆', 'Add Memory')}</span>
+                </button>
+              </div>
+
+              {memories.length === 0 ? (
+                <p className="ordisAiFieldHint" style={{ marginTop: 4 }}>
+                  {L(
+                    '暂无持久记忆。开启自动沉淀后 Ordis 会在对话中自动记录偏好，也可以在此手动添加。',
+                    'No saved memories yet. With Auto-Learn enabled Ordis learns preferences from chat, or add one manually above.',
+                  )}
+                </p>
+              ) : (
+                <ul style={{ listStyle: 'none', margin: '4px 0 0', padding: 0, display: 'grid', gap: 6 }}>
+                  {memories.map(entry => {
+                    const isEditing = editingMemoryId === entry.id;
+                    const srcBadge = formatMemorySourceBadge(entry.source);
+                    const typeBadge = formatMemoryTypeBadge(entry.memoryType);
+                    const expired = isMemoryEntryExpired(entry);
+                    const recallCount = entry.recallCount ?? 0;
+                    const lastUsedLabel = formatShortTimestamp(entry.lastUsedAtMs);
+                    return (
+                      <li
+                        key={entry.id}
+                        className={'ordisListItemCard' + (entry.pinned ? ' is-accent' : '')}
+                        style={{ opacity: expired ? 0.65 : 1 }}
+                      >
+                        {isEditing ? (
+                          <div className="ordisAiInlineRow" style={{ flex: 1, minWidth: 220 }}>
+                            <div style={{ minWidth: 108, flex: 'none' }}>
+                              <ThemeSelect
+                                label={L('编辑记忆分类', 'Edit memory category')}
+                                value={editingMemoryCategory}
+                                options={memoryCategoryOptions}
+                                onChange={val => setEditingMemoryCategory(val as OrdisMemoryCategory)}
+                              />
+                            </div>
+                            <input
+                              type="text"
+                              className="ordisTextInput"
+                              aria-label={L('编辑记忆内容', 'Edit memory content')}
+                              value={editingMemoryContent}
+                              onChange={e => setEditingMemoryContent(e.target.value)}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void handleSaveEditMemory(entry);
+                                } else if (e.key === 'Escape') {
+                                  handleCancelEditMemory();
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="ordisAiActionBtn is-cyan"
+                              disabled={memoryBusy || !editingMemoryContent.trim()}
+                              aria-label={L('保存记忆', 'Save memory')}
+                              onClick={() => void handleSaveEditMemory(entry)}
+                            >
+                              <Check size={12} />
+                              <span>{L('保存', 'Save')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              className="ordisAiActionBtn"
+                              disabled={memoryBusy}
+                              aria-label={L('取消编辑', 'Cancel edit')}
+                              onClick={handleCancelEditMemory}
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <span style={{ display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 180, flexWrap: 'wrap' }}>
+                              <span className={`ordisStatusBadge ${typeBadge.toneClass}`}>{typeBadge.label}</span>
+                              <span className={`ordisStatusBadge ${srcBadge.toneClass}`}>{srcBadge.label}</span>
+                              <span className="ordisStatusBadge">{formatMemoryCategoryLabel(entry.category)}</span>
+                              {expired && (
+                                <span className="ordisStatusBadge is-muted">
+                                  {L('历史演变', 'Superseded')}
+                                </span>
+                              )}
+                              <span
+                                style={{
+                                  flex: 1,
+                                  minWidth: 120,
+                                  wordBreak: 'break-word',
+                                  textDecoration: expired ? 'line-through' : 'none',
+                                }}
+                              >
+                                {entry.content}
+                              </span>
+                              <span className="ordisAiFieldHint">
+                                {L(`召回 ${recallCount} 次`, `Recalled ${recallCount}x`)}
+                                {lastUsedLabel ? ` · ${lastUsedLabel}` : ''}
+                                {isAutoMemorySource(entry.source) && entry.seenCount && entry.seenCount > 1
+                                  ? ` · ×${entry.seenCount}`
+                                  : ''}
+                                {isAutoMemorySource(entry.source) && entry.confidence !== undefined
+                                  ? ` · ${Math.round(entry.confidence * 100)}%`
+                                  : ''}
+                              </span>
+                            </span>
+                            <span style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                              <button
+                                type="button"
+                                className={`ordisAiActionBtn${entry.pinned ? ' is-cyan' : ''}`}
+                                disabled={memoryBusy}
+                                title={L('置顶记忆不会被自动遗忘或清理', 'Pinned memories are protected from auto-delete & pruning')}
+                                onClick={() => void handleToggleMemoryPin(entry)}
+                              >
+                                <Pin size={12} />
+                                <span>{entry.pinned ? L('已置顶', 'Pinned') : L('置顶', 'Pin')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="ordisAiActionBtn"
+                                disabled={memoryBusy}
+                                aria-label={L('编辑记忆', 'Edit memory')}
+                                onClick={() => handleStartEditMemory(entry)}
+                              >
+                                <Pencil size={12} />
+                              </button>
+                              <button
+                                type="button"
+                                className="ordisAiActionBtn is-crimson"
+                                disabled={memoryBusy}
+                                aria-label={L('删除记忆', 'Delete memory')}
+                                onClick={() => void handleDeleteMemory(entry.id)}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            </span>
+                          </>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </section>
+
+          <section
+            className="settingGroup ordisAiSettingsGroup"
+            data-setting-section="ordis-goals"
+            aria-label={L('主动陪伴与长期目标', 'Proactive Autonomy & Persistent Goals')}
+          >
+            <div className="settingsSectionHeader">
+              <h2>{L('主动陪伴与长期目标', 'Proactive Autonomy & Persistent Goals')}</h2>
+              <button
+                type="button"
+                className="ordisAiActionBtn"
+                disabled={goalsBusy}
+                onClick={() => void reloadGoals()}
+              >
+                <RefreshCw size={12} />
+                <span>{L('刷新目标', 'Refresh Goals')}</span>
+              </button>
+            </div>
+            <p className="settingsHint">
+              {L(
+                '结合任务阶段与全屏打扰门控主动播报目标达成、仲裁里程碑与私聊参考；可在对话中让 Ordis 自动创建或管理追踪目标。',
+                'Context-aware proactive Inner Monologue gated by game mission phase and exclusive fullscreen status, plus persistent cross-session goals.',
+              )}
+            </p>
+
+            <label className="settingRow">
+              <div>
+                <span className="settingRowHeading">
+                  <span>{L('启用 LLM 主动内心独白', 'LLM-Powered Proactive Inner Monologue')}</span>
+                  {!aiReady && (
+                    <span className="ordisStatusBadge is-muted">
+                      {L('需配置模型连接', 'Requires AI Link')}
+                    </span>
+                  )}
+                </span>
+                <small>
+                  {L(
+                    '默认关闭。开启后在目标触发或重要里程碑时优先使用轻量快模型生成个性化主动台词，离线或失败自动回退零 Token 本地台词。',
+                    'Off by default. Uses your fast/active model to craft bespoke Ordis lines on goal hits, failing closed to zero-token local lines offline.',
+                  )}
+                </small>
+              </div>
+              <input
+                type="checkbox"
+                role="switch"
+                disabled={!aiReady}
+                aria-label={L('启用 LLM 主动内心独白', 'LLM-Powered Proactive Inner Monologue')}
+                checked={aiReady && activeProfile.proactiveLlmEnabled === true}
+                onChange={e =>
+                  handleConfigChange({
+                    ...activeProfile,
+                    proactiveLlmEnabled: e.target.checked,
+                  })
+                }
+              />
+            </label>
+
+            <div className="ordisAiFieldBlock">
+              <div className="ordisAiFieldHead">
+                <span className="ordisAiFieldLabel">
+                  {L(`持续追踪目标 (${goals.length} 项)`, `Persistent Goals (${goals.length})`)}
+                </span>
+                <span className="ordisStatusBadge is-cyan">
+                  {L(
+                    `进行中 ${goals.filter(g => g.status === 'active').length}`,
+                    `${goals.filter(g => g.status === 'active').length} active`,
+                  )}
+                </span>
+              </div>
+
+              {goals.length === 0 ? (
+                <p className="ordisAiFieldHint" style={{ margin: '2px 0 0' }}>
+                  {L(
+                    '当前账号暂无长期追踪目标。您可以直接对 Ordis 说「帮我盯着 Wisp Prime 套装，跌到 70p 以下提醒我」来创建。',
+                    'No persistent goals yet. Ask Ordis to watch a WFM price threshold, track Prime parts, or follow a Mastery Rank milestone.',
+                  )}
+                </p>
+              ) : (
+                <ul style={{ listStyle: 'none', padding: 0, margin: '4px 0 0', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {goals.map(goal => (
+                    <li key={goal.id} className="ordisListItemCard">
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flex: 1, minWidth: 180 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span className="ordisStatusBadge is-cyan">{formatGoalTypeLabel(goal.goalType)}</span>
+                          <span
+                            className={`ordisStatusBadge ${
+                              goal.status === 'completed'
+                                ? 'is-mint'
+                                : goal.status === 'paused'
+                                  ? 'is-muted'
+                                  : 'is-gold'
+                            }`}
+                          >
+                            {goal.status === 'completed'
+                              ? L('已完成', 'Completed')
+                              : goal.status === 'paused'
+                                ? L('已暂停', 'Paused')
+                                : L('追踪中', 'Active')}
+                          </span>
+                          <strong
+                            style={{
+                              fontSize: 12.5,
+                              textDecoration: goal.status === 'completed' ? 'line-through' : 'none',
+                            }}
+                          >
+                            {goal.title}
+                          </strong>
+                        </div>
+                        {goal.progressSummary && (
+                          <span className="ordisAiFieldHint" style={{ margin: 0 }}>
+                            {goal.progressSummary}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                         <button
                           type="button"
-                          className="ordisAiActionBtn"
-                          disabled={isDiscovering || !native}
-                          onClick={() => void handleDiscoverExternalMcpServer(server.id)}
+                          className={`ordisAiActionBtn${goal.status === 'completed' ? ' is-mint' : ''}`}
+                          disabled={goalsBusy}
+                          aria-label={
+                            goal.status === 'completed'
+                              ? L('重新激活目标', 'Reactivate goal')
+                              : L('标记目标完成', 'Complete goal')
+                          }
+                          onClick={() => void handleCompleteGoal(goal)}
                         >
-                          {isDiscovering ? (
-                            <Loader2 size={12} className="spin" />
-                          ) : (
-                            <Search size={12} />
-                          )}
-                          <span>{L('探测工具', 'Discover Tools')}</span>
+                          <Check size={12} />
+                          <span>
+                            {goal.status === 'completed' ? L('恢复', 'Reopen') : L('完成', 'Complete')}
+                          </span>
                         </button>
                         <button
                           type="button"
                           className="ordisAiActionBtn is-crimson"
-                          aria-label={L(`删除 ${server.name}`, `Delete ${server.name}`)}
-                          onClick={() => handleDeleteExternalMcpServer(server.id)}
+                          disabled={goalsBusy}
+                          aria-label={L('删除目标', 'Delete goal')}
+                          onClick={() => void handleDeleteGoal(goal.id)}
                         >
                           <Trash2 size={12} />
                         </button>
                       </div>
-                    </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </section>
+        </>
+      )}
 
-                    {server.discoveredTools.length > 0 && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                        {server.discoveredTools.map(tool => {
-                          const tier = classifyExternalMcpSafetyTier(tool, server.allowDirectRead);
-                          return (
-                            <span
-                              key={tool.name}
-                              className={`ordisStatusBadge ${tier === 'read' ? 'is-mint' : 'is-muted'}`}
-                              title={tool.description || tool.name}
-                            >
-                              {tool.name} ({tier === 'read' ? L('只读', 'read') : L('未挂载·仅限只读', 'not mounted · read-only only')})
-                            </span>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
+      {showPerceptionSection && (
+        <section
+          className="settingGroup"
+          data-setting-section="ordis-env"
+          aria-label={L('桌面环境感知', 'Desktop Environment Perception')}
+        >
+          <div className="settingsSectionHeader">
+            <h2>{L('桌面环境感知', 'Desktop Environment Perception')}</h2>
+            <span className="ordisStatusBadge is-cyan">
+              {L('本地隐私门控', 'Local Privacy Gate')}
+            </span>
+          </div>
+          <p className="settingsHint">
+            {L(
+              '集中管理窗口停靠、系统音乐律动、看屏截图范围与剪贴板快捷协助（窗口停靠仅读取几何边框与进程分类；仅开启音乐律动时读取曲目标题）。',
+              'Privacy-first controls for window perching, media rhythm sync, screen vision scope, and clipboard trade/build assist.',
+            )}
+          </p>
+
+          <label className="settingRow">
+            <div>
+              <span>{L('窗口停靠跟随与离席感知', 'Window Perch & AFK Presence')}</span>
+              <small>
+                {L(
+                  '允许桌面 Ordis 轻巧停靠活动窗口边缘，并在您长时间暂离归来时送上简短问候。',
+                  'Lets desktop Ordis perch along window edges, doze while you are away, and greet you gently upon return.',
+                )}
+              </small>
+            </div>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label={L('窗口停靠跟随与离席感知', 'Window Perch & AFK Presence')}
+              checked={desktopEnvPrefs.windowAndPresence}
+              onChange={e => updateDesktopEnvPrefs({ windowAndPresence: e.target.checked })}
+            />
+          </label>
+
+          <label className="settingRow">
+            <div>
+              <span>{L('系统媒体与音乐节拍律动', 'System Media & Beat Sync')}</span>
+              <small>
+                {L(
+                  '感知系统当前播放的音乐与音频峰值，让 Ordis 随旋律轻轻摇摆律动。',
+                  'Detects system media playback and audio peaks so Ordis sways rhythmically to your music.',
+                )}
+              </small>
+            </div>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label={L('系统媒体与音乐节拍律动', 'System Media & Beat Sync')}
+              checked={desktopEnvPrefs.mediaAndBeatSync}
+              onChange={e => updateDesktopEnvPrefs({ mediaAndBeatSync: e.target.checked })}
+            />
+          </label>
+
+          <div className="settingRow">
+            <div>
+              <span>{L('看屏协同与截图投喂范围', 'Screen Collaboration & Vision Scope')}</span>
+              <small>
+                {L(
+                  '控制对话相机抓屏与 inspect_game_screen 授权范围；拖拽或粘贴图片始终由您手动触发。',
+                  'Controls manual camera capture and inspect_game_screen scope; drag-and-drop or pasted screenshots remain manually triggered.',
+                )}
+              </small>
+            </div>
+            <ThemeSelect
+              label={L('看屏协同与截图投喂范围', 'Screen Collaboration & Vision Scope')}
+              value={desktopEnvPrefs.visionConsent}
+              options={[
+                ['off', L('关闭（默认 · 禁止截屏）', 'Off (Default · Block capture)')],
+                ['warframe_only', L('仅 Warframe 窗口（推荐）', 'Warframe Window Only')],
+                ['active_window', L('当前前景窗口', 'Active Foreground Window')],
+              ]}
+              onChange={value => {
+                const nextConsent = value as AgenticVisionConsent;
+                updateDesktopEnvPrefs({ visionConsent: nextConsent });
+                handleConfigChange({
+                  ...activeProfile,
+                  agenticVisionConsent: nextConsent,
+                });
+                if (native) {
+                  const rustConsent =
+                    nextConsent === 'active_window' ? 'active_foreground' : nextConsent;
+                  void invoke('set_vision_consent', { consent: rustConsent }).catch(() => {});
+                }
+              }}
+            />
+          </div>
+
+          <label className="settingRow">
+            <div>
+              <span>{L('剪贴板交易与配卡快捷感知', 'Clipboard Trade & Build Quick Assist')}</span>
+              <small>
+                {L(
+                  '复制 Warframe.market 交易私聊指令或配卡分享码时，在桌宠气泡提供一键估价或配卡解析入口。',
+                  'Offers a quick companion bubble shortcut when a Warframe.market whisper or TLB1 build share code is copied.',
+                )}
+              </small>
+            </div>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label={L('剪贴板交易与配卡快捷感知', 'Clipboard Trade & Build Quick Assist')}
+              checked={desktopEnvPrefs.clipboardAssist}
+              onChange={e => updateDesktopEnvPrefs({ clipboardAssist: e.target.checked })}
+            />
+          </label>
+        </section>
+      )}
+
+      {showMcpSection && (
+        <section
+          className="settingGroup ordisAiSettingsGroup"
+          data-setting-section="ordis-mcp"
+          aria-label={L('双向 MCP 生态（对外服务 & 外部工具）', 'Bidirectional MCP Ecosystem (Local Server & External Tools)')}
+        >
+          <div className="settingsSectionHeader">
+            <h2>{L('双向 MCP 生态（对外服务 & 外部工具）', 'Bidirectional MCP Ecosystem (Local Server & External Tools)')}</h2>
+            <span className={`ordisStatusBadge ${mcpStatus.running ? 'is-mint' : 'is-muted'}`}>
+              {mcpStatus.running ? L('服务运行中', 'Server Running') : L('服务已停止', 'Server Stopped')}
+            </span>
+          </div>
+          <p className="settingsHint">
+            {L(
+              '对外以只读本地 MCP Server 暴露 TennoLedger 能力给外部客户端，同时按最小权限接入受信任的外部 MCP 只读工具（带防注入隔离）。',
+              'Expose TennoLedger read-only capabilities via a local MCP server while mounting external read-only MCP tools inside an untrusted-data sandbox.',
+            )}
+          </p>
+
+          {mcpNotice && (
+            <p
+              role={mcpNotice.tone === 'error' ? 'alert' : 'status'}
+              className={`ordisInlineNotice is-${mcpNotice.tone}`}
+            >
+              {mcpNotice.text}
+            </p>
           )}
-        </div>
-      </section>
+
+          <div className="ordisSubCard">
+            <div className="ordisAiFieldHead">
+              <span className="ordisAiFieldLabel">
+                <Server size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} aria-hidden="true" />
+                {L('本地只读 MCP Server', 'Local Read-Only MCP Server')}
+              </span>
+              <span className="ordisStatusBadge is-cyan">
+                {L(
+                  `本地直连只读工具 ${mcpStatus.running ? mcpStatus.toolCount : 6} 个`,
+                  `${mcpStatus.running ? mcpStatus.toolCount : 6} local read-only tools`,
+                )}
+              </span>
+            </div>
+
+            <div className="ordisAiInlineRow" style={{ flexWrap: 'wrap' }}>
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                <span>{L('监听端口', 'Port')}</span>
+                <input
+                  type="number"
+                  min={1024}
+                  max={65535}
+                  className="ordisMonoInput"
+                  style={{ width: 108 }}
+                  aria-label={L('本地 MCP 服务端口', 'Local MCP server port')}
+                  value={mcpPortInput}
+                  disabled={mcpStatus.running || mcpServerBusy || !native}
+                  onChange={e => setMcpPortInput(e.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                className={`ordisAiActionBtn ${mcpStatus.running ? 'is-crimson' : 'is-cyan'}`}
+                disabled={mcpServerBusy || !native}
+                onClick={() => void handleToggleLocalMcpServer()}
+              >
+                {mcpServerBusy ? (
+                  <Loader2 size={12} className="ordisSpin" />
+                ) : mcpStatus.running ? (
+                  <Square size={12} />
+                ) : (
+                  <Play size={12} />
+                )}
+                <span>
+                  {mcpStatus.running
+                    ? L('停止本地 MCP', 'Stop Local MCP')
+                    : L('启动本地 MCP', 'Start Local MCP')}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="ordisAiActionBtn"
+                disabled={!mcpStatus.running || !native}
+                onClick={() => void handleCopyLocalMcpConfig()}
+              >
+                {mcpCopied ? <Check size={12} /> : <Copy size={12} />}
+                <span>
+                  {mcpCopied
+                    ? L('已复制配置', 'Config Copied')
+                    : L('复制客户端连接配置', 'Copy Client Config')}
+                </span>
+              </button>
+            </div>
+
+            <p className="ordisAiFieldHint" style={{ margin: 0 }}>
+              {mcpStatus.running
+                ? L(
+                    `监听地址：${mcpStatus.url} · 鉴权预览：${mcpStatus.authHeaderPreview || 'Bearer ***'}（仅绑定 127.0.0.1，仅开放 readOnlyHint 工具）`,
+                    `Listening on ${mcpStatus.url} · Auth preview: ${mcpStatus.authHeaderPreview || 'Bearer ***'} (127.0.0.1 loopback only, readOnlyHint tools only)`,
+                  )
+                : L(
+                    '仅绑定本机回环 127.0.0.1 并生成随机 Bearer Token；仅导出只读能力，绝不开放写操作给外部 MCP 客户端。',
+                    'Binds strictly to 127.0.0.1 with a random Bearer token and exposes read-only capabilities only.',
+                  )}
+            </p>
+          </div>
+
+          <div className="ordisAiFieldBlock">
+            <div className="ordisAiFieldHead">
+              <span className="ordisAiFieldLabel">
+                <Globe size={13} style={{ verticalAlign: '-2px', marginRight: 5 }} aria-hidden="true" />
+                {L(`外部 MCP 服务器 (${mcpServers.length})`, `External MCP Servers (${mcpServers.length})`)}
+              </span>
+            </div>
+
+            <div className="ordisAiInlineRow" style={{ flexWrap: 'wrap' }}>
+              <input
+                type="text"
+                className="ordisTextInput"
+                style={{ flex: '1 1 140px', minWidth: 140 }}
+                aria-label={L('外部 MCP 名称', 'External MCP server name')}
+                placeholder={L('名称（如 Wiki MCP）', 'Name (e.g. Wiki MCP)')}
+                value={newMcpName}
+                onChange={e => setNewMcpName(e.target.value)}
+              />
+              <input
+                type="url"
+                className="ordisMonoInput"
+                style={{ flex: '2 1 220px', minWidth: 200 }}
+                aria-label={L('外部 MCP 地址', 'External MCP server URL')}
+                placeholder="https://mcp.example.com/mcp"
+                value={newMcpUrl}
+                onChange={e => setNewMcpUrl(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddExternalMcpServer();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="ordisAiActionBtn is-cyan"
+                disabled={!newMcpName.trim() || !newMcpUrl.trim()}
+                onClick={handleAddExternalMcpServer}
+              >
+                <Plus size={12} />
+                <span>{L('添加', 'Add')}</span>
+              </button>
+            </div>
+
+            <label className="settingRow">
+              <div>
+                <span>{L('默认挂载新增服务器的只读工具', 'Mount read-only tools for newly added server')}</span>
+                <small>
+                  {L(
+                    '仅挂载 readOnlyHint=true 且非破坏性工具，返回数据自动进入防注入沙箱。',
+                    'Mounts only readOnlyHint=true non-destructive tools inside an untrusted-data sandbox.',
+                  )}
+                </small>
+              </div>
+              <input
+                type="checkbox"
+                role="switch"
+                checked={newMcpAllowRead}
+                onChange={e => setNewMcpAllowRead(e.target.checked)}
+              />
+            </label>
+
+            {mcpServers.length === 0 ? (
+              <p className="ordisAiFieldHint" style={{ marginTop: 2 }}>
+                {L(
+                  '尚未配置外部 MCP 服务器。添加后可探测工具列表，远程地址须使用 HTTPS，本地回环允许 HTTP。',
+                  'No external MCP servers configured yet. Remote endpoints require HTTPS; loopback allows HTTP.',
+                )}
+              </p>
+            ) : (
+              <ul style={{ listStyle: 'none', padding: 0, margin: '4px 0 0', display: 'grid', gap: 6 }}>
+                {mcpServers.map(server => {
+                  const isDiscovering = discoveringServerId === server.id;
+                  const readTools = server.discoveredTools.filter(
+                    t => classifyExternalMcpSafetyTier(t, server.allowDirectRead) === 'read',
+                  );
+                  return (
+                    <li
+                      key={server.id}
+                      className={'ordisListItemCard' + (server.enabled ? ' is-accent' : '')}
+                      style={{ flexDirection: 'column', alignItems: 'stretch' }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <input
+                            type="checkbox"
+                            role="switch"
+                            aria-label={L(`启用 ${server.name}`, `Enable ${server.name}`)}
+                            checked={server.enabled}
+                            onChange={e => handleToggleExternalMcpEnabled(server.id, e.target.checked)}
+                          />
+                          <strong style={{ fontSize: 12.5 }}>{server.name}</strong>
+                          <code style={{ fontSize: 11.5, opacity: 0.85 }}>{server.url}</code>
+                          <span className="ordisStatusBadge is-cyan">
+                            {L(
+                              `已发现 ${server.discoveredTools.length} · 挂载 ${readTools.length}`,
+                              `${server.discoveredTools.length} discovered · ${readTools.length} mounted`,
+                            )}
+                          </span>
+                        </div>
+
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <button
+                            type="button"
+                            className={`ordisAiActionBtn${server.allowDirectRead ? ' is-cyan' : ''}`}
+                            onClick={() =>
+                              handleToggleExternalMcpDirectRead(server.id, !server.allowDirectRead)
+                            }
+                          >
+                            <span>{server.allowDirectRead ? L('只读已挂载', 'Read Mounted') : L('未挂载只读', 'Read Muted')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ordisAiActionBtn"
+                            disabled={isDiscovering || !native}
+                            onClick={() => void handleDiscoverExternalMcpServer(server.id)}
+                          >
+                            {isDiscovering ? (
+                              <Loader2 size={12} className="ordisSpin" />
+                            ) : (
+                              <Search size={12} />
+                            )}
+                            <span>{L('探测工具', 'Discover Tools')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="ordisAiActionBtn is-crimson"
+                            aria-label={L(`删除 ${server.name}`, `Delete ${server.name}`)}
+                            onClick={() => handleDeleteExternalMcpServer(server.id)}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      </div>
+
+                      {server.discoveredTools.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                          {server.discoveredTools.map(tool => {
+                            const tier = classifyExternalMcpSafetyTier(tool, server.allowDirectRead);
+                            return (
+                              <span
+                                key={tool.name}
+                                className={`ordisStatusBadge ${tier === 'read' ? 'is-mint' : 'is-muted'}`}
+                                title={tool.description || tool.name}
+                              >
+                                {tool.name} ({tier === 'read' ? L('只读', 'read') : L('未挂载·仅限只读', 'not mounted · read-only only')})
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </section>
+      )}
     </>
   );
 }

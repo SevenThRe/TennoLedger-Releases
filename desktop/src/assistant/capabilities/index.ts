@@ -9,6 +9,13 @@ import {
   type OrdisCapabilityDescriptor,
 } from '../capabilityRegistryModel.ts';
 import {
+  AGENT_NATIVE_CAPABILITY_DESCRIPTORS,
+  delegateSubtaskSchema,
+  sandboxExecSchema,
+  semanticUiSchema,
+  toolForgeSchema,
+} from './agentNativeCapabilitiesModel.ts';
+import {
   APP_AND_COMPANION_CAPABILITY_DESCRIPTORS,
   appControlSchema,
   inspectGameScreenSchema,
@@ -49,6 +56,7 @@ export const BUILTIN_CAPABILITY_DESCRIPTORS: readonly OrdisCapabilityDescriptor<
   ...CORE_CAPABILITY_DESCRIPTORS,
   ...MARKET_AND_BUILD_CAPABILITY_DESCRIPTORS,
   ...APP_AND_COMPANION_CAPABILITY_DESCRIPTORS,
+  ...AGENT_NATIVE_CAPABILITY_DESCRIPTORS,
 ];
 
 export function createDefaultCapabilityRegistry(): CapabilityRegistry {
@@ -83,6 +91,10 @@ export {
   resolveWikiSchema,
   searchCatalogSchema,
   searchPastSessionsSchema,
+  sandboxExecSchema,
+  toolForgeSchema,
+  semanticUiSchema,
+  delegateSubtaskSchema,
   webSearchSchema,
   type CanonicalToolName,
 };

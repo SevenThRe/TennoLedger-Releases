@@ -27,6 +27,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Scissors,
   Settings2,
   Sparkles,
   Square,
@@ -63,12 +64,22 @@ import {
   getAssistantPreset,
   isLikelyTextOnlyModel,
   isLoopbackBaseUrl,
+  isOrdisAiReady,
   parseStoredAssistantConfigStore,
   validateAssistantConfig,
   type AssistantConfigStoreV2,
   type AssistantRemoteModel,
   type AssistantResultCard,
 } from './assistantConfigModel';
+import {
+  ORDIS_COMPANION_UTTERANCE_EVENT,
+  ORDIS_LIVE_SELECTION_EVENT,
+} from './desktopEnvironmentModel';
+import {
+  getLiveUiSelection,
+  readDesktopEnvironmentPrefs,
+  readRecentCompanionUtterances,
+} from './useDesktopEnvironmentPrefs';
 import type {
   AssistantAppPage,
   AssistantMarketTradeTarget,
@@ -159,6 +170,14 @@ import {
 import type { OrdisBehavior, OrdisMood } from './ordisModel';
 import type { OrdisPropKind } from './ordisRiveModel';
 import { playOrdisSound } from './ordisAudio';
+import {
+  consumeActiveLiveStreamHandoff,
+  requestAbortLiveStreamHandoff,
+  subscribeLiveStreamHandoff,
+  type LiveStreamHandoffSnapshot,
+} from './ordisLiveStreamHandoff';
+import { OrdisRegionSnipModal } from './OrdisRegionSnipModal';
+import type { ParalinguisticCue } from './ordisVoiceModel';
 import {
   createOrdisSpeechStreamer,
   speakFastReflexAck,
@@ -582,6 +601,17 @@ export default function AssistantDrawer({
   const speakingMsgIdRef = useRef<string | null>(null);
   speakingMsgIdRef.current = speakingMsgId;
   const voiceCaptureRef = useRef<OrdisVoiceCaptureHandle | null>(null);
+  const [snipSourceImage, setSnipSourceImage] = useState<AssistantImageAttachment | null>(null);
+  const activeHandoffIdRef = useRef<string | null>(null);
+  const handoffUnsubRef = useRef<(() => void) | null>(null);
+  const clearActiveHandoffSubscription = useCallback(() => {
+    if (handoffUnsubRef.current) {
+      const unsub = handoffUnsubRef.current;
+      handoffUnsubRef.current = null;
+      unsub();
+    }
+    activeHandoffIdRef.current = null;
+  }, []);
   const [emotionState, setEmotionState] = useState<OrdisEmotionState>(() => defaultOrdisEmotionState());
   const [directorMood, setDirectorMood] = useState<OrdisMood | null>(null);
   const [directorBehavior, setDirectorBehavior] = useState<OrdisBehavior>('none');
@@ -780,11 +810,12 @@ export default function AssistantDrawer({
 
   useEffect(() => {
     return () => {
+      clearActiveHandoffSubscription();
       stopOrdisSpeech();
       voiceCaptureRef.current?.abort();
       voiceCaptureRef.current = null;
     };
-  }, []);
+  }, [clearActiveHandoffSubscription]);
 
   // Sync live changes made in Global Settings -> Ordis (same window + cross-window Tauri event).
   useEffect(() => {
@@ -1002,6 +1033,23 @@ export default function AssistantDrawer({
     () => validateAssistantConfig(activeProfile, hasSavedKey),
     [activeProfile, hasSavedKey],
   );
+  const keysLoaded = keyChecked;
+  const aiReady = useMemo(
+    () => !keysLoaded || isOrdisAiReady(activeProfile, hasSavedKey),
+    [keysLoaded, activeProfile, hasSavedKey],
+  );
+  const [ambientEnvRevision, setAmbientEnvRevision] = useState(0);
+
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const bump = () => setAmbientEnvRevision(v => v + 1);
+    window.addEventListener(ORDIS_COMPANION_UTTERANCE_EVENT, bump);
+    window.addEventListener(ORDIS_LIVE_SELECTION_EVENT, bump);
+    return () => {
+      window.removeEventListener(ORDIS_COMPANION_UTTERANCE_EVENT, bump);
+      window.removeEventListener(ORDIS_LIVE_SELECTION_EVENT, bump);
+    };
+  }, [open]);
 
   const activePreset = useMemo(
     () => getAssistantPreset(activeProfile.presetId),
@@ -1062,10 +1110,14 @@ export default function AssistantDrawer({
       onOpenSettings();
       return;
     }
+    if (onNavigate) {
+      onNavigate({ page: 'settings', view: 'ordis' });
+      return;
+    }
     setActionNotice(
       L('请前往左侧「设置 → Ordis」配置模型与 API Key', 'Open Settings → Ordis to configure model & API key'),
     );
-  }, [onOpenSettings, en]);
+  }, [onOpenSettings, onNavigate, en]);
 
   const liveContext = useMemo(() => {
     if (!staticData) return null;
@@ -1097,6 +1149,9 @@ export default function AssistantDrawer({
     }
 
     const balances = buildAmbientBalancesFromCollection(snapshot, nowMs);
+    void ambientEnvRevision;
+    const recentCompanionUtterances = readRecentCompanionUtterances();
+    const uiSelection = getLiveUiSelection();
 
     return {
       page: activePage,
@@ -1118,8 +1173,19 @@ export default function AssistantDrawer({
             atMs: liveReaction.createdAtMs,
           }
         : null,
+      ...(recentCompanionUtterances.length > 0 ? { recentCompanionUtterances } : {}),
+      ...(uiSelection ? { uiSelection } : {}),
     };
-  }, [activePage, activeSubView, focusedItem, snapshot, world.status, todosState.counts.triggeredNowCount, liveReaction]);
+  }, [
+    activePage,
+    activeSubView,
+    focusedItem,
+    snapshot,
+    world.status,
+    todosState.counts.triggeredNowCount,
+    liveReaction,
+    ambientEnvRevision,
+  ]);
 
   const starterCards = useMemo(
     () =>
@@ -1434,6 +1500,15 @@ export default function AssistantDrawer({
 
   function handleStop() {
     steerPromptRef.current = null;
+    if (activeHandoffIdRef.current) {
+      const hid = activeHandoffIdRef.current;
+      clearActiveHandoffSubscription();
+      requestAbortLiveStreamHandoff(hid);
+      sendingRef.current = false;
+      setGenerating(false);
+      setStreamingDraft(null);
+      return;
+    }
     abortRef.current?.abort();
   }
 
@@ -1547,6 +1622,61 @@ export default function AssistantDrawer({
     setCapturingScreen(true);
     setActionNotice('');
     try {
+      const visionScope = readDesktopEnvironmentPrefs(
+        activeProfile.agenticVisionConsent,
+      ).visionConsent;
+      if (visionScope === 'off') {
+        setActionNotice(
+          L(
+            '当前已在「桌面环境感知 → 看屏协同与截图投喂范围」中关闭主动截屏；请在设置中开启范围，或直接按 Ctrl+V 粘贴截图。',
+            'Screen capture is set to Off under Desktop Environment Perception; enable a capture scope in Settings or press Ctrl+V to paste a screenshot.',
+          ),
+        );
+        return;
+      }
+      if (visionScope === 'active_window') {
+        const authRes = await invoke<{
+          ok?: boolean;
+          mimeType?: string;
+          dataUrl?: string;
+          dataBase64?: string;
+          width?: number;
+          height?: number;
+          error?: string;
+        }>('capture_authorized_window_image', { scopeMode: 'active_foreground' });
+        if (!authRes || authRes.ok === false || (!authRes.dataUrl && !authRes.dataBase64)) {
+          setActionNotice(
+            authRes?.error ||
+              L(
+                '未能捕获当前前景窗口画面，请确认目标窗口未最小化。',
+                'Could not capture the active foreground window.',
+              ),
+          );
+          return;
+        }
+        const mime =
+          authRes.mimeType && authRes.mimeType.startsWith('image/')
+            ? authRes.mimeType
+            : 'image/png';
+        const dataUrl = authRes.dataUrl
+          ? authRes.dataUrl
+          : authRes.dataBase64!.startsWith('data:')
+            ? authRes.dataBase64!
+            : `data:${mime};base64,${authRes.dataBase64!}`;
+        const attachment: AssistantImageAttachment = {
+          id: `win-cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          name: `window-${authRes.width ?? 0}x${authRes.height ?? 0}.${mime.includes('jpeg') ? 'jpg' : 'png'}`,
+          mimeType: mime,
+          dataUrl,
+        };
+        setPendingImages(prev => [...prev, attachment].slice(0, 2));
+        setActionNotice(
+          L('已捕获当前前景窗口画面并附带到输入框，可直接提问或发送识别。', 'Captured active window into composer.'),
+        );
+        setTimeout(() => textareaRef.current?.focus(), 30);
+        return;
+      }
+
       const res = await invoke<{
         ok?: boolean;
         mime?: string;
@@ -1589,7 +1719,7 @@ export default function AssistantDrawer({
     } finally {
       setCapturingScreen(false);
     }
-  }, [generating, capturingScreen, pendingImages.length, en]);
+  }, [generating, capturingScreen, pendingImages.length, activeProfile.agenticVisionConsent, en]);
 
   const handleAttachImages = useCallback(
     async (files: FileList | File[]) => {
@@ -1662,6 +1792,7 @@ export default function AssistantDrawer({
         overrideRollingSummary?: string | null;
         overrideSummaryUptoSeq?: number;
         voiceInitiated?: boolean;
+        paralinguisticCue?: ParalinguisticCue | null;
       },
     ) => {
       const attachedImages = options?.images ?? pendingImages;
@@ -1863,7 +1994,9 @@ export default function AssistantDrawer({
             persona: configStore.persona,
             ambient: ambientContext,
             history: historyBase,
-            newUserPrompt: prompt,
+            newUserPrompt: options?.paralinguisticCue
+              ? `[Operator Vocal Tone: ${options.paralinguisticCue}]\n${prompt}`
+              : prompt,
             rollingSummary: effectiveRollingSummary,
             summaryUptoSeq: effectiveSummaryUptoSeq,
             attachedImages,
@@ -2304,7 +2437,7 @@ export default function AssistantDrawer({
     (promptText: string) => {
       const clean = promptText.trim();
       if (!clean) return;
-      if (generating) {
+      if (generating || sendingRef.current) {
         updateQueuedFollowUp(clean);
       } else {
         void sendPromptRef.current(clean);
@@ -2315,50 +2448,159 @@ export default function AssistantDrawer({
 
   // Explicitly load & switch to a handed-off session from Floating Ordis even if another session is active.
   useEffect(() => {
-    if (
-      !open ||
-      !requestedSession?.sessionId ||
-      requestedSession.key === consumedRequestedSessionKeyRef.current
-    ) {
+    if (!open) return;
+
+    const hasNewRequested =
+      Boolean(requestedSession?.sessionId) &&
+      requestedSession?.key !== consumedRequestedSessionKeyRef.current;
+    if (hasNewRequested && requestedSession) {
+      consumedRequestedSessionKeyRef.current = requestedSession.key;
+      onConsumeRequestedSession?.();
+    }
+
+    const handoff: LiveStreamHandoffSnapshot | null = consumeActiveLiveStreamHandoff(accountScope);
+    const targetId = (requestedSession?.sessionId?.trim() || handoff?.sessionId || '').trim();
+    if (!hasNewRequested && !handoff) {
       return;
     }
-    consumedRequestedSessionKeyRef.current = requestedSession.key;
-    onConsumeRequestedSession?.();
-
-    const targetId = requestedSession.sessionId.trim();
     if (!targetId) return;
 
+    clearActiveHandoffSubscription();
     abortRef.current?.abort();
     abortRef.current = null;
-    sendingRef.current = false;
-    setGenerating(false);
+    const isLiveHandoff = Boolean(handoff && handoff.status === 'streaming');
+    sendingRef.current = isLiveHandoff;
+    setGenerating(isLiveHandoff);
     const epoch = (sessionEpochRef.current += 1);
+
+    if (isLiveHandoff && handoff) {
+      activeHandoffIdRef.current = handoff.handoffId;
+      setStreamingDraft({
+        id: `handoff-a-${handoff.handoffId}`,
+        content: handoff.assistantContent,
+        reasoning: handoff.reasoningContent,
+        tools: handoff.tools,
+        cards: handoff.cards,
+      });
+      handoffUnsubRef.current = subscribeLiveStreamHandoff(handoff.handoffId, snap => {
+        if (!mountedRef.current || sessionEpochRef.current !== epoch) return;
+        if (snap.status === 'streaming') {
+          setStreamingDraft({
+            id: `handoff-a-${snap.handoffId}`,
+            content: snap.assistantContent,
+            reasoning: snap.reasoningContent,
+            tools: snap.tools,
+            cards: snap.cards,
+          });
+          return;
+        }
+        clearActiveHandoffSubscription();
+        sendingRef.current = false;
+        setGenerating(false);
+        setStreamingDraft(null);
+        setLastCompletedAt(Date.now());
+        if (snap.assistantContent.trim().length > 0 || snap.cards.length > 0) {
+          setMessages(prev => {
+            const nextSeq = prev.length > 0 ? Math.max(...prev.map(m => m.seq)) + 1 : 2;
+            return [
+              ...prev,
+              {
+                id: `handoff-done-${snap.handoffId}`,
+                seq: nextSeq,
+                role: 'assistant',
+                content: snap.assistantContent || (snap.errorDetail ?? ''),
+                ...(snap.reasoningContent ? { reasoning: snap.reasoningContent } : {}),
+                ...(snap.tools.length > 0 ? { tools: snap.tools } : {}),
+                ...(snap.cards.length > 0 ? { cards: snap.cards } : {}),
+                ...(snap.status === 'aborted' ? { stopped: true } : {}),
+                ...(snap.status === 'error' ? { error: true } : {}),
+                createdAtMs: Date.now(),
+              },
+            ];
+          });
+        }
+        setTimeout(() => {
+          if (!mountedRef.current || sessionEpochRef.current !== epoch) return;
+          void loadAssistantSession(accountScope, snap.sessionId)
+            .then(settledDetail => {
+              if (!mountedRef.current || !settledDetail || sessionEpochRef.current !== epoch) return;
+              if (settledDetail.messages.length > 0) {
+                setMessages(prev =>
+                  settledDetail.messages.length >= prev.length ? settledDetail.messages : prev,
+                );
+                setSessionTitle(settledDetail.title);
+                setRollingSummary(settledDetail.rollingSummary ?? null);
+                setSummaryUptoSeq(settledDetail.summaryUptoSeq ?? 0);
+              }
+              void refreshSessionList(epoch);
+            })
+            .catch(() => {});
+        }, 120);
+      });
+    }
 
     void loadAssistantSession(accountScope, targetId)
       .then(detail => {
-        if (!mountedRef.current || !detail || sessionEpochRef.current !== epoch) return;
+        if (!mountedRef.current || sessionEpochRef.current !== epoch) return;
         draftCardPatchesRef.current.clear();
         turnImagesRef.current.clear();
-        setSessionId(detail.id);
-        setSessionTitle(detail.title);
-        setSessionCreatedAtMs(detail.createdAtMs);
-        setRollingSummary(detail.rollingSummary ?? null);
-        setSummaryUptoSeq(detail.summaryUptoSeq ?? 0);
-        setMessages(detail.messages);
+        if (detail) {
+          setSessionId(detail.id);
+          setSessionTitle(detail.title);
+          setSessionCreatedAtMs(detail.createdAtMs);
+          setRollingSummary(detail.rollingSummary ?? null);
+          setSummaryUptoSeq(detail.summaryUptoSeq ?? 0);
+          const loadedMsgs = [...detail.messages];
+          if (
+            isLiveHandoff &&
+            handoff &&
+            handoff.userPrompt.trim() &&
+            loadedMsgs.at(-1)?.role !== 'user'
+          ) {
+            const nextSeq = loadedMsgs.length > 0 ? Math.max(...loadedMsgs.map(m => m.seq)) + 1 : 1;
+            loadedMsgs.push({
+              id: `handoff-u-${handoff.handoffId}`,
+              seq: nextSeq,
+              role: 'user',
+              content: handoff.userPrompt,
+              createdAtMs: handoff.startedAtMs,
+            });
+          }
+          setMessages(prev =>
+            activeHandoffIdRef.current === null && prev.some(m => m.id.startsWith('handoff-done-')) && loadedMsgs.length < prev.length
+              ? prev
+              : loadedMsgs,
+          );
+          setSessionBranches(loadSessionBranches(accountScope, detail.id));
+        } else if (isLiveHandoff && handoff) {
+          setSessionId(handoff.sessionId);
+          setSessionTitle(deriveSessionTitle(handoff.userPrompt, L('桌面对话', 'Desktop Chat')));
+          setSessionCreatedAtMs(handoff.startedAtMs);
+          setMessages([
+            {
+              id: `handoff-u-${handoff.handoffId}`,
+              seq: 1,
+              role: 'user',
+              content: handoff.userPrompt,
+              createdAtMs: handoff.startedAtMs,
+            },
+          ]);
+        }
         messageFeedbackRef.current = {};
         setMessageFeedback({});
         queuedFollowUpRef.current = '';
         setQueuedFollowUp('');
         steerPromptRef.current = null;
-        setSessionBranches(loadSessionBranches(accountScope, detail.id));
         pendingForkSeqRef.current = null;
-        setStreamingDraft(null);
+        if (!isLiveHandoff) {
+          setStreamingDraft(null);
+        }
         setActionNotice('');
         pinnedToBottomRef.current = true;
         void refreshSessionList(epoch);
       })
       .catch(() => {});
-  }, [open, accountScope, requestedSession, onConsumeRequestedSession]);
+  }, [open, accountScope, requestedSession, onConsumeRequestedSession, clearActiveHandoffSubscription]);
 
   // Consume external prompt requests from Floating Ordis quick-ask, reaction CTAs, or ItemDetails.
   useEffect(() => {
@@ -2665,79 +2907,110 @@ export default function AssistantDrawer({
 
         {messages.length === 0 && !streamingDraft ? (
           <div className="cmdEmptyBriefing">
-            {!validation.ok && (
-              <div className="cmdSetupCallout">
-                <div className="cmdSetupCalloutText">
-                  <Sparkles size={14} className="cmdGoldIcon" />
-                  <span>
-                    {L('尚未配置模型服务商或密钥', 'Configure an AI provider & API key in Settings')}
-                  </span>
+            {keysLoaded && !aiReady ? (
+              <div
+                role="status"
+                className="cmdSetupCallout"
+                style={{
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  textAlign: 'center',
+                  gap: 12,
+                  padding: '22px 20px',
+                  maxWidth: 420,
+                  margin: '18px auto 0',
+                }}
+              >
+                <div className="cmdBriefHeroHalo" aria-hidden="true">
+                  <VoiceReactiveOrdisAvatar
+                    size={44}
+                    mood="idle"
+                    appearance={ordisAppearance}
+                    reactionKind={null}
+                    talking={false}
+                    useRive={canUseWorkspaceRive && ordisAppearance === 'sentinel'}
+                    reduced={reduced}
+                  />
                 </div>
+                <span className="cmdPillMicro is-warn">
+                  {L('AI 功能已关闭', 'AI Disabled')}
+                </span>
+                <strong style={{ fontSize: 15 }}>
+                  {L('尚未填写 API 密钥', 'API Key Required to Activate Ordis AI')}
+                </strong>
+                <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.55, opacity: 0.82 }}>
+                  {L(
+                    '当前服务商尚未配置 API 密钥，Ordis 智能对话、长期记忆提炼与主动独白处于关闭状态。前往设置填写密钥后即可立即开启。',
+                    'No API key is saved for the current provider. Configure your API key in Settings to enable Ordis AI chat, memory consolidation, and companion guidance.',
+                  )}
+                </p>
                 <button
                   type="button"
                   className="cmdSetupCalloutBtn"
                   onClick={openOrdisSettings}
                 >
-                  {L('前往设置 → Ordis', 'Settings → Ordis')}
+                  {L('前往设置填写 API 密钥', 'Configure API Key in Settings')}
                 </button>
               </div>
-            )}
+            ) : (
+              <>
+                <div className="cmdBriefHeader is-codex">
+                  <div className="cmdBriefHeroHalo" aria-hidden="true">
+                    <VoiceReactiveOrdisAvatar
+                      size={44}
+                      mood={
+                        generating
+                          ? 'thinking'
+                          : directorMood ?? mapEmotionMoodToAvatarMood(emotionState.mood)
+                      }
+                      appearance={ordisAppearance}
+                      reactionKind={liveReaction?.kind ?? null}
+                      behavior={directorBehavior}
+                      propKind={directorProp}
+                      talking={generating || voiceSpeaking}
+                      useRive={canUseWorkspaceRive && ordisAppearance === 'sentinel'}
+                      reduced={reduced}
+                    />
+                  </div>
+                  <h3>
+                    {L('今天想规划什么？', 'What should we plan today?')}
+                  </h3>
+                </div>
 
-            <div className="cmdBriefHeader is-codex">
-              <div className="cmdBriefHeroHalo" aria-hidden="true">
-                <VoiceReactiveOrdisAvatar
-                  size={44}
-                  mood={
-                    generating
-                      ? 'thinking'
-                      : directorMood ?? mapEmotionMoodToAvatarMood(emotionState.mood)
-                  }
-                  appearance={ordisAppearance}
-                  reactionKind={liveReaction?.kind ?? null}
-                  behavior={directorBehavior}
-                  propKind={directorProp}
-                  talking={generating || voiceSpeaking}
-                  useRive={canUseWorkspaceRive && ordisAppearance === 'sentinel'}
-                  reduced={reduced}
-                />
-              </div>
-              <h3>
-                {L('今天想规划什么？', 'What should we plan today?')}
-              </h3>
-            </div>
+                <div className="cmdStarterSection">
+                  <div className="cmdStarterGrid is-codex-3">
+                    {starterCards.map(item => {
+                      const Icon = STARTER_ICON_MAP[item.icon] ?? Sparkles;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className="cmdStarterCard"
+                          title={item.caption}
+                          onClick={() => void sendPrompt(item.prompt)}
+                        >
+                          <span className="cmdStarterIcon">
+                            <Icon size={15} strokeWidth={1.85} />
+                          </span>
+                          <span className="cmdStarterTitle">{item.title}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
 
-            <div className="cmdStarterSection">
-              <div className="cmdStarterGrid is-codex-3">
-                {starterCards.map(item => {
-                  const Icon = STARTER_ICON_MAP[item.icon] ?? Sparkles;
-                  return (
+                  <div className="cmdStarterFooter">
                     <button
-                      key={item.id}
                       type="button"
-                      className="cmdStarterCard"
-                      title={item.caption}
-                      onClick={() => void sendPrompt(item.prompt)}
+                      className="cmdShuffleStartersBtn"
+                      onClick={() => setStarterSeed(nextRandomSeed())}
                     >
-                      <span className="cmdStarterIcon">
-                        <Icon size={15} strokeWidth={1.85} />
-                      </span>
-                      <span className="cmdStarterTitle">{item.title}</span>
+                      <RefreshCw size={11} />
+                      <span>{L('换一批', 'Refresh')}</span>
                     </button>
-                  );
-                })}
-              </div>
-
-              <div className="cmdStarterFooter">
-                <button
-                  type="button"
-                  className="cmdShuffleStartersBtn"
-                  onClick={() => setStarterSeed(nextRandomSeed())}
-                >
-                  <RefreshCw size={11} />
-                  <span>{L('换一批', 'Refresh')}</span>
-                </button>
-              </div>
-            </div>
+                  </div>
+                </div>
+              </>
+            )}
           </div>
         ) : (
           <div className="cmdTurnList">
@@ -3267,6 +3540,38 @@ export default function AssistantDrawer({
             </div>
           </div>
         )}
+        {keysLoaded && !aiReady && messages.length > 0 && (
+          <div
+            role="status"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: '8px 12px',
+              marginBottom: 8,
+              borderRadius: 10,
+              border: '1px solid rgba(251, 191, 36, 0.32)',
+              background: 'rgba(15, 23, 42, 0.72)',
+              fontSize: 12,
+              flexWrap: 'wrap',
+            }}
+          >
+            <span>
+              {L(
+                'AI 功能已关闭：当前服务商尚未配置 API 密钥。',
+                'AI Disabled: configure an API key in Settings to continue chatting.',
+              )}
+            </span>
+            <button
+              type="button"
+              className="cmdGhostCardBtn"
+              onClick={openOrdisSettings}
+            >
+              <span>{L('前往设置填写 API 密钥', 'Configure API Key')}</span>
+            </button>
+          </div>
+        )}
         <div className="cmdComposerBox" style={{ position: 'relative' }}>
           {autocompleteState.trigger && autocompleteState.options.length > 0 && (
             <div
@@ -3303,6 +3608,15 @@ export default function AssistantDrawer({
                   <img src={img.dataUrl} alt={img.name} className="ordisComposerImgThumb" />
                   <button
                     type="button"
+                    className="ordisComposerImgSnip"
+                    aria-label={L('框选裁剪截图区域', 'Crop image region')}
+                    title={L('框选裁剪关键区域', 'Crop region')}
+                    onClick={() => setSnipSourceImage(img)}
+                  >
+                    <Scissors size={10} />
+                  </button>
+                  <button
+                    type="button"
                     className="ordisComposerImgRemove"
                     aria-label={L('移除截图', 'Remove image')}
                     onClick={() =>
@@ -3334,10 +3648,18 @@ export default function AssistantDrawer({
             ref={textareaRef}
             className="cmdComposerTextarea"
             rows={1}
-            placeholder={L(
-              '问 Ordis 配卡、刷图、行情，或 Ctrl+V 直接粘贴配卡截图…',
-              'Ask Ordis about builds, farming, market, or press Ctrl+V to paste a screenshot…',
-            )}
+            disabled={keysLoaded && !aiReady}
+            placeholder={
+              keysLoaded && !aiReady
+                ? L(
+                    '请先填写 API 密钥以开启 Ordis AI 对话',
+                    'Configure an API key in Settings to enable Ordis AI chat',
+                  )
+                : L(
+                    '问 Ordis 配卡、刷图、行情，或 Ctrl+V 直接粘贴配卡截图…',
+                    'Ask Ordis about builds, farming, market, or press Ctrl+V to paste a screenshot…',
+                  )
+            }
             value={input}
             onChange={e => setInput(e.target.value)}
             onPaste={e => {
@@ -3377,6 +3699,7 @@ export default function AssistantDrawer({
               }
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
+                if (keysLoaded && !aiReady) return;
                 if (generating) {
                   handleEnqueueFollowUp(input);
                 } else {
@@ -3391,7 +3714,7 @@ export default function AssistantDrawer({
               <button
                 type="button"
                 className="ordisAttachImgBtn"
-                disabled={generating || pendingImages.length >= 2}
+                disabled={(keysLoaded && !aiReady) || generating || pendingImages.length >= 2}
                 title={L('上传或 Ctrl+V 粘贴配卡截图', 'Attach or Ctrl+V paste build screenshot')}
                 onClick={() => fileInputRef.current?.click()}
               >
@@ -3401,7 +3724,7 @@ export default function AssistantDrawer({
               <button
                 type="button"
                 className="ordisAttachImgBtn"
-                disabled={generating || capturingScreen || pendingImages.length >= 2}
+                disabled={(keysLoaded && !aiReady) || generating || capturingScreen || pendingImages.length >= 2}
                 title={L(
                   '一键截取当前 Warframe 游戏窗口画面发送给 Ordis 识图',
                   'Capture live Warframe game window for Ordis vision inspection',
@@ -3414,6 +3737,7 @@ export default function AssistantDrawer({
               {voicePrefs.sttEnabled && (
                 <button
                   type="button"
+                  disabled={keysLoaded && !aiReady}
                   className={
                     'ordisAttachImgBtn' +
                     (voiceCaptureState === 'listening'
@@ -3459,10 +3783,13 @@ export default function AssistantDrawer({
                       {
                         onInterim: text => setInput(text),
                         onTranscribing: () => setVoiceCaptureState('transcribing'),
-                        onResult: finalText => {
+                        onResult: (finalText, meta) => {
                           setInput(finalText);
                           if (voicePrefsRef.current.sttAutoSend) {
-                            void sendPromptRef.current(finalText, { voiceInitiated: true });
+                            void sendPromptRef.current(finalText, {
+                              voiceInitiated: true,
+                              paralinguisticCue: meta?.paralinguisticCue ?? null,
+                            });
                           } else {
                             textareaRef.current?.focus();
                           }
@@ -3544,7 +3871,7 @@ export default function AssistantDrawer({
               <button
                 type="button"
                 className="cmdSendBtn"
-                disabled={!input.trim() && pendingImages.length === 0}
+                disabled={(keysLoaded && !aiReady) || (!input.trim() && pendingImages.length === 0)}
                 aria-label={L('发送', 'Send')}
                 title={L('发送 (Enter)', 'Send (Enter)')}
                 onClick={() => void sendPrompt(input)}
@@ -3834,6 +4161,18 @@ export default function AssistantDrawer({
 
         <div className="cmdWorkspace">{copilotPane}</div>
       </div>
+      <OrdisRegionSnipModal
+        open={snipSourceImage !== null}
+        sourceImage={snipSourceImage}
+        en={en}
+        onCancel={() => setSnipSourceImage(null)}
+        onConfirmCrop={cropped => {
+          const targetId = snipSourceImage?.id;
+          setSnipSourceImage(null);
+          if (!targetId) return;
+          setPendingImages(prev => prev.map(item => (item.id === targetId ? cropped : item)));
+        }}
+      />
     </section>
   );
 }

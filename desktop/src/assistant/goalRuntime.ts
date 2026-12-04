@@ -15,6 +15,7 @@ import {
   type GoalEvaluationResult,
   type GoalLiveCollection,
   type GoalLiveMarketRow,
+  type GoalLiveWorldSummary,
   type OrdisGoalRecord,
   type OrdisGoalStatus,
   type OrdisGoalTarget,
@@ -329,15 +330,77 @@ export function subscribeOrdisGoals(options: {
   };
 }
 
+export const CUSTOM_GOAL_LLM_THROTTLE_MS = 15 * 60 * 1000;
+
+export type CustomGoalLlmVerdict = {
+  triggered: boolean;
+  completed?: boolean;
+  summaryZh: string;
+  summaryEn: string;
+};
+
+export type CustomGoalEvaluatorLlm = (
+  goals: readonly OrdisGoalRecord[],
+  contextSummary: string,
+) => Promise<Record<string, CustomGoalLlmVerdict>>;
+
 export type ActiveGoalTriggerItem = {
   goal: OrdisGoalRecord;
   evaluation: GoalEvaluationResult;
 };
 
+function buildDefaultGoalContextSummary(options: {
+  collection?: GoalLiveCollection | null;
+  worldSummary?: GoalLiveWorldSummary | null;
+  marketRows?: readonly GoalLiveMarketRow[] | null;
+}): string {
+  const parts: string[] = [];
+  const col = options.collection;
+  if (col) {
+    const mr = col.masteryRank ?? col.masteryAccount?.rank ?? col.playerProfile?.masteryRank;
+    const plat = col.platinum ?? col.playerProfile?.platinum ?? col.balances?.platinum;
+    const endo = col.endo ?? col.playerProfile?.endo ?? col.balances?.endo;
+    const credits = col.credits ?? col.playerProfile?.credits ?? col.balances?.credits;
+    const ducats = col.ducats ?? col.playerProfile?.ducats ?? col.balances?.ducats;
+    const aya = col.aya ?? col.playerProfile?.aya ?? col.balances?.aya;
+    const metrics = [
+      typeof mr === 'number' ? `MR=${mr}` : '',
+      typeof plat === 'number' ? `Plat=${plat}` : '',
+      typeof credits === 'number' ? `Credits=${credits}` : '',
+      typeof endo === 'number' ? `Endo=${endo}` : '',
+      typeof ducats === 'number' ? `Ducats=${ducats}` : '',
+      typeof aya === 'number' ? `Aya=${aya}` : '',
+    ].filter(Boolean);
+    if (metrics.length > 0) parts.push(`Account(${metrics.join(', ')})`);
+  }
+  const world = options.worldSummary;
+  if (world) {
+    const w = [
+      world.cetusState ? `Cetus=${world.cetusState}` : '',
+      world.vallisState ? `Vallis=${world.vallisState}` : '',
+      world.cambionState ? `Cambion=${world.cambionState}` : '',
+      world.arbitrationNode || world.arbitrationTier
+        ? `Arb=${[world.arbitrationTier, world.arbitrationNode].filter(Boolean).join(':')}`
+        : '',
+      typeof world.baroActive === 'boolean' ? `Baro=${world.baroActive}` : '',
+      world.steelPathCircuit?.length ? `Circuit=[${world.steelPathCircuit.join(',')}]` : '',
+    ].filter(Boolean);
+    if (w.length > 0) parts.push(`World(${w.join(', ')})`);
+  }
+  if (options.marketRows?.length) {
+    parts.push(`MarketRows=${options.marketRows.length}`);
+  }
+  return parts.join(' | ') || 'No live telemetry snapshot';
+}
+
 export async function evaluateAndNotifyActiveGoals(options: {
   accountScope?: string | null;
   marketRows?: readonly GoalLiveMarketRow[] | null;
   collection?: GoalLiveCollection | null;
+  worldSummary?: GoalLiveWorldSummary | null;
+  contextSummary?: string;
+  customGoalEvaluatorLlm?: CustomGoalEvaluatorLlm;
+  customGoalLlmThrottleMs?: number;
   lang: 'zh' | 'en';
   nowMs?: number;
   notifyCooldownMs?: number;
@@ -347,6 +410,8 @@ export async function evaluateAndNotifyActiveGoals(options: {
   triggered: ActiveGoalTriggerItem[];
 }> {
   const nowMs = options.nowMs ?? Date.now();
+  const cooldownMs = options.notifyCooldownMs ?? DEFAULT_GOAL_NOTIFY_COOLDOWN_MS;
+  const llmThrottleMs = options.customGoalLlmThrottleMs ?? CUSTOM_GOAL_LLM_THROTTLE_MS;
   const activeGoals = await listOrdisGoals({
     accountScope: options.accountScope,
     status: 'active',
@@ -354,23 +419,84 @@ export async function evaluateAndNotifyActiveGoals(options: {
     adapter: options.adapter,
   });
 
+  const evalByGoalId = new Map<string, GoalEvaluationResult>();
+  const llmEligibleGoals: OrdisGoalRecord[] = [];
+
+  for (const goal of activeGoals) {
+    const detEval = evaluateGoalAgainstLiveData(goal, {
+      marketRows: options.marketRows,
+      collection: options.collection,
+      worldSummary: options.worldSummary,
+      nowMs,
+      notifyCooldownMs: cooldownMs,
+    });
+    evalByGoalId.set(goal.id, detEval);
+
+    if (
+      goal.goalType === 'custom' &&
+      !detEval.matched &&
+      options.customGoalEvaluatorLlm &&
+      (goal.lastCheckedMs <= 0 || nowMs - goal.lastCheckedMs >= llmThrottleMs)
+    ) {
+      llmEligibleGoals.push(goal);
+    }
+  }
+
+  const llmCheckedGoalIds = new Set<string>();
+  if (llmEligibleGoals.length > 0 && options.customGoalEvaluatorLlm) {
+    const ctxSummary =
+      options.contextSummary?.trim() ||
+      buildDefaultGoalContextSummary({
+        collection: options.collection,
+        worldSummary: options.worldSummary,
+        marketRows: options.marketRows,
+      });
+    const verdicts = await options
+      .customGoalEvaluatorLlm(llmEligibleGoals, ctxSummary)
+      .catch(() => ({}) as Record<string, CustomGoalLlmVerdict>);
+
+    for (const goal of llmEligibleGoals) {
+      llmCheckedGoalIds.add(goal.id);
+      const verdict = verdicts[goal.id];
+      if (!verdict || typeof verdict !== 'object') continue;
+      const base = evalByGoalId.get(goal.id)!;
+      const hit = Boolean(verdict.triggered);
+      const completed = Boolean(verdict.completed);
+      const summaryZh = verdict.summaryZh?.trim() || base.progressSummaryZh;
+      const summaryEn = verdict.summaryEn?.trim() || base.progressSummaryEn;
+      evalByGoalId.set(goal.id, {
+        ...base,
+        matched: true,
+        triggered: hit,
+        completed,
+        progressSummaryZh: summaryZh,
+        progressSummaryEn: summaryEn,
+        ...(hit
+          ? {
+              alertTitleZh: completed ? `目标达成：${goal.title}` : `自定义目标触发：${goal.title}`,
+              alertTitleEn: completed ? `Goal Completed: ${goal.title}` : `Custom Goal Hit: ${goal.title}`,
+              alertDetailZh: summaryZh,
+              alertDetailEn: summaryEn,
+            }
+          : {}),
+        shouldNotify: goal.status === 'active' && hit && base.cooldownRemainingMs === 0,
+      });
+    }
+  }
+
   const triggered: ActiveGoalTriggerItem[] = [];
 
   for (const goal of activeGoals) {
-    const evaluation = evaluateGoalAgainstLiveData(goal, {
-      marketRows: options.marketRows,
-      collection: options.collection,
-      nowMs,
-      notifyCooldownMs: options.notifyCooldownMs ?? DEFAULT_GOAL_NOTIFY_COOLDOWN_MS,
-    });
+    const evaluation = evalByGoalId.get(goal.id)!;
     const nextProgress =
       options.lang === 'en' ? evaluation.progressSummaryEn : evaluation.progressSummaryZh;
     const nextStatus: OrdisGoalStatus = evaluation.completed ? 'completed' : goal.status;
     const progressChanged = nextProgress !== goal.progressSummary;
     const statusChanged = nextStatus !== goal.status;
+    const forceCheckedStamp = llmCheckedGoalIds.has(goal.id);
 
     let persisted = true;
-    if (evaluation.shouldNotify || progressChanged || statusChanged) {
+    if (evaluation.shouldNotify || progressChanged || statusChanged || forceCheckedStamp) {
       persisted = await updateOrdisGoalStatus({
         accountScope: options.accountScope,
         id: goal.id,

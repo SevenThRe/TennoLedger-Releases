@@ -6,7 +6,13 @@
  * Zero React/Tauri/DOM/localStorage dependencies.
  */
 import type { WikiLanguage } from '../wiki.ts';
-import { cosineSimilarity, embedLocalText, isMemoryExpired } from './semanticVectorModel.ts';
+import {
+  cosineSimilarity,
+  embedLocalText,
+  isMemoryExpired,
+  rankMemoriesHybridLocal as rankBaseMemoriesHybridLocal,
+  type HybridMatchSource,
+} from './semanticVectorModel.ts';
 
 export const ORDIS_MEMORY_CATEGORIES = [
   'preference',
@@ -33,6 +39,12 @@ export type OrdisMemorySource =
   | 'procedural_habit'
   | (string & {});
 
+export type MemoryRelationEdge = {
+  source: string;
+  relation: string;
+  target: string;
+};
+
 export type OrdisMemoryEntry = {
   id: string;
   accountScope?: string;
@@ -48,6 +60,8 @@ export type OrdisMemoryEntry = {
   validUntilMs?: number | null;
   supersededBy?: string | null;
   recallCount?: number;
+  entities?: string[];
+  relations?: MemoryRelationEdge[];
   createdAtMs: number;
   updatedAtMs: number;
   lastUsedAtMs: number;
@@ -105,7 +119,12 @@ export type TurnMemoryCandidate = {
   reason?: string;
 };
 
+export const CORE_MEMORY_TOPIC_KEYS = ['core:persona', 'core:operator_bond'] as const;
+export type CoreMemoryTopicKey = (typeof CORE_MEMORY_TOPIC_KEYS)[number];
+
 const EXCLUSIVE_TOPIC_KEYS = new Set<string>([
+  'core:persona',
+  'core:operator_bond',
   'main_frame',
   'pref:warframe',
   'main_weapon',
@@ -116,6 +135,27 @@ const EXCLUSIVE_TOPIC_KEYS = new Set<string>([
   'focus_school',
   'trade_price_floor',
 ]);
+
+export function isCoreMemoryTopicKey(topicKey: string | undefined): topicKey is CoreMemoryTopicKey {
+  if (!topicKey) return false;
+  const normalized = topicKey.trim().toLowerCase();
+  return normalized === 'core:persona' || normalized === 'core:operator_bond';
+}
+
+export function extractCoreMemorySlotMarker(raw: string): {
+  topicKey?: CoreMemoryTopicKey;
+  content: string;
+} {
+  const match = raw.match(/^\s*\[core:(persona|operator_bond)\]\s*([\s\S]*)$/i);
+  if (!match) {
+    return { content: raw };
+  }
+  const slot = match[1].toLowerCase() === 'persona' ? 'core:persona' : 'core:operator_bond';
+  return {
+    topicKey: slot,
+    content: match[2] ?? '',
+  };
+}
 
 const SECRET_PATTERNS: readonly RegExp[] = [
   // Provider & platform tokens/keys
@@ -361,7 +401,9 @@ export function inferTopicKeyFromContent(
   content: string,
   category?: OrdisMemoryCategory,
 ): string | undefined {
-  const clean = normalizeMemoryContent(content);
+  const marker = extractCoreMemorySlotMarker(content);
+  if (marker.topicKey) return marker.topicKey;
+  const clean = normalizeMemoryContent(marker.content);
   if (!clean) return undefined;
   const lower = clean.toLowerCase();
 
@@ -589,9 +631,16 @@ function cleanExtractedEntity(raw: string): string {
   );
 }
 
+const CONDITIONAL_CLAUSE_RE =
+  /^(?:如果|要是|假如|假设|万一|倘若|若是|if|suppose|assuming|what\s+if)\b/i;
+
+const DEPENDENT_PREDICATE_QUESTION_RE =
+  /^(?:会不会|好不好|行不行|强不强|值不值|算不算|好使不|可以吗|行吗|好吗|对不对|是不是|要不要|可不可以|能不能|该不该)/;
+
 export function isInterrogativeClause(clause: string): boolean {
   const trimmed = clause.trim();
   if (!trimmed) return true;
+  if (CONDITIONAL_CLAUSE_RE.test(trimmed)) return true;
   if (ZH_INTERROGATIVE_RE.test(trimmed)) return true;
   if (EN_LEADING_INTERROGATIVE_RE.test(trimmed)) return true;
   return TRANSIENT_LOOKUP_PATTERNS.some(re => re.test(trimmed));
@@ -600,6 +649,8 @@ export function isInterrogativeClause(clause: string): boolean {
 /**
  * Splits multi-sentence text while PRESERVING sentence-ending punctuation
  * (especially `?` and `？`) so question detection runs before stripping delimiters.
+ * Compound sentences ending in an independent question (e.g. "我刚回坑主玩毒妈，怎么配卡？")
+ * preserve declarative leading subclauses while rejecting the trailing question subclause.
  */
 function splitClausesPreservingDelimiters(text: string): string[] {
   const out: string[] = [];
@@ -607,14 +658,30 @@ function splitClausesPreservingDelimiters(text: string): string[] {
   for (const line of lines) {
     const trimmedLine = line.trim();
     if (!trimmedLine) continue;
-    // Split on CJK sentence delimiters or English `. ` / `! ` / `? ` / `; ` while keeping delimiters attached.
     const pieces = trimmedLine.match(/[^。！？!?;；]+(?:[。！？!?;；]+|$)/g) ?? [trimmedLine];
     for (const piece of pieces) {
-      // Further split on English period followed by whitespace (preserving period on left clause)
       const subPieces = piece.split(/(?<=\S\.)\s+/);
       for (const sub of subPieces) {
         const s = sub.trim();
-        if (s.length >= 3) out.push(s);
+        if (s.length < 3) continue;
+        if (/[，,]/.test(s) && isInterrogativeClause(s)) {
+          const commaSubs = s
+            .split(/[，,]+/)
+            .map(part => part.trim())
+            .filter(part => part.length >= 3);
+          if (commaSubs.length >= 2) {
+            const tail = commaSubs[commaSubs.length - 1];
+            if (!DEPENDENT_PREDICATE_QUESTION_RE.test(tail)) {
+              for (const part of commaSubs) {
+                if (!isInterrogativeClause(part)) {
+                  out.push(part);
+                }
+              }
+              continue;
+            }
+          }
+        }
+        out.push(s);
       }
     }
   }
@@ -797,7 +864,7 @@ function extractCandidateFromClause(
 
   // 3. Main Warframe / Playstyle switch (exclusive topic: main_frame)
   const zhMainFrame = clean.match(
-    /^(?:我)?(?:现在|目前|最近|平时)?(?:改玩|换成玩|转玩|主玩|主要玩|常用战甲是?|本命战甲是?|最常玩)(?:的是|是)?\s*(.{2,48})$/,
+    /^(?:我)?(?:刚回坑|回坑后?|回归后?|刚入坑)?[，,\s]*(?:现在|目前|最近|平时)?(?:改玩|换成玩|转玩|主玩|主要玩|常用战甲是?|本命战甲是?|最常玩)(?:的是|是)?\s*(.{2,48})$/,
   );
   if (zhMainFrame) {
     const frame = cleanExtractedEntity(zhMainFrame[1]);
@@ -814,7 +881,7 @@ function extractCandidateFromClause(
   }
 
   const enMainFrame = clean.match(
-    /^(?:i\s+(?:recently\s+|now\s+)?(?:switched\s+to\s+maining|switched\s+to|now\s+main|main|mostly\s+play)|my\s+(?:current\s+)?main\s+(?:warframe|frame)\s+is)\s+(.{2,48})$/i,
+    /^(?:i\s+(?:just\s+(?:came|got)\s+back\s+and\s+|recently\s+|now\s+)?(?:switched\s+to\s+maining|switched\s+to|now\s+main|main|mostly\s+play)|my\s+(?:current\s+)?main\s+(?:warframe|frame)\s+is)\s+(.{2,48})$/i,
   );
   if (enMainFrame) {
     const frame = cleanExtractedEntity(enMainFrame[1]);
@@ -1019,6 +1086,39 @@ function extractCandidateFromClause(
     };
   }
 
+  // 10. Companion life context (study, work, sleep, mood, pets, returning status)
+  if (
+    clean.length <= 80 &&
+    /(?:期末考?|期中考?|挂科|考研|论文|毕设|学业压力|加班|赶工|出差|工作压力|失眠|通宵|熬夜|心情很差|压力好大|养了?(?:一只|只|条)?(?:猫|狗|小猫|小狗|宠物)|刚回坑|刚入坑)/.test(
+      clean,
+    )
+  ) {
+    return {
+      category: 'fact',
+      content: clean,
+      importance: 3,
+      confidence: 0.78,
+      reason: 'zh_companion_life_context',
+    };
+  }
+  if (
+    clean.length <= 100 &&
+    /^(?:i(?:'m|\s+am|\s+have|\s+just)?|lately\s+i|my\s+(?:cat|dog|exams?|finals?|work|job))\b/i.test(
+      clean,
+    ) &&
+    /\b(?:exams?|finals?|midterms?|failed|flunked|thesis|overtime|deadlines?|burnout|insomnia|stressed|adopted\s+a\s+(?:cat|dog|kitten|puppy)|came\s+back\s+to\s+warframe|returning\s+player)\b/i.test(
+      clean,
+    )
+  ) {
+    return {
+      category: 'fact',
+      content: clean,
+      importance: 3,
+      confidence: 0.78,
+      reason: 'en_companion_life_context',
+    };
+  }
+
   return null;
 }
 
@@ -1028,24 +1128,40 @@ export function extractTurnMemoryCandidates(
   lang: WikiLanguage,
 ): TurnMemoryCandidate[] {
   if (!userText || typeof userText !== 'string') return [];
-  // Keep assistantText referenced as part of contract; never extract unverified facts from assistant chatter alone.
   void assistantText;
   const clauses = splitClausesPreservingDelimiters(userText);
   const out: TurnMemoryCandidate[] = [];
   const seenKeys = new Set<string>();
 
-  for (const clause of clauses) {
-    if (out.length >= 4) break;
-    const candidate = extractCandidateFromClause(clause, lang);
-    if (!candidate) continue;
+  const pushCandidate = (candidate: TurnMemoryCandidate | null) => {
+    if (!candidate || out.length >= 4) return;
     const dedupKey = candidate.topicKey
       ? `topic:${candidate.topicKey}`
       : candidate.negation && candidate.negationTarget
         ? `neg:${normalizedKeyText(candidate.negationTarget)}`
         : `txt:${normalizedKeyText(candidate.content)}`;
-    if (seenKeys.has(dedupKey)) continue;
+    if (seenKeys.has(dedupKey)) return;
     seenKeys.add(dedupKey);
     out.push(candidate);
+  };
+
+  for (const clause of clauses) {
+    if (out.length >= 4) break;
+    const whole = extractCandidateFromClause(clause, lang);
+    if (whole) {
+      pushCandidate(whole);
+      continue;
+    }
+    if (/[，,]/.test(clause) && !isInterrogativeClause(clause)) {
+      const subParts = clause
+        .split(/[，,]+/)
+        .map(p => p.trim())
+        .filter(p => p.length >= 3);
+      for (const part of subParts) {
+        if (out.length >= 4) break;
+        pushCandidate(extractCandidateFromClause(part, lang));
+      }
+    }
   }
   return out;
 }
@@ -1798,6 +1914,7 @@ export function applyMemoryConsolidationOps(
           supersededBy: replacementId,
           updatedAtMs: nowMs,
         };
+        const replacementGraph = extractMemoryEntitiesAndRelations(clean, op.category ?? prev.category);
         next.push({
           id: replacementId,
           ...(accountScope ?? prev.accountScope ? { accountScope: accountScope ?? prev.accountScope } : {}),
@@ -1814,12 +1931,15 @@ export function applyMemoryConsolidationOps(
           ),
           seenCount: normalizeMemorySeenCount((prev.seenCount ?? 1) + 1),
           recallCount: 0,
+          entities: replacementGraph.entities,
+          relations: replacementGraph.relations,
           createdAtMs: nowMs,
           updatedAtMs: nowMs,
           lastUsedAtMs: nowMs,
         });
         continue;
       }
+      const updatedGraph = extractMemoryEntitiesAndRelations(clean, op.category ?? prev.category);
       next[idx] = {
         ...prev,
         category: normalizeMemoryCategory(op.category ?? prev.category),
@@ -1832,6 +1952,8 @@ export function applyMemoryConsolidationOps(
           Math.min(0.98, normalizeMemoryConfidence(prev.confidence, 0.7) + 0.08),
         ),
         seenCount: normalizeMemorySeenCount((prev.seenCount ?? 1) + 1),
+        entities: updatedGraph.entities,
+        relations: updatedGraph.relations,
         updatedAtMs: nowMs,
         lastUsedAtMs: nowMs,
       };
@@ -1840,6 +1962,7 @@ export function applyMemoryConsolidationOps(
     if (op.action === 'ADD') {
       const clean = normalizeMemoryContent(op.content);
       if (!clean || containsSensitiveSecret(clean)) continue;
+      const addedGraph = extractMemoryEntitiesAndRelations(clean, op.category);
       next.push({
         id: createMemoryEntryId(nowMs, `op${i}`),
         ...(accountScope ? { accountScope } : {}),
@@ -1852,6 +1975,8 @@ export function applyMemoryConsolidationOps(
         ...(op.memoryType ? { memoryType: normalizeMemoryType(op.memoryType) } : {}),
         confidence: normalizeMemoryConfidence(op.confidence, 0.75),
         seenCount: 1,
+        entities: addedGraph.entities,
+        relations: addedGraph.relations,
         createdAtMs: nowMs,
         updatedAtMs: nowMs,
         lastUsedAtMs: nowMs,
@@ -1890,7 +2015,11 @@ export function pruneStaleAutoMemories(
 
   const prunableEntries: OrdisMemoryEntry[] = [];
   for (const entry of entries) {
-    if (!isProtectedFromAutoConsolidation(entry) && isAutoMemorySource(entry.source)) {
+    if (
+      !isProtectedFromAutoConsolidation(entry) &&
+      !isCoreMemoryTopicKey(entry.topicKey) &&
+      isAutoMemorySource(entry.source)
+    ) {
       prunableEntries.push(entry);
     }
   }
@@ -1961,8 +2090,8 @@ export function buildLlmMemoryConsolidationPrompt(params: {
     .join('\n');
   const system =
     params.lang === 'en'
-      ? 'Extract durable user preferences, goals, playstyle habits, or explicit negations as a JSON array of MemoryConsolidationOp ({action:"ADD"|"UPDATE"|"DELETE"|"NOOP", targetId?, category, content, topicKey?, importance?, confidence?}). Never store secrets, passwords, API keys, emails, phone numbers, or one-off questions. Never update or delete pinned memories. Return ONLY valid JSON.'
-      : '从对话中提取持久的用户偏好、目标、玩法习惯或明确否定，仅返回合法 JSON 数组 MemoryConsolidationOp（{action:"ADD"|"UPDATE"|"DELETE"|"NOOP", targetId?, category, content, topicKey?, importance?, confidence?}）。严禁保存密码、密钥、邮箱、手机号、临时问句或单次查价，严禁修改/删除 pinned 记忆。';
+      ? 'Extract durable Operator preferences, goals, playstyle habits, real-life context (mood, exams/work schedule, pets, returning status), rapport milestones (use topicKey "core:persona" or "core:operator_bond" only when core companion rapport or Operator bond genuinely evolves), or explicit negations as a JSON array of MemoryConsolidationOp ({action:"ADD"|"UPDATE"|"DELETE"|"NOOP", targetId?, category, content, topicKey?, importance?, confidence?}). Never store secrets, passwords, API keys, emails, phone numbers, addresses, or one-off lookup questions. Never update or delete pinned memories. Return ONLY valid JSON.'
+      : '从对话中提取持久的指挥官偏好、目标、玩法习惯、真实生活近况与情绪背景（学业考试、加班作息、宠物、回坑状态等）、核心陪伴默契变化（仅在关系或互动基调发生明确演进时使用 topicKey="core:persona" 或 "core:operator_bond"）或明确否定，仅返回合法 JSON 数组 MemoryConsolidationOp（{action:"ADD"|"UPDATE"|"DELETE"|"NOOP", targetId?, category, content, topicKey?, importance?, confidence?}）。严禁保存密码、密钥、邮箱、手机号、住址或临时查价问句，严禁修改/删除 pinned 记忆。';
   const prompt = [
     existingSummary ? `Existing memories:\n${existingSummary}` : 'Existing memories: (none)',
     `User turn:\n${params.userText.slice(0, 800)}`,
@@ -2052,6 +2181,811 @@ export function parseLlmConsolidationJson(rawText: string): MemoryConsolidationO
   return out;
 }
 
+export type ExtractedEntityKind =
+  | 'equipment'
+  | 'mod'
+  | 'stat'
+  | 'activity'
+  | 'friend'
+  | 'build';
+
+const GRAPH_KNOWN_FRAMES: readonly string[] = [
+  'Ash',
+  'Atlas',
+  'Banshee',
+  'Baruuk',
+  'Caliban',
+  'Chroma',
+  'Citrine',
+  'Cyte-09',
+  'Dagath',
+  'Dante',
+  'Ember',
+  'Equinox',
+  'Excalibur',
+  'Frost',
+  'Gara',
+  'Garuda',
+  'Gauss',
+  'Grendel',
+  'Gyre',
+  'Harrow',
+  'Hildryn',
+  'Hydroid',
+  'Inaros',
+  'Ivara',
+  'Jade',
+  'Khora',
+  'Koumei',
+  'Kullervo',
+  'Lavos',
+  'Limbo',
+  'Loki',
+  'Mag',
+  'Mesa',
+  'Mirage',
+  'Nekros',
+  'Nezha',
+  'Nidus',
+  'Nova',
+  'Nyx',
+  'Oberon',
+  'Octavia',
+  'Protea',
+  'Qorvex',
+  'Revenant',
+  'Rhino',
+  'Saryn',
+  'Sevagoth',
+  'Styanax',
+  'Temple',
+  'Titania',
+  'Trinity',
+  'Valkyr',
+  'Vauban',
+  'Volt',
+  'Voruna',
+  'Wisp',
+  'Wukong',
+  'Xaku',
+  'Yareli',
+  'Zephyr',
+];
+
+const GRAPH_KNOWN_WEAPONS: readonly string[] = [
+  'Torid',
+  'Glaive',
+  'Laetum',
+  'Felarx',
+  'Phenmor',
+  'Burston',
+  'Strun',
+  'Latron',
+  'Boar',
+  'Lex',
+  'Dual Toxocyst',
+  'Acceltra',
+  'Fulmin',
+  'Ignis',
+  'Bramma',
+  'Zarr',
+  'Nukor',
+  'Epitaph',
+  'Kronen',
+  'Nikana',
+  'Praedos',
+  'Magistar',
+  'Okina',
+  'Ceramic Dagger',
+  'Nataruk',
+  'Ocucor',
+  'Vermisplicer',
+  'Bubonico',
+  'Cedo',
+  'Proboscis Cernos',
+  'Stropha',
+  'Redeemer',
+  'Rubico',
+  'Phantasma',
+  'Amprex',
+  'Glaxion',
+  'Soma',
+  'Vectis',
+  'Furis',
+  'Hate',
+  'Dread',
+  'Despair',
+];
+
+const GRAPH_ZH_EQUIPMENT_MAP: readonly [RegExp, string][] = [
+  [/花甲|鬼火/, 'Wisp'],
+  [/毒妈/, 'Saryn'],
+  [/高斯|跑男/, 'Gauss'],
+  [/女枪|枪妹/, 'Mesa'],
+  [/电男|伏特/, 'Volt'],
+  [/主教|神父/, 'Harrow'],
+  [/龙甲/, 'Chroma'],
+  [/蝶妹|蝴蝶/, 'Titania'],
+  [/猫甲|鞭甲/, 'Khora'],
+  [/摸尸|死灵/, 'Nekros'],
+  [/但丁/, 'Dante'],
+  [/小丑|丑甲/, 'Mirage'],
+  [/牛甲|犀牛/, 'Rhino'],
+  [/加速娃|减速娃|诺娃/, 'Nova'],
+  [/魂甲|夜灵甲/, 'Revenant'],
+  [/奶妈|老奶/, 'Trinity'],
+  [/猴甲|齐天大圣/, 'Wukong'],
+  [/哪吒|吒甲/, 'Nezha'],
+  [/茶妹|炮台甲/, 'Protea'],
+  [/音妈/, 'Octavia'],
+  [/托里德/, 'Torid'],
+  [/战刃/, 'Glaive'],
+  [/奏凯/, 'Laetum'],
+  [/双子毒囊/, 'Dual Toxocyst'],
+  [/绝路/, 'Rubico'],
+  [/墓碑/, 'Epitaph'],
+  [/努寇/, 'Nukor'],
+];
+
+const GRAPH_MOD_PATTERNS: readonly [RegExp, string][] = [
+  [/\barcane\s+energize\b|充沛赋能/i, 'Arcane Energize'],
+  [/\barcane\s+avenger\b|复仇者赋能/i, 'Arcane Avenger'],
+  [/\barcane\s+fury\b|狂怒赋能/i, 'Arcane Fury'],
+  [/\barcane\s+grace\b|优雅赋能/i, 'Arcane Grace'],
+  [/\bmolt\s+augmented\b|蜕化增强/i, 'Molt Augmented'],
+  [/\bmolt\s+efficiency\b|蜕化效能/i, 'Molt Efficiency'],
+  [/\bmelee\s+influence\b|近战涡流/i, 'Melee Influence'],
+  [/\bcascadia\s+flare\b|卡斯卡迪亚耀炎/i, 'Cascadia Flare'],
+  [/\bcondition\s+overload\b|异况超量/i, 'Condition Overload'],
+  [/\brolling\s+guard\b|翻滚防护/i, 'Rolling Guard'],
+  [/\bbrief\s+respite\b|短暂喘息/i, 'Brief Respite'],
+  [/\badaptation\b|适应(?:卡|模组)?/i, 'Adaptation'],
+  [/\bcorrosive\s+projection\b|腐蚀投射/i, 'Corrosive Projection'],
+  [/\bgalvanized\s+chamber\b|镀层膛室/i, 'Galvanized Chamber'],
+  [/\bgalvanized\s+aptitude\b|镀层巧思/i, 'Galvanized Aptitude'],
+  [/\bprimed\s+continuity\b|持久力\s*prime/i, 'Primed Continuity'],
+  [/\bprimed\s+sure\s+footed\b|顶天立地\s*prime/i, 'Primed Sure Footed'],
+  [/\bblind\s+rage\b|盲怒/i, 'Blind Rage'],
+  [/\bfleeting\s+expertise\b|弹指瞬技/i, 'Fleeting Expertise'],
+  [/\bcritical\s+delay\b|关键延迟/i, 'Critical Delay'],
+  [/\bvital\s+sense\b|致命一击/i, 'Vital Sense'],
+  [/\bblood\s+rush\b|急进猛突/i, 'Blood Rush'],
+  [/\bweeping\s+wounds\b|创口溃烂/i, 'Weeping Wounds'],
+];
+
+const GRAPH_STAT_PATTERNS: readonly [RegExp, string][] = [
+  [/\b(?:crit(?:ical)?\s*(?:damage|dmg))\b|暴击伤害|暴伤/i, 'Crit Damage'],
+  [/\b(?:crit(?:ical)?\s*chance)\b|暴击几率|暴率/i, 'Crit Chance'],
+  [/\bmultishot\b|多重射击|多重/i, 'Multishot'],
+  [/\bstatus\s*chance\b|触发几率/i, 'Status Chance'],
+  [/\bfire\s*rate\b|射速/i, 'Fire Rate'],
+  [/\battack\s*speed\b|攻击速度|攻速/i, 'Attack Speed'],
+  [/\bviral\b|病毒/i, 'Viral'],
+  [/\bcorrosive\b|腐蚀/i, 'Corrosive'],
+  [/\bslash\b|切割/i, 'Slash'],
+  [/\bheat\b|火焰/i, 'Heat'],
+  [/\btoxin\b|毒素/i, 'Toxin'],
+  [/\bradiation\b|辐射/i, 'Radiation'],
+  [/\bmagnetic\b|磁力/i, 'Magnetic'],
+];
+
+const GRAPH_ACTIVITY_PATTERNS: readonly [RegExp, string][] = [
+  [/\b(?:eidolons?|tridolons?)\b|三傻|夜灵(?:狩猎|平原)?/i, 'Eidolon'],
+  [/\bsteel\s+path\b|钢铁之路|钢路/i, 'Steel Path'],
+  [/\barbitrations?\b|仲裁/i, 'Arbitration'],
+  [/\bvoid\s+cascade\b|虚空覆涌|覆涌/i, 'Void Cascade'],
+  [/\bprofit[-\s]?taker\b|大蜘蛛|利润收割者/i, 'Profit-Taker'],
+  [/\barchon\s+hunts?\b|执刑官猎杀/i, 'Archon Hunt'],
+  [/\bnetracells?\b|衰退室/i, 'Netracells'],
+  [/\bdeep\s+archimedea\b|深层科研/i, 'Deep Archimedea'],
+  [/\b(?:sanctuary\s+onslaught|eso)\b|精英圣殿/i, 'Sanctuary Onslaught'],
+  [/\b(?:duviri\s+circuit|circuit)\b|无尽回廊|双衍王境/i, 'Duviri Circuit'],
+  [/\blevel\s+cap\b|9999\s*级|满级中断/i, 'Level Cap'],
+  [/\bdisruption\b|中断/i, 'Disruption'],
+  [/\b(?:void\s+fissures?|relic\s+runs?)\b|开核桃|虚空裂隙/i, 'Void Fissure'],
+  [/\bindex\b|指数之场/i, 'Index'],
+];
+
+const GRAPH_BUILD_PATTERNS: readonly [RegExp, string][] = [
+  [/\bmadurai\b|马杜莱/i, 'Madurai'],
+  [/\bzenurik\b|泽努里/i, 'Zenurik'],
+  [/\bnaramon\b|纳拉蒙/i, 'Naramon'],
+  [/\bvazarin\b|瓦扎林/i, 'Vazarin'],
+  [/\bunairu\b|乌奈鲁/i, 'Unairu'],
+  [/\bshield\s*gat(?:e|ing)\b|盾门|护盾保险/i, 'Shield Gate'],
+  [/\bslam\s+build\b|震地流/i, 'Slam Build'],
+  [/\bnuke\s+build\b|地图炮|核弹流/i, 'Nuke Build'],
+];
+
+const LEADING_VERB_STOPWORDS = new Set([
+  'i',
+  'my',
+  'main',
+  'mains',
+  'maining',
+  'farm',
+  'farming',
+  'buy',
+  'buying',
+  'sell',
+  'selling',
+  'prefer',
+  'prefers',
+  'use',
+  'uses',
+  'using',
+  'play',
+  'plays',
+  'playing',
+  'build',
+  'for',
+  'with',
+  'and',
+  'the',
+  'need',
+  'want',
+]);
+
+const FRIEND_STOPWORDS = new Set([
+  'me',
+  'my',
+  'you',
+  'him',
+  'her',
+  'them',
+  'he',
+  'she',
+  'they',
+  'user',
+  'operator',
+  'ordis',
+  'solo',
+  'squad',
+  'squads',
+  'public',
+  'randoms',
+  'friends',
+  'clan',
+  'warframe',
+]);
+
+function canonicalizeGraphEntityKeys(label: string): string[] {
+  const lower = label
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  if (!lower || lower === 'operator') return [];
+  const keys = new Set<string>([lower]);
+  const stripped = lower
+    .replace(/\b(?:prime|incarnon|umbra|wraith|vandal|prisma|kuva|tenet|coda)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (stripped.length >= 2) {
+    keys.add(stripped);
+  }
+  for (const group of WARFRAME_MEMORY_ALIAS_GROUPS) {
+    const groupLower = group.map(g => g.toLowerCase());
+    if (groupLower.some(g => g === lower || g === stripped)) {
+      keys.add(groupLower[0]);
+    }
+  }
+  return [...keys];
+}
+
+export function extractMemoryEntitiesAndRelations(
+  content: string,
+  category?: string,
+): { entities: string[]; relations: MemoryRelationEdge[] } {
+  if (!content || typeof content !== 'string') {
+    return { entities: [], relations: [] };
+  }
+  const markerStripped = extractCoreMemorySlotMarker(content).content;
+  const clean = normalizeMemoryContent(markerStripped);
+  if (!clean || containsSensitiveSecret(clean)) {
+    return { entities: [], relations: [] };
+  }
+
+  const typedEntities: { label: string; kind: ExtractedEntityKind; baseKey: string }[] = [];
+  const seenBaseKeys = new Set<string>();
+
+  const addEntity = (rawLabel: string, kind: ExtractedEntityKind) => {
+    const label = rawLabel.trim().replace(/\s+/g, ' ');
+    if (label.length < 2) return;
+    const baseKey = label
+      .toLowerCase()
+      .replace(/\b(?:prime|incarnon|umbra|wraith|vandal)\b/g, '')
+      .replace(/\s+/g, ' ')
+      .trim() || label.toLowerCase();
+    const dedupKey = `${kind}:${baseKey}`;
+    if (seenBaseKeys.has(dedupKey)) return;
+    seenBaseKeys.add(dedupKey);
+    typedEntities.push({ label, kind, baseKey });
+  };
+
+  for (const baseName of [...GRAPH_KNOWN_FRAMES, ...GRAPH_KNOWN_WEAPONS]) {
+    const escaped = baseName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const prefixedRe = new RegExp(`\\b(Kuva|Tenet|Coda|Prisma)\\s+(${escaped})\\b`, 'i');
+    const pm = clean.match(prefixedRe);
+    if (pm) {
+      const pfx = pm[1].charAt(0).toUpperCase() + pm[1].slice(1).toLowerCase();
+      addEntity(`${pfx} ${baseName}`, 'equipment');
+      continue;
+    }
+    const suffixedRe = new RegExp(
+      `\\b(${escaped})(?:\\s+(Prime|Incarnon|Umbra|Wraith|Vandal))?\\b`,
+      'i',
+    );
+    const sm = clean.match(suffixedRe);
+    if (sm) {
+      const sfx = sm[2] ? ` ${sm[2].charAt(0).toUpperCase()}${sm[2].slice(1).toLowerCase()}` : '';
+      addEntity(`${baseName}${sfx}`, 'equipment');
+    }
+  }
+
+  const genericPrimeRe = /\b([A-Z][a-z0-9-]+(?:\s+[A-Z][a-z0-9-]+)?)\s+(Prime|Incarnon)\b/g;
+  let gpMatch: RegExpExecArray | null;
+  while ((gpMatch = genericPrimeRe.exec(clean)) !== null) {
+    const words = gpMatch[1].split(/\s+/);
+    while (words.length > 1 && LEADING_VERB_STOPWORDS.has(words[0].toLowerCase())) {
+      words.shift();
+    }
+    const stem = words.join(' ').trim();
+    if (stem && !LEADING_VERB_STOPWORDS.has(stem.toLowerCase())) {
+      addEntity(`${stem} ${gpMatch[2]}`, 'equipment');
+    }
+  }
+
+  for (const [zhRe, canonicalEn] of GRAPH_ZH_EQUIPMENT_MAP) {
+    if (zhRe.test(clean)) {
+      const hasPrime = new RegExp(`${zhRe.source}\\s*Prime`, 'i').test(clean);
+      addEntity(hasPrime ? `${canonicalEn} Prime` : canonicalEn, 'equipment');
+    }
+  }
+
+  for (const [re, modLabel] of GRAPH_MOD_PATTERNS) {
+    if (re.test(clean)) addEntity(modLabel, 'mod');
+  }
+  const genericModRe = /\b(Arcane|Primed|Galvanized|Archon|Umbral)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b/g;
+  let gmMatch: RegExpExecArray | null;
+  while ((gmMatch = genericModRe.exec(clean)) !== null) {
+    addEntity(`${gmMatch[1]} ${gmMatch[2]}`, 'mod');
+  }
+
+  for (const [re, statLabel] of GRAPH_STAT_PATTERNS) {
+    if (re.test(clean)) addEntity(statLabel, 'stat');
+  }
+
+  for (const [re, actLabel] of GRAPH_ACTIVITY_PATTERNS) {
+    if (re.test(clean)) addEntity(actLabel, 'activity');
+  }
+
+  for (const [re, buildLabel] of GRAPH_BUILD_PATTERNS) {
+    if (re.test(clean)) addEntity(buildLabel, 'build');
+  }
+
+  const enFriendRe =
+    /\b(?:friend|squadmate|teammate|clanmate|partner|duo\s+(?:partner|with)|plays?\s+with)\s+([A-Za-z][A-Za-z0-9_.-]{1,23})\b/gi;
+  let fm: RegExpExecArray | null;
+  while ((fm = enFriendRe.exec(clean)) !== null) {
+    const name = fm[1].trim();
+    if (!FRIEND_STOPWORDS.has(name.toLowerCase())) {
+      addEntity(name, 'friend');
+    }
+  }
+
+  const enSubjectPlaysRe =
+    /\b([A-Z][A-Za-z0-9_.-]{2,23})\s+(?:mains|plays|runs|brings)\b/g;
+  while ((fm = enSubjectPlaysRe.exec(clean)) !== null) {
+    const name = fm[1].trim();
+    const lowerName = name.toLowerCase();
+    const isKnownEquip =
+      GRAPH_KNOWN_FRAMES.some(f => f.toLowerCase() === lowerName) ||
+      GRAPH_KNOWN_WEAPONS.some(w => w.toLowerCase() === lowerName);
+    if (!FRIEND_STOPWORDS.has(lowerName) && !LEADING_VERB_STOPWORDS.has(lowerName) && !isKnownEquip) {
+      addEntity(name, 'friend');
+    }
+  }
+
+  const zhFriendRe =
+    /(?:好友|队友|固定队友?|搭档|氏族好友|经常和|常和)\s*([A-Za-z0-9_\u4e00-\u9fff.-]{2,16}?)(?=\s*(?:一起|组队|打|刷|玩|用|主玩|喜欢|常玩|专门|负责|的|$|[，,。！]))/g;
+  while ((fm = zhFriendRe.exec(clean)) !== null) {
+    const name = fm[1].trim();
+    if (name && !FRIEND_STOPWORDS.has(name.toLowerCase())) {
+      addEntity(name, 'friend');
+    }
+  }
+
+  const entities = typedEntities.slice(0, 16).map(e => e.label);
+  const equipments = typedEntities.filter(e => e.kind === 'equipment').map(e => e.label);
+  const mods = typedEntities.filter(e => e.kind === 'mod').map(e => e.label);
+  const stats = typedEntities.filter(e => e.kind === 'stat').map(e => e.label);
+  const activities = typedEntities.filter(e => e.kind === 'activity').map(e => e.label);
+  const friends = typedEntities.filter(e => e.kind === 'friend').map(e => e.label);
+  const builds = typedEntities.filter(e => e.kind === 'build').map(e => e.label);
+
+  const relations: MemoryRelationEdge[] = [];
+  const seenEdges = new Set<string>();
+  const addEdge = (source: string, relation: string, target: string) => {
+    if (!source || !target || source.toLowerCase() === target.toLowerCase()) return;
+    const key = `${source.toLowerCase()}|${relation}|${target.toLowerCase()}`;
+    if (seenEdges.has(key) || relations.length >= 20) return;
+    seenEdges.add(key);
+    relations.push({ source, relation, target });
+  };
+
+  const isRivenContext = /\brivens?\b|紫卡|裂罅/i.test(clean);
+  const isGoalContext =
+    category === 'goal' ||
+    /(?:goal|farm|farming|grind|saving|目标|想刷|正在刷|凑齐|攒)/i.test(clean);
+  const isMainContext =
+    /(?:\bmains?\b|main\s+(?:frame|warframe|weapon)|主玩|主用武器|主力武器|本命战甲)/i.test(
+      clean,
+    );
+
+  for (const eq of equipments) {
+    for (const act of activities) {
+      addEdge(eq, 'build_focus', act);
+    }
+    for (const mod of mods) {
+      addEdge(eq, 'uses_mod', mod);
+    }
+    for (const st of stats) {
+      addEdge(eq, isRivenContext ? 'riven_stat' : 'stat_focus', st);
+    }
+    for (const b of builds) {
+      addEdge(eq, 'build_archetype', b);
+    }
+  }
+
+  for (const friend of friends) {
+    addEdge('Operator', 'plays_with', friend);
+    for (const eq of equipments) {
+      addEdge(friend, 'plays_equipment', eq);
+    }
+    for (const act of activities) {
+      addEdge(friend, 'plays_activity', act);
+    }
+  }
+
+  if (friends.length === 0) {
+    if (isMainContext && equipments.length > 0) {
+      addEdge('Operator', 'mains', equipments[0]);
+    } else if (isGoalContext && entities.length > 0) {
+      addEdge('Operator', 'goal_target', entities[0]);
+    }
+  }
+
+  if (entities.length >= 2) {
+    const anchor = entities[0];
+    for (let i = 1; i < entities.length; i += 1) {
+      const other = entities[i];
+      const alreadyLinked = relations.some(
+        r =>
+          (r.source === anchor && r.target === other) ||
+          (r.source === other && r.target === anchor),
+      );
+      if (!alreadyLinked) {
+        addEdge(anchor, 'associated_with', other);
+      }
+    }
+  }
+
+  return { entities, relations };
+}
+
+export function parseMemoryEntitiesJson(raw: unknown): string[] {
+  let list: unknown[] | null = null;
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      return [];
+    }
+  }
+  if (!list) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    if (typeof item !== 'string') continue;
+    const clean = normalizeMemoryContent(item).slice(0, 80);
+    if (clean.length < 2 || containsSensitiveSecret(clean)) continue;
+    const lower = clean.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(clean);
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+
+export function parseMemoryRelationsJson(raw: unknown): MemoryRelationEdge[] {
+  let list: unknown[] | null = null;
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      return [];
+    }
+  }
+  if (!list) return [];
+  const out: MemoryRelationEdge[] = [];
+  const seen = new Set<string>();
+  for (const item of list) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const source =
+      typeof rec.source === 'string' ? normalizeMemoryContent(rec.source).slice(0, 80) : '';
+    const relation =
+      typeof rec.relation === 'string'
+        ? rec.relation
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9_:-]+/g, '_')
+            .slice(0, 48)
+        : '';
+    const target =
+      typeof rec.target === 'string' ? normalizeMemoryContent(rec.target).slice(0, 80) : '';
+    if (!source || !relation || !target) continue;
+    if (containsSensitiveSecret(source) || containsSensitiveSecret(target)) continue;
+    const key = `${source.toLowerCase()}|${relation}|${target.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ source, relation, target });
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+
+export function serializeMemoryEntitiesJson(entities: readonly string[] | undefined): string {
+  return JSON.stringify(parseMemoryEntitiesJson(entities ?? []));
+}
+
+export function serializeMemoryRelationsJson(
+  relations: readonly MemoryRelationEdge[] | undefined,
+): string {
+  return JSON.stringify(parseMemoryRelationsJson(relations ?? []));
+}
+
+export type HybridMemoryRankOptions = {
+  limit?: number;
+  includeExpired?: boolean;
+  nowMs?: number;
+  queryVector?: readonly number[];
+  vectorsById?: ReadonlyMap<string, readonly number[]>;
+};
+
+export type RankedHybridMemoryHit = {
+  record: OrdisMemoryEntry;
+  hybridScore: number;
+  lexicalRank: number | null;
+  vectorScore: number;
+  graphBoost?: number;
+  matchSource: HybridMatchSource;
+};
+
+export function rankMemoriesHybridLocal(
+  entries: readonly OrdisMemoryEntry[],
+  query: string,
+  options?: HybridMemoryRankOptions,
+): RankedHybridMemoryHit[] {
+  const limit = Math.max(1, Math.min(200, options?.limit ?? 8));
+  const includeExpired = Boolean(options?.includeExpired);
+  const nowMs = options?.nowMs ?? Date.now();
+  const activePool = includeExpired
+    ? [...entries]
+    : entries.filter(entry => !isMemoryEntryExpired(entry, nowMs));
+  if (activePool.length === 0) return [];
+
+  const baseHits = rankBaseMemoriesHybridLocal(activePool, query, {
+    ...options,
+    includeExpired: true,
+    nowMs,
+    limit: activePool.length,
+  });
+
+  const cleanQuery = query.trim();
+  if (!cleanQuery || baseHits.length <= 1) {
+    return baseHits.slice(0, limit);
+  }
+
+  const entryEntityKeys = new Map<string, Set<string>>();
+  const adjacency = new Map<string, Set<string>>();
+
+  const addUndirectedEdge = (k1: string, k2: string) => {
+    if (!k1 || !k2 || k1 === k2) return;
+    let s1 = adjacency.get(k1);
+    if (!s1) {
+      s1 = new Set<string>();
+      adjacency.set(k1, s1);
+    }
+    s1.add(k2);
+    let s2 = adjacency.get(k2);
+    if (!s2) {
+      s2 = new Set<string>();
+      adjacency.set(k2, s2);
+    }
+    s2.add(k1);
+  };
+
+  for (const entry of activePool) {
+    const hasPrecomputed =
+      (Array.isArray(entry.entities) && entry.entities.length > 0) ||
+      (Array.isArray(entry.relations) && entry.relations.length > 0);
+    const derived = hasPrecomputed
+      ? {
+          entities: entry.entities ?? [],
+          relations: entry.relations ?? [],
+        }
+      : extractMemoryEntitiesAndRelations(entry.content, entry.category);
+
+    const keySet = new Set<string>();
+    for (const ent of derived.entities) {
+      for (const k of canonicalizeGraphEntityKeys(ent)) {
+        keySet.add(k);
+      }
+    }
+    for (const edge of derived.relations) {
+      const srcKeys = canonicalizeGraphEntityKeys(edge.source);
+      const dstKeys = canonicalizeGraphEntityKeys(edge.target);
+      for (const sk of srcKeys) keySet.add(sk);
+      for (const dk of dstKeys) keySet.add(dk);
+      for (const sk of srcKeys) {
+        for (const dk of dstKeys) {
+          addUndirectedEdge(sk, dk);
+        }
+      }
+    }
+    entryEntityKeys.set(entry.id, keySet);
+  }
+
+  const queryLower = cleanQuery.toLowerCase();
+  const queryExtracted = extractMemoryEntitiesAndRelations(cleanQuery);
+  const queryEntityKeys = new Set<string>();
+  for (const ent of queryExtracted.entities) {
+    for (const k of canonicalizeGraphEntityKeys(ent)) {
+      queryEntityKeys.add(k);
+    }
+  }
+  for (const alias of expandWarframeMemoryAliases(cleanQuery)) {
+    for (const k of canonicalizeGraphEntityKeys(alias)) {
+      queryEntityKeys.add(k);
+    }
+  }
+  for (const keySet of entryEntityKeys.values()) {
+    for (const k of keySet) {
+      if (k.length >= 3 && queryLower.includes(k)) {
+        queryEntityKeys.add(k);
+      }
+    }
+  }
+
+  const seedEntitySources = new Map<string, Set<string>>();
+  const registerSeedSource = (entityKey: string, sourceId: string) => {
+    let set = seedEntitySources.get(entityKey);
+    if (!set) {
+      set = new Set<string>();
+      seedEntitySources.set(entityKey, set);
+    }
+    set.add(sourceId);
+  };
+
+  for (const qk of queryEntityKeys) {
+    registerSeedSource(qk, '__query__');
+  }
+
+  const seedCandidates = baseHits
+    .filter(h => h.lexicalRank !== null || h.vectorScore >= 0.25)
+    .slice(0, 2);
+  for (const seed of seedCandidates) {
+    const keys = entryEntityKeys.get(seed.record.id);
+    if (!keys) continue;
+    for (const k of keys) {
+      registerSeedSource(k, seed.record.id);
+    }
+  }
+
+  if (seedEntitySources.size === 0) {
+    return baseHits.slice(0, limit);
+  }
+
+  const oneHopSources = new Map<string, Set<string>>();
+  for (const [seedKey, sources] of seedEntitySources.entries()) {
+    const neighbors = adjacency.get(seedKey);
+    if (!neighbors) continue;
+    for (const nb of neighbors) {
+      let set = oneHopSources.get(nb);
+      if (!set) {
+        set = new Set<string>();
+        oneHopSources.set(nb, set);
+      }
+      for (const src of sources) {
+        set.add(src);
+      }
+    }
+  }
+
+  const expanded: RankedHybridMemoryHit[] = baseHits.map(hit => {
+    const id = hit.record.id;
+    const keys = new Set<string>(entryEntityKeys.get(id) ?? []);
+    const contentLower = hit.record.content.toLowerCase();
+
+    for (const seedKey of seedEntitySources.keys()) {
+      if (seedKey.length >= 3 && contentLower.includes(seedKey)) {
+        keys.add(seedKey);
+      }
+    }
+    for (const hopKey of oneHopSources.keys()) {
+      if (hopKey.length >= 3 && contentLower.includes(hopKey)) {
+        keys.add(hopKey);
+      }
+    }
+
+    if (keys.size === 0) {
+      return hit;
+    }
+
+    let sharedSeedCount = 0;
+    let oneHopMatchCount = 0;
+
+    for (const k of keys) {
+      const directSrcs = seedEntitySources.get(k);
+      if (directSrcs) {
+        const hasOtherMemorySeed = [...directSrcs].some(
+          src => src !== id && src !== '__query__',
+        );
+        const hasAliasQuerySeed = directSrcs.has('__query__') && hit.lexicalRank === null;
+        if (hasOtherMemorySeed || hasAliasQuerySeed) {
+          sharedSeedCount += 1;
+        }
+      }
+
+      const hopSrcs = oneHopSources.get(k);
+      if (hopSrcs && [...hopSrcs].some(src => src !== id)) {
+        oneHopMatchCount += 1;
+      }
+    }
+
+    if (sharedSeedCount === 0 && oneHopMatchCount === 0) {
+      return hit;
+    }
+
+    let rawBoost = 0;
+    if (sharedSeedCount > 0 && oneHopMatchCount > 0) {
+      rawBoost = 0.21 + Math.min(0.03, (sharedSeedCount + oneHopMatchCount - 2) * 0.015);
+    } else if (sharedSeedCount > 0) {
+      rawBoost = 0.18 + Math.min(0.06, (sharedSeedCount - 1) * 0.02);
+    } else {
+      rawBoost = 0.14 + Math.min(0.06, (oneHopMatchCount - 1) * 0.02);
+    }
+    const graphBoost = Math.round(Math.min(0.24, Math.max(0.14, rawBoost)) * 10000) / 10000;
+    const boostedScore = Math.round((hit.hybridScore + graphBoost) * 10000) / 10000;
+
+    return {
+      ...hit,
+      hybridScore: boostedScore,
+      graphBoost,
+      matchSource: hit.matchSource === 'fallback' ? 'hybrid' : hit.matchSource,
+    };
+  });
+
+  expanded.sort((a, b) => {
+    if (b.hybridScore !== a.hybridScore) return b.hybridScore - a.hybridScore;
+    if (a.record.pinned !== b.record.pinned) return a.record.pinned ? -1 : 1;
+    if (b.record.importance !== a.record.importance) {
+      return b.record.importance - a.record.importance;
+    }
+    return b.record.updatedAtMs - a.record.updatedAtMs;
+  });
+
+  return expanded.slice(0, limit);
+}
+
 export function selectRelevantMemories(
   entries: readonly OrdisMemoryEntry[],
   query: string,
@@ -2073,8 +3007,14 @@ export function selectRelevantMemories(
     const confidence = normalizeMemoryConfidence(entry.confidence, 0.75);
     const seenBoost = Math.min(5, Math.max(0, (entry.seenCount ?? 1) - 1)) * 2.5;
     const recallBoost = Math.min(6, Math.max(0, entry.recallCount ?? 0)) * 1.2;
+    const coreBoost = isCoreMemoryTopicKey(entry.topicKey) ? 95 : 0;
     let score =
-      (entry.pinned ? 100 : 0) + entry.importance * 12 + confidence * 8 + seenBoost + recallBoost;
+      (entry.pinned ? 100 : 0) +
+      coreBoost +
+      entry.importance * 12 +
+      confidence * 8 +
+      seenBoost +
+      recallBoost;
 
     if (tokens.length > 0) {
       let overlap = 0;
@@ -2137,16 +3077,62 @@ export function formatMemoryPromptBlock(
   const lines: string[] = [];
   let charCount = 0;
 
+  const tryPushLine = (line: string): boolean => {
+    const sepLen = lines.length > 0 ? 1 : 0;
+    if (charCount + sepLen + line.length > maxChars) return false;
+    lines.push(line);
+    charCount += sepLen + line.length;
+    return true;
+  };
+
+  const personaCore: string[] = [];
+  const bondCore: string[] = [];
+  const generalEntries: OrdisMemoryEntry[] = [];
+
   for (const entry of entries) {
-    const clean = normalizeMemoryContent(entry.content);
+    const marker = extractCoreMemorySlotMarker(entry.content);
+    const clean = normalizeMemoryContent(marker.content);
+    if (!clean || containsSensitiveSecret(clean)) continue;
+    const effectiveTopic = entry.topicKey ?? marker.topicKey;
+    if (effectiveTopic === 'core:persona') {
+      personaCore.push(clean);
+    } else if (effectiveTopic === 'core:operator_bond') {
+      bondCore.push(clean);
+    } else {
+      generalEntries.push(entry);
+    }
+  }
+
+  if (personaCore.length > 0) {
+    const header = '[Core Persona Evolution]';
+    const firstBullet = `- ${personaCore[0]}`;
+    if (header.length + 1 + firstBullet.length <= maxChars) {
+      tryPushLine(header);
+      for (const item of personaCore) {
+        if (!tryPushLine(`- ${item}`)) break;
+      }
+    }
+  }
+
+  if (bondCore.length > 0) {
+    const header = '[Operator Relationship Bond]';
+    const firstBullet = `- ${bondCore[0]}`;
+    const sep = lines.length > 0 ? 1 : 0;
+    if (charCount + sep + header.length + 1 + firstBullet.length <= maxChars) {
+      tryPushLine(header);
+      for (const item of bondCore) {
+        if (!tryPushLine(`- ${item}`)) break;
+      }
+    }
+  }
+
+  for (const entry of generalEntries) {
+    const clean = normalizeMemoryContent(extractCoreMemorySlotMarker(entry.content).content);
     if (!clean || containsSensitiveSecret(clean)) continue;
     const label = en ? CATEGORY_LABEL_EN[entry.category] : CATEGORY_LABEL_ZH[entry.category];
     const pinPrefix = entry.pinned ? '★ ' : '';
     const line = `- [${label}] ${pinPrefix}${clean}`;
-    const sepLen = lines.length > 0 ? 1 : 0;
-    if (charCount + sepLen + line.length > maxChars) break;
-    lines.push(line);
-    charCount += sepLen + line.length;
+    if (!tryPushLine(line)) break;
   }
 
   return lines.join('\n');

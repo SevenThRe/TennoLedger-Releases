@@ -16,6 +16,7 @@ import type { AssistantToolRunRecord } from '../assistantConfigModel.ts';
 import type { AssistantContext, AssistantToolHooks } from '../assistantModel.ts';
 import type { OrdisDirectorCue } from '../ordisDirectorModel.ts';
 import type { WikiLanguage } from '../wiki.ts';
+import type { SandboxExecutionResult } from './agentNative/contractsModel.ts';
 
 export const CAPABILITY_DOMAINS = [
   'catalog',
@@ -92,6 +93,32 @@ export type CapabilityRuntimeAdapters = {
   dispatchDirectorCue?: (cue: OrdisDirectorCue) => void;
   createAbortError?: () => Error;
   isAbortError?: (err: unknown) => boolean;
+  executeSandbox?: (params: {
+    code: string;
+    args?: Record<string, unknown>;
+    timeoutCpuMs?: number;
+  }) => Promise<SandboxExecutionResult>;
+  executeToolForge?: (params: {
+    rawArgs: Record<string, unknown>;
+    taintedByExternalData: boolean;
+  }) => Promise<{
+    fullResult: AssistantToolRunRecord['result'];
+    modelPayloadSource?: unknown;
+  }>;
+  executeSemanticUi?: (params: {
+    rawArgs: Record<string, unknown>;
+  }) => Promise<{
+    fullResult: AssistantToolRunRecord['result'];
+    modelPayloadSource?: unknown;
+  }>;
+  executeDelegateSubtask?: (params: {
+    objective: string;
+    contextNotes?: string;
+  }) => Promise<{
+    fullResult: AssistantToolRunRecord['result'];
+    modelPayloadSource?: unknown;
+  }>;
+  isTurnTaintedByExternalData?: () => boolean;
 };
 
 export type CapabilityExecutionContext = {
@@ -356,7 +383,10 @@ export class CapabilityRegistry {
       description: desc.description,
       inputSchema: serializeZodSchemaToJsonSchema(desc.inputSchema),
       annotations: {
-        readOnlyHint: desc.safetyTier === 'read',
+        readOnlyHint:
+          desc.safetyTier === 'read' &&
+          desc.toolName !== 'inspect_game_screen' &&
+          desc.toolName !== 'semantic_ui',
         destructiveHint: desc.safetyTier === 'confirm_required',
         idempotentHint: desc.safetyTier === 'read',
         openWorldHint:

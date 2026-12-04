@@ -221,7 +221,7 @@ function clamp(v: number, min: number, max: number): number {
 export function defaultOrdisVoicePrefs(): OrdisVoicePrefs {
   return {
     sttEnabled: true,
-    sttProvider: 'whisper_api',
+    sttProvider: 'browser',
     sttBaseUrl: 'http://127.0.0.1:8000/v1',
     sttModel: 'whisper-1',
     sttLang: 'auto',
@@ -231,8 +231,8 @@ export function defaultOrdisVoicePrefs(): OrdisVoicePrefs {
     vadSilenceMs: 1200,
 
     ttsEnabled: false,
-    ttsProvider: 'fish_speech_local',
-    ttsBaseUrl: 'http://127.0.0.1:8080',
+    ttsProvider: 'windows_sapi',
+    ttsBaseUrl: '',
     ttsModel: 'tts-1',
     ttsVoice: '',
     ttsRate: 1.06,
@@ -304,7 +304,7 @@ export function parseOrdisVoicePrefs(raw: string | null | undefined): OrdisVoice
     const migratedFromLegacyTts = !hasValidTtsProvider;
     const ttsProvider: OrdisTtsProvider = hasValidTtsProvider
       ? (rec.ttsProvider as OrdisTtsProvider)
-      : 'fish_speech_local';
+      : base.ttsProvider;
     const rawTtsBaseUrl =
       typeof rec.ttsBaseUrl === 'string' && rec.ttsBaseUrl.trim()
         ? rec.ttsBaseUrl.trim().slice(0, 300)
@@ -734,13 +734,25 @@ export function splitGlitchSpeechSegments(
 
 export const DEFAULT_ORDIS_WAKE_PHRASES: readonly string[] = [
   'hey ordis',
-  'ordis',
+  'ok ordis',
+  'hi ordis',
+  '你好奥迪斯',
+  '嗨奥迪斯',
   '嘿奥迪斯',
-  '奥迪斯',
+  '呼叫奥迪斯',
 ];
 
 function escapeRegexLiteral(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildCjkWakePatternBody(phrase: string): string {
+  for (const prefix of ['你好', '呼叫', '嗨', '嘿']) {
+    if (phrase.startsWith(prefix) && phrase.length > prefix.length) {
+      return `${escapeRegexLiteral(prefix)}[\\s,，、]*${escapeRegexLiteral(phrase.slice(prefix.length))}`;
+    }
+  }
+  return escapeRegexLiteral(phrase);
 }
 
 /**
@@ -773,15 +785,21 @@ export function matchesOrdisWakePhrase(
         return { matched: true, strippedPrompt: rest };
       }
     } else {
-      const chars = Array.from(phrase);
-      const body =
-        chars.length >= 2 && chars[0] === '嘿'
-          ? `嘿[\\s,，、]*${escapeRegexLiteral(chars.slice(1).join(''))}`
-          : escapeRegexLiteral(phrase);
+      const body = buildCjkWakePatternBody(phrase);
       const pattern = new RegExp(`^${body}(?=$|[\\s,，.。!！?？:：;；~—-]|[^\\s])([\\s\\S]*)$`, 'i');
       const match = pattern.exec(cleaned);
       if (match) {
         const rest = (match[1] ?? '').replace(/^[\s,，.。!！?？:：;；~—-]+/, '').trim();
+        return { matched: true, strippedPrompt: rest };
+      }
+    }
+  }
+
+  if (phrases === DEFAULT_ORDIS_WAKE_PHRASES) {
+    const vocative = /^(?:ordis|奥迪斯)\s*[,，!！:：]+\s*(\S[\s\S]*)$/i.exec(cleaned);
+    if (vocative) {
+      const rest = (vocative[1] ?? '').replace(/^[\s,，.。!！?？:：;；~—-]+/, '').trim();
+      if (rest) {
         return { matched: true, strippedPrompt: rest };
       }
     }
@@ -1223,4 +1241,463 @@ export function buildMultipartFormData(
     contentType: `multipart/form-data; boundary=${boundary}`,
     body,
   };
+}
+
+export type OrdisVoicePackStatus = {
+  installed: boolean;
+  packDir: string;
+  engineKind: 'sapi_cephalon_dsp' | 'silero_vad_onnx' | 'sherpa_onnx' | 'ordis_voice_bin';
+  totalBytes: number;
+  downloading: boolean;
+  progressPct: number;
+  error: string | null;
+};
+
+export type RecentTtsUtterance = {
+  normalized: string;
+  raw: string;
+  startedAtMs: number;
+  endedAtMs: number | null;
+};
+
+export function normalizeSpeechEchoText(raw: string): string {
+  const prepped = prepareTextForOrdisSpeech(raw) || raw;
+  return prepped
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function compactEchoKey(normalized: string): string {
+  return normalized.replace(/\s+/g, '');
+}
+
+function tokenizeEchoUnits(normalized: string): string[] {
+  return normalized.match(/[a-z0-9]+|[\u4e00-\u9fff]/gu) ?? [];
+}
+
+/** Appends an active TTS utterance to a bounded ring buffer for self-echo cancellation. */
+export function appendRecentTtsUtterance(
+  ring: readonly RecentTtsUtterance[],
+  text: string,
+  nowMs: number,
+  maxEntries = 12,
+): RecentTtsUtterance[] {
+  const normalized = normalizeSpeechEchoText(text);
+  if (!normalized) return [...ring];
+  const cap = Math.max(1, Math.floor(maxEntries));
+  const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
+  const next: RecentTtsUtterance = {
+    normalized,
+    raw: text.trim(),
+    startedAtMs: safeNow,
+    endedAtMs: null,
+  };
+  const merged = [...ring, next];
+  return merged.length > cap ? merged.slice(merged.length - cap) : merged;
+}
+
+/** Marks all currently open TTS utterances in the ring buffer as ended at `nowMs`. */
+export function markRecentTtsUtteranceEnded(
+  ring: readonly RecentTtsUtterance[],
+  nowMs: number,
+): RecentTtsUtterance[] {
+  const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
+  return ring.map(item =>
+    item.endedAtMs === null
+      ? { ...item, endedAtMs: Math.max(item.startedAtMs, safeNow) }
+      : item,
+  );
+}
+
+export function findWakePhraseInTranscript(
+  transcript: string,
+  phrases: readonly string[] = DEFAULT_ORDIS_WAKE_PHRASES,
+): { matched: boolean; strippedPrompt: string } {
+  const leading = matchesOrdisWakePhrase(transcript, phrases);
+  if (leading.matched) return leading;
+
+  const lower = transcript.toLowerCase();
+  let bestIdx = -1;
+  for (const rawPhrase of phrases) {
+    const phrase = rawPhrase.trim().toLowerCase();
+    if (!phrase) continue;
+    let searchFrom = 0;
+    while (searchFrom < lower.length) {
+      const idx = lower.indexOf(phrase, searchFrom);
+      if (idx < 0) break;
+      const prevChar = idx > 0 ? lower[idx - 1] : ' ';
+      const isAsciiPhrase = /^[a-z0-9\s'-]+$/i.test(phrase);
+      const validBoundary = !isAsciiPhrase || !/[a-z0-9]/i.test(prevChar);
+      if (validBoundary && (bestIdx === -1 || idx < bestIdx)) {
+        const subMatch = matchesOrdisWakePhrase(transcript.slice(idx), phrases);
+        if (subMatch.matched) {
+          bestIdx = idx;
+          break;
+        }
+      }
+      searchFrom = idx + 1;
+    }
+  }
+
+  if (bestIdx > 0) {
+    return matchesOrdisWakePhrase(transcript.slice(bestIdx), phrases);
+  }
+  return { matched: false, strippedPrompt: '' };
+}
+
+/**
+ * Determines whether a recognized microphone transcript is acoustic/lexical bleed from Ordis's
+ * own recent TTS playback, while allowing genuine wake-phrase + novel barge-in commands through.
+ */
+export function isLikelyOrdisSelfEcho(params: {
+  transcript: string;
+  recentUtterances: readonly RecentTtsUtterance[];
+  activeSpeaking: boolean;
+  systemOutputPeak?: number;
+  nowMs: number;
+  echoWindowMs?: number;
+}): { isEcho: boolean; similarity: number; novelCommandText: string } {
+  const normTranscript = normalizeSpeechEchoText(params.transcript);
+  if (!normTranscript) {
+    return { isEcho: false, similarity: 0, novelCommandText: '' };
+  }
+
+  const safeNow = Number.isFinite(params.nowMs) ? params.nowMs : 0;
+  const echoWindowMs =
+    typeof params.echoWindowMs === 'number' && Number.isFinite(params.echoWindowMs)
+      ? Math.max(500, params.echoWindowMs)
+      : 6500;
+
+  const activeWindow = params.recentUtterances.filter(
+    u =>
+      u.normalized.length > 0 &&
+      (u.endedAtMs === null ||
+        (safeNow - u.endedAtMs <= echoWindowMs && safeNow >= u.startedAtMs - 1000)),
+  );
+
+  const wake = findWakePhraseInTranscript(params.transcript);
+
+  if (activeWindow.length === 0) {
+    return {
+      isEcho: false,
+      similarity: 0,
+      novelCommandText: wake.matched ? wake.strippedPrompt : params.transcript.trim(),
+    };
+  }
+
+  const utteranceTokens = new Set<string>();
+  const compactUtterances: string[] = [];
+  for (const u of activeWindow) {
+    for (const tok of tokenizeEchoUnits(u.normalized)) {
+      utteranceTokens.add(tok);
+    }
+    const compact = compactEchoKey(u.normalized);
+    if (compact) compactUtterances.push(compact);
+  }
+
+  const transcriptUnits = tokenizeEchoUnits(normTranscript);
+  let matchedUnits = 0;
+  for (const tok of transcriptUnits) {
+    if (utteranceTokens.has(tok)) matchedUnits += 1;
+  }
+  const unitCoverage = transcriptUnits.length > 0 ? matchedUnits / transcriptUnits.length : 0;
+
+  const compactTranscript = compactEchoKey(normTranscript);
+  let bestContainment = 0;
+  for (const compactU of compactUtterances) {
+    if (compactTranscript.length >= 2 && compactU.includes(compactTranscript)) {
+      bestContainment = 1;
+      break;
+    }
+    if (compactU.length >= 4 && compactTranscript.includes(compactU)) {
+      const ratio = compactU.length / compactTranscript.length;
+      if (ratio > bestContainment) bestContainment = ratio;
+    }
+  }
+
+  const similarity = Math.round(clamp(Math.max(unitCoverage, bestContainment), 0, 1) * 1000) / 1000;
+
+  if (wake.matched) {
+    const cleanCmd = wake.strippedPrompt.trim();
+    if (cleanCmd) {
+      const normCmd = normalizeSpeechEchoText(cleanCmd);
+      const compactCmd = compactEchoKey(normCmd);
+      const cmdContainedInTts =
+        compactCmd.length > 0 && compactUtterances.some(u => u.includes(compactCmd));
+      if (!cmdContainedInTts) {
+        const cmdUnits = tokenizeEchoUnits(normCmd);
+        let novelAsciiWords = 0;
+        let novelCjkChars = 0;
+        for (const tok of cmdUnits) {
+          if (utteranceTokens.has(tok)) continue;
+          if (/^[a-z0-9]{2,}$/i.test(tok)) novelAsciiWords += 1;
+          else if (/^[\u4e00-\u9fff]$/u.test(tok)) novelCjkChars += 1;
+        }
+        if (novelAsciiWords >= 1 || novelCjkChars >= 2) {
+          return {
+            isEcho: false,
+            similarity,
+            novelCommandText: cleanCmd,
+          };
+        }
+      }
+    } else {
+      const wakeInTts = compactUtterances.some(u => u.includes(compactTranscript));
+      if (!wakeInTts && similarity < 0.6) {
+        return {
+          isEcho: false,
+          similarity,
+          novelCommandText: '',
+        };
+      }
+    }
+  }
+
+  const outputActive =
+    params.activeSpeaking ||
+    (typeof params.systemOutputPeak === 'number' &&
+      Number.isFinite(params.systemOutputPeak) &&
+      params.systemOutputPeak >= 0.06);
+  const threshold = outputActive ? 0.55 : 0.65;
+  const isEcho = similarity >= threshold;
+
+  return {
+    isEcho,
+    similarity,
+    novelCommandText: isEcho ? '' : wake.matched ? wake.strippedPrompt : params.transcript.trim(),
+  };
+}
+
+export type VoiceFrameFeatures = {
+  rms: number;
+  zcr: number;
+  peak: number;
+  isSpeechLike: boolean;
+};
+
+/**
+ * Computes RMS energy, 16kHz-normalized zero-crossing rate, peak amplitude, and speech-band
+ * classification while rejecting steady DC hum and high-crest-factor impulse clicks.
+ */
+export function analyzeVoiceFrameFeatures(
+  samples: Float32Array,
+  sampleRate: number,
+  rmsThreshold = 0.015,
+): VoiceFrameFeatures {
+  if (samples.length === 0) {
+    return { rms: 0, zcr: 0, peak: 0, isSpeechLike: false };
+  }
+
+  let sum = 0;
+  let sumSq = 0;
+  let peak = 0;
+  let zeroCrossings = 0;
+  let prev = Number.isFinite(samples[0]) ? samples[0] : 0;
+
+  for (let i = 0; i < samples.length; i += 1) {
+    const s = Number.isFinite(samples[i]) ? samples[i] : 0;
+    sum += s;
+    sumSq += s * s;
+    const abs = Math.abs(s);
+    if (abs > peak) peak = abs;
+    if (i > 0) {
+      if ((s >= 0 && prev < 0) || (s < 0 && prev >= 0)) {
+        zeroCrossings += 1;
+      }
+      prev = s;
+    }
+  }
+
+  const rawRms = Math.sqrt(sumSq / samples.length);
+  const mean = sum / samples.length;
+  const acRms = Math.sqrt(Math.max(0, sumSq / samples.length - mean * mean));
+  const safeRate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : 16000;
+  const rawZcr = samples.length > 1 ? zeroCrossings / (samples.length - 1) : 0;
+  const normZcr = rawZcr > 0.38 ? rawZcr : Math.min(1, rawZcr * (safeRate / 16000));
+
+  const threshold = Number.isFinite(rmsThreshold) && rmsThreshold > 0 ? rmsThreshold : 0.015;
+  const crestFactor = rawRms > 1e-6 ? peak / rawRms : Number.POSITIVE_INFINITY;
+  const isSpeechLike =
+    rawRms >= threshold &&
+    acRms >= threshold * 0.75 &&
+    normZcr >= 0.01 &&
+    normZcr <= 0.38 &&
+    crestFactor <= 6.5;
+
+  return {
+    rms: clamp(Number(rawRms.toFixed(4)), 0, 1),
+    zcr: clamp(Number(normZcr.toFixed(4)), 0, 1),
+    peak: clamp(Number(peak.toFixed(4)), 0, 1),
+    isSpeechLike,
+  };
+}
+
+export type ParalinguisticCue = 'sigh' | 'laugh' | 'energetic';
+
+type CleanFrameStat = {
+  rms: number;
+  zcr: number;
+  durationMs: number;
+  startMs: number;
+  endMs: number;
+};
+
+/** Detects non-lexical vocal affect cues (sigh, laugh, energetic projection) from frame history. */
+export function detectParalinguisticCue(
+  history: readonly { rms: number; zcr: number; durationMs: number }[],
+): ParalinguisticCue | null {
+  if (history.length === 0) return null;
+
+  const frames: CleanFrameStat[] = [];
+  let cursorMs = 0;
+  for (const raw of history) {
+    if (
+      !Number.isFinite(raw.rms) ||
+      !Number.isFinite(raw.zcr) ||
+      !Number.isFinite(raw.durationMs) ||
+      raw.durationMs <= 0
+    ) {
+      continue;
+    }
+    const startMs = cursorMs;
+    const endMs = cursorMs + raw.durationMs;
+    cursorMs = endMs;
+    frames.push({
+      rms: Math.max(0, raw.rms),
+      zcr: Math.max(0, raw.zcr),
+      durationMs: raw.durationMs,
+      startMs,
+      endMs,
+    });
+  }
+  if (frames.length === 0) return null;
+
+  // 1. Laugh: >= 3 rhythmic amplitude bursts (rms >= 0.045) separated by 110..280ms valleys (~3.5-7 Hz).
+  type BurstSpan = {
+    startMs: number;
+    endMs: number;
+    durationMs: number;
+    peakRms: number;
+    peakMs: number;
+  };
+  const bursts: BurstSpan[] = [];
+  let curBurst: BurstSpan | null = null;
+
+  for (let i = 0; i < frames.length; i += 1) {
+    const f = frames[i];
+    const prevRms = i > 0 ? frames[i - 1].rms : 0;
+    const nextRms = i + 1 < frames.length ? frames[i + 1].rms : 0;
+    const isDeepLocalValley =
+      curBurst !== null &&
+      f.rms < curBurst.peakRms * 0.62 &&
+      prevRms > f.rms * 1.25 &&
+      nextRms > f.rms * 1.25;
+
+    if (f.rms >= 0.045 && !isDeepLocalValley) {
+      const midMs = (f.startMs + f.endMs) / 2;
+      if (!curBurst) {
+        curBurst = {
+          startMs: f.startMs,
+          endMs: f.endMs,
+          durationMs: f.durationMs,
+          peakRms: f.rms,
+          peakMs: midMs,
+        };
+      } else {
+        curBurst.endMs = f.endMs;
+        curBurst.durationMs += f.durationMs;
+        if (f.rms > curBurst.peakRms) {
+          curBurst.peakRms = f.rms;
+          curBurst.peakMs = midMs;
+        }
+      }
+    } else if (curBurst) {
+      bursts.push(curBurst);
+      curBurst = null;
+    }
+  }
+  if (curBurst) bursts.push(curBurst);
+
+  if (bursts.length >= 3) {
+    let rhythmicLinks = 0;
+    for (let i = 1; i < bursts.length; i += 1) {
+      const prevB = bursts[i - 1];
+      const nextB = bursts[i];
+      const valleyMs = nextB.startMs - prevB.endMs;
+      const periodMs = nextB.peakMs - prevB.peakMs;
+      const validBursts = prevB.durationMs <= 240 && nextB.durationMs <= 240;
+      const validCadence =
+        validBursts &&
+        ((valleyMs >= 110 && valleyMs <= 280) ||
+          (periodMs >= 140 && periodMs <= 286 && valleyMs >= 50 && valleyMs <= 280));
+      if (validCadence) {
+        rhythmicLinks += 1;
+        if (rhythmicLinks >= 2) return 'laugh';
+      } else {
+        rhythmicLinks = 0;
+      }
+    }
+  }
+
+  // 2. Sigh: sustained breathy exhalation (rms 0.018..0.14, zcr >= 0.11, smooth decay >= 600ms).
+  let sighRun: CleanFrameStat[] = [];
+  const checkSighRun = (run: readonly CleanFrameStat[]): boolean => {
+    if (run.length < 3) return false;
+    const totalMs = run.reduce((acc, f) => acc + f.durationMs, 0);
+    if (totalMs < 600) return false;
+
+    let peakRms = 0;
+    let peakIdx = 0;
+    for (let i = 0; i < run.length; i += 1) {
+      if (run[i].rms > peakRms) {
+        peakRms = run[i].rms;
+        peakIdx = i;
+      }
+    }
+    if (peakIdx > Math.floor(run.length * 0.5)) return false;
+
+    for (let i = peakIdx + 1; i < run.length; i += 1) {
+      if (run[i].rms - run[i - 1].rms > 0.022) return false;
+    }
+
+    const halfIdx = Math.max(1, Math.floor(run.length / 2));
+    const tailStart = Math.max(1, Math.floor((run.length * 2) / 3));
+    const headMean =
+      run.slice(0, halfIdx).reduce((s, f) => s + f.rms, 0) / halfIdx;
+    const tailSlice = run.slice(tailStart);
+    const tailMean =
+      tailSlice.reduce((s, f) => s + f.rms, 0) / Math.max(1, tailSlice.length);
+
+    return headMean > tailMean * 1.15 && run[run.length - 1].rms <= peakRms * 0.85;
+  };
+
+  for (const f of frames) {
+    if (f.rms >= 0.018 && f.rms <= 0.14 && f.zcr >= 0.11) {
+      sighRun.push(f);
+    } else {
+      if (checkSighRun(sighRun)) return 'sigh';
+      sighRun = [];
+    }
+  }
+  if (checkSighRun(sighRun)) return 'sigh';
+
+  // 3. Energetic: sustained high-projection speech (rms >= 0.18 across >= 450ms).
+  let energeticMs = 0;
+  let dipBridgeMs = 0;
+  for (const f of frames) {
+    if (f.rms >= 0.18) {
+      energeticMs += f.durationMs;
+      dipBridgeMs = 0;
+      if (energeticMs >= 450) return 'energetic';
+    } else if (energeticMs > 0 && f.rms >= 0.09 && dipBridgeMs + f.durationMs <= 60) {
+      dipBridgeMs += f.durationMs;
+    } else {
+      energeticMs = 0;
+      dipBridgeMs = 0;
+    }
+  }
+
+  return null;
 }

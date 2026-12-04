@@ -4,23 +4,29 @@ import {
   applyMemoryConsolidationOps,
   consolidateMemoryCandidates,
   containsSensitiveSecret,
+  extractMemoryEntitiesAndRelations,
   extractTurnMemoryCandidates,
   formatMemoryBlockForPrompt,
   formatMemoryPromptBlock,
+  isCoreMemoryTopicKey,
   normalizeMemoryCategory,
   normalizeMemoryContent,
   normalizeMemoryImportance,
   parseLlmConsolidationJson,
   pruneStaleAutoMemories,
+  rankMemoriesHybridLocal,
   selectRelevantMemories,
   type OrdisMemoryEntry,
 } from '../src/assistant/memoryModel.ts';
+import { DEFAULT_CAPABILITY_REGISTRY } from '../src/assistant/capabilities/index.ts';
 import {
   clearAutoLearnedOrdisMemories,
   getOrdisAutoLearnEnabled,
   listOrdisMemories,
   listOrdisRecentQueries,
+  normalizeRawMemory,
   runPostTurnMemoryConsolidation,
+  searchOrdisMemoriesHybrid,
   setOrdisAutoLearnEnabled,
   upsertOrdisMemory,
 } from '../src/assistant/memoryRuntime.ts';
@@ -693,4 +699,239 @@ test('P1-B & P2 Round-2 QA regressions: extended PII/2FA/Luhn secrets, no-mark i
   assert.equal(goalCands.length, 1);
   assert.equal(goalCands[0].category, 'goal');
   assert.match(goalCands[0].content, /刷满段位/);
+});
+
+test('Core Memory blocks (core:persona & core:operator_bond), manage_memory(update_core), and compound clause extraction', async () => {
+  const restoreStorage = installMockLocalStorage();
+  try {
+    // 1. Compound sentence ending in a question preserves declarative clause while rejecting hypotheticals
+    const compoundZh = extractTurnMemoryCandidates('我刚回坑主玩毒妈，怎么配卡？', '', 'zh');
+    assert.ok(compoundZh.some(c => c.topicKey === 'main_frame' && c.content === '主玩 毒妈'));
+    assert.equal(compoundZh.some(c => /怎么配卡/.test(c.content)), false);
+
+    const compoundEn = extractTurnMemoryCandidates(
+      'I just came back and main Saryn, how should I mod her?',
+      '',
+      'en',
+    );
+    assert.ok(compoundEn.some(c => c.topicKey === 'main_frame' && c.content === 'Mains Saryn'));
+
+    // Hypothetical / predicate questions must still be rejected
+    assert.deepEqual(extractTurnMemoryCandidates('如果我主玩毒妈，怎么配卡？', '', 'zh'), []);
+    assert.deepEqual(extractTurnMemoryCandidates('主玩毒妈，会不会太脆？', '', 'zh'), []);
+    assert.deepEqual(extractTurnMemoryCandidates('If I main Saryn, how should I build her?', '', 'en'), []);
+
+    // Companion life context declarative extraction
+    const lifeCands = extractTurnMemoryCandidates('期末考挂科了心情很差', '', 'zh');
+    assert.equal(lifeCands.length, 1);
+    assert.equal(lifeCands[0].category, 'fact');
+    assert.equal(lifeCands[0].content, '期末考挂科了心情很差');
+
+    // 2. manage_memory update_core updates dedicated core slots without creating duplicates
+    assert.equal(isCoreMemoryTopicKey('core:persona'), true);
+    assert.equal(isCoreMemoryTopicKey('core:operator_bond'), true);
+    assert.equal(isCoreMemoryTopicKey('main_frame'), false);
+
+    assert.equal(
+      DEFAULT_CAPABILITY_REGISTRY.isMutatingToolCall('manage_memory', {
+        action: 'update_core',
+        coreSlot: 'operator_bond',
+        content: 'Trusted late-night companion after exams',
+      }),
+      true,
+    );
+
+    const memDesc = DEFAULT_CAPABILITY_REGISTRY.getByToolName('manage_memory')!;
+    const scope = 'acct-core-test';
+    const hooks = {
+      capabilities: {
+        memoryAction: async (req: {
+          action: string;
+          id?: string;
+          category?: string;
+          content?: string;
+          importance?: number;
+          pinned?: boolean;
+          limit?: number;
+        }) => {
+          if (req.action === 'list') {
+            const items = await listOrdisMemories({ accountScope: scope, limit: req.limit ?? 50 });
+            return { memories: items };
+          }
+          const saved = await upsertOrdisMemory({
+            accountScope: scope,
+            id: req.id,
+            category: req.category,
+            content: req.content ?? '',
+            importance: req.importance,
+            pinned: req.pinned,
+            source: 'agent',
+          });
+          return { saved };
+        },
+      },
+    };
+
+    const resPersona = await memDesc.execute(
+      { en: true, accountScope: scope, hooks } as never,
+      {
+        action: 'update_core',
+        coreSlot: 'persona',
+        content: 'Dry-witted yet extra gentle whenever Operator mentions exam fatigue.',
+      },
+    );
+    assert.equal(resPersona.fullResult.ok, true);
+
+    await memDesc.execute(
+      { en: true, accountScope: scope, hooks } as never,
+      {
+        action: 'update_core',
+        coreSlot: 'operator_bond',
+        content: 'Returning veteran preparing for finals while rebuilding Saryn Prime.',
+      },
+    );
+    // Second update to same coreSlot replaces in-place instead of duplicating
+    await memDesc.execute(
+      { en: true, accountScope: scope, hooks } as never,
+      {
+        action: 'update_core',
+        coreSlot: 'operator_bond',
+        content: 'Passed makeup exam; bonding over late-night Relic runs.',
+      },
+    );
+
+    await upsertOrdisMemory({
+      accountScope: scope,
+      category: 'playstyle',
+      content: 'Mains Saryn Prime',
+      topicKey: 'main_frame',
+      source: 'auto_extracted',
+    });
+
+    const stored = await listOrdisMemories({ accountScope: scope, limit: 20 });
+    assert.equal(stored.filter(m => m.topicKey === 'core:persona').length, 1);
+    assert.equal(stored.filter(m => m.topicKey === 'core:operator_bond').length, 1);
+    assert.equal(
+      stored.find(m => m.topicKey === 'core:operator_bond')?.content,
+      'Passed makeup exam; bonding over late-night Relic runs.',
+    );
+
+    const blockEn = formatMemoryBlockForPrompt(stored, 'en');
+    const personaIdx = blockEn.indexOf('[Core Persona Evolution]');
+    const bondIdx = blockEn.indexOf('[Operator Relationship Bond]');
+    const bulletIdx = blockEn.indexOf('- [playstyle] Mains Saryn Prime');
+    assert.ok(personaIdx >= 0, 'Expected [Core Persona Evolution] section');
+    assert.ok(bondIdx > personaIdx, 'Expected [Operator Relationship Bond] after persona section');
+    assert.ok(bulletIdx > bondIdx, 'Expected general recalled bullets after core sections');
+    assert.equal(CJK_RE.test(blockEn), false);
+  } finally {
+    restoreStorage();
+  }
+});
+
+test('Entity-Relation Memory Graph extracts structured edges and performs 1-hop associative recall', async () => {
+  const restoreStorage = installMockLocalStorage();
+  try {
+    const g1 = extractMemoryEntitiesAndRelations(
+      'Wisp Prime build focus is Eidolon hunting with Arcane Energize',
+      'playstyle',
+    );
+    assert.ok(g1.entities.includes('Wisp Prime'));
+    assert.ok(g1.entities.includes('Eidolon'));
+    assert.ok(g1.entities.includes('Arcane Energize'));
+    assert.ok(
+      g1.relations.some(
+        r => r.source === 'Wisp Prime' && r.relation === 'build_focus' && r.target === 'Eidolon',
+      ),
+    );
+
+    const g2 = extractMemoryEntitiesAndRelations(
+      'Torid riven needs Crit Damage and Multishot',
+      'preference',
+    );
+    assert.ok(g2.entities.includes('Torid'));
+    assert.ok(g2.entities.includes('Crit Damage'));
+    assert.ok(
+      g2.relations.some(
+        r => r.source === 'Torid' && r.relation === 'riven_stat' && r.target === 'Crit Damage',
+      ),
+    );
+
+    const now = 1_710_000_000_000;
+    const memories: OrdisMemoryEntry[] = [
+      makeMem('seed-squad', 'Squadmate Kestrel99 joins every Eidolon night', {
+        category: 'fact',
+        updatedAtMs: now - 5_000,
+      }),
+      makeMem('hop-partner-frame', 'Kestrel99 mains Harrow Prime for crit buff', {
+        category: 'fact',
+        updatedAtMs: now - 10_000,
+      }),
+      makeMem('unrelated-ui', 'Prefer compact tables and midnight purple theme', {
+        category: 'preference',
+        updatedAtMs: now - 1_000,
+      }),
+      {
+        ...makeMem('expired-partner', 'Kestrel99 used to play Volt Prime', {
+          category: 'fact',
+          updatedAtMs: now - 50_000,
+        }),
+        validUntilMs: now - 1_000,
+      },
+    ];
+
+    const ranked = rankMemoriesHybridLocal(memories, 'Planning Eidolon squad tonight', {
+      limit: 3,
+      nowMs: now,
+    });
+    assert.equal(ranked[0].record.id, 'seed-squad');
+    assert.equal(ranked[1].record.id, 'hop-partner-frame');
+    assert.ok(
+      (ranked[1].graphBoost ?? 0) >= 0.14 && (ranked[1].graphBoost ?? 0) <= 0.24,
+      `Expected bounded 1-hop graph boost in [0.14, 0.24], got ${ranked[1].graphBoost}`,
+    );
+    assert.equal(ranked.some(h => h.record.id === 'expired-partner'), false);
+
+    // Runtime roundtrip of entitiesJson / relationsJson
+    const saved = await upsertOrdisMemory({
+      accountScope: 'acct-graph',
+      category: 'playstyle',
+      content: 'Wisp Prime build for Eidolon',
+      source: 'manual',
+    });
+    assert.ok(saved.entities?.includes('Wisp Prime'));
+    assert.ok(saved.entities?.includes('Eidolon'));
+
+    const hydrated = normalizeRawMemory({
+      id: 'raw-1',
+      category: 'preference',
+      content: 'Torid riven target',
+      entitiesJson: JSON.stringify(['Torid', 'Crit Damage']),
+      relationsJson: JSON.stringify([
+        { source: 'Torid', relation: 'riven_stat', target: 'Crit Damage' },
+      ]),
+    });
+    assert.ok(hydrated);
+    assert.deepEqual(hydrated.entities, ['Torid', 'Crit Damage']);
+    assert.deepEqual(hydrated.relations, [
+      { source: 'Torid', relation: 'riven_stat', target: 'Crit Damage' },
+    ]);
+
+    await upsertOrdisMemory({
+      accountScope: 'acct-graph',
+      category: 'fact',
+      content: 'Madurai focus strips Eidolon shields instantly',
+      source: 'manual',
+    });
+    const hybridHits = await searchOrdisMemoriesHybrid({
+      accountScope: 'acct-graph',
+      query: 'Wisp Prime',
+      limit: 5,
+      nowMs: now,
+    });
+    assert.equal(hybridHits.length, 2);
+    assert.equal(hybridHits[0].record.id, saved.id);
+  } finally {
+    restoreStorage();
+  }
 });

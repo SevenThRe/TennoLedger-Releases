@@ -1,0 +1,463 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import vm from 'node:vm';
+import type {
+  StagedUiOrAppAction,
+  ToolVerificationReport,
+  WidgetSandboxSpec,
+} from '../src/assistant/agentNative/contractsModel.ts';
+import {
+  assertOpaqueWidgetSandboxAttr,
+  buildWidgetSrcDoc,
+  clampWidgetHeight,
+  createWidgetInstanceNonce,
+  isOpaqueWidgetSandboxAttr,
+  parseAndValidateWidgetHostMessage,
+  parseToolVerificationReportJson,
+  sanitizeWidgetThemeVars,
+  summarizeVerificationStages,
+  WIDGET_CSP_CONTENT,
+  WIDGET_IFRAME_SANDBOX_ATTR,
+  WIDGET_MAX_HEIGHT_PX,
+  WIDGET_MAX_STRING_LEN,
+  WIDGET_MIN_HEIGHT_PX,
+  WIDGET_RPC_CHANNEL,
+} from '../src/assistant/agentNative/widgetSandboxModel.ts';
+
+const SAMPLE_SPEC: WidgetSandboxSpec = {
+  id: 'w-endo-sim-1',
+  titleZh: '镀层 MOD 升满收益模拟器',
+  titleEn: 'Galvanized Mod Max-Rank Simulator',
+  subtitleZh: '支持自定义内融核心成本与市价对比',
+  subtitleEn: 'Interactive Endo cost & WFM spread calculator',
+  html: '<div id="app"><span class="tabular-nums">30,690 Endo</span></div>',
+  css: '.card { border: 1px solid var(--border); color: var(--cmd-mint); }',
+  script: 'tennoWidget.reportHeight(310);',
+  initialData: { endoCost: 30690, basePrice: 18, maxPrice: 125 },
+  preferredHeight: 280,
+  sourceToolName: 'endo_profit_sim',
+  verified: true,
+};
+
+test('WIDGET_IFRAME_SANDBOX_ATTR enforces strict opaque null-origin and forbids allow-same-origin/popups/top-nav', () => {
+  assert.equal(WIDGET_IFRAME_SANDBOX_ATTR, 'allow-scripts');
+  assert.equal(WIDGET_IFRAME_SANDBOX_ATTR.includes('allow-same-origin'), false);
+  assert.equal(WIDGET_IFRAME_SANDBOX_ATTR.includes('allow-top-navigation'), false);
+  assert.equal(WIDGET_IFRAME_SANDBOX_ATTR.includes('allow-popups'), false);
+
+  assert.equal(assertOpaqueWidgetSandboxAttr(), 'allow-scripts');
+  assert.equal(isOpaqueWidgetSandboxAttr('allow-scripts'), true);
+  assert.equal(isOpaqueWidgetSandboxAttr('  allow-scripts  '), true);
+
+  for (const unsafeAttr of [
+    '',
+    'allow-same-origin',
+    'allow-scripts allow-same-origin',
+    'allow-scripts allow-top-navigation',
+    'allow-scripts allow-top-navigation-by-user-activation',
+    'allow-scripts allow-popups',
+    'allow-scripts allow-popups-to-escape-sandbox',
+    'allow-scripts allow-forms',
+    'allow-scripts allow-modals',
+  ]) {
+    assert.equal(isOpaqueWidgetSandboxAttr(unsafeAttr), false, `Expected ${unsafeAttr} to be rejected`);
+    assert.throws(() => assertOpaqueWidgetSandboxAttr(unsafeAttr));
+  }
+});
+
+test('buildWidgetSrcDoc injects strict network-blocking CSP without connect-src and strips guest meta/script breakouts', () => {
+  const nonce = createWidgetInstanceNonce();
+  const maliciousSpec: WidgetSandboxSpec = {
+    ...SAMPLE_SPEC,
+    html: '<meta http-equiv="Content-Security-Policy" content="default-src *"><base href="https://evil.example/"><div>Safe Body</div>',
+    css: 'body { color: var(--text); } </style><script>fetch("https://evil.example")</script>',
+    script: 'const x = "</script><script>evil()</script>";',
+    initialData: { payload: '</script><img src="https://evil.example/leak">' },
+  };
+
+  const srcDoc = buildWidgetSrcDoc({
+    spec: maliciousSpec,
+    lang: 'zh',
+    instanceNonce: nonce,
+  });
+
+  assert.ok(
+    srcDoc.includes(
+      `<meta http-equiv="Content-Security-Policy" content="${WIDGET_CSP_CONTENT}">`,
+    ),
+  );
+  assert.ok(WIDGET_CSP_CONTENT.includes("default-src 'none'"));
+  assert.equal(WIDGET_CSP_CONTENT.includes('connect-src'), false);
+  assert.ok(WIDGET_CSP_CONTENT.includes("script-src 'unsafe-inline'"));
+  assert.ok(WIDGET_CSP_CONTENT.includes("style-src 'unsafe-inline'"));
+  assert.ok(WIDGET_CSP_CONTENT.includes('img-src data: blob:;'));
+
+  const cspCount = (srcDoc.match(/http-equiv="Content-Security-Policy"/gi) ?? []).length;
+  assert.equal(cspCount, 1);
+  assert.equal(/<base\b/i.test(srcDoc), false);
+  assert.equal(srcDoc.includes('</script><img'), false);
+  assert.equal(srcDoc.includes('</style><script>'), false);
+});
+
+test('buildWidgetSrcDoc injects TennoLedger theme CSS variables and sanitizes malicious CSS overrides', () => {
+  const nonce = createWidgetInstanceNonce();
+  const sanitized = sanitizeWidgetThemeVars({
+    '--bg': '#0c1220',
+    '--accent': '#ffaa33',
+    '--cmd-mint': 'color-mix(in srgb, #11a64f 62%, #7de2b8)',
+    '--evil-inject': 'red; } body { background: url(https://evil.example/pwn)',
+    'not-a-var': '#ffffff',
+  });
+
+  assert.equal(sanitized['--bg'], '#0c1220');
+  assert.equal(sanitized['--accent'], '#ffaa33');
+  assert.equal(sanitized['--evil-inject'], undefined);
+  assert.equal(sanitized['not-a-var'], undefined);
+  assert.ok(sanitized['--surface']);
+  assert.ok(sanitized['--border']);
+  assert.ok(sanitized['--text']);
+  assert.ok(sanitized['--muted']);
+  assert.ok(sanitized['--cmd-gold']);
+
+  const srcDoc = buildWidgetSrcDoc({
+    spec: SAMPLE_SPEC,
+    themeVars: {
+      '--bg': '#0c1220',
+      '--accent': '#ffaa33',
+      '--evil': 'red; } * { display: none',
+    },
+    lang: 'en',
+    instanceNonce: nonce,
+  });
+
+  assert.ok(srcDoc.includes('--bg: #0c1220;'));
+  assert.ok(srcDoc.includes('--accent: #ffaa33;'));
+  assert.ok(srcDoc.includes('--surface:'));
+  assert.ok(srcDoc.includes('--border:'));
+  assert.ok(srcDoc.includes('--text:'));
+  assert.ok(srcDoc.includes('--muted:'));
+  assert.ok(srcDoc.includes('--cmd-mint:'));
+  assert.ok(srcDoc.includes('--cmd-gold:'));
+  assert.ok(srcDoc.includes('font-variant-numeric: tabular-nums'));
+  assert.equal(srcDoc.includes('--evil'), false);
+});
+
+test('clampWidgetHeight strictly clamps between 120px and 680px and handles non-finite inputs', () => {
+  assert.equal(WIDGET_MIN_HEIGHT_PX, 120);
+  assert.equal(WIDGET_MAX_HEIGHT_PX, 680);
+  assert.equal(clampWidgetHeight(20), 120);
+  assert.equal(clampWidgetHeight(-500), 120);
+  assert.equal(clampWidgetHeight(320.4), 320);
+  assert.equal(clampWidgetHeight(9999), 680);
+  assert.equal(clampWidgetHeight(Number.NaN, 260), 260);
+  assert.equal(clampWidgetHeight(Number.POSITIVE_INFINITY, 900), 680);
+  assert.equal(clampWidgetHeight(undefined, 80), 120);
+});
+
+test('guest tennoWidget bridge emits nonce-authenticated RPC messages and auto-clamps reported heights', () => {
+  const nonce = createWidgetInstanceNonce();
+  const srcDoc = buildWidgetSrcDoc({
+    spec: {
+      ...SAMPLE_SPEC,
+      script: undefined,
+    },
+    lang: 'zh',
+    instanceNonce: nonce,
+  });
+
+  const scriptMatch = srcDoc.match(/<script>\s*([\s\S]*?)\s*<\/script>/);
+  assert.ok(scriptMatch, 'Expected inline bridge script in srcDoc');
+
+  const posted: Array<{ message: unknown; targetOrigin: string }> = [];
+  let resizeCallback: (() => void) | null = null;
+  const mockBody = {
+    scrollHeight: 920,
+    offsetHeight: 920,
+    getBoundingClientRect: () => ({ height: 920 }),
+  };
+
+  const sandboxGlobal: Record<string, unknown> = {
+    Number,
+    Math,
+    Object,
+    String,
+    setTimeout: () => 0,
+    parent: {
+      postMessage(message: unknown, targetOrigin: string) {
+        posted.push({ message, targetOrigin });
+      },
+    },
+    document: {
+      body: mockBody,
+      documentElement: { scrollHeight: 920 },
+    },
+    ResizeObserver: class MockResizeObserver {
+      constructor(cb: () => void) {
+        resizeCallback = cb;
+      }
+      observe() {}
+    },
+    addEventListener() {},
+  };
+  sandboxGlobal.globalThis = sandboxGlobal;
+  sandboxGlobal.window = sandboxGlobal;
+
+  vm.runInNewContext(scriptMatch[1], sandboxGlobal);
+
+  const guestApi = sandboxGlobal.tennoWidget as {
+    initialData: { endoCost: number };
+    lang: string;
+    navigate: (page: string, view?: string) => void;
+    openItem: (itemIdOrQuery: string) => void;
+    stageAction: (action: StagedUiOrAppAction) => void;
+    askOrdis: (prompt: string) => void;
+    reportHeight: (h?: number) => number;
+  };
+
+  assert.ok(guestApi);
+  assert.equal(Object.isFrozen(guestApi), true);
+  assert.equal(guestApi.initialData.endoCost, 30690);
+  assert.equal(guestApi.lang, 'zh');
+
+  // Initial ResizeObserver attach reports height clamped to 680px
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].targetOrigin, '*');
+  const initialResize = parseAndValidateWidgetHostMessage(posted[0].message, nonce);
+  assert.deepEqual(initialResize, {
+    ok: true,
+    message: { type: 'resize', height: 680 },
+  });
+
+  // Shrink body below 120px and trigger ResizeObserver -> clamped to 120px
+  mockBody.scrollHeight = 48;
+  mockBody.offsetHeight = 48;
+  mockBody.getBoundingClientRect = () => ({ height: 48 });
+  assert.ok(resizeCallback);
+  (resizeCallback as () => void)();
+
+  const minResize = parseAndValidateWidgetHostMessage(posted[posted.length - 1].message, nonce);
+  assert.deepEqual(minResize, {
+    ok: true,
+    message: { type: 'resize', height: 120 },
+  });
+
+  guestApi.navigate('planner', 'mods');
+  assert.deepEqual(parseAndValidateWidgetHostMessage(posted[posted.length - 1].message, nonce), {
+    ok: true,
+    message: { type: 'navigate', page: 'planner', view: 'mods' },
+  });
+
+  guestApi.openItem('Galvanized Chamber');
+  assert.deepEqual(parseAndValidateWidgetHostMessage(posted[posted.length - 1].message, nonce), {
+    ok: true,
+    message: { type: 'open_item', itemIdOrQuery: 'Galvanized Chamber' },
+  });
+
+  const action: StagedUiOrAppAction = {
+    actionId: 'stage-endo-todo',
+    labelZh: '加入镀层膛室升满待办',
+    labelEn: 'Add Galvanized Chamber max-rank todo',
+    riskTier: 'local_reversible',
+    payload: { itemName: 'Galvanized Chamber', targetRank: 10 },
+    expectedStateRev: 4,
+  };
+  guestApi.stageAction(action);
+  assert.deepEqual(parseAndValidateWidgetHostMessage(posted[posted.length - 1].message, nonce), {
+    ok: true,
+    message: { type: 'stage_action', action },
+  });
+
+  guestApi.askOrdis('帮我对比卖满级和卖0级的白金净收益');
+  assert.deepEqual(parseAndValidateWidgetHostMessage(posted[posted.length - 1].message, nonce), {
+    ok: true,
+    message: { type: 'ask_ordis', prompt: '帮我对比卖满级和卖0级的白金净收益' },
+  });
+});
+
+test('parseAndValidateWidgetHostMessage rejects nonce spoofing, wrong channel, oversized strings, and unsafe payloads', () => {
+  const validNonce = createWidgetInstanceNonce();
+  const spoofedNonce = createWidgetInstanceNonce();
+
+  assert.deepEqual(
+    parseAndValidateWidgetHostMessage(
+      {
+        channel: WIDGET_RPC_CHANNEL,
+        instanceNonce: spoofedNonce,
+        type: 'navigate',
+        payload: { page: 'market' },
+      },
+      validNonce,
+    ),
+    { ok: false, reason: 'nonce_mismatch' },
+  );
+
+  assert.deepEqual(
+    parseAndValidateWidgetHostMessage(
+      {
+        channel: 'other-channel',
+        instanceNonce: validNonce,
+        type: 'navigate',
+        payload: { page: 'market' },
+      },
+      validNonce,
+    ),
+    { ok: false, reason: 'wrong_channel' },
+  );
+
+  assert.deepEqual(
+    parseAndValidateWidgetHostMessage(
+      {
+        channel: WIDGET_RPC_CHANNEL,
+        instanceNonce: validNonce,
+        type: 'eval_host_tauri',
+        payload: {},
+      },
+      validNonce,
+    ),
+    { ok: false, reason: 'unknown_type' },
+  );
+
+  assert.deepEqual(
+    parseAndValidateWidgetHostMessage(
+      {
+        channel: WIDGET_RPC_CHANNEL,
+        instanceNonce: validNonce,
+        type: 'ask_ordis',
+        payload: { prompt: 'x'.repeat(WIDGET_MAX_STRING_LEN + 1) },
+      },
+      validNonce,
+    ),
+    { ok: false, reason: 'oversized_payload' },
+  );
+
+  assert.deepEqual(
+    parseAndValidateWidgetHostMessage(
+      {
+        channel: WIDGET_RPC_CHANNEL,
+        instanceNonce: validNonce,
+        type: 'navigate',
+        payload: { page: 'javascript:alert(1)' },
+      },
+      validNonce,
+    ),
+    { ok: false, reason: 'invalid_payload' },
+  );
+
+  assert.deepEqual(
+    parseAndValidateWidgetHostMessage(
+      {
+        channel: WIDGET_RPC_CHANNEL,
+        instanceNonce: validNonce,
+        type: 'stage_action',
+        payload: {
+          actionId: 'a1',
+          labelZh: '测试',
+          labelEn: 'Test',
+          riskTier: 'unknown_risk',
+          payload: {},
+        },
+      },
+      validNonce,
+    ),
+    { ok: false, reason: 'invalid_payload' },
+  );
+});
+
+test('summarizeVerificationStages and parseToolVerificationReportJson model 4-stage Tool Forge audit and taint gate', () => {
+  const report: ToolVerificationReport = {
+    passed: true,
+    verifiedAtMs: 1_760_000_000_000,
+    sdkVersion: '1.0',
+    staticCheckPassed: true,
+    staticViolations: [],
+    taintBlocked: true,
+    caseOutcomes: [
+      {
+        caseName: 'default_ducat_efficiency',
+        environment: 'live_context',
+        passed: true,
+        durationMs: 3.4,
+        outputPreview: '[{"slug":"braton_prime_blueprint","ducatsPerPlat":15}]',
+      },
+      {
+        caseName: 'default_ducat_efficiency',
+        environment: 'empty_account_resilience',
+        passed: true,
+        durationMs: 1.2,
+        outputPreview: '[]',
+      },
+    ],
+  };
+
+  const stages = summarizeVerificationStages(report);
+  assert.equal(stages.staticSafety.status, 'passed');
+  assert.equal(stages.taintGuard.status, 'blocked');
+  assert.equal(stages.taintGuard.taintBlocked, true);
+  assert.equal(stages.liveContext.status, 'passed');
+  assert.equal(stages.liveContext.passedCount, 1);
+  assert.equal(stages.emptyAccountResilience.status, 'passed');
+  assert.equal(stages.emptyAccountResilience.passedCount, 1);
+
+  const roundTripped = parseToolVerificationReportJson(JSON.stringify(report));
+  assert.deepEqual(roundTripped, report);
+  assert.equal(parseToolVerificationReportJson('{broken-json'), null);
+});
+
+test('WidgetSandboxCard, ToolForgeVerificationCard, and ResultCardRenderer enforce confirmation gates, honest verification status, and per-card re-verify', () => {
+  const uiDir = path.resolve(import.meta.dirname, '../src/assistant/ui');
+  const widgetCardSrc = fs.readFileSync(path.join(uiDir, 'WidgetSandboxCard.tsx'), 'utf8');
+  const forgeCardSrc = fs.readFileSync(path.join(uiDir, 'ToolForgeVerificationCard.tsx'), 'utf8');
+  const rendererSrc = fs.readFileSync(path.join(uiDir, 'ResultCardRenderer.tsx'), 'utf8');
+
+  assert.ok(widgetCardSrc.includes('assertOpaqueWidgetSandboxAttr(WIDGET_IFRAME_SANDBOX_ATTR)'));
+  assert.ok(widgetCardSrc.includes('event.source !== frameWindow'));
+  assert.ok(widgetCardSrc.includes('parseAndValidateWidgetHostMessage(event.data, instanceNonce)'));
+
+  // Host-side confirmation banner gates stage_action and ask_ordis outside the iframe
+  assert.ok(widgetCardSrc.includes('data-widget-confirm-banner={pendingRpc.kind}'));
+  assert.ok(widgetCardSrc.includes('data-widget-rpc-confirm="true"'));
+  assert.ok(widgetCardSrc.includes('data-widget-rpc-dismiss="true"'));
+  assert.ok(widgetCardSrc.includes("setPendingRpc({ kind: 'stage_action', action: msg.action })"));
+  assert.ok(widgetCardSrc.includes("setPendingRpc({ kind: 'ask_ordis', prompt: msg.prompt })"));
+  const msgHandlerMatch = widgetCardSrc.match(/const handleMessage = [\s\S]*?window\.addEventListener\('message', handleMessage\);/);
+  assert.ok(msgHandlerMatch, 'Expected handleMessage block in WidgetSandboxCard.tsx');
+  assert.equal(
+    msgHandlerMatch[0].includes('onAskFollowUp?.('),
+    false,
+    'handleMessage must never auto-invoke onAskFollowUp without host user confirmation',
+  );
+  assert.equal(
+    msgHandlerMatch[0].includes('onStageAction('),
+    false,
+    'handleMessage must never auto-invoke onStageAction without host user confirmation',
+  );
+
+  assert.ok(forgeCardSrc.includes('Approve & Persist Verified Tool'));
+  assert.ok(forgeCardSrc.includes('onApproveTaintedSave'));
+  assert.ok(forgeCardSrc.includes('onTogglePin'));
+  assert.ok(forgeCardSrc.includes('onRunTool'));
+  assert.ok(forgeCardSrc.includes('onReverify'));
+  assert.ok(
+    forgeCardSrc.includes('const isVerifiedReady = !isTaintBlocked && Boolean(effectiveReport?.passed);'),
+    'ToolForgeVerificationCard must require Boolean(effectiveReport?.passed) before displaying Verified',
+  );
+  assert.ok(
+    forgeCardSrc.includes('if (result !== false)'),
+    'ToolForgeVerificationCard must not mark local approval on failed action result',
+  );
+
+  // ResultCardRenderer must not swallow save/reverify rejections and must wire per-card reverify
+  const forgeBlockStart = rendererSrc.indexOf("if (card.kind === 'tool_forge_verification')");
+  assert.ok(forgeBlockStart > 0);
+  const forgeBlock = rendererSrc.slice(forgeBlockStart);
+  assert.equal(
+    forgeBlock.includes('.catch(() => null)'),
+    false,
+    'ResultCardRenderer tool_forge_verification handlers must never swallow errors via .catch(() => null)',
+  );
+  assert.ok(forgeBlock.includes('reverifyCustomTool'));
+  assert.ok(forgeBlock.includes('reverifyStandingWatcher'));
+  assert.ok(forgeBlock.includes('onCardStateChange?.(card.id,'));
+});

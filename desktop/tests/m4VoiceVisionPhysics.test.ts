@@ -79,11 +79,19 @@ class MockWaveShaperNode extends MockAudioNode {
 class MockOscillatorNode extends MockAudioNode {
   type: OscillatorType = 'sine';
   frequency = {
+    value: 440,
     setValueAtTime: () => {},
     exponentialRampToValueAtTime: () => {},
   };
-  start(): void {}
-  stop(): void {}
+  started = false;
+  stopped = false;
+  onended: (() => void) | null = null;
+  start(): void {
+    this.started = true;
+  }
+  stop(): void {
+    this.stopped = true;
+  }
 }
 
 class MockDelayNode extends MockAudioNode {
@@ -220,7 +228,8 @@ test('intra-sentence WebAudio Glitch DSP, audio-aligned onSegmentPlayStart, and 
   const wav = makeTinyWavBytes();
   let waveShaperCount = 0;
   let bandpassCount = 0;
-  let zapOscCount = 0;
+  let compressorCount = 0;
+  const createdOscillators: MockOscillatorNode[] = [];
   const detunes: number[] = [];
   const fetchBodies: string[] = [];
 
@@ -261,13 +270,15 @@ test('intra-sentence WebAudio Glitch DSP, audio-aligned onSegmentPlayStart, and 
       return new MockWaveShaperNode();
     }
     createOscillator(): MockOscillatorNode {
-      zapOscCount += 1;
-      return new MockOscillatorNode();
+      const osc = new MockOscillatorNode();
+      createdOscillators.push(osc);
+      return osc;
     }
     createDelay(): MockDelayNode {
       return new MockDelayNode();
     }
     createDynamicsCompressor(): MockCompressorNode {
+      compressorCount += 1;
       return new MockCompressorNode();
     }
     createAnalyser(): MockAnalyserNode {
@@ -312,13 +323,42 @@ test('intra-sentence WebAudio Glitch DSP, audio-aligned onSegmentPlayStart, and 
     assert.equal(played[2].glitch, false);
     assert.equal(waveShaperCount, 1);
     assert.equal(bandpassCount, 1);
-    assert.equal(zapOscCount, 1);
+    assert.equal(compressorCount, 1);
+    const zapOscs = createdOscillators.filter(o => o.type === 'sawtooth');
+    const ringOscs = createdOscillators.filter(o => o.type === 'sine');
+    assert.equal(zapOscs.length, 1);
+    assert.equal(ringOscs.length, 1);
+    assert.equal(ringOscs[0].frequency.value, 68);
+    assert.equal(zapOscs[0].started && zapOscs[0].stopped, true);
+    assert.equal(ringOscs[0].started && ringOscs[0].stopped, true);
     assert.ok(detunes[1] < detunes[0], 'Glitch segment should apply downward pitch detune');
 
-    // Fast reflex ack uses cache on repeat call
+    // Non-glitch speech with Cephalon filter disabled must allocate zero oscillators, filters, or shapers
+    const oscBeforeUnfiltered = createdOscillators.length;
+    const compBeforeUnfiltered = compressorCount;
+    const unfilteredStreamer = createOrdisSpeechStreamer({
+      prefs: { ...prefs, ttsCephalonFilter: false },
+      lang: 'en',
+      mood: 'idle',
+    });
+    unfilteredStreamer.push('Operator, all systems nominal.');
+    await unfilteredStreamer.finish();
+    assert.equal(createdOscillators.length, oscBeforeUnfiltered);
+    assert.equal(compressorCount, compBeforeUnfiltered);
+    assert.equal(waveShaperCount, 1);
+    assert.equal(bandpassCount, 1);
+
+    // Fast reflex ack (non-glitch, Cephalon filter on) skips glitch WaveShaper/bandpass and stops its ring osc
     const callsBeforeAck = fetchBodies.length;
+    const oscBeforeAck = createdOscillators.length;
     await speakFastReflexAck(prefs, 'zh');
     assert.equal(fetchBodies.length, callsBeforeAck + 1);
+    assert.equal(waveShaperCount, 1);
+    assert.equal(bandpassCount, 1);
+    const ackOscs = createdOscillators.slice(oscBeforeAck);
+    assert.equal(ackOscs.length, 1);
+    assert.equal(ackOscs[0].type, 'sine');
+    assert.equal(ackOscs[0].stopped, true);
     const hitsBeforeRepeat = getOrdisTtsCacheStats().hits;
     await speakFastReflexAck(prefs, 'zh');
     assert.equal(fetchBodies.length, callsBeforeAck + 1);

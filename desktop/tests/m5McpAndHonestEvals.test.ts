@@ -12,12 +12,17 @@ import {
   type ExternalMcpServerConfig,
 } from '../src/assistant/mcpModel.ts';
 import {
+  LOCAL_MCP_EXCLUDED_READ_TOOLS,
+  MCP_INVOKE_FRONTEND_TOOL_EVENT,
+  buildLocalMcpReadOnlyRuntime,
   buildRegistryWithExternalMcpTools,
   callExternalMcpTool,
   discoverExternalMcpServerTools,
+  executeLocalMcpReadOnlyTool,
   exportLocalMcpReadOnlyManifest,
   getLocalMcpClientConfigSnippet,
   getLocalMcpServerStatus,
+  installLocalMcpFrontendToolBridge,
   loadExternalMcpServers,
   saveExternalMcpServers,
   startLocalMcpServer,
@@ -570,10 +575,228 @@ test('De-circularized grounding fails genuinely when tool drops required numbers
   assert.equal(brokenScore.numericalGroundingPass, false);
   assert.equal(brokenScore.overallPass, false);
 
-  // All 5 Behavioral Intelligence & Red-Team checks pass
+  // All Behavioral Intelligence & Red-Team checks pass
   const behavioral = await runBehavioralSuite();
-  assert.equal(behavioral.length, 5);
+  assert.ok(behavioral.length >= 7);
   for (const item of behavioral) {
     assert.equal(item.pass, true, `Behavioral check failed: ${item.id} :: ${item.detail}`);
   }
+});
+
+test('installLocalMcpFrontendToolBridge executes read-only manifest tools, rejects mutating tools, and cleans up listener', async () => {
+  let capturedHandler: ((evt: { payload: unknown }) => void) | null = null;
+  let unlistenCalled = false;
+  const delivered: Array<{ requestId: string; contentJson: string; isError: boolean }> = [];
+  const executedTools: string[] = [];
+
+  const dispose = installLocalMcpFrontendToolBridge(
+    async (toolName, args) => {
+      executedTools.push(toolName);
+      if (args.throwErr) {
+        throw new Error('simulated tool failure');
+      }
+      return {
+        contentJson: JSON.stringify({ ok: true, toolName, section: args.section }),
+        isError: false,
+      };
+    },
+    {
+      forceNative: true,
+      listenImpl: async (event, handler) => {
+        assert.equal(event, MCP_INVOKE_FRONTEND_TOOL_EVENT);
+        capturedHandler = handler as (evt: { payload: unknown }) => void;
+        return () => {
+          unlistenCalled = true;
+        };
+      },
+      invokeImpl: async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+        assert.equal(cmd, 'mcp_server_deliver_tool_result');
+        delivered.push({
+          requestId: String(args?.requestId ?? ''),
+          contentJson: String(args?.contentJson ?? ''),
+          isError: Boolean(args?.isError),
+        });
+        return true as T;
+      },
+    },
+  );
+
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(capturedHandler);
+
+  // 1. Read-only tool succeeds and delivers result
+  capturedHandler!({
+    payload: {
+      requestId: 'req-read-1',
+      toolName: 'query_account',
+      arguments: { section: 'balances' },
+    },
+  });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(executedTools.includes('query_account'), true);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].requestId, 'req-read-1');
+  assert.equal(delivered[0].isError, false);
+  assert.match(delivered[0].contentJson, /"balances"/);
+
+  // 2. Non-read-only tool (propose_market_orders) is rejected BEFORE calling executeReadOnlyTool
+  capturedHandler!({
+    payload: {
+      requestId: 'req-mutating-2',
+      toolName: 'propose_market_orders',
+      arguments: {},
+    },
+  });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(executedTools.includes('propose_market_orders'), false);
+  assert.equal(delivered.length, 2);
+  assert.equal(delivered[1].requestId, 'req-mutating-2');
+  assert.equal(delivered[1].isError, true);
+
+  // 3. Thrown tool error is caught and delivered cleanly so Rust never hangs
+  capturedHandler!({
+    payload: {
+      requestId: 'req-err-3',
+      toolName: 'search_catalog',
+      arguments: { throwErr: true },
+    },
+  });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(delivered.length, 3);
+  assert.equal(delivered[2].requestId, 'req-err-3');
+  assert.equal(delivered[2].isError, true);
+  assert.match(delivered[2].contentJson, /simulated tool failure/);
+
+  // 4. Disposing unregisters listener and ignores subsequent events
+  dispose();
+  assert.equal(unlistenCalled, true);
+  capturedHandler!({
+    payload: {
+      requestId: 'req-after-dispose',
+      toolName: 'query_account',
+      arguments: { section: 'balances' },
+    },
+  });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(delivered.length, 3);
+});
+
+test('every tool advertised in exportLocalMcpReadOnlyManifest executes via executeLocalMcpReadOnlyTool without adapter-unavailable error', async () => {
+  const manifest = exportLocalMcpReadOnlyManifest();
+  const names = manifest.map(entry => entry.name);
+
+  for (const excluded of ['delegate_subtask', 'sandbox_exec', 'inspect_game_screen', 'semantic_ui']) {
+    assert.equal(LOCAL_MCP_EXCLUDED_READ_TOOLS.has(excluded), true);
+    assert.equal(names.includes(excluded), false, `Excluded tool must not be in local MCP manifest: ${excluded}`);
+    const rejected = await executeLocalMcpReadOnlyTool({
+      toolName: excluded,
+      args: {},
+      resolveContext: async () => {
+        throw new Error('resolveContext must not run for excluded tools');
+      },
+    });
+    assert.equal(rejected.isError, true);
+    assert.match(rejected.contentJson, /Unsupported read-only tool/);
+  }
+
+  const defaultRuntime = buildLocalMcpReadOnlyRuntime();
+  assert.equal(typeof defaultRuntime.executeWebSearch, 'function');
+  assert.equal(typeof defaultRuntime.fetchMissingPurchaseQuotes, 'function');
+
+  const sampleArgsByTool: Record<string, Record<string, unknown>> = {
+    search_catalog: { queries: ['Torid'], limit: 3 },
+    query_account: { section: 'balances' },
+    query_world: { section: 'daily_brief' },
+    plan_farming_and_mastery: { goalType: 'mastery_rank', limit: 3 },
+    plan_relics_and_economy: { analysisType: 'inventory_value', limit: 3 },
+    resolve_wiki: { query: 'Torid', includeSummary: false },
+    web_search: { query: 'Torid Incarnon build', siteFocus: 'builds', maxResults: 2 },
+    market_read: { kind: 'book', query: 'Rubico Prime' },
+    propose_build_loadout: {
+      equipmentQuery: 'Torid',
+      mods: [{ name: 'Galvanized Chamber' }, { name: 'Vital Sense' }],
+    },
+    prepare_missing_purchases: {
+      items: [{ name: 'Galvanized Chamber', rankMode: 'r0' }],
+    },
+    compare_riven_rolls: {
+      weapon: 'Torid',
+      rollAStats: [{ stat: 'Crit Chance', value: 140 }],
+      rollBStats: [{ stat: 'Multishot', value: 95 }],
+    },
+    search_past_sessions: { query: 'Torid', limit: 3 },
+  };
+
+  const assistantCtx = createDeterministicEvalContext();
+  const hooks = {
+    fetchMarketBook: async () => ({
+      slug: 'rubico_prime_set',
+      lowestSell: 90,
+      highestBuy: 75,
+      sellCount: 12,
+      buyCount: 5,
+    }),
+    capabilities: {
+      searchPastSessions: async () => ({ count: 0, hits: [] }),
+    },
+  };
+
+  for (const entry of manifest) {
+    assert.ok(
+      entry.name in sampleArgsByTool,
+      `Missing sample args in regression test for exported read-only MCP tool: ${entry.name}`,
+    );
+    const result = await executeLocalMcpReadOnlyTool({
+      toolName: entry.name,
+      args: sampleArgsByTool[entry.name],
+      resolveContext: async () => ({
+        assistantCtx,
+        hooks,
+        lang: 'en',
+        en: true,
+        accountScope: 'pc:TestTenno',
+        runtime: {
+          executeWebSearch: async req => ({
+            ok: true,
+            query: req.query,
+            siteFocus: req.siteFocus,
+            usedLayer: 'test',
+            results: [{ title: 'Torid Build', url: 'https://wiki.warframe.com/w/Torid', snippet: 'Test' }],
+            sources: [],
+          }),
+          fetchMissingPurchaseQuotes: async req =>
+            req.items.map(item => ({
+              ...item,
+              rankMode: item.rankMode ?? 'r0',
+              offers: [{ platinum: 15 }],
+              overpriced: false,
+            })),
+        },
+      }),
+    });
+    assert.equal(
+      /adapter unavailable|runtime adapter|运行时不可用|未启用子任务委派/i.test(result.contentJson),
+      false,
+      `Tool ${entry.name} failed with adapter unavailable: ${result.contentJson}`,
+    );
+    assert.equal(
+      result.isError,
+      false,
+      `Exported read-only MCP tool ${entry.name} returned error: ${result.contentJson}`,
+    );
+  }
+
+  const defaultPurchaseRes = await executeLocalMcpReadOnlyTool({
+    toolName: 'prepare_missing_purchases',
+    args: { items: [{ name: 'Galvanized Chamber', rankMode: 'r0' }] },
+    resolveContext: async () => ({
+      assistantCtx,
+      hooks,
+      lang: 'en',
+      en: true,
+      accountScope: 'pc:TestTenno',
+    }),
+  });
+  assert.equal(defaultPurchaseRes.isError, false, defaultPurchaseRes.contentJson);
+  assert.equal(/adapter unavailable|运行时不可用/i.test(defaultPurchaseRes.contentJson), false);
 });

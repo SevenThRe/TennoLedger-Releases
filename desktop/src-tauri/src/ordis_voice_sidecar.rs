@@ -7,9 +7,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::Manager;
@@ -19,10 +20,378 @@ const MAX_SAPI_TEXT_CHARS: usize = 2000;
 const STDERR_RING_LIMIT: usize = 40;
 const MAX_SAPI_LINE_BYTES: usize = 32 * 1024 * 1024;
 const SAPI_RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_VOICE_PACK_REDIRECTS: usize = 5;
+
+const SILERO_VAD_HF_MIRROR_URL: &str =
+    "https://hf-mirror.com/csukuangfj/vad/resolve/main/silero_vad.onnx";
+const SILERO_VAD_HF_URL: &str =
+    "https://huggingface.co/csukuangfj/vad/resolve/main/silero_vad.onnx";
+const SILERO_VAD_GITHUB_URL: &str =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
+const SILERO_VAD_HF_SHA256: &str =
+    "a35ebf52fd3ce5f1469b2a36158dba761bc47b973ea3382b3186ca15b1f5af28";
+const SILERO_VAD_GITHUB_SHA256: &str =
+    "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6";
 
 static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
 static HTTP_CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
 static SIDECAR_STATE: OnceLock<Mutex<SidecarRuntime>> = OnceLock::new();
+static VOICE_PACK_DOWNLOADING: AtomicBool = AtomicBool::new(false);
+static VOICE_PACK_PROGRESS: AtomicU8 = AtomicU8::new(0);
+static VOICE_PACK_LAST_ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+const ALLOWED_VOICE_PACK_HOSTS: &[&str] = &[
+    "hf-mirror.com",
+    "huggingface.co",
+    "cas-bridge.xethub.hf.co",
+    "cdn-lfs.hf.co",
+    "cdn-lfs-us-1.hf.co",
+    "cdn-lfs-eu-1.hf.co",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
+
+const SHERPA_VAD_MODEL_REL_PATH: &str = "sherpa-onnx/silero_vad.onnx";
+const SHERPA_PACK_MANIFEST_REL_PATH: &str = "sherpa-onnx/pack-manifest.json";
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoicePackStatus {
+    pub installed: bool,
+    pub pack_dir: String,
+    pub engine_kind: String,
+    pub total_bytes: u64,
+    pub downloading: bool,
+    pub progress_pct: u8,
+    pub error: Option<String>,
+}
+
+fn voice_pack_error_slot() -> &'static Mutex<Option<String>> {
+    VOICE_PACK_LAST_ERROR.get_or_init(|| Mutex::new(None))
+}
+
+fn set_voice_pack_error(err: Option<String>) {
+    *voice_pack_error_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = err;
+}
+
+fn is_symlink_path(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct VoicePackSource {
+    url: &'static str,
+    sha256: &'static str,
+}
+
+fn resolve_voice_pack_source(mirror: Option<&str>) -> VoicePackSource {
+    match mirror.map(str::trim).unwrap_or_default().to_ascii_lowercase().as_str() {
+        "github" => VoicePackSource {
+            url: SILERO_VAD_GITHUB_URL,
+            sha256: SILERO_VAD_GITHUB_SHA256,
+        },
+        "huggingface" => VoicePackSource {
+            url: SILERO_VAD_HF_URL,
+            sha256: SILERO_VAD_HF_SHA256,
+        },
+        _ => VoicePackSource {
+            url: SILERO_VAD_HF_MIRROR_URL,
+            sha256: SILERO_VAD_HF_SHA256,
+        },
+    }
+}
+
+fn is_disallowed_remote_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || octets[0] == 0
+        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
+        || octets[0] >= 240
+}
+
+fn is_disallowed_remote_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
+        return is_disallowed_remote_ipv4(v4);
+    }
+    let seg0 = ip.segments()[0];
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (seg0 & 0xfe00) == 0xfc00
+        || (seg0 & 0xffc0) == 0xfe80
+}
+
+fn is_disallowed_remote_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_disallowed_remote_ipv4(v4),
+        IpAddr::V6(v6) => is_disallowed_remote_ipv6(v6),
+    }
+}
+
+fn is_tun_fake_ipv4(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let octets = v4.octets();
+            octets[0] == 198 && (octets[1] == 18 || octets[1] == 19)
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
+fn is_ipv6_ula(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V6(v6) => {
+            if v6.to_ipv4_mapped().is_some() || v6.to_ipv4().is_some() {
+                return false;
+            }
+            (v6.segments()[0] & 0xfe00) == 0xfc00
+        }
+        IpAddr::V4(_) => false,
+    }
+}
+
+fn validate_voice_pack_ips(ips: &[IpAddr]) -> Result<(), String> {
+    if ips.is_empty() {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "host resolved to no addresses",
+        ));
+    }
+    let has_tun_fake_v4 = ips.iter().copied().any(is_tun_fake_ipv4);
+    let mut checked_any = false;
+    for &ip in ips {
+        if has_tun_fake_v4 && is_ipv6_ula(ip) {
+            continue;
+        }
+        checked_any = true;
+        if is_disallowed_remote_ip(ip) {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                "blocked private or reserved host IP",
+            ));
+        }
+    }
+    if !checked_any {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "host resolved to no allowed addresses",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_voice_pack_url_with_lookup<F>(url: &reqwest::Url, lookup: F) -> Result<(), String>
+where
+    F: FnOnce(&str, u16) -> std::io::Result<Vec<IpAddr>>,
+{
+    if !is_allowed_voice_pack_url(url) {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "download URL host is not allowlisted",
+        ));
+    }
+    let host = url
+        .host_str()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let trimmed = host.trim_matches(['[', ']']).trim_end_matches('.');
+    let ips = lookup(trimmed, 443).map_err(|e| {
+        crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", format!("dns failed: {e}"))
+    })?;
+    validate_voice_pack_ips(&ips)
+}
+
+fn validate_voice_pack_redirect_with<F>(
+    previous_hops: usize,
+    next_url: &reqwest::Url,
+    lookup: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&str, u16) -> std::io::Result<Vec<IpAddr>>,
+{
+    if previous_hops >= MAX_VOICE_PACK_REDIRECTS {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "too many redirects",
+        ));
+    }
+    validate_voice_pack_url_with_lookup(next_url, lookup)
+}
+
+fn validate_voice_pack_url_dns(url: &reqwest::Url) -> Result<(), String> {
+    validate_voice_pack_url_with_lookup(url, |host, port| {
+        (host, port)
+            .to_socket_addrs()
+            .map(|iter| iter.map(|addr| addr.ip()).collect())
+    })
+}
+
+fn verify_voice_pack_sha256(actual_hex: &str, expected_hex: &str) -> Result<(), String> {
+    if actual_hex.eq_ignore_ascii_case(expected_hex) {
+        Ok(())
+    } else {
+        Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "sha256 checksum mismatch",
+        ))
+    }
+}
+
+fn finalize_voice_pack_file_with<F>(
+    part_path: &Path,
+    final_path: &Path,
+    mut rename_fn: F,
+) -> Result<(), String>
+where
+    F: FnMut(&Path, &Path) -> std::io::Result<()>,
+{
+    let mut bak_os = final_path.as_os_str().to_os_string();
+    bak_os.push(".bak");
+    let bak_path = PathBuf::from(bak_os);
+
+    if is_symlink_path(part_path) || is_symlink_path(final_path) || is_symlink_path(&bak_path) {
+        let _ = std::fs::remove_file(part_path);
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "voice pack path must not be a symlink",
+        ));
+    }
+
+    let _ = std::fs::remove_file(&bak_path);
+    let had_existing = final_path.exists();
+    if had_existing {
+        if let Err(e) = rename_fn(final_path, &bak_path) {
+            let _ = std::fs::remove_file(part_path);
+            return Err(crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e));
+        }
+    }
+
+    if let Err(e) = rename_fn(part_path, final_path) {
+        if had_existing {
+            let _ = rename_fn(&bak_path, final_path);
+        }
+        let _ = std::fs::remove_file(part_path);
+        return Err(crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e));
+    }
+
+    if had_existing {
+        let _ = std::fs::remove_file(&bak_path);
+    }
+    Ok(())
+}
+
+fn finalize_voice_pack_file(part_path: &Path, final_path: &Path) -> Result<(), String> {
+    finalize_voice_pack_file_with(part_path, final_path, |from, to| std::fs::rename(from, to))
+}
+
+fn voice_packs_root(app_data_dir: &Path) -> PathBuf {
+    app_data_dir.join("voice-packs")
+}
+
+pub fn inspect_voice_pack_status_in_dir(
+    app_data_dir: &Path,
+    exe: Option<&Path>,
+    resource_dir: Option<&Path>,
+) -> VoicePackStatus {
+    let root = voice_packs_root(app_data_dir);
+    let sidecar_bin = [
+        Some(root.join("ordis-voice/ordis-voice.exe")),
+        Some(root.join("sherpa-onnx/ordis-voice.exe")),
+        exe.and_then(|e| e.parent().map(|p| p.join("ordis-voice/ordis-voice.exe"))),
+        resource_dir.map(|p| p.join("ordis-voice/ordis-voice.exe")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|p| p.is_file());
+
+    let vad_path = root.join(SHERPA_VAD_MODEL_REL_PATH);
+    let vad_bytes = if is_symlink_path(&vad_path) {
+        0
+    } else {
+        std::fs::metadata(&vad_path).map(|m| m.len()).unwrap_or(0)
+    };
+    let sherpa_tts_dir = root.join("sherpa-onnx");
+    let sherpa_tokens_bytes = std::fs::metadata(sherpa_tts_dir.join("tokens.txt"))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let sherpa_tts_model_bytes = std::fs::metadata(sherpa_tts_dir.join("model.onnx"))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let bin_bytes = sidecar_bin
+        .as_ref()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .unwrap_or(0);
+
+    let (installed, engine_kind, total_bytes) = if sidecar_bin.is_some() {
+        (true, "ordis_voice_bin".to_string(), bin_bytes.saturating_add(vad_bytes))
+    } else if sherpa_tokens_bytes > 0 && sherpa_tts_model_bytes >= 1024 * 1024 {
+        (
+            true,
+            "sherpa_onnx".to_string(),
+            sherpa_tts_model_bytes
+                .saturating_add(sherpa_tokens_bytes)
+                .saturating_add(vad_bytes),
+        )
+    } else if vad_bytes >= 64 * 1024 {
+        (true, "silero_vad_onnx".to_string(), vad_bytes)
+    } else {
+        (false, "sapi_cephalon_dsp".to_string(), 0)
+    };
+
+    let downloading = VOICE_PACK_DOWNLOADING.load(Ordering::Acquire);
+    let progress_pct = if downloading {
+        VOICE_PACK_PROGRESS.load(Ordering::Acquire)
+    } else if installed {
+        100
+    } else {
+        0
+    };
+    let error = voice_pack_error_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+
+    VoicePackStatus {
+        installed,
+        pack_dir: root.to_string_lossy().into_owned(),
+        engine_kind,
+        total_bytes,
+        downloading,
+        progress_pct,
+        error,
+    }
+}
+
+pub fn is_allowed_voice_pack_url(url: &reqwest::Url) -> bool {
+    if url.scheme() != "https"
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    let host_raw = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let host = host_raw.trim_matches(['[', ']']).trim_end_matches('.');
+    if host.is_empty() || host.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    ALLOWED_VOICE_PACK_HOSTS.contains(&host)
+        || host.ends_with(".hf.co")
+        || host.ends_with(".huggingface.co")
+        || host.ends_with(".githubusercontent.com")
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -122,15 +491,22 @@ fn probe_health(port: u16) -> bool {
 
 enum SidecarLaunch {
     Binary(PathBuf),
+    #[cfg(debug_assertions)]
     PythonModule {
         python: PathBuf,
         service_dir: PathBuf,
     },
 }
 
-fn resolve_sidecar_launch(exe: &Path, resource_dir: Option<&Path>) -> Option<SidecarLaunch> {
-    // 1. Packaged standalone executable next to app or in Tauri resources
+fn resolve_sidecar_launch(
+    exe: &Path,
+    resource_dir: Option<&Path>,
+    app_data_dir: Option<&Path>,
+) -> Option<SidecarLaunch> {
+    // 1. On-demand downloaded or packaged standalone executable
     for candidate in [
+        app_data_dir.map(|p| voice_packs_root(p).join("ordis-voice/ordis-voice.exe")),
+        app_data_dir.map(|p| voice_packs_root(p).join("sherpa-onnx/ordis-voice.exe")),
         exe.parent().map(|p| p.join("ordis-voice/ordis-voice.exe")),
         resource_dir.map(|p| p.join("ordis-voice/ordis-voice.exe")),
     ]
@@ -142,22 +518,25 @@ fn resolve_sidecar_launch(exe: &Path, resource_dir: Option<&Path>) -> Option<Sid
         }
     }
 
-    // 2. Development workspace Python runner for `services/ordis-voice`
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir.join("../..");
-    let service_dir = repo_root.join("services/ordis-voice");
-    if service_dir.join("src/ordis_voice/server.py").is_file() {
-        let python = [
-            service_dir.join(".venv/Scripts/python.exe"),
-            repo_root.join(".venv/Scripts/python.exe"),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("python"));
-        return Some(SidecarLaunch::PythonModule {
-            python,
-            service_dir,
-        });
+    // 2. Development workspace Python runner (debug builds ONLY — never probe build-machine paths in release/pre)
+    #[cfg(debug_assertions)]
+    {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let repo_root = manifest_dir.join("../..");
+        let service_dir = repo_root.join("services/ordis-voice");
+        if service_dir.join("src/ordis_voice/server.py").is_file() {
+            let python = [
+                service_dir.join(".venv/Scripts/python.exe"),
+                repo_root.join(".venv/Scripts/python.exe"),
+            ]
+            .into_iter()
+            .find(|p| p.is_file())
+            .unwrap_or_else(|| PathBuf::from("python"));
+            return Some(SidecarLaunch::PythonModule {
+                python,
+                service_dir,
+            });
+        }
     }
 
     None
@@ -272,7 +651,10 @@ pub async fn ordis_voice_sidecar_start(
 
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let resource_dir = app.path().resource_dir().ok();
-        let Some(launch) = resolve_sidecar_launch(&exe, resource_dir.as_deref()) else {
+        let app_data_dir = app.path().app_data_dir().ok();
+        let Some(launch) =
+            resolve_sidecar_launch(&exe, resource_dir.as_deref(), app_data_dir.as_deref())
+        else {
             let err = crate::i18n_error::code("ORDIS_VOICE_SIDECAR_MISSING");
             let mut rt = sidecar_runtime().lock().unwrap_or_else(|e| e.into_inner());
             rt.last_error = Some(err.clone());
@@ -286,6 +668,7 @@ pub async fn ordis_voice_sidecar_start(
                 c.args(["serve", "--host", "127.0.0.1", "--port", &bind_port.to_string()]);
                 c
             }
+            #[cfg(debug_assertions)]
             SidecarLaunch::PythonModule {
                 python,
                 service_dir,
@@ -405,6 +788,270 @@ pub async fn ordis_voice_sidecar_stop() -> Result<SidecarStatus, String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn ordis_voice_pack_status(app: tauri::AppHandle) -> Result<VoicePackStatus, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
+    let exe = std::env::current_exe().ok();
+    let res_dir = app.path().resource_dir().ok();
+    Ok(inspect_voice_pack_status_in_dir(
+        &dir,
+        exe.as_deref(),
+        res_dir.as_deref(),
+    ))
+}
+
+#[tauri::command]
+pub async fn ordis_voice_pack_download(
+    mirror: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<VoicePackStatus, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
+    let exe = std::env::current_exe().ok();
+    let res_dir = app.path().resource_dir().ok();
+
+    if VOICE_PACK_DOWNLOADING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Ok(inspect_voice_pack_status_in_dir(
+            &dir,
+            exe.as_deref(),
+            res_dir.as_deref(),
+        ));
+    }
+
+    VOICE_PACK_PROGRESS.store(5, Ordering::Release);
+    set_voice_pack_error(None);
+
+    let source = resolve_voice_pack_source(mirror.as_deref());
+
+    let join_res = tauri::async_runtime::spawn_blocking(move || {
+        struct BusyReset;
+        impl Drop for BusyReset {
+            fn drop(&mut self) {
+                VOICE_PACK_DOWNLOADING.store(false, Ordering::Release);
+            }
+        }
+        let _reset = BusyReset;
+
+        let run_result = (|| -> Result<(), String> {
+            let parsed_url = reqwest::Url::parse(source.url).map_err(|e| {
+                crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
+            })?;
+            validate_voice_pack_url_dns(&parsed_url)?;
+
+            let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+                if validate_voice_pack_redirect_with(
+                    attempt.previous().len(),
+                    attempt.url(),
+                    |host, port| {
+                        (host, port)
+                            .to_socket_addrs()
+                            .map(|iter| iter.map(|addr| addr.ip()).collect())
+                    },
+                )
+                .is_ok()
+                {
+                    attempt.follow()
+                } else {
+                    attempt.error("blocked redirect target")
+                }
+            });
+            let client = reqwest::blocking::Client::builder()
+                .connect_timeout(Duration::from_secs(10))
+                .timeout(Duration::from_secs(120))
+                .redirect(redirect_policy)
+                .user_agent("TennoLedgerDesktop/0.1 (Voice Pack Installer)")
+                .build()
+                .map_err(|e| {
+                    crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
+                })?;
+
+            let pack_root = voice_packs_root(&dir);
+            let sherpa_dir = pack_root.join("sherpa-onnx");
+            if is_symlink_path(&pack_root) || is_symlink_path(&sherpa_dir) {
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                    "voice pack directory must not be a symlink",
+                ));
+            }
+            std::fs::create_dir_all(&sherpa_dir).map_err(|e| {
+                crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
+            })?;
+
+            let part_path = sherpa_dir.join("silero_vad.onnx.part");
+            let final_path = pack_root.join(SHERPA_VAD_MODEL_REL_PATH);
+            if is_symlink_path(&part_path) || is_symlink_path(&final_path) {
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                    "voice pack target must not be a symlink",
+                ));
+            }
+
+            let mut resp = client.get(parsed_url).send().map_err(|e| {
+                crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
+            })?;
+            if !resp.status().is_success() {
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                    format!("HTTP {}", resp.status().as_u16()),
+                ));
+            }
+
+            let total_expected = resp.content_length().unwrap_or(2_200_000).max(65_536);
+            let max_bytes: u64 = 32 * 1024 * 1024;
+            if resp.content_length().is_some_and(|cl| cl > max_bytes) {
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                    "voice pack exceeds 32 MiB size limit",
+                ));
+            }
+
+            let mut out_file = std::fs::File::create(&part_path).map_err(|e| {
+                crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
+            })?;
+            let mut written: u64 = 0;
+            let mut chunk = [0u8; 32 * 1024];
+            let mut hasher = Sha256::new();
+            loop {
+                let n = match resp.read(&mut chunk) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        drop(out_file);
+                        let _ = std::fs::remove_file(&part_path);
+                        return Err(crate::i18n_error::with_detail(
+                            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                            e,
+                        ));
+                    }
+                };
+                if n == 0 {
+                    break;
+                }
+                written = written.saturating_add(n as u64);
+                if written > max_bytes {
+                    drop(out_file);
+                    let _ = std::fs::remove_file(&part_path);
+                    return Err(crate::i18n_error::with_detail(
+                        "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                        "voice pack exceeds 32 MiB size limit",
+                    ));
+                }
+                if let Err(e) = std::io::Write::write_all(&mut out_file, &chunk[..n]) {
+                    drop(out_file);
+                    let _ = std::fs::remove_file(&part_path);
+                    return Err(crate::i18n_error::with_detail(
+                        "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                        e,
+                    ));
+                }
+                hasher.update(&chunk[..n]);
+                let pct = ((written.saturating_mul(95)) / total_expected).clamp(5, 95) as u8;
+                VOICE_PACK_PROGRESS.store(pct, Ordering::Release);
+            }
+            if let Err(e) = out_file.sync_all() {
+                drop(out_file);
+                let _ = std::fs::remove_file(&part_path);
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                    e,
+                ));
+            }
+            drop(out_file);
+
+            if written < 64 * 1024 {
+                let _ = std::fs::remove_file(&part_path);
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                    "downloaded voice pack is truncated",
+                ));
+            }
+
+            let actual_sha256 = format!("{:x}", hasher.finalize());
+            if let Err(err) = verify_voice_pack_sha256(&actual_sha256, source.sha256) {
+                let _ = std::fs::remove_file(&part_path);
+                return Err(err);
+            }
+
+            finalize_voice_pack_file(&part_path, &final_path)?;
+
+            let manifest_json = serde_json::json!({
+                "packVersion": 1,
+                "engine": "silero_vad_onnx",
+                "vadModel": "silero_vad.onnx",
+                "sha256": actual_sha256,
+                "stagedOnly": true,
+                "bytes": written,
+                "installedAtMs": chrono::Utc::now().timestamp_millis(),
+            });
+            let _ = std::fs::write(
+                pack_root.join(SHERPA_PACK_MANIFEST_REL_PATH),
+                serde_json::to_vec_pretty(&manifest_json).unwrap_or_default(),
+            );
+            Ok(())
+        })();
+
+        if let Err(err) = run_result {
+            VOICE_PACK_PROGRESS.store(0, Ordering::Release);
+            set_voice_pack_error(Some(err.clone()));
+            return Err(err);
+        }
+
+        VOICE_PACK_PROGRESS.store(100, Ordering::Release);
+        drop(_reset);
+        Ok(inspect_voice_pack_status_in_dir(
+            &dir,
+            exe.as_deref(),
+            res_dir.as_deref(),
+        ))
+    })
+    .await;
+
+    match join_res {
+        Ok(res) => res,
+        Err(e) => {
+            VOICE_PACK_DOWNLOADING.store(false, Ordering::Release);
+            VOICE_PACK_PROGRESS.store(0, Ordering::Release);
+            let msg = crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e);
+            set_voice_pack_error(Some(msg.clone()));
+            Err(msg)
+        }
+    }
+}
+
+#[tauri::command]
+pub fn ordis_voice_pack_remove(app: tauri::AppHandle) -> Result<VoicePackStatus, String> {
+    if VOICE_PACK_DOWNLOADING.load(Ordering::Acquire) {
+        return Err(crate::i18n_error::code("ORDIS_VOICE_PACK_BUSY"));
+    }
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
+    let pack_root = voice_packs_root(&dir);
+    let sherpa_dir = pack_root.join("sherpa-onnx");
+    if sherpa_dir.exists() {
+        let _ = std::fs::remove_dir_all(&sherpa_dir);
+    }
+    *voice_pack_error_slot()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
+    VOICE_PACK_PROGRESS.store(0, Ordering::Release);
+    let exe = std::env::current_exe().ok();
+    let res_dir = app.path().resource_dir().ok();
+    Ok(inspect_voice_pack_status_in_dir(
+        &dir,
+        exe.as_deref(),
+        res_dir.as_deref(),
+    ))
 }
 
 /// Convert frontend playback speed (`0.5..=2.0`, default `1.0`) to SAPI integer rate (`-10..=10`).
@@ -985,6 +1632,84 @@ mod tests {
         let down = compose_status(None, 9001, false, &rt);
         assert!(!down.running);
         assert_eq!(down.error.as_deref(), Some("down"));
+
+        let ok_url = reqwest::Url::parse(SILERO_VAD_HF_MIRROR_URL).unwrap();
+        assert!(is_allowed_voice_pack_url(&ok_url));
+        let bad_url = reqwest::Url::parse("http://127.0.0.1:8080/silero_vad.onnx").unwrap();
+        assert!(!is_allowed_voice_pack_url(&bad_url));
+    }
+
+    #[test]
+    fn voice_pack_ssrf_redirect_sha256_and_part_cleanup_are_enforced() {
+        let hf_src = resolve_voice_pack_source(Some("hf_mirror"));
+        assert_eq!(hf_src.url, SILERO_VAD_HF_MIRROR_URL);
+        assert_eq!(hf_src.sha256, SILERO_VAD_HF_SHA256);
+
+        let gh_src = resolve_voice_pack_source(Some("github"));
+        assert_eq!(gh_src.url, SILERO_VAD_GITHUB_URL);
+        assert_eq!(gh_src.sha256, SILERO_VAD_GITHUB_SHA256);
+
+        let allowed = reqwest::Url::parse(
+            "https://release-assets.githubusercontent.com/asset/silero_vad.onnx?sig=ok",
+        )
+        .unwrap();
+        assert!(validate_voice_pack_redirect_with(0, &allowed, |_, _| {
+            Ok(vec![IpAddr::V4(Ipv4Addr::new(185, 199, 108, 133))])
+        })
+        .is_ok());
+
+        // Block private/loopback/CGNAT/ULA DNS resolution even on allowlisted hostnames.
+        for blocked_ip in [
+            IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
+            IpAddr::V4(Ipv4Addr::new(169, 254, 169, 254)),
+            IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1)),
+            IpAddr::V6("fd00::1".parse().unwrap()),
+        ] {
+            assert!(validate_voice_pack_redirect_with(0, &allowed, |_, _| Ok(vec![blocked_ip]))
+                .is_err());
+        }
+
+        // Block redirect hop overflow and non-allowlisted hosts.
+        assert!(validate_voice_pack_redirect_with(MAX_VOICE_PACK_REDIRECTS, &allowed, |_, _| {
+            Ok(vec![IpAddr::V4(Ipv4Addr::new(185, 199, 108, 133))])
+        })
+        .is_err());
+        let evil = reqwest::Url::parse("https://evil.example.com/silero_vad.onnx").unwrap();
+        assert!(validate_voice_pack_redirect_with(0, &evil, |_, _| {
+            Ok(vec![IpAddr::V4(Ipv4Addr::new(93, 184, 216, 34))])
+        })
+        .is_err());
+
+        assert!(verify_voice_pack_sha256(SILERO_VAD_GITHUB_SHA256, SILERO_VAD_GITHUB_SHA256).is_ok());
+        let bad_hash = verify_voice_pack_sha256("0000", SILERO_VAD_GITHUB_SHA256).unwrap_err();
+        assert!(bad_hash.starts_with("ERR::ORDIS_VOICE_PACK_DOWNLOAD_FAILED"));
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "tl-voice-pack-finalize-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let part = temp_dir.join("silero_vad.onnx.part");
+        let final_file = temp_dir.join("silero_vad.onnx");
+        std::fs::write(&final_file, b"previous-valid-vad").unwrap();
+        std::fs::write(&part, b"new-candidate-vad").unwrap();
+
+        let err = finalize_voice_pack_file_with(&part, &final_file, |from, to| {
+            if from == part && to == final_file {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated rename failure",
+                ));
+            }
+            std::fs::rename(from, to)
+        })
+        .unwrap_err();
+        assert!(err.starts_with("ERR::ORDIS_VOICE_PACK_DOWNLOAD_FAILED"));
+        assert!(!part.exists());
+        assert_eq!(std::fs::read(&final_file).unwrap(), b"previous-valid-vad");
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[cfg(windows)]

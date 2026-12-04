@@ -17,7 +17,15 @@ import {
   PanelRight,
   ListChecks,
   Loader2,
+  Wrench,
 } from 'lucide-react';
+import { showErrorToast, showInfoToast, showSuccessToast } from './appToast';
+import type { CustomOrdisToolRecord } from './assistant/agentNative/contractsModel';
+import {
+  listPalettePinnedCustomTools,
+  runSavedCustomTool,
+  subscribeCustomTools,
+} from './assistant/agentNative/toolForgeRuntime';
 import { useEscapeHandler } from './escapeStack';
 import { useFocusTrap } from './useFocusTrap';
 import { modalBackdropProps, modalPanelProps, TabPill, useMotion } from './MotionProvider';
@@ -100,6 +108,8 @@ export default function CommandPalette({
   onOpenShortcuts,
   onToggleNavRail,
   onToggleWorldRail,
+  accountScope,
+  onOpenOrdisPrompt,
 }: {
   open: boolean;
   statsTabEnabled: boolean;
@@ -116,6 +126,8 @@ export default function CommandPalette({
   onOpenShortcuts?: () => void;
   onToggleNavRail?: () => void;
   onToggleWorldRail?: () => void;
+  accountScope?: string;
+  onOpenOrdisPrompt?: (prompt: string) => void;
 }) {
   const { i18n } = useTranslation();
   const en = i18n.language.startsWith('en');
@@ -128,6 +140,7 @@ export default function CommandPalette({
   const [catalog, setCatalog] = useState<FullCatalogItem[]>(() => cachedCatalog ?? []);
   const [catalogLoading, setCatalogLoading] = useState(() => !cachedCatalog);
   const [recentIds, setRecentIds] = useState<string[]>(() => readRecentIds());
+  const [pinnedCustomTools, setPinnedCustomTools] = useState<CustomOrdisToolRecord[]>([]);
   const dialogRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -150,11 +163,27 @@ export default function CommandPalette({
         if (active) setCatalogLoading(false);
       });
     const timer = setTimeout(() => inputRef.current?.focus(), 10);
+    void listPalettePinnedCustomTools(accountScope)
+      .then((tools) => {
+        if (active) setPinnedCustomTools(tools);
+      })
+      .catch(() => {});
+    const unsubTools = subscribeCustomTools({
+      accountScope,
+      onChange: () => {
+        void listPalettePinnedCustomTools(accountScope)
+          .then((tools) => {
+            if (active) setPinnedCustomTools(tools);
+          })
+          .catch(() => {});
+      },
+    });
     return () => {
       active = false;
       clearTimeout(timer);
+      unsubTools();
     };
-  }, [open]);
+  }, [open, accountScope]);
 
   const catalogMap = useMemo(
     () => new Map<string, DetailItem>(catalog.map((item) => [item.id, item])),
@@ -180,6 +209,18 @@ export default function CommandPalette({
   const recentSet = useMemo(() => new Set(recentIds), [recentIds]);
   const parsedQuery = useMemo(() => parsePaletteQuery(query), [query]);
 
+  const customToolActions = useMemo<Extract<PaletteEntry, { kind: 'action' }>[]>(() => {
+    return pinnedCustomTools.map((tool) => ({
+      kind: 'action' as const,
+      id: `custom-tool:${tool.toolName}` as const,
+      zh: `AI 工具 · ${tool.titleZh}`,
+      en: `AI Tool · ${tool.titleEn}`,
+      subtitleZh: `零 Token 沙箱直执 · ${tool.description}`,
+      subtitleEn: `0-Token Sandbox Run · ${tool.description}`,
+      keywords: [tool.toolName, tool.titleZh, tool.titleEn, 'custom', 'tool', 'ordis', 'gongju'],
+    }));
+  }, [pinnedCustomTools]);
+
   const results = useMemo(
     () =>
       queryCommandPalette(query, catalog, {
@@ -187,8 +228,9 @@ export default function CommandPalette({
         maxItems: 12,
         recentIds,
         trackers,
+        customActions: customToolActions,
       }),
-    [query, catalog, statsTabEnabled, recentIds, trackers],
+    [query, catalog, statsTabEnabled, recentIds, trackers, customToolActions],
   );
 
   useEffect(() => {
@@ -240,15 +282,75 @@ export default function CommandPalette({
       else if (entry.id === 'open-shortcuts') onOpenShortcuts?.();
       else if (entry.id === 'toggle-nav-rail') onToggleNavRail?.();
       else if (entry.id === 'toggle-world-rail') onToggleWorldRail?.();
+      else if (entry.id.startsWith('custom-tool:')) {
+        const toolName = entry.id.slice('custom-tool:'.length);
+        void runSavedCustomTool({ accountScope, idOrToolName: toolName })
+          .then((res) => {
+            if (!res.ok) {
+              if (res.validationErrors && res.validationErrors.length > 0 && onOpenOrdisPrompt) {
+                onOpenOrdisPrompt(
+                  en
+                    ? `Run ${toolName} and ask me for any required parameters.`
+                    : `请调用自定义工具 ${toolName}（如需参数请向我确认）。`,
+                );
+                return;
+              }
+              showErrorToast(
+                res.error || (en ? 'Custom tool execution failed' : '自定义工具运行失败'),
+              );
+              return;
+            }
+            const hasWidgets = (res.result?.trace.emittedWidgets.length ?? 0) > 0;
+            let preview = '';
+            try {
+              preview =
+                typeof res.result?.value === 'string'
+                  ? res.result.value.slice(0, 140)
+                  : JSON.stringify(res.result?.value ?? '').slice(0, 140);
+            } catch {
+              preview = '';
+            }
+            const titleLabel = res.tool ? (en ? res.tool.titleEn : res.tool.titleZh) : toolName;
+            if (hasWidgets && onOpenOrdisPrompt) {
+              showInfoToast(
+                preview || (en ? 'Interactive widget ready' : '已生成交互结果'),
+                titleLabel,
+                undefined,
+                {
+                  action: {
+                    label: en ? 'Open in Ordis' : '在 Ordis 查看面板',
+                    onClick: () =>
+                      onOpenOrdisPrompt(
+                        en
+                          ? `Run ${toolName} and display its interactive panel.`
+                          : `请运行 ${toolName} 并展示交互面板。`,
+                      ),
+                  },
+                },
+              );
+              return;
+            }
+            showSuccessToast(
+              preview || (en ? 'Completed in 0-token local sandbox' : '零 Token 本地沙箱执行完毕'),
+              titleLabel,
+            );
+          })
+          .catch((err) => {
+            showErrorToast(String(err));
+          });
+      }
     },
     [
+      accountScope,
       catalogMap,
+      en,
       onAskItem,
       onClose,
       onNavigate,
       onOpenArbLive,
       onOpenItem,
       onOpenNotifications,
+      onOpenOrdisPrompt,
       onOpenShortcuts,
       onSyncGame,
       onToggleAssistant,
@@ -287,6 +389,7 @@ export default function CommandPalette({
       if (entry.id === 'open-shortcuts') return <Keyboard size={16} aria-hidden="true" />;
       if (entry.id === 'toggle-nav-rail') return <PanelLeft size={16} aria-hidden="true" />;
       if (entry.id === 'toggle-world-rail') return <PanelRight size={16} aria-hidden="true" />;
+      if (entry.id.startsWith('custom-tool:')) return <Wrench size={16} aria-hidden="true" />;
       return <SlidersHorizontal size={16} aria-hidden="true" />;
     }
     return <Layers size={16} aria-hidden="true" />;

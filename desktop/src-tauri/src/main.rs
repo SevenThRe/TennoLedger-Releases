@@ -61,10 +61,12 @@ mod account_mastery;
 mod assistant_proxy;
 mod semantic_embed;
 mod assistant_sessions;
+mod ordis_tool_store;
 mod todo_hud;
 mod audio_session;
 mod ordis_voice_sidecar;
 mod window_capture;
+mod wiki_excerpt;
 mod mcp_bridge;
 use std::sync::{Arc,Mutex};
 use tauri::{Emitter,Manager};
@@ -762,6 +764,8 @@ fn main() {
             semantic_embed::init_model_storage(&dir);
             let assistant_sessions = assistant_sessions::AssistantSessionStore::open_in_dir(&dir).map_err(std::io::Error::other)?;
             app.manage(assistant_sessions);
+            let ordis_tools = ordis_tool_store::OrdisToolStore::open_in_dir(&dir).map_err(std::io::Error::other)?;
+            app.manage(ordis_tools);
             let db_path = dir.join("myframe.sqlite3");
             let db =
                 store::Store::open(&db_path).map_err(std::io::Error::other)?;
@@ -938,13 +942,19 @@ fn main() {
             window_capture::capture_authorized_window_image,
             window_capture::get_vision_consent,
             window_capture::set_vision_consent,
+            wiki_excerpt::fetch_wiki_article_summary,
             ordis_voice_sidecar::ordis_voice_sidecar_status,
             ordis_voice_sidecar::ordis_voice_sidecar_start,
             ordis_voice_sidecar::ordis_voice_sidecar_stop,
             ordis_voice_sidecar::ordis_voice_sidecar_auth_header,
+            ordis_voice_sidecar::ordis_voice_pack_status,
+            ordis_voice_sidecar::ordis_voice_pack_download,
+            ordis_voice_sidecar::ordis_voice_pack_remove,
             ordis_voice_sidecar::ordis_sapi_tts_synthesize,
             audio_session::audio_session_duck,
             audio_session::audio_session_vc_active,
+            audio_session::audio_session_output_level,
+            audio_session::audio_session_beat_pulse,
             helper_inventory::inventory_sync_safety_get,
             helper_inventory::inventory_sync_safety_set,
             stats_share::stats_share,
@@ -1017,6 +1027,14 @@ fn main() {
             assistant_sessions::assistant_goal_upsert,
             assistant_sessions::assistant_goal_update_status,
             assistant_sessions::assistant_goal_delete,
+            ordis_tool_store::ordis_custom_tool_list,
+            ordis_tool_store::ordis_custom_tool_upsert,
+            ordis_tool_store::ordis_custom_tool_delete,
+            ordis_tool_store::ordis_custom_tool_set_flags,
+            ordis_tool_store::ordis_standing_watcher_list,
+            ordis_tool_store::ordis_standing_watcher_upsert,
+            ordis_tool_store::ordis_standing_watcher_delete,
+            ordis_tool_store::ordis_standing_watcher_record_eval,
             todo_hud::todo_load,
             todo_hud::todo_save,
             todo_hud::todo_emit_notice,
@@ -1036,6 +1054,7 @@ fn main() {
             ordis_float::ordis_float_set_ptt_shortcut,
             ordis_float::ordis_float_get_shortcuts,
             ordis_float::ordis_float_list_window_edges,
+            ordis_float::ordis_float_set_perched_target,
             ordis_float::ordis_environment_snapshot,
             ordis_float::ordis_open_assistant,
             ordis_float::ordis_set_notification_takeover,
@@ -1048,6 +1067,7 @@ fn main() {
             mcp_bridge::mcp_server_stop,
             mcp_bridge::mcp_server_status,
             mcp_bridge::mcp_server_sync_manifest,
+            mcp_bridge::mcp_server_deliver_tool_result,
             mcp_bridge::mcp_client_discover_tools,
             mcp_bridge::mcp_client_call_tool
         ])

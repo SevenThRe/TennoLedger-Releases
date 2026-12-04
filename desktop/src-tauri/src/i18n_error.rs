@@ -134,6 +134,66 @@ fn pre_webview_template(err_code: &str, zh: bool) -> Option<&'static str> {
             "无法创建应用数据目录。",
             "Failed to create application data directory.",
         ),
+        "ORDIS_MODEL_DOWNLOAD_IN_PROGRESS" => (
+            "多语言语义模型正在下载中，请稍候。",
+            "Multilingual embedding model download is already in progress.",
+        ),
+        "ORDIS_MODEL_URL_INVALID" => (
+            "模型下载地址无效（远程地址必须使用 HTTPS）。",
+            "Invalid model download URL (remote endpoints must use HTTPS).",
+        ),
+        "ORDIS_MODEL_MIRROR_INVALID" => (
+            "不支持的模型镜像源。",
+            "Unsupported model download mirror.",
+        ),
+        "ORDIS_MODEL_DOWNLOAD_FAILED" => (
+            "下载多语言语义模型失败：{detail}",
+            "Failed to download multilingual embedding model: {detail}",
+        ),
+        "ORDIS_MODEL_TOO_LARGE" => (
+            "模型文件体积超出安全上限（600 MB）。",
+            "Model package exceeds maximum allowed size (600 MB).",
+        ),
+        "ORDIS_MODEL_CORRUPTED" => (
+            "模型文件校验或解析失败：{detail}",
+            "Model file validation failed: {detail}",
+        ),
+        "ORDIS_MODEL_IO_FAILED" => (
+            "读写本地模型目录失败：{detail}",
+            "Failed to access local model storage: {detail}",
+        ),
+        "ORDIS_MODEL_TASK_FAILED" => (
+            "多语言语义模型后台任务失败。",
+            "Multilingual embedding model background task failed.",
+        ),
+        "ORDIS_ENV_TASK_FAILED" => (
+            "读取桌面环境状态失败。",
+            "Desktop environment snapshot task failed.",
+        ),
+        "ORDIS_VOICE_PACK_DOWNLOAD_FAILED" => (
+            "下载本地离线语音包失败：{detail}",
+            "Failed to download local offline voice pack: {detail}",
+        ),
+        "ORDIS_VOICE_PACK_BUSY" => (
+            "本地离线语音包正在下载中，请稍候。",
+            "Local offline voice pack download is currently in progress.",
+        ),
+        "WINDOW_CAPTURE_REGION_INVALID" => (
+            "框选截屏区域尺寸无效。",
+            "Selected screen capture region dimensions are invalid.",
+        ),
+        "WIKI_URL_NOT_ALLOWED" => (
+            "Wiki 链接不在受信任的官方或灰机域名列表中。",
+            "Wiki URL is not on the verified Warframe Wiki host allowlist.",
+        ),
+        "WIKI_ARTICLE_NOT_FOUND" => (
+            "未找到对应的 Wiki 词条正文。",
+            "Requested Wiki article content was not found.",
+        ),
+        "WIKI_FETCH_FAILED" => (
+            "获取 Wiki 词条正文失败：{detail}",
+            "Failed to fetch Wiki article summary: {detail}",
+        ),
         _ => return None,
     };
     Some(if zh { pair.0 } else { pair.1 })

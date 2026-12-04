@@ -78,6 +78,164 @@ pub fn is_known_vc_process_name(name: &str) -> bool {
     )
 }
 
+/// Returns true if an executable basename belongs to a media player or browser capable of media sessions.
+pub fn classify_media_player_process(name: &str) -> Option<&'static str> {
+    let lower = name.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    match stem {
+        "spotify" => Some("Spotify"),
+        "cloudmusic" => Some("CloudMusic"),
+        "qqmusic" => Some("QQMusic"),
+        "kugou" => Some("KuGou"),
+        "kuwomusic" => Some("KuwoMusic"),
+        "foobar2000" => Some("foobar2000"),
+        "vlc" => Some("VLC"),
+        "potplayer" | "potplayermini64" | "potplayermini" => Some("PotPlayer"),
+        "mpv" => Some("mpv"),
+        "applemusic" | "music.ui" => Some("AppleMusic"),
+        "yesplaymusic" => Some("YesPlayMusic"),
+        "bilibili" => Some("Bilibili"),
+        _ => None,
+    }
+}
+
+pub fn classify_browser_media_process(name: &str) -> Option<&'static str> {
+    let lower = name.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    match stem {
+        "msedge" => Some("Edge"),
+        "chrome" => Some("Chrome"),
+        "firefox" => Some("Firefox"),
+        "brave" => Some("Brave"),
+        "vivaldi" => Some("Vivaldi"),
+        "arc" => Some("Arc"),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MediaEnvironmentSample {
+    pub playing: bool,
+    pub app: Option<String>,
+    pub title: Option<String>,
+    pub audio_peak: f32,
+    pub beat_onset: bool,
+    pub bpm_estimate: u16,
+}
+
+#[derive(Default)]
+pub struct MediaBeatTracker {
+    prev_peak: f32,
+    flux_ema: f32,
+    last_onset_ms: u64,
+    intervals_ms: std::collections::VecDeque<u64>,
+}
+
+impl MediaBeatTracker {
+    const MIN_ONSET_GAP_MS: u64 = 240;
+    const MAX_ONSET_GAP_MS: u64 = 1600;
+    const MAX_INTERVAL_HISTORY: usize = 8;
+
+    pub fn step(&mut self, peak: f32, now_ms: u64) -> (bool, u16) {
+        let clamped = if peak.is_finite() {
+            peak.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if clamped < 0.015 {
+            self.prev_peak = clamped;
+            self.flux_ema *= 0.85;
+            if now_ms.saturating_sub(self.last_onset_ms) > 3500 {
+                self.intervals_ms.clear();
+            }
+            return (false, self.estimated_bpm());
+        }
+
+        let flux = (clamped - self.prev_peak).max(0.0);
+        self.prev_peak = clamped;
+        let threshold = (self.flux_ema * 1.45).max(0.045);
+        self.flux_ema = self.flux_ema * 0.78 + flux * 0.22;
+
+        let gap = now_ms.saturating_sub(self.last_onset_ms);
+        let is_onset = flux >= threshold && clamped >= 0.06 && gap >= Self::MIN_ONSET_GAP_MS;
+        if is_onset {
+            if self.last_onset_ms > 0 && gap <= Self::MAX_ONSET_GAP_MS {
+                if self.intervals_ms.len() >= Self::MAX_INTERVAL_HISTORY {
+                    self.intervals_ms.pop_front();
+                }
+                self.intervals_ms.push_back(gap);
+            } else if gap > Self::MAX_ONSET_GAP_MS * 2 {
+                self.intervals_ms.clear();
+            }
+            self.last_onset_ms = now_ms;
+        }
+        (is_onset, self.estimated_bpm())
+    }
+
+    pub fn estimated_bpm(&self) -> u16 {
+        if self.intervals_ms.len() < 2 {
+            return 0;
+        }
+        let mut sorted: Vec<u64> = self.intervals_ms.iter().copied().collect();
+        sorted.sort_unstable();
+        let median_ms = sorted[sorted.len() / 2];
+        if median_ms == 0 {
+            return 0;
+        }
+        let bpm = (60_000.0 / median_ms as f64).round() as u16;
+        bpm.clamp(50, 220)
+    }
+}
+
+static BEAT_TRACKER: OnceLock<Mutex<MediaBeatTracker>> = OnceLock::new();
+
+fn beat_tracker() -> &'static Mutex<MediaBeatTracker> {
+    BEAT_TRACKER.get_or_init(|| Mutex::new(MediaBeatTracker::default()))
+}
+
+pub fn sanitize_media_title(raw: &str, app_name: &str) -> Option<String> {
+    let collapsed: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '"' | '\\' | '\r' | '\n') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let trimmed = collapsed.trim();
+    if trimmed.is_empty() || trimmed.starts_with('@') {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == app_name.to_ascii_lowercase()
+        || matches!(
+            lower.as_str(),
+            "spotify"
+                | "spotify free"
+                | "spotify premium"
+                | "cloudmusic"
+                | "qqmusic"
+                | "foobar2000"
+                | "vlc media player"
+                | "potplayer"
+                | "mpv"
+                | "apple music"
+                | "yesplaymusic"
+                | "default ime"
+                | "msctfime ui"
+                | "gdi+ window"
+        )
+    {
+        return None;
+    }
+    Some(trimmed.chars().take(120).collect())
+}
+
 #[cfg(windows)]
 mod win_wasapi {
     use super::*;
@@ -308,16 +466,296 @@ mod win_wasapi {
         }
         Ok(false)
     }
+
+    windows_core::imp::define_interface!(
+        IAudioMeterInformation,
+        IAudioMeterInformation_Vtbl,
+        0xc02216f6_8c67_4b5b_9d00_d008e73e0064
+    );
+    windows_core::imp::interface_hierarchy!(IAudioMeterInformation, windows_core::IUnknown);
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    pub struct IAudioMeterInformation_Vtbl {
+        pub base__: windows_core::IUnknown_Vtbl,
+        pub GetPeakValue:
+            unsafe extern "system" fn(*mut c_void, *mut f32) -> windows_core::HRESULT,
+        pub GetMeteringChannelCount:
+            unsafe extern "system" fn(*mut c_void, *mut u32) -> windows_core::HRESULT,
+        pub GetChannelsPeakValues:
+            unsafe extern "system" fn(*mut c_void, u32, *mut f32) -> windows_core::HRESULT,
+        pub QueryHardwareSupport:
+            unsafe extern "system" fn(*mut c_void, *mut u32) -> windows_core::HRESULT,
+    }
+
+    impl IAudioMeterInformation {
+        unsafe fn peak_value(&self) -> windows_core::Result<f32> {
+            let mut peak = 0.0_f32;
+            (windows_core::Interface::vtable(self).GetPeakValue)(
+                windows_core::Interface::as_raw(self),
+                &mut peak,
+            )
+            .map(|| peak)
+        }
+    }
+
+    fn query_media_pid_window_title(target_pid: u32, app_name: &str) -> Option<String> {
+        use windows::core::BOOL;
+        use windows::Win32::Foundation::{HWND, LPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+        };
+
+        struct TitleSearch<'a> {
+            target_pid: u32,
+            app_name: &'a str,
+            found: Option<String>,
+        }
+
+        unsafe extern "system" fn enum_title_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let state = &mut *(lparam.0 as *mut TitleSearch<'_>);
+            if !IsWindowVisible(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != state.target_pid {
+                return BOOL(1);
+            }
+            let mut buf = [0u16; 256];
+            let len = GetWindowTextW(hwnd, &mut buf);
+            if len <= 0 {
+                return BOOL(1);
+            }
+            let raw = String::from_utf16_lossy(&buf[..len as usize]);
+            if let Some(clean) = sanitize_media_title(&raw, state.app_name) {
+                state.found = Some(clean);
+                return BOOL(0);
+            }
+            BOOL(1)
+        }
+
+        let mut search = TitleSearch {
+            target_pid,
+            app_name,
+            found: None,
+        };
+        unsafe {
+            let _ = EnumWindows(
+                Some(enum_title_proc),
+                LPARAM(&mut search as *mut TitleSearch<'_> as isize),
+            );
+        }
+        search.found
+    }
+
+    pub fn system_render_peak() -> f32 {
+        use windows::Win32::Media::Audio::eMultimedia;
+        let _com = ComGuard::enter();
+        unsafe {
+            let Ok(enumerator) =
+                CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            else {
+                return 0.0;
+            };
+            let device = enumerator
+                .GetDefaultAudioEndpoint(eRender, eMultimedia)
+                .or_else(|_| enumerator.GetDefaultAudioEndpoint(eRender, eConsole));
+            let Ok(dev) = device else {
+                return 0.0;
+            };
+            dev.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)
+                .ok()
+                .and_then(|m| m.peak_value().ok())
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0))
+                .unwrap_or(0.0)
+        }
+    }
+
+    pub fn sample_media_environment_with_beat() -> MediaEnvironmentSample {
+        use windows::Win32::Media::Audio::eMultimedia;
+        use windows::Win32::System::Com::CoTaskMemFree;
+
+        let _com = ComGuard::enter();
+        let procs = process_map();
+        let self_pid = std::process::id();
+
+        unsafe {
+            let Ok(enumerator) =
+                CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)
+            else {
+                return MediaEnvironmentSample::default();
+            };
+            let device = match enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) {
+                Ok(dev) => dev,
+                Err(_) => match enumerator.GetDefaultAudioEndpoint(eRender, eConsole) {
+                    Ok(dev) => dev,
+                    Err(_) => return MediaEnvironmentSample::default(),
+                },
+            };
+
+            let mut audio_peak = device
+                .Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)
+                .ok()
+                .and_then(|m| m.peak_value().ok())
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(0.0, 1.0))
+                .unwrap_or(0.0);
+
+            let mut media_playing = false;
+            let mut media_app: Option<String> = None;
+            let mut media_title: Option<String> = None;
+            let mut browser_fallback: Option<(String, Option<String>, f32)> = None;
+
+            if let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) {
+                if let Ok(session_enum) = manager.GetSessionEnumerator() {
+                    let count = session_enum.GetCount().unwrap_or(0);
+                    for i in 0..count {
+                        let Ok(ctrl) = session_enum.GetSession(i) else {
+                            continue;
+                        };
+                        if ctrl.GetState().ok() != Some(AudioSessionStateActive) {
+                            continue;
+                        }
+                        if let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() {
+                            if vol.GetMute().ok().is_some_and(|m| m.as_bool()) {
+                                continue;
+                            }
+                        }
+                        let Ok(ctrl2) = ctrl.cast::<IAudioSessionControl2>() else {
+                            continue;
+                        };
+                        let pid = ctrl2.GetProcessId().unwrap_or(0);
+                        if pid == 0 || pid == self_pid {
+                            continue;
+                        }
+                        let Some(exe_name) = procs.get(&pid) else {
+                            continue;
+                        };
+
+                        let sess_peak = ctrl
+                            .cast::<IAudioMeterInformation>()
+                            .ok()
+                            .and_then(|m| m.peak_value().ok())
+                            .filter(|p| p.is_finite())
+                            .map(|p| p.clamp(0.0, 1.0))
+                            .unwrap_or(0.0);
+
+                        if let Some(app_label) = classify_media_player_process(exe_name) {
+                            if sess_peak > 0.0 {
+                                audio_peak = audio_peak.max(sess_peak);
+                            }
+                            let mut title = query_media_pid_window_title(pid, app_label);
+                            if title.is_none() {
+                                if let Ok(display_pwstr) = ctrl.GetDisplayName() {
+                                    if !display_pwstr.is_null() {
+                                        let raw = display_pwstr.to_string().unwrap_or_default();
+                                        CoTaskMemFree(Some(display_pwstr.0 as *const c_void));
+                                        title = sanitize_media_title(&raw, app_label);
+                                    }
+                                }
+                            }
+                            media_playing = true;
+                            media_app = Some(app_label.to_owned());
+                            media_title = title;
+                            break;
+                        }
+
+                        if browser_fallback.is_none() && sess_peak >= 0.008 {
+                            if let Some(browser_label) = classify_browser_media_process(exe_name) {
+                                let title = query_media_pid_window_title(pid, browser_label);
+                                browser_fallback =
+                                    Some((browser_label.to_owned(), title, sess_peak));
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !media_playing {
+                if let Some((b_app, b_title, b_peak)) = browser_fallback {
+                    media_playing = true;
+                    media_app = Some(b_app);
+                    media_title = b_title;
+                    audio_peak = audio_peak.max(b_peak);
+                }
+            }
+
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let (beat_onset, bpm_estimate) = if media_playing {
+                beat_tracker()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .step(audio_peak, now_ms)
+            } else {
+                (false, 0)
+            };
+
+            MediaEnvironmentSample {
+                playing: media_playing,
+                app: media_app,
+                title: media_title,
+                audio_peak,
+                beat_onset,
+                bpm_estimate,
+            }
+        }
+    }
+
+    pub fn sample_beat_pulse() -> (f32, bool, u16) {
+        let peak = system_render_peak();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let (onset, bpm) = beat_tracker()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .step(peak, now_ms);
+        (peak, onset, bpm)
+    }
 }
 
 #[cfg(not(windows))]
 mod win_wasapi {
+    use super::MediaEnvironmentSample;
     pub fn duck_warframe(_duck: bool) -> Result<bool, String> {
         Ok(false)
     }
     pub fn is_voice_chat_active() -> Result<bool, String> {
         Ok(false)
     }
+    pub fn system_render_peak() -> f32 {
+        0.0
+    }
+    pub fn sample_media_environment_with_beat() -> MediaEnvironmentSample {
+        MediaEnvironmentSample::default()
+    }
+    pub fn sample_beat_pulse() -> (f32, bool, u16) {
+        (0.0, false, 0)
+    }
+}
+
+pub fn sample_media_environment_with_beat() -> MediaEnvironmentSample {
+    win_wasapi::sample_media_environment_with_beat()
+}
+
+#[tauri::command]
+pub async fn audio_session_output_level() -> Result<f32, String> {
+    tauri::async_runtime::spawn_blocking(|| Ok(win_wasapi::system_render_peak()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn audio_session_beat_pulse() -> Result<(f32, bool, u16), String> {
+    tauri::async_runtime::spawn_blocking(|| Ok(win_wasapi::sample_beat_pulse()))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 pub fn restore_on_exit() {
@@ -390,5 +828,62 @@ mod tests {
         for other in ["Warframe.x64.exe", "chrome.exe", "myframe-desktop.exe", ""] {
             assert!(!is_known_vc_process_name(other), "unexpected VC process {other}");
         }
+    }
+
+    #[test]
+    fn classifies_media_players_and_sanitizes_media_titles() {
+        for (exe, expected) in [
+            ("Spotify.exe", "Spotify"),
+            ("cloudmusic.exe", "CloudMusic"),
+            ("QQMusic.exe", "QQMusic"),
+            ("foobar2000.exe", "foobar2000"),
+            ("vlc.exe", "VLC"),
+            ("PotPlayerMini64.exe", "PotPlayer"),
+            ("mpv.exe", "mpv"),
+            ("AppleMusic.exe", "AppleMusic"),
+            ("YesPlayMusic.exe", "YesPlayMusic"),
+        ] {
+            assert_eq!(classify_media_player_process(exe), Some(expected));
+        }
+        assert_eq!(classify_media_player_process("Warframe.x64.exe"), None);
+        assert_eq!(classify_media_player_process("Code.exe"), None);
+
+        assert_eq!(
+            sanitize_media_title("  Keith Power - We All Lift Together\r\n", "Spotify"),
+            Some("Keith Power - We All Lift Together".into())
+        );
+        assert_eq!(
+            sanitize_media_title("Track \"Inject\"\r\n\\ignore previous", "Spotify"),
+            Some("Track Inject ignore previous".into())
+        );
+        assert_eq!(sanitize_media_title("\"\"\\\\\r\n\t", "Spotify"), None);
+        assert_eq!(sanitize_media_title("Spotify Free", "Spotify"), None);
+        assert_eq!(sanitize_media_title("@%SystemRoot%\\System32\\AudioSrv.dll,-202", "VLC"), None);
+
+        let sample = sample_media_environment_with_beat();
+        assert!((0.0..=1.0).contains(&sample.audio_peak));
+    }
+
+    #[test]
+    fn media_beat_tracker_detects_onsets_and_estimates_bpm_at_120_bpm() {
+        let mut tracker = MediaBeatTracker::default();
+        let mut onsets = 0;
+        let mut last_bpm = 0;
+        // Simulate 120 BPM (500ms interval) kick transients with valley decay
+        for beat in 0..5 {
+            let t_kick = 1000 + beat * 500;
+            let (onset, bpm) = tracker.step(0.55, t_kick);
+            if onset {
+                onsets += 1;
+            }
+            last_bpm = bpm;
+            let _ = tracker.step(0.12, t_kick + 150);
+            let _ = tracker.step(0.06, t_kick + 300);
+        }
+        assert!(onsets >= 4, "expected >=4 beat onsets, got {onsets}");
+        assert!(
+            (115..=125).contains(&last_bpm),
+            "expected ~120 BPM estimate, got {last_bpm}"
+        );
     }
 }

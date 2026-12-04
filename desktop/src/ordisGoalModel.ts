@@ -72,6 +72,68 @@ export type GoalLiveCollection = {
   pendingRecipes?: Record<string, number> | null;
   masteryRank?: number | null;
   masteryAccount?: { rank?: number | null } | null;
+  platinum?: number | null;
+  credits?: number | null;
+  endo?: number | null;
+  ducats?: number | null;
+  aya?: number | null;
+  playerProfile?: {
+    platinum?: number | null;
+    credits?: number | null;
+    endo?: number | null;
+    ducats?: number | null;
+    aya?: number | null;
+    masteryRank?: number | null;
+  } | null;
+  balances?: {
+    platinum?: number | null;
+    credits?: number | null;
+    endo?: number | null;
+    ducats?: number | null;
+    aya?: number | null;
+  } | null;
+};
+
+export type GoalLiveWorldSummary = {
+  cetusState?: string;
+  vallisState?: string;
+  cambionState?: string;
+  arbitrationNode?: string;
+  arbitrationTier?: string;
+  baroActive?: boolean;
+  steelPathCircuit?: readonly string[];
+};
+
+export type MarketSniperOrderInput = {
+  ingameName: string;
+  platinum: number;
+  quantity: number;
+  rank?: number;
+  status: 'ingame' | 'online' | 'offline';
+  reputation?: number;
+};
+
+export type MarketSniperRankedSeller = {
+  ingameName: string;
+  platinum: number;
+  quantity: number;
+  rank?: number;
+  status: 'ingame' | 'online';
+  reputation: number;
+  whisper: string;
+};
+
+export type MarketSniperSellerBrief = {
+  itemName: string;
+  matched: boolean;
+  overpricedRejectedCount: number;
+  offlineExcludedCount: number;
+  aboveMaxPlatExcludedCount: number;
+  bestSeller: MarketSniperRankedSeller | null;
+  candidates: MarketSniperRankedSeller[];
+  whisper: string | null;
+  summaryZh: string;
+  summaryEn: string;
 };
 
 export type GoalEvaluationResult = {
@@ -273,11 +335,614 @@ function extractProgressNumbers(summary: string): { current: number; total: numb
   return { current, total };
 }
 
+type CustomMetricKind = 'platinum' | 'credits' | 'endo' | 'ducats' | 'aya' | 'mr';
+
+type ParsedCustomMetricGoal = {
+  metric: CustomMetricKind;
+  comparator: '>=' | '<=';
+  threshold: number;
+};
+
+function parseScaledNumber(rawDigits: string, rawUnitSuffix?: string): number | null {
+  const cleaned = rawDigits.replace(/,/g, '').trim();
+  const base = Number(cleaned);
+  if (!Number.isFinite(base) || base <= 0) return null;
+  const unit = (rawUnitSuffix ?? '').trim().toLowerCase();
+  let mult = 1;
+  if (unit === 'k' || unit === '千') mult = 1_000;
+  else if (unit === 'w' || unit === '万') mult = 10_000;
+  else if (unit === 'm' || unit === '百万') mult = 1_000_000;
+  return base * mult;
+}
+
+function detectComparator(text: string): '>=' | '<=' {
+  if (
+    /(?:<=|≤|低于|不高于|少于|不足|跌到|降到|跌破|以内|以下|under|below|less\s+than|at\s+or\s+below|drop(?:s)?\s+(?:to|below)|max\b)/i.test(
+      text,
+    )
+  ) {
+    return '<=';
+  }
+  return '>=';
+}
+
+function extractPriceBoundsFromText(text: string): { maxPlat?: number; minPlat?: number } {
+  const clean = text.replace(/,/g, '');
+  const dropMatch =
+    clean.match(
+      /(?:<=|≤|低于|不高于|跌到|降到|跌破|under|below|at\s+or\s+below|drops?\s+to|max)\s*(\d+(?:\.\d+)?)\s*(?:p|plat|platinum|白金)?\b/i,
+    ) ??
+    clean.match(
+      /(\d+(?:\.\d+)?)\s*(?:p|plat|platinum|白金)\s*(?:以下|以内|及以下|or\s+less|or\s+under|max\b)/i,
+    );
+  if (dropMatch) {
+    const val = Number(dropMatch[1]);
+    if (Number.isFinite(val) && val > 0) return { maxPlat: val };
+  }
+
+  const riseMatch =
+    clean.match(
+      /(?:>=|≥|涨到|升到|高于|above|over)\s*(\d+(?:\.\d+)?)\s*(?:p|plat|platinum|白金)\b/i,
+    ) ??
+    clean.match(
+      /(\d+(?:\.\d+)?)\s*(?:p|plat|platinum|白金)\s*(?:以上|及以上|or\s+more)\b/i,
+    );
+  if (riseMatch) {
+    const val = Number(riseMatch[1]);
+    if (Number.isFinite(val) && val > 0) return { minPlat: val };
+  }
+
+  const barePlat = clean.match(/(\d+(?:\.\d+)?)\s*(?:p|plat|platinum|白金)(?![a-z])/i);
+  if (barePlat) {
+    const val = Number(barePlat[1]);
+    if (Number.isFinite(val) && val > 0) {
+      if (/(?:卖|出货|出售|sell)/i.test(clean)) return { minPlat: val };
+      return { maxPlat: val };
+    }
+  }
+  return {};
+}
+
+function parseCustomCurrencyOrRankTarget(
+  text: string,
+  target: OrdisGoalTarget,
+): ParsedCustomMetricGoal | null {
+  const comparator = detectComparator(text);
+  if (target.targetMr !== undefined) {
+    return { metric: 'mr', comparator: '>=', threshold: target.targetMr };
+  }
+
+  const metricSpecs: readonly {
+    metric: CustomMetricKind;
+    unitRe: string;
+  }[] = [
+    { metric: 'mr', unitRe: '(?:mastery\\s*rank|mr|精通段位|段位)' },
+    { metric: 'endo', unitRe: '(?:endo|内融核心|内融)' },
+    { metric: 'ducats', unitRe: '(?:ducats?|杜卡德金币|杜卡德|奸商币)' },
+    { metric: 'aya', unitRe: '(?:aya|阿耶精华|阿耶)' },
+    { metric: 'credits', unitRe: '(?:credits?|现金|星币)' },
+    { metric: 'platinum', unitRe: '(?:platinum|plat|白金|p(?![a-z]))' },
+  ];
+
+  for (const spec of metricSpecs) {
+    if (spec.metric === 'mr') {
+      const mrMatch =
+        text.match(
+          /(?:mastery\s*rank|mr|精通段位|段位)\s*(?:>=|<=|≥|≤|到|达到|升到|=|:)?\s*(\d{1,2})\b/i,
+        ) ?? text.match(/(\d{1,2})\s*(?:段位|段)\b/);
+      if (mrMatch) {
+        const val = Number(mrMatch[1]);
+        if (Number.isFinite(val) && val >= 1 && val <= 40) {
+          return { metric: 'mr', comparator, threshold: Math.round(val) };
+        }
+      }
+      continue;
+    }
+
+    const numBeforeUnit = new RegExp(
+      `(\\d[\\d,]*(?:\\.\\d+)?)\\s*(k|w|m|千|万|百万)?\\s*${spec.unitRe}`,
+      'i',
+    );
+    const m1 = text.match(numBeforeUnit);
+    if (m1) {
+      const val = parseScaledNumber(m1[1], m1[2]);
+      if (val !== null) {
+        return { metric: spec.metric, comparator, threshold: Math.round(val) };
+      }
+    }
+
+    const unitBeforeNum = new RegExp(
+      `${spec.unitRe}\\s*(?:>=|<=|≥|≤|达到|到|满|攒到|攒够|低于|不高于|少于|=|:|reaches?|at\\s+least|under|below)?\\s*(\\d[\\d,]*(?:\\.\\d+)?)\\s*(k|w|m|千|万|百万)?`,
+      'i',
+    );
+    const m2 = text.match(unitBeforeNum);
+    if (m2) {
+      const val = parseScaledNumber(m2[1], m2[2]);
+      if (val !== null) {
+        return { metric: spec.metric, comparator, threshold: Math.round(val) };
+      }
+    }
+  }
+
+  if (target.maxPlat !== undefined && !target.itemSlug && !target.itemName) {
+    return { metric: 'platinum', comparator: '<=', threshold: target.maxPlat };
+  }
+  if (target.minPlat !== undefined && !target.itemSlug && !target.itemName) {
+    return { metric: 'platinum', comparator: '>=', threshold: target.minPlat };
+  }
+
+  return null;
+}
+
+function readCollectionMetricValue(
+  collection: GoalLiveCollection | null | undefined,
+  metric: CustomMetricKind,
+): number | null {
+  if (!collection) return null;
+  const pick = (...vals: (number | null | undefined)[]): number | null => {
+    for (const v of vals) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return v;
+    }
+    return null;
+  };
+  switch (metric) {
+    case 'mr':
+      return pick(
+        collection.masteryRank,
+        collection.masteryAccount?.rank,
+        collection.playerProfile?.masteryRank,
+      );
+    case 'platinum':
+      return pick(
+        collection.platinum,
+        collection.playerProfile?.platinum,
+        collection.balances?.platinum,
+      );
+    case 'credits':
+      return pick(
+        collection.credits,
+        collection.playerProfile?.credits,
+        collection.balances?.credits,
+      );
+    case 'endo':
+      return pick(
+        collection.endo,
+        collection.playerProfile?.endo,
+        collection.balances?.endo,
+      );
+    case 'ducats':
+      return pick(
+        collection.ducats,
+        collection.playerProfile?.ducats,
+        collection.balances?.ducats,
+      );
+    case 'aya':
+      return pick(
+        collection.aya,
+        collection.playerProfile?.aya,
+        collection.balances?.aya,
+      );
+  }
+}
+
+const METRIC_LABELS: Readonly<Record<CustomMetricKind, { zh: string; en: string; unit: string }>> = {
+  platinum: { zh: '白金', en: 'Platinum', unit: 'p' },
+  credits: { zh: '星币', en: 'Credits', unit: '' },
+  endo: { zh: '内融核心', en: 'Endo', unit: '' },
+  ducats: { zh: '杜卡德金币', en: 'Ducats', unit: '' },
+  aya: { zh: '阿耶精华', en: 'Aya', unit: '' },
+  mr: { zh: '段位 MR', en: 'MR', unit: '' },
+};
+
+function evaluateCustomWorldGoal(
+  goal: OrdisGoalRecord,
+  combinedText: string,
+  worldSummary: GoalLiveWorldSummary | null | undefined,
+  cooldownRemainingMs: number,
+): GoalEvaluationResult | null {
+  const lower = combinedText.toLowerCase();
+
+  const wantsCetus =
+    /(?:希图斯|夜灵平原|平原(?:入夜|夜晚|黑夜|白天|白昼)|\bcetus\b|plains\s+of\s+eidolon)/i.test(
+      combinedText,
+    ) ||
+    /(?:\beidolons?\b|三傻|夜灵).*(?:\bnight\b|\bday\b|入夜|夜晚|黑夜|白天|周期|\bcycle\b)|(?:\bnight\b|\bday\b|入夜|夜晚|黑夜|白天).*(?:\beidolons?\b|三傻|夜灵)/i.test(
+      combinedText,
+    );
+  if (wantsCetus) {
+    const wantsDay = /(?:白天|白昼|\bday\b)/i.test(combinedText) && !/(?:入夜|夜晚|晚上|三傻|\bnight\b|\beidolons?\b)/i.test(combinedText);
+    const expectedState = wantsDay ? 'day' : 'night';
+    if (!worldSummary || typeof worldSummary.cetusState !== 'string') {
+      return {
+        goalId: goal.id,
+        goalType: goal.goalType,
+        matched: false,
+        triggered: false,
+        completed: false,
+        progressSummaryZh: '等待希图斯昼夜状态',
+        progressSummaryEn: 'Waiting for Cetus cycle state',
+        shouldNotify: false,
+        cooldownRemainingMs,
+      };
+    }
+    const current = worldSummary.cetusState.trim().toLowerCase();
+    const hit = current === expectedState;
+    const stateZh = expectedState === 'night' ? '夜晚' : '白昼';
+    const curZh = current === 'night' ? '夜晚' : current === 'day' ? '白昼' : worldSummary.cetusState;
+    return {
+      goalId: goal.id,
+      goalType: goal.goalType,
+      matched: true,
+      triggered: hit,
+      completed: false,
+      progressSummaryZh: hit ? `希图斯已进入${stateZh}` : `希图斯当前为${curZh}（等待${stateZh}）`,
+      progressSummaryEn: hit
+        ? `Cetus is now ${expectedState}`
+        : `Cetus is ${current} (waiting for ${expectedState})`,
+      ...(hit
+        ? {
+            alertTitleZh: `世界周期触发：希图斯${stateZh}`,
+            alertTitleEn: `World Cycle Hit: Cetus ${expectedState}`,
+            alertDetailZh: `目标「${goal.title}」已触发，希图斯现已进入${stateZh}窗口。`,
+            alertDetailEn: `Goal "${goal.title}" triggered. Cetus is now in ${expectedState} phase.`,
+          }
+        : {}),
+      shouldNotify: goal.status === 'active' && hit && cooldownRemainingMs === 0,
+      cooldownRemainingMs,
+    };
+  }
+
+  if (/(?:奥布山谷|福尔图娜|金星平原|\bvallis\b|\bfortuna\b)/i.test(combinedText)) {
+    const expectedState = /(?:寒冷|极寒|冷|\bcold\b)/i.test(combinedText) ? 'cold' : 'warm';
+    if (!worldSummary || typeof worldSummary.vallisState !== 'string') {
+      return {
+        goalId: goal.id,
+        goalType: goal.goalType,
+        matched: false,
+        triggered: false,
+        completed: false,
+        progressSummaryZh: '等待奥布山谷温度周期',
+        progressSummaryEn: 'Waiting for Orb Vallis cycle state',
+        shouldNotify: false,
+        cooldownRemainingMs,
+      };
+    }
+    const current = worldSummary.vallisState.trim().toLowerCase();
+    const hit = current === expectedState;
+    const stateZh = expectedState === 'warm' ? '温暖' : '寒冷';
+    return {
+      goalId: goal.id,
+      goalType: goal.goalType,
+      matched: true,
+      triggered: hit,
+      completed: false,
+      progressSummaryZh: hit ? `奥布山谷已进入${stateZh}期` : `奥布山谷当前为 ${current}（等待${stateZh}）`,
+      progressSummaryEn: hit
+        ? `Orb Vallis is now ${expectedState}`
+        : `Orb Vallis is ${current} (waiting for ${expectedState})`,
+      ...(hit
+        ? {
+            alertTitleZh: `世界周期触发：奥布山谷${stateZh}`,
+            alertTitleEn: `World Cycle Hit: Orb Vallis ${expectedState}`,
+            alertDetailZh: `奥布山谷已进入${stateZh}阶段，可前往执行目标「${goal.title}」。`,
+            alertDetailEn: `Orb Vallis entered ${expectedState} phase for "${goal.title}".`,
+          }
+        : {}),
+      shouldNotify: goal.status === 'active' && hit && cooldownRemainingMs === 0,
+      cooldownRemainingMs,
+    };
+  }
+
+  if (/(?:魔胎之境|火卫二|\bcambion\b|\bfass\b|\bvome\b|法斯|沃姆)/i.test(combinedText)) {
+    const expectedState = /(?:\bvome\b|沃姆)/i.test(combinedText) ? 'vome' : 'fass';
+    if (!worldSummary || typeof worldSummary.cambionState !== 'string') {
+      return {
+        goalId: goal.id,
+        goalType: goal.goalType,
+        matched: false,
+        triggered: false,
+        completed: false,
+        progressSummaryZh: '等待魔胎之境周期状态',
+        progressSummaryEn: 'Waiting for Cambion Drift cycle state',
+        shouldNotify: false,
+        cooldownRemainingMs,
+      };
+    }
+    const current = worldSummary.cambionState.trim().toLowerCase();
+    const hit = current === expectedState;
+    return {
+      goalId: goal.id,
+      goalType: goal.goalType,
+      matched: true,
+      triggered: hit,
+      completed: false,
+      progressSummaryZh: hit
+        ? `魔胎之境当前为 ${expectedState.toUpperCase()}`
+        : `魔胎之境当前为 ${current.toUpperCase()}（等待 ${expectedState.toUpperCase()}）`,
+      progressSummaryEn: hit
+        ? `Cambion Drift is now ${expectedState}`
+        : `Cambion Drift is ${current} (waiting for ${expectedState})`,
+      ...(hit
+        ? {
+            alertTitleZh: `世界周期触发：魔胎之境 ${expectedState.toUpperCase()}`,
+            alertTitleEn: `World Cycle Hit: Cambion ${expectedState.toUpperCase()}`,
+            alertDetailZh: `魔胎之境已切换至 ${expectedState.toUpperCase()} 周期。`,
+            alertDetailEn: `Cambion Drift switched to ${expectedState.toUpperCase()}.`,
+          }
+        : {}),
+      shouldNotify: goal.status === 'active' && hit && cooldownRemainingMs === 0,
+      cooldownRemainingMs,
+    };
+  }
+
+  if (/(?:虚空商人|巴罗|奸商|\bbaro\b|void\s+trader)/i.test(combinedText)) {
+    if (!worldSummary || typeof worldSummary.baroActive !== 'boolean') {
+      return {
+        goalId: goal.id,
+        goalType: goal.goalType,
+        matched: false,
+        triggered: false,
+        completed: false,
+        progressSummaryZh: '等待虚空商人状态',
+        progressSummaryEn: "Waiting for Baro Ki'Teer status",
+        shouldNotify: false,
+        cooldownRemainingMs,
+      };
+    }
+    const hit = worldSummary.baroActive;
+    return {
+      goalId: goal.id,
+      goalType: goal.goalType,
+      matched: true,
+      triggered: hit,
+      completed: false,
+      progressSummaryZh: hit ? '虚空商人巴罗已抵达中继站' : '虚空商人尚未抵达',
+      progressSummaryEn: hit ? "Baro Ki'Teer is currently active" : "Baro Ki'Teer has not arrived yet",
+      ...(hit
+        ? {
+            alertTitleZh: '虚空商人巴罗已抵达',
+            alertTitleEn: "Baro Ki'Teer Arrived",
+            alertDetailZh: `目标「${goal.title}」已触发，巴罗现已在中继站开放交易。`,
+            alertDetailEn: `Goal "${goal.title}" triggered. Baro Ki'Teer is now open at the Relay.`,
+          }
+        : {}),
+      shouldNotify: goal.status === 'active' && hit && cooldownRemainingMs === 0,
+      cooldownRemainingMs,
+    };
+  }
+
+  if (/(?:仲裁|\barbitrations?\b)/i.test(combinedText)) {
+    if (
+      !worldSummary ||
+      (worldSummary.arbitrationTier === undefined && worldSummary.arbitrationNode === undefined)
+    ) {
+      return {
+        goalId: goal.id,
+        goalType: goal.goalType,
+        matched: false,
+        triggered: false,
+        completed: false,
+        progressSummaryZh: '等待实时仲裁轮换数据',
+        progressSummaryEn: 'Waiting for live Arbitration data',
+        shouldNotify: false,
+        cooldownRemainingMs,
+      };
+    }
+    const tierMatch =
+      combinedText.match(/\b([SABCDF])(?:\s*[/、,]\s*([SABCDF]))?\s*(?:级|-?\s*tier)/i) ??
+      combinedText.match(/\btier\s*([SABCDF])\b/i);
+    const wantedTiers = tierMatch
+      ? [tierMatch[1], tierMatch[2]]
+          .filter((x): x is string => Boolean(x))
+          .map(s => s.toUpperCase())
+      : [];
+    const liveTier = (worldSummary.arbitrationTier ?? '').trim().toUpperCase();
+    const liveNode = (worldSummary.arbitrationNode ?? '').trim();
+    const tierHit = wantedTiers.length === 0 || wantedTiers.includes(liveTier);
+    const candidateNodeWords = (combinedText.match(/\b([a-z]{4,18})\b/gi) ?? []).filter(
+      w =>
+        !/^(?:arbitration|arbitrations|tier|alert|notify|when|active|node|good|high|farm|essence|vitus)$/i.test(
+          w,
+        ),
+    );
+    const hasSpecificNodeFilter = candidateNodeWords.length > 0 && wantedTiers.length === 0;
+    const nodeHit = hasSpecificNodeFilter
+      ? Boolean(liveNode) &&
+        candidateNodeWords.some(tok => liveNode.toLowerCase().includes(tok.toLowerCase()))
+      : true;
+    const hit = Boolean(liveTier || liveNode) && tierHit && nodeHit;
+    const statusLabel = [liveTier ? `${liveTier}-Tier` : '', liveNode].filter(Boolean).join(' · ') || 'None';
+    const statusLabelZh = [liveTier ? `${liveTier}级` : '', liveNode].filter(Boolean).join(' · ') || '暂无';
+    return {
+      goalId: goal.id,
+      goalType: goal.goalType,
+      matched: true,
+      triggered: hit,
+      completed: false,
+      progressSummaryZh: hit ? `仲裁命中：${statusLabelZh}` : `当前仲裁：${statusLabelZh}`,
+      progressSummaryEn: hit ? `Arbitration hit: ${statusLabel}` : `Current Arbitration: ${statusLabel}`,
+      ...(hit
+        ? {
+            alertTitleZh: `高优仲裁触发：${statusLabelZh}`,
+            alertTitleEn: `Arbitration Alert: ${statusLabel}`,
+            alertDetailZh: `当前仲裁节点为 ${statusLabelZh}，符合目标「${goal.title}」。`,
+            alertDetailEn: `Active Arbitration (${statusLabel}) matches "${goal.title}".`,
+          }
+        : {}),
+      shouldNotify: goal.status === 'active' && hit && cooldownRemainingMs === 0,
+      cooldownRemainingMs,
+    };
+  }
+
+  if (/(?:无尽回廊|回廊|灵化轮换|\bcircuit\b)/i.test(combinedText)) {
+    if (!worldSummary || !Array.isArray(worldSummary.steelPathCircuit)) {
+      return {
+        goalId: goal.id,
+        goalType: goal.goalType,
+        matched: false,
+        triggered: false,
+        completed: false,
+        progressSummaryZh: '等待钢铁回廊轮换数据',
+        progressSummaryEn: 'Waiting for Steel Path Circuit rotation',
+        shouldNotify: false,
+        cooldownRemainingMs,
+      };
+    }
+    const matchedWeapon = worldSummary.steelPathCircuit.find(
+      w => typeof w === 'string' && w.trim().length >= 2 && lower.includes(w.trim().toLowerCase()),
+    );
+    const hit = Boolean(matchedWeapon);
+    return {
+      goalId: goal.id,
+      goalType: goal.goalType,
+      matched: true,
+      triggered: hit,
+      completed: false,
+      progressSummaryZh: hit
+        ? `本周回廊包含 ${matchedWeapon}`
+        : `本周回廊：${worldSummary.steelPathCircuit.join(' / ') || '无'}`,
+      progressSummaryEn: hit
+        ? `Circuit includes ${matchedWeapon} this week`
+        : `Current Circuit: ${worldSummary.steelPathCircuit.join(', ') || 'none'}`,
+      ...(hit
+        ? {
+            alertTitleZh: `回廊轮换命中：${matchedWeapon}`,
+            alertTitleEn: `Circuit Rotation Hit: ${matchedWeapon}`,
+            alertDetailZh: `本周钢铁之路无尽回廊已轮换至 ${matchedWeapon}。`,
+            alertDetailEn: `${matchedWeapon} is available in this week's Steel Path Circuit.`,
+          }
+        : {}),
+      shouldNotify: goal.status === 'active' && hit && cooldownRemainingMs === 0,
+      cooldownRemainingMs,
+    };
+  }
+
+  return null;
+}
+
+export function buildMarketSniperSellerBrief(params: {
+  itemName: string;
+  maxPlat?: number;
+  referencePrice?: number | null;
+  orders: readonly MarketSniperOrderInput[];
+}): MarketSniperSellerBrief {
+  const cleanItemName = params.itemName.replace(/[\r\n"]/g, ' ').trim() || 'Unknown Item';
+  const refPrice =
+    typeof params.referencePrice === 'number' &&
+    Number.isFinite(params.referencePrice) &&
+    params.referencePrice > 0
+      ? params.referencePrice
+      : null;
+  const maxPlat =
+    typeof params.maxPlat === 'number' && Number.isFinite(params.maxPlat) && params.maxPlat > 0
+      ? params.maxPlat
+      : undefined;
+
+  let offlineExcludedCount = 0;
+  let overpricedRejectedCount = 0;
+  let aboveMaxPlatExcludedCount = 0;
+  const validOnline: MarketSniperRankedSeller[] = [];
+
+  for (const order of params.orders) {
+    const seller = typeof order.ingameName === 'string' ? order.ingameName.trim() : '';
+    if (!seller || !Number.isFinite(order.platinum) || order.platinum <= 0 || order.quantity <= 0) {
+      continue;
+    }
+    if (order.status !== 'ingame' && order.status !== 'online') {
+      offlineExcludedCount += 1;
+      continue;
+    }
+    if (refPrice !== null && order.platinum / refPrice >= 1.5) {
+      overpricedRejectedCount += 1;
+      continue;
+    }
+    if (maxPlat !== undefined && order.platinum > maxPlat) {
+      aboveMaxPlatExcludedCount += 1;
+      continue;
+    }
+
+    const platInt = Math.max(1, Math.round(order.platinum));
+    const rankTag =
+      typeof order.rank === 'number' && Number.isFinite(order.rank) && order.rank >= 0
+        ? ` (rank ${Math.round(order.rank)})`
+        : '';
+    const whisper = `/w ${seller} Hi! I want to buy: "${cleanItemName}"${rankTag} for ${platInt} platinum. (warframe.market)`;
+    const reputation =
+      typeof order.reputation === 'number' && Number.isFinite(order.reputation)
+        ? Math.max(0, Math.round(order.reputation))
+        : 0;
+
+    validOnline.push({
+      ingameName: seller,
+      platinum: platInt,
+      quantity: Math.max(1, Math.round(order.quantity)),
+      ...(typeof order.rank === 'number' && Number.isFinite(order.rank)
+        ? { rank: Math.round(order.rank) }
+        : {}),
+      status: order.status,
+      reputation,
+      whisper,
+    });
+  }
+
+  validOnline.sort((a, b) => {
+    if (a.platinum !== b.platinum) return a.platinum - b.platinum;
+    if (b.reputation !== a.reputation) return b.reputation - a.reputation;
+    const aStatusRank = a.status === 'ingame' ? 0 : 1;
+    const bStatusRank = b.status === 'ingame' ? 0 : 1;
+    if (aStatusRank !== bStatusRank) return aStatusRank - bStatusRank;
+    return b.quantity - a.quantity;
+  });
+
+  const bestSeller = validOnline[0] ?? null;
+  if (!bestSeller) {
+    const reasonZh =
+      overpricedRejectedCount > 0
+        ? `已拦截 ${overpricedRejectedCount} 条 >=1.5x 溢价挂单`
+        : aboveMaxPlatExcludedCount > 0
+          ? `在线挂单均高于目标上限 ${maxPlat}p`
+          : '当前无在线卖家挂单';
+    const reasonEn =
+      overpricedRejectedCount > 0
+        ? `Blocked ${overpricedRejectedCount} overpriced (>=1.5x ref) listing(s)`
+        : aboveMaxPlatExcludedCount > 0
+          ? `All online listings exceed ${maxPlat}p ceiling`
+          : 'No online or in-game sellers available';
+    return {
+      itemName: cleanItemName,
+      matched: false,
+      overpricedRejectedCount,
+      offlineExcludedCount,
+      aboveMaxPlatExcludedCount,
+      bestSeller: null,
+      candidates: [],
+      whisper: null,
+      summaryZh: `${cleanItemName} 暂无可成交报价（${reasonZh}）。`,
+      summaryEn: `${cleanItemName}: no actionable quote (${reasonEn}).`,
+    };
+  }
+
+  const presenceZh = bestSeller.status === 'ingame' ? '游戏内在线' : '网页在线';
+  return {
+    itemName: cleanItemName,
+    matched: true,
+    overpricedRejectedCount,
+    offlineExcludedCount,
+    aboveMaxPlatExcludedCount,
+    bestSeller,
+    candidates: validOnline,
+    whisper: bestSeller.whisper,
+    summaryZh: `${cleanItemName} 最优卖家 ${bestSeller.ingameName}（${bestSeller.platinum}p · 信誉 ${bestSeller.reputation} · ${presenceZh}），可直接复制 /w 私聊。`,
+    summaryEn: `${cleanItemName} best seller ${bestSeller.ingameName} (${bestSeller.platinum}p, rep ${bestSeller.reputation}, ${bestSeller.status}). Whisper ready to copy.`,
+  };
+}
+
 export function evaluateGoalAgainstLiveData(
   goal: OrdisGoalRecord,
   live: {
     marketRows?: readonly GoalLiveMarketRow[] | null;
     collection?: GoalLiveCollection | null;
+    worldSummary?: GoalLiveWorldSummary | null;
     nowMs?: number;
     notifyCooldownMs?: number;
   },
@@ -529,10 +1194,122 @@ export function evaluateGoalAgainstLiveData(
     };
   }
 
+  const combinedText = [goal.title, target.itemName, target.notes].filter(Boolean).join(' ');
+
+  if (target.itemIds && target.itemIds.length > 0) {
+    return {
+      ...evaluateGoalAgainstLiveData(
+        { ...goal, goalType: 'farm_target' },
+        live,
+      ),
+      goalType: 'custom',
+    };
+  }
+
+  const textPriceBounds = extractPriceBoundsFromText(combinedText);
+  const customMaxPlat = target.maxPlat ?? textPriceBounds.maxPlat;
+  const customMinPlat = target.minPlat ?? textPriceBounds.minPlat;
+  const matchedMarketRow = findMatchingMarketRow(live.marketRows, target, combinedText);
+  if (matchedMarketRow && (customMaxPlat !== undefined || customMinPlat !== undefined)) {
+    const delegatedTarget: OrdisGoalTarget = {
+      ...target,
+      itemSlug: matchedMarketRow.slug,
+      ...(customMaxPlat !== undefined ? { maxPlat: customMaxPlat } : {}),
+      ...(customMaxPlat === undefined && customMinPlat !== undefined
+        ? { minPlat: customMinPlat }
+        : {}),
+    };
+    return {
+      ...evaluateGoalAgainstLiveData(
+        {
+          ...goal,
+          goalType: 'price_watch',
+          targetJson: serializeGoalTarget(delegatedTarget),
+        },
+        live,
+      ),
+      goalType: 'custom',
+    };
+  }
+
+  if (target.itemSlug || target.itemName) {
+    return {
+      goalId: goal.id,
+      goalType: 'custom',
+      matched: false,
+      triggered: false,
+      completed: false,
+      progressSummaryZh: goal.progressSummary || '等待实时行情数据',
+      progressSummaryEn: goal.progressSummary || 'Waiting for live market data',
+      shouldNotify: false,
+      cooldownRemainingMs,
+    };
+  }
+
+  const parsedMetric = parseCustomCurrencyOrRankTarget(combinedText, target);
+  if (parsedMetric) {
+    const currentVal = readCollectionMetricValue(live.collection, parsedMetric.metric);
+    const meta = METRIC_LABELS[parsedMetric.metric];
+    if (currentVal === null) {
+      return {
+        goalId: goal.id,
+        goalType: 'custom',
+        matched: false,
+        triggered: false,
+        completed: false,
+        progressSummaryZh: goal.progressSummary || `等待${meta.zh}数据同步`,
+        progressSummaryEn: goal.progressSummary || `Waiting for ${meta.en} sync`,
+        shouldNotify: false,
+        cooldownRemainingMs,
+      };
+    }
+
+    const roundedCurrent = Math.round(currentVal);
+    const hit =
+      parsedMetric.comparator === '<='
+        ? currentVal <= parsedMetric.threshold
+        : currentVal >= parsedMetric.threshold;
+    const completed = parsedMetric.comparator === '>=' && hit;
+    const progressSummaryZh = `${meta.zh} ${roundedCurrent.toLocaleString()}${meta.unit} ${parsedMetric.comparator} ${parsedMetric.threshold.toLocaleString()}${meta.unit}`;
+    const progressSummaryEn = `${meta.en} ${roundedCurrent.toLocaleString()}${meta.unit} ${parsedMetric.comparator} ${parsedMetric.threshold.toLocaleString()}${meta.unit}`;
+
+    return {
+      goalId: goal.id,
+      goalType: 'custom',
+      matched: true,
+      triggered: hit,
+      completed,
+      progressSummaryZh,
+      progressSummaryEn,
+      ...(hit
+        ? {
+            alertTitleZh: completed ? `目标达成：${goal.title}` : `阈值提醒：${goal.title}`,
+            alertTitleEn: completed ? `Goal Reached: ${goal.title}` : `Threshold Hit: ${goal.title}`,
+            alertDetailZh: `当前${progressSummaryZh}，已满足您设定的目标条件。`,
+            alertDetailEn: `Current ${progressSummaryEn} meets your target condition.`,
+          }
+        : {}),
+      currentValue: roundedCurrent,
+      targetValue: parsedMetric.threshold,
+      shouldNotify: goal.status === 'active' && hit && cooldownRemainingMs === 0,
+      cooldownRemainingMs,
+    };
+  }
+
+  const worldEval = evaluateCustomWorldGoal(
+    goal,
+    combinedText,
+    live.worldSummary,
+    cooldownRemainingMs,
+  );
+  if (worldEval) {
+    return worldEval;
+  }
+
   return {
     goalId: goal.id,
     goalType: goal.goalType,
-    matched: true,
+    matched: false,
     triggered: false,
     completed: goal.status === 'completed',
     progressSummaryZh: goal.progressSummary || target.notes || '',

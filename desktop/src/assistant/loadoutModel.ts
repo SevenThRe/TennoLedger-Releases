@@ -15,6 +15,16 @@ import type { PlannerMod } from '../modPlannerModel.ts';
 import { modRankOwnership, modUpgradeCost } from '../modUpgradePlan.ts';
 import type { Riven } from '../rivenModel.ts';
 import { searchText } from '../searchText.ts';
+import {
+  computeConditionOverloadDamageMult,
+  computeCritTierProfile,
+  computeEnemyArmorMitigation,
+  computeStatusProcDistribution,
+  computeWarframeEhp,
+  type CritTierLabel,
+  type ElementalBonusEntry,
+  type WarframeEhpResult,
+} from './combatMathModel.ts';
 
 export type ModPolarity =
   | 'none'
@@ -141,6 +151,7 @@ export type WarframeAbilityStatsEstimate = {
   efficiencyPct: number;
   rawEfficiencyPct: number;
   archonShardBonuses: string[];
+  estimatedEhp?: WarframeEhpResult;
 };
 
 export type WeaponDpsEstimate = {
@@ -156,6 +167,12 @@ export type WeaponDpsEstimate = {
   burstDpsIndex: number;
   sustainedDpsIndex: number;
   activeElements: string[];
+  critTierLabel?: CritTierLabel;
+  guaranteedCritTier?: number;
+  nextTierCritChancePct?: number;
+  procsPerSecond?: number;
+  vsArmoredDpsIndex?: number;
+  conditionOverloadActive?: boolean;
 };
 
 export type LoadoutStatSummary = WarframeAbilityStatsEstimate | WeaponDpsEstimate;
@@ -1331,6 +1348,56 @@ function parseWeaponStatsFromText(text: string): WeaponModStatDelta {
   return out;
 }
 
+type WarframeSurvivabilityDelta = {
+  healthPct?: number;
+  armorPct?: number;
+  shieldsPct?: number;
+  adaptationPct?: number;
+};
+
+const KNOWN_WARFRAME_SURVIVABILITY_MODS: Readonly<Record<string, WarframeSurvivabilityDelta>> = {
+  vitality: { healthPct: 100 },
+  'umbral vitality': { healthPct: 100 },
+  'archon vitality': { healthPct: 100 },
+  'parasitic vitality': { healthPct: 100 },
+  'gladiator resolve': { healthPct: 40 },
+  'steel fiber': { armorPct: 100 },
+  'umbral fiber': { armorPct: 100 },
+  'armored agility': { armorPct: 40 },
+  'gladiator aegis': { armorPct: 40 },
+  'stand united': { armorPct: 25 },
+  'carnis carapace': { armorPct: 55, healthPct: 20 },
+  redirection: { shieldsPct: 100 },
+  'primed redirection': { shieldsPct: 180 },
+  vigor: { healthPct: 50, shieldsPct: 50 },
+  'primed vigor': { healthPct: 75, shieldsPct: 75 },
+  'augur accord': { shieldsPct: 70 },
+  "boreal's hatred": { shieldsPct: 65 },
+  "nira's hatred": { healthPct: 35 },
+  adaptation: { adaptationPct: 90 },
+};
+
+const CONDITION_OVERLOAD_MOD_BASE_PCT: Readonly<Record<string, number>> = {
+  'condition overload': 80,
+  'galvanized aptitude': 80,
+  'galvanized savvy': 80,
+  'galvanized shot': 80,
+};
+
+function parseWarframeSurvivabilityFromText(text: string): WarframeSurvivabilityDelta {
+  const out: WarframeSurvivabilityDelta = {};
+  const addMatch = (re: RegExp, key: keyof WarframeSurvivabilityDelta) => {
+    const m = text.match(re);
+    if (!m) return;
+    const val = Number(m[1]);
+    if (Number.isFinite(val)) out[key] = (out[key] ?? 0) + val;
+  };
+  addMatch(/([+-]?\d+(?:\.\d+)?)%\s*(?:max\s*)?(?:health|生命值)/i, 'healthPct');
+  addMatch(/([+-]?\d+(?:\.\d+)?)%\s*(?:armor|护甲)/i, 'armorPct');
+  addMatch(/([+-]?\d+(?:\.\d+)?)%\s*(?:shield\s*capacity|护盾容量)/i, 'shieldsPct');
+  return out;
+}
+
 export function computeLoadoutStatSummary(
   slots: readonly ResolvedLoadoutSlot[],
   templateId: LoadoutTemplateId,
@@ -1347,7 +1414,28 @@ export function computeLoadoutStatSummary(
     let efficiency = 100;
     const archonShardBonuses: string[] = [];
 
+    let healthPctBonus = 0;
+    let armorPctBonus = 0;
+    let shieldsPctBonus = 0;
+    let adaptationPct = 0;
+    let flatHealthShard = 0;
+    let flatArmorShard = 0;
+    let flatShieldsShard = 0;
+    let hasSurvivabilityMod = false;
+
+    const umbralEquippedCount = equipped.filter(s => {
+      const lower = s.name.trim().toLowerCase();
+      return (
+        lower === 'umbral intensify' ||
+        lower === 'umbral vitality' ||
+        lower === 'umbral fiber'
+      );
+    }).length;
+
     for (const slot of equipped) {
+      const lowerName = slot.name.trim().toLowerCase();
+      const scale = rankScaleFactor(slot.targetRank, slot.maxRank);
+
       const fromText = slot.effectPreview ? parseWarframeStatsFromText(slot.effectPreview) : {};
       const hasTextStats =
         fromText.strength !== undefined ||
@@ -1361,14 +1449,44 @@ export function computeLoadoutStatSummary(
         range += fromText.range ?? 0;
         efficiency += fromText.efficiency ?? 0;
       } else {
-        const known = KNOWN_WARFRAME_MOD_STATS[slot.name.trim().toLowerCase()];
+        const known = KNOWN_WARFRAME_MOD_STATS[lowerName];
         if (known) {
-          const scale = rankScaleFactor(slot.targetRank, slot.maxRank);
           if (known.strength) strength += known.strength * scale;
           if (known.duration) duration += known.duration * scale;
           if (known.range) range += known.range * scale;
           if (known.efficiency) efficiency += known.efficiency * scale;
         }
+      }
+
+      const survText = slot.effectPreview ? parseWarframeSurvivabilityFromText(slot.effectPreview) : {};
+      const hasSurvText =
+        survText.healthPct !== undefined ||
+        survText.armorPct !== undefined ||
+        survText.shieldsPct !== undefined;
+      const knownSurv = KNOWN_WARFRAME_SURVIVABILITY_MODS[lowerName];
+
+      if (hasSurvText) {
+        hasSurvivabilityMod = true;
+        healthPctBonus += survText.healthPct ?? 0;
+        armorPctBonus += survText.armorPct ?? 0;
+        shieldsPctBonus += survText.shieldsPct ?? 0;
+      } else if (knownSurv) {
+        hasSurvivabilityMod = true;
+        const umbralSetFactor =
+          lowerName === 'umbral vitality' || lowerName === 'umbral fiber'
+            ? umbralEquippedCount >= 3
+              ? 1.8
+              : umbralEquippedCount === 2
+                ? 1.3
+                : 1
+            : 1;
+        if (knownSurv.healthPct) healthPctBonus += knownSurv.healthPct * umbralSetFactor * scale;
+        if (knownSurv.armorPct) armorPctBonus += knownSurv.armorPct * umbralSetFactor * scale;
+        if (knownSurv.shieldsPct) shieldsPctBonus += knownSurv.shieldsPct * scale;
+      }
+      if (knownSurv?.adaptationPct) {
+        hasSurvivabilityMod = true;
+        adaptationPct = Math.min(90, adaptationPct + knownSurv.adaptationPct * scale);
       }
     }
 
@@ -1392,6 +1510,18 @@ export function computeLoadoutStatSummary(
         } else if (eff.includes('energy')) {
           const bonus = desc.tau ? 75 : 50;
           archonShardBonuses.push(`${prefix}+${bonus} Energy`);
+        } else if (eff.includes('health') && !eff.includes('orb')) {
+          const bonus = desc.tau ? 225 : 150;
+          flatHealthShard += bonus;
+          archonShardBonuses.push(`${prefix}+${bonus} HP`);
+        } else if (eff.includes('armor')) {
+          const bonus = desc.tau ? 225 : 150;
+          flatArmorShard += bonus;
+          archonShardBonuses.push(`${prefix}+${bonus} Armor`);
+        } else if (eff.includes('shield')) {
+          const bonus = desc.tau ? 225 : 150;
+          flatShieldsShard += bonus;
+          archonShardBonuses.push(`${prefix}+${bonus} Shield`);
         } else if (desc.color) {
           archonShardBonuses.push(`${prefix}${desc.color}`);
         }
@@ -1399,6 +1529,15 @@ export function computeLoadoutStatSummary(
     }
 
     const rawEfficiencyPct = Math.round(efficiency);
+    const estimatedEhp = hasSurvivabilityMod
+      ? computeWarframeEhp({
+          health: 370 * (1 + healthPctBonus / 100) + flatHealthShard,
+          armor: 225 * (1 + armorPctBonus / 100) + flatArmorShard,
+          shields: 370 * (1 + shieldsPctBonus / 100) + flatShieldsShard,
+          adaptationStacksPct: adaptationPct,
+        })
+      : undefined;
+
     return {
       kind: 'warframe',
       strengthPct: Math.max(10, Math.round(strength)),
@@ -1407,6 +1546,7 @@ export function computeLoadoutStatSummary(
       efficiencyPct: Math.max(45, Math.min(175, rawEfficiencyPct)),
       rawEfficiencyPct,
       archonShardBonuses,
+      ...(estimatedEhp ? { estimatedEhp } : {}),
     };
   }
 
@@ -1418,10 +1558,19 @@ export function computeLoadoutStatSummary(
     let statusChancePctBonus = 0;
     let fireRatePctBonus = 0;
     let elementalPctTotal = 0;
+    let coPerStatusPct = 0;
+    let factionBonusPct = 0;
     const elemOrder: ('heat' | 'cold' | 'electricity' | 'toxin')[] = [];
+    const elemPctByKind: Record<'heat' | 'cold' | 'electricity' | 'toxin', number> = {
+      heat: 0,
+      cold: 0,
+      electricity: 0,
+      toxin: 0,
+    };
 
     const pushElement = (kind: 'heat' | 'cold' | 'electricity' | 'toxin', pct: number) => {
       elementalPctTotal += pct;
+      elemPctByKind[kind] += Math.max(0, pct);
       if (!elemOrder.includes(kind)) elemOrder.push(kind);
     };
 
@@ -1445,7 +1594,23 @@ export function computeLoadoutStatSummary(
         continue;
       }
 
-      const known = KNOWN_WEAPON_MOD_STATS[slot.name.trim().toLowerCase()];
+      const lowerName = slot.name.trim().toLowerCase();
+      const scale = rankScaleFactor(slot.targetRank, slot.maxRank);
+      const coBase = CONDITION_OVERLOAD_MOD_BASE_PCT[lowerName];
+      if (coBase !== undefined) {
+        coPerStatusPct += coBase * scale;
+      } else if (
+        slot.effectPreview &&
+        /direct\s*damage\s*per\s*status|每种异常状态.*直接伤害|异况超量/i.test(slot.effectPreview)
+      ) {
+        coPerStatusPct += 80 * scale;
+      }
+
+      if (/^(?:primed\s+)?(?:bane\s+of|cleanse|expel|smite)\s+/i.test(lowerName)) {
+        factionBonusPct += (/^primed\s+/i.test(lowerName) ? 55 : 30) * scale;
+      }
+
+      const known = KNOWN_WEAPON_MOD_STATS[lowerName];
       const fromText = slot.effectPreview ? parseWeaponStatsFromText(slot.effectPreview) : {};
       const hasTextStats =
         fromText.damagePct !== undefined ||
@@ -1465,7 +1630,6 @@ export function computeLoadoutStatSummary(
         fireRatePctBonus += fromText.fireRatePct ?? 0;
         if (fromText.elemental) pushElement(fromText.elemental.kind, fromText.elemental.pct);
       } else if (known) {
-        const scale = rankScaleFactor(slot.targetRank, slot.maxRank);
         if (known.damagePct) damagePct += known.damagePct * scale;
         if (known.multishotPct) multishotPct += known.multishotPct * scale;
         if (known.critChancePct) critChancePctBonus += known.critChancePct * scale;
@@ -1477,16 +1641,30 @@ export function computeLoadoutStatSummary(
     }
 
     const activeElements: string[] = [];
+    const combinedElementBonuses: ElementalBonusEntry[] = [];
     for (let i = 0; i < elemOrder.length; i += 2) {
       if (i + 1 < elemOrder.length) {
-        const pair = COMBINED_ELEMENTS[`${elemOrder[i]}+${elemOrder[i + 1]}`];
-        if (pair) activeElements.push(pair);
+        const first = elemOrder[i];
+        const second = elemOrder[i + 1];
+        const pair = COMBINED_ELEMENTS[`${first}+${second}`];
+        if (pair) {
+          activeElements.push(pair);
+          combinedElementBonuses.push({
+            element: pair,
+            pct: elemPctByKind[first] + elemPctByKind[second],
+          });
+        }
       } else {
-        activeElements.push(BASE_ELEMENT_LABELS[elemOrder[i]]);
+        const single = elemOrder[i];
+        const label = BASE_ELEMENT_LABELS[single];
+        activeElements.push(label);
+        combinedElementBonuses.push({
+          element: label,
+          pct: elemPctByKind[single],
+        });
       }
     }
 
-    // Standard deterministic baseline (25% base CC, 2.0x base CD, 20% base SC, 100 base dmg, 5.0 base RoF)
     const baseCc = 25;
     const baseCd = 2.0;
     const baseSc = 20;
@@ -1503,13 +1681,49 @@ export function computeLoadoutStatSummary(
     const statusChancePct = Math.max(0, Math.round(baseSc * (1 + statusChancePctBonus / 100) * 10) / 10);
     const elementalMult = Math.max(1.0, Math.round((1 + elementalPctTotal / 100) * 100) / 100);
     const fireRateMult = Math.max(0.25, Math.round((1 + fireRatePctBonus / 100) * 100) / 100);
-    const avgCritMult = Math.round((1 + (critChancePct / 100) * (critMultiplier - 1)) * 100) / 100;
+    const effectiveFireRate = baseRoF * fireRateMult;
+
+    const critProfile = computeCritTierProfile(critChancePct, critMultiplier);
+    const avgCritMult = Math.round(critProfile.expectedMultiplier * 100) / 100;
+
+    const procDist = computeStatusProcDistribution({
+      ipsWeights: { impact: 20, puncture: 30, slash: 50 },
+      elementalBonuses: combinedElementBonuses,
+      statusChancePct,
+      multishotMult,
+      fireRate: effectiveFireRate,
+    });
+    const procsPerSecond = Math.round(procDist.expectedProcsPerSecond * 100) / 100;
+
+    const conditionOverloadActive = coPerStatusPct > 0;
+    const modeledStatusCount = Math.min(13, Math.max(2, activeElements.length + 2));
+    const coDamage = computeConditionOverloadDamageMult({
+      additiveBaseDamagePct: damagePct,
+      coPerStatusPct,
+      uniqueStatusCount: conditionOverloadActive ? modeledStatusCount : 0,
+      factionBonusPct,
+    });
+
+    const armorMitigation = computeEnemyArmorMitigation({
+      baseArmor: 2700,
+      corrosiveStacks: activeElements.includes('Corrosive') ? 10 : 0,
+      heatActive: activeElements.includes('Heat'),
+    });
 
     const burstDpsIndex = Math.round(
-      baseDmg * damageMult * multishotMult * elementalMult * avgCritMult * (baseRoF * fireRateMult),
+      baseDmg * damageMult * multishotMult * elementalMult * avgCritMult * effectiveFireRate,
     );
     const sustainFactor = templateId === 'melee' ? 1.0 : 0.82;
     const sustainedDpsIndex = Math.round(burstDpsIndex * sustainFactor);
+    const vsArmoredDpsIndex = Math.round(
+      baseDmg *
+        Math.max(0.2, coDamage.directHitMultiplier) *
+        multishotMult *
+        elementalMult *
+        critProfile.expectedMultiplier *
+        effectiveFireRate *
+        armorMitigation.effectiveDamageMultiplier,
+    );
 
     return {
       kind: 'weapon',
@@ -1524,6 +1738,12 @@ export function computeLoadoutStatSummary(
       burstDpsIndex,
       sustainedDpsIndex,
       activeElements,
+      critTierLabel: critProfile.dominantTierLabel,
+      guaranteedCritTier: critProfile.guaranteedTier,
+      nextTierCritChancePct: critProfile.nextTierChancePct,
+      procsPerSecond,
+      vsArmoredDpsIndex,
+      conditionOverloadActive,
     };
   }
 

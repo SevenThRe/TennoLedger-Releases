@@ -16,6 +16,7 @@ import {
   DEFAULT_CAPABILITY_REGISTRY,
   appControlSchema,
   compareRivenRollsSchema,
+  delegateSubtaskSchema,
   dispatchCanonicalToolWithSchema,
   inspectGameScreenSchema,
   manageAlertsAndSnipersSchema,
@@ -37,8 +38,11 @@ import {
   queryAccountSchema,
   queryWorldSchema,
   resolveWikiSchema,
+  sandboxExecSchema,
   searchCatalogSchema,
   searchPastSessionsSchema,
+  semanticUiSchema,
+  toolForgeSchema,
   webSearchSchema,
 } from './capabilities/index.ts';
 
@@ -80,6 +84,10 @@ export type CohesiveToolSchemaMap = {
   search_past_sessions: typeof searchPastSessionsSchema;
   inspect_game_screen: typeof inspectGameScreenSchema;
   compare_riven_rolls: typeof compareRivenRollsSchema;
+  sandbox_exec: typeof sandboxExecSchema;
+  tool_forge: typeof toolForgeSchema;
+  semantic_ui: typeof semanticUiSchema;
+  delegate_subtask: typeof delegateSubtaskSchema;
 };
 
 export type CohesiveToolName = keyof CohesiveToolSchemaMap;
@@ -139,6 +147,10 @@ export {
   manageGoalsSchema,
   searchPastSessionsSchema,
   inspectGameScreenSchema,
+  sandboxExecSchema,
+  toolForgeSchema,
+  semanticUiSchema,
+  delegateSubtaskSchema,
 };
 
 /**

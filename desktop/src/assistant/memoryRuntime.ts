@@ -12,6 +12,10 @@ import {
   isLoopbackBaseUrl,
   type AssistantConfig,
 } from '../assistantConfigModel.ts';
+import type {
+  MultilingualMirrorSource,
+  MultilingualModelStatus,
+} from '../desktopEnvironmentModel.ts';
 import {
   applyEmotionEvent,
   clampAffinity,
@@ -24,15 +28,22 @@ import {
   type OrdisEmotionState,
 } from '../ordisEmotionModel.ts';
 import type { WikiLanguage } from '../wiki.ts';
-import type { LocalHabitProfile, ProceduralHabitSignal } from './habitProfilerModel.ts';
+import type {
+  HabitWorkflowActionSample,
+  LocalHabitProfile,
+  ProceduralHabitSignal,
+} from './habitProfilerModel.ts';
 import {
   consolidateMemoryCandidates,
   containsSensitiveSecret,
   createMemoryEntryId,
+  extractCoreMemorySlotMarker,
+  extractMemoryEntitiesAndRelations,
   extractTurnMemoryCandidates,
   guardExternalConsolidationOps,
   inferTopicKeyFromContent,
   isAutoMemorySource,
+  isCoreMemoryTopicKey,
   isMemoryEntryExpired,
   isProtectedFromAutoConsolidation,
   normalizeMemoryCategory,
@@ -43,8 +54,14 @@ import {
   normalizeMemorySeenCount,
   normalizeMemoryTopicKey,
   normalizeMemoryType,
+  parseMemoryEntitiesJson,
+  parseMemoryRelationsJson,
   pruneStaleAutoMemories,
+  rankMemoriesHybridLocal,
+  serializeMemoryEntitiesJson,
+  serializeMemoryRelationsJson,
   type MemoryConsolidationOp,
+  type MemoryRelationEdge,
   type OrdisEpisodeEntry,
   type OrdisEpisodeKind,
   type OrdisMemoryCategory,
@@ -59,10 +76,11 @@ import {
   type SleepTimeReflectionStats,
 } from './memoryReflectionModel.ts';
 import {
+  LOCAL_EMBED_DIM,
+  LOCAL_EMBED_MODEL_ID,
   isValidEmbeddingVector,
   normalizeVector,
   rankEpisodesHybridLocal,
-  rankMemoriesHybridLocal,
   type HybridMatchSource,
 } from './semanticVectorModel.ts';
 
@@ -76,6 +94,8 @@ const MEMORY_STORAGE_PREFIX = 'tennoledger.ordis-memories.v1';
 const MEMORY_META_STORAGE_PREFIX = 'tennoledger.ordis-memory-meta.v1';
 const EPISODE_STORAGE_PREFIX = 'tennoledger.ordis-episodes.v1';
 const SHIPLOG_STORAGE_PREFIX = 'tennoledger.ordis-shiplog.v1';
+const AUTO_SLEEP_REFLECT_STORAGE_PREFIX = 'tennoledger.ordis-auto-sleep-reflect.v1';
+const WORKFLOW_ACTIONS_STORAGE_PREFIX = 'tennoledger.ordis-workflow-actions.v1';
 const AUTO_LEARN_STORAGE_PREFIX = 'tennoledger.ordis-auto-learn.v1';
 const RECENT_QUERIES_STORAGE_PREFIX = 'tennoledger.ordis-recent-queries.v1';
 const EMOTION_STORAGE_PREFIX = 'tennoledger.ordis-emotion.v1';
@@ -306,6 +326,236 @@ export function recordOrdisRecentQuery(
   }
 }
 
+export function listOrdisWorkflowActions(accountScope?: string | null): HabitWorkflowActionSample[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(scopeKey(WORKFLOW_ACTIONS_STORAGE_PREFIX, accountScope));
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+      .map(rec => ({
+        action: typeof rec.action === 'string' ? rec.action.trim().slice(0, 48) : '',
+        count:
+          typeof rec.count === 'number' && Number.isFinite(rec.count)
+            ? Math.max(1, Math.min(999, Math.round(rec.count)))
+            : 1,
+      }))
+      .filter(item => item.action.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+export function recordOrdisWorkflowActions(
+  accountScope: string | null | undefined,
+  samples: readonly HabitWorkflowActionSample[],
+): void {
+  if (typeof localStorage === 'undefined' || !Array.isArray(samples) || samples.length === 0) {
+    return;
+  }
+  try {
+    const map = new Map<string, number>();
+    for (const existing of listOrdisWorkflowActions(accountScope)) {
+      map.set(existing.action, existing.count ?? 1);
+    }
+    for (const sample of samples) {
+      const act = typeof sample.action === 'string' ? sample.action.trim().slice(0, 48) : '';
+      if (!act) continue;
+      const inc =
+        typeof sample.count === 'number' && Number.isFinite(sample.count)
+          ? Math.max(1, Math.round(sample.count))
+          : 1;
+      map.set(act, Math.min(999, (map.get(act) ?? 0) + inc));
+    }
+    const next = [...map.entries()]
+      .map(([action, count]) => ({ action, count }))
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 24);
+    localStorage.setItem(
+      scopeKey(WORKFLOW_ACTIONS_STORAGE_PREFIX, accountScope),
+      JSON.stringify(next),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function getLastAutoSleepReflectionAt(accountScope?: string | null): number {
+  if (typeof localStorage === 'undefined') return 0;
+  try {
+    const raw = localStorage.getItem(scopeKey(AUTO_SLEEP_REFLECT_STORAGE_PREFIX, accountScope));
+    if (!raw) return 0;
+    const ts = Number(raw);
+    return Number.isFinite(ts) && ts > 0 ? ts : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function setLastAutoSleepReflectionAt(
+  accountScope: string | null | undefined,
+  tsMs: number,
+): void {
+  if (typeof localStorage === 'undefined' || !Number.isFinite(tsMs) || tsMs <= 0) return;
+  try {
+    localStorage.setItem(
+      scopeKey(AUTO_SLEEP_REFLECT_STORAGE_PREFIX, accountScope),
+      String(Math.round(tsMs)),
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function defaultMultilingualModelStatus(): MultilingualModelStatus {
+  return {
+    installed: false,
+    activeModelId: LOCAL_EMBED_MODEL_ID,
+    modelName: 'potion-multilingual-128M',
+    dimensions: LOCAL_EMBED_DIM,
+    totalBytes: 0,
+    downloading: false,
+    progressPct: 0,
+    error: null,
+  };
+}
+
+function sanitizeMultilingualStatus(raw: unknown): MultilingualModelStatus {
+  const fallback = defaultMultilingualModelStatus();
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return fallback;
+  const rec = raw as Record<string, unknown>;
+  const installed = Boolean(rec.installed);
+  return {
+    installed,
+    activeModelId:
+      typeof rec.activeModelId === 'string' && rec.activeModelId.trim()
+        ? rec.activeModelId.trim()
+        : installed
+          ? 'potion-multilingual-128M'
+          : fallback.activeModelId,
+    modelName:
+      typeof rec.modelName === 'string' && rec.modelName.trim()
+        ? rec.modelName.trim()
+        : fallback.modelName,
+    dimensions:
+      typeof rec.dimensions === 'number' && Number.isFinite(rec.dimensions) && rec.dimensions > 0
+        ? Math.round(rec.dimensions)
+        : fallback.dimensions,
+    totalBytes:
+      typeof rec.totalBytes === 'number' && Number.isFinite(rec.totalBytes) && rec.totalBytes >= 0
+        ? Math.round(rec.totalBytes)
+        : 0,
+    downloading: Boolean(rec.downloading),
+    progressPct:
+      typeof rec.progressPct === 'number' && Number.isFinite(rec.progressPct)
+        ? Math.max(0, Math.min(100, Math.round(rec.progressPct * 10) / 10))
+        : 0,
+    error: typeof rec.error === 'string' && rec.error.trim() ? rec.error.trim() : null,
+  };
+}
+
+export async function getMultilingualModelStatus(): Promise<MultilingualModelStatus> {
+  if (!native) {
+    return defaultMultilingualModelStatus();
+  }
+  try {
+    const status = await invoke<unknown>('ordis_multilingual_model_status');
+    return sanitizeMultilingualStatus(status);
+  } catch {
+    return defaultMultilingualModelStatus();
+  }
+}
+
+export async function downloadMultilingualModel(
+  mirror: MultilingualMirrorSource = 'hf_mirror',
+): Promise<MultilingualModelStatus> {
+  if (!native) {
+    return {
+      ...defaultMultilingualModelStatus(),
+      error: 'Multilingual neural model download requires TennoLedger desktop runtime.',
+    };
+  }
+  const status = await invoke<unknown>('ordis_multilingual_model_download', { mirror });
+  return sanitizeMultilingualStatus(status);
+}
+
+export async function removeMultilingualModel(): Promise<MultilingualModelStatus> {
+  if (!native) {
+    return defaultMultilingualModelStatus();
+  }
+  const status = await invoke<unknown>('ordis_multilingual_model_remove');
+  return sanitizeMultilingualStatus(status);
+}
+
+export function normalizeRawMemory(
+  raw: Record<string, unknown>,
+  metaMap: Record<string, StoredMemoryMeta> = {},
+  allowGeneratedId = false,
+): OrdisMemoryEntry | null {
+  const id =
+    typeof raw.id === 'string' && raw.id.trim()
+      ? raw.id.trim()
+      : allowGeneratedId
+        ? createMemoryEntryId()
+        : '';
+  const content = normalizeMemoryContent(typeof raw.content === 'string' ? raw.content : '');
+  if (!id || !content) return null;
+  const category = normalizeMemoryCategory(raw.category);
+
+  const hasExplicitEntities = raw.entities !== undefined || raw.entitiesJson !== undefined;
+  const hasExplicitRelations = raw.relations !== undefined || raw.relationsJson !== undefined;
+  const fallbackGraph =
+    !hasExplicitEntities || !hasExplicitRelations
+      ? extractMemoryEntitiesAndRelations(content, category)
+      : null;
+
+  const entities = hasExplicitEntities
+    ? parseMemoryEntitiesJson(raw.entities ?? raw.entitiesJson)
+    : (fallbackGraph?.entities ?? []);
+  const relations = hasExplicitRelations
+    ? parseMemoryRelationsJson(raw.relations ?? raw.relationsJson)
+    : (fallbackGraph?.relations ?? []);
+
+  const base: OrdisMemoryEntry = {
+    id,
+    accountScope: typeof raw.accountScope === 'string' ? raw.accountScope : undefined,
+    category,
+    content,
+    importance: normalizeMemoryImportance(raw.importance),
+    pinned: Boolean(raw.pinned),
+    source: typeof raw.source === 'string' && raw.source ? raw.source : 'manual',
+    ...(typeof raw.topicKey === 'string' && raw.topicKey.trim()
+      ? { topicKey: normalizeMemoryTopicKey(raw.topicKey) }
+      : {}),
+    ...(typeof raw.confidence === 'number' && Number.isFinite(raw.confidence)
+      ? { confidence: normalizeMemoryConfidence(raw.confidence) }
+      : {}),
+    ...(typeof raw.seenCount === 'number' && Number.isFinite(raw.seenCount)
+      ? { seenCount: normalizeMemorySeenCount(raw.seenCount) }
+      : {}),
+    ...(typeof raw.memoryType === 'string' && raw.memoryType.trim()
+      ? { memoryType: normalizeMemoryType(raw.memoryType) }
+      : {}),
+    ...(typeof raw.validUntilMs === 'number' && Number.isFinite(raw.validUntilMs)
+      ? { validUntilMs: raw.validUntilMs }
+      : {}),
+    ...(typeof raw.supersededBy === 'string' && raw.supersededBy.trim()
+      ? { supersededBy: raw.supersededBy.trim() }
+      : {}),
+    ...(typeof raw.recallCount === 'number' && Number.isFinite(raw.recallCount)
+      ? { recallCount: normalizeMemoryRecallCount(raw.recallCount) }
+      : {}),
+    entities,
+    relations,
+    createdAtMs: typeof raw.createdAtMs === 'number' ? raw.createdAtMs : Date.now(),
+    updatedAtMs: typeof raw.updatedAtMs === 'number' ? raw.updatedAtMs : Date.now(),
+    lastUsedAtMs: typeof raw.lastUsedAtMs === 'number' ? raw.lastUsedAtMs : Date.now(),
+  };
+  return hydrateEntryMeta(base, metaMap);
+}
+
 function readLocalMemories(accountScope?: string | null): OrdisMemoryEntry[] {
   if (typeof localStorage === 'undefined') return [];
   try {
@@ -316,35 +566,8 @@ function readLocalMemories(accountScope?: string | null): OrdisMemoryEntry[] {
     const metaMap = readMemoryMetaMap(accountScope);
     return parsed
       .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object'))
-      .map(r => {
-        const base: OrdisMemoryEntry = {
-          id: typeof r.id === 'string' && r.id ? r.id : createMemoryEntryId(),
-          accountScope: typeof r.accountScope === 'string' ? r.accountScope : undefined,
-          category: normalizeMemoryCategory(r.category),
-          content: normalizeMemoryContent(typeof r.content === 'string' ? r.content : ''),
-          importance: normalizeMemoryImportance(r.importance),
-          pinned: Boolean(r.pinned),
-          source: typeof r.source === 'string' && r.source ? r.source : 'manual',
-          ...(typeof r.topicKey === 'string' ? { topicKey: normalizeMemoryTopicKey(r.topicKey) } : {}),
-          ...(typeof r.confidence === 'number' ? { confidence: normalizeMemoryConfidence(r.confidence) } : {}),
-          ...(typeof r.seenCount === 'number' ? { seenCount: normalizeMemorySeenCount(r.seenCount) } : {}),
-          ...(typeof r.memoryType === 'string' ? { memoryType: normalizeMemoryType(r.memoryType) } : {}),
-          ...(typeof r.validUntilMs === 'number' && Number.isFinite(r.validUntilMs)
-            ? { validUntilMs: r.validUntilMs }
-            : {}),
-          ...(typeof r.supersededBy === 'string' && r.supersededBy.trim()
-            ? { supersededBy: r.supersededBy.trim() }
-            : {}),
-          ...(typeof r.recallCount === 'number' && Number.isFinite(r.recallCount)
-            ? { recallCount: normalizeMemoryRecallCount(r.recallCount) }
-            : {}),
-          createdAtMs: typeof r.createdAtMs === 'number' ? r.createdAtMs : Date.now(),
-          updatedAtMs: typeof r.updatedAtMs === 'number' ? r.updatedAtMs : Date.now(),
-          lastUsedAtMs: typeof r.lastUsedAtMs === 'number' ? r.lastUsedAtMs : Date.now(),
-        };
-        return hydrateEntryMeta(base, metaMap);
-      })
-      .filter(e => e.content.length > 0);
+      .map(r => normalizeRawMemory(r, metaMap, true))
+      .filter((e): e is OrdisMemoryEntry => e !== null && e.content.length > 0);
   } catch {
     return [];
   }
@@ -371,43 +594,7 @@ function fromRustMemoryRecord(
   raw: Record<string, unknown>,
   metaMap: Record<string, StoredMemoryMeta>,
 ): OrdisMemoryEntry | null {
-  const id = typeof raw.id === 'string' ? raw.id : '';
-  const content = normalizeMemoryContent(typeof raw.content === 'string' ? raw.content : '');
-  if (!id || !content) return null;
-  const base: OrdisMemoryEntry = {
-    id,
-    accountScope: typeof raw.accountScope === 'string' ? raw.accountScope : undefined,
-    category: normalizeMemoryCategory(raw.category),
-    content,
-    importance: normalizeMemoryImportance(raw.importance),
-    pinned: Boolean(raw.pinned),
-    source: typeof raw.source === 'string' ? raw.source : 'manual',
-    ...(typeof raw.topicKey === 'string' && raw.topicKey.trim()
-      ? { topicKey: normalizeMemoryTopicKey(raw.topicKey) }
-      : {}),
-    ...(typeof raw.confidence === 'number' && Number.isFinite(raw.confidence)
-      ? { confidence: normalizeMemoryConfidence(raw.confidence) }
-      : {}),
-    ...(typeof raw.seenCount === 'number' && Number.isFinite(raw.seenCount)
-      ? { seenCount: normalizeMemorySeenCount(raw.seenCount) }
-      : {}),
-    ...(typeof raw.memoryType === 'string' && raw.memoryType.trim()
-      ? { memoryType: normalizeMemoryType(raw.memoryType) }
-      : {}),
-    ...(typeof raw.validUntilMs === 'number' && Number.isFinite(raw.validUntilMs)
-      ? { validUntilMs: raw.validUntilMs }
-      : {}),
-    ...(typeof raw.supersededBy === 'string' && raw.supersededBy.trim()
-      ? { supersededBy: raw.supersededBy.trim() }
-      : {}),
-    ...(typeof raw.recallCount === 'number' && Number.isFinite(raw.recallCount)
-      ? { recallCount: normalizeMemoryRecallCount(raw.recallCount) }
-      : {}),
-    createdAtMs: typeof raw.createdAtMs === 'number' ? raw.createdAtMs : Date.now(),
-    updatedAtMs: typeof raw.updatedAtMs === 'number' ? raw.updatedAtMs : Date.now(),
-    lastUsedAtMs: typeof raw.lastUsedAtMs === 'number' ? raw.lastUsedAtMs : Date.now(),
-  };
-  return hydrateEntryMeta(base, metaMap);
+  return normalizeRawMemory(raw, metaMap, false);
 }
 
 async function migrateLegacyMetaToSqliteOnce(
@@ -545,20 +732,56 @@ export async function upsertOrdisMemory(options: {
   validUntilMs?: number | null;
   supersededBy?: string | null;
   recallCount?: number;
+  entities?: readonly string[];
+  relations?: readonly MemoryRelationEdge[];
+  entitiesJson?: string;
+  relationsJson?: string;
+  embeddingConfig?: OrdisEmbeddingRuntimeConfig;
 }): Promise<OrdisMemoryEntry> {
   const nowMs = Date.now();
-  const cleanContent = normalizeMemoryContent(options.content);
+  const coreMarker = extractCoreMemorySlotMarker(options.content);
+  const cleanContent = normalizeMemoryContent(coreMarker.content);
   if (!cleanContent) {
     throw new Error('Memory content cannot be empty');
   }
-  const existing = readLocalMemories(options.accountScope);
-  const existingItem = options.id ? existing.find(e => e.id === options.id) : undefined;
+  let existing = readLocalMemories(options.accountScope);
+  const prelimCategory = normalizeMemoryCategory(options.category);
+  const prelimTopicKey =
+    coreMarker.topicKey ??
+    (options.topicKey === null
+      ? inferTopicKeyFromContent(cleanContent, prelimCategory)
+      : normalizeMemoryTopicKey(options.topicKey) ??
+        inferTopicKeyFromContent(cleanContent, prelimCategory));
+  const normalizedPrelimCoreKey =
+    isCoreMemoryTopicKey(prelimTopicKey) && prelimTopicKey
+      ? prelimTopicKey.toLowerCase()
+      : null;
+  if (native && normalizedPrelimCoreKey) {
+    existing = await listOrdisMemories({
+      accountScope: options.accountScope,
+      limit: 200,
+      includeExpired: true,
+    }).catch(() => existing);
+  }
+  const existingCoreSlotItem =
+    !options.id && normalizedPrelimCoreKey
+      ? existing.find(
+          e =>
+            !isMemoryEntryExpired(e, nowMs) &&
+            typeof e.topicKey === 'string' &&
+            e.topicKey.toLowerCase() === normalizedPrelimCoreKey,
+        )
+      : undefined;
+  const existingItem = options.id
+    ? existing.find(e => e.id === options.id)
+    : existingCoreSlotItem;
   const category = normalizeMemoryCategory(options.category ?? existingItem?.category);
   const topicKey =
-    options.topicKey === null
+    coreMarker.topicKey ??
+    (options.topicKey === null
       ? inferTopicKeyFromContent(cleanContent, category)
       : normalizeMemoryTopicKey(options.topicKey ?? existingItem?.topicKey) ??
-        inferTopicKeyFromContent(cleanContent, category);
+        inferTopicKeyFromContent(cleanContent, category));
   const confidence =
     options.confidence !== undefined
       ? normalizeMemoryConfidence(options.confidence)
@@ -584,8 +807,24 @@ export async function upsertOrdisMemory(options: {
       ? normalizeMemoryRecallCount(options.recallCount)
       : normalizeMemoryRecallCount(existingItem?.recallCount, 0);
 
+  const extractedGraph = extractMemoryEntitiesAndRelations(cleanContent, category);
+  const entities =
+    options.entities !== undefined
+      ? parseMemoryEntitiesJson(options.entities)
+      : options.entitiesJson !== undefined
+        ? parseMemoryEntitiesJson(options.entitiesJson)
+        : extractedGraph.entities;
+  const relations =
+    options.relations !== undefined
+      ? parseMemoryRelationsJson(options.relations)
+      : options.relationsJson !== undefined
+        ? parseMemoryRelationsJson(options.relationsJson)
+        : extractedGraph.relations;
+  const entitiesJson = serializeMemoryEntitiesJson(entities);
+  const relationsJson = serializeMemoryRelationsJson(relations);
+
   const entry: OrdisMemoryEntry = {
-    id: options.id?.trim() || createMemoryEntryId(nowMs),
+    id: options.id?.trim() || existingCoreSlotItem?.id || createMemoryEntryId(nowMs),
     accountScope: options.accountScope ?? undefined,
     category,
     content: cleanContent,
@@ -599,6 +838,8 @@ export async function upsertOrdisMemory(options: {
     ...(validUntilMs !== null ? { validUntilMs } : {}),
     ...(supersededBy ? { supersededBy } : {}),
     recallCount,
+    entities,
+    relations,
     createdAtMs: existingItem?.createdAtMs ?? nowMs,
     updatedAtMs: nowMs,
     lastUsedAtMs: existingItem?.lastUsedAtMs ?? nowMs,
@@ -621,6 +862,8 @@ export async function upsertOrdisMemory(options: {
         validUntilMs: entry.validUntilMs ?? null,
         supersededBy: entry.supersededBy ?? null,
         recallCount: entry.recallCount ?? 0,
+        entitiesJson,
+        relationsJson,
         createdAtMs: entry.createdAtMs,
         updatedAtMs: entry.updatedAtMs,
         lastUsedAtMs: entry.lastUsedAtMs,
@@ -641,12 +884,27 @@ export async function upsertOrdisMemory(options: {
     }
   }
 
-  const next = sortMemories([entry, ...existing.filter(e => e.id !== entry.id)]);
+  const normalizedEntryCoreKey =
+    isCoreMemoryTopicKey(entry.topicKey) && entry.topicKey ? entry.topicKey.toLowerCase() : null;
+  const filteredExisting = existing.filter(
+    e =>
+      e.id !== entry.id &&
+      !(
+        normalizedEntryCoreKey &&
+        typeof e.topicKey === 'string' &&
+        e.topicKey.toLowerCase() === normalizedEntryCoreKey
+      ),
+  );
+  const next = sortMemories([entry, ...filteredExisting]);
   const pinned = next.filter(e => e.pinned);
   const unpinned = next.filter(e => !e.pinned).slice(0, MAX_LOCAL_MEMORIES);
   const kept = sortMemories([...pinned, ...unpinned]);
   writeLocalMemories(options.accountScope, kept);
   pruneOrphanedMemoryMeta(options.accountScope, kept);
+
+  if (options.embeddingConfig?.config.embeddingMode === 'api_hybrid') {
+    await syncRemoteVectorIfEnabled(options.accountScope, entry, options.embeddingConfig);
+  }
 
   broadcastWindow(ORDIS_MEMORY_UPDATED_EVENT, { accountScope: options.accountScope ?? 'default' });
   return entry;
@@ -735,6 +993,17 @@ export async function touchOrdisMemoriesUsed(options: {
 }
 
 const VALID_MODEL_ID_RE = /^[A-Za-z0-9._:/-]{1,96}$/;
+const localVectorsByScope = new Map<string, Map<string, number[]>>();
+
+function getLocalVectorMap(accountScope?: string | null): Map<string, number[]> {
+  const key = scopeKey('vec', accountScope);
+  let map = localVectorsByScope.get(key);
+  if (!map) {
+    map = new Map<string, number[]>();
+    localVectorsByScope.set(key, map);
+  }
+  return map;
+}
 
 export async function storeOrdisMemoryVector(options: {
   accountScope?: string | null;
@@ -748,7 +1017,8 @@ export async function storeOrdisMemoryVector(options: {
     return false;
   }
   const normalizedVec = normalizeVector(options.vector);
-  if (!native) return false;
+  getLocalVectorMap(options.accountScope).set(memoryId, normalizedVec);
+  if (!native) return true;
   try {
     return await invoke<boolean>('assistant_memory_store_vector', {
       scope: options.accountScope ?? null,
@@ -776,6 +1046,12 @@ export async function fetchRemoteEmbedding(params: {
   const baseUrl = params.config.baseUrl.trim().replace(/\/+$/, '');
   if (!baseUrl) return null;
   if (params.config.protocol === 'anthropic') return null;
+  if (
+    /(?:^|\/\/|\.)deepseek\.com(?:\/|$)/i.test(baseUrl) ||
+    (params.config.presetId === 'deepseek' && !params.config.embeddingModelId?.trim())
+  ) {
+    return null;
+  }
 
   const modelId =
     params.config.embeddingModelId?.trim() || 'text-embedding-3-small';
@@ -927,10 +1203,13 @@ export async function searchOrdisMemoriesHybrid(options: {
     includeExpired,
   }).catch(() => readLocalMemories(options.accountScope));
 
+  const localVectors = getLocalVectorMap(options.accountScope);
   const hits = rankMemoriesHybridLocal(allEntries, query, {
     limit,
     includeExpired,
     nowMs,
+    ...(remoteQueryVec ? { queryVector: remoteQueryVec } : {}),
+    ...(localVectors.size > 0 ? { vectorsById: localVectors } : {}),
   });
 
   if (touchRecalled && hits.length > 0) {
@@ -974,6 +1253,7 @@ export async function deleteOrdisMemory(options: {
     delete metaMap[options.id];
     writeMemoryMetaMap(options.accountScope, metaMap);
   }
+  getLocalVectorMap(options.accountScope).delete(options.id);
   if (deleted) {
     broadcastWindow(ORDIS_MEMORY_UPDATED_EVENT, { accountScope: options.accountScope ?? 'default' });
   }
@@ -995,6 +1275,7 @@ export async function clearOrdisMemories(options: {
     writeLocalMemories(options.accountScope, []);
   }
   writeMemoryMetaMap(options.accountScope, {});
+  getLocalVectorMap(options.accountScope).clear();
   broadcastWindow(ORDIS_MEMORY_UPDATED_EVENT, { accountScope: options.accountScope ?? 'default' });
   return count;
 }
@@ -1503,6 +1784,8 @@ export function getLastOrbiterShipLog(accountScope?: string | null): OrbiterShip
     return null;
   }
 }
+
+export const getLastShipLog = getLastOrbiterShipLog;
 
 function saveLastOrbiterShipLog(
   accountScope: string | null | undefined,

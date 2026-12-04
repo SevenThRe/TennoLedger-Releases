@@ -3,7 +3,7 @@ import {currentLanguagePreference} from './i18n';
 import {useArbitrationRuns} from './useArbitrationRuns';
 import {createPortal} from 'react-dom';
 import MarketPreferences from './MarketPreferences';
-import OrdisReactionSettings from './OrdisReactionSettings';
+import OrdisReactionSettings,{type OrdisSettingsSubTab} from './OrdisReactionSettings';
 import OverlaySettings from './OverlaySettings';
 import StatsSharing from './StatsSharing';
 import ThemeSettings from './ThemeSettings';
@@ -31,6 +31,7 @@ import './settings.css';
 type SettingsSearchItem={
  id:string;
  tab:'general'|'overlays'|'notifications'|'ordis'|'themes'|'premium';
+ ordisSubTab?:OrdisSettingsSubTab;
  zh:string;
  en:string;
  keywords:readonly string[];
@@ -54,10 +55,13 @@ const SETTINGS_SEARCH_INDEX:readonly SettingsSearchItem[]=[
  {id:'overlay-trade-riven',tab:'overlays',zh:'交易完成、聊天紫卡与洗练对比覆盖层',en:'Trade finished, chat Riven & reroll comparison overlays',keywords:['trade','riven','reroll','zika']},
  {id:'overlay-menu-scale',tab:'overlays',zh:'Warframe 菜单缩放校准',en:'Warframe menu scale calibration',keywords:['menu','scale','ocr','jiaozhun']},
  {id:'notif-delivery',tab:'notifications',zh:'系统通知、声音提示与 Webhook 推送',en:'Desktop notifications, sound chimes & Webhook delivery',keywords:['notification','sound','chime','webhook','discord','tongzhi']},
- {id:'ordis-companion',tab:'ordis',zh:'Ordis 悬浮伴侣、外观形态与经济反应',en:'Ordis floating companion, form & economy reactions',keywords:['ordis','avatar','rive','economy','aodisi']},
- {id:'ordis-ai',tab:'ordis',zh:'Ordis AI 服务商、模型、密钥与联网搜索',en:'Ordis AI provider, model, API key & web search',keywords:['ai','llm','openai','gemini','anthropic','deepseek','ollama','key']},
- {id:'ordis-voice',tab:'ordis',zh:'Ordis 语音播报（TTS）与语音输入（STT）',en:'Ordis voice TTS & speech-to-text STT',keywords:['voice','tts','stt','whisper','mic','yuyin']},
- {id:'ordis-foundry-alert',tab:'ordis',zh:'铸造厂完工播报提醒与白名单',en:'Foundry completion alerts & whitelist',keywords:['foundry','alert','whitelist','zhucao']},
+ {id:'ordis-companion',tab:'ordis',ordisSubTab:'companion',zh:'Ordis 悬浮伴侣、外观形态与待机播报',en:'Ordis floating companion, form & idle broadcasts',keywords:['ordis','avatar','rive','aodisi','size']},
+ {id:'ordis-env',tab:'ordis',ordisSubTab:'companion',zh:'Ordis 桌面环境感知（窗口停靠 / 音乐律动 / 看屏 / 剪贴板）',en:'Ordis desktop environment perception (perch / beat / vision / clipboard)',keywords:['ordis','perch','music','beat','vision','screen','clipboard','huanjing']},
+ {id:'ordis-foundry-alert',tab:'ordis',ordisSubTab:'alerts',zh:'铸造厂完工播报提醒与交易动态反应',en:'Foundry completion alerts & economy reactions',keywords:['foundry','alert','whitelist','zhucao','economy','platinum']},
+ {id:'ordis-ai',tab:'ordis',ordisSubTab:'ai',zh:'Ordis AI 服务商、模型、密钥与联网搜索',en:'Ordis AI provider, model, API key & web search',keywords:['ai','llm','openai','gemini','anthropic','deepseek','ollama','key']},
+ {id:'ordis-voice',tab:'ordis',ordisSubTab:'advanced',zh:'Ordis 语音播报（TTS）与语音输入（STT）',en:'Ordis voice TTS & speech-to-text STT',keywords:['voice','tts','stt','whisper','mic','yuyin']},
+ {id:'ordis-memory',tab:'ordis',ordisSubTab:'advanced',zh:'Ordis 长期记忆、多语言语义包与追踪目标',en:'Ordis long-term memory, multilingual pack & goals',keywords:['memory','goal','multilingual','embedding','jiyi']},
+ {id:'ordis-mcp',tab:'ordis',ordisSubTab:'advanced',zh:'Ordis 动作编排与双向 MCP 服务',en:'Ordis choreography & bidirectional MCP servers',keywords:['mcp','choreography','tool']},
  {id:'themes-catalog',tab:'themes',zh:'社区主题预设、22 色槽自定义与对比度检测',en:'Community themes, 22-slot colors & WCAG contrast check',keywords:['theme','color','light','dark','wcag','contrast','zhuti']},
  {id:'auto-sync',tab:'premium',zh:'自动同步游戏数据、安全模式与立即同步',en:'Automatically sync game data, safe mode & Sync now',keywords:['sync','collector','auto','game','safe','memory','tongbu','anquan']},
  {id:'account-profiles',tab:'premium',zh:'游戏账户档案切换与管理',en:'Account profiles & scope management',keywords:['account','profile','zhanghu']},
@@ -70,7 +74,15 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,english:string)=>en?english:zh;
  const panel=useRef<HTMLElement>(null),bodyRef=useRef<HTMLDivElement>(null),[bounds,setBounds]=useState({left:0,top:48,width:innerWidth,height:innerHeight-48});
  useLayoutEffect(()=>{const before=document.activeElement as HTMLElement|null;const main=document.querySelector<HTMLElement>('.app>main');const root=main?.querySelector<HTMLElement>('.collectionWorldMain,.arbitrationWorkspace,.bountyWorkspace,.statsContent,.marketBoard')??main;const wasInert=root?.inert;if(root)root.inert=true;const place=()=>{if(root){const r=root.getBoundingClientRect();setBounds(visibleBounds(r,{width:innerWidth,height:innerHeight},document.querySelector('.windowContent')?.getBoundingClientRect()));}};place();const observer=new ResizeObserver(place);if(root)observer.observe(root);window.addEventListener('resize',place);document.addEventListener('scroll',place,true);panel.current?.focus();return()=>{observer.disconnect();window.removeEventListener('resize',place);document.removeEventListener('scroll',place,true);if(root)root.inert=wasInert??false;before?.focus();};},[]);
- const [tab,setTab]=useState(initialTab),[searchQuery,setSearchQuery]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState(''),[working,setWorking]=useState(false);
+ const parseInitialTab=(raw:string):{main:string;sub:OrdisSettingsSubTab}=>{
+  if(raw.startsWith('ordis:')){
+   const sub=raw.slice(6);
+   if(sub==='companion'||sub==='alerts'||sub==='ai'||sub==='advanced')return {main:'ordis',sub};
+  }
+  return {main:raw,sub:'companion'};
+ };
+ const initParsed=parseInitialTab(initialTab);
+ const [tab,setTab]=useState(initParsed.main),[ordisSubTab,setOrdisSubTab]=useState<OrdisSettingsSubTab>(initParsed.sub),[searchQuery,setSearchQuery]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState(''),[working,setWorking]=useState(false);
  const [syncSafety,setSyncSafety]=useState<{inventorySafeMode:boolean;allowMemoryScanFallback:boolean}>({inventorySafeMode:false,allowMemoryScanFallback:false});
  useEffect(()=>{
   if(!native)return;
@@ -87,7 +99,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
   const saved=await invoke<{inventorySafeMode?:boolean;allowMemoryScanFallback?:boolean}>('inventory_sync_safety_set',{safety:next});
   if(saved)setSyncSafety({inventorySafeMode:Boolean(saved.inventorySafeMode),allowMemoryScanFallback:Boolean(saved.allowMemoryScanFallback)});
  };
- useEffect(()=>{setTab(initialTab);},[initialTab]);
+ useEffect(()=>{const next=parseInitialTab(initialTab);setTab(next.main);setOrdisSubTab(next.sub);},[initialTab]);
  const [appPreferences,setAppPreferences,preferenceError,preferenceReady]=useAppPreferences();
  const [zoom,setZoom]=useZoom(),[appearance,setAppearance]=useAppearance(),[craftProgressStyle,setCraftProgressStyle]=useFoundryCraftProgress(),[mastery,setMastery]=useMasteryPreferences();
  const {reduced}=useMotion();
@@ -136,13 +148,19 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
  },[searchQuery,tabLabels]);
  const jumpToSearchResult=(item:SettingsSearchItem)=>{
   setTab(item.tab);
+  if(item.ordisSubTab)setOrdisSubTab(item.ordisSubTab);
   setSearchQuery('');
   setError('');
   setNotice('');
   requestAnimationFrame(()=>{
-   bodyRef.current?.scrollTo({top:0});
-   const target=bodyRef.current?.querySelector<HTMLElement>(`[data-setting-section="${item.id}"]`);
-   target?.scrollIntoView({block:'nearest'});
+   requestAnimationFrame(()=>{
+    const target=bodyRef.current?.querySelector<HTMLElement>(`[data-setting-section="${item.id}"]`);
+    if(target){
+     target.scrollIntoView({block:'start'});
+    }else{
+     bodyRef.current?.scrollTo({top:0});
+    }
+   });
   });
  };
  async function run(action:()=>unknown|Promise<unknown>){setError('');setNotice('');setWorking(true);try{await action();}catch(e){const text=String(e);showErrorToast(text);}finally{setWorking(false);}}
@@ -195,7 +213,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
   </>}
   {tab==='overlays'&&<OverlaySettings/>}
   {tab==='notifications'&&<NotificationPreferences/>}
-  {tab==='ordis'&&<OrdisReactionSettings/>}
+  {tab==='ordis'&&<OrdisReactionSettings initialSubTab={ordisSubTab}/>}
   {tab==='themes'&&<ThemeSettings/>}
   {tab==='premium'&&<>
    {group(L('数据采集与同步','Data collection & sync'),<>

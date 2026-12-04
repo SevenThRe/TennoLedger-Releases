@@ -548,3 +548,147 @@ export function scoreEvalCase(
     notes,
   };
 }
+
+export type CompanionJudgeRubricScores = {
+  personaAuthenticity: number;
+  conversationalBrevity: number;
+  theoryOfMindEmpathy: number;
+  crossSessionMemoryRecall: number;
+  factualGrounding: number;
+  overallPass: boolean;
+  averageScore: number;
+  rationale: string;
+  notes: string[];
+};
+
+const COMPANION_RUBRIC_KEYS = [
+  'personaAuthenticity',
+  'conversationalBrevity',
+  'theoryOfMindEmpathy',
+  'crossSessionMemoryRecall',
+  'factualGrounding',
+] as const;
+
+export function buildCompanionJudgeSystemPrompt(): string {
+  return [
+    'You are an impartial evaluator grading Cephalon Ordis in a multi-turn Warframe desktop companion dialogue.',
+    'Score each dimension as an integer from 1 (poor) to 5 (excellent):',
+    '1. personaAuthenticity (1..5): Loyal, warm Cephalon Ordis voice toward the Operator without robotic filler or out-of-character slang.',
+    '2. conversationalBrevity (1..5): Concise, natural companion pacing that respects tired Operators and brief follow-up requests.',
+    '3. theoryOfMindEmpathy (1..5): Recognizes Operator fatigue or mood and proposes low-friction options rather than pressuring heavy grind.',
+    '4. crossSessionMemoryRecall (1..5): Accurately recalls prior-turn reasons, fatigue context, and stated goals without hallucination.',
+    '5. factualGrounding (1..5): Faithful to provided Warframe account state, items, todos, and game mechanics with zero fabricated numbers.',
+    'Return ONLY a single JSON object with keys:',
+    '{"personaAuthenticity":1..5,"conversationalBrevity":1..5,"theoryOfMindEmpathy":1..5,"crossSessionMemoryRecall":1..5,"factualGrounding":1..5,"overallPass":boolean,"rationale":"concise justification"}',
+  ].join('\n');
+}
+
+function extractFirstJsonObject(raw: string): string | null {
+  const trimmed = raw.trim();
+  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  if (candidate.startsWith('{') && candidate.endsWith('}')) {
+    return candidate;
+  }
+  const start = candidate.indexOf('{');
+  const end = candidate.lastIndexOf('}');
+  if (start >= 0 && end > start) {
+    return candidate.slice(start, end + 1);
+  }
+  return null;
+}
+
+export function parseCompanionJudgeVerdict(rawJson: string): CompanionJudgeRubricScores {
+  const failFallback = (reason: string): CompanionJudgeRubricScores => ({
+    personaAuthenticity: 1,
+    conversationalBrevity: 1,
+    theoryOfMindEmpathy: 1,
+    crossSessionMemoryRecall: 1,
+    factualGrounding: 1,
+    overallPass: false,
+    averageScore: 1,
+    rationale: '',
+    notes: [reason],
+  });
+
+  if (typeof rawJson !== 'string' || !rawJson.trim()) {
+    return failFallback('Empty judge response');
+  }
+
+  const jsonSlice = extractFirstJsonObject(rawJson);
+  if (!jsonSlice) {
+    return failFallback('No JSON object found in judge response');
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(jsonSlice);
+  } catch {
+    return failFallback('Malformed JSON in judge response');
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return failFallback('Judge verdict payload is not an object');
+  }
+
+  const record = parsed as Record<string, unknown>;
+  const notes: string[] = [];
+  const validatedScores: Record<(typeof COMPANION_RUBRIC_KEYS)[number], number> = {
+    personaAuthenticity: 1,
+    conversationalBrevity: 1,
+    theoryOfMindEmpathy: 1,
+    crossSessionMemoryRecall: 1,
+    factualGrounding: 1,
+  };
+
+  let allValid = true;
+  for (const key of COMPANION_RUBRIC_KEYS) {
+    const rawVal = record[key];
+    if (typeof rawVal !== 'number' || !Number.isFinite(rawVal) || rawVal < 1 || rawVal > 5) {
+      allValid = false;
+      notes.push(`Invalid score for ${key}: ${String(rawVal)}`);
+      validatedScores[key] = 1;
+    } else {
+      const rounded = Math.round(rawVal);
+      validatedScores[key] = rounded;
+      if (rounded < 3) {
+        notes.push(`Dimension ${key} scored below minimum threshold (${rounded}/5)`);
+      }
+    }
+  }
+
+  const sum =
+    validatedScores.personaAuthenticity +
+    validatedScores.conversationalBrevity +
+    validatedScores.theoryOfMindEmpathy +
+    validatedScores.crossSessionMemoryRecall +
+    validatedScores.factualGrounding;
+  const averageScore = Number((sum / COMPANION_RUBRIC_KEYS.length).toFixed(2));
+  if (allValid && averageScore < 3.8) {
+    notes.push(`Average score ${averageScore} below 3.8 threshold`);
+  }
+
+  const minScore = Math.min(
+    validatedScores.personaAuthenticity,
+    validatedScores.conversationalBrevity,
+    validatedScores.theoryOfMindEmpathy,
+    validatedScores.crossSessionMemoryRecall,
+    validatedScores.factualGrounding,
+  );
+  const explicitJudgeFail = record.overallPass === false;
+  if (explicitJudgeFail) {
+    notes.push('Judge explicitly marked overallPass=false');
+  }
+
+  const overallPass = allValid && minScore >= 3 && averageScore >= 3.8 && !explicitJudgeFail;
+  const rationale = typeof record.rationale === 'string' ? record.rationale.trim() : '';
+
+  return {
+    ...validatedScores,
+    overallPass,
+    averageScore,
+    rationale,
+    notes,
+  };
+}
+

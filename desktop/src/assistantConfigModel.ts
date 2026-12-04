@@ -6,6 +6,15 @@ import type {
   ExtendedAppControlResult,
 } from './assistant/appCapabilitiesModel.ts';
 import type {
+  CustomOrdisToolRecord,
+  CustomOrdisToolUpsertInput,
+  OrdisStandingWatcherRecord,
+  OrdisStandingWatcherUpsertInput,
+  SandboxAuditTrace,
+  ToolVerificationReport,
+  WidgetSandboxSpec,
+} from './assistant/agentNative/contractsModel.ts';
+import type {
   MarketOrderActionPlan,
   MarketOrderExecutionReceipt,
 } from './assistantMarketModel.ts';
@@ -166,6 +175,10 @@ export type AssistantRemoteModel = {
   label: string;
   ownedBy?: string;
   contextLength?: number;
+  pricingPerMillion?: {
+    input: number;
+    output: number;
+  };
   availability?: AssistantModelAvailability;
   availabilityNote?: string;
   latencyMs?: number;
@@ -346,7 +359,55 @@ export type AssistantExtendedToolResponse =
   | { ok: true; tool: 'search_past_sessions'; data: Record<string, unknown> }
   | { ok: false; tool: 'search_past_sessions'; error: string }
   | { ok: true; tool: 'compare_riven_rolls'; data: RivenComparisonResult }
-  | { ok: false; tool: 'compare_riven_rolls'; error: string };
+  | { ok: false; tool: 'compare_riven_rolls'; error: string }
+  | {
+      ok: true;
+      tool: 'sandbox_exec';
+      data: {
+        purpose: string;
+        value: unknown;
+        trace: SandboxAuditTrace;
+      };
+    }
+  | { ok: false; tool: 'sandbox_exec'; error: string }
+  | {
+      ok: true;
+      tool: 'tool_forge';
+      data: {
+        action: string;
+        saved?: boolean;
+        toolRecord?: CustomOrdisToolRecord;
+        watcherRecord?: OrdisStandingWatcherRecord;
+        pendingToolCandidate?: CustomOrdisToolUpsertInput;
+        pendingWatcherCandidate?: OrdisStandingWatcherUpsertInput;
+        rawCandidateArgs?: Record<string, unknown>;
+        verificationReport?: ToolVerificationReport;
+        tools?: CustomOrdisToolRecord[];
+        watchers?: OrdisStandingWatcherRecord[];
+        deleted?: boolean;
+      };
+    }
+  | {
+      ok: false;
+      tool: 'tool_forge';
+      error: string;
+      verificationReport?: ToolVerificationReport;
+      pendingToolCandidate?: CustomOrdisToolUpsertInput;
+      pendingWatcherCandidate?: OrdisStandingWatcherUpsertInput;
+      rawCandidateArgs?: Record<string, unknown>;
+    }
+  | { ok: true; tool: 'semantic_ui'; data: Record<string, unknown> }
+  | { ok: false; tool: 'semantic_ui'; error: string }
+  | {
+      ok: true;
+      tool: 'delegate_subtask';
+      data: {
+        objective: string;
+        findings: string;
+        toolCallCount: number;
+      };
+    }
+  | { ok: false; tool: 'delegate_subtask'; error: string };
 
 export type RivenRollStatInput = {
   stat: string;
@@ -632,6 +693,26 @@ export type AssistantRivenCompareCard = {
   comparison: RivenComparisonResult;
 };
 
+export type AssistantWidgetSandboxCard = {
+  kind: 'widget_sandbox';
+  id: string;
+  spec: WidgetSandboxSpec;
+  auditTrace?: SandboxAuditTrace;
+  pinnedToPalette?: boolean;
+};
+
+export type AssistantToolForgeVerificationCard = {
+  kind: 'tool_forge_verification';
+  id: string;
+  target:
+    | { kind: 'tool'; record: CustomOrdisToolRecord | CustomOrdisToolUpsertInput }
+    | { kind: 'watcher'; record: OrdisStandingWatcherRecord | OrdisStandingWatcherUpsertInput };
+  report: ToolVerificationReport | null;
+  auditTrace?: SandboxAuditTrace;
+  rawCandidateArgs?: Record<string, unknown>;
+  pinnedToPalette?: boolean;
+};
+
 export type AssistantResultCard =
   | AssistantWikiCard
   | AssistantFarmRouteCard
@@ -649,7 +730,9 @@ export type AssistantResultCard =
   | AssistantBuildLoadoutCard
   | AssistantMissingPurchaseCard
   | AssistantAppActionProposalCard
-  | AssistantRivenCompareCard;
+  | AssistantRivenCompareCard
+  | AssistantWidgetSandboxCard
+  | AssistantToolForgeVerificationCard;
 
 export const ASSISTANT_PROTOCOLS: readonly {
   id: AssistantProtocol;
@@ -669,9 +752,8 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     nameEn: 'DeepSeek',
     protocol: 'openai-compatible',
     baseUrl: 'https://api.deepseek.com/v1',
-    defaultModel: 'deepseek-chat',
+    defaultModel: '',
     requiresApiKey: true,
-    suggestedModels: ['deepseek-chat', 'deepseek-reasoner'],
   },
   {
     id: 'openai',
@@ -679,9 +761,8 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     nameEn: 'OpenAI',
     protocol: 'openai',
     baseUrl: 'https://api.openai.com/v1',
-    defaultModel: 'gpt-4.1-mini',
+    defaultModel: '',
     requiresApiKey: true,
-    suggestedModels: ['gpt-4.1-mini', 'gpt-4.1', 'gpt-4o-mini'],
   },
   {
     id: 'anthropic',
@@ -689,9 +770,8 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     nameEn: 'Anthropic Claude',
     protocol: 'anthropic',
     baseUrl: 'https://api.anthropic.com/v1',
-    defaultModel: 'claude-sonnet-4-20250514',
+    defaultModel: '',
     requiresApiKey: true,
-    suggestedModels: ['claude-sonnet-4-20250514', 'claude-3-5-haiku-latest'],
   },
   {
     id: 'google',
@@ -699,14 +779,8 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     nameEn: 'Google Gemini',
     protocol: 'google',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: '',
     requiresApiKey: true,
-    suggestedModels: [
-      'gemini-2.5-flash',
-      'gemini-2.5-pro',
-      'gemini-2.5-flash-lite',
-      'gemini-flash-latest',
-    ],
   },
   {
     id: 'qwen',
@@ -714,9 +788,8 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     nameEn: 'Qwen (DashScope)',
     protocol: 'openai-compatible',
     baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-    defaultModel: 'qwen-plus',
+    defaultModel: '',
     requiresApiKey: true,
-    suggestedModels: ['qwen-plus', 'qwen-turbo', 'qwen-max'],
   },
   {
     id: 'kimi',
@@ -724,9 +797,8 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     nameEn: 'Kimi (Moonshot)',
     protocol: 'openai-compatible',
     baseUrl: 'https://api.moonshot.cn/v1',
-    defaultModel: 'moonshot-v1-32k',
+    defaultModel: '',
     requiresApiKey: true,
-    suggestedModels: ['kimi-k2-0711-preview', 'moonshot-v1-32k', 'moonshot-v1-128k'],
   },
   {
     id: 'glm',
@@ -734,9 +806,8 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     nameEn: 'Zhipu GLM',
     protocol: 'openai-compatible',
     baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
-    defaultModel: 'glm-4-plus',
+    defaultModel: '',
     requiresApiKey: true,
-    suggestedModels: ['glm-4-plus', 'glm-4-air', 'glm-4-flash'],
   },
   {
     id: 'siliconflow',
@@ -744,9 +815,8 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     nameEn: 'SiliconFlow',
     protocol: 'openai-compatible',
     baseUrl: 'https://api.siliconflow.cn/v1',
-    defaultModel: 'deepseek-ai/DeepSeek-V3',
+    defaultModel: '',
     requiresApiKey: true,
-    suggestedModels: ['deepseek-ai/DeepSeek-V3', 'Qwen/Qwen2.5-32B-Instruct', 'Qwen/Qwen2.5-7B-Instruct'],
   },
   {
     id: 'openrouter',
@@ -754,9 +824,8 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     nameEn: 'OpenRouter',
     protocol: 'openai-compatible',
     baseUrl: 'https://openrouter.ai/api/v1',
-    defaultModel: 'openai/gpt-4o-mini',
+    defaultModel: '',
     requiresApiKey: true,
-    suggestedModels: ['openai/gpt-4o-mini', 'anthropic/claude-sonnet-4'],
   },
   {
     id: 'groq',
@@ -764,9 +833,8 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     nameEn: 'Groq',
     protocol: 'openai-compatible',
     baseUrl: 'https://api.groq.com/openai/v1',
-    defaultModel: 'llama-3.3-70b-versatile',
+    defaultModel: '',
     requiresApiKey: true,
-    suggestedModels: ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'qwen-qwq-32b'],
   },
   {
     id: 'xai',
@@ -774,9 +842,8 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     nameEn: 'xAI Grok',
     protocol: 'openai-compatible',
     baseUrl: 'https://api.x.ai/v1',
-    defaultModel: 'grok-3-mini',
+    defaultModel: '',
     requiresApiKey: true,
-    suggestedModels: ['grok-3-mini', 'grok-3'],
   },
   {
     id: 'volcengine',
@@ -784,9 +851,8 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     nameEn: 'Volcengine Ark (Doubao)',
     protocol: 'openai-compatible',
     baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
-    defaultModel: 'doubao-seed-1-6-250615',
+    defaultModel: '',
     requiresApiKey: true,
-    suggestedModels: ['doubao-seed-1-6-250615', 'deepseek-v3-250324'],
   },
   {
     id: 'minimax',
@@ -794,9 +860,8 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     nameEn: 'MiniMax',
     protocol: 'openai-compatible',
     baseUrl: 'https://api.minimaxi.com/v1',
-    defaultModel: 'MiniMax-M1',
+    defaultModel: '',
     requiresApiKey: true,
-    suggestedModels: ['MiniMax-M1', 'MiniMax-Text-01'],
   },
   {
     id: 'ollama',
@@ -804,9 +869,8 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     nameEn: 'Ollama (Local)',
     protocol: 'openai-compatible',
     baseUrl: 'http://127.0.0.1:11434/v1',
-    defaultModel: 'qwen2.5:7b',
+    defaultModel: '',
     requiresApiKey: false,
-    suggestedModels: ['qwen2.5:7b', 'llama3.1:8b'],
   },
   {
     id: 'lmstudio',
@@ -814,7 +878,7 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     nameEn: 'LM Studio (Local)',
     protocol: 'openai-compatible',
     baseUrl: 'http://127.0.0.1:1234/v1',
-    defaultModel: 'local-model',
+    defaultModel: '',
     requiresApiKey: false,
   },
   {
@@ -1412,8 +1476,8 @@ export function validateAssistantConfig(
     errors.push({
       field: 'model',
       code: 'empty_model',
-      messageZh: '请填写模型 ID（例如 deepseek-chat、gpt-4.1-mini）',
-      messageEn: 'Please enter a model ID (e.g. deepseek-chat, gpt-4.1-mini)',
+      messageZh: '请先拉取可用模型列表并选择模型，或手动填写模型 ID',
+      messageEn: 'Fetch available models and select one, or enter a model ID manually',
     });
   }
 
@@ -1432,6 +1496,14 @@ export function validateAssistantConfig(
     ok: errors.length === 0,
     errors,
   };
+}
+
+export function isOrdisAiReady(
+  config: AssistantConfig,
+  hasSavedKey: boolean,
+  inlineApiKey = '',
+): boolean {
+  return validateAssistantConfig(config, hasSavedKey, inlineApiKey).ok;
 }
 
 const NON_CHAT_MODEL_RE =
@@ -1622,6 +1694,201 @@ function positiveNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
+function parsePerMillionRate(raw: unknown, isPerToken: boolean): number | undefined {
+  const num =
+    typeof raw === 'number'
+      ? raw
+      : typeof raw === 'string' && raw.trim() !== ''
+        ? Number(raw.trim())
+        : Number.NaN;
+  if (!Number.isFinite(num) || num < 0) return undefined;
+  const scaled = isPerToken ? num * 1_000_000 : num;
+  if (scaled > 10_000) return undefined;
+  return Math.round(scaled * 10_000) / 10_000;
+}
+
+function extractLiveModelPricing(rec: Record<string, unknown>): { input: number; output: number } | undefined {
+  const pricing = asRecord(rec.pricing);
+  if (pricing) {
+    const promptRate = parsePerMillionRate(pricing.prompt ?? pricing.input, true);
+    const completionRate = parsePerMillionRate(pricing.completion ?? pricing.output, true);
+    if (promptRate !== undefined && completionRate !== undefined && (promptRate > 0 || completionRate > 0)) {
+      return { input: promptRate, output: completionRate };
+    }
+  }
+  const inPerM = parsePerMillionRate(rec.input_cost_per_million ?? rec.inputPricePerMillion, false);
+  const outPerM = parsePerMillionRate(rec.output_cost_per_million ?? rec.outputPricePerMillion, false);
+  if (inPerM !== undefined && outPerM !== undefined && (inPerM > 0 || outPerM > 0)) {
+    return { input: inPerM, output: outPerM };
+  }
+  return undefined;
+}
+
+const KNOWN_ACRONYM_TOKENS: Readonly<Record<string, string>> = {
+  gpt: 'GPT',
+  glm: 'GLM',
+  vl: 'VL',
+  ai: 'AI',
+  llm: 'LLM',
+  r1: 'R1',
+  v2: 'V2',
+  v3: 'V3',
+  o1: 'o1',
+  o3: 'o3',
+  o4: 'o4',
+  deepseek: 'DeepSeek',
+  openrouter: 'OpenRouter',
+  qwen: 'Qwen',
+  qwen2: 'Qwen2',
+  qwen3: 'Qwen3',
+  minimax: 'MiniMax',
+  claude: 'Claude',
+  gemini: 'Gemini',
+  grok: 'Grok',
+  llama: 'Llama',
+  mistral: 'Mistral',
+  mixtral: 'Mixtral',
+  kimi: 'Kimi',
+  moonshot: 'Moonshot',
+  doubao: 'Doubao',
+};
+
+export function humanizeModelTitle(id: string, rawLabel?: string): string {
+  const trimmedId = id.trim();
+  const trimmedLabel = (rawLabel ?? '').trim();
+  if (trimmedLabel && trimmedLabel.toLowerCase() !== trimmedId.toLowerCase()) {
+    const colonIdx = trimmedLabel.indexOf(': ');
+    if (colonIdx > 0 && colonIdx <= 20 && trimmedId.includes('/')) {
+      return trimmedLabel.slice(colonIdx + 2).trim() || trimmedLabel;
+    }
+    return trimmedLabel;
+  }
+  const bare = trimmedId.includes('/') ? trimmedId.slice(trimmedId.indexOf('/') + 1) : trimmedId;
+  const withoutDate = bare.replace(/-(?:20\d{6}|\d{4}-\d{2}-\d{2})$/, '');
+  const parts = withoutDate.split(/[-_]+/).filter(Boolean);
+  if (parts.length === 0) return trimmedId;
+  return parts
+    .map(tok => {
+      const lower = tok.toLowerCase();
+      if (KNOWN_ACRONYM_TOKENS[lower]) return KNOWN_ACRONYM_TOKENS[lower];
+      if (/^\d+(?:\.\d+)?[bmk]?$/i.test(tok)) return tok.toUpperCase();
+      return tok.charAt(0).toUpperCase() + tok.slice(1);
+    })
+    .join(' ');
+}
+
+const GENERIC_OWNED_BY = new Set([
+  'system',
+  'user',
+  'default',
+  'organization-owner',
+  'custom',
+  'openai-internal',
+]);
+
+export function resolveModelVendorSlug(
+  model: Pick<AssistantRemoteModel, 'id' | 'ownedBy'>,
+  fallbackPresetId?: string,
+): string {
+  const id = model.id.trim();
+  if (id.includes('/')) {
+    const prefix = id.slice(0, id.indexOf('/')).trim().toLowerCase();
+    if (prefix) return prefix;
+  }
+  const owned = (model.ownedBy ?? '').trim().toLowerCase();
+  if (owned && !GENERIC_OWNED_BY.has(owned)) {
+    return owned;
+  }
+  const lower = id.toLowerCase();
+  if (lower.startsWith('gemini') || lower.startsWith('gemma')) return 'google';
+  if (lower.startsWith('claude')) return 'anthropic';
+  if (lower.startsWith('deepseek')) return 'deepseek';
+  if (lower.startsWith('gpt-') || /^o[134]\b/.test(lower)) return 'openai';
+  if (lower.startsWith('qwen') || lower.startsWith('qwq')) return 'qwen';
+  if (lower.startsWith('glm')) return 'zhipu';
+  if (lower.startsWith('kimi') || lower.startsWith('moonshot')) return 'moonshot';
+  if (lower.startsWith('grok')) return 'xai';
+  if (lower.startsWith('doubao')) return 'volcengine';
+  if (lower.startsWith('minimax') || lower.startsWith('abab')) return 'minimax';
+  if (fallbackPresetId && fallbackPresetId !== 'custom') return fallbackPresetId.toLowerCase();
+  return owned || 'model';
+}
+
+function inferKnownContextLength(modelId: string): number | undefined {
+  const lower = modelId.trim().toLowerCase();
+  if (!lower) return undefined;
+  if (/gemini-(?:1\.5|2\.0|2\.5|3|flash|pro)/.test(lower)) return 1_048_576;
+  if (/gpt-4\.1/.test(lower)) return 1_047_576;
+  if (/claude-(?:3|4|sonnet|opus|haiku)/.test(lower)) return 200_000;
+  if (/o[34]|gpt-5/.test(lower)) return 200_000;
+  if (/gpt-4o|deepseek-(?:chat|reasoner|v3|r1)|grok-3|glm-4|qwen-(?:plus|max|turbo)|kimi-k2/.test(lower)) {
+    return 128_000;
+  }
+  return undefined;
+}
+
+export function formatCompactContextWindow(tokens?: number): string | null {
+  if (!tokens || !Number.isFinite(tokens) || tokens <= 0) return null;
+  if (tokens >= 950_000) {
+    const m = tokens / 1_000_000;
+    const rounded = Math.abs(m - Math.round(m)) < 0.08 ? Math.round(m) : Number(m.toFixed(1));
+    return `${rounded}M`;
+  }
+  return `${Math.round(tokens / 1000)}K`;
+}
+
+function formatCompactUsdRate(rate: number): string {
+  if (rate === 0) return '$0';
+  if (rate >= 1) {
+    return `$${rate.toFixed(2)}`;
+  }
+  if (rate >= 0.1) {
+    if (Math.abs(rate * 100 - Math.round(rate * 100)) > 1e-6) {
+      return `$${Number(rate.toFixed(3))}`;
+    }
+    const two = rate.toFixed(2);
+    return `$${two.endsWith('0') ? two.slice(0, -1) : two}`;
+  }
+  return `$${Number(rate.toFixed(4))}`;
+}
+
+export function formatModelPricePair(pricing?: { input: number; output: number } | null): string | null {
+  if (!pricing) return null;
+  if (!Number.isFinite(pricing.input) || !Number.isFinite(pricing.output)) return null;
+  return `${formatCompactUsdRate(pricing.input)}/${formatCompactUsdRate(pricing.output)}`;
+}
+
+export type FormattedModelPickerMeta = {
+  title: string;
+  subtitle: string;
+  vendor: string;
+  rawShortId: string;
+  priceLabel: string | null;
+  contextLabel: string | null;
+};
+
+export function resolveModelPickerMeta(
+  model: AssistantRemoteModel,
+  fallbackPresetId?: string,
+): FormattedModelPickerMeta {
+  const vendor = resolveModelVendorSlug(model, fallbackPresetId);
+  const rawShortId = model.id.includes('/') ? model.id.slice(model.id.indexOf('/') + 1) : model.id;
+  const title = humanizeModelTitle(model.id, model.label);
+  const subtitle = `${vendor} · ${rawShortId}`;
+  const pricing = model.pricingPerMillion ?? lookupModelPricingPerMillion(model.id);
+  const priceLabel = formatModelPricePair(pricing);
+  const ctxTokens = model.contextLength ?? inferKnownContextLength(model.id);
+  const contextLabel = formatCompactContextWindow(ctxTokens);
+  return {
+    title,
+    subtitle,
+    vendor,
+    rawShortId,
+    priceLabel,
+    contextLabel,
+  };
+}
+
 export function parseProviderModelsResponse(
   protocol: AssistantProtocol,
   payload: unknown,
@@ -1701,16 +1968,20 @@ export function parseProviderModelsResponse(
         : protocol === 'anthropic'
           ? 'anthropic'
           : undefined;
+    const topProvider = asRecord(rec.top_provider);
     const contextLength =
       positiveNumber(rec.context_length) ??
       positiveNumber(rec.context_window) ??
-      positiveNumber(rec.max_context_length);
+      positiveNumber(rec.max_context_length) ??
+      positiveNumber(topProvider?.context_length);
+    const pricingPerMillion = extractLiveModelPricing(rec);
 
     collected.push({
       id: rawId,
       label: displayName,
       ...(ownedByRaw ? { ownedBy: ownedByRaw } : {}),
       ...(contextLength ? { contextLength } : {}),
+      ...(pricingPerMillion ? { pricingPerMillion } : {}),
     });
   }
 
@@ -1757,6 +2028,8 @@ export function extractAssistantCardsFromToolResults(
   const seenBuildLoadoutIds = new Set<string>();
   const seenMissingPurchaseIds = new Set<string>();
   const seenAppProposalIds = new Set<string>();
+  const seenWidgetIds = new Set<string>();
+  const seenToolForgeIds = new Set<string>();
 
   const pushAppProposalPlan = (plan: AppActionProposalPlan | undefined) => {
     if (!plan || plan.operations.length === 0 || seenAppProposalIds.has(plan.planId)) return;
@@ -2326,6 +2599,112 @@ export function extractAssistantCardsFromToolResults(
         id: key,
         comparison: comp,
       });
+    } else if (run.result.tool === 'sandbox_exec') {
+      const trace = run.result.data.trace;
+      for (const widget of trace.emittedWidgets) {
+        const key = `widget:${widget.id}`;
+        if (!seenWidgetIds.has(key)) {
+          seenWidgetIds.add(key);
+          cards.push({
+            kind: 'widget_sandbox',
+            id: key,
+            spec: {
+              ...widget,
+              sourceCode: widget.sourceCode ?? trace.executedCode,
+            },
+            auditTrace: trace,
+          });
+        }
+      }
+    } else if (run.result.tool === 'tool_forge') {
+      const data = run.result.data;
+      const toolRec = data.toolRecord ?? data.pendingToolCandidate;
+      const watcherRec = data.watcherRecord ?? data.pendingWatcherCandidate;
+      if (toolRec) {
+        const key = `tool-forge:tool:${toolRec.toolName}:${toolRec.version}`;
+        if (!seenToolForgeIds.has(key)) {
+          seenToolForgeIds.add(key);
+          cards.push({
+            kind: 'tool_forge_verification',
+            id: key,
+            target: { kind: 'tool', record: toolRec },
+            report: data.verificationReport ?? null,
+            rawCandidateArgs: data.rawCandidateArgs,
+            pinnedToPalette: toolRec.pinnedToPalette,
+          });
+        }
+      } else if (watcherRec) {
+        const key = `tool-forge:watcher:${watcherRec.watcherName}:${watcherRec.updatedAtMs}`;
+        if (!seenToolForgeIds.has(key)) {
+          seenToolForgeIds.add(key);
+          cards.push({
+            kind: 'tool_forge_verification',
+            id: key,
+            target: { kind: 'watcher', record: watcherRec },
+            report: data.verificationReport ?? null,
+            rawCandidateArgs: data.rawCandidateArgs,
+          });
+        }
+      }
+    } else if (
+      typeof run.result.tool === 'string' &&
+      run.result.tool.startsWith('custom_') &&
+      'data' in run.result &&
+      run.result.data &&
+      typeof run.result.data === 'object'
+    ) {
+      const customData = run.result.data as {
+        emittedWidgets?: readonly WidgetSandboxSpec[];
+      };
+      if (Array.isArray(customData.emittedWidgets)) {
+        for (const widget of customData.emittedWidgets) {
+          const key = `widget:${widget.id}`;
+          if (!seenWidgetIds.has(key)) {
+            seenWidgetIds.add(key);
+            cards.push({
+              kind: 'widget_sandbox',
+              id: key,
+              spec: widget,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  for (const run of toolRuns) {
+    if (run.result.ok || run.result.tool !== 'tool_forge' || !('verificationReport' in run.result)) {
+      continue;
+    }
+    const failedForge = run.result;
+    if (!failedForge.verificationReport) continue;
+    const toolRec = failedForge.pendingToolCandidate;
+    const watcherRec = failedForge.pendingWatcherCandidate;
+    if (toolRec) {
+      const key = `tool-forge:blocked:${toolRec.toolName}:${failedForge.verificationReport.verifiedAtMs}`;
+      if (!seenToolForgeIds.has(key)) {
+        seenToolForgeIds.add(key);
+        cards.push({
+          kind: 'tool_forge_verification',
+          id: key,
+          target: { kind: 'tool', record: toolRec },
+          report: failedForge.verificationReport,
+          rawCandidateArgs: failedForge.rawCandidateArgs,
+          pinnedToPalette: toolRec.pinnedToPalette,
+        });
+      }
+    } else if (watcherRec) {
+      const key = `tool-forge:blocked:${watcherRec.watcherName}:${failedForge.verificationReport.verifiedAtMs}`;
+      if (!seenToolForgeIds.has(key)) {
+        seenToolForgeIds.add(key);
+        cards.push({
+          kind: 'tool_forge_verification',
+          id: key,
+          target: { kind: 'watcher', record: watcherRec },
+          report: failedForge.verificationReport,
+          rawCandidateArgs: failedForge.rawCandidateArgs,
+        });
+      }
     }
   }
 

@@ -18,9 +18,13 @@ import {
   useMemo,
   useRef,
   useState,
+  type CSSProperties,
   type ErrorInfo,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
+import { listen } from '@tauri-apps/api/event';
+import { native } from './api';
 import ordisSentinelRiv from './assets/ordis-sentinel.riv';
 import { reportClientFault } from './clientDiagnostics';
 import type { OrdisBehavior, OrdisDragInertia, OrdisFacing, OrdisMood } from './ordisModel';
@@ -29,10 +33,18 @@ import {
   ORDIS_RIVE_ARTBOARD,
   ORDIS_RIVE_STATE_MACHINE,
   ORDIS_RIVE_VIEW_MODEL,
+  classifyOrdisBodyZone,
+  detectHeadPatStroke,
+  resolveOrdisPhysiology,
   resolveOrdisRiveTargets,
+  type OrdisBodyZone,
   type OrdisChatterBobStep,
+  type OrdisPointerSample,
   type OrdisPropKind,
 } from './ordisRiveModel';
+
+export type { OrdisBodyZone };
+import { NATIVE_ORDIS_VOICE_SPEAKING_EVENT } from './ordisVoiceModel';
 import {
   getLocalVoiceTelemetry,
   subscribeLocalVoiceLevel,
@@ -51,7 +63,7 @@ export const ORDIS_RIVE_LOAD_TIMEOUT_MS = 3000;
 
 export type OrdisRiveAvatarProps = {
   size: number;
-  mood: OrdisMood;
+  mood: OrdisMood | 'doze';
   reactionKind: OrdisReactionKind | null;
   look: { dx: number; dy: number; tiltDeg: number };
   blinking: boolean;
@@ -66,6 +78,10 @@ export type OrdisRiveAvatarProps = {
   voiceLevel?: number;
   glitchVoice?: boolean;
   propKind?: OrdisPropKind;
+  valence?: number;
+  energy?: number;
+  beatOnset?: boolean;
+  onPartInteract?: (zone: OrdisBodyZone, gesture: 'poke' | 'headpat') => void;
   fallback: ReactNode;
 };
 
@@ -114,12 +130,31 @@ function OrdisRiveAvatarInner({
   voiceLevel,
   glitchVoice,
   propKind = 0,
+  valence,
+  energy,
+  beatOnset = false,
+  onPartInteract,
   fallback,
 }: OrdisRiveAvatarProps) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
   const [chatterBobStep, setChatterBobStep] = useState<OrdisChatterBobStep>(0);
+  const [headPatWarm, setHeadPatWarm] = useState(false);
   const loadSettledRef = useRef(false);
+  const headPatTimerRef = useRef(0);
+  const headPatSamplesRef = useRef<OrdisPointerSample[]>([]);
+  const lastHeadPatAtRef = useRef(0);
+  const pointerTrackRef = useRef({
+    down: false,
+    dragged: false,
+    startX: 0,
+    startY: 0,
+  });
+
+  const physiology = useMemo(
+    () => resolveOrdisPhysiology(valence ?? 0, energy ?? 0.5),
+    [valence, energy],
+  );
 
   // Subtle 4-beat conversational nod cadence while `chatter_bob` plays (halted cleanly on settle or reduced motion).
   useEffect(() => {
@@ -368,11 +403,35 @@ function OrdisRiveAvatarInner({
     };
   }, []);
 
+  const effectiveMoodNum =
+    headPatWarm && !reduced && (targets.moodNum === 0 || targets.moodNum === 1 || targets.moodNum === 9)
+      ? 5
+      : targets.moodNum;
+
   // Push discrete ViewModel state properties reactively.
   useEffect(() => {
     if (!viewModelInstance) return;
-    setMoodNum(targets.moodNum);
-  }, [viewModelInstance, setMoodNum, targets.moodNum]);
+    setMoodNum(effectiveMoodNum);
+  }, [viewModelInstance, setMoodNum, effectiveMoodNum]);
+
+  // Autonomous micro-blink cadence modulated by continuous (valence, energy) physiology.
+  useEffect(() => {
+    if (!viewModelInstance || reduced || effectiveMoodNum === 7) return;
+    const timer = window.setInterval(() => {
+      triggerBlink();
+    }, physiology.blinkIntervalMs);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [viewModelInstance, reduced, effectiveMoodNum, physiology.blinkIntervalMs, triggerBlink]);
+
+  useEffect(() => {
+    return () => {
+      if (headPatTimerRef.current) {
+        window.clearTimeout(headPatTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!viewModelInstance) return;
@@ -472,12 +531,42 @@ function OrdisRiveAvatarInner({
     const initial = getLocalVoiceTelemetry();
     applyReactiveVoice(initial.voiceLevel, initial.glitchVoice || targets.glitchVoice);
 
-    return subscribeLocalVoiceLevel(telemetry => {
+    const unsubLocal = subscribeLocalVoiceLevel(telemetry => {
       applyReactiveVoice(
         telemetry.speaking ? telemetry.voiceLevel : 0,
         (telemetry.speaking && telemetry.glitchVoice) || targets.glitchVoice,
       );
     });
+
+    let disposed = false;
+    const offNative = native
+      ? listen<{ speaking?: boolean; voiceLevel?: number; glitchVoice?: boolean }>(
+          NATIVE_ORDIS_VOICE_SPEAKING_EVENT,
+          event => {
+            if (disposed || !event.payload) return;
+            const localNow = getLocalVoiceTelemetry();
+            if (localNow.speaking && event.payload.speaking) return;
+            if (typeof event.payload.speaking === 'boolean') {
+              const remoteSpeaking = event.payload.speaking;
+              const remoteLevel =
+                typeof event.payload.voiceLevel === 'number' &&
+                Number.isFinite(event.payload.voiceLevel)
+                  ? Math.max(0, Math.min(1, event.payload.voiceLevel))
+                  : 0.42;
+              applyReactiveVoice(
+                remoteSpeaking ? remoteLevel : 0,
+                (remoteSpeaking && Boolean(event.payload.glitchVoice)) || targets.glitchVoice,
+              );
+            }
+          },
+        )
+      : null;
+
+    return () => {
+      disposed = true;
+      unsubLocal();
+      void offNative?.then(fn => fn()).catch(() => {});
+    };
   }, [
     viewModelInstance,
     reduced,
@@ -544,12 +633,144 @@ function OrdisRiveAvatarInner({
     triggerScreenBonk,
   ]);
 
+  // Ambient wing pulse & optional rhythmic beatOnset bounce when not actively lip-syncing.
+  const prevBeatOnsetRef = useRef(false);
+  useEffect(() => {
+    const risingBeat = Boolean(beatOnset) && !prevBeatOnsetRef.current;
+    prevBeatOnsetRef.current = Boolean(beatOnset);
+    if (reduced || targets.talking) return;
+
+    const halo = voiceHaloRef.current;
+    if (halo) {
+      const pulse = Math.min(0.45, physiology.wingPulseBoost * 0.22 + (risingBeat ? 0.2 : 0));
+      if (pulse > 0.02) {
+        halo.style.opacity = pulse.toFixed(3);
+        halo.style.transform = `scale(${(0.86 + pulse * 0.22).toFixed(3)})`;
+        halo.style.background =
+          'radial-gradient(circle, rgba(56,232,255,0.34) 0%, rgba(125,249,255,0.12) 55%, rgba(0,0,0,0) 75%)';
+      } else {
+        halo.style.opacity = '0';
+        halo.style.transform = 'scale(0.86)';
+      }
+    }
+
+    if (!risingBeat) return;
+    const wrap = canvasWrapRef.current;
+    if (!wrap) return;
+    const beatScale = (1 + 0.026 * physiology.hoverAmpScale).toFixed(4);
+    wrap.style.transform = `scale(${beatScale})`;
+    const settleTimer = window.setTimeout(() => {
+      if (!targets.talking && canvasWrapRef.current) {
+        canvasWrapRef.current.style.transform = '';
+      }
+    }, 95);
+    return () => {
+      window.clearTimeout(settleTimer);
+    };
+  }, [beatOnset, reduced, targets.talking, physiology.wingPulseBoost, physiology.hoverAmpScale]);
+
+  const handlePointerDown = useCallback((e: ReactPointerEvent<HTMLSpanElement>) => {
+    pointerTrackRef.current = {
+      down: true,
+      dragged: false,
+      startX: e.clientX,
+      startY: e.clientY,
+    };
+    headPatSamplesRef.current = [];
+  }, []);
+
+  const handlePointerMove = useCallback(
+    (e: ReactPointerEvent<HTMLSpanElement>) => {
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      if (pointerTrackRef.current.down || e.buttons !== 0) {
+        const moved = Math.hypot(
+          e.clientX - pointerTrackRef.current.startX,
+          e.clientY - pointerTrackRef.current.startY,
+        );
+        if (moved > 5) {
+          pointerTrackRef.current.dragged = true;
+          headPatSamplesRef.current = [];
+        }
+        return;
+      }
+
+      const normX = (e.clientX - rect.left) / rect.width;
+      const normY = (e.clientY - rect.top) / rect.height;
+      const nowMs = performance.now();
+      const buf = headPatSamplesRef.current;
+      buf.push({ normX, normY, atMs: nowMs });
+      while (buf.length > 0 && nowMs - buf[0].atMs > 1500) {
+        buf.shift();
+      }
+      if (nowMs - lastHeadPatAtRef.current < 1600) return;
+      if (detectHeadPatStroke(buf)) {
+        lastHeadPatAtRef.current = nowMs;
+        headPatSamplesRef.current = [];
+        if (viewModelInstance && !reduced) {
+          triggerBlink();
+          setHeadPatWarm(true);
+          if (headPatTimerRef.current) {
+            window.clearTimeout(headPatTimerRef.current);
+          }
+          headPatTimerRef.current = window.setTimeout(() => {
+            headPatTimerRef.current = 0;
+            setHeadPatWarm(false);
+          }, 950);
+        }
+        onPartInteract?.('crown_headpat', 'headpat');
+      }
+    },
+    [viewModelInstance, reduced, triggerBlink, onPartInteract],
+  );
+
+  const handlePointerUp = useCallback(
+    (e: ReactPointerEvent<HTMLSpanElement>) => {
+      const wasClick =
+        pointerTrackRef.current.down && !pointerTrackRef.current.dragged && e.button === 0;
+      pointerTrackRef.current.down = false;
+      pointerTrackRef.current.dragged = false;
+      if (!wasClick || !onPartInteract) return;
+
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const normX = (e.clientX - rect.left) / rect.width;
+      const normY = (e.clientY - rect.top) / rect.height;
+      onPartInteract(classifyOrdisBodyZone(normX, normY), 'poke');
+    },
+    [onPartInteract],
+  );
+
+  const handlePointerReset = useCallback(() => {
+    pointerTrackRef.current.down = false;
+    pointerTrackRef.current.dragged = false;
+    headPatSamplesRef.current = [];
+  }, []);
+
   if (failed) {
     return <>{fallback}</>;
   }
 
+  const rootStyle: CSSProperties & Record<string, string | number> = {
+    width: size,
+    height: size,
+    position: 'relative',
+    '--ordis-hover-speed': physiology.hoverSpeedScale,
+    '--ordis-hover-amp': physiology.hoverAmpScale,
+    '--ordis-wing-pulse': physiology.wingPulseBoost,
+  };
+
   return (
-    <span className="ordisRiveRoot" style={{ width: size, height: size, position: 'relative' }}>
+    <span
+      className="ordisRiveRoot"
+      style={rootStyle}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerLeave={handlePointerReset}
+      onPointerCancel={handlePointerReset}
+    >
       <span
         ref={voiceHaloRef}
         aria-hidden="true"

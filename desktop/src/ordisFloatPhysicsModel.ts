@@ -76,7 +76,7 @@ export function computeDesktopCursorGaze(params: {
 }): DesktopCursorGazeResult {
   const restFacing: OrdisFacing = params.isOnRightHalf ? 'left' : 'right';
   const scale = Number.isFinite(params.scaleFactor) && params.scaleFactor > 0 ? params.scaleFactor : 1;
-  const maxDist = Math.max(120, params.maxDistanceLogical ?? 540);
+  const maxDist = Math.max(120, params.maxDistanceLogical ?? 210);
 
   if (
     !Number.isFinite(params.cursorX) ||
@@ -287,6 +287,7 @@ export function computeDesktopFlingBounds(
 }
 
 export type DesktopWindowRect = {
+  hwnd?: number;
   x: number;
   y: number;
   width: number;
@@ -476,5 +477,156 @@ export function computeActiveWindowAvoidanceOffset(
     dy,
     targetX,
     targetY,
+  };
+}
+
+export const PERCHED_TITLEBAR_LEFT_MARGIN = 16;
+export const PERCHED_TITLEBAR_CAPTION_CLEARANCE = 148;
+export const PERCHED_WALK_SPEED_PX_PER_SEC = 42;
+export const PERCHED_PAUSE_MIN_MS = 45000;
+export const PERCHED_PAUSE_MAX_MS = 95000;
+
+export type PerchedWalkParams = {
+  currentOffsetX: number;
+  targetOffsetX: number | null;
+  nextPauseUntilMs: number;
+  windowWidth: number;
+  petSize: number;
+  nowMs: number;
+  dtSec: number;
+  seed: number;
+  pauseMinMs?: number;
+  pauseMaxMs?: number;
+};
+
+export type PerchedWalkState = {
+  offsetX: number;
+  targetOffsetX: number | null;
+  nextPauseUntilMs: number;
+  walking: boolean;
+  facing: OrdisFacing;
+  walkBobY: number;
+};
+
+function seededUnit(seed: number, salt: number): number {
+  const base = Number.isFinite(seed) ? seed : 0;
+  const x = Math.sin(base * 12.9898 + salt * 78.233) * 43758.5453;
+  return x - Math.floor(x);
+}
+
+/** Advances Ordis's perched stroll along a window titlebar while clearing caption buttons. */
+export function stepPerchedTitlebarWalk(params: PerchedWalkParams): PerchedWalkState {
+  const safeWinWidth = Number.isFinite(params.windowWidth) ? params.windowWidth : 0;
+  const safePetSize = Number.isFinite(params.petSize) && params.petSize > 0 ? params.petSize : 96;
+  const minOffsetX = PERCHED_TITLEBAR_LEFT_MARGIN;
+  const maxOffsetX = Math.max(
+    24,
+    safeWinWidth - safePetSize - PERCHED_TITLEBAR_CAPTION_CLEARANCE,
+  );
+  const midOffsetX = (minOffsetX + maxOffsetX) / 2;
+  const clampedCurrent = clamp(
+    Number.isFinite(params.currentOffsetX) ? params.currentOffsetX : minOffsetX,
+    minOffsetX,
+    maxOffsetX,
+  );
+  const safeNowMs = Number.isFinite(params.nowMs) ? params.nowMs : 0;
+  const safeNextPause = Number.isFinite(params.nextPauseUntilMs) ? params.nextPauseUntilMs : 0;
+  const safeDtSec = clamp(Number.isFinite(params.dtSec) ? params.dtSec : 0, 0, 2);
+  const idleFacing: OrdisFacing = clampedCurrent > midOffsetX ? 'left' : 'right';
+
+  const pauseMinMs =
+    typeof params.pauseMinMs === 'number' && Number.isFinite(params.pauseMinMs) && params.pauseMinMs > 0
+      ? Math.round(params.pauseMinMs)
+      : PERCHED_PAUSE_MIN_MS;
+  const pauseMaxMs =
+    typeof params.pauseMaxMs === 'number' && Number.isFinite(params.pauseMaxMs) && params.pauseMaxMs >= pauseMinMs
+      ? Math.round(params.pauseMaxMs)
+      : Math.max(pauseMinMs, PERCHED_PAUSE_MAX_MS);
+
+  const span = maxOffsetX - minOffsetX;
+  if (span < 12) {
+    return {
+      offsetX: round2(clampedCurrent),
+      targetOffsetX: null,
+      nextPauseUntilMs: Math.max(safeNextPause, safeNowMs + pauseMinMs),
+      walking: false,
+      facing: idleFacing,
+      walkBobY: 0,
+    };
+  }
+
+  let activeTarget =
+    params.targetOffsetX !== null && Number.isFinite(params.targetOffsetX)
+      ? clamp(params.targetOffsetX, minOffsetX, maxOffsetX)
+      : null;
+
+  if (activeTarget === null) {
+    if (safeNowMs < safeNextPause) {
+      return {
+        offsetX: round2(clampedCurrent),
+        targetOffsetX: null,
+        nextPauseUntilMs: safeNextPause,
+        walking: false,
+        facing: idleFacing,
+        walkBobY: 0,
+      };
+    }
+    let candidate = minOffsetX + seededUnit(params.seed, 1.37) * span;
+    if (Math.abs(candidate - clampedCurrent) < Math.min(36, span * 0.3)) {
+      const subUnit = seededUnit(params.seed, 3.91);
+      candidate =
+        clampedCurrent <= midOffsetX
+          ? midOffsetX + subUnit * (maxOffsetX - midOffsetX)
+          : minOffsetX + subUnit * (midOffsetX - minOffsetX);
+    }
+    activeTarget = round2(clamp(candidate, minOffsetX, maxOffsetX));
+    if (safeDtSec <= 0) {
+      return {
+        offsetX: round2(clampedCurrent),
+        targetOffsetX: activeTarget,
+        nextPauseUntilMs: safeNextPause,
+        walking: true,
+        facing: activeTarget < clampedCurrent ? 'left' : 'right',
+        walkBobY: 0,
+      };
+    }
+  }
+
+  const delta = activeTarget - clampedCurrent;
+  const stepPx = PERCHED_WALK_SPEED_PX_PER_SEC * safeDtSec;
+  if (Math.abs(delta) <= Math.max(0.4, stepPx)) {
+    const pauseMs = Math.round(
+      pauseMinMs + seededUnit(params.seed, 7.13) * (pauseMaxMs - pauseMinMs),
+    );
+    const arrivedFacing: OrdisFacing =
+      delta < -0.01
+        ? 'left'
+        : delta > 0.01
+          ? 'right'
+          : activeTarget > midOffsetX
+            ? 'left'
+            : 'right';
+    return {
+      offsetX: round2(activeTarget),
+      targetOffsetX: null,
+      nextPauseUntilMs: safeNowMs + pauseMs,
+      walking: false,
+      facing: arrivedFacing,
+      walkBobY: 0,
+    };
+  }
+
+  const dir = delta < 0 ? -1 : 1;
+  const nextX = round2(clamp(clampedCurrent + dir * stepPx, minOffsetX, maxOffsetX));
+  const facing: OrdisFacing = dir < 0 ? 'left' : 'right';
+  const walkBobY = round2(Math.sin(nextX * 0.32 + safeNowMs * 0.006) * 1.8);
+
+  return {
+    offsetX: nextX,
+    targetOffsetX: activeTarget,
+    nextPauseUntilMs: safeNextPause,
+    walking: true,
+    facing,
+    walkBobY,
   };
 }

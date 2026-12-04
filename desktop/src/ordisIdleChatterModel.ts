@@ -16,14 +16,22 @@ export type OrdisIdleFrequency = 'low' | 'normal' | 'chatty';
 
 export type OrdisIdleCategory = 'pun' | 'weird' | 'lore' | 'farm';
 
+export const MIN_ORDIS_CHATTER_INTERVAL_MIN = 5;
+export const MAX_ORDIS_CHATTER_INTERVAL_MIN = 60;
+export const DEFAULT_ORDIS_CHATTER_INTERVAL_MIN = 20;
+export const ORDIS_CHATTER_INTERVAL_PRESETS: readonly number[] = [5, 20, 35, 60];
+
+export const MIN_ORDIS_MOTION_INTERVAL_MIN = 1;
+export const MAX_ORDIS_MOTION_INTERVAL_MIN = 30;
+export const DEFAULT_ORDIS_MOTION_INTERVAL_MIN = 5;
+export const ORDIS_MOTION_INTERVAL_PRESETS: readonly number[] = [1, 5, 10, 20];
+
 export type OrdisIdleChatterPreferences = {
-  /** Master toggle for autonomous idle speech bubbles (100% local, zero API key required). */
   enabled: boolean;
-  /** Cadence of autonomous idle speech bubbles. */
   frequency: OrdisIdleFrequency;
-  /** Autonomous physical idle animations (patrol, edge roaming, Void portal blinks, doze). */
+  chatterIntervalMinutes: number;
   autonomousMotion: boolean;
-  /** Let visible floating Ordis take over subscription & world notifications. */
+  motionIntervalMinutes: number;
   takeoverNotifications: boolean;
 };
 
@@ -75,9 +83,9 @@ export type PickOrdisIdleChatterInput = {
 export const ORDIS_IDLE_FREQUENCY_INTERVALS_MS: Readonly<
   Record<OrdisIdleFrequency, { minMs: number; maxMs: number }>
 > = {
-  low: { minMs: 300_000, maxMs: 480_000 },
-  normal: { minMs: 120_000, maxMs: 240_000 },
-  chatty: { minMs: 45_000, maxMs: 90_000 },
+  low: { minMs: 35 * 60_000, maxMs: 50 * 60_000 },
+  normal: { minMs: 20 * 60_000, maxMs: 29 * 60_000 },
+  chatty: { minMs: 5 * 60_000, maxMs: 8 * 60_000 },
 };
 
 const VALID_FREQUENCIES: ReadonlySet<string> = new Set<OrdisIdleFrequency>([
@@ -86,11 +94,35 @@ const VALID_FREQUENCIES: ReadonlySet<string> = new Set<OrdisIdleFrequency>([
   'chatty',
 ]);
 
+export function normalizeChatterIntervalMinutes(raw: unknown, fallback = DEFAULT_ORDIS_CHATTER_INTERVAL_MIN): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  return Math.min(MAX_ORDIS_CHATTER_INTERVAL_MIN, Math.max(MIN_ORDIS_CHATTER_INTERVAL_MIN, Math.round(raw)));
+}
+
+export function normalizeMotionIntervalMinutes(raw: unknown, fallback = DEFAULT_ORDIS_MOTION_INTERVAL_MIN): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
+  return Math.min(MAX_ORDIS_MOTION_INTERVAL_MIN, Math.max(MIN_ORDIS_MOTION_INTERVAL_MIN, Math.round(raw)));
+}
+
+function frequencyToIntervalMinutes(freq: OrdisIdleFrequency): number {
+  if (freq === 'chatty') return 5;
+  if (freq === 'low') return 35;
+  return DEFAULT_ORDIS_CHATTER_INTERVAL_MIN;
+}
+
+function intervalMinutesToFrequency(minutes: number): OrdisIdleFrequency {
+  if (minutes <= 8) return 'chatty';
+  if (minutes >= 30) return 'low';
+  return 'normal';
+}
+
 export function defaultOrdisIdlePrefs(): OrdisIdleChatterPreferences {
   return {
     enabled: true,
     frequency: 'normal',
+    chatterIntervalMinutes: DEFAULT_ORDIS_CHATTER_INTERVAL_MIN,
     autonomousMotion: true,
+    motionIntervalMinutes: DEFAULT_ORDIS_MOTION_INTERVAL_MIN,
     takeoverNotifications: true,
   };
 }
@@ -100,10 +132,24 @@ export function normalizeOrdisIdlePrefs(
 ): OrdisIdleChatterPreferences {
   const defaults = defaultOrdisIdlePrefs();
   if (!input || typeof input !== 'object') return defaults;
-  const frequency: OrdisIdleFrequency =
-    typeof input.frequency === 'string' && VALID_FREQUENCIES.has(input.frequency)
+  const hasExplicitMinutes =
+    typeof input.chatterIntervalMinutes === 'number' && Number.isFinite(input.chatterIntervalMinutes);
+  const hasValidFreq = typeof input.frequency === 'string' && VALID_FREQUENCIES.has(input.frequency);
+
+  let chatterIntervalMinutes: number;
+  let frequency: OrdisIdleFrequency;
+  if (hasExplicitMinutes) {
+    chatterIntervalMinutes = normalizeChatterIntervalMinutes(input.chatterIntervalMinutes);
+    frequency = hasValidFreq
       ? (input.frequency as OrdisIdleFrequency)
-      : defaults.frequency;
+      : intervalMinutesToFrequency(chatterIntervalMinutes);
+  } else if (hasValidFreq) {
+    frequency = input.frequency as OrdisIdleFrequency;
+    chatterIntervalMinutes = frequencyToIntervalMinutes(frequency);
+  } else {
+    frequency = defaults.frequency;
+    chatterIntervalMinutes = defaults.chatterIntervalMinutes;
+  }
 
   const autonomousMotion =
     typeof input.autonomousMotion === 'boolean'
@@ -112,10 +158,17 @@ export function normalizeOrdisIdlePrefs(
         ? input.idleMotion
         : defaults.autonomousMotion;
 
+  const motionIntervalMinutes = normalizeMotionIntervalMinutes(
+    input.motionIntervalMinutes,
+    defaults.motionIntervalMinutes,
+  );
+
   return {
     enabled: typeof input.enabled === 'boolean' ? input.enabled : defaults.enabled,
     frequency,
+    chatterIntervalMinutes,
     autonomousMotion,
+    motionIntervalMinutes,
     takeoverNotifications:
       typeof input.takeoverNotifications === 'boolean'
         ? input.takeoverNotifications
@@ -150,13 +203,53 @@ export function isOrdisNotificationTakeoverActive(
 }
 
 export function resolveIdleChatterDelayMs(
-  frequency: OrdisIdleFrequency,
+  prefsOrFrequency:
+    | OrdisIdleFrequency
+    | Pick<Partial<OrdisIdleChatterPreferences>, 'chatterIntervalMinutes' | 'frequency'>,
   random01 = 0.5,
 ): number {
-  const bounds =
-    ORDIS_IDLE_FREQUENCY_INTERVALS_MS[frequency] ?? ORDIS_IDLE_FREQUENCY_INTERVALS_MS.normal;
   const ratio = Number.isFinite(random01) ? Math.min(1, Math.max(0, random01)) : 0.5;
-  return Math.round(bounds.minMs + (bounds.maxMs - bounds.minMs) * ratio);
+  if (typeof prefsOrFrequency === 'string') {
+    const bounds =
+      ORDIS_IDLE_FREQUENCY_INTERVALS_MS[prefsOrFrequency] ?? ORDIS_IDLE_FREQUENCY_INTERVALS_MS.normal;
+    return Math.round(bounds.minMs + (bounds.maxMs - bounds.minMs) * ratio);
+  }
+  const minutes = normalizeChatterIntervalMinutes(
+    prefsOrFrequency.chatterIntervalMinutes,
+    prefsOrFrequency.frequency ? frequencyToIntervalMinutes(prefsOrFrequency.frequency) : DEFAULT_ORDIS_CHATTER_INTERVAL_MIN,
+  );
+  const minMs = minutes * 60_000;
+  const maxMs = Math.round(minMs * 1.45);
+  return Math.round(minMs + (maxMs - minMs) * ratio);
+}
+
+export function resolveAutonomousMotionDelayMs(
+  prefs: Pick<Partial<OrdisIdleChatterPreferences>, 'motionIntervalMinutes'>,
+  calmAnchored = false,
+  random01 = 0.5,
+): number {
+  const ratio = Number.isFinite(random01) ? Math.min(1, Math.max(0, random01)) : 0.5;
+  const minutes = normalizeMotionIntervalMinutes(prefs.motionIntervalMinutes);
+  const baseMs = Math.round(minutes * 60_000 * (calmAnchored ? 1.35 : 1));
+  const maxMs = Math.round(baseMs * 1.45);
+  return Math.round(baseMs + (maxMs - baseMs) * ratio);
+}
+
+export function resolveProactiveSpeechCooldownMs(
+  prefs: Pick<Partial<OrdisIdleChatterPreferences>, 'chatterIntervalMinutes'>,
+): number {
+  const minutes = normalizeChatterIntervalMinutes(prefs.chatterIntervalMinutes);
+  return Math.max(180_000, Math.round(minutes * 60_000 * 0.5));
+}
+
+export function resolveInnerMonologueThresholdBoost(
+  prefs: Pick<Partial<OrdisIdleChatterPreferences>, 'chatterIntervalMinutes'>,
+): number {
+  const minutes = normalizeChatterIntervalMinutes(prefs.chatterIntervalMinutes);
+  const ratio =
+    (minutes - MIN_ORDIS_CHATTER_INTERVAL_MIN) /
+    (MAX_ORDIS_CHATTER_INTERVAL_MIN - MIN_ORDIS_CHATTER_INTERVAL_MIN);
+  return Math.round(ratio * 22);
 }
 
 type BilingualLine = {
@@ -1539,7 +1632,7 @@ export type OrdisTelemetryScanEvent = {
   durationMs: number;
 };
 
-export const INVENTORY_SYNC_SCAN_COOLDOWN_MS = 180_000;
+export const INVENTORY_SYNC_SCAN_COOLDOWN_MS = 1_200_000;
 
 export function extractTelemetryBaseline(
   scope: string,
@@ -1810,13 +1903,12 @@ export function detectTelemetryScanEvent(input: {
     }
 
     const anyInventoryChange = discreteChanged || resourceKindsUpdated > 0;
-    const firstRealRefresh = lastInventoryScanAtMs <= 0;
     const cooldownElapsed =
       Number.isFinite(nowMs) &&
       Number.isFinite(lastInventoryScanAtMs) &&
       nowMs - lastInventoryScanAtMs >= INVENTORY_SYNC_SCAN_COOLDOWN_MS;
 
-    if (!suppressedByEconomyReaction && cooldownElapsed && (anyInventoryChange || firstRealRefresh)) {
+    if (!suppressedByEconomyReaction && cooldownElapsed && anyInventoryChange) {
       const variants = en
         ? [
             discreteAdded > 0

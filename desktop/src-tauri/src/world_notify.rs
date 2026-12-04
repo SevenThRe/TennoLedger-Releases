@@ -250,6 +250,41 @@ pub struct DesktopInterruptibilitySnapshot {
     pub exclusive_fullscreen: bool,
     pub busy_or_presentation: bool,
     pub active_window_category: String,
+    pub os_idle_ms: u64,
+}
+
+pub fn compute_idle_ms_from_ticks(now_tick64: u64, last_input_tick32: u32) -> u64 {
+    let now32 = now_tick64 as u32;
+    let delta = now32.wrapping_sub(last_input_tick32);
+    if delta > 0xF000_0000 {
+        0
+    } else {
+        u64::from(delta)
+    }
+}
+
+#[cfg(windows)]
+pub fn query_os_idle_ms() -> u64 {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetTickCount64() -> u64;
+    }
+    let mut lii = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    let ok = unsafe { GetLastInputInfo(&mut lii) }.as_bool();
+    if !ok {
+        return 0;
+    }
+    let now64 = unsafe { GetTickCount64() };
+    compute_idle_ms_from_ticks(now64, lii.dwTime)
+}
+
+#[cfg(not(windows))]
+pub fn query_os_idle_ms() -> u64 {
+    0
 }
 
 fn classify_process_basename(exe_name: &str) -> &'static str {
@@ -409,6 +444,7 @@ fn build_interruptibility_snapshot(
     game_foreground: bool,
     notification_state: String,
     foreground_basename: Option<&str>,
+    os_idle_ms: u64,
 ) -> DesktopInterruptibilitySnapshot {
     let exclusive_fullscreen = notification_state == "d3d-fullscreen";
     let busy_or_presentation = matches!(
@@ -428,6 +464,7 @@ fn build_interruptibility_snapshot(
         exclusive_fullscreen,
         busy_or_presentation,
         active_window_category,
+        os_idle_ms,
     }
 }
 
@@ -436,11 +473,13 @@ pub fn desktop_interruptibility_snapshot() -> DesktopInterruptibilitySnapshot {
     let game_foreground = notification_game_foreground();
     let notification_state = environment();
     let basename = foreground_process_basename();
+    let os_idle_ms = query_os_idle_ms();
     build_interruptibility_snapshot(
         game_running,
         game_foreground,
         notification_state,
         basename.as_deref(),
+        os_idle_ms,
     )
 }
 
@@ -611,19 +650,20 @@ pub fn reveal_webhook(cipher:&str)->Result<String,String>{if cipher.len()>16000|
   assert_eq!(classify_process_basename("explorer.exe"), "other");
   assert_eq!(classify_process_basename(""), "other");
 
-  let fs = build_interruptibility_snapshot(true, true, "d3d-fullscreen".into(), None);
+  let fs = build_interruptibility_snapshot(true, true, "d3d-fullscreen".into(), None, 0);
   assert!(fs.game_running);
   assert!(fs.game_foreground);
   assert!(fs.exclusive_fullscreen);
   assert!(fs.busy_or_presentation);
   assert_eq!(fs.active_window_category, "warframe");
 
-  let quiet = build_interruptibility_snapshot(false, false, "quiet-time".into(), Some("vlc.exe"));
+  let quiet = build_interruptibility_snapshot(false, false, "quiet-time".into(), Some("vlc.exe"), 320_000);
   assert!(!quiet.exclusive_fullscreen);
   assert!(quiet.busy_or_presentation);
   assert_eq!(quiet.active_window_category, "media");
+  assert_eq!(quiet.os_idle_ms, 320_000);
 
-  let ok = build_interruptibility_snapshot(true, false, "accepts-notifications".into(), Some("chrome.exe"));
+  let ok = build_interruptibility_snapshot(true, false, "accepts-notifications".into(), Some("chrome.exe"), 12_500);
   assert!(!ok.exclusive_fullscreen);
   assert!(!ok.busy_or_presentation);
   assert_eq!(ok.active_window_category, "browser");
@@ -635,6 +675,13 @@ pub fn reveal_webhook(cipher:&str)->Result<String,String>{if cipher.len()>16000|
   assert_eq!(json["exclusiveFullscreen"], false);
   assert_eq!(json["busyOrPresentation"], false);
   assert_eq!(json["activeWindowCategory"], "browser");
+  assert_eq!(json["osIdleMs"], 12_500);
+
+  assert_eq!(compute_idle_ms_from_ticks(10_000, 7_500), 2_500);
+  let uptime_60d: u64 = (1u64 << 32) + 5_000;
+  let lii_tick32: u32 = u32::MAX - 999;
+  assert_eq!(compute_idle_ms_from_ticks(uptime_60d, lii_tick32), 6_000);
+  assert_eq!(compute_idle_ms_from_ticks(1_000, 1_005), 0);
 
   let live = desktop_interruptibility_snapshot();
   assert!(!live.notification_state.is_empty());

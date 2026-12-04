@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildLocalHabitProfile,
+  deriveWorkflowActionsFromToolRuns,
   type LocalHabitTelemetryInput,
 } from '../src/assistant/habitProfilerModel.ts';
 
@@ -192,4 +193,34 @@ test('buildLocalHabitProfile deduplicates identical queries so a single query is
     true,
     'Two distinct market queries should produce a query_domains signal',
   );
+});
+
+test('deriveWorkflowActionsFromToolRuns maps real tool runs into procedural workflow signals', () => {
+  const samples = deriveWorkflowActionsFromToolRuns([
+    { tool: 'compare_riven_rolls', args: { weapon: 'Torid' } },
+    { tool: 'compare_riven_rolls', args: { weapon: 'Glaive Prime' } },
+    { tool: 'compare_riven_rolls', args: { weapon: 'Burston Prime' } },
+    { tool: 'market_read', args: { mode: 'undercuts' } },
+    { tool: 'propose_market_orders', args: { operations: [{ strategy: 'undercut' }] } },
+    { tool: 'market_read', args: { kind: 'undercuts' } },
+  ]);
+
+  const rivenSample = samples.find(s => s.action === 'riven_roll_compare');
+  const undercutSample = samples.find(s => s.action === 'wfm_undercut');
+  assert.equal(rivenSample?.count, 3);
+  assert.equal(undercutSample?.count, 3);
+
+  const profileZh = buildLocalHabitProfile({ workflowActions: samples }, 'zh', 360);
+  assert.equal(
+    profileZh.proceduralSignals.some(p => p.topicKey === 'proc:workflow_riven_compare'),
+    true,
+  );
+  assert.equal(
+    profileZh.proceduralSignals.some(p => p.topicKey === 'proc:workflow_undercut'),
+    true,
+  );
+  assert.match(profileZh.promptBlock, /紫卡流程|挂单习惯/);
+
+  const profileEn = buildLocalHabitProfile({ workflowActions: samples }, 'en', 360);
+  assert.equal(CJK_RE.test(profileEn.promptBlock), false);
 });

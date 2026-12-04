@@ -5,7 +5,10 @@ import {
   ORDIS_RIVE_ARTBOARD,
   ORDIS_RIVE_STATE_MACHINE,
   ORDIS_RIVE_VIEW_MODEL,
+  classifyOrdisBodyZone,
   computeOrdisSwoopFrame,
+  detectHeadPatStroke,
+  resolveOrdisPhysiology,
   resolveOrdisRiveTargets,
 } from '../src/ordisRiveModel.ts';
 
@@ -15,12 +18,12 @@ test('Rive ViewModel contract constants match OrdisSentinel / OrdisStateMachine 
   assert.equal(ORDIS_RIVE_VIEW_MODEL, 'OrdisVM');
 });
 
-test('resolveOrdisRiveTargets maps resting turnX, cursor look parallax, overrides, and clamps bounds', () => {
+test('resolveOrdisRiveTargets maps symmetrical resting turnX, cursor look parallax, overrides, and clamps bounds', () => {
   const leftRest = resolveOrdisRiveTargets({
     mood: 'idle',
     facing: 'left',
   });
-  assert.equal(leftRest.turnX, -0.66);
+  assert.equal(leftRest.turnX, 0);
   assert.equal(leftRest.lookY, 0);
   assert.equal(leftRest.diveTilt, 0);
 
@@ -28,15 +31,15 @@ test('resolveOrdisRiveTargets maps resting turnX, cursor look parallax, override
     mood: 'idle',
     facing: 'right',
   });
-  assert.equal(rightRest.turnX, 0.66);
+  assert.equal(rightRest.turnX, 0);
 
-  // Cursor look parallax adds look.dx * 0.085 and lookY scales cleanly
+  // Cursor look parallax adds look.dx * 0.14 from upright zero baseline and lookY scales cleanly
   const parallax = resolveOrdisRiveTargets({
     mood: 'curious',
     facing: 'left',
     look: { dx: 3.0, dy: 2.1 },
   });
-  assert.ok(Math.abs(parallax.turnX - (-0.66 + 3.0 * 0.085)) < 0.002);
+  assert.ok(Math.abs(parallax.turnX - 3.0 * 0.14) < 0.002);
   assert.ok(Math.abs(parallax.lookY - 0.5) < 0.002);
 
   // Clamping extreme cursor look & override values
@@ -218,14 +221,14 @@ test('computeOrdisSwoopFrame executes 4-beat aerodynamic swoop choreography', ()
   assert.ok(fFlare.diveTilt >= 0.25, `expected counter-flare reversal >= 0.25, got ${fFlare.diveTilt}`);
   assert.ok(fFlare.y > target.y, `expected subtle braking overshoot past target.y, got ${fFlare.y}`);
 
-  // Beat 4 (t=1.0): Damped Settle — exact target, zero velocity, level diveTilt, resting 3/4 inward turnX
+  // Beat 4 (t=1.0): Damped Settle — exact target, zero velocity, level diveTilt, symmetrical upright turnX
   const fEnd = computeOrdisSwoopFrame(1, start, target, arcDirX, arcDirY);
   assert.equal(fEnd.x, target.x);
   assert.equal(fEnd.y, target.y);
   assert.equal(fEnd.vx, 0);
   assert.equal(fEnd.vy, 0);
   assert.equal(fEnd.diveTilt, 0);
-  assert.equal(fEnd.turnX, -0.66);
+  assert.equal(fEnd.turnX, 0);
   assert.equal(fEnd.facing, 'left');
 
   // Horizontal swoop & zero-distance safety
@@ -430,4 +433,114 @@ test('resolveOrdisRiveTargets resolves audio-reactive voiceLevel and glitchVoice
   });
   assert.equal(reduced.voiceLevel, 0);
   assert.equal(reduced.glitchVoice, false);
+});
+
+test('resolveOrdisRiveTargets incorporates dragInertia lidLagX and cloakSwayDeg and maps doze mood cleanly', () => {
+  const rightRest = resolveOrdisRiveTargets({ mood: 'idle', facing: 'right' });
+  const draggedRight = resolveOrdisRiveTargets({
+    mood: 'curious',
+    facing: 'right',
+    dragInertia: computeOrdisDragInertia(14, 0),
+  });
+  assert.ok(draggedRight.turnX > rightRest.turnX);
+  assert.ok(draggedRight.diveTilt > 0);
+
+  const cloakOnly = resolveOrdisRiveTargets({
+    mood: 'curious',
+    facing: 'left',
+    dragInertia: { bodyTiltDeg: 0, lidLagX: 10, lidLagY: 0, cloakSwayDeg: 8 },
+  });
+  assert.ok(cloakOnly.turnX < -0.2);
+  assert.ok(cloakOnly.diveTilt < 0);
+
+  const sleepyDoze = resolveOrdisRiveTargets({ mood: 'doze', facing: 'left', talking: false });
+  assert.equal(sleepyDoze.moodNum, 7);
+  const wakingSpeech = resolveOrdisRiveTargets({ mood: 'doze', facing: 'left', talking: true });
+  assert.equal(wakingSpeech.moodNum, 0);
+});
+
+test('classifyOrdisBodyZone partitions crown, central optic eye, wings, and core cleanly', () => {
+  assert.equal(classifyOrdisBodyZone(0.5, 0.18), 'crown_headpat');
+  assert.equal(classifyOrdisBodyZone(0.25, 0.29), 'crown_headpat');
+  assert.equal(classifyOrdisBodyZone(0.75, 0.05), 'crown_headpat');
+
+  assert.equal(classifyOrdisBodyZone(0.5, 0.44), 'optic_eye');
+  assert.equal(classifyOrdisBodyZone(0.34, 0.30), 'optic_eye');
+  assert.equal(classifyOrdisBodyZone(0.66, 0.58), 'optic_eye');
+
+  assert.equal(classifyOrdisBodyZone(0.18, 0.5), 'left_wing');
+  assert.equal(classifyOrdisBodyZone(0.15, 0.15), 'left_wing');
+  assert.equal(classifyOrdisBodyZone(0.82, 0.5), 'right_wing');
+  assert.equal(classifyOrdisBodyZone(0.85, 0.15), 'right_wing');
+
+  assert.equal(classifyOrdisBodyZone(0.5, 0.72), 'core');
+  assert.equal(classifyOrdisBodyZone(Number.NaN, 0.5), 'left_wing');
+});
+
+test('detectHeadPatStroke recognizes multi-reversal crown strokes and rejects jitter, belly rubs, or slow passes', () => {
+  const validPat = [
+    { normX: 0.32, normY: 0.2, atMs: 100 },
+    { normX: 0.56, normY: 0.21, atMs: 360 },
+    { normX: 0.34, normY: 0.19, atMs: 640 },
+    { normX: 0.58, normY: 0.22, atMs: 920 },
+  ];
+  assert.equal(detectHeadPatStroke(validPat), true);
+
+  // Entering from lower body before stroking the crown still detects the crown stroke
+  const enteredFromBottom = [
+    { normX: 0.5, normY: 0.78, atMs: 20 },
+    ...validPat,
+  ];
+  assert.equal(detectHeadPatStroke(enteredFromBottom), true);
+
+  // Micro-jitter in place does not false-trigger
+  const jitter = [
+    { normX: 0.5, normY: 0.2, atMs: 0 },
+    { normX: 0.52, normY: 0.2, atMs: 100 },
+    { normX: 0.49, normY: 0.2, atMs: 200 },
+    { normX: 0.52, normY: 0.2, atMs: 300 },
+    { normX: 0.49, normY: 0.2, atMs: 400 },
+  ];
+  assert.equal(detectHeadPatStroke(jitter), false);
+
+  // Single pass across crown without reversals is rejected
+  const singlePass = [
+    { normX: 0.2, normY: 0.2, atMs: 0 },
+    { normX: 0.4, normY: 0.2, atMs: 200 },
+    { normX: 0.6, normY: 0.2, atMs: 400 },
+    { normX: 0.8, normY: 0.2, atMs: 600 },
+  ];
+  assert.equal(detectHeadPatStroke(singlePass), false);
+
+  // Lower-body horizontal motion (normY > 0.42) is rejected
+  const lowerBody = validPat.map(s => ({ ...s, normY: 0.65 }));
+  assert.equal(detectHeadPatStroke(lowerBody), false);
+
+  // Too slow (> 1400ms across reversals) is rejected
+  const tooSlow = [
+    { normX: 0.32, normY: 0.2, atMs: 0 },
+    { normX: 0.58, normY: 0.2, atMs: 800 },
+    { normX: 0.32, normY: 0.2, atMs: 1600 },
+    { normX: 0.58, normY: 0.2, atMs: 2400 },
+  ];
+  assert.equal(detectHeadPatStroke(tooSlow), false);
+});
+
+test('resolveOrdisPhysiology smoothly scales blink interval, hover speed/amplitude, and wing pulse boost', () => {
+  const sleepy = resolveOrdisPhysiology(-0.2, 0.1);
+  const neutral = resolveOrdisPhysiology(0, 0.5);
+  const lively = resolveOrdisPhysiology(0.85, 0.92);
+
+  assert.ok(sleepy.blinkIntervalMs > neutral.blinkIntervalMs);
+  assert.ok(neutral.blinkIntervalMs > lively.blinkIntervalMs);
+  assert.ok(lively.hoverSpeedScale > neutral.hoverSpeedScale);
+  assert.ok(neutral.hoverSpeedScale > sleepy.hoverSpeedScale);
+  assert.ok(lively.hoverAmpScale > sleepy.hoverAmpScale);
+  assert.ok(lively.wingPulseBoost > sleepy.wingPulseBoost);
+
+  const clamped = resolveOrdisPhysiology(Number.NaN, Number.POSITIVE_INFINITY);
+  assert.equal(Number.isFinite(clamped.blinkIntervalMs), true);
+  assert.equal(Number.isFinite(clamped.hoverSpeedScale), true);
+  assert.equal(Number.isFinite(clamped.hoverAmpScale), true);
+  assert.equal(Number.isFinite(clamped.wingPulseBoost), true);
 });

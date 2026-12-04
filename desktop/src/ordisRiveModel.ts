@@ -15,7 +15,7 @@ export type OrdisPropKind = 0 | 1 | 2 | 3;
 export type OrdisChatterBobStep = 0 | 1 | 2 | 3;
 
 export type OrdisRiveTargetParams = {
-  mood: OrdisMood;
+  mood: OrdisMood | 'doze';
   facing: OrdisFacing;
   behavior?: OrdisBehavior;
   reactionKind?: OrdisReactionKind | null;
@@ -62,7 +62,7 @@ export type OrdisSwoopFrame = {
   facing: OrdisFacing;
 };
 
-const MOOD_TO_NUM: Readonly<Record<OrdisMood, number>> = {
+const MOOD_TO_NUM: Readonly<Record<OrdisMood | 'doze', number>> = {
   idle: 0,
   curious: 1,
   ready: 2,
@@ -70,6 +70,7 @@ const MOOD_TO_NUM: Readonly<Record<OrdisMood, number>> = {
   glitch: 4,
   happy: 5,
   docked: 6,
+  doze: 7,
   smug: 8,
   comfort: 9,
 };
@@ -105,14 +106,16 @@ const CHATTER_BOB_POSES: readonly { lookY: number; tiltScale: number }[] = [
 ];
 
 function resolveMoodNum(
-  mood: OrdisMood,
+  mood: OrdisMood | 'doze',
   behavior: OrdisBehavior,
   reactionKind: OrdisReactionKind | null,
   activeTalking: boolean,
 ): number {
   if (mood === 'glitch' || reactionKind === 'kuva_spend') return 4;
   if (reactionKind && GAIN_REACTIONS.has(reactionKind)) return 5;
-  if (behavior === 'doze' && reactionKind === null && !activeTalking) return 7;
+  if ((behavior === 'doze' || mood === 'doze') && reactionKind === null) {
+    return activeTalking ? 0 : 7;
+  }
   return MOOD_TO_NUM[mood] ?? 0;
 }
 
@@ -127,24 +130,26 @@ function resolveDiveTilt(
   }
 
   const facingSign = facing === 'left' ? -1 : 1;
+  const cloakBank = dragInertia ? clamp(-finiteOrZero(dragInertia.cloakSwayDeg) / 10, -1, 1) : 0;
 
   if (flightVelocity) {
     const vx = finiteOrZero(flightVelocity.vx);
     const vy = finiteOrZero(flightVelocity.vy);
     const speed = Math.hypot(vx, vy);
     if (speed > 0.05) {
-      // Vertical-only swoops/drags still bank cleanly into the active facing/curve side.
       const bankSign = Math.abs(vx) >= 0.25 ? (vx > 0 ? 1 : -1) : facingSign;
-      return round3(clamp(speed / 14, 0, 1) * bankSign);
+      const baseBank = clamp(speed / 14, 0, 1) * bankSign;
+      return round3(clamp(baseBank + cloakBank * 0.22, -1, 1));
     }
   }
 
   if (dragInertia) {
-    const hx = clamp(finiteOrZero(dragInertia.bodyTiltDeg) / 14, -1, 1);
+    const bodyBank = clamp(finiteOrZero(dragInertia.bodyTiltDeg) / 14, -1, 1);
+    const hx = clamp(bodyBank * 0.74 + cloakBank * 0.42, -1, 1);
     const vyMag = clamp(Math.abs(finiteOrZero(dragInertia.lidLagY)) / 16, 0, 1);
     const combined = clamp(Math.hypot(hx, vyMag * 0.85), 0, 1);
     if (combined > 0.005) {
-      const bankSign = Math.abs(hx) >= 0.08 ? (hx > 0 ? 1 : -1) : facingSign;
+      const bankSign = Math.abs(hx) >= 0.05 ? (hx > 0 ? 1 : -1) : facingSign;
       return round3(combined * bankSign);
     }
   }
@@ -157,12 +162,15 @@ export function resolveOrdisRiveTargets(params: OrdisRiveTargetParams): OrdisRiv
   const reactionKind: OrdisReactionKind | null = params.reactionKind ?? null;
   const reducedMotion = Boolean(params.reduced);
 
-  const baseTurnX = params.facing === 'left' ? -0.66 : 0.66;
+  const baseTurnX = 0;
   const lookDx = finiteOrZero(params.look?.dx);
+  const lidLagX = reducedMotion ? 0 : finiteOrZero(params.dragInertia?.lidLagX);
+  const cloakSwayDeg = reducedMotion ? 0 : finiteOrZero(params.dragInertia?.cloakSwayDeg);
+  const dragTurnShift = -lidLagX * 0.016 - cloakSwayDeg * 0.008;
   const turnX =
     typeof params.turnXOverride === 'number' && Number.isFinite(params.turnXOverride)
       ? round3(clamp(params.turnXOverride, -1, 1))
-      : round3(clamp(baseTurnX + lookDx * 0.085, -1, 1));
+      : round3(clamp(baseTurnX + lookDx * 0.14 + dragTurnShift, -1, 1));
 
   const isChatterBob = behavior === 'chatter_bob' && !reducedMotion;
   const bobStep =
@@ -349,7 +357,7 @@ export function computeOrdisSwoopFrame(
       : dx < 0
         ? 'left'
         : 'right';
-  const restTurnX = restFacing === 'left' ? -0.66 : 0.66;
+  const restTurnX = 0;
 
   const cur = sampleSwoop(
     t,
@@ -416,5 +424,138 @@ export function computeOrdisSwoopFrame(
     diveTilt: t >= 1 ? 0 : round3(clamp(cur.diveTilt, -1, 1)),
     turnX: t >= 1 ? restTurnX : round3(clamp(cur.turnX, -1, 1)),
     facing,
+  };
+}
+
+export type OrdisBodyZone =
+  | 'crown_headpat'
+  | 'optic_eye'
+  | 'left_wing'
+  | 'right_wing'
+  | 'core';
+
+export type OrdisPointerSample = {
+  normX: number;
+  normY: number;
+  atMs: number;
+};
+
+export type OrdisPhysiology = {
+  blinkIntervalMs: number;
+  hoverSpeedScale: number;
+  hoverAmpScale: number;
+  wingPulseBoost: number;
+};
+
+/** Maps normalized 0..1 avatar coordinates to Ordis anatomical hit zones. */
+export function classifyOrdisBodyZone(normX: number, normY: number): OrdisBodyZone {
+  const x = clamp(finiteOrZero(normX), 0, 1);
+  const y = clamp(finiteOrZero(normY), 0, 1);
+  if (y < 0.3 && x >= 0.25 && x <= 0.75) return 'crown_headpat';
+  if (y >= 0.3 && y <= 0.58 && x >= 0.34 && x <= 0.66) return 'optic_eye';
+  if (x < 0.34) return 'left_wing';
+  if (x > 0.66) return 'right_wing';
+  return 'core';
+}
+
+/** Detects a gentle horizontal head-pat stroke across Ordis's crown within 1400ms. */
+export function detectHeadPatStroke(
+  samples: readonly OrdisPointerSample[],
+): boolean {
+  if (samples.length < 4) return false;
+
+  const valid: OrdisPointerSample[] = [];
+  for (const s of samples) {
+    if (
+      Number.isFinite(s.normX) &&
+      Number.isFinite(s.normY) &&
+      Number.isFinite(s.atMs)
+    ) {
+      valid.push({
+        normX: clamp(s.normX, 0, 1),
+        normY: clamp(s.normY, 0, 1),
+        atMs: s.atMs,
+      });
+    }
+  }
+  if (valid.length < 4) return false;
+
+  const latestAt = valid[valid.length - 1].atMs;
+  const windowed = valid.filter(s => latestAt >= s.atMs && latestAt - s.atMs <= 1400);
+  if (windowed.length < 4) return false;
+
+  let startIdx = windowed.length;
+  while (startIdx > 0 && windowed[startIdx - 1].normY <= 0.42) {
+    startIdx -= 1;
+  }
+  const stroke = windowed.slice(startIdx);
+  if (stroke.length < 4) return false;
+
+  let minY = stroke[0].normY;
+  let maxY = stroke[0].normY;
+  let totalTravel = 0;
+  let anchorX = stroke[0].normX;
+  let dir: -1 | 0 | 1 = 0;
+  let reversals = 0;
+  const minLegDx = 0.06;
+
+  for (let i = 1; i < stroke.length; i += 1) {
+    const x = stroke[i].normX;
+    const y = stroke[i].normY;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+    totalTravel += Math.abs(x - stroke[i - 1].normX);
+
+    if (dir === 0) {
+      if (x - anchorX >= minLegDx) {
+        dir = 1;
+        anchorX = x;
+      } else if (anchorX - x >= minLegDx) {
+        dir = -1;
+        anchorX = x;
+      }
+    } else if (dir === 1) {
+      if (x > anchorX) {
+        anchorX = x;
+      } else if (anchorX - x >= minLegDx) {
+        dir = -1;
+        anchorX = x;
+        reversals += 1;
+      }
+    } else {
+      if (x < anchorX) {
+        anchorX = x;
+      } else if (x - anchorX >= minLegDx) {
+        dir = 1;
+        anchorX = x;
+        reversals += 1;
+      }
+    }
+  }
+
+  if (maxY - minY > 0.22) return false;
+  return reversals >= 2 && totalTravel >= 0.45;
+}
+
+/** Maps continuous valence (-1..1) and energy (0..1) to idle physiological cadence. */
+export function resolveOrdisPhysiology(
+  valence: number,
+  energy: number,
+): OrdisPhysiology {
+  const v = clamp(finiteOrZero(valence), -1, 1);
+  const e = clamp(finiteOrZero(energy), 0, 1);
+
+  const blinkIntervalMs = Math.round(clamp(5600 - e * 2800 + v * 250, 1800, 6800));
+  const hoverSpeedScale = round3(clamp(0.72 + e * 0.56 + v * 0.08, 0.6, 1.5));
+  const hoverAmpScale = round3(clamp(0.76 + e * 0.48 + v * 0.1, 0.6, 1.45));
+  const wingPulseBoost = round3(
+    clamp(e * 0.65 + Math.max(0, v) * 0.25 + Math.max(0, -v) * 0.1, 0, 1),
+  );
+
+  return {
+    blinkIntervalMs,
+    hoverSpeedScale,
+    hoverAmpScale,
+    wingPulseBoost,
   };
 }

@@ -5,7 +5,12 @@
  * zero-token local habit profiling, automatic post-turn memory consolidation,
  * stateful emotion injection, model context-window budgeting, and turn emotion progression.
  */
-import type { AssistantConfig, AssistantPresetId, AssistantResultCard } from '../assistantConfigModel.ts';
+import {
+  isOrdisAiReady,
+  type AssistantConfig,
+  type AssistantPresetId,
+  type AssistantResultCard,
+} from '../assistantConfigModel.ts';
 import type {
   AssistantContext,
   AssistantNavigateTarget,
@@ -33,9 +38,12 @@ import {
   buildModelMessagesForTurn,
   type SessionModelInputMessage,
 } from './contextWindowModel.ts';
+import { resolveModelElasticProfile } from './agentNative/modelElasticProfileModel.ts';
 import {
   buildLocalHabitProfile,
+  deriveWorkflowActionsFromToolRuns,
   type HabitLoadoutSample,
+  type HabitWorkflowActionSample,
   type LocalHabitProfile,
 } from './habitProfilerModel.ts';
 import { listSavedLoadouts } from './loadoutRuntime.ts';
@@ -47,19 +55,27 @@ import {
   type OrdisEpisodeEntry,
   type OrdisMemoryEntry,
 } from './memoryModel.ts';
+import type { OrbiterShipLogBrief } from './memoryReflectionModel.ts';
 import {
+  getLastAutoSleepReflectionAt,
+  getLastShipLog,
   getOrdisAutoLearnEnabled,
   listOrdisEpisodes,
   listOrdisMemories,
   listOrdisRecentQueries,
+  listOrdisWorkflowActions,
   loadOrdisEmotionState,
   recordOrdisEmotionEvent,
   recordOrdisEpisode,
   recordOrdisRecentQuery,
+  recordOrdisWorkflowActions,
+  runOrdisSleepTimeReflection,
   runPostTurnMemoryConsolidation,
   searchOrdisEpisodes,
   searchOrdisMemoriesHybrid,
+  setLastAutoSleepReflectionAt,
   type OrdisEmbeddingRuntimeConfig,
+  type OrdisSleepReflectionResult,
 } from './memoryRuntime.ts';
 import type {
   AssistantAmbientBalances,
@@ -85,7 +101,9 @@ const AYA_ITEM_ID = '/Lotus/Types/Items/MiscItems/SchismKey';
 const DEFAULT_MEMORY_PROMPT_BUDGET = 820;
 const DEFAULT_HABIT_PROMPT_BUDGET = 300;
 const DEFAULT_EPISODE_PROMPT_BUDGET = 260;
-const COMBINED_MEMORY_PROMPT_CAP = 1380;
+const COMBINED_MEMORY_PROMPT_CAP = 1520;
+const AUTO_SLEEP_REFLECTION_INTERVAL_MS = 6 * 3_600_000;
+const AUTO_SLEEP_REFLECTION_MIN_EPISODES = 4;
 
 export function buildAmbientBalancesFromCollection(
   collection: LiveCollectionWithUpgrades | null | undefined,
@@ -128,6 +146,9 @@ export function buildUnifiedAmbientContext(params: {
   worldHighlights?: readonly string[];
   recentReaction?: AssistantAmbientContext['recentReaction'];
   recentEvents?: readonly OrdisAmbientEvent[];
+  recentCompanionUtterances?: AssistantAmbientContext['recentCompanionUtterances'];
+  uiSelection?: AssistantAmbientContext['uiSelection'];
+  desktopEnvironment?: AssistantAmbientContext['desktopEnvironment'];
 }): AssistantAmbientContext {
   return {
     page: params.page,
@@ -148,6 +169,11 @@ export function buildUnifiedAmbientContext(params: {
     ...(params.recentEvents && params.recentEvents.length > 0
       ? { recentEvents: params.recentEvents }
       : {}),
+    ...(params.recentCompanionUtterances && params.recentCompanionUtterances.length > 0
+      ? { recentCompanionUtterances: params.recentCompanionUtterances }
+      : {}),
+    ...(params.uiSelection ? { uiSelection: params.uiSelection } : {}),
+    ...(params.desktopEnvironment ? { desktopEnvironment: params.desktopEnvironment } : {}),
   };
 }
 
@@ -242,6 +268,22 @@ export function combineMemoryAndHabitPromptBlocks(
   return `${prefixParts.join('\n\n')}\n\n${habitTrimmed}`.slice(0, maxChars);
 }
 
+function formatShipLogPromptSection(
+  shipLog: OrbiterShipLogBrief | null,
+  lang: WikiLanguage,
+): string {
+  if (!shipLog) return '';
+  const en = lang === 'en';
+  const header = en ? '[Orbiter Ship Log]' : '[轨道飞行器航海日志]';
+  const headline = (en ? shipLog.headlineEn : shipLog.headlineZh).trim();
+  const bullets = (en ? shipLog.bulletsEn : shipLog.bulletsZh)
+    .map(b => b.trim())
+    .filter(b => b.length > 0 && !containsSensitiveSecret(b))
+    .slice(0, 3);
+  if (!headline && bullets.length === 0) return '';
+  return [header, ...(headline ? [`- ${headline}`] : []), ...bullets.map(b => `- ${b}`)].join('\n');
+}
+
 export async function prepareOrdisMemoryAndEmotion(options: {
   accountScope?: string | null;
   query: string;
@@ -251,6 +293,8 @@ export async function prepareOrdisMemoryAndEmotion(options: {
   favorites?: readonly string[];
   loadouts?: readonly HabitLoadoutSample[];
   recentQueries?: readonly string[];
+  workflowActions?: readonly HabitWorkflowActionSample[];
+  isFirstSessionTurn?: boolean;
   memoryMaxChars?: number;
   habitMaxChars?: number;
   episodeMaxChars?: number;
@@ -332,6 +376,9 @@ export async function prepareOrdisMemoryAndEmotion(options: {
     if (mergedQueries.length >= 24) break;
   }
 
+  const workflowSamples =
+    options.workflowActions ?? listOrdisWorkflowActions(options.accountScope);
+
   const habitProfile = buildLocalHabitProfile(
     {
       recentTrades: options.ledger?.data.trades.slice(-60),
@@ -340,16 +387,34 @@ export async function prepareOrdisMemoryAndEmotion(options: {
       todos: options.todos ?? [],
       favorites: options.favorites,
       recentQueries: mergedQueries,
+      workflowActions: workflowSamples,
     },
     options.lang,
     habitBudget,
   );
 
+  const shipLogSection = options.isFirstSessionTurn
+    ? formatShipLogPromptSection(getLastShipLog(options.accountScope), options.lang)
+    : '';
+  const effectivePersistentBlock = [shipLogSection, persistentBlock]
+    .filter(Boolean)
+    .join('\n');
+
+  const explicitBudgetProvided =
+    options.memoryMaxChars !== undefined ||
+    options.habitMaxChars !== undefined ||
+    options.episodeMaxChars !== undefined;
+  const combinedCap = explicitBudgetProvided
+    ? Math.min(16_000, memoryBudget + habitBudget + episodeBudget + (shipLogSection ? 220 : 64))
+    : Math.min(
+        COMBINED_MEMORY_PROMPT_CAP,
+        memoryBudget + habitBudget + episodeBudget + (shipLogSection ? 220 : 64),
+      );
   const combinedMemoryBlock = combineMemoryAndHabitPromptBlocks(
-    persistentBlock,
+    effectivePersistentBlock,
     habitProfile.promptBlock,
     options.lang,
-    Math.min(COMBINED_MEMORY_PROMPT_CAP, memoryBudget + habitBudget + episodeBudget + 64),
+    combinedCap,
     episodicBlock,
   );
 
@@ -392,8 +457,77 @@ export function shouldRunBackgroundSemanticConsolidation(
 ): boolean {
   if (!llm) return false;
   if (llm.config.semanticMemoryEnabled === false) return false;
-  const hasKey = llm.hasSavedKey || Boolean(llm.inlineApiKey?.trim()) || !llm.config.requiresApiKey;
-  return hasKey && userText.trim().length >= 8;
+  if (!isOrdisAiReady(llm.config, llm.hasSavedKey, llm.inlineApiKey ?? '')) return false;
+  return userText.trim().length >= 8;
+}
+
+export async function maybeRunAutomaticSleepReflection(params: {
+  accountScope?: string | null;
+  lang: WikiLanguage;
+  llm?: {
+    config: AssistantConfig;
+    profileId?: string;
+    hasSavedKey: boolean;
+    inlineApiKey?: string;
+  };
+  nowMs?: number;
+}): Promise<OrdisSleepReflectionResult | null> {
+  const { accountScope, lang, llm } = params;
+  const nowMs = params.nowMs ?? Date.now();
+  if (!llm || !isOrdisAiReady(llm.config, llm.hasSavedKey, llm.inlineApiKey ?? '')) {
+    return null;
+  }
+  if (!getOrdisAutoLearnEnabled(accountScope)) {
+    return null;
+  }
+  const lastAt = getLastAutoSleepReflectionAt(accountScope);
+  if (lastAt > 0 && nowMs - lastAt < AUTO_SLEEP_REFLECTION_INTERVAL_MS) {
+    return null;
+  }
+  const episodes = await listOrdisEpisodes({
+    accountScope,
+    limit: AUTO_SLEEP_REFLECTION_MIN_EPISODES + 2,
+  }).catch(() => [] as OrdisEpisodeEntry[]);
+  if (episodes.length < AUTO_SLEEP_REFLECTION_MIN_EPISODES) {
+    return null;
+  }
+
+  setLastAutoSleepReflectionAt(accountScope, nowMs);
+  const habitProfile = buildLocalHabitProfile(
+    {
+      recentQueries: listOrdisRecentQueries(accountScope),
+      workflowActions: listOrdisWorkflowActions(accountScope),
+    },
+    lang,
+  );
+  const embeddingConfig =
+    llm.config.embeddingMode === 'api_hybrid' ? llm : undefined;
+
+  return runOrdisSleepTimeReflection({
+    accountScope,
+    lang,
+    habitProfile,
+    embeddingConfig,
+    nowMs,
+    llmReflector: async promptInput => {
+      let rawText = '';
+      await runBackgroundMemoryConsolidationLlm({
+        config: llm.config,
+        profileId: llm.profileId,
+        hasSavedKey: llm.hasSavedKey,
+        inlineApiKey: llm.inlineApiKey,
+        existingEntries: [],
+        userText: '',
+        assistantText: '',
+        lang,
+        customPrompt: promptInput,
+        onRawText: text => {
+          rawText = text;
+        },
+      }).catch(() => []);
+      return rawText;
+    },
+  }).catch(() => null);
 }
 
 export function consolidateCompletedOrdisTurn(params: {
@@ -482,6 +616,14 @@ export function consolidateCompletedOrdisTurn(params: {
         }).catch(() => {});
       }
     }
+
+    if (llm) {
+      await maybeRunAutomaticSleepReflection({
+        accountScope: params.accountScope,
+        lang: params.lang,
+        llm,
+      }).catch(() => null);
+    }
   })();
 }
 
@@ -539,6 +681,13 @@ export async function executeUnifiedOrdisTurn(params: {
       .slice(-12),
   ].slice(0, 20);
 
+  const elastic = resolveModelElasticProfile({
+    modelId: params.config.model,
+    protocol: params.config.protocol,
+    contextLength: params.contextLength,
+    surface: params.surface,
+  });
+
   const [staticLoaded, promptMind] = await Promise.all([
     params.staticData
       ? Promise.resolve(params.staticData)
@@ -551,6 +700,10 @@ export async function executeUnifiedOrdisTurn(params: {
       todos: params.todos,
       favorites: params.favorites ?? params.collection?.favorites,
       recentQueries: recentHistoryQueries,
+      memoryMaxChars: Math.round(elastic.memoryPromptBudgetChars * 0.6),
+      habitMaxChars: Math.round(elastic.memoryPromptBudgetChars * 0.22),
+      episodeMaxChars: Math.round(elastic.memoryPromptBudgetChars * 0.18),
+      isFirstSessionTurn: params.history.length === 0,
       episodicMemoryEnabled: params.config.episodicMemoryEnabled,
       embeddingConfig:
         params.config.embeddingMode === 'api_hybrid'
@@ -639,6 +792,13 @@ export async function executeUnifiedOrdisTurn(params: {
     onToolActivity: params.onToolActivity,
     onCardsUpdate: params.onCardsUpdate,
   });
+
+  if (!params.abortSignal?.aborted && response.toolRuns?.length > 0) {
+    const derivedWorkflows = deriveWorkflowActionsFromToolRuns(response.toolRuns);
+    if (derivedWorkflows.length > 0) {
+      recordOrdisWorkflowActions(params.accountScope, derivedWorkflows);
+    }
+  }
 
   // Non-blocking post-turn automatic memory consolidation (strictly scoped & skipped if aborted)
   consolidateCompletedOrdisTurn({

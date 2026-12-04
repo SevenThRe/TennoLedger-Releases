@@ -48,6 +48,7 @@ const ModPlanner=React.lazy(()=>import('./ModPlanner'));
 const Settings=React.lazy(()=>import('./Settings'));
 const Resources=React.lazy(()=>import('./Resources'));
 const OrdisCompanion=React.lazy(()=>import('./OrdisCompanion'));
+const OrdisUiSpotlight=React.lazy(()=>import('./OrdisUiSpotlight').then(mod=>({default:mod.OrdisUiSpotlight})));
 const TradeInbox=React.lazy(()=>import('./TradeInbox'));
 const TradeRankings=React.lazy(()=>import('./TradeRankings'));
 const AssetHistory=React.lazy(()=>import('./AssetHistory'));
@@ -58,8 +59,14 @@ const RivenMarket=React.lazy(()=>import('./RivenMarket'));
 const RelicPlanner=React.lazy(()=>import('./RelicPlanner'));
 import {isPerfMonitorEnabled,onPerfProfilerRender,subscribePerfMonitor} from './perfMonitor';
 import TodoRuntimeHost from './TodoRuntimeHost';
+import AgentNativeRuntimeHost from './AgentNativeRuntimeHost';
+import {DEFAULT_CAPABILITY_REGISTRY} from './assistant/capabilities/index';
+import {executeLocalMcpReadOnlyTool,installLocalMcpFrontendToolBridge,syncLocalMcpManifest} from './assistant/mcpRuntime';
+import {buildLiveAssistantContext,createTauriAssistantHooks,loadAssistantStaticData,type AssistantStaticData} from './assistantRuntime';
+import {useTodos,type TodoSummaryCounts} from './useTodos';
 import {ORDIS_OPEN_WITH_PROMPT_EVENT,ORDIS_STATE_SYNC_EVENT,ORDIS_STORAGE_KEY,parseOrdisState,serializeOrdisState,type OrdisOpenPromptDetail,type OrdisStoredState} from './ordisModel';
-import type {TodoSummaryCounts} from './useTodos';
+import type {LiveUiSelectionSurface} from './desktopEnvironmentModel';
+import {publishLiveUiSelection} from './useDesktopEnvironmentPrefs';
 import type {AssistantAppPage,AssistantNavigateTarget} from './assistantModel';
 import {navigationLabels,type NavigationDetail} from './navigationModel';
 import {openTodoHud} from './todoRuntime';
@@ -67,7 +74,7 @@ import './brand.css';
 import StartupUpdate from './StartupUpdate';
 import {useLedger} from './useLedger';
 import {publishSharedCollectionSnapshot,useCollectionSnapshot,type LiveCollection} from './useCollectionSnapshot';
-import WorldProvider from './WorldProvider';
+import WorldProvider,{useWorld} from './WorldProvider';
 import CollectionWorldLayout from './CollectionWorldLayout';
 import WindowShell from './WindowShell';
 import {AnimatePresence,m} from 'motion/react';
@@ -142,6 +149,37 @@ const GO_CHORD_MAP:Readonly<Record<string,PaletteRouteTarget>>={
  h:{page:'help'},
 };
 
+function LocalMcpRuntimeHost({accountScope,collection,ledger,en,onNavigate}:{accountScope:string;collection:LiveCollection|null|undefined;ledger: Parameters<typeof buildLiveAssistantContext>[6];en:boolean;onNavigate:(target:AssistantNavigateTarget)=>void}){
+ const {status:worldStatus}=useWorld();
+ const {todos}=useTodos();
+ const latestRef=useRef({accountScope,collection,worldStatus,ledger,todos,en,onNavigate});
+ latestRef.current={accountScope,collection,worldStatus,ledger,todos,en,onNavigate};
+ const staticRef=useRef<AssistantStaticData|null>(null);
+ useEffect(()=>{
+  if(!native)return;
+  void syncLocalMcpManifest(DEFAULT_CAPABILITY_REGISTRY).catch(()=>{});
+  return installLocalMcpFrontendToolBridge(
+   (toolName,args)=>executeLocalMcpReadOnlyTool({
+    toolName,
+    args,
+    registry:DEFAULT_CAPABILITY_REGISTRY,
+    resolveContext:async()=>{
+     const staticData=staticRef.current??(await loadAssistantStaticData().catch(()=>null));
+     if(!staticData)return null;
+     staticRef.current=staticData;
+     const cur=latestRef.current;
+     const lang=cur.en?'en':'zh';
+     const assistantCtx=buildLiveAssistantContext(staticData,cur.collection??null,cur.worldStatus??null,lang,null,cur.todos,cur.ledger);
+     const hooks=createTauriAssistantHooks({accountScope:cur.accountScope,onNavigate:cur.onNavigate});
+     return {assistantCtx,hooks,lang,en:cur.en,accountScope:cur.accountScope};
+    },
+   }),
+   {registry:DEFAULT_CAPABILITY_REGISTRY},
+  );
+ },[]);
+ return null;
+}
+
 function App(){
  useEffect(startMarketPrices,[]);
  const perfMonitorEnabled=useSyncExternalStore(subscribePerfMonitor,isPerfMonitorEnabled,isPerfMonitorEnabled);
@@ -185,6 +223,14 @@ function App(){
  const chordActiveRef=useRef(false);
 
  const assistantOpen=page==='ordis';
+ const assistantFocusedItem=assistantQueuedPrompt?.focusedItem??(paletteDetail?{id:paletteDetail.item.id,name:paletteDetail.item.name,zh:paletteDetail.item.zh,category:paletteDetail.item.category}:undefined);
+ useEffect(()=>{
+  if(!assistantFocusedItem){publishLiveUiSelection(null);return;}
+  const activeSurfacePage=page==='ordis'?(lastContentPage||'foundry'):page;
+  const surface:LiveUiSelectionSurface=activeSurfacePage==='rivens'?'riven':activeSurfacePage==='planner'?'loadout':activeSurfacePage==='relic'?'relic':activeSurfacePage==='foundry'?'foundry':activeSurfacePage==='market'?'market':activeSurfacePage==='analytics'?'trade':'item';
+  const title=assistantFocusedItem.zh?`${assistantFocusedItem.zh} / ${assistantFocusedItem.name}`:assistantFocusedItem.name;
+  publishLiveUiSelection({surface,title,subtitle:assistantFocusedItem.category,itemId:assistantFocusedItem.id,updatedAtMs:Date.now()});
+ },[assistantFocusedItem?.id,assistantFocusedItem?.name,assistantFocusedItem?.zh,assistantFocusedItem?.category,page,lastContentPage]);
  const openSettingsAt=useCallback((tab='general')=>{setSettingsTab(tab);setSettingsOpen(true);},[]);
 
  const pushHistoryEntry=useCallback((entry:HistoryEntry)=>{
@@ -528,11 +574,11 @@ function App(){
  </React.Suspense>
  </AppErrorBoundary>
  </m.div>;
- return <div className="app"><ThemeSchemeSync/><TodoRuntimeHost onSummaryChange={setTodoSummary}/><RivenMonitorRuntime/><MarketAutoRuntime/><React.Suspense fallback={null}><WelcomeTour onNavigate={setPage}/></React.Suspense><InventoryChanges key={"changes:"+accountScope}/>{!native&&<React.Suspense fallback={null}><OrdisCompanion hidden={ordisHidden} onHiddenChange={setOrdisHidden} drawerOpen={assistantOpen} assistantBusy={assistantActivity.busy} lastAssistantCompletedAt={assistantActivity.lastCompletedAt} todoSummary={todoSummary} activePage={(page==='ordis'?(lastContentPage||'foundry'):page) as AssistantAppPage} onNavigate={handleAssistantNavigate} collection={collection} accountScope={accountScope} onOpenAssistant={openAssistantFromOrdis}/></React.Suspense>}<Navigation page={page} activeDetail={page==='analytics'?{page:'analytics',view:analyticsView}:page==='market'?{page:'market',view:marketView}:page==='resources'?{page:'resources',view:resourceView}:page==='planner'?{page:'planner',view:plannerView}:page==='rivens'?{page:'rivens',view:rivenView}:page==='bounties'?{page:'bounties',view:bountyView}:undefined} onNavigateDetail={detail=>{setNavigationRequest({...detail});if(detail.page==='market')setMarketView(detail.view);if(detail.page==='analytics')setAnalyticsView(detail.view);if(detail.page==='bounties')setBountyView(detail.view);pushHistoryEntry({page:detail.page,view:detail.view});}} onNavigate={setPage} arbitrationView={arbitrationView} onArbitrationView={setArbitrationView} assistantOpen={assistantOpen} onToggleAssistant={toggleAssistant} todoTriggeredCount={todoSummary.triggeredNowCount} todoReadyCount={todoSummary.readyNowCount} ordisHidden={ordisHidden} onShowOrdis={showOrdis}/><main ref={mainRef} className={page==='ordis'?'ordisWorkspaceMain':['foundry','mastery','inventory'].includes(page)?'collectionPage'+(page==='mastery'?' masteryPage':''):['resources','planner'].includes(page)?'resourcesPage'+(page==='planner'?' plannerPage':''):page==='relic'?'relicPage':page==='market'?'marketPage tradingPage':page==='analytics'?'analyticsPage tradingPage':page==='rivens'?'rivenWorkspace tradingPage':page==='arbitrations'?'arbitrationsPage':page==='bounties'?'bountiesPage':page==='overview'?'statsPage':page==='world'?'worldPage':page==='routine'?'routinePageMain':''}>
- {(assistantMounted||page==='ordis')&&<div className="ordisPageHost" hidden={page!=='ordis'}><OrdisWorkspaceBoundary en={en}><AppErrorBoundary scope="ordis-workspace" variant="page" en={en} resetKey={accountScope} onReturnBack={lastContentPage&&lastContentPage!=='ordis'?()=>setPage(lastContentPage):undefined}><React.Suspense fallback={<OrdisLoadingShell en={en}/>}><AssistantDrawer open={page==='ordis'} activePage={(lastContentPage||'foundry') as AssistantAppPage} activeSubView={lastContentPage==='analytics'?analyticsView:lastContentPage==='market'?marketView:lastContentPage==='resources'?resourceView:lastContentPage==='planner'?plannerView:lastContentPage==='rivens'?rivenView:lastContentPage==='bounties'?bountyView:lastContentPage==='arbitrations'?arbitrationView:undefined} focusedItem={assistantQueuedPrompt?.focusedItem??(paletteDetail?{id:paletteDetail.item.id,name:paletteDetail.item.name,zh:paletteDetail.item.zh,category:paletteDetail.item.category}:undefined)} queuedPrompt={assistantQueuedPrompt} requestedSession={assistantRequestedSession} returnPageLabel={lastContentPage&&lastContentPage!=='ordis'?(en?navigationLabels[lastContentPage]?.en:navigationLabels[lastContentPage]?.zh):undefined} onReturnBack={lastContentPage&&lastContentPage!=='ordis'?()=>setPage(lastContentPage):undefined} onOpenSettings={()=>openSettingsAt('ordis')} onConsumeQueuedPrompt={()=>setAssistantQueuedPrompt(null)} onConsumeRequestedSession={()=>setAssistantRequestedSession(null)} onClose={()=>setPage(lastContentPage||'foundry')} onNavigate={handleAssistantNavigate} onActivityChange={setAssistantActivity}/></React.Suspense></AppErrorBoundary></OrdisWorkspaceBoundary></div>}
+ return <div className="app"><ThemeSchemeSync/><TodoRuntimeHost onSummaryChange={setTodoSummary}/><LocalMcpRuntimeHost accountScope={accountScope} collection={collection} ledger={{data,stats}} en={en} onNavigate={handleAssistantNavigate}/><AgentNativeRuntimeHost accountScope={accountScope} activePage={page} activeSubView={page==='analytics'?analyticsView:page==='market'?marketView:page==='resources'?resourceView:page==='planner'?plannerView:page==='rivens'?rivenView:page==='bounties'?bountyView:page==='arbitrations'?arbitrationView:undefined} collection={collection} ledger={{data,stats}} onNavigate={handleAssistantNavigate} onOpenOrdisPrompt={prompt=>openOrdisWorkspace(prompt,true)}/><React.Suspense fallback={null}><OrdisUiSpotlight/></React.Suspense><RivenMonitorRuntime/><MarketAutoRuntime/><React.Suspense fallback={null}><WelcomeTour onNavigate={setPage}/></React.Suspense><InventoryChanges key={"changes:"+accountScope}/>{!native&&<React.Suspense fallback={null}><OrdisCompanion hidden={ordisHidden} onHiddenChange={setOrdisHidden} drawerOpen={assistantOpen} assistantBusy={assistantActivity.busy} lastAssistantCompletedAt={assistantActivity.lastCompletedAt} todoSummary={todoSummary} activePage={(page==='ordis'?(lastContentPage||'foundry'):page) as AssistantAppPage} onNavigate={handleAssistantNavigate} collection={collection} accountScope={accountScope} onOpenAssistant={openAssistantFromOrdis}/></React.Suspense>}<Navigation page={page} activeDetail={page==='analytics'?{page:'analytics',view:analyticsView}:page==='market'?{page:'market',view:marketView}:page==='resources'?{page:'resources',view:resourceView}:page==='planner'?{page:'planner',view:plannerView}:page==='rivens'?{page:'rivens',view:rivenView}:page==='bounties'?{page:'bounties',view:bountyView}:undefined} onNavigateDetail={detail=>{setNavigationRequest({...detail});if(detail.page==='market')setMarketView(detail.view);if(detail.page==='analytics')setAnalyticsView(detail.view);if(detail.page==='bounties')setBountyView(detail.view);pushHistoryEntry({page:detail.page,view:detail.view});}} onNavigate={setPage} arbitrationView={arbitrationView} onArbitrationView={setArbitrationView} assistantOpen={assistantOpen} onToggleAssistant={toggleAssistant} todoTriggeredCount={todoSummary.triggeredNowCount} todoReadyCount={todoSummary.readyNowCount} ordisHidden={ordisHidden} onShowOrdis={showOrdis}/><main ref={mainRef} className={page==='ordis'?'ordisWorkspaceMain':['foundry','mastery','inventory'].includes(page)?'collectionPage'+(page==='mastery'?' masteryPage':''):['resources','planner'].includes(page)?'resourcesPage'+(page==='planner'?' plannerPage':''):page==='relic'?'relicPage':page==='market'?'marketPage tradingPage':page==='analytics'?'analyticsPage tradingPage':page==='rivens'?'rivenWorkspace tradingPage':page==='arbitrations'?'arbitrationsPage':page==='bounties'?'bountiesPage':page==='overview'?'statsPage':page==='world'?'worldPage':page==='routine'?'routinePageMain':''}>
+ {(assistantMounted||page==='ordis')&&<div className="ordisPageHost" hidden={page!=='ordis'}><OrdisWorkspaceBoundary en={en}><AppErrorBoundary scope="ordis-workspace" variant="page" en={en} resetKey={accountScope} onReturnBack={lastContentPage&&lastContentPage!=='ordis'?()=>setPage(lastContentPage):undefined}><React.Suspense fallback={<OrdisLoadingShell en={en}/>}><AssistantDrawer open={page==='ordis'} activePage={(lastContentPage||'foundry') as AssistantAppPage} activeSubView={lastContentPage==='analytics'?analyticsView:lastContentPage==='market'?marketView:lastContentPage==='resources'?resourceView:lastContentPage==='planner'?plannerView:lastContentPage==='rivens'?rivenView:lastContentPage==='bounties'?bountyView:lastContentPage==='arbitrations'?arbitrationView:undefined} focusedItem={assistantFocusedItem} queuedPrompt={assistantQueuedPrompt} requestedSession={assistantRequestedSession} returnPageLabel={lastContentPage&&lastContentPage!=='ordis'?(en?navigationLabels[lastContentPage]?.en:navigationLabels[lastContentPage]?.zh):undefined} onReturnBack={lastContentPage&&lastContentPage!=='ordis'?()=>setPage(lastContentPage):undefined} onOpenSettings={()=>openSettingsAt('ordis:ai')} onConsumeQueuedPrompt={()=>setAssistantQueuedPrompt(null)} onConsumeRequestedSession={()=>setAssistantRequestedSession(null)} onClose={()=>setPage(lastContentPage||'foundry')} onNavigate={handleAssistantNavigate} onActivityChange={setAssistantActivity}/></React.Suspense></AppErrorBoundary></OrdisWorkspaceBoundary></div>}
  {perfMonitorEnabled?<React.Profiler id={`page:${page}`} onRender={onPerfProfilerRender}>{pageNode}</React.Profiler>:pageNode}
  <div hidden={page!=='analytics'}><React.Suspense fallback={null}><TradeInbox key={accountScope}/></React.Suspense></div>
- {paletteMounted&&<React.Suspense fallback={null}><CommandPalette open={paletteOpen} statsTabEnabled={appPreferences.statsTabEnabled} reducedMotionEnabled={appearance.reducedMotion} onClose={()=>setPaletteOpen(false)} onNavigate={handlePaletteNavigate} onOpenItem={(item,catalog)=>setPaletteDetail({item,catalog})} onAskItem={handleAskPaletteItem} onToggleAssistant={toggleAssistant} onToggleReducedMotion={handleToggleReducedMotion} onSyncGame={handleSyncGame} onOpenNotifications={handleOpenNotifications} onOpenArbLive={handleOpenArbLive} onOpenShortcuts={()=>setShortcutsOpen(true)} onToggleNavRail={handleToggleNavRail} onToggleWorldRail={handleToggleWorldRail}/></React.Suspense>}
+ {paletteMounted&&<React.Suspense fallback={null}><CommandPalette open={paletteOpen} statsTabEnabled={appPreferences.statsTabEnabled} reducedMotionEnabled={appearance.reducedMotion} onClose={()=>setPaletteOpen(false)} onNavigate={handlePaletteNavigate} onOpenItem={(item,catalog)=>setPaletteDetail({item,catalog})} onAskItem={handleAskPaletteItem} onToggleAssistant={toggleAssistant} onToggleReducedMotion={handleToggleReducedMotion} onSyncGame={handleSyncGame} onOpenNotifications={handleOpenNotifications} onOpenArbLive={handleOpenArbLive} onOpenShortcuts={()=>setShortcutsOpen(true)} onToggleNavRail={handleToggleNavRail} onToggleWorldRail={handleToggleWorldRail} accountScope={accountScope} onOpenOrdisPrompt={prompt=>openOrdisWorkspace(prompt,true)}/></React.Suspense>}
  <ShortcutsModal open={shortcutsOpen} onClose={()=>setShortcutsOpen(false)}/>
  <React.Suspense fallback={null}><AnimatePresence>{paletteDetail&&<ItemDetails key={'palette-detail:'+paletteDetail.item.id} item={paletteDetail.item} items={paletteDetail.catalog} en={en} counts={collection?.counts??{}} complete={Boolean(collection?.complete)} favorites={collection?.favorites??[]} snapshot={collection} canFavorite={!paletteFavBusy&&Boolean(collection)&&native} onFavorite={id=>void handlePaletteFavorite(id)} onOpenRelated={id=>{const related=paletteDetail.catalog.get(id);if(related)setPaletteDetail({item:related,catalog:paletteDetail.catalog});}} onClose={()=>setPaletteDetail(null)}/>}</AnimatePresence></React.Suspense>
  {settingsMounted&&<React.Suspense fallback={null}><AnimatePresence>{settingsOpen&&<Settings key="settings-modal" initialTab={settingsTab} onExport={onExport} exportBusy={busy} onClose={()=>setSettingsOpen(false)} languages={languages} onLanguageChange={changeLanguage} onNavigate={setPage}><div className="settingsDataTools"><ArbitrationDataTools key={accountScope}/><RelicCapture/><details className="settingsBackup" open><summary>{L('统计与交易','Statistics & trades')}</summary><div className="settingsBackupActions"><button disabled={busy} onClick={()=>void onExport()}>{t('export')}</button><button disabled={!native||busy} onClick={()=>void exportCsv('stats-csv')}>{L('统计 CSV','Statistics CSV')}</button><button disabled={!native||busy} onClick={()=>void exportCsv('trades-csv')}>{L('交易 CSV','Trades CSV')}</button><label className={'settingsImport settingsFile '+(busy?'disabled':'')}>{t('import')}<input type="file" accept=".json" disabled={busy} onChange={e=>{void onImport(e.target.files?.[0]);e.target.value='';}}/></label></div></details><div className="settingsTransfers"><label className="primary settingsFile">{L('导入紫卡','Import rivens')}<input type="file" accept=".json" disabled={busy||!native} onChange={e=>{void onImportRivens(e.target.files?.[0]);e.target.value='';}}/></label><button disabled={!native||busy} onClick={()=>void invoke<string|null>('export_data',{kind:'inventory',expectedScope:accountScope}).then(path=>{if(path)showSuccessToast(path,L('库存已导出','Inventory exported'));}).catch(e=>showErrorToast(String(e)))}>{L('导出库存','Export inventory')}</button><label className="primary settingsFile">{L('导入库存快照','Import inventory snapshot')}<input type="file" accept=".json" disabled={busy||!native} onChange={async e=>{const f=e.target.files?.[0];e.target.value='';if(!f)return;setBusy(true);try{if(f.size>20*1024*1024)throw Error(L('文件过大','File exceeds 20 MiB limit'));await invoke('import_collection',{expectedScope:accountScope,input:await f.text()});window.dispatchEvent(new Event('myframe-collection-updated'));showSuccessToast(L('库存已导入','Inventory imported'));}catch(err){showErrorToast(String(err));}finally{setBusy(false);}}}/></label></div><p>{t('replace')}</p><p>{t('itemNote')}</p><label className="primary settingsFile">{t('addLanguage')}<input type="file" accept=".json" onChange={e=>{void onLanguage(e.target.files?.[0]);e.target.value='';}}/></label><button onClick={()=>download({generalDataPoints:[],trades:[{id:'example-1',ts:'2026-10-23T00:00:00Z',itemId:'example-item',name:'示例物品 / Example item',side:'sale',quantity:1,platinum:20,partner:'',category:'other'}]},'myframe-trade-example.json')}>{t('sample')}</button></div></Settings>}</AnimatePresence></React.Suspense>}

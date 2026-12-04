@@ -70,6 +70,7 @@ async function mount({delay=false,create='ok'}={}){
   if(args?.action==='items')return delay?new Promise(resolve=>catalogs.push({resolve,platform:args.platform})):Promise.resolve(catalog);
   if(args?.action==='create'){
    if(create==='uncertain')return Promise.reject(Error('network response lost'));
+   if(create==='trace-rejected')return Promise.reject('ERR::MARKET_LOGIN_WITH_TRACE::{"detail":"ERR::MARKET_HTTP_INVALID_FIELDS::{\\"status\\":422,\\"detail\\":\\"\\"}","traceId":"t-422"}');
    if(create==='pending')return new Promise(resolve=>creates.push(resolve));
    return Promise.resolve({data:{id:'LOCAL-MOCK-ONLY'}});
   }
@@ -188,4 +189,13 @@ for(const subtype of ['intact','radiant']){
  h.dom.window.close();
  console.log('PASS uncertain receipt stays blocked on variant switch');
 }
-console.log('PASS 7 mounted production composer scenarios (real ThemeSelect + MotionProvider); no real IPC/network');
+{
+ const h=await mount({create:'trace-rejected'});
+ await h.submit();
+ assert.equal(h.subtypeTrigger().disabled,false,'Definite 422 wrapped in MARKET_LOGIN_WITH_TRACE must keep composer editable');
+ assert.equal(h.w.document.body.textContent.includes('请核对订单'),false,'Definite 422 must not enter uncertain receipt state');
+ assert.match(h.w.document.body.textContent,/422/);
+ h.dom.window.close();
+ console.log('PASS MARKET_LOGIN_WITH_TRACE wrapped 422 keeps composer editable');
+}
+console.log('PASS 8 mounted production composer scenarios (real ThemeSelect + MotionProvider); no real IPC/network');

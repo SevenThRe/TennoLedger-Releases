@@ -785,7 +785,7 @@ fn expire_session_memory_on(
     g.last_token_refresh = None;
     g.last_keepalive_attempt = None;
     g.restore_attempt = Some(Instant::now());
-    g.session_error = Some("WM 登录已过期，请重新登录".into());
+    g.session_error = Some(crate::i18n_error::code("MARKET_SESSION_EXPIRED"));
     g.credential_path.clone()
 }
 fn expire_session_memory(g: &mut Gateway) -> Option<PathBuf> {
@@ -826,6 +826,12 @@ fn expire_session(g: &mut Gateway) {
         }
     }
 }
+fn format_profile_trace_error(error: String, trace_id: &str) -> String {
+    crate::i18n_error::with_params(
+        "MARKET_LOGIN_WITH_TRACE",
+        json!({ "detail": error, "traceId": trace_id }),
+    )
+}
 fn fetch_profile_with_client(
     client: &reqwest::blocking::Client,
     token: &str,
@@ -860,7 +866,7 @@ fn fetch_profile_with_client(
     let v = match result {
         Ok(v) => v,
         Err(e) => {
-            let formatted = format!("{e} [诊断编号 {}]", trace.id());
+            let formatted = format_profile_trace_error(e, &trace.id());
             return Err(if status == 401 && !html {
                 ProfileFetchError::Expired(formatted)
             } else {
@@ -976,7 +982,7 @@ fn restore_session_with(
                     g.restore_allowed = false;
                     g.restore_failures = 0;
                     g.session_error = Some(match crate::market_credentials::clear(&path) {
-                        Ok(()) => "保存的 WM 登录已过期，请重新登录".into(),
+                        Ok(()) => crate::i18n_error::code("MARKET_SAVED_SESSION_EXPIRED"),
                         Err(e) => e,
                     });
                 }
@@ -984,7 +990,10 @@ fn restore_session_with(
                     g.remembered = true;
                     g.restore_allowed = true;
                     g.restore_failures = g.restore_failures.saturating_add(1);
-                    g.session_error = Some(format!("暂时无法恢复 WM 登录：{error}"));
+                    g.session_error = Some(crate::i18n_error::with_detail(
+                        "MARKET_SESSION_RESTORE_FAILED",
+                        error,
+                    ));
                 }
             }
         }
@@ -1151,7 +1160,7 @@ fn restore_session_with_gate(
                 g.remembered_platform = None;
                 g.restore_allowed = false;
                 g.restore_failures = 0;
-                g.session_error = Some("保存的 WM 登录已过期，请重新登录".into());
+                g.session_error = Some(crate::i18n_error::code("MARKET_SAVED_SESSION_EXPIRED"));
                 RestoreFollowUp::ClearExpired(cred_path)
             }
             Err(ProfileFetchError::Transient(error)) => {
@@ -1159,7 +1168,10 @@ fn restore_session_with_gate(
                 g.remembered_platform = Some(saved_platform);
                 g.restore_allowed = true;
                 g.restore_failures = g.restore_failures.saturating_add(1);
-                g.session_error = Some(format!("暂时无法恢复 WM 登录：{error}"));
+                g.session_error = Some(crate::i18n_error::with_detail(
+                    "MARKET_SESSION_RESTORE_FAILED",
+                    error,
+                ));
                 RestoreFollowUp::None
             }
         }
@@ -1268,7 +1280,9 @@ fn refresh_connected_session_with(
     match fetch(g, &token, &platform) {
         Ok((profile, rotated)) => {
             if session_account_id(&profile).map(str::to_string) != expected {
-                return Err(ProfileFetchError::Transient("WM 账号已变化，请重新登录".into()));
+                return Err(ProfileFetchError::Transient(crate::i18n_error::code(
+                    "MARKET_SESSION_ACCOUNT_CHANGED",
+                )));
             }
             if let Some(session) = g.session.as_mut() {
                 session.profile = profile;
@@ -1340,7 +1354,7 @@ fn refresh_connected_session_with_gate(
         match outcome {
             Ok((profile, rotated)) => {
                 if session_account_id(&profile).map(str::to_string) != expected {
-                    let msg = "WM 账号已变化，请重新登录".to_string();
+                    let msg = crate::i18n_error::code("MARKET_SESSION_ACCOUNT_CHANGED");
                     g.session_error = Some(msg.clone());
                     (Err(ProfileFetchError::Transient(msg)), RefreshFollowUp::None)
                 } else {
@@ -2643,8 +2657,63 @@ mod async_session_tests {
     #[test] fn expired_saved_login_is_removed_without_repeated_authentication(){
         let (mut g,path)=fixture();remember_session(&mut g,path.clone(),true);
         let mut restored=new_gateway();restore_session_with(&mut restored,Some(path.clone()),|_,_,_|Err(ProfileFetchError::Expired("市场 HTTP 401：expired".into())));
-        assert!(restored.session.is_none());assert!(!restored.remembered);assert!(!path.exists());assert!(restored.session_error.as_deref().unwrap().contains("过期"));
+        assert!(restored.session.is_none());assert!(!restored.remembered);assert!(!path.exists());assert_eq!(restored.session_error.as_deref(),Some("ERR::MARKET_SAVED_SESSION_EXPIRED"));
         std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn session_and_profile_errors_use_structured_i18n_codes_without_cjk() {
+        let wrapped = format_profile_trace_error(
+            crate::i18n_error::with_params(
+                "MARKET_HTTP_SESSION_EXPIRED",
+                json!({ "status": 401, "detail": "" }),
+            ),
+            "trace-42",
+        );
+        assert!(wrapped.starts_with("ERR::MARKET_LOGIN_WITH_TRACE::"));
+        let json_part = wrapped.strip_prefix("ERR::MARKET_LOGIN_WITH_TRACE::").unwrap();
+        let parsed: Value = serde_json::from_str(json_part).unwrap();
+        assert_eq!(parsed["traceId"], "trace-42");
+        assert!(parsed["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("ERR::MARKET_HTTP_SESSION_EXPIRED::"));
+        assert!(!wrapped.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)));
+
+        let (mut g, path) = fixture();
+        remember_session(&mut g, path.clone(), true);
+        let epoch = AtomicU64::new(1);
+        expire_session_memory_on(&mut g, &epoch, false);
+        assert_eq!(g.session_error.as_deref(), Some("ERR::MARKET_SESSION_EXPIRED"));
+
+        let mut restored = new_gateway();
+        restore_session_with(&mut restored, Some(path.clone()), |_, _, _| {
+            Err(ProfileFetchError::Transient(crate::i18n_error::code(
+                "MARKET_PROFILE_CONNECT_FAILED",
+            )))
+        });
+        assert!(restored
+            .session_error
+            .as_deref()
+            .unwrap()
+            .starts_with("ERR::MARKET_SESSION_RESTORE_FAILED::"));
+
+        let (mut g2, _) = fixture();
+        let err = refresh_connected_session_with(&mut g2, |_, _, _| {
+            Ok((
+                json!({"id":"different-user","slug":"different-user","verification":true}),
+                None,
+            ))
+        })
+        .unwrap_err();
+        match err {
+            ProfileFetchError::Transient(msg) => {
+                assert_eq!(msg, "ERR::MARKET_SESSION_ACCOUNT_CHANGED");
+            }
+            ProfileFetchError::Expired(_) => panic!("expected transient account changed error"),
+        }
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(path.parent().unwrap());
     }
     #[test] fn rotated_token_from_profile_and_api_persists_without_dropping_presence(){
         let mut headers = reqwest::header::HeaderMap::new();

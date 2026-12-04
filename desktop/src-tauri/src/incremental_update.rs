@@ -260,7 +260,7 @@ fn download_entry_parallel_to_file(
      let Some(bytes)=downloaded_chunk else{
       failed.store(true,Ordering::Release);
       if let Ok(mut guard)=first_error.lock(){
-       if guard.is_none(){*guard=Some(chunk_err.unwrap_or_else(||"分片下载失败".into()));}
+       if guard.is_none(){*guard=Some(chunk_err.unwrap_or_else(||crate::i18n_error::code("INC_UPDATE_CHUNK_DOWNLOAD_FAILED")));}
       }
       break;
      };

@@ -1,19 +1,27 @@
-import { parseBackendError } from './backendErrorModel.ts';
+import { unwrapMarketTraceError } from './backendErrorModel.ts';
 
 const REJECTED_MARKET_HTTP_STATUSES = new Set([400, 401, 403, 404, 405, 409, 410, 413, 415, 422, 429]);
 
 /** Synchronous latch: React's busy state may not have rendered before the next click. */
 export function marketWriteDefinitelyRejected(error:unknown):boolean{
- const parsed = parseBackendError(error);
+ const { parsed, detail } = unwrapMarketTraceError(error);
  if (parsed) {
   if (parsed.code === 'MARKET_BUSINESS_REJECTED') return true;
   if (parsed.code.startsWith('MARKET_HTTP_')) {
-   const status = Number(parsed.params?.status);
+   const rawStatus = parsed.params?.status;
+   const status =
+    typeof rawStatus === 'number'
+     ? rawStatus
+     : typeof rawStatus === 'string' && rawStatus.trim()
+      ? Number(rawStatus)
+      : NaN;
    if (Number.isFinite(status)) return REJECTED_MARKET_HTTP_STATUSES.has(status);
    return parsed.code !== 'MARKET_HTTP_FAILED';
   }
+  return false;
  }
- const message=error instanceof Error?error.message:String(error);
+ const raw = detail ?? (error instanceof Error ? error.message : String(error ?? ''));
+ const message = raw.trim().replace(/^(?:Error:\s*)+/i, '');
  return /^(?:市场|Market) HTTP (400|401|403|404|405|409|410|413|415|422|429)(?:[：:(\s]|$)/i.test(message)
   || message.startsWith('市场业务拒绝：')
   || /^Market rejected the operation:/i.test(message);

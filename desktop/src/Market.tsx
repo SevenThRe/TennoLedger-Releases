@@ -45,7 +45,7 @@ import {MotionNumber,useMotion} from './MotionProvider';
 import {MOTION_DURATIONS,MOTION_EASE} from './motionModel';
 import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
-import {native} from './api';
+import {isMarketSessionResetError,native} from './api';
 import {notifyMarketOrdersChanged,subscribeMarketOrdersChanged,type TradeFinishFocus} from './marketEvents';
 import MarketAccount,{useMarketSession,sessionChanged} from './MarketAccount';
 
@@ -115,7 +115,7 @@ export default function Market({rail,fissures,onContracts,focusTradeFinish}:{rai
  const lowestRef=useRef(lowest);lowestRef.current=lowest;
  const masterCheckRef=useRef<HTMLInputElement>(null),shiftHeldRef=useRef(false);
  useEffect(()=>{activeContext.current=context;return()=>{if(activeContext.current===context)activeContext.current=null;};},[context]);
- async function request(action:string,key='',body:Row={}){if(!current())throw Error(L('市场账号已变化','Market account changed'));if(!native)throw Error(L('请在桌面程序中登录市场','Open the desktop app to sign in'));try{return await invoke<{data:any;fetchedAt:string}>('market_request',{action,key,platform:session.platform??platform,token:'',body});}catch(e){sessionChanged();throw e;}}
+ async function request(action:string,key='',body:Row={}){if(!current())throw Error(L('市场账号已变化','Market account changed'));if(!native)throw Error(L('请在桌面程序中登录市场','Open the desktop app to sign in'));try{return await invoke<{data:any;fetchedAt:string}>('market_request',{action,key,platform:session.platform??platform,token:'',body});}catch(e){if(isMarketSessionResetError(e))sessionChanged();throw e;}}
  async function scopedRequest(action:string,key='',body:Row={},ctx:OrderQueueContext=queueContextRef.current){
   if(!current())throw Error(L('市场账号已变化','Market account changed'));
   if(!native)throw Error(L('请在桌面程序中登录市场','Open the desktop app to sign in'));

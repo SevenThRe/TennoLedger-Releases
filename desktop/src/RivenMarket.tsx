@@ -38,7 +38,7 @@ import {modalBackdropProps,modalPanelProps,popoverMotionProps,TabPill,useMotion}
 import {useCopyFeedback} from './useCopyFeedback';
 import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
-import {native} from './api';
+import {isMarketSessionResetError,native} from './api';
 import {notifyMarketOrdersChanged,subscribeMarketOrdersChanged,type MarketOrdersEventDetail} from './marketEvents';
 import MarketAccount,{useMarketSession,sessionChanged} from './MarketAccount';
 import {defaultWanted,formatAttribute,evaluate,fromAuction,listingFromInventory,listingTerms,canListMaxRank,sampleStats,auctionId,type Riven,type Auction,type Wanted,type RivenCatalog} from './rivenModel';
@@ -94,7 +94,7 @@ export default function RivenMarket({requestedView,onViewChange,contractsOnly=fa
  const previewCard=selected?rivenWeaponPreview(selected,previewWeaponId):null;
  const previewArtwork=weapons.find(w=>w.id===previewWeaponId);
  const names=useMemo(()=>Object.fromEntries(catalog.attributes.map(a=>[a.slug,localized(a.slug,a.name)])),[catalog,i18n.language]);
- async function request(action:string,key='',body:any={}){if(!native)throw Error(L('请在桌面程序中连接市场','Connect to Warframe Market in the desktop app'));try{return await inMarketContext(isCurrent,()=>invoke<{data:any;fetchedAt:string}>('market_request',{action,key,body,token:'',platform:session.platform??'pc'}));}catch(e){if(isCurrent())sessionChanged();throw e;}}
+ async function request(action:string,key='',body:any={}){if(!native)throw Error(L('请在桌面程序中连接市场','Connect to Warframe Market in the desktop app'));try{return await inMarketContext(isCurrent,()=>invoke<{data:any;fetchedAt:string}>('market_request',{action,key,body,token:'',platform:session.platform??'pc'}));}catch(e){if(isCurrent()&&isMarketSessionResetError(e))sessionChanged();throw e;}}
  const actionGate=useMemo(()=>new MarketActionGate(),[context]);
  async function run(fn:()=>Promise<void>){await actionGate.run(async()=>{if(!isCurrent())return;setBusy(true);setError('');setMessage('');try{await fn();}catch(e){if(isCurrent())setError(String(e));}finally{if(isCurrent())setBusy(false);}});}
  useEffect(()=>{

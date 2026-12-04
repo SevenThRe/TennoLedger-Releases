@@ -1186,6 +1186,46 @@ fn faction(code: &str) -> String {
         })
         .unwrap_or_else(|| code.into())
 }
+fn clean_item_label(value: &str) -> String {
+    let mut stripped = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find('<') {
+        stripped.push_str(&rest[..start]);
+        let after_lt = &rest[start + 1..];
+        if let Some(end) = after_lt.find('>') {
+            if end > 0 {
+                stripped.push(' ');
+                rest = &after_lt[end + 1..];
+            } else {
+                stripped.push_str("<>");
+                rest = &after_lt[1..];
+            }
+        } else {
+            stripped.push('<');
+            rest = after_lt;
+        }
+    }
+    stripped.push_str(rest);
+    let tokens: Vec<&str> = stripped.split_whitespace().collect();
+    if tokens.len() >= 5
+        && tokens[1] == "Prime"
+        && tokens[2] == tokens[0]
+        && tokens[3] == "Prime"
+    {
+        let mut out = Vec::with_capacity(tokens.len() - 2);
+        out.push(tokens[0]);
+        out.push(tokens[1]);
+        out.extend_from_slice(&tokens[4..]);
+        return out.join(" ");
+    }
+    if tokens.len() >= 3 && tokens[0] == tokens[1] {
+        let mut out = Vec::with_capacity(tokens.len() - 1);
+        out.push(tokens[0]);
+        out.extend_from_slice(&tokens[2..]);
+        return out.join(" ");
+    }
+    tokens.join(" ")
+}
 fn reward_name(uid: &str) -> String {
     static NAMES: std::sync::OnceLock<BTreeMap<String, String>> = std::sync::OnceLock::new();
     let names = NAMES.get_or_init(|| {
@@ -1196,10 +1236,12 @@ fn reward_name(uid: &str) -> String {
             .into_iter()
             .flatten()
             .filter_map(|(id, item)| {
-                Some((
-                    id.clone(),
-                    item["zh"].as_str().filter(|name|!name.contains('\u{fffd}')).or_else(|| item["en"].as_str())?.into(),
-                ))
+                let raw_name = item["zh"]
+                    .as_str()
+                    .filter(|name| !name.contains('\u{fffd}'))
+                    .or_else(|| item["en"].as_str())?;
+                let cleaned = clean_item_label(raw_name);
+                (!cleaned.is_empty()).then(|| (id.clone(), cleaned))
             })
             .collect();
         let raw: Value =
@@ -1209,10 +1251,13 @@ fn reward_name(uid: &str) -> String {
                 item["id"].as_str(),
                 item["zh"]
                     .as_str()
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.is_empty() && !s.contains('\u{fffd}'))
                     .or_else(|| item["name"].as_str()),
             ) {
-                names.entry(id.into()).or_insert_with(|| name.into());
+                let cleaned = clean_item_label(name);
+                if !cleaned.is_empty() {
+                    names.entry(id.into()).or_insert(cleaned);
+                }
             }
         }
         // The catalog contains generic component labels. Preserve the exact
@@ -2284,6 +2329,25 @@ mod tests {
     }
 
     #[test]fn reward_notifications_identify_special_blueprints_and_weapon_part_parent(){assert_eq!(reward_name("/Lotus/Types/Recipes/Components/OrokinCatalystBlueprint"),"奥罗金催化剂蓝图");let name=reward_name("/Lotus/Types/Recipes/Weapons/WeaponParts/DeraVandalBarrel");assert!(name.contains("德拉"));assert!(name.contains("枪管"));}
+
+    #[test]
+    fn clean_item_label_strips_markup_tags_and_duplicate_leading_prefixes() {
+        assert_eq!(clean_item_label("<ARCHWING> 圣使"), "圣使");
+        assert_eq!(clean_item_label("<ARCHWING> 圣使 圣使 系统 蓝图"), "圣使 系统 蓝图");
+        assert_eq!(
+            clean_item_label("<ARCHWING> 陨蜓 Prime 陨蜓 Prime 系统 蓝图"),
+            "陨蜓 Prime 系统 蓝图"
+        );
+        assert_eq!(
+            clean_item_label("Mandachord Mandachord Chassis"),
+            "Mandachord Chassis"
+        );
+        assert_eq!(clean_item_label("Foo Foo"), "Foo Foo");
+        assert_eq!(clean_item_label("A<TAG>B"), "A B");
+        let amesha = reward_name("/Lotus/Powersuits/Archwing/SupportJetPack/SupportJetPack");
+        assert!(!amesha.contains('<'));
+        assert_eq!(amesha, "圣使");
+    }
 
     #[test]
     fn bounty_rotation_alerts_fire_once_across_restart_and_settings_persist() {

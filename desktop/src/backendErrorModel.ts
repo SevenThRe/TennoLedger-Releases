@@ -131,6 +131,7 @@ export const BACKEND_ERROR_CATALOG: Readonly<Record<string, BackendErrorTemplate
   ARB_EELOG_SEEK_FAILED: { zh: "定位日志失败", en: "Failed to seek EE.log" },
   ARB_EELOG_STAT_FAILED: { zh: "无法读取日志状态", en: "Unable to read EE.log status" },
   ARB_FILTER_INVALID: { zh: "仲裁筛选条件无效", en: "Invalid arbitration filter" },
+  ARB_GAME_EXITED: { zh: "游戏已退出", en: "Game exited" },
   ARB_IMPORT_CANCELLED_OR_MISMATCH: { zh: "导入已取消或账户不一致", en: "Import was cancelled or account changed" },
   ARB_IMPORT_IN_PROGRESS: { zh: "已有日志正在导入，请先取消", en: "A log import is already in progress; cancel it first" },
   ARB_IMPORT_LOG_TOO_LARGE: { zh: "日志超过导入上限 512 MiB", en: "Log file exceeds 512 MiB import limit" },
@@ -266,6 +267,7 @@ export const BACKEND_ERROR_CATALOG: Readonly<Record<string, BackendErrorTemplate
   GAME_EVENT_TIME_INVALID: { zh: "事件时间无效", en: "Invalid game event timestamp" },
   INC_UPDATE_ACK_LOCK_BUSY: { zh: "更新确认锁繁忙", en: "Update acknowledgement lock is busy" },
   INC_UPDATE_CHECK_FIRST: { zh: "请先检查更新", en: "Please check for updates first" },
+  INC_UPDATE_CHUNK_DOWNLOAD_FAILED: { zh: "分片下载失败", en: "Update chunk download failed" },
   INC_UPDATE_FILE_ENTRY_INVALID: { zh: "更新文件条目无效", en: "Invalid file entry in update manifest" },
   INC_UPDATE_INSTALL_DIR_INVALID: { zh: "安装路径无效", en: "Invalid installation directory" },
   INC_UPDATE_IN_PROGRESS: { zh: "更新操作正在进行", en: "An update operation is already in progress" },
@@ -422,11 +424,15 @@ export const BACKEND_ERROR_CATALOG: Readonly<Record<string, BackendErrorTemplate
   MARKET_RESPONSE_TOO_LARGE: { zh: "市场响应体过大", en: "Market response body exceeds size limit" },
   MARKET_REVIEW_INVALID: { zh: "评价内容无效", en: "Invalid review payload" },
   MARKET_RIVEN_ATTR_INVALID: { zh: "无效紫卡词条标识", en: "Invalid Riven attribute slug" },
+  MARKET_SAVED_SESSION_EXPIRED: { zh: "保存的 WM 登录已过期，请重新登录", en: "Saved Warframe Market session expired; please sign in again" },
   MARKET_SCHEMA_CHANGED: { zh: "市场接口格式变化", en: "Unexpected Warframe Market API response format" },
   MARKET_SEARCH_FILTER_UNKNOWN: { zh: "未知筛选条件：{field}", en: "Unknown search filter: {field}" },
   MARKET_SEARCH_INVALID: { zh: "搜索条件无效", en: "Invalid market search criteria" },
+  MARKET_SESSION_ACCOUNT_CHANGED: { zh: "WM 账号已变化，请重新登录", en: "Warframe Market account changed; please sign in again" },
   MARKET_SESSION_CHANGED_PREVIEW: { zh: "市场会话已变化，请重新生成预览", en: "Market session changed; please regenerate the preview" },
+  MARKET_SESSION_EXPIRED: { zh: "WM 登录已过期，请重新登录", en: "Warframe Market session expired; please sign in again" },
   MARKET_SESSION_EXPIRED_TRACE: { zh: "WM 登录已过期，请重新登录 [诊断编号 {traceId}]", en: "Warframe Market session expired; please sign in again [trace {traceId}]" },
+  MARKET_SESSION_RESTORE_FAILED: { zh: "暂时无法恢复 WM 登录：{detail}", en: "Unable to restore Warframe Market session right now: {detail}" },
   MARKET_SLUG_INVALID: { zh: "无效的市场标识", en: "Invalid market item slug" },
   MARKET_TASK_FAILED: { zh: "市场后台任务失败", en: "Market background task failed" },
   MARKET_TOKEN_INVALID: { zh: "无效会话令牌", en: "Invalid market session token" },
@@ -856,9 +862,30 @@ export function hasBackendErrorCode(err: unknown, code: string): boolean {
   return parsed !== null && parsed.code === code;
 }
 
+export function unwrapMarketTraceError(err: unknown): {
+  parsed: ParsedBackendError | null;
+  detail: string | null;
+} {
+  let current = parseBackendError(err);
+  let detail: string | null = null;
+  for (let depth = 0; depth < 6 && current?.code === 'MARKET_LOGIN_WITH_TRACE'; depth += 1) {
+    if (typeof current.params.detail !== 'string') break;
+    detail = current.params.detail;
+    const inner = parseBackendError(detail);
+    if (!inner) {
+      return { parsed: null, detail };
+    }
+    current = inner;
+  }
+  return { parsed: current, detail };
+}
+
 const MARKET_SESSION_RESET_CODES = new Set([
   'MARKET_LOGIN_REQUIRED',
+  'MARKET_SAVED_SESSION_EXPIRED',
+  'MARKET_SESSION_ACCOUNT_CHANGED',
   'MARKET_SESSION_CHANGED_PREVIEW',
+  'MARKET_SESSION_EXPIRED',
   'MARKET_PLATFORM_MISMATCH',
   'MARKET_HTTP_SESSION_EXPIRED',
   'MARKET_SESSION_EXPIRED_TRACE',
@@ -874,20 +901,20 @@ const LEGACY_MARKET_SESSION_RESET_RE =
  * is no longer valid and callers must abort pending work & refresh session state.
  */
 export function isMarketSessionResetError(err: unknown): boolean {
-  const parsed = parseBackendError(err);
+  const { parsed, detail } = unwrapMarketTraceError(err);
   if (parsed) {
     if (parsed.code === 'MARKET_HTTP_WAF_BLOCKED') return false;
     if (MARKET_SESSION_RESET_CODES.has(parsed.code)) return true;
-    if (parsed.code === 'MARKET_LOGIN_WITH_TRACE' && typeof parsed.params.detail === 'string') {
-      const inner = parseBackendError(parsed.params.detail);
-      if (inner) {
-        if (inner.code === 'MARKET_HTTP_WAF_BLOCKED') return false;
-        if (MARKET_SESSION_RESET_CODES.has(inner.code)) return true;
-      }
-    }
-    return parsed.params.status === 401;
+    const rawStatus = parsed.params.status;
+    const status =
+      typeof rawStatus === 'number'
+        ? rawStatus
+        : typeof rawStatus === 'string' && rawStatus.trim()
+          ? Number(rawStatus)
+          : NaN;
+    return status === 401;
   }
-  const message = extractErrorString(err);
+  const message = detail ?? extractErrorString(err);
   return LEGACY_MARKET_SESSION_RESET_RE.test(message);
 }
 

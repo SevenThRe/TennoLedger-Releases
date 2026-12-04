@@ -69,10 +69,58 @@ pub struct ArbitrationState {
     pub scope_epoch: u64,
     pub game_exiting: bool,
 }
+fn is_valid_store_scope(scope: &str) -> bool {
+    scope == crate::account_scope::LEGACY || crate::account_scope::valid(scope)
+}
+
 #[derive(Clone)]
 struct CaptureBinding { scope:String, epoch:u64, started_at:String }
-struct Runtime { refresh_requested:bool, manual_refresh_requested:bool, child: Option<Child>, child_stdin: Option<ChildStdin>, helper_active:bool, game_exiting:bool, generation: u64, account_generation:u64, scope_epoch:u64, live_scope:Option<String>, captures:BTreeMap<String,CaptureBinding>, last_live_read: Option<std::time::Instant>, worker_started_at: Option<Instant>, consecutive_restarts: u32, stderr_ring: VecDeque<String>, status: Status }
+struct Runtime { refresh_requested:bool, manual_refresh_requested:bool, child: Option<Child>, child_stdin: Option<ChildStdin>, helper_active:bool, game_exiting:bool, generation: u64, account_generation:u64, scope_epoch:u64, live_scope:Option<String>, safe_scope:Option<String>, captures:BTreeMap<String,CaptureBinding>, last_live_read: Option<std::time::Instant>, worker_started_at: Option<Instant>, consecutive_restarts: u32, stderr_ring: VecDeque<String>, status: Status }
 impl Runtime {
+ fn effective_scope(&self) -> Option<&str> {
+  if let Some(scope) = self.live_scope.as_deref() {
+   Some(scope)
+  } else if self.status.safe_mode {
+   self.safe_scope.as_deref().filter(|s| is_valid_store_scope(s))
+  } else {
+   None
+  }
+ }
+ fn set_safe_scope(&mut self, scope: Option<&str>) {
+  self.safe_scope = scope.filter(|s| is_valid_store_scope(s)).map(str::to_owned);
+ }
+ fn sync_safe_scope(&mut self, active: Option<&str>) {
+  let valid = active.filter(|s| is_valid_store_scope(s));
+  if self.live_scope.is_none() && self.safe_scope.as_deref() != valid {
+   if self.safe_scope.is_some() || !self.captures.is_empty() {
+    self.scope_epoch += 1;
+    self.captures.clear();
+   }
+   self.set_safe_scope(valid);
+  }
+ }
+ fn matches_arbitration_binding(
+  &self,
+  expected: &(String, u64),
+  store_active_scope: Option<&str>,
+ ) -> bool {
+  if !self.status.enabled || self.scope_epoch != expected.1 {
+   return false;
+  }
+  if let Some(live) = self.live_scope.as_deref() {
+   live == expected.0.as_str()
+  } else if self.status.safe_mode {
+   let Some(safe) = self.safe_scope.as_deref().filter(|s| is_valid_store_scope(s)) else {
+    return false;
+   };
+   if safe != expected.0.as_str() {
+    return false;
+   }
+   store_active_scope.is_none_or(|active| is_valid_store_scope(active) && active == safe)
+  } else {
+   false
+  }
+ }
  fn compute_ocr_gate_with_safe_mode(enabled: bool, live_scope: Option<&str>, safe_mode: bool) -> &'static str {
   if !enabled {
    "stopped"
@@ -104,19 +152,23 @@ impl Runtime {
   if self.status.scan_code=="helper-fetching"{self.status.scan_code=if self.status.enabled{"waiting-data"}else{"stopped"}.into();return true;}
   false
  }
- fn invalidate_account(&mut self){self.account_generation+=1;self.scope_epoch+=1;self.game_exiting=false;self.live_scope=None;self.captures.clear();self.last_live_read=None;self.status.last_read_at=None;self.status.last_inventory_at=None;self.status.inventory_source=None;self.status.last_relic=None;self.status.observed_items=0;self.status.account_code="waiting-data".into();self.status.scan_code="waiting-data".into();self.refresh_requested=true;self.manual_refresh_requested=true;self.sync_ocr_gate();}
+ fn invalidate_account(&mut self){self.account_generation+=1;self.scope_epoch+=1;self.game_exiting=false;self.live_scope=None;self.safe_scope=None;self.captures.clear();self.last_live_read=None;self.status.last_read_at=None;self.status.last_inventory_at=None;self.status.inventory_source=None;self.status.last_relic=None;self.status.observed_items=0;self.status.account_code="waiting-data".into();self.status.scan_code=if self.status.safe_mode{"safe-mode-ocr-only"}else{"waiting-data"}.into();self.refresh_requested=true;self.manual_refresh_requested=true;self.sync_ocr_gate();}
  fn begin_game_exit(&mut self) -> bool {
-  if self.live_scope.is_some() && !self.game_exiting {
+  if self.effective_scope().is_some() && !self.game_exiting {
    self.game_exiting = true;
    return true;
   }
   false
  }
  fn finish_game_exit(&mut self) -> bool {
-  let was_live = self.live_scope.is_some() || !self.captures.is_empty() || self.game_exiting;
+  let was_live = self.live_scope.is_some()
+   || self.safe_scope.is_some()
+   || !self.captures.is_empty()
+   || self.game_exiting;
   self.game_exiting = false;
   self.last_live_read = None;
   self.live_scope = None;
+  self.safe_scope = None;
   self.captures.clear();
   if was_live {
    self.scope_epoch += 1;
@@ -152,18 +204,37 @@ impl Runtime {
   if id.is_empty()||id.len()>80||!id.bytes().all(|c|c.is_ascii_alphanumeric()||b":-_".contains(&c)){return;}
   let Ok(time)=chrono::DateTime::parse_from_rfc3339(started) else{return;};
   let age=chrono::Utc::now().signed_duration_since(time).num_seconds();if !(-2..=120).contains(&age){return;}
-  if self.live_scope.as_deref()!=Some(active)||!crate::account_scope::valid(active){return;}
+  let scope_allowed = if let Some(live) = self.live_scope.as_deref() {
+   live == active && crate::account_scope::valid(active)
+  } else {
+   self.status.enabled && self.status.safe_mode && is_valid_store_scope(active)
+  };
+  if !scope_allowed {return;}
+  if self.live_scope.is_none() && self.status.safe_mode {
+   self.sync_safe_scope(Some(active));
+  }
   if self.captures.len()>=64{self.captures.clear();}
   self.captures.insert(id.into(),CaptureBinding{scope:active.into(),epoch:self.scope_epoch,started_at:started.into()});
  }
  fn capture_result(&self,id:&str,active:&str)->Option<CaptureBinding>{
-  self.captures.get(id).filter(|b|b.epoch==self.scope_epoch&&b.scope==active&&self.live_scope.as_deref()==Some(b.scope.as_str())).cloned()
+  self.captures.get(id).filter(|b|{
+   b.epoch == self.scope_epoch
+    && b.scope == active
+    && if let Some(live) = self.live_scope.as_deref() {
+     live == b.scope
+    } else {
+     self.status.enabled
+      && self.status.safe_mode
+      && self.safe_scope.as_deref() == Some(b.scope.as_str())
+      && is_valid_store_scope(&b.scope)
+    }
+  }).cloned()
  }
 }
 #[derive(Clone)]
 pub struct Collector(Arc<Mutex<Runtime>>);
 impl Default for Collector {
-    fn default() -> Self { Self(Arc::new(Mutex::new(Runtime { refresh_requested:false, manual_refresh_requested:false, child: None, child_stdin: None, helper_active:false, game_exiting:false, generation: 0, account_generation:0,scope_epoch:0,live_scope:None,captures:BTreeMap::new(),last_live_read:None, worker_started_at: None, consecutive_restarts: 0, stderr_ring: VecDeque::with_capacity(STDERR_RING_CAPACITY), status: Status {enabled:false,running:false,code:"stopped".into(),ocr_gate:"stopped".into(),account_code:"waiting-data".into(),inventory_source:None,scan_code:"waiting-data".into(),last_read_at:None,scan:serde_json::json!({}),last_inventory_at:None,observed_items:0,last_relic:None,restart_count:0,safe_mode:false} }))) }
+    fn default() -> Self { Self(Arc::new(Mutex::new(Runtime { refresh_requested:false, manual_refresh_requested:false, child: None, child_stdin: None, helper_active:false, game_exiting:false, generation: 0, account_generation:0,scope_epoch:0,live_scope:None,safe_scope:None,captures:BTreeMap::new(),last_live_read:None, worker_started_at: None, consecutive_restarts: 0, stderr_ring: VecDeque::with_capacity(STDERR_RING_CAPACITY), status: Status {enabled:false,running:false,code:"stopped".into(),ocr_gate:"stopped".into(),account_code:"waiting-data".into(),inventory_source:None,scan_code:"waiting-data".into(),last_read_at:None,scan:serde_json::json!({}),last_inventory_at:None,observed_items:0,last_relic:None,restart_count:0,safe_mode:false} }))) }
 }
 #[derive(Deserialize)]
 #[serde(rename_all="camelCase")]
@@ -268,7 +339,7 @@ impl Collector {
         };
         ArbitrationState {
             binding: if r.status.enabled {
-                r.live_scope.clone().map(|scope| (scope, r.scope_epoch))
+                r.effective_scope().map(|scope| (scope.to_owned(), r.scope_epoch))
             } else {
                 None
             },
@@ -295,14 +366,15 @@ impl Collector {
     ) -> Result<Option<T>, String> {
         // Lock Collector.0 -> AppState.0 in the same order as select_account and apply_account.
         let r = self.0.lock().map_err(|_| crate::i18n_error::code("COLLECTOR_LOCK_FAILED"))?;
-        if !r.status.enabled
-            || r.live_scope.as_deref() != Some(expected.0.as_str())
-            || r.scope_epoch != expected.1
-        {
+        if !r.matches_arbitration_binding(expected, None) {
             return Ok(None);
         }
         let state = app.state::<AppState>();
         let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+        let active = db.active_scope()?;
+        if !r.matches_arbitration_binding(expected, Some(&active)) {
+            return Ok(None);
+        }
         action(&db).map(Some)
     }
     pub fn select_account(&self,app:&tauri::AppHandle,scope:&str,expected:Option<&str>)->Result<Option<collection::Snapshot>,String>{
@@ -311,13 +383,17 @@ impl Collector {
         let state=app.state::<AppState>();let db=state.0.lock().map_err(|_|crate::i18n_error::code("DB_LOCK_FAILED"))?;
         db.require_expected_scope(expected)?;let snapshot=db.load_collection_for_scope(Some(scope))?;db.select_account(scope)?;
         r.invalidate_account();
+        if r.status.safe_mode {
+            r.set_safe_scope(Some(scope));
+        }
         if let Some(s)=&snapshot{r.status.inventory_source=Some(s.source.clone());r.status.last_inventory_at=Some(s.captured_at.clone());r.status.observed_items=s.counts.len();r.status.account_code="saved".into();}
         let _=app.emit("ledger-updated",());let _=app.emit("collection-updated",());let _=app.emit("collector-updated",&r.status);Ok(snapshot)
     }
     pub fn mutate_account_storage<T>(&self,app:&tauri::AppHandle,expected:Option<&str>,action:impl FnOnce(&mut crate::store::Store)->Result<T,String>)->Result<T,String>{
         let mut r=self.0.lock().map_err(|_|crate::i18n_error::code("COLLECTOR_LOCK_FAILED"))?;let state=app.state::<AppState>();let mut db=state.0.lock().map_err(|_|crate::i18n_error::code("DB_LOCK_FAILED"))?;
         db.require_expected_scope(expected)?;let before=db.active_scope()?;let result=action(&mut db)?;
-        if before!=db.active_scope()?{r.invalidate_account();if let Some(s)=db.load_collection()?{r.status.inventory_source=Some(s.source);r.status.last_inventory_at=Some(s.captured_at);r.status.observed_items=s.counts.len();r.status.account_code="saved".into();}let _=app.emit("collector-updated",&r.status);}
+        let after=db.active_scope()?;
+        if before!=after{r.invalidate_account();if r.status.safe_mode{r.set_safe_scope(Some(&after));}if let Some(s)=db.load_collection()?{r.status.inventory_source=Some(s.source);r.status.last_inventory_at=Some(s.captured_at);r.status.observed_items=s.counts.len();r.status.account_code="saved".into();}let _=app.emit("collector-updated",&r.status);}
         Ok(result)
     }
     pub fn apply_safety_policy(
@@ -326,12 +402,24 @@ impl Collector {
         safety: crate::helper_inventory::InventorySyncSafety,
     ) {
         let mut r = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let was_safe = r.status.safe_mode;
         r.status.safe_mode = safety.inventory_safe_mode;
         if safety.inventory_safe_mode {
+            let active = app
+                .try_state::<AppState>()
+                .and_then(|state| state.0.lock().ok().and_then(|db| db.active_scope().ok()));
+            r.sync_safe_scope(active.as_deref());
             r.status.scan_code = "safe-mode-ocr-only".into();
-        } else if r.status.enabled {
-            r.refresh_requested = true;
-            r.manual_refresh_requested = true;
+        } else {
+            if was_safe && r.live_scope.is_none() && (r.safe_scope.is_some() || !r.captures.is_empty()) {
+                r.scope_epoch += 1;
+                r.captures.clear();
+            }
+            r.safe_scope = None;
+            if r.status.enabled {
+                r.refresh_requested = true;
+                r.manual_refresh_requested = true;
+            }
         }
         r.sync_ocr_gate();
         let _ = app.emit("collector-updated", &r.status);
@@ -406,6 +494,10 @@ impl Collector {
                 if safety.inventory_safe_mode {
                     helper.reset();
                     let mut r = this.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let active = app
+                        .try_state::<AppState>()
+                        .and_then(|state| state.0.lock().ok().and_then(|db| db.active_scope().ok()));
+                    r.sync_safe_scope(active.as_deref());
                     let changed = !r.status.safe_mode || r.status.scan_code != "safe-mode-ocr-only";
                     r.status.safe_mode = true;
                     r.status.scan_code = "safe-mode-ocr-only".into();
@@ -504,8 +596,8 @@ impl Collector {
         if live {
             match db.save_live_collection(&snapshot) {Ok(true)=>{let _=app.emit("ledger-updated",());},Ok(false)=>{},Err(_)=>{runtime.status.scan_code="history-save-failed".into();return false;}}
         } else if (decision!=crate::acquisition::Decision::Unchanged||switched) && db.save_collection(&snapshot).is_err(){return runtime.reject("storage-save");}
-        if switched{runtime.scope_epoch+=1;runtime.game_exiting=false;runtime.captures.clear();runtime.live_scope=None;runtime.last_live_read=None;runtime.status.last_read_at=None;runtime.status.last_relic=None;let _=app.emit("ledger-updated",());}
-        if live {runtime.game_exiting=false;runtime.live_scope=snapshot.account_scope.clone();runtime.last_live_read=Some(std::time::Instant::now());runtime.status.last_read_at=Some(chrono::Utc::now().to_rfc3339());}
+        if switched{runtime.scope_epoch+=1;runtime.game_exiting=false;runtime.captures.clear();runtime.live_scope=None;runtime.safe_scope=None;runtime.last_live_read=None;runtime.status.last_read_at=None;runtime.status.last_relic=None;let _=app.emit("ledger-updated",());}
+        if live {runtime.game_exiting=false;runtime.live_scope=snapshot.account_scope.clone();runtime.last_live_read=Some(std::time::Instant::now());runtime.status.last_read_at=Some(chrono::Utc::now().to_rfc3339());} else if runtime.status.safe_mode {runtime.set_safe_scope(Some(target));}
         runtime.sync_ocr_gate();
         runtime.status.account_code=if live{"synced"}else{"cached"}.into();
         let live_vitus=if live {crate::arbitration_run::vitus_from_snapshot(&snapshot)} else {None};
@@ -551,7 +643,7 @@ impl Collector {
     }
     pub fn stop(&self) {
         let mut r=self.0.lock().unwrap_or_else(|e|e.into_inner());
-        r.generation+=1;r.game_exiting=false;r.last_live_read=None;r.live_scope=None;r.captures.clear();r.scope_epoch+=1;
+        r.generation+=1;r.game_exiting=false;r.last_live_read=None;r.live_scope=None;r.safe_scope=None;r.captures.clear();r.scope_epoch+=1;
         r.child_stdin=None;
         r.worker_started_at=None;
         r.consecutive_restarts=0;
@@ -586,7 +678,12 @@ impl Collector {
                 r.manual_refresh_requested = true;
             }
             if r.status.scan_code == "stopped" {
-                r.status.scan_code = "waiting-data".into();
+                r.status.scan_code = if r.status.safe_mode {
+                    "safe-mode-ocr-only"
+                } else {
+                    "waiting-data"
+                }
+                .into();
             }
             r.status.running = false;
             r.status.code = "starting".into();
@@ -887,14 +984,22 @@ pub async fn collector_set_enabled(enabled:bool,app:tauri::AppHandle)->Result<St
     tauri::async_runtime::spawn_blocking(move||{
         let _perf=crate::diagnostics::perf_scope("collector_set_enabled");
         let state=app.state::<Collector>();
-        app.state::<AppState>().0.lock().map_err(|_|"database-lock")?.set_auto_collect(enabled)?;
+        let active = {
+            let app_state = app.state::<AppState>();
+            let db = app_state.0.lock().map_err(|_| "database-lock")?;
+            db.set_auto_collect(enabled)?;
+            db.active_scope().ok()
+        };
         if enabled {
             let already_running={
                 let mut r=state.0.lock().unwrap_or_else(|e|e.into_inner());
                 let was_enabled=r.status.enabled;
                 r.status.enabled=true;
+                if r.status.safe_mode && r.live_scope.is_none() {
+                    r.set_safe_scope(active.as_deref());
+                }
                 r.sync_ocr_gate();
-                if r.status.scan_code=="stopped"{r.status.scan_code="waiting-data".into();}
+                if r.status.scan_code=="stopped"{r.status.scan_code=if r.status.safe_mode{"safe-mode-ocr-only"}else{"waiting-data"}.into();}
                 if !was_enabled{r.refresh_requested=true;r.manual_refresh_requested=true;}
                 was_enabled&&r.status.running&&r.child.is_some()
             };
@@ -1379,6 +1484,91 @@ pub fn collector_stderr_tail(state: tauri::State<Collector>) -> Vec<String> {
             ring.back().unwrap(),
             &format!("err-line-{}", STDERR_RING_CAPACITY + 9)
         );
+    }
+
+    #[test]
+    fn safe_mode_binds_validated_store_scope_for_ocr_and_arbitration_and_invalidates_on_switch() {
+        let collector = Collector::default();
+        let acct_a = crate::account_scope::from_value(&serde_json::json!({"AccountId": "SafeA"}))
+            .unwrap()
+            .unwrap();
+        let acct_b = crate::account_scope::from_value(&serde_json::json!({"AccountId": "SafeB"}))
+            .unwrap()
+            .unwrap();
+        let now = chrono::Utc::now().to_rfc3339();
+
+        {
+            let mut r = collector.0.lock().unwrap();
+            r.status.enabled = true;
+            r.status.safe_mode = true;
+            assert!(r.sync_ocr_gate());
+            assert_eq!(r.status.ocr_gate, "ready");
+
+            // Empty or malformed scopes are rejected in safe mode.
+            r.capture_start("safe:empty", &now, "");
+            assert!(r.capture_result("safe:empty", "").is_none());
+            r.capture_start("safe:bad", &now, "not-a-valid-scope");
+            assert!(r.capture_result("safe:bad", "not-a-valid-scope").is_none());
+            r.sync_safe_scope(Some("not-a-valid-scope"));
+            assert!(r.safe_scope.is_none());
+
+            // Validated Store scope binds OCR captures and arbitration without live_scope.
+            r.capture_start("safe:a1", &now, &acct_a);
+            let bound = r.capture_result("safe:a1", &acct_a).unwrap();
+            assert_eq!(bound.scope, acct_a);
+            assert!(r.live_scope.is_none());
+            assert!(r.capture_result("safe:a1", &acct_b).is_none());
+
+            let epoch_a = bound.epoch;
+            assert!(r.matches_arbitration_binding(&(acct_a.clone(), epoch_a), Some(&acct_a)));
+            assert!(!r.matches_arbitration_binding(&(acct_a.clone(), epoch_a), Some(&acct_b)));
+            assert!(!r.matches_arbitration_binding(&(acct_a.clone(), epoch_a), Some("")));
+            assert!(!r.matches_arbitration_binding(&(acct_a.clone(), epoch_a + 1), Some(&acct_a)));
+        }
+
+        let state_a = collector.arbitration_state();
+        assert_eq!(state_a.binding, Some((acct_a.clone(), 0)));
+
+        // Switching accounts invalidates prior captures and bumps scope_epoch.
+        {
+            let mut r = collector.0.lock().unwrap();
+            r.invalidate_account();
+            assert!(r.capture_result("safe:a1", &acct_a).is_none());
+            assert_eq!(r.scope_epoch, 1);
+            assert!(!r.matches_arbitration_binding(&(acct_a.clone(), 0), Some(&acct_a)));
+
+            r.set_safe_scope(Some(&acct_b));
+            assert!(r.matches_arbitration_binding(&(acct_b.clone(), 1), Some(&acct_b)));
+            assert!(!r.matches_arbitration_binding(&(acct_a.clone(), 1), Some(&acct_b)));
+            r.capture_start("safe:b1", &now, &acct_b);
+            let bound_b = r.capture_result("safe:b1", &acct_b).unwrap();
+            assert_eq!(bound_b.scope, acct_b);
+            assert_eq!(bound_b.epoch, 1);
+
+            // Legacy unassigned Store scope is also valid in safe mode.
+            r.sync_safe_scope(Some(crate::account_scope::LEGACY));
+            assert_eq!(r.scope_epoch, 2);
+            assert!(r.capture_result("safe:b1", &acct_b).is_none());
+            r.capture_start("safe:legacy", &now, crate::account_scope::LEGACY);
+            let bound_legacy = r
+                .capture_result("safe:legacy", crate::account_scope::LEGACY)
+                .unwrap();
+            assert_eq!(bound_legacy.scope, crate::account_scope::LEGACY);
+            assert_eq!(bound_legacy.epoch, 2);
+            assert!(r.matches_arbitration_binding(
+                &(crate::account_scope::LEGACY.to_string(), 2),
+                Some(crate::account_scope::LEGACY)
+            ));
+        }
+
+        // Disabled collector never exposes or accepts safe-mode bindings.
+        collector.stop();
+        assert!(collector.arbitration_binding().is_none());
+        {
+            let mut r = collector.0.lock().unwrap();
+            r.capture_start("safe:stopped", &now, &acct_a);
+            assert!(r.capture_result("safe:stopped", &acct_a).is_none());
+        }
     }
 
 }

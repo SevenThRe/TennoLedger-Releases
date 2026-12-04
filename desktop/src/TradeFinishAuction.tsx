@@ -1,6 +1,7 @@
 import {useTranslation} from 'react-i18next';
 import ThemeSelect from './ThemeSelect';
 import {parseCompletionStatus} from './tradeCompletionReceipt';
+import {marketWriteDefinitelyRejected} from './marketActions';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {native} from './api';
@@ -25,7 +26,7 @@ export default function TradeFinishAuction({candidate,context,disabled,onBusy,on
  const request=(action:string,id='',body:any={})=>invoke<{data:any}>('market_request_scoped',{action,key:id,body,platform:context.platform,expectedAccount:context.accountId,expectedPlatform:context.platform});
  async function own():Promise<Auction[]>{const response=await request('auctions_mine');const parsed=parseFinishAuctions(response.data);if(parsed.unverified&&alive.current)setMessage(parsed.unverified+L(" 条挂售信息不完整，未允许操作"," contracts have incomplete data and cannot be changed"));return parsed.rows;}
  async function load(){if(lock.current||disabled||!native)return;lock.current=true;setBusy(true);onBusy(true);setMessage('');const run=generation.current;try{const latest=await own();if(alive.current&&run===generation.current){setRows(latest.filter(a=>!a.closed));setOpen(true);setSelected(null);setChecked(false);setFinished(false);}}catch(e){if(alive.current&&run===generation.current)setMessage(String(e));}finally{lock.current=false;if(alive.current){setBusy(false);onBusy(false);}}}
- useEffect(()=>{if(!selected||!native)return;let live=true;void invoke('trade_completion_status',{eventId:candidate.id,orderId:'auction:'+selected.id,marketAccount:context.accountId,platform:context.platform,expectedScope:candidate.accountScope}).then(parseCompletionStatus).then(status=>{if(live&&status){setFinished(true);setMessage(status==='accepted'?L("此挂售已有完成回执","This contract already has a completion receipt"):L("此挂售已有执行意图或结果待核对，未重复提交","This contract has an existing submission or uncertain result; it was not resubmitted"));if(status==='accepted')onAccepted();}}).catch(()=>{});return()=>{live=false;};},[selected?.id,candidate.id,candidate.accountScope,context.accountId,context.platform]);
+ useEffect(()=>{if(!selected||!native)return;let live=true;void invoke('trade_completion_status',{eventId:candidate.id,orderId:'auction:'+selected.id,marketAccount:context.accountId,platform:context.platform,expectedScope:candidate.accountScope}).then(parseCompletionStatus).then(status=>{if(live&&status&&status!=='rejected'){setFinished(true);setMessage(status==='accepted'?L("此挂售已有完成回执","This contract already has a completion receipt"):L("此挂售已有执行意图或结果待核对，未重复提交","This contract has an existing submission or uncertain result; it was not resubmitted"));if(status==='accepted')onAccepted();}}).catch(()=>{});return()=>{live=false;};},[selected?.id,candidate.id,candidate.accountScope,context.accountId,context.platform]);
  async function finish(){
   if(!selected||!canWrite||!checked||lock.current||disabled||!native||finished||candidate.side!=='sale')return;lock.current=true;setBusy(true);onBusy(true);setMessage('');const run=generation.current,planned=structuredClone(selected),actor={...context};
   try{
@@ -36,7 +37,7 @@ export default function TradeFinishAuction({candidate,context,disabled,onBusy,on
    const receipt=await invoke<{acquired:boolean;status:string}>('trade_completion_intent',fields);
    if(!receipt.acquired){setFinished(true);setMessage(receipt.status==='accepted'?L("此挂售已登记完成","This contract was already marked complete"):L("上次挂售完成结果待核对，未重复提交","The previous completion needs review; it was not resubmitted"));return;}
    if(!alive.current||run!==generation.current||!sameBulkContext(actor,ctx.current)){try{await invoke('trade_completion_result',{...fields,outcome:'uncertain',error:L("会话变化，未发送挂售完成请求","The session changed; no contract completion was sent")});}catch{}return;}
-   try{await request('auction_close',planned.id);}catch(e){try{await invoke('trade_completion_result',{...fields,outcome:'uncertain',error:String(e)});}catch{}if(alive.current&&run===generation.current)setFinished(true);throw e;}
+   try{await request('auction_close',planned.id);}catch(e){const rejected=marketWriteDefinitelyRejected(e);let released=false;try{await invoke('trade_completion_result',{...fields,outcome:rejected?'rejected':'uncertain',error:String(e)});released=rejected;}catch{}if(!released&&alive.current&&run===generation.current)setFinished(true);throw e;}
    await invoke('trade_completion_result',{...fields,outcome:'accepted',error:null});
    if(alive.current&&run===generation.current){setFinished(true);setMessage(L("市场已确认结束该紫卡挂售","The market confirmed this Riven contract is complete"));onAccepted();await onRefresh();await notifyMarketOrdersChanged({kind:'synced',source:'trade-finish-auction'});}
   }catch(e){if(alive.current&&run===generation.current)setMessage(String(e)+L("；未自动重试","; no automatic retry was made"));}finally{lock.current=false;if(alive.current){setBusy(false);onBusy(false);}}

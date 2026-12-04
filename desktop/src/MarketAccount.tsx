@@ -14,6 +14,7 @@ import MarketIcon from './MarketIcon';
 import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
 import {native} from './api';
+import {localizeBackendErrorIfStructured} from './backendErrorModel';
 import './marketAccount.css';
 export type MarketSession={accountId?:string|null;sessionGeneration?:number;connected:boolean;ingameName?:string|null;verified?:boolean|null;verificationReason?:string;platform?:string;remembered?:boolean;restoring?:boolean;sessionError?:string|null;};
 const disconnected:MarketSession={connected:false};
@@ -77,7 +78,7 @@ export default function MarketAccount({platform:marketPlatform,initiallyOpen=tru
   await authGate.current.run(async()=>{
   setBusy(true);setError('');
   try{
-   if(!native)throw Error('请在桌面程序中登录');
+   if(!native)throw Error(L('请在桌面程序中登录','Open the desktop app to sign in'));
    let next:MarketSession;
    if(mode==='login')next=await invoke<MarketSession>('market_login',{email:email.trim(),password,platform:marketPlatform??platform,remember});
    else if(mode==='refresh')next=await invoke<MarketSession>('market_refresh_session');
@@ -93,9 +94,10 @@ export default function MarketAccount({platform:marketPlatform,initiallyOpen=tru
  useEscapeHandler(dialogVisible&&!busy,()=>{setPassword('');setOpen(false);});
  useEffect(()=>{if(!open)return;const onKeyDown=(e:KeyboardEvent)=>{if(e.key==='Tab'){const nodes=[...(dialogRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),a[href],summary')??[])].filter(node=>node.getClientRects().length>0);if(nodes.length){const index=nodes.indexOf(document.activeElement as HTMLElement);if(e.shiftKey&&index<=0){e.preventDefault();nodes[nodes.length-1].focus();}else if(!e.shiftKey&&(index===nodes.length-1||index===-1)){e.preventDefault();nodes[0].focus();}}}};window.addEventListener('keydown',onKeyDown);return()=>window.removeEventListener('keydown',onKeyDown);},[open]);
  const viewMode=marketAuthViewMode(session,native,forceCredentials);
- const dialogError=marketDialogError(error,session.sessionError);
+ const sessionError=session.sessionError?(localizeBackendErrorIfStructured(session.sessionError,en?'en':'zh')??session.sessionError):null;
+ const dialogError=marketDialogError(error,sessionError);
  return <div className="marketAccount" onClick={event=>{const link=event.target instanceof Element?event.target.closest<HTMLAnchorElement>('a[href]'):null;if(native&&link){event.preventDefault();void invoke('open_market_account_link',{url:link.href}).catch(e=>setError(String(e)));}}}>
-  {session.connected?<div className="marketAccountIdentity"><span>{session.ingameName??L('已登录','Signed in')}</span><button disabled={busy} onClick={()=>void auth('refresh')}>{L('刷新账户状态','Refresh account')}</button><button disabled={busy} onClick={()=>void auth('logout')}>{busy?L('处理中…','Working…'):L('退出登录','Log out')}</button></div>:session.restoring?<span role="status">{L('正在恢复 WM 登录…','Restoring WM session…')}</span>:session.remembered?<button className="marketLoginTrigger" title={session.sessionError??undefined} onClick={()=>{setForceCredentials(false);setOpen(true);}}>{L('恢复 WM 登录','Restore WM session')}</button>:<button className="marketLoginTrigger" onClick={()=>setOpen(true)}>{L('登录 warframe.market','Sign in to warframe.market')}</button>}
+  {session.connected?<div className="marketAccountIdentity"><span>{session.ingameName??L('已登录','Signed in')}</span><button disabled={busy} onClick={()=>void auth('refresh')}>{L('刷新账户状态','Refresh account')}</button><button disabled={busy} onClick={()=>void auth('logout')}>{busy?L('处理中…','Working…'):L('退出登录','Log out')}</button></div>:session.restoring?<span role="status">{L('正在恢复 WM 登录…','Restoring WM session…')}</span>:session.remembered?<button className="marketLoginTrigger" title={sessionError??undefined} onClick={()=>{setForceCredentials(false);setOpen(true);}}>{L('恢复 WM 登录','Restore WM session')}</button>:<button className="marketLoginTrigger" onClick={()=>setOpen(true)}>{L('登录 warframe.market','Sign in to warframe.market')}</button>}
   {createPortal(<AnimatePresence>{dialogVisible&&<m.div key="market-auth-modal" className="marketAuthShade" style={authBounds} {...modalBackdropProps(reduced)}><m.section ref={dialogRef} role="dialog" aria-modal="true" aria-label={viewMode==='recovery'?L('恢复 warframe.market 登录','Restore warframe.market session'):L('登录 warframe.market','Sign in to warframe.market')} className="marketAuthDialog" {...modalPanelProps(reduced)}>
    <button type="button" className="marketAuthClose" aria-label={L('关闭登录','Close sign in')} disabled={busy} onClick={()=>{setPassword('');setOpen(false);}}><MarketIcon name="close"/></button>
    <div className="marketAccountBrand"/><h2>{viewMode==='recovery'?L('恢复 warframe.market 登录','Restore warframe.market session'):L('登录 warframe.market','Sign in to warframe.market')}</h2>
@@ -118,6 +120,6 @@ export default function MarketAccount({platform:marketPlatform,initiallyOpen=tru
   {session.connected&&<MarketPresence session={session}/>}
   {session.connected&&session.verified!==true&&<small>{session.verificationReason??L('请先在 Warframe Market 完成游戏账号验证。','Verify your game account on warframe.market first.')}</small>}
   {session.connected&&error&&<p className="marketLoginError" role="alert">{error}</p>}
-  {!dialogVisible&&session.sessionError&&<p className="marketLoginError" role="status">{session.sessionError}</p>}
+  {!dialogVisible&&sessionError&&<p className="marketLoginError" role="status">{sessionError}</p>}
  </div>;
 }

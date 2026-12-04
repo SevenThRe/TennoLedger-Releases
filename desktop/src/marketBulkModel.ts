@@ -1,4 +1,5 @@
-import { parseBackendError } from './backendErrorModel.ts';
+import { unwrapMarketTraceError } from './backendErrorModel.ts';
+import { marketWriteDefinitelyRejected } from './marketActions.ts';
 export type BulkAction='prices'|'show'|'hide'|'fix'|'delete';
 export type BulkContext={accountId:string;platform:string};
 export type BulkOrder={id:string;itemId:string;type:'sell'|'buy';platinum:number;quantity:number;visible?:boolean;rank?:number|null;subtype?:string|null;charges?:number|null;amberStars?:number|null;cyanStars?:number|null;perTrade?:number|null};
@@ -50,12 +51,22 @@ export function buildBulkPlan(action:BulkAction,selected:readonly BulkOrder[],al
 export type BulkStatus='pending'|'running'|'succeeded'|'unchanged'|'skipped'|'failed'|'uncertain'|'cancelled';
 export type BulkResult={id:string;status:BulkStatus;message:string};
 export function isGroupEndpointUnsupported(error:unknown):boolean{
- const parsed = parseBackendError(error);
- if (parsed && parsed.code.startsWith('MARKET_HTTP_')) {
-  const status = Number(parsed.params?.status);
-  if (status === 404 || status === 405) return true;
+ const { parsed, detail } = unwrapMarketTraceError(error);
+ if (parsed) {
+  if (parsed.code.startsWith('MARKET_HTTP_')) {
+   const rawStatus = parsed.params?.status;
+   const status =
+    typeof rawStatus === 'number'
+     ? rawStatus
+     : typeof rawStatus === 'string' && rawStatus.trim()
+      ? Number(rawStatus)
+      : NaN;
+   return status === 404 || status === 405;
+  }
+  return false;
  }
- const message=error instanceof Error?error.message:String(error??'');
+ const raw = detail ?? (error instanceof Error ? error.message : String(error ?? ''));
+ const message = raw.trim().replace(/^(?:Error:\s*)+/i, '');
  return /^(?:市场|Market) HTTP (404|405)(?:[：:(\s]|$)/i.test(message);
 }
 export function canUseGroupVisibility(plan:Pick<BulkPlan,'action'|'items'|'scope'|'totalOrders'>):boolean{
@@ -101,7 +112,7 @@ export class MarketBulkRunner{
     const reserved=await io.reserve?.(item);if(reserved){row.status='skipped';row.message=reserved;publish();continue;}
     if(this.cancelled||!sameBulkContext(plan.context,io.context())){row.status='cancelled';row.message='发送前已取消；已预留的成交请手动核对';break;}
     sent=true;await io.write(item);row.status='succeeded';row.message='市场已返回成功回执';
-   }catch(error){row.status=sent?'uncertain':'failed';row.message=String(error)+(sent?'；请刷新核对，未自动重试':'；读取失败，未发送变更');publish();break;}
+   }catch(error){const uncertain=sent&&!marketWriteDefinitelyRejected(error);row.status=uncertain?'uncertain':'failed';row.message=String(error)+(uncertain?'；请刷新核对，未自动重试':sent?'；市场已明确拒绝，未变更订单':'；读取失败，未发送变更');publish();break;}
    publish();
   }}finally{for(const row of result)if(row.status==='pending'||row.status==='running'){row.status='cancelled';row.message='未执行；已完成变更保留';}this.started=false;publish();}
   return result;

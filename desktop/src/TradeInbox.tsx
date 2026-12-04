@@ -23,14 +23,14 @@ export default function TradeInbox(){
  const confirmation=useMemo(()=>new TradeConfirmation(),[scope]);
  const [catalog,setCatalog]=useState<TradeCatalogItem[]>([]),[events,setEvents]=useState<GameTradeFinished[]>([]);
  const resolveItem=useMemo(()=>tradeItemResolver(catalog),[catalog]);
- useEffect(()=>{let live=true;void fetchJsonCached<{items?:TradeCatalogItem[]}>('/catalog.json','物品目录未加载').then(data=>{if(live&&Array.isArray(data.items))setCatalog(data.items);}).catch(()=>{});return()=>{live=false;};},[]);
+ useEffect(()=>{let live=true;void fetchJsonCached<{items?:TradeCatalogItem[]}>('/catalog.json',L('物品目录未加载','Item catalog failed to load')).then(data=>{if(live&&Array.isArray(data.items))setCatalog(data.items);}).catch(()=>{});return()=>{live=false;};},[]);
  // The key travels with the rows: an account switch cannot persist an old render into the new bucket.
  const [bucket,setBucket]=useState(()=>({key:pendingStorage,rows:pending(pendingStorage,handledStorage)}));
  const rows=bucket.key===pendingStorage?bucket.rows:[];
  const setRows=(change:(old:Candidate[])=>Candidate[])=>setBucket(old=>({key:pendingStorage,rows:change(old.key===pendingStorage?old.rows:[])}));
  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
  useEffect(()=>{setBucket({key:pendingStorage,rows:pending(pendingStorage,handledStorage)});setError('');setBusy(false);setEvents([]);},[pendingStorage,handledStorage]);
- useEffect(()=>{if(bucket.key!==pendingStorage)return;try{localStorage.setItem(pendingStorage,JSON.stringify(bucket.rows));}catch{setError('待确认记录保存失败');}},[bucket,pendingStorage]);
+ useEffect(()=>{if(bucket.key!==pendingStorage)return;try{localStorage.setItem(pendingStorage,JSON.stringify(bucket.rows));}catch{setError(L('待确认记录保存失败','Failed to save pending trade confirmations'));}},[bucket,pendingStorage]);
  useEffect(()=>{
   const syncPending=()=>setBucket({key:pendingStorage,rows:pending(pendingStorage,handledStorage)});
   const onStorage=(e:StorageEvent)=>{if(e.key===pendingStorage||e.key===handledStorage||e.key===null)syncPending();};
@@ -56,7 +56,7 @@ export default function TradeInbox(){
   return()=>{live=false;window.removeEventListener('trades-updated',read);void off.then(f=>f()).catch(()=>{});void game.then(f=>f()).catch(()=>{});};
  },[scope,pendingStorage,handledStorage,confirmation]);
  async function confirm(row:Candidate,side:'sale'|'purchase'){
-  if(matchingConfirmedTrades(row,side,resolveItem(row.name),events).length){setError('此笔已由游戏日志确认并入账，请核对现有交易记录。');return;}
+  if(matchingConfirmedTrades(row,side,resolveItem(row.name),events).length){setError(L('此笔已由游戏日志确认并入账，请核对现有交易记录。','This trade was already recorded by the game log; review existing records.'));return;}
   setError('');try{
    const warning=await confirmation.run(row.id,async()=>{setBusy(true);await invoke('confirm_trade',{expectedScope:scope,input:JSON.stringify({trades:[tradeCandidateRecord(row,side,resolveItem(row.name))]})});},()=>{
     if(activeScope.current!==scope)return;
@@ -68,6 +68,6 @@ export default function TradeInbox(){
  if(!rows.length&&!error)return null;
  return <details className="tradeInboxDisclosure"><summary>{L('交易待确认','Trade confirmation')} · {rows.length}</summary><section className="panel"><p className="muted">{L('核对物品、数量及实际总白金后确认。','Verify the item, quantity and actual total platinum before confirming.')}</p>{error&&<p role="alert">{error}</p>}{rows.map(row=>{
   const id=resolveItem(row.name),sale=matchingConfirmedTrades(row,'sale',id,events),purchase=matchingConfirmedTrades(row,'purchase',id,events);
-  return <div key={row.id} className="collectionTools"><span>{row.name}{(sale.length>0||purchase.length>0)&&<small role="status"> · {L('游戏日志已记录'+(sale.length?'卖出':'买入')+'，请核对现有记录','Already recorded by the game log; review existing records')}</small>}</span><label>{L('交易对象','Trading partner')} <input aria-label={L('交易对象','Trading partner')} title={L('可留空','Optional')} value={row.partner??''} disabled={busy} onChange={e=>setRows(old=>old.map(r=>r.id===row.id?{...r,partner:e.target.value}:r))}/></label><label>{L('数量','Quantity')} <input aria-label={L('成交数量','Traded quantity')} disabled={busy} type="number" min="1" value={row.quantity} onChange={e=>setRows(old=>old.map(r=>r.id===row.id?{...r,quantity:Math.max(1,Math.floor(Number(e.target.value)||1))}:r))}/></label><label>{L('总白金','Total platinum')} <input aria-label={L('成交总白金','Total platinum')} disabled={busy} type="number" min="0" value={row.platinum} onChange={e=>setRows(old=>old.map(r=>r.id===row.id?{...r,platinum:Math.max(0,Math.floor(Number(e.target.value)||0))}:r))}/></label><button disabled={busy||!native||sale.length>0} onClick={()=>void confirm(row,'sale')}>{L('确认卖出','Confirm sale')}</button><button disabled={busy||!native||purchase.length>0} onClick={()=>void confirm(row,'purchase')}>{L('确认买入','Confirm purchase')}</button><button disabled={busy} onClick={()=>{try{remember(row.id,handledStorage);setRows(old=>old.filter(r=>r.id!==row.id));}catch{setError('忽略状态保存失败');}}}>{L('忽略','Ignore')}</button></div>;
+  return <div key={row.id} className="collectionTools"><span>{row.name}{(sale.length>0||purchase.length>0)&&<small role="status"> · {L('游戏日志已记录'+(sale.length?'卖出':'买入')+'，请核对现有记录','Already recorded by the game log; review existing records')}</small>}</span><label>{L('交易对象','Trading partner')} <input aria-label={L('交易对象','Trading partner')} title={L('可留空','Optional')} value={row.partner??''} disabled={busy} onChange={e=>setRows(old=>old.map(r=>r.id===row.id?{...r,partner:e.target.value}:r))}/></label><label>{L('数量','Quantity')} <input aria-label={L('成交数量','Traded quantity')} disabled={busy} type="number" min="1" value={row.quantity} onChange={e=>setRows(old=>old.map(r=>r.id===row.id?{...r,quantity:Math.max(1,Math.floor(Number(e.target.value)||1))}:r))}/></label><label>{L('总白金','Total platinum')} <input aria-label={L('成交总白金','Total platinum')} disabled={busy} type="number" min="0" value={row.platinum} onChange={e=>setRows(old=>old.map(r=>r.id===row.id?{...r,platinum:Math.max(0,Math.floor(Number(e.target.value)||0))}:r))}/></label><button disabled={busy||!native||sale.length>0} onClick={()=>void confirm(row,'sale')}>{L('确认卖出','Confirm sale')}</button><button disabled={busy||!native||purchase.length>0} onClick={()=>void confirm(row,'purchase')}>{L('确认买入','Confirm purchase')}</button><button disabled={busy} onClick={()=>{try{remember(row.id,handledStorage);setRows(old=>old.filter(r=>r.id!==row.id));}catch{setError(L('忽略状态保存失败','Failed to save ignored trade state'));}}}>{L('忽略','Ignore')}</button></div>;
  })}{!rows.length&&<p className="muted">{L('暂无交易候选','No trade candidates')}</p>}</section></details>;
 }

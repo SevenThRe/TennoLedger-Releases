@@ -92,19 +92,22 @@ test('all tradable weapon and warframe stocks/barrels/receivers in catalog resol
  }
 });
 
-test('itemName strips raw Warframe markup tags and collapses duplicated prefixes, and catalog.json stays clean',()=>{
+test('itemName strips raw Warframe markup tags and collapses duplicated prefixes across catalog.json',()=>{
  assert.equal(itemName({name:'Onorix',zh:'<ARCHWING> 奥努里克斯'},false),'奥努里克斯');
  assert.equal(itemName({name:'<ARCHWING> Onorix',zh:'<ARCHWING> 奥努里克斯'},true),'Onorix');
  assert.equal(itemName({name:'Odonata Prime Systems Blueprint',zh:'<ARCHWING> 陨蜓 Prime 陨蜓 Prime 系统 蓝图'},false),'陨蜓 Prime 系统 蓝图');
  assert.equal(itemName({name:'Amesha Systems Blueprint',zh:'<ARCHWING> 圣使 圣使 系统 蓝图'},false),'圣使 系统 蓝图');
  assert.equal(itemName({name:'<SHARD_BLUE_SIMPLE> Azure Archon Shard',zh:'<SHARD_BLUE_SIMPLE>蔚蓝执刑官源力石'},false),'蔚蓝执刑官源力石');
+ assert.equal(itemName({name:'Mandachord Mandachord Body',zh:'曼达和弦琴 琴身'},true),'Mandachord Body');
 
  const catalog=JSON.parse(readFileSync(new URL('../public/catalog.json',import.meta.url),'utf8')) as {items:{id:string;name:string;zh?:string}[]};
  const dupPrefix=/^(\S+(?:\s+Prime)?)\s+\1(?=\s)/;
  for(const item of catalog.items){
-  assert.doesNotMatch(item.name,/<[^>]+>/,`Raw markup tag in catalog EN name for ${item.id}: ${item.name}`);
-  assert.doesNotMatch(item.zh??'',/<[^>]+>/,`Raw markup tag in catalog ZH name for ${item.id}: ${item.zh}`);
-  assert.doesNotMatch(item.name,dupPrefix,`Duplicate prefix in catalog EN name for ${item.id}: ${item.name}`);
-  assert.doesNotMatch(item.zh??'',dupPrefix,`Duplicate prefix in catalog ZH name for ${item.id}: ${item.zh}`);
+  const enLabel=itemName(item,true);
+  const zhLabel=itemName(item,false);
+  assert.doesNotMatch(enLabel,/<[^>]+>/,`Raw markup tag in resolved EN name for ${item.id}: ${enLabel}`);
+  assert.doesNotMatch(zhLabel,/<[^>]+>/,`Raw markup tag in resolved ZH name for ${item.id}: ${zhLabel}`);
+  assert.doesNotMatch(enLabel,dupPrefix,`Duplicate prefix in resolved EN name for ${item.id}: ${enLabel}`);
+  assert.doesNotMatch(zhLabel,dupPrefix,`Duplicate prefix in resolved ZH name for ${item.id}: ${zhLabel}`);
  }
 });

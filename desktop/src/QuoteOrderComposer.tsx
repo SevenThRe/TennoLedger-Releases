@@ -4,6 +4,7 @@ import {useEffect,useMemo,useRef,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {useMarketSession,sessionChanged} from './MarketAccount';
 import {MarketActionGate,marketWriteDefinitelyRejected} from './marketActions';
+import {localizeBackendErrorIfStructured} from './backendErrorModel';
 import {inMarketContext} from './marketRequestContext';
 import {native} from './api';
 import {defaultMarketExtras,specialNumbers,marketSubtypeLabel,type MarketExtras} from './marketSpecial';
@@ -39,7 +40,7 @@ export default function QuoteOrderComposer({target,mode,suggested,en,onPosted,on
    const response=await inMarketContext(current,()=>invoke<{data:{id?:string}}>('market_request_scoped',{action:'create',key:'',platform:requestPlatform,body,expectedAccount:session.accountId??'',expectedPlatform:requestPlatform,expectedGeneration:session.sessionGeneration??null}));
    if(typeof response.data?.id!=='string'||!response.data.id)throw Error(en?'Receipt missing; check My orders before retrying':'未收到订单回执，请先核对“我的订单”');
    setReceipt('posted');void notifyMarketOrdersChanged({kind:'mutated',source:'quote-composer'});onPosted();
-  }catch(e){if(current()){setError(String(e));if(sent&&!marketWriteDefinitelyRejected(e))setReceipt('uncertain');}}finally{if(current())setBusy(false);}});}
+  }catch(e){if(current()){setError(localizeBackendErrorIfStructured(e,en?'en':'zh')??String(e));if(sent&&!marketWriteDefinitelyRejected(e))setReceipt('uncertain');}}finally{if(current())setBusy(false);}});}
  const fieldsDisabled=busy||receipt!=='idle';
  async function refreshAccount(){await gate.run(async()=>{setBusy(true);try{const state=await invoke<{verified?:boolean}>('market_refresh_session');sessionChanged();if(active.current===context){setReceipt('idle');setError(state.verified===true?'':state.verified===false?(en?'Verify your game account on warframe.market':'WM 账号尚未完成游戏账号验证'):(en?'WM did not confirm account verification':'WM 未返回可确认的账号验证状态'));}}catch(e){if(active.current===context)setError(String(e));}finally{if(active.current===context)setBusy(false);}});}
  return <div className={'quoteComposer '+mode}><form onSubmit={e=>{e.preventDefault();if(!session.connected)openMarketLogin();else void submit();}}>

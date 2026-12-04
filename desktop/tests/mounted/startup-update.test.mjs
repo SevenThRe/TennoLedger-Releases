@@ -185,4 +185,67 @@ const tick = () => new Promise(r => setTimeout(r, 30));
   console.log('PASS StartupUpdate caches readyAcknowledged after incremental_ready succeeds');
 }
 
-console.log('PASS 2 mounted StartupUpdate recovery & retry scenarios');
+// Scenario 3: INC_UPDATE_ROLLED_BACK surfaces structured rollback message and lets user Continue without looping Retry
+{
+  const dom = new JSDOM('<div id="root"></div>', {
+    url: 'http://localhost/',
+    runScripts: 'dangerously',
+    pretendToBeVisual: true,
+  });
+  const w = dom.window;
+  w.faults = [];
+  const calls = [];
+
+  w.mockCheckUpdate = async () => null;
+  w.mockInvoke = async command => {
+    calls.push(command);
+    if (command === 'incremental_ready') {
+      const err = new Error(
+        'The previous update failed and was rolled back to the prior version. You may continue using the app and export diagnostics.',
+      );
+      err.backendErrorCode = 'INC_UPDATE_ROLLED_BACK';
+      err.backendErrorParams = {};
+      throw err;
+    }
+    throw new Error(`Unexpected command: ${command}`);
+  };
+
+  w.eval(built.outputFiles[0].text);
+  await tick();
+  await tick();
+
+  assert.ok(w.document.querySelector('#app-shell'), 'App children must stay visible on rollback');
+  const notice = w.document.querySelector('.startupUpdateNotice');
+  assert.ok(notice, 'Rollback notice should render');
+  const noticeText = notice.textContent ?? '';
+  assert.ok(noticeText.includes('Previous update rolled back'), `Expected rollback heading, got: ${noticeText}`);
+  assert.ok(noticeText.includes('rolled back to the prior version'), `Expected rollback detail, got: ${noticeText}`);
+  assert.equal(noticeText.includes('cause unknown'), false, 'Rollback notice must not collapse to cause unknown');
+  assert.equal(noticeText.includes('：'), false, 'EN rollback notice must not leak full-width Chinese colon');
+  assert.ok(noticeText.includes('Installing update: '), `Expected localized EN separator, got: ${noticeText}`);
+
+  const buttons = Array.from(notice.querySelectorAll('button'));
+  const retryBtn = buttons.find(b => b.textContent?.trim() === 'Retry');
+  assert.equal(retryBtn, undefined, 'Rollback notice must not render an infinite-loop Retry button');
+  const continueBtn = buttons.find(b => b.textContent?.trim() === 'Continue');
+  assert.ok(continueBtn, 'Rollback notice must render Continue button');
+
+  continueBtn.click();
+  await tick();
+  await tick();
+
+  assert.deepEqual(
+    calls,
+    ['incremental_ready'],
+    'Acknowledging rollback must not re-invoke incremental_ready or update_configuration',
+  );
+  assert.equal(
+    w.document.querySelector('.startupUpdateNotice'),
+    null,
+    'Rollback notice must dismiss cleanly after clicking Continue',
+  );
+  dom.window.close();
+  console.log('PASS StartupUpdate surfaces INC_UPDATE_ROLLED_BACK and lets user Continue without Retry loop');
+}
+
+console.log('PASS 3 mounted StartupUpdate recovery, rollback & retry scenarios');

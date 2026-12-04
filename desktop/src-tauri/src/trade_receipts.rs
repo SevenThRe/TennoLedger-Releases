@@ -35,12 +35,73 @@ fn reserve(
     platform: &str,
 ) -> Result<Receipt, String> {
     key(event, order, account, platform)?;
-    let added=db.execute("INSERT OR IGNORE INTO trade_completion_receipts(scope,event,order_id,account,platform,status,updated_at)VALUES(?1,?2,?3,?4,?5,'inflight',?6)",rusqlite::params![scope,event,order,account,platform,chrono::Utc::now().to_rfc3339()]).map_err(|e|e.to_string())?;
-    let status:String=db.query_row("SELECT status FROM trade_completion_receipts WHERE scope=?1 AND event=?2 AND order_id=?3 AND account=?4 AND platform=?5",rusqlite::params![scope,event,order,account,platform],|r|r.get(0)).map_err(|e|e.to_string())?;
+    let now = chrono::Utc::now().to_rfc3339();
+    let added = db
+        .execute(
+            "INSERT OR IGNORE INTO trade_completion_receipts(scope,event,order_id,account,platform,status,updated_at)VALUES(?1,?2,?3,?4,?5,'inflight',?6)",
+            rusqlite::params![scope, event, order, account, platform, now],
+        )
+        .map_err(|e| e.to_string())?;
+    let reclaimed = if added == 0 {
+        db.execute(
+            "UPDATE trade_completion_receipts SET status='inflight',error=NULL,updated_at=?6 WHERE scope=?1 AND event=?2 AND order_id=?3 AND account=?4 AND platform=?5 AND status='rejected'",
+            rusqlite::params![scope, event, order, account, platform, now],
+        )
+        .map_err(|e| e.to_string())?
+    } else {
+        0
+    };
+    let status: String = db
+        .query_row(
+            "SELECT status FROM trade_completion_receipts WHERE scope=?1 AND event=?2 AND order_id=?3 AND account=?4 AND platform=?5",
+            rusqlite::params![scope, event, order, account, platform],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
     Ok(Receipt {
-        acquired: added == 1,
+        acquired: added == 1 || reclaimed == 1,
         status,
     })
+}
+fn record_result(
+    db: &rusqlite::Connection,
+    scope: &str,
+    event: &str,
+    order: &str,
+    account: &str,
+    platform: &str,
+    outcome: &str,
+    error: Option<String>,
+) -> Result<(), String> {
+    key(event, order, account, platform)?;
+    if !matches!(outcome, "accepted" | "uncertain" | "rejected") {
+        return Err(crate::i18n_error::code("TRADE_RECEIPT_STATUS_INVALID"));
+    }
+    let sanitized_error = error.map(|s| {
+        s.chars()
+            .filter(|c| !c.is_control())
+            .take(500)
+            .collect::<String>()
+    });
+    let updated = db
+        .execute(
+            "UPDATE trade_completion_receipts SET status=?6,error=?7,updated_at=?8 WHERE scope=?1 AND event=?2 AND order_id=?3 AND account=?4 AND platform=?5 AND status='inflight'",
+            rusqlite::params![
+                scope,
+                event,
+                order,
+                account,
+                platform,
+                outcome,
+                sanitized_error,
+                chrono::Utc::now().to_rfc3339()
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    if updated != 1 {
+        return Err(crate::i18n_error::code("TRADE_RECEIPT_INTENT_MISSING"));
+    }
+    Ok(())
 }
 fn status(
     db: &rusqlite::Connection,
@@ -115,19 +176,23 @@ pub async fn trade_completion_result(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     key(&event_id, &order_id, &market_account, &platform)?;
-    if !matches!(outcome.as_str(), "accepted" | "uncertain") {
+    if !matches!(outcome.as_str(), "accepted" | "uncertain" | "rejected") {
         return Err(crate::i18n_error::code("TRADE_RECEIPT_STATUS_INVALID"));
     }
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
         db.require_expected_scope(Some(&expected_scope))?;
-        let previous:Option<String>=db.db.query_row("SELECT status FROM trade_completion_receipts WHERE scope=?1 AND event=?2 AND order_id=?3 AND account=?4 AND platform=?5",rusqlite::params![expected_scope,event_id,order_id,market_account,platform],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
-        if previous.as_deref() != Some("inflight") {
-            return Err(crate::i18n_error::code("TRADE_RECEIPT_INTENT_MISSING"));
-        }
-        db.db.execute("UPDATE trade_completion_receipts SET status=?6,error=?7,updated_at=?8 WHERE scope=?1 AND event=?2 AND order_id=?3 AND account=?4 AND platform=?5",rusqlite::params![expected_scope,event_id,order_id,market_account,platform,outcome,error.map(|s|s.chars().filter(|c|!c.is_control()).take(500).collect::<String>()),chrono::Utc::now().to_rfc3339()]).map_err(|e|e.to_string())?;
-        Ok(())
+        record_result(
+            &db.db,
+            &expected_scope,
+            &event_id,
+            &order_id,
+            &market_account,
+            &platform,
+            &outcome,
+            error,
+        )
     })
     .await
     .map_err(|_| crate::i18n_error::code("TRADE_RECEIPT_TASK_FAILED"))?
@@ -191,5 +256,85 @@ mod tests {
         assert_eq!(restored.status, "inflight");
         drop(db);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn rejected_receipt_can_be_reclaimed_while_uncertain_and_accepted_stay_locked() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        initialize(&db).unwrap();
+
+        assert!(
+            reserve(&db, "a", "game-1", "order-1", "account", "pc")
+                .unwrap()
+                .acquired
+        );
+        record_result(
+            &db,
+            "a",
+            "game-1",
+            "order-1",
+            "account",
+            "pc",
+            "rejected",
+            Some("HTTP 422 invalid field".into()),
+        )
+        .unwrap();
+        assert_eq!(
+            status(&db, "a", "game-1", "order-1", "account", "pc")
+                .unwrap()
+                .as_deref(),
+            Some("rejected")
+        );
+        // Second result transition while not inflight fails.
+        assert_eq!(
+            record_result(&db, "a", "game-1", "order-1", "account", "pc", "accepted", None)
+                .unwrap_err(),
+            "ERR::TRADE_RECEIPT_INTENT_MISSING"
+        );
+        assert_eq!(
+            record_result(&db, "a", "game-1", "order-1", "account", "pc", "bogus", None)
+                .unwrap_err(),
+            "ERR::TRADE_RECEIPT_STATUS_INVALID"
+        );
+
+        // Reclaiming a rejected receipt succeeds and clears prior error.
+        let reclaimed = reserve(&db, "a", "game-1", "order-1", "account", "pc").unwrap();
+        assert!(reclaimed.acquired);
+        assert_eq!(reclaimed.status, "inflight");
+        let cleared_err: Option<String> = db
+            .query_row(
+                "SELECT error FROM trade_completion_receipts WHERE scope='a' AND event='game-1' AND order_id='order-1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(cleared_err.is_none());
+
+        // Accepted receipt stays locked permanently.
+        record_result(&db, "a", "game-1", "order-1", "account", "pc", "accepted", None).unwrap();
+        let after_accept = reserve(&db, "a", "game-1", "order-1", "account", "pc").unwrap();
+        assert!(!after_accept.acquired);
+        assert_eq!(after_accept.status, "accepted");
+
+        // Uncertain receipt also stays locked.
+        assert!(
+            reserve(&db, "a", "game-1", "order-2", "account", "pc")
+                .unwrap()
+                .acquired
+        );
+        record_result(
+            &db,
+            "a",
+            "game-1",
+            "order-2",
+            "account",
+            "pc",
+            "uncertain",
+            Some("timeout".into()),
+        )
+        .unwrap();
+        let after_uncertain = reserve(&db, "a", "game-1", "order-2", "account", "pc").unwrap();
+        assert!(!after_uncertain.acquired);
+        assert_eq!(after_uncertain.status, "uncertain");
     }
 }

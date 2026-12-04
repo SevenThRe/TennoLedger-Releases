@@ -597,7 +597,7 @@ impl Capture {
                                     .as_ref()
                                     .is_some_and(|r| r.status == "recording")
                             {
-                                rt.parser.interrupt("游戏已退出");
+                                rt.parser.interrupt(&crate::i18n_error::code("ARB_GAME_EXITED"));
                                 changed = true;
                                 dirty.mark_all();
                             }
@@ -1172,6 +1172,48 @@ pub async fn arbitration_metadata(
     .await
     .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
 }
+fn delete_run(
+    rt: &mut Runtime,
+    db: &crate::store::Store,
+    expected_scope: &str,
+    id: &str,
+) -> Result<(), String> {
+    if rt
+        .parser
+        .active
+        .as_ref()
+        .is_some_and(|r| r.id == id && r.status == "recording")
+        && rt
+            .binding
+            .as_ref()
+            .is_some_and(|(s, _)| s == expected_scope)
+    {
+        return Err(crate::i18n_error::code("ARB_ACTIVE_RUN_DELETE_DENIED"));
+    }
+    db.require_expected_scope(Some(expected_scope))?;
+    db.db
+        .execute(
+            "DELETE FROM arbitration_runs WHERE scope=?1 AND id=?2",
+            rusqlite::params![expected_scope, id],
+        )
+        .map_err(|e| e.to_string())?;
+    if rt.latest.as_ref().is_some_and(|r| r.id == id) {
+        rt.latest = None;
+    }
+    if rt
+        .parser
+        .active
+        .as_ref()
+        .is_some_and(|r| r.id == id && r.status != "recording")
+    {
+        rt.parser.active = None;
+    }
+    rt.parser.finished.retain(|r| r.id != id);
+    if rt.pending_vitus.as_ref().is_some_and(|p| p.run_id == id) {
+        rt.pending_vitus = None;
+    }
+    Ok(())
+}
 #[tauri::command]
 pub async fn arbitration_delete(
     expected_scope: String,
@@ -1182,29 +1224,8 @@ pub async fn arbitration_delete(
         let capture = app.state::<Arc<Capture>>();
         let state = app.state::<AppState>();
         let mut rt = capture.0.lock().map_err(|_| crate::i18n_error::code("ARB_CAPTURE_LOCK_FAILED"))?;
-        if rt
-            .parser
-            .active
-            .as_ref()
-            .is_some_and(|r| r.id == id && r.status == "recording")
-            && rt
-                .binding
-                .as_ref()
-                .is_some_and(|(s, _)| s == &expected_scope)
-        {
-            return Err(crate::i18n_error::code("ARB_ACTIVE_RUN_DELETE_DENIED"));
-        }
         let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
-        db.require_expected_scope(Some(&expected_scope))?;
-        db.db
-            .execute(
-                "DELETE FROM arbitration_runs WHERE scope=?1 AND id=?2",
-                rusqlite::params![expected_scope, id],
-            )
-            .map_err(|e| e.to_string())?;
-        if rt.latest.as_ref().is_some_and(|r| r.id == id) {
-            rt.latest = None;
-        }
+        delete_run(&mut rt, &db, &expected_scope, &id)?;
         let _ = app.emit("arbitration-updated", ());
         Ok(())
     })
@@ -1767,5 +1788,76 @@ mod tests {
         assert_eq!(parser.active.as_ref().unwrap().drone_spawns, 1);
 
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn deleting_ended_or_finished_run_clears_parser_state_so_it_never_resurrects() {
+        let db = crate::store::Store::open(Path::new(":memory:")).unwrap();
+        let scope = crate::account_scope::LEGACY;
+        let capture = Capture::new();
+        let mut rt = capture.0.lock().unwrap();
+        rt.binding = Some((scope.into(), 1));
+
+        // 1. Ended run still sitting in parser.active (before returning to orbiter).
+        rt.parser.feed(concat!(
+            "10.0 Script [Info]: Mission name: Hyf (Deimos) - Arbitration\n",
+            "10.0 Script [Info]: Host loading SolNode707_EliteAlert\n",
+            "11.0 Game [Info]: OnStateStarted, mission type=MT_DEFENSE\n",
+            "15.0 Script [Info]: TopMenu.lua: Abort:\n",
+        ).as_bytes());
+        let ended = rt.parser.active.clone().unwrap();
+        assert_eq!(ended.status, "aborted");
+        history::save(&db, scope, &ended).unwrap();
+        rt.latest = Some(ended.clone());
+        rt.pending_vitus = Some(PendingVitus {
+            scope: scope.into(),
+            run_id: ended.id.clone(),
+            vitus_start: 10,
+            ended_at: Instant::now(),
+            refresh_sent: false,
+        });
+
+        delete_run(&mut rt, &db, scope, &ended.id).unwrap();
+        assert!(history::get(&db, scope, &ended.id).unwrap().is_none());
+        assert!(rt.latest.is_none());
+        assert!(rt.parser.active.is_none());
+        assert!(rt.parser.finished.is_empty());
+        assert!(rt.pending_vitus.is_none());
+
+        // Subsequent EE.log hub lines must not push or re-save the deleted run.
+        rt.parser.line("25.0 Sys [Info]: Level=/Lotus/Levels/Proc/PlayerShip/PlayerShip.level");
+        assert!(rt.parser.active.is_none());
+        assert!(rt.parser.finished.is_empty());
+        assert!(summary_candidate(&rt.parser).is_none());
+        assert!(history::get(&db, scope, &ended.id).unwrap().is_none());
+
+        // 2. Run already queued in parser.finished is also purged on delete.
+        rt.parser.feed(concat!(
+            "30.0 Script [Info]: Mission name: Hyf (Deimos) - Arbitration\n",
+            "30.0 Script [Info]: Host loading SolNode707_EliteAlert\n",
+            "31.0 Game [Info]: OnStateStarted, mission type=MT_DEFENSE\n",
+            "35.0 Script [Info]: TopMenu.lua: Abort:\n",
+            "40.0 Sys [Info]: Level=/Lotus/Levels/Proc/PlayerShip/PlayerShip.level\n",
+        ).as_bytes());
+        assert_eq!(rt.parser.finished.len(), 1);
+        let finished_id = rt.parser.finished[0].id.clone();
+        history::save(&db, scope, &rt.parser.finished[0]).unwrap();
+
+        delete_run(&mut rt, &db, scope, &finished_id).unwrap();
+        assert!(rt.parser.finished.is_empty());
+        assert!(history::get(&db, scope, &finished_id).unwrap().is_none());
+
+        // 3. Active recording run under the bound scope is still protected from deletion.
+        rt.parser.feed(concat!(
+            "50.0 Script [Info]: Mission name: Hyf (Deimos) - Arbitration\n",
+            "50.0 Script [Info]: Host loading SolNode707_EliteAlert\n",
+            "51.0 Game [Info]: OnStateStarted, mission type=MT_DEFENSE\n",
+        ).as_bytes());
+        let active_id = rt.parser.active.as_ref().unwrap().id.clone();
+        assert_eq!(
+            delete_run(&mut rt, &db, scope, &active_id).unwrap_err(),
+            "ERR::ARB_ACTIVE_RUN_DELETE_DENIED"
+        );
+        assert_eq!(rt.parser.active.as_ref().unwrap().id, active_id);
     }
 }

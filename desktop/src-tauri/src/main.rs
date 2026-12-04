@@ -759,6 +759,7 @@ fn main() {
             let price_notify_app=app.handle().clone();
             prices.set_notifier(move || { let _ = price_notify_app.emit("market-prices-updated", ()); });
             prices.start();app.manage(prices);
+            semantic_embed::init_model_storage(&dir);
             let assistant_sessions = assistant_sessions::AssistantSessionStore::open_in_dir(&dir).map_err(std::io::Error::other)?;
             app.manage(assistant_sessions);
             let db_path = dir.join("myframe.sqlite3");
@@ -773,9 +774,6 @@ fn main() {
             let enabled=db.auto_collect().map_err(std::io::Error::other)?;
             let collector=collector::Collector::default();
             if let Ok(Some(snapshot))=db.load_collection(){collector.restore(&snapshot);}
-            if safety.inventory_safe_mode {
-                collector.apply_safety_policy(app.handle(), safety);
-            }
             app.manage(world_notify::ClientDiagnostics::new(&dir));
             {
                 let notify_handle = app.handle().clone();
@@ -787,6 +785,9 @@ fn main() {
             ordis_float::initialize(app.handle());
             let overlays=Arc::new(overlays::Service::new(&db.db).map_err(std::io::Error::other)?);
             app.manage(AppState(Mutex::new(db)));
+            if safety.inventory_safe_mode {
+                collector.apply_safety_policy(app.handle(), safety);
+            }
             {
                 let bak_app = app.handle().clone();
                 let bak_db_path = db_path.clone();
@@ -1035,9 +1036,13 @@ fn main() {
             ordis_float::ordis_float_set_ptt_shortcut,
             ordis_float::ordis_float_get_shortcuts,
             ordis_float::ordis_float_list_window_edges,
+            ordis_float::ordis_environment_snapshot,
             ordis_float::ordis_open_assistant,
             ordis_float::ordis_set_notification_takeover,
             ordis_float::ordis_open_notice_target,
+            semantic_embed::ordis_multilingual_model_status,
+            semantic_embed::ordis_multilingual_model_download,
+            semantic_embed::ordis_multilingual_model_remove,
             mcp_bridge::mcp_server_start,
             mcp_bridge::mcp_server_get_client_config,
             mcp_bridge::mcp_server_stop,

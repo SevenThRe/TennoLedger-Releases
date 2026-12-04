@@ -72,13 +72,13 @@ import {
   type AssistantResultCard,
 } from './assistantConfigModel';
 import {
-  ORDIS_COMPANION_UTTERANCE_EVENT,
   ORDIS_LIVE_SELECTION_EVENT,
 } from './desktopEnvironmentModel';
 import {
   getLiveUiSelection,
   readDesktopEnvironmentPrefs,
   readRecentCompanionUtterances,
+  subscribeCompanionUtterances,
 } from './useDesktopEnvironmentPrefs';
 import type {
   AssistantAppPage,
@@ -1038,18 +1038,104 @@ export default function AssistantDrawer({
     () => !keysLoaded || isOrdisAiReady(activeProfile, hasSavedKey),
     [keysLoaded, activeProfile, hasSavedKey],
   );
+  const aiDisabledCopy = useMemo(() => {
+    const missingKey = validation.errors.some(e => e.code === 'missing_api_key');
+    const missingModel = validation.errors.some(e => e.code === 'empty_model');
+    const invalidBaseUrl = validation.errors.some(e => e.field === 'baseUrl');
+    const firstErr = validation.errors[0] ?? null;
+    if (missingKey && !missingModel && !invalidBaseUrl) {
+      return {
+        title: L('尚未填写 API 密钥', 'API Key Required to Activate Ordis AI'),
+        desc: L(
+          '当前服务商尚未配置 API 密钥，Ordis 智能对话、长期记忆提炼与主动独白处于关闭状态。前往设置填写密钥后即可立即开启。',
+          'No API key is saved for the current provider. Configure your API key in Settings to enable Ordis AI chat, memory consolidation, and companion guidance.',
+        ),
+        inlineDesc: L(
+          'AI 功能已关闭：当前服务商尚未配置 API 密钥。',
+          'AI Disabled: configure an API key in Settings to continue chatting.',
+        ),
+        cta: L('前往设置填写 API 密钥', 'Configure API Key in Settings'),
+        ctaShort: L('前往设置填写 API 密钥', 'Configure API Key'),
+        placeholder: L(
+          '请先填写 API 密钥以开启 Ordis AI 对话',
+          'Configure an API key in Settings to enable Ordis AI chat',
+        ),
+      };
+    }
+    if (!missingKey && missingModel && !invalidBaseUrl) {
+      return {
+        title: L('尚未选择模型', 'No Model Selected'),
+        desc: L(
+          'API 密钥已就绪，但当前服务商尚未选择模型。前往设置拉取可用模型或手动填写模型 ID 后即可立即对话。',
+          'Your API key is ready, but no model is selected for the current provider. Pick or enter a model ID in Settings to start chatting.',
+        ),
+        inlineDesc: L(
+          'AI 功能暂不可用：当前服务商尚未选择模型。',
+          'AI Unavailable: select a model in Settings to continue chatting.',
+        ),
+        cta: L('前往设置选择模型', 'Select Model in Settings'),
+        ctaShort: L('前往设置选择模型', 'Select Model'),
+        placeholder: L(
+          '请先前往设置选择模型以开启 Ordis AI 对话',
+          'Select a model in Settings to enable Ordis AI chat',
+        ),
+      };
+    }
+    if (missingKey) {
+      return {
+        title: L('AI 配置未完成', 'AI Setup Incomplete'),
+        desc: L(
+          '当前服务商尚未完成 API 密钥与模型配置，请前往设置补全后开启 Ordis AI 对话。',
+          'Complete the API key and model setup for the current provider in Settings to enable Ordis AI chat.',
+        ),
+        inlineDesc: L(
+          'AI 功能已关闭：当前服务商配置尚未完成。',
+          'AI Disabled: finish provider setup in Settings to continue chatting.',
+        ),
+        cta: L('前往 AI 设置补全配置', 'Open AI Settings'),
+        ctaShort: L('前往 AI 设置', 'Open AI Settings'),
+        placeholder: L(
+          '请先在设置中完成 AI 配置',
+          'Complete AI configuration in Settings first',
+        ),
+      };
+    }
+    const detailText = firstErr
+      ? en
+        ? firstErr.messageEn
+        : firstErr.messageZh
+      : L(
+          '当前 AI 服务商配置无效，请前往设置检查。',
+          'Current AI provider configuration is invalid. Check Settings.',
+        );
+    return {
+      title: L('AI 配置无效', 'Invalid AI Configuration'),
+      desc: detailText,
+      inlineDesc: L(`AI 功能暂不可用：${detailText}`, `AI Unavailable: ${detailText}`),
+      cta: L('前往 AI 设置检查', 'Check AI Settings'),
+      ctaShort: L('检查 AI 设置', 'Check Settings'),
+      placeholder: L(
+        '请先在设置中修正 AI 配置',
+        'Fix AI configuration in Settings first',
+      ),
+    };
+  }, [validation.errors, en]);
   const [ambientEnvRevision, setAmbientEnvRevision] = useState(0);
 
   useEffect(() => {
-    if (!open || typeof window === 'undefined') return;
     const bump = () => setAmbientEnvRevision(v => v + 1);
-    window.addEventListener(ORDIS_COMPANION_UTTERANCE_EVENT, bump);
+    const unsubUtterances = subscribeCompanionUtterances(() => {
+      bump();
+    });
+    if (typeof window === 'undefined') {
+      return unsubUtterances;
+    }
     window.addEventListener(ORDIS_LIVE_SELECTION_EVENT, bump);
     return () => {
-      window.removeEventListener(ORDIS_COMPANION_UTTERANCE_EVENT, bump);
+      unsubUtterances();
       window.removeEventListener(ORDIS_LIVE_SELECTION_EVENT, bump);
     };
-  }, [open]);
+  }, []);
 
   const activePreset = useMemo(
     () => getAssistantPreset(activeProfile.presetId),
@@ -2935,21 +3021,16 @@ export default function AssistantDrawer({
                 <span className="cmdPillMicro is-warn">
                   {L('AI 功能已关闭', 'AI Disabled')}
                 </span>
-                <strong style={{ fontSize: 15 }}>
-                  {L('尚未填写 API 密钥', 'API Key Required to Activate Ordis AI')}
-                </strong>
+                <strong style={{ fontSize: 15 }}>{aiDisabledCopy.title}</strong>
                 <p style={{ margin: 0, fontSize: 12.5, lineHeight: 1.55, opacity: 0.82 }}>
-                  {L(
-                    '当前服务商尚未配置 API 密钥，Ordis 智能对话、长期记忆提炼与主动独白处于关闭状态。前往设置填写密钥后即可立即开启。',
-                    'No API key is saved for the current provider. Configure your API key in Settings to enable Ordis AI chat, memory consolidation, and companion guidance.',
-                  )}
+                  {aiDisabledCopy.desc}
                 </p>
                 <button
                   type="button"
                   className="cmdSetupCalloutBtn"
                   onClick={openOrdisSettings}
                 >
-                  {L('前往设置填写 API 密钥', 'Configure API Key in Settings')}
+                  {aiDisabledCopy.cta}
                 </button>
               </div>
             ) : (
@@ -3557,18 +3638,13 @@ export default function AssistantDrawer({
               flexWrap: 'wrap',
             }}
           >
-            <span>
-              {L(
-                'AI 功能已关闭：当前服务商尚未配置 API 密钥。',
-                'AI Disabled: configure an API key in Settings to continue chatting.',
-              )}
-            </span>
+            <span>{aiDisabledCopy.inlineDesc}</span>
             <button
               type="button"
               className="cmdGhostCardBtn"
               onClick={openOrdisSettings}
             >
-              <span>{L('前往设置填写 API 密钥', 'Configure API Key')}</span>
+              <span>{aiDisabledCopy.ctaShort}</span>
             </button>
           </div>
         )}
@@ -3651,10 +3727,7 @@ export default function AssistantDrawer({
             disabled={keysLoaded && !aiReady}
             placeholder={
               keysLoaded && !aiReady
-                ? L(
-                    '请先填写 API 密钥以开启 Ordis AI 对话',
-                    'Configure an API key in Settings to enable Ordis AI chat',
-                  )
+                ? aiDisabledCopy.placeholder
                 : L(
                     '问 Ordis 配卡、刷图、行情，或 Ctrl+V 直接粘贴配卡截图…',
                     'Ask Ordis about builds, farming, market, or press Ctrl+V to paste a screenshot…',

@@ -25,8 +25,11 @@ export const FORBIDDEN_IFRAME_SANDBOX_TOKENS = [
 
 export const WIDGET_RPC_CHANNEL = 'tenno-widget-v1' as const;
 
+export const WIDGET_HOST_SCRIPT_PATH = '/ordis-widget-host.js' as const;
+export const WIDGET_INIT_META_NAME = 'tenno-widget-init' as const;
+
 export const WIDGET_CSP_CONTENT =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:;" as const;
+  "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data: blob:;" as const;
 
 export const WIDGET_MIN_HEIGHT_PX = 120 as const;
 export const WIDGET_MAX_HEIGHT_PX = 680 as const;
@@ -67,19 +70,24 @@ const RE_CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 const RE_DANGEROUS_CSS_VALUE = /[;{}<>\\\r\n]|url\s*\(|@import|expression\s*\(/i;
 const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
+const RE_ALLOWED_HOST_ORIGIN = /^(?:https?|tauri):\/\/[^\s/"'<>\\]+$/i;
+
 export type BuildWidgetSrcDocParams = {
   spec: WidgetSandboxSpec;
   themeVars?: Record<string, string>;
   lang: 'zh' | 'en';
   instanceNonce: string;
+  hostOrigin?: string;
 };
 
 export type ValidatedWidgetHostMessage =
+  | { type: 'ready' }
   | { type: 'resize'; height: number }
   | { type: 'navigate'; page: string; view?: string }
   | { type: 'open_item'; itemIdOrQuery: string }
   | { type: 'stage_action'; action: StagedUiOrAppAction }
-  | { type: 'ask_ordis'; prompt: string };
+  | { type: 'ask_ordis'; prompt: string }
+  | { type: 'copy_text'; text: string };
 
 export type WidgetMessageRejectionReason =
   | 'invalid_envelope'
@@ -214,10 +222,6 @@ function escapeInlineStyleContent(css: string): string {
   return css.replace(/<\/style/gi, '<\\/style');
 }
 
-function escapeInlineScriptContent(script: string): string {
-  return script.replace(/<\/script/gi, '<\\/script');
-}
-
 function serializeSafeInlineJson(value: unknown): string {
   let raw = 'null';
   try {
@@ -236,14 +240,27 @@ function serializeSafeInlineJson(value: unknown): string {
     .replace(/\u2029/g, '\\u2029');
 }
 
+export function resolveWidgetHostScriptUrl(hostOrigin?: string): string {
+  if (typeof hostOrigin === 'string') {
+    const trimmed = hostOrigin.trim().replace(/\/+$/, '');
+    if (trimmed && trimmed !== 'null' && !RE_CONTROL_CHARS.test(trimmed) && RE_ALLOWED_HOST_ORIGIN.test(trimmed)) {
+      return `${trimmed}${WIDGET_HOST_SCRIPT_PATH}`;
+    }
+  }
+  return WIDGET_HOST_SCRIPT_PATH;
+}
+
 function sanitizeGuestHtmlBody(html: string): string {
   return html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, '')
+    .replace(/<\/?script\b[^>]*>/gi, '')
     .replace(/<meta\b[^>]*http-equiv\b[^>]*>/gi, '')
+    .replace(/<meta\b[^>]*\bname\s*=\s*['"]?tenno-widget-init['"]?[^>]*>/gi, '')
     .replace(/<base\b[^>]*>/gi, '');
 }
 
 export function buildWidgetSrcDoc(params: BuildWidgetSrcDocParams): string {
-  const { spec, themeVars, lang, instanceNonce } = params;
+  const { spec, themeVars, lang, instanceNonce, hostOrigin } = params;
   if (!isValidInstanceNonce(instanceNonce)) {
     throw new Error('buildWidgetSrcDoc requires a valid instanceNonce.');
   }
@@ -331,116 +348,17 @@ code, pre {
 }`;
 
   const customCss = spec.css ? `\n${escapeInlineStyleContent(spec.css)}` : '';
-  const safeNonceJson = serializeSafeInlineJson(instanceNonce);
-  const safeInitialDataJson = serializeSafeInlineJson(spec.initialData ?? null);
-  const safeLangJson = serializeSafeInlineJson(lang === 'en' ? 'en' : 'zh');
   const defaultHeight = clampWidgetHeight(spec.preferredHeight);
-
-  const bridgeScript = `(function(g) {
-  'use strict';
-  var CHANNEL = '${WIDGET_RPC_CHANNEL}';
-  var NONCE = ${safeNonceJson};
-  var INITIAL_DATA = ${safeInitialDataJson};
-  var LANG = ${safeLangJson};
-  var MIN_H = ${WIDGET_MIN_HEIGHT_PX};
-  var MAX_H = ${WIDGET_MAX_HEIGHT_PX};
-  var DEFAULT_H = ${defaultHeight};
-  var doc = g['document'];
-  var parentWin = g['parent'];
-
-  function clampHeight(value) {
-    var num = typeof value === 'number' && Number.isFinite(value) ? Math.ceil(value) : DEFAULT_H;
-    return Math.min(MAX_H, Math.max(MIN_H, num));
-  }
-
-  function postToHost(type, payload) {
-    if (!parentWin || typeof parentWin.postMessage !== 'function') return;
-    parentWin.postMessage({
-      channel: CHANNEL,
-      instanceNonce: NONCE,
-      type: type,
-      payload: payload
-    }, '*');
-  }
-
-  var lastHeight = 0;
-  function reportHeight(explicitHeight) {
-    var measured = explicitHeight;
-    if (typeof measured !== 'number' || !Number.isFinite(measured)) {
-      var bodyEl = doc ? doc.body : null;
-      var rootEl = doc ? doc.documentElement : null;
-      if (bodyEl) {
-        var rectH = typeof bodyEl.getBoundingClientRect === 'function'
-          ? Math.ceil(bodyEl.getBoundingClientRect().height)
-          : 0;
-        measured = Math.max(bodyEl.scrollHeight || 0, bodyEl.offsetHeight || 0, rectH);
-      } else if (rootEl) {
-        measured = rootEl.scrollHeight || DEFAULT_H;
-      } else {
-        measured = DEFAULT_H;
-      }
-    }
-    var clamped = clampHeight(measured);
-    if (clamped !== lastHeight) {
-      lastHeight = clamped;
-      postToHost('resize', { height: clamped });
-    }
-    return clamped;
-  }
-
-  var api = Object.freeze({
-    initialData: INITIAL_DATA,
-    lang: LANG,
-    navigate: function(page, view) {
-      var payload = view === undefined
-        ? { page: String(page == null ? '' : page) }
-        : { page: String(page == null ? '' : page), view: String(view) };
-      postToHost('navigate', payload);
-    },
-    openItem: function(itemIdOrQuery) {
-      postToHost('open_item', { itemIdOrQuery: String(itemIdOrQuery == null ? '' : itemIdOrQuery) });
-    },
-    stageAction: function(action) {
-      postToHost('stage_action', action);
-    },
-    askOrdis: function(prompt) {
-      postToHost('ask_ordis', { prompt: String(prompt == null ? '' : prompt) });
-    },
-    reportHeight: reportHeight
+  const initPayload = serializeSafeInlineJson({
+    channel: WIDGET_RPC_CHANNEL,
+    instanceNonce,
+    initialData: spec.initialData ?? null,
+    lang: lang === 'en' ? 'en' : 'zh',
+    minHeight: WIDGET_MIN_HEIGHT_PX,
+    maxHeight: WIDGET_MAX_HEIGHT_PX,
+    defaultHeight,
   });
-
-  Object.defineProperty(g, 'tennoWidget', {
-    value: api,
-    writable: false,
-    configurable: false,
-    enumerable: true
-  });
-
-  function attachAutoResize() {
-    if (!doc) return;
-    if (typeof g.ResizeObserver === 'function') {
-      var observer = new g.ResizeObserver(function() {
-        reportHeight();
-      });
-      if (doc.body) observer.observe(doc.body);
-      else if (doc.documentElement) observer.observe(doc.documentElement);
-    }
-    reportHeight();
-  }
-
-  if (doc && doc.body) {
-    attachAutoResize();
-  } else if (typeof g.addEventListener === 'function') {
-    g.addEventListener('DOMContentLoaded', attachAutoResize);
-  }
-  if (typeof g.addEventListener === 'function') {
-    g.addEventListener('load', function() { reportHeight(); });
-  }
-})(globalThis);`;
-
-  const guestScriptTag = spec.script
-    ? `\n<script>\n${escapeInlineScriptContent(spec.script)}\n</script>`
-    : '';
+  const hostScriptUrl = resolveWidgetHostScriptUrl(hostOrigin);
   const safeTitle = escapeHtmlAttr(lang === 'en' ? spec.titleEn || spec.titleZh : spec.titleZh || spec.titleEn);
   const safeBodyHtml = sanitizeGuestHtmlBody(spec.html || '');
 
@@ -450,16 +368,15 @@ code, pre {
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${WIDGET_CSP_CONTENT}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="${WIDGET_INIT_META_NAME}" content="${escapeHtmlAttr(initPayload)}">
 <title>${safeTitle}</title>
 <style id="tenno-widget-theme">
 ${escapeInlineStyleContent(baseCss)}${customCss}
 </style>
-<script>
-${bridgeScript}
-</script>
 </head>
 <body>
-${safeBodyHtml}${guestScriptTag}
+${safeBodyHtml}
+<script src="${escapeHtmlAttr(hostScriptUrl)}"></script>
 </body>
 </html>`;
 }
@@ -544,6 +461,16 @@ export function parseAndValidateWidgetHostMessage(
   const msgType = rawEventData.type;
   const payload = rawEventData.payload;
 
+  if (msgType === 'ready') {
+    if (payload !== undefined && payload !== null && !isPlainRecord(payload)) {
+      return { ok: false, reason: 'invalid_payload' };
+    }
+    return {
+      ok: true,
+      message: { type: 'ready' },
+    };
+  }
+
   if (msgType === 'resize') {
     if (!isPlainRecord(payload)) {
       return { ok: false, reason: 'invalid_payload' };
@@ -613,6 +540,20 @@ export function parseAndValidateWidgetHostMessage(
       return { ok: false, reason: 'invalid_payload' };
     }
     return { ok: true, message: { type: 'ask_ordis', prompt } };
+  }
+
+  if (msgType === 'copy_text') {
+    if (!isPlainRecord(payload) || typeof payload.text !== 'string') {
+      return { ok: false, reason: 'invalid_payload' };
+    }
+    if (payload.text.length > WIDGET_MAX_STRING_LEN) {
+      return { ok: false, reason: 'oversized_payload' };
+    }
+    const text = payload.text.trim();
+    if (!text || text.includes('\u0000')) {
+      return { ok: false, reason: 'invalid_payload' };
+    }
+    return { ok: true, message: { type: 'copy_text', text } };
   }
 
   if (msgType === 'stage_action') {

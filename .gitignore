@@ -45,6 +45,8 @@ desktop/tests/fixtures/
 desktop/public/*
 !desktop/public/tenno-ledger.svg
 !desktop/public/mod-card-placeholder.svg
+!desktop/public/ordis-widget-host.js
+!desktop/public/ordis-pcm-worklet.js
 *.key
 *.sig
 *.sqlite3*

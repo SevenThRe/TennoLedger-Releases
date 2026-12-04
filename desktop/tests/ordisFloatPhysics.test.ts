@@ -11,6 +11,10 @@ import {
   stepOrdisFling,
   stepPerchedTitlebarWalk,
 } from '../src/ordisFloatPhysicsModel.ts';
+import {
+  computeOrdisFloatWindowFrame,
+  type ScreenMonitorWorkArea,
+} from '../src/ordisFloatModel.ts';
 
 test('stepPerchedTitlebarWalk stays within safe titlebar bounds away from Windows caption buttons', () => {
   const windowWidth = 1000;
@@ -196,4 +200,84 @@ test('gaze, fling, window perch, and foreground avoidance physics remain bounded
     { minX: 8, maxX: 1800, minY: 8, maxY: 980 },
   );
   assert.equal(avoid.shouldMove, true);
+});
+
+test('computeOrdisFloatWindowFrame expands to centered work-area frame for hasRegionSnip and restores compact bounds on close', () => {
+  const monitors: ScreenMonitorWorkArea[] = [
+    { x: 0, y: 0, width: 1920, height: 1040, scaleFactor: 1, primary: true },
+  ];
+
+  const quickAskOnly = computeOrdisFloatWindowFrame({
+    petX: 1780,
+    petY: 880,
+    monitors,
+    petSize: 76,
+    showHoverChip: false,
+    hasBubble: false,
+    hasReaction: false,
+    hasMenu: false,
+    hasQuickAsk: true,
+    hasRegionSnip: false,
+    dragging: false,
+  });
+
+  const withSnip = computeOrdisFloatWindowFrame({
+    petX: 1780,
+    petY: 880,
+    monitors,
+    petSize: 76,
+    showHoverChip: false,
+    hasBubble: false,
+    hasReaction: false,
+    hasMenu: false,
+    hasQuickAsk: true,
+    hasRegionSnip: true,
+    dragging: false,
+  });
+
+  assert.equal(withSnip.windowLogicalW, Math.round(1920 * 0.88));
+  assert.equal(withSnip.windowLogicalH, Math.round(1040 * 0.88));
+  assert.ok(withSnip.windowLogicalW >= 720);
+  assert.ok(withSnip.windowLogicalH >= 520);
+  assert.equal(withSnip.windowX, Math.round((1920 - withSnip.windowPhysW) / 2));
+  assert.equal(withSnip.windowY, Math.round((1040 - withSnip.windowPhysH) / 2));
+  assert.ok(withSnip.windowLogicalW > quickAskOnly.windowLogicalW);
+  assert.ok(withSnip.windowLogicalH > quickAskOnly.windowLogicalH);
+
+  const restored = computeOrdisFloatWindowFrame({
+    petX: 1780,
+    petY: 880,
+    monitors,
+    petSize: 76,
+    showHoverChip: false,
+    hasBubble: false,
+    hasReaction: false,
+    hasMenu: false,
+    hasQuickAsk: false,
+    hasRegionSnip: false,
+    dragging: false,
+  });
+  assert.ok(restored.windowLogicalW <= 160);
+  assert.ok(restored.windowLogicalH <= 160);
+
+  // Compact 800x600 display enforces at least 720x520 when monitor permits
+  const smallMonitor: ScreenMonitorWorkArea[] = [
+    { x: 100, y: 50, width: 800, height: 600, scaleFactor: 1, primary: true },
+  ];
+  const smallSnip = computeOrdisFloatWindowFrame({
+    petX: 700,
+    petY: 480,
+    monitors: smallMonitor,
+    petSize: 68,
+    showHoverChip: false,
+    hasBubble: false,
+    hasReaction: false,
+    hasMenu: false,
+    hasRegionSnip: true,
+    dragging: false,
+  });
+  assert.equal(smallSnip.windowLogicalW, 720);
+  assert.equal(smallSnip.windowLogicalH, Math.round(600 * 0.88));
+  assert.ok(smallSnip.windowX >= 100 && smallSnip.windowX + smallSnip.windowPhysW <= 900);
+  assert.ok(smallSnip.windowY >= 50 && smallSnip.windowY + smallSnip.windowPhysH <= 650);
 });

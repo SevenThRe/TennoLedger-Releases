@@ -41,6 +41,7 @@ export type OrdisFloatWindowFrameInput = {
   hasMenu: boolean;
   hasQuickAsk?: boolean;
   hasQuickAskConfirm?: boolean;
+  hasRegionSnip?: boolean;
   dragging: boolean;
 };
 
@@ -92,6 +93,9 @@ const QUICK_ASK_W = ORDIS_CHAT_COMPACT_W;
 const QUICK_ASK_H = ORDIS_CHAT_COMPACT_H;
 const QUICK_ASK_CONFIRM_H = 212;
 const QUICK_ASK_GAP = 12;
+const REGION_SNIP_WORK_AREA_RATIO = 0.88;
+const REGION_SNIP_MIN_W = 720;
+const REGION_SNIP_MIN_H = 520;
 
 const FALLBACK_MONITOR: ScreenMonitorWorkArea = {
   x: 0,
@@ -308,30 +312,61 @@ export function computeOrdisFloatWindowFrame(
     }
   }
 
-  // Clamp window extents to the active monitor work area while preserving exact pet anchor.
   const monitorLogicalW = Math.floor(monitor.width / scale);
   const monitorLogicalH = Math.floor(monitor.height / scale);
 
-  const windowLogicalW = Math.min(
-    monitorLogicalW,
-    Math.max(petSize + compactPad * 2, petSize + padLeft + padRight),
-  );
-  const windowLogicalH = Math.min(
-    monitorLogicalH,
-    Math.max(petSize + compactPad * 2, petSize + padTop + padBottom),
-  );
+  let windowLogicalW: number;
+  let windowLogicalH: number;
+  let windowPhysW: number;
+  let windowPhysH: number;
+  let windowX: number;
+  let windowY: number;
 
-  const windowPhysW = Math.min(monitor.width, Math.round(windowLogicalW * scale));
-  const windowPhysH = Math.min(monitor.height, Math.round(windowLogicalH * scale));
-
-  const desiredWinX = Math.round(petX - padLeft * scale);
-  const desiredWinY = Math.round(petY - padTop * scale);
-  const windowX = Math.round(
-    clampNum(desiredWinX, monitor.x, monitor.x + Math.max(0, monitor.width - windowPhysW)),
-  );
-  const windowY = Math.round(
-    clampNum(desiredWinY, monitor.y, monitor.y + Math.max(0, monitor.height - windowPhysH)),
-  );
+  if (input.hasRegionSnip && !input.dragging) {
+    windowLogicalW = Math.min(
+      monitorLogicalW,
+      Math.max(
+        Math.min(monitorLogicalW, REGION_SNIP_MIN_W),
+        Math.round(monitorLogicalW * REGION_SNIP_WORK_AREA_RATIO),
+      ),
+    );
+    windowLogicalH = Math.min(
+      monitorLogicalH,
+      Math.max(
+        Math.min(monitorLogicalH, REGION_SNIP_MIN_H),
+        Math.round(monitorLogicalH * REGION_SNIP_WORK_AREA_RATIO),
+      ),
+    );
+    windowPhysW = Math.min(monitor.width, Math.round(windowLogicalW * scale));
+    windowPhysH = Math.min(monitor.height, Math.round(windowLogicalH * scale));
+    const centeredX = monitor.x + Math.round((monitor.width - windowPhysW) / 2);
+    const centeredY = monitor.y + Math.round((monitor.height - windowPhysH) / 2);
+    windowX = Math.round(
+      clampNum(centeredX, monitor.x, monitor.x + Math.max(0, monitor.width - windowPhysW)),
+    );
+    windowY = Math.round(
+      clampNum(centeredY, monitor.y, monitor.y + Math.max(0, monitor.height - windowPhysH)),
+    );
+  } else {
+    windowLogicalW = Math.min(
+      monitorLogicalW,
+      Math.max(petSize + compactPad * 2, petSize + padLeft + padRight),
+    );
+    windowLogicalH = Math.min(
+      monitorLogicalH,
+      Math.max(petSize + compactPad * 2, petSize + padTop + padBottom),
+    );
+    windowPhysW = Math.min(monitor.width, Math.round(windowLogicalW * scale));
+    windowPhysH = Math.min(monitor.height, Math.round(windowLogicalH * scale));
+    const desiredWinX = Math.round(petX - padLeft * scale);
+    const desiredWinY = Math.round(petY - padTop * scale);
+    windowX = Math.round(
+      clampNum(desiredWinX, monitor.x, monitor.x + Math.max(0, monitor.width - windowPhysW)),
+    );
+    windowY = Math.round(
+      clampNum(desiredWinY, monitor.y, monitor.y + Math.max(0, monitor.height - windowPhysH)),
+    );
+  }
 
   const petLocalX = Math.round((petX - windowX) / scale);
   const petLocalY = Math.round((petY - windowY) / scale);

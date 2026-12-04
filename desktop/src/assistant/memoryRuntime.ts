@@ -1088,6 +1088,12 @@ export async function fetchRemoteEmbedding(params: {
           headers,
           body,
           timeoutMs: params.timeoutMs ?? 6000,
+          proxyMode: params.config.proxyMode ?? 'auto',
+          proxyUrl:
+            params.config.proxyMode === 'custom' && params.config.proxyUrl?.trim()
+              ? params.config.proxyUrl.trim()
+              : undefined,
+          allowPrivateNetwork: Boolean(params.config.allowPrivateNetwork),
         },
       });
       status = resp.status;

@@ -17,6 +17,8 @@ export type AssistantErrorCategory =
   | 'tools_unsupported'
   | 'image_input_unsupported'
   | 'context_too_long'
+  | 'invalid_request'
+  | 'network_error'
   | 'local_unreachable'
   | 'timeout'
   | 'aborted'
@@ -425,6 +427,44 @@ export function classifyAssistantError(
   }
 
   if (
+    statusCode === 400 ||
+    /\b(invalid[_\s-]?argument|invalid[_\s-]?request(?:[_\s-]?error)?|bad[_\s-]?request|invalid\s+json\s+payload|invalid\s+schema|unknown\s+name\s+"?(?:propertynames|\$schema|exclusiveminimum|exclusivemaximum)"?|function[_\s-]?declarations|parameters(?:_json)?_schema|tool[_\s-]?schema|schema\s+validation|thinking\.budget_tokens|thinkingconfig)\b/i.test(
+      rawMessage,
+    )
+  ) {
+    const snippetZh = redactSecrets(
+      backendError ? localizeBackendError(backendSource, 'zh') : rawMessage,
+      options.redactTokens,
+    ).slice(0, 220);
+    const snippetEn = redactSecrets(
+      backendError ? localizeBackendError(backendSource, 'en') : rawMessage,
+      options.redactTokens,
+    ).slice(0, 220);
+    const isSchemaRejection =
+      /\b(propertynames|\$schema|exclusiveminimum|exclusivemaximum|function[_\s-]?declarations|parameters(?:_json)?_schema|invalid\s+schema|tool[_\s-]?schema|input_schema|tools\[\d+\])\b/i.test(
+        rawMessage,
+      );
+    return {
+      category: 'invalid_request',
+      statusCode: statusCode ?? 400,
+      titleZh: isSchemaRejection
+        ? '工具参数 Schema 被服务商拒绝（HTTP 400）'
+        : '请求参数被服务商拒绝（HTTP 400）',
+      titleEn: isSchemaRejection
+        ? 'Tool schema rejected by provider (HTTP 400)'
+        : 'Request parameters rejected by provider (HTTP 400)',
+      detailZh: isSchemaRejection
+        ? `服务商拒绝了工具定义或参数 Schema：${snippetZh}`
+        : `服务商返回参数无效（HTTP 400 / INVALID_ARGUMENT），请核对模型、接口协议或推理参数：${snippetZh}`,
+      detailEn: isSchemaRejection
+        ? `Provider rejected the tool declaration or parameter schema: ${snippetEn}`
+        : `Provider rejected request parameters (HTTP 400 / INVALID_ARGUMENT). Verify model, protocol, or reasoning settings: ${snippetEn}`,
+      action: 'open_settings',
+      rawMessage,
+    };
+  }
+
+  if (
     options.isLocalEndpoint &&
     (/\b(econnrefused|connection\s+refused|connect\s+error|failed\s+to\s+fetch|os\s+error\s+10061)\b/i.test(
       rawMessage,
@@ -451,6 +491,58 @@ export function classifyAssistantError(
       titleEn: 'Model request timed out',
       detailZh: '上游服务响应过慢或网络波动，可点击重试，或检查系统代理与网络连通性。',
       detailEn: 'The provider took too long to respond. Retry or check your network/proxy settings.',
+      action: 'retry',
+      rawMessage,
+    };
+  }
+
+  const isClientInitCode = backendError?.code === 'AI_CLIENT_INIT_FAILED';
+  if (
+    !isClientInitCode &&
+    (/\b(econnrefused|connection\s+refused|connect\s+error|econnreset|enetunreach|ehostunreach|enotfound|eai_again|failed\s+to\s+fetch|fetch\s+failed|os\s+error\s+10061|10061|tls|ssl|certificate|x509|handshake|proxy|socks5?h?|dns)\b/i.test(
+      rawMessage,
+    ) ||
+      /积极拒绝/.test(rawMessage))
+  ) {
+    const snippetZh = redactSecrets(
+      backendError ? localizeBackendError(backendSource, 'zh') : localizeBackendError(rawMessage, 'zh'),
+      options.redactTokens,
+    ).slice(0, 220);
+    const snippetEn = redactSecrets(
+      backendError ? localizeBackendError(backendSource, 'en') : localizeBackendError(rawMessage, 'en'),
+      options.redactTokens,
+    ).slice(0, 220);
+    if (/\b(tls|ssl|certificate|x509|handshake)\b/i.test(rawMessage)) {
+      return {
+        category: 'network_error',
+        statusCode,
+        titleZh: 'HTTPS / TLS 证书或握手失败',
+        titleEn: 'HTTPS / TLS certificate or handshake failed',
+        detailZh: `与服务商建立加密连接失败，请检查系统根证书、代理软件或 AI 设置中的代理模式：${snippetZh}`,
+        detailEn: `Secure TLS handshake failed. Check system root CAs, proxy software, or Proxy Mode in AI Settings: ${snippetEn}`,
+        action: 'open_settings',
+        rawMessage,
+      };
+    }
+    if (/\b(proxy|socks5?h?|10061|econnrefused|connection\s+refused)\b|积极拒绝/i.test(rawMessage)) {
+      return {
+        category: 'network_error',
+        statusCode,
+        titleZh: '代理端口或远程连接被拒绝',
+        titleEn: 'Proxy or remote connection refused',
+        detailZh: `连接目标地址或代理端口失败，可在 AI 设置中切换「代理模式」（如自动/直连/自定义）后重试：${snippetZh}`,
+        detailEn: `Connection to the endpoint or proxy port was refused. Adjust Proxy Mode in AI Settings (Auto/Direct/Custom) and retry: ${snippetEn}`,
+        action: 'open_settings',
+        rawMessage,
+      };
+    }
+    return {
+      category: 'network_error',
+      statusCode,
+      titleZh: '无法连接远程 AI 服务',
+      titleEn: 'Cannot reach remote AI endpoint',
+      detailZh: `网络或代理链路异常，请核对 Base URL、网络连接与 AI 设置中的代理模式：${snippetZh}`,
+      detailEn: `Network or proxy link failed. Check Base URL, connectivity, and Proxy Mode in AI Settings: ${snippetEn}`,
       action: 'retry',
       rawMessage,
     };

@@ -4,7 +4,15 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createGoogleGenerativeAI } from '@ai-sdk/google';
 import { createOpenAI } from '@ai-sdk/openai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { generateText, stepCountIs, streamText, tool, type LanguageModel } from 'ai';
+import {
+  generateText,
+  jsonSchema,
+  stepCountIs,
+  streamText,
+  tool,
+  type JSONSchema7,
+  type LanguageModel,
+} from 'ai';
 import type { ToolResultOutput } from '@ai-sdk/provider-utils';
 import { z } from 'zod';
 import { native } from './api.ts';
@@ -24,6 +32,7 @@ import {
   validateAssistantConfig,
   type AssistantConfig,
   type AssistantModelAvailability,
+  type AssistantProxyMode,
   type AssistantRemoteModel,
   type AssistantResultCard,
   type AssistantToolCallingSupport,
@@ -350,6 +359,8 @@ export type AssistantFetchedModelsResult = {
   availableCount?: number;
   filteredOutCount?: number;
   recommendedModelId?: string;
+  probeWarningZh?: string;
+  probeWarningEn?: string;
 };
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
@@ -524,10 +535,173 @@ function redactErrorForThrow(err: unknown, secrets: readonly (string | null | un
   return err;
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function normalizeToolJsonSchemaNode(node: unknown): unknown {
+  if (Array.isArray(node)) {
+    return node.map(item => normalizeToolJsonSchemaNode(item));
+  }
+  if (!isPlainRecord(node)) {
+    return node;
+  }
+
+  const out: Record<string, unknown> = {};
+  const rawType = node.type;
+  let arrayTypes: string[] | null = null;
+  let pendingExclusiveMin: number | undefined;
+  let pendingExclusiveMax: number | undefined;
+
+  for (const [key, val] of Object.entries(node)) {
+    if (key === '$schema' || key === 'propertyNames' || val === undefined) {
+      continue;
+    }
+    if (key === 'additionalProperties') {
+      if (isPlainRecord(val)) {
+        const normalizedAp = normalizeToolJsonSchemaNode(val);
+        if (isPlainRecord(normalizedAp) && Object.keys(normalizedAp).length === 0) {
+          continue;
+        }
+        out.additionalProperties = normalizedAp;
+      } else {
+        out.additionalProperties = val;
+      }
+      continue;
+    }
+    if (key === 'type' && Array.isArray(val)) {
+      const uniqueTypes = Array.from(
+        new Set(
+          val
+            .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+            .map(item => item.trim()),
+        ),
+      );
+      if (uniqueTypes.length === 1) {
+        out.type = uniqueTypes[0];
+      } else if (uniqueTypes.length > 1) {
+        arrayTypes = uniqueTypes;
+      }
+      continue;
+    }
+    if (key === 'exclusiveMinimum') {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        pendingExclusiveMin = val;
+      }
+      continue;
+    }
+    if (key === 'exclusiveMaximum') {
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        pendingExclusiveMax = val;
+      }
+      continue;
+    }
+    if (key === 'properties' && isPlainRecord(val)) {
+      const propsOut: Record<string, unknown> = {};
+      for (const [propKey, propSchema] of Object.entries(val)) {
+        propsOut[propKey] = normalizeToolJsonSchemaNode(propSchema);
+      }
+      out.properties = propsOut;
+      continue;
+    }
+    out[key] = normalizeToolJsonSchemaNode(val);
+  }
+
+  if (arrayTypes) {
+    const branches = arrayTypes.map(t => ({ type: t }));
+    if (Array.isArray(out.anyOf)) {
+      out.anyOf = [...out.anyOf, ...branches];
+    } else {
+      out.anyOf = branches;
+    }
+  }
+
+  const resolvedType = typeof out.type === 'string' ? out.type : typeof rawType === 'string' ? rawType : '';
+  if (pendingExclusiveMin !== undefined) {
+    const convertedMin =
+      resolvedType === 'integer'
+        ? Math.floor(pendingExclusiveMin) + 1
+        : pendingExclusiveMin === 0
+          ? 0.0001
+          : Number((pendingExclusiveMin + 0.0001).toFixed(6));
+    if (typeof out.minimum !== 'number' || convertedMin > out.minimum) {
+      out.minimum = convertedMin;
+    }
+  }
+  if (pendingExclusiveMax !== undefined) {
+    const convertedMax =
+      resolvedType === 'integer'
+        ? Math.ceil(pendingExclusiveMax) - 1
+        : Number((pendingExclusiveMax - 0.0001).toFixed(6));
+    if (typeof out.maximum !== 'number' || convertedMax < out.maximum) {
+      out.maximum = convertedMax;
+    }
+  }
+
+  return out;
+}
+
+export function normalizeToolInputSchemaToJsonSchema(schema: z.ZodTypeAny): JSONSchema7 {
+  let rawJson: unknown = null;
+  try {
+    rawJson = z.toJSONSchema(schema, {
+      target: 'draft-07',
+      unrepresentable: 'any',
+      io: 'input',
+    });
+  } catch {
+    rawJson = { type: 'object', properties: {} };
+  }
+  const normalized = normalizeToolJsonSchemaNode(rawJson);
+  if (!isPlainRecord(normalized)) {
+    return { type: 'object', properties: {} };
+  }
+  if (normalized.type === undefined && normalized.anyOf === undefined) {
+    normalized.type = 'object';
+  }
+  if (normalized.type === 'object' && normalized.properties === undefined) {
+    normalized.properties = {};
+  }
+  return normalized as JSONSchema7;
+}
+
+export function createNormalizedToolInputSchema<T>(schema: z.ZodType<T>) {
+  const normalized = normalizeToolInputSchemaToJsonSchema(schema);
+  return jsonSchema<T>(normalized, {
+    validate: value => {
+      const parsed = schema.safeParse(value);
+      return parsed.success
+        ? { success: true, value: parsed.data }
+        : { success: false, error: parsed.error };
+    },
+  });
+}
+
+function extractNetworkFetchOptions(
+  config: Pick<AssistantConfig, 'proxyMode' | 'proxyUrl' | 'allowPrivateNetwork'>,
+): {
+  proxyMode?: AssistantProxyMode;
+  proxyUrl?: string;
+  allowPrivateNetwork?: boolean;
+} {
+  const proxyMode = config.proxyMode ?? 'auto';
+  const proxyUrl = proxyMode === 'custom' ? config.proxyUrl?.trim() || undefined : undefined;
+  return {
+    proxyMode,
+    ...(proxyUrl ? { proxyUrl } : {}),
+    ...(config.allowPrivateNetwork !== undefined
+      ? { allowPrivateNetwork: Boolean(config.allowPrivateNetwork) }
+      : {}),
+  };
+}
+
 export function createAssistantFetch(
   options: {
     timeoutMs?: number;
     stream?: boolean;
+    proxyMode?: AssistantProxyMode;
+    proxyUrl?: string;
+    allowPrivateNetwork?: boolean;
     forceNative?: boolean;
     invokeImpl?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
     createChannel?: () => { onmessage: ((evt: AssistantStreamEvent) => void) | null };
@@ -542,6 +716,15 @@ export function createAssistantFetch(
     (<T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args));
   const makeChannel =
     options.createChannel ?? (() => new Channel<AssistantStreamEvent>());
+  const networkRequestFields = {
+    ...(options.proxyMode ? { proxyMode: options.proxyMode } : {}),
+    ...(options.proxyMode === 'custom' && options.proxyUrl?.trim()
+      ? { proxyUrl: options.proxyUrl.trim() }
+      : {}),
+    ...(options.allowPrivateNetwork !== undefined
+      ? { allowPrivateNetwork: Boolean(options.allowPrivateNetwork) }
+      : {}),
+  };
 
   return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const signal =
@@ -689,6 +872,7 @@ export function createAssistantFetch(
             headers,
             body,
             timeoutMs: options.timeoutMs,
+            ...networkRequestFields,
           },
           onEvent: channel,
         }).then(
@@ -713,6 +897,7 @@ export function createAssistantFetch(
         headers,
         body,
         timeoutMs: options.timeoutMs,
+        ...networkRequestFields,
       },
     });
 
@@ -777,7 +962,8 @@ export function createLanguageModel(
   const baseURL = config.baseUrl.trim().replace(/\/+$/, '');
   const modelId = config.model.trim();
   const apiKey = resolvedApiKey?.trim() || undefined;
-  const fallbackKey = isLoopbackBaseUrl(config.baseUrl) ? 'local-no-key' : '';
+  const fallbackKey =
+    isLoopbackBaseUrl(config.baseUrl) || !config.requiresApiKey ? 'local-no-key' : '';
 
   switch (config.protocol) {
     case 'openai': {
@@ -1165,16 +1351,74 @@ const GOOGLE_THINKING_BUDGETS = {
   high: 8192,
 } as const;
 
+export function isGeminiThinkingModelId(modelId: string): boolean {
+  const lower = modelId.trim().toLowerCase();
+  if (!lower) return false;
+  if (/(?:^|[-_/:])thinking(?:$|[-_/:])/.test(lower)) return true;
+  const match = lower.match(/(?:^|\/)gemini-(\d+(?:\.\d+)?)/);
+  if (!match) return false;
+  const ver = Number(match[1]);
+  return Number.isFinite(ver) && ver >= 2.5;
+}
+
+export function isGeminiMandatoryThinkingModelId(modelId: string): boolean {
+  const lower = modelId.trim().toLowerCase();
+  if (!isGeminiThinkingModelId(lower)) return false;
+  if (/(?:^|[-_/:])thinking(?:$|[-_/:])/.test(lower)) return true;
+  if (lower.includes('-pro')) return true;
+  const match = lower.match(/(?:^|\/)gemini-(\d+(?:\.\d+)?)/);
+  if (!match) return false;
+  const ver = Number(match[1]);
+  return Number.isFinite(ver) && ver >= 3;
+}
+
+export function isAnthropicThinkingCapableModelId(modelId: string): boolean {
+  const lower = modelId.trim().toLowerCase();
+  if (!lower.includes('claude')) return false;
+  if (/claude-(?:2|3-(?:opus|sonnet|haiku)|3[.-]5-)/.test(lower)) return false;
+  return true;
+}
+
+export function buildConnectivityProbeOptions(
+  protocol: AssistantConfig['protocol'],
+  modelId: string,
+): {
+  maxOutputTokens: number;
+  providerOptions?: Record<string, Record<string, any>>;
+} {
+  if (protocol === 'google' && isGeminiThinkingModelId(modelId)) {
+    if (isGeminiMandatoryThinkingModelId(modelId)) {
+      return { maxOutputTokens: 256 };
+    }
+    return {
+      maxOutputTokens: 128,
+      providerOptions: {
+        google: {
+          thinkingConfig: {
+            thinkingBudget: 0,
+          },
+        },
+      },
+    };
+  }
+  if (isReasoningOnlyModelId(modelId)) {
+    return { maxOutputTokens: 256 };
+  }
+  return { maxOutputTokens: 16 };
+}
+
 export function buildStreamProviderOptions(params: {
   config: AssistantConfig;
   activeModelId: string;
   lang: WikiLanguage;
   persona: AssistantPersona;
+  maxOutputTokens?: number;
 }): {
   providerOptions: Record<string, Record<string, any>> | undefined;
   anthropicThinkingEnabled: boolean;
+  effectiveMaxOutputTokens?: number;
 } {
-  const { config, activeModelId, lang, persona } = params;
+  const { config, activeModelId, lang, persona, maxOutputTokens } = params;
   const effort = config.reasoningEffort;
 
   if (config.protocol === 'openai') {
@@ -1186,28 +1430,45 @@ export function buildStreamProviderOptions(params: {
         },
       },
       anthropicThinkingEnabled: false,
+      effectiveMaxOutputTokens: maxOutputTokens,
     };
   }
 
   if (config.protocol === 'anthropic') {
-    if (effort && /claude/i.test(activeModelId)) {
+    if (effort && isAnthropicThinkingCapableModelId(activeModelId)) {
+      let budgetTokens: number = ANTHROPIC_THINKING_BUDGETS[effort];
+      let effectiveMaxOutputTokens = maxOutputTokens;
+      if (effectiveMaxOutputTokens !== undefined) {
+        if (effectiveMaxOutputTokens <= 1024) {
+          budgetTokens = 1024;
+          effectiveMaxOutputTokens = budgetTokens + Math.max(512, effectiveMaxOutputTokens);
+        } else if (budgetTokens >= effectiveMaxOutputTokens) {
+          budgetTokens = Math.max(1024, effectiveMaxOutputTokens - 512);
+          effectiveMaxOutputTokens = Math.max(effectiveMaxOutputTokens, budgetTokens + 512);
+        }
+      }
       return {
         providerOptions: {
           anthropic: {
             thinking: {
               type: 'enabled',
-              budgetTokens: ANTHROPIC_THINKING_BUDGETS[effort],
+              budgetTokens,
             },
           },
         },
         anthropicThinkingEnabled: true,
+        effectiveMaxOutputTokens,
       };
     }
-    return { providerOptions: undefined, anthropicThinkingEnabled: false };
+    return {
+      providerOptions: undefined,
+      anthropicThinkingEnabled: false,
+      effectiveMaxOutputTokens: maxOutputTokens,
+    };
   }
 
   if (config.protocol === 'google') {
-    if (effort) {
+    if (effort && isGeminiThinkingModelId(activeModelId)) {
       return {
         providerOptions: {
           google: {
@@ -1218,9 +1479,14 @@ export function buildStreamProviderOptions(params: {
           },
         },
         anthropicThinkingEnabled: false,
+        effectiveMaxOutputTokens: maxOutputTokens,
       };
     }
-    return { providerOptions: undefined, anthropicThinkingEnabled: false };
+    return {
+      providerOptions: undefined,
+      anthropicThinkingEnabled: false,
+      effectiveMaxOutputTokens: maxOutputTokens,
+    };
   }
 
   if (effort) {
@@ -1231,10 +1497,15 @@ export function buildStreamProviderOptions(params: {
         openaiCompatible: { reasoningEffort: effort },
       },
       anthropicThinkingEnabled: false,
+      effectiveMaxOutputTokens: maxOutputTokens,
     };
   }
 
-  return { providerOptions: undefined, anthropicThinkingEnabled: false };
+  return {
+    providerOptions: undefined,
+    anthropicThinkingEnabled: false,
+    effectiveMaxOutputTokens: maxOutputTokens,
+  };
 }
 
 export function buildKvCacheTurnPayload(params: {
@@ -1458,8 +1729,14 @@ export function buildCohesiveSdkTools(params: {
             toolFactory: def =>
               tool({
                 description: def.description,
-                inputSchema: def.inputSchema,
-                execute: def.execute,
+                inputSchema: createNormalizedToolInputSchema(def.inputSchema),
+                execute: async rawArgs => {
+                  const parsed = def.inputSchema.safeParse(rawArgs);
+                  if (!parsed.success) {
+                    throw parsed.error;
+                  }
+                  return def.execute(parsed.data);
+                },
               }),
             executeDescriptor: async (desc, subArgs) => {
               if (desc.toolName === 'delegate_subtask' || !desc.execute) {
@@ -1805,8 +2082,14 @@ export function buildCohesiveSdkTools(params: {
     toolFactory: def =>
       tool({
         description: def.description,
-        inputSchema: def.inputSchema,
-        execute: def.execute,
+        inputSchema: createNormalizedToolInputSchema(def.inputSchema),
+        execute: async rawArgs => {
+          const parsed = def.inputSchema.safeParse(rawArgs);
+          if (!parsed.success) {
+            throw parsed.error;
+          }
+          return def.execute(parsed.data);
+        },
         toModelOutput: ({ output }) =>
           buildToolResultModelOutput(output, { allowMultimodalToolContent }),
       }),
@@ -2103,7 +2386,10 @@ export async function runAssistantTurnStream(
   const startedAt = Date.now();
   const resolvedProfileId = profileId ?? config.presetId;
   const resolvedApiKey = resolveApiKeyForRequest(config, hasSavedKey, inlineApiKey, resolvedProfileId);
-  const streamFetch = createAssistantFetch({ stream: true });
+  const streamFetch = createAssistantFetch({
+    stream: true,
+    ...extractNetworkFetchOptions(config),
+  });
 
   const latestUserMsg = [...messages].reverse().find(m => m.role === 'user');
   const latestUserText = latestUserMsg?.content ?? '';
@@ -2267,13 +2553,21 @@ export async function runAssistantTurnStream(
     let hadWriteToolInAttempt = false;
     const preAttemptToolRunCount = toolRuns.length;
     const preAttemptStepTraceCount = stepTraces.length;
-    const { providerOptions: streamProviderOptions, anthropicThinkingEnabled } =
-      buildStreamProviderOptions({
-        config,
-        activeModelId,
-        lang,
-        persona,
-      });
+    const baseMaxOutputTokens =
+      surface === 'floating' && elasticProfile.floatingMaxOutputTokens !== undefined
+        ? elasticProfile.floatingMaxOutputTokens
+        : undefined;
+    const {
+      providerOptions: streamProviderOptions,
+      anthropicThinkingEnabled,
+      effectiveMaxOutputTokens,
+    } = buildStreamProviderOptions({
+      config,
+      activeModelId,
+      lang,
+      persona,
+      maxOutputTokens: baseMaxOutputTokens,
+    });
     const effectiveTemperature =
       typeof config.temperature === 'number' &&
       Number.isFinite(config.temperature) &&
@@ -2312,8 +2606,8 @@ export async function runAssistantTurnStream(
         },
         stopWhen: stepCountIs(maxTurnSteps),
         maxRetries: 0,
-        ...(surface === 'floating' && elasticProfile.floatingMaxOutputTokens !== undefined
-          ? { maxOutputTokens: elasticProfile.floatingMaxOutputTokens }
+        ...(effectiveMaxOutputTokens !== undefined
+          ? { maxOutputTokens: effectiveMaxOutputTokens }
           : {}),
         ...(effectiveTemperature !== undefined ? { temperature: effectiveTemperature } : {}),
         ...(streamProviderOptions ? { providerOptions: streamProviderOptions } : {}),
@@ -2674,7 +2968,11 @@ export async function runBackgroundMemoryConsolidationLlm(params: {
           params.inlineApiKey ?? '',
           params.profileId ?? targetConfig.presetId,
         ),
-        createAssistantFetch({ timeoutMs: 18_000, stream: false }),
+        createAssistantFetch({
+          timeoutMs: 18_000,
+          stream: false,
+          ...extractNetworkFetchOptions(targetConfig),
+        }),
       );
     const { system, prompt } =
       params.customPrompt ??
@@ -2784,12 +3082,14 @@ async function probeSingleModelAvailability(params: {
     resolvedApiKey,
     customFetch,
   );
+  const probeOpts = buildConnectivityProbeOptions(config.protocol, modelId);
   const startedAt = Date.now();
   try {
     const res = await generateText({
       model: candidateModel,
       prompt: 'Reply with OK.',
-      maxOutputTokens: 8,
+      maxOutputTokens: probeOpts.maxOutputTokens,
+      ...(probeOpts.providerOptions ? { providerOptions: probeOpts.providerOptions } : {}),
       maxRetries: 0,
       abortSignal,
     });
@@ -2895,7 +3195,11 @@ async function probeCandidateModels(params: {
     abortSignal.addEventListener('abort', onParentAbort, { once: true });
   }
 
-  const customFetch = createAssistantFetch({ timeoutMs, stream: false });
+  const customFetch = createAssistantFetch({
+    timeoutMs,
+    stream: false,
+    ...extractNetworkFetchOptions(config),
+  });
   const requiredId = mustProbeModelId?.trim() || '';
 
   const shouldStop = () => {
@@ -2985,7 +3289,7 @@ function isTransportOrNetworkFailure(
   err: unknown,
   category: ReturnType<typeof classifyAssistantError>['category'],
 ): boolean {
-  if (category === 'timeout' || category === 'local_unreachable') {
+  if (category === 'timeout' || category === 'local_unreachable' || category === 'network_error') {
     return true;
   }
   const msg = err instanceof Error ? err.message : String(err ?? '');
@@ -3021,7 +3325,9 @@ export async function fetchProviderModels(params: {
   } = params;
   const en = lang === 'en';
 
-  const urlCheck = validateAssistantBaseUrl(config.baseUrl);
+  const urlCheck = validateAssistantBaseUrl(config.baseUrl, {
+    allowPrivateNetwork: Boolean(config.allowPrivateNetwork),
+  });
   if (!urlCheck.ok) {
     throw new Error(en ? urlCheck.messageEn : urlCheck.messageZh);
   }
@@ -3042,7 +3348,11 @@ export async function fetchProviderModels(params: {
     profileId ?? config.presetId,
   );
   const endpointReq = buildModelsEndpointRequest(config, resolvedApiKey);
-  const customFetch = createAssistantFetch({ timeoutMs: 20_000, stream: false });
+  const customFetch = createAssistantFetch({
+    timeoutMs: 20_000,
+    stream: false,
+    ...extractNetworkFetchOptions(config),
+  });
   const urlsToTry = [endpointReq.url, ...(endpointReq.fallbackUrls ?? [])];
 
   let lastError: Error | null = null;
@@ -3182,8 +3492,8 @@ export async function fetchProviderModels(params: {
   const byId = new Map(parsedModels.map(m => [m.id, m]));
   const verifiedAvailable: AssistantRemoteModel[] = [];
   const busyModels: AssistantRemoteModel[] = [];
+  const failedModels: AssistantRemoteModel[] = [];
   const probedIds = new Set<string>();
-  const deadIds = new Set<string>();
   let unavailableCount = 0;
 
   for (const id of candidateIds) {
@@ -3204,7 +3514,11 @@ export async function fetchProviderModels(params: {
         ...(outcome.note ? { availabilityNote: outcome.note } : {}),
       });
     } else {
-      deadIds.add(id);
+      failedModels.push({
+        ...base,
+        availability: outcome.availability,
+        ...(outcome.note ? { availabilityNote: outcome.note } : {}),
+      });
       if (byId.has(id)) {
         unavailableCount += 1;
       }
@@ -3227,9 +3541,14 @@ export async function fetchProviderModels(params: {
     config.protocol,
     config.presetId,
   );
-  const sortedModels = [...sortedAvailable, ...sortedUnprobed, ...sortedBusy];
+  const sortedFailed = rankProviderModelsForChat(
+    failedModels,
+    config.protocol,
+    config.presetId,
+  );
 
   if (sortedAvailable.length > 0) {
+    const sortedModels = [...sortedAvailable, ...sortedUnprobed, ...sortedBusy];
     return {
       models: sortedModels,
       source: 'remote',
@@ -3242,23 +3561,28 @@ export async function fetchProviderModels(params: {
     };
   }
 
-  if (sortedBusy.length > 0) {
-    return {
-      models: sortedModels,
-      source: 'remote',
-      fetchedAt,
-      verified: true,
-      probedCount: probeResult.outcomes.size,
-      availableCount: 0,
-      filteredOutCount: unavailableCount,
-    };
-  }
+  const preservedModels = [...sortedBusy, ...sortedUnprobed, ...sortedFailed];
+  const probeWarningZh =
+    sortedBusy.length > 0
+      ? `已拉取 ${parsedModels.length} 个目录模型，但探测的 ${probeResult.outcomes.size} 个候选模型触发限流或繁忙，已保留完整目录供手动选择。`
+      : `已拉取 ${parsedModels.length} 个目录模型，但探测的 ${probeResult.outcomes.size} 个候选模型未通过实测（可能限流、配额受限或网络波动），已保留完整目录供直接选择。`;
+  const probeWarningEn =
+    sortedBusy.length > 0
+      ? `Fetched ${parsedModels.length} catalog models, but ${probeResult.outcomes.size} probed candidates were rate-limited or busy. Full catalog preserved for selection.`
+      : `Fetched ${parsedModels.length} catalog models, but ${probeResult.outcomes.size} availability probes failed (rate limit, quota, or transient error). Full catalog preserved for selection.`;
 
-  throw new Error(
-    en
-      ? `Fetched ${parsedModels.length} catalog models, but none of the ${probeResult.outcomes.size} probed models are currently usable for this API key (deprecated / quota exhausted / unavailable).`
-      : `已拉取 ${parsedModels.length} 个目录模型，但实测探测的 ${probeResult.outcomes.size} 个候选模型对当前密钥均不可用（已下线、配额用尽或无权访问，共剔除 ${deadIds.size} 个）。`,
-  );
+  return {
+    models: preservedModels,
+    source: 'remote',
+    fetchedAt,
+    verified: false,
+    probedCount: probeResult.outcomes.size,
+    availableCount: 0,
+    filteredOutCount: unavailableCount,
+    ...(preservedModels.length > 0 ? { recommendedModelId: preservedModels[0].id } : {}),
+    probeWarningZh,
+    probeWarningEn,
+  };
 }
 
 export async function testAssistantConnection(params: {
@@ -3294,7 +3618,11 @@ export async function testAssistantConnection(params: {
     profileId ?? config.presetId,
   );
   const isLocalEndpoint = isLoopbackBaseUrl(config.baseUrl);
-  const customFetch = createAssistantFetch({ timeoutMs: 30_000, stream: false });
+  const customFetch = createAssistantFetch({
+    timeoutMs: 30_000,
+    stream: false,
+    ...extractNetworkFetchOptions(config),
+  });
   const originalModelId = config.model.trim();
   let activeModelId = originalModelId;
   let model = createLanguageModel(config, resolvedApiKey, customFetch);
@@ -3305,12 +3633,16 @@ export async function testAssistantConnection(params: {
   let switchedFromModel: string | undefined;
   let switchReasonZh: string | undefined;
   let switchReasonEn: string | undefined;
+  const stageAProbeOpts = buildConnectivityProbeOptions(config.protocol, originalModelId);
 
   try {
     result = await generateText({
       model,
       prompt: 'Reply with OK.',
-      maxOutputTokens: 16,
+      maxOutputTokens: stageAProbeOpts.maxOutputTokens,
+      ...(stageAProbeOpts.providerOptions
+        ? { providerOptions: stageAProbeOpts.providerOptions }
+        : {}),
       maxRetries: 0,
       abortSignal,
     });
@@ -3406,22 +3738,31 @@ export async function testAssistantConnection(params: {
   if (probeTools && !abortSignal?.aborted) {
     try {
       let called = false;
+      const pingSchema = z.object({
+        value: z.string().describe('Pass "ok".'),
+      });
+      const stageBProbeOpts = buildConnectivityProbeOptions(config.protocol, activeModelId);
       const probe = await generateText({
         model,
         prompt: 'Call the `ping_engine` tool with value "ok".',
         tools: {
           ping_engine: tool({
             description: 'Diagnostic tool to verify function calling support.',
-            inputSchema: z.object({
-              value: z.string().describe('Pass "ok".'),
-            }),
-            execute: async () => {
+            inputSchema: createNormalizedToolInputSchema(pingSchema),
+            execute: async rawArgs => {
+              const parsed = pingSchema.safeParse(rawArgs);
+              if (!parsed.success) {
+                throw parsed.error;
+              }
               called = true;
               return { pong: true };
             },
           }),
         },
-        maxOutputTokens: 256,
+        maxOutputTokens: Math.max(256, stageBProbeOpts.maxOutputTokens),
+        ...(stageBProbeOpts.providerOptions
+          ? { providerOptions: stageBProbeOpts.providerOptions }
+          : {}),
         maxRetries: 0,
         abortSignal,
       });
@@ -3494,7 +3835,11 @@ export async function generateOrdisQuipPack(params: {
     inlineApiKey,
     profileId ?? config.presetId,
   );
-  const customFetch = createAssistantFetch({ timeoutMs: 45_000, stream: false });
+  const customFetch = createAssistantFetch({
+    timeoutMs: 45_000,
+    stream: false,
+    ...extractNetworkFetchOptions(config),
+  });
   const model = createLanguageModel(config, resolvedApiKey, customFetch);
 
   const prompt =
@@ -3595,7 +3940,11 @@ export async function generateOrdisChoreographyClip(params: {
     inlineApiKey,
     profileId ?? config.presetId,
   );
-  const customFetch = createAssistantFetch({ timeoutMs: 45_000, stream: false });
+  const customFetch = createAssistantFetch({
+    timeoutMs: 45_000,
+    stream: false,
+    ...extractNetworkFetchOptions(config),
+  });
   const model = createLanguageModel(config, resolvedApiKey, customFetch);
 
   const spec = buildLocalAiChoreographySpec(lang);

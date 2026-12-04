@@ -887,6 +887,60 @@ export default function OrdisCompanion({
     [activeAssistantConfig, hasSavedAssistantKey],
   );
   const aiDisabledNoKey = assistantKeyCheckLoaded && !assistantConfigValidation.ok;
+  const aiDisabledBanner = useMemo(() => {
+    if (!aiDisabledNoKey) return null;
+    const missingKey = assistantConfigValidation.errors.some(e => e.code === 'missing_api_key');
+    const missingModel = assistantConfigValidation.errors.some(e => e.code === 'empty_model');
+    const invalidBaseUrl = assistantConfigValidation.errors.some(e => e.field === 'baseUrl');
+    const firstErr = assistantConfigValidation.errors[0] ?? null;
+
+    if (missingKey && !missingModel && !invalidBaseUrl) {
+      return {
+        title: L('AI 功能已关闭', 'AI Chat Disabled'),
+        desc: L(
+          '尚未填写 API 密钥，AI 对话处于关闭状态',
+          'No API key configured. AI chat is currently disabled.',
+        ),
+        cta: L('前往设置填写 API 密钥', 'Configure API Key in Settings'),
+        placeholder: L('请先前往设置填写 API 密钥…', 'Configure an API key in Settings first…'),
+      };
+    }
+    if (!missingKey && missingModel && !invalidBaseUrl) {
+      return {
+        title: L('尚未选择模型', 'No Model Selected'),
+        desc: L(
+          'API 密钥已就绪，但当前服务商尚未选择模型，请前往设置拉取或填写模型 ID。',
+          'Your API key is ready, but no model is selected yet. Pick or enter a model ID in Settings.',
+        ),
+        cta: L('前往设置选择模型', 'Select Model in Settings'),
+        placeholder: L('请先前往设置选择模型…', 'Select a model in Settings first…'),
+      };
+    }
+    if (missingKey) {
+      return {
+        title: L('AI 配置未完成', 'AI Setup Incomplete'),
+        desc: L(
+          '当前服务商尚未完成 API 密钥与模型配置，请前往设置补全。',
+          'Complete the API key and model setup for the current provider in Settings.',
+        ),
+        cta: L('前往 AI 设置补全配置', 'Open AI Settings'),
+        placeholder: L('请先在设置中完成 AI 配置…', 'Finish AI setup in Settings first…'),
+      };
+    }
+    return {
+      title: L('AI 配置无效', 'Invalid AI Configuration'),
+      desc: firstErr
+        ? en
+          ? firstErr.messageEn
+          : firstErr.messageZh
+        : L(
+            '当前 AI 服务商配置无效，请前往设置检查。',
+            'Current AI provider configuration is invalid. Check Settings.',
+          ),
+      cta: L('前往 AI 设置检查', 'Check AI Settings'),
+      placeholder: L('请先在设置中修正 AI 配置…', 'Fix AI configuration in Settings first…'),
+    };
+  }, [aiDisabledNoKey, assistantConfigValidation.errors, en]);
   const { prefs: envPrefs } = useDesktopEnvironmentPrefs(activeAssistantConfig.agenticVisionConsent);
   const envPrefsRef = useRef(envPrefs);
   envPrefsRef.current = envPrefs;
@@ -1277,6 +1331,7 @@ export default function OrdisCompanion({
   const hasReactionRef = useRef(hasReaction);
   hasReactionRef.current = hasReaction;
 
+  const hasRegionSnip = quickSnipSource !== null;
   const desktopFrame = useMemo(() => {
     if (!isDesktopMode) return null;
     const anchor = desktopPos ?? defaultDesktopPetPosition(desktopMonitors, petSize);
@@ -1296,6 +1351,7 @@ export default function OrdisCompanion({
         pendingImages.length > 0 ||
         replyingToBubble !== null ||
         aiDisabledNoKey,
+      hasRegionSnip,
       dragging,
     });
   }, [
@@ -1314,6 +1370,7 @@ export default function OrdisCompanion({
     pendingImages.length,
     replyingToBubble,
     aiDisabledNoKey,
+    hasRegionSnip,
     dragging,
   ]);
 
@@ -3933,8 +3990,11 @@ export default function OrdisCompanion({
         activeCfg = profile;
         if (profile.proactiveLlmEnabled === true) {
           const runtimeMod = await import('./assistantRuntime');
-          const saved = await runtimeMod.listSavedAssistantKeyProfiles().catch(() => [] as string[]);
-          hasSavedKey = saved.includes(profile.id);
+          const [saved, envProfiles] = await Promise.all([
+            runtimeMod.listSavedAssistantKeyProfiles().catch(() => [] as string[]),
+            runtimeMod.listEnvAssistantKeyProfiles().catch(() => ({}) as Record<string, string>),
+          ]);
+          hasSavedKey = saved.includes(profile.id) || Boolean(envProfiles[profile.id]);
         }
       } catch {
         // Fall back to deterministic local quip
@@ -9142,23 +9202,16 @@ export default function OrdisCompanion({
               </div>
             ) : null}
 
-            {aiDisabledNoKey && (
+            {aiDisabledBanner && (
               <div className="ordisAiDisabledCard" role="status">
-                <strong className="ordisAiDisabledTitle">
-                  {L('AI 功能已关闭', 'AI Chat Disabled')}
-                </strong>
-                <p className="ordisAiDisabledDesc">
-                  {L(
-                    '尚未填写 API 密钥，AI 对话处于关闭状态',
-                    'No API key configured. AI chat is currently disabled.',
-                  )}
-                </p>
+                <strong className="ordisAiDisabledTitle">{aiDisabledBanner.title}</strong>
+                <p className="ordisAiDisabledDesc">{aiDisabledBanner.desc}</p>
                 <button
                   type="button"
                   className="ordisAiDisabledPrimaryBtn"
                   onClick={handleOpenAiSettings}
                 >
-                  <span>{L('前往设置填写 API 密钥', 'Configure API Key in Settings')}</span>
+                  <span>{aiDisabledBanner.cta}</span>
                   <ArrowUpRight size={12} />
                 </button>
               </div>
@@ -9344,8 +9397,8 @@ export default function OrdisCompanion({
                   className="ordisChatInput"
                   disabled={aiDisabledNoKey}
                   placeholder={
-                    aiDisabledNoKey
-                      ? L('请先前往设置填写 API 密钥…', 'Configure an API key in Settings first…')
+                    aiDisabledBanner
+                      ? aiDisabledBanner.placeholder
                       : voiceCaptureState === 'listening'
                         ? L('正在聆听，请说话…（再次点击麦克风结束）', 'Listening… click mic to finish')
                         : voiceCaptureState === 'transcribing'

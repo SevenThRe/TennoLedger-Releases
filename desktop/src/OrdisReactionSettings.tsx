@@ -246,8 +246,10 @@ export type OrdisSettingsSubTab = 'companion' | 'alerts' | 'ai' | 'advanced';
 
 export default function OrdisReactionSettings({
   initialSubTab = 'companion',
+  subTabSeq = 0,
 }: {
   initialSubTab?: OrdisSettingsSubTab;
+  subTabSeq?: number;
 } = {}) {
   const { i18n } = useTranslation();
   const en = i18n.language.startsWith('en');
@@ -276,7 +278,7 @@ export default function OrdisReactionSettings({
 
   useEffect(() => {
     setSubTab(initialSubTab);
-  }, [initialSubTab]);
+  }, [initialSubTab, subTabSeq]);
   const [companionState, setCompanionState] = useState<OrdisStoredState>(readCompanionState);
   const [quickAskShortcut, setQuickAskShortcut] = useState<OrdisQuickAskShortcut>(() => {
     try {

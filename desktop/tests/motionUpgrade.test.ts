@@ -153,7 +153,6 @@ test('G1.2 & G1.3: OrdisFloatWindow background pause, RivenHistory ECharts, Anim
     'ResurgencePanel.tsx',
     'InventoryListing.tsx',
     'MarketAccount.tsx',
-    'ProviderSettingsModal.tsx',
     'assistant/ui/SessionHistoryPopover.tsx',
     'WorldRewardSummary.tsx',
     'MarketBulk.tsx',

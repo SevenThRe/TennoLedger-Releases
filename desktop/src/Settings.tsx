@@ -70,6 +70,27 @@ const SETTINGS_SEARCH_INDEX:readonly SettingsSearchItem[]=[
  {id:'world-rewards',tab:'premium',zh:'世界奖励提醒数据源偏好',en:'World reward alert preferences',keywords:['world','reward','shijie']},
 ];
 
+export function revealAndScrollSettingSection(
+ container:HTMLElement|null,
+ sectionId:string,
+):boolean{
+ if(!container)return false;
+ const target=container.querySelector<HTMLElement>(`[data-setting-section="${sectionId}"]`);
+ if(!target){
+  container.scrollTo?.({top:0});
+  return false;
+ }
+ let ancestor:HTMLElement|null=target;
+ while(ancestor&&ancestor!==container){
+  if(ancestor.tagName==='DETAILS'){
+   (ancestor as HTMLDetailsElement).open=true;
+  }
+  ancestor=ancestor.parentElement;
+ }
+ target.scrollIntoView({block:'start'});
+ return true;
+}
+
 export default function Settings({languages,onLanguageChange,onNavigate,onClose,onExport,exportBusy=false,initialTab='general',children}:{onExport?:()=>unknown;exportBusy?:boolean;onClose:()=>void;languages:{id:string;name:string}[];onLanguageChange:(id:string)=>Promise<unknown>;onNavigate:(page:string)=>void;initialTab?:string;children:ReactNode}){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,english:string)=>en?english:zh;
  const panel=useRef<HTMLElement>(null),bodyRef=useRef<HTMLDivElement>(null),[bounds,setBounds]=useState({left:0,top:48,width:innerWidth,height:innerHeight-48});
@@ -82,7 +103,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
   return {main:raw,sub:'companion'};
  };
  const initParsed=parseInitialTab(initialTab);
- const [tab,setTab]=useState(initParsed.main),[ordisSubTab,setOrdisSubTab]=useState<OrdisSettingsSubTab>(initParsed.sub),[searchQuery,setSearchQuery]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState(''),[working,setWorking]=useState(false);
+ const [tab,setTab]=useState(initParsed.main),[ordisSubTab,setOrdisSubTab]=useState<OrdisSettingsSubTab>(initParsed.sub),[ordisSubTabSeq,setOrdisSubTabSeq]=useState(0),[searchQuery,setSearchQuery]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState(''),[working,setWorking]=useState(false);
  const [syncSafety,setSyncSafety]=useState<{inventorySafeMode:boolean;allowMemoryScanFallback:boolean}>({inventorySafeMode:false,allowMemoryScanFallback:false});
  useEffect(()=>{
   if(!native)return;
@@ -148,18 +169,16 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
  },[searchQuery,tabLabels]);
  const jumpToSearchResult=(item:SettingsSearchItem)=>{
   setTab(item.tab);
-  if(item.ordisSubTab)setOrdisSubTab(item.ordisSubTab);
+  if(item.ordisSubTab){
+   setOrdisSubTab(item.ordisSubTab);
+   setOrdisSubTabSeq(seq=>seq+1);
+  }
   setSearchQuery('');
   setError('');
   setNotice('');
   requestAnimationFrame(()=>{
    requestAnimationFrame(()=>{
-    const target=bodyRef.current?.querySelector<HTMLElement>(`[data-setting-section="${item.id}"]`);
-    if(target){
-     target.scrollIntoView({block:'start'});
-    }else{
-     bodyRef.current?.scrollTo({top:0});
-    }
+    revealAndScrollSettingSection(bodyRef.current,item.id);
    });
   });
  };
@@ -213,7 +232,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
   </>}
   {tab==='overlays'&&<OverlaySettings/>}
   {tab==='notifications'&&<NotificationPreferences/>}
-  {tab==='ordis'&&<OrdisReactionSettings initialSubTab={ordisSubTab}/>}
+  {tab==='ordis'&&<OrdisReactionSettings initialSubTab={ordisSubTab} subTabSeq={ordisSubTabSeq}/>}
   {tab==='themes'&&<ThemeSettings/>}
   {tab==='premium'&&<>
    {group(L('数据采集与同步','Data collection & sync'),<>
@@ -225,7 +244,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
    </>,'auto-sync')}
    <div data-setting-section="account-profiles"><AccountProfiles/></div>
    {group(L('数据导出','Data export'),<div className="settingsPremiumFeature"><div><strong>{L('导出所有数据','Export all my data')}</strong><p className="settingsHint">{L('保存一份已记录的数据到桌面','Save a copy of your recorded data to your desktop')}</p></div><button disabled={!onExport||exportBusy} onClick={()=>void run(async()=>{const result=await onExport?.();if(result!==false&&result!==undefined){const text=L('数据导出已完成','Data export completed');showSuccessToast(text);}})}>{L('导出到桌面','Export to desktop')}</button></div>,'data-export-import')}
-   <details className="settingsMaintenance"><summary>{L('高级导入、分享与世界奖励数据源','Advanced import, sharing & world reward sources')}</summary><div className="settingsDataTools"><Suspense fallback={null}>{children}</Suspense></div><StatsSharing/><WorldRewardPreferences/></details>
+   <details className="settingsMaintenance"><summary>{L('高级导入、分享与世界奖励数据源','Advanced import, sharing & world reward sources')}</summary><div className="settingsDataTools"><Suspense fallback={null}>{children}</Suspense></div><div data-setting-section="stats-sharing"><StatsSharing/></div><div data-setting-section="world-rewards"><WorldRewardPreferences/></div></details>
   </>}
   </m.div>
   )}

@@ -105,6 +105,8 @@ struct Event {
     #[serde(skip_serializing_if="Option::is_none")] fault:Option<String>,
     #[serde(skip_serializing_if="Option::is_none")] line:Option<u32>,
     #[serde(default,skip_serializing_if="Option::is_none")] backtrace:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] host:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] detail:Option<String>,
 }
 fn selected(value:&str,allowed:&[&str])->String{if allowed.contains(&value){value.into()}else{"other".into()}}
 fn field(value:&str)->bool{["itemId","type","platinum","quantity","visible","rank","perTrade","charges","subtype","amberStars","cyanStars","attributes","starting_price","buyout_price"].contains(&value)}
@@ -155,19 +157,100 @@ fn redact_user_paths(input: &str) -> String {
     }
     out
 }
+fn sanitize_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return None;
+    }
+    if trimmed
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
+    {
+        Some(trimmed)
+    } else {
+        None
+    }
+}
+fn sanitize_detail(raw: &str) -> Option<String> {
+    static RE_URL: OnceLock<regex::Regex> = OnceLock::new();
+    static RE_QUERY_SECRET: OnceLock<regex::Regex> = OnceLock::new();
+    static RE_AUTH_SCHEME: OnceLock<regex::Regex> = OnceLock::new();
+    static RE_HEADER_SECRET: OnceLock<regex::Regex> = OnceLock::new();
+    static RE_API_KEY: OnceLock<regex::Regex> = OnceLock::new();
+
+    let re_url = RE_URL.get_or_init(|| {
+        regex::Regex::new(r#"(?i)\b(?:https?|socks5h?|socks4a?|wss?)://[^\s"'<>)\],;]+"#)
+            .expect("valid url regex")
+    });
+    let re_query_secret = RE_QUERY_SECRET.get_or_init(|| {
+        regex::Regex::new(r#"(?i)([?&](?:key|api[_-]?key|apikey|token|access[_-]?token|auth|secret|password|sig)=)[^&\s"'<>)\]\[]+"#)
+            .expect("valid query secret regex")
+    });
+    let re_auth_scheme = RE_AUTH_SCHEME.get_or_init(|| {
+        regex::Regex::new(r#"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}"#)
+            .expect("valid auth scheme regex")
+    });
+    let re_header_secret = RE_HEADER_SECRET.get_or_init(|| {
+        regex::Regex::new(r#"(?i)\b(authorization|x-api-key|api-key|x-goog-api-key)\s*[:=]\s*[^\s,;'"<>)\]\[]+"#)
+            .expect("valid header secret regex")
+    });
+    let re_api_key = RE_API_KEY.get_or_init(|| {
+        regex::Regex::new(r#"\b(?:sk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{16,}|(?:gsk_|xai-|hf_|ghp_|gho_|github_pat_)[A-Za-z0-9_-]{12,})\b"#)
+            .expect("valid api key regex")
+    });
+
+    let redacted = redact_user_paths(raw);
+    let redacted = re_url.replace_all(&redacted, "[REDACTED_URL]");
+    let redacted = re_query_secret.replace_all(&redacted, "${1}[REDACTED]");
+    let redacted = re_auth_scheme.replace_all(&redacted, "${1} [REDACTED]");
+    let redacted = re_header_secret.replace_all(&redacted, "${1}: [REDACTED]");
+    let redacted = re_api_key.replace_all(&redacted, "[REDACTED]");
+
+    let mut collapsed = String::new();
+    let mut prev_space = true;
+    for ch in redacted.chars() {
+        let ch = if ch == '\r' || ch == '\n' || ch == '\t' {
+            ' '
+        } else if ch.is_control() {
+            continue;
+        } else {
+            ch
+        };
+        if ch == ' ' {
+            if !prev_space {
+                collapsed.push(' ');
+                prev_space = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_space = false;
+        }
+        if collapsed.chars().count() >= 240 {
+            break;
+        }
+    }
+    let final_text = collapsed.trim().to_string();
+    if final_text.is_empty() {
+        None
+    } else {
+        Some(final_text)
+    }
+}
 impl Event {
-    fn new(component:&str,operation:&str)->Self{Self{timestamp:chrono::Utc::now().to_rfc3339(),process:std::process::id(),id:SEQUENCE.fetch_add(1,Ordering::Relaxed),component:component.into(),operation:operation.into(),phase:"start".into(),status:None,elapsed_ms:None,platform:None,authenticated:None,verified:None,html_response:None,fields:vec![],codes:vec![],source:None,column:None,fault:None,line:None,backtrace:None}}
+    fn new(component:&str,operation:&str)->Self{Self{timestamp:chrono::Utc::now().to_rfc3339(),process:std::process::id(),id:SEQUENCE.fetch_add(1,Ordering::Relaxed),component:component.into(),operation:operation.into(),phase:"start".into(),status:None,elapsed_ms:None,platform:None,authenticated:None,verified:None,html_response:None,fields:vec![],codes:vec![],source:None,column:None,fault:None,line:None,backtrace:None,host:None,detail:None}}
     fn clean(mut self)->Self{
         self.timestamp=chrono::DateTime::parse_from_rfc3339(&self.timestamp).map(|t|t.to_rfc3339()).unwrap_or_default();
-        self.component=selected(&self.component,&["app","wm","frontend","collector"]);
-        self.operation=selected(&self.operation,&["startup","native_panic","window_error","unhandled_rejection","handled_error","session_validate","signin","items","book","mine","review","create","update","delete","close","auction","auction_create","auction_update","auction_close","auctions_mine","riven_attributes","riven_weapons","rivens","updater","inventory_sync","worker_lifecycle"]);
+        self.component=selected(&self.component,&["app","wm","frontend","collector","assistant"]);
+        self.operation=selected(&self.operation,&["startup","native_panic","window_error","unhandled_rejection","handled_error","session_validate","signin","items","book","mine","review","create","update","delete","close","auction","auction_create","auction_update","auction_close","auctions_mine","riven_attributes","riven_weapons","rivens","updater","inventory_sync","worker_lifecycle","http_request","http_stream"]);
         self.phase=selected(&self.phase,&["start","success","rejected","uncertain","interrupted","error"]);
         self.platform=self.platform.filter(|v|["pc","ps4","xbox","switch","mobile"].contains(&v.as_str()));
         self.fields.retain(|v|field(v));self.fields.sort();self.fields.dedup();self.fields.truncate(16);
         self.codes.retain(|v|code(v));self.codes.sort();self.codes.dedup();self.codes.truncate(8);
         self.source=self.source.filter(|s|s=="app_bundle"||(s.len()<=64&&s.ends_with(".rs")&&s[..s.len()-3].bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'_')));
-        self.fault=self.fault.map(|s|selected(&s,&["timeout","connection","transport","type_error","reference_error","syntax_error","network_error","native_panic","other"]));
+        self.fault=self.fault.map(|s|selected(&s,&["timeout","connection","transport","type_error","reference_error","syntax_error","network_error","native_panic","tls","proxy","dns","http_error","stream_read","response_read","other"]));
         self.backtrace=self.backtrace.and_then(|bt|sanitize_backtrace(&bt));
+        self.host=self.host.and_then(|h|sanitize_host(&h));
+        self.detail=self.detail.and_then(|d|sanitize_detail(&d));
         self
     }
 }
@@ -207,6 +290,45 @@ pub fn collector_worker_event(stage:&str,restart_attempt:Option<u32>){
     event.codes=vec![format!("app.errors.collector.{safe_stage}")];
     event.line=restart_attempt;
     record(event);
+}
+fn build_assistant_failure_event(
+    operation: &str,
+    host: Option<&str>,
+    status: Option<u16>,
+    elapsed_ms: u64,
+    fault: &str,
+    detail: Option<&str>,
+) -> Event {
+    let mut event = Event::new("assistant", operation);
+    event.phase = if status.is_some() && fault == "http_error" {
+        "rejected"
+    } else {
+        "error"
+    }
+    .into();
+    event.status = status;
+    event.elapsed_ms = Some(elapsed_ms);
+    event.host = host.map(str::to_string);
+    event.fault = Some(fault.to_string());
+    event.detail = detail.map(str::to_string);
+    event
+}
+pub fn assistant_http_failure(
+    operation: &str,
+    host: Option<&str>,
+    status: Option<u16>,
+    elapsed_ms: u64,
+    fault: &str,
+    detail: Option<&str>,
+) {
+    record(build_assistant_failure_event(
+        operation,
+        host,
+        status,
+        elapsed_ms,
+        fault,
+        detail,
+    ));
 }
 pub fn install_panic_hook(){
     let previous=std::panic::take_hook();
@@ -303,5 +425,61 @@ fn build_report(mut events:Vec<Event>,version:&str,hash:&str,readiness:&Value,ma
         assert!(!sanitized.contains("OtherUser"));
         assert!(sanitized.contains("\\Users\\<user>\\repo\\src\\main.rs:42"));
         assert!(sanitized.contains("/Users/<user>/rust/lib.rs:10"));
+    }
+    #[test]fn assistant_failure_event_preserves_host_status_and_redacts_secrets(){
+        let event = build_assistant_failure_event(
+            "http_stream",
+            Some("api.deepseek.com"),
+            None,
+            142,
+            "connection",
+            Some("error sending request to https://api.deepseek.com/v1?key=sk-secret-1234567890abcdef Bearer tok_abcdef123456: os error 10061"),
+        )
+        .clean();
+        assert_eq!(event.component, "assistant");
+        assert_eq!(event.operation, "http_stream");
+        assert_eq!(event.phase, "error");
+        assert_eq!(event.host.as_deref(), Some("api.deepseek.com"));
+        assert_eq!(event.fault.as_deref(), Some("connection"));
+        let detail = event.detail.as_deref().unwrap();
+        assert!(detail.contains("os error 10061"));
+        assert!(!detail.contains("sk-secret-1234567890abcdef"));
+        assert!(!detail.contains("tok_abcdef123456"));
+        assert!(!detail.contains("https://api.deepseek.com"));
+
+        let bad_host = build_assistant_failure_event(
+            "http_request",
+            Some("user:pass@api.example.com/v1?key=secret"),
+            Some(401),
+            85,
+            "http_error",
+            None,
+        )
+        .clean();
+        assert_eq!(bad_host.component, "assistant");
+        assert_eq!(bad_host.phase, "rejected");
+        assert_eq!(bad_host.status, Some(401));
+        assert!(bad_host.host.is_none());
+
+        // Roundtrip through LogStore (events.jsonl) and build_report export preserves assistant telemetry.
+        let dir = std::env::temp_dir().join(format!(
+            "tennoledger-ai-diag-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let store = LogStore::new(dir.clone(), 64 * 1024).unwrap();
+        store.append(event).unwrap();
+        store.append(bad_host).unwrap();
+        let rows = store.events();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].component, "assistant");
+        assert_eq!(rows[0].host.as_deref(), Some("api.deepseek.com"));
+        assert_eq!(rows[1].status, Some(401));
+        let report = build_report(rows, "0.1.20", &"0".repeat(64), &json!({}), &json!({}));
+        let serialized = serde_json::to_string(&report).unwrap();
+        assert!(serialized.contains("\"component\":\"assistant\""));
+        assert!(serialized.contains("\"host\":\"api.deepseek.com\""));
+        assert!(!serialized.contains("sk-secret-1234567890abcdef"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

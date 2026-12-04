@@ -16,10 +16,13 @@ import {
   isOpaqueWidgetSandboxAttr,
   parseAndValidateWidgetHostMessage,
   parseToolVerificationReportJson,
+  resolveWidgetHostScriptUrl,
   sanitizeWidgetThemeVars,
   summarizeVerificationStages,
   WIDGET_CSP_CONTENT,
+  WIDGET_HOST_SCRIPT_PATH,
   WIDGET_IFRAME_SANDBOX_ATTR,
+  WIDGET_INIT_META_NAME,
   WIDGET_MAX_HEIGHT_PX,
   WIDGET_MAX_STRING_LEN,
   WIDGET_MIN_HEIGHT_PX,
@@ -67,20 +70,28 @@ test('WIDGET_IFRAME_SANDBOX_ATTR enforces strict opaque null-origin and forbids 
   }
 });
 
-test('buildWidgetSrcDoc injects strict network-blocking CSP without connect-src and strips guest meta/script breakouts', () => {
+test('buildWidgetSrcDoc injects strict self-script CSP with zero inline script tags and strips guest meta/script breakouts', () => {
   const nonce = createWidgetInstanceNonce();
   const maliciousSpec: WidgetSandboxSpec = {
     ...SAMPLE_SPEC,
-    html: '<meta http-equiv="Content-Security-Policy" content="default-src *"><base href="https://evil.example/"><div>Safe Body</div>',
+    html: '<meta http-equiv="Content-Security-Policy" content="default-src *"><meta name="tenno-widget-init" content="{}"><base href="https://evil.example/"><script>alert(1)</script><div>Safe Body</div>',
     css: 'body { color: var(--text); } </style><script>fetch("https://evil.example")</script>',
     script: 'const x = "</script><script>evil()</script>";',
     initialData: { payload: '</script><img src="https://evil.example/leak">' },
   };
 
+  assert.equal(resolveWidgetHostScriptUrl('http://tauri.localhost'), 'http://tauri.localhost/ordis-widget-host.js');
+  assert.equal(resolveWidgetHostScriptUrl('https://tauri.localhost/'), 'https://tauri.localhost/ordis-widget-host.js');
+  assert.equal(resolveWidgetHostScriptUrl('tauri://localhost'), 'tauri://localhost/ordis-widget-host.js');
+  assert.equal(resolveWidgetHostScriptUrl('null'), WIDGET_HOST_SCRIPT_PATH);
+  assert.equal(resolveWidgetHostScriptUrl('javascript:alert(1)'), WIDGET_HOST_SCRIPT_PATH);
+  assert.equal(resolveWidgetHostScriptUrl(undefined), WIDGET_HOST_SCRIPT_PATH);
+
   const srcDoc = buildWidgetSrcDoc({
     spec: maliciousSpec,
     lang: 'zh',
     instanceNonce: nonce,
+    hostOrigin: 'http://tauri.localhost',
   });
 
   assert.ok(
@@ -90,15 +101,29 @@ test('buildWidgetSrcDoc injects strict network-blocking CSP without connect-src 
   );
   assert.ok(WIDGET_CSP_CONTENT.includes("default-src 'none'"));
   assert.equal(WIDGET_CSP_CONTENT.includes('connect-src'), false);
-  assert.ok(WIDGET_CSP_CONTENT.includes("script-src 'unsafe-inline'"));
+  assert.ok(WIDGET_CSP_CONTENT.includes("script-src 'self'"));
+  assert.equal(WIDGET_CSP_CONTENT.includes("script-src 'unsafe-inline'"), false);
+  assert.equal(WIDGET_CSP_CONTENT.includes("'unsafe-eval'"), false);
   assert.ok(WIDGET_CSP_CONTENT.includes("style-src 'unsafe-inline'"));
   assert.ok(WIDGET_CSP_CONTENT.includes('img-src data: blob:;'));
 
   const cspCount = (srcDoc.match(/http-equiv="Content-Security-Policy"/gi) ?? []).length;
   assert.equal(cspCount, 1);
+  const initMetaCount = (srcDoc.match(new RegExp(`name="${WIDGET_INIT_META_NAME}"`, 'gi')) ?? []).length;
+  assert.equal(initMetaCount, 1);
   assert.equal(/<base\b/i.test(srcDoc), false);
   assert.equal(srcDoc.includes('</script><img'), false);
   assert.equal(srcDoc.includes('</style><script>'), false);
+  assert.equal(srcDoc.includes('alert(1)'), false);
+
+  const htmlWithoutStyleBlocks = srcDoc.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+  const scriptTags = [...htmlWithoutStyleBlocks.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
+  assert.equal(scriptTags.length, 1, 'Expected exactly one external host script tag');
+  assert.ok(
+    scriptTags[0][1].includes('src="http://tauri.localhost/ordis-widget-host.js"'),
+    `Unexpected script tag attributes: ${scriptTags[0][1]}`,
+  );
+  assert.equal(scriptTags[0][2].trim(), '', 'Host script tag must have zero inline script body');
 });
 
 test('buildWidgetSrcDoc injects TennoLedger theme CSS variables and sanitizes malicious CSS overrides', () => {
@@ -156,7 +181,20 @@ test('clampWidgetHeight strictly clamps between 120px and 680px and handles non-
   assert.equal(clampWidgetHeight(undefined, 80), 120);
 });
 
-test('guest tennoWidget bridge emits nonce-authenticated RPC messages and auto-clamps reported heights', () => {
+function decodeHtmlAttr(raw: string): string {
+  return raw
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+}
+
+function loadWidgetHostScriptSource(): string {
+  const hostPath = path.resolve(import.meta.dirname, '../public/ordis-widget-host.js');
+  return fs.readFileSync(hostPath, 'utf8');
+}
+
+test('external ordis-widget-host.js reads init meta, emits ready + clamped resize + RPC messages, and handles declarative interactions', () => {
   const nonce = createWidgetInstanceNonce();
   const srcDoc = buildWidgetSrcDoc({
     spec: {
@@ -165,17 +203,228 @@ test('guest tennoWidget bridge emits nonce-authenticated RPC messages and auto-c
     },
     lang: 'zh',
     instanceNonce: nonce,
+    hostOrigin: 'http://127.0.0.1:4318',
   });
 
-  const scriptMatch = srcDoc.match(/<script>\s*([\s\S]*?)\s*<\/script>/);
-  assert.ok(scriptMatch, 'Expected inline bridge script in srcDoc');
+  const metaMatch = srcDoc.match(
+    new RegExp(`<meta\\s+name="${WIDGET_INIT_META_NAME}"\\s+content="([^"]*)"\\s*>`),
+  );
+  assert.ok(metaMatch, 'Expected tenno-widget-init meta tag in srcDoc');
+  const initMetaContent = decodeHtmlAttr(metaMatch[1]);
 
   const posted: Array<{ message: unknown; targetOrigin: string }> = [];
   let resizeCallback: (() => void) | null = null;
-  const mockBody = {
-    scrollHeight: 920,
-    offsetHeight: 920,
-    getBoundingClientRect: () => ({ height: 920 }),
+  const docListeners = new Map<string, Array<(ev: unknown) => void>>();
+
+  type MockEl = {
+    tagName: string;
+    attrs: Record<string, string>;
+    textContent: string;
+    value?: string;
+    hidden: boolean;
+    parentElement: MockEl | null;
+    children: MockEl[];
+    classes: Set<string>;
+    cellIndex?: number;
+    tBodies?: MockEl[];
+    classList: { toggle: (name: string, force?: boolean) => boolean };
+    hasAttribute: (name: string) => boolean;
+    getAttribute: (name: string) => string | null;
+    setAttribute: (name: string, val: string) => void;
+    removeAttribute: (name: string) => void;
+    appendChild: (child: MockEl) => MockEl;
+    querySelector: (sel: string) => MockEl | null;
+    querySelectorAll: (sel: string) => MockEl[];
+  };
+
+  const makeEl = (
+    tagName: string,
+    attrs: Record<string, string> = {},
+    textContent = '',
+    children: MockEl[] = [],
+  ): MockEl => {
+    const classes = new Set<string>();
+    const el: MockEl = {
+      tagName: tagName.toUpperCase(),
+      attrs: { ...attrs },
+      textContent,
+      hidden: false,
+      parentElement: null,
+      children: [],
+      classes,
+      classList: {
+        toggle(name: string, force?: boolean) {
+          const next = force === undefined ? !classes.has(name) : Boolean(force);
+          if (next) classes.add(name);
+          else classes.delete(name);
+          return next;
+        },
+      },
+      hasAttribute: name => Object.prototype.hasOwnProperty.call(el.attrs, name),
+      getAttribute: name => (Object.prototype.hasOwnProperty.call(el.attrs, name) ? el.attrs[name] : null),
+      setAttribute: (name, val) => {
+        el.attrs[name] = String(val);
+      },
+      removeAttribute: name => {
+        delete el.attrs[name];
+      },
+      appendChild(child: MockEl) {
+        const idx = el.children.indexOf(child);
+        if (idx >= 0) el.children.splice(idx, 1);
+        child.parentElement = el;
+        el.children.push(child);
+        return child;
+      },
+      querySelector: sel => el.querySelectorAll(sel)[0] ?? null,
+      querySelectorAll(sel: string) {
+        const out: MockEl[] = [];
+        const walk = (node: MockEl) => {
+          for (const child of node.children) {
+            if (matchesSimpleSelector(child, sel)) out.push(child);
+            walk(child);
+          }
+        };
+        walk(el);
+        return out;
+      },
+    };
+    for (const c of children) el.appendChild(c);
+    return el;
+  };
+
+  const matchesSimpleSelector = (el: MockEl, selectorList: string): boolean => {
+    for (const rawPart of selectorList.split(',')) {
+      const sel = rawPart.trim();
+      if (!sel) continue;
+      if (sel === '[data-tenno-tab]') {
+        if (el.hasAttribute('data-tenno-tab')) return true;
+        continue;
+      }
+      if (sel === '[data-tenno-tab-panel]') {
+        if (el.hasAttribute('data-tenno-tab-panel')) return true;
+        continue;
+      }
+      if (sel === '[data-tenno-filter-item]') {
+        if (el.hasAttribute('data-tenno-filter-item')) return true;
+        continue;
+      }
+      if (sel === '[data-tenno-filter][data-tenno-filter-value]') {
+        if (el.hasAttribute('data-tenno-filter') && el.hasAttribute('data-tenno-filter-value')) return true;
+        continue;
+      }
+      if (sel === '[data-tenno-sort]') {
+        if (el.hasAttribute('data-tenno-sort')) return true;
+        continue;
+      }
+      if (sel === 'input[name]' || sel === 'select[name]' || sel === 'textarea[name]') {
+        const tag = sel.slice(0, sel.indexOf('[')).toUpperCase();
+        if (el.tagName === tag && el.hasAttribute('name')) return true;
+        continue;
+      }
+      if (sel === '[data-tenno-sort-list]') {
+        if (el.hasAttribute('data-tenno-sort-list')) return true;
+        continue;
+      }
+      if (sel === 'tbody') {
+        if (el.tagName === 'TBODY') return true;
+        continue;
+      }
+      if (sel.startsWith('#')) {
+        if (el.getAttribute('id') === sel.slice(1)) return true;
+        continue;
+      }
+    }
+    return false;
+  };
+
+  const tabBtnA = makeEl('button', { 'data-tenno-tab': 'overview' }, 'Overview');
+  const tabBtnB = makeEl('button', { 'data-tenno-tab': 'spread' }, 'Spread');
+  const panelA = makeEl('div', { 'data-tenno-tab-panel': 'overview' }, 'Panel A');
+  const panelB = makeEl('div', { 'data-tenno-tab-panel': 'spread' }, 'Panel B');
+  panelB.hidden = true;
+
+  const filterInput = makeEl('input', { 'data-tenno-filter': '#mod-list' });
+  const itemRow1 = makeEl('div', { 'data-tenno-filter-item': '' }, 'Galvanized Chamber 125p');
+  const itemRow2 = makeEl('div', { 'data-tenno-filter-item': '' }, 'Primed Flow 90p');
+  const modList = makeEl('div', { id: 'mod-list' }, '', [itemRow1, itemRow2]);
+
+  const sortBtn = makeEl('button', {
+    'data-tenno-sort': 'price',
+    'data-tenno-sort-target': '#price-rows',
+  }, 'Sort Price');
+  const sortRowHigh = makeEl('div', { 'data-sort-price': '125p' }, 'High');
+  const sortRowLow = makeEl('div', { 'data-sort-price': '18p' }, 'Low');
+  const sortList = makeEl('div', { id: 'price-rows' }, '', [sortRowHigh, sortRowLow]);
+
+  const actionBtn = makeEl('button', {
+    'data-tenno-action': 'stage-endo-btn',
+    'data-tenno-label-zh': '加入升级待办',
+    'data-tenno-label-en': 'Stage Endo Todo',
+    'data-tenno-risk': 'local_reversible',
+    'data-tenno-payload': '{"item":"Galvanized Chamber"}',
+  });
+  const askBtn = makeEl('button', { 'data-tenno-ask': 'Compare rank 0 vs rank 10 profit' });
+  const copyBtn = makeEl('button', { 'data-tenno-copy': '/w Tenno Hi! Buy Galvanized Chamber' });
+
+  const formInput = makeEl('input', { name: 'targetRank', type: 'number' });
+  formInput.value = '10';
+  const formSubmitBtn = makeEl('button', { type: 'submit' }, 'Submit Form');
+  const actionForm = makeEl(
+    'form',
+    {
+      'data-tenno-action': 'calc-submit',
+      'data-tenno-label-zh': '提交模拟',
+      'data-tenno-label-en': 'Submit Simulation',
+    },
+    '',
+    [formInput, formSubmitBtn],
+  );
+
+  const rootBody = makeEl('body', {}, '', [
+    tabBtnA,
+    tabBtnB,
+    panelA,
+    panelB,
+    filterInput,
+    modList,
+    sortBtn,
+    sortList,
+    actionBtn,
+    askBtn,
+    copyBtn,
+    actionForm,
+  ]) as MockEl & {
+    scrollHeight: number;
+    offsetHeight: number;
+    getBoundingClientRect: () => { height: number };
+  };
+  rootBody.scrollHeight = 920;
+  rootBody.offsetHeight = 920;
+  rootBody.getBoundingClientRect = () => ({ height: 920 });
+
+  const initMetaEl = makeEl('meta', { name: WIDGET_INIT_META_NAME, content: initMetaContent });
+
+  const mockDocument = {
+    body: rootBody,
+    documentElement: { scrollHeight: 920 },
+    querySelector(sel: string) {
+      if (sel === `meta[name="${WIDGET_INIT_META_NAME}"]`) return initMetaEl;
+      return rootBody.querySelector(sel);
+    },
+    querySelectorAll(sel: string) {
+      return rootBody.querySelectorAll(sel);
+    },
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      const list = docListeners.get(type) ?? [];
+      list.push(fn);
+      docListeners.set(type, list);
+    },
+  };
+
+  const dispatchDoc = (type: string, target: unknown) => {
+    for (const fn of docListeners.get(type) ?? []) {
+      fn({ target, preventDefault() {} });
+    }
   };
 
   const sandboxGlobal: Record<string, unknown> = {
@@ -183,16 +432,17 @@ test('guest tennoWidget bridge emits nonce-authenticated RPC messages and auto-c
     Math,
     Object,
     String,
+    Array,
+    Boolean,
+    JSON,
+    RegExp,
     setTimeout: () => 0,
     parent: {
       postMessage(message: unknown, targetOrigin: string) {
         posted.push({ message, targetOrigin });
       },
     },
-    document: {
-      body: mockBody,
-      documentElement: { scrollHeight: 920 },
-    },
+    document: mockDocument,
     ResizeObserver: class MockResizeObserver {
       constructor(cb: () => void) {
         resizeCallback = cb;
@@ -200,11 +450,12 @@ test('guest tennoWidget bridge emits nonce-authenticated RPC messages and auto-c
       observe() {}
     },
     addEventListener() {},
+    removeEventListener() {},
   };
   sandboxGlobal.globalThis = sandboxGlobal;
   sandboxGlobal.window = sandboxGlobal;
 
-  vm.runInNewContext(scriptMatch[1], sandboxGlobal);
+  vm.runInNewContext(loadWidgetHostScriptSource(), sandboxGlobal);
 
   const guestApi = sandboxGlobal.tennoWidget as {
     initialData: { endoCost: number };
@@ -213,6 +464,7 @@ test('guest tennoWidget bridge emits nonce-authenticated RPC messages and auto-c
     openItem: (itemIdOrQuery: string) => void;
     stageAction: (action: StagedUiOrAppAction) => void;
     askOrdis: (prompt: string) => void;
+    copyText: (text: string) => void;
     reportHeight: (h?: number) => number;
   };
 
@@ -221,24 +473,25 @@ test('guest tennoWidget bridge emits nonce-authenticated RPC messages and auto-c
   assert.equal(guestApi.initialData.endoCost, 30690);
   assert.equal(guestApi.lang, 'zh');
 
-  // Initial ResizeObserver attach reports height clamped to 680px
-  assert.equal(posted.length, 1);
+  assert.equal(posted.length, 2);
   assert.equal(posted[0].targetOrigin, '*');
-  const initialResize = parseAndValidateWidgetHostMessage(posted[0].message, nonce);
-  assert.deepEqual(initialResize, {
+  assert.deepEqual(parseAndValidateWidgetHostMessage(posted[0].message, nonce), {
+    ok: true,
+    message: { type: 'ready' },
+  });
+  assert.deepEqual(parseAndValidateWidgetHostMessage(posted[1].message, nonce), {
     ok: true,
     message: { type: 'resize', height: 680 },
   });
 
   // Shrink body below 120px and trigger ResizeObserver -> clamped to 120px
-  mockBody.scrollHeight = 48;
-  mockBody.offsetHeight = 48;
-  mockBody.getBoundingClientRect = () => ({ height: 48 });
+  rootBody.scrollHeight = 48;
+  rootBody.offsetHeight = 48;
+  rootBody.getBoundingClientRect = () => ({ height: 48 });
   assert.ok(resizeCallback);
   (resizeCallback as () => void)();
 
-  const minResize = parseAndValidateWidgetHostMessage(posted[posted.length - 1].message, nonce);
-  assert.deepEqual(minResize, {
+  assert.deepEqual(parseAndValidateWidgetHostMessage(posted[posted.length - 1].message, nonce), {
     ok: true,
     message: { type: 'resize', height: 120 },
   });
@@ -273,6 +526,75 @@ test('guest tennoWidget bridge emits nonce-authenticated RPC messages and auto-c
   assert.deepEqual(parseAndValidateWidgetHostMessage(posted[posted.length - 1].message, nonce), {
     ok: true,
     message: { type: 'ask_ordis', prompt: '帮我对比卖满级和卖0级的白金净收益' },
+  });
+
+  guestApi.copyText('Torid Riven 950p');
+  assert.deepEqual(parseAndValidateWidgetHostMessage(posted[posted.length - 1].message, nonce), {
+    ok: true,
+    message: { type: 'copy_text', text: 'Torid Riven 950p' },
+  });
+
+  // Declarative tabs
+  dispatchDoc('click', tabBtnB);
+  assert.equal(panelA.hidden, true);
+  assert.equal(panelB.hidden, false);
+  assert.equal(tabBtnB.getAttribute('aria-selected'), 'true');
+
+  // Declarative filter
+  filterInput.value = 'galvanized';
+  dispatchDoc('input', filterInput);
+  assert.equal(itemRow1.hidden, false);
+  assert.equal(itemRow2.hidden, true);
+
+  // Declarative sort (asc then desc)
+  dispatchDoc('click', sortBtn);
+  assert.deepEqual(sortList.children.map(r => r.textContent), ['Low', 'High']);
+  assert.equal(sortBtn.getAttribute('aria-sort'), 'ascending');
+  dispatchDoc('click', sortBtn);
+  assert.deepEqual(sortList.children.map(r => r.textContent), ['High', 'Low']);
+  assert.equal(sortBtn.getAttribute('aria-sort'), 'descending');
+
+  // Declarative button & form RPCs
+  dispatchDoc('click', actionBtn);
+  assert.deepEqual(parseAndValidateWidgetHostMessage(posted[posted.length - 1].message, nonce), {
+    ok: true,
+    message: {
+      type: 'stage_action',
+      action: {
+        actionId: 'stage-endo-btn',
+        labelZh: '加入升级待办',
+        labelEn: 'Stage Endo Todo',
+        riskTier: 'local_reversible',
+        payload: { item: 'Galvanized Chamber' },
+      },
+    },
+  });
+
+  dispatchDoc('click', askBtn);
+  assert.deepEqual(parseAndValidateWidgetHostMessage(posted[posted.length - 1].message, nonce), {
+    ok: true,
+    message: { type: 'ask_ordis', prompt: 'Compare rank 0 vs rank 10 profit' },
+  });
+
+  dispatchDoc('click', copyBtn);
+  assert.deepEqual(parseAndValidateWidgetHostMessage(posted[posted.length - 1].message, nonce), {
+    ok: true,
+    message: { type: 'copy_text', text: '/w Tenno Hi! Buy Galvanized Chamber' },
+  });
+
+  dispatchDoc('click', formSubmitBtn);
+  assert.deepEqual(parseAndValidateWidgetHostMessage(posted[posted.length - 1].message, nonce), {
+    ok: true,
+    message: {
+      type: 'stage_action',
+      action: {
+        actionId: 'calc-submit',
+        labelZh: '提交模拟',
+        labelEn: 'Submit Simulation',
+        riskTier: 'local_reversible',
+        payload: { targetRank: 10 },
+      },
+    },
   });
 });
 

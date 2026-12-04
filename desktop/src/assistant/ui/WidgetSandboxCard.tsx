@@ -176,6 +176,9 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
 
   const sandboxAttr = assertOpaqueWidgetSandboxAttr(WIDGET_IFRAME_SANDBOX_ATTR);
 
+  const hostOrigin =
+    typeof window !== 'undefined' && window.location ? window.location.origin : undefined;
+
   const srcDoc = useMemo(
     () =>
       buildWidgetSrcDoc({
@@ -183,8 +186,9 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
         themeVars: mergedThemeVars,
         lang: resolvedLang,
         instanceNonce,
+        hostOrigin,
       }),
-    [spec, mergedThemeVars, resolvedLang, instanceNonce],
+    [spec, mergedThemeVars, resolvedLang, instanceNonce, hostOrigin],
   );
 
   useEffect(() => {
@@ -199,6 +203,9 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
         return;
       }
       const msg = validated.message;
+      if (msg.type === 'ready') {
+        return;
+      }
       if (msg.type === 'resize') {
         setAutoHeightPx(msg.height);
         return;
@@ -209,6 +216,19 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
       }
       if (msg.type === 'open_item') {
         onOpenItemDetail?.(msg.itemIdOrQuery);
+        return;
+      }
+      if (msg.type === 'copy_text') {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          void navigator.clipboard
+            .writeText(msg.text)
+            .then(() => {
+              setStatusNotice(isEn ? 'Copied to clipboard' : '已复制到剪贴板');
+            })
+            .catch(() => {
+              setStatusNotice(isEn ? 'Clipboard copy failed' : '复制失败');
+            });
+        }
         return;
       }
       if (msg.type === 'stage_action') {

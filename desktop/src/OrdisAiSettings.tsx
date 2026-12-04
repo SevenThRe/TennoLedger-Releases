@@ -42,6 +42,8 @@ import {
   ASSISTANT_PROFILES_STORAGE_KEY,
   ASSISTANT_PROTOCOLS,
   ASSISTANT_PROVIDER_PRESETS,
+  ASSISTANT_PROXY_MODES,
+  buildCustomRelaySwitchPatch,
   formatUsdCost,
   getActiveAssistantProfile,
   getAssistantPreset,
@@ -49,6 +51,7 @@ import {
   getProviderEnvVarHints,
   isLoopbackBaseUrl,
   isOrdisAiReady,
+  isPrivateLanBaseUrl,
   lookupModelPricingPerMillion,
   parseStoredAssistantConfigStore,
   serializeAssistantConfig,
@@ -58,12 +61,14 @@ import {
   updateProfileCapabilities,
   validateAssistantBaseUrl,
   validateAssistantConfig,
+  validateAssistantProxyUrl,
   type AgenticVisionConsent,
   type AssistantConfig,
   type AssistantConfigStoreV2,
   type AssistantEmbeddingMode,
   type AssistantPresetId,
   type AssistantProtocol,
+  type AssistantProxyMode,
   type AssistantReasoningEffort,
   type AssistantRemoteModel,
 } from './assistantConfigModel';
@@ -235,8 +240,12 @@ function persistConfigStore(next: AssistantConfigStoreV2): void {
   notifyConfigUpdated();
 }
 
-function modelCacheKey(protocol: AssistantProtocol, baseUrl: string): string | null {
-  const checked = validateAssistantBaseUrl(baseUrl);
+function modelCacheKey(
+  protocol: AssistantProtocol,
+  baseUrl: string,
+  allowPrivateNetwork = false,
+): string | null {
+  const checked = validateAssistantBaseUrl(baseUrl, { allowPrivateNetwork });
   if (!checked.ok) return null;
   return `${protocol}|${checked.normalizedUrl}`;
 }
@@ -1207,10 +1216,32 @@ export default function OrdisAiSettings({
   }, [refreshKeyStatus, activeProfile.id]);
 
   const currentModelsKey = useMemo(
-    () => modelCacheKey(activeProfile.protocol, activeProfile.baseUrl),
-    [activeProfile.protocol, activeProfile.baseUrl],
+    () =>
+      modelCacheKey(
+        activeProfile.protocol,
+        activeProfile.baseUrl,
+        Boolean(activeProfile.allowPrivateNetwork),
+      ),
+    [activeProfile.protocol, activeProfile.baseUrl, activeProfile.allowPrivateNetwork],
   );
   const isLocalEndpoint = useMemo(() => isLoopbackBaseUrl(activeProfile.baseUrl), [activeProfile.baseUrl]);
+  const baseUrlValidation = useMemo(
+    () =>
+      activeProfile.baseUrl.trim()
+        ? validateAssistantBaseUrl(activeProfile.baseUrl, {
+            allowPrivateNetwork: Boolean(activeProfile.allowPrivateNetwork),
+          })
+        : null,
+    [activeProfile.baseUrl, activeProfile.allowPrivateNetwork],
+  );
+  const effectiveProxyMode: AssistantProxyMode = activeProfile.proxyMode ?? 'auto';
+  const proxyUrlValidation = useMemo(
+    () =>
+      effectiveProxyMode === 'custom'
+        ? validateAssistantProxyUrl(activeProfile.proxyUrl ?? '')
+        : null,
+    [effectiveProxyMode, activeProfile.proxyUrl],
+  );
 
   useEffect(() => {
     if (!currentModelsKey) {
@@ -1263,27 +1294,50 @@ export default function OrdisAiSettings({
   const handleSwitchToCustomRelay = () => {
     modelsAbortRef.current?.abort();
     testAbortRef.current?.abort();
-    setNotice(null);
     setModelsError('');
-    setInlineKey('');
-    const { protocol, baseUrl, model } = activeProfile;
+    const patch = buildCustomRelaySwitchPatch(activeProfile);
+    const hasDraftKey = Boolean(inlineKey.trim());
+    const hasCustomSavedKey = savedKeyProfiles.includes('custom');
+    const isLocalOrLan =
+      isLoopbackBaseUrl(activeProfile.baseUrl) ||
+      (Boolean(activeProfile.allowPrivateNetwork) && isPrivateLanBaseUrl(activeProfile.baseUrl));
     commitStore(prev => {
       const switched = switchActiveAssistantProfile(prev, 'custom');
-      return updateActiveAssistantProfile(switched, {
-        presetId: 'custom',
-        protocol,
-        baseUrl,
-        model,
-        requiresApiKey: false,
-      });
+      return updateActiveAssistantProfile(switched, patch);
     });
+    if (hasDraftKey) {
+      setNotice({
+        tone: 'neutral',
+        text: L(
+          '已切换为自定义中转预设，已保留当前未保存的 API Key 草稿，请点击「保存」加密写入。',
+          'Switched to Custom Relay and kept your unsaved API key draft. Click Save to encrypt it.',
+        ),
+      });
+    } else if (!isLocalOrLan && !hasCustomSavedKey) {
+      setNotice({
+        tone: 'neutral',
+        text: L(
+          '已切换为自定义中转预设。原官方预设的密钥按域名隔离，请在下方填写并保存该中转服务的 API Key。',
+          'Switched to Custom Relay. Official preset keys stay domain-isolated; enter and save your relay API key below.',
+        ),
+      });
+      setTimeout(() => apiKeyInputRef.current?.focus(), 0);
+    } else {
+      setNotice({
+        tone: 'ok',
+        text: L('已切换为自定义中转预设。', 'Switched to Custom Relay preset.'),
+      });
+    }
   };
 
   const handleConfigChange = (nextConfig: AssistantConfig) => {
     if (
       nextConfig.baseUrl !== activeProfile.baseUrl ||
       nextConfig.protocol !== activeProfile.protocol ||
-      nextConfig.model !== activeProfile.model
+      nextConfig.model !== activeProfile.model ||
+      nextConfig.proxyMode !== activeProfile.proxyMode ||
+      nextConfig.proxyUrl !== activeProfile.proxyUrl ||
+      nextConfig.allowPrivateNetwork !== activeProfile.allowPrivateNetwork
     ) {
       modelsAbortRef.current?.abort();
       testAbortRef.current?.abort();
@@ -1384,9 +1438,19 @@ export default function OrdisAiSettings({
     catalogOnly?: boolean;
     silentOpen?: boolean;
   }) => {
-    const key = modelCacheKey(activeProfile.protocol, activeProfile.baseUrl);
+    const key = modelCacheKey(
+      activeProfile.protocol,
+      activeProfile.baseUrl,
+      Boolean(activeProfile.allowPrivateNetwork),
+    );
     if (!key) {
-      setModelsError(L('请先填写有效的 API Base URL', 'Enter a valid API Base URL first'));
+      setModelsError(
+        baseUrlValidation && !baseUrlValidation.ok
+          ? en
+            ? baseUrlValidation.messageEn
+            : baseUrlValidation.messageZh
+          : L('请先填写有效的 API Base URL', 'Enter a valid API Base URL first'),
+      );
       return;
     }
     modelsAbortRef.current?.abort();
@@ -1418,8 +1482,9 @@ export default function OrdisAiSettings({
       if (ctrl.signal.aborted) return;
 
       const availableModels = result.models.filter(m => m.availability === 'available');
+      const probeWarning = en ? result.probeWarningEn : result.probeWarningZh;
       const verifiedZeroAvailable = Boolean(result.verified && availableModels.length === 0);
-      if (verifiedZeroAvailable) {
+      if (verifiedZeroAvailable || Boolean(probeWarning)) {
         settingsModelsCache.delete(key);
       } else {
         settingsModelsCache.set(key, { models: result.models, fetchedAt: Date.now() });
@@ -1429,16 +1494,25 @@ export default function OrdisAiSettings({
       const totalChatCount = result.models.length;
       const currentIsVerifiedAvailable =
         prevModel.length > 0 && availableModels.some(m => m.id === prevModel);
+      const topSelectableModel =
+        availableModels[0] ??
+        result.models.find(
+          m =>
+            m.availability !== 'not_found' &&
+            m.availability !== 'quota_exhausted' &&
+            m.availability !== 'unavailable',
+        ) ??
+        result.models[0];
       const shouldAutoSelect =
-        !opts?.catalogOnly &&
         result.models.length > 0 &&
-        Boolean(prevModel) &&
-        result.verified &&
-        availableModels.length > 0 &&
-        !currentIsVerifiedAvailable;
+        (!prevModel ||
+          (!opts?.catalogOnly &&
+            Boolean(result.verified) &&
+            availableModels.length > 0 &&
+            !currentIsVerifiedAvailable));
 
-      if (shouldAutoSelect) {
-        const picked = availableModels[0] ?? result.models[0];
+      if (shouldAutoSelect && topSelectableModel) {
+        const picked = topSelectableModel;
         commitStore(prev => updateActiveAssistantProfile(prev, { model: picked.id }));
         if (result.verified && availableModels.length > 0) {
           const filteredNote =
@@ -1455,13 +1529,24 @@ export default function OrdisAiSettings({
               `Verified ${availableModels.length} usable (${totalChatCount} chat models total)${filteredNote}; auto-selected ${picked.id}${picked.latencyMs ? ` (${picked.latencyMs}ms)` : ''}`,
             ),
           });
+        } else if (probeWarning) {
+          setNotice({
+            tone: 'neutral',
+            text: L(
+              `${probeWarning} 已默认选中 ${picked.id}，可在下方切换其他模型。`,
+              `${probeWarning} Selected ${picked.id} by default; you can pick another model below.`,
+            ),
+          });
         } else {
           setNotice({
             tone: 'ok',
-            text: L(`已拉取 ${totalChatCount} 个模型，已选中 ${picked.id}`, `Fetched ${totalChatCount} models; selected ${picked.id}`),
+            text: L(
+              `已拉取 ${totalChatCount} 个模型，已选中 ${picked.id}`,
+              `Fetched ${totalChatCount} models; selected ${picked.id}`,
+            ),
           });
         }
-      } else if (result.verified && availableModels.length > 0) {
+      } else if (result.verified && availableModels.length > 0 && prevModel) {
         const filteredNote =
           (result.filteredOutCount ?? 0) > 0
             ? L(
@@ -1475,6 +1560,11 @@ export default function OrdisAiSettings({
             `已验证 ${availableModels.length} 个可用，共 ${totalChatCount} 个对话模型${filteredNote}，当前模型 ${prevModel} 可用`,
             `Verified ${availableModels.length} usable (${totalChatCount} chat models total)${filteredNote}; current model ${prevModel} is ready`,
           ),
+        });
+      } else if (probeWarning) {
+        setNotice({
+          tone: 'neutral',
+          text: probeWarning,
         });
       } else if (verifiedZeroAvailable) {
         setNotice({
@@ -1983,6 +2073,12 @@ export default function OrdisAiSettings({
           </label>
         </div>
 
+        {baseUrlValidation && !baseUrlValidation.ok && (
+          <p className="ordisInlineNotice is-error" role="alert">
+            {en ? baseUrlValidation.messageEn : baseUrlValidation.messageZh}
+          </p>
+        )}
+
         {hostWarning.mismatch && (
           <div
             className="ordisInlineNotice is-error"
@@ -2013,6 +2109,73 @@ export default function OrdisAiSettings({
             </button>
           </div>
         )}
+
+        {/* Network Proxy Mode & Private LAN Access */}
+        <div className="ordisSubCard">
+          <div className="ordisAiRow2">
+            <div className="ordisAiFieldBlock">
+              <span className="ordisAiFieldLabel">{L('代理模式', 'Proxy Mode')}</span>
+              <ThemeSelect
+                label={L('代理模式', 'Proxy Mode')}
+                value={effectiveProxyMode}
+                options={ASSISTANT_PROXY_MODES.map(m => [m.id, en ? m.labelEn : m.labelZh] as const)}
+                onChange={value =>
+                  handleConfigChange({
+                    ...activeProfile,
+                    proxyMode: value as AssistantProxyMode,
+                  })
+                }
+              />
+            </div>
+
+            {effectiveProxyMode === 'custom' && (
+              <label className="ordisAiFieldBlock">
+                <span className="ordisAiFieldLabel">{L('自定义代理地址', 'Custom Proxy URL')}</span>
+                <input
+                  type="url"
+                  className="ordisMonoInput"
+                  placeholder="http://127.0.0.1:7897 or socks5://127.0.0.1:7897"
+                  value={activeProfile.proxyUrl ?? ''}
+                  onChange={e =>
+                    handleConfigChange({
+                      ...activeProfile,
+                      proxyUrl: e.target.value,
+                    })
+                  }
+                />
+              </label>
+            )}
+          </div>
+
+          {proxyUrlValidation && !proxyUrlValidation.ok && (
+            <p className="ordisInlineNotice is-error" role="alert" style={{ marginTop: 6 }}>
+              {en ? proxyUrlValidation.messageEn : proxyUrlValidation.messageZh}
+            </p>
+          )}
+
+          <label className="settingRow" style={{ marginTop: 6 }}>
+            <div>
+              <span>{L('允许局域网 / 内网端点（RFC1918 / Tailscale）', 'Allow Private / LAN Endpoints (RFC1918 / Tailscale)')}</span>
+              <small>
+                {L(
+                  '开启后允许连接 10.x / 172.16-31.x / 192.168.x / 100.64-127.x 内网模型服务（169.254.x.x 云元数据地址始终拦截）。',
+                  'Allow 10.x, 172.16-31.x, 192.168.x, and 100.64-127.x LAN/Tailscale endpoints (169.254.x.x metadata stays blocked).',
+                )}
+              </small>
+            </div>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={Boolean(activeProfile.allowPrivateNetwork)}
+              onChange={e =>
+                handleConfigChange({
+                  ...activeProfile,
+                  allowPrivateNetwork: e.target.checked,
+                })
+              }
+            />
+          </label>
+        </div>
 
         {/* API Key with System Env Auto-Detection */}
         <div className="ordisAiFieldBlock">

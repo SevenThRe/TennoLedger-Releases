@@ -286,7 +286,7 @@ declare const tenno: {
     mining: { buildMiningPlan(catalog?: DemandCatalog | Partial<MiningPlannerOptions> | null, snapshot?: DemandSnapshot | null, items?: ReadonlyMap<string, MiningPlannerItem>, options?: Partial<MiningPlannerOptions>): MiningPlanResult };
   };
   readonly market: { batchQuotes(slugs: string[]): Promise<Record<string, unknown>> }; // max 15 slugs/run
-  readonly ui: { renderWidget(spec: { id?: string; titleZh: string; titleEn: string; subtitleZh?: string; subtitleEn?: string; html: string; css?: string; script?: string; initialData?: unknown; preferredHeight?: number }): WidgetSandboxSpec }; // max 3/run
+  readonly ui: { renderWidget(spec: { id?: string; titleZh: string; titleEn: string; subtitleZh?: string; subtitleEn?: string; html: string; css?: string; initialData?: unknown; preferredHeight?: number }): WidgetSandboxSpec }; // max 3/run; use data-tenno-* attrs
   readonly actions: { stage(action: { actionId: string; labelZh: string; labelEn: string; riskTier: 'ui_ephemeral' | 'local_reversible' | 'external_side_effect' | 'destructive'; payload: Record<string, unknown>; expectedStateRev?: number }): StagedUiOrAppAction }; // max 20/run
 };`;
 

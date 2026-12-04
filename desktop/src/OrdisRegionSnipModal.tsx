@@ -172,8 +172,16 @@ export function OrdisRegionSnipModal({
   useEffect(() => {
     if (!activeOpen || typeof window === 'undefined') return undefined;
     window.addEventListener('resize', refreshMetrics);
-    return () => window.removeEventListener('resize', refreshMetrics);
-  }, [activeOpen, refreshMetrics]);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver === 'function' && imgRef.current) {
+      observer = new ResizeObserver(refreshMetrics);
+      observer.observe(imgRef.current);
+    }
+    return () => {
+      window.removeEventListener('resize', refreshMetrics);
+      observer?.disconnect();
+    };
+  }, [activeOpen, refreshMetrics, sourceImage?.id]);
 
   const localPointFromEvent = (event: ReactPointerEvent<HTMLDivElement>): CropPoint | null => {
     const img = imgRef.current;

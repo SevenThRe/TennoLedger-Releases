@@ -3,12 +3,13 @@
 //! Decrypted API keys never return to the webview; JS references them via sentinel tokens.
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+use sha2::Digest as _;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::ipc::Channel;
 use tauri::Manager;
@@ -36,6 +37,9 @@ const MAX_TIMEOUT_MS: u64 = 180_000;
 const STREAM_CONNECT_TIMEOUT_SECS: u64 = 30;
 const CANCEL_TOMBSTONE_TTL: Duration = Duration::from_secs(60);
 const MAX_CANCEL_TOMBSTONES: usize = 512;
+const MAX_CLIENT_CACHE_ENTRIES: usize = 8;
+const MAX_ERROR_CHAIN_DEPTH: usize = 6;
+const MAX_ERROR_DETAIL_CHARS: usize = 600;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 static INFLIGHT_GEN: AtomicU64 = AtomicU64::new(1);
@@ -66,6 +70,92 @@ pub struct AssistantHttpRequest {
     pub body_base64: Option<String>,
     #[serde(default)]
     pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub proxy_mode: Option<String>,
+    #[serde(default)]
+    pub proxy_url: Option<String>,
+    #[serde(default)]
+    pub allow_private_network: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum ProxyMode {
+    #[default]
+    Auto,
+    Direct,
+    Custom,
+    Env,
+}
+
+impl ProxyMode {
+    fn parse(raw: Option<&str>) -> Result<Self, String> {
+        let Some(raw) = raw else {
+            return Ok(Self::Auto);
+        };
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "auto" => Ok(Self::Auto),
+            "direct" => Ok(Self::Direct),
+            "custom" => Ok(Self::Custom),
+            "env" => Ok(Self::Env),
+            _ => Err(crate::i18n_error::with_detail(
+                "AI_CLIENT_INIT_FAILED",
+                "invalid proxyMode: expected auto, direct, custom, or env",
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct RequestNetworkOptions {
+    proxy_mode: ProxyMode,
+    proxy_url: Option<String>,
+    allow_private_network: bool,
+}
+
+fn validate_custom_proxy_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_URL_BYTES
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return Err(crate::i18n_error::with_detail(
+            "AI_CLIENT_INIT_FAILED",
+            "invalid proxyUrl: expected http://, https://, socks5://, or socks5h://",
+        ));
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|_| {
+        crate::i18n_error::with_detail(
+            "AI_CLIENT_INIT_FAILED",
+            "invalid proxyUrl: expected http://, https://, socks5://, or socks5h://",
+        )
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h")
+        || parsed.host_str().is_none_or(str::is_empty)
+    {
+        return Err(crate::i18n_error::with_detail(
+            "AI_CLIENT_INIT_FAILED",
+            "invalid proxyUrl: expected http://, https://, socks5://, or socks5h://",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+impl RequestNetworkOptions {
+    fn from_request(request: &AssistantHttpRequest) -> Result<Self, String> {
+        let proxy_mode = ProxyMode::parse(request.proxy_mode.as_deref())?;
+        let proxy_url = if proxy_mode == ProxyMode::Custom {
+            Some(validate_custom_proxy_url(
+                request.proxy_url.as_deref().unwrap_or(""),
+            )?)
+        } else {
+            None
+        };
+        Ok(Self {
+            proxy_mode,
+            proxy_url,
+            allow_private_network: request.allow_private_network.unwrap_or(false),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,7 +211,7 @@ impl InflightRegistry {
 }
 
 pub struct AssistantProxyState {
-    client_cache: Arc<Mutex<(String, reqwest::Client)>>,
+    client_cache: Arc<Mutex<Vec<(String, reqwest::Client)>>>,
     inflight: Arc<Mutex<InflightRegistry>>,
 }
 
@@ -136,6 +226,21 @@ struct WindowsInternetProxySettings {
 struct ParsedPerProtocolProxy {
     http: Option<String>,
     https: Option<String>,
+    socks: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WindowsProxyServer {
+    Single(String),
+    PerProtocol(ParsedPerProtocolProxy),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ResolvedProxyPlan {
+    http: Option<String>,
+    https: Option<String>,
+    all: Option<String>,
+    no_proxy: Option<String>,
 }
 
 #[cfg(windows)]
@@ -237,21 +342,57 @@ fn split_scheme_proxy_pair(token: &str) -> Option<(&str, &str)> {
     Some((scheme, value))
 }
 
-fn normalize_http_proxy_url(raw: &str) -> Option<String> {
+fn normalize_proxy_url_with_default_scheme(raw: &str, default_scheme: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
         return None;
     }
-    let candidate = if trimmed.contains("://") {
+    let candidate = if let Some(rest) = trimmed
+        .strip_prefix("socks://")
+        .or_else(|| trimmed.strip_prefix("SOCKS://"))
+    {
+        format!("socks5h://{rest}")
+    } else if trimmed.contains("://") {
         trimmed.to_string()
     } else {
-        format!("http://{trimmed}")
+        format!("{default_scheme}://{trimmed}")
     };
     let parsed = reqwest::Url::parse(&candidate).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if !matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h") {
         return None;
     }
-    parsed.host_str()?;
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return None;
+    }
+    Some(candidate)
+}
+
+fn normalize_http_proxy_url(raw: &str) -> Option<String> {
+    normalize_proxy_url_with_default_scheme(raw, "http")
+}
+
+fn normalize_socks_proxy_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    let candidate = if let Some(rest) = trimmed
+        .strip_prefix("socks://")
+        .or_else(|| trimmed.strip_prefix("SOCKS://"))
+    {
+        format!("socks5h://{rest}")
+    } else if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("socks5h://{trimmed}")
+    };
+    let parsed = reqwest::Url::parse(&candidate).ok()?;
+    if !matches!(parsed.scheme(), "socks5" | "socks5h") {
+        return None;
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return None;
+    }
     Some(candidate)
 }
 
@@ -276,14 +417,34 @@ fn parse_windows_per_protocol_proxy(raw: &str) -> Option<ParsedPerProtocolProxy>
                         out.https = Some(url);
                     }
                 }
+                "socks" | "socks5" | "socks5h" => {
+                    if let Some(url) = normalize_socks_proxy_url(value) {
+                        out.socks = Some(url);
+                    }
+                }
                 _ => {}
             }
         }
     }
-    if has_protocol_pair && (out.http.is_some() || out.https.is_some()) {
+    if has_protocol_pair && (out.http.is_some() || out.https.is_some() || out.socks.is_some()) {
         Some(out)
     } else {
         None
+    }
+}
+
+fn parse_windows_proxy_server(raw: &str) -> Option<WindowsProxyServer> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let has_protocol_pair = trimmed
+        .split(|c: char| c == ';' || c.is_whitespace())
+        .any(|token| split_scheme_proxy_pair(token.trim()).is_some());
+    if has_protocol_pair {
+        parse_windows_per_protocol_proxy(trimmed).map(WindowsProxyServer::PerProtocol)
+    } else {
+        normalize_http_proxy_url(trimmed).map(WindowsProxyServer::Single)
     }
 }
 
@@ -311,6 +472,7 @@ fn extract_proxy_hostname(raw: &str) -> Option<String> {
     }
 }
 
+#[cfg(test)]
 fn collect_configured_proxy_hosts<F>(
     win_settings: &WindowsInternetProxySettings,
     lookup_env: F,
@@ -335,24 +497,34 @@ where
     }
     if win_settings.proxy_enable {
         if let Some(ref raw_server) = win_settings.proxy_server {
-            let mut found_pair = false;
-            for token in raw_server.split(|c: char| c == ';' || c.is_whitespace()) {
-                if let Some((scheme, value)) = split_scheme_proxy_pair(token.trim()) {
-                    found_pair = true;
-                    if matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
-                        if let Some(normalized) = normalize_http_proxy_url(value) {
-                            if let Some(host) = extract_proxy_hostname(&normalized) {
-                                hosts.insert(host);
-                            }
+            match parse_windows_proxy_server(raw_server) {
+                Some(WindowsProxyServer::Single(url)) => {
+                    if let Some(host) = extract_proxy_hostname(&url) {
+                        hosts.insert(host);
+                    }
+                }
+                Some(WindowsProxyServer::PerProtocol(per_proto)) => {
+                    for url in [per_proto.http, per_proto.https, per_proto.socks]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(host) = extract_proxy_hostname(&url) {
+                            hosts.insert(host);
                         }
                     }
                 }
+                None => {}
             }
-            if !found_pair {
-                if let Some(host) = extract_proxy_hostname(raw_server) {
-                    hosts.insert(host);
-                }
-            }
+        }
+    }
+    hosts
+}
+
+fn collect_plan_proxy_hosts(plan: &ResolvedProxyPlan) -> HashSet<String> {
+    let mut hosts = HashSet::new();
+    for url in [&plan.http, &plan.https, &plan.all].into_iter().flatten() {
+        if let Some(host) = extract_proxy_hostname(url) {
+            hosts.insert(host);
         }
     }
     hosts
@@ -414,6 +586,7 @@ fn build_windows_no_proxy_string(
     rules.join(",")
 }
 
+#[cfg(test)]
 fn current_system_proxy_signature_with(
     win_settings: &WindowsInternetProxySettings,
     hyper_sig: &str,
@@ -427,12 +600,172 @@ fn current_system_proxy_signature_with(
     )
 }
 
-fn current_system_proxy_signature() -> String {
-    let win_settings = read_windows_internet_proxy_settings();
-    let hyper_sig = format!("{:?}", hyper_util::client::proxy::matcher::Matcher::from_system());
-    current_system_proxy_signature_with(&win_settings, &hyper_sig)
+fn lookup_first_non_empty_env<F>(lookup_env: &F, names: &[&str]) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    for name in names {
+        if let Some(raw) = lookup_env(name) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
 }
 
+fn resolve_env_proxy_plan<F>(lookup_env: &F) -> ResolvedProxyPlan
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let http = lookup_first_non_empty_env(lookup_env, &["HTTP_PROXY", "http_proxy"])
+        .and_then(|v| normalize_http_proxy_url(&v));
+    let https = lookup_first_non_empty_env(lookup_env, &["HTTPS_PROXY", "https_proxy"])
+        .and_then(|v| normalize_http_proxy_url(&v));
+    let all = lookup_first_non_empty_env(lookup_env, &["ALL_PROXY", "all_proxy"])
+        .and_then(|v| normalize_http_proxy_url(&v));
+    let env_no_proxy = lookup_first_non_empty_env(lookup_env, &["NO_PROXY", "no_proxy"]);
+    let no_proxy = if http.is_some() || https.is_some() || all.is_some() {
+        Some(build_windows_no_proxy_string(None, env_no_proxy.as_deref()))
+    } else {
+        None
+    };
+    ResolvedProxyPlan {
+        http,
+        https,
+        all,
+        no_proxy,
+    }
+}
+
+fn resolve_proxy_plan<F>(
+    options: &RequestNetworkOptions,
+    win_settings: &WindowsInternetProxySettings,
+    lookup_env: &F,
+    use_windows_registry: bool,
+) -> ResolvedProxyPlan
+where
+    F: Fn(&str) -> Option<String>,
+{
+    match options.proxy_mode {
+        ProxyMode::Direct => ResolvedProxyPlan::default(),
+        ProxyMode::Custom => ResolvedProxyPlan {
+            http: None,
+            https: None,
+            all: options.proxy_url.clone(),
+            no_proxy: Some(build_windows_no_proxy_string(None, None)),
+        },
+        ProxyMode::Env => resolve_env_proxy_plan(lookup_env),
+        ProxyMode::Auto => {
+            if use_windows_registry {
+                if !win_settings.proxy_enable {
+                    return ResolvedProxyPlan::default();
+                }
+                let env_no_proxy =
+                    lookup_first_non_empty_env(lookup_env, &["NO_PROXY", "no_proxy"]);
+                let no_proxy = Some(build_windows_no_proxy_string(
+                    win_settings.proxy_override.as_deref(),
+                    env_no_proxy.as_deref(),
+                ));
+                match win_settings
+                    .proxy_server
+                    .as_deref()
+                    .and_then(parse_windows_proxy_server)
+                {
+                    Some(WindowsProxyServer::Single(url)) => ResolvedProxyPlan {
+                        http: None,
+                        https: None,
+                        all: Some(url),
+                        no_proxy,
+                    },
+                    Some(WindowsProxyServer::PerProtocol(per_proto)) => ResolvedProxyPlan {
+                        http: per_proto.http,
+                        https: per_proto.https,
+                        all: per_proto.socks,
+                        no_proxy,
+                    },
+                    None => ResolvedProxyPlan::default(),
+                }
+            } else {
+                resolve_env_proxy_plan(lookup_env)
+            }
+        }
+    }
+}
+
+fn hash_signature_material(material: &str) -> String {
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(material.as_bytes());
+    format!("{:x}", hasher.finalize())
+}
+
+fn client_cache_signature(options: &RequestNetworkOptions, plan: &ResolvedProxyPlan) -> String {
+    let material = format!(
+        "lan={}|http={}|https={}|all={}|noproxy={}",
+        u8::from(options.allow_private_network),
+        plan.http.as_deref().unwrap_or(""),
+        plan.https.as_deref().unwrap_or(""),
+        plan.all.as_deref().unwrap_or(""),
+        plan.no_proxy.as_deref().unwrap_or(""),
+    );
+    hash_signature_material(&material)
+}
+
+fn build_assistant_http_client_from_plan(
+    allow_private_network: bool,
+    plan: &ResolvedProxyPlan,
+) -> Result<reqwest::Client, String> {
+    let exempt_proxy_hosts = collect_plan_proxy_hosts(plan);
+
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(SafeDnsResolver::system_with_options(
+            exempt_proxy_hosts,
+            allow_private_network,
+        )))
+        .connect_timeout(Duration::from_secs(STREAM_CONNECT_TIMEOUT_SECS))
+        .read_timeout(Duration::from_millis(MAX_TIMEOUT_MS));
+
+    let make_no_proxy = || {
+        plan.no_proxy
+            .as_deref()
+            .and_then(reqwest::NoProxy::from_string)
+    };
+    let mut applied_proxy = false;
+
+    if let Some(ref http_url) = plan.http {
+        let proxy = reqwest::Proxy::http(http_url).map_err(|e| {
+            crate::i18n_error::with_detail("AI_CLIENT_INIT_FAILED", format_error_chain(&e))
+        })?;
+        builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
+        applied_proxy = true;
+    }
+    if let Some(ref https_url) = plan.https {
+        let proxy = reqwest::Proxy::https(https_url).map_err(|e| {
+            crate::i18n_error::with_detail("AI_CLIENT_INIT_FAILED", format_error_chain(&e))
+        })?;
+        builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
+        applied_proxy = true;
+    }
+    if let Some(ref all_url) = plan.all {
+        let proxy = reqwest::Proxy::all(all_url).map_err(|e| {
+            crate::i18n_error::with_detail("AI_CLIENT_INIT_FAILED", format_error_chain(&e))
+        })?;
+        builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
+        applied_proxy = true;
+    }
+    if !applied_proxy {
+        // Explicit no-op proxy disables reqwest's default env-var proxy fallback.
+        builder = builder.proxy(reqwest::Proxy::custom(|_| None::<reqwest::Url>));
+    }
+
+    builder
+        .build()
+        .map_err(|e| crate::i18n_error::with_detail("AI_CLIENT_INIT_FAILED", format_error_chain(&e)))
+}
+
+#[cfg(test)]
 fn build_assistant_http_client_with<F>(
     win_settings: &WindowsInternetProxySettings,
     lookup_env: F,
@@ -440,92 +773,51 @@ fn build_assistant_http_client_with<F>(
 where
     F: Fn(&str) -> Option<String>,
 {
-    let has_non_empty_env = |names: &[&str]| -> bool {
-        names
-            .iter()
-            .any(|name| lookup_env(name).is_some_and(|v| !v.trim().is_empty()))
-    };
-    let exempt_proxy_hosts = collect_configured_proxy_hosts(win_settings, &lookup_env);
-
-    // Intentionally respects Windows system proxy settings (including per-protocol ProxyServer).
-    // Disable automatic redirects to prevent SSRF bypasses and cross-host API key header leaks.
-    // Install SafeDnsResolver so hyper connects only to validated SocketAddrs from a single lookup.
-    let mut builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .dns_resolver(Arc::new(SafeDnsResolver::system_with_proxy_hosts(
-            exempt_proxy_hosts,
-        )))
-        .connect_timeout(Duration::from_secs(STREAM_CONNECT_TIMEOUT_SECS))
-        .read_timeout(Duration::from_millis(MAX_TIMEOUT_MS));
-
-    if win_settings.proxy_enable {
-        if let Some(per_proto) = win_settings
-            .proxy_server
-            .as_deref()
-            .and_then(parse_windows_per_protocol_proxy)
-        {
-            let has_all_env = has_non_empty_env(&["ALL_PROXY", "all_proxy"]);
-            let has_http_env = has_all_env || has_non_empty_env(&["HTTP_PROXY", "http_proxy"]);
-            let has_https_env = has_all_env || has_non_empty_env(&["HTTPS_PROXY", "https_proxy"]);
-            let env_no_proxy = lookup_env("NO_PROXY").or_else(|| lookup_env("no_proxy"));
-            let no_proxy_str = build_windows_no_proxy_string(
-                win_settings.proxy_override.as_deref(),
-                env_no_proxy.as_deref(),
-            );
-
-            if !has_http_env {
-                if let Some(ref http_url) = per_proto.http {
-                    if let Ok(proxy) = reqwest::Proxy::http(http_url) {
-                        builder =
-                            builder.proxy(proxy.no_proxy(reqwest::NoProxy::from_string(&no_proxy_str)));
-                    }
-                }
-            }
-            if !has_https_env {
-                if let Some(ref https_url) = per_proto.https {
-                    if let Ok(proxy) = reqwest::Proxy::https(https_url) {
-                        builder =
-                            builder.proxy(proxy.no_proxy(reqwest::NoProxy::from_string(&no_proxy_str)));
-                    }
-                }
-            }
-        }
-    }
-
-    builder
-        .build()
-        .map_err(|e| crate::i18n_error::with_detail("AI_CLIENT_INIT_FAILED", e))
+    let options = RequestNetworkOptions::default();
+    let plan = resolve_proxy_plan(&options, win_settings, &lookup_env, true);
+    build_assistant_http_client_from_plan(options.allow_private_network, &plan)
 }
 
-fn build_assistant_http_client() -> Result<reqwest::Client, String> {
+fn build_client_and_signature_for_options(
+    options: &RequestNetworkOptions,
+) -> (String, ResolvedProxyPlan) {
     let win_settings = read_windows_internet_proxy_settings();
-    build_assistant_http_client_with(&win_settings, |name| std::env::var(name).ok())
+    let plan = resolve_proxy_plan(
+        options,
+        &win_settings,
+        &|name| std::env::var(name).ok(),
+        cfg!(windows),
+    );
+    let sig = client_cache_signature(options, &plan);
+    (sig, plan)
 }
 
 impl AssistantProxyState {
     pub fn new() -> Result<Self, String> {
-        let signature = current_system_proxy_signature();
-        let client = build_assistant_http_client()?;
+        let default_options = RequestNetworkOptions::default();
+        let (signature, plan) = build_client_and_signature_for_options(&default_options);
+        let client = build_assistant_http_client_from_plan(default_options.allow_private_network, &plan)?;
         Ok(Self {
-            client_cache: Arc::new(Mutex::new((signature, client))),
+            client_cache: Arc::new(Mutex::new(vec![(signature, client)])),
             inflight: Arc::new(Mutex::new(InflightRegistry::default())),
         })
     }
 
-    /// Returns a pooled `reqwest::Client`, automatically refreshing it if the Windows system
-    /// proxy or environment proxy settings changed since the previous request.
-    fn client_for_current_proxy(&self) -> Result<reqwest::Client, String> {
-        let current_sig = current_system_proxy_signature();
+    fn client_for_options(&self, options: &RequestNetworkOptions) -> Result<reqwest::Client, String> {
+        let (current_sig, plan) = build_client_and_signature_for_options(options);
         let mut guard = self
             .client_cache
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if guard.0 != current_sig {
-            let rebuilt = build_assistant_http_client()?;
-            guard.0 = current_sig;
-            guard.1 = rebuilt;
+        if let Some((_, existing)) = guard.iter().find(|(sig, _)| sig == &current_sig) {
+            return Ok(existing.clone());
         }
-        Ok(guard.1.clone())
+        let rebuilt = build_assistant_http_client_from_plan(options.allow_private_network, &plan)?;
+        if guard.len() >= MAX_CLIENT_CACHE_ENTRIES {
+            guard.remove(0);
+        }
+        guard.push((current_sig, rebuilt.clone()));
+        Ok(rebuilt)
     }
 
     pub fn cancel(&self, request_id: &str) -> bool {
@@ -979,6 +1271,7 @@ pub fn save_key_to_path(path: &Path, raw_key: &str) -> Result<(), String> {
     save_profile_key_to_path(path, "default", raw_key)
 }
 
+#[cfg(test)]
 pub fn load_key_from_path(path: &Path) -> Result<Option<String>, String> {
     load_profile_key_from_path(path, None)
 }
@@ -1111,36 +1404,80 @@ fn parse_literal_ip(host: &str) -> Option<IpAddr> {
     trimmed.parse::<IpAddr>().ok()
 }
 
-fn is_disallowed_remote_ipv4(ip: Ipv4Addr) -> bool {
+fn is_unconditionally_blocked_ipv4(ip: Ipv4Addr) -> bool {
     let octets = ip.octets();
-    ip.is_private()
-        || ip.is_loopback()
+    ip.is_loopback()
         || ip.is_link_local()
         || ip.is_unspecified()
         || ip.is_multicast()
         || ip.is_broadcast()
         || octets[0] == 0
-        || (octets[0] == 100 && (64..=127).contains(&octets[1]))
         || octets[0] >= 240
 }
 
-fn is_disallowed_remote_ipv6(ip: Ipv6Addr) -> bool {
-    if let Some(v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
-        return is_disallowed_remote_ipv4(v4);
-    }
-    let seg0 = ip.segments()[0];
-    ip.is_loopback()
-        || ip.is_unspecified()
-        || ip.is_multicast()
-        || (seg0 & 0xfe00) == 0xfc00
-        || (seg0 & 0xffc0) == 0xfe80
+fn is_opt_in_private_ipv4(ip: Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    ip.is_private() || (octets[0] == 100 && (64..=127).contains(&octets[1]))
 }
 
-fn is_disallowed_remote_ip(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_disallowed_remote_ipv4(v4),
-        IpAddr::V6(v6) => is_disallowed_remote_ipv6(v6),
+fn is_disallowed_remote_ipv4(ip: Ipv4Addr, allow_private_network: bool) -> bool {
+    if is_unconditionally_blocked_ipv4(ip) {
+        return true;
     }
+    !allow_private_network && is_opt_in_private_ipv4(ip)
+}
+
+fn is_unconditionally_blocked_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
+        return is_unconditionally_blocked_ipv4(v4);
+    }
+    let seg0 = ip.segments()[0];
+    ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() || (seg0 & 0xffc0) == 0xfe80
+}
+
+fn is_opt_in_private_ipv6(ip: Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
+        return is_opt_in_private_ipv4(v4);
+    }
+    let seg0 = ip.segments()[0];
+    (seg0 & 0xfe00) == 0xfc00
+}
+
+fn is_disallowed_remote_ipv6(ip: Ipv6Addr, allow_private_network: bool) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped().or_else(|| ip.to_ipv4()) {
+        return is_disallowed_remote_ipv4(v4, allow_private_network);
+    }
+    if is_unconditionally_blocked_ipv6(ip) {
+        return true;
+    }
+    !allow_private_network && is_opt_in_private_ipv6(ip)
+}
+
+fn is_disallowed_remote_ip(ip: IpAddr, allow_private_network: bool) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_disallowed_remote_ipv4(v4, allow_private_network),
+        IpAddr::V6(v6) => is_disallowed_remote_ipv6(v6, allow_private_network),
+    }
+}
+
+fn is_opt_in_private_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_opt_in_private_ipv4(v4),
+        IpAddr::V6(v6) => is_opt_in_private_ipv6(v6),
+    }
+}
+
+fn is_private_lan_hostname(host: &str) -> bool {
+    let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if normalized.is_empty() {
+        return false;
+    }
+    !normalized.contains('.')
+        || normalized.ends_with(".local")
+        || normalized.ends_with(".lan")
+        || normalized.ends_with(".internal")
+        || normalized.ends_with(".home.arpa")
+        || normalized.ends_with(".ts.net")
 }
 
 #[derive(Debug)]
@@ -1154,16 +1491,17 @@ impl std::fmt::Display for SafeDnsError {
 
 impl std::error::Error for SafeDnsError {}
 
-fn validate_resolved_ips(
+fn validate_resolved_ips_with(
     host: &str,
     ips: impl IntoIterator<Item = IpAddr>,
+    allow_private_network: bool,
 ) -> Result<(), String> {
     let is_literal_localhost = host.eq_ignore_ascii_case("localhost");
     for ip in ips {
         if is_literal_localhost && ip.is_loopback() {
             continue;
         }
-        if is_disallowed_remote_ip(ip) {
+        if is_disallowed_remote_ip(ip, allow_private_network) {
             return Err(crate::i18n_error::with_params(
                 "AI_DNS_PRIVATE_IP_BLOCKED",
                 serde_json::json!({ "host": host, "ip": ip.to_string() }),
@@ -1171,6 +1509,14 @@ fn validate_resolved_ips(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+fn validate_resolved_ips(
+    host: &str,
+    ips: impl IntoIterator<Item = IpAddr>,
+) -> Result<(), String> {
+    validate_resolved_ips_with(host, ips, false)
 }
 
 fn is_tun_fake_ipv4(ip: IpAddr) -> bool {
@@ -1196,9 +1542,10 @@ fn is_ipv6_ula(ip: IpAddr) -> bool {
     }
 }
 
-fn validate_resolved_addrs(
+fn validate_resolved_addrs_with(
     host: &str,
     addrs: Vec<std::net::SocketAddr>,
+    allow_private_network: bool,
 ) -> Result<Vec<std::net::SocketAddr>, String> {
     if addrs.is_empty() {
         return Err(crate::i18n_error::with_params(
@@ -1206,9 +1553,6 @@ fn validate_resolved_addrs(
             serde_json::json!({ "host": host }),
         ));
     }
-    // Dual-stack Clash/Mihomo/Sing-box TUN Fake-IP commonly returns both 198.18.0.0/15 (IPv4)
-    // and fc00::/7 ULA (IPv6). Filter out the IPv6 ULA entries ONLY when paired with a TUN
-    // IPv4 Fake-IP, while still running strict SSRF checks on every remaining address.
     let has_tun_fake_v4 = addrs.iter().any(|addr| is_tun_fake_ipv4(addr.ip()));
     let filtered: Vec<std::net::SocketAddr> = if has_tun_fake_v4 {
         addrs
@@ -1224,8 +1568,16 @@ fn validate_resolved_addrs(
             serde_json::json!({ "host": host }),
         ));
     }
-    validate_resolved_ips(host, filtered.iter().map(|addr| addr.ip()))?;
+    validate_resolved_ips_with(host, filtered.iter().map(|addr| addr.ip()), allow_private_network)?;
     Ok(filtered)
+}
+
+#[cfg(test)]
+fn validate_resolved_addrs(
+    host: &str,
+    addrs: Vec<std::net::SocketAddr>,
+) -> Result<Vec<std::net::SocketAddr>, String> {
+    validate_resolved_addrs_with(host, addrs, false)
 }
 
 type DnsLookupFn = dyn Fn(&str) -> std::io::Result<Vec<std::net::SocketAddr>> + Send + Sync;
@@ -1233,10 +1585,14 @@ type DnsLookupFn = dyn Fn(&str) -> std::io::Result<Vec<std::net::SocketAddr>> + 
 struct SafeDnsResolver {
     lookup: Arc<DnsLookupFn>,
     exempt_proxy_hosts: Arc<HashSet<String>>,
+    allow_private_network: bool,
 }
 
 impl SafeDnsResolver {
-    fn system_with_proxy_hosts(exempt_proxy_hosts: HashSet<String>) -> Self {
+    fn system_with_options(
+        exempt_proxy_hosts: HashSet<String>,
+        allow_private_network: bool,
+    ) -> Self {
         Self {
             lookup: Arc::new(|host| {
                 (host, 0u16)
@@ -1244,6 +1600,7 @@ impl SafeDnsResolver {
                     .map(|iter| iter.collect::<Vec<_>>())
             }),
             exempt_proxy_hosts: Arc::new(exempt_proxy_hosts),
+            allow_private_network,
         }
     }
 
@@ -1255,6 +1612,7 @@ impl SafeDnsResolver {
         Self {
             lookup: Arc::new(f),
             exempt_proxy_hosts: Arc::new(HashSet::new()),
+            allow_private_network: false,
         }
     }
 
@@ -1266,6 +1624,23 @@ impl SafeDnsResolver {
         Self {
             lookup: Arc::new(f),
             exempt_proxy_hosts: Arc::new(exempt_proxy_hosts),
+            allow_private_network: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn with_lookup_and_options<F>(
+        f: F,
+        exempt_proxy_hosts: HashSet<String>,
+        allow_private_network: bool,
+    ) -> Self
+    where
+        F: Fn(&str) -> std::io::Result<Vec<std::net::SocketAddr>> + Send + Sync + 'static,
+    {
+        Self {
+            lookup: Arc::new(f),
+            exempt_proxy_hosts: Arc::new(exempt_proxy_hosts),
+            allow_private_network,
         }
     }
 }
@@ -1275,6 +1650,7 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
         let host = name.as_str().to_string();
         let normalized_host = host.trim_end_matches('.').to_ascii_lowercase();
         let is_exempt_proxy = self.exempt_proxy_hosts.contains(&normalized_host);
+        let allow_private_network = self.allow_private_network;
         let lookup = Arc::clone(&self.lookup);
         Box::pin(async move {
             let lookup_host = host.clone();
@@ -1299,9 +1675,9 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
                 }
                 resolved
             } else {
-                validate_resolved_addrs(&host, resolved).map_err(|msg| {
-                    Box::new(SafeDnsError(msg)) as Box<dyn std::error::Error + Send + Sync>
-                })?
+                validate_resolved_addrs_with(&host, resolved, allow_private_network).map_err(
+                    |msg| Box::new(SafeDnsError(msg)) as Box<dyn std::error::Error + Send + Sync>,
+                )?
             };
             let addrs: reqwest::dns::Addrs = Box::new(validated.into_iter());
             Ok(addrs)
@@ -1309,15 +1685,154 @@ impl reqwest::dns::Resolve for SafeDnsResolver {
     }
 }
 
-fn format_reqwest_error(error_code: &str, err: reqwest::Error) -> String {
-    let mut current: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&err);
+fn redact_error_text(raw: &str) -> String {
+    static RE_URL: OnceLock<regex::Regex> = OnceLock::new();
+    static RE_QUERY_SECRET: OnceLock<regex::Regex> = OnceLock::new();
+    static RE_AUTH_SCHEME: OnceLock<regex::Regex> = OnceLock::new();
+    static RE_HEADER_SECRET: OnceLock<regex::Regex> = OnceLock::new();
+    static RE_API_KEY: OnceLock<regex::Regex> = OnceLock::new();
+
+    let re_url = RE_URL.get_or_init(|| {
+        regex::Regex::new(r#"(?i)\b(?:https?|socks5h?|socks4a?|wss?)://[^\s"'<>)\],;]+"#)
+            .expect("valid url regex")
+    });
+    let re_query_secret = RE_QUERY_SECRET.get_or_init(|| {
+        regex::Regex::new(r#"(?i)([?&](?:key|api[_-]?key|apikey|token|access[_-]?token|auth|secret|password|sig)=)[^&\s"'<>)\]\[]+"#)
+            .expect("valid query secret regex")
+    });
+    let re_auth_scheme = RE_AUTH_SCHEME.get_or_init(|| {
+        regex::Regex::new(r#"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}"#)
+            .expect("valid auth scheme regex")
+    });
+    let re_header_secret = RE_HEADER_SECRET.get_or_init(|| {
+        regex::Regex::new(r#"(?i)\b(authorization|x-api-key|api-key|x-goog-api-key)\s*[:=]\s*[^\s,;'"<>)\]\[]+"#)
+            .expect("valid header secret regex")
+    });
+    let re_api_key = RE_API_KEY.get_or_init(|| {
+        regex::Regex::new(r#"\b(?:sk-(?:ant-|proj-|svcacct-)?[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{16,}|(?:gsk_|xai-|hf_|ghp_|gho_|github_pat_)[A-Za-z0-9_-]{12,})\b"#)
+            .expect("valid api key regex")
+    });
+
+    let out = re_url.replace_all(raw, "[REDACTED_URL]");
+    let out = re_query_secret.replace_all(&out, "${1}[REDACTED]");
+    let out = re_auth_scheme.replace_all(&out, "${1} [REDACTED]");
+    let out = re_header_secret.replace_all(&out, "${1}: [REDACTED]");
+    let out = re_api_key.replace_all(&out, "[REDACTED]");
+
+    let mut collapsed = String::with_capacity(out.len().min(MAX_ERROR_DETAIL_CHARS));
+    let mut prev_space = true;
+    for ch in out.chars() {
+        let ch = if ch == '\r' || ch == '\n' || ch == '\t' {
+            ' '
+        } else if ch.is_control() {
+            continue;
+        } else {
+            ch
+        };
+        if ch == ' ' {
+            if !prev_space {
+                collapsed.push(' ');
+                prev_space = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_space = false;
+        }
+    }
+    collapsed.trim().to_string()
+}
+
+fn format_std_error_chain(
+    head: &str,
+    mut source: Option<&(dyn std::error::Error + 'static)>,
+) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let head_clean = redact_error_text(head);
+    if !head_clean.is_empty() {
+        parts.push(head_clean);
+    }
+    for _ in 0..MAX_ERROR_CHAIN_DEPTH {
+        let Some(err) = source else {
+            break;
+        };
+        let msg = redact_error_text(&err.to_string());
+        if !msg.is_empty() {
+            let msg_lower = msg.to_ascii_lowercase();
+            let already_present = parts.iter().any(|existing| {
+                let ex_lower = existing.to_ascii_lowercase();
+                ex_lower == msg_lower || ex_lower.contains(&msg_lower)
+            });
+            if !already_present {
+                parts.push(msg);
+            }
+        }
+        source = err.source();
+    }
+    let joined = parts.join(": ");
+    if joined.chars().count() > MAX_ERROR_DETAIL_CHARS {
+        let mut truncated: String = joined.chars().take(MAX_ERROR_DETAIL_CHARS - 3).collect();
+        truncated.push_str("...");
+        truncated
+    } else {
+        joined
+    }
+}
+
+fn format_error_chain(err: &reqwest::Error) -> String {
+    let raw_head = err.to_string();
+    let head = if let Some(url) = err.url() {
+        let suffix = format!(" for url ({url})");
+        raw_head.strip_suffix(&suffix).unwrap_or(&raw_head)
+    } else {
+        raw_head.as_str()
+    };
+    format_std_error_chain(head, std::error::Error::source(err))
+}
+
+fn find_safe_dns_error(err: &reqwest::Error) -> Option<String> {
+    let mut current: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
     while let Some(source) = current {
         if let Some(dns_err) = source.downcast_ref::<SafeDnsError>() {
-            return dns_err.0.clone();
+            return Some(dns_err.0.clone());
         }
         current = source.source();
     }
-    crate::i18n_error::with_detail(error_code, err.without_url())
+    None
+}
+
+fn classify_reqwest_fault(err: &reqwest::Error, detail: &str) -> &'static str {
+    if find_safe_dns_error(err).is_some() {
+        return "dns";
+    }
+    if err.is_timeout() {
+        return "timeout";
+    }
+    let lower = detail.to_ascii_lowercase();
+    if lower.contains("tls")
+        || lower.contains("ssl")
+        || lower.contains("certificate")
+        || lower.contains("unknownissuer")
+        || lower.contains("invalid peer")
+    {
+        return "tls";
+    }
+    if lower.contains("proxy") || lower.contains("socks") {
+        return "proxy";
+    }
+    if lower.contains("dns") || lower.contains("failed to lookup address") {
+        return "dns";
+    }
+    if err.is_connect() || lower.contains("connect") || lower.contains("10061") {
+        return "connection";
+    }
+    "transport"
+}
+
+fn format_reqwest_error(error_code: &str, err: reqwest::Error) -> String {
+    if let Some(dns_err) = find_safe_dns_error(&err) {
+        return dns_err;
+    }
+    crate::i18n_error::with_detail(error_code, format_error_chain(&err))
 }
 
 fn allowed_host_suffixes_for_profile(profile_id: &str) -> Option<&'static [&'static str]> {
@@ -1380,7 +1895,10 @@ fn validate_profile_host_binding(
     ))
 }
 
-pub fn validate_assistant_url(raw: &str) -> Result<reqwest::Url, String> {
+pub fn validate_assistant_url_with(
+    raw: &str,
+    allow_private_network: bool,
+) -> Result<reqwest::Url, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > MAX_URL_BYTES {
         return Err(crate::i18n_error::code("AI_URL_EMPTY_OR_TOO_LONG"));
@@ -1398,7 +1916,7 @@ pub fn validate_assistant_url(raw: &str) -> Result<reqwest::Url, String> {
             if !is_loopback_host(&parsed) {
                 if let Some(host) = parsed.host_str() {
                     if let Some(ip) = parse_literal_ip(host) {
-                        if is_disallowed_remote_ip(ip) {
+                        if is_disallowed_remote_ip(ip, allow_private_network) {
                             return Err(crate::i18n_error::with_params(
                                 "AI_URL_PRIVATE_IP_BLOCKED",
                                 serde_json::json!({ "ip": ip.to_string() }),
@@ -1410,9 +1928,34 @@ pub fn validate_assistant_url(raw: &str) -> Result<reqwest::Url, String> {
             Ok(parsed)
         }
         "http" if is_loopback_host(&parsed) => Ok(parsed),
+        "http" if allow_private_network => {
+            if let Some(host) = parsed.host_str() {
+                if let Some(ip) = parse_literal_ip(host) {
+                    if is_disallowed_remote_ip(ip, true) {
+                        return Err(crate::i18n_error::with_params(
+                            "AI_URL_PRIVATE_IP_BLOCKED",
+                            serde_json::json!({ "ip": ip.to_string() }),
+                        ));
+                    }
+                    if is_opt_in_private_ip(ip) {
+                        return Ok(parsed);
+                    }
+                    return Err(crate::i18n_error::code("AI_URL_HTTPS_REQUIRED"));
+                }
+                if is_private_lan_hostname(host) {
+                    return Ok(parsed);
+                }
+            }
+            Err(crate::i18n_error::code("AI_URL_HTTPS_REQUIRED"))
+        }
         "http" => Err(crate::i18n_error::code("AI_URL_HTTPS_REQUIRED")),
         _ => Err(crate::i18n_error::code("AI_URL_UNSUPPORTED_SCHEME")),
     }
+}
+
+#[cfg(test)]
+pub fn validate_assistant_url(raw: &str) -> Result<reqwest::Url, String> {
+    validate_assistant_url_with(raw, false)
 }
 
 fn validate_method(raw: &str) -> Result<reqwest::Method, String> {
@@ -1585,7 +2128,8 @@ fn prepare_request(
     mut load_key: impl FnMut(Option<&str>) -> Result<Option<(String, String)>, String>,
 ) -> Result<PreparedRequest, String> {
     let method = validate_method(&request.method)?;
-    let mut url = validate_assistant_url(&request.url)?;
+    let allow_private_network = request.allow_private_network.unwrap_or(false);
+    let mut url = validate_assistant_url_with(&request.url, allow_private_network)?;
 
     let body_bytes: Option<Vec<u8>> = match (&request.body, &request.body_base64) {
         (Some(_), Some(_)) => {
@@ -1701,7 +2245,19 @@ fn prepare_request(
     let timeout_ms = explicit_timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
     let mut keys_iter = loaded_keys.into_iter();
     let key_for_redaction = keys_iter.next();
-    let extra_keys_for_redaction: Vec<String> = keys_iter.collect();
+    let mut extra_keys_for_redaction: Vec<String> = keys_iter.collect();
+    if let Some(ref raw_proxy) = request.proxy_url {
+        if let Ok(parsed_proxy) = reqwest::Url::parse(raw_proxy.trim()) {
+            if let Some(pass) = parsed_proxy.password() {
+                if !pass.is_empty()
+                    && key_for_redaction.as_deref() != Some(pass)
+                    && !extra_keys_for_redaction.iter().any(|k| k == pass)
+                {
+                    extra_keys_for_redaction.push(pass.to_string());
+                }
+            }
+        }
+    }
 
     Ok(PreparedRequest {
         url,
@@ -1737,6 +2293,8 @@ async fn execute_prepared(
 ) -> Result<AssistantHttpResponse, String> {
     let key_ref = prepared.key_for_redaction.as_deref();
     let extra_keys = &prepared.extra_keys_for_redaction;
+    let host = prepared.url.host_str().map(str::to_string);
+    let started_at = std::time::Instant::now();
 
     let mut builder = client
         .request(prepared.method, prepared.url)
@@ -1749,6 +2307,17 @@ async fn execute_prepared(
     }
 
     let mut response = builder.send().await.map_err(|e| {
+        let elapsed_ms = started_at.elapsed().as_millis() as u64;
+        let chain = sanitize_error_keys(&format_error_chain(&e), key_ref, extra_keys);
+        let fault = classify_reqwest_fault(&e, &chain);
+        crate::diagnostics::assistant_http_failure(
+            "http_request",
+            host.as_deref(),
+            None,
+            elapsed_ms,
+            fault,
+            Some(&chain),
+        );
         sanitize_error_keys(
             &format_reqwest_error("AI_REQUEST_FAILED", e),
             key_ref,
@@ -1761,16 +2330,44 @@ async fn execute_prepared(
 
     let mut buf = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|e| {
+        let elapsed_ms = started_at.elapsed().as_millis() as u64;
+        let chain = sanitize_error_keys(&format_error_chain(&e), key_ref, extra_keys);
+        crate::diagnostics::assistant_http_failure(
+            "http_request",
+            host.as_deref(),
+            Some(status),
+            elapsed_ms,
+            "response_read",
+            Some(&chain),
+        );
         sanitize_error_keys(
-            &crate::i18n_error::with_detail("AI_RESPONSE_READ_FAILED", e.without_url()),
+            &format_reqwest_error("AI_RESPONSE_READ_FAILED", e),
             key_ref,
             extra_keys,
         )
     })? {
         if buf.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+            crate::diagnostics::assistant_http_failure(
+                "http_request",
+                host.as_deref(),
+                Some(status),
+                started_at.elapsed().as_millis() as u64,
+                "response_read",
+                Some("response exceeded size limit"),
+            );
             return Err(crate::i18n_error::code("AI_RESPONSE_TOO_LARGE"));
         }
         buf.extend_from_slice(&chunk);
+    }
+    if !(200..300).contains(&status) {
+        crate::diagnostics::assistant_http_failure(
+            "http_request",
+            host.as_deref(),
+            Some(status),
+            started_at.elapsed().as_millis() as u64,
+            "http_error",
+            None,
+        );
     }
     let body = String::from_utf8_lossy(&buf).into_owned();
 
@@ -1788,6 +2385,7 @@ async fn execute_prepared_stream(
 ) {
     let key_ref = prepared.key_for_redaction.as_deref();
     let extra_keys = &prepared.extra_keys_for_redaction;
+    let host = prepared.url.host_str().map(str::to_string);
 
     let mut builder = client.request(prepared.method, prepared.url);
     if let Some(explicit_ms) = prepared.explicit_timeout_ms {
@@ -1805,6 +2403,17 @@ async fn execute_prepared_stream(
     let mut response = match builder.send().await {
         Ok(resp) => resp,
         Err(e) => {
+            let elapsed_ms = started_at.elapsed().as_millis() as u64;
+            let chain = sanitize_error_keys(&format_error_chain(&e), key_ref, extra_keys);
+            let fault = classify_reqwest_fault(&e, &chain);
+            crate::diagnostics::assistant_http_failure(
+                "http_stream",
+                host.as_deref(),
+                None,
+                elapsed_ms,
+                fault,
+                Some(&chain),
+            );
             let msg = sanitize_error_keys(
                 &format_reqwest_error("AI_REQUEST_FAILED", e),
                 key_ref,
@@ -1816,6 +2425,16 @@ async fn execute_prepared_stream(
     };
 
     let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        crate::diagnostics::assistant_http_failure(
+            "http_stream",
+            host.as_deref(),
+            Some(status),
+            started_at.elapsed().as_millis() as u64,
+            "http_error",
+            None,
+        );
+    }
     let headers = collect_response_headers(response.headers());
     if !emit(AssistantStreamEvent::Headers { status, headers }) {
         return;
@@ -1824,6 +2443,14 @@ async fn execute_prepared_stream(
     let mut total_bytes: usize = 0;
     loop {
         if started_at.elapsed() > max_stream_wall {
+            crate::diagnostics::assistant_http_failure(
+                "http_stream",
+                host.as_deref(),
+                Some(status),
+                started_at.elapsed().as_millis() as u64,
+                "timeout",
+                Some("stream wall timeout"),
+            );
             let _ = emit(AssistantStreamEvent::Error {
                 message: crate::i18n_error::code("AI_STREAM_TIMEOUT"),
             });
@@ -1833,6 +2460,14 @@ async fn execute_prepared_stream(
             Ok(Some(chunk)) => {
                 total_bytes = total_bytes.saturating_add(chunk.len());
                 if total_bytes > MAX_STREAM_BYTES {
+                    crate::diagnostics::assistant_http_failure(
+                        "http_stream",
+                        host.as_deref(),
+                        Some(status),
+                        started_at.elapsed().as_millis() as u64,
+                        "stream_read",
+                        Some("stream exceeded size limit"),
+                    );
                     let _ = emit(AssistantStreamEvent::Error {
                         message: crate::i18n_error::code("AI_STREAM_TOO_LARGE"),
                     });
@@ -1852,8 +2487,18 @@ async fn execute_prepared_stream(
                 return;
             }
             Err(e) => {
+                let elapsed_ms = started_at.elapsed().as_millis() as u64;
+                let chain = sanitize_error_keys(&format_error_chain(&e), key_ref, extra_keys);
+                crate::diagnostics::assistant_http_failure(
+                    "http_stream",
+                    host.as_deref(),
+                    Some(status),
+                    elapsed_ms,
+                    "stream_read",
+                    Some(&chain),
+                );
                 let msg = sanitize_error_keys(
-                    &crate::i18n_error::with_detail("AI_STREAM_READ_FAILED", e.without_url()),
+                    &format_reqwest_error("AI_STREAM_READ_FAILED", e),
                     key_ref,
                     extra_keys,
                 );
@@ -1956,6 +2601,20 @@ pub async fn assistant_http_request(
         }
         None => None,
     };
+    let net_options = RequestNetworkOptions::from_request(&request).map_err(|err| {
+        let host = reqwest::Url::parse(request.url.trim())
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string));
+        crate::diagnostics::assistant_http_failure(
+            "http_request",
+            host.as_deref(),
+            None,
+            0,
+            "proxy",
+            Some(&redact_error_text(&err)),
+        );
+        err
+    })?;
     let path = app_secret_path(&app)?;
     let prepared = tauri::async_runtime::spawn_blocking(move || {
         prepare_request(&request, |profile| {
@@ -1964,7 +2623,17 @@ pub async fn assistant_http_request(
     })
     .await
     .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))??;
-    let client = state.client_for_current_proxy()?;
+    let client = state.client_for_options(&net_options).map_err(|err| {
+        crate::diagnostics::assistant_http_failure(
+            "http_request",
+            prepared.url.host_str(),
+            None,
+            0,
+            "proxy",
+            Some(&redact_error_text(&err)),
+        );
+        err
+    })?;
     state
         .execute_prepared_cancellable(clean_request_id, client, prepared)
         .await
@@ -1984,6 +2653,20 @@ pub async fn assistant_http_stream(
     if state.take_early_cancel(&request_id)? {
         return Ok(());
     }
+    let net_options = RequestNetworkOptions::from_request(&request).map_err(|err| {
+        let host = reqwest::Url::parse(request.url.trim())
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_string));
+        crate::diagnostics::assistant_http_failure(
+            "http_stream",
+            host.as_deref(),
+            None,
+            0,
+            "proxy",
+            Some(&redact_error_text(&err)),
+        );
+        err
+    })?;
     let path = app_secret_path(&app)?;
     let prepared = tauri::async_runtime::spawn_blocking(move || {
         prepare_request(&request, |profile| {
@@ -1993,7 +2676,17 @@ pub async fn assistant_http_stream(
     .await
     .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))??;
 
-    let client = state.client_for_current_proxy()?;
+    let client = state.client_for_options(&net_options).map_err(|err| {
+        crate::diagnostics::assistant_http_failure(
+            "http_stream",
+            prepared.url.host_str(),
+            None,
+            0,
+            "proxy",
+            Some(&redact_error_text(&err)),
+        );
+        err
+    })?;
     let _ = state.register_stream(request_id, |guard| {
         tauri::async_runtime::spawn(async move {
             let _guard = guard;
@@ -2085,6 +2778,7 @@ mod tests {
             body: Some("{\"stream\":true}".to_string()),
             body_base64: None,
             timeout_ms: Some(15_000),
+            ..Default::default()
         };
 
         let mut requested_profile = None;
@@ -2133,6 +2827,7 @@ mod tests {
             body: None,
             body_base64: None,
             timeout_ms: None,
+            ..Default::default()
         };
         let err = prepare_request(&req, |_| Ok(None)).err().unwrap();
         assert_eq!(err, "ERR::AI_KEY_NOT_SAVED");
@@ -2144,6 +2839,7 @@ mod tests {
             body: None,
             body_base64: None,
             timeout_ms: None,
+            ..Default::default()
         };
         assert!(prepare_request(&path_req, |_| Ok(Some(("deepseek".into(), "sk-abc".into())))).is_err());
     }
@@ -2157,6 +2853,7 @@ mod tests {
             body: Some("{}".into()),
             body_base64: None,
             timeout_ms: None,
+            ..Default::default()
         };
         let prepared = prepare_request(&req, |_| {
             panic!("should not load saved key when sentinel is absent")
@@ -2274,6 +2971,7 @@ mod tests {
             body: Some("{}".into()),
             body_base64: None,
             timeout_ms: Some(10_000),
+            ..Default::default()
         };
         let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
 
@@ -2405,6 +3103,7 @@ mod tests {
                 body: Some("{}".to_string()),
                 body_base64: None,
                 timeout_ms: None,
+                ..Default::default()
             }
         };
 
@@ -2496,6 +3195,7 @@ mod tests {
             body: None,
             body_base64: None,
             timeout_ms: Some(10_000),
+            ..Default::default()
         };
         let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
 
@@ -2540,6 +3240,7 @@ mod tests {
                 body: Some("{}".to_string()),
                 body_base64: None,
                 timeout_ms: None,
+                ..Default::default()
             }
         };
 
@@ -2654,6 +3355,7 @@ mod tests {
             body: Some("{}".into()),
             body_base64: None,
             timeout_ms: Some(5_000),
+            ..Default::default()
         };
         let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
         let err = rt.block_on(async move {
@@ -2789,6 +3491,7 @@ mod tests {
             body: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            ..Default::default()
         };
         let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
         let rt = tauri::async_runtime::handle();
@@ -2833,6 +3536,7 @@ mod tests {
             body: None,
             body_base64: None,
             timeout_ms: Some(10_000),
+            ..Default::default()
         };
         let big_prepared = prepare_request(&big_req, |_| Ok(None)).unwrap();
         let err = rt.block_on(async move {
@@ -2893,6 +3597,7 @@ mod tests {
             body: None,
             body_base64: None,
             timeout_ms: None,
+            ..Default::default()
         };
         let blocked = prepare_request(&evil_req, |p| {
             load_profile_key_with_env_fallback_with(&vault_path, p, fake_env)
@@ -2935,6 +3640,7 @@ mod tests {
             body: Some("{}".to_string()),
             body_base64: None,
             timeout_ms: None,
+            ..Default::default()
         };
         let prepared = prepare_request(&req, |profile| match profile {
             None => Ok(Some(("custom_unscoped".into(), "sk-unscoped-1".into()))),
@@ -2992,6 +3698,7 @@ mod tests {
             body: None,
             body_base64: None,
             timeout_ms: None,
+            ..Default::default()
         };
         let err = prepare_request(&bad_scoped_req, |_| {
             panic!("must reject unauthorized second sentinel before loading any key")
@@ -3012,6 +3719,7 @@ mod tests {
             body: None,
             body_base64: None,
             timeout_ms: None,
+            ..Default::default()
         };
         let err = prepare_request(&bad_unscoped_req, |profile| match profile {
             Some("deepseek") => Ok(Some(("deepseek".into(), "sk-deepseek-ok".into()))),
@@ -3034,6 +3742,7 @@ mod tests {
             body: None,
             body_base64: Some(encoded),
             timeout_ms: Some(15_000),
+            ..Default::default()
         };
         let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
         assert_eq!(prepared.body.as_deref(), Some(wav_header.as_slice()));
@@ -3045,6 +3754,7 @@ mod tests {
             body: Some("conflict".into()),
             body_base64: Some("AQID".into()),
             timeout_ms: None,
+            ..Default::default()
         };
         assert!(prepare_request(&both_req, |_| Ok(None)).is_err());
 
@@ -3055,6 +3765,7 @@ mod tests {
             body: None,
             body_base64: Some("%%%not-base64%%%".into()),
             timeout_ms: None,
+            ..Default::default()
         };
         assert!(prepare_request(&bad_b64_req, |_| Ok(None)).is_err());
     }
@@ -3160,18 +3871,19 @@ mod tests {
         .expect("expected mixed per-protocol proxy");
         assert_eq!(mixed.http.as_deref(), Some("http://clash.lan:7890"));
         assert_eq!(mixed.https.as_deref(), Some("https://proxy.corp.local:8443"));
+        assert_eq!(mixed.socks.as_deref(), Some("socks5h://127.0.0.1:7891"));
 
         let https_only = parse_windows_per_protocol_proxy("https=proxy.corp.local:8080")
             .expect("expected https-only per-protocol proxy");
         assert!(https_only.http.is_none());
         assert_eq!(https_only.https.as_deref(), Some("http://proxy.corp.local:8080"));
+        assert!(https_only.socks.is_none());
 
         assert!(parse_windows_per_protocol_proxy("127.0.0.1:7890").is_none());
         assert!(parse_windows_per_protocol_proxy("http://clash.lan:7890").is_none());
         assert!(parse_windows_per_protocol_proxy("").is_none());
 
-        // 2. Configured proxy host extraction covers Windows registry (per-protocol & single) + env vars,
-        // and restricts per-protocol pair host exemptions strictly to http/https schemes.
+        // 2. Configured proxy host extraction covers http/https/socks and excludes unsupported ftp.
         let win_per_proto = WindowsInternetProxySettings {
             proxy_enable: true,
             proxy_server: Some(
@@ -3187,15 +3899,17 @@ mod tests {
         assert!(hosts.contains("clash.lan"));
         assert!(hosts.contains("proxy.corp.local"));
         assert!(hosts.contains("env-proxy.internal"));
+        assert!(hosts.contains("socks-only.lan"));
         assert!(!hosts.contains("ftp-only.lan"));
-        assert!(!hosts.contains("socks-only.lan"));
 
         let win_socks_only = WindowsInternetProxySettings {
             proxy_enable: true,
             proxy_server: Some("socks=socks-only.lan:1080;ftp=ftp-only.lan:2121".into()),
             proxy_override: None,
         };
-        assert!(collect_configured_proxy_hosts(&win_socks_only, |_| None).is_empty());
+        let socks_hosts = collect_configured_proxy_hosts(&win_socks_only, |_| None);
+        assert!(socks_hosts.contains("socks-only.lan"));
+        assert!(!socks_hosts.contains("ftp-only.lan"));
 
         let win_disabled = WindowsInternetProxySettings {
             proxy_enable: false,
@@ -3257,6 +3971,7 @@ mod tests {
             body: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            ..Default::default()
         };
         let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
         let rt = tauri::async_runtime::handle();
@@ -3280,6 +3995,7 @@ mod tests {
             body: None,
             body_base64: None,
             timeout_ms: Some(5_000),
+            ..Default::default()
         };
         let early_prepared = prepare_request(&dummy_req, |_| Ok(None)).unwrap();
         let client = reqwest::Client::builder()
@@ -3318,6 +4034,7 @@ mod tests {
             body: None,
             body_base64: None,
             timeout_ms: Some(15_000),
+            ..Default::default()
         };
         let slow_prepared = prepare_request(&slow_req, |_| Ok(None)).unwrap();
         let state_for_cancel = Arc::clone(&state);
@@ -3432,5 +4149,372 @@ mod tests {
 
         clear_key_at_path(&file).unwrap();
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn format_error_chain_preserves_nested_causes_and_redacts_urls_and_secrets() {
+        #[derive(Debug)]
+        struct TestChainErr {
+            msg: String,
+            inner: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
+        }
+        impl std::fmt::Display for TestChainErr {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(&self.msg)
+            }
+        }
+        impl std::error::Error for TestChainErr {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                self.inner.as_deref().map(|e| e as &(dyn std::error::Error + 'static))
+            }
+        }
+
+        let leaf = TestChainErr {
+            msg: "No connection could be made (os error 10061) using Bearer tok_secret_987654321"
+                .into(),
+            inner: None,
+        };
+        let mid = TestChainErr {
+            msg: "proxy handshake failed for socks5://user:pass@127.0.0.1:7897/relay?key=AIzaSySecretKeyValue1234567890"
+                .into(),
+            inner: Some(Box::new(leaf)),
+        };
+        let top = TestChainErr {
+            msg: "client error (Connect) with sk-proj-supersecretkey1234567890".into(),
+            inner: Some(Box::new(mid)),
+        };
+
+        let formatted = format_std_error_chain(
+            "error sending request",
+            Some(&top as &(dyn std::error::Error + 'static)),
+        );
+        assert!(formatted.contains("error sending request"));
+        assert!(formatted.contains("client error (Connect)"));
+        assert!(formatted.contains("proxy handshake failed"));
+        assert!(formatted.contains("os error 10061"));
+        assert!(!formatted.contains("user:pass"));
+        assert!(!formatted.contains("127.0.0.1:7897"));
+        assert!(!formatted.contains("AIzaSySecretKeyValue1234567890"));
+        assert!(!formatted.contains("sk-proj-supersecretkey1234567890"));
+        assert!(!formatted.contains("tok_secret_987654321"));
+        assert!(formatted.contains("[REDACTED_URL]"));
+        assert!(formatted.contains("[REDACTED]"));
+
+        // Real reqwest connect refusal preserves TCP cause instead of collapsing to bare "error sending request".
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed_addr = listener.local_addr().unwrap();
+        drop(listener);
+
+        let rt = tauri::async_runtime::handle();
+        let err = rt.block_on(async move {
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .connect_timeout(Duration::from_secs(3))
+                .build()
+                .unwrap();
+            client
+                .get(format!(
+                    "http://{closed_addr}/v1/models?key=AIzaSyLiveSecretQueryKey999999"
+                ))
+                .send()
+                .await
+                .unwrap_err()
+        });
+        let chain = format_error_chain(&err);
+        assert!(
+            chain.starts_with("error sending request: "),
+            "expected nested cause chain, got: {chain}"
+        );
+        assert!(
+            chain.len() > "error sending request".len() + 8,
+            "expected detailed cause chain, got: {chain}"
+        );
+        assert!(!chain.contains("AIzaSyLiveSecretQueryKey999999"));
+        assert!(!chain.contains(&format!("http://{closed_addr}")));
+        let wire = format_reqwest_error("AI_REQUEST_FAILED", err);
+        assert!(wire.starts_with("ERR::AI_REQUEST_FAILED::"));
+        assert!(!wire.contains("AIzaSyLiveSecretQueryKey999999"));
+    }
+
+    #[test]
+    fn windows_proxy_modes_handle_socks_and_ignore_stale_env_when_proxy_enable_is_zero() {
+        let stale_env = |name: &str| -> Option<String> {
+            match name {
+                "HTTP_PROXY" | "HTTPS_PROXY" => Some("http://127.0.0.1:1".into()),
+                "NO_PROXY" => Some("ollama.local".into()),
+                _ => None,
+            }
+        };
+
+        // 1. ProxyEnable=0 under "auto" on Windows ignores stale HTTP_PROXY/HTTPS_PROXY (TUN mode).
+        let win_tun = WindowsInternetProxySettings {
+            proxy_enable: false,
+            proxy_server: Some("127.0.0.1:7897".into()),
+            proxy_override: Some("<local>".into()),
+        };
+        let auto_tun_plan = resolve_proxy_plan(
+            &RequestNetworkOptions::default(),
+            &win_tun,
+            &stale_env,
+            true,
+        );
+        assert_eq!(auto_tun_plan, ResolvedProxyPlan::default());
+        assert!(collect_plan_proxy_hosts(&auto_tun_plan).is_empty());
+
+        // 2. ProxyEnable=1 with socks= parses into socks5h:// and preserves ProxyOverride.
+        let win_socks = WindowsInternetProxySettings {
+            proxy_enable: true,
+            proxy_server: Some("socks=127.0.0.1:1080".into()),
+            proxy_override: Some("localhost;192.168.*;<local>".into()),
+        };
+        let socks_plan = resolve_proxy_plan(
+            &RequestNetworkOptions::default(),
+            &win_socks,
+            &stale_env,
+            true,
+        );
+        assert_eq!(socks_plan.http, None);
+        assert_eq!(socks_plan.https, None);
+        assert_eq!(socks_plan.all.as_deref(), Some("socks5h://127.0.0.1:1080"));
+        assert!(socks_plan
+            .no_proxy
+            .as_deref()
+            .unwrap()
+            .contains("192.168.0.0/16"));
+
+        // 3. ProxyEnable=1 with explicit socks5:// single server and per-protocol http/https/socks.
+        assert_eq!(
+            parse_windows_proxy_server("socks5://127.0.0.1:7897"),
+            Some(WindowsProxyServer::Single("socks5://127.0.0.1:7897".into()))
+        );
+        let win_mixed = WindowsInternetProxySettings {
+            proxy_enable: true,
+            proxy_server: Some(
+                "http=http.lan:7890;https=https.lan:7891;socks=socks5://socks.lan:7892".into(),
+            ),
+            proxy_override: None,
+        };
+        let mixed_plan = resolve_proxy_plan(
+            &RequestNetworkOptions::default(),
+            &win_mixed,
+            &|_| None,
+            true,
+        );
+        assert_eq!(mixed_plan.http.as_deref(), Some("http://http.lan:7890"));
+        assert_eq!(mixed_plan.https.as_deref(), Some("http://https.lan:7891"));
+        assert_eq!(mixed_plan.all.as_deref(), Some("socks5://socks.lan:7892"));
+        let mixed_hosts = collect_plan_proxy_hosts(&mixed_plan);
+        assert!(mixed_hosts.contains("http.lan"));
+        assert!(mixed_hosts.contains("https.lan"));
+        assert!(mixed_hosts.contains("socks.lan"));
+
+        // 4. "direct" mode bypasses both Windows proxy and env vars.
+        let direct_opts = RequestNetworkOptions {
+            proxy_mode: ProxyMode::Direct,
+            proxy_url: None,
+            allow_private_network: false,
+        };
+        assert_eq!(
+            resolve_proxy_plan(&direct_opts, &win_mixed, &stale_env, true),
+            ResolvedProxyPlan::default()
+        );
+
+        // 5. "env" mode honors env vars even when Windows ProxyEnable=0.
+        let env_opts = RequestNetworkOptions {
+            proxy_mode: ProxyMode::Env,
+            proxy_url: None,
+            allow_private_network: false,
+        };
+        let env_plan = resolve_proxy_plan(&env_opts, &win_tun, &stale_env, true);
+        assert_eq!(env_plan.http.as_deref(), Some("http://127.0.0.1:1"));
+        assert_eq!(env_plan.https.as_deref(), Some("http://127.0.0.1:1"));
+
+        // 6. "custom" mode validates http/https/socks5/socks5h and rejects invalid proxy URLs.
+        for valid_proxy in [
+            "http://127.0.0.1:7897",
+            "https://proxy.corp.local:8443",
+            "socks5://127.0.0.1:1080",
+            "socks5h://clash.lan:7891",
+        ] {
+            let req = AssistantHttpRequest {
+                url: "https://api.openai.com/v1/models".into(),
+                method: "GET".into(),
+                proxy_mode: Some("custom".into()),
+                proxy_url: Some(valid_proxy.into()),
+                ..Default::default()
+            };
+            let parsed = RequestNetworkOptions::from_request(&req).unwrap();
+            assert_eq!(parsed.proxy_mode, ProxyMode::Custom);
+            assert_eq!(parsed.proxy_url.as_deref(), Some(valid_proxy));
+            let plan = resolve_proxy_plan(&parsed, &win_mixed, &stale_env, true);
+            assert_eq!(plan.all.as_deref(), Some(valid_proxy));
+        }
+        for bad_proxy in ["", "ftp://127.0.0.1:21", "not-a-url", "socks4://127.0.0.1:1080"] {
+            let req = AssistantHttpRequest {
+                url: "https://api.openai.com/v1/models".into(),
+                method: "GET".into(),
+                proxy_mode: Some("custom".into()),
+                proxy_url: Some(bad_proxy.into()),
+                ..Default::default()
+            };
+            assert!(
+                RequestNetworkOptions::from_request(&req).is_err(),
+                "expected invalid custom proxyUrl to fail: {bad_proxy}"
+            );
+        }
+
+        // 7. Serde camelCase deserialization accepts proxyMode, proxyUrl, allowPrivateNetwork and defaults safely.
+        let req_full: AssistantHttpRequest = serde_json::from_str(
+            r#"{"url":"http://192.168.1.10:11434/v1/models","method":"GET","proxyMode":"custom","proxyUrl":"socks5h://127.0.0.1:1080","allowPrivateNetwork":true}"#,
+        )
+        .unwrap();
+        assert_eq!(req_full.proxy_mode.as_deref(), Some("custom"));
+        assert_eq!(req_full.proxy_url.as_deref(), Some("socks5h://127.0.0.1:1080"));
+        assert_eq!(req_full.allow_private_network, Some(true));
+
+        let req_legacy: AssistantHttpRequest = serde_json::from_str(
+            r#"{"url":"https://api.deepseek.com/v1/models","method":"GET"}"#,
+        )
+        .unwrap();
+        let legacy_opts = RequestNetworkOptions::from_request(&req_legacy).unwrap();
+        assert_eq!(legacy_opts.proxy_mode, ProxyMode::Auto);
+        assert!(legacy_opts.proxy_url.is_none());
+        assert!(!legacy_opts.allow_private_network);
+
+        // 8. Real reqwest::Client builds cleanly for SOCKS5H custom proxy and transparently decodes gzip responses.
+        let socks_client = build_assistant_http_client_from_plan(false, &socks_plan);
+        assert!(socks_client.is_ok(), "SOCKS5H client should build cleanly");
+
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(b"{\"ok\":true,\"compressed\":\"gzip\"}").unwrap();
+        let gz_bytes = gz.finish().unwrap();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = stream.read(&mut req_buf);
+            let header = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                gz_bytes.len()
+            );
+            stream.write_all(header.as_bytes()).unwrap();
+            stream.write_all(&gz_bytes).unwrap();
+            stream.flush().unwrap();
+        });
+
+        let direct_client = build_assistant_http_client_from_plan(false, &auto_tun_plan).unwrap();
+        let gz_req = AssistantHttpRequest {
+            url: format!("http://{addr}/v1/models"),
+            method: "GET".into(),
+            timeout_ms: Some(5_000),
+            ..Default::default()
+        };
+        let gz_prepared = prepare_request(&gz_req, |_| Ok(None)).unwrap();
+        let rt = tauri::async_runtime::handle();
+        let gz_resp = rt.block_on(execute_prepared(&direct_client, gz_prepared)).unwrap();
+        server.join().unwrap();
+        assert_eq!(gz_resp.status, 200);
+        assert_eq!(gz_resp.body, "{\"ok\":true,\"compressed\":\"gzip\"}");
+    }
+
+    #[test]
+    fn allow_private_network_opt_in_permits_lan_and_cgnat_while_blocking_metadata_and_unspecified() {
+        use reqwest::dns::Resolve as _;
+        use std::net::SocketAddr;
+        use std::str::FromStr as _;
+
+        // 1. Default (allow_private_network = false) blocks RFC1918 and CGNAT/Tailscale.
+        for blocked_by_default in [
+            "https://192.168.1.10/v1/models",
+            "http://192.168.1.10:11434/v1/models",
+            "https://10.0.0.5/v1/models",
+            "https://172.16.0.10/v1/models",
+            "https://100.64.0.1/v1/models",
+            "http://100.64.0.1:11434/v1/models",
+            "https://[fd7a:115c:a1e0::1]/v1/models",
+        ] {
+            assert!(
+                validate_assistant_url_with(blocked_by_default, false).is_err(),
+                "expected blocked when allow_private_network=false: {blocked_by_default}"
+            );
+        }
+
+        // 2. Opt-in (allow_private_network = true) permits LAN, CGNAT/Tailscale, private HTTP, and public HTTPS.
+        for allowed_with_opt_in in [
+            "http://192.168.1.10:11434/v1/chat/completions",
+            "https://192.168.1.10/v1/models",
+            "http://10.0.0.5:8000/v1/models",
+            "http://172.16.0.10:1234/v1/models",
+            "http://100.64.0.1:11434/v1/models",
+            "https://100.64.0.1/v1/models",
+            "http://[fd7a:115c:a1e0::1]:11434/v1/models",
+            "http://ollama.local:11434/v1/models",
+            "http://mac-studio.tailnet.ts.net:11434/v1/models",
+            "https://api.openai.com/v1/chat/completions",
+        ] {
+            assert!(
+                validate_assistant_url_with(allowed_with_opt_in, true).is_ok(),
+                "expected allowed when allow_private_network=true: {allowed_with_opt_in}"
+            );
+        }
+
+        // 3. Even with allow_private_network = true, metadata, link-local, unspecified, and public HTTP remain blocked.
+        for always_blocked in [
+            "http://169.254.169.254/latest/meta-data/",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://169.254.0.1/v1/models",
+            "http://0.0.0.0:11434/v1/models",
+            "https://0.0.0.0/v1/models",
+            "https://127.0.0.2/v1/models",
+            "https://[fe80::1]/v1/models",
+            "https://[::]/v1/models",
+            "https://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://api.openai.com/v1/chat/completions",
+            "http://1.1.1.1/v1/models",
+        ] {
+            assert!(
+                validate_assistant_url_with(always_blocked, true).is_err(),
+                "expected ALWAYS blocked even when allow_private_network=true: {always_blocked}"
+            );
+        }
+
+        // 4. SafeDnsResolver honors allow_private_network for LAN/CGNAT while still blocking metadata/unspecified.
+        let rt = tauri::async_runtime::handle();
+        let lan_addr: SocketAddr = "192.168.1.10:0".parse().unwrap();
+        let tailscale_addr: SocketAddr = "100.64.0.1:0".parse().unwrap();
+        let metadata_addr: SocketAddr = "169.254.169.254:0".parse().unwrap();
+        let unspec_addr: SocketAddr = "0.0.0.0:0".parse().unwrap();
+
+        let strict_resolver = SafeDnsResolver::with_lookup_and_options(
+            move |_| Ok(vec![lan_addr]),
+            HashSet::new(),
+            false,
+        );
+        let name = reqwest::dns::Name::from_str("ollama.local").unwrap();
+        assert!(rt.block_on(strict_resolver.resolve(name)).is_err());
+
+        let lan_resolver = SafeDnsResolver::with_lookup_and_options(
+            move |_| Ok(vec![lan_addr, tailscale_addr]),
+            HashSet::new(),
+            true,
+        );
+        let name = reqwest::dns::Name::from_str("ollama.local").unwrap();
+        let resolved: Vec<SocketAddr> = rt.block_on(lan_resolver.resolve(name)).unwrap().collect();
+        assert_eq!(resolved, vec![lan_addr, tailscale_addr]);
+
+        for forbidden_addr in [metadata_addr, unspec_addr] {
+            let meta_resolver = SafeDnsResolver::with_lookup_and_options(
+                move |_| Ok(vec![forbidden_addr]),
+                HashSet::new(),
+                true,
+            );
+            let meta_name = reqwest::dns::Name::from_str("evil.local").unwrap();
+            assert!(
+                rt.block_on(meta_resolver.resolve(meta_name)).is_err(),
+                "DNS resolving to {forbidden_addr} must stay blocked"
+            );
+        }
     }
 }

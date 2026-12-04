@@ -96,7 +96,15 @@ const {
   resetLiveStreamHandoffStoreForTests,
 } = handoffMod;
 
-const { publishLiveUiSelection, getLiveUiSelection } = prefsMod;
+const {
+  NATIVE_COMPANION_UTTERANCE_EVENT,
+  ORDIS_COMPANION_UTTERANCE_STORAGE_KEY,
+  getLiveUiSelection,
+  publishLiveUiSelection,
+  readRecentCompanionUtterances,
+  resetCompanionUtterancesCacheForTests,
+  subscribeCompanionUtterances,
+} = prefsMod;
 const { buildCompanionJudgeSystemPrompt, parseCompanionJudgeVerdict } = scorerMod;
 const { runLiveCompanionSuite } = evalRunnerMod;
 
@@ -683,4 +691,131 @@ test('buildAmbientContextBlock escapes quotes, backslashes, and newlines in play
     'en',
   );
   assert.ok(blankTelemetry.includes('playingMedia=active'));
+});
+
+test('subscribeCompanionUtterances syncs ordis-float native events and storage events into main memoryUtterances', async () => {
+  resetCompanionUtterancesCacheForTests();
+  const g = globalThis as Record<string, unknown>;
+  const prevWindow = g.window;
+  const prevStorage = g.localStorage;
+  const winListeners = new Map<string, Set<(ev: unknown) => void>>();
+  const storeMap = new Map<string, string>();
+
+  g.window = {
+    addEventListener(type: string, fn: (ev: unknown) => void) {
+      let set = winListeners.get(type);
+      if (!set) {
+        set = new Set();
+        winListeners.set(type, set);
+      }
+      set.add(fn);
+    },
+    removeEventListener(type: string, fn: (ev: unknown) => void) {
+      winListeners.get(type)?.delete(fn);
+    },
+    dispatchEvent() {
+      return true;
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: {
+      getItem: (k: string) => storeMap.get(k) ?? null,
+      setItem: (k: string, v: string) => storeMap.set(k, v),
+      removeItem: (k: string) => storeMap.delete(k),
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  let nativeHandler: ((event: { payload: unknown }) => void) | null = null;
+  let listenedEventName = '';
+  let unlistenCalled = false;
+
+  try {
+    const received: Array<Array<{ id: string; text: string }>> = [];
+    const unsubscribe = subscribeCompanionUtterances(
+      records => {
+        received.push(records.map(r => ({ id: r.id, text: r.text })));
+      },
+      {
+        forceNative: true,
+        listenImpl: (async (eventName: string, handler: (event: { payload: unknown }) => void) => {
+          listenedEventName = eventName;
+          nativeHandler = handler;
+          return () => {
+            unlistenCalled = true;
+          };
+        }) as never,
+      },
+    );
+
+    assert.equal(listenedEventName, NATIVE_COMPANION_UTTERANCE_EVENT);
+    assert.ok(nativeHandler);
+
+    // 1. Native cross-window Tauri event from ordis-float updates main cache immediately
+    const fromFloat = [
+      { id: 'float-1', kind: 'idle', text: 'Operator, Forma finished crafting!', atMs: 1_700_000_001_000 },
+    ];
+    (nativeHandler as (event: { payload: unknown }) => void)({ payload: fromFloat });
+    assert.deepEqual(readRecentCompanionUtterances(), fromFloat);
+    assert.equal(received.length, 1);
+    assert.equal(received[0][0].text, 'Operator, Forma finished crafting!');
+
+    // 2. Cross-window storage event updates cache even when memoryUtterances already had entries
+    const fromStorage = [
+      ...fromFloat,
+      { id: 'float-2', kind: 'reaction', text: 'Splendid Platinum haul!', atMs: 1_700_000_005_000 },
+    ];
+    storeMap.set(ORDIS_COMPANION_UTTERANCE_STORAGE_KEY, JSON.stringify(fromStorage));
+    for (const fn of winListeners.get('storage') ?? []) {
+      fn({
+        key: ORDIS_COMPANION_UTTERANCE_STORAGE_KEY,
+        newValue: JSON.stringify(fromStorage),
+      });
+    }
+    assert.deepEqual(readRecentCompanionUtterances(), fromStorage);
+    assert.equal(received.length, 2);
+    assert.equal(received[1][1].text, 'Splendid Platinum haul!');
+
+    unsubscribe();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(unlistenCalled, true);
+
+    const drawerSrc = fs.readFileSync(
+      path.resolve(import.meta.dirname, '..', 'src', 'AssistantDrawer.tsx'),
+      'utf8',
+    );
+    assert.ok(
+      drawerSrc.includes('subscribeCompanionUtterances('),
+      'AssistantDrawer must subscribe via subscribeCompanionUtterances',
+    );
+  } finally {
+    resetCompanionUtterancesCacheForTests();
+    if (prevWindow === undefined) delete g.window;
+    else g.window = prevWindow;
+    if (prevStorage === undefined) delete g.localStorage;
+    else {
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: prevStorage,
+        configurable: true,
+        writable: true,
+      });
+    }
+  }
+});
+
+test('Settings search jump expands collapsed enclosing details ancestors before scrolling to section', () => {
+  const settingsSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, '..', 'src', 'Settings.tsx'),
+    'utf8',
+  );
+  assert.ok(
+    settingsSrc.includes("ancestor.tagName==='DETAILS'") &&
+      settingsSrc.includes('(ancestor as HTMLDetailsElement).open=true'),
+    'Settings.tsx must expand enclosing <details> before scrolling to searched section',
+  );
+  assert.ok(
+    settingsSrc.includes('revealAndScrollSettingSection(bodyRef.current,item.id)'),
+    'Settings.tsx jumpToSearchResult must call revealAndScrollSettingSection',
+  );
 });

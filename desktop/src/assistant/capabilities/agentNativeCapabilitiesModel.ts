@@ -41,7 +41,10 @@ const verificationAssertionSchema = z.object({
 
 const verificationCaseSchema = z.object({
   name: z.string().min(1).max(80),
-  args: z.record(z.string(), z.unknown()).default({}),
+  args: z
+    .record(z.string(), z.unknown())
+    .default({})
+    .describe('Input arguments object passed to the custom tool for this verification case'),
   assertions: verificationAssertionSchema,
   checkEmptyAccountResilience: z
     .boolean()
@@ -60,7 +63,10 @@ export const sandboxExecSchema = z.object({
     .min(1)
     .max(64_000)
     .describe('Async JS body returning a JSON-serializable result using the global `tenno` SDK and `args`'),
-  args: z.record(z.string(), z.unknown()).optional(),
+  args: z
+    .record(z.string(), z.unknown())
+    .optional()
+    .describe('Optional JSON-serializable arguments object exposed to sandbox code as `args`'),
   timeoutCpuMs: z.number().int().min(200).max(5000).optional(),
 });
 
@@ -126,7 +132,10 @@ export const semanticUiSchema = z.object({
     .max(120)
     .optional()
     .describe('Visible button/tab/input label substring when targetUid is omitted'),
-  value: z.union([z.string(), z.boolean(), z.number()]).optional(),
+  value: z
+    .union([z.string(), z.boolean(), z.number()])
+    .optional()
+    .describe('Target scalar value for fill, select, or toggle actions (string, boolean, or number)'),
   route: z
     .object({
       page: z.string().min(1).max(48),

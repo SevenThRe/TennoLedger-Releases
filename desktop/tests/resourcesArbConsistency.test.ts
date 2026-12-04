@@ -29,13 +29,11 @@ const OWNED_FILES = [
   'WorldRewards.tsx',
   'WorldRewardSummary.tsx',
   'AssistantDrawer.tsx',
-  'ProviderSettingsModal.tsx',
   'TodoPanel.tsx',
 ] as const;
 
 const THEME_SELECT_FILES = [
   'ArchonShards.tsx',
-  'ProviderSettingsModal.tsx',
   'TodoPanel.tsx',
   'EndoHelper.tsx',
   'FarmRoutes.tsx',
@@ -75,7 +73,6 @@ const ESCAPE_HANDLER_FILES = [
   'WorldRewardSummary.tsx',
   'FarmRoutes.tsx',
   'AssistantDrawer.tsx',
-  'ProviderSettingsModal.tsx',
   'TodoPanel.tsx',
 ] as const;
 

@@ -192,6 +192,19 @@ export type AssistantModelsEndpointRequest = {
 
 export type AssistantReasoningEffort = 'low' | 'medium' | 'high';
 
+export type AssistantProxyMode = 'auto' | 'direct' | 'custom' | 'env';
+
+export const ASSISTANT_PROXY_MODES: readonly {
+  id: AssistantProxyMode;
+  labelZh: string;
+  labelEn: string;
+}[] = [
+  { id: 'auto', labelZh: '自动（系统代理 / TUN）', labelEn: 'Auto (System Proxy / TUN)' },
+  { id: 'direct', labelZh: '直连（绕过代理）', labelEn: 'Direct (Bypass Proxy)' },
+  { id: 'custom', labelZh: '自定义代理地址', labelEn: 'Custom Proxy URL' },
+  { id: 'env', labelZh: '环境变量（HTTP_PROXY）', labelEn: 'Environment (HTTP_PROXY)' },
+] as const;
+
 export type AgenticVisionConsent = 'off' | 'warframe_only' | 'active_window';
 
 export type AssistantConfig = {
@@ -200,6 +213,9 @@ export type AssistantConfig = {
   baseUrl: string;
   model: string;
   requiresApiKey: boolean;
+  proxyMode?: AssistantProxyMode;
+  proxyUrl?: string;
+  allowPrivateNetwork?: boolean;
   fallbackModelId?: string;
   fastModelId?: string;
   temperature?: number;
@@ -235,7 +251,7 @@ export type AssistantConfigStoreV2 = {
   showDeveloperTrace: boolean;
 };
 
-export type AssistantConfigErrorField = 'baseUrl' | 'model' | 'apiKey';
+export type AssistantConfigErrorField = 'baseUrl' | 'model' | 'apiKey' | 'proxyUrl';
 
 export type AssistantConfigError = {
   field: AssistantConfigErrorField;
@@ -938,6 +954,33 @@ export function applyPresetToConfig(
 }
 
 const VALID_REASONING_EFFORTS = new Set<AssistantReasoningEffort>(['low', 'medium', 'high']);
+const VALID_PROXY_MODES = new Set<AssistantProxyMode>(['auto', 'direct', 'custom', 'env']);
+
+function sanitizeProxyMode(raw: unknown): AssistantProxyMode | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const lower = raw.trim().toLowerCase() as AssistantProxyMode;
+  return VALID_PROXY_MODES.has(lower) ? lower : undefined;
+}
+
+function sanitizeProxyUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().slice(0, 512);
+  return trimmed || undefined;
+}
+
+function sanitizeNetworkPreferenceFields(
+  raw: Partial<Record<keyof AssistantConfig, unknown>>,
+): Pick<AssistantConfig, 'proxyMode' | 'proxyUrl' | 'allowPrivateNetwork'> {
+  const proxyMode = sanitizeProxyMode(raw.proxyMode);
+  const proxyUrl = sanitizeProxyUrl(raw.proxyUrl);
+  return {
+    ...(proxyMode ? { proxyMode } : {}),
+    ...(proxyUrl ? { proxyUrl } : {}),
+    ...(typeof raw.allowPrivateNetwork === 'boolean'
+      ? { allowPrivateNetwork: raw.allowPrivateNetwork }
+      : {}),
+  };
+}
 
 function sanitizeMemoryPreferenceFields(
   raw: Partial<Record<keyof AssistantConfig, unknown>>,
@@ -1110,6 +1153,7 @@ export function parseStoredAssistantConfig(raw: string | null | undefined): Assi
       ...(fastModelId ? { fastModelId } : {}),
       ...(temperature !== undefined ? { temperature } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...sanitizeNetworkPreferenceFields(obj),
       ...sanitizeMemoryPreferenceFields(obj),
     };
   } catch {
@@ -1133,6 +1177,7 @@ export function serializeAssistantConfig(config: AssistantConfig): string {
     ...(fastModelId ? { fastModelId } : {}),
     ...(temperature !== undefined ? { temperature } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...sanitizeNetworkPreferenceFields(config),
     ...sanitizeMemoryPreferenceFields(config),
   };
   return JSON.stringify(payload);
@@ -1269,6 +1314,7 @@ export function serializeAssistantConfigStore(store: AssistantConfigStoreV2): st
       ...(fastModelId ? { fastModelId } : {}),
       ...(temperature !== undefined ? { temperature } : {}),
       ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...sanitizeNetworkPreferenceFields(profile),
       ...sanitizeMemoryPreferenceFields(profile),
       ...(caps ? { capabilities: caps } : {}),
     };
@@ -1384,6 +1430,96 @@ export function isLoopbackHostname(hostname: string): boolean {
   return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]';
 }
 
+function stripIpv6Brackets(hostname: string): string {
+  const trimmed = hostname.trim().toLowerCase();
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function parseIpv4Octets(hostname: string): [number, number, number, number] | null {
+  const clean = stripIpv6Brackets(hostname).split('%')[0];
+  const dotted = clean.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (dotted) {
+    const octets = [Number(dotted[1]), Number(dotted[2]), Number(dotted[3]), Number(dotted[4])];
+    if (octets.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      return octets as [number, number, number, number];
+    }
+    return null;
+  }
+  const mappedDotted = clean.match(/^::ffff:(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (mappedDotted) {
+    const octets = [
+      Number(mappedDotted[1]),
+      Number(mappedDotted[2]),
+      Number(mappedDotted[3]),
+      Number(mappedDotted[4]),
+    ];
+    if (octets.every(n => Number.isInteger(n) && n >= 0 && n <= 255)) {
+      return octets as [number, number, number, number];
+    }
+    return null;
+  }
+  const mappedHex = clean.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+  if (mappedHex) {
+    const hi = Number.parseInt(mappedHex[1], 16);
+    const lo = Number.parseInt(mappedHex[2], 16);
+    if (Number.isInteger(hi) && Number.isInteger(lo)) {
+      return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+    }
+  }
+  return null;
+}
+
+export function isMetadataOrLinkLocalHostname(hostname: string): boolean {
+  const clean = stripIpv6Brackets(hostname).split('%')[0];
+  if (!clean) return false;
+  const v4 = parseIpv4Octets(clean);
+  if (v4) {
+    const [a, b] = v4;
+    if (a === 169 && b === 254) return true;
+    if (a === 0) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (clean.includes(':')) {
+    if (clean === '::' || /^0(?::0){1,7}$/.test(clean)) return true;
+    if (/^fe[89ab][0-9a-f]:/i.test(clean) || /^fe[89ab][0-9a-f]$/i.test(clean)) return true;
+    if (/^ff[0-9a-f]{2}:/i.test(clean)) return true;
+  }
+  return false;
+}
+
+export function isPrivateLanHostname(hostname: string): boolean {
+  if (isLoopbackHostname(hostname) || isMetadataOrLinkLocalHostname(hostname)) {
+    return false;
+  }
+  const clean = stripIpv6Brackets(hostname).split('%')[0];
+  const v4 = parseIpv4Octets(clean);
+  if (v4) {
+    const [a, b] = v4;
+    if (a === 10) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    return false;
+  }
+  if (clean.includes(':')) {
+    if (/^f[cd][0-9a-f]{2}:/i.test(clean)) return true;
+  }
+  return false;
+}
+
+export function isPrivateLanBaseUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim());
+    return isPrivateLanHostname(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export function isLoopbackBaseUrl(raw: string): boolean {
   try {
     const parsed = new URL(raw.trim());
@@ -1393,11 +1529,94 @@ export function isLoopbackBaseUrl(raw: string): boolean {
   }
 }
 
-export function validateAssistantBaseUrl(raw: string):
-  | { ok: true; normalizedUrl: string; loopback: boolean }
+export function buildCustomRelaySwitchPatch(
+  activeProfile: Pick<
+    AssistantConfig,
+    'protocol' | 'baseUrl' | 'model' | 'proxyMode' | 'proxyUrl' | 'allowPrivateNetwork'
+  >,
+): Partial<AssistantConfig> {
+  const isLocalOrLan =
+    isLoopbackBaseUrl(activeProfile.baseUrl) ||
+    (Boolean(activeProfile.allowPrivateNetwork) && isPrivateLanBaseUrl(activeProfile.baseUrl));
+  return {
+    presetId: 'custom',
+    protocol: activeProfile.protocol,
+    baseUrl: activeProfile.baseUrl,
+    model: activeProfile.model,
+    requiresApiKey: !isLocalOrLan,
+    ...(activeProfile.proxyMode ? { proxyMode: activeProfile.proxyMode } : {}),
+    ...(activeProfile.proxyUrl ? { proxyUrl: activeProfile.proxyUrl } : {}),
+    ...(activeProfile.allowPrivateNetwork !== undefined
+      ? { allowPrivateNetwork: activeProfile.allowPrivateNetwork }
+      : {}),
+  };
+}
+
+export function validateAssistantProxyUrl(raw: string):
+  | { ok: true; normalizedUrl: string }
+  | { ok: false; code: 'empty' | 'invalid_url' | 'unsupported_scheme'; messageZh: string; messageEn: string } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return {
+      ok: false,
+      code: 'empty',
+      messageZh: '选择「自定义代理」时请填写代理地址（如 http://127.0.0.1:7897 或 socks5://127.0.0.1:7897）',
+      messageEn: 'Enter a proxy URL when using Custom Proxy mode (e.g. http://127.0.0.1:7897 or socks5://127.0.0.1:7897)',
+    };
+  }
+  if (/[\r\n\t\s]/.test(trimmed)) {
+    return {
+      ok: false,
+      code: 'invalid_url',
+      messageZh: '代理地址不能包含空格或换行符',
+      messageEn: 'Proxy URL must not contain whitespace or control characters',
+    };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      ok: false,
+      code: 'invalid_url',
+      messageZh: '自定义代理地址格式无效',
+      messageEn: 'Invalid custom proxy URL format',
+    };
+  }
+  const allowedSchemes = new Set(['http:', 'https:', 'socks5:', 'socks5h:']);
+  if (!allowedSchemes.has(parsed.protocol)) {
+    return {
+      ok: false,
+      code: 'unsupported_scheme',
+      messageZh: '代理地址仅支持 http://、https://、socks5:// 或 socks5h://',
+      messageEn: 'Proxy URL must use http://, https://, socks5://, or socks5h://',
+    };
+  }
+  if (!parsed.hostname) {
+    return {
+      ok: false,
+      code: 'invalid_url',
+      messageZh: '自定义代理地址缺少主机名',
+      messageEn: 'Custom proxy URL is missing a hostname',
+    };
+  }
+  return { ok: true, normalizedUrl: parsed.toString().replace(/\/+$/, '') };
+}
+
+export function validateAssistantBaseUrl(
+  raw: string,
+  options: { allowPrivateNetwork?: boolean } = {},
+):
+  | { ok: true; normalizedUrl: string; loopback: boolean; privateNetwork?: boolean }
   | {
       ok: false;
-      code: 'empty' | 'invalid_url' | 'insecure_http' | 'unsupported_scheme' | 'embedded_credentials';
+      code:
+        | 'empty'
+        | 'invalid_url'
+        | 'insecure_http'
+        | 'unsupported_scheme'
+        | 'embedded_credentials'
+        | 'private_network_blocked';
       messageZh: string;
       messageEn: string;
     } {
@@ -1429,28 +1648,54 @@ export function validateAssistantBaseUrl(raw: string):
       messageEn: 'Base URL must not contain embedded credentials',
     };
   }
-  const loopback = isLoopbackHostname(parsed.hostname);
-  if (parsed.protocol === 'https:') {
-    const normalized = parsed.toString().replace(/\/+$/, '');
-    return { ok: true, normalizedUrl: normalized, loopback };
-  }
-  if (parsed.protocol === 'http:') {
-    if (loopback) {
-      const normalized = parsed.toString().replace(/\/+$/, '');
-      return { ok: true, normalizedUrl: normalized, loopback: true };
-    }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
     return {
       ok: false,
-      code: 'insecure_http',
-      messageZh: '远程服务必须使用 HTTPS（仅本地 127.0.0.1 / localhost 允许 HTTP）',
-      messageEn: 'Remote endpoints must use HTTPS (HTTP is only allowed for localhost / 127.0.0.1)',
+      code: 'unsupported_scheme',
+      messageZh: '仅支持 HTTPS 或本地回环 HTTP 地址',
+      messageEn: 'Only HTTPS or loopback HTTP URLs are supported',
     };
+  }
+  if (isMetadataOrLinkLocalHostname(parsed.hostname)) {
+    return {
+      ok: false,
+      code: 'private_network_blocked',
+      messageZh: '安全限制：禁止访问链路本地或云元数据地址（如 169.254.x.x / 0.0.0.0）',
+      messageEn: 'Security restriction: link-local and cloud metadata addresses (e.g. 169.254.x.x / 0.0.0.0) are blocked',
+    };
+  }
+  const loopback = isLoopbackHostname(parsed.hostname);
+  const privateLan = isPrivateLanHostname(parsed.hostname);
+  if (privateLan && !options.allowPrivateNetwork) {
+    return {
+      ok: false,
+      code: 'private_network_blocked',
+      messageZh: '默认拦截局域网/内网地址，请在 AI 设置中开启「允许局域网/内网端点」后重试',
+      messageEn: 'Private/LAN endpoints are blocked by default; enable "Allow Private / LAN Endpoints" in AI Settings',
+    };
+  }
+  if (parsed.protocol === 'https:') {
+    const normalized = parsed.toString().replace(/\/+$/, '');
+    return {
+      ok: true,
+      normalizedUrl: normalized,
+      loopback,
+      ...(privateLan ? { privateNetwork: true } : {}),
+    };
+  }
+  if (loopback) {
+    const normalized = parsed.toString().replace(/\/+$/, '');
+    return { ok: true, normalizedUrl: normalized, loopback: true };
+  }
+  if (privateLan && options.allowPrivateNetwork) {
+    const normalized = parsed.toString().replace(/\/+$/, '');
+    return { ok: true, normalizedUrl: normalized, loopback: false, privateNetwork: true };
   }
   return {
     ok: false,
-    code: 'unsupported_scheme',
-    messageZh: '仅支持 HTTPS 或本地回环 HTTP 地址',
-    messageEn: 'Only HTTPS or loopback HTTP URLs are supported',
+    code: 'insecure_http',
+    messageZh: '远程服务必须使用 HTTPS（仅本地 127.0.0.1 / localhost 或已授权局域网端点允许 HTTP）',
+    messageEn: 'Remote endpoints must use HTTPS (HTTP is only allowed for localhost / 127.0.0.1 or opted-in LAN endpoints)',
   };
 }
 
@@ -1461,7 +1706,9 @@ export function validateAssistantConfig(
 ): AssistantConfigValidation {
   const errors: AssistantConfigError[] = [];
 
-  const urlCheck = validateAssistantBaseUrl(config.baseUrl);
+  const urlCheck = validateAssistantBaseUrl(config.baseUrl, {
+    allowPrivateNetwork: Boolean(config.allowPrivateNetwork),
+  });
   if (!urlCheck.ok) {
     errors.push({
       field: 'baseUrl',
@@ -1469,6 +1716,18 @@ export function validateAssistantConfig(
       messageZh: urlCheck.messageZh,
       messageEn: urlCheck.messageEn,
     });
+  }
+
+  if (config.proxyMode === 'custom') {
+    const proxyCheck = validateAssistantProxyUrl(config.proxyUrl ?? '');
+    if (!proxyCheck.ok) {
+      errors.push({
+        field: 'proxyUrl',
+        code: proxyCheck.code,
+        messageZh: proxyCheck.messageZh,
+        messageEn: proxyCheck.messageEn,
+      });
+    }
   }
 
   const trimmedModel = config.model.trim();
@@ -1637,10 +1896,13 @@ export function selectProbeCandidateModelIds(
 }
 
 export function buildModelsEndpointRequest(
-  config: Pick<AssistantConfig, 'protocol' | 'baseUrl' | 'requiresApiKey'>,
+  config: Pick<AssistantConfig, 'protocol' | 'baseUrl' | 'requiresApiKey'> &
+    Partial<Pick<AssistantConfig, 'allowPrivateNetwork'>>,
   apiKey?: string,
 ): AssistantModelsEndpointRequest {
-  const urlCheck = validateAssistantBaseUrl(config.baseUrl);
+  const urlCheck = validateAssistantBaseUrl(config.baseUrl, {
+    allowPrivateNetwork: Boolean(config.allowPrivateNetwork),
+  });
   if (!urlCheck.ok) {
     throw new Error(urlCheck.messageEn);
   }
@@ -1674,7 +1936,7 @@ export function buildModelsEndpointRequest(
 
   const parsed = new URL(trimmedBaseUrl);
   const fallbackUrls: string[] = [];
-  if (urlCheck.loopback && parsed.port === '11434') {
+  if ((urlCheck.loopback || urlCheck.privateNetwork) && parsed.port === '11434') {
     fallbackUrls.push(`${parsed.origin}/api/tags`);
   }
 

@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
 import {
   ASSISTANT_PROFILES_STORAGE_KEY,
   defaultAssistantConfigStore,
@@ -31,11 +34,14 @@ import {
   splitGlitchSpeechSegments,
 } from '../src/ordisVoiceModel.ts';
 import {
+  ORDIS_PCM_WORKLET_PATH,
   clearOrdisTtsCache,
   createOrdisSpeechStreamer,
   getOrdisTtsCacheStats,
+  resolveOrdisPcmWorkletUrl,
   shouldEmitCrossWindowVoiceLevel,
   speakFastReflexAck,
+  startOrdisVoiceCapture,
   startOrdisWakeWordListener,
   stopOrdisSpeech,
   type OrdisSegmentPlayEvent,
@@ -665,5 +671,147 @@ test('inspect_game_screen forwards multimodal base64 image via buildToolResultMo
       assert.equal(modelOut.value[1].mediaType, 'image/png');
       assert.deepEqual(modelOut.value[1].data, { type: 'data', data: sampleBase64 });
     }
+  }
+});
+
+test('AudioWorklet PCM capture loads static self asset without blob URLs and processes chunks', async () => {
+  const workletFile = path.resolve(import.meta.dirname, '../public/ordis-pcm-worklet.js');
+  const workletSrc = fs.readFileSync(workletFile, 'utf8');
+  assert.ok(workletSrc.includes("registerProcessor('ordis-pcm-capture-processor'"));
+
+  // Verify static worklet processor registers and batches 2048-sample chunks
+  let registeredName = '';
+  let ProcessorCtor: (new () => {
+    port: { postMessage: (data: Float32Array) => void };
+    process: (inputs: Float32Array[][]) => boolean;
+  }) | null = null;
+  const postedChunks: Float32Array[] = [];
+
+  class MockAudioWorkletProcessor {
+    port = {
+      postMessage(data: Float32Array) {
+        postedChunks.push(data);
+      },
+    };
+  }
+
+  vm.runInNewContext(workletSrc, {
+    AudioWorkletProcessor: MockAudioWorkletProcessor,
+    Float32Array,
+    registerProcessor(name: string, ctor: typeof ProcessorCtor) {
+      registeredName = name;
+      ProcessorCtor = ctor;
+    },
+  });
+
+  assert.equal(registeredName, 'ordis-pcm-capture-processor');
+  assert.ok(ProcessorCtor);
+  const processor = new (ProcessorCtor as NonNullable<typeof ProcessorCtor>)();
+  for (let i = 0; i < 16; i += 1) {
+    const frame = new Float32Array(128).fill(0.25);
+    assert.equal(processor.process([[frame]]), true);
+  }
+  assert.equal(postedChunks.length, 1);
+  assert.equal(postedChunks[0].length, 2048);
+
+  // Verify URL resolution uses 'self' origin and never creates blob: URLs
+  assert.equal(resolveOrdisPcmWorkletUrl('http://tauri.localhost'), 'http://tauri.localhost/ordis-pcm-worklet.js');
+  assert.equal(resolveOrdisPcmWorkletUrl('http://127.0.0.1:4318/'), 'http://127.0.0.1:4318/ordis-pcm-worklet.js');
+  assert.equal(resolveOrdisPcmWorkletUrl('null'), ORDIS_PCM_WORKLET_PATH);
+
+  const runtimeSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, '../src/ordisVoiceRuntime.ts'),
+    'utf8',
+  );
+  assert.equal(runtimeSrc.includes('PCM_CAPTURE_WORKLET_CODE'), false);
+  assert.equal(runtimeSrc.includes('workletBlobUrl'), false);
+
+  // Verify startOrdisVoiceCapture loads static self URL through audioWorklet.addModule
+  const g = globalThis as Record<string, unknown>;
+  const origWindow = g.window;
+  const origNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const origAudioWorkletNode = g.AudioWorkletNode;
+  const hadWindow = 'window' in g;
+  const hadAudioWorkletNode = 'AudioWorkletNode' in g;
+
+  const loadedModules: string[] = [];
+  let capturedLevels: number[] = [];
+  let activeWorkletNode: { port: { onmessage: ((ev: { data: unknown }) => void) | null } } | null = null;
+
+  class MockAudioWorkletNode extends MockAudioNode {
+    port: { onmessage: ((ev: { data: unknown }) => void) | null } = { onmessage: null };
+    constructor(_ctx: unknown, _name: string) {
+      super();
+      activeWorkletNode = this;
+    }
+  }
+
+  class MockWorkletCaptureAudioContext {
+    sampleRate = 16000;
+    destination = new MockAudioNode();
+    audioWorklet = {
+      async addModule(url: string) {
+        loadedModules.push(url);
+      },
+    };
+    createMediaStreamSource(): MockAudioNode {
+      return new MockAudioNode();
+    }
+    createGain(): MockGainNode {
+      return new MockGainNode();
+    }
+    async close(): Promise<void> {}
+  }
+
+  g.AudioWorkletNode = MockAudioWorkletNode;
+  g.window = {
+    location: { origin: 'http://tauri.localhost' },
+    AudioContext: MockWorkletCaptureAudioContext,
+    dispatchEvent: () => true,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  Object.defineProperty(globalThis, 'navigator', {
+    value: {
+      mediaDevices: {
+        async getUserMedia() {
+          return {
+            getTracks: () => [{ stop() {} }],
+          };
+        },
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    const handle = startOrdisVoiceCapture(
+      { ...defaultOrdisVoicePrefs(), sttProvider: 'whisper_local', vadEnabled: false },
+      'en',
+      {
+        onLevel: lvl => capturedLevels.push(lvl),
+        onResult: () => {},
+        onError: () => {},
+        onEnd: () => {},
+      },
+    );
+    await new Promise(resolve => setTimeout(resolve, 25));
+    assert.deepEqual(loadedModules, ['http://tauri.localhost/ordis-pcm-worklet.js']);
+    assert.equal(loadedModules[0].startsWith('blob:'), false);
+    assert.ok(activeWorkletNode);
+    const sampleChunk = new Float32Array(2048).fill(0.5);
+    (activeWorkletNode as NonNullable<typeof activeWorkletNode>).port.onmessage?.({
+      data: sampleChunk,
+    });
+    assert.ok(capturedLevels.length > 0 && capturedLevels[0] > 0.4);
+    handle.abort();
+  } finally {
+    if (hadWindow) g.window = origWindow;
+    else delete g.window;
+    if (origNavigatorDesc) Object.defineProperty(globalThis, 'navigator', origNavigatorDesc);
+    else delete g.navigator;
+    if (hadAudioWorkletNode) g.AudioWorkletNode = origAudioWorkletNode;
+    else delete g.AudioWorkletNode;
   }
 });

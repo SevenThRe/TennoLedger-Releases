@@ -143,7 +143,13 @@ export async function generateProactiveOrdisLine(params: {
       params.inlineApiKey ?? '',
       params.profileId ?? effectiveConfig.presetId,
     );
-    const customFetch = createAssistantFetch({ timeoutMs, stream: false });
+    const customFetch = createAssistantFetch({
+      timeoutMs,
+      stream: false,
+      proxyMode: effectiveConfig.proxyMode,
+      proxyUrl: effectiveConfig.proxyUrl,
+      allowPrivateNetwork: Boolean(effectiveConfig.allowPrivateNetwork),
+    });
     const model = createLanguageModel(effectiveConfig, resolvedKey, customFetch);
     const { system, prompt } = buildProactiveThoughtPrompt(
       params.candidate,

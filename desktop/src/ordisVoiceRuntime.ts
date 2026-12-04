@@ -2710,39 +2710,21 @@ export type OrdisVoiceCaptureHandle = {
   readonly lastDetectedParalinguisticCue?: ParalinguisticCue | null;
 };
 
-const PCM_CAPTURE_WORKLET_CODE = `
-class OrdisPcmCaptureProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this._buf = [];
-    this._len = 0;
-    this._chunkTarget = 2048;
+export const ORDIS_PCM_WORKLET_PATH = '/ordis-pcm-worklet.js' as const;
+
+export function resolveOrdisPcmWorkletUrl(origin?: string | null): string {
+  const rawCandidate =
+    typeof origin === 'string'
+      ? origin.trim()
+      : typeof window !== 'undefined' && window.location && typeof window.location.origin === 'string'
+        ? window.location.origin.trim()
+        : '';
+  const candidate = rawCandidate.replace(/\/+$/, '');
+  if (candidate && candidate !== 'null' && /^(?:https?|tauri):\/\/[^\s/]+$/i.test(candidate)) {
+    return `${candidate}${ORDIS_PCM_WORKLET_PATH}`;
   }
-  process(inputs) {
-    const input = inputs[0];
-    if (input && input[0] && input[0].length > 0) {
-      const ch = input[0];
-      const copy = new Float32Array(ch.length);
-      copy.set(ch);
-      this._buf.push(copy);
-      this._len += copy.length;
-      if (this._len >= this._chunkTarget) {
-        const merged = new Float32Array(this._len);
-        let offset = 0;
-        for (let i = 0; i < this._buf.length; i++) {
-          merged.set(this._buf[i], offset);
-          offset += this._buf[i].length;
-        }
-        this._buf = [];
-        this._len = 0;
-        this.port.postMessage(merged, [merged.buffer]);
-      }
-    }
-    return true;
-  }
+  return ORDIS_PCM_WORKLET_PATH;
 }
-registerProcessor('ordis-pcm-capture-processor', OrdisPcmCaptureProcessor);
-`;
 
 export function startOrdisVoiceCapture(
   prefs: OrdisVoicePrefs,
@@ -2888,7 +2870,6 @@ export function startOrdisVoiceCapture(
   let mediaStream: MediaStream | null = null;
   let captureCtx: AudioContext | null = null;
   let workletNode: AudioWorkletNode | null = null;
-  let workletBlobUrl: string | null = null;
   let fallbackProcessor: ScriptProcessorNode | null = null;
   let silentGain: GainNode | null = null;
   let sourceNode: MediaStreamAudioSourceNode | null = null;
@@ -2939,14 +2920,6 @@ export function startOrdisVoiceCapture(
     fallbackProcessor = null;
     silentGain = null;
     sourceNode = null;
-    if (workletBlobUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-      try {
-        URL.revokeObjectURL(workletBlobUrl);
-      } catch {
-        // ignore
-      }
-      workletBlobUrl = null;
-    }
     if (mediaStream) {
       for (const track of mediaStream.getTracks()) track.stop();
       mediaStream = null;
@@ -3175,17 +3148,10 @@ export function startOrdisVoiceCapture(
       if (
         captureCtx.audioWorklet &&
         typeof captureCtx.audioWorklet.addModule === 'function' &&
-        typeof AudioWorkletNode === 'function' &&
-        typeof Blob === 'function' &&
-        typeof URL !== 'undefined' &&
-        typeof URL.createObjectURL === 'function'
+        typeof AudioWorkletNode === 'function'
       ) {
         try {
-          const blob = new Blob([PCM_CAPTURE_WORKLET_CODE], {
-            type: 'application/javascript',
-          });
-          workletBlobUrl = URL.createObjectURL(blob);
-          await captureCtx.audioWorklet.addModule(workletBlobUrl);
+          await captureCtx.audioWorklet.addModule(resolveOrdisPcmWorkletUrl());
           if (aborted || stopped) {
             cleanupRecording();
             endOnce();

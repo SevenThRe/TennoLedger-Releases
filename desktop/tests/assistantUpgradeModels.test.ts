@@ -151,7 +151,9 @@ test('classifyAssistantError maps all key failure categories to actionable guida
   const bareCapacity400 = Object.assign(new Error('Invalid capacity parameter for request'), {
     statusCode: 400,
   });
-  assert.equal(classifyAssistantError(bareCapacity400).category, 'unknown');
+  const classified400 = classifyAssistantError(bareCapacity400);
+  assert.equal(classified400.category, 'invalid_request');
+  assert.notEqual(classified400.category, 'rate_limited');
 });
 
 test('payload budgeter compacts oversized tool outputs deterministically', () => {

@@ -18,9 +18,11 @@ import {
 } from './desktopEnvironmentModel.ts';
 
 const NATIVE_DESKTOP_ENV_EVENT = 'ordis-desktop-env-native-sync';
-const NATIVE_UTTERANCE_EVENT = 'ordis-companion-utterance-native';
+export const NATIVE_COMPANION_UTTERANCE_EVENT = 'ordis-companion-utterance-native';
+const NATIVE_UTTERANCE_EVENT = NATIVE_COMPANION_UTTERANCE_EVENT;
 const NATIVE_LIVE_SELECTION_EVENT = 'ordis-live-selection-native';
-const UTTERANCE_STORAGE_KEY = 'tennoledger.ordis.recentUtterances.v1';
+export const ORDIS_COMPANION_UTTERANCE_STORAGE_KEY = 'tennoledger.ordis.recentUtterances.v1';
+const UTTERANCE_STORAGE_KEY = ORDIS_COMPANION_UTTERANCE_STORAGE_KEY;
 
 let memoryUtterances: CompanionUtteranceRecord[] = [];
 let memorySelection: LiveUiSelectionContext | null = null;
@@ -131,37 +133,129 @@ export function useDesktopEnvironmentPrefs(fallbackVisionConsent?: AgenticVision
   return { prefs, update };
 }
 
-export function readRecentCompanionUtterances(): CompanionUtteranceRecord[] {
-  if (memoryUtterances.length > 0) return [...memoryUtterances];
-  if (typeof localStorage === 'undefined') return [];
-  try {
-    const raw = localStorage.getItem(UTTERANCE_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    const valid: CompanionUtteranceRecord[] = [];
-    for (const item of parsed) {
-      if (!item || typeof item !== 'object') continue;
-      const rec = item as Record<string, unknown>;
-      if (
-        typeof rec.id === 'string' &&
-        typeof rec.kind === 'string' &&
-        typeof rec.text === 'string' &&
-        typeof rec.atMs === 'number'
-      ) {
-        valid.push({
-          id: rec.id,
-          kind: rec.kind,
-          text: rec.text,
-          atMs: rec.atMs,
-        });
-      }
+function normalizeCompanionUtterances(raw: unknown): CompanionUtteranceRecord[] {
+  if (!Array.isArray(raw)) return [];
+  const valid: CompanionUtteranceRecord[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (
+      typeof rec.id === 'string' &&
+      typeof rec.kind === 'string' &&
+      typeof rec.text === 'string' &&
+      typeof rec.atMs === 'number' &&
+      Number.isFinite(rec.atMs)
+    ) {
+      valid.push({
+        id: rec.id,
+        kind: rec.kind,
+        text: rec.text,
+        atMs: rec.atMs,
+      });
     }
-    memoryUtterances = valid.slice(-8);
-    return [...memoryUtterances];
+  }
+  return valid.slice(-8);
+}
+
+function parseStoredCompanionUtterances(raw: string | null | undefined): CompanionUtteranceRecord[] {
+  if (!raw || typeof raw !== 'string') return [];
+  try {
+    return normalizeCompanionUtterances(JSON.parse(raw));
   } catch {
     return [];
   }
+}
+
+function readUtterancesFromLocalStorage(): CompanionUtteranceRecord[] | null {
+  if (typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(UTTERANCE_STORAGE_KEY);
+    if (raw === null) return [];
+    return parseStoredCompanionUtterances(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function resetCompanionUtterancesCacheForTests(): void {
+  memoryUtterances = [];
+}
+
+export function readRecentCompanionUtterances(): CompanionUtteranceRecord[] {
+  const fromStorage = readUtterancesFromLocalStorage();
+  if (fromStorage !== null && fromStorage.length > 0) {
+    const memLatest = memoryUtterances.length > 0 ? memoryUtterances[memoryUtterances.length - 1].atMs : -1;
+    const storageLatest = fromStorage[fromStorage.length - 1].atMs;
+    if (memoryUtterances.length === 0 || storageLatest > memLatest) {
+      memoryUtterances = fromStorage;
+    }
+  }
+  return [...memoryUtterances];
+}
+
+export function subscribeCompanionUtterances(
+  onUpdate: (records: CompanionUtteranceRecord[]) => void,
+  options?: {
+    forceNative?: boolean;
+    listenImpl?: typeof listen;
+  },
+): () => void {
+  const apply = (records: CompanionUtteranceRecord[]) => {
+    memoryUtterances = records;
+    onUpdate([...memoryUtterances]);
+  };
+
+  const onCustom = (e: Event) => {
+    const detail = (e as CustomEvent<unknown>).detail;
+    if (Array.isArray(detail)) {
+      apply(normalizeCompanionUtterances(detail));
+      return;
+    }
+    const stored = readUtterancesFromLocalStorage();
+    if (stored !== null) {
+      apply(stored);
+    } else {
+      onUpdate([...memoryUtterances]);
+    }
+  };
+
+  const onStorage = (e: StorageEvent) => {
+    if (e.key !== UTTERANCE_STORAGE_KEY && e.key !== null) return;
+    if (e.key === UTTERANCE_STORAGE_KEY) {
+      apply(parseStoredCompanionUtterances(e.newValue));
+      return;
+    }
+    const stored = readUtterancesFromLocalStorage();
+    apply(stored ?? []);
+  };
+
+  const hasWindowListeners =
+    typeof window !== 'undefined' &&
+    typeof window.addEventListener === 'function' &&
+    typeof window.removeEventListener === 'function';
+  if (hasWindowListeners) {
+    window.addEventListener(ORDIS_COMPANION_UTTERANCE_EVENT, onCustom);
+    window.addEventListener('storage', onStorage);
+  }
+
+  let disposed = false;
+  const useNative = options?.forceNative ?? native;
+  const listenFn = options?.listenImpl ?? listen;
+  const offNative = useNative
+    ? listenFn<CompanionUtteranceRecord[]>(NATIVE_UTTERANCE_EVENT, event => {
+        if (disposed) return;
+        apply(normalizeCompanionUtterances(event.payload));
+      })
+    : null;
+
+  return () => {
+    disposed = true;
+    if (hasWindowListeners) {
+      window.removeEventListener(ORDIS_COMPANION_UTTERANCE_EVENT, onCustom);
+      window.removeEventListener('storage', onStorage);
+    }
+    void offNative?.then(fn => fn()).catch(() => {});
+  };
 }
 
 export function recordCompanionUtterance(entry: CompanionUtteranceRecord): CompanionUtteranceRecord[] {

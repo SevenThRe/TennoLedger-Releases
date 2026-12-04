@@ -31,6 +31,7 @@ import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
 import {native} from './api';
 import {owned,matchesRelic,matchesRelicReward,groupRelics,relicResultWindow,relicOwnershipMatches,type Relic,type Inventory} from './relicModel';
+import {computeCardGridColumns} from './cardGridLayoutModel';
 import './relic.css';
 import {allRewardState,isFormaReward,accepts,missingReward} from './relicPlannerState';
 import type {Sources,MasteryItem} from './masteryModel';
@@ -111,7 +112,7 @@ export default function RelicPlanner(){
   if(!node)return;
   const compute=()=>{
    const w=node.clientWidth||720;
-   setRelicCols(Math.max(1,Math.floor((w+12)/(340+12))));
+   setRelicCols(computeCardGridColumns(w,'relic',12));
   };
   compute();
   const observer=new ResizeObserver(compute);

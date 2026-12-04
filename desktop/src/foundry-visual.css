@@ -33,8 +33,8 @@
 .cardStatus .foundryOwnership{display:inline-flex;align-items:center;gap:5px;min-width:0}.cardStatus .foundryOwnership img{width:20px;height:20px;object-fit:contain}
 
 /* Strict 3.0.4 Foundry: foundry.css 972-1144; mastered is an icon, owned is the wash. */
-.collectionLayout .itemGrid,.foundryWorldLayout .collectionLayout .itemGrid{grid-template-columns:repeat(auto-fill,minmax(min(100%,272px),1fr));gap:12px;align-content:start;padding:0 6px 8px 0}
-.itemGrid .itemCard.visualCard{box-sizing:border-box;width:auto;height:238px;min-height:238px;min-width:0;margin:0;padding:10px;display:grid;grid-template-rows:32px 1fr auto;grid-template-columns:minmax(0,1fr);gap:6px;border:1px solid var(--ui-line);border-radius:12px;background:linear-gradient(140deg,#ffffff06,transparent 60%),var(--color-card);color:var(--color-text);box-shadow:none;overflow:visible;cursor:pointer;transition:transform var(--motion-t1-base,150ms) var(--ease-out-expo),border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease}
+.collectionLayout .itemGrid,.foundryWorldLayout .collectionLayout .itemGrid{grid-template-columns:repeat(auto-fill,minmax(min(100%,312px),1fr));gap:12px;align-content:start;padding:0 6px 8px 0}
+.itemGrid .itemCard.visualCard{box-sizing:border-box;container-type:inline-size;width:auto;height:238px;min-height:238px;min-width:0;margin:0;padding:10px;display:grid;grid-template-rows:32px 1fr auto;grid-template-columns:minmax(0,1fr);gap:6px;border:1px solid var(--ui-line);border-radius:12px;background:linear-gradient(140deg,#ffffff06,transparent 60%),var(--color-card);color:var(--color-text);box-shadow:none;overflow:visible;cursor:pointer;transition:transform var(--motion-t1-base,150ms) var(--ease-out-expo),border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease}
 .itemGrid .itemCard.visualCard.mastered{background:linear-gradient(140deg,#ffffff06,transparent 60%),var(--color-card);box-shadow:none}
 .itemGrid .itemCard.visualCard.owned{background-image:linear-gradient(#339e6b33,#339e6b33)}
 .itemGrid .itemCard.visualCard.claimable{border-color:#e9b94980}
@@ -45,13 +45,15 @@
 .visualCard .favoriteButton{width:21px;height:21px;flex:none;padding:0}.visualCard .favoriteButton img{width:21px;height:21px}
 .visualCard .foundryTreeAction{display:flex;align-items:center;justify-content:center;flex:none;width:32px;height:32px;padding:4px;border:1px solid transparent;border-radius:6px;background:transparent;cursor:pointer;margin-left:auto}.visualCard .foundryTreeAction img{width:21px;height:21px;object-fit:contain}.visualCard .foundryTreeAction:hover{background:var(--color-tab-hover);border-color:var(--ui-line-strong)}
 .visualCard .visualCardBody{grid-row:2;display:flex;min-height:0;height:100%;gap:10px;align-items:center}
-.visualCard .foundryArtworkWrap{position:relative;min-width:0;width:auto;height:100%;flex:1 1 0}
+.visualCard .foundryArtworkWrap{position:relative;min-width:80px;width:auto;height:100%;flex:1 1 92px}
 .visualCard .foundryArtworkWrap>.itemArtwork{width:100%;height:100%;min-width:0;padding:0;overflow:hidden}
 .visualCard .itemArtwork>img{width:100%;height:100%;object-fit:contain;transform:none;filter:none;transition:none}
 .visualCard:hover .itemArtwork>img{filter:none}.visualCard.melee .itemArtwork>img{width:100%;transform:none}
-.visualCard .componentOrbs{width:154px;min-width:0;flex:0 0 154px;display:flex;justify-content:center;flex-wrap:wrap;gap:8px;align-self:center;margin:0}
+.visualCard .componentOrbs{width:auto;max-width:154px;min-width:0;flex:0 1 154px;display:flex;justify-content:center;flex-wrap:wrap;gap:8px;align-self:center;margin:0}
 .visualCard .componentOrbs:empty{display:none}
 .visualCard .componentOrb{box-sizing:border-box;position:relative;width:46px;height:46px;flex:0 0 46px;padding:3px;border:1px solid var(--ui-line);border-radius:9px;background:#00000021;outline:none;box-shadow:none;transition:transform var(--motion-t1-fast,110ms) var(--ease-out-expo),border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease}
+@container (max-width: 285px){.visualCard .visualCardBody{gap:8px}.visualCard .foundryArtworkWrap{min-width:72px;flex:1 1 80px}.visualCard .componentOrbs{flex:0 1 128px;max-width:128px;gap:6px}.visualCard .componentOrb{width:38px;height:38px;flex:0 0 38px}.visualCard .componentOrb .orbCount{font-size:11px;line-height:14px}}
+@container (max-width: 230px){.visualCard .visualCardBody{flex-direction:column;justify-content:center;gap:6px}.visualCard .foundryArtworkWrap{width:100%;min-width:72px;min-height:48px;flex:1 1 56px}.visualCard .componentOrbs{flex:0 0 auto;width:100%;max-width:100%;gap:4px}.visualCard .componentOrb{width:34px;height:34px;flex:0 0 34px;padding:2px}}
 .visualCard .componentOrb.sufficient{border-color:#6bc9998c;background:#58a27a29;box-shadow:none;outline:none}.visualCard .componentOrb:hover,.visualCard .componentOrb:focus-visible{transform:scale(1.06);border-color:var(--color-tab-lighter);background:var(--color-card-hover)}
 :root[data-motion-tier='reduced'] .visualCard .componentOrb:hover,:root[data-motion-tier='reduced'] .visualCard .componentOrb:focus-visible,:root[data-reduced-motion='true'] .visualCard .componentOrb:hover,:root[data-reduced-motion='true'] .visualCard .componentOrb:focus-visible{transform:none}
 @media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .visualCard .componentOrb:hover,:root:not([data-motion-tier='full']) .visualCard .componentOrb:focus-visible{transform:none}}

@@ -1,11 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  areOrdisFloatBoundsEqual,
   clampDesktopPetPosition,
   computeOrdisFloatWindowFrame,
   defaultDesktopPetPosition,
+  doesViewportMatchFloatFrame,
+  isOrdisFloatFrameResizing,
   ORDIS_CHAT_EXPANDED_H,
   ORDIS_CHAT_EXPANDED_W,
+  ordisFloatBoundsSignature,
   parseDesktopPetPosition,
   parseQuickAskShortcut,
   serializeDesktopPetPosition,
@@ -262,4 +266,144 @@ test('computeOrdisFloatWindowFrame scales compact padding cleanly for custom pet
     assert.ok(Math.abs(idle.windowX + Math.round(idle.petLocalX * 1.5) - 1500) <= 1);
     assert.ok(Math.abs(idle.windowY + Math.round(idle.petLocalY * 1.5) - 700) <= 1);
   }
+});
+
+test('hovering while a bubble or reaction is open causes zero change to window bounds or petLocal coordinates', () => {
+  const cases: Array<{
+    monitors: ScreenMonitorWorkArea[];
+    petX: number;
+    petY: number;
+    petSize: number;
+  }> = [
+    {
+      monitors: [{ x: 0, y: 0, width: 1920, height: 1040, scaleFactor: 1, primary: true }],
+      petX: 1852,
+      petY: 760,
+      petSize: 68,
+    },
+    {
+      monitors: [{ x: 0, y: 0, width: 1920, height: 1040, scaleFactor: 1, primary: true }],
+      petX: 0,
+      petY: 760,
+      petSize: 104,
+    },
+    {
+      monitors: [{ x: 0, y: 0, width: 2560, height: 1400, scaleFactor: 1.25, primary: true }],
+      petX: 2430,
+      petY: 900,
+      petSize: 104,
+    },
+    {
+      monitors: [{ x: 0, y: 0, width: 2560, height: 1400, scaleFactor: 1.5, primary: true }],
+      petX: 180,
+      petY: 200,
+      petSize: 160,
+    },
+  ];
+
+  for (const c of cases) {
+    for (const overlay of [
+      { hasBubble: true, hasReaction: false },
+      { hasBubble: false, hasReaction: true },
+    ]) {
+      const base = computeOrdisFloatWindowFrame({
+        petX: c.petX,
+        petY: c.petY,
+        petSize: c.petSize,
+        monitors: c.monitors,
+        showHoverChip: false,
+        hasBubble: overlay.hasBubble,
+        hasReaction: overlay.hasReaction,
+        hasMenu: false,
+        dragging: false,
+      });
+      const hovered = computeOrdisFloatWindowFrame({
+        petX: c.petX,
+        petY: c.petY,
+        petSize: c.petSize,
+        monitors: c.monitors,
+        showHoverChip: true,
+        hasBubble: overlay.hasBubble,
+        hasReaction: overlay.hasReaction,
+        hasMenu: false,
+        dragging: false,
+      });
+
+      assert.equal(hovered.windowX, base.windowX);
+      assert.equal(hovered.windowY, base.windowY);
+      assert.equal(hovered.windowPhysW, base.windowPhysW);
+      assert.equal(hovered.windowPhysH, base.windowPhysH);
+      assert.equal(hovered.windowLogicalW, base.windowLogicalW);
+      assert.equal(hovered.windowLogicalH, base.windowLogicalH);
+      assert.equal(hovered.petLocalX, base.petLocalX);
+      assert.equal(hovered.petLocalY, base.petLocalY);
+      assert.equal(areOrdisFloatBoundsEqual(base, hovered), true);
+      assert.equal(ordisFloatBoundsSignature(base), ordisFloatBoundsSignature(hovered));
+      assert.equal(isOrdisFloatFrameResizing(base, hovered), false);
+    }
+  }
+});
+
+test('float frame sync helpers classify resizes, pure moves, and DPI-scaled viewport matches', () => {
+  const monitors: ScreenMonitorWorkArea[] = [
+    { x: 0, y: 0, width: 2560, height: 1400, scaleFactor: 1.25, primary: true },
+  ];
+  const idle = computeOrdisFloatWindowFrame({
+    petX: 2300,
+    petY: 900,
+    petSize: 104,
+    monitors,
+    showHoverChip: false,
+    hasBubble: false,
+    hasReaction: false,
+    hasMenu: false,
+    dragging: false,
+  });
+  const moved = computeOrdisFloatWindowFrame({
+    petX: 2100,
+    petY: 860,
+    petSize: 104,
+    monitors,
+    showHoverChip: false,
+    hasBubble: false,
+    hasReaction: false,
+    hasMenu: false,
+    dragging: false,
+  });
+  const hovered = computeOrdisFloatWindowFrame({
+    petX: 2300,
+    petY: 900,
+    petSize: 104,
+    monitors,
+    showHoverChip: true,
+    hasBubble: false,
+    hasReaction: false,
+    hasMenu: false,
+    dragging: false,
+  });
+
+  assert.equal(isOrdisFloatFrameResizing(null, idle), false);
+  assert.equal(isOrdisFloatFrameResizing(idle, moved), false);
+  assert.equal(isOrdisFloatFrameResizing(idle, hovered), true);
+  assert.equal(isOrdisFloatFrameResizing(hovered, idle), true);
+  assert.equal(areOrdisFloatBoundsEqual(idle, hovered), false);
+
+  assert.equal(
+    doesViewportMatchFloatFrame(hovered.windowLogicalW, hovered.windowLogicalH, 1.25, hovered),
+    true,
+  );
+  assert.equal(
+    doesViewportMatchFloatFrame(
+      Math.round(hovered.windowPhysW / 1.5),
+      Math.round(hovered.windowPhysH / 1.5),
+      1.5,
+      hovered,
+    ),
+    true,
+  );
+  assert.equal(
+    doesViewportMatchFloatFrame(idle.windowLogicalW, idle.windowLogicalH, 1.25, hovered),
+    false,
+  );
+  assert.equal(doesViewportMatchFloatFrame(0, 0, 1, hovered), false);
 });

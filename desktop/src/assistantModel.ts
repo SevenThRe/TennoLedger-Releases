@@ -108,6 +108,7 @@ import {
 } from './relicRecommendationsModel.ts';
 import { planResources, type ResourceGoal, type ResourceRecipe } from './resourcePlan.ts';
 import { inventoryEstimate } from './saleValuation.ts';
+import { evaluateItemLiquidity, isIlliquidAssessment } from './marketLiquidityModel.ts';
 import { searchText } from './searchText.ts';
 import {
   dailyIsCurrent,
@@ -298,6 +299,15 @@ export type AssistantInventorySnapshot = {
   activity?: ActivityProgressSnapshot | null;
 };
 
+export type AssistantMarketQuoteRow = {
+  slug?: string | null;
+  gameRef?: string | null;
+  unitPrice?: number | null;
+  volume?: number | null;
+  maximumBuy?: number | null;
+  insta?: number | null;
+};
+
 export type AssistantContext = {
   catalog: readonly AssistantCatalogItem[];
   officialWikis?: Readonly<Record<string, string>>;
@@ -306,6 +316,8 @@ export type AssistantContext = {
   relics?: readonly Relic[];
   masterySources?: Sources | null;
   marketPrices?: Readonly<Record<string, number>>;
+  marketVolumes?: Readonly<Record<string, number>>;
+  marketQuoteRows?: readonly AssistantMarketQuoteRow[];
   tradableSlugs?: Readonly<Record<string, string>>;
   inventorySets?: readonly AssistantInventorySet[];
   plannerMods?: readonly PlannerMod[];
@@ -897,6 +909,7 @@ export type AnalyzeInventoryValueResult = {
     duplicatesOnlyTotal: number | null;
     unpricedSetsCount: number;
     unpricedItemsCount: number;
+    excludedIlliquidItemsCount?: number;
   };
 };
 
@@ -3625,7 +3638,47 @@ export function analyzeInventoryValue(
       }
     : null;
 
+  const canonicalMarketRef = (id: string) => id.replace(/^\/Lotus\/StoreItems\//, '/Lotus/');
+  const quoteRowById = new Map<string, AssistantMarketQuoteRow>();
+  const quoteRowBySlug = new Map<string, AssistantMarketQuoteRow>();
+  for (const row of ctx.marketQuoteRows ?? []) {
+    if (!row || typeof row !== 'object') continue;
+    if (typeof row.gameRef === 'string' && row.gameRef.trim()) {
+      const ref = row.gameRef.trim();
+      quoteRowById.set(ref, row);
+      quoteRowById.set(canonicalMarketRef(ref), row);
+    }
+    if (typeof row.slug === 'string' && row.slug.trim()) {
+      quoteRowBySlug.set(row.slug.trim().toLowerCase(), row);
+    }
+  }
+  const lookupQuoteRow = (
+    itemId: string,
+    slug: string | null,
+  ): AssistantMarketQuoteRow | undefined =>
+    quoteRowById.get(itemId) ??
+    quoteRowById.get(canonicalMarketRef(itemId)) ??
+    (slug ? quoteRowBySlug.get(slug) : undefined);
+  const lookupVolume = (
+    itemId: string,
+    slug: string | null,
+    row?: AssistantMarketQuoteRow,
+  ): number | null => {
+    const direct =
+      ctx.marketVolumes?.[itemId] ?? ctx.marketVolumes?.[canonicalMarketRef(itemId)];
+    if (typeof direct === 'number' && Number.isFinite(direct) && direct >= 0) return direct;
+    if (slug) {
+      const bySlug = ctx.marketVolumes?.[slug];
+      if (typeof bySlug === 'number' && Number.isFinite(bySlug) && bySlug >= 0) return bySlug;
+    }
+    if (row && typeof row.volume === 'number' && Number.isFinite(row.volume) && row.volume >= 0) {
+      return row.volume;
+    }
+    return null;
+  };
+
   const allReadySets: SellableSetEntry[] = [];
+  const setValuationRows: { quantity: number; price: number | null; illiquid?: boolean }[] = [];
   for (const rawSet of ctx.inventorySets ?? []) {
     if (!rawSet || !Array.isArray(rawSet.parts) || rawSet.parts.length === 0) continue;
     const normalizedSet: InventorySet = {
@@ -3649,10 +3702,32 @@ export function analyzeInventoryValue(
     const parent = rawSet.parentId ? catalogById.get(rawSet.parentId) : undefined;
     if (categoryFilter && (parent?.category ?? '').toLowerCase() !== categoryFilter) continue;
 
-    const slug = rawSet.slug ?? lookupMarketSlug(ctx, rawSet.parentId ?? rawSet.id);
-    const unitPrice = lookupMarketPrice(ctx, rawSet.parentId ?? rawSet.id, slug);
+    const setLookupId = rawSet.parentId ?? rawSet.id;
+    const slug = rawSet.slug ?? lookupMarketSlug(ctx, setLookupId);
+    const quoteRow = lookupQuoteRow(setLookupId, slug);
+    const rowUnitPrice =
+      typeof quoteRow?.unitPrice === 'number' &&
+      Number.isFinite(quoteRow.unitPrice) &&
+      quoteRow.unitPrice > 0
+        ? quoteRow.unitPrice
+        : null;
+    const unitPrice = lookupMarketPrice(ctx, setLookupId, slug) ?? rowUnitPrice;
+    const volume = lookupVolume(setLookupId, slug, quoteRow);
+    if (volume !== null && unitPrice !== null) {
+      const assessment = evaluateItemLiquidity({
+        sellPrice: unitPrice,
+        buyPrice: quoteRow?.maximumBuy ?? quoteRow?.insta ?? null,
+        volume,
+        category: 'set',
+      });
+      if (isIlliquidAssessment(assessment)) {
+        setValuationRows.push({ quantity: state.ready, price: null, illiquid: true });
+        continue;
+      }
+    }
     if (minPrice > 0 && (unitPrice === null || unitPrice < minPrice)) continue;
 
+    setValuationRows.push({ quantity: state.ready, price: unitPrice });
     const zh = cleanZh(rawSet.zh ?? parent?.zh);
     allReadySets.push({
       setId: rawSet.id,
@@ -3698,21 +3773,45 @@ export function analyzeInventoryValue(
   }
 
   const allSellableItems: SellableItemEntry[] = [];
-  const itemValuationRows: { quantity: number; price: number | null }[] = [];
-  const duplicateValuationRows: { quantity: number; price: number | null }[] = [];
+  const itemValuationRows: { quantity: number; price: number | null; illiquid?: boolean }[] = [];
+  const duplicateValuationRows: { quantity: number; price: number | null; illiquid?: boolean }[] = [];
 
   for (const [itemId, owned] of ownedTotals.entries()) {
     const slug = lookupMarketSlug(ctx, itemId);
+    const quoteRow = lookupQuoteRow(itemId, slug);
     const directPrice = ctx.marketPrices?.[itemId];
     const hasDirectPrice = typeof directPrice === 'number' && Number.isFinite(directPrice) && directPrice > 0;
-    if (!slug && !hasDirectPrice) continue;
+    const rowUnitPrice =
+      typeof quoteRow?.unitPrice === 'number' &&
+      Number.isFinite(quoteRow.unitPrice) &&
+      quoteRow.unitPrice > 0
+        ? quoteRow.unitPrice
+        : null;
+    if (!slug && !hasDirectPrice && rowUnitPrice === null) continue;
 
     const catItem = catalogById.get(itemId);
     if (categoryFilter && (catItem?.category ?? '').toLowerCase() !== categoryFilter) continue;
 
-    const unitPrice = lookupMarketPrice(ctx, itemId, slug);
-    itemValuationRows.push({ quantity: owned, price: unitPrice });
+    const unitPrice = lookupMarketPrice(ctx, itemId, slug) ?? rowUnitPrice;
     const spareQuantity = Math.max(0, owned - 1);
+    const volume = lookupVolume(itemId, slug, quoteRow);
+    if (volume !== null && unitPrice !== null) {
+      const assessment = evaluateItemLiquidity({
+        sellPrice: unitPrice,
+        buyPrice: quoteRow?.maximumBuy ?? quoteRow?.insta ?? null,
+        volume,
+        category: catItem?.category,
+      });
+      if (isIlliquidAssessment(assessment)) {
+        itemValuationRows.push({ quantity: owned, price: null, illiquid: true });
+        if (spareQuantity > 0) {
+          duplicateValuationRows.push({ quantity: spareQuantity, price: null, illiquid: true });
+        }
+        continue;
+      }
+    }
+
+    itemValuationRows.push({ quantity: owned, price: unitPrice });
     if (spareQuantity > 0) {
       duplicateValuationRows.push({ quantity: spareQuantity, price: unitPrice });
     }
@@ -3743,9 +3842,7 @@ export function analyzeInventoryValue(
       a.name.localeCompare(b.name),
   );
 
-  const setsEstimate = inventoryEstimate(
-    allReadySets.map(s => ({ quantity: s.readyCount, price: s.unitPrice })),
-  );
+  const setsEstimate = inventoryEstimate(setValuationRows);
   const itemsEstimate = inventoryEstimate(itemValuationRows);
   const duplicatesEstimate = inventoryEstimate(duplicateValuationRows);
 
@@ -3760,6 +3857,9 @@ export function analyzeInventoryValue(
       duplicatesOnlyTotal: duplicatesEstimate.total,
       unpricedSetsCount: setsEstimate.unknown,
       unpricedItemsCount: itemsEstimate.unknown,
+      ...(itemsEstimate.illiquidCount > 0
+        ? { excludedIlliquidItemsCount: itemsEstimate.illiquidCount }
+        : {}),
     },
   };
 }

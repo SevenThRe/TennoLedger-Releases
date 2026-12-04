@@ -1,10 +1,14 @@
 import {invoke} from '@tauri-apps/api/core';
 import {marketOrderQuotes} from './marketModel.ts';
+import {alecaCacheableSlug,type AlecaPublicPrice} from './marketAlecaModel.ts';
 export type UpgradeOrder=Record<string,any>;
 export type UpgradeBook={slug:string;platform:string;orders:UpgradeOrder[];fetchedAt:string};
 export type UpgradeBookResponse={data:unknown;fetchedAt:string};
 export type UpgradeBookOptions=boolean|{forceRefresh?:boolean};
+export type RankQuoteSummary={sell:number|null;buy:number|null;sellCount:number;buyCount:number};
 export const upgradePlatforms=['pc','ps4','xbox','switch','mobile'] as const;
+export const ALECA_LIQUIDITY_BATCH_LIMIT=200;
+export const ALECA_LIQUIDITY_TTL_MS=15*60*1000;
 export function validUpgradeRank(rank:unknown,maxRank?:unknown):rank is number{
  return typeof rank==='number'&&Number.isInteger(rank)&&rank>=0&&rank<=100
   &&(maxRank===undefined||maxRank===null||typeof maxRank==='number'&&Number.isInteger(maxRank)&&rank<=maxRank);
@@ -14,12 +18,23 @@ export function parseUpgradeOrders(data:unknown):UpgradeOrder[]{
  if(data&&typeof data==='object'&&'sell' in data&&'buy' in data&&Array.isArray(data.sell)&&Array.isArray(data.buy))return parseUpgradeOrders([...data.sell,...data.buy]);
  throw Error('报价响应格式错误 / Invalid order response');
 }
-export function rankQuotes(orders:UpgradeOrder[],rank:unknown){
- if(!validUpgradeRank(rank))return {sell:null,buy:null};
+function buildRankQuotes(sell:number|null,buy:number|null,sellCount:number,buyCount:number):RankQuoteSummary{
+ const summary={sell,buy} as RankQuoteSummary;
+ Object.defineProperties(summary,{
+  sellCount:{value:sellCount,enumerable:false,configurable:true},
+  buyCount:{value:buyCount,enumerable:false,configurable:true},
+ });
+ return summary;
+}
+export function rankQuotes(orders:UpgradeOrder[],rank:unknown):RankQuoteSummary{
+ if(!validUpgradeRank(rank))return buildRankQuotes(null,null,0,0);
  // A missing rank is unknown even for rank zero, never a zero-rank quote.
  const exact=marketOrderQuotes(orders.filter(order=>validUpgradeRank(order?.rank)&&order.rank===rank),{rank});
- const price=(type:string)=>{const order=exact.find(row=>row.type===type);return order?order.platinum/(order.perTrade??1):null;};
- return {sell:price('sell'),buy:price('buy')};
+ const sells=exact.filter(row=>row.type==='sell');
+ const buys=exact.filter(row=>row.type==='buy');
+ const sell=sells[0]?sells[0].platinum/(sells[0].perTrade??1):null;
+ const buy=buys[0]?buys[0].platinum/(buys[0].perTrade??1):null;
+ return buildRankQuotes(sell,buy,sells.length,buys.length);
 }
 export function createUpgradeBookCache(load:(slug:string,platform:string,force?:boolean)=>Promise<UpgradeBookResponse>,options:{now?:()=>number;wait?:(ms:number)=>Promise<void>;ttl?:number;interval?:number}={}){
  const now=options.now??Date.now,wait=options.wait??(ms=>new Promise(resolve=>setTimeout(resolve,ms)));
@@ -49,3 +64,96 @@ export function createUpgradeBookCache(load:(slug:string,platform:string,force?:
  };
 }
 export const loadUpgradeBook=createUpgradeBookCache((slug,platform,forceRefresh=false)=>invoke<UpgradeBookResponse>('market_request',{action:'book',key:slug,platform,token:'',body:{},forceRefresh}));
+
+const ALECA_SLUG_RE=/^[a-z0-9_]+$/;
+export function createAlecaLiquidityCache(
+ load:(slugs:string[],platform:string)=>Promise<AlecaPublicPrice[]>,
+ options:{now?:()=>number;ttl?:number;cooldown?:number}={},
+){
+ const now=options.now??Date.now;
+ const ttl=options.ttl??ALECA_LIQUIDITY_TTL_MS;
+ const cooldown=options.cooldown??30_000;
+ const cache=new Map<string,{at:number;price:AlecaPublicPrice}>();
+ const pending=new Map<string,Promise<AlecaPublicPrice|null>>();
+ const retryAfter=new Map<string,number>();
+
+ return async(slugs:readonly string[],platform='pc'):Promise<Map<string,AlecaPublicPrice>>=>{
+  const result=new Map<string,AlecaPublicPrice>();
+  if(platform!=='pc'||!Array.isArray(slugs)||slugs.length===0)return result;
+
+  const unique:string[]=[];
+  const seen=new Set<string>();
+  for(const raw of slugs){
+   if(typeof raw!=='string'||raw.length===0||raw.length>100)continue;
+   if(!ALECA_SLUG_RE.test(raw)||!alecaCacheableSlug(raw)||seen.has(raw))continue;
+   seen.add(raw);
+   unique.push(raw);
+  }
+  if(unique.length===0)return result;
+
+  const currentNow=now();
+  const inFlight:Promise<void>[]=[];
+  const missing:string[]=[];
+  for(const slug of unique){
+   const cached=cache.get(slug);
+   if(cached&&currentNow-cached.at>=0&&currentNow-cached.at<ttl){
+    result.set(slug,cached.price);
+    continue;
+   }
+   const active=pending.get(slug);
+   if(active){
+    inFlight.push(active.then(price=>{if(price)result.set(slug,price);}));
+    continue;
+   }
+   if((retryAfter.get(slug)??0)>currentNow)continue;
+   missing.push(slug);
+  }
+
+  const batchTasks:Promise<void>[]=[];
+  for(let i=0;i<missing.length;i+=ALECA_LIQUIDITY_BATCH_LIMIT){
+   const chunk=missing.slice(i,i+ALECA_LIQUIDITY_BATCH_LIMIT);
+   const chunkPromise=Promise.resolve()
+    .then(()=>load(chunk,platform))
+    .then(rows=>{
+     const doneNow=now();
+     const bySlug=new Map<string,AlecaPublicPrice>();
+     if(Array.isArray(rows)){
+      for(const row of rows){
+       if(!row||typeof row.slug!=='string'||!row.slug)continue;
+       const parsedAt=typeof row.fetchedAt==='string'?Date.parse(row.fetchedAt):NaN;
+       const at=Number.isFinite(parsedAt)?Math.min(doneNow,parsedAt):doneNow;
+       cache.set(row.slug,{at,price:row});
+       retryAfter.delete(row.slug);
+       bySlug.set(row.slug,row);
+      }
+     }
+     while(cache.size>4096){
+      const oldest=cache.keys().next().value;
+      if(oldest===undefined)break;
+      cache.delete(oldest);
+     }
+     return bySlug;
+    })
+    .catch(()=>{
+     const until=now()+cooldown;
+     for(const slug of chunk)retryAfter.set(slug,until);
+     return new Map<string,AlecaPublicPrice>();
+    });
+
+   for(const slug of chunk){
+    const slugPromise=chunkPromise.then(bySlug=>bySlug.get(slug)??null).finally(()=>{
+     if(pending.get(slug)===slugPromise)pending.delete(slug);
+    });
+    pending.set(slug,slugPromise);
+    batchTasks.push(slugPromise.then(price=>{if(price)result.set(slug,price);}));
+   }
+  }
+
+  if(inFlight.length>0||batchTasks.length>0){
+   await Promise.all([...inFlight,...batchTasks]);
+  }
+  return result;
+ };
+}
+
+export const loadAlecaLiquidityMap=createAlecaLiquidityCache((slugs,platform)=>invoke<AlecaPublicPrice[]>('market_aleca_prices',{slugs,platform}));

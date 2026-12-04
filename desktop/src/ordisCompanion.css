@@ -1050,9 +1050,30 @@ html[data-custom-theme='true'][data-ordis-float='true'] #root {
   opacity: 0.96;
 }
 
+.ordisDockHitBridge {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: auto;
+  background: transparent;
+}
+
+.ordisPetRoot.is-docked-left .ordisDockHitBridge {
+  left: -36%;
+}
+
+.ordisPetRoot.is-docked-right .ordisDockHitBridge {
+  right: -36%;
+}
+
+.ordisPetRoot.is-dragging .ordisDockHitBridge {
+  pointer-events: none;
+}
+
 /* Inner dock peek wrapper: smoothly half-tucks when docked to left/right edge */
 .ordisDockSlide {
   position: relative;
+  z-index: 2;
   width: 100%;
   height: 100%;
   transition: transform 220ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
@@ -1114,11 +1135,14 @@ html[data-custom-theme='true'][data-ordis-float='true'] #root {
 
 .ordisPetRoot.is-dragging .ordisFloatBody,
 .ordisPetRoot.is-reduced .ordisFloatBody,
-.ordisPetRoot.is-docked-left:not(.is-hovered) .ordisFloatBody,
-.ordisPetRoot.is-docked-right:not(.is-hovered) .ordisFloatBody,
 :root[data-motion-tier='reduced'] .ordisFloatBody,
 :root[data-reduced-motion='true'] .ordisFloatBody {
   animation: none;
+}
+
+.ordisPetRoot.is-docked-left:not(.is-hovered) .ordisFloatBody,
+.ordisPetRoot.is-docked-right:not(.is-hovered) .ordisFloatBody {
+  animation-play-state: paused;
 }
 
 /* Pure Floating Hologram Trigger (NO opaque dark circular disc or ring!) */
@@ -1257,6 +1281,23 @@ html[data-custom-theme='true'] .ordisPetRoot button.ordisTriggerBtn:hover {
 
 .ordisHoverDock.is-right {
   left: calc(100% + 8px);
+}
+
+.ordisHoverDock::after {
+  content: '';
+  position: absolute;
+  top: -8px;
+  bottom: -8px;
+  width: 12px;
+  pointer-events: auto;
+}
+
+.ordisHoverDock.is-left::after {
+  left: 100%;
+}
+
+.ordisHoverDock.is-right::after {
+  right: 100%;
 }
 
 .ordisHoverStatusText {

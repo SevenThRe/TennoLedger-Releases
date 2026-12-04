@@ -78,7 +78,7 @@ export type OrdisFloatWindowFrame = {
 
 const COMPACT_PAD = 24;
 const HOVER_SIDE_EXT = 280;
-const BUBBLE_SIDE_EXT = 250;
+const BUBBLE_SIDE_EXT = Math.max(280, HOVER_SIDE_EXT);
 const BUBBLE_VERT_EXT = 210;
 const QUICK_REPLY_SIDE_EXT = 320;
 const QUICK_REPLY_VERT_EXT = 324;
@@ -420,4 +420,53 @@ export function computeOrdisFloatWindowFrame(
     menuLocalPos,
     quickAskLocalPos,
   };
+}
+
+export function ordisFloatBoundsSignature(frame: OrdisFloatWindowFrame): string {
+  return `${frame.windowX},${frame.windowY},${frame.windowPhysW},${frame.windowPhysH}`;
+}
+
+export function areOrdisFloatBoundsEqual(
+  a: OrdisFloatWindowFrame | null,
+  b: OrdisFloatWindowFrame | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.windowX === b.windowX &&
+    a.windowY === b.windowY &&
+    a.windowPhysW === b.windowPhysW &&
+    a.windowPhysH === b.windowPhysH &&
+    a.petLocalX === b.petLocalX &&
+    a.petLocalY === b.petLocalY
+  );
+}
+
+export function isOrdisFloatFrameResizing(
+  prev: OrdisFloatWindowFrame | null,
+  next: OrdisFloatWindowFrame,
+): boolean {
+  if (!prev) return false;
+  return prev.windowPhysW !== next.windowPhysW || prev.windowPhysH !== next.windowPhysH;
+}
+
+export function doesViewportMatchFloatFrame(
+  innerWidth: number,
+  innerHeight: number,
+  devicePixelRatio: number,
+  frame: OrdisFloatWindowFrame,
+): boolean {
+  if (
+    !Number.isFinite(innerWidth) ||
+    !Number.isFinite(innerHeight) ||
+    innerWidth <= 0 ||
+    innerHeight <= 0
+  ) {
+    return false;
+  }
+  const dpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  const tol = Math.max(4, Math.ceil(dpr * 2));
+  const physW = Math.round(innerWidth * dpr);
+  const physH = Math.round(innerHeight * dpr);
+  return Math.abs(physW - frame.windowPhysW) <= tol && Math.abs(physH - frame.windowPhysH) <= tol;
 }

@@ -28,7 +28,7 @@ import {
 } from './assistant/agentNative/toolForgeRuntime';
 import { useEscapeHandler } from './escapeStack';
 import { useFocusTrap } from './useFocusTrap';
-import { modalBackdropProps, modalPanelProps, TabPill, useMotion } from './MotionProvider';
+import { modalBackdropProps, modalPanelProps, useMotion } from './MotionProvider';
 import {
   parsePaletteQuery,
   queryCommandPalette,
@@ -550,11 +550,10 @@ export default function CommandPalette({
                         role="option"
                         aria-selected={active}
                         data-palette-idx={idx}
-                        className={'cmdPaletteRow motionTabBtn' + (active ? ' active' : '')}
+                        className={'cmdPaletteRow' + (active ? ' active' : '')}
                         onMouseEnter={() => setActiveIndex(idx)}
                         onClick={() => execute(entry)}
                       >
-                        {active && <TabPill layoutId="cmd-palette-active" className="motionTabPill cmdPaletteActiveBg" />}
                         <span className="cmdPaletteRowIcon">{renderEntryIcon(entry)}</span>
                         <span className="cmdPaletteRowBody">
                           <strong>{title}</strong>

@@ -1,5 +1,9 @@
 import InventoryListing from './InventoryListing';
 import {useInventoryUpgradePrices,inventoryUpgradeQuoteKey} from './useInventoryUpgradePrices';
+import {loadAlecaLiquidityMap} from './upgradeQuotes';
+import type {AlecaPublicPrice} from './marketAlecaModel';
+import {evaluateItemLiquidity,formatIlliquidTooltip,isIlliquidAssessment,type LiquidityAssessment} from './marketLiquidityModel';
+import {computeCardGridColumns,DEFAULT_CARD_GRID_GAP,type CardGridKind} from './cardGridLayoutModel';
 import FoundryCategories from './FoundryCategories';
 import InventoryToolbar from './InventoryToolbar';
 import InventoryRelics from './InventoryRelics';
@@ -99,6 +103,26 @@ useEffect(()=>{
 const [showAllMatches,setShowAllMatches]=useState(false);
 const [setInventoryValue,setSetInventoryValue]=useState<number|null>(null),[relicInventoryValue,setRelicInventoryValue]=useState<number|null>(null);
 const sale=useInventorySale({enabled:page==='inventory',items,snapshot,en});
+const [alecaLiquidity,setAlecaLiquidity]=useState<ReadonlyMap<string,AlecaPublicPrice>>(()=>new Map());
+useEffect(()=>{setAlecaLiquidity(new Map());},[sale.platform]);
+const liquidityBySlug=useMemo(()=>{
+ const map=new Map<string,{volume:number|null;buyPrice:number|null;minR0:number|null;minRMax:number|null}>();
+ for(const row of sale.priceState.snapshot?.rows??[]){
+  if(row.volume!=null||row.maximumBuy!=null||row.minimumSell!=null){
+   map.set(row.slug,{volume:row.volume??null,buyPrice:row.maximumBuy??null,minR0:row.minimumSell??null,minRMax:null});
+  }
+ }
+ for(const [slug,entry] of alecaLiquidity){
+  const prev=map.get(slug);
+  map.set(slug,{
+   volume:entry.volume??prev?.volume??null,
+   buyPrice:entry.insta??prev?.buyPrice??null,
+   minR0:entry.minR0??prev?.minR0??null,
+   minRMax:entry.minRMax??prev?.minRMax??null,
+  });
+ }
+ return map;
+},[sale.priceState.snapshot,alecaLiquidity]);
 const [inventoryView,setInventoryView]=useState<InventoryViewPreferences>(()=>{try{return readInventoryView(localStorage.getItem(inventoryViewKey));}catch{return readInventoryView(null);}});
 const [inventoryPreferenceError,setInventoryPreferenceError]=useState(false);
 useEffect(()=>{try{localStorage.setItem(inventoryViewKey,JSON.stringify(inventoryView));setInventoryPreferenceError(false);}catch{setInventoryPreferenceError(true);}},[inventoryView]);
@@ -109,7 +133,7 @@ const arcaneCollection=page==='inventory'&&category==='arcane'&&upgradeView.mode
 const deferredSearch=useDeferredValue(search);
 
 const upgradePriceItems=useMemo(()=>page==='inventory'&&(category==='mod'||category==='arcane')?items.filter(i=>(category==='mod'?i.category==='mod':i.category==='arcane')&&searchText(deferredSearch,i.name,i.zh,i.id)):[],[items,page,category,deferredSearch]);
-const upgradePrices=useInventoryUpgradePrices(upgradePriceItems,snapshot,sale.tradeSlugs,sale.platform,page==='inventory'&&!arcaneCollection&&(!!inventoryFilters.minPlat||inventoryView.order==='platPrice'));
+const upgradePrices=useInventoryUpgradePrices(upgradePriceItems,snapshot,sale.tradeSlugs,sale.platform,page==='inventory'&&!arcaneCollection&&(!!inventoryFilters.minPlat||inventoryView.order==='platPrice'),liquidityBySlug);
 const searchId=useId();
 useEffect(()=>{if(page!=='inventory'&&category==='sets')setCategory('all');},[page,category]);
 const [catalogReady,setCatalogReady]=useState(false);
@@ -202,11 +226,18 @@ const isMastered=(i:Item)=>i.maxRank>0&&rank(i.id)!==null&&rank(i.id)!>=i.maxRan
 const parentIndex=useMemo(()=>buildParentIndex(items),[items]);
 const listFlag=(list:string[]|null|undefined,id:string)=>list==null?null:list.includes(id);
 const inventoryParents=useMemo(()=>{if(page!=='inventory')return new Map<string,Item[]>();const result=new Map<string,Item[]>();for(const [ownerId,source] of Object.entries(relicMappings?.items??{})){const owner=byId.get(ownerId);if(!owner)continue;for(const part of source.parts){const list=result.get(part.itemId)??[];list.push(owner);result.set(part.itemId,list);}}return result;},[page,relicMappings,byId]);
-const inventoryFacts=(i:Item):InventoryFacts=>{const parents=inventoryParents.get(i.id)??[];const states=parents.map(p=>{const n=count(p.id),r=rank(p.id);return n!==null&&n>0||r!==null&&p.maxRank>0&&r>=p.maxRank?true:n===null||p.maxRank>0&&r===null?null:false;});const setStates=parents.map(p=>{const parts=relicMappings?.items[p.id]?.parts;return parts?.length?inventoryCompletion(parts,count):null;});return {itemOwned:states.some(v=>v===true)?true:states.length&&states.every(v=>v===false)?false:null,copies:count(i.id),vaulted:parents.length?parents[0].vaulted:i.vaulted,listed:sale.listedForItem(i.id),prime:parents.length?parents.some(p=>p.prime):i.prime,favorite:!!snapshot?.favorites.some(id=>id===i.id||parents.some(p=>p.id===id)),price:sale.prices[i.id]??null,completeSet:setStates.some(n=>n===1)?true:setStates.length&&setStates.every(n=>n!==null)?false:null,rank:rank(i.id),equipped:i.category==='mod'?modEquippedState(i.id,snapshot?.modUsedBy??undefined,inventoryComplete):null,foundryStatus:inventoryFoundryFilterState(craftIndex,i.id)};};
+const liquidSalePrice=(i:Item):number|null=>{
+ const raw=sale.prices[i.id]??null;
+ if(raw===null)return null;
+ const slug=sale.tradeSlugs[i.id];
+ const liq=slug?liquidityBySlug.get(slug):undefined;
+ return evaluateItemLiquidity({sellPrice:raw,buyPrice:liq?.buyPrice??null,volume:liq?.volume??null,category:i.category}).valuationPrice;
+};
+const inventoryFacts=(i:Item):InventoryFacts=>{const parents=inventoryParents.get(i.id)??[];const states=parents.map(p=>{const n=count(p.id),r=rank(p.id);return n!==null&&n>0||r!==null&&p.maxRank>0&&r>=p.maxRank?true:n===null||p.maxRank>0&&r===null?null:false;});const setStates=parents.map(p=>{const parts=relicMappings?.items[p.id]?.parts;return parts?.length?inventoryCompletion(parts,count):null;});return {itemOwned:states.some(v=>v===true)?true:states.length&&states.every(v=>v===false)?false:null,copies:count(i.id),vaulted:parents.length?parents[0].vaulted:i.vaulted,listed:sale.listedForItem(i.id),prime:parents.length?parents.some(p=>p.prime):i.prime,favorite:!!snapshot?.favorites.some(id=>id===i.id||parents.some(p=>p.id===id)),price:liquidSalePrice(i),completeSet:setStates.some(n=>n===1)?true:setStates.length&&setStates.every(n=>n!==null)?false:null,rank:rank(i.id),equipped:i.category==='mod'?modEquippedState(i.id,snapshot?.modUsedBy??undefined,inventoryComplete):null,foundryStatus:inventoryFoundryFilterState(craftIndex,i.id)};};
 const filtered=useMemo(()=>{
  const matched=items.filter(i=>inCollectionPage(i,page)&&inCollectionCategory(i,category)&&(!saleParts||(sale.safety.has(i.id)&&(count(i.id)??0)>0))&&matchesSaleFilterMode(i.id,saleParts?sale.saleMode:'all',sale.safety)&&matches(page==='inventory'?clearFilters():filters,{prime:i.prime,owned:count(i.id)===null?null:count(i.id)!>0,mastered:masteredState(i.maxRank,rank(i.id)),vaulted:i.vaulted,ready:readiness[i.id]??null,enough:snapshot?.masteryRank==null?null:snapshot.masteryRank>=i.masteryReq,...foundryFilterFacts(craftIndex,i.id),resurgence:snapshot?.primeResurgence!=null?listFlag(snapshot.primeResurgence,i.id):liveResurgence!=null?(i.prime&&liveResurgence.has(i.id)):null,used:parentIndex.has(i.id),favorite:!!snapshot?.favorites.some(id=>id===i.id||i.recipe?.parts.some(p=>p.itemId===id)),helminth:i.category==='warframe'&&!i.prime?listFlag(snapshot?.helminth,i.id):null,shards:i.category==='warframe'?listFlag(snapshot?.archonShards,i.id):null,incarnon:['primary','secondary','melee'].includes(i.category)?listFlag(snapshot?.incarnon,i.id):null})&&(page!=='inventory'||matchesInventoryFilters({...inventoryFilters,leveledUp:'',...((i.category==='mod'||i.category==='arcane')?{minPlat:''}:{})},inventoryFacts(i)))&&searchText(deferredSearch,i.name,i.zh,i.id,name(i)));
  if(page==='inventory'){
-  const decorated=matched.map(item=>({item,row:{id:item.id,name:name(item),amount:count(item.id),price:sale.prices[item.id]??null,ducats:sale.ducats[item.id]??null,completion:inventoryCompletion(item.displayParts??item.recipe?.parts,count)}}));
+  const decorated=matched.map(item=>({item,row:{id:item.id,name:name(item),amount:count(item.id),price:liquidSalePrice(item),ducats:sale.ducats[item.id]??null,completion:inventoryCompletion(item.displayParts??item.recipe?.parts,count)}}));
   decorated.sort((a,b)=>compareInventory(a.row,b.row,inventoryView));
   return decorated.map(entry=>entry.item);
  }
@@ -227,7 +258,7 @@ const filtered=useMemo(()=>{
   return decorated.map(entry=>entry.item);
  }
  return matched.sort((a,b)=>a.name.localeCompare(b.name));
-},[items,page,category,filters,snapshot,inventoryComplete,liveResurgence,deferredSearch,readiness,parentIndex,masteryOrder,saleParts,sale.saleMode,sale.safety,sale.listedForItem,sale.prices,sale.ducats,inventoryView,foundrySort,en,arcaneCollection,inventoryFilters,inventoryParents,relicMappings,craftIndex]);
+},[items,page,category,filters,snapshot,inventoryComplete,liveResurgence,deferredSearch,readiness,parentIndex,masteryOrder,saleParts,sale.saleMode,sale.safety,sale.listedForItem,sale.prices,sale.tradeSlugs,sale.ducats,liquidityBySlug,inventoryView,foundrySort,en,arcaneCollection,inventoryFilters,inventoryParents,relicMappings,craftIndex]);
 const arcaneProgressById=useMemo(()=>page==='inventory'&&category==='arcane'?new Map(items.filter(i=>i.category==='arcane').map(i=>[i.id,arcaneProgress(i,snapshot?.upgradeCountsByRank)])):new Map(),[page,category,items,snapshot]);
 const arcaneSummary=useMemo(()=>{if(!arcaneProgressById.size)return {total:0,unknown:0,maxed:0,ready:0};const rows=[...arcaneProgressById.values()];return {total:rows.length,unknown:rows.filter(r=>!r.known).length,maxed:rows.filter(r=>r.known&&r.maxed!>0).length,ready:rows.filter(r=>r.known&&!r.maxed&&r.remaining===0).length};},[arcaneProgressById]);
 const inventoryRows=useMemo(()=>{
@@ -250,32 +281,119 @@ const inventoryRows=useMemo(()=>{
   });
   return decorated.map(entry=>entry.r);
  }
- const decorated=rows.map(r=>({r,sortRow:{id:r.key,name:name(r.item),amount:r.count,price:r.item.category==='mod'||r.item.category==='arcane'?r.rank===null?null:upgradePrices.prices[inventoryUpgradeQuoteKey(r.item.id,r.rank)]??null:sale.prices[r.item.id]??null,ducats:sale.ducats[r.item.id]??null,completion:inventoryCompletion(r.item.displayParts??r.item.recipe?.parts,count)}}));
+ const decorated=rows.map(r=>{
+  let sortPrice:number|null;
+  if(r.item.category==='mod'||r.item.category==='arcane'){
+   sortPrice=r.rank===null?null:upgradePrices.prices[inventoryUpgradeQuoteKey(r.item.id,r.rank)]??null;
+  }else{
+   const raw=sale.prices[r.item.id]??null;
+   const slug=sale.tradeSlugs[r.item.id];
+   const liq=slug?liquidityBySlug.get(slug):undefined;
+   sortPrice=raw===null?null:evaluateItemLiquidity({sellPrice:raw,buyPrice:liq?.buyPrice??null,volume:liq?.volume??null,category:r.item.category}).valuationPrice;
+  }
+  return {r,sortRow:{id:r.key,name:name(r.item),amount:r.count,price:sortPrice,ducats:sale.ducats[r.item.id]??null,completion:inventoryCompletion(r.item.displayParts??r.item.recipe?.parts,count)}};
+ });
  decorated.sort((a,b)=>compareInventory(a.sortRow,b.sortRow,inventoryView));
  return decorated.map(entry=>entry.r);
-},[page,filtered,arcaneCollection,arcaneProgressById,upgradeView,snapshot,category,inventoryView,sale.prices,sale.ducats,en,upgradePrices.prices]);
+},[page,filtered,arcaneCollection,arcaneProgressById,upgradeView,snapshot,category,inventoryView,sale.prices,sale.tradeSlugs,sale.ducats,liquidityBySlug,en,upgradePrices.prices]);
+const liquidityTargets=useMemo(()=>{
+ if(page!=='inventory'||!native||sale.platform!=='pc'||category==='sets'||category==='relics'||arcaneCollection)return '[]';
+ const slugs:string[]=[];
+ const seen=new Set<string>();
+ const source=category==='mod'||category==='arcane'
+  ?inventoryRows.map(r=>({item:r.item,owned:r.count}))
+  :filtered.map(item=>({item,owned:sale.safety.get(item.id)?.owned??count(item.id)}));
+ for(const entry of source){
+  if(entry.owned!==null&&entry.owned<=0)continue;
+  const slug=sale.tradeSlugs[entry.item.id];
+  if(!slug||seen.has(slug))continue;
+  seen.add(slug);
+  slugs.push(slug);
+ }
+ slugs.sort();
+ return JSON.stringify(slugs);
+},[page,sale.platform,category,arcaneCollection,inventoryRows,filtered,sale.tradeSlugs,sale.safety,snapshot,inventoryComplete]);
+useEffect(()=>{
+ if(page!=='inventory'||!native||sale.platform!=='pc')return;
+ const slugs:string[]=JSON.parse(liquidityTargets);
+ if(!slugs.length)return;
+ let live=true;
+ void loadAlecaLiquidityMap(slugs,sale.platform).then(fetched=>{
+  if(!live||fetched.size===0)return;
+  setAlecaLiquidity(prev=>{
+   let changed=false;
+   for(const [slug,value] of fetched){
+    const old=prev.get(slug);
+    if(!old||old.volume!==value.volume||old.insta!==value.insta||old.minR0!==value.minR0||old.minRMax!==value.minRMax){changed=true;break;}
+   }
+   if(!changed)return prev;
+   const next=new Map(prev);
+   for(const [slug,value] of fetched)next.set(slug,value);
+   return next;
+  });
+ });
+ return()=>{live=false;};
+},[page,sale.platform,liquidityTargets]);
+const nonUpgradeLiquidity=useMemo(()=>{
+ if(page!=='inventory'||category==='mod'||category==='arcane'||category==='sets'||category==='relics')return new Map<string,LiquidityAssessment>();
+ const map=new Map<string,LiquidityAssessment>();
+ for(const i of filtered){
+  const rawPrice=sale.prices[i.id]??null;
+  if(rawPrice===null)continue;
+  const slug=sale.tradeSlugs[i.id];
+  const liq=slug?liquidityBySlug.get(slug):undefined;
+  map.set(i.id,evaluateItemLiquidity({sellPrice:rawPrice,buyPrice:liq?.buyPrice??null,volume:liq?.volume??null,category:i.category}));
+ }
+ return map;
+},[page,category,filtered,sale.prices,sale.tradeSlugs,liquidityBySlug]);
 const totalMatches=page==='inventory'?inventoryRows.length:filtered.length;
 const resultsLimited=!appPreferences.fullInventoryExperienceEnabled&&!showAllMatches&&page!=='mastery'&&totalMatches>=100;
 const displayCount=resultsLimited?Math.min(100,totalMatches):totalMatches;
 useEffect(()=>{let active=true;setTree(null);setTreeError('');if(detailMode!=='tree'||!selected)return;setTreeBusy(true);const task=native?invoke<TreePlan>('crafting_tree',{id:selected.id,quantity}):qaMode?fetch(treeFixture+'/workshop-tree.json').then(r=>r.json()).then((p:TreePlan)=>{if(p.root.itemId!==selected.id||quantity!==1)throw new Error('This explicit QA fixture only supports its declared item x1');return p;}):Promise.resolve(null);task.then(p=>{if(active)setTree(p);}).catch(e=>{if(active)setTreeError(String(e));}).finally(()=>{if(active)setTreeBusy(false);});return()=>{active=false;};},[selected,detailMode,quantity,snapshot,treeAttempt]);
-const saleValue=useMemo(()=>page!=='inventory'?{total:0,unknown:0}:inventoryEstimate((category==='mod'||category==='arcane')?inventoryRows.map(row=>({quantity:row.count,price:row.rank===null?null:upgradePrices.prices[inventoryUpgradeQuoteKey(row.item.id,row.rank)]??null})):filtered.map(i=>({quantity:sale.safeOnly?(sale.safety.get(i.id)?.safeToList??null):(sale.safety.get(i.id)?.owned??count(i.id)),price:sale.prices[i.id]}))),[page,category,inventoryRows,upgradePrices.prices,filtered,sale.safeOnly,sale.safety,sale.prices,snapshot,inventoryComplete]);
+const saleValue=useMemo(()=>{
+ if(page!=='inventory')return {total:0,unknown:0,illiquidCount:0};
+ if(category==='mod'||category==='arcane'){
+  return inventoryEstimate(inventoryRows.map(row=>{
+   if(row.rank===null)return {quantity:row.count,price:null};
+   const qKey=inventoryUpgradeQuoteKey(row.item.id,row.rank);
+   if(upgradePrices.illiquid[qKey])return {quantity:row.count,price:null,illiquid:true};
+   if(Object.hasOwn(upgradePrices.prices,qKey))return {quantity:row.count,price:upgradePrices.prices[qKey]};
+   if(row.rank===0){
+    const slug=sale.tradeSlugs[row.item.id];
+    const liq=slug?liquidityBySlug.get(slug):undefined;
+    if(liq&&liq.volume!==null&&liq.minR0!==null){
+     const pre=evaluateItemLiquidity({sellPrice:liq.minR0,buyPrice:liq.buyPrice,volume:liq.volume,rank:0,category:row.item.category});
+     if(isIlliquidAssessment(pre))return {quantity:row.count,price:null,illiquid:true};
+    }
+   }
+   return {quantity:row.count,price:null};
+  }));
+ }
+ return inventoryEstimate(filtered.map(i=>{
+  const qty=sale.safeOnly?(sale.safety.get(i.id)?.safeToList??null):(sale.safety.get(i.id)?.owned??count(i.id));
+  const assessment=nonUpgradeLiquidity.get(i.id);
+  if(assessment&&isIlliquidAssessment(assessment))return {quantity:qty,price:null,illiquid:true};
+  return {quantity:qty,price:assessment?assessment.valuationPrice:sale.prices[i.id]};
+ }));
+},[page,category,inventoryRows,upgradePrices.prices,upgradePrices.illiquid,sale.tradeSlugs,liquidityBySlug,filtered,sale.safeOnly,sale.safety,sale.prices,nonUpgradeLiquidity,snapshot,inventoryComplete]);
 const ducatValue=useMemo(()=>page!=='inventory'?{total:0,unknown:0}:saleValuation(filtered.map(i=>({quantity:sale.safeOnly?(sale.safety.get(i.id)?.safeToList??null):(sale.safety.get(i.id)?.owned??count(i.id)),price:sale.ducats[i.id]})),true),[page,filtered,sale.safeOnly,sale.safety,sale.ducats,snapshot,inventoryComplete]);
+const initialLoading=!error&&(!catalogReady||(native&&reading&&!snapshot));
 const gridHostRef=useRef<HTMLDivElement|null>(null);
 const [gridCols,setGridCols]=useState(4);
 useEffect(()=>{
+ if(initialLoading)return;
  const node=gridHostRef.current;
  if(!node)return;
- const minWidth=page==='inventory'?(arcaneCollection?240:inventoryView.view==='compact'?185:245):250;
- const gap=12;
+ const kind:CardGridKind=page==='inventory'?(arcaneCollection?'arcaneCollection':inventoryView.view==='compact'?'inventoryCompact':'inventory'):'foundry';
  const compute=()=>{
   const w=node.clientWidth||900;
-  setGridCols(Math.max(1,Math.floor((w+gap)/(minWidth+gap))));
+  setGridCols(computeCardGridColumns(w,kind,DEFAULT_CARD_GRID_GAP));
  };
  compute();
  const observer=new ResizeObserver(compute);
  observer.observe(node);
  return()=>observer.disconnect();
-},[page,category,arcaneCollection,inventoryView.view]);
+},[page,category,arcaneCollection,inventoryView.view,initialLoading]);
 const displayEntries=useMemo(
  ()=>(page==='inventory'?inventoryRows:filtered.map(item=>({item,rank:null as number|null,count:null as number|null,key:item.id}))).slice(0,displayCount),
  [page,inventoryRows,filtered,displayCount],
@@ -294,7 +412,7 @@ const {reduced}=useMotion();
 const [headerScrolled,setHeaderScrolled]=useState(false);
 const layoutRef=useRef<HTMLDivElement|null>(null);
 useEffect(()=>{
- if(page==='mastery'){setHeaderScrolled(false);return;}
+ if(page==='mastery'||initialLoading){setHeaderScrolled(false);return;}
  const anchor=layoutRef.current;
  const scrollers=[anchor?.closest('.collectionWorldMain'),anchor?.closest('main')].filter((el,idx,arr):el is HTMLElement=>el instanceof HTMLElement&&arr.indexOf(el)===idx);
  if(!scrollers.length){setHeaderScrolled(false);return;}
@@ -305,7 +423,7 @@ useEffect(()=>{
  sync();
  scrollers.forEach(el=>el.addEventListener('scroll',sync,{passive:true}));
  return()=>{scrollers.forEach(el=>el.removeEventListener('scroll',sync));};
-},[page,category]);
+},[page,category,initialLoading]);
 const [starPopId,setStarPopId]=useState<string|null>(null);
 const favoritePending=useRef(false);
 async function toggleFavorite(id:string){
@@ -320,12 +438,11 @@ async function persist(next:Snapshot){if(masteryQA&&!native){setSnapshot(next);w
 async function importFile(file?:File){if(!file)return;try{if(file.size>10*1024*1024)throw new Error('10 MiB limit');await persist(JSON.parse(await file.text()));}catch(e){setError(String(e));}}
 async function editEntry(i:Item,field:'count'|'rank',value:string){try{const n=value===''?null:Number(value);if(n!==null&&(!Number.isSafeInteger(n)||n<0))throw new Error('Invalid number');const s=structuredClone(snapshot??blank());s.source='manual';s.capturedAt=new Date().toISOString();const target=field==='count'?s.counts:s.ranks;if(n===null)delete target[i.id];else target[i.id]=n;await persist(s);}catch(e){setError(String(e));}}
 const potential=planning.reduce((n,id)=>{const i=byId.get(id);const r=rank(id);return n+(i&&r!==null?Math.max(0,i.maxRank-r)*i.xpPerRank:0);},0);
-const initialLoading=!error&&(!catalogReady||(native&&reading&&!snapshot));
 const loadingTitle=page==='foundry'?L('正在加载铸造厂…','Loading Foundry…'):page==='inventory'?L('正在读取库存…','Loading inventory…'):L('正在加载精通数据…','Loading Mastery…');
-return <InventorySaleContext.Provider value={sale.safety}><InventoryPriceContext.Provider value={sale.prices}><InventoryPriceMetadataContext.Provider value={sale.priceMetadata}><InventoryDucatContext.Provider value={sale.ducats}><InventoryTradeContext.Provider value={sale.tradeSlugs}>{page==='inventory'&&<div className="collectionToolbarHeader motionScrollHeader" data-scrolled={headerScrolled?'true':'false'}><InventoryToolbar en={en} category={category} onCategory={value=>{setCategory(value);setInventoryFilters(current=>inventoryCategoryFilters(current,value,value==='arcane'&&upgradeView.mode==='collection'));setInventoryView(current=>({...current,order:inventoryCategoryOrder(current.order,value) as InventoryOrder}));}} search={search} onSearch={value=>{setSearch(value);}} filters={inventoryFilters} onFilters={setInventoryFilters} order={arcaneCollection?upgradeView.order:inventoryView.order} onOrder={value=>{if(arcaneCollection)setUpgradeView(v=>({...v,order:value as 'remaining'|'name'|'amount'}));else setInventoryView(v=>({...v,order:value as InventoryOrder}));}} descending={arcaneCollection?!upgradeView.reverse:inventoryView.descending} onReverse={()=>{if(arcaneCollection)setUpgradeView(v=>({...v,reverse:!v.reverse}));else setInventoryView(v=>({...v,descending:!v.descending}));}} view={inventoryView.view} onView={view=>setInventoryView(v=>({...v,view}))} platinum={category==='sets'?setInventoryValue:category==='relics'?relicInventoryValue:sale.canValue?saleValue.total:null} priceUnknown={category!=='sets'&&category!=='relics'?saleValue.unknown:0} priceTimestamp={sale.priceState.snapshot?.fetchedAt} priceError={sale.priceState.error} ducats={saleParts&&sale.canValue?ducatValue.total:null} safeOnly={saleParts&&sale.safeOnly} modEquippedKnown={snapshot?.modUsedBy!=null} marketConnected={sale.marketConnected} quick={<>{saleParts?sale.controls:null}<InventoryListing items={items} en={en} filteredIds={category==='component'?filtered.map(i=>i.id):undefined}/></>} arcaneProgress={arcaneCollection} error={error}/></div>}{upgradePrices.progress&&<p role="status" className="inventoryPriceProgress">{L('正在核对各等级报价 ','Loading rank-specific prices ')}{upgradePrices.progress}</p>}{reading&&!initialLoading&&<div className="collectionReadStatus" role="status" aria-live="polite"><span className="collectionReadSpinner" aria-hidden="true"/><span>{L('正在同步库存…','Syncing inventory…')}</span></div>}<div className="collectionDataTools motionScrollHeader" data-scrolled={headerScrolled?'true':'false'} hidden={page==='mastery'||page==='inventory'}><div className="collectionTools compactTools">{page==='foundry'?<FoundryCategories category={category} onChange={setCategory} en={en}/>:<div className="categoryTabs">{[['all','infinity.png'],...(page==='inventory'?[['component','set.png'],['sets','set.png'],['mod','mods.png'],['arcane','arcane.png'],['resource','misc.png']]:[]),['warframe','warframe.png'],['primary','primary.png'],['secondary','pistol.png'],['melee','melee.png'],['archwing','arch.png'],['pet','companion.png']].map(([c,icon])=><button key={c} className={category===c?'selected':''} aria-label={L(({all:'全部',component:'部件',sets:'套装',mod:'MOD',arcane:'赋能',resource:'资源',warframe:'战甲',primary:'主武器',secondary:'副武器',melee:'近战',archwing:'Archwing',pet:'同伴'} as Record<string,string>)[c]??c,'Category '+c)} title={L(({all:'全部',component:'部件',sets:'套装',mod:'MOD',arcane:'赋能',resource:'资源',warframe:'战甲',primary:'主武器',secondary:'副武器',melee:'近战',archwing:'Archwing',pet:'同伴'} as Record<string,string>)[c]??c,c)} aria-pressed={category===c} onClick={()=>setCategory(c)}><img src={'/reference/ui/'+icon} alt=""/>{c==='all'?L('全部','All'):''}</button>)}</div>}<div className="foundryToolbarActions"><SearchInput id={searchId} className={"catalogSearch"+(search?" hasValue":"")} ariaLabel={L('搜索目录','Search catalog')} clearLabel={L('清空搜索','Clear search')} placeholder={L('搜索','Search')} value={search} onChange={value=>{setSearch(value);}}/>{page==='foundry'&&<div className="foundryOrdering"><button type="button" className="foundryOrderingDir" aria-label={foundrySort.descending?L('切换为升序','Switch to ascending'):L('切换为降序','Switch to descending')} title={foundrySort.descending?L('降序（点击切换升序）','Descending (click for ascending)'):L('升序（点击切换降序）','Ascending (click for descending)')} onClick={()=>setFoundrySort(s=>({...s,descending:!s.descending}))}><HamburgerMenuIcon style={{transform:foundrySort.descending?undefined:'rotate(180deg)'}}/></button><ThemeSelect label={L('铸造厂排序','Foundry ordering')} value={foundrySort.order} onChange={value=>{const order=value as FoundrySortKey;setFoundrySort({order,descending:defaultFoundrySortDescending(order)});}} options={[['name',L('名称','Name')],['ready',L('可制造优先','Ready to build')],['owned',L('拥有状态','Owned')],['mastered',L('精通状态','Mastered')],['masteryReq',L('段位需求','Mastery Req')]]}/></div>}<FoundryFilterTrigger filters={filters} open={filterPanelOpen} onToggle={()=>setFilterPanelOpen(v=>!v)} panelId={filterPanelId} en={en} showLabel={page==='foundry'} hidden={page==='inventory'&&category==='sets'} triggerRef={filterTriggerRef}/></div></div><FoundryFilterSummary filters={filters} onChange={next=>{setFilters(next);}} en={en}/>{error&&<p role="alert" className="notice">{error}</p>}
+return <InventorySaleContext.Provider value={sale.safety}><InventoryPriceContext.Provider value={sale.prices}><InventoryPriceMetadataContext.Provider value={sale.priceMetadata}><InventoryDucatContext.Provider value={sale.ducats}><InventoryTradeContext.Provider value={sale.tradeSlugs}>{page==='inventory'&&<div className="collectionToolbarHeader motionScrollHeader" data-scrolled={headerScrolled?'true':'false'}><InventoryToolbar en={en} category={category} onCategory={value=>{setCategory(value);setInventoryFilters(current=>inventoryCategoryFilters(current,value,value==='arcane'&&upgradeView.mode==='collection'));setInventoryView(current=>({...current,order:inventoryCategoryOrder(current.order,value) as InventoryOrder}));}} search={search} onSearch={value=>{setSearch(value);}} filters={inventoryFilters} onFilters={setInventoryFilters} order={arcaneCollection?upgradeView.order:inventoryView.order} onOrder={value=>{if(arcaneCollection)setUpgradeView(v=>({...v,order:value as 'remaining'|'name'|'amount'}));else setInventoryView(v=>({...v,order:value as InventoryOrder}));}} descending={arcaneCollection?!upgradeView.reverse:inventoryView.descending} onReverse={()=>{if(arcaneCollection)setUpgradeView(v=>({...v,reverse:!v.reverse}));else setInventoryView(v=>({...v,descending:!v.descending}));}} view={inventoryView.view} onView={view=>setInventoryView(v=>({...v,view}))} platinum={category==='sets'?setInventoryValue:category==='relics'?relicInventoryValue:sale.canValue?saleValue.total:null} priceUnknown={category!=='sets'&&category!=='relics'?saleValue.unknown:0} excludedIlliquid={category!=='sets'&&category!=='relics'?saleValue.illiquidCount:0} priceTimestamp={sale.priceState.snapshot?.fetchedAt} priceError={sale.priceState.error} ducats={saleParts&&sale.canValue?ducatValue.total:null} safeOnly={saleParts&&sale.safeOnly} modEquippedKnown={snapshot?.modUsedBy!=null} marketConnected={sale.marketConnected} quick={<>{saleParts?sale.controls:null}<InventoryListing items={items} en={en} filteredIds={category==='component'?filtered.map(i=>i.id):undefined}/></>} arcaneProgress={arcaneCollection} error={error}/></div>}{upgradePrices.progress&&<p role="status" className="inventoryPriceProgress">{L('正在核对各等级报价 ','Loading rank-specific prices ')}{upgradePrices.progress}</p>}{reading&&!initialLoading&&<div className="collectionReadStatus" role="status" aria-live="polite"><span className="collectionReadSpinner" aria-hidden="true"/><span>{L('正在同步库存…','Syncing inventory…')}</span></div>}<div className="collectionDataTools motionScrollHeader" data-scrolled={headerScrolled?'true':'false'} hidden={page==='mastery'||page==='inventory'}><div className="collectionTools compactTools">{page==='foundry'?<FoundryCategories category={category} onChange={setCategory} en={en}/>:<div className="categoryTabs">{[['all','infinity.png'],...(page==='inventory'?[['component','set.png'],['sets','set.png'],['mod','mods.png'],['arcane','arcane.png'],['resource','misc.png']]:[]),['warframe','warframe.png'],['primary','primary.png'],['secondary','pistol.png'],['melee','melee.png'],['archwing','arch.png'],['pet','companion.png']].map(([c,icon])=><button key={c} className={category===c?'selected':''} aria-label={L(({all:'全部',component:'部件',sets:'套装',mod:'MOD',arcane:'赋能',resource:'资源',warframe:'战甲',primary:'主武器',secondary:'副武器',melee:'近战',archwing:'Archwing',pet:'同伴'} as Record<string,string>)[c]??c,'Category '+c)} title={L(({all:'全部',component:'部件',sets:'套装',mod:'MOD',arcane:'赋能',resource:'资源',warframe:'战甲',primary:'主武器',secondary:'副武器',melee:'近战',archwing:'Archwing',pet:'同伴'} as Record<string,string>)[c]??c,c)} aria-pressed={category===c} onClick={()=>setCategory(c)}><img src={'/reference/ui/'+icon} alt=""/>{c==='all'?L('全部','All'):''}</button>)}</div>}<div className="foundryToolbarActions"><SearchInput id={searchId} className={"catalogSearch"+(search?" hasValue":"")} ariaLabel={L('搜索目录','Search catalog')} clearLabel={L('清空搜索','Clear search')} placeholder={L('搜索','Search')} value={search} onChange={value=>{setSearch(value);}}/>{page==='foundry'&&<div className="foundryOrdering"><button type="button" className="foundryOrderingDir" aria-label={foundrySort.descending?L('切换为升序','Switch to ascending'):L('切换为降序','Switch to descending')} title={foundrySort.descending?L('降序（点击切换升序）','Descending (click for ascending)'):L('升序（点击切换降序）','Ascending (click for descending)')} onClick={()=>setFoundrySort(s=>({...s,descending:!s.descending}))}><HamburgerMenuIcon style={{transform:foundrySort.descending?undefined:'rotate(180deg)'}}/></button><ThemeSelect label={L('铸造厂排序','Foundry ordering')} value={foundrySort.order} onChange={value=>{const order=value as FoundrySortKey;setFoundrySort({order,descending:defaultFoundrySortDescending(order)});}} options={[['name',L('名称','Name')],['ready',L('可制造优先','Ready to build')],['owned',L('拥有状态','Owned')],['mastered',L('精通状态','Mastered')],['masteryReq',L('段位需求','Mastery Req')]]}/></div>}<FoundryFilterTrigger filters={filters} open={filterPanelOpen} onToggle={()=>setFilterPanelOpen(v=>!v)} panelId={filterPanelId} en={en} showLabel={page==='foundry'} hidden={page==='inventory'&&category==='sets'} triggerRef={filterTriggerRef}/></div></div><FoundryFilterSummary filters={filters} onChange={next=>{setFilters(next);}} en={en}/>{error&&<p role="alert" className="notice">{error}</p>}
 </div>{page==='foundry'&&<FoundryFilterPanel filters={filters} onChange={next=>{setFilters(next);}} open={filterPanelOpen} onClose={()=>{setFilterPanelOpen(false);filterTriggerRef.current?.focus();}} panelId={filterPanelId} en={en} hidden={page!=='foundry'} allowedKeys={arcaneCollection?['favorite']:undefined}/>}{initialLoading?<section className="collectionLoadingStage" role="status" aria-live="polite" aria-busy="true"><div className="collectionLoadingSkeletons motionSkeletonGrid" aria-hidden="true">{Array.from({length:6},(_,idx)=><div key={idx} className="motionSkeleton collectionLoadingSkeletonCard"/>)}</div><div className="collectionLoadingCard"><span className="collectionLoadingSpinner" aria-hidden="true"/><strong>{loadingTitle}</strong><small>{L('正在加载本地目录与实时库存','Loading catalog and inventory data')}</small></div></section>:<>{page==='mastery'&&<Mastery items={items} snapshot={snapshot} en={en} busy={busy} onOpen={id=>{const i=byId.get(id);if(i){setDetailMode('details');setInitialPart(null);setSelected(i);setQuantity(1);}}} onFavorite={id=>void toggleFavorite(id)}/>}
 {page==='inventory'&&(category==='mod'||category==='arcane')&&<div className="upgradeInventoryControls">{category==='mod'?<label><input type="checkbox" checked={upgradeView.onlyOwned} onChange={e=>setUpgradeView(v=>({...v,onlyOwned:e.target.checked}))}/>{L('仅已拥有','Only owned')}</label>:<><div className="inventoryArcaneModes" role="group" aria-label={L('赋能模式','Arcane mode')}>{(['collection','copies'] as const).map(mode=><button key={mode} aria-pressed={upgradeView.mode===mode} onClick={()=>setUpgradeView(v=>({...v,mode}))}>{mode==='collection'?L('收集进度','Collection progress'):L('已拥有副本','Owned copies')}</button>)}</div>{arcaneCollection&&<><div className="inventoryArcaneSummary"><strong>{arcaneSummary.unknown?'—':arcaneSummary.maxed+' / '+arcaneSummary.total} {L('已满级','maxed')}</strong><span>{arcaneSummary.unknown?L('部分进度待核实','Some progress unverified'):arcaneSummary.ready+' '+L('项可升满','ready to max')}</span></div><ThemeSelect label={L('赋能收集筛选','Arcane collection filter')} value={upgradeView.filter} onChange={value=>setUpgradeView(v=>({...v,filter:value as ArcaneProgressFilter}))} options={[['all',L('全部赋能','All Arcanes')],['incomplete',L('仍需收集','Still collecting')],['ready',L('可升至满级','Ready to max')],['maxed',L('已拥有满级','Max rank owned')],['missing',L('未拥有','Not owned')],['unknown',L('待核实','Unverified')]]}/><div className="inventoryOrdering"><button aria-label={L('反转赋能排序','Reverse arcane ordering')} onClick={()=>setUpgradeView(v=>({...v,reverse:!v.reverse}))}>{upgradeView.reverse?'↓':'↑'}</button><ThemeSelect label={L('赋能排序','Arcane ordering')} value={upgradeView.order} onChange={value=>setUpgradeView(v=>({...v,order:value as 'remaining'|'name'|'amount'}))} options={[['remaining',L('最接近完成','Closest to completion')],['name',L('名称','Name')],['amount',L('数量','Amount')]]}/></div></>}</>}</div>}
-<div ref={layoutRef} className={page==='mastery'?'collectionLayout masteryDetailLayout':'collectionLayout'}>{page==='inventory'&&category==='sets'&&<InventorySets items={byId} snapshot={snapshot} en={en} search={search} preferences={inventoryView} rowFilter={row=>{const parent=row.set.parentId?byId.get(row.set.parentId):null;const n=parent?count(parent.id):null,r=parent?rank(parent.id):null;return matchesInventoryFilters(inventoryFilters,{itemOwned:n!==null&&n>0||parent&&r!==null&&r>=parent.maxRank?true:n===null||r===null?null:false,copies:row.ready,vaulted:parent?.vaulted??null,listed:sale.listedForItem(row.set.id,row.set.slug),prime:parent?.prime??null,favorite:!!parent&&!!snapshot?.favorites.includes(parent.id),price:row.price,completeSet:row.completion===null?null:row.completion===1});}} onTotals={setSetInventoryValue} onFavorite={id=>void toggleFavorite(id)} onOpen={id=>{const item=byId.get(id);if(item){setSelected(item);setInitialPart(null);setDetailMode('details');setQuantity(1);}}} busy={busy}/>}{page==='inventory'&&category==='relics'&&<InventoryRelics relics={mergedRelics} snapshot={snapshot} en={en} search={search} filters={inventoryFilters} preferences={inventoryView} listedBySlug={sale.listedBySlug} onTotals={setRelicInventoryValue}/ >}{page!=='mastery'&&!(page==='inventory'&&['sets','relics'].includes(category))&&<div className="virtualGridSection"><div ref={gridHostRef} className="virtualGridContainer" style={displayEntries.length>0?{minHeight:rowVirtualizer.getTotalSize()}:undefined}>{(()=>{const vRows=rowVirtualizer.getVirtualItems();const rowsToRender=vRows.length>0?vRows:Array.from({length:Math.min(virtualRowCount,6)},(_,index)=>({index,start:index*(page==='inventory'?(inventoryView.view==='compact'?160:226):246)}));return rowsToRender.map(vRow=>{const slice=displayEntries.slice(vRow.index*gridCols,(vRow.index+1)*gridCols);return <div key={vRow.index} data-index={vRow.index} ref={rowVirtualizer.measureElement} className={'virtualGridRow '+(page==='inventory'?'inventoryGrid'+(arcaneCollection?' inventoryArcaneCollection':inventoryView.view==='compact'?' inventoryCompact':''):'itemGrid')} style={{transform:`translateY(${vRow.start}px)`,gridTemplateColumns:`repeat(${gridCols},minmax(0,1fr))`}}>{slice.map(({item:i,rank:upgradeRank,count:upgradeCount,key})=>{if(page==='inventory')return arcaneCollection?<ArcaneCollectionCard key={key} item={i} name={name(i)} progress={arcaneProgressById.get(i.id)!} en={en} onOpen={()=>{setDetailMode('details');setInitialPart(null);setSelected(i);setQuantity(1);}}/>:<InventoryCard key={key} onQuote={upgradePrices.receive} useDucanator={inventoryView.order==='ducanator'} vaulted={inventoryFacts(i).vaulted??null} upgradeRank={upgradeRank} compact={inventoryView.view==='compact'} favorite={!!snapshot?.favorites.includes(i.id)} canFavorite={!busy&&!!snapshot&&(native||masteryQA)} onFavorite={()=>void toggleFavorite(i.id)} item={i} mastered={isMastered(i)} name={name(i)} count={upgradeCount} en={en} progenitorBonuses={snapshot?.progenitorBonuses} modUsedBy={snapshot?.modUsedBy} foundryCraft={getInventoryCraftBadge(craftIndex,i.id,nowMs,en)} onOpen={()=>{setDetailMode('details');setInitialPart(null);setSelected(i);setQuantity(1);}}/>;
+<div ref={layoutRef} className={page==='mastery'?'collectionLayout masteryDetailLayout':'collectionLayout'}>{page==='inventory'&&category==='sets'&&<InventorySets items={byId} snapshot={snapshot} en={en} search={search} preferences={inventoryView} rowFilter={row=>{const parent=row.set.parentId?byId.get(row.set.parentId):null;const n=parent?count(parent.id):null,r=parent?rank(parent.id):null;return matchesInventoryFilters(inventoryFilters,{itemOwned:n!==null&&n>0||parent&&r!==null&&r>=parent.maxRank?true:n===null||r===null?null:false,copies:row.ready,vaulted:parent?.vaulted??null,listed:sale.listedForItem(row.set.id,row.set.slug),prime:parent?.prime??null,favorite:!!parent&&!!snapshot?.favorites.includes(parent.id),price:row.price,completeSet:row.completion===null?null:row.completion===1});}} onTotals={setSetInventoryValue} onFavorite={id=>void toggleFavorite(id)} onOpen={id=>{const item=byId.get(id);if(item){setSelected(item);setInitialPart(null);setDetailMode('details');setQuantity(1);}}} busy={busy}/>}{page==='inventory'&&category==='relics'&&<InventoryRelics relics={mergedRelics} snapshot={snapshot} en={en} search={search} filters={inventoryFilters} preferences={inventoryView} listedBySlug={sale.listedBySlug} onTotals={setRelicInventoryValue}/ >}{page!=='mastery'&&!(page==='inventory'&&['sets','relics'].includes(category))&&<div className="virtualGridSection"><div ref={gridHostRef} className="virtualGridContainer" style={displayEntries.length>0?{minHeight:rowVirtualizer.getTotalSize()}:undefined}>{(()=>{const vRows=rowVirtualizer.getVirtualItems();const rowsToRender=vRows.length>0?vRows:Array.from({length:Math.min(virtualRowCount,6)},(_,index)=>({index,start:index*(page==='inventory'?(inventoryView.view==='compact'?160:226):246)}));return rowsToRender.map(vRow=>{const slice=displayEntries.slice(vRow.index*gridCols,(vRow.index+1)*gridCols);return <div key={vRow.index} data-index={vRow.index} ref={rowVirtualizer.measureElement} className={'virtualGridRow '+(page==='inventory'?'inventoryGrid'+(arcaneCollection?' inventoryArcaneCollection':inventoryView.view==='compact'?' inventoryCompact':''):'itemGrid')} style={{transform:`translateY(${vRow.start}px)`,gridTemplateColumns:`repeat(${gridCols},minmax(0,1fr))`}}>{slice.map(({item:i,rank:upgradeRank,count:upgradeCount,key})=>{if(page==='inventory'){const itemSlug=sale.tradeSlugs[i.id];const itemLiq=itemSlug?liquidityBySlug.get(itemSlug):undefined;const nonUpAssessment=nonUpgradeLiquidity.get(i.id);const nonUpIlliquid=nonUpAssessment?isIlliquidAssessment(nonUpAssessment):false;return arcaneCollection?<ArcaneCollectionCard key={key} item={i} name={name(i)} progress={arcaneProgressById.get(i.id)!} en={en} onOpen={()=>{setDetailMode('details');setInitialPart(null);setSelected(i);setQuantity(1);}}/>:<InventoryCard key={key} onQuote={upgradePrices.receive} liquidityVolume={itemLiq?.volume??null} liquidityBuyHint={itemLiq?.buyPrice??null} illiquid={nonUpIlliquid} illiquidTitle={nonUpAssessment&&nonUpIlliquid?formatIlliquidTooltip(nonUpAssessment,en):''} useDucanator={inventoryView.order==='ducanator'} vaulted={inventoryFacts(i).vaulted??null} upgradeRank={upgradeRank} compact={inventoryView.view==='compact'} favorite={!!snapshot?.favorites.includes(i.id)} canFavorite={!busy&&!!snapshot&&(native||masteryQA)} onFavorite={()=>void toggleFavorite(i.id)} item={i} mastered={isMastered(i)} name={name(i)} count={upgradeCount} en={en} progenitorBonuses={snapshot?.progenitorBonuses} modUsedBy={snapshot?.modUsedBy} foundryCraft={getInventoryCraftBadge(craftIndex,i.id,nowMs,en)} onOpen={()=>{setDetailMode('details');setInitialPart(null);setSelected(i);setQuantity(1);}}/>;}
 const craftStatus=page==='foundry'?craftIndex?.byItemId.get(i.id):undefined;
 const hasClaimable=(craftStatus?.directClaimable??0)+(craftStatus?.partClaimable??0)>0;
 const hasCrafting=(craftStatus?.directCrafting??0)+(craftStatus?.partCrafting??0)+(craftStatus?.directUnknown??0)+(craftStatus?.partUnknown??0)>0;

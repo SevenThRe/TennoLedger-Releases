@@ -44,7 +44,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { emit, emitTo, listen } from '@tauri-apps/api/event';
@@ -57,15 +57,20 @@ import {
   ORDIS_DESKTOP_POS_KEY,
   ORDIS_QUICK_ASK_SHORTCUT_EVENT,
   ORDIS_QUICK_ASK_SHORTCUT_KEY,
+  areOrdisFloatBoundsEqual,
   clampDesktopPetPosition,
   computeOrdisFloatWindowFrame,
   defaultDesktopPetPosition,
+  doesViewportMatchFloatFrame,
+  isOrdisFloatFrameResizing,
+  ordisFloatBoundsSignature,
   parseDesktopPetPosition,
   parseQuickAskShortcut,
   pickMonitorForPoint,
   serializeDesktopPetPosition,
   snapDesktopPetToEdge,
   type OrdisDesktopPosition,
+  type OrdisFloatWindowFrame,
   type OrdisQuickAskShortcut,
   type ScreenMonitorWorkArea,
 } from './ordisFloatModel';
@@ -338,6 +343,8 @@ const VIEWPORT_MARGIN = 16;
 const TOP_OFFSET = 44;
 const DRAG_THRESHOLD_PX = 6;
 const DOCK_SNAP_THRESHOLD = 42;
+const HOVER_CHIP_ENTER_DELAY_MS = 140;
+const HOVER_LEAVE_GRACE_MS = 350;
 const MENU_ESTIMATED_W = 240;
 const MENU_ESTIMATED_H = 460;
 const RELIC_ADVICE_DURATION_MS = 14_000;
@@ -772,6 +779,9 @@ export default function OrdisCompanion({
   const [dragPos, setDragPos] = useState<OrdisPosition | null>(null);
   const [dragging, setDragging] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const [hoverChipArmed, setHoverChipArmed] = useState(false);
+  const hoverChipArmedRef = useRef(hoverChipArmed);
+  hoverChipArmedRef.current = hoverChipArmed;
   const [blinking, setBlinking] = useState(false);
   const [glitchActive, setGlitchActive] = useState(false);
   const [happyActive, setHappyActive] = useState(false);
@@ -1030,9 +1040,20 @@ export default function OrdisCompanion({
   const desktopPosRef = useRef<OrdisDesktopPosition | null>(desktopPos);
   desktopPosRef.current = desktopPos;
   const lastSentBoundsRef = useRef<string>('');
+  const [appliedDesktopFrame, setAppliedDesktopFrame] = useState<OrdisFloatWindowFrame | null>(null);
+  const appliedDesktopFrameRef = useRef<OrdisFloatWindowFrame | null>(appliedDesktopFrame);
+  appliedDesktopFrameRef.current = appliedDesktopFrame;
+  const pendingBoundsRef = useRef<{
+    reqSeq: number;
+    frame: OrdisFloatWindowFrame;
+  } | null>(null);
+  const boundsRequestSeqRef = useRef(0);
+  const boundsCommitRafRef = useRef(0);
+  const boundsCommitFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const dragPollInFlightRef = useRef(false);
 
   const menuRef = useRef<HTMLDivElement>(null);
+  const hoverChipEnterTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const hoverLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const glitchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -1260,8 +1281,11 @@ export default function OrdisCompanion({
     };
     syncGeometry();
     const onWindowBlur = () => {
+      clearTimeout(hoverChipEnterTimerRef.current);
+      clearTimeout(hoverLeaveTimerRef.current);
       setMenuPos(null);
       setHovered(false);
+      setHoverChipArmed(false);
     };
     window.addEventListener('blur', onWindowBlur);
     return () => {
@@ -1272,13 +1296,14 @@ export default function OrdisCompanion({
 
   // Keep viewport measurements updated so Ordis re-clamps safely on window resize.
   useEffect(() => {
+    if (isDesktopMode) return;
     const onResize = () => {
       setViewport(getViewportSize());
       setMenuPos(null);
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
-  }, []);
+  }, [isDesktopMode]);
 
   // Track Pinned Todo HUD open state.
   useEffect(() => {
@@ -1325,7 +1350,20 @@ export default function OrdisCompanion({
   const hasReaction = reaction !== null && reactionVisible;
   const hasChatHistory = chatMessages.length > 0;
   const showHoverChip =
-    hovered && !dragging && !blockedByDrawer && menuPos === null && !quickAskOpen && !hasReaction;
+    hovered &&
+    hoverChipArmed &&
+    !dragging &&
+    !blockedByDrawer &&
+    menuPos === null &&
+    !quickAskOpen &&
+    !hasReaction;
+
+  useEffect(() => {
+    if (dragging || quickAskOpen || menuPos !== null || hasReaction || hidden || blockedByDrawer) {
+      clearTimeout(hoverChipEnterTimerRef.current);
+      setHoverChipArmed(false);
+    }
+  }, [dragging, quickAskOpen, menuPos, hasReaction, hidden, blockedByDrawer]);
   const hasActiveAlertRef = useRef(hasActiveAlert);
   hasActiveAlertRef.current = hasActiveAlert;
   const hasReactionRef = useRef(hasReaction);
@@ -1385,11 +1423,16 @@ export default function OrdisCompanion({
       return next;
     });
   }, [isDesktopMode, petSize]);
-  const desktopFrameRef = useRef(desktopFrame);
-  desktopFrameRef.current = desktopFrame;
+  const renderedDesktopFrame = isDesktopMode ? (appliedDesktopFrame ?? desktopFrame) : null;
+  const desktopBoundsMatched =
+    !isDesktopMode ||
+    (desktopFrame !== null && areOrdisFloatBoundsEqual(appliedDesktopFrame, desktopFrame));
+  const hoverChipVisible = showHoverChip && desktopBoundsMatched;
+  const desktopFrameRef = useRef(renderedDesktopFrame ?? desktopFrame);
+  desktopFrameRef.current = renderedDesktopFrame ?? desktopFrame;
 
-  if (desktopFrame) {
-    posRef.current = { x: desktopFrame.petLocalX, y: desktopFrame.petLocalY };
+  if (renderedDesktopFrame) {
+    posRef.current = { x: renderedDesktopFrame.petLocalX, y: renderedDesktopFrame.petLocalY };
   }
 
   const clearBehaviorTimers = useCallback(() => {
@@ -5202,7 +5245,13 @@ export default function OrdisCompanion({
   // Cleanup timers on unmount.
   useEffect(() => {
     return () => {
+      clearTimeout(hoverChipEnterTimerRef.current);
       clearTimeout(hoverLeaveTimerRef.current);
+      clearTimeout(boundsCommitFallbackTimerRef.current);
+      if (boundsCommitRafRef.current) {
+        window.cancelAnimationFrame(boundsCommitRafRef.current);
+        boundsCommitRafRef.current = 0;
+      }
       clearTimeout(clickTimerRef.current);
       clearTimeout(glitchTimerRef.current);
       clearTimeout(happyTimerRef.current);
@@ -5223,17 +5272,26 @@ export default function OrdisCompanion({
     cancelAutonomousMove();
     wakeIfDozing();
     setHovered(true);
+    if (!hoverChipArmedRef.current) {
+      clearTimeout(hoverChipEnterTimerRef.current);
+      hoverChipEnterTimerRef.current = setTimeout(() => {
+        setHoverChipArmed(true);
+      }, HOVER_CHIP_ENTER_DELAY_MS);
+    }
   };
 
   const handleMouseLeave = () => {
+    clearTimeout(hoverChipEnterTimerRef.current);
     clearTimeout(hoverLeaveTimerRef.current);
     hoverLeaveTimerRef.current = setTimeout(() => {
       setHovered(false);
-    }, 150);
+      setHoverChipArmed(false);
+    }, HOVER_LEAVE_GRACE_MS);
   };
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLButtonElement>) => {
     if (e.button !== 0) return;
+    clearTimeout(hoverChipEnterTimerRef.current);
     cancelAutonomousMove();
     wakeIfDozing();
     setMenuPos(null);
@@ -8118,7 +8176,10 @@ export default function OrdisCompanion({
     clearDesktopChat();
     stopOrdisSpeech();
     setSpeakingMsgId(null);
+    clearTimeout(hoverChipEnterTimerRef.current);
+    clearTimeout(hoverLeaveTimerRef.current);
     setHovered(false);
+    setHoverChipArmed(false);
     const next: OrdisStoredState = {
       ...stored,
       appearance: readStoredOrdisState().appearance,
@@ -8154,11 +8215,62 @@ export default function OrdisCompanion({
     }
   }, [chatStreaming, voiceSpeaking, wakeIfDozing]);
 
+  const commitAppliedFrame = useCallback((frame: OrdisFloatWindowFrame, sync: boolean) => {
+    pendingBoundsRef.current = null;
+    if (boundsCommitRafRef.current) {
+      window.cancelAnimationFrame(boundsCommitRafRef.current);
+      boundsCommitRafRef.current = 0;
+    }
+    clearTimeout(boundsCommitFallbackTimerRef.current);
+    appliedDesktopFrameRef.current = frame;
+    if (sync) {
+      flushSync(() => {
+        setAppliedDesktopFrame(frame);
+      });
+    } else {
+      setAppliedDesktopFrame(frame);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isDesktopMode) {
+      pendingBoundsRef.current = null;
+      setAppliedDesktopFrame(null);
+      return;
+    }
+    const onFloatResize = () => {
+      const pending = pendingBoundsRef.current;
+      if (!pending || pending.reqSeq !== boundsRequestSeqRef.current) return;
+      if (
+        doesViewportMatchFloatFrame(
+          window.innerWidth,
+          window.innerHeight,
+          window.devicePixelRatio,
+          pending.frame,
+        )
+      ) {
+        commitAppliedFrame(pending.frame, true);
+      }
+    };
+    window.addEventListener('resize', onFloatResize);
+    return () => {
+      window.removeEventListener('resize', onFloatResize);
+    };
+  }, [isDesktopMode, commitAppliedFrame]);
+
   useEffect(() => {
     if (!quickAskOpen) {
       pendingQuickAskFocusRef.current = false;
     }
-    if (!isDesktopMode || !desktopFrame || desktopMonitors.length === 0 || hidden) return;
+    if (!isDesktopMode || !desktopFrame || desktopMonitors.length === 0 || hidden) {
+      pendingBoundsRef.current = null;
+      if (boundsCommitRafRef.current) {
+        window.cancelAnimationFrame(boundsCommitRafRef.current);
+        boundsCommitRafRef.current = 0;
+      }
+      clearTimeout(boundsCommitFallbackTimerRef.current);
+      return;
+    }
     const focusQuickAskAfterBounds = () => {
       if (!quickAskOpenRef.current) return;
       quickAskOpenedAtRef.current = Date.now();
@@ -8171,8 +8283,14 @@ export default function OrdisCompanion({
         .catch(() => {});
     };
     const shouldFocusQuickAsk = quickAskOpen && pendingQuickAskFocusRef.current;
-    const sig = `${desktopFrame.windowX},${desktopFrame.windowY},${desktopFrame.windowPhysW},${desktopFrame.windowPhysH}`;
+    const sig = ordisFloatBoundsSignature(desktopFrame);
     if (lastSentBoundsRef.current === sig) {
+      const pending = pendingBoundsRef.current;
+      if (pending && ordisFloatBoundsSignature(pending.frame) === sig) {
+        pending.frame = desktopFrame;
+      } else if (appliedDesktopFrameRef.current !== desktopFrame) {
+        commitAppliedFrame(desktopFrame, false);
+      }
       if (shouldFocusQuickAsk) {
         pendingQuickAskFocusRef.current = false;
         focusQuickAskAfterBounds();
@@ -8183,6 +8301,60 @@ export default function OrdisCompanion({
     if (shouldFocusQuickAsk) {
       pendingQuickAskFocusRef.current = false;
     }
+
+    const reqSeq = boundsRequestSeqRef.current + 1;
+    boundsRequestSeqRef.current = reqSeq;
+    const prevApplied = appliedDesktopFrameRef.current;
+    const resizing = isOrdisFloatFrameResizing(prevApplied, desktopFrame);
+
+    if (dragging || (!resizing && prevApplied !== null)) {
+      commitAppliedFrame(desktopFrame, false);
+    } else {
+      pendingBoundsRef.current = { reqSeq, frame: desktopFrame };
+    }
+
+    const finishPendingCommit = (allowResizeWait: boolean) => {
+      if (boundsRequestSeqRef.current !== reqSeq) return;
+      if (pendingBoundsRef.current?.reqSeq !== reqSeq) return;
+      if (
+        !allowResizeWait ||
+        !resizing ||
+        doesViewportMatchFloatFrame(
+          window.innerWidth,
+          window.innerHeight,
+          window.devicePixelRatio,
+          desktopFrame,
+        )
+      ) {
+        commitAppliedFrame(desktopFrame, false);
+        return;
+      }
+      if (boundsCommitRafRef.current) {
+        window.cancelAnimationFrame(boundsCommitRafRef.current);
+      }
+      boundsCommitRafRef.current = window.requestAnimationFrame(() => {
+        boundsCommitRafRef.current = 0;
+        if (pendingBoundsRef.current?.reqSeq !== reqSeq) return;
+        if (
+          doesViewportMatchFloatFrame(
+            window.innerWidth,
+            window.innerHeight,
+            window.devicePixelRatio,
+            desktopFrame,
+          )
+        ) {
+          commitAppliedFrame(desktopFrame, true);
+          return;
+        }
+        clearTimeout(boundsCommitFallbackTimerRef.current);
+        boundsCommitFallbackTimerRef.current = setTimeout(() => {
+          if (pendingBoundsRef.current?.reqSeq === reqSeq) {
+            commitAppliedFrame(desktopFrame, false);
+          }
+        }, 48);
+      });
+    };
+
     void invoke('ordis_float_set_bounds', {
       x: desktopFrame.windowX,
       y: desktopFrame.windowY,
@@ -8190,16 +8362,26 @@ export default function OrdisCompanion({
       height: desktopFrame.windowPhysH,
     })
       .then(() => {
+        finishPendingCommit(true);
         if (shouldFocusQuickAsk) {
           focusQuickAskAfterBounds();
         }
       })
       .catch(() => {
+        finishPendingCommit(false);
         if (shouldFocusQuickAsk) {
           focusQuickAskAfterBounds();
         }
       });
-  }, [isDesktopMode, desktopFrame, desktopMonitors.length, hidden, quickAskOpen]);
+  }, [
+    isDesktopMode,
+    desktopFrame,
+    desktopMonitors.length,
+    hidden,
+    quickAskOpen,
+    dragging,
+    commitAppliedFrame,
+  ]);
 
   if (hidden || typeof document === 'undefined') {
     return null;
@@ -8237,10 +8419,10 @@ export default function OrdisCompanion({
     !reduced &&
     Boolean(chatStreaming || voiceSpeaking);
 
-  const isOnRightHalf = desktopFrame
-    ? desktopFrame.isOnRightHalf
+  const isOnRightHalf = renderedDesktopFrame
+    ? renderedDesktopFrame.isOnRightHalf
     : activePos.x + petSizeRef.current / 2 >= viewport.width / 2;
-  const bubbleBelow = desktopFrame ? desktopFrame.bubbleBelow : activePos.y < 168;
+  const bubbleBelow = renderedDesktopFrame ? renderedDesktopFrame.bubbleBelow : activePos.y < 168;
 
   const statusText = effectiveAssistantBusy
     ? L('Ordis 思考中…', 'Ordis thinking…')
@@ -8263,13 +8445,15 @@ export default function OrdisCompanion({
               : L('Ordis · 点击快速提问', 'Ordis · Click to ask');
 
   const rootStyle: CSSProperties = {
-    ...(desktopFrame
-      ? { transform: `translate3d(${desktopFrame.petLocalX}px, ${desktopFrame.petLocalY}px, 0)` }
+    ...(renderedDesktopFrame
+      ? {
+          transform: `translate3d(${renderedDesktopFrame.petLocalX}px, ${renderedDesktopFrame.petLocalY}px, 0)`,
+        }
       : { transform: `translate3d(${activePos.x}px, ${activePos.y}px, 0)` }),
     ['--ordis-pet-size' as string]: `${petSize}px`,
     ['--ordis-pet-scale' as string]: String(Number((petSize / 68).toFixed(3))),
   };
-  const resolvedMenuPos = desktopFrame ? desktopFrame.menuLocalPos : menuPos;
+  const resolvedMenuPos = renderedDesktopFrame ? renderedDesktopFrame.menuLocalPos : menuPos;
 
   const patrolSlideStyle: CSSProperties =
     !reduced && (patrolOffset.dx !== 0 || patrolOffset.dy !== 0)
@@ -8326,6 +8510,7 @@ export default function OrdisCompanion({
         onDragLeave={handleImageDragLeave}
         onDrop={handleImageDrop}
       >
+        <div className="ordisDockHitBridge" aria-hidden="true" />
         {/* Real-Time Trade & Resource Rolling Balance Capsule */}
         <OrdisReactionCapsule
           reaction={reactionVisible && !quickAskOpen ? reaction : null}
@@ -8581,7 +8766,7 @@ export default function OrdisCompanion({
 
         {/* Hover Status Pill & Quick Mini-Actions */}
         <AnimatePresence>
-          {showHoverChip && (
+          {hoverChipVisible && (
             <m.div
               key="ordis-hover-dock"
               className={'ordisHoverDock ' + (isOnRightHalf ? 'is-left' : 'is-right')}
@@ -8765,8 +8950,11 @@ export default function OrdisCompanion({
             onDragLeave={handleImageDragLeave}
             onDrop={handleImageDrop}
             style={
-              desktopFrame
-                ? { left: desktopFrame.quickAskLocalPos.x, top: desktopFrame.quickAskLocalPos.y }
+              renderedDesktopFrame
+                ? {
+                    left: renderedDesktopFrame.quickAskLocalPos.x,
+                    top: renderedDesktopFrame.quickAskLocalPos.y,
+                  }
                 : (() => {
                     const qaW = hasChatHistory ? ORDIS_CHAT_EXPANDED_W : ORDIS_CHAT_COMPACT_W;
                     const qaH = hasChatHistory

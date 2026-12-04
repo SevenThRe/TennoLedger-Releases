@@ -90,6 +90,9 @@
 }
 
 .cmdPaletteRow {
+  position: relative;
+  box-sizing: border-box;
+  flex-shrink: 0;
   display: grid;
   grid-template-columns: 32px minmax(0, 1fr) auto;
   align-items: center;
@@ -103,13 +106,41 @@
   text-align: left;
   font: inherit;
   cursor: pointer;
+  transition: background-color var(--motion-t1-fast, 110ms) ease, border-color var(--motion-t1-fast, 110ms) ease;
 }
 
-.cmdPaletteRow .cmdPaletteActiveBg {
-  border-radius: 9px;
+.cmdPaletteRow::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 999px;
+  background: var(--color-tab-lighter, #a68df2);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-t1-fast, 110ms) ease;
+}
+
+.cmdPaletteRow:hover {
+  background: color-mix(in srgb, var(--color-card-hover, #272f47) 72%, transparent);
+  border-color: var(--ui-line, #ffffff18);
+}
+
+.cmdPaletteRow.active,
+.cmdPaletteRow.active:hover {
   background: color-mix(in srgb, var(--color-tab-active, #5923cb) 24%, var(--color-card-active, #252e46));
-  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 48%, var(--ui-line-strong, #ffffff24));
-  box-shadow: none;
+  border-color: color-mix(in srgb, var(--color-tab-lighter, #a68df2) 48%, var(--ui-line-strong, #ffffff24));
+}
+
+.cmdPaletteRow.active::before {
+  opacity: 1;
+}
+
+.cmdPaletteRow:focus-visible {
+  outline: 2px solid var(--color-tab-lighter, #a68df2);
+  outline-offset: -2px;
 }
 
 .cmdPaletteRowIcon {
@@ -268,6 +299,7 @@
 .cmdPaletteItemWrap {
   display: flex;
   flex-direction: column;
+  flex-shrink: 0;
 }
 
 .cmdPaletteSectionHeader {

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   PERCHED_PAUSE_MAX_MS,
   PERCHED_PAUSE_MIN_MS,
@@ -280,4 +281,30 @@ test('computeOrdisFloatWindowFrame expands to centered work-area frame for hasRe
   assert.equal(smallSnip.windowLogicalH, Math.round(600 * 0.88));
   assert.ok(smallSnip.windowX >= 100 && smallSnip.windowX + smallSnip.windowPhysW <= 900);
   assert.ok(smallSnip.windowY >= 50 && smallSnip.windowY + smallSnip.windowPhysH <= 650);
+});
+
+test('ordisCompanion.css and OrdisCompanion include docked hit-bridge, hover gap bridge, and paused docked bobbing', () => {
+  const css = readFileSync(new URL('../src/ordisCompanion.css', import.meta.url), 'utf8');
+  const tsx = readFileSync(new URL('../src/OrdisCompanion.tsx', import.meta.url), 'utf8');
+
+  assert.match(css, /\.ordisDockHitBridge\s*\{[\s\S]*?pointer-events:\s*auto;/);
+  assert.match(css, /\.ordisPetRoot\.is-docked-left\s+\.ordisDockHitBridge\s*\{[\s\S]*?left:\s*-36%;/);
+  assert.match(css, /\.ordisPetRoot\.is-docked-right\s+\.ordisDockHitBridge\s*\{[\s\S]*?right:\s*-36%;/);
+
+  assert.match(css, /\.ordisHoverDock::after\s*\{[\s\S]*?width:\s*12px;[\s\S]*?pointer-events:\s*auto;/);
+  assert.match(css, /\.ordisHoverDock\.is-left::after\s*\{[\s\S]*?left:\s*100%;/);
+  assert.match(css, /\.ordisHoverDock\.is-right::after\s*\{[\s\S]*?right:\s*100%;/);
+
+  const dockedBobRule = css.match(
+    /\.ordisPetRoot\.is-docked-left:not\(\.is-hovered\)\s+\.ordisFloatBody,\s*\.ordisPetRoot\.is-docked-right:not\(\.is-hovered\)\s+\.ordisFloatBody\s*\{([^}]*)\}/,
+  );
+  assert.ok(dockedBobRule, 'expected dedicated docked hover float-bob rule');
+  assert.match(dockedBobRule[1], /animation-play-state:\s*paused/);
+  assert.doesNotMatch(dockedBobRule[1], /animation:\s*none/);
+
+  assert.match(tsx, /className="ordisDockHitBridge"/);
+  assert.match(tsx, /HOVER_CHIP_ENTER_DELAY_MS/);
+  assert.match(tsx, /HOVER_LEAVE_GRACE_MS/);
+  assert.match(tsx, /appliedDesktopFrame/);
+  assert.match(tsx, /hoverChipVisible/);
 });

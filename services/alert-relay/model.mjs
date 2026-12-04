@@ -10,6 +10,14 @@
 import { timingSafeEqual } from 'node:crypto';
 
 export const ALLOWED_CHANNELS = new Set(['discord', 'telegram', 'bark', 'webpush']);
+
+export class BadRequestError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'BadRequestError';
+    this.statusCode = 400;
+  }
+}
 export const ALLOWED_RULE_TYPES = new Set([
   'price_below',
   'price_above',
@@ -157,16 +165,16 @@ export function isPublicHttpsUrl(rawUrl) {
 
 export function validateDeliveryTarget(channel, target) {
   if (!ALLOWED_CHANNELS.has(channel)) {
-    throw Error('Unsupported notification channel');
+    throw new BadRequestError('Unsupported notification channel');
   }
   if (!target || typeof target !== 'object') {
-    throw Error('Delivery target is required');
+    throw new BadRequestError('Delivery target is required');
   }
 
   if (channel === 'discord') {
     const webhookUrl = String(target.webhookUrl ?? '').trim();
     if (!isPublicHttpsUrl(webhookUrl)) {
-      throw Error('Discord webhookUrl must be a public HTTPS URL');
+      throw new BadRequestError('Discord webhookUrl must be a public HTTPS URL');
     }
     const parsed = new URL(webhookUrl);
     const host = parsed.hostname.toLowerCase();
@@ -174,7 +182,7 @@ export function validateDeliveryTarget(channel, target) {
       (host !== 'discord.com' && host !== 'discordapp.com' && !host.endsWith('.discord.com')) ||
       !parsed.pathname.startsWith('/api/webhooks/')
     ) {
-      throw Error('Discord webhookUrl must point to discord.com/api/webhooks/...');
+      throw new BadRequestError('Discord webhookUrl must point to discord.com/api/webhooks/...');
     }
     return { webhookUrl };
   }
@@ -183,10 +191,10 @@ export function validateDeliveryTarget(channel, target) {
     const botToken = String(target.botToken ?? '').trim();
     const chatId = String(target.chatId ?? '').trim();
     if (!/^\d+:[A-Za-z0-9_-]{20,}$/.test(botToken)) {
-      throw Error('Invalid Telegram botToken format');
+      throw new BadRequestError('Invalid Telegram botToken format');
     }
     if (!/^-?\d{3,20}$/.test(chatId) && !/^@[a-zA-Z0-9_]{4,32}$/.test(chatId)) {
-      throw Error('Invalid Telegram chatId');
+      throw new BadRequestError('Invalid Telegram chatId');
     }
     return { botToken, chatId };
   }
@@ -194,7 +202,7 @@ export function validateDeliveryTarget(channel, target) {
   if (channel === 'bark') {
     const endpointUrl = String(target.endpointUrl ?? '').trim();
     if (!isPublicHttpsUrl(endpointUrl)) {
-      throw Error('Bark endpointUrl must be a public HTTPS URL');
+      throw new BadRequestError('Bark endpointUrl must be a public HTTPS URL');
     }
     return { endpointUrl: endpointUrl.replace(/\/+$/, '') };
   }
@@ -204,25 +212,25 @@ export function validateDeliveryTarget(channel, target) {
   const p256dh = String(target.keys?.p256dh ?? target.p256dh ?? '').trim();
   const auth = String(target.keys?.auth ?? target.auth ?? '').trim();
   if (!isPublicHttpsUrl(endpoint)) {
-    throw Error('Web Push endpoint must be a public HTTPS URL');
+    throw new BadRequestError('Web Push endpoint must be a public HTTPS URL');
   }
   if (p256dh.length < 16 || auth.length < 8) {
-    throw Error('Web Push keys.p256dh and keys.auth are required');
+    throw new BadRequestError('Web Push keys.p256dh and keys.auth are required');
   }
   return { endpoint, keys: { p256dh, auth } };
 }
 
 export function validateAlertRule(body) {
   if (!body || typeof body !== 'object') {
-    throw Error('Invalid rule payload');
+    throw new BadRequestError('Invalid rule payload');
   }
   const ownerId = String(body.ownerId ?? '').trim();
   if (!/^[a-zA-Z0-9._-]{3,64}$/.test(ownerId)) {
-    throw Error('Invalid ownerId');
+    throw new BadRequestError('Invalid ownerId');
   }
   const ruleType = String(body.ruleType ?? '').trim().toLowerCase();
   if (!ALLOWED_RULE_TYPES.has(ruleType)) {
-    throw Error('Invalid ruleType');
+    throw new BadRequestError('Invalid ruleType');
   }
   const channel = String(body.channel ?? '').trim().toLowerCase();
   const target = validateDeliveryTarget(channel, body.target);
@@ -234,10 +242,10 @@ export function validateAlertRule(body) {
     const itemSlug = String(cond.itemSlug ?? '').trim().toLowerCase();
     const targetPlat = Number(cond.targetPlat);
     if (!/^[a-z0-9_-]{2,96}$/.test(itemSlug)) {
-      throw Error('condition.itemSlug is required for price rules');
+      throw new BadRequestError('condition.itemSlug is required for price rules');
     }
     if (!Number.isFinite(targetPlat) || targetPlat <= 0 || targetPlat > 1_000_000) {
-      throw Error('condition.targetPlat must be a positive number');
+      throw new BadRequestError('condition.targetPlat must be a positive number');
     }
     condition = { itemSlug, targetPlat: Number(targetPlat.toFixed(2)) };
   } else {

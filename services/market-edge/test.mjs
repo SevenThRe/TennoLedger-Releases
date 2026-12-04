@@ -97,6 +97,28 @@ test('evaluateRiven rewards god-roll synergy + harmless negative and fuses comps
   assert.ok(godRoll.estimatedMedian > badRoll.estimatedMedian * 2);
 });
 
+test('evaluateRiven and aggregateOhlcvCandles ignore prototype-property stat and range collisions', () => {
+  const res = evaluateRiven({
+    weaponSlug: 'torid',
+    positives: ['constructor', '__proto__', 'prototype', 'toString'],
+    negative: 'constructor',
+    disposition: 1.0,
+    rolls: 0,
+  });
+  assert.ok(Number.isFinite(res.synergyScore) && res.synergyScore > 0);
+  assert.ok(Number.isFinite(res.estimatedMin) && res.estimatedMin >= 10);
+  assert.ok(Number.isFinite(res.estimatedMedian) && res.estimatedMedian >= 15);
+  assert.ok(Number.isFinite(res.estimatedMax) && res.estimatedMax >= res.estimatedMedian);
+
+  const now = Date.parse('2026-10-30T12:00:00Z');
+  const candles = aggregateOhlcvCandles(
+    [{ ts: '2026-10-28T01:00:00Z', platinum: 40, quantity: 2 }],
+    'constructor',
+    now,
+  );
+  assert.equal(candles.length, 1);
+});
+
 test('HTTP server ingests WFM orders & rivens into SQLite WAL and serves summaries, candles, arbitrage, and valuations', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'market-edge-'));
   const dbPath = join(dir, 'market.sqlite');

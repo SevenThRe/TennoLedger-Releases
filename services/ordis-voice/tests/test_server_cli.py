@@ -167,7 +167,19 @@ def test_server_synthesize_stream_ndjson_and_prevalidation() -> None:
             "/api/synthesize/stream",
             json={"text": "hello", "max_chars": 0},
         )
-        assert bad_max_chars.status_code == 400
+        assert bad_max_chars.status_code == 422
+
+        too_small_max_chars = client.post(
+            "/api/synthesize/stream",
+            json={"text": "hello", "max_chars": 15},
+        )
+        assert too_small_max_chars.status_code == 422
+
+        too_large_max_chars = client.post(
+            "/api/synthesize/stream",
+            json={"text": "hello", "max_chars": 501},
+        )
+        assert too_large_max_chars.status_code == 422
 
         stream_resp = client.post(
             "/api/synthesize/stream",
@@ -458,3 +470,81 @@ async def test_server_concurrency_semaphore_caps_parallel_syntheses() -> None:
 
     assert all(r.status_code == 200 for r in responses)
     assert peak <= 2
+
+
+def test_server_loads_auth_token_from_dotenv_and_env_override(tmp_path: Path) -> None:
+    env_file = tmp_path / ".env"
+    env_file.write_text("ORDIS_VOICE_TOKEN=dotenv-secret-token\n", encoding="utf-8")
+
+    cfg_from_dotenv = load_config(project_root=SERVICE_ROOT, env_path=env_file, environ={})
+    assert cfg_from_dotenv.auth_token == "dotenv-secret-token"
+
+    app_dotenv = create_app(cfg_from_dotenv)
+    with TestClient(app_dotenv) as client:
+        assert client.get("/api/presets").status_code == 401
+        ok = client.get(
+            "/api/presets",
+            headers={"Authorization": "Bearer dotenv-secret-token"},
+        )
+        assert ok.status_code == 200
+
+    cfg_from_env = load_config(
+        project_root=SERVICE_ROOT,
+        env_path=env_file,
+        environ={"ORDIS_VOICE_TOKEN": "env-override-token"},
+    )
+    assert cfg_from_env.auth_token == "env-override-token"
+
+
+def test_server_stream_yields_structured_error_frame_on_tts_error() -> None:
+    class _BrokenStreamBackend:
+        name = "broken-stream"
+
+        async def synthesize(
+            self,
+            text: str,
+            mode: VoiceMode,
+            *,
+            sample_rate: int = 24000,
+        ) -> AudioBuffer:
+            raise TTSError("upstream backend crashed mid-stream")
+
+        async def aclose(self) -> None:
+            return None
+
+    cfg = _make_config(backend="mock")
+    app = create_app(cfg, backend=_BrokenStreamBackend())
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/synthesize/stream",
+            json={"text": "Operator, testing stream error."},
+        )
+
+    assert resp.status_code == 200
+    lines = [line for line in resp.text.splitlines() if line.strip()]
+    assert len(lines) == 1
+    frame = json.loads(lines[0])
+    assert frame["type"] == "error"
+    assert frame["error"] == "tts_error"
+    assert "upstream backend crashed mid-stream" in frame["detail"]
+
+
+def test_server_rejects_request_body_over_64kib_with_413() -> None:
+    cfg = _make_config(backend="mock")
+    app = create_app(cfg)
+    oversized = b'{"text":"' + (b"a" * (64 * 1024 + 128)) + b'"}'
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/synthesize",
+            content=oversized,
+            headers={
+                "Content-Type": "application/json",
+                "Origin": "http://tauri.localhost",
+            },
+        )
+
+    assert resp.status_code == 413
+    assert resp.headers.get("access-control-allow-origin") == "http://tauri.localhost"
+    assert "65536" in resp.json()["detail"]

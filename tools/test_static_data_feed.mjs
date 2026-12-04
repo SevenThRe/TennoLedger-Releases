@@ -10,6 +10,8 @@ import {
   verifyManifestSignature,
 } from '../services/refpack-pipeline/model.mjs';
 import {
+  fetchLiveWfmBatch,
+  parseArgs,
   readGzipJson,
   writeStaticFeedBundle,
 } from './build-static-data-feed.mjs';
@@ -129,6 +131,79 @@ test('static data feed builds anti-manipulation market snapshot, rolling OHLCV h
       const actualHash = createHash('sha256').update(readFileSync(path.join(out2, fileName))).digest('hex');
       assert.equal(actualHash, expectedHash, `checksum mismatch for ${fileName}`);
     }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('parseArgs accepts --delay-ms 0 and falls back on invalid values', () => {
+  assert.equal(parseArgs(['--delay-ms', '0']).delayMs, 0);
+  assert.equal(parseArgs(['--delay-ms=0']).delayMs, 0);
+  assert.equal(parseArgs(['--delay-ms', '-1']).delayMs, 420);
+  assert.equal(parseArgs(['--delay-ms=abc']).delayMs, 420);
+  assert.equal(parseArgs(['--delay-ms=']).delayMs, 420);
+});
+
+test('writeStaticFeedBundle fails fast on empty refpack catalog without clobbering existing files', async () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'tennoledger-empty-refpack-'));
+  try {
+    const emptyFixture = path.join(tmp, 'empty.json');
+    const outDir = path.join(tmp, 'out');
+    writeFileSync(emptyFixture, JSON.stringify({ catalogItems: [] }));
+
+    await assert.rejects(
+      () =>
+        writeStaticFeedBundle({
+          mode: 'refpack',
+          outDir,
+          fixturePath: emptyFixture,
+        }),
+      /Empty refpack catalog/,
+    );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('live market mode logs non-429 fetch errors and fails fast when snapshot has 0 items', async () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'tennoledger-live-outage-'));
+  try {
+    const warnings = [];
+    const mockFetch = async url => {
+      if (String(url).endsWith('/v2/items')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            data: [{ slug: 'mesa_prime_set', ducats: 100, tags: ['prime'], i18n: { en: { name: 'Mesa Prime Set' } } }],
+          }),
+        };
+      }
+      return { ok: false, status: 503, json: async () => ({}) };
+    };
+
+    const batch = await fetchLiveWfmBatch({
+      maxItems: 5,
+      delayMs: 0,
+      fetchImpl: mockFetch,
+      logger: { warn: msg => warnings.push(msg) },
+    });
+    assert.deepEqual(batch.ordersBySlug, {});
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /mesa_prime_set/);
+    assert.match(warnings[0], /503/);
+
+    await assert.rejects(
+      () =>
+        writeStaticFeedBundle({
+          mode: 'market',
+          outDir: path.join(tmp, 'out'),
+          delayMs: 0,
+          fetchImpl: mockFetch,
+          logger: { warn: () => {} },
+        }),
+      /Empty live market snapshot/,
+    );
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

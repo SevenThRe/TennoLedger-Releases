@@ -125,6 +125,34 @@ class TestCheckBoundaries(unittest.TestCase):
         self.assertEqual(violations[0].rule_id, "ARCH002_NO_PROXY_IN_PRODUCTION")
         self.assertIn("HOW TO FIX ROOT CAUSE:", violations[0].format())
 
+    def test_rust_no_proxy_ignores_comments_and_strings_that_attempt_bypass(self) -> None:
+        rust_dir = self.root / "desktop" / "src-tauri" / "src"
+        rust_dir.mkdir(parents=True)
+        (rust_dir / "bypass.rs").write_text(
+            "// #[cfg(test)] {\n"
+            "fn prod_after_comment() {\n"
+            '    let _ignored = "#[cfg(test)] { .no_proxy() }";\n'
+            "    let _ = reqwest::blocking::Client::builder().no_proxy();\n"
+            "}\n"
+            "#[cfg(test)]\n"
+            "mod tests {\n"
+            "    fn helper() {\n"
+            "        // {\n"
+            '        let _s = "{";\n'
+            "        let _ = reqwest::blocking::Client::builder().no_proxy();\n"
+            "    }\n"
+            "}\n"
+            "#[cfg(not(test))]\n"
+            "fn prod_after_test_mod() {\n"
+            "    let _ = reqwest::blocking::Client::builder().no_proxy();\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        violations = check_rust_no_proxy(self.root)
+        self.assertEqual(len(violations), 2)
+        self.assertEqual([v.line_number for v in violations], [4, 16])
+
     def test_lint_suppression_catches_ts_directives(self) -> None:
         src_dir = self.root / "desktop" / "src"
         src_dir.mkdir(parents=True)
@@ -227,6 +255,34 @@ class TestCheckBoundaries(unittest.TestCase):
         self.assertEqual(len(violations), 1)
         self.assertIn("LeakedSingleLine", violations[0].message)
         self.assertIn("api_secret", violations[0].message)
+
+    def test_credential_leakage_catches_multiline_derive_serialize(self) -> None:
+        rust_dir = self.root / "desktop" / "src-tauri" / "src"
+        rust_dir.mkdir(parents=True)
+        (rust_dir / "multiline_diag.rs").write_text(
+            "#[derive(\n"
+            "    Debug,\n"
+            "    Clone,\n"
+            "    Serialize,\n"
+            ")]\n"
+            "pub struct MultilineSecret {\n"
+            "    pub api_token: String,\n"
+            "}\n"
+            "#[derive(\n"
+            "    Debug,\n"
+            "    Deserialize,\n"
+            ")]\n"
+            "pub struct InputOnly {\n"
+            "    pub password: String,\n"
+            "}\n",
+            encoding="utf-8",
+        )
+
+        violations = check_credential_leakage(self.root)
+        self.assertEqual(len(violations), 1)
+        self.assertEqual(violations[0].rule_id, "ARCH004_NO_RAW_CREDENTIAL_SERIALIZATION")
+        self.assertIn("MultilineSecret", violations[0].message)
+        self.assertIn("api_token", violations[0].message)
 
     def test_skill_hygiene_catches_missing_frontmatter(self) -> None:
         skill_dir = self.root / ".agents" / "skills" / "demo"

@@ -13,6 +13,7 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
+  BadRequestError,
   SlidingWindowRateLimiter,
   authorized,
   digest,
@@ -26,20 +27,6 @@ import {
 const directory = dirname(fileURLToPath(import.meta.url));
 const MAX_SHARES = 1000;
 const MAX_BODY_BYTES = 20 * 1024 * 1024;
-const KNOWN_CLIENT_ERRORS = new Set([
-  'Invalid fields',
-  'Invalid snapshot',
-  'Invalid timestamp',
-  'Invalid amount',
-  'Invalid expiry',
-  'Invalid client',
-  'Invalid title',
-  'Snapshot too large',
-  'Share limit reached',
-  'Share unavailable',
-  'Unknown share',
-  'Body too large',
-]);
 
 function defaultLogger(entry) {
   process.stdout.write(`${JSON.stringify(entry)}\n`);
@@ -199,7 +186,7 @@ function openGrantStore(storagePath, nowFn) {
       try {
         const current = Number(countStmt.get()?.count ?? 0);
         if (current >= MAX_SHARES) {
-          throw Error('Share limit reached');
+          throw new BadRequestError('Share limit reached');
         }
         insertStmt.run(
           id,
@@ -235,7 +222,7 @@ function openGrantStore(storagePath, nowFn) {
       db.exec('BEGIN IMMEDIATE');
       try {
         const existing = byIdStmt.get(id);
-        if (!existing) throw Error('Unknown share');
+        if (!existing) throw new BadRequestError('Unknown share');
         revokeStmt.run(updatedAt, id);
         db.exec('COMMIT');
         return toMetadata({ ...existing, revoked: 1, updated_at: updatedAt });
@@ -253,7 +240,7 @@ function openGrantStore(storagePath, nowFn) {
       try {
         const existing = byIdStmt.get(id);
         if (!existing || existing.revoked === 1 || Date.parse(existing.expires_at) <= nowMs) {
-          throw Error('Share unavailable');
+          throw new BadRequestError('Share unavailable');
         }
         const selectedFields = JSON.parse(existing.fields_json);
         const filtered = filterSnapshot(rawSnapshot, selectedFields);
@@ -290,6 +277,7 @@ export async function createShareServer({
   statsRateLimitPerMin = parsePositiveInt(process.env.STATS_RATE_LIMIT_PER_MIN, 120),
   adminRateLimitPerMin = parsePositiveInt(process.env.ADMIN_RATE_LIMIT_PER_MIN, 60),
   rateLimitWindowMs = 60_000,
+  maxBodyBytes = MAX_BODY_BYTES,
   logger = defaultLogger,
 } = {}) {
   if (
@@ -368,12 +356,18 @@ export async function createShareServer({
     const chunks = [];
     for await (const chunk of req) {
       length += chunk.length;
-      if (length > MAX_BODY_BYTES) {
-        throw Error('Body too large');
+      if (length > maxBodyBytes) {
+        const err = new Error('Body too large');
+        err.statusCode = 413;
+        throw err;
       }
       chunks.push(chunk);
     }
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    try {
+      return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      throw new BadRequestError('Invalid JSON');
+    }
   };
 
   const server = http.createServer(async (req, res) => {
@@ -511,8 +505,14 @@ export async function createShareServer({
 
       return send(req, res, startedAt, 405, { error: 'Method not allowed' });
     } catch (err) {
-      const message = KNOWN_CLIENT_ERRORS.has(err?.message) ? err.message : 'Invalid request';
-      return send(req, res, startedAt, 400, { error: message });
+      const status =
+        err?.statusCode === 413
+          ? 413
+          : err?.statusCode === 400 || err instanceof BadRequestError
+            ? 400
+            : 500;
+      const message = status < 500 ? err.message : 'Internal server error';
+      return send(req, res, startedAt, status, { error: message });
     }
   });
 

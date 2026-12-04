@@ -4,6 +4,7 @@
 use crate::relic::{casefold, fuzzy_match_aliases};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -126,8 +127,18 @@ fn metadata_patterns() -> &'static MetadataPatterns {
     })
 }
 
+fn html_tag_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"<[^>]+>").expect("valid html tag regex"))
+}
+
+fn strip_markup_tags(text: &str) -> Cow<'_, str> {
+    html_tag_re().replace_all(text, "")
+}
+
 pub fn normalized(text: &str) -> String {
-    let nfkc: String = text.nfkc().collect();
+    let cleaned = strip_markup_tags(text);
+    let nfkc: String = cleaned.nfkc().collect();
     casefold(&nfkc)
         .chars()
         .filter(|c| c.is_alphanumeric())
@@ -224,23 +235,28 @@ impl CaptureCatalog {
             let (Some(key), Some(name)) = (source.id.as_deref(), source.name.as_deref()) else {
                 continue;
             };
-            if !key.starts_with("/Lotus/") || name.chars().count() > 180 {
+            let clean_name = strip_markup_tags(name).trim().to_string();
+            if !key.starts_with("/Lotus/")
+                || clean_name.is_empty()
+                || clean_name.chars().count() > 180
+            {
                 continue;
             }
             let zh = source
                 .zh
                 .as_deref()
                 .filter(|z| !z.contains('\u{fffd}'))
-                .map(String::from);
+                .map(|z| strip_markup_tags(z).trim().to_string())
+                .filter(|z| !z.is_empty());
             weapons.insert(
                 key.to_string(),
                 WeaponEntry {
                     id: key.to_string(),
-                    name: name.to_string(),
+                    name: clean_name.clone(),
                     zh: zh.clone(),
                 },
             );
-            let mut all_aliases: Vec<&str> = vec![name];
+            let mut all_aliases: Vec<&str> = vec![clean_name.as_str()];
             if let Some(ref z) = zh {
                 all_aliases.push(z.as_str());
             }
@@ -250,12 +266,25 @@ impl CaptureCatalog {
                 }
             }
             for alias in all_aliases {
-                let len = alias.chars().count();
+                if alias.chars().count() > 180 {
+                    continue;
+                }
+                let norm = normalized(alias);
+                let len = norm.chars().count();
                 if (2..=180).contains(&len) {
                     weapon_aliases
-                        .entry(normalized(alias))
+                        .entry(norm.clone())
                         .or_default()
                         .insert(key.to_string());
+                    if let Some(stripped) = norm.strip_prefix("archwing") {
+                        let stripped_len = stripped.chars().count();
+                        if (2..=180).contains(&stripped_len) {
+                            weapon_aliases
+                                .entry(stripped.to_string())
+                                .or_default()
+                                .insert(key.to_string());
+                        }
+                    }
                 }
             }
         }
@@ -675,7 +704,8 @@ enum TitleMatch {
 }
 
 fn parse_title(line: &Line, catalog: &CaptureCatalog) -> Option<TitleMatch> {
-    let nfkc: String = line.text.nfkc().collect();
+    let cleaned = strip_markup_tags(&line.text);
+    let nfkc: String = cleaned.nfkc().collect();
     let text = nfkc.trim();
     // Map each char of folded alnum sequence back to its byte offset in `text`.
     let mut positions: Vec<(usize, usize, char)> = Vec::new();
@@ -1284,4 +1314,99 @@ pub fn capture_events(
         .event
         .into_iter()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_attrs() -> Vec<AttributeSource> {
+        vec![
+            AttributeSource {
+                slug: Some("base_damage_/_melee_damage".into()),
+                name: Some("Damage".into()),
+                zh: Some("伤害".into()),
+                aliases: None,
+            },
+            AttributeSource {
+                slug: Some("critical_chance".into()),
+                name: Some("Critical Chance".into()),
+                zh: Some("暴击几率".into()),
+                aliases: None,
+            },
+        ]
+    }
+
+    fn block(text: &str, y: f64) -> OcrBlock {
+        OcrBlock {
+            text: text.to_string(),
+            x: 200.0,
+            y,
+            w: 260.0,
+            h: 24.0,
+            confidence: 0.98,
+        }
+    }
+
+    #[test]
+    fn normalized_strips_markup_tags() {
+        assert_eq!(normalized("<ARCHWING> 棱晶 真理巨剑"), "棱晶真理巨剑");
+        assert_eq!(normalized("<ARCHWING> 圣使"), "圣使");
+        assert_eq!(normalized("<ARCHWING> Prisma Veritux"), "prismaveritux");
+    }
+
+    #[test]
+    fn archwing_tagged_and_baked_aliases_match_without_tag() {
+        let veritux_id = "/Lotus/Weapons/Tenno/Archwing/Melee/VoidTraderArchsword/VTArchSwordWeapon";
+        let amesha_id = "/Lotus/Powersuits/Archwing/SupportJetPack/SupportJetPack";
+        let knux_id = "/Lotus/Weapons/Tenno/Archwing/Melee/GrnArchHand/GrnArchHandWeapon";
+
+        let catalog = CaptureCatalog::new(
+            &[
+                WeaponSource {
+                    id: Some(veritux_id.into()),
+                    name: Some("Prisma Veritux".into()),
+                    zh: Some("<ARCHWING> 棱晶 真理巨剑".into()),
+                    aliases: Some(vec!["archwing棱晶真理巨剑".into(), "prismaveritux".into()]),
+                },
+                WeaponSource {
+                    id: Some(amesha_id.into()),
+                    name: Some("<ARCHWING> Amesha".into()),
+                    zh: Some("<ARCHWING> 圣使".into()),
+                    aliases: None,
+                },
+                WeaponSource {
+                    id: Some(knux_id.into()),
+                    name: Some("Knux".into()),
+                    zh: None,
+                    aliases: Some(vec!["archwing克纳克斯".into(), "knux".into()]),
+                },
+            ],
+            &test_attrs(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            catalog.weapons[veritux_id].zh.as_deref(),
+            Some("棱晶 真理巨剑")
+        );
+        assert_eq!(catalog.weapons[amesha_id].name, "Amesha");
+        assert_eq!(catalog.weapons[amesha_id].zh.as_deref(), Some("圣使"));
+
+        for (title, expected_id) in [
+            ("棱晶 真理巨剑 Visi-crita", veritux_id),
+            ("棱晶·真理巨剑 维斯-克里塔", veritux_id),
+            ("圣使 Visi-crita", amesha_id),
+            ("克纳克斯 Visi-crita", knux_id),
+        ] {
+            let blocks = vec![
+                block(title, 100.0),
+                block("+120% 伤害", 180.0),
+                block("+80% 暴击几率", 220.0),
+            ];
+            let events = capture_events(&blocks, 1600.0, 900.0, &catalog, Some("chat"), true);
+            assert_eq!(events.len(), 1, "expected match for {title}");
+            assert_eq!(events[0].cards[0].weapon_id, expected_id);
+        }
+    }
 }

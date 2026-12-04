@@ -49,6 +49,36 @@ export function extractClientIp(
   return remoteAddress || 'unknown';
 }
 
+export class SlidingWindowRateLimiter {
+  constructor(maxRequests = 120, windowMs = 60_000, maxBuckets = 10_000) {
+    this.maxRequests = parsePositiveInt(maxRequests, 120);
+    this.windowMs = parsePositiveInt(windowMs, 60_000);
+    this.maxBuckets = parsePositiveInt(maxBuckets, 10_000);
+    this.buckets = new Map();
+  }
+
+  allow(ip, now = Date.now()) {
+    const key = String(ip || 'unknown');
+    const list = (this.buckets.get(key) ?? []).filter(ts => now - ts < this.windowMs);
+    this.buckets.delete(key);
+    if (this.buckets.size >= this.maxBuckets) {
+      const oldest = this.buckets.keys().next().value;
+      if (oldest !== undefined) this.buckets.delete(oldest);
+    }
+    if (list.length >= this.maxRequests) {
+      this.buckets.set(key, list);
+      return {
+        allowed: false,
+        remaining: 0,
+        retryAfterSec: Math.max(1, Math.ceil((this.windowMs - (now - list[0])) / 1000)),
+      };
+    }
+    list.push(now);
+    this.buckets.set(key, list);
+    return { allowed: true, remaining: this.maxRequests - list.length, retryAfterSec: 0 };
+  }
+}
+
 export function sha256Hex(value) {
   return createHash('sha256').update(String(value ?? '')).digest('hex');
 }

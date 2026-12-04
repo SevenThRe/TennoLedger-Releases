@@ -14,6 +14,7 @@ import { pathToFileURL } from 'node:url';
 import {
   ALLOWED_CATEGORIES,
   ALLOWED_PROVIDERS,
+  SlidingWindowRateLimiter,
   buildGatewayRequest,
   chunkDocument,
   extractClientIp,
@@ -131,6 +132,10 @@ export function createWikiRagServer(options = {}) {
     1,
     { min: 1, max: 16 },
   );
+  const rateLimitPerMin = parsePositiveInt(
+    options.rateLimitPerMin ?? process.env.RATE_LIMIT_PER_MIN,
+    120,
+  );
   const corsOrigin = String(options.corsOrigin ?? process.env.CORS_ORIGIN ?? '*').trim() || '*';
   const upstreamTimeoutMs = parsePositiveInt(options.upstreamTimeoutMs, 20_000);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
@@ -139,6 +144,7 @@ export function createWikiRagServer(options = {}) {
   const logger = options.logger === undefined ? defaultLogger : options.logger;
 
   const db = openRagDb(dbPath);
+  const limiter = new SlidingWindowRateLimiter(rateLimitPerMin, 60_000);
 
   const upsertDocStmt = db.prepare(`
     INSERT INTO documents (doc_id, title, category, lang, source_url, version_tag, content_sha256, updated_at)
@@ -312,6 +318,25 @@ export function createWikiRagServer(options = {}) {
       }
 
       if (req.method === 'POST' && url.pathname === '/api/v1/retrieve') {
+        const clientIp = extractClientIp(
+          {
+            xForwardedFor: req.headers['x-forwarded-for'],
+            remoteAddress: req.socket?.remoteAddress,
+          },
+          { trustProxy, trustedProxyHops },
+        );
+        const rate = limiter.allow(clientIp, nowFn());
+        if (!rate.allowed) {
+          respond(
+            req,
+            res,
+            startedAt,
+            429,
+            { ok: false, error: 'Rate limit exceeded' },
+            { 'Retry-After': String(rate.retryAfterSec) },
+          );
+          return;
+        }
         const body = await readJsonBody(req);
         const query = String(body?.query ?? '').trim();
         if (!query || query.length > 300) {
@@ -336,6 +361,25 @@ export function createWikiRagServer(options = {}) {
       }
 
       if (req.method === 'POST' && url.pathname === '/api/v1/gateway/chat') {
+        const clientIp = extractClientIp(
+          {
+            xForwardedFor: req.headers['x-forwarded-for'],
+            remoteAddress: req.socket?.remoteAddress,
+          },
+          { trustProxy, trustedProxyHops },
+        );
+        const rate = limiter.allow(clientIp, nowFn());
+        if (!rate.allowed) {
+          respond(
+            req,
+            res,
+            startedAt,
+            429,
+            { ok: false, error: 'Rate limit exceeded' },
+            { 'Retry-After': String(rate.retryAfterSec) },
+          );
+          return;
+        }
         if (!isAuthorizedBearer(req.headers.authorization, gatewayApiKey)) {
           respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
           return;
@@ -360,14 +404,7 @@ export function createWikiRagServer(options = {}) {
           return;
         }
 
-        const clientIp = extractClientIp(
-          {
-            xForwardedFor: req.headers['x-forwarded-for'],
-            remoteAddress: req.socket?.remoteAddress,
-          },
-          { trustProxy, trustedProxyHops },
-        );
-        const clientKey = String(body.clientId || clientIp).slice(0, 96);
+        const clientKey = String(clientIp || 'unknown').slice(0, 96);
         const day = new Date(nowFn()).toISOString().slice(0, 10);
         const currentQuota = getQuotaStmt.get(clientKey, day) ?? { requests: 0, tokens: 0 };
 

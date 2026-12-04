@@ -33,7 +33,7 @@ mod win_impl {
     use std::path::Path;
     use std::sync::Once;
     use windows::core::{Interface, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, HWND, POINT, RECT};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT, RECT};
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
     use windows::Win32::Graphics::Direct3D11::{
         D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX,
@@ -76,6 +76,17 @@ mod win_impl {
         });
     }
 
+    struct HandleGuard(HANDLE);
+    impl Drop for HandleGuard {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.0.is_invalid() {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
+
     pub fn validate_foreground_warframe() -> Result<GameClientBounds, String> {
         ensure_dpi_aware();
         unsafe {
@@ -93,6 +104,7 @@ mod win_impl {
             if handle.is_invalid() {
                 return Err("No foreground game".into());
             }
+            let handle_guard = HandleGuard(handle);
             let mut buf = vec![0u16; 32768];
             let mut len = buf.len() as u32;
             let qres = QueryFullProcessImageNameW(
@@ -101,8 +113,8 @@ mod win_impl {
                 PWSTR(buf.as_mut_ptr()),
                 &mut len,
             );
-            let _ = CloseHandle(handle);
-            if qres.is_err() {
+            drop(handle_guard);
+            if qres.is_err() || (len as usize) > buf.len() {
                 return Err("Foreground process is not Warframe".into());
             }
             let exe_path = String::from_utf16_lossy(&buf[..len as usize]);
@@ -117,7 +129,8 @@ mod win_impl {
 
             let mut title_buf = [0u16; 512];
             let tlen = GetWindowTextW(hwnd, &mut title_buf);
-            let title = String::from_utf16_lossy(&title_buf[..tlen.max(0) as usize]);
+            let safe_tlen = (tlen.max(0) as usize).min(title_buf.len());
+            let title = String::from_utf16_lossy(&title_buf[..safe_tlen]);
             if !title.to_ascii_lowercase().contains("warframe") {
                 return Err("Unexpected game title".into());
             }
@@ -302,13 +315,14 @@ mod win_impl {
                 && sy + sh as i32 <= r.bottom
         }
 
-        fn ensure_staging(
-            &mut self,
+        fn ensure_staging_for(
+            device: &ID3D11Device,
+            staging: &mut Option<(ID3D11Texture2D, u32, u32, DXGI_FORMAT)>,
             w: u32,
             h: u32,
             fmt: DXGI_FORMAT,
         ) -> Result<ID3D11Texture2D, String> {
-            if let Some((ref tex, sw, sh, sfmt)) = self.staging {
+            if let Some((ref tex, sw, sh, sfmt)) = *staging {
                 if sw == w && sh == h && sfmt == fmt {
                     return Ok(tex.clone());
                 }
@@ -330,12 +344,12 @@ mod win_impl {
             };
             let mut tex: Option<ID3D11Texture2D> = None;
             unsafe {
-                self.device
+                device
                     .CreateTexture2D(&desc, None, Some(&mut tex))
                     .map_err(|e| format!("CreateTexture2D staging: {e}"))?;
             }
             let tex = tex.ok_or("staging texture null")?;
-            self.staging = Some((tex.clone(), w, h, fmt));
+            *staging = Some((tex.clone(), w, h, fmt));
             Ok(tex)
         }
 
@@ -358,55 +372,90 @@ mod win_impl {
                     }
                     Err(e) => return Err(DxgiError::Other(format!("AcquireNextFrame: {e}"))),
                 }
+                let _frame_guard = DxgiFrameGuard(&self.dupl);
 
-                let result = (|| -> Result<RgbImage, DxgiError> {
-                    let res = resource.ok_or_else(|| DxgiError::Other("null resource".into()))?;
-                    let src_tex: ID3D11Texture2D = res
-                        .cast()
-                        .map_err(|e| DxgiError::Other(format!("cast Texture2D: {e}")))?;
-                    let mut src_desc = D3D11_TEXTURE2D_DESC::default();
-                    src_tex.GetDesc(&mut src_desc);
+                let res = resource
+                    .take()
+                    .ok_or_else(|| DxgiError::Other("null resource".into()))?;
+                let src_tex: ID3D11Texture2D = res
+                    .cast()
+                    .map_err(|e| DxgiError::Other(format!("cast Texture2D: {e}")))?;
+                let mut src_desc = D3D11_TEXTURE2D_DESC::default();
+                src_tex.GetDesc(&mut src_desc);
 
-                    let rel_x = (sx - self.desktop_rect.left) as u32;
-                    let rel_y = (sy - self.desktop_rect.top) as u32;
-                    let copy_w = sw.min(src_desc.Width.saturating_sub(rel_x));
-                    let copy_h = sh.min(src_desc.Height.saturating_sub(rel_y));
-                    if copy_w == 0 || copy_h == 0 {
-                        return Err(DxgiError::Other("empty ROI copy".into()));
-                    }
+                let rel_x = (sx - self.desktop_rect.left) as u32;
+                let rel_y = (sy - self.desktop_rect.top) as u32;
+                let copy_w = sw.min(src_desc.Width.saturating_sub(rel_x));
+                let copy_h = sh.min(src_desc.Height.saturating_sub(rel_y));
+                if copy_w == 0 || copy_h == 0 {
+                    return Err(DxgiError::Other("empty ROI copy".into()));
+                }
 
-                    let staging = self
-                        .ensure_staging(copy_w, copy_h, src_desc.Format)
-                        .map_err(DxgiError::Other)?;
-                    let src_box = D3D11_BOX {
-                        left: rel_x,
-                        top: rel_y,
-                        front: 0,
-                        right: rel_x + copy_w,
-                        bottom: rel_y + copy_h,
-                        back: 1,
-                    };
-                    self.context
-                        .CopySubresourceRegion(&staging, 0, 0, 0, 0, &src_tex, 0, Some(&src_box));
+                let staging = Self::ensure_staging_for(
+                    &self.device,
+                    &mut self.staging,
+                    copy_w,
+                    copy_h,
+                    src_desc.Format,
+                )
+                .map_err(DxgiError::Other)?;
+                let src_box = D3D11_BOX {
+                    left: rel_x,
+                    top: rel_y,
+                    front: 0,
+                    right: rel_x + copy_w,
+                    bottom: rel_y + copy_h,
+                    back: 1,
+                };
+                self.context.CopySubresourceRegion(
+                    &staging,
+                    0,
+                    0,
+                    0,
+                    0,
+                    &src_tex,
+                    0,
+                    Some(&src_box),
+                );
 
-                    let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-                    self.context
-                        .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-                        .map_err(|e| DxgiError::Other(format!("Map staging: {e}")))?;
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                self.context
+                    .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                    .map_err(|e| DxgiError::Other(format!("Map staging: {e}")))?;
+                let _map_guard = DxgiMapGuard {
+                    context: &self.context,
+                    texture: &staging,
+                };
 
-                    let decode_res = decode_dxgi_surface(
-                        mapped.pData as *const u8,
-                        mapped.RowPitch as usize,
-                        copy_w,
-                        copy_h,
-                        src_desc.Format,
-                    );
-                    self.context.Unmap(&staging, 0);
-                    decode_res.map_err(DxgiError::Other)
-                })();
+                decode_dxgi_surface(
+                    mapped.pData as *const u8,
+                    mapped.RowPitch as usize,
+                    copy_w,
+                    copy_h,
+                    src_desc.Format,
+                )
+                .map_err(DxgiError::Other)
+            }
+        }
+    }
 
-                let _ = self.dupl.ReleaseFrame();
-                result
+    struct DxgiFrameGuard<'a>(&'a IDXGIOutputDuplication);
+    impl Drop for DxgiFrameGuard<'_> {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = self.0.ReleaseFrame();
+            }
+        }
+    }
+
+    struct DxgiMapGuard<'a> {
+        context: &'a ID3D11DeviceContext,
+        texture: &'a ID3D11Texture2D,
+    }
+    impl Drop for DxgiMapGuard<'_> {
+        fn drop(&mut self) {
+            unsafe {
+                self.context.Unmap(self.texture, 0);
             }
         }
     }
@@ -424,13 +473,55 @@ mod win_impl {
         h: u32,
         fmt: DXGI_FORMAT,
     ) -> Result<RgbImage, String> {
-        let mut rgb = vec![0u8; (w as usize) * (h as usize) * 3];
+        if ptr.is_null() {
+            return Err("Null DXGI surface pointer".into());
+        }
+        if w == 0 || h == 0 {
+            return Err("Empty DXGI surface dimensions".into());
+        }
+        let bpp: usize = match fmt {
+            DXGI_FORMAT_B8G8R8A8_UNORM
+            | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+            | DXGI_FORMAT_R8G8B8A8_UNORM
+            | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
+            | DXGI_FORMAT_R10G10B10A2_UNORM => 4,
+            DXGI_FORMAT_R16G16B16A16_FLOAT => 8,
+            other => {
+                return Err(format!("Unsupported DXGI format: {}", other.0));
+            }
+        };
+
+        let w_usize = w as usize;
+        let h_usize = h as usize;
+        let row_bytes = w_usize
+            .checked_mul(bpp)
+            .ok_or_else(|| "DXGI row byte size overflow".to_string())?;
+        if pitch < row_bytes {
+            return Err(format!(
+                "DXGI row pitch {pitch} smaller than row size {row_bytes}"
+            ));
+        }
+        let total_span = (h_usize - 1)
+            .checked_mul(pitch)
+            .and_then(|off| off.checked_add(row_bytes))
+            .ok_or_else(|| "DXGI surface byte span overflow".to_string())?;
+        if total_span > isize::MAX as usize {
+            return Err("DXGI surface byte span exceeds address space".into());
+        }
+        let dst_row_bytes = w_usize
+            .checked_mul(3)
+            .ok_or_else(|| "DXGI output row size overflow".to_string())?;
+        let rgb_len = dst_row_bytes
+            .checked_mul(h_usize)
+            .ok_or_else(|| "DXGI output buffer size overflow".to_string())?;
+
+        let mut rgb = vec![0u8; rgb_len];
         match fmt {
             DXGI_FORMAT_B8G8R8A8_UNORM | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB => {
-                for y in 0..(h as usize) {
-                    let src = std::slice::from_raw_parts(ptr.add(y * pitch), (w as usize) * 4);
-                    let dst = &mut rgb[y * (w as usize) * 3..(y + 1) * (w as usize) * 3];
-                    for x in 0..(w as usize) {
+                for y in 0..h_usize {
+                    let src = std::slice::from_raw_parts(ptr.add(y * pitch), row_bytes);
+                    let dst = &mut rgb[y * dst_row_bytes..(y + 1) * dst_row_bytes];
+                    for x in 0..w_usize {
                         dst[x * 3] = src[x * 4 + 2];
                         dst[x * 3 + 1] = src[x * 4 + 1];
                         dst[x * 3 + 2] = src[x * 4];
@@ -438,10 +529,10 @@ mod win_impl {
                 }
             }
             DXGI_FORMAT_R8G8B8A8_UNORM | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => {
-                for y in 0..(h as usize) {
-                    let src = std::slice::from_raw_parts(ptr.add(y * pitch), (w as usize) * 4);
-                    let dst = &mut rgb[y * (w as usize) * 3..(y + 1) * (w as usize) * 3];
-                    for x in 0..(w as usize) {
+                for y in 0..h_usize {
+                    let src = std::slice::from_raw_parts(ptr.add(y * pitch), row_bytes);
+                    let dst = &mut rgb[y * dst_row_bytes..(y + 1) * dst_row_bytes];
+                    for x in 0..w_usize {
                         dst[x * 3] = src[x * 4];
                         dst[x * 3 + 1] = src[x * 4 + 1];
                         dst[x * 3 + 2] = src[x * 4 + 2];
@@ -449,10 +540,10 @@ mod win_impl {
                 }
             }
             DXGI_FORMAT_R16G16B16A16_FLOAT => {
-                for y in 0..(h as usize) {
-                    let src = std::slice::from_raw_parts(ptr.add(y * pitch), (w as usize) * 8);
-                    let dst = &mut rgb[y * (w as usize) * 3..(y + 1) * (w as usize) * 3];
-                    for x in 0..(w as usize) {
+                for y in 0..h_usize {
+                    let src = std::slice::from_raw_parts(ptr.add(y * pitch), row_bytes);
+                    let dst = &mut rgb[y * dst_row_bytes..(y + 1) * dst_row_bytes];
+                    for x in 0..w_usize {
                         let o = x * 8;
                         let r = f16_to_f32(u16::from_le_bytes([src[o], src[o + 1]]));
                         let g = f16_to_f32(u16::from_le_bytes([src[o + 2], src[o + 3]]));
@@ -464,10 +555,10 @@ mod win_impl {
                 }
             }
             DXGI_FORMAT_R10G10B10A2_UNORM => {
-                for y in 0..(h as usize) {
-                    let src = std::slice::from_raw_parts(ptr.add(y * pitch), (w as usize) * 4);
-                    let dst = &mut rgb[y * (w as usize) * 3..(y + 1) * (w as usize) * 3];
-                    for x in 0..(w as usize) {
+                for y in 0..h_usize {
+                    let src = std::slice::from_raw_parts(ptr.add(y * pitch), row_bytes);
+                    let dst = &mut rgb[y * dst_row_bytes..(y + 1) * dst_row_bytes];
+                    for x in 0..w_usize {
                         let o = x * 4;
                         let packed = u32::from_le_bytes([src[o], src[o + 1], src[o + 2], src[o + 3]]);
                         let r = ((packed & 0x3FF) * 255 / 1023) as u8;
@@ -479,9 +570,7 @@ mod win_impl {
                     }
                 }
             }
-            other => {
-                return Err(format!("Unsupported DXGI format: {}", other.0));
-            }
+            _ => unreachable!(),
         }
         Ok(RgbImage::from_rgb(w, h, rgb))
     }
@@ -512,10 +601,36 @@ mod win_impl {
         }
     }
 
+    struct GdiSelectGuard(HDC, HGDIOBJ);
+    impl Drop for GdiSelectGuard {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.0.is_invalid() && !self.1.is_invalid() {
+                    let _ = SelectObject(self.0, self.1);
+                }
+            }
+        }
+    }
+
     /// GDI `BitBlt` fallback capturing STRICTLY the requested virtual-desktop ROI rectangle.
     pub fn capture_gdi_roi(sx: i32, sy: i32, sw: u32, sh: u32) -> Result<RgbImage, String> {
         if sw == 0 || sh == 0 {
             return Err("Empty capture ROI".into());
+        }
+        if sw > i32::MAX as u32 || sh > i32::MAX as u32 {
+            return Err("Capture ROI dimensions out of range".into());
+        }
+        let pixels = (sw as usize)
+            .checked_mul(sh as usize)
+            .ok_or_else(|| "Capture ROI pixel count overflow".to_string())?;
+        let bgra_len = pixels
+            .checked_mul(4)
+            .ok_or_else(|| "Capture ROI BGRA size overflow".to_string())?;
+        let rgb_len = pixels
+            .checked_mul(3)
+            .ok_or_else(|| "Capture ROI RGB size overflow".to_string())?;
+        if bgra_len > isize::MAX as usize {
+            return Err("Capture ROI exceeds address space".into());
         }
         unsafe {
             let screen_dc = GetDC(None);
@@ -534,7 +649,7 @@ mod win_impl {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: sw as i32,
-                    biHeight: -(sh as i32), // top-down DIB
+                    biHeight: -(sh as i32),
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB.0,
@@ -553,12 +668,19 @@ mod win_impl {
                 0,
             )
             .map_err(|e| format!("CreateDIBSection failed: {e}"))?;
-            if hbm.is_invalid() || bits.is_null() {
-                return Err("CreateDIBSection returned null".into());
+            if hbm.is_invalid() {
+                return Err("CreateDIBSection returned invalid bitmap".into());
             }
             let _bm_guard = GdiObjGuard(HGDIOBJ(hbm.0));
+            if bits.is_null() {
+                return Err("CreateDIBSection returned null bits".into());
+            }
 
             let old = SelectObject(mem_dc, HGDIOBJ(hbm.0));
+            if old.is_invalid() {
+                return Err("SelectObject failed".into());
+            }
+            let select_guard = GdiSelectGuard(mem_dc, old);
             let blt = BitBlt(
                 mem_dc,
                 0,
@@ -570,11 +692,11 @@ mod win_impl {
                 sy,
                 SRCCOPY | CAPTUREBLT,
             );
-            SelectObject(mem_dc, old);
+            drop(select_guard);
             blt.map_err(|e| format!("BitBlt failed: {e}"))?;
 
-            let bgra = std::slice::from_raw_parts(bits as *const u8, (sw as usize) * (sh as usize) * 4);
-            let mut rgb = vec![0u8; (sw as usize) * (sh as usize) * 3];
+            let bgra = std::slice::from_raw_parts(bits as *const u8, bgra_len);
+            let mut rgb = vec![0u8; rgb_len];
             for (dst, src) in rgb.chunks_exact_mut(3).zip(bgra.chunks_exact(4)) {
                 dst[0] = src[2];
                 dst[1] = src[1];
@@ -653,6 +775,90 @@ mod win_impl {
             let img = capture_gdi_roi(sx, sy, rw, rh)?;
             verify_still_foreground(bounds.hwnd_raw)?;
             Ok(img)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn decode_dxgi_surface_rejects_null_zero_and_invalid_pitch() {
+            let buf = [0u8; 64];
+            unsafe {
+                assert!(decode_dxgi_surface(
+                    std::ptr::null(),
+                    16,
+                    2,
+                    2,
+                    DXGI_FORMAT_B8G8R8A8_UNORM
+                )
+                .is_err());
+
+                assert!(decode_dxgi_surface(
+                    buf.as_ptr(),
+                    16,
+                    0,
+                    2,
+                    DXGI_FORMAT_B8G8R8A8_UNORM
+                )
+                .is_err());
+
+                assert!(decode_dxgi_surface(
+                    buf.as_ptr(),
+                    16,
+                    2,
+                    0,
+                    DXGI_FORMAT_B8G8R8A8_UNORM
+                )
+                .is_err());
+
+                assert!(decode_dxgi_surface(
+                    buf.as_ptr(),
+                    7,
+                    2,
+                    2,
+                    DXGI_FORMAT_B8G8R8A8_UNORM
+                )
+                .is_err());
+
+                assert!(decode_dxgi_surface(
+                    buf.as_ptr(),
+                    15,
+                    2,
+                    2,
+                    DXGI_FORMAT_R16G16B16A16_FLOAT
+                )
+                .is_err());
+
+                assert!(decode_dxgi_surface(
+                    buf.as_ptr(),
+                    usize::MAX,
+                    2,
+                    2,
+                    DXGI_FORMAT_B8G8R8A8_UNORM
+                )
+                .is_err());
+
+                assert!(decode_dxgi_surface(buf.as_ptr(), 16, 2, 2, DXGI_FORMAT(0)).is_err());
+            }
+        }
+
+        #[test]
+        fn decode_dxgi_surface_decodes_padded_bgra_rows() {
+            let pitch = 12usize;
+            let mut src = vec![0u8; pitch * 2];
+            src[0..8].copy_from_slice(&[10, 20, 30, 255, 40, 50, 60, 255]);
+            src[pitch..pitch + 8].copy_from_slice(&[70, 80, 90, 255, 100, 110, 120, 255]);
+
+            let img = unsafe {
+                decode_dxgi_surface(src.as_ptr(), pitch, 2, 2, DXGI_FORMAT_B8G8R8A8_UNORM)
+            }
+            .expect("valid padded BGRA surface");
+
+            assert_eq!(img.width, 2);
+            assert_eq!(img.height, 2);
+            assert_eq!(img.data, vec![30, 20, 10, 60, 50, 40, 90, 80, 70, 120, 110, 100]);
         }
     }
 }

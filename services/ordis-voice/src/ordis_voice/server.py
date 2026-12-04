@@ -6,14 +6,15 @@ import asyncio
 import base64
 import hmac
 import json
-import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field
+from starlette.datastructures import Headers
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .config import load_config, redacted_health_summary, validate_compliance
 from .models import AppConfig
@@ -23,12 +24,83 @@ from .tts import TTSBackend, TTSError
 
 MAX_SYNTHESIS_TEXT_CHARS = 2000
 MAX_CONCURRENT_SYNTHESES = 2
+MAX_REQUEST_BODY_BYTES = 64 * 1024
 ALLOWED_CORS_ORIGINS = [
     "http://tauri.localhost",
     "https://tauri.localhost",
     "tauri://localhost",
 ]
 ALLOWED_CORS_ORIGIN_REGEX = r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$"
+
+
+class _BodySizeLimitMiddleware:
+    """Enforce a hard byte limit on HTTP request bodies before JSON parsing."""
+
+    def __init__(self, app: ASGIApp, max_bytes: int = MAX_REQUEST_BODY_BYTES) -> None:
+        self.app = app
+        self.max_bytes = max(1, int(max_bytes))
+
+    async def _send_too_large(self, scope: Scope, receive: Receive, send: Send) -> None:
+        response = JSONResponse(
+            status_code=413,
+            content={"detail": f"Request body exceeds maximum size of {self.max_bytes} bytes"},
+        )
+        await response(scope, receive, send)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = Headers(scope=scope)
+        content_length = headers.get("content-length")
+        if content_length is not None:
+            try:
+                if int(content_length) > self.max_bytes:
+                    await self._send_too_large(scope, receive, send)
+                    return
+            except ValueError:
+                pass
+
+        method = scope.get("method", "GET")
+        if (
+            method in {"GET", "HEAD", "OPTIONS"}
+            and content_length is None
+            and "transfer-encoding" not in headers
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        received = 0
+        chunks: list[bytes] = []
+        more_body = True
+        while more_body:
+            message = await receive()
+            msg_type = message.get("type")
+            if msg_type == "http.disconnect":
+                return
+            if msg_type != "http.request":
+                continue
+            chunk = message.get("body", b"")
+            if chunk:
+                received += len(chunk)
+                if received > self.max_bytes:
+                    await self._send_too_large(scope, receive, send)
+                    return
+                chunks.append(chunk)
+            more_body = bool(message.get("more_body", False))
+
+        full_body = b"".join(chunks)
+        body_replayed = False
+
+        async def replay_receive() -> Message:
+            nonlocal body_replayed
+            if not body_replayed:
+                body_replayed = True
+                return {"type": "http.request", "body": full_body, "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
 
 
 class SynthesizeRequest(BaseModel):
@@ -41,7 +113,7 @@ class StreamSynthesizeRequest(BaseModel):
     text: str
     preset: str | None = None
     strict: bool = False
-    max_chars: int = 80
+    max_chars: int = Field(default=80, ge=16, le=500)
 
 
 def create_app(
@@ -51,11 +123,12 @@ def create_app(
     auth_token: str | None = None,
     max_text_chars: int = MAX_SYNTHESIS_TEXT_CHARS,
     max_concurrent: int = MAX_CONCURRENT_SYNTHESES,
+    max_request_body_bytes: int = MAX_REQUEST_BODY_BYTES,
 ) -> FastAPI:
     """Create the FastAPI application with strict CORS, auth, limits, and lifecycle."""
     resolved_config = load_config() if config is None else config
     resolved_token = (
-        os.environ.get("ORDIS_VOICE_TOKEN", "").strip()
+        resolved_config.auth_token.strip()
         if auth_token is None
         else auth_token.strip()
     )
@@ -99,6 +172,7 @@ def create_app(
     app.state.pipeline = pipeline
     app.state.synth_semaphore = synth_semaphore
 
+    app.add_middleware(_BodySizeLimitMiddleware, max_bytes=max_request_body_bytes)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=ALLOWED_CORS_ORIGINS,
@@ -179,22 +253,30 @@ def create_app(
 
         async def ndjson_stream() -> AsyncIterator[str]:
             async with synth_semaphore:
-                async for frame in pipeline.synthesize_stream(
-                    req.text,
-                    preset_name=preset.name,
-                    strict_markup=req.strict,
-                    max_chars=req.max_chars,
-                ):
-                    payload = {
-                        "index": frame.index,
-                        "mode": frame.mode.value,
-                        "text": frame.text,
-                        "sample_rate": frame.sample_rate,
-                        "duration_sec": round(frame.duration_sec, 6),
-                        "is_transition": frame.is_transition,
-                        "audio_wav_b64": base64.b64encode(frame.wav_bytes).decode("ascii"),
+                try:
+                    async for frame in pipeline.synthesize_stream(
+                        req.text,
+                        preset_name=preset.name,
+                        strict_markup=req.strict,
+                        max_chars=req.max_chars,
+                    ):
+                        payload = {
+                            "index": frame.index,
+                            "mode": frame.mode.value,
+                            "text": frame.text,
+                            "sample_rate": frame.sample_rate,
+                            "duration_sec": round(frame.duration_sec, 6),
+                            "is_transition": frame.is_transition,
+                            "audio_wav_b64": base64.b64encode(frame.wav_bytes).decode("ascii"),
+                        }
+                        yield json.dumps(payload, ensure_ascii=False) + "\n"
+                except TTSError as exc:
+                    error_payload = {
+                        "type": "error",
+                        "error": "tts_error",
+                        "detail": str(exc),
                     }
-                    yield json.dumps(payload, ensure_ascii=False) + "\n"
+                    yield json.dumps(error_payload, ensure_ascii=False) + "\n"
 
         return StreamingResponse(
             ndjson_stream(),

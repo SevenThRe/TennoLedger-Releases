@@ -151,6 +151,7 @@ class AppConfig:
     dsp_seed: int = 42
     host: str = "127.0.0.1"
     port: int = 8789
+    auth_token: str = ""
     presets_path: Path = Path("config/presets.toml")
     fish_speech: FishSpeechConfig = field(default_factory=FishSpeechConfig)
     presets: dict[str, DspPreset] = field(default_factory=dict)

@@ -266,3 +266,79 @@ test('SSRF defense rejects IPv6 bracketed loopback/private targets, CGNAT, and D
     await ctx.close();
   }
 });
+
+test('evaluate dispatches matched webhooks with bounded concurrency and maps internal errors to 500', async () => {
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const ctx = await start({
+    evaluatorToken: 'eval-tok',
+    clientToken: 'cli-tok',
+    dispatchConcurrency: 4,
+    fetchImpl: async () => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise(resolve => setTimeout(resolve, 25));
+      inFlight -= 1;
+      return { ok: true, status: 200 };
+    },
+  });
+  try {
+    for (let i = 0; i < 8; i += 1) {
+      const res = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer cli-tok',
+        },
+        body: JSON.stringify({
+          ownerId: `tenno-${i}`,
+          ruleType: 'price_below',
+          channel: 'bark',
+          target: { endpointUrl: `https://push.example.com/key-${i}` },
+          condition: { itemSlug: 'arcane_energize', targetPlat: 500 },
+          cooldownSec: 60,
+        }),
+      });
+      assert.equal(res.status, 201);
+    }
+
+    const evalRes = await (
+      await fetch(`${ctx.baseUrl}/api/v1/evaluate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer eval-tok',
+        },
+        body: JSON.stringify({
+          events: [{ kind: 'price_tick', itemSlug: 'arcane_energize', platinum: 300 }],
+        }),
+      })
+    ).json();
+    assert.equal(evalRes.triggeredCount, 8);
+    assert.ok(maxInFlight > 1 && maxInFlight <= 4, `expected concurrency in 2..4, got ${maxInFlight}`);
+  } finally {
+    await ctx.close();
+  }
+
+  let calls = 0;
+  const broken = await start({
+    evaluatorToken: 'eval-tok',
+    clientToken: 'cli-tok',
+    now: () => {
+      calls += 1;
+      if (calls === 2) throw new Error('SQLITE_INTERNAL_SECRET_DETAIL');
+      return 1_700_000_000_000;
+    },
+  });
+  try {
+    const res = await fetch(`${broken.baseUrl}/api/v1/rules?ownerId=tenno-1`, {
+      headers: { Authorization: 'Bearer cli-tok' },
+    });
+    assert.equal(res.status, 500);
+    const body = await res.json();
+    assert.equal(body.error, 'Internal server error');
+    assert.equal(JSON.stringify(body).includes('SQLITE_INTERNAL_SECRET_DETAIL'), false);
+  } finally {
+    await broken.close();
+  }
+});

@@ -12,6 +12,14 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 export const PACKAGE_KINDS = new Set(['theme', 'ordis_preset', 'build_loadout']);
 export const MODERATION_STATUSES = new Set(['pending', 'approved', 'rejected']);
 
+export class BadRequestError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'BadRequestError';
+    this.statusCode = 400;
+  }
+}
+
 const SAFE_COLOR_RE =
   /^(?:#[0-9a-fA-F]{3,8}|rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)|hsla?\(\s*\d{1,3}\s*,\s*\d{1,3}%\s*,\s*\d{1,3}%(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\))$/;
 const FORBIDDEN_CSS_RE = /(?:url\s*\(|@import|expression\s*\(|javascript:|<script|<\/style)/i;
@@ -90,28 +98,28 @@ export function sha256Hex(value) {
 
 export function validateThemePayload(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw Error('Invalid theme payload');
+    throw new BadRequestError('Invalid theme payload');
   }
   const format = String(payload.format ?? 'alecatheme').trim().toLowerCase();
   if (format !== 'alecatheme' && format !== 'tennoledger-theme-v1') {
-    throw Error('Unsupported theme format');
+    throw new BadRequestError('Unsupported theme format');
   }
   const tokens = payload.tokens;
   if (!tokens || typeof tokens !== 'object' || Array.isArray(tokens)) {
-    throw Error('Theme tokens map is required');
+    throw new BadRequestError('Theme tokens map is required');
   }
   const entries = Object.entries(tokens);
   if (entries.length === 0 || entries.length > 80) {
-    throw Error('Theme must define 1-80 color tokens');
+    throw new BadRequestError('Theme must define 1-80 color tokens');
   }
   const cleanTokens = {};
   for (const [key, val] of entries) {
     if (!/^--?[a-zA-Z0-9_-]{2,48}$/.test(key)) {
-      throw Error(`Invalid theme token key: ${key}`);
+      throw new BadRequestError(`Invalid theme token key: ${key}`);
     }
     const strVal = String(val ?? '').trim();
     if (FORBIDDEN_CSS_RE.test(strVal) || !SAFE_COLOR_RE.test(strVal)) {
-      throw Error(`Unsafe or invalid CSS color value for token ${key}`);
+      throw new BadRequestError(`Unsafe or invalid CSS color value for token ${key}`);
     }
     cleanTokens[key] = strVal;
   }
@@ -124,25 +132,25 @@ export function validateThemePayload(payload) {
 
 export function validateOrdisPresetPayload(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw Error('Invalid Ordis preset payload');
+    throw new BadRequestError('Invalid Ordis preset payload');
   }
   const voicePreset = String(payload.voicePreset ?? 'cephalon-standard').trim();
   if (!/^[a-zA-Z0-9_-]{2,48}$/.test(voicePreset)) {
-    throw Error('Invalid voicePreset identifier');
+    throw new BadRequestError('Invalid voicePreset identifier');
   }
   const glitchRatio = Number(payload.glitchRatio ?? 0.25);
   if (!Number.isFinite(glitchRatio) || glitchRatio < 0 || glitchRatio > 1) {
-    throw Error('glitchRatio must be between 0 and 1');
+    throw new BadRequestError('glitchRatio must be between 0 and 1');
   }
   const actions = Array.isArray(payload.actions) ? payload.actions : [];
   if (actions.length === 0 || actions.length > 32) {
-    throw Error('Ordis preset must define 1-32 choreography actions');
+    throw new BadRequestError('Ordis preset must define 1-32 choreography actions');
   }
   const cleanActions = actions.map(a => {
     const trigger = String(a?.trigger ?? '').trim();
     const cue = String(a?.cue ?? '').trim();
     if (!/^[a-zA-Z0-9_.:-]{2,48}$/.test(trigger) || !/^[a-zA-Z0-9_.-]{2,48}$/.test(cue)) {
-      throw Error('Invalid choreography action trigger or cue');
+      throw new BadRequestError('Invalid choreography action trigger or cue');
     }
     return {
       trigger,
@@ -159,25 +167,25 @@ export function validateOrdisPresetPayload(payload) {
 
 export function validateBuildLoadoutPayload(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    throw Error('Invalid build loadout payload');
+    throw new BadRequestError('Invalid build loadout payload');
   }
   const targetItem = String(payload.targetItem ?? '').trim();
   if (!targetItem || targetItem.length > 80) {
-    throw Error('targetItem is required');
+    throw new BadRequestError('targetItem is required');
   }
   const formaCount = Number(payload.formaCount ?? 0);
   if (!Number.isInteger(formaCount) || formaCount < 0 || formaCount > 20) {
-    throw Error('formaCount must be an integer 0-20');
+    throw new BadRequestError('formaCount must be an integer 0-20');
   }
   const mods = Array.isArray(payload.mods) ? payload.mods : [];
   if (mods.length === 0 || mods.length > 12) {
-    throw Error('Build loadout must list 1-12 mods');
+    throw new BadRequestError('Build loadout must list 1-12 mods');
   }
   const cleanMods = mods.map(m => {
     const name = String(typeof m === 'string' ? m : m?.name ?? '').trim();
-    if (!name || name.length > 80) throw Error('Invalid mod name');
+    if (!name || name.length > 80) throw new BadRequestError('Invalid mod name');
     const rank = typeof m === 'object' && m?.rank !== undefined ? Number(m.rank) : 10;
-    if (!Number.isInteger(rank) || rank < 0 || rank > 10) throw Error('Invalid mod rank');
+    if (!Number.isInteger(rank) || rank < 0 || rank > 10) throw new BadRequestError('Invalid mod rank');
     return { name, rank };
   });
   const arcanes = Array.isArray(payload.arcanes)
@@ -195,11 +203,11 @@ export function validateBuildLoadoutPayload(payload) {
 
 export function validatePackageSubmission(body) {
   if (!body || typeof body !== 'object') {
-    throw Error('Invalid submission');
+    throw new BadRequestError('Invalid submission');
   }
   const kind = String(body.kind ?? '').trim().toLowerCase();
   if (!PACKAGE_KINDS.has(kind)) {
-    throw Error('kind must be theme, ordis_preset, or build_loadout');
+    throw new BadRequestError('kind must be theme, ordis_preset, or build_loadout');
   }
   const slug = String(body.slug ?? '')
     .trim()
@@ -207,19 +215,19 @@ export function validatePackageSubmission(body) {
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/^-+|-+$/g, '');
   if (!slug || slug.length < 3 || slug.length > 64) {
-    throw Error('Invalid package slug');
+    throw new BadRequestError('Invalid package slug');
   }
   const title = String(body.title ?? '').trim();
   if (!title || title.length > 80 || /[\x00-\x1f]/.test(title)) {
-    throw Error('Invalid title');
+    throw new BadRequestError('Invalid title');
   }
   const author = String(body.author ?? '').trim();
   if (!author || author.length > 48 || /[\x00-\x1f]/.test(author)) {
-    throw Error('Invalid author');
+    throw new BadRequestError('Invalid author');
   }
   const version = String(body.version ?? '1.0.0').trim();
   if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.]+)?$/.test(version)) {
-    throw Error('Invalid semver version');
+    throw new BadRequestError('Invalid semver version');
   }
   const description = String(body.description ?? '').trim().slice(0, 400);
   const tags = Array.isArray(body.tags)

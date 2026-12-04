@@ -128,23 +128,26 @@ def check_rust_no_proxy(root: pathlib.Path) -> List[Violation]:
         if "target" in p.parts:
             continue
         try:
-            content = p.read_text(encoding="utf-8")
+            raw_content = p.read_text(encoding="utf-8")
         except OSError:
             continue
 
-        lines = content.splitlines()
+        clean = _strip_rust_comments_preserve_lines(raw_content)
+        lines = clean.splitlines()
+        raw_lines = raw_content.splitlines()
         in_test_module = False
         pending_test_attr = False
         test_brace_depth = 0
         current_brace_depth = 0
 
         for idx, line in enumerate(lines, 1):
-            trimmed = line.strip()
+            masked = _mask_rust_literals_preserve_len(line)
+            trimmed = masked.strip()
 
-            open_braces = line.count("{")
-            close_braces = line.count("}")
+            open_braces = masked.count("{")
+            close_braces = masked.count("}")
 
-            if "#[cfg(test)]" in line:
+            if _is_rust_cfg_test_attr(masked):
                 pending_test_attr = True
 
             line_is_test = in_test_module
@@ -161,17 +164,16 @@ def check_rust_no_proxy(root: pathlib.Path) -> List[Violation]:
             current_brace_depth += open_braces - close_braces
 
             if in_test_module and current_brace_depth <= test_brace_depth and (close_braces > 0 or open_braces > 0):
-                if current_brace_depth <= test_brace_depth:
-                    in_test_module = False
+                in_test_module = False
 
-            if ".no_proxy()" in line:
+            if ".no_proxy()" in masked:
                 if not line_is_test:
                     violations.append(
                         Violation(
                             file_path=str(p.as_posix()),
                             line_number=idx,
                             rule_id="ARCH002_NO_PROXY_IN_PRODUCTION",
-                            message=f"Production Rust HTTP client calls .no_proxy(): {trimmed}",
+                            message=f"Production Rust HTTP client calls .no_proxy(): {raw_lines[idx - 1].strip()}",
                             fix="Remove .no_proxy() from production HTTP client builder so requests respect Windows system proxy; restrict .no_proxy() exclusively to #[cfg(test)].",
                         )
                     )
@@ -284,7 +286,10 @@ def check_credential_leakage(root: pathlib.Path) -> List[Violation]:
         except OSError:
             continue
 
-        lines = content.splitlines()
+        clean = _strip_rust_comments_preserve_lines(content)
+        lines = clean.splitlines()
+        in_derive_attr = False
+        derive_buf = ""
         in_serialize_derive = False
         in_struct = False
         struct_name = ""
@@ -293,16 +298,40 @@ def check_credential_leakage(root: pathlib.Path) -> List[Violation]:
 
         for idx, line in enumerate(lines, 1):
             trimmed = line.strip()
-            if not trimmed or trimmed.startswith("//"):
+            if not trimmed:
                 continue
 
-            if not in_struct and "#[derive(" in trimmed and "Serialize" in trimmed:
-                in_serialize_derive = True
-                # Handle single-line `#[derive(Serialize)] struct Foo { ... }` on the same line.
-                after_derive = trimmed[trimmed.find("]") + 1 :].strip() if "]" in trimmed else ""
-                if not after_derive:
+            if not in_struct:
+                if in_derive_attr:
+                    close_match = re.search(r"\)\s*\]", trimmed)
+                    if close_match is None:
+                        derive_buf += " " + trimmed
+                        continue
+                    derive_buf += " " + trimmed[: close_match.end()]
+                    in_derive_attr = False
+                    if re.search(r"\bSerialize\b", derive_buf):
+                        in_serialize_derive = True
+                    derive_buf = ""
+                    trimmed = trimmed[close_match.end() :].strip()
+                    if not trimmed:
+                        continue
+
+                while "#[derive(" in trimmed:
+                    start_idx = trimmed.find("#[derive(")
+                    close_match = re.search(r"\)\s*\]", trimmed[start_idx:])
+                    if close_match is None:
+                        in_derive_attr = True
+                        derive_buf = trimmed[start_idx:]
+                        trimmed = ""
+                        break
+                    end_idx = start_idx + close_match.end()
+                    derive_span = trimmed[start_idx:end_idx]
+                    if re.search(r"\bSerialize\b", derive_span):
+                        in_serialize_derive = True
+                    trimmed = trimmed[end_idx:].strip()
+
+                if not trimmed:
                     continue
-                trimmed = after_derive
 
             if in_serialize_derive and not in_struct:
                 if trimmed.startswith("#["):

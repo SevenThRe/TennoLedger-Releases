@@ -169,7 +169,7 @@ test('HTTP server indexes wiki docs, retrieves BM25 hits, injects RAG context in
     assert.equal(chatBody.citations[0].docId, 'wiki-torid');
     assert.match(capturedUpstreamBody.messages[0].content, /Torid Incarnon Genesis/);
 
-    // Second request exceeds dailyRequestQuota=1 -> 429
+    // Second request from same IP still hits dailyRequestQuota=1 even with a spoofed body.clientId
     const chat2 = await fetch(`${ctx.baseUrl}/api/v1/gateway/chat`, {
       method: 'POST',
       headers: {
@@ -177,7 +177,7 @@ test('HTTP server indexes wiki docs, retrieves BM25 hits, injects RAG context in
         Authorization: 'Bearer gateway-client-key',
       },
       body: JSON.stringify({
-        clientId: 'tenno-alpha',
+        clientId: 'tenno-spoofed-other-id',
         messages: [{ role: 'user', content: 'Another question' }],
       }),
     });
@@ -236,6 +236,66 @@ test('gateway ignores client customBaseUrl to prevent AI_UPSTREAM_API_KEY exfilt
     assert.equal(res.status, 200);
     assert.equal(requestedUrl, 'https://trusted-upstream.example.com/v1/chat/completions');
     assert.equal(seenRedirect, 'error');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('sliding-window rate limiter protects /api/v1/retrieve and /api/v1/gateway/chat per verified IP', async () => {
+  const ctx = await start({
+    gatewayApiKey: 'gw-key',
+    upstreamProvider: 'openai',
+    upstreamApiKey: 'sk-upstream',
+    rateLimitPerMin: 2,
+    dailyRequestQuota: 50,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ choices: [{ message: { content: 'ok' } }], usage: { total_tokens: 4 } }),
+    }),
+  });
+  try {
+    const r1 = await fetch(`${ctx.baseUrl}/api/v1/retrieve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'torid' }),
+    });
+    assert.equal(r1.status, 200);
+
+    const r2 = await fetch(`${ctx.baseUrl}/api/v1/gateway/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer gw-key',
+      },
+      body: JSON.stringify({
+        rag: false,
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    assert.equal(r2.status, 200);
+
+    const r3 = await fetch(`${ctx.baseUrl}/api/v1/retrieve`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'torid' }),
+    });
+    assert.equal(r3.status, 429);
+    assert.ok(Number(r3.headers.get('Retry-After')) >= 1);
+
+    const r4 = await fetch(`${ctx.baseUrl}/api/v1/gateway/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer gw-key',
+      },
+      body: JSON.stringify({
+        rag: false,
+        messages: [{ role: 'user', content: 'blocked' }],
+      }),
+    });
+    assert.equal(r4.status, 429);
+    assert.ok(Number(r4.headers.get('Retry-After')) >= 1);
   } finally {
     await ctx.close();
   }

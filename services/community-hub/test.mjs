@@ -143,3 +143,81 @@ test('HTTP server moderates submissions, publishes approved packages, tracks dow
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('package listing ranks via SQL LEFT JOIN ratings with LIMIT and maps internal errors to 500', async () => {
+  const modToken = 'hub-moderator-secret-token';
+  const ctx = await start({ moderatorToken: modToken });
+  try {
+    const createApproved = async (slug, title, tags) => {
+      const res = await fetch(`${ctx.baseUrl}/api/v1/packages`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${modToken}`,
+        },
+        body: JSON.stringify({
+          kind: 'theme',
+          slug,
+          title,
+          author: 'Tenno',
+          version: '1.0.0',
+          tags,
+          payload: { format: 'alecatheme', tokens: { '--bg': '#0c1018' } },
+        }),
+      });
+      assert.equal(res.status, 201);
+      return (await res.json()).package;
+    };
+
+    const low = await createApproved('theme-low', 'Low Rated Theme', ['dark']);
+    const high = await createApproved('theme-high', 'High Rated Theme', ['dark', 'orokin']);
+    const unrated = await createApproved('theme-unrated', 'Unrated Theme', ['dark']);
+
+    await fetch(`${ctx.baseUrl}/api/v1/packages/${low.id}/rate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voterId: 'v-1', stars: 2 }),
+    });
+    await fetch(`${ctx.baseUrl}/api/v1/packages/${high.id}/rate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voterId: 'v-1', stars: 5 }),
+    });
+    await fetch(`${ctx.baseUrl}/api/v1/packages/${high.id}/rate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voterId: 'v-2', stars: 5 }),
+    });
+    await fetch(`${ctx.baseUrl}/api/v1/packages/${unrated.id}/download`, { method: 'POST' });
+
+    const topTwo = await (await fetch(`${ctx.baseUrl}/api/v1/packages?limit=2`)).json();
+    assert.equal(topTwo.packages.length, 2);
+    assert.equal(topTwo.packages[0].slug, 'theme-high');
+    assert.equal(topTwo.packages[1].slug, 'theme-low');
+
+    const byTag = await (await fetch(`${ctx.baseUrl}/api/v1/packages?q=orokin`)).json();
+    assert.equal(byTag.packages.length, 1);
+    assert.equal(byTag.packages[0].slug, 'theme-high');
+  } finally {
+    await ctx.close();
+  }
+
+  let calls = 0;
+  const broken = await start({
+    moderatorToken: modToken,
+    now: () => {
+      calls += 1;
+      if (calls === 2) throw new Error('SQLITE_INTERNAL_SECRET_DETAIL');
+      return 1_700_000_000_000;
+    },
+  });
+  try {
+    const res = await fetch(`${broken.baseUrl}/api/v1/packages`);
+    assert.equal(res.status, 500);
+    const body = await res.json();
+    assert.equal(body.error, 'Internal server error');
+    assert.equal(JSON.stringify(body).includes('SQLITE_INTERNAL_SECRET_DETAIL'), false);
+  } finally {
+    await broken.close();
+  }
+});

@@ -17,6 +17,14 @@ export const fields = [
   'vitus',
 ];
 
+export class BadRequestError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'BadRequestError';
+    this.statusCode = 400;
+  }
+}
+
 export const digest = value => createHash('sha256').update(String(value ?? '')).digest('hex');
 
 export const newToken = () => randomBytes(32).toString('base64url');
@@ -36,7 +44,7 @@ export function selectFields(value) {
     new Set(value).size !== value.length ||
     value.some(f => !fields.includes(f))
   ) {
-    throw Error('Invalid fields');
+    throw new BadRequestError('Invalid fields');
   }
   return value;
 }
@@ -49,7 +57,7 @@ export function filterSnapshot(value, selected) {
     !Array.isArray(value.generalDataPoints) ||
     value.generalDataPoints.length > 100000
   ) {
-    throw Error('Invalid snapshot');
+    throw new BadRequestError('Invalid snapshot');
   }
 
   const rows = value.generalDataPoints
@@ -62,13 +70,13 @@ export function filterSnapshot(value, selected) {
         !Number.isFinite(Date.parse(row.ts)) ||
         new Date(`${row.ts.slice(0, 10)}T00:00:00Z`).toISOString().slice(0, 10) !== row.ts.slice(0, 10)
       ) {
-        throw Error('Invalid timestamp');
+        throw new BadRequestError('Invalid timestamp');
       }
 
       const clean = { ts: new Date(row.ts).toISOString() };
       if (selected.some(f => !['played', 'trades', 'relicOpened'].includes(f))) {
         if (row.balanceSample !== undefined && typeof row.balanceSample !== 'boolean') {
-          throw Error('Invalid snapshot');
+          throw new BadRequestError('Invalid snapshot');
         }
         clean.balanceSample = row.balanceSample !== false;
       }
@@ -76,14 +84,14 @@ export function filterSnapshot(value, selected) {
       for (const f of selected) {
         const n = row[f];
         if (n !== undefined && n !== null && (!Number.isSafeInteger(n) || n < 0)) {
-          throw Error('Invalid amount');
+          throw new BadRequestError('Invalid amount');
         }
         if (Object.hasOwn(row, f)) {
           clean[f] = n ?? null;
         }
         if (['relicOpened', 'trades'].includes(f)) {
           if (row[`${f}Partial`] !== undefined && typeof row[`${f}Partial`] !== 'boolean') {
-            throw Error('Invalid amount');
+            throw new BadRequestError('Invalid amount');
           }
           clean[`${f}Partial`] = row[`${f}Partial`] === true;
         }
@@ -115,7 +123,7 @@ export function filterSnapshot(value, selected) {
       if (['trades', 'relicOpened'].includes(f)) {
         const known = bucket.map(p => p[f]).filter(n => typeof n === 'number');
         const total = known.reduce((a, b) => a + b, 0);
-        if (!Number.isSafeInteger(total)) throw Error('Invalid amount');
+        if (!Number.isSafeInteger(total)) throw new BadRequestError('Invalid amount');
         row[f] = known.length ? total : null;
         row[`${f}Partial`] =
           known.length < bucket.length || bucket.some(p => p[`${f}Partial`]);
@@ -129,7 +137,7 @@ export function filterSnapshot(value, selected) {
 
   const result = { schemaVersion: 1, fields: [...selected], generalDataPoints };
   if (Buffer.byteLength(JSON.stringify(result)) > 1800 * 1024) {
-    throw Error('Snapshot too large');
+    throw new BadRequestError('Snapshot too large');
   }
   return result;
 }
@@ -139,16 +147,16 @@ export function validateCreation(body, now = Date.now()) {
     typeof body?.clientTag !== 'string' ||
     !/^[-a-zA-Z0-9]{16,100}$/.test(body.clientTag)
   ) {
-    throw Error('Invalid client');
+    throw new BadRequestError('Invalid client');
   }
   const selected = selectFields(body.fields);
   const expires = Date.parse(body.expiresAt);
   if (!Number.isFinite(expires) || expires <= now || expires > now + 366 * 86400000) {
-    throw Error('Invalid expiry');
+    throw new BadRequestError('Invalid expiry');
   }
   const title = typeof body.title === 'string' ? body.title.trim() : 'TennoLedger';
   if (title.length > 64 || /[\x00-\x1f]/.test(title)) {
-    throw Error('Invalid title');
+    throw new BadRequestError('Invalid title');
   }
   return {
     clientTag: body.clientTag,

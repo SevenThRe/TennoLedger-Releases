@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import {
+  compareSemver,
   computeRolloutBucket,
   evaluateKillSwitch,
   generateControlKeypair,
@@ -54,14 +55,26 @@ test('computeRolloutBucket is deterministic and evaluateKillSwitch triggers abov
   );
 });
 
+test('compareSemver enforces SemVer prerelease precedence', () => {
+  assert.equal(compareSemver('1.0.0', '1.0.0-canary.1'), 1);
+  assert.equal(compareSemver('1.0.0-canary.1', '1.0.0'), -1);
+  assert.equal(compareSemver('1.0.0-canary.10', '1.0.0-canary.2'), 1);
+  assert.equal(compareSemver('1.0.0-beta', '1.0.0-alpha'), 1);
+  assert.equal(compareSemver('1.0.0-alpha.1', '1.0.0-alpha'), 1);
+  assert.equal(compareSemver('1.0.0-alpha', '1.0.0-1'), 1);
+  assert.equal(compareSemver('1.0.0+build.1', '1.0.0+build.2'), 0);
+});
+
 test('HTTP server serves staged percentage rollout, signed remote config, privacy-scrubbed crash reports, and auto-halts on crash spike', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'release-control-'));
   const dbPath = join(dir, 'control.sqlite');
   const adminToken = 'release-control-admin-secret';
+  const telemetryToken = 'release-control-telemetry-secret';
   const kp = generateControlKeypair();
   const ctx = await start({
     dbPath,
     adminToken,
+    telemetryToken,
     signingPrivateKeyPem: kp.privateKeyPem,
     signingPublicKeyPem: kp.publicKeyPem,
   });
@@ -120,17 +133,44 @@ test('HTTP server serves staged percentage rollout, signed remote config, privac
     assert.equal(checkBefore.updateAvailable, true);
     assert.equal(checkBefore.update.manifest.version, '0.2.0-canary.1');
 
-    // Record 5 sessions, then 2 crashes (40% > 20% threshold) -> auto-halt kill switch engages!
-    await fetch(`${ctx.baseUrl}/api/v1/telemetry/session`, {
+    // Unauthorized telemetry and crash reports must be rejected and cannot trigger auto-halt
+    const unauthSession = await fetch(`${ctx.baseUrl}/api/v1/telemetry/session`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channel: 'canary', version: '0.2.0-canary.1', count: 50 }),
+    });
+    assert.equal(unauthSession.status, 401);
+
+    const unauthCrash = await fetch(`${ctx.baseUrl}/api/v1/crash-reports`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        channel: 'canary',
+        version: '0.2.0-canary.1',
+        errorCode: 'SPAM_HALT',
+        message: 'Anonymous spam',
+      }),
+    });
+    assert.equal(unauthCrash.status, 401);
+
+    // Record 5 sessions, then 2 crashes with valid telemetry token -> auto-halt engages
+    const sessionRes = await fetch(`${ctx.baseUrl}/api/v1/telemetry/session`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${telemetryToken}`,
+      },
       body: JSON.stringify({ channel: 'canary', version: '0.2.0-canary.1', count: 5 }),
     });
+    assert.equal(sessionRes.status, 200);
 
     const crash1 = await (
       await fetch(`${ctx.baseUrl}/api/v1/crash-reports`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${telemetryToken}`,
+        },
         body: JSON.stringify({
           channel: 'canary',
           version: '0.2.0-canary.1',
@@ -145,7 +185,10 @@ test('HTTP server serves staged percentage rollout, signed remote config, privac
     const crash2 = await (
       await fetch(`${ctx.baseUrl}/api/v1/crash-reports`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${telemetryToken}`,
+        },
         body: JSON.stringify({
           channel: 'canary',
           version: '0.2.0-canary.1',
@@ -177,5 +220,72 @@ test('HTTP server serves staged percentage rollout, signed remote config, privac
   } finally {
     await ctx.close();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('check-update sorts candidates by SemVer descending so backports never shadow newer releases', async () => {
+  const adminToken = 'release-control-admin-secret';
+  let clock = Date.parse('2026-12-01T00:00:00.000Z');
+  const ctx = await start({ adminToken, now: () => clock });
+  try {
+    const publish = async version => {
+      clock += 60_000;
+      const res = await fetch(`${ctx.baseUrl}/api/v1/admin/releases`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${adminToken}`,
+        },
+        body: JSON.stringify({
+          channel: 'stable',
+          version,
+          rolloutPercent: 100,
+          downloadUrl: `https://releases.tennoledger.example/${version}.zip`,
+          sha256: 'a'.repeat(64),
+        }),
+      });
+      assert.equal(res.status, 201);
+    };
+
+    await publish('1.0.0');
+    await publish('0.9.5');
+    await publish('1.0.0-canary.1');
+
+    const checkFromOld = await (
+      await fetch(`${ctx.baseUrl}/api/v1/check-update?channel=stable&currentVersion=0.9.0&deviceId=dev-1`)
+    ).json();
+    assert.equal(checkFromOld.updateAvailable, true);
+    assert.equal(checkFromOld.update.manifest.version, '1.0.0');
+
+    const checkFromCanary = await (
+      await fetch(
+        `${ctx.baseUrl}/api/v1/check-update?channel=stable&currentVersion=1.0.0-canary.1&deviceId=dev-1`,
+      )
+    ).json();
+    assert.equal(checkFromCanary.updateAvailable, true);
+    assert.equal(checkFromCanary.update.manifest.version, '1.0.0');
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('unexpected internal errors map to 500 without leaking raw exception details', async () => {
+  let calls = 0;
+  const ctx = await start({
+    adminToken: 'release-control-admin-secret',
+    now: () => {
+      calls += 1;
+      if (calls === 2) throw new Error('SQLITE_INTERNAL_SECRET_DETAIL');
+      return 1_700_000_000_000;
+    },
+  });
+  try {
+    const res = await fetch(`${ctx.baseUrl}/api/v1/config?channel=stable`);
+    assert.equal(res.status, 500);
+    const body = await res.json();
+    assert.equal(body.error, 'Internal server error');
+    assert.equal(JSON.stringify(body).includes('SQLITE_INTERNAL_SECRET_DETAIL'), false);
+  } finally {
+    await ctx.close();
   }
 });

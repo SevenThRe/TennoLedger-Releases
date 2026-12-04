@@ -331,6 +331,7 @@ def load_config(
     port = _parse_positive_int(merged, "ORDIS_PORT", 8789)
     if port > 65535:
         raise ConfigError(f"ORDIS_PORT must be <= 65535, got {port}")
+    auth_token = merged.get("ORDIS_VOICE_TOKEN", "").strip()
 
     api_url = merged.get("FISH_SPEECH_API_URL", "http://127.0.0.1:8080/v1/tts").strip()
     if not api_url:
@@ -371,6 +372,7 @@ def load_config(
         dsp_seed=dsp_seed,
         host=host,
         port=port,
+        auth_token=auth_token,
         presets_path=presets_path,
         fish_speech=fish_speech,
         presets=presets,

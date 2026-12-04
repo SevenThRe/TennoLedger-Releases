@@ -434,3 +434,57 @@ test('invalid public origins, oversized data and malformed timestamps are reject
     /Snapshot too large/,
   );
 });
+
+test('error status mapping separates 400 client errors, 413 oversized bodies, and 500 internal failures', async () => {
+  const s = await createShareServer({
+    adminToken: admin,
+    now: () => at,
+    maxBodyBytes: 128,
+    logger: null,
+  });
+  const url = await serve(s);
+  try {
+    const badJson = await fetch(`${url}/api/admin/shares`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${admin}`,
+        'Content-Type': 'application/json',
+      },
+      body: '{invalid-json',
+    });
+    assert.equal(badJson.status, 400);
+
+    const tooLarge = await fetch(`${url}/api/admin/shares`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${admin}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ pad: 'x'.repeat(256) }),
+    });
+    assert.equal(tooLarge.status, 413);
+  } finally {
+    await stop(s);
+  }
+
+  let calls = 0;
+  const broken = await createShareServer({
+    adminToken: admin,
+    now: () => {
+      calls += 1;
+      if (calls === 2) throw new Error('SQLITE_INTERNAL_SECRET_DETAIL');
+      return at;
+    },
+    logger: null,
+  });
+  const brokenUrl = await serve(broken);
+  try {
+    const res = await request(brokenUrl, '/api/admin/shares', 'GET');
+    assert.equal(res.status, 500);
+    const body = await res.json();
+    assert.equal(body.error, 'Internal server error');
+    assert.equal(JSON.stringify(body).includes('SQLITE_INTERNAL_SECRET_DETAIL'), false);
+  } finally {
+    await stop(broken);
+  }
+});

@@ -34,6 +34,15 @@ export const CLIENT_CRYPTO_SPEC = Object.freeze({
 });
 
 export const MAX_CIPHERTEXT_BYTES = 4 * 1024 * 1024;
+const FORBIDDEN_CLOCK_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function readClockTick(clock, key) {
+  if (!clock || typeof clock !== 'object' || FORBIDDEN_CLOCK_KEYS.has(key) || !Object.hasOwn(clock, key)) {
+    return 0;
+  }
+  const tick = Number(clock[key]);
+  return Number.isSafeInteger(tick) && tick > 0 ? tick : 0;
+}
 
 export function parsePositiveInt(raw, fallback, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
   if (raw === undefined || raw === null || raw === '') return fallback;
@@ -153,9 +162,9 @@ export function validateVectorClock(raw) {
   if (keys.length === 0 || keys.length > 64) {
     throw Error('vectorClock must contain 1-64 device entries');
   }
-  const clean = {};
+  const clean = Object.create(null);
   for (const device of keys) {
-    if (!/^[a-zA-Z0-9._-]{3,64}$/.test(device)) {
+    if (FORBIDDEN_CLOCK_KEYS.has(device) || !/^[a-zA-Z0-9._-]{3,64}$/.test(device)) {
       throw Error('Invalid device id in vectorClock');
     }
     const tick = Number(raw[device]);
@@ -164,16 +173,19 @@ export function validateVectorClock(raw) {
     }
     clean[device] = tick;
   }
-  return clean;
+  return Object.assign({}, clean);
 }
 
 export function compareVectorClocks(a, b) {
-  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  const keys = new Set([
+    ...Object.keys(a && typeof a === 'object' ? a : {}).filter(k => !FORBIDDEN_CLOCK_KEYS.has(k)),
+    ...Object.keys(b && typeof b === 'object' ? b : {}).filter(k => !FORBIDDEN_CLOCK_KEYS.has(k)),
+  ]);
   let aGreater = false;
   let bGreater = false;
   for (const key of keys) {
-    const av = a[key] ?? 0;
-    const bv = b[key] ?? 0;
+    const av = readClockTick(a, key);
+    const bv = readClockTick(b, key);
     if (av > bv) aGreater = true;
     else if (bv > av) bGreater = true;
   }
@@ -184,11 +196,22 @@ export function compareVectorClocks(a, b) {
 }
 
 export function mergeVectorClocks(a, b) {
-  const merged = { ...a };
-  for (const [k, v] of Object.entries(b)) {
-    merged[k] = Math.max(merged[k] ?? 0, v);
+  const merged = Object.create(null);
+  if (a && typeof a === 'object') {
+    for (const k of Object.keys(a)) {
+      if (FORBIDDEN_CLOCK_KEYS.has(k)) continue;
+      const v = readClockTick(a, k);
+      if (v > 0) merged[k] = v;
+    }
   }
-  return merged;
+  if (b && typeof b === 'object') {
+    for (const k of Object.keys(b)) {
+      if (FORBIDDEN_CLOCK_KEYS.has(k)) continue;
+      const v = readClockTick(b, k);
+      if (v > 0) merged[k] = Math.max(merged[k] ?? 0, v);
+    }
+  }
+  return Object.assign({}, merged);
 }
 
 export function validateCiphertextDelta(raw) {
@@ -200,7 +223,7 @@ export function validateCiphertextDelta(raw) {
     throw Error('Invalid recordKey');
   }
   const deviceId = String(raw.deviceId ?? '').trim();
-  if (!/^[a-zA-Z0-9._-]{3,64}$/.test(deviceId)) {
+  if (FORBIDDEN_CLOCK_KEYS.has(deviceId) || !/^[a-zA-Z0-9._-]{3,64}$/.test(deviceId)) {
     throw Error('Invalid deviceId');
   }
   const cipher = String(raw.cipher ?? 'xchacha20-poly1305').trim().toLowerCase();

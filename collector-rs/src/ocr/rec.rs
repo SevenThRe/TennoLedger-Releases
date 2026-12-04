@@ -7,6 +7,7 @@ use std::path::Path;
 
 pub const REC_IMG_HEIGHT: usize = 48;
 pub const REC_IMG_WIDTH: usize = 320;
+pub const REC_MAX_IMG_WIDTH: usize = 2048;
 pub const REC_BATCH_NUM: usize = 6;
 
 pub struct CtcDecoder {
@@ -38,6 +39,12 @@ impl CtcDecoder {
 
     /// Greedy CTC decode for one sequence `[T, C]` (already softmaxed by PP-OCRv4 rec ONNX).
     pub fn decode_one(&self, logits: &[f32], steps: usize, classes: usize) -> (String, f32) {
+        let Some(total) = steps.checked_mul(classes) else {
+            return (String::new(), 0.0);
+        };
+        if total == 0 || logits.len() < total {
+            return (String::new(), 0.0);
+        }
         let mut text = String::new();
         let mut conf_sum = 0.0_f32;
         let mut conf_cnt = 0usize;
@@ -103,6 +110,48 @@ fn fill_rec_crop(crop: &RgbImage, img_w: usize, dst: &mut [f32]) {
     }
 }
 
+fn compute_rec_batch_width(max_wh_ratio: f32) -> usize {
+    let safe_ratio = if max_wh_ratio.is_finite() {
+        max_wh_ratio.max(1.0)
+    } else {
+        1.0
+    };
+    let raw_w = (REC_IMG_HEIGHT as f32 * safe_ratio)
+        .ceil()
+        .min(REC_MAX_IMG_WIDTH as f32) as usize;
+    (((raw_w.max(64) + 7) / 8) * 8).min(REC_MAX_IMG_WIDTH)
+}
+
+fn parse_rec_output_dims(
+    out_shape: &[i64],
+    logits_len: usize,
+) -> Result<(usize, usize, usize, usize), String> {
+    if out_shape.len() < 3 {
+        return Err(format!("unexpected rec output shape: {out_shape:?}"));
+    }
+    let out_b = usize::try_from(out_shape[0])
+        .map_err(|_| format!("invalid rec output batch: {}", out_shape[0]))?;
+    let steps = usize::try_from(out_shape[1])
+        .map_err(|_| format!("invalid rec output steps: {}", out_shape[1]))?;
+    let classes = usize::try_from(out_shape[2])
+        .map_err(|_| format!("invalid rec output classes: {}", out_shape[2]))?;
+    if out_b == 0 || steps == 0 || classes == 0 {
+        return Err(format!(
+            "empty rec output dimensions: {out_b}x{steps}x{classes}"
+        ));
+    }
+    let stride = steps
+        .checked_mul(classes)
+        .ok_or_else(|| format!("rec output stride overflow: {steps}x{classes}"))?;
+    let total = out_b
+        .checked_mul(stride)
+        .ok_or_else(|| format!("rec output total overflow: {out_b}x{stride}"))?;
+    if logits_len < total {
+        return Err("rec output shorter than B*T*C".into());
+    }
+    Ok((out_b, steps, classes, stride))
+}
+
 /// Recognize a list of cropped text images in aspect-ratio-sorted batches of `REC_BATCH_NUM`.
 pub fn recognize_crops(
     session: &mut Session,
@@ -144,10 +193,15 @@ pub fn recognize_crops(
     for chunk in batches {
         let batch_size = chunk.len();
         let max_wh_ratio = chunk.iter().map(|&(_, r)| r).fold(1.0_f32, f32::max);
-        let raw_w = (REC_IMG_HEIGHT as f32 * max_wh_ratio).ceil() as usize;
-        let img_w = ((raw_w.max(64) + 7) / 8) * 8;
-        let single_len = 3 * REC_IMG_HEIGHT * img_w;
-        let mut batch_buf = vec![0.0_f32; batch_size * single_len];
+        let img_w = compute_rec_batch_width(max_wh_ratio);
+        let single_len = 3usize
+            .checked_mul(REC_IMG_HEIGHT)
+            .and_then(|v| v.checked_mul(img_w))
+            .ok_or_else(|| "rec tensor size overflow".to_string())?;
+        let batch_len = batch_size
+            .checked_mul(single_len)
+            .ok_or_else(|| "rec batch buffer size overflow".to_string())?;
+        let mut batch_buf = vec![0.0_f32; batch_len];
 
         for (b_idx, &(orig_idx, _)) in chunk.iter().enumerate() {
             let slice = &mut batch_buf[b_idx * single_len..(b_idx + 1) * single_len];
@@ -164,25 +218,50 @@ pub fn recognize_crops(
             .try_extract_tensor::<f32>()
             .map_err(|e| format!("rec extract: {e}"))?;
 
-        if out_shape.len() < 3 {
-            return Err(format!("unexpected rec output shape: {out_shape:?}"));
-        }
-        let out_b = out_shape[0] as usize;
-        let steps = out_shape[1] as usize;
-        let classes = out_shape[2] as usize;
-        let stride = steps * classes;
+        let (out_b, steps, classes, stride) = parse_rec_output_dims(&out_shape, logits.len())?;
 
         for (b_idx, &(orig_idx, _)) in chunk.iter().enumerate() {
-            if b_idx < out_b && (b_idx + 1) * stride <= logits.len() {
-                let decoded = decoder.decode_one(
-                    &logits[b_idx * stride..(b_idx + 1) * stride],
-                    steps,
-                    classes,
-                );
+            if b_idx < out_b {
+                let start = b_idx * stride;
+                let decoded = decoder.decode_one(&logits[start..start + stride], steps, classes);
                 results[orig_idx] = decoded;
             }
         }
     }
 
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_rec_batch_width_caps_wide_boxes_and_aligns_to_8() {
+        assert_eq!(compute_rec_batch_width(0.25), 64);
+        assert_eq!(compute_rec_batch_width(f32::NAN), 64);
+        assert_eq!(compute_rec_batch_width(f32::INFINITY), 64);
+        assert_eq!(compute_rec_batch_width(5.0), 240);
+        assert_eq!(compute_rec_batch_width(2000.0), REC_MAX_IMG_WIDTH);
+        assert_eq!(compute_rec_batch_width(1e9), REC_MAX_IMG_WIDTH);
+        assert_eq!(compute_rec_batch_width(42.5) % 8, 0);
+        assert!(compute_rec_batch_width(42.5) <= REC_MAX_IMG_WIDTH);
+    }
+
+    #[test]
+    fn parse_rec_output_dims_rejects_zero_negative_and_overflow() {
+        assert!(parse_rec_output_dims(&[1, 10], 100).is_err());
+        assert!(parse_rec_output_dims(&[0, 10, 64], 640).is_err());
+        assert!(parse_rec_output_dims(&[1, 0, 64], 640).is_err());
+        assert!(parse_rec_output_dims(&[1, 10, 0], 640).is_err());
+        assert!(parse_rec_output_dims(&[-1, 10, 64], 640).is_err());
+        assert!(parse_rec_output_dims(&[1, -5, 64], 640).is_err());
+        assert!(parse_rec_output_dims(&[1, 10, -2], 640).is_err());
+        assert!(parse_rec_output_dims(&[1, i64::MAX, 2], 640).is_err());
+        assert!(parse_rec_output_dims(&[2, 10, 64], 1279).is_err());
+        assert_eq!(
+            parse_rec_output_dims(&[2, 10, 64], 1280).unwrap(),
+            (2, 10, 64, 640)
+        );
+    }
 }

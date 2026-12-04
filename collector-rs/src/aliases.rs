@@ -4,6 +4,7 @@
 use crate::relic::{fuzzy_match_aliases, normalize, parse_quantity_prefix, sequence_matcher_ratio};
 use regex::Regex;
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -18,6 +19,10 @@ fn prime_garbled_re() -> &'static Regex {
 fn html_tag_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"<[^>]+>").expect("valid html tag regex"))
+}
+
+fn strip_markup_tags(text: &str) -> Cow<'_, str> {
+    html_tag_re().replace_all(text, "")
 }
 
 const CJK_REWARD_PARTS: &[&str] = &[
@@ -219,7 +224,8 @@ impl Aliases {
                 }
             }
             for name in names {
-                let key = normalize(name);
+                let cleaned = strip_markup_tags(name);
+                let key = normalize(&cleaned);
                 if !key.is_empty() {
                     aliases.entry(key).or_default().insert(item.id.clone());
                 }
@@ -232,21 +238,21 @@ impl Aliases {
         let generic_nested: HashSet<&str> = GENERIC_NESTED_BP.iter().copied().collect();
 
         for parent in items {
-            let parent_en = parent.name.as_deref().unwrap_or("").trim();
-            let parent_zh_owned = html_tag_re()
-                .replace_all(parent.zh.as_deref().unwrap_or(""), "")
-                .trim()
-                .to_string();
-            let parent_zh = parent_zh_owned.as_str();
+            let parent_en_owned = strip_markup_tags(parent.name.as_deref().unwrap_or(""));
+            let parent_en = parent_en_owned.trim();
+            let parent_zh_owned = strip_markup_tags(parent.zh.as_deref().unwrap_or(""));
+            let parent_zh = parent_zh_owned.trim();
 
             for part_id in parent.recipe_part_ids() {
                 let Some(&child) = by_id.get(part_id.as_str()) else {
                     continue;
                 };
-                let child_name = child.name.as_deref().unwrap_or("");
+                let child_name_owned = strip_markup_tags(child.name.as_deref().unwrap_or(""));
+                let child_name = child_name_owned.trim();
                 if generic.contains(child_name) {
-                    let child_zh = match child.zh.as_deref() {
-                        Some(z) if !z.is_empty() => z,
+                    let child_zh_owned = strip_markup_tags(child.zh.as_deref().unwrap_or(""));
+                    let child_zh = match child_zh_owned.trim() {
+                        z if !z.is_empty() => z,
                         _ if child_name == "Blueprint" => "蓝图",
                         _ => "",
                     };
@@ -266,14 +272,13 @@ impl Aliases {
                     let Some(&bp) = by_id.get(sub_id.as_str()) else {
                         continue;
                     };
-                    let bp_name = bp.name.as_deref().unwrap_or("");
+                    let bp_name_owned = strip_markup_tags(bp.name.as_deref().unwrap_or(""));
+                    let bp_name = bp_name_owned.trim();
                     if !generic_nested.contains(bp_name) {
                         continue;
                     }
-                    let bp_zh = html_tag_re()
-                        .replace_all(bp.zh.as_deref().unwrap_or(""), "")
-                        .trim()
-                        .to_string();
+                    let bp_zh_owned = strip_markup_tags(bp.zh.as_deref().unwrap_or(""));
+                    let bp_zh = bp_zh_owned.trim();
                     let candidates = [
                         format!("{parent_en} {bp_name}"),
                         format!("{parent_zh} {bp_zh}"),
@@ -327,7 +332,8 @@ impl Aliases {
 
     pub fn exact(&self, text: &str) -> Option<String> {
         let (_, stripped) = parse_quantity_prefix(text);
-        let ids = self.aliases.get(&normalize(stripped))?;
+        let cleaned = strip_markup_tags(stripped);
+        let ids = self.aliases.get(&normalize(&cleaned))?;
         if ids.len() == 1 {
             ids.iter().next().cloned()
         } else {
@@ -337,7 +343,8 @@ impl Aliases {
 
     pub fn exact_reward(&self, text: &str) -> Option<String> {
         let (_, stripped) = parse_quantity_prefix(text);
-        let ids = self.reward_aliases.get(&normalize(stripped))?;
+        let cleaned = strip_markup_tags(stripped);
+        let ids = self.reward_aliases.get(&normalize(&cleaned))?;
         if ids.len() == 1 {
             ids.iter().next().cloned()
         } else {
@@ -385,13 +392,15 @@ impl Aliases {
 
     pub fn fuzzy_reward(&self, text: &str, threshold: f64, margin: f64) -> Option<(String, f64)> {
         let (_, stripped) = parse_quantity_prefix(text);
-        fuzzy_match_aliases(stripped, &self.reward_aliases, threshold, margin)
+        let cleaned = strip_markup_tags(stripped);
+        fuzzy_match_aliases(&cleaned, &self.reward_aliases, threshold, margin)
     }
 
     /// Recover a wrapped reward line whose trailing 1-3 chars were dropped by OCR, only when unique.
     pub fn prefix_reward(&self, text: &str, max_missing: usize) -> Option<String> {
         let (_, stripped) = parse_quantity_prefix(text);
-        let query = normalize(stripped);
+        let cleaned = strip_markup_tags(stripped);
+        let query = normalize(&cleaned);
         let q_chars = query.chars().count();
         if q_chars < 6 || self.aliases.contains_key(&query) {
             return None;
@@ -419,5 +428,68 @@ impl Aliases {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_item(id: &str, name: &str, zh: Option<&str>, parts: &[&str]) -> CatalogItem {
+        let recipe = if parts.is_empty() {
+            None
+        } else {
+            let list: Vec<serde_json::Value> = parts
+                .iter()
+                .map(|p| serde_json::json!({ "itemId": p }))
+                .collect();
+            Some(serde_json::json!({ "parts": list }))
+        };
+        CatalogItem {
+            id: id.to_string(),
+            name: Some(name.to_string()),
+            zh: zh.map(String::from),
+            names: BTreeMap::new(),
+            recipe,
+        }
+    }
+
+    #[test]
+    fn strip_archwing_markup_tags_in_item_aliases() {
+        let aliases = Aliases::new(&[
+            make_item(
+                "prisma_veritux",
+                "<ARCHWING> Prisma Veritux",
+                Some("<ARCHWING> 棱晶 真理巨剑"),
+                &[],
+            ),
+            make_item(
+                "amesha",
+                "Amesha",
+                Some("<ARCHWING> 圣使"),
+                &[],
+            ),
+            make_item(
+                "odonata_prime",
+                "<ARCHWING> Odonata Prime",
+                Some("<ARCHWING> 陨蜓 Prime"),
+                &["odonata_prime_bp"],
+            ),
+            make_item("odonata_prime_bp", "Blueprint", Some(""), &[]),
+        ]);
+
+        assert_eq!(aliases.exact("棱晶 真理巨剑").as_deref(), Some("prisma_veritux"));
+        assert_eq!(aliases.exact("棱晶·真理巨剑").as_deref(), Some("prisma_veritux"));
+        assert_eq!(aliases.exact("Prisma Veritux").as_deref(), Some("prisma_veritux"));
+        assert_eq!(aliases.exact("圣使").as_deref(), Some("amesha"));
+        assert_eq!(aliases.exact("<ARCHWING> 圣使").as_deref(), Some("amesha"));
+        assert_eq!(
+            aliases.exact_reward("陨蜓 Prime 蓝图").as_deref(),
+            Some("odonata_prime_bp")
+        );
+        assert_eq!(
+            aliases.exact_reward("Odonata Prime Blueprint").as_deref(),
+            Some("odonata_prime_bp")
+        );
     }
 }

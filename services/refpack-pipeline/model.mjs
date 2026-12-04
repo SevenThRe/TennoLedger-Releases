@@ -115,25 +115,36 @@ export function normalizeVersion(raw) {
   return version;
 }
 
+const FORBIDDEN_CATALOG_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
  * Computes deterministic diff between two key-value Warframe reference maps
  * (e.g., PublicExport uniqueName -> record or WFM slug -> item metadata).
  */
 export function computeCatalogDiff(prevMap = {}, nextMap = {}) {
-  const prev = prevMap && typeof prevMap === 'object' && !Array.isArray(prevMap) ? prevMap : {};
-  const next = nextMap && typeof nextMap === 'object' && !Array.isArray(nextMap) ? nextMap : {};
-  const added = {};
-  const updated = {};
+  const prev =
+    prevMap && typeof prevMap === 'object' && !Array.isArray(prevMap) ? prevMap : Object.create(null);
+  const next =
+    nextMap && typeof nextMap === 'object' && !Array.isArray(nextMap) ? nextMap : Object.create(null);
+  const added = Object.create(null);
+  const updated = Object.create(null);
   const removed = [];
 
-  for (const key of Object.keys(next).sort()) {
+  const nextKeys = Object.keys(next)
+    .filter(k => !FORBIDDEN_CATALOG_KEYS.has(k))
+    .sort();
+  const prevKeys = Object.keys(prev)
+    .filter(k => !FORBIDDEN_CATALOG_KEYS.has(k))
+    .sort();
+
+  for (const key of nextKeys) {
     if (!Object.hasOwn(prev, key)) {
       added[key] = next[key];
     } else if (canonicalJson(prev[key]) !== canonicalJson(next[key])) {
       updated[key] = next[key];
     }
   }
-  for (const key of Object.keys(prev).sort()) {
+  for (const key of prevKeys) {
     if (!Object.hasOwn(next, key)) {
       removed.push(key);
     }
@@ -146,7 +157,7 @@ export function computeCatalogDiff(prevMap = {}, nextMap = {}) {
       added: Object.keys(added).length,
       updated: Object.keys(updated).length,
       removed: removed.length,
-      totalRecords: Object.keys(next).length,
+      totalRecords: nextKeys.length,
     },
     patchSha256: sha256Hex(patch),
   };

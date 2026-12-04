@@ -125,6 +125,35 @@ fn det_preprocess_tensor(img: &RgbImage, limit_side_len: u32) -> (Vec<f32>, usiz
     (tensor, rh, rw)
 }
 
+fn parse_det_output_dims(
+    out_shape: &[i64],
+    slice_len: usize,
+) -> Result<(usize, usize, usize), String> {
+    if out_shape.len() < 4 {
+        return Err(format!("unexpected det output shape: {out_shape:?}"));
+    }
+    let batch = usize::try_from(out_shape[0])
+        .map_err(|_| format!("invalid det output batch: {}", out_shape[0]))?;
+    let channels = usize::try_from(out_shape[1])
+        .map_err(|_| format!("invalid det output channels: {}", out_shape[1]))?;
+    let map_h = usize::try_from(out_shape[2])
+        .map_err(|_| format!("invalid det output height: {}", out_shape[2]))?;
+    let map_w = usize::try_from(out_shape[3])
+        .map_err(|_| format!("invalid det output width: {}", out_shape[3]))?;
+    if batch == 0 || channels == 0 || map_h == 0 || map_w == 0 {
+        return Err(format!(
+            "empty det output dimensions: {batch}x{channels}x{map_h}x{map_w}"
+        ));
+    }
+    let total = map_h
+        .checked_mul(map_w)
+        .ok_or_else(|| format!("det output dimensions overflow: {map_h}x{map_w}"))?;
+    if slice_len < total {
+        return Err("det output shorter than H*W".into());
+    }
+    Ok((map_w, map_h, total))
+}
+
 /// Run DBNet inference and return sorted 4-point boxes in `work_img` coordinates.
 pub fn detect_boxes(
     session: &mut Session,
@@ -147,15 +176,8 @@ pub fn detect_boxes(
         .try_extract_tensor::<f32>()
         .map_err(|e| format!("det extract: {e}"))?;
 
-    if out_shape.len() < 4 {
-        return Err(format!("unexpected det output shape: {out_shape:?}"));
-    }
-    let map_h = out_shape[2] as usize;
-    let map_w = out_shape[3] as usize;
-    if pred_slice.len() < map_h * map_w {
-        return Err("det output shorter than H*W".into());
-    }
-    let pred = &pred_slice[..map_h * map_w];
+    let (map_w, map_h, total) = parse_det_output_dims(&out_shape, pred_slice.len())?;
+    let pred = &pred_slice[..total];
 
     let boxes = db_postprocess(
         pred,
@@ -410,6 +432,12 @@ fn min_area_rect(hull: &[[f32; 2]]) -> Option<MinAreaRect> {
 
 /// Fast mean probability inside the oriented bounding rectangle `rect`.
 fn box_score_obb(pred: &[f32], w: usize, h: usize, rect: &MinAreaRect) -> f32 {
+    let Some(total) = w.checked_mul(h) else {
+        return 0.0;
+    };
+    if total == 0 || pred.len() < total {
+        return 0.0;
+    }
     let corners = rect.corners();
     let xmin = corners
         .iter()
@@ -486,8 +514,14 @@ fn db_postprocess(
     dest_h: u32,
     cfg: &DetConfig,
 ) -> Vec<[[f32; 2]; 4]> {
-    let mut mask = vec![0u8; w * h];
-    for i in 0..(w * h) {
+    let Some(total) = w.checked_mul(h) else {
+        return Vec::new();
+    };
+    if total == 0 || dest_w == 0 || dest_h == 0 || pred.len() < total {
+        return Vec::new();
+    }
+    let mut mask = vec![0u8; total];
+    for i in 0..total {
         if pred[i] > cfg.thresh {
             mask[i] = 1;
         }
@@ -496,7 +530,7 @@ fn db_postprocess(
         mask = dilate_2x2(&mask, w, h);
     }
 
-    let mut visited = vec![0u8; w * h];
+    let mut visited = vec![0u8; total];
     let mut queue: VecDeque<(usize, usize)> = VecDeque::new();
     let mut boxes: Vec<[[f32; 2]; 4]> = Vec::new();
     let min_size = 3.0_f32;
@@ -625,4 +659,36 @@ pub fn sort_boxes(mut boxes: Vec<[[f32; 2]; 4]>) -> Vec<[[f32; 2]; 4]> {
         }
     }
     boxes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_det_output_dims_rejects_zero_negative_and_overflow() {
+        assert!(parse_det_output_dims(&[1, 1, 32], 1024).is_err());
+        assert!(parse_det_output_dims(&[1, 1, 0, 32], 1024).is_err());
+        assert!(parse_det_output_dims(&[1, 1, 32, 0], 1024).is_err());
+        assert!(parse_det_output_dims(&[0, 1, 32, 32], 1024).is_err());
+        assert!(parse_det_output_dims(&[1, 0, 32, 32], 1024).is_err());
+        assert!(parse_det_output_dims(&[1, 1, -1, 32], 1024).is_err());
+        assert!(parse_det_output_dims(&[1, 1, 32, -4], 1024).is_err());
+        assert!(parse_det_output_dims(&[-1, 1, 32, 32], 1024).is_err());
+        assert!(parse_det_output_dims(&[1, 1, i64::MAX, 2], 1024).is_err());
+        assert!(parse_det_output_dims(&[1, 1, 32, 32], 1023).is_err());
+        assert_eq!(
+            parse_det_output_dims(&[1, 1, 32, 64], 2048).unwrap(),
+            (64, 32, 2048)
+        );
+    }
+
+    #[test]
+    fn db_postprocess_handles_zero_dimensions_without_underflow() {
+        let cfg = DetConfig::default();
+        assert!(db_postprocess(&[], 0, 32, 100, 100, &cfg).is_empty());
+        assert!(db_postprocess(&[], 32, 0, 100, 100, &cfg).is_empty());
+        assert!(db_postprocess(&[1.0; 16], 4, 4, 0, 100, &cfg).is_empty());
+        assert!(db_postprocess(&[1.0; 16], 4, 4, 100, 0, &cfg).is_empty());
+    }
 }

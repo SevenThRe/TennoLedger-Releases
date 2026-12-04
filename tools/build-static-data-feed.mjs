@@ -56,11 +56,11 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-async function fetchJsonWithTimeout(url, { timeoutMs = 15_000, headers = {} } = {}) {
+async function fetchJsonWithTimeout(url, { timeoutMs = 15_000, headers = {}, fetchImpl = globalThis.fetch } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const res = await fetchImpl(url, {
       headers: {
         'User-Agent': DEFAULT_USER_AGENT,
         Accept: 'application/json',
@@ -270,8 +270,13 @@ export function buildRefpackStaticFeed({
   return { snapshot, delta, diff, fromVersion, version: resolvedVersion, channel, source };
 }
 
-async function fetchLiveWfmBatch({ maxItems = 120, delayMs = 420 } = {}) {
-  const catalogResp = await fetchJsonWithTimeout(WFM_ITEMS_URL);
+export async function fetchLiveWfmBatch({
+  maxItems = 120,
+  delayMs = 420,
+  fetchImpl = globalThis.fetch,
+  logger = console,
+} = {}) {
+  const catalogResp = await fetchJsonWithTimeout(WFM_ITEMS_URL, { fetchImpl });
   const rawList = Array.isArray(catalogResp?.data) ? catalogResp.data : [];
   const itemsMeta = {};
   const prioritized = [];
@@ -300,7 +305,7 @@ async function fetchLiveWfmBatch({ maxItems = 120, delayMs = 420 } = {}) {
     const slug = selected[i];
     if (i > 0 && delayMs > 0) await sleep(delayMs);
     try {
-      const resp = await fetchJsonWithTimeout(WFM_ORDERS_TOP_URL(slug));
+      const resp = await fetchJsonWithTimeout(WFM_ORDERS_TOP_URL(slug), { fetchImpl });
       const sell = Array.isArray(resp?.data?.sell) ? resp.data.sell : [];
       const buy = Array.isArray(resp?.data?.buy) ? resp.data.buy : [];
       ordersBySlug[slug] = [
@@ -326,6 +331,8 @@ async function fetchLiveWfmBatch({ maxItems = 120, delayMs = 420 } = {}) {
         rateLimited += 1;
         if (rateLimited >= 3) break;
         await sleep(Math.max(2000, delayMs * 5));
+      } else {
+        logger?.warn?.(`[build-static-data-feed] WFM order fetch failed for ${slug}: ${err?.message ?? err}`);
       }
     }
   }
@@ -350,26 +357,54 @@ export async function writeStaticFeedBundle({
   delayMs = 420,
   signingKeyPem = process.env.DATA_FEED_SIGNING_KEY_PEM || '',
   nowIso = new Date().toISOString(),
+  fetchImpl = globalThis.fetch,
+  logger = console,
 }) {
-  mkdirSync(outDir, { recursive: true });
   const checksums = [];
   const summary = { mode, generatedAt: nowIso, files: {} };
   const fixture = fixturePath ? JSON.parse(readFileSync(fixturePath, 'utf8')) : null;
 
-  let liveBatch = null;
-  if (!fixture && (mode === 'all' || mode === 'market')) {
-    liveBatch = await fetchLiveWfmBatch({ maxItems, delayMs });
-  }
+  const includeMarket = mode === 'all' || mode === 'market';
+  const includeRefpack = mode === 'all' || mode === 'refpack';
 
-  if (mode === 'all' || mode === 'market') {
+  let marketBuilt = null;
+  if (includeMarket) {
+    const liveBatch = !fixture
+      ? await fetchLiveWfmBatch({ maxItems, delayMs, fetchImpl, logger })
+      : null;
     const prevHistory = readGzipJson(prevHistoryPath);
-    const { snapshot, history } = buildMarketStaticFeed({
+    marketBuilt = buildMarketStaticFeed({
       ordersBySlug: fixture?.ordersBySlug ?? liveBatch?.ordersBySlug ?? {},
       itemsMeta: fixture?.itemsMeta ?? liveBatch?.itemsMeta ?? {},
       prevHistory,
       nowIso,
     });
+    if (!fixture && marketBuilt.snapshot.itemCount === 0) {
+      throw new Error('Empty live market snapshot: refusing to overwrite feed with 0 items');
+    }
+  }
 
+  let refpackBuilt = null;
+  if (includeRefpack) {
+    const prevSnapshot = readGzipJson(prevRefpackPath);
+    const catalogItems = fixture?.catalogItems ?? loadLocalCatalogItems();
+    if (!Array.isArray(catalogItems) || catalogItems.length === 0) {
+      throw new Error('Empty refpack catalog: refusing to overwrite feed with 0 catalog items');
+    }
+    refpackBuilt = buildRefpackStaticFeed({
+      catalogItems,
+      prevSnapshot,
+      nowIso,
+    });
+    if (refpackBuilt.snapshot.recordCount === 0) {
+      throw new Error('Empty refpack snapshot: refusing to overwrite feed with 0 valid records');
+    }
+  }
+
+  mkdirSync(outDir, { recursive: true });
+
+  if (marketBuilt) {
+    const { snapshot, history } = marketBuilt;
     const snapInfo = writeGzipJson(path.join(outDir, 'market-snapshot.json.gz'), snapshot);
     const histInfo = writeGzipJson(path.join(outDir, 'market-history.json.gz'), history);
 
@@ -401,15 +436,8 @@ export async function writeStaticFeedBundle({
     summary.files.market = { itemCount: snapshot.itemCount, historyItemCount: history.itemCount };
   }
 
-  if (mode === 'all' || mode === 'refpack') {
-    const prevSnapshot = readGzipJson(prevRefpackPath);
-    const catalogItems = fixture?.catalogItems ?? loadLocalCatalogItems();
-    const { snapshot, delta, diff, fromVersion, version, channel, source } = buildRefpackStaticFeed({
-      catalogItems,
-      prevSnapshot,
-      nowIso,
-    });
-
+  if (refpackBuilt) {
+    const { snapshot, delta, diff, fromVersion, version, channel, source } = refpackBuilt;
     const snapInfo = writeGzipJson(path.join(outDir, 'refpack-snapshot.json.gz'), snapshot);
     const deltaInfo = writeGzipJson(path.join(outDir, 'refpack-delta.json.gz'), delta);
     const refManifest = buildDeltaManifest({
@@ -450,7 +478,13 @@ export async function writeStaticFeedBundle({
   return summary;
 }
 
-function parseArgs(argv) {
+function parseDelayMs(raw, fallback = 420) {
+  if (raw === undefined || raw === null || String(raw).trim() === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+export function parseArgs(argv) {
   const args = {
     mode: 'all',
     out: path.join(ROOT, 'builds', 'static-data-feed'),
@@ -474,8 +508,8 @@ function parseArgs(argv) {
     else if (token === '--fixture' && argv[i + 1]) args.fixture = path.resolve(argv[++i]);
     else if (token.startsWith('--max-items=')) args.maxItems = Number(token.slice(12)) || 120;
     else if (token === '--max-items' && argv[i + 1]) args.maxItems = Number(argv[++i]) || 120;
-    else if (token.startsWith('--delay-ms=')) args.delayMs = Number(token.slice(11)) || 420;
-    else if (token === '--delay-ms' && argv[i + 1]) args.delayMs = Number(argv[++i]) || 420;
+    else if (token.startsWith('--delay-ms=')) args.delayMs = parseDelayMs(token.slice(11), 420);
+    else if (token === '--delay-ms' && argv[i + 1] !== undefined) args.delayMs = parseDelayMs(argv[++i], 420);
   }
   return args;
 }

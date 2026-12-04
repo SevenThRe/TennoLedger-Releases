@@ -16,6 +16,7 @@ $legacyReleaseExe = Join-Path $root 'desktop/src-tauri/target/release/myframe-de
 
 # Ensure Node >= 20 is active on PATH (auto-select latest nvm install if system default is legacy Node).
 $nodeMajor = 0
+$nodeVer = ''
 if (Get-Command node -ErrorAction SilentlyContinue) {
  $nodeVer = (& node -v 2>$null)
  if ($nodeVer -match '^v(\d+)\.') { $nodeMajor = [int]$matches[1] }
@@ -37,8 +38,13 @@ if ($nodeMajor -lt 20) {
  }
  if ($bestNode) {
   $env:PATH = "$bestNode;$env:PATH"
+  $nodeMajor = $bestVer.Major
   Write-Output "Selected Node v$bestVer from $bestNode"
  }
+}
+if ($nodeMajor -lt 20) {
+ $detected = if ($nodeVer) { $nodeVer } else { 'not found' }
+ throw "Node.js >= 20 is required (detected: $detected). Install Node 20+ or activate it via nvm before running build-pre.ps1."
 }
 
 if (-not $FrontendOnly) {

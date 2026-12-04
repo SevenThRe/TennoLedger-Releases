@@ -19,6 +19,14 @@ import {
 
 export const ALLOWED_CHANNELS = new Set(['canary', 'beta', 'stable']);
 
+export class BadRequestError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'BadRequestError';
+    this.statusCode = 400;
+  }
+}
+
 export function parsePositiveInt(raw, fallback, { min = 1, max = Number.MAX_SAFE_INTEGER } = {}) {
   if (raw === undefined || raw === null || raw === '') return fallback;
   const text = typeof raw === 'string' ? raw.trim() : String(raw);
@@ -143,16 +151,56 @@ export function verifyControlPayload(payload, signature, expectedPublicKeyPem) {
 
 export function normalizeChannel(raw) {
   const ch = String(raw ?? 'stable').trim().toLowerCase();
-  if (!ALLOWED_CHANNELS.has(ch)) throw Error('Invalid channel');
+  if (!ALLOWED_CHANNELS.has(ch)) throw new BadRequestError('Invalid channel');
   return ch;
 }
 
+function parseSemverParts(raw) {
+  const noBuild = String(raw ?? '').trim().split('+')[0];
+  const dashIdx = noBuild.indexOf('-');
+  const coreStr = dashIdx === -1 ? noBuild : noBuild.slice(0, dashIdx);
+  const preStr = dashIdx === -1 ? '' : noBuild.slice(dashIdx + 1);
+  const core = coreStr.split('.').map(part => {
+    const n = Number(part);
+    return Number.isFinite(n) ? n : 0;
+  });
+  const prerelease = preStr ? preStr.split('.') : [];
+  return { core, prerelease };
+}
+
 export function compareSemver(a, b) {
-  const pa = String(a).split('-')[0].split('.').map(n => Number(n) || 0);
-  const pb = String(b).split('-')[0].split('.').map(n => Number(n) || 0);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
-    const diff = (pa[i] ?? 0) - (pb[i] ?? 0);
+  const pa = parseSemverParts(a);
+  const pb = parseSemverParts(b);
+  const coreLen = Math.max(pa.core.length, pb.core.length);
+  for (let i = 0; i < coreLen; i += 1) {
+    const diff = (pa.core[i] ?? 0) - (pb.core[i] ?? 0);
     if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+
+  const aPre = pa.prerelease;
+  const bPre = pb.prerelease;
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+
+  const minLen = Math.min(aPre.length, bPre.length);
+  for (let i = 0; i < minLen; i += 1) {
+    const ai = aPre[i];
+    const bi = bPre[i];
+    if (ai === bi) continue;
+    const aNum = /^\d+$/.test(ai);
+    const bNum = /^\d+$/.test(bi);
+    if (aNum && bNum) {
+      const diff = Number(ai) - Number(bi);
+      if (diff !== 0) return diff > 0 ? 1 : -1;
+    } else if (aNum !== bNum) {
+      return aNum ? -1 : 1;
+    } else {
+      return ai < bi ? -1 : 1;
+    }
+  }
+  if (aPre.length !== bPre.length) {
+    return aPre.length > bPre.length ? 1 : -1;
   }
   return 0;
 }
@@ -183,34 +231,34 @@ export function evaluateKillSwitch({ sessions, crashes, minSessions = 20, maxCra
 }
 
 export function validateReleaseSubmission(body) {
-  if (!body || typeof body !== 'object') throw Error('Invalid release payload');
+  if (!body || typeof body !== 'object') throw new BadRequestError('Invalid release payload');
   const channel = normalizeChannel(body.channel ?? 'stable');
   const version = String(body.version ?? '').trim();
   if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.]+)?$/.test(version)) {
-    throw Error('Invalid semver version');
+    throw new BadRequestError('Invalid semver version');
   }
   const rolloutPercent = Number(body.rolloutPercent ?? 100);
   if (!Number.isInteger(rolloutPercent) || rolloutPercent < 0 || rolloutPercent > 100) {
-    throw Error('rolloutPercent must be an integer 0-100');
+    throw new BadRequestError('rolloutPercent must be an integer 0-100');
   }
   const downloadUrl = String(body.downloadUrl ?? '').trim();
   let parsedUrl;
   try {
     parsedUrl = new URL(downloadUrl);
   } catch {
-    throw Error('Invalid downloadUrl');
+    throw new BadRequestError('Invalid downloadUrl');
   }
   if (parsedUrl.protocol !== 'https:') {
-    throw Error('downloadUrl must use https://');
+    throw new BadRequestError('downloadUrl must use https://');
   }
   const sha256 = String(body.sha256 ?? '').trim().toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(sha256)) {
-    throw Error('sha256 must be a 64-character hex digest');
+    throw new BadRequestError('sha256 must be a 64-character hex digest');
   }
   const minSessions = parsePositiveInt(body.minSessions, 20, { min: 1, max: 100_000 });
   const maxCrashRate = Number(body.maxCrashRate ?? 0.05);
   if (!Number.isFinite(maxCrashRate) || maxCrashRate <= 0 || maxCrashRate > 1) {
-    throw Error('maxCrashRate must be between 0 and 1');
+    throw new BadRequestError('maxCrashRate must be between 0 and 1');
   }
 
   return {
@@ -229,14 +277,14 @@ export function validateReleaseSubmission(body) {
 }
 
 export function validateRemoteConfig(body) {
-  if (!body || typeof body !== 'object') throw Error('Invalid remote config payload');
+  if (!body || typeof body !== 'object') throw new BadRequestError('Invalid remote config payload');
   const channel = normalizeChannel(body.channel ?? 'stable');
   const featureFlags = {};
   if (body.featureFlags && typeof body.featureFlags === 'object' && !Array.isArray(body.featureFlags)) {
     for (const [k, v] of Object.entries(body.featureFlags)) {
-      if (!/^[a-zA-Z0-9_.-]{2,64}$/.test(k)) throw Error(`Invalid feature flag key: ${k}`);
+      if (!/^[a-zA-Z0-9_.-]{2,64}$/.test(k)) throw new BadRequestError(`Invalid feature flag key: ${k}`);
       if (typeof v !== 'boolean' && typeof v !== 'number' && typeof v !== 'string') {
-        throw Error(`Invalid feature flag value for ${k}`);
+        throw new BadRequestError(`Invalid feature flag value for ${k}`);
       }
       featureFlags[k] = v;
     }
@@ -248,15 +296,15 @@ export function validateRemoteConfig(body) {
     !Array.isArray(body.endpointOverrides)
   ) {
     for (const [k, v] of Object.entries(body.endpointOverrides)) {
-      if (!/^[a-zA-Z0-9_.-]{2,64}$/.test(k)) throw Error(`Invalid endpoint key: ${k}`);
+      if (!/^[a-zA-Z0-9_.-]{2,64}$/.test(k)) throw new BadRequestError(`Invalid endpoint key: ${k}`);
       let u;
       try {
         u = new URL(String(v));
       } catch {
-        throw Error(`Invalid URL for endpoint override ${k}`);
+        throw new BadRequestError(`Invalid URL for endpoint override ${k}`);
       }
       if (u.protocol !== 'https:' || u.username || u.password) {
-        throw Error(`Endpoint override ${k} must be credential-free https:// URL`);
+        throw new BadRequestError(`Endpoint override ${k} must be credential-free https:// URL`);
       }
       endpointOverrides[k] = u.toString();
     }
@@ -284,11 +332,11 @@ export function scrubPrivacyText(text) {
 }
 
 export function sanitizeCrashReport(body) {
-  if (!body || typeof body !== 'object') throw Error('Invalid crash report');
+  if (!body || typeof body !== 'object') throw new BadRequestError('Invalid crash report');
   const channel = normalizeChannel(body.channel ?? 'stable');
   const version = String(body.version ?? '').trim();
   if (!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.]+)?$/.test(version)) {
-    throw Error('Invalid version');
+    throw new BadRequestError('Invalid version');
   }
   const platform = String(body.platform ?? 'windows').trim().toLowerCase().slice(0, 32);
   const errorCode = String(body.errorCode ?? 'UNHANDLED_PANIC').trim().slice(0, 64);

@@ -13,6 +13,7 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import {
+  BadRequestError,
   SlidingWindowRateLimiter,
   buildChannelDispatchRequest,
   extractClientIp,
@@ -25,6 +26,23 @@ import {
 } from './model.mjs';
 
 const MAX_BODY_BYTES = 512 * 1024;
+const DEFAULT_DISPATCH_CONCURRENCY = 4;
+
+async function runWithConcurrency(items, concurrency, worker) {
+  const results = new Array(items.length);
+  let nextIndex = 0;
+  const poolSize = Math.min(concurrency, items.length);
+  const runners = Array.from({ length: poolSize }, async () => {
+    while (true) {
+      const current = nextIndex;
+      nextIndex += 1;
+      if (current >= items.length) break;
+      results[current] = await worker(items[current], current);
+    }
+  });
+  await Promise.all(runners);
+  return results;
+}
 
 function defaultLogger(entry) {
   process.stdout.write(`${JSON.stringify(entry)}\n`);
@@ -109,6 +127,11 @@ export function createAlertRelayServer(options = {}) {
     120,
   );
   const dispatchTimeoutMs = parsePositiveInt(options.dispatchTimeoutMs, 8_000);
+  const dispatchConcurrency = parsePositiveInt(
+    options.dispatchConcurrency ?? process.env.ALERT_DISPATCH_CONCURRENCY,
+    DEFAULT_DISPATCH_CONCURRENCY,
+    { min: 1, max: 16 },
+  );
   const corsOrigin = String(options.corsOrigin ?? process.env.CORS_ORIGIN ?? '*').trim() || '*';
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const dnsLookupImpl = options.dnsLookup ?? (options.fetchImpl ? null : defaultDnsLookup);
@@ -332,13 +355,23 @@ export function createAlertRelayServer(options = {}) {
         }));
 
         const nowMs = nowFn();
-        const deliveries = [];
+        const tasks = [];
+        const matchedRuleIds = new Set();
 
         for (const event of events) {
           for (const rule of rules) {
+            if (matchedRuleIds.has(rule.id)) continue;
             const alert = matchRuleAgainstEvent(rule, event, nowMs);
             if (!alert) continue;
+            matchedRuleIds.add(rule.id);
+            tasks.push({ rule, alert });
+          }
+        }
 
+        const deliveries = await runWithConcurrency(
+          tasks,
+          dispatchConcurrency,
+          async ({ rule, alert }) => {
             const dispatchReq = buildChannelDispatchRequest(rule.channel, rule.target, alert);
             let statusText = 'sent';
             let httpStatus = 200;
@@ -387,16 +420,16 @@ export function createAlertRelayServer(options = {}) {
               httpStatus,
               deliveredAt,
             );
-            deliveries.push({
+            return {
               id: deliveryId,
               ruleId: rule.id,
               channel: rule.channel,
               title: alert.title,
               status: statusText,
               httpStatus,
-            });
-          }
-        }
+            };
+          },
+        );
 
         respond(req, res, startedAt, 200, {
           ok: true,
@@ -432,7 +465,7 @@ export function createAlertRelayServer(options = {}) {
       const status =
         err?.statusCode === 413
           ? 413
-          : err?.statusCode === 400 || err instanceof Error
+          : err?.statusCode === 400 || err instanceof BadRequestError
             ? 400
             : 500;
       respond(req, res, startedAt, status, {

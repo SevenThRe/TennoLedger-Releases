@@ -8,36 +8,40 @@
  */
 import { timingSafeEqual } from 'node:crypto';
 
-export const ALLOWED_RANGES = Object.freeze({
-  '30d': 30,
-  '90d': 90,
-  '365d': 365,
-});
+export const ALLOWED_RANGES = Object.freeze(
+  Object.assign(Object.create(null), {
+    '30d': 30,
+    '90d': 90,
+    '365d': 365,
+  }),
+);
 
-const POSITIVE_STAT_WEIGHTS = Object.freeze({
-  multishot: 1.35,
-  critical_chance: 1.3,
-  critical_damage: 1.35,
-  damage: 1.0,
-  toxin: 1.1,
-  cold: 0.95,
-  heat: 1.0,
-  electricity: 0.95,
-  status_chance: 0.9,
-  fire_rate: 1.05,
-  attack_speed: 1.15,
-  range: 1.1,
-  reload_speed: 0.65,
-  punch_through: 0.75,
-  faction_grineer: 0.85,
-  faction_corpus: 0.7,
-  faction_infested: 0.55,
-  slash: 0.85,
-  impact: 0.25,
-  puncture: 0.3,
-  zoom: -0.15,
-  recoil: -0.1,
-});
+const POSITIVE_STAT_WEIGHTS = Object.freeze(
+  Object.assign(Object.create(null), {
+    multishot: 1.35,
+    critical_chance: 1.3,
+    critical_damage: 1.35,
+    damage: 1.0,
+    toxin: 1.1,
+    cold: 0.95,
+    heat: 1.0,
+    electricity: 0.95,
+    status_chance: 0.9,
+    fire_rate: 1.05,
+    attack_speed: 1.15,
+    range: 1.1,
+    reload_speed: 0.65,
+    punch_through: 0.75,
+    faction_grineer: 0.85,
+    faction_corpus: 0.7,
+    faction_infested: 0.55,
+    slash: 0.85,
+    impact: 0.25,
+    puncture: 0.3,
+    zoom: -0.15,
+    recoil: -0.1,
+  }),
+);
 
 const HARMLESS_NEGATIVES = new Set([
   'zoom',
@@ -234,7 +238,9 @@ export function normalizeWfmOrders(orders) {
 }
 
 export function aggregateOhlcvCandles(ticks, rangeKey = '30d', nowMs = Date.now()) {
-  const days = ALLOWED_RANGES[rangeKey] ?? ALLOWED_RANGES['30d'];
+  const days = Object.hasOwn(ALLOWED_RANGES, rangeKey)
+    ? ALLOWED_RANGES[rangeKey]
+    : ALLOWED_RANGES['30d'];
   const cutoff = nowMs - days * 86_400_000;
   const byDay = new Map();
 
@@ -320,7 +326,7 @@ export function evaluateRiven(input, comparableAuctions = []) {
 
   let synergy = 0;
   for (const stat of positives) {
-    synergy += POSITIVE_STAT_WEIGHTS[stat] ?? 0.45;
+    synergy += Object.hasOwn(POSITIVE_STAT_WEIGHTS, stat) ? POSITIVE_STAT_WEIGHTS[stat] : 0.45;
   }
 
   // Synergy bonus for Crit Chance + Crit Damage + Multishot trio

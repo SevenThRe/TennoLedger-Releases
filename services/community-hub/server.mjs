@@ -12,6 +12,7 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import {
+  BadRequestError,
   MODERATION_STATUSES,
   PACKAGE_KINDS,
   SlidingWindowRateLimiter,
@@ -23,6 +24,10 @@ import {
 } from './model.mjs';
 
 const MAX_BODY_BYTES = 512 * 1024;
+
+function escapeLikePattern(raw) {
+  return raw.replace(/[\\%_]/g, ch => `\\${ch}`);
+}
 
 function defaultLogger(entry) {
   process.stdout.write(`${JSON.stringify(entry)}\n`);
@@ -120,7 +125,16 @@ export function createCommunityHubServer(options = {}) {
       payload_json, payload_sha256, status, moderation_note, downloads, created_at, updated_at
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?)
   `);
-  const getPkgByIdStmt = db.prepare('SELECT * FROM packages WHERE id = ?');
+  const getPkgByIdStmt = db.prepare(`
+    SELECT
+      p.*,
+      COALESCE(SUM(r.stars), 0) AS sum_stars,
+      COUNT(r.voter_id) AS vote_count
+    FROM packages p
+    LEFT JOIN ratings r ON r.package_id = p.id
+    WHERE p.id = ?
+    GROUP BY p.id
+  `);
   const getPkgBySlugStmt = db.prepare('SELECT id FROM packages WHERE slug = ?');
   const moderateStmt = db.prepare(
     'UPDATE packages SET status = ?, moderation_note = ?, updated_at = ? WHERE id = ?',
@@ -136,31 +150,25 @@ export function createCommunityHubServer(options = {}) {
       comment=excluded.comment,
       updated_at=excluded.updated_at
   `);
-  const ratingAggStmt = db.prepare(
-    'SELECT COALESCE(SUM(stars), 0) AS sumStars, COUNT(*) AS voteCount FROM ratings WHERE package_id = ?',
-  );
 
-  const hydratePackage = row => {
-    const agg = ratingAggStmt.get(row.id) ?? { sumStars: 0, voteCount: 0 };
-    return {
-      id: row.id,
-      kind: row.kind,
-      slug: row.slug,
-      title: row.title,
-      author: row.author,
-      version: row.version,
-      description: row.description,
-      tags: JSON.parse(row.tags_json),
-      payload: JSON.parse(row.payload_json),
-      payloadSha256: row.payload_sha256,
-      status: row.status,
-      moderationNote: row.moderation_note,
-      downloads: Number(row.downloads),
-      rating: computeBayesianRating(agg.sumStars, agg.voteCount),
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    };
-  };
+  const hydratePackage = row => ({
+    id: row.id,
+    kind: row.kind,
+    slug: row.slug,
+    title: row.title,
+    author: row.author,
+    version: row.version,
+    description: row.description,
+    tags: JSON.parse(row.tags_json),
+    payload: JSON.parse(row.payload_json),
+    payloadSha256: row.payload_sha256,
+    status: row.status,
+    moderationNote: row.moderation_note,
+    downloads: Number(row.downloads),
+    rating: computeBayesianRating(row.sum_stars ?? 0, row.vote_count ?? 0),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  });
 
   const respond = (req, res, startedAt, status, body, extraHeaders = {}) => {
     if (!res.writableEnded) {
@@ -239,29 +247,42 @@ export function createCommunityHubServer(options = {}) {
         const clauses = [];
         const params = [];
         if (!includePending) {
-          clauses.push("status = 'approved'");
+          clauses.push("p.status = 'approved'");
         }
         if (kind && PACKAGE_KINDS.has(kind)) {
-          clauses.push('kind = ?');
+          clauses.push('p.kind = ?');
           params.push(kind);
+        }
+        if (query) {
+          const like = `%${escapeLikePattern(query)}%`;
+          clauses.push(
+            "(LOWER(p.title) LIKE ? ESCAPE '\\' OR LOWER(p.slug) LIKE ? ESCAPE '\\' OR LOWER(p.description) LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM json_each(p.tags_json) WHERE LOWER(value) LIKE ? ESCAPE '\\'))",
+          );
+          params.push(like, like, like, like);
         }
         const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
         const rows = db
-          .prepare(`SELECT * FROM packages ${where} ORDER BY downloads DESC, created_at DESC`)
-          .all(...params);
+          .prepare(`
+            SELECT
+              p.*,
+              COALESCE(SUM(r.stars), 0) AS sum_stars,
+              COUNT(r.voter_id) AS vote_count
+            FROM packages p
+            LEFT JOIN ratings r ON r.package_id = p.id
+            ${where}
+            GROUP BY p.id
+            ORDER BY
+              CASE WHEN COUNT(r.voter_id) = 0 THEN 0.0
+                   ELSE ROUND((11.4 + COALESCE(SUM(r.stars), 0)) / (3.0 + COUNT(r.voter_id)), 2)
+              END DESC,
+              p.downloads DESC,
+              p.created_at DESC
+            LIMIT ?
+          `)
+          .all(...params, limit);
 
-        let items = rows.map(hydratePackage);
-        if (query) {
-          items = items.filter(
-            p =>
-              p.title.toLowerCase().includes(query) ||
-              p.slug.toLowerCase().includes(query) ||
-              p.description.toLowerCase().includes(query) ||
-              p.tags.some(t => t.includes(query)),
-          );
-        }
-        items.sort((a, b) => b.rating.bayesian - a.rating.bayesian || b.downloads - a.downloads);
-        respond(req, res, startedAt, 200, { ok: true, packages: items.slice(0, limit) });
+        const items = rows.map(hydratePackage);
+        respond(req, res, startedAt, 200, { ok: true, packages: items });
         return;
       }
 
@@ -382,7 +403,7 @@ export function createCommunityHubServer(options = {}) {
       const status =
         err?.statusCode === 413
           ? 413
-          : err?.statusCode === 400 || err instanceof Error
+          : err?.statusCode === 400 || err instanceof BadRequestError
             ? 400
             : 500;
       respond(req, res, startedAt, status, {

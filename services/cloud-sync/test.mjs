@@ -7,8 +7,10 @@ import test from 'node:test';
 import {
   CLIENT_CRYPTO_SPEC,
   compareVectorClocks,
+  mergeVectorClocks,
   resolveDeltaConflict,
   validateCiphertextDelta,
+  validateVectorClock,
 } from './model.mjs';
 import { createCloudSyncServer } from './server.mjs';
 
@@ -77,6 +79,25 @@ test('validateCiphertextDelta enforces 24-byte XChaCha20-Poly1305 nonce and ciph
     () => validateCiphertextDelta(makeOpaqueDelta({ cipher: 'aes-128-ecb' })),
     /Unsupported cipher/,
   );
+});
+
+test('vector clock helpers resist prototype-property collisions', () => {
+  assert.throws(() => validateVectorClock(JSON.parse('{"__proto__": 1}')), /Invalid device id/);
+  assert.throws(() => validateVectorClock({ constructor: 1 }), /Invalid device id/);
+  assert.throws(() => validateVectorClock({ prototype: 1 }), /Invalid device id/);
+
+  assert.equal(compareVectorClocks({ toString: 2 }, {}), 'after');
+  assert.equal(compareVectorClocks({}, { toString: 2 }), 'before');
+
+  const mergedToString = mergeVectorClocks({}, { toString: 2 });
+  assert.equal(mergedToString.toString, 2);
+
+  const polluted = mergeVectorClocks(
+    JSON.parse('{"__proto__": 9, "dev-a": 1}'),
+    { constructor: 5, prototype: 3, 'dev-b': 2 },
+  );
+  assert.deepEqual(polluted, { 'dev-a': 1, 'dev-b': 2 });
+  assert.equal(({}).polluted, undefined);
 });
 
 test('HTTP server registers vault, syncs opaque blobs across devices, resolves conflicts, and wipes vault on DELETE', async () => {

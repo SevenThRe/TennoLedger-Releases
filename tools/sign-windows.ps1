@@ -42,7 +42,7 @@ param(
     [Alias('Verify')]
     [switch]$VerifyOnly,
 
-    [string]$TimestampUrl = $(if ($env:SIGN_TIMESTAMP_URL) { $env:SIGN_TIMESTAMP_URL } else { 'http://timestamp.digicert.com' }),
+    [string]$TimestampUrl = $(if ($env:SIGN_TIMESTAMP_URL) { $env:SIGN_TIMESTAMP_URL } else { 'https://timestamp.digicert.com' }),
 
     [ValidateSet('SHA256', 'SHA384', 'SHA512')]
     [string]$DigestAlgorithm = 'SHA256',
@@ -153,6 +153,7 @@ try {
             throw "AZURE_SIGNING_DLIB_PATH must point to Azure.CodeSigning.Dlib.dll when using Azure Trusted Signing."
         }
         $metaPath = Join-Path ([System.IO.Path]::GetTempPath()) ("tennoledger-azsign-" + [Guid]::NewGuid().ToString('N') + '.json')
+        $tempFiles.Add($metaPath)
         $metaObj = @{
             Endpoint               = $env:AZURE_SIGNING_ENDPOINT
             CodeSigningAccountName = $env:AZURE_SIGNING_ACCOUNT
@@ -162,7 +163,6 @@ try {
             $metaObj.CorrelationId = $env:AZURE_SIGNING_CORRELATION_ID
         }
         ($metaObj | ConvertTo-Json -Depth 3) | Set-Content -LiteralPath $metaPath -Encoding UTF8
-        $tempFiles.Add($metaPath)
 
         $signArgs.Add('/v')
         $signArgs.Add('/dlib')
@@ -174,9 +174,26 @@ try {
         $mode = 'pfx'
         $pfxPath = $env:WINDOWS_SIGN_PFX_PATH
         if (-not $pfxPath -and $env:WINDOWS_SIGN_PFX_BASE64) {
+            $pfxBytes = [System.Convert]::FromBase64String($env:WINDOWS_SIGN_PFX_BASE64)
             $pfxPath = Join-Path ([System.IO.Path]::GetTempPath()) ("tennoledger-cert-" + [Guid]::NewGuid().ToString('N') + '.pfx')
-            [System.IO.File]::WriteAllBytes($pfxPath, [System.Convert]::FromBase64String($env:WINDOWS_SIGN_PFX_BASE64))
             $tempFiles.Add($pfxPath)
+            try {
+                [System.IO.File]::Create($pfxPath).Dispose()
+                $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+                $acl = New-Object System.Security.AccessControl.FileSecurity
+                $acl.SetAccessRuleProtection($true, $false)
+                $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+                    $currentUser,
+                    [System.Security.AccessControl.FileSystemRights]::FullControl,
+                    [System.Security.AccessControl.AccessControlType]::Allow
+                )
+                $acl.AddAccessRule($rule)
+                Set-Acl -LiteralPath $pfxPath -AclObject $acl
+                [System.IO.File]::WriteAllBytes($pfxPath, $pfxBytes)
+            }
+            finally {
+                [Array]::Clear($pfxBytes, 0, $pfxBytes.Length)
+            }
         }
         if (-not (Test-Path -LiteralPath $pfxPath -PathType Leaf)) {
             throw "PFX file not found: $pfxPath"

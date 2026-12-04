@@ -42,6 +42,23 @@ test('computeCatalogDiff detects added, updated, and removed items deterministic
   assert.equal(diff.patch.added['/Lotus/Weapons/Laetum'].masteryReq, 14);
 });
 
+test('computeCatalogDiff blocks prototype keys and diffs Object.prototype names safely', () => {
+  const prev = JSON.parse('{"__proto__": {"evil": 1}, "toString": {"name": "v1"}}');
+  const next = JSON.parse(
+    '{"__proto__": {"evil": 2}, "constructor": {"bad": true}, "prototype": {"bad": true}, "toString": {"name": "v2"}, "valueOf": {"name": "v1"}}',
+  );
+  const diff = computeCatalogDiff(prev, next);
+  assert.equal(Object.getPrototypeOf(diff.patch.added), null);
+  assert.equal(Object.getPrototypeOf(diff.patch.updated), null);
+  assert.deepEqual(diff.counts, { added: 1, updated: 1, removed: 0, totalRecords: 2 });
+  assert.deepEqual(diff.patch.added.valueOf, { name: 'v1' });
+  assert.deepEqual(diff.patch.updated.toString, { name: 'v2' });
+  assert.equal(Object.hasOwn(diff.patch.added, '__proto__'), false);
+  assert.equal(Object.hasOwn(diff.patch.added, 'constructor'), false);
+  assert.equal(Object.hasOwn(diff.patch.added, 'prototype'), false);
+  assert.equal(({}).evil, undefined);
+});
+
 test('Ed25519 minisign-ready manifest signing rejects tampered manifests', () => {
   const kp = generateEd25519Keypair();
   const manifest = buildDeltaManifest({

@@ -13,6 +13,7 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import {
+  BadRequestError,
   SlidingWindowRateLimiter,
   compareSemver,
   computeRolloutBucket,
@@ -109,6 +110,11 @@ async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
 
 export function createReleaseControlServer(options = {}) {
   const adminToken = String(options.adminToken ?? process.env.RELEASE_ADMIN_TOKEN ?? '').trim();
+  const telemetryToken = String(
+    options.telemetryToken ?? process.env.RELEASE_TELEMETRY_TOKEN ?? '',
+  ).trim();
+  const isTelemetryAuthorized = header =>
+    isAuthorizedBearer(header, telemetryToken) || isAuthorizedBearer(header, adminToken);
   const dbPath = String(options.dbPath ?? process.env.RELEASE_CONTROL_DB_PATH ?? '').trim();
   const providedPrivateKey =
     options.signingPrivateKeyPem || process.env.CONTROL_SIGNING_PRIVATE_KEY_PEM;
@@ -385,7 +391,13 @@ export function createReleaseControlServer(options = {}) {
         const currentVersion = String(url.searchParams.get('currentVersion') ?? '0.0.0').trim();
         const deviceId = String(url.searchParams.get('deviceId') ?? 'anonymous').trim().slice(0, 96);
 
-        const candidates = listChannelReleasesStmt.all(channel);
+        const candidates = listChannelReleasesStmt
+          .all(channel)
+          .sort(
+            (a, b) =>
+              compareSemver(b.version, a.version) ||
+              String(b.created_at).localeCompare(String(a.created_at)),
+          );
         let selected = null;
         let blockedByKillSwitch = false;
         let bucket = null;
@@ -440,6 +452,10 @@ export function createReleaseControlServer(options = {}) {
       }
 
       if (req.method === 'POST' && url.pathname === '/api/v1/telemetry/session') {
+        if (!isTelemetryAuthorized(req.headers.authorization)) {
+          respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
+          return;
+        }
         const body = await readJsonBody(req);
         const channel = normalizeChannel(body?.channel ?? 'stable');
         const version = String(body?.version ?? '').trim();
@@ -457,6 +473,10 @@ export function createReleaseControlServer(options = {}) {
       }
 
       if (req.method === 'POST' && url.pathname === '/api/v1/crash-reports') {
+        if (!isTelemetryAuthorized(req.headers.authorization)) {
+          respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
+          return;
+        }
         const clean = sanitizeCrashReport(await readJsonBody(req));
         const reportId = randomUUID();
         const receivedAt = new Date(nowFn()).toISOString();
@@ -527,7 +547,7 @@ export function createReleaseControlServer(options = {}) {
       const status =
         err?.statusCode === 413
           ? 413
-          : err?.statusCode === 400 || err instanceof Error
+          : err?.statusCode === 400 || err instanceof BadRequestError
             ? 400
             : 500;
       respond(req, res, startedAt, status, {

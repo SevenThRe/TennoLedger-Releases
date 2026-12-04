@@ -57,6 +57,20 @@ fn collect(data: &[u8], base: usize, last: &mut Option<usize>, found: &mut Vec<(
         }
     }
 }
+pub fn scan_with_consent(
+    pid: u32,
+    allow_memory_scan: bool,
+    cancelled: impl Fn() -> bool,
+) -> Result<Vec<Candidate>, String> {
+    if cancelled() {
+        return Err("helper-cancelled".into());
+    }
+    if !allow_memory_scan {
+        return Err("memory-scan-consent-required".into());
+    }
+    scan(pid, cancelled)
+}
+
 #[cfg(not(windows))]
 pub fn scan(_: u32, cancelled: impl Fn() -> bool) -> Result<Vec<Candidate>, String> {
     Err(if cancelled() {
@@ -238,5 +252,16 @@ mod tests {
     #[test]
     fn cancellation_before_open() {
         assert_eq!(scan(0, || true).err().unwrap(), "helper-cancelled");
+    }
+    #[test]
+    fn consent_gate_blocks_memory_scan_without_explicit_opt_in() {
+        assert_eq!(
+            scan_with_consent(0, false, || false).err().unwrap(),
+            "memory-scan-consent-required"
+        );
+        assert_eq!(
+            scan_with_consent(0, false, || true).err().unwrap(),
+            "helper-cancelled"
+        );
     }
 }

@@ -1,3 +1,4 @@
+import type { AppCapabilitiesHooks } from './assistant/appCapabilitiesModel.ts';
 import {
   queryAssistantData,
   runAssistantPlanner,
@@ -938,6 +939,7 @@ export type AssistantAppPage =
   | 'bounties'
   | 'overview'
   | 'world'
+  | 'settings'
   | 'help';
 
 export type AssistantNavigateTarget = {
@@ -1240,6 +1242,7 @@ export type AssistantToolHooks = {
   }) => Promise<Auction[]>;
   getMyAuctions?: (session: WfmSessionInfo) => Promise<Auction[]>;
   setMarketStatus?: (input: SetMarketStatusInput) => Promise<SetMarketStatusResult>;
+  capabilities?: AppCapabilitiesHooks;
 };
 
 export type AssistantToolResultMap = {
@@ -1471,6 +1474,45 @@ function scoreItemAgainstQuery(
   return { score: 0, explicitComponent: false };
 }
 
+const CATALOG_CATEGORY_ALIASES: Readonly<Record<string, string>> = {
+  warframe: 'warframe',
+  warframes: 'warframe',
+  primary: 'primary',
+  primaries: 'primary',
+  secondary: 'secondary',
+  secondaries: 'secondary',
+  melee: 'melee',
+  melees: 'melee',
+  mod: 'mod',
+  mods: 'mod',
+  arcane: 'arcane',
+  arcanes: 'arcane',
+  resource: 'resource',
+  resources: 'resource',
+  component: 'component',
+  components: 'component',
+  blueprint: 'component',
+  blueprints: 'component',
+  pet: 'pet',
+  pets: 'pet',
+  companion: 'pet',
+  companions: 'pet',
+  sentinel: 'sentinel',
+  sentinels: 'sentinel',
+  archwing: 'archwing',
+  archwings: 'archwing',
+  necramech: 'necramech',
+  necramechs: 'necramech',
+  relic: 'relic',
+  relics: 'relic',
+};
+
+export function normalizeCatalogCategory(raw: string | undefined): string {
+  const key = (raw ?? '').trim().toLowerCase();
+  if (!key) return '';
+  return CATALOG_CATEGORY_ALIASES[key] ?? key;
+}
+
 function rankCatalogItems(
   catalog: readonly AssistantCatalogItem[],
   queries: readonly string[],
@@ -1483,7 +1525,7 @@ function rankCatalogItems(
   const categoryFilter = options.categories?.length
     ? new Set(
         options.categories
-          .map(c => c.trim().toLowerCase())
+          .map(c => normalizeCatalogCategory(c))
           .filter(Boolean),
       )
     : null;
@@ -1493,7 +1535,7 @@ function rankCatalogItems(
   const ranked: RankedCatalogEntry[] = [];
 
   for (const item of catalog) {
-    if (categoryFilter && !categoryFilter.has((item.category ?? '').toLowerCase())) {
+    if (categoryFilter && !categoryFilter.has(normalizeCatalogCategory(item.category))) {
       continue;
     }
 
@@ -2588,6 +2630,7 @@ const VALID_APP_PAGES: ReadonlySet<AssistantAppPage> = new Set<AssistantAppPage>
   'bounties',
   'overview',
   'world',
+  'settings',
   'help',
 ]);
 
@@ -2595,12 +2638,23 @@ const EXTRA_PAGE_VIEWS: Readonly<Record<string, readonly { view: string; zh: str
   arbitrations: [
     { view: 'schedule', zh: '排期', en: 'Schedule' },
     { view: 'history', zh: '历史记录', en: 'History' },
+    { view: 'preferences', zh: '偏好设置', en: 'Preferences' },
   ],
+  planner: [{ view: 'farm-routes', zh: '刷图路线', en: 'Farm Routes' }],
   rivens: [{ view: 'mine', zh: '我的合约', en: 'My contracts' }],
+  settings: [
+    { view: 'general', zh: '常规', en: 'General' },
+    { view: 'overlays', zh: '游戏内浮窗', en: 'Overlays' },
+    { view: 'notifications', zh: '提醒订阅', en: 'Notifications' },
+    { view: 'ordis', zh: 'Ordis 设置', en: 'Ordis' },
+    { view: 'themes', zh: '主题工坊', en: 'Themes' },
+    { view: 'premium', zh: '数据与账户', en: 'Data & Accounts' },
+  ],
 };
 
 const EXTRA_PAGE_LABELS: Readonly<Record<string, { zh: string; en: string }>> = {
   world: { zh: '世界状态', en: 'World State' },
+  settings: { zh: '全局设置', en: 'Settings' },
 };
 
 const VALID_RELIC_ERAS: ReadonlySet<string> = new Set(['Lith', 'Meso', 'Neo', 'Axi', 'Requiem']);

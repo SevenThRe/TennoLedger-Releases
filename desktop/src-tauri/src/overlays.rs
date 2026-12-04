@@ -86,17 +86,17 @@ impl Preferences {
     }
     fn validate(&self) -> Result<(), String> {
         if !(1..=60).contains(&self.relic_timeout_seconds) {
-            return Err("自动隐藏应为1至60秒".into());
+            return Err(crate::i18n_error::code("OVERLAY_AUTO_HIDE_INVALID"));
         }
         if !(70..=150).contains(&self.scale) {
-            return Err("覆盖层缩放应为70至150".into());
+            return Err(crate::i18n_error::code("OVERLAY_SCALE_INVALID"));
         }
         for (kind, [x, y]) in &self.positions {
             if !KINDS.contains(&kind.as_str()) {
-                return Err("覆盖层位置类型无效".into());
+                return Err(crate::i18n_error::code("OVERLAY_POS_INVALID"));
             }
             if !(-32768..=32768).contains(x) || !(-32768..=32768).contains(y) {
-                return Err("覆盖层位置超出范围".into());
+                return Err(crate::i18n_error::code("OVERLAY_POS_INVALID"));
             }
         }
         Ok(())
@@ -239,12 +239,12 @@ impl Service {
         offset: Option<[i32; 2]>,
     ) -> Result<Preferences, String> {
         if !KINDS.contains(&kind) {
-            return Err("未知覆盖层".into());
+            return Err(crate::i18n_error::code("OVERLAY_UNKNOWN"));
         }
         let mut next = self
             .preferences
             .lock()
-            .map_err(|_| "覆盖层设置锁错误")?
+            .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?
             .clone();
         match offset {
             Some(pos) => {
@@ -255,7 +255,7 @@ impl Service {
             }
         }
         persist_preferences(db, &next)?;
-        *self.preferences.lock().map_err(|_| "覆盖层设置锁错误")? = next.clone();
+        *self.preferences.lock().map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))? = next.clone();
         Ok(next)
     }
     #[allow(dead_code)]
@@ -263,11 +263,11 @@ impl Service {
         let mut next = self
             .preferences
             .lock()
-            .map_err(|_| "覆盖层设置锁错误")?
+            .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?
             .clone();
         next.positions.clear();
         persist_preferences(db, &next)?;
-        *self.preferences.lock().map_err(|_| "覆盖层设置锁错误")? = next.clone();
+        *self.preferences.lock().map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))? = next.clone();
         Ok(next)
     }
     pub fn stop(&self) {
@@ -281,37 +281,37 @@ impl Service {
         preview: bool,
     ) -> Result<(), String> {
         if !KINDS.contains(&kind) {
-            return Err("未知覆盖层".into());
+            return Err(crate::i18n_error::code("OVERLAY_UNKNOWN"));
         }
         let scope = payload["accountScope"]
             .as_str()
-            .ok_or("覆盖层缺少账户")?
+            .ok_or_else(|| crate::i18n_error::code("OVERLAY_ACCOUNT_MISSING"))?
             .to_owned();
         if payload.to_string().len() > 65536 {
-            return Err("覆盖层数据过大".into());
+            return Err(crate::i18n_error::code("OVERLAY_DATA_TOO_LARGE"));
         }
         let preferences = self
             .preferences
             .lock()
-            .map_err(|_| "覆盖层设置锁错误")?
+            .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?
             .clone();
         if !preview && !preferences.allows(kind) {
             return Ok(());
         }
         if kind=="relic-recommendations"&&!preview{
-            let session=payload["selectionSession"].as_str().ok_or("遗物推荐缺少会话")?;
-            let era=payload["era"].as_str().ok_or("遗物推荐缺少纪元")?;
-            if !self.relic_selection.lock().map_err(|_|"覆盖层会话锁错误")?.accept(&scope,session,era){return Ok(());}
+            let session=payload["selectionSession"].as_str().ok_or_else(|| crate::i18n_error::code("OVERLAY_RELIC_SESSION_MISSING"))?;
+            let era=payload["era"].as_str().ok_or_else(|| crate::i18n_error::code("OVERLAY_RELIC_SESSION_MISSING"))?;
+            if !self.relic_selection.lock().map_err(|_|crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?.accept(&scope,session,era){return Ok(());}
         }
         let mut created=Instant::now();
         if !preview && matches!(kind,"relic-rewards"|"relic-recommendations"){
             let field=if kind=="relic-rewards"{"rewardSession"}else{"selectionSession"};
             let session=payload[field].as_str().unwrap_or("legacy-session");
-            let mut deadlines=self.relic_deadlines.lock().map_err(|_|"覆盖层时限锁错误")?;
+            let mut deadlines=self.relic_deadlines.lock().map_err(|_|crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?;
             created=session_start(&mut deadlines,kind,&scope,session,created);
             if created.elapsed()>=lifetime(kind,&preferences){return Ok(());}
         }
-        let mut contents = self.content.lock().map_err(|_| "覆盖层数据锁错误")?;
+        let mut contents = self.content.lock().map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?;
         if kind == "relic-recommendations" {
             contents.remove("relic-rewards");
         }
@@ -503,6 +503,7 @@ impl Service {
                             .build()
                             {
                                 Ok(window) => {
+                                    apply_no_activate(&window);
                                     let weak = Arc::downgrade(&service_main);
                                     let event_kind = kind.to_string();
                                     let tracked_window = window.clone();
@@ -690,7 +691,8 @@ impl Service {
                                     );
                             }
                             if !was_visible {
-                                if let Err(error) = w.show() {
+                                apply_no_activate(&w);
+                                if let Err(error) = show_without_activating(&w) {
                                     service_main
                                         .errors
                                         .lock()
@@ -705,6 +707,61 @@ impl Service {
         });
     }
 }
+fn with_no_activate_ex_style(existing: isize) -> isize {
+    const WS_EX_NOACTIVATE_BITS: isize = 0x0800_0000;
+    existing | WS_EX_NOACTIVATE_BITS
+}
+
+#[cfg(windows)]
+fn apply_no_activate(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    let Ok(raw_hwnd) = window.hwnd() else {
+        return;
+    };
+    let hwnd = HWND(raw_hwnd.0);
+    unsafe {
+        let current = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let next = with_no_activate_ex_style(current);
+        if next != current {
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_no_activate(_window: &tauri::WebviewWindow) {}
+
+#[cfg(windows)]
+fn show_without_activating(window: &tauri::WebviewWindow) -> Result<(), String> {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
+    if let Ok(raw_hwnd) = window.hwnd() {
+        unsafe {
+            let _ = ShowWindow(HWND(raw_hwnd.0), SW_SHOWNOACTIVATE);
+        }
+        return Ok(());
+    }
+    window.show().map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+fn show_without_activating(window: &tauri::WebviewWindow) -> Result<(), String> {
+    window.show().map_err(|e| e.to_string())
+}
+
 #[cfg(windows)]
 fn game_bounds() -> Option<(i32, i32, i32, i32)> {
     #[repr(C)]
@@ -753,9 +810,9 @@ pub fn overlay_set_preferences(
     state: tauri::State<AppState>,
     service: tauri::State<Arc<Service>>,
 ) -> Result<Preferences, String> {
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+    let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
     persist_preferences(&db.db, &preferences)?;
-    *service.preferences.lock().map_err(|_| "覆盖层设置锁错误")? = preferences.clone();
+    *service.preferences.lock().map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))? = preferences.clone();
     Ok(preferences)
 }
 #[tauri::command]
@@ -768,19 +825,19 @@ pub fn overlay_content(
         .label()
         .strip_prefix("overlay-")
         .filter(|kind| KINDS.contains(kind))
-        .ok_or("此窗口不是覆盖层")?;
-    let scope = state.0.lock().map_err(|_| "数据库锁错误")?.active_scope()?;
+        .ok_or_else(|| crate::i18n_error::code("OVERLAY_NOT_OVERLAY_WINDOW"))?;
+    let scope = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?.active_scope()?;
     let c = service
         .content
         .lock()
-        .map_err(|_| "覆盖层锁错误")?
+        .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?
         .get(kind)
         .filter(|c| c.scope == scope)
         .cloned();
     let preferences = service
         .preferences
         .lock()
-        .map_err(|_| "设置锁错误")?
+        .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?
         .clone();
     let game = crate::world_notify::game_foreground();
     let active = preferences.allows(kind)
@@ -804,12 +861,12 @@ pub fn overlay_touch(
         .label()
         .strip_prefix("overlay-")
         .filter(|kind| KINDS.contains(kind))
-        .ok_or("此窗口不是覆盖层")?;
-    let scope = state.0.lock().map_err(|_| "数据库锁错误")?.active_scope()?;
+        .ok_or_else(|| crate::i18n_error::code("OVERLAY_NOT_OVERLAY_WINDOW"))?;
+    let scope = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?.active_scope()?;
     if let Some(content) = service
         .content
         .lock()
-        .map_err(|_| "覆盖层锁错误")?
+        .map_err(|_| crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?
         .get_mut(kind)
         .filter(|c| c.scope == scope)
     {
@@ -827,7 +884,7 @@ pub fn overlay_close(
         .label()
         .strip_prefix("overlay-")
         .filter(|kind| KINDS.contains(kind))
-        .ok_or("此窗口不是覆盖层")?;
+        .ok_or_else(|| crate::i18n_error::code("OVERLAY_NOT_OVERLAY_WINDOW"))?;
     service.dismiss(&app, kind);
     Ok(())
 }
@@ -838,7 +895,7 @@ pub fn overlay_open_market(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     if window.label() != "overlay-trade-finished" || event_id.len() > 100 {
-        return Err("成交窗口标识无效".into());
+        return Err(crate::i18n_error::code("OVERLAY_TRADE_ID_INVALID"));
     }
     if let Some(main) = app.get_webview_window("main") {
         main.show().map_err(|e| e.to_string())?;
@@ -864,10 +921,10 @@ pub fn overlay_preview(
     state: tauri::State<AppState>,
     service: tauri::State<Arc<Service>>,
 ) -> Result<(), String> {
-    let scope = state.0.lock().map_err(|_| "数据库锁错误")?.active_scope()?;
+    let scope = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?.active_scope()?;
     let samples: Value = serde_json::from_str(include_str!("../../public/qa/overlay-preview.json"))
         .map_err(|e| e.to_string())?;
-    let mut payload = samples.get(&kind).cloned().ok_or("未知覆盖层")?;
+    let mut payload = samples.get(&kind).cloned().ok_or_else(|| crate::i18n_error::code("OVERLAY_UNKNOWN"))?;
     payload["accountScope"] = json!(scope);
     payload["capturedAt"] = json!(chrono::Utc::now().to_rfc3339());
     service.show(&app, &kind, payload, true)
@@ -988,5 +1045,14 @@ mod tests {
         )
         .unwrap();
         assert!(read(&db).unwrap().enabled);
+    }
+    #[test]
+    fn no_activate_extended_style_sets_ws_ex_noactivate_bit() {
+        const WS_EX_NOACTIVATE_BITS: isize = 0x0800_0000;
+        let base: isize = 0x0008_0008; // WS_EX_TOPMOST | WS_EX_LAYERED
+        let updated = with_no_activate_ex_style(base);
+        assert_eq!(updated & WS_EX_NOACTIVATE_BITS, WS_EX_NOACTIVATE_BITS);
+        assert_eq!(updated & base, base);
+        assert_eq!(with_no_activate_ex_style(updated), updated);
     }
 }

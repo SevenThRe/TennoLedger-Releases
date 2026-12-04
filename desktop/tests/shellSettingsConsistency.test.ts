@@ -254,6 +254,7 @@ test('Legacy MyFrame and AlecaFrame 3.0.4 reference user-facing copy are cleaned
 
  const apiMod=loadTsx('../src/api.ts',{
   '@tauri-apps/api/core':{invoke:async()=>({}),isTauri:()=>false},
+  './backendErrorModel.ts':{localizeBackendError:(v:unknown)=>String(v)},
  });
  await assert.rejects(
   ()=>apiMod.save('{}'),
@@ -266,6 +267,9 @@ test('Legacy MyFrame and AlecaFrame 3.0.4 reference user-facing copy are cleaned
 
  const i18nMod=loadTsx('../src/i18n.ts',{
   '@tauri-apps/api/core':{invoke:async()=>'',isTauri:()=>false},
+  './api.ts':apiMod,
+  './backendErrorModel.ts':{localizeBackendError:(v:unknown)=>String(v)},
+  './tauriCoreLocalized.ts':{registerTauriCoreLangResolver:()=>{}},
   './languageModel':{languagePreference:()=>'auto',launcherUiLanguage:()=>'en',followWarframeLanguage:'auto'},
   './settingsModel':{readLanguagePacks:()=>[],builtinLanguages:[],packsKey:'packs',languageKey:'lang'},
   i18next:{default:{use:()=>({init:async()=>{}}),changeLanguage:async()=>{}},__esModule:true},
@@ -332,6 +336,7 @@ test('ChangelogModal renders offline localized dialog with Escape support and He
  assert.doesNotMatch(changelogSource,/\bfetch\s*\(/);
 
  const helpMod=loadTsx('../src/Help.tsx',{
+  './themeCatalog':{communityThemes:[]},
   './UpdateFailureNotice':{__esModule:true,default:()=>null},
   './updateDiagnostics':{safeUpdateError:(e:unknown)=>String(e)},
   './DiagnosticTools':{__esModule:true,default:()=>null},

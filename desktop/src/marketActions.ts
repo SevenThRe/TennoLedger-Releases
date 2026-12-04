@@ -1,7 +1,22 @@
+import { parseBackendError } from './backendErrorModel.ts';
+
+const REJECTED_MARKET_HTTP_STATUSES = new Set([400, 401, 403, 404, 405, 409, 410, 413, 415, 422, 429]);
+
 /** Synchronous latch: React's busy state may not have rendered before the next click. */
 export function marketWriteDefinitelyRejected(error:unknown):boolean{
+ const parsed = parseBackendError(error);
+ if (parsed) {
+  if (parsed.code === 'MARKET_BUSINESS_REJECTED') return true;
+  if (parsed.code.startsWith('MARKET_HTTP_')) {
+   const status = Number(parsed.params?.status);
+   if (Number.isFinite(status)) return REJECTED_MARKET_HTTP_STATUSES.has(status);
+   return parsed.code !== 'MARKET_HTTP_FAILED';
+  }
+ }
  const message=error instanceof Error?error.message:String(error);
- return /^市场 HTTP (400|401|403|404|405|409|410|413|415|422|429)：/.test(message)||message.startsWith('市场业务拒绝：');
+ return /^(?:市场|Market) HTTP (400|401|403|404|405|409|410|413|415|422|429)(?:[：:(\s]|$)/i.test(message)
+  || message.startsWith('市场业务拒绝：')
+  || /^Market rejected the operation:/i.test(message);
 }
 export class MarketActionGate {
  private pending=false;

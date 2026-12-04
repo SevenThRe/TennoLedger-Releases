@@ -239,3 +239,27 @@ test('hasChatHistory expands the unified floating chat bubble cleanly upward and
   assert.ok(topLeft.quickAskLocalPos.x + ORDIS_CHAT_EXPANDED_W <= topLeft.windowLogicalW);
   assert.ok(topLeft.quickAskLocalPos.y + ORDIS_CHAT_EXPANDED_H <= topLeft.windowLogicalH);
 });
+
+test('computeOrdisFloatWindowFrame scales compact padding cleanly for custom petSize presets and preserves anchor lock', () => {
+  const monitors: ScreenMonitorWorkArea[] = [
+    { x: 0, y: 0, width: 1920, height: 1040, scaleFactor: 1.5, primary: true },
+  ];
+  for (const petSize of [76, 104, 132, 160]) {
+    const idle = computeOrdisFloatWindowFrame({
+      petX: 1500,
+      petY: 700,
+      petSize,
+      monitors,
+      showHoverChip: false,
+      hasBubble: false,
+      hasReaction: false,
+      hasMenu: false,
+      dragging: false,
+    });
+    const expectedPad = Math.max(24, Math.round(petSize * 0.28));
+    assert.equal(idle.windowLogicalW, petSize + expectedPad * 2);
+    assert.equal(idle.windowLogicalH, petSize + expectedPad * 2);
+    assert.ok(Math.abs(idle.windowX + Math.round(idle.petLocalX * 1.5) - 1500) <= 1);
+    assert.ok(Math.abs(idle.windowY + Math.round(idle.petLocalY * 1.5) - 700) <= 1);
+  }
+});

@@ -10,6 +10,7 @@ import {invoke} from '@tauri-apps/api/core';
 import {native} from './api';
 import {useAccounts} from './AccountProvider';
 import {accountStorageKey,legacyScope} from './accountScopeModel';
+import {hasBackendErrorCode} from './backendErrorModel';
 import {fetchJsonCached} from './staticDataCache';
 const storage='myframe.tradeInbox.v1',handledKey='myframe.tradeInbox.handled.v1';
 function handled(key:string):string[]{try{const rows=JSON.parse(localStorage.getItem(key)||'[]');return Array.isArray(rows)?rows.filter((id:unknown)=>typeof id==='string').slice(-2000):[];}catch{return [];}}
@@ -30,6 +31,13 @@ export default function TradeInbox(){
  const [error,setError]=useState(''),[busy,setBusy]=useState(false);
  useEffect(()=>{setBucket({key:pendingStorage,rows:pending(pendingStorage,handledStorage)});setError('');setBusy(false);setEvents([]);},[pendingStorage,handledStorage]);
  useEffect(()=>{if(bucket.key!==pendingStorage)return;try{localStorage.setItem(pendingStorage,JSON.stringify(bucket.rows));}catch{setError('待确认记录保存失败');}},[bucket,pendingStorage]);
+ useEffect(()=>{
+  const syncPending=()=>setBucket({key:pendingStorage,rows:pending(pendingStorage,handledStorage)});
+  const onStorage=(e:StorageEvent)=>{if(e.key===pendingStorage||e.key===handledStorage||e.key===null)syncPending();};
+  window.addEventListener('trades-updated',syncPending);
+  window.addEventListener('storage',onStorage);
+  return()=>{window.removeEventListener('trades-updated',syncPending);window.removeEventListener('storage',onStorage);};
+ },[pendingStorage,handledStorage]);
  useEffect(()=>{
   if(!native)return;let live=true;
   const accept=(value:unknown)=>{const event=parseGameTradeFinished(value,scope);if(live&&activeScope.current===scope&&event)setEvents(old=>old.some(e=>e.id===event.id)?old:[...old.slice(-99),event]);};
@@ -55,7 +63,7 @@ export default function TradeInbox(){
     window.dispatchEvent(new Event('trades-updated'));setRows(old=>old.filter(r=>r.id!==row.id));
    },()=>remember(row.id,handledStorage));
    if(activeScope.current===scope&&warning!==null){setError(warning);setBusy(false);}
-  }catch(e){if(activeScope.current===scope){setError(String(e).includes('游戏日志')?'此笔已由游戏日志确认并入账，请核对现有交易记录。':String(e));setBusy(false);}}
+  }catch(e){if(activeScope.current===scope){setError(hasBackendErrorCode(e,'CONFIRM_TRADE_ALREADY_RECORDED')||String(e).includes('游戏日志')?L('此笔已由游戏日志确认并入账，请核对现有交易记录。','This trade was already recorded by the game log; review existing records.'):String(e));setBusy(false);}}
  }
  if(!rows.length&&!error)return null;
  return <details className="tradeInboxDisclosure"><summary>{L('交易待确认','Trade confirmation')} · {rows.length}</summary><section className="panel"><p className="muted">{L('核对物品、数量及实际总白金后确认。','Verify the item, quantity and actual total platinum before confirming.')}</p>{error&&<p role="alert">{error}</p>}{rows.map(row=>{

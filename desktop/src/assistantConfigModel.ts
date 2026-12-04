@@ -1,4 +1,11 @@
 import type {
+  AlertsSniperToolResult,
+  AppActionExecutionReceipt,
+  AppActionProposalPlan,
+  ArbitrationToolResult,
+  ExtendedAppControlResult,
+} from './assistant/appCapabilitiesModel.ts';
+import type {
   MarketOrderActionPlan,
   MarketOrderExecutionReceipt,
 } from './assistantMarketModel.ts';
@@ -43,6 +50,68 @@ export const ASSISTANT_PROVIDER_ENV_VARS: Readonly<Record<string, readonly strin
   minimax: ['MINIMAX_API_KEY'],
 };
 
+/**
+ * Official domain suffixes enforced by Rust `assistant_proxy::allowed_host_suffixes_for_profile`
+ * when binding saved DPAPI keys for built-in provider presets.
+ */
+export const OFFICIAL_PRESET_HOST_SUFFIXES: Readonly<Record<string, readonly string[]>> = {
+  deepseek: ['deepseek.com'],
+  openai: ['openai.com'],
+  anthropic: ['anthropic.com'],
+  google: ['generativelanguage.googleapis.com'],
+  qwen: ['dashscope.aliyuncs.com', 'dashscope-intl.aliyuncs.com'],
+  kimi: ['moonshot.cn', 'moonshot.ai'],
+  glm: ['bigmodel.cn', 'z.ai'],
+  siliconflow: ['siliconflow.cn', 'siliconflow.com'],
+  openrouter: ['openrouter.ai'],
+  groq: ['groq.com'],
+  xai: ['x.ai'],
+  volcengine: ['volces.com'],
+  minimax: ['minimaxi.com', 'minimax.io'],
+};
+
+function hostMatchesAllowedSuffix(host: string, allowedSuffix: string): boolean {
+  const normalized = host.replace(/\.+$/, '').toLowerCase();
+  const suffix = allowedSuffix.toLowerCase();
+  return (
+    normalized === suffix ||
+    (normalized.length > suffix.length &&
+      normalized.endsWith(suffix) &&
+      normalized.charAt(normalized.length - suffix.length - 1) === '.')
+  );
+}
+
+export function getOfficialPresetHostWarning(
+  config: Pick<AssistantConfig, 'presetId' | 'baseUrl'>,
+): { mismatch: boolean; host?: string; expectedDomains?: readonly string[] } {
+  const expectedDomains = OFFICIAL_PRESET_HOST_SUFFIXES[config.presetId];
+  if (!expectedDomains || expectedDomains.length === 0) {
+    return { mismatch: false };
+  }
+  const trimmed = config.baseUrl.trim();
+  if (!trimmed) {
+    return { mismatch: false };
+  }
+  let host: string;
+  try {
+    host = new URL(trimmed).hostname.replace(/\.+$/, '').toLowerCase();
+  } catch {
+    return { mismatch: false };
+  }
+  if (!host) {
+    return { mismatch: false };
+  }
+  const matched = expectedDomains.some(suffix => hostMatchesAllowedSuffix(host, suffix));
+  if (matched) {
+    return { mismatch: false, host, expectedDomains };
+  }
+  return {
+    mismatch: true,
+    host,
+    expectedDomains,
+  };
+}
+
 export function getProviderEnvVarHints(presetId: string): readonly string[] {
   return ASSISTANT_PROVIDER_ENV_VARS[presetId] ?? [];
 }
@@ -84,11 +153,22 @@ export type AssistantProviderPreset = {
   suggestedModels?: readonly string[];
 };
 
+export type AssistantModelAvailability =
+  | 'available'
+  | 'busy'
+  | 'quota_exhausted'
+  | 'not_found'
+  | 'unavailable'
+  | 'unknown';
+
 export type AssistantRemoteModel = {
   id: string;
   label: string;
   ownedBy?: string;
   contextLength?: number;
+  availability?: AssistantModelAvailability;
+  availabilityNote?: string;
+  latencyMs?: number;
 };
 
 export type AssistantModelsEndpointRequest = {
@@ -97,13 +177,29 @@ export type AssistantModelsEndpointRequest = {
   fallbackUrls?: string[];
 };
 
+export type AssistantReasoningEffort = 'low' | 'medium' | 'high';
+
+export type AgenticVisionConsent = 'off' | 'warframe_only' | 'active_window';
+
 export type AssistantConfig = {
   presetId: AssistantPresetId;
   protocol: AssistantProtocol;
   baseUrl: string;
   model: string;
   requiresApiKey: boolean;
+  fallbackModelId?: string;
+  fastModelId?: string;
+  temperature?: number;
+  reasoningEffort?: AssistantReasoningEffort;
+  semanticMemoryEnabled?: boolean;
+  episodicMemoryEnabled?: boolean;
+  proactiveLlmEnabled?: boolean;
+  agenticVisionConsent?: AgenticVisionConsent;
+  embeddingMode?: AssistantEmbeddingMode;
+  embeddingModelId?: string;
 };
+
+export type AssistantEmbeddingMode = 'local_hybrid' | 'api_hybrid';
 
 export type AssistantToolCallingSupport = 'supported' | 'unsupported' | 'unknown';
 
@@ -162,6 +258,7 @@ export type AssistantExtendedToolResponse =
         action: 'list' | 'compare' | 'save' | 'rename' | 'delete';
         totalSaved: number;
         affectedId?: string;
+        proposalPlan?: AppActionProposalPlan;
         loadouts: {
           id: string;
           title: string;
@@ -178,6 +275,52 @@ export type AssistantExtendedToolResponse =
   | { ok: false; tool: 'manage_loadouts'; error: string }
   | {
       ok: true;
+      tool: 'manage_arbitrations';
+      data: ArbitrationToolResult;
+    }
+  | { ok: false; tool: 'manage_arbitrations'; error: string }
+  | {
+      ok: true;
+      tool: 'manage_alerts_and_snipers';
+      data: AlertsSniperToolResult;
+    }
+  | { ok: false; tool: 'manage_alerts_and_snipers'; error: string }
+  | {
+      ok: true;
+      tool: 'propose_app_actions';
+      data: {
+        plan: AppActionProposalPlan;
+      };
+    }
+  | { ok: false; tool: 'propose_app_actions'; error: string }
+  | {
+      ok: true;
+      tool: 'extended_app_control';
+      data: ExtendedAppControlResult;
+    }
+  | { ok: false; tool: 'extended_app_control'; error: string }
+  | {
+      ok: true;
+      tool: 'extended_account_query';
+      data: {
+        dataset: 'inventory_changes' | 'trade_inbox' | 'routine';
+        payload: unknown;
+      };
+    }
+  | { ok: false; tool: 'extended_account_query'; error: string }
+  | {
+      ok: true;
+      tool: 'extended_market_read';
+      data: {
+        kind: 'market_analytics' | 'riven_comps';
+        weapon?: string;
+        weaponSlug?: string;
+        payload: unknown;
+      };
+    }
+  | { ok: false; tool: 'extended_market_read'; error: string }
+  | {
+      ok: true;
       tool: 'ordis_perform';
       data: {
         performed: boolean;
@@ -186,7 +329,59 @@ export type AssistantExtendedToolResponse =
         steps: readonly unknown[];
       };
     }
-  | { ok: false; tool: 'ordis_perform'; error: string };
+  | { ok: false; tool: 'ordis_perform'; error: string }
+  | { ok: true; tool: 'manage_memory'; data: Record<string, unknown> }
+  | { ok: false; tool: 'manage_memory'; error: string }
+  | { ok: true; tool: 'manage_goals'; data: Record<string, unknown> }
+  | { ok: false; tool: 'manage_goals'; error: string }
+  | { ok: true; tool: 'inspect_game_screen'; data: Record<string, unknown> }
+  | {
+      ok: false;
+      tool: 'inspect_game_screen';
+      error: string;
+      consentRequired?: boolean;
+      messageZh?: string;
+      messageEn?: string;
+    }
+  | { ok: true; tool: 'search_past_sessions'; data: Record<string, unknown> }
+  | { ok: false; tool: 'search_past_sessions'; error: string }
+  | { ok: true; tool: 'compare_riven_rolls'; data: RivenComparisonResult }
+  | { ok: false; tool: 'compare_riven_rolls'; error: string };
+
+export type RivenRollStatInput = {
+  stat: string;
+  value: number;
+};
+
+export type RivenRollStatBreakdown = {
+  stat: string;
+  value: number;
+  impact: number;
+  verdict: 'meta' | 'good' | 'neutral' | 'harmless_neg' | 'harmful_neg';
+};
+
+export type RivenRollEvaluation = {
+  label: string;
+  stats: RivenRollStatInput[];
+  score: number;
+  grade: 'S+' | 'S' | 'A' | 'B' | 'C' | 'D';
+  positiveScore: number;
+  negativeBonus: number;
+  negativePenalty: number;
+  harmlessNegative: boolean;
+  breakdown: RivenRollStatBreakdown[];
+};
+
+export type RivenComparisonResult = {
+  weapon: string;
+  disposition?: number;
+  rollA: RivenRollEvaluation;
+  rollB: RivenRollEvaluation;
+  winner: 'A' | 'B' | 'tie';
+  margin: number;
+  summaryZh: string;
+  summaryEn: string;
+};
 
 export type AssistantToolRunRecord = {
   tool:
@@ -195,6 +390,10 @@ export type AssistantToolRunRecord = {
     | 'propose_build_loadout'
     | 'prepare_missing_purchases'
     | 'manage_loadouts'
+    | 'manage_memory'
+    | 'manage_goals'
+    | 'inspect_game_screen'
+    | 'search_past_sessions'
     | 'ordis_perform'
     | string;
   args?: unknown;
@@ -352,6 +551,7 @@ export type AssistantMarketBookCard = {
   suggestedCompetitiveSell: number | null;
   totalIngameSellers: number;
   totalIngameBuyers: number;
+  priceSparkline?: number[];
   tradeTarget?: AssistantMarketTradeTarget;
 };
 
@@ -418,6 +618,20 @@ export type AssistantMissingPurchaseCard = {
   playerPlatinum: number | null;
 };
 
+export type AssistantAppActionProposalCard = {
+  kind: 'app_action_proposal';
+  id: string;
+  plan: AppActionProposalPlan;
+  executionReceipts?: Record<string, AppActionExecutionReceipt>;
+  executionPhase?: 'completed' | 'cancelled';
+};
+
+export type AssistantRivenCompareCard = {
+  kind: 'riven_compare';
+  id: string;
+  comparison: RivenComparisonResult;
+};
+
 export type AssistantResultCard =
   | AssistantWikiCard
   | AssistantFarmRouteCard
@@ -433,7 +647,9 @@ export type AssistantResultCard =
   | AssistantAyaExchangeCard
   | AssistantWebSearchCard
   | AssistantBuildLoadoutCard
-  | AssistantMissingPurchaseCard;
+  | AssistantMissingPurchaseCard
+  | AssistantAppActionProposalCard
+  | AssistantRivenCompareCard;
 
 export const ASSISTANT_PROTOCOLS: readonly {
   id: AssistantProtocol;
@@ -485,7 +701,12 @@ export const ASSISTANT_PROVIDER_PRESETS: readonly AssistantProviderPreset[] = [
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     defaultModel: 'gemini-2.5-flash',
     requiresApiKey: true,
-    suggestedModels: ['gemini-2.5-flash', 'gemini-2.5-pro'],
+    suggestedModels: [
+      'gemini-2.5-flash',
+      'gemini-2.5-pro',
+      'gemini-2.5-flash-lite',
+      'gemini-flash-latest',
+    ],
   },
   {
     id: 'qwen',
@@ -652,6 +873,141 @@ export function applyPresetToConfig(
   };
 }
 
+const VALID_REASONING_EFFORTS = new Set<AssistantReasoningEffort>(['low', 'medium', 'high']);
+
+function sanitizeMemoryPreferenceFields(
+  raw: Partial<Record<keyof AssistantConfig, unknown>>,
+): Pick<
+  AssistantConfig,
+  | 'semanticMemoryEnabled'
+  | 'episodicMemoryEnabled'
+  | 'proactiveLlmEnabled'
+  | 'agenticVisionConsent'
+  | 'embeddingMode'
+  | 'embeddingModelId'
+> {
+  const embeddingModelId = sanitizeOptionalModelId(raw.embeddingModelId);
+  const visionConsent: AgenticVisionConsent | undefined =
+    raw.agenticVisionConsent === 'off' ||
+    raw.agenticVisionConsent === 'warframe_only' ||
+    raw.agenticVisionConsent === 'active_window'
+      ? raw.agenticVisionConsent
+      : undefined;
+  return {
+    ...(typeof raw.semanticMemoryEnabled === 'boolean'
+      ? { semanticMemoryEnabled: raw.semanticMemoryEnabled }
+      : {}),
+    ...(typeof raw.episodicMemoryEnabled === 'boolean'
+      ? { episodicMemoryEnabled: raw.episodicMemoryEnabled }
+      : {}),
+    ...(typeof raw.proactiveLlmEnabled === 'boolean'
+      ? { proactiveLlmEnabled: raw.proactiveLlmEnabled }
+      : {}),
+    ...(visionConsent ? { agenticVisionConsent: visionConsent } : {}),
+    ...(raw.embeddingMode === 'local_hybrid' || raw.embeddingMode === 'api_hybrid'
+      ? { embeddingMode: raw.embeddingMode }
+      : {}),
+    ...(embeddingModelId ? { embeddingModelId } : {}),
+  };
+}
+
+function sanitizeOptionalModelId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().slice(0, 256);
+  return trimmed || undefined;
+}
+
+function sanitizeOptionalTemperature(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+  const clamped = Math.min(2, Math.max(0, raw));
+  return Math.round(clamped * 100) / 100;
+}
+
+function sanitizeOptionalReasoningEffort(raw: unknown): AssistantReasoningEffort | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const lower = raw.trim().toLowerCase() as AssistantReasoningEffort;
+  return VALID_REASONING_EFFORTS.has(lower) ? lower : undefined;
+}
+
+export type ModelPricingPerMillion = {
+  input: number;
+  cachedInput?: number;
+  output: number;
+};
+
+const MODEL_PRICING_RULES: readonly { pattern: RegExp; pricing: ModelPricingPerMillion }[] = [
+  // DeepSeek
+  { pattern: /deepseek-reasoner|deepseek-r1/i, pricing: { input: 0.55, cachedInput: 0.14, output: 2.19 } },
+  { pattern: /deepseek-chat|deepseek-v3/i, pricing: { input: 0.27, cachedInput: 0.07, output: 1.1 } },
+  // OpenAI
+  { pattern: /gpt-4\.1-nano/i, pricing: { input: 0.1, cachedInput: 0.025, output: 0.4 } },
+  { pattern: /gpt-4\.1-mini/i, pricing: { input: 0.4, cachedInput: 0.1, output: 1.6 } },
+  { pattern: /gpt-4\.1\b/i, pricing: { input: 2.0, cachedInput: 0.5, output: 8.0 } },
+  { pattern: /gpt-4o-mini/i, pricing: { input: 0.15, cachedInput: 0.075, output: 0.6 } },
+  { pattern: /gpt-4o\b/i, pricing: { input: 2.5, cachedInput: 1.25, output: 10.0 } },
+  { pattern: /\bo4-mini\b|\bo3-mini\b/i, pricing: { input: 1.1, cachedInput: 0.275, output: 4.4 } },
+  { pattern: /\bo3\b/i, pricing: { input: 2.0, cachedInput: 0.5, output: 8.0 } },
+  // Anthropic
+  { pattern: /claude-(?:opus-4|4-opus)/i, pricing: { input: 15.0, cachedInput: 1.5, output: 75.0 } },
+  { pattern: /claude-(?:sonnet-4|3-[57]-sonnet|3\.5-sonnet|3\.7-sonnet)/i, pricing: { input: 3.0, cachedInput: 0.3, output: 15.0 } },
+  { pattern: /claude-(?:haiku-4|3-5-haiku|3\.5-haiku)/i, pricing: { input: 0.8, cachedInput: 0.08, output: 4.0 } },
+  // Google Gemini
+  { pattern: /gemini-2\.5-flash-lite/i, pricing: { input: 0.1, cachedInput: 0.025, output: 0.4 } },
+  { pattern: /gemini-2\.5-pro/i, pricing: { input: 1.25, cachedInput: 0.3125, output: 10.0 } },
+  { pattern: /gemini-(?:2\.5-flash|2\.0-flash|flash-latest)/i, pricing: { input: 0.3, cachedInput: 0.075, output: 2.5 } },
+  // Qwen / Kimi / GLM / xAI / Groq
+  { pattern: /qwen-turbo/i, pricing: { input: 0.05, cachedInput: 0.02, output: 0.2 } },
+  { pattern: /qwen-plus/i, pricing: { input: 0.4, cachedInput: 0.16, output: 1.2 } },
+  { pattern: /qwen-max/i, pricing: { input: 1.6, cachedInput: 0.64, output: 6.4 } },
+  { pattern: /kimi-k2/i, pricing: { input: 0.6, cachedInput: 0.15, output: 2.5 } },
+  { pattern: /moonshot-v1/i, pricing: { input: 0.5, cachedInput: 0.25, output: 2.0 } },
+  { pattern: /glm-4-flash/i, pricing: { input: 0.02, cachedInput: 0.01, output: 0.02 } },
+  { pattern: /glm-4-(?:plus|air)/i, pricing: { input: 0.5, cachedInput: 0.25, output: 1.5 } },
+  { pattern: /grok-3-mini/i, pricing: { input: 0.3, cachedInput: 0.075, output: 0.5 } },
+  { pattern: /grok-3\b/i, pricing: { input: 3.0, cachedInput: 0.75, output: 15.0 } },
+  { pattern: /llama-3\.3-70b/i, pricing: { input: 0.59, cachedInput: 0.3, output: 0.79 } },
+  { pattern: /llama-3\.1-8b/i, pricing: { input: 0.05, cachedInput: 0.025, output: 0.08 } },
+];
+
+export function lookupModelPricingPerMillion(modelId: string): ModelPricingPerMillion | null {
+  const trimmed = modelId.trim();
+  if (!trimmed) return null;
+  for (const rule of MODEL_PRICING_RULES) {
+    if (rule.pattern.test(trimmed)) return rule.pricing;
+  }
+  return null;
+}
+
+export function estimateTurnCostUsd(params: {
+  modelId: string;
+  inputTokens?: number;
+  cachedInputTokens?: number;
+  outputTokens?: number;
+}): number | undefined {
+  const pricing = lookupModelPricingPerMillion(params.modelId);
+  if (!pricing) return undefined;
+  const totalIn = typeof params.inputTokens === 'number' && Number.isFinite(params.inputTokens) ? Math.max(0, params.inputTokens) : 0;
+  const cachedIn =
+    typeof params.cachedInputTokens === 'number' && Number.isFinite(params.cachedInputTokens)
+      ? Math.max(0, Math.min(totalIn, params.cachedInputTokens))
+      : 0;
+  const uncachedIn = Math.max(0, totalIn - cachedIn);
+  const out = typeof params.outputTokens === 'number' && Number.isFinite(params.outputTokens) ? Math.max(0, params.outputTokens) : 0;
+  if (totalIn === 0 && out === 0) return undefined;
+  const cachedRate = pricing.cachedInput ?? pricing.input * 0.5;
+  const usd =
+    (uncachedIn * pricing.input + cachedIn * cachedRate + out * pricing.output) / 1_000_000;
+  return Math.round(usd * 1_000_000) / 1_000_000;
+}
+
+export function formatUsdCost(usd?: number): string | null {
+  if (typeof usd !== 'number' || !Number.isFinite(usd) || usd < 0) return null;
+  if (usd === 0) return '$0.00';
+  if (usd < 0.0001) return '<$0.0001';
+  if (usd < 0.01) return `$${usd.toFixed(4)}`;
+  return `$${usd.toFixed(3)}`;
+}
+
 export function parseStoredAssistantConfig(raw: string | null | undefined): AssistantConfig {
   const fallback = defaultAssistantConfig();
   if (!raw || typeof raw !== 'string') return fallback;
@@ -676,13 +1032,21 @@ export function parseStoredAssistantConfig(raw: string | null | undefined): Assi
       typeof obj.requiresApiKey === 'boolean'
         ? obj.requiresApiKey
         : (preset?.requiresApiKey ?? true);
-
+    const fallbackModelId = sanitizeOptionalModelId(obj.fallbackModelId);
+    const fastModelId = sanitizeOptionalModelId(obj.fastModelId);
+    const temperature = sanitizeOptionalTemperature(obj.temperature);
+    const reasoningEffort = sanitizeOptionalReasoningEffort(obj.reasoningEffort);
     return {
       presetId,
       protocol,
       baseUrl,
       model,
       requiresApiKey,
+      ...(fallbackModelId ? { fallbackModelId } : {}),
+      ...(fastModelId ? { fastModelId } : {}),
+      ...(temperature !== undefined ? { temperature } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...sanitizeMemoryPreferenceFields(obj),
     };
   } catch {
     return fallback;
@@ -691,12 +1055,21 @@ export function parseStoredAssistantConfig(raw: string | null | undefined): Assi
 
 export function serializeAssistantConfig(config: AssistantConfig): string {
   // Strictly persist non-secret fields only; API keys live in Windows DPAPI storage.
+  const fallbackModelId = sanitizeOptionalModelId(config.fallbackModelId);
+  const fastModelId = sanitizeOptionalModelId(config.fastModelId);
+  const temperature = sanitizeOptionalTemperature(config.temperature);
+  const reasoningEffort = sanitizeOptionalReasoningEffort(config.reasoningEffort);
   const payload: AssistantConfig = {
     presetId: PRESET_MAP.has(config.presetId) ? config.presetId : 'custom',
     protocol: VALID_PROTOCOLS.has(config.protocol) ? config.protocol : 'openai-compatible',
     baseUrl: config.baseUrl.trim().slice(0, 1024),
     model: config.model.trim().slice(0, 256),
     requiresApiKey: Boolean(config.requiresApiKey),
+    ...(fallbackModelId ? { fallbackModelId } : {}),
+    ...(fastModelId ? { fastModelId } : {}),
+    ...(temperature !== undefined ? { temperature } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...sanitizeMemoryPreferenceFields(config),
   };
   return JSON.stringify(payload);
 }
@@ -817,6 +1190,10 @@ export function serializeAssistantConfigStore(store: AssistantConfigStoreV2): st
       ? profile.protocol
       : 'openai-compatible';
     const caps = sanitizeCapabilities(profile.capabilities);
+    const fallbackModelId = sanitizeOptionalModelId(profile.fallbackModelId);
+    const fastModelId = sanitizeOptionalModelId(profile.fastModelId);
+    const temperature = sanitizeOptionalTemperature(profile.temperature);
+    const reasoningEffort = sanitizeOptionalReasoningEffort(profile.reasoningEffort);
     profiles[safeId] = {
       id: safeId,
       presetId,
@@ -824,6 +1201,11 @@ export function serializeAssistantConfigStore(store: AssistantConfigStoreV2): st
       baseUrl: profile.baseUrl.trim().slice(0, 1024),
       model: profile.model.trim().slice(0, 256),
       requiresApiKey: Boolean(profile.requiresApiKey),
+      ...(fallbackModelId ? { fallbackModelId } : {}),
+      ...(fastModelId ? { fastModelId } : {}),
+      ...(temperature !== undefined ? { temperature } : {}),
+      ...(reasoningEffort ? { reasoningEffort } : {}),
+      ...sanitizeMemoryPreferenceFields(profile),
       ...(caps ? { capabilities: caps } : {}),
     };
   }
@@ -1053,7 +1435,134 @@ export function validateAssistantConfig(
 }
 
 const NON_CHAT_MODEL_RE =
-  /(?:^|[-_/.:])(embedding|embed|rerank|whisper|tts|speech|audio|dall-e|imagen|moderation|babbage|davinci|text-similarity|text-search|code-search|realtime|transcribe)(?:$|[-_/.:])/i;
+  /(?:^|[-_/.:])(embedding|embed|rerank|whisper|tts|speech|audio|dall-e|imagen|image|nano-banana|lyria|veo|moderation|babbage|davinci|text-similarity|text-search|code-search|realtime|transcribe|robotics|computer-use|deep-research|aqa)(?:$|[-_/.:])/i;
+
+const DEPRIORITIZED_CHAT_MODEL_RE =
+  /(?:^|[-_/.:])(gemma|antigravity|omni|customtools|exp|experimental|learnlm)(?:$|[-_/.:])/i;
+
+export function isChatCapableModelId(modelId: string): boolean {
+  const trimmed = modelId.trim();
+  if (!trimmed) return false;
+  return !NON_CHAT_MODEL_RE.test(trimmed);
+}
+
+function modelChatPriorityScore(
+  model: Pick<AssistantRemoteModel, 'id' | 'availability'>,
+  protocol: AssistantProtocol,
+  suggestedIndexMap: ReadonlyMap<string, number>,
+): number {
+  const id = model.id.trim().toLowerCase();
+  let score = 0;
+
+  if (model.availability === 'available') score += 10_000;
+  else if (model.availability === 'busy') score -= 2_000;
+  else if (
+    model.availability === 'not_found' ||
+    model.availability === 'quota_exhausted' ||
+    model.availability === 'unavailable'
+  ) {
+    score -= 10_000;
+  }
+
+  const suggestedIdx = suggestedIndexMap.get(id);
+  if (suggestedIdx !== undefined) {
+    score += 900 - suggestedIdx * 40;
+  }
+
+  if (DEPRIORITIZED_CHAT_MODEL_RE.test(id)) {
+    score -= 600;
+  }
+  if (/(?:^|[-_/.:])preview(?:$|[-_/.:])/i.test(id)) {
+    score -= 180;
+  }
+
+  if (protocol === 'google') {
+    if (id.includes('flash-lite')) score += 420;
+    else if (id.includes('flash')) score += 260;
+    else if (id.includes('pro')) score += 120;
+    if (id.includes('latest')) score += 80;
+    // Prefer newer stable Gemini generations over legacy 1.x/2.x series.
+    const verMatch = id.match(/^gemini-(\d+(?:\.\d+)?)/);
+    if (verMatch) {
+      const ver = Number(verMatch[1]);
+      if (Number.isFinite(ver)) {
+        score += Math.round(ver * 55);
+      }
+    }
+  }
+
+  return score;
+}
+
+export function rankProviderModelsForChat(
+  models: readonly AssistantRemoteModel[],
+  protocol: AssistantProtocol,
+  presetId?: AssistantPresetId,
+): AssistantRemoteModel[] {
+  const preset = presetId ? PRESET_MAP.get(presetId) : undefined;
+  const suggestedIndexMap = new Map<string, number>();
+  if (preset) {
+    const ordered = [preset.defaultModel, ...(preset.suggestedModels ?? [])].filter(Boolean);
+    ordered.forEach((id, idx) => {
+      const key = id.trim().toLowerCase();
+      if (key && !suggestedIndexMap.has(key)) {
+        suggestedIndexMap.set(key, idx);
+      }
+    });
+  }
+  return models
+    .map((model, index) => ({
+      model,
+      index,
+      score: modelChatPriorityScore(model, protocol, suggestedIndexMap),
+    }))
+    .sort((a, b) => b.score - a.score || a.index - b.index)
+    .map(entry => entry.model);
+}
+
+export function selectProbeCandidateModelIds(
+  models: readonly AssistantRemoteModel[],
+  options: {
+    protocol: AssistantProtocol;
+    presetId?: AssistantPresetId;
+    currentModelId?: string;
+    excludeModelIds?: readonly string[];
+    maxCandidates?: number;
+  },
+): string[] {
+  const maxCandidates = Math.max(1, Math.min(options.maxCandidates ?? 8, 12));
+  const excluded = new Set((options.excludeModelIds ?? []).map(s => s.trim()).filter(Boolean));
+  const ranked = rankProviderModelsForChat(models, options.protocol, options.presetId);
+  const result: string[] = [];
+  const seen = new Set<string>();
+
+  const pushIfEligible = (rawId: string | undefined) => {
+    const id = rawId?.trim() ?? '';
+    if (!id || seen.has(id) || excluded.has(id) || !isChatCapableModelId(id)) return;
+    if (result.length >= maxCandidates) return;
+    seen.add(id);
+    result.push(id);
+  };
+
+  // Probe the currently configured model first if present and chat-capable.
+  pushIfEligible(options.currentModelId);
+
+  for (const item of ranked) {
+    if (result.length >= maxCandidates) break;
+    pushIfEligible(item.id);
+  }
+
+  // Fallback to preset suggested models if the remote list had fewer candidates.
+  const preset = options.presetId ? PRESET_MAP.get(options.presetId) : undefined;
+  if (preset) {
+    pushIfEligible(preset.defaultModel);
+    for (const id of preset.suggestedModels ?? []) {
+      pushIfEligible(id);
+    }
+  }
+
+  return result;
+}
 
 export function buildModelsEndpointRequest(
   config: Pick<AssistantConfig, 'protocol' | 'baseUrl' | 'requiresApiKey'>,
@@ -1205,7 +1714,8 @@ export function parseProviderModelsResponse(
     });
   }
 
-  // Deduplicate by id while preserving first appearance, then place chat-capable models ahead of utility/embedding models.
+  // Deduplicate by id while preserving first appearance, filter out non-chat utility/media models
+  // (falling back to all deduped entries only if a custom endpoint contains zero chat-like IDs).
   const deduped: AssistantRemoteModel[] = [];
   const seen = new Set<string>();
   for (const model of collected) {
@@ -1214,16 +1724,9 @@ export function parseProviderModelsResponse(
     deduped.push(model);
   }
 
-  const chatFirst: AssistantRemoteModel[] = [];
-  const utilityLast: AssistantRemoteModel[] = [];
-  for (const model of deduped) {
-    if (NON_CHAT_MODEL_RE.test(model.id)) {
-      utilityLast.push(model);
-    } else {
-      chatFirst.push(model);
-    }
-  }
-  return [...chatFirst, ...utilityLast];
+  const chatOnly = deduped.filter(model => isChatCapableModelId(model.id));
+  const kept = chatOnly.length > 0 ? chatOnly : deduped;
+  return rankProviderModelsForChat(kept, protocol);
 }
 
 export function filterProviderModels(
@@ -1237,37 +1740,6 @@ export function filterProviderModels(
     const hay = `${model.id} ${model.label} ${model.ownedBy ?? ''}`.toLowerCase();
     return tokens.every(token => hay.includes(token));
   });
-}
-
-export function buildAssistantSystemPrompt(lang: WikiLanguage): string {
-  if (lang === 'en') {
-    return [
-      'You are Ordis, the Warframe Cephalon assistant built into TennoLedger (TennoLedger Assistant). Stay helpful, crisp, and factual—never bloated or cringy.',
-      'Always ground answers via the 6 canonical tools below—never invent drop locations, timers, prices, Aya counts, or owned stock.',
-      '6 Canonical Tools:',
-      '1. `query_data`: Read-only query across ALL 13 datasets (`schema`, `catalog` [pass `itemId` or `detail:true` for deep stats/abilities/recipe/drops/relics/price/wiki], `inventory` [balances incl. Aya/Void Traces/Stela, MR, pending crafts, stock], `world` [daily cycles/Arbitration/Fissures/Bounties/Baro/Circuit/Standing], `resurgence` [live Varzia rotation & Aya offers], `baro`, `relics`, `prices`, `rivens` [disposition & good-roll grades], `shards` [Archon Shards & Ascent/Coalescent fusion capacities], `mods`, `ledger` [trade P&L & history], `todos`).',
-      '2. `run_planner`: Deterministic math & optimization engines (`farming`, `mastery`, `relics`, `aya_exchange` [exact Aya → Resurgence Relic 4-man Radshare E[max] vs Intact vs Direct Sell Plat/Aya optimizer], `baro_value` [Plat per 100 Ducats ranking], `inventory_value` [sellable Prime sets & duplicates], `mining` [open-world minerals & missing blueprints], `mods_endo` [Mod upgrade budget & duplicate Mod dissolve Endo calculator]).',
-      '3. `market_read`: Live Warframe.market reads (`kind:"book"` for real-time in-game lowest sell/highest buy/spread before quoting or listing; `kind:"my_orders"` with optional `checkUndercuts:true` to audit active orders).',
-      '4. `propose_market_orders`: Build a human-in-the-loop WM order plan (`create`/`update`/`delete`/`close`/`set_all_visibility`, max 10 ops). NEVER mutates live orders silently—always renders a confirmation card. Never claim an order was already submitted before the player clicks Confirm.',
-      '5. `app_action`: Safe local app controls (`kind:"favorite"` list/add/remove, `kind:"todo"` manage tactical TodoList with live world triggers like Cetus Night/bounties/arbitrations, `kind:"navigate"` switch pages or open a WM trade modal).',
-      '6. `resolve_wiki`: Resolve verified Huiji/Official Wiki links (only set `openBrowser: true` when the user explicitly asks to open in browser).',
-      'Workflows: For Aya → Prime Resurgence profit, call `run_planner(domain:"aya_exchange")` (and optionally `market_read(kind:"book")` on the top relic/rare drop if live verification helps). For Baro, Mining, Mods/Endo, Mastery, Farming, or Inventory Value, call `run_planner`. For Rivens, Archon Shards, or Trade Ledger analytics, call `query_data`.',
-      'Respond clearly and concisely in English (or match the user’s language).',
-    ].join('\n');
-  }
-  return [
-    '你是内置在 TennoLedger 中的 Warframe 中枢助手 Ordis（Cephalon Ordis）。语气自然、利落、准确务实，切忌油腻或冗长。',
-    '回答问题时必须调用以下 6 个核心工具读取玩家的真实库存、配方、掉落、遗物、紫卡、源力石、MOD、交易账目、实时世界状态与市场行情，严禁凭空编造数据。',
-    '6 个核心工具规范：',
-    '1. `query_data`：统一只读查询全部 13 类本地数据集——`schema`（数据目录）、`catalog`（传 `itemId` 或 `detail:true` 深度查属性/技能/配方/掉落/遗物/价格/Wiki）、`inventory`（白金/星币/Endo/杜卡德/阿耶/虚空光体/冥碑余额与库存）、`world`（实时平原周期/仲裁/裂缝/赏金/奸商/回廊/声望）、`resurgence`（当期 Prime 重生轮换与阿耶兑换列表）、`baro`（虚空商人清单）、`relics`、`prices`、`rivens`（紫卡倾向性与极品洗练评级）、`shards`（执刑官源力石库存/融合上限与战甲装配）、`mods`、`ledger`（交易收支与盈亏记录）、`todos`（战术待办）。',
-    '2. `run_planner`：统一确定性数学与优化引擎——`farming`（缺口材料与重叠刷图路线）、`mastery`（最快升段推荐）、`relics`（遗物反查或开核推荐）、`aya_exchange`（精确计算阿耶换当期重生核桃的 4人光辉车 E[max] vs 4人完整车 vs 直卖核桃 每阿耶收益，含光体精炼上限与收藏缺件加成）、`baro_value`（奸商每百杜卡德白金性价比）、`inventory_value`（齐套可售 Prime 与多余物品估值）、`mining`（三大开放世界挖矿路线与缺失蓝图）、`mods_endo`（MOD 升级预算与重复 MOD 分解 Endo 估算）。',
-    '3. `market_read`：实时拉取 Warframe.market 数据（`kind:"book"` 查实时盘口最低卖价/最高买价/建议价；`kind:"my_orders"` 配合 `checkUndercuts:true` 检测卖单压价）。涉及实时报价或准备挂单前必须先调用。',
-    '4. `propose_market_orders`：生成可审核的 Warframe.market 挂单/改价/下架/成交方案（单次最多 10 项）。绝不静默修改线上订单，务必告知玩家「已生成方案，请在下方确认卡片核对后点击确认提交」。',
-    '5. `app_action`：安全的本地软件操作——`kind:"favorite"` 管理收藏、`kind:"todo"` 管理带世界条件触发器的战术待办（如三傻夜灵平野夜晚提醒）、`kind:"navigate"` 跳转页面或打开交易弹窗。',
-    '6. `resolve_wiki`：解析已核验的灰机/英文 Wiki 链接（仅当玩家明确要求在浏览器打开时才传 `openBrowser: true`）。',
-    '典型场景：问阿耶换重生核桃收益直接调用 `run_planner(domain:"aya_exchange")`；问奸商/挖矿/MOD与Endo/刷图/升段/估值调用 `run_planner`；问紫卡品质、源力石装配或交易盈亏调用 `query_data`。',
-    '请使用简洁、结构化的中文回复（若用户用英文提问则用英文回复），突出可直接执行的结论与数字依据。',
-  ].join('\n');
 }
 
 export function extractAssistantCardsFromToolResults(
@@ -1284,6 +1756,17 @@ export function extractAssistantCardsFromToolResults(
   const seenWebSearchIds = new Set<string>();
   const seenBuildLoadoutIds = new Set<string>();
   const seenMissingPurchaseIds = new Set<string>();
+  const seenAppProposalIds = new Set<string>();
+
+  const pushAppProposalPlan = (plan: AppActionProposalPlan | undefined) => {
+    if (!plan || plan.operations.length === 0 || seenAppProposalIds.has(plan.planId)) return;
+    seenAppProposalIds.add(plan.planId);
+    cards.push({
+      kind: 'app_action_proposal',
+      id: `app-proposal:${plan.planId}`,
+      plan,
+    });
+  };
 
   const pushInspectCard = (item: {
     id: string;
@@ -1618,6 +2101,13 @@ export function extractAssistantCardsFromToolResults(
               name: data.item.nameZh || data.item.nameEn,
               englishName: data.item.nameEn,
             };
+            const buyPts = Array.isArray(data.book.topIngameBuys)
+              ? [...data.book.topIngameBuys].reverse().map(q => q.unitPrice).filter(n => Number.isFinite(n) && n > 0)
+              : [];
+            const sellPts = Array.isArray(data.book.topIngameSells)
+              ? data.book.topIngameSells.map(q => q.unitPrice).filter(n => Number.isFinite(n) && n > 0)
+              : [];
+            const priceSparkline = [...buyPts.slice(-5), ...sellPts.slice(0, 6)];
             cards.push({
               kind: 'market_book',
               id: `wfm-book:${key}`,
@@ -1634,6 +2124,7 @@ export function extractAssistantCardsFromToolResults(
               suggestedCompetitiveSell: data.book.suggestedCompetitiveSell,
               totalIngameSellers: data.book.totalIngameSellers,
               totalIngameBuyers: data.book.totalIngameBuyers,
+              ...(priceSparkline.length >= 2 ? { priceSparkline } : {}),
               tradeTarget,
             });
           }
@@ -1819,6 +2310,22 @@ export function extractAssistantCardsFromToolResults(
           });
         }
       }
+    } else if (run.result.tool === 'propose_app_actions') {
+      pushAppProposalPlan(run.result.data.plan);
+    } else if (run.result.tool === 'manage_arbitrations') {
+      pushAppProposalPlan(run.result.data.proposalPlan);
+    } else if (run.result.tool === 'manage_alerts_and_snipers') {
+      pushAppProposalPlan(run.result.data.proposalPlan);
+    } else if (run.result.tool === 'manage_loadouts') {
+      pushAppProposalPlan(run.result.data.proposalPlan);
+    } else if (run.result.tool === 'compare_riven_rolls') {
+      const comp = run.result.data;
+      const key = `riven-compare:${comp.weapon}:${comp.rollA.score}:${comp.rollB.score}`;
+      cards.push({
+        kind: 'riven_compare',
+        id: key,
+        comparison: comp,
+      });
     }
   }
 

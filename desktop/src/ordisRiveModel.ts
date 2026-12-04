@@ -12,6 +12,8 @@ export const ORDIS_RIVE_VIEW_MODEL = 'OrdisVM';
 
 export type OrdisPropKind = 0 | 1 | 2 | 3;
 
+export type OrdisChatterBobStep = 0 | 1 | 2 | 3;
+
 export type OrdisRiveTargetParams = {
   mood: OrdisMood;
   facing: OrdisFacing;
@@ -23,6 +25,9 @@ export type OrdisRiveTargetParams = {
   diveTiltOverride?: number | null;
   turnXOverride?: number | null;
   talking?: boolean;
+  voiceLevel?: number;
+  glitchVoice?: boolean;
+  chatterBobStep?: OrdisChatterBobStep;
   propKind?: OrdisPropKind;
   reduced?: boolean;
 };
@@ -37,6 +42,8 @@ export type OrdisRiveTargets = {
   scanActive: boolean;
   voidOut: boolean;
   talking: boolean;
+  voiceLevel: number;
+  glitchVoice: boolean;
   reducedMotion: boolean;
 };
 
@@ -90,14 +97,22 @@ function round3(value: number): number {
   return Math.round(value * 1000) / 1000;
 }
 
+const CHATTER_BOB_POSES: readonly { lookY: number; tiltScale: number }[] = [
+  { lookY: -0.18, tiltScale: 0.14 },
+  { lookY: 0.1, tiltScale: -0.08 },
+  { lookY: -0.15, tiltScale: 0.11 },
+  { lookY: -0.06, tiltScale: 0.04 },
+];
+
 function resolveMoodNum(
   mood: OrdisMood,
   behavior: OrdisBehavior,
   reactionKind: OrdisReactionKind | null,
+  activeTalking: boolean,
 ): number {
-  if (behavior === 'doze') return 7;
   if (mood === 'glitch' || reactionKind === 'kuva_spend') return 4;
   if (reactionKind && GAIN_REACTIONS.has(reactionKind)) return 5;
+  if (behavior === 'doze' && reactionKind === null && !activeTalking) return 7;
   return MOOD_TO_NUM[mood] ?? 0;
 }
 
@@ -149,21 +164,42 @@ export function resolveOrdisRiveTargets(params: OrdisRiveTargetParams): OrdisRiv
       ? round3(clamp(params.turnXOverride, -1, 1))
       : round3(clamp(baseTurnX + lookDx * 0.085, -1, 1));
 
+  const isChatterBob = behavior === 'chatter_bob' && !reducedMotion;
+  const bobStep =
+    params.chatterBobStep === 1 || params.chatterBobStep === 2 || params.chatterBobStep === 3
+      ? params.chatterBobStep
+      : 0;
+  const bobPose = CHATTER_BOB_POSES[bobStep] ?? CHATTER_BOB_POSES[0];
+
   const lookDy = finiteOrZero(params.look?.dy);
   const lidLagY = finiteOrZero(params.dragInertia?.lidLagY);
-  const lookY = round3(clamp(lookDy / 4.2 + lidLagY / 20, -1, 1));
+  const lookY = round3(clamp(lookDy / 4.2 + lidLagY / 20 + (isChatterBob ? bobPose.lookY : 0), -1, 1));
 
-  const diveTilt = resolveDiveTilt(
+  const baseDiveTilt = resolveDiveTilt(
     params.facing,
     params.dragInertia,
     params.flightVelocity,
     params.diveTiltOverride,
   );
+  const facingSign = params.facing === 'left' ? -1 : 1;
+  const diveTilt =
+    isChatterBob && baseDiveTilt === 0 && params.diveTiltOverride == null
+      ? round3(clamp(facingSign * bobPose.tiltScale, -1, 1))
+      : baseDiveTilt;
 
-  const moodNum = resolveMoodNum(params.mood, behavior, reactionKind);
+  const activeTalking = (Boolean(params.talking) || isChatterBob) && !reducedMotion;
+  const moodNum = resolveMoodNum(params.mood, behavior, reactionKind, activeTalking);
   const rawProp = params.propKind;
   const propKind: OrdisPropKind =
     rawProp === 1 || rawProp === 2 || rawProp === 3 ? rawProp : 0;
+
+  const talking = activeTalking && moodNum !== 7;
+  const voiceLevel =
+    talking && !reducedMotion
+      ? round3(clamp(finiteOrZero(params.voiceLevel), 0, 1))
+      : 0;
+  const glitchVoice =
+    talking && !reducedMotion && Boolean(params.glitchVoice || moodNum === 4);
 
   return {
     turnX,
@@ -174,7 +210,9 @@ export function resolveOrdisRiveTargets(params: OrdisRiveTargetParams): OrdisRiv
     alertActive: behavior === 'alert_pulse',
     scanActive: behavior === 'scan_beam',
     voidOut: behavior === 'void_portal_out',
-    talking: Boolean(params.talking) && !reducedMotion && moodNum !== 7,
+    talking,
+    voiceLevel,
+    glitchVoice,
     reducedMotion,
   };
 }

@@ -1,5 +1,6 @@
 //! Offline parser replay. No app database or game writes.
 #![allow(dead_code)]
+#[allow(dead_code)] #[path = "../i18n_error.rs"] mod i18n_error;
 #[path = "../account_mastery.rs"]
 mod account_mastery;
 #[path = "../account_scope.rs"]

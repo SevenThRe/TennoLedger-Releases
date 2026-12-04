@@ -75,7 +75,7 @@ export type FoundryWatcherState = {
 };
 
 const UPGRADE_RE =
-  /forma|orokin\s*(catalyst|reactor)|exilus|arcane\s*adapter|gravimag|umbra|aura\s*forma|stance\s*forma|omni\s*forma/i;
+  /\bforma(?:blueprint)?\b|orokin\s*(catalyst|reactor)|exilus|arcane\s*adapter|gravimag|umbra\s*forma|aura\s*forma|stance\s*forma|omni\s*forma/i;
 
 export function defaultOrdisFoundryPreferences(): OrdisFoundryPreferences {
   return {
@@ -162,9 +162,6 @@ export function classifyFoundryCategory(input: {
   const cat = (input.catalogCategory ?? '').trim().toLowerCase();
   const combined = `${input.itemId} ${input.itemType ?? ''} ${input.name ?? ''}`;
 
-  if (UPGRADE_RE.test(combined)) {
-    return 'upgrade';
-  }
   if (cat === 'warframe' || cat === 'archwing' || cat === 'necramech') {
     return 'warframe';
   }
@@ -180,6 +177,9 @@ export function classifyFoundryCategory(input: {
   }
   if (cat === 'sentinel' || cat === 'pet' || cat === 'companion') {
     return 'companion';
+  }
+  if (UPGRADE_RE.test(combined)) {
+    return 'upgrade';
   }
   if (
     cat === 'component' ||
@@ -522,8 +522,8 @@ export function formatFoundryReadyMessage(
 ): string {
   const itemName = en ? notice.nameEn : notice.nameZh || notice.nameEn;
   return en
-    ? `Operator, "${itemName}" has finished crafting in the Foundry—don't forget to claim it!`
-    : `指挥官，「${itemName}」已经锻造完成，不要忘记去领取喔！`;
+    ? `"${itemName}" has finished crafting in the Foundry—claim it before it gathers dust, Operator.`
+    : `「${itemName}」在铸造厂蹲好了，快领走，别让它占着炉子吃灰。`;
 }
 
 export function formatFoundryReadyBatchMessage(
@@ -536,21 +536,21 @@ export function formatFoundryReadyBatchMessage(
   const labels = notices.map(n => (en ? n.nameEn : n.nameZh || n.nameEn));
   if (notices.length <= 3) {
     if (!en) {
-      return `指挥官，${labels.map(l => `「${l}」`).join('、')}已经锻造完成，不要忘记去领取喔！`;
+      return `${labels.map(l => `「${l}」`).join('、')}全造完了，再不领铸造厂都要嫌挤了。`;
     }
     const enList =
       labels.length === 2
         ? `"${labels[0]}" and "${labels[1]}"`
         : `"${labels[0]}", "${labels[1]}", and "${labels[2]}"`;
-    return `Operator, ${enList} have finished crafting in the Foundry—don't forget to claim them!`;
+    return `${enList} have finished crafting in the Foundry—claim them before they crowd the bench, Operator.`;
   }
 
   if (!en) {
-    return `指挥官，${labels
+    return `${labels
       .slice(0, 3)
       .map(l => `「${l}」`)
-      .join('、')}等 ${notices.length} 件道具已经锻造完成，不要忘记去领取喔！`;
+      .join('、')}等 ${notices.length} 件道具都造好了，您这是打算在铸造厂开仓库吗？`;
   }
   const rest = notices.length - 3;
-  return `Operator, "${labels[0]}", "${labels[1]}", "${labels[2]}" and ${rest} more ${rest === 1 ? 'item' : 'items'} have finished crafting in the Foundry—don't forget to claim them!`;
+  return `"${labels[0]}", "${labels[1]}", "${labels[2]}" and ${rest} more ${rest === 1 ? 'item' : 'items'} have finished crafting in the Foundry—are we opening a warehouse, Operator?`;
 }

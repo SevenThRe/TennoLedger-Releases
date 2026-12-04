@@ -12,6 +12,7 @@ import type {
   AssistantToolActivity,
   AssistantTurnTelemetry,
 } from '../../assistantClient';
+import { formatUsdCost } from '../../assistantConfigModel';
 import { MOTION_DURATIONS, MOTION_EASE } from '../../motionModel';
 import { useMotion } from '../../MotionProvider';
 
@@ -109,15 +110,26 @@ export const ToolSummaryPill = memo(function ToolSummaryPill({
       ? ` · ${(duration / 1000).toFixed(1)}s`
       : '';
   const tokStr = showDeveloperTrace && tokLabel ? ` · ${tokLabel} tok` : '';
+  const costLabel = showDeveloperTrace ? formatUsdCost(telemetry?.estimatedCostUsd) : null;
+  const costStr = costLabel ? ` · ${costLabel}` : '';
+  const cachePct =
+    telemetry?.inputTokens && telemetry.cachedInputTokens && telemetry.inputTokens > 0
+      ? Math.min(100, Math.round((telemetry.cachedInputTokens / telemetry.inputTokens) * 100))
+      : 0;
+  const fallbackStr = telemetry?.fallbackModelUsed
+    ? en
+      ? ` · Fallback: ${telemetry.fallbackModelUsed}`
+      : ` · 降级: ${telemetry.fallbackModelUsed}`
+    : '';
 
   const headline =
     toolList.length > 0
       ? en
-        ? `Checked ${toolList.length} local ${toolList.length === 1 ? 'source' : 'sources'}${secStr}${tokStr}`
-        : `已查询 ${toolList.length} 项本地数据${secStr}${tokStr}`
+        ? `Executed ${toolList.length} ${toolList.length === 1 ? 'tool' : 'tools'}${secStr}${tokStr}${costStr}${fallbackStr}`
+        : `调用了 ${toolList.length} 项工具${secStr}${tokStr}${costStr}${fallbackStr}`
       : en
-        ? `Direct reply${secStr}${tokStr}`
-        : `直出回复${secStr}${tokStr}`;
+        ? `Direct reply${secStr}${tokStr}${costStr}${fallbackStr}`
+        : `直出回复${secStr}${tokStr}${costStr}${fallbackStr}`;
 
   return (
     <div className="cmdToolSummary">
@@ -171,11 +183,23 @@ export const ToolSummaryPill = memo(function ToolSummaryPill({
               <div className="cmdTraceBox">
                 <div className="cmdTraceMeta cmdTabular">
                   <span>{telemetry.modelId}</span>
+                  {telemetry.fallbackModelUsed && (
+                    <span className="cmdPillMicro is-gold">
+                      {en ? `fallback: ${telemetry.fallbackModelUsed}` : `已降级: ${telemetry.fallbackModelUsed}`}
+                    </span>
+                  )}
                   {telemetry.firstTokenMs !== undefined && (
                     <span>TTFT {telemetry.firstTokenMs}ms</span>
                   )}
                   {telemetry.inputTokens !== undefined && (
                     <span>in {telemetry.inputTokens}</span>
+                  )}
+                  {telemetry.cachedInputTokens !== undefined && telemetry.cachedInputTokens > 0 && (
+                    <span className="cmdPillMicro is-mint">
+                      {en
+                        ? `cached ${telemetry.cachedInputTokens} (${cachePct}%)`
+                        : `缓存命中 ${telemetry.cachedInputTokens} (${cachePct}%)`}
+                    </span>
                   )}
                   {telemetry.outputTokens !== undefined && (
                     <span>out {telemetry.outputTokens}</span>
@@ -183,6 +207,7 @@ export const ToolSummaryPill = memo(function ToolSummaryPill({
                   {telemetry.reasoningTokens !== undefined && telemetry.reasoningTokens > 0 && (
                     <span>think {telemetry.reasoningTokens}</span>
                   )}
+                  {costLabel && <span className="cmdPillMicro is-gold">{costLabel}</span>}
                   <span>finish: {telemetry.finishReason}</span>
                 </div>
 

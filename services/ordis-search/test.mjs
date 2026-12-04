@@ -1,12 +1,17 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
   IpRateLimiter,
   MemoryTtlCache,
   buildUpstreamRequest,
   cacheKeyForQuery,
+  extractClientIp,
   isAllowedResultUrl,
+  isAuthorizedBearer,
   isSafeHttpUrl,
   normalizeSearchInput,
   parsePositiveInt,
@@ -15,7 +20,7 @@ import {
 import { createSearchServer } from './server.mjs';
 
 async function startServer(options = {}) {
-  const server = createSearchServer(options);
+  const server = createSearchServer({ logger: null, ...options });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -130,26 +135,48 @@ test('buildUpstreamRequest supports tavily/bocha/brave/serper', () => {
   assert.equal(b.url, 'https://api.bochaai.com/v1/web-search');
 });
 
-test('MemoryTtlCache expires entries and IpRateLimiter enforces quotas, bounds keys, and sanitizes NaN', () => {
-  const cache = new MemoryTtlCache(1000, 10);
-  const k = cacheKeyForQuery({ query: 'Torid', siteFocus: 'builds', maxResults: 5, lang: 'zh' });
-  cache.set(k, [{ url: 'https://overframe.gg/build/1' }], 100);
-  assert.equal(cache.get(k, 500)?.length, 1);
-  assert.equal(cache.get(k, 1200), null);
+test('MemoryTtlCache implements true LRU eviction, TTL expiry, and optional disk persistence', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ordis-search-cache-'));
+  const cachePath = join(dir, 'cache.json');
+  try {
+    const cache = new MemoryTtlCache(10_000, 2, { persistPath: cachePath });
+    const k1 = cacheKeyForQuery({ query: 'Torid', siteFocus: 'builds', maxResults: 5, lang: 'zh' });
+    const k2 = cacheKeyForQuery({ query: 'Laetum', siteFocus: 'builds', maxResults: 5, lang: 'zh' });
+    const k3 = cacheKeyForQuery({ query: 'Phenmor', siteFocus: 'builds', maxResults: 5, lang: 'zh' });
 
+    cache.set(k1, [{ url: 'https://overframe.gg/build/1' }], 100);
+    cache.set(k2, [{ url: 'https://overframe.gg/build/2' }], 200);
+    // Access k1 so k2 becomes least-recently-used.
+    assert.equal(cache.get(k1, 300)?.[0]?.url, 'https://overframe.gg/build/1');
+    cache.set(k3, [{ url: 'https://overframe.gg/build/3' }], 400);
+
+    assert.equal(cache.get(k2, 500), null);
+    assert.equal(cache.get(k1, 500)?.[0]?.url, 'https://overframe.gg/build/1');
+    assert.equal(cache.get(k3, 500)?.[0]?.url, 'https://overframe.gg/build/3');
+
+    // Reload from disk in a fresh instance
+    const reloaded = new MemoryTtlCache(10_000, 2, { persistPath: cachePath, now: () => 550 });
+    assert.equal(reloaded.get(k1, 600)?.[0]?.url, 'https://overframe.gg/build/1');
+    assert.equal(reloaded.get(k3, 600)?.[0]?.url, 'https://overframe.gg/build/3');
+    // Past expiry
+    assert.equal(reloaded.get(k1, 20_000), null);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('IpRateLimiter enforces quotas, bounds keys, and sanitizes NaN', () => {
   const limiter = new IpRateLimiter(2, 10_000, 3);
   assert.equal(limiter.allow('1.2.3.4', 1000).allowed, true);
   assert.equal(limiter.allow('1.2.3.4', 2000).allowed, true);
   assert.equal(limiter.allow('1.2.3.4', 3000).allowed, false);
   assert.equal(limiter.allow('1.2.3.4', 12_000).allowed, true);
 
-  // Rotating IPs must stay bounded at maxBuckets (3)
   for (let i = 0; i < 50; i += 1) {
     limiter.allow(`10.0.0.${i}`, 12_000 + i);
     assert.ok(limiter.buckets.size <= 3, `buckets grew to ${limiter.buckets.size}`);
   }
 
-  // Invalid numeric config falls back safely instead of disabling rate limits
   assert.equal(parsePositiveInt('not-a-number', 60), 60);
   assert.equal(parsePositiveInt('-5', 60), 60);
   assert.equal(parsePositiveInt('0', 60), 60);
@@ -157,6 +184,34 @@ test('MemoryTtlCache expires entries and IpRateLimiter enforces quotas, bounds k
   const safeLimiter = new IpRateLimiter(Number('abc'), Number('xyz'));
   assert.equal(safeLimiter.maxRequests, 30);
   assert.equal(safeLimiter.windowMs, 60 * 60 * 1000);
+});
+
+test('extractClientIp uses rightmost untrusted hop and isAuthorizedBearer validates tokens', () => {
+  assert.equal(
+    extractClientIp(
+      { xForwardedFor: '203.0.113.1, 198.51.100.7', remoteAddress: '127.0.0.1' },
+      { trustProxy: false },
+    ),
+    '127.0.0.1',
+  );
+  assert.equal(
+    extractClientIp(
+      { xForwardedFor: '203.0.113.1, 198.51.100.7', remoteAddress: '127.0.0.1' },
+      { trustProxy: true, trustedProxyHops: 1 },
+    ),
+    '198.51.100.7',
+  );
+  assert.equal(
+    extractClientIp(
+      { xForwardedFor: '203.0.113.1, 198.51.100.7, 10.0.0.2', remoteAddress: '127.0.0.1' },
+      { trustProxy: true, trustedProxyHops: 2 },
+    ),
+    '198.51.100.7',
+  );
+  assert.equal(isAuthorizedBearer(undefined, ''), true);
+  assert.equal(isAuthorizedBearer(undefined, 'secret-token'), false);
+  assert.equal(isAuthorizedBearer('Bearer wrong', 'secret-token'), false);
+  assert.equal(isAuthorizedBearer('Bearer secret-token', 'secret-token'), true);
 });
 
 test('HTTP server handles malformed Host header with 400 and stays alive', async () => {
@@ -172,12 +227,65 @@ test('HTTP server handles malformed Host header with 400 and stays alive', async
     const body = await healthRes.json();
     assert.equal(body.ok, true);
     assert.equal(body.configured, true);
+    assert.equal(body.authRequired, false);
   } finally {
     await ctx.close();
   }
 });
 
-test('HTTP server ignores X-Forwarded-For unless trustProxy=true', async () => {
+test('HTTP server enforces optional ORDIS_SEARCH_API_KEY Bearer auth and emits structured logs', async () => {
+  const logs = [];
+  const ctx = await startServer({
+    apiKey: 'upstream-key',
+    relayApiKey: 'relay-client-secret-key',
+    logger: entry => logs.push(entry),
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        results: [{ title: 'Torid', url: 'https://overframe.gg/build/99', content: 'Incarnon' }],
+      }),
+    }),
+  });
+  try {
+    const health = await (await fetch(`${ctx.baseUrl}/health`)).json();
+    assert.equal(health.authRequired, true);
+
+    const noAuth = await fetch(`${ctx.baseUrl}/api/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query: 'Torid' }),
+    });
+    assert.equal(noAuth.status, 401);
+
+    const badAuth = await fetch(`${ctx.baseUrl}/api/search`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer wrong-key',
+      },
+      body: JSON.stringify({ query: 'Torid' }),
+    });
+    assert.equal(badAuth.status, 401);
+
+    const goodAuth = await fetch(`${ctx.baseUrl}/api/search`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer relay-client-secret-key',
+      },
+      body: JSON.stringify({ query: 'Torid' }),
+    });
+    assert.equal(goodAuth.status, 200);
+    assert.ok(logs.length >= 4);
+    assert.equal(logs[0].service, 'ordis-search');
+    assert.equal(logs.at(-1).status, 200);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test('HTTP server resists X-Forwarded-For left-side spoofing even when trustProxy=true', async () => {
   const mockFetch = async () => ({
     ok: true,
     status: 200,
@@ -210,32 +318,35 @@ test('HTTP server ignores X-Forwarded-For unless trustProxy=true', async () => {
     await untrusted.close();
   }
 
-  // trustProxy=true: distinct X-Forwarded-For IPs receive distinct buckets
+  // trustProxy=true: spoofing leftmost XFF IP cannot bypass rate limit for real rightmost client IP
   const trusted = await startServer({
     apiKey: 'test-key',
     rateLimitPerHour: 1,
     trustProxy: true,
+    trustedProxyHops: 1,
     fetchImpl: mockFetch,
   });
   try {
     const r1 = await fetch(`${trusted.baseUrl}/api/search`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.1' },
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '1.1.1.1, 198.51.100.1' },
       body: JSON.stringify({ query: 'Torid A' }),
     });
     assert.equal(r1.status, 200);
+    // Same real rightmost IP with different spoofed leftmost IP must hit 429!
+    const spoofed = await fetch(`${trusted.baseUrl}/api/search`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '8.8.8.8, 198.51.100.1' },
+      body: JSON.stringify({ query: 'Torid spoofed' }),
+    });
+    assert.equal(spoofed.status, 429);
+    // Distinct real rightmost IP is allowed
     const r2 = await fetch(`${trusted.baseUrl}/api/search`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.2' },
       body: JSON.stringify({ query: 'Torid B' }),
     });
     assert.equal(r2.status, 200);
-    const r3 = await fetch(`${trusted.baseUrl}/api/search`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.1' },
-      body: JSON.stringify({ query: 'Torid C' }),
-    });
-    assert.equal(r3.status, 429);
   } finally {
     await trusted.close();
   }

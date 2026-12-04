@@ -5,7 +5,11 @@ import {
   ArrowLeft,
   ArrowUp,
   Award,
+  Brain,
+  Camera,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Coins,
   Compass,
@@ -28,17 +32,22 @@ import {
   Square,
   SquarePen,
   Store,
+  ThumbsDown,
+  ThumbsUp,
   Volume2,
   VolumeX,
   X,
+  Zap,
 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
+import { invoke } from '@tauri-apps/api/core';
+import { emit, listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAccounts } from './AccountProvider';
 import { MOTION_DURATIONS, MOTION_EASE } from './motionModel';
 import { useMotion } from './MotionProvider';
-import { loadLedger, native, type Ledger } from './api';
+import { loadLedger, native, openReferenceUrl, type Ledger } from './api';
 import {
   fetchProviderModels,
   runAssistantTurnStream,
@@ -78,21 +87,28 @@ import {
 import {
   buildDeterministicRollingSummary,
   buildModelMessagesForTurn,
+  type TurnWorkingMemory,
 } from './assistant/contextWindowModel';
 import { classifyAssistantError, isAbortError } from './assistant/errorModel';
 import type { AssistantAmbientContext } from './assistant/promptModel';
 import {
+  commitActiveBranchTail,
   createSessionId,
   deleteAssistantSession,
   deriveSessionTitle,
   listAssistantSessions,
   loadAssistantSession,
+  loadSessionBranches,
   pinAssistantSession,
   renameAssistantSession,
   saveAssistantTurn,
+  saveSessionBranches,
+  selectBranchAtFork,
+  snapshotBranchBeforeFork,
   truncateAssistantSessionFrom,
   updateAssistantMessageCards,
   type AssistantSessionSummary,
+  type SessionBranchMap,
   type StoredUiMessage,
 } from './assistant/sessionRuntime';
 import {
@@ -108,14 +124,48 @@ import SessionHistoryPopover from './assistant/ui/SessionHistoryPopover';
 import { ReasoningAccordion, ToolSummaryPill } from './assistant/ui/TraceInspector';
 import { useEscapeHandler } from './escapeStack';
 import MarkdownMessage from './MarkdownMessage';
-import OrdisAvatar from './OrdisAvatar';
+import OrdisAvatar, { type OrdisAvatarProps } from './OrdisAvatar';
 import { OrdisReactionInlineBanner } from './OrdisReactionFx';
 import { useOrdisAppearance } from './useOrdisAppearance';
-import { useOrdisVoicePrefs, useOrdisVoiceSpeaking } from './useOrdisVoicePrefs';
 import {
+  useOrdisVoicePrefs,
+  useOrdisVoiceSpeaking,
+  useOrdisVoiceTelemetry,
+} from './useOrdisVoicePrefs';
+import type { LocalHabitSignal } from './assistant/habitProfilerModel';
+import type { OrdisMemoryEntry } from './assistant/memoryModel';
+import {
+  listOrdisMemories,
+  loadOrdisEmotionState,
+  recordOrdisEmotionEvent,
+  subscribeOrdisMemoryAndEmotion,
+} from './assistant/memoryRuntime';
+import {
+  buildAmbientBalancesFromCollection,
+  executeUnifiedOrdisTurn,
+  prepareOrdisMemoryAndEmotion,
+} from './assistant/useOrdisChatRuntime';
+import { searchText } from './searchText';
+import {
+  defaultOrdisEmotionState,
+  mapEmotionMoodToAvatarMood,
+  type OrdisEmotionState,
+} from './ordisEmotionModel';
+import {
+  NATIVE_ORDIS_DIRECTOR_EVENT,
+  ORDIS_DIRECTOR_EVENT,
+  parseOrdisDirectorCue,
+} from './ordisDirectorModel';
+import type { OrdisBehavior, OrdisMood } from './ordisModel';
+import type { OrdisPropKind } from './ordisRiveModel';
+import { playOrdisSound } from './ordisAudio';
+import {
+  createOrdisSpeechStreamer,
+  speakFastReflexAck,
   speakOrdisText,
   startOrdisVoiceCapture,
   stopOrdisSpeech,
+  type OrdisSpeechStreamer,
   type OrdisVoiceCaptureHandle,
 } from './ordisVoiceRuntime';
 import { broadcastOrdisLiveReaction, useOrdisLiveReaction } from './useOrdisReactionPrefs';
@@ -126,6 +176,17 @@ import { useTodos } from './useTodos';
 import { useWorld } from './WorldProvider';
 import './assistantDrawer.css';
 
+function VoiceReactiveOrdisAvatar(props: OrdisAvatarProps) {
+  const telemetry = useOrdisVoiceTelemetry();
+  return (
+    <OrdisAvatar
+      {...props}
+      voiceLevel={telemetry.speaking ? telemetry.voiceLevel : 0}
+      glitchVoice={telemetry.speaking && telemetry.glitchVoice}
+    />
+  );
+}
+
 type StreamingDraft = {
   id: string;
   content: string;
@@ -133,6 +194,205 @@ type StreamingDraft = {
   tools: AssistantToolActivity[];
   cards: AssistantResultCard[];
 };
+
+type LocalActionReceipt = {
+  cardId: string;
+  kind: 'app_proposal' | 'market_plan';
+  title: string;
+  phase: 'completed' | 'cancelled';
+  succeededCount: number;
+  failedCount: number;
+  skippedCount: number;
+  summary: string;
+  atMs: number;
+};
+
+type ExtendedTurnWorkingMemory = TurnWorkingMemory & {
+  actionReceipts?: LocalActionReceipt[];
+};
+
+function buildCardActionReceipt(
+  card: AssistantResultCard,
+  en: boolean,
+  atMs = Date.now(),
+): LocalActionReceipt | null {
+  if (card.kind === 'market_plan') {
+    const phase = card.executionPhase;
+    if (phase !== 'completed' && phase !== 'cancelled') return null;
+    const ops = card.plan?.operations ?? [];
+    const recMap =
+      card.executionReceipts ??
+      (card.executionReceipt ? { [card.executionReceipt.opId]: card.executionReceipt } : {});
+    const values = Object.values(recMap);
+    const succeededCount = values.filter(r => r.status === 'succeeded').length;
+    const failedCount = values.filter(r => r.status === 'failed' || r.status === 'uncertain').length;
+    const skippedCount = Math.max(0, ops.length - succeededCount - failedCount);
+    const title = (en ? card.plan?.summaryEn : card.plan?.summaryZh)?.trim() || 'Market plan';
+    const notes: string[] = [];
+    for (const r of values) {
+      if (r.status === 'failed' || r.status === 'uncertain') {
+        const msg = (en ? r.messageEn : r.messageZh).trim();
+        if (msg && notes.length < 2) notes.push(msg);
+      }
+    }
+    const detail = notes.length > 0 ? ` (${notes.join('; ')})` : '';
+    const summary =
+      phase === 'cancelled'
+        ? `market_plan "${title}" cancelled (${ops.length} op(s))`
+        : `market_plan "${title}" completed: ${succeededCount} ok, ${failedCount} failed, ${skippedCount} skipped${detail}`;
+    return {
+      cardId: card.id,
+      kind: 'market_plan',
+      title,
+      phase,
+      succeededCount,
+      failedCount,
+      skippedCount,
+      summary,
+      atMs,
+    };
+  }
+  if (card.kind === 'app_action_proposal') {
+    const phase = card.executionPhase;
+    if (phase !== 'completed' && phase !== 'cancelled') return null;
+    const ops = card.plan.operations;
+    const recMap = card.executionReceipts ?? {};
+    const values = Object.values(recMap);
+    const succeededCount = values.filter(r => r.status === 'succeeded').length;
+    const failedCount = values.filter(r => r.status === 'failed' && !r.cancelled).length;
+    const skippedCount = Math.max(0, ops.length - succeededCount - failedCount);
+    const title = card.plan.title.trim() || 'Action proposal';
+    const notes: string[] = [];
+    for (const r of values) {
+      if (r.status === 'failed' && !r.cancelled) {
+        const msg = (en ? r.messageEn : r.messageZh).trim();
+        if (msg && notes.length < 2) notes.push(msg);
+      }
+    }
+    const detail = notes.length > 0 ? ` (${notes.join('; ')})` : '';
+    const summary =
+      phase === 'cancelled'
+        ? `app_proposal "${title}" cancelled (${ops.length} op(s))`
+        : `app_proposal "${title}" completed: ${succeededCount} ok, ${failedCount} failed, ${skippedCount} skipped${detail}`;
+    return {
+      cardId: card.id,
+      kind: 'app_proposal',
+      title,
+      phase,
+      succeededCount,
+      failedCount,
+      skippedCount,
+      summary,
+      atMs,
+    };
+  }
+  return null;
+}
+
+function mergeActionReceiptIntoMemory(
+  existing: TurnWorkingMemory | undefined,
+  receipt: LocalActionReceipt,
+): ExtendedTurnWorkingMemory {
+  const prev = (existing ?? {}) as ExtendedTurnWorkingMemory;
+  const prevList = Array.isArray(prev.actionReceipts) ? prev.actionReceipts : [];
+  const nextList = [...prevList.filter(r => r.cardId !== receipt.cardId), receipt].slice(-8);
+  const receiptTag = `[Action Receipt: ${receipt.summary}]`;
+  const prevSummary = (prev.plannerSummary ?? '').trim();
+  const nextSummary = prevSummary.includes(receiptTag)
+    ? prevSummary
+    : prevSummary
+      ? `${prevSummary} | ${receiptTag}`
+      : receiptTag;
+  return {
+    ...prev,
+    actionReceipts: nextList,
+    plannerSummary: nextSummary.slice(0, 800),
+  };
+}
+
+type AutocompleteOption = {
+  id: string;
+  kind: 'slash' | 'entity';
+  label: string;
+  hint: string;
+  insertText: string;
+  immediateAction?: 'new_session' | 'export_markdown';
+};
+
+const DRAWER_SLASH_COMMANDS: readonly {
+  cmd: string;
+  hintZh: string;
+  hintEn: string;
+  templateZh: string;
+  templateEn: string;
+  immediateAction?: 'new_session' | 'export_markdown';
+}[] = [
+  {
+    cmd: '/build',
+    hintZh: '生成并核验配卡方案',
+    hintEn: 'Propose & validate a build loadout',
+    templateZh: '帮我推荐一套钢铁之路配卡并核对仓库缺卡：',
+    templateEn: 'Recommend a Steel Path build and check my inventory for: ',
+  },
+  {
+    cmd: '/price',
+    hintZh: '查询 Warframe.market 实时盘口',
+    hintEn: 'Check live Warframe.market orderbook',
+    templateZh: '查一下现在 Warframe.market 实时盘口最低卖价：',
+    templateEn: 'Check live Warframe.market orderbook for: ',
+  },
+  {
+    cmd: '/aya',
+    hintZh: '阿耶换重生核桃收益测算',
+    hintEn: 'Prime Resurgence Aya ROI plan',
+    templateZh: '仓库里的阿耶现在换哪颗重生核桃收益最高？',
+    templateEn: 'Which Prime Resurgence relic gives the highest Platinum per Aya right now?',
+  },
+  {
+    cmd: '/riven',
+    hintZh: '紫卡两洗 A/B 评分对比',
+    hintEn: 'Compare Riven Roll A vs Roll B',
+    templateZh: '帮我对比这张紫卡的两洗属性评分：',
+    templateEn: 'Compare these two Riven rolls (Roll A vs Roll B): ',
+  },
+  {
+    cmd: '/daily',
+    hintZh: '今日平原/仲裁/裂缝战术简报',
+    hintEn: 'Today tactical brief (cycles/arb/fissures)',
+    templateZh: '今天优先刷什么？帮我看看平原周期、仲裁和裂缝',
+    templateEn: "Give me today's Warframe tactical brief: cycles, Arbitration, and fissures.",
+  },
+  {
+    cmd: '/farm',
+    hintZh: '规划收藏蓝图重叠刷图路线',
+    hintEn: 'Plan overlapping farm routes',
+    templateZh: '帮我规划收藏目标重叠收益最高的刷图路线',
+    templateEn: 'Plan the best overlapping farming route for my favorited blueprints.',
+  },
+  {
+    cmd: '/todo',
+    hintZh: '查看或新增战术待办',
+    hintEn: 'List or add tactical Todos',
+    templateZh: '列出我当前的战术待办清单并告诉我现在能打哪些',
+    templateEn: 'List my tactical Todos and show which windows are active now.',
+  },
+  {
+    cmd: '/new',
+    hintZh: '开启一段新对话',
+    hintEn: 'Start a new conversation',
+    templateZh: '',
+    templateEn: '',
+    immediateAction: 'new_session',
+  },
+  {
+    cmd: '/export',
+    hintZh: '导出当前对话 Markdown',
+    hintEn: 'Export conversation as Markdown',
+    templateZh: '',
+    templateEn: '',
+    immediateAction: 'export_markdown',
+  },
+];
 
 const STARTER_ICON_MAP: Record<DynamicStarterIcon, typeof Sparkles> = {
   sparkles: Sparkles,
@@ -194,12 +454,23 @@ function buildSessionMarkdownExport(
   return lines.join('\n').trim() + '\n';
 }
 
+const MAX_DRAWER_MODEL_CACHE_ENTRIES = 16;
 const drawerModelsCache = new Map<string, AssistantRemoteModel[]>();
 
-function drawerModelCacheKey(protocol: string, baseUrl: string): string | null {
+function drawerModelCacheKey(profileId: string, protocol: string, baseUrl: string): string | null {
   const cleanUrl = baseUrl.trim().replace(/\/+$/, '');
   if (!cleanUrl) return null;
-  return `${protocol}::${cleanUrl}`;
+  return `${profileId}::${protocol}::${cleanUrl}`;
+}
+
+function setBoundedDrawerModelsCache(key: string, models: AssistantRemoteModel[]) {
+  if (drawerModelsCache.has(key)) {
+    drawerModelsCache.delete(key);
+  } else if (drawerModelsCache.size >= MAX_DRAWER_MODEL_CACHE_ENTRIES) {
+    const oldest = drawerModelsCache.keys().next().value;
+    if (oldest !== undefined) drawerModelsCache.delete(oldest);
+  }
+  drawerModelsCache.set(key, models);
 }
 
 export default function AssistantDrawer({
@@ -278,7 +549,17 @@ export default function AssistantDrawer({
   const [summaryUptoSeq, setSummaryUptoSeq] = useState<number>(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [messages, setMessages] = useState<StoredUiMessage[]>([]);
+  const [sessionBranches, setSessionBranches] = useState<SessionBranchMap>({});
+  const [scopeInspectorOpen, setScopeInspectorOpen] = useState(false);
+  const [scopeMemories, setScopeMemories] = useState<OrdisMemoryEntry[]>([]);
+  const [scopeTotalMemories, setScopeTotalMemories] = useState(0);
+  const [scopeHabitSignals, setScopeHabitSignals] = useState<LocalHabitSignal[]>([]);
+  const [capturingScreen, setCapturingScreen] = useState(false);
+  const [autocompleteIdx, setAutocompleteIdx] = useState(0);
   const [starterSeed, setStarterSeed] = useState<number>(nextRandomSeed);
+  const pendingForkSeqRef = useRef<number | null>(null);
+  const sessionBranchesRef = useRef<SessionBranchMap>(sessionBranches);
+  sessionBranchesRef.current = sessionBranches;
 
   // Streaming & composer state
   const [input, setInput] = useState('');
@@ -288,16 +569,132 @@ export default function AssistantDrawer({
   const [lastCompletedAt, setLastCompletedAt] = useState(0);
   const [actionNotice, setActionNotice] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [messageFeedback, setMessageFeedback] = useState<Record<string, 'up' | 'down'>>({});
+  const messageFeedbackRef = useRef<Record<string, 'up' | 'down'>>({});
+  const [queuedFollowUp, setQueuedFollowUp] = useState('');
+  const queuedFollowUpRef = useRef('');
+  const steerPromptRef = useRef<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
   const { prefs: voicePrefs } = useOrdisVoicePrefs();
   const voiceSpeaking = useOrdisVoiceSpeaking();
   const [voiceCaptureState, setVoiceCaptureState] = useState<'idle' | 'listening' | 'transcribing'>('idle');
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const voiceCaptureRef = useRef<OrdisVoiceCaptureHandle | null>(null);
+  const [emotionState, setEmotionState] = useState<OrdisEmotionState>(() => defaultOrdisEmotionState());
+  const [directorMood, setDirectorMood] = useState<OrdisMood | null>(null);
+  const [directorBehavior, setDirectorBehavior] = useState<OrdisBehavior>('none');
+  const [directorProp, setDirectorProp] = useState<OrdisPropKind>(0);
+  const directorTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const seenDirectorCueIdsRef = useRef<Set<string>>(new Set());
+  const canUseWorkspaceRive = typeof WebGLRenderingContext !== 'undefined';
+
+  useEffect(() => {
+    let alive = true;
+    void loadOrdisEmotionState(accountScope)
+      .then(s => {
+        if (alive) setEmotionState(s);
+      })
+      .catch(() => {});
+    const offSub = subscribeOrdisMemoryAndEmotion({
+      accountScope,
+      onMemoryChange: () => {
+        if (!alive) return;
+        void listOrdisMemories({ accountScope, limit: 80 })
+          .then(list => {
+            if (!alive) return;
+            setScopeTotalMemories(list.length);
+            setScopeMemories(list.slice(0, 8));
+          })
+          .catch(() => {});
+      },
+      onEmotionChange: next => {
+        if (!alive) return;
+        if (next) setEmotionState(next);
+        else {
+          void loadOrdisEmotionState(accountScope)
+            .then(s => {
+              if (alive) setEmotionState(s);
+            })
+            .catch(() => {});
+        }
+      },
+    });
+    void listOrdisMemories({ accountScope, limit: 80 })
+      .then(list => {
+        if (!alive) return;
+        setScopeTotalMemories(list.length);
+        setScopeMemories(list.slice(0, 8));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+      offSub();
+    };
+  }, [accountScope]);
+
+  useEffect(() => {
+    const clearTimers = () => {
+      for (const id of directorTimersRef.current) clearTimeout(id);
+      directorTimersRef.current = [];
+    };
+    const runCue = (raw: unknown) => {
+      if (!open || reduced) return;
+      const cue = parseOrdisDirectorCue(raw);
+      if (!cue) return;
+      if (cue.id) {
+        const seen = seenDirectorCueIdsRef.current;
+        if (seen.has(cue.id)) return;
+        seen.add(cue.id);
+        while (seen.size > 64) {
+          const oldest = seen.values().next().value;
+          if (oldest === undefined) break;
+          seen.delete(oldest);
+        }
+      }
+      clearTimers();
+      let offsetMs = 0;
+      for (const step of cue.steps) {
+        const beatDelay = offsetMs;
+        const beatDuration = step.durationMs ?? 1500;
+        const tid = setTimeout(() => {
+          if (step.mood !== undefined) setDirectorMood(step.mood);
+          if (step.propKind !== undefined) setDirectorProp(step.propKind);
+          if (step.sound) void playOrdisSound(step.sound);
+          if (step.action && step.action !== 'none' && step.action !== 'void_portal_blink') {
+            setDirectorBehavior(step.action as OrdisBehavior);
+          }
+        }, beatDelay);
+        directorTimersRef.current.push(tid);
+        offsetMs += beatDuration;
+      }
+      directorTimersRef.current.push(
+        setTimeout(() => {
+          setDirectorMood(null);
+          setDirectorBehavior('none');
+          setDirectorProp(0);
+        }, offsetMs + 120),
+      );
+    };
+    const onBrowserCue = (ev: Event) => runCue((ev as CustomEvent<unknown>).detail);
+    window.addEventListener(ORDIS_DIRECTOR_EVENT, onBrowserCue);
+    let disposed = false;
+    const offNative = native
+      ? listen<unknown>(NATIVE_ORDIS_DIRECTOR_EVENT, ev => {
+          if (!disposed) runCue(ev.payload);
+        })
+      : null;
+    return () => {
+      disposed = true;
+      clearTimers();
+      window.removeEventListener(ORDIS_DIRECTOR_EVENT, onBrowserCue);
+      void offNative?.then(fn => fn()).catch(() => {});
+    };
+  }, [open, reduced]);
   const voicePrefsRef = useRef(voicePrefs);
   voicePrefsRef.current = voicePrefs;
 
   const abortRef = useRef<AbortController | null>(null);
+  const mountedRef = useRef<boolean>(true);
   const sessionEpochRef = useRef<number>(0);
   const sendingRef = useRef<boolean>(false);
   const searchReqSeqRef = useRef<number>(0);
@@ -347,15 +744,48 @@ export default function AssistantDrawer({
   }, [generating, lastCompletedAt, onActivityChange]);
 
   useEffect(() => {
+    if (!open) {
+      stopOrdisSpeech();
+      setSpeakingMsgId(null);
+      setScopeInspectorOpen(false);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || !scopeInspectorOpen) return;
+    let alive = true;
+    void prepareOrdisMemoryAndEmotion({
+      accountScope,
+      query: messagesRef.current.slice(-2).map(m => m.content).join(' '),
+      lang,
+      ledger: ledgerData,
+      todos: todosState.todos,
+      favorites: snapshot?.favorites,
+    })
+      .then(mind => {
+        if (!alive) return;
+        setScopeMemories(mind.relevantMemories);
+        setScopeTotalMemories(mind.totalMemoriesCount);
+        setScopeHabitSignals(mind.habitProfile.signals);
+      })
+      .catch(() => {});
     return () => {
+      alive = false;
+    };
+  }, [open, scopeInspectorOpen, accountScope, lang, ledgerData, todosState.todos, snapshot?.favorites]);
+
+  useEffect(() => {
+    return () => {
+      stopOrdisSpeech();
       voiceCaptureRef.current?.abort();
       voiceCaptureRef.current = null;
     };
   }, []);
 
-  // Sync live changes made in Global Settings -> Ordis.
+  // Sync live changes made in Global Settings -> Ordis (same window + cross-window Tauri event).
   useEffect(() => {
     const syncFromSettings = () => {
+      drawerModelsCache.clear();
       setConfigStore(loadConfigStoreFromStorage());
       void refreshKeys();
     };
@@ -370,11 +800,42 @@ export default function AssistantDrawer({
     };
     window.addEventListener(ASSISTANT_CONFIG_UPDATED_EVENT, syncFromSettings);
     window.addEventListener('storage', onStorage);
+    let alive = true;
+    const offConfig = native
+      ? listen('assistant-config-updated', () => {
+          if (alive) syncFromSettings();
+        })
+      : null;
     return () => {
+      alive = false;
       window.removeEventListener(ASSISTANT_CONFIG_UPDATED_EVENT, syncFromSettings);
       window.removeEventListener('storage', onStorage);
+      if (offConfig) {
+        void offConfig.then(fn => fn()).catch(() => {});
+      }
     };
   }, [refreshKeys]);
+
+  // Keep session list in sync when floating Quick Ask or another window mutates SQLite sessions.
+  useEffect(() => {
+    if (!native) return;
+    let alive = true;
+    const offSessions = listen('assistant-sessions-updated', () => {
+      if (!alive) return;
+      const epoch = sessionEpochRef.current;
+      void listAssistantSessions(accountScope, 50)
+        .then(list => {
+          if (alive && sessionEpochRef.current === epoch) {
+            setSessions(list);
+          }
+        })
+        .catch(() => {});
+    });
+    return () => {
+      alive = false;
+      void offSessions.then(fn => fn()).catch(() => {});
+    };
+  }, [accountScope]);
 
   const hooks = useMemo(
     () =>
@@ -388,7 +849,11 @@ export default function AssistantDrawer({
     [accountScope, onNavigate, todosState.replaceTodos],
   );
 
-  useEscapeHandler(open && historyOpen, () => {
+  useEscapeHandler(open && (historyOpen || scopeInspectorOpen), () => {
+    if (scopeInspectorOpen) {
+      setScopeInspectorOpen(false);
+      return true;
+    }
     setHistoryOpen(false);
     return true;
   });
@@ -451,6 +916,13 @@ export default function AssistantDrawer({
       setRollingSummary(null);
       setSummaryUptoSeq(0);
       setMessages([]);
+      messageFeedbackRef.current = {};
+      setMessageFeedback({});
+      queuedFollowUpRef.current = '';
+      setQueuedFollowUp('');
+      steerPromptRef.current = null;
+      setSessionBranches({});
+      pendingForkSeqRef.current = null;
       setStreamingDraft(null);
       setGenerating(false);
     }
@@ -467,14 +939,19 @@ export default function AssistantDrawer({
         if (!alive || sessionEpochRef.current !== epoch) return;
         setSessions(list);
         if (list.length > 0 && shouldRestoreLatest) {
-          const detail = await loadAssistantSession(accountScope, list[0].id);
-          if (!alive || !detail || sessionEpochRef.current !== epoch) return;
-          setSessionId(detail.id);
-          setSessionTitle(detail.title);
-          setSessionCreatedAtMs(detail.createdAtMs);
-          setRollingSummary(detail.rollingSummary ?? null);
-          setSummaryUptoSeq(detail.summaryUptoSeq ?? 0);
-          setMessages(detail.messages);
+          const latestNonEmpty = list.find(item => item.messageCount > 0);
+          if (latestNonEmpty) {
+            const detail = await loadAssistantSession(accountScope, latestNonEmpty.id);
+            if (!alive || !detail || sessionEpochRef.current !== epoch) return;
+            setSessionId(detail.id);
+            setSessionTitle(detail.title);
+            setSessionCreatedAtMs(detail.createdAtMs);
+            setRollingSummary(detail.rollingSummary ?? null);
+            setSummaryUptoSeq(detail.summaryUptoSeq ?? 0);
+            setMessages(detail.messages);
+            setSessionBranches(loadSessionBranches(accountScope, detail.id));
+            pendingForkSeqRef.current = null;
+          }
         }
       })
       .catch(() => {});
@@ -485,7 +962,9 @@ export default function AssistantDrawer({
 
   // Abort all in-flight network requests on unmount.
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       sessionEpochRef.current += 1;
       sendingRef.current = false;
       draftCardPatchesRef.current.clear();
@@ -530,8 +1009,8 @@ export default function AssistantDrawer({
   );
 
   const modelsCacheKey = useMemo(
-    () => drawerModelCacheKey(activeProfile.protocol, activeProfile.baseUrl),
-    [activeProfile.protocol, activeProfile.baseUrl],
+    () => drawerModelCacheKey(activeProfile.id, activeProfile.protocol, activeProfile.baseUrl),
+    [activeProfile.id, activeProfile.protocol, activeProfile.baseUrl],
   );
 
   useEffect(() => {
@@ -557,7 +1036,7 @@ export default function AssistantDrawer({
     })
       .then(result => {
         if (ac.signal.aborted) return;
-        drawerModelsCache.set(modelsCacheKey, result.models);
+        setBoundedDrawerModelsCache(modelsCacheKey, result.models);
         setRemoteModels(result.models);
       })
       .catch(() => {});
@@ -613,6 +1092,8 @@ export default function AssistantDrawer({
       highlights.push(`${todosState.counts.triggeredNowCount} tactical Todo windows active now`);
     }
 
+    const balances = buildAmbientBalancesFromCollection(snapshot, nowMs);
+
     return {
       page: activePage,
       ...(activeSubView ? { subView: activeSubView } : {}),
@@ -622,6 +1103,7 @@ export default function AssistantDrawer({
         capturedAt: snapshot?.capturedAt ?? null,
         complete: snapshot?.complete,
       },
+      ...(balances ? { balances } : {}),
       ...(highlights.length > 0 ? { worldHighlights: highlights } : {}),
       recentReaction: liveReaction
         ? {
@@ -694,6 +1176,13 @@ export default function AssistantDrawer({
     setRollingSummary(null);
     setSummaryUptoSeq(0);
     setMessages([]);
+    messageFeedbackRef.current = {};
+    setMessageFeedback({});
+    queuedFollowUpRef.current = '';
+    setQueuedFollowUp('');
+    steerPromptRef.current = null;
+    setSessionBranches({});
+    pendingForkSeqRef.current = null;
     setStreamingDraft(null);
     setActionNotice('');
     setStarterSeed(nextRandomSeed());
@@ -713,6 +1202,13 @@ export default function AssistantDrawer({
       setRollingSummary(detail.rollingSummary ?? null);
       setSummaryUptoSeq(detail.summaryUptoSeq ?? 0);
       setMessages(detail.messages);
+      messageFeedbackRef.current = {};
+      setMessageFeedback({});
+      queuedFollowUpRef.current = '';
+      setQueuedFollowUp('');
+      steerPromptRef.current = null;
+      setSessionBranches(loadSessionBranches(accountScope, detail.id));
+      pendingForkSeqRef.current = null;
       setStreamingDraft(null);
       setActionNotice('');
       pinnedToBottomRef.current = true;
@@ -746,24 +1242,52 @@ export default function AssistantDrawer({
   const handleUpdateMessageCard = useCallback(
     (messageId: string, cardId: string, patch: Partial<AssistantResultCard>) => {
       let updatedCards: AssistantResultCard[] | null = null;
+      let updatedMsg: StoredUiMessage | null = null;
+      let settledReceipt: LocalActionReceipt | null = null;
+      const patchPhase = (patch as { executionPhase?: string }).executionPhase;
+      const shouldRecordReceipt = patchPhase === 'completed' || patchPhase === 'cancelled';
+
       const nextMessages = messagesRef.current.map(m => {
         if (m.id !== messageId || !m.cards) return m;
-        updatedCards = m.cards.map(c =>
-          c.id === cardId ? ({ ...c, ...patch } as AssistantResultCard) : c,
-        );
-        return { ...m, cards: updatedCards };
+        let settledCard: AssistantResultCard | null = null;
+        updatedCards = m.cards.map(c => {
+          if (c.id !== cardId) return c;
+          const nextCard = { ...c, ...patch } as AssistantResultCard;
+          if (shouldRecordReceipt) settledCard = nextCard;
+          return nextCard;
+        });
+        if (settledCard) {
+          settledReceipt = buildCardActionReceipt(settledCard, en);
+        }
+        const nextMemory = settledReceipt
+          ? mergeActionReceiptIntoMemory(m.memory, settledReceipt)
+          : m.memory;
+        const nextMsg: StoredUiMessage = {
+          ...m,
+          cards: updatedCards,
+          ...(nextMemory ? { memory: nextMemory } : {}),
+        };
+        updatedMsg = nextMsg;
+        return nextMsg;
       });
       if (!updatedCards) return;
       messagesRef.current = nextMessages;
       const cardsToPersist = updatedCards;
+      const receiptToPersist = settledReceipt;
+      const messageToPersist = updatedMsg;
       setMessages(prev =>
         prev.map(m => {
           if (m.id !== messageId || !m.cards) return m;
+          const nextCards = m.cards.map(c =>
+            c.id === cardId ? ({ ...c, ...patch } as AssistantResultCard) : c,
+          );
+          const nextMemory = receiptToPersist
+            ? mergeActionReceiptIntoMemory(m.memory, receiptToPersist)
+            : m.memory;
           return {
             ...m,
-            cards: m.cards.map(c =>
-              c.id === cardId ? ({ ...c, ...patch } as AssistantResultCard) : c,
-            ),
+            cards: nextCards,
+            ...(nextMemory ? { memory: nextMemory } : {}),
           };
         }),
       );
@@ -771,9 +1295,29 @@ export default function AssistantDrawer({
         void updateAssistantMessageCards(accountScope, sessionId, messageId, cardsToPersist).catch(
           () => {},
         );
+        if (receiptToPersist && messageToPersist) {
+          const titleToSave =
+            sessionTitle ||
+            deriveSessionTitle(
+              messagesRef.current[0]?.content ?? '',
+              en ? 'New conversation' : '新对话',
+            );
+          void saveAssistantTurn(
+            accountScope,
+            {
+              id: sessionId,
+              title: titleToSave,
+              ...(rollingSummary !== null ? { rollingSummary } : {}),
+              ...(summaryUptoSeq > 0 ? { summaryUptoSeq } : {}),
+              createdAtMs: sessionCreatedAtMs,
+              updatedAtMs: Date.now(),
+            },
+            [messageToPersist],
+          ).catch(() => {});
+        }
       }
     },
-    [accountScope, sessionId],
+    [accountScope, en, rollingSummary, sessionCreatedAtMs, sessionId, sessionTitle, summaryUptoSeq],
   );
 
   async function handleExportMarkdown() {
@@ -847,6 +1391,11 @@ export default function AssistantDrawer({
       setRollingSummary(null);
       setSummaryUptoSeq(0);
       setMessages([]);
+      messageFeedbackRef.current = {};
+      setMessageFeedback({});
+      queuedFollowUpRef.current = '';
+      setQueuedFollowUp('');
+      steerPromptRef.current = null;
       setStreamingDraft(null);
       setActionNotice('');
     }
@@ -854,7 +1403,33 @@ export default function AssistantDrawer({
     await refreshSessionList();
   }
 
+  const updateQueuedFollowUp = useCallback((next: string) => {
+    queuedFollowUpRef.current = next;
+    setQueuedFollowUp(next);
+  }, []);
+
+  const handleMessageFeedback = useCallback(
+    (messageId: string, kind: 'up' | 'down') => {
+      if (messageFeedbackRef.current[messageId]) return;
+      const nextMap: Record<string, 'up' | 'down'> = {
+        ...messageFeedbackRef.current,
+        [messageId]: kind,
+      };
+      messageFeedbackRef.current = nextMap;
+      setMessageFeedback(nextMap);
+      void recordOrdisEmotionEvent(accountScope, {
+        type: kind === 'up' ? 'positive_feedback' : 'negative_feedback',
+      })
+        .then(next => {
+          if (mountedRef.current) setEmotionState(next);
+        })
+        .catch(() => {});
+    },
+    [accountScope],
+  );
+
   function handleStop() {
+    steerPromptRef.current = null;
     abortRef.current?.abort();
   }
 
@@ -894,6 +1469,30 @@ export default function AssistantDrawer({
     [hooks],
   );
 
+  const handleOpenExternal = useCallback(
+    (url: string) => {
+      if (!native && typeof window !== 'undefined' && typeof window.open === 'function') {
+        window.open(url, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      void openReferenceUrl(url).catch(() => {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          void navigator.clipboard
+            .writeText(url)
+            .then(() => {
+              setActionNotice(L(`该域名不在外链白名单中，已复制链接：${url}`, `Host not allowlisted; copied link: ${url}`));
+            })
+            .catch(() => {
+              setActionNotice(L(`外部链接：${url}`, `External link: ${url}`));
+            });
+        } else {
+          setActionNotice(L(`外部链接：${url}`, `External link: ${url}`));
+        }
+      });
+    },
+    [en],
+  );
+
   const handleOpenHudFromCard = useCallback(async () => {
     setActionNotice('');
     if (!native) {
@@ -908,8 +1507,13 @@ export default function AssistantDrawer({
   }, [en]);
 
   const focusTodoInPanel = useCallback(() => {
+    setActionNotice('');
+    if (onNavigate) {
+      onNavigate({ page: 'routine' });
+      return;
+    }
     void handleOpenHudFromCard();
-  }, [handleOpenHudFromCard]);
+  }, [onNavigate, handleOpenHudFromCard]);
 
   async function copyMessageMarkdown(id: string, text: string) {
     try {
@@ -920,6 +1524,68 @@ export default function AssistantDrawer({
       // Ignore clipboard failures.
     }
   }
+
+  const handleCaptureWarframeScreen = useCallback(async () => {
+    if (generating || capturingScreen) return;
+    if (pendingImages.length >= 2) {
+      setActionNotice(L('单次最多附带 2 张配卡截图', 'Up to 2 screenshots per turn'));
+      return;
+    }
+    if (!native) {
+      setActionNotice(
+        L(
+          '游戏窗口一键截屏仅在桌面客户端可用；您可按 Ctrl+V 直接粘贴截图。',
+          'One-click Warframe screen capture requires the desktop app; press Ctrl+V to paste a screenshot instead.',
+        ),
+      );
+      return;
+    }
+    setCapturingScreen(true);
+    setActionNotice('');
+    try {
+      const res = await invoke<{
+        ok?: boolean;
+        mime?: string;
+        dataBase64?: string;
+        width?: number;
+        height?: number;
+        error?: string;
+      }>('capture_warframe_window_image');
+      if (!res || res.ok === false || !res.dataBase64) {
+        setActionNotice(
+          res?.error ||
+            L(
+              '未检测到正在运行的 Warframe 窗口，请确认游戏已打开后再截屏。',
+              'Warframe window not detected. Make sure the game is running and try again.',
+            ),
+        );
+        return;
+      }
+      const mime = res.mime && res.mime.startsWith('image/') ? res.mime : 'image/png';
+      const dataUrl = res.dataBase64.startsWith('data:')
+        ? res.dataBase64
+        : `data:${mime};base64,${res.dataBase64}`;
+      const attachment: AssistantImageAttachment = {
+        id: `wf-cap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: `warframe-${res.width ?? 0}x${res.height ?? 0}.${mime.includes('jpeg') ? 'jpg' : 'png'}`,
+        mimeType: mime,
+        dataUrl,
+      };
+      setPendingImages(prev => [...prev, attachment].slice(0, 2));
+      setActionNotice(
+        L('已捕获 Warframe 画面并附带到输入框，可直接提问或发送识别。', 'Captured Warframe screen into composer.'),
+      );
+      setTimeout(() => textareaRef.current?.focus(), 30);
+    } catch (err) {
+      setActionNotice(
+        err instanceof Error
+          ? err.message
+          : L('捕获 Warframe 窗口失败，请确认游戏未最小化。', 'Failed to capture Warframe window.'),
+      );
+    } finally {
+      setCapturingScreen(false);
+    }
+  }, [generating, capturingScreen, pendingImages.length, en]);
 
   const handleAttachImages = useCallback(
     async (files: FileList | File[]) => {
@@ -953,16 +1619,33 @@ export default function AssistantDrawer({
 
   const handleAddFavoritesFromCard = useCallback(
     async (itemIds: string[]) => {
-      if (!hooks.setFavorite || itemIds.length === 0) return;
+      if (itemIds.length === 0) return;
+      if (!hooks.setFavorite) {
+        throw new Error(L('收藏同步当前不可用', 'Favorite sync is unavailable'));
+      }
+      let failedCount = 0;
+      let firstErr: unknown = null;
       for (const id of itemIds) {
         try {
           await hooks.setFavorite(id, true);
-        } catch {
-          // Continue adding remaining items
+        } catch (err) {
+          failedCount += 1;
+          if (firstErr === null) firstErr = err;
         }
       }
+      if (failedCount > 0) {
+        const msg =
+          firstErr instanceof Error
+            ? firstErr.message
+            : L(
+                `有 ${failedCount} 项加入收藏失败`,
+                `Failed to add ${failedCount} item(s) to favorites`,
+              );
+        setActionNotice(msg);
+        throw firstErr instanceof Error ? firstErr : new Error(msg);
+      }
     },
-    [hooks],
+    [hooks, en],
   );
 
   const sendPrompt = useCallback(
@@ -974,6 +1657,7 @@ export default function AssistantDrawer({
         images?: readonly AssistantImageAttachment[];
         overrideRollingSummary?: string | null;
         overrideSummaryUptoSeq?: number;
+        voiceInitiated?: boolean;
       },
     ) => {
       const attachedImages = options?.images ?? pendingImages;
@@ -986,7 +1670,10 @@ export default function AssistantDrawer({
               'Identify the equipment and all Mods/Arcanes in this screenshot, render a visual loadout card, and reconcile with my inventory.',
             )
           : '');
-      if ((!prompt && attachedImages.length === 0) || generating || sendingRef.current) return;
+      if ((!prompt && attachedImages.length === 0) || sendingRef.current) return;
+
+      stopOrdisSpeech();
+      setSpeakingMsgId(null);
 
       if (!validation.ok) {
         const first = validation.errors[0];
@@ -1001,6 +1688,7 @@ export default function AssistantDrawer({
 
       let controller: AbortController | null = null;
       let flushTimer: ReturnType<typeof setTimeout> | null = null;
+      let completedNormally = false;
 
       try {
         let ctx = liveContext;
@@ -1047,6 +1735,8 @@ export default function AssistantDrawer({
           setSessionId(activeSessId);
           setSessionTitle(activeSessTitle);
           setSessionCreatedAtMs(createdAt);
+        } else if (historyBase.length === 0) {
+          setSessionTitle(activeSessTitle);
         }
 
         const nextSeq =
@@ -1075,37 +1765,8 @@ export default function AssistantDrawer({
             ? options.overrideSummaryUptoSeq
             : summaryUptoSeq;
 
-        const assembled = buildModelMessagesForTurn({
-          history: historyBase,
-          newUserPrompt: prompt,
-          rollingSummary: effectiveRollingSummary,
-          summaryUptoSeq: effectiveSummaryUptoSeq,
-          contextLength: activeModelContextLength,
-        });
-
         let nextRollingSummary = effectiveRollingSummary;
         let nextSummaryUptoSeq = effectiveSummaryUptoSeq;
-        if (assembled.droppedCount > 0 && assembled.droppedMessages.length > 0) {
-          nextRollingSummary = buildDeterministicRollingSummary({
-            droppedMessages: assembled.droppedMessages,
-            existingSummary: effectiveRollingSummary,
-          });
-          nextSummaryUptoSeq = assembled.droppedMessages.reduce(
-            (max, m) => (typeof m.seq === 'number' ? Math.max(max, m.seq) : max),
-            effectiveSummaryUptoSeq,
-          );
-          setRollingSummary(nextRollingSummary);
-          setSummaryUptoSeq(nextSummaryUptoSeq);
-        }
-
-        const turnMessages =
-          attachedImages.length > 0 && assembled.messages.length > 0
-            ? assembled.messages.map((m, idx) =>
-                idx === assembled.messages.length - 1
-                  ? { ...m, images: attachedImages }
-                  : m,
-              )
-            : assembled.messages;
 
         const draftId = `a-${nowMs + 1}-${Math.random().toString(36).slice(2, 7)}`;
         draftCardPatchesRef.current.clear();
@@ -1143,6 +1804,29 @@ export default function AssistantDrawer({
         let bufferedReasoning = '';
         const turnToolLog: AssistantToolActivity[] = [];
         let liveCards: AssistantResultCard[] = [];
+        const speechState: { streamer: OrdisSpeechStreamer | null; started: boolean } = {
+          streamer: null,
+          started: false,
+        };
+        let fastReflexTimer: ReturnType<typeof setTimeout> | null = null;
+        let fastReflexFired = false;
+        let receivedFirstText = false;
+        const clearFastReflexTimer = () => {
+          if (fastReflexTimer !== null) {
+            clearTimeout(fastReflexTimer);
+            fastReflexTimer = null;
+          }
+        };
+        const cancelSpeechStreamer = () => {
+          clearFastReflexTimer();
+          if (speechState.streamer) {
+            speechState.streamer.cancel();
+            speechState.streamer = null;
+          }
+          setSpeakingMsgId(prev => (prev === draftId ? null : prev));
+        };
+        const activeAbortSignal = controller.signal;
+        activeAbortSignal.addEventListener('abort', cancelSpeechStreamer, { once: true });
 
         const flushDraft = () => {
           flushTimer = null;
@@ -1162,7 +1846,11 @@ export default function AssistantDrawer({
         };
 
         try {
-          const response = await runAssistantTurnStream({
+          const recentHistoryQueries = historyBase
+            .filter(m => m.role === 'user' && typeof m.content === 'string')
+            .map(m => m.content)
+            .slice(-12);
+          const unified = await executeUnifiedOrdisTurn({
             config: activeProfile,
             profileId: activeProfile.id,
             accountScope,
@@ -1170,13 +1858,77 @@ export default function AssistantDrawer({
             lang,
             persona: configStore.persona,
             ambient: ambientContext,
-            messages: turnMessages,
-            ctx,
+            history: historyBase,
+            newUserPrompt: prompt,
+            rollingSummary: effectiveRollingSummary,
+            summaryUptoSeq: effectiveSummaryUptoSeq,
+            attachedImages,
+            contextLength: activeModelContextLength,
+            existingCtx: ctx,
+            staticData,
+            collection: snapshot,
+            worldStatus: world.status,
+            marketRows: sharedPrices.snapshot?.rows,
+            todos: todosState.todos,
+            favorites: snapshot?.favorites,
+            recentQueries: recentHistoryQueries,
+            ledger: ledgerData,
             hooks,
             abortSignal: controller.signal,
             onTextDelta: (_delta, fullText) => {
+              receivedFirstText = true;
+              clearFastReflexTimer();
               bufferedText = fullText;
               scheduleFlush();
+            },
+            onRawTextDelta: (rawDelta, _rawFullText, detectedMood) => {
+              receivedFirstText = true;
+              clearFastReflexTimer();
+              if (
+                rawDelta &&
+                !activeAbortSignal.aborted &&
+                sessionEpochRef.current === turnEpoch
+              ) {
+                const vpLive = voicePrefsRef.current;
+                if (vpLive.ttsEnabled && vpLive.ttsAutoReadReplies) {
+                  if (!speechState.streamer) {
+                    speechState.streamer = createOrdisSpeechStreamer({
+                      prefs: vpLive,
+                      lang: en ? 'en' : 'zh',
+                      mood: detectedMood,
+                      onSegmentPlayStart: seg => {
+                        const cue = seg.glitch
+                          ? {
+                              id: `audio-glitch-${Date.now()}-${seg.index}`,
+                              source: 'glitch_span' as const,
+                              steps: [{ mood: 'glitch' as const, action: 'idle_glitch' as const, durationMs: 1100 }],
+                            }
+                          : seg.mood && seg.mood !== 'idle' && seg.mood !== 'docked'
+                            ? {
+                                id: `audio-mood-${Date.now()}-${seg.index}`,
+                                source: 'inline_tag' as const,
+                                steps: [{ mood: seg.mood, durationMs: 1400 }],
+                              }
+                            : null;
+                        if (!cue) return;
+                        try {
+                          window.dispatchEvent(new CustomEvent(ORDIS_DIRECTOR_EVENT, { detail: cue }));
+                        } catch {
+                          // ignore non-browser env
+                        }
+                        if (native) {
+                          void emit(NATIVE_ORDIS_DIRECTOR_EVENT, cue).catch(() => {});
+                        }
+                      },
+                    });
+                    speechState.started = true;
+                    setSpeakingMsgId(draftId);
+                  } else {
+                    speechState.streamer.setMood?.(detectedMood);
+                  }
+                  speechState.streamer.push(rawDelta);
+                }
+              }
             },
             onReasoningDelta: (_delta, fullReasoning) => {
               bufferedReasoning = fullReasoning;
@@ -1185,12 +1937,49 @@ export default function AssistantDrawer({
             onToolActivity: activity => {
               if (activity.status === 'running') {
                 turnToolLog.push({ ...activity });
+                if (
+                  options?.voiceInitiated &&
+                  !receivedFirstText &&
+                  !fastReflexFired &&
+                  fastReflexTimer === null &&
+                  voicePrefsRef.current.ttsEnabled &&
+                  voicePrefsRef.current.fastReflexEnabled !== false
+                ) {
+                  fastReflexTimer = setTimeout(() => {
+                    fastReflexTimer = null;
+                    if (
+                      !receivedFirstText &&
+                      !fastReflexFired &&
+                      !activeAbortSignal.aborted &&
+                      sessionEpochRef.current === turnEpoch
+                    ) {
+                      fastReflexFired = true;
+                      void speakFastReflexAck(voicePrefsRef.current, en ? 'en' : 'zh');
+                    }
+                  }, 950);
+                }
               } else {
-                const idx = [...turnToolLog]
-                  .reverse()
-                  .findIndex(item => item.tool === activity.tool && item.status === 'running');
-                if (idx >= 0) {
-                  turnToolLog[turnToolLog.length - 1 - idx] = { ...activity };
+                const incomingCallId = (activity as { toolCallId?: string }).toolCallId;
+                let matchIndex = -1;
+                if (incomingCallId) {
+                  for (let i = turnToolLog.length - 1; i >= 0; i -= 1) {
+                    const itemCallId = (turnToolLog[i] as { toolCallId?: string }).toolCallId;
+                    if (itemCallId === incomingCallId && turnToolLog[i].status === 'running') {
+                      matchIndex = i;
+                      break;
+                    }
+                  }
+                }
+                if (matchIndex < 0) {
+                  for (let i = turnToolLog.length - 1; i >= 0; i -= 1) {
+                    if (turnToolLog[i].tool === activity.tool && turnToolLog[i].status === 'running') {
+                      matchIndex = i;
+                      break;
+                    }
+                  }
+                }
+                if (matchIndex >= 0) {
+                  turnToolLog[matchIndex] = { ...activity };
                 } else {
                   turnToolLog.push({ ...activity });
                 }
@@ -1203,9 +1992,29 @@ export default function AssistantDrawer({
             },
           });
 
+          const response = unified.response;
+          nextRollingSummary = unified.rollingSummary;
+          nextSummaryUptoSeq = unified.summaryUptoSeq;
+          if (unified.rollingSummary !== effectiveRollingSummary) {
+            setRollingSummary(unified.rollingSummary);
+          }
+          if (unified.summaryUptoSeq !== effectiveSummaryUptoSeq) {
+            setSummaryUptoSeq(unified.summaryUptoSeq);
+          }
+          setScopeMemories(unified.relevantMemories);
+          setScopeHabitSignals(unified.habitProfile.signals);
+
           if (flushTimer !== null) clearTimeout(flushTimer);
+          clearFastReflexTimer();
           const doneAt = Date.now();
           const finalCards = applyDraftCardPatches(response.cards);
+          let finalMemory: TurnWorkingMemory | undefined = response.memory;
+          for (const fc of finalCards) {
+            const settledReceipt = buildCardActionReceipt(fc, en, doneAt);
+            if (settledReceipt) {
+              finalMemory = mergeActionReceiptIntoMemory(finalMemory, settledReceipt);
+            }
+          }
           const assistantMsg: StoredUiMessage = {
             id: draftId,
             seq: nextSeq + 1,
@@ -1218,7 +2027,7 @@ export default function AssistantDrawer({
             ...(response.reasoning ? { reasoning: response.reasoning } : {}),
             ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
             ...(finalCards.length > 0 ? { cards: finalCards } : {}),
-            ...(response.memory ? { memory: response.memory } : {}),
+            ...(finalMemory ? { memory: finalMemory } : {}),
             ...(response.followUps.length > 0 ? { followUps: response.followUps } : {}),
             telemetry: response.telemetry,
             elapsedMs: response.telemetry.totalDurationMs,
@@ -1229,12 +2038,63 @@ export default function AssistantDrawer({
 
           if (sessionEpochRef.current === turnEpoch) {
             draftCardPatchesRef.current.clear();
-            setMessages(prev => [...prev, assistantMsg]);
+            const completedMessages = [...historyBase, userMsg, assistantMsg];
+            messagesRef.current = completedMessages;
+            setMessages(completedMessages);
             setStreamingDraft(null);
             setLastCompletedAt(doneAt);
+            setEmotionState(unified.emotionState);
+            completedNormally = !controller.signal.aborted;
+
+            // Commit non-destructive branch snapshot if this turn forked from an edited/regenerated message.
+            const forkSeq = pendingForkSeqRef.current;
+            if (forkSeq !== null) {
+              pendingForkSeqRef.current = null;
+              const nextBranches = commitActiveBranchTail(
+                sessionBranchesRef.current,
+                completedMessages,
+                forkSeq,
+                { appendNew: true, nowMs: doneAt },
+              );
+              setSessionBranches(nextBranches);
+              saveSessionBranches(turnScope, activeSessId, nextBranches);
+            } else if (Object.keys(sessionBranchesRef.current).length > 0) {
+              let updatedBranches = sessionBranchesRef.current;
+              for (const k of Object.keys(updatedBranches)) {
+                const fSeq = Number(k);
+                if (Number.isFinite(fSeq)) {
+                  updatedBranches = commitActiveBranchTail(updatedBranches, completedMessages, fSeq, {
+                    appendNew: false,
+                    nowMs: doneAt,
+                  });
+                }
+              }
+              setSessionBranches(updatedBranches);
+              saveSessionBranches(turnScope, activeSessId, updatedBranches);
+            }
 
             const vp = voicePrefsRef.current;
-            if (vp.ttsEnabled && vp.ttsAutoReadReplies && !controller.signal.aborted && assistantMsg.content.trim()) {
+            if (speechState.streamer) {
+              const activeStreamer = speechState.streamer;
+              speechState.streamer = null;
+              if (activeAbortSignal.aborted) {
+                activeStreamer.cancel();
+                setSpeakingMsgId(prev => (prev === assistantMsg.id ? null : prev));
+              } else {
+                void activeStreamer
+                  .finish()
+                  .catch(() => {})
+                  .finally(() => {
+                    setSpeakingMsgId(prev => (prev === assistantMsg.id ? null : prev));
+                  });
+              }
+            } else if (
+              !speechState.started &&
+              vp.ttsEnabled &&
+              vp.ttsAutoReadReplies &&
+              !activeAbortSignal.aborted &&
+              assistantMsg.content.trim()
+            ) {
               setSpeakingMsgId(assistantMsg.id);
               void speakOrdisText(assistantMsg.content, vp, en ? 'en' : 'zh')
                 .catch(() => {})
@@ -1264,6 +2124,7 @@ export default function AssistantDrawer({
           }
         } catch (err) {
           if (flushTimer !== null) clearTimeout(flushTimer);
+          cancelSpeechStreamer();
           const doneAt = Date.now();
           const stillCurrent = sessionEpochRef.current === turnEpoch;
 
@@ -1284,7 +2145,9 @@ export default function AssistantDrawer({
             };
             if (stillCurrent) {
               draftCardPatchesRef.current.clear();
-              setMessages(prev => [...prev, partialMsg]);
+              const stoppedMessages = [...historyBase, userMsg, partialMsg];
+              messagesRef.current = stoppedMessages;
+              setMessages(stoppedMessages);
               setStreamingDraft(null);
 
               void saveAssistantTurn(
@@ -1307,15 +2170,21 @@ export default function AssistantDrawer({
                 .catch(() => {});
             }
           } else if (stillCurrent) {
+            const finalCards = applyDraftCardPatches(liveCards);
             draftCardPatchesRef.current.clear();
             const classified = classifyAssistantError(err, {
               isLocalEndpoint,
             });
+            const partialText = bufferedText.trim();
+            const partialReasoning = bufferedReasoning.trim();
+            const errDetail = en ? classified.detailEn : classified.detailZh;
             const errMsg: StoredUiMessage = {
               id: draftId,
               seq: nextSeq + 1,
               role: 'assistant',
-              content: en ? classified.detailEn : classified.detailZh,
+              content: partialText || errDetail,
+              ...(partialReasoning ? { reasoning: partialReasoning } : {}),
+              ...(finalCards.length > 0 ? { cards: finalCards } : {}),
               error: true,
               errorInfo: classified,
               ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
@@ -1323,16 +2192,52 @@ export default function AssistantDrawer({
             };
             setMessages(prev => [...prev, errMsg]);
             setStreamingDraft(null);
+            if (finalCards.length > 0 || turnToolLog.length > 0 || partialText.length > 0) {
+              void saveAssistantTurn(
+                turnScope,
+                {
+                  id: activeSessId,
+                  title: activeSessTitle,
+                  ...(nextRollingSummary !== null ? { rollingSummary: nextRollingSummary } : {}),
+                  ...(nextSummaryUptoSeq > 0 ? { summaryUptoSeq: nextSummaryUptoSeq } : {}),
+                  createdAtMs: createdAt,
+                  updatedAtMs: doneAt,
+                },
+                [userMsg, errMsg],
+              )
+                .then(() => {
+                  if (sessionEpochRef.current === turnEpoch) {
+                    return refreshSessionList(turnEpoch);
+                  }
+                })
+                .catch(() => {});
+            }
           }
         }
       } finally {
         if (flushTimer !== null) clearTimeout(flushTimer);
-        if (sessionEpochRef.current === turnEpoch) {
+        const isCurrentEpoch = sessionEpochRef.current === turnEpoch;
+        if (isCurrentEpoch) {
           sendingRef.current = false;
         }
         if (controller && abortRef.current === controller) {
           abortRef.current = null;
           setGenerating(false);
+        }
+        if (isCurrentEpoch && mountedRef.current) {
+          const pendingSteer = steerPromptRef.current?.trim() ?? '';
+          if (pendingSteer) {
+            steerPromptRef.current = null;
+            setTimeout(() => {
+              if (mountedRef.current) void sendPromptRef.current(pendingSteer);
+            }, 0);
+          } else if (completedNormally && queuedFollowUpRef.current.trim()) {
+            const nextQueued = queuedFollowUpRef.current.trim();
+            updateQueuedFollowUp('');
+            setTimeout(() => {
+              if (mountedRef.current) void sendPromptRef.current(nextQueued);
+            }, 0);
+          }
         }
       }
     },
@@ -1363,7 +2268,45 @@ export default function AssistantDrawer({
       isLocalEndpoint,
       pendingImages,
       openOrdisSettings,
+      updateQueuedFollowUp,
     ],
+  );
+  const sendPromptRef = useRef(sendPrompt);
+  sendPromptRef.current = sendPrompt;
+
+  const handleEnqueueFollowUp = useCallback(
+    (rawText: string) => {
+      const clean = rawText.trim();
+      if (!clean) return;
+      updateQueuedFollowUp(clean);
+      setInput('');
+    },
+    [updateQueuedFollowUp],
+  );
+
+  const handleSteerWithQueued = useCallback(() => {
+    const next = queuedFollowUpRef.current.trim();
+    if (!next) return;
+    updateQueuedFollowUp('');
+    if (generating || sendingRef.current) {
+      steerPromptRef.current = next;
+      abortRef.current?.abort();
+    } else {
+      void sendPromptRef.current(next);
+    }
+  }, [generating, updateQueuedFollowUp]);
+
+  const handleSubmitOrQueuePrompt = useCallback(
+    (promptText: string) => {
+      const clean = promptText.trim();
+      if (!clean) return;
+      if (generating) {
+        updateQueuedFollowUp(clean);
+      } else {
+        void sendPromptRef.current(clean);
+      }
+    },
+    [generating, updateQueuedFollowUp],
   );
 
   // Explicitly load & switch to a handed-off session from Floating Ordis even if another session is active.
@@ -1381,7 +2324,6 @@ export default function AssistantDrawer({
     const targetId = requestedSession.sessionId.trim();
     if (!targetId) return;
 
-    let alive = true;
     abortRef.current?.abort();
     abortRef.current = null;
     sendingRef.current = false;
@@ -1390,7 +2332,7 @@ export default function AssistantDrawer({
 
     void loadAssistantSession(accountScope, targetId)
       .then(detail => {
-        if (!alive || !detail || sessionEpochRef.current !== epoch) return;
+        if (!mountedRef.current || !detail || sessionEpochRef.current !== epoch) return;
         draftCardPatchesRef.current.clear();
         turnImagesRef.current.clear();
         setSessionId(detail.id);
@@ -1399,16 +2341,19 @@ export default function AssistantDrawer({
         setRollingSummary(detail.rollingSummary ?? null);
         setSummaryUptoSeq(detail.summaryUptoSeq ?? 0);
         setMessages(detail.messages);
+        messageFeedbackRef.current = {};
+        setMessageFeedback({});
+        queuedFollowUpRef.current = '';
+        setQueuedFollowUp('');
+        steerPromptRef.current = null;
+        setSessionBranches(loadSessionBranches(accountScope, detail.id));
+        pendingForkSeqRef.current = null;
         setStreamingDraft(null);
         setActionNotice('');
         pinnedToBottomRef.current = true;
         void refreshSessionList(epoch);
       })
       .catch(() => {});
-
-    return () => {
-      alive = false;
-    };
   }, [open, accountScope, requestedSession, onConsumeRequestedSession]);
 
   // Consume external prompt requests from Floating Ordis quick-ask, reaction CTAs, or ItemDetails.
@@ -1438,21 +2383,36 @@ export default function AssistantDrawer({
     const actualIdx = messages.length - 1 - lastUserIdx;
     const targetUserMsg = messages[actualIdx];
     const prevImages = turnImagesRef.current.get(targetUserMsg.id);
-    const userPrompt = prevImages?.length
-      ? stripAttachedImageBadge(targetUserMsg.content)
-      : targetUserMsg.content;
+    const userPrompt = stripAttachedImageBadge(targetUserMsg.content);
     const truncated = messages.slice(0, actualIdx);
     const shouldResetSummary = targetUserMsg.seq <= summaryUptoSeq;
-    if (shouldResetSummary) {
-      setRollingSummary(null);
-      setSummaryUptoSeq(0);
+    const epoch = sessionEpochRef.current;
+
+    // Preserve previous branch non-destructively before truncating for regenerate.
+    const preserved = snapshotBranchBeforeFork(sessionBranchesRef.current, messages, targetUserMsg.seq);
+    setSessionBranches(preserved);
+    if (sessionId) saveSessionBranches(accountScope, sessionId, preserved);
+    pendingForkSeqRef.current = targetUserMsg.seq;
+
+    sendingRef.current = true;
+    try {
+      if (sessionId) {
+        await truncateAssistantSessionFrom(accountScope, sessionId, targetUserMsg.seq).catch(
+          () => {},
+        );
+      }
+      if (sessionEpochRef.current !== epoch) return;
+      if (shouldResetSummary) {
+        setRollingSummary(null);
+        setSummaryUptoSeq(0);
+      }
+    } finally {
+      if (sessionEpochRef.current === epoch) {
+        sendingRef.current = false;
+      }
     }
-    if (sessionId) {
-      await truncateAssistantSessionFrom(accountScope, sessionId, targetUserMsg.seq).catch(
-        () => {},
-      );
-    }
-    void sendPrompt(userPrompt, {
+    if (sessionEpochRef.current !== epoch) return;
+    void sendPromptRef.current(userPrompt, {
       baseHistory: truncated,
       reuseSessionId: sessionId,
       ...(shouldResetSummary
@@ -1468,19 +2428,66 @@ export default function AssistantDrawer({
     if (idx < 0) return;
     const prevImages = turnImagesRef.current.get(msg.id);
     const truncated = messages.slice(0, idx);
-    if (msg.seq <= summaryUptoSeq) {
-      setRollingSummary(null);
-      setSummaryUptoSeq(0);
+    const shouldResetSummary = msg.seq <= summaryUptoSeq;
+    const epoch = sessionEpochRef.current;
+
+    // Preserve previous branch non-destructively instead of deleting history!
+    const preserved = snapshotBranchBeforeFork(sessionBranchesRef.current, messages, msg.seq);
+    setSessionBranches(preserved);
+    if (sessionId) saveSessionBranches(accountScope, sessionId, preserved);
+    pendingForkSeqRef.current = msg.seq;
+
+    sendingRef.current = true;
+    try {
+      if (sessionId) {
+        await truncateAssistantSessionFrom(accountScope, sessionId, msg.seq).catch(() => {});
+        void refreshSessionList(epoch);
+      }
+      if (sessionEpochRef.current !== epoch) return;
+      if (shouldResetSummary) {
+        setRollingSummary(null);
+        setSummaryUptoSeq(0);
+      }
+      setMessages(truncated);
+      setInput(stripAttachedImageBadge(msg.content));
+      if (prevImages?.length) {
+        setPendingImages(prevImages.slice(0, 2));
+      }
+      setTimeout(() => textareaRef.current?.focus(), 30);
+    } finally {
+      if (sessionEpochRef.current === epoch) {
+        sendingRef.current = false;
+      }
     }
+  }
+
+  async function handleSwitchBranch(forkSeq: number, targetIndex: number) {
+    if (generating || sendingRef.current) return;
+    const switched = selectBranchAtFork(sessionBranchesRef.current, messagesRef.current, forkSeq, targetIndex);
+    setSessionBranches(switched.map);
+    setMessages(switched.messages);
+    pendingForkSeqRef.current = null;
     if (sessionId) {
-      await truncateAssistantSessionFrom(accountScope, sessionId, msg.seq).catch(() => {});
+      saveSessionBranches(accountScope, sessionId, switched.map);
+      try {
+        await truncateAssistantSessionFrom(accountScope, sessionId, forkSeq);
+        const tailToPersist = switched.messages.filter(m => m.seq >= forkSeq);
+        if (tailToPersist.length > 0) {
+          await saveAssistantTurn(
+            accountScope,
+            {
+              id: sessionId,
+              title: sessionTitle || deriveSessionTitle(switched.messages[0]?.content ?? '', L('新对话', 'New conversation')),
+              createdAtMs: sessionCreatedAtMs,
+              updatedAtMs: Date.now(),
+            },
+            tailToPersist,
+          );
+        }
+      } catch {
+        // Keep local UI branch switch intact
+      }
     }
-    setMessages(truncated);
-    setInput(prevImages?.length ? stripAttachedImageBadge(msg.content) : msg.content);
-    if (prevImages?.length) {
-      setPendingImages(prevImages.slice(0, 2));
-    }
-    setTimeout(() => textareaRef.current?.focus(), 30);
   }
 
   function handleMessagesScroll() {
@@ -1558,6 +2565,77 @@ export default function AssistantDrawer({
     return null;
   }, [messages]);
 
+  const autocompleteState = useMemo<{
+    trigger: 'slash' | 'entity' | null;
+    replaceStart: number;
+    options: AutocompleteOption[];
+  }>(() => {
+    const trimmed = input;
+    if (trimmed.startsWith('/') && !trimmed.includes('\n') && !trimmed.includes(' ')) {
+      const needle = trimmed.toLowerCase();
+      const matched = DRAWER_SLASH_COMMANDS.filter(c => c.cmd.startsWith(needle)).map<AutocompleteOption>(c => ({
+        id: c.cmd,
+        kind: 'slash',
+        label: c.cmd,
+        hint: en ? c.hintEn : c.hintZh,
+        insertText: en ? c.templateEn : c.templateZh,
+        immediateAction: c.immediateAction,
+      }));
+      return { trigger: matched.length > 0 ? 'slash' : null, replaceStart: 0, options: matched };
+    }
+    const atMatch = trimmed.match(/(?:^|\s)@([^\s@]{1,32})$/);
+    if (atMatch && staticData?.catalog) {
+      const query = atMatch[1];
+      const replaceStart = trimmed.length - query.length - 1;
+      const favSet = new Set(snapshot?.favorites ?? []);
+      const hits = staticData.catalog
+        .filter(item => searchText(query, item.name, item.zh ?? ''))
+        .sort((a, b) => Number(favSet.has(b.id)) - Number(favSet.has(a.id)) || a.name.length - b.name.length)
+        .slice(0, 7)
+        .map<AutocompleteOption>(item => {
+          const display = en ? item.name : item.zh || item.name;
+          return {
+            id: item.id,
+            kind: 'entity',
+            label: display,
+            hint: `${item.category ?? 'Item'}${!en && item.zh && item.zh !== item.name ? ` · ${item.name}` : ''}`,
+            insertText: display,
+          };
+        });
+      return { trigger: hits.length > 0 ? 'entity' : null, replaceStart, options: hits };
+    }
+    return { trigger: null, replaceStart: 0, options: [] };
+  }, [input, en, staticData?.catalog, snapshot?.favorites]);
+
+  useEffect(() => {
+    setAutocompleteIdx(0);
+  }, [autocompleteState.trigger, autocompleteState.options.length]);
+
+  useEscapeHandler(open && Boolean(autocompleteState.trigger && autocompleteState.options.length > 0), () => {
+    setInput(prev => (prev.endsWith(' ') ? prev : `${prev} `));
+    return true;
+  });
+
+  const applyAutocompleteOption = (opt: AutocompleteOption) => {
+    if (opt.immediateAction === 'new_session') {
+      setInput('');
+      handleStartNewSession();
+      return;
+    }
+    if (opt.immediateAction === 'export_markdown') {
+      setInput('');
+      void handleExportMarkdown();
+      return;
+    }
+    if (opt.kind === 'slash') {
+      setInput(opt.insertText);
+    } else {
+      const prefix = input.slice(0, autocompleteState.replaceStart);
+      setInput(`${prefix}${opt.insertText} `);
+    }
+    setTimeout(() => textareaRef.current?.focus(), 20);
+  };
+
   const copilotPane = open ? (
     <div className="cmdCopilotPane">
       <div className="cmdMessagesScroll" ref={listRef} onScroll={handleMessagesScroll}>
@@ -1603,11 +2681,19 @@ export default function AssistantDrawer({
 
             <div className="cmdBriefHeader is-codex">
               <div className="cmdBriefHeroHalo" aria-hidden="true">
-                <OrdisAvatar
+                <VoiceReactiveOrdisAvatar
                   size={44}
-                  mood={generating ? 'thinking' : 'idle'}
+                  mood={
+                    generating
+                      ? 'thinking'
+                      : directorMood ?? mapEmotionMoodToAvatarMood(emotionState.mood)
+                  }
                   appearance={ordisAppearance}
                   reactionKind={liveReaction?.kind ?? null}
+                  behavior={directorBehavior}
+                  propKind={directorProp}
+                  talking={generating || voiceSpeaking}
+                  useRive={canUseWorkspaceRive && ordisAppearance === 'sentinel'}
                   reduced={reduced}
                 />
               </div>
@@ -1653,15 +2739,42 @@ export default function AssistantDrawer({
           <div className="cmdTurnList">
             {messages.map(msg => {
               if (msg.role === 'user') {
+                const branchGroup = sessionBranches[msg.seq];
+                const hasMultipleBranches = Boolean(branchGroup && branchGroup.branches.length > 1);
                 return (
                   <div key={msg.id} className="cmdUserTurn">
                     <div className="cmdUserPromptCard">
                       <span>{msg.content}</span>
+                      {hasMultipleBranches && branchGroup && !generating && (
+                        <span className="ordisBranchNav cmdTabular" aria-label={L('分支切换', 'Branch switcher')}>
+                          <button
+                            type="button"
+                            className="ordisBranchBtn"
+                            disabled={branchGroup.activeIndex <= 0}
+                            aria-label={L('上一个分支', 'Previous branch')}
+                            onClick={() => void handleSwitchBranch(msg.seq, branchGroup.activeIndex - 1)}
+                          >
+                            <ChevronLeft size={11} />
+                          </button>
+                          <span>
+                            {branchGroup.activeIndex + 1}/{branchGroup.branches.length}
+                          </span>
+                          <button
+                            type="button"
+                            className="ordisBranchBtn"
+                            disabled={branchGroup.activeIndex >= branchGroup.branches.length - 1}
+                            aria-label={L('下一个分支', 'Next branch')}
+                            onClick={() => void handleSwitchBranch(msg.seq, branchGroup.activeIndex + 1)}
+                          >
+                            <ChevronRight size={11} />
+                          </button>
+                        </span>
+                      )}
                       {!generating && (
                         <button
                           type="button"
                           className="cmdUserEditBtn"
-                          title={L('编辑并重发', 'Edit & resend')}
+                          title={L('编辑并重发（保留原分支）', 'Edit & resend (preserves branch)')}
                           aria-label={L('编辑并重发', 'Edit & resend')}
                           onClick={() => void handleEditAndResend(msg)}
                         >
@@ -1748,6 +2861,44 @@ export default function AssistantDrawer({
                         </button>
                       )}
                       {!msg.error && msg.content.trim() && (
+                        <>
+                          <button
+                            type="button"
+                            className={
+                              'cmdCopyTurnBtn' +
+                              (messageFeedback[msg.id] === 'up' ? ' is-active' : '')
+                            }
+                            disabled={Boolean(messageFeedback[msg.id])}
+                            aria-pressed={messageFeedback[msg.id] === 'up'}
+                            title={L('赞（让 Ordis 更有干劲）', 'Helpful (boost Ordis mood)')}
+                            aria-label={L('赞', 'Thumbs up')}
+                            onClick={() => handleMessageFeedback(msg.id, 'up')}
+                          >
+                            <ThumbsUp
+                              size={12}
+                              className={messageFeedback[msg.id] === 'up' ? 'cmdMintIcon' : undefined}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            className={
+                              'cmdCopyTurnBtn' +
+                              (messageFeedback[msg.id] === 'down' ? ' is-active' : '')
+                            }
+                            disabled={Boolean(messageFeedback[msg.id])}
+                            aria-pressed={messageFeedback[msg.id] === 'down'}
+                            title={L('踩（提醒 Ordis 调整）', 'Not helpful (Ordis will adjust)')}
+                            aria-label={L('踩', 'Thumbs down')}
+                            onClick={() => handleMessageFeedback(msg.id, 'down')}
+                          >
+                            <ThumbsDown
+                              size={12}
+                              className={messageFeedback[msg.id] === 'down' ? 'cmdCrimsonIcon' : undefined}
+                            />
+                          </button>
+                        </>
+                      )}
+                      {!msg.error && msg.content.trim() && (
                         <button
                           type="button"
                           className="cmdCopyTurnBtn"
@@ -1771,78 +2922,99 @@ export default function AssistantDrawer({
                   )}
 
                   {msg.error ? (
-                    <div className="cmdErrorCard" role="alert">
-                      <div className="cmdErrorCardHead">
-                        <AlertCircle size={14} className="cmdCrimsonIcon" />
-                        <strong>
+                    <>
+                      {msg.errorInfo &&
+                        msg.content.trim().length > 0 &&
+                        msg.content.trim() !== msg.errorInfo.detailEn &&
+                        msg.content.trim() !== msg.errorInfo.detailZh && (
+                          <MarkdownMessage
+                            content={msg.content}
+                            onOpenWiki={url => void handleOpenWiki(url)}
+                            onLinkBlocked={url =>
+                              setActionNotice(L(`已复制外部链接：${url}`, `Copied external link: ${url}`))
+                            }
+                          />
+                        )}
+                      <div className="cmdErrorCard" role="alert">
+                        <div className="cmdErrorCardHead">
+                          <AlertCircle size={14} className="cmdCrimsonIcon" />
+                          <strong>
+                            {msg.errorInfo
+                              ? en
+                                ? msg.errorInfo.titleEn
+                                : msg.errorInfo.titleZh
+                              : L('AI 请求失败', 'AI request failed')}
+                          </strong>
+                        </div>
+                        <p className="cmdErrorCardDesc">
                           {msg.errorInfo
                             ? en
-                              ? msg.errorInfo.titleEn
-                              : msg.errorInfo.titleZh
-                            : L('AI 请求失败', 'AI request failed')}
-                        </strong>
+                              ? msg.errorInfo.detailEn
+                              : msg.errorInfo.detailZh
+                            : msg.content}
+                        </p>
+                        {msg.errorInfo?.rawMessage &&
+                          msg.errorInfo.rawMessage !==
+                            (en ? msg.errorInfo.detailEn : msg.errorInfo.detailZh) && (
+                            <div className="cmdErrorCardRaw">
+                              {msg.errorInfo.statusCode
+                                ? `HTTP ${msg.errorInfo.statusCode} · `
+                                : ''}
+                              {msg.errorInfo.rawMessage.slice(0, 320)}
+                            </div>
+                          )}
+                        <div className="cmdErrorCardActions">
+                          {msg.errorInfo?.action === 'open_settings' && (
+                            <button
+                              type="button"
+                              className="cmdGhostCardBtn is-cyan"
+                              onClick={openOrdisSettings}
+                            >
+                              <Settings2 size={12} />
+                              <span>{L('前往设置 → Ordis', 'Open Settings → Ordis')}</span>
+                            </button>
+                          )}
+                          {msg.errorInfo?.action === 'new_session' && (
+                            <button
+                              type="button"
+                              className="cmdGhostCardBtn is-gold"
+                              onClick={handleStartNewSession}
+                            >
+                              <SquarePen size={12} />
+                              <span>{L('开启新对话', 'New Conversation')}</span>
+                            </button>
+                          )}
+                          {isLatestAssistant && !generating && (
+                            <button
+                              type="button"
+                              className="cmdGhostCardBtn"
+                              onClick={() => void handleRegenerateLast()}
+                            >
+                              <RotateCcw size={12} />
+                              <span>{L('立即重试', 'Retry Now')}</span>
+                            </button>
+                          )}
+                          {msg.errorInfo?.rawMessage && (
+                            <button
+                              type="button"
+                              className="cmdGhostCardBtn"
+                              onClick={() => {
+                                const rawDetail = `${msg.errorInfo?.statusCode ? `HTTP ${msg.errorInfo.statusCode} · ` : ''}${msg.errorInfo?.rawMessage ?? ''}`;
+                                void navigator.clipboard
+                                  ?.writeText(rawDetail)
+                                  .then(() => {
+                                    setActionNotice(L('已复制完整错误信息', 'Copied error details'));
+                                  })
+                                  .catch(() => {});
+                              }}
+                            >
+                              <Copy size={12} />
+                              <span>{L('复制详情', 'Copy error')}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <p className="cmdErrorCardDesc">{msg.content}</p>
-                      {msg.errorInfo?.rawMessage &&
-                        msg.errorInfo.rawMessage !== msg.content && (
-                          <div className="cmdErrorCardRaw">
-                            {msg.errorInfo.statusCode
-                              ? `HTTP ${msg.errorInfo.statusCode} · `
-                              : ''}
-                            {msg.errorInfo.rawMessage.slice(0, 320)}
-                          </div>
-                        )}
-                      <div className="cmdErrorCardActions">
-                        {msg.errorInfo?.action === 'open_settings' && (
-                          <button
-                            type="button"
-                            className="cmdGhostCardBtn is-cyan"
-                            onClick={openOrdisSettings}
-                          >
-                            <Settings2 size={12} />
-                            <span>{L('前往设置 → Ordis', 'Open Settings → Ordis')}</span>
-                          </button>
-                        )}
-                        {msg.errorInfo?.action === 'new_session' && (
-                          <button
-                            type="button"
-                            className="cmdGhostCardBtn is-gold"
-                            onClick={handleStartNewSession}
-                          >
-                            <SquarePen size={12} />
-                            <span>{L('开启新对话', 'New Conversation')}</span>
-                          </button>
-                        )}
-                        {isLatestAssistant && !generating && (
-                          <button
-                            type="button"
-                            className="cmdGhostCardBtn"
-                            onClick={() => void handleRegenerateLast()}
-                          >
-                            <RotateCcw size={12} />
-                            <span>{L('立即重试', 'Retry Now')}</span>
-                          </button>
-                        )}
-                        {msg.errorInfo?.rawMessage && (
-                          <button
-                            type="button"
-                            className="cmdGhostCardBtn"
-                            onClick={() => {
-                              const rawDetail = `${msg.errorInfo?.statusCode ? `HTTP ${msg.errorInfo.statusCode} · ` : ''}${msg.errorInfo?.rawMessage ?? ''}`;
-                              void navigator.clipboard
-                                ?.writeText(rawDetail)
-                                .then(() => {
-                                  setActionNotice(L('已复制完整错误信息', 'Copied error details'));
-                                })
-                                .catch(() => {});
-                            }}
-                          >
-                            <Copy size={12} />
-                            <span>{L('复制详情', 'Copy error')}</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
+                    </>
                   ) : (
                     <MarkdownMessage
                       content={msg.content}
@@ -1879,11 +3051,14 @@ export default function AssistantDrawer({
                               accountScope={accountScope}
                               onCloseDrawer={onClose ?? (() => {})}
                               onOpenWiki={url => void handleOpenWiki(url)}
+                              onOpenExternal={handleOpenExternal}
                               onOpenTrade={target => void handleOpenTrade(target)}
                               onQuickNavigate={target => void handleQuickNavigate(target)}
                               onFocusTodo={focusTodoInPanel}
                               onOpenHud={() => void handleOpenHudFromCard()}
                               onAddFavorites={handleAddFavoritesFromCard}
+                              onQuickPrompt={p => handleSubmitOrQueuePrompt(p)}
+                              onAskFollowUp={p => handleSubmitOrQueuePrompt(p)}
                               onCardStateChange={(cardId, patch) =>
                                 handleUpdateMessageCard(msg.id, cardId, patch)
                               }
@@ -1977,11 +3152,13 @@ export default function AssistantDrawer({
                           accountScope={accountScope}
                           onCloseDrawer={onClose ?? (() => {})}
                           onOpenWiki={url => void handleOpenWiki(url)}
+                          onOpenExternal={handleOpenExternal}
                           onOpenTrade={target => void handleOpenTrade(target)}
                           onQuickNavigate={target => void handleQuickNavigate(target)}
                           onFocusTodo={focusTodoInPanel}
                           onOpenHud={() => void handleOpenHudFromCard()}
                           onAddFavorites={handleAddFavoritesFromCard}
+                          onAskFollowUp={p => handleSubmitOrQueuePrompt(p)}
                           onCardStateChange={handleUpdateStreamingCard}
                         />
                       </div>
@@ -2026,7 +3203,95 @@ export default function AssistantDrawer({
             </button>
           </div>
         )}
-        <div className="cmdComposerBox">
+        {queuedFollowUp && (
+          <div
+            className="ordisQueuedFollowUpBar"
+            role="status"
+            aria-live="polite"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '6px 10px',
+              marginBottom: 6,
+              borderRadius: 10,
+              background: 'rgba(120, 190, 255, 0.1)',
+              border: '1px solid rgba(120, 190, 255, 0.25)',
+              fontSize: 12,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                minWidth: 0,
+                flex: 1,
+              }}
+            >
+              <Clock size={12} className="cmdAccentIcon" />
+              <span style={{ whiteSpace: 'nowrap', opacity: 0.8 }}>
+                {L('排队追问：', 'Queued:')}
+              </span>
+              <span
+                style={{
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {queuedFollowUp}
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <button
+                type="button"
+                className="cmdGhostCardBtn is-accent"
+                onClick={handleSteerWithQueued}
+              >
+                <Zap size={11} />
+                <span>{L('立即打断并改问', 'Interrupt & Ask Now')}</span>
+              </button>
+              <button
+                type="button"
+                className="cmdGhostCardBtn"
+                onClick={() => updateQueuedFollowUp('')}
+              >
+                <span>{L('取消排队', 'Cancel')}</span>
+              </button>
+            </div>
+          </div>
+        )}
+        <div className="cmdComposerBox" style={{ position: 'relative' }}>
+          {autocompleteState.trigger && autocompleteState.options.length > 0 && (
+            <div
+              className="ordisMentionPopup"
+              role="listbox"
+              aria-label={
+                autocompleteState.trigger === 'slash'
+                  ? L('快捷指令', 'Slash commands')
+                  : L('快速引用物品', 'Mention catalog entity')
+              }
+            >
+              {autocompleteState.options.map((opt, idx) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === autocompleteIdx}
+                  className={'ordisMentionOption' + (idx === autocompleteIdx ? ' is-active' : '')}
+                  onMouseDown={e => {
+                    e.preventDefault();
+                    applyAutocompleteOption(opt);
+                  }}
+                >
+                  <strong>{opt.label}</strong>
+                  <span className="ordisMentionHint">{opt.hint}</span>
+                </button>
+              ))}
+            </div>
+          )}
           {pendingImages.length > 0 && (
             <div className="ordisComposerImages">
               {pendingImages.map(img => (
@@ -2088,9 +3353,31 @@ export default function AssistantDrawer({
               }
             }}
             onKeyDown={e => {
+              if (autocompleteState.trigger && autocompleteState.options.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setAutocompleteIdx(prev => (prev + 1) % autocompleteState.options.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setAutocompleteIdx(prev => (prev - 1 + autocompleteState.options.length) % autocompleteState.options.length);
+                  return;
+                }
+                if ((e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  const chosen = autocompleteState.options[autocompleteIdx] ?? autocompleteState.options[0];
+                  if (chosen) applyAutocompleteOption(chosen);
+                  return;
+                }
+              }
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
-                void sendPrompt(input);
+                if (generating) {
+                  handleEnqueueFollowUp(input);
+                } else {
+                  void sendPrompt(input);
+                }
               }
             }}
           />
@@ -2107,6 +3394,19 @@ export default function AssistantDrawer({
                 <ImagePlus size={13} />
                 <span>{L('识图配卡', 'Image')}</span>
               </button>
+              <button
+                type="button"
+                className="ordisAttachImgBtn"
+                disabled={generating || capturingScreen || pendingImages.length >= 2}
+                title={L(
+                  '一键截取当前 Warframe 游戏窗口画面发送给 Ordis 识图',
+                  'Capture live Warframe game window for Ordis vision inspection',
+                )}
+                onClick={() => void handleCaptureWarframeScreen()}
+              >
+                {capturingScreen ? <Loader2 size={13} className="cmdSpin" /> : <Camera size={13} />}
+                <span>{L('截屏识别', 'Capture')}</span>
+              </button>
               {voicePrefs.sttEnabled && (
                 <button
                   type="button"
@@ -2118,11 +3418,12 @@ export default function AssistantDrawer({
                         ? ' is-transcribing'
                         : '')
                   }
-                  disabled={generating}
                   title={
                     voiceCaptureState === 'listening'
                       ? L('点击停止语音输入并转写', 'Stop voice capture & transcribe')
-                      : L('语音输入（转文字发送给 AI）', 'Voice input (STT to LLM)')
+                      : generating || voiceSpeaking
+                        ? L('打断当前回复并立即语音输入', 'Interrupt and start voice input')
+                        : L('语音输入（转文字发送给 AI）', 'Voice input (STT to LLM)')
                   }
                   onClick={() => {
                     if (voiceCaptureState === 'listening') {
@@ -2135,6 +3436,15 @@ export default function AssistantDrawer({
                       setVoiceCaptureState('idle');
                       return;
                     }
+                    if (voicePrefsRef.current.bargeInEnabled !== false) {
+                      if (voiceSpeaking) {
+                        stopOrdisSpeech();
+                        setSpeakingMsgId(null);
+                      }
+                      if (generating || abortRef.current) {
+                        abortRef.current?.abort();
+                      }
+                    }
                     setVoiceCaptureState('listening');
                     voiceCaptureRef.current = startOrdisVoiceCapture(
                       voicePrefsRef.current,
@@ -2145,7 +3455,7 @@ export default function AssistantDrawer({
                         onResult: finalText => {
                           setInput(finalText);
                           if (voicePrefsRef.current.sttAutoSend) {
-                            void sendPrompt(finalText);
+                            void sendPromptRef.current(finalText, { voiceInitiated: true });
                           } else {
                             textareaRef.current?.focus();
                           }
@@ -2191,15 +3501,29 @@ export default function AssistantDrawer({
             </div>
 
             {generating ? (
-              <button
-                type="button"
-                className="cmdSendBtn is-stop"
-                aria-label={L('停止生成', 'Stop generation')}
-                title={L('停止生成（立即中断流式请求）', 'Stop generation')}
-                onClick={handleStop}
-              >
-                <Square size={11} fill="currentColor" />
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {input.trim().length > 0 && (
+                  <button
+                    type="button"
+                    className="cmdGhostCardBtn is-accent"
+                    aria-label={L('排队追问', 'Queue follow-up')}
+                    title={L('加入排队（当前回答完成后自动发送）', 'Queue follow-up (auto-send after reply)')}
+                    onClick={() => handleEnqueueFollowUp(input)}
+                  >
+                    <Clock size={12} />
+                    <span>{L('排队', 'Queue')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="cmdSendBtn is-stop"
+                  aria-label={L('停止生成', 'Stop generation')}
+                  title={L('停止生成（立即中断流式请求）', 'Stop generation')}
+                  onClick={handleStop}
+                >
+                  <Square size={11} fill="currentColor" />
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
@@ -2256,18 +3580,21 @@ export default function AssistantDrawer({
 
           <div className="cmdBrand" title={engineTelemetryTooltip}>
             <span className={'cmdEmblem' + (generating ? ' is-speaking' : '')} aria-hidden="true">
-              <OrdisAvatar
+              <VoiceReactiveOrdisAvatar
                 size={24}
                 mood={
                   generating
                     ? 'thinking'
-                    : liveReaction &&
-                        (liveReaction.kind === 'plat_gain' || liveReaction.kind === 'aya_exchange')
-                      ? 'happy'
-                      : 'idle'
+                    : directorMood ??
+                      (liveReaction &&
+                      (liveReaction.kind === 'plat_gain' || liveReaction.kind === 'aya_exchange')
+                        ? 'happy'
+                        : mapEmotionMoodToAvatarMood(emotionState.mood))
                 }
                 appearance={ordisAppearance}
                 reactionKind={liveReaction?.kind ?? null}
+                behavior={directorBehavior}
+                talking={generating || voiceSpeaking}
                 reduced={reduced}
               />
             </span>
@@ -2323,6 +3650,104 @@ export default function AssistantDrawer({
           </button>
 
           <div className="cmdTopActions">
+            <div className="ordisScopeWrap">
+              <button
+                type="button"
+                className={'cmdIconBtn' + (scopeInspectorOpen ? ' is-accent-active' : '')}
+                aria-expanded={scopeInspectorOpen}
+                aria-label={L('记忆与上下文作用域', 'Memory & Context Scope')}
+                title={L(
+                  `记忆与上下文作用域（${scopeTotalMemories} 条长期记忆）`,
+                  `Memory & Context Scope (${scopeTotalMemories} memories)`,
+                )}
+                onClick={() => setScopeInspectorOpen(v => !v)}
+              >
+                <Brain size={15} />
+              </button>
+              {scopeInspectorOpen && (
+                <div
+                  className="ordisScopePopover"
+                  role="dialog"
+                  aria-label={L('记忆与上下文作用域', 'Memory & Context Scope')}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <strong>{L('记忆与上下文作用域', 'Memory & Context Scope')}</strong>
+                    <button
+                      type="button"
+                      className="cmdMiniClearBtn"
+                      aria-label={L('关闭', 'Close')}
+                      onClick={() => setScopeInspectorOpen(false)}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                    <span className="cmdPillMicro is-slate">
+                      {L('账号', 'Scope')}: {accountScope || 'default'}
+                    </span>
+                    <span className={`cmdPillMicro ${snapshot ? 'is-mint' : 'is-warn'}`}>
+                      {snapshot ? L('库存已同步', 'Inventory Synced') : L('未同步库存', 'Unsynced')}
+                    </span>
+                    <span className="cmdPillMicro is-gold cmdTabular">
+                      ~{formatCompactTokens(contextBudgetPreview.estimatedTokens)}/{formatCompactTokens(contextBudgetPreview.budgetTokens)} tok
+                    </span>
+                    {contextBudgetPreview.hasSummary && (
+                      <span className="cmdPillMicro is-mint">{L('滚动摘要激活', 'Rolling Summary')}</span>
+                    )}
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 11, opacity: 0.8, marginBottom: 4 }}>
+                      {L(
+                        `长期记忆召回 (${scopeMemories.length}/${scopeTotalMemories})`,
+                        `Recalled Long-Term Memories (${scopeMemories.length}/${scopeTotalMemories})`,
+                      )}
+                    </div>
+                    {scopeMemories.length === 0 ? (
+                      <div style={{ fontSize: 11, opacity: 0.65 }}>
+                        {L('当前账号暂无激活记忆，可在对话或设置中添加。', 'No active memories for this scope yet.')}
+                      </div>
+                    ) : (
+                      <ul style={{ margin: 0, paddingLeft: 14, display: 'grid', gap: 3, fontSize: 11.5 }}>
+                        {scopeMemories.slice(0, 6).map(mem => (
+                          <li key={mem.id}>
+                            {mem.pinned ? '★ ' : ''}
+                            {mem.content}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  {scopeHabitSignals.length > 0 && (
+                    <div>
+                      <div style={{ fontSize: 11, opacity: 0.8, marginBottom: 4 }}>
+                        {L('零 Token 本地习惯画像', 'Zero-Token Habit Signals')}
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                        {scopeHabitSignals.slice(0, 6).map(sig => (
+                          <span key={sig.key} className="cmdRewardChip">
+                            {en ? sig.labelEn : sig.labelZh}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      className="cmdGhostCardBtn is-accent"
+                      onClick={() => {
+                        setScopeInspectorOpen(false);
+                        openOrdisSettings();
+                      }}
+                    >
+                      <Settings2 size={12} />
+                      <span>{L('管理记忆与偏好', 'Manage Memories')}</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               className="cmdIconBtn"

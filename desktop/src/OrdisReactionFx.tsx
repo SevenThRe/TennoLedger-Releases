@@ -957,6 +957,7 @@ export function OrdisReactionCapsule({
             {reaction.quip.glitchText && (
               <span className="ordisGlitchInline">{reaction.quip.glitchText}</span>
             )}
+            {reaction.quip.afterGlitchText}
           </p>
 
           {(() => {
@@ -1043,11 +1044,15 @@ export function OrdisReactionInlineBanner({
             </span>
           </span>
 
-          <span className="cmdReactionQuip" title={reaction.quip.text}>
+          <span
+            className="cmdReactionQuip"
+            title={`${reaction.quip.text}${reaction.quip.glitchText ?? ''}${reaction.quip.afterGlitchText ?? ''}`}
+          >
             {reaction.quip.text}
             {reaction.quip.glitchText && (
               <span className="ordisGlitchInline">{reaction.quip.glitchText}</span>
             )}
+            {reaction.quip.afterGlitchText}
           </span>
 
           <button

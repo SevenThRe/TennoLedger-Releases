@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import {
   ORDIS_SOUND_PREF_EVENT,
   ORDIS_SOUND_PREF_KEY,
+  getOrdisSfxDuckFactor,
   parseOrdisSoundEnabled,
   playOrdisSound,
   readOrdisSoundEnabled,
+  setOrdisSfxDucking,
   writeOrdisSoundEnabled,
   type OrdisSoundAlertAccent,
   type OrdisSoundKind,
@@ -509,4 +511,25 @@ test('shouldPlayInAppSound treats ordis-takeover as a suppressed Windows Toast s
     shouldPlayInAppSound(notice, { soundEnabled: false, windowsEnabled: true }, true, true),
     false,
   );
+});
+
+test('setOrdisSfxDucking smoothly attenuates and restores the shared SFX master bus', async () => {
+  await withTestGlobals(async () => {
+    const { Ctor, instances } = createMockAudioContextClass('running');
+    (globalThis as Record<string, unknown>).AudioContext = Ctor;
+    writeOrdisSoundEnabled(true);
+
+    assert.equal(await playOrdisSound('glitch_micro'), true);
+    const masterGain = instances[0].gains[0].gain;
+
+    setOrdisSfxDucking(true, 0.3);
+    assert.equal(getOrdisSfxDuckFactor(), 0.3);
+    assert.equal(masterGain.calls.at(-1)?.op, 'linear');
+    assert.equal(masterGain.calls.at(-1)?.value, 0.3);
+
+    setOrdisSfxDucking(false);
+    assert.equal(getOrdisSfxDuckFactor(), 1);
+    assert.equal(masterGain.calls.at(-1)?.op, 'linear');
+    assert.equal(masterGain.calls.at(-1)?.value, 1);
+  });
 });

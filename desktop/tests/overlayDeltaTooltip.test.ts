@@ -16,6 +16,7 @@ import {computeTooltipPosition} from '../src/filterModel.ts';
 import {searchText} from '../src/searchText.ts';
 import {refinementLabel,relicEraLabel} from '../src/relicLabels.ts';
 import {refinementOrder} from '../src/relicOverviewModel.ts';
+import {isInventoryAvailable} from '../src/resourceDemand.ts';
 
 function loadTsx(relativePath:string,mocks:Record<string,unknown>){
  const source=readFileSync(new URL(relativePath,import.meta.url),'utf8').replace(/\bimport\.meta\.env\.DEV\b/g,'false');
@@ -244,6 +245,7 @@ test('InventorySaleSummary renders focusable trigger without nested raw title ov
   './staticDataCache':{fetchJsonCached:async()=>({})},
   './ThemeSelect':{default:()=>null,__esModule:true},
   './InventorySaleTooltip':{default:()=>null,SALE_TOOLTIP_CLOSE_GRACE_MS:160,__esModule:true},
+  './resourceDemand':{isInventoryAvailable},
   './MotionProvider':{TabPill:()=>null},
  });
 

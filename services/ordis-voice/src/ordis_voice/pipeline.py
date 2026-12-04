@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import AsyncIterator
 from types import TracebackType
 from typing import Self
@@ -31,11 +32,81 @@ from .tts import TTSBackend, create_backend
 class VoicePipeline:
     """Orchestrates markup parsing, dual-state TTS, DSP, transition SFX, and mastering."""
 
-    def __init__(self, config: AppConfig, backend: TTSBackend | None = None) -> None:
+    def __init__(
+        self,
+        config: AppConfig,
+        backend: TTSBackend | None = None,
+        *,
+        cache_size: int = 64,
+    ) -> None:
         self.config = config
         self._owns_backend = backend is None
         self.backend: TTSBackend = create_backend(config) if backend is None else backend
         self._closed = False
+        self._cache_size = max(0, int(cache_size))
+        self._wav_cache: OrderedDict[tuple[str, str, bool], bytes] = OrderedDict()
+        self._stream_cache: OrderedDict[
+            tuple[str, str, bool, int], tuple[SynthesisStreamFrame, ...]
+        ] = OrderedDict()
+        self._cache_hits = 0
+        self._cache_misses = 0
+
+    def cache_stats(self) -> dict[str, int]:
+        """Return current LRU synthesis cache statistics."""
+        return {
+            "capacity": self._cache_size,
+            "wav_entries": len(self._wav_cache),
+            "stream_entries": len(self._stream_cache),
+            "hits": self._cache_hits,
+            "misses": self._cache_misses,
+        }
+
+    def clear_cache(self) -> None:
+        """Clear all cached synthesis audio entries."""
+        self._wav_cache.clear()
+        self._stream_cache.clear()
+
+    def _wav_cache_get(self, key: tuple[str, str, bool]) -> bytes | None:
+        if self._cache_size <= 0:
+            return None
+        cached = self._wav_cache.get(key)
+        if cached is not None:
+            self._wav_cache.move_to_end(key)
+            self._cache_hits += 1
+            return cached
+        self._cache_misses += 1
+        return None
+
+    def _wav_cache_put(self, key: tuple[str, str, bool], wav_bytes: bytes) -> None:
+        if self._cache_size <= 0:
+            return
+        self._wav_cache[key] = wav_bytes
+        self._wav_cache.move_to_end(key)
+        while len(self._wav_cache) > self._cache_size:
+            self._wav_cache.popitem(last=False)
+
+    def _stream_cache_get(
+        self, key: tuple[str, str, bool, int]
+    ) -> tuple[SynthesisStreamFrame, ...] | None:
+        if self._cache_size <= 0:
+            return None
+        cached = self._stream_cache.get(key)
+        if cached is not None:
+            self._stream_cache.move_to_end(key)
+            self._cache_hits += 1
+            return cached
+        self._cache_misses += 1
+        return None
+
+    def _stream_cache_put(
+        self, key: tuple[str, str, bool, int], frames: tuple[SynthesisStreamFrame, ...]
+    ) -> None:
+        if self._cache_size <= 0:
+            return
+        self._stream_cache[key] = frames
+        self._stream_cache.move_to_end(key)
+        while len(self._stream_cache) > self._cache_size:
+            self._stream_cache.popitem(last=False)
 
     async def __aenter__(self) -> Self:
         return self
@@ -153,12 +224,19 @@ class VoicePipeline:
         strict_markup: bool = False,
     ) -> bytes:
         """Synthesize markup text and encode the result as 16-bit PCM WAV bytes."""
+        preset = self.config.get_preset(preset_name)
+        cache_key = (text, preset.name, strict_markup)
+        cached = self._wav_cache_get(cache_key)
+        if cached is not None:
+            return cached
         buf = await self.synthesize(
             text,
-            preset_name=preset_name,
+            preset_name=preset.name,
             strict_markup=strict_markup,
         )
-        return encode_wav_bytes(buf)
+        wav_bytes = encode_wav_bytes(buf)
+        self._wav_cache_put(cache_key, wav_bytes)
+        return wav_bytes
 
     async def synthesize_stream(
         self,
@@ -176,6 +254,14 @@ class VoicePipeline:
             max_chars=max_chars,
         )
 
+        cache_key = (text, preset.name, strict_markup, max_chars)
+        cached_frames = self._stream_cache_get(cache_key)
+        if cached_frames is not None:
+            for frame in cached_frames:
+                yield frame
+            return
+
+        produced: list[SynthesisStreamFrame] = []
         frame_index = 0
         prev_mode: VoiceMode | None = None
 
@@ -191,7 +277,7 @@ class VoicePipeline:
                         zap,
                         ceiling_db=preset.mastering.limiter_ceiling_db,
                     )
-                    yield SynthesisStreamFrame(
+                    zap_frame = SynthesisStreamFrame(
                         index=frame_index,
                         mode=seg.mode,
                         text="",
@@ -200,6 +286,8 @@ class VoicePipeline:
                         wav_bytes=encode_wav_bytes(limited_zap),
                         is_transition=True,
                     )
+                    produced.append(zap_frame)
+                    yield zap_frame
                     frame_index += 1
 
             leveled = await self._render_segment(seg, preset)
@@ -207,7 +295,7 @@ class VoicePipeline:
                 leveled,
                 ceiling_db=preset.mastering.limiter_ceiling_db,
             )
-            yield SynthesisStreamFrame(
+            seg_frame = SynthesisStreamFrame(
                 index=frame_index,
                 mode=seg.mode,
                 text=seg.text,
@@ -216,5 +304,10 @@ class VoicePipeline:
                 wav_bytes=encode_wav_bytes(limited),
                 is_transition=False,
             )
+            produced.append(seg_frame)
+            yield seg_frame
             frame_index += 1
             prev_mode = seg.mode
+
+        if produced:
+            self._stream_cache_put(cache_key, tuple(produced))

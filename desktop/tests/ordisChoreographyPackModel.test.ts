@@ -84,6 +84,40 @@ test('parseChoreographyPackJson parses v1 packs, single clips, and markdown fenc
   assert.equal(empty.ok, false);
   const noSteps = parseChoreographyPackJson(JSON.stringify({ name: 'Broken', steps: [] }));
   assert.equal(noSteps.ok, false);
+
+  // <think> block + unanchored fence + trailing {delta} prose
+  const thinkAndFence = [
+    '<think>Draft {"fake": 1} and {delta}</think>',
+    'Here is your choreography:',
+    '```json',
+    JSON.stringify({ name: 'Think Dance', steps: [{ mood: 'happy', action: 'spin_joy' }] }),
+    '```',
+    'Note: {delta} is not needed here.',
+  ].join('\n');
+  const parsedThink = parseChoreographyPackJson(thinkAndFence, 'ai');
+  assert.equal(parsedThink.ok, true);
+  if (parsedThink.ok) assert.equal(parsedThink.clips[0].name, 'Think Dance');
+
+  // JSON starting at index 0 with trailing prose containing braces (start >= 0 fix)
+  const leadingObjWithTrailing =
+    '{"name":"Leading Salute","steps":[{"mood":"curious","turnX":0.5}]} Enjoy {operator}!';
+  const parsedLeading = parseChoreographyPackJson(leadingObjWithTrailing, 'ai');
+  assert.equal(parsedLeading.ok, true);
+  if (parsedLeading.ok) assert.equal(parsedLeading.clips[0].name, 'Leading Salute');
+
+  // Preamble with [1] and {delta} before real JSON object
+  const preambleWithBrackets =
+    'Step [1] uses {delta}: {"name":"Wave Clip","steps":[{"mood":"happy","blink":true}]} Done {ok}';
+  const parsedPreamble = parseChoreographyPackJson(preambleWithBrackets, 'ai');
+  assert.equal(parsedPreamble.ok, true);
+  if (parsedPreamble.ok) assert.equal(parsedPreamble.clips[0].name, 'Wave Clip');
+
+  // Leading array at index 0 with trailing brackets
+  const leadingArrWithTrailing =
+    '[{"name":"Array Clip","steps":[{"action":"spin_joy"}]}] trailing [note]';
+  const parsedArr = parseChoreographyPackJson(leadingArrWithTrailing, 'ai');
+  assert.equal(parsedArr.ok, true);
+  if (parsedArr.ok) assert.equal(parsedArr.clips[0].name, 'Array Clip');
 });
 
 test('serializeChoreographyPack, upsertChoreographyClips, and matchChoreographyClipByText work end-to-end', () => {

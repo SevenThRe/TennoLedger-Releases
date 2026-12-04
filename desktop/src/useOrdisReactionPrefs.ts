@@ -95,6 +95,9 @@ export function writeOrdisQuipPack(pack: OrdisQuipPack | null): OrdisQuipPack | 
     if (!pack) {
       localStorage.removeItem(ORDIS_QUIP_PACK_KEY);
       window.dispatchEvent(new Event(ORDIS_QUIP_PACK_EVENT));
+      if (native) {
+        void emit('ordis-quip-pack-updated', { cleared: true }).catch(() => {});
+      }
       return null;
     }
     const serialized = serializeOrdisQuipPack(pack);
@@ -102,10 +105,16 @@ export function writeOrdisQuipPack(pack: OrdisQuipPack | null): OrdisQuipPack | 
     if (!parsed) {
       localStorage.removeItem(ORDIS_QUIP_PACK_KEY);
       window.dispatchEvent(new Event(ORDIS_QUIP_PACK_EVENT));
+      if (native) {
+        void emit('ordis-quip-pack-updated', { cleared: true }).catch(() => {});
+      }
       return null;
     }
     localStorage.setItem(ORDIS_QUIP_PACK_KEY, serialized);
     window.dispatchEvent(new Event(ORDIS_QUIP_PACK_EVENT));
+    if (native) {
+      void emit('ordis-quip-pack-updated', { pack: parsed }).catch(() => {});
+    }
     return parsed;
   } catch {
     return pack;
@@ -122,9 +131,25 @@ export function useOrdisQuipPack() {
     };
     window.addEventListener(ORDIS_QUIP_PACK_EVENT, reload);
     window.addEventListener('storage', onStorage);
+    let disposed = false;
+    const offNative = native
+      ? listen<{ pack?: OrdisQuipPack | null; cleared?: boolean }>('ordis-quip-pack-updated', event => {
+          if (disposed) return;
+          if (event.payload?.cleared) {
+            setPack(null);
+          } else if (event.payload?.pack) {
+            const normalized = parseOrdisQuipPack(serializeOrdisQuipPack(event.payload.pack));
+            setPack(normalized);
+          } else {
+            reload();
+          }
+        })
+      : null;
     return () => {
+      disposed = true;
       window.removeEventListener(ORDIS_QUIP_PACK_EVENT, reload);
       window.removeEventListener('storage', onStorage);
+      void offNative?.then(fn => fn()).catch(() => {});
     };
   }, []);
 

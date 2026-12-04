@@ -1,8 +1,12 @@
 /**
  * Pure model for TennoLedger's optional Ordis Web Search Relay (`services/ordis-search`).
  * Zero runtime dependencies — handles Warframe query validation, cache key normalization,
+ * Bearer auth verification, spoof-resistant XFF extraction, true-LRU TTL caching,
  * domain allowlisting, and upstream search provider request/response adapters.
  */
+import { timingSafeEqual } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 
 export const ALLOWED_WARFRAME_DOMAINS = Object.freeze([
   'overframe.gg',
@@ -77,6 +81,38 @@ export function parsePositiveInt(raw, fallback, { min = 1, max = Number.MAX_SAFE
   const parsed = Number(text);
   if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) return fallback;
   return parsed;
+}
+
+export function isAuthorizedBearer(authHeader, expectedKey) {
+  if (!expectedKey) return true;
+  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) return false;
+  const provided = authHeader.slice(7).trim();
+  if (!provided) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(String(expectedKey), 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/**
+ * Extracts client IP using the rightmost untrusted hop in X-Forwarded-For so
+ * callers cannot spoof their rate-limit bucket by prepending fake IPs.
+ */
+export function extractClientIp(
+  { xForwardedFor, remoteAddress },
+  { trustProxy = false, trustedProxyHops = 1 } = {},
+) {
+  if (trustProxy && typeof xForwardedFor === 'string' && xForwardedFor.trim()) {
+    const hops = xForwardedFor
+      .split(',')
+      .map(part => part.trim())
+      .filter(Boolean);
+    if (hops.length > 0) {
+      const hopCount = parsePositiveInt(trustedProxyHops, 1, { min: 1, max: 16 });
+      const idx = Math.max(0, hops.length - hopCount);
+      return hops[idx];
+    }
+  }
+  return remoteAddress || 'unknown';
 }
 
 export function isSafeHttpUrl(urlString) {
@@ -239,11 +275,23 @@ export function parseUpstreamResponse(provider, payload, maxResults, restrictToA
   return out;
 }
 
+/**
+ * True LRU + TTL cache with optional atomic JSON disk persistence.
+ */
 export class MemoryTtlCache {
-  constructor(ttlMs = 24 * 60 * 60 * 1000, maxEntries = 2000) {
+  constructor(ttlMs = 24 * 60 * 60 * 1000, maxEntries = 2000, { persistPath = '', now = Date.now } = {}) {
     this.ttlMs = Number.isFinite(ttlMs) && ttlMs > 0 ? Math.floor(ttlMs) : 24 * 60 * 60 * 1000;
     this.maxEntries = Number.isFinite(maxEntries) && maxEntries >= 1 ? Math.floor(maxEntries) : 2000;
+    this.persistPath = typeof persistPath === 'string' ? persistPath.trim() : '';
+    this.nowFn = typeof now === 'function' ? now : Date.now;
     this.map = new Map();
+    if (this.persistPath) {
+      this.loadFromDisk(this.nowFn());
+    }
+  }
+
+  get size() {
+    return this.map.size;
   }
 
   get(key, now = Date.now()) {
@@ -253,15 +301,79 @@ export class MemoryTtlCache {
       this.map.delete(key);
       return null;
     }
+    // Promote to most-recently-used position.
+    this.map.delete(key);
+    this.map.set(key, entry);
     return entry.value;
   }
 
   set(key, value, now = Date.now()) {
-    if (this.map.size >= this.maxEntries && !this.map.has(key)) {
-      const oldestKey = this.map.keys().next().value;
-      if (oldestKey !== undefined) this.map.delete(oldestKey);
+    if (this.map.has(key)) {
+      this.map.delete(key);
+    } else if (this.map.size >= this.maxEntries) {
+      this.pruneExpired(now);
+      while (this.map.size >= this.maxEntries) {
+        const lruKey = this.map.keys().next().value;
+        if (lruKey === undefined) break;
+        this.map.delete(lruKey);
+      }
     }
     this.map.set(key, { value, expiresAt: now + this.ttlMs });
+    if (this.persistPath) {
+      this.saveToDisk(now);
+    }
+  }
+
+  pruneExpired(now = Date.now()) {
+    for (const [key, entry] of this.map) {
+      if (entry.expiresAt <= now) {
+        this.map.delete(key);
+      }
+    }
+  }
+
+  loadFromDisk(now = Date.now()) {
+    if (!this.persistPath) return 0;
+    try {
+      const raw = readFileSync(this.persistPath, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.schemaVersion !== 1 || !Array.isArray(parsed.entries)) {
+        return 0;
+      }
+      this.map.clear();
+      let loaded = 0;
+      for (const item of parsed.entries) {
+        if (!item || typeof item.key !== 'string' || typeof item.expiresAt !== 'number') continue;
+        if (item.expiresAt <= now) continue;
+        if (this.map.size >= this.maxEntries) {
+          const oldest = this.map.keys().next().value;
+          if (oldest !== undefined) this.map.delete(oldest);
+        }
+        this.map.set(item.key, { value: item.value, expiresAt: item.expiresAt });
+        loaded += 1;
+      }
+      return loaded;
+    } catch {
+      return 0;
+    }
+  }
+
+  saveToDisk(now = Date.now()) {
+    if (!this.persistPath) return false;
+    this.pruneExpired(now);
+    const entries = [];
+    for (const [key, entry] of this.map) {
+      entries.push({ key, value: entry.value, expiresAt: entry.expiresAt });
+    }
+    try {
+      mkdirSync(dirname(this.persistPath), { recursive: true });
+      const tmp = `${this.persistPath}.${process.pid}.${Date.now()}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ schemaVersion: 1, entries }), 'utf8');
+      renameSync(tmp, this.persistPath);
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -300,10 +412,11 @@ export class IpRateLimiter {
     }
     if (list.length >= this.maxRequests) {
       this.buckets.set(key, list);
-      return { allowed: false, remaining: 0 };
+      const retryAfterMs = Math.max(1000, this.windowMs - (now - list[0]));
+      return { allowed: false, remaining: 0, retryAfterSec: Math.ceil(retryAfterMs / 1000) };
     }
     list.push(now);
     this.buckets.set(key, list);
-    return { allowed: true, remaining: this.maxRequests - list.length };
+    return { allowed: true, remaining: this.maxRequests - list.length, retryAfterSec: 0 };
   }
 }

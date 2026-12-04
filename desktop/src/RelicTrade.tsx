@@ -5,7 +5,7 @@ import type {Inventory} from './relicModel';
 import {useEffect,useState,useSyncExternalStore,useRef,useMemo} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import MarketAccount,{useMarketSession,sessionChanged} from './MarketAccount';
-import {native} from './api';
+import {isMarketSessionResetError,native} from './api';
 import {notifyMarketOrdersChanged} from './marketEvents';
 import {VeiledSubmissions} from './veiledSubmission';
 import {submitRelicOrder,relicOrders,relicWhisper,type RelicMarketItem,type RelicOrder} from './relicTradeModel';
@@ -36,7 +36,7 @@ export default function RelicTrade({relic,owned,initialSide,onClose}:{relic:Reli
   const hadReceipt=Boolean(submissions.get(key).receipt);
   try{await submissions.submit(key,()=>submitRelicOrder(item,relic.refinement,side,price,quantity,
    async()=>relicOwned(await inMarketContext(isCurrent,()=>invoke<Inventory|null>('load_collection')),relic),
-   async body=>{try{return await inMarketContext(isCurrent,()=>invoke<{data:{id:string}}>('market_request_scoped',{action:'create',key:'',platform,body,expectedAccount:session.accountId??'',expectedPlatform:platform,expectedGeneration:session.sessionGeneration??null}));}catch(e){if(isCurrent()&&/401|请先登录|会话已变化|账号或平台已变化/.test(String(e)))sessionChanged();throw e;}}));
+   async body=>{try{return await inMarketContext(isCurrent,()=>invoke<{data:{id:string}}>('market_request_scoped',{action:'create',key:'',platform,body,expectedAccount:session.accountId??'',expectedPlatform:platform,expectedGeneration:session.sessionGeneration??null}));}catch(e){if(isCurrent()&&isMarketSessionResetError(e))sessionChanged();throw e;}}));
   if(!hadReceipt&&submissions.get(key).receipt)void notifyMarketOrdersChanged({kind:'mutated',source:'relic-trade'});}catch(e){if(isCurrent())setError(String(e));}
  }
 

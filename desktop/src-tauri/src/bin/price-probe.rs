@@ -1,3 +1,4 @@
+#[allow(dead_code)] #[path = "../i18n_error.rs"] mod i18n_error;
 #[path = "../price_engine.rs"]
 mod price_engine;
 #[path = "../wm_rate.rs"]

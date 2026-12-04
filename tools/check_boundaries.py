@@ -13,6 +13,9 @@ Enforces:
    secret fields (outside the explicit DPAPI-only allowlist or #[serde(skip)]).
 5. Skill hygiene: every .agents/skills/*/SKILL.md must have valid YAML frontmatter
    (name: and description:) and stay under 24,000 bytes.
+6. Rust i18n error contract: no hardcoded CJK characters inside error-returning
+   expressions (Err(, map_err(, ok_or(, ok_or_else() across desktop/src-tauri/src/**/*.rs
+   outside #[cfg(test)] blocks and comments.
 """
 
 from __future__ import annotations
@@ -51,6 +54,24 @@ RE_CLIPPY_ALL_SUPPRESS = re.compile(r"""#\[allow\(clippy::all\)\]""")
 RE_BARE_NOQA = re.compile(r"""#\s*noqa(?!\s*:\s*[A-Za-z0-9]+)""")
 
 FORBIDDEN_CREDENTIAL_FIELDS = {"nonce", "token", "password", "secret"}
+RE_CJK_CHAR = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+RE_RUST_CFG_ATTR = re.compile(r"#\[cfg\(([^]]*)\)\]")
+RE_RUST_ERR_CALL = re.compile(r"\b(?:Err|map_err|ok_or|ok_or_else)\s*\(|\bbail!\s*\(")
+
+
+def _is_rust_cfg_test_attr(masked_line: str) -> bool:
+    """Return True iff the line has a #[cfg(...)] enabling test mode (excluding cfg(not(test)))."""
+    for m in RE_RUST_CFG_ATTR.finditer(masked_line):
+        expr = m.group(1)
+        # Strip negated predicates like `not(test)` before checking for `test`.
+        while True:
+            stripped = re.sub(r"\bnot\s*\([^()]*\)", "", expr)
+            if stripped == expr:
+                break
+            expr = stripped
+        if re.search(r"\btest\b", expr):
+            return True
+    return False
 
 
 def check_pure_model_boundaries(root: pathlib.Path) -> List[Violation]:
@@ -467,6 +488,241 @@ def check_skill_hygiene(root: pathlib.Path) -> List[Violation]:
     return violations
 
 
+def _strip_rust_comments_preserve_lines(src: str) -> str:
+    """Replace // and nested /* */ comments with spaces while preserving newlines and literals."""
+    out: List[str] = []
+    i = 0
+    n = len(src)
+    in_str = False
+    raw_hashes: int | None = None
+    in_line_comment = False
+    block_comment_depth = 0
+
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+
+        if in_line_comment:
+            if ch == "\n":
+                in_line_comment = False
+                out.append("\n")
+            else:
+                out.append(" ")
+            i += 1
+            continue
+
+        if block_comment_depth > 0:
+            if ch == "/" and nxt == "*":
+                block_comment_depth += 1
+                out.append("  ")
+                i += 2
+            elif ch == "*" and nxt == "/":
+                block_comment_depth -= 1
+                out.append("  ")
+                i += 2
+            elif ch == "\n":
+                out.append("\n")
+                i += 1
+            else:
+                out.append(" ")
+                i += 1
+            continue
+
+        if raw_hashes is not None:
+            if ch == '"' and src[i + 1 : i + 1 + raw_hashes] == "#" * raw_hashes:
+                out.append('"' + "#" * raw_hashes)
+                i += 1 + raw_hashes
+                raw_hashes = None
+                continue
+            out.append(ch)
+            i += 1
+            continue
+
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                out.append(ch)
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == "/" and nxt == "/":
+            in_line_comment = True
+            out.append("  ")
+            i += 2
+            continue
+        if ch == "/" and nxt == "*":
+            block_comment_depth = 1
+            out.append("  ")
+            i += 2
+            continue
+
+        if ch == "r" or (ch == "b" and nxt == "r"):
+            start = i
+            j = i + (2 if ch == "b" else 1)
+            hashes = 0
+            while j < n and src[j] == "#":
+                hashes += 1
+                j += 1
+            if j < n and src[j] == '"':
+                prev = src[i - 1] if i > 0 else " "
+                if not (prev.isalnum() or prev == "_"):
+                    out.append(src[start : j + 1])
+                    raw_hashes = hashes
+                    i = j + 1
+                    continue
+
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+
+        if ch == "'":
+            if i + 2 < n and src[i + 1] == "\\":
+                end_q = src.find("'", i + 2)
+                if end_q != -1 and end_q - i <= 8:
+                    out.append(src[i : end_q + 1])
+                    i = end_q + 1
+                    continue
+            elif i + 2 < n and src[i + 2] == "'" and src[i + 1] != "\n":
+                out.append(src[i : i + 3])
+                i += 3
+                continue
+
+        out.append(ch)
+        i += 1
+
+    return "".join(out)
+
+
+def _mask_rust_literals_preserve_len(line: str) -> str:
+    """Replace contents inside string/char literals with spaces while preserving length."""
+    out: List[str] = []
+    i = 0
+    n = len(line)
+    in_str = False
+    while i < n:
+        ch = line[i]
+        if in_str:
+            if ch == "\\" and i + 1 < n:
+                out.append("  ")
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+                out.append('"')
+                i += 1
+                continue
+            out.append(" ")
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append('"')
+            i += 1
+            continue
+        if ch == "'" and i + 2 < n and line[i + 1] == "\\":
+            end_q = line.find("'", i + 2)
+            if end_q != -1 and end_q - i <= 8:
+                out.append("'" + " " * (end_q - i - 1) + "'")
+                i = end_q + 1
+                continue
+        if ch == "'" and i + 2 < n and line[i + 2] == "'":
+            out.append("' '")
+            i += 3
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def check_rust_hardcoded_cjk_errors(root: pathlib.Path) -> List[Violation]:
+    violations: List[Violation] = []
+    rust_dir = root / "desktop" / "src-tauri" / "src"
+    if not rust_dir.is_dir():
+        return violations
+
+    for p in sorted(rust_dir.rglob("*.rs")):
+        if "target" in p.parts:
+            continue
+        try:
+            raw_content = p.read_text(encoding="utf-8")
+        except OSError:
+            continue
+
+        clean = _strip_rust_comments_preserve_lines(raw_content)
+        lines = clean.splitlines()
+        raw_lines = raw_content.splitlines()
+
+        in_test_module = False
+        pending_test_attr = False
+        test_brace_depth = 0
+        current_brace_depth = 0
+
+        paren_depth = 0
+        err_stack: List[int] = []
+
+        for idx, line in enumerate(lines, 1):
+            masked = _mask_rust_literals_preserve_len(line)
+            trimmed = masked.strip()
+
+            open_braces = masked.count("{")
+            close_braces = masked.count("}")
+
+            if _is_rust_cfg_test_attr(masked):
+                pending_test_attr = True
+
+            line_is_test = in_test_module
+
+            if pending_test_attr:
+                if open_braces > 0:
+                    in_test_module = True
+                    test_brace_depth = current_brace_depth
+                    pending_test_attr = False
+                    line_is_test = True
+                elif trimmed.endswith(";") or (";" in trimmed and open_braces == 0):
+                    pending_test_attr = False
+
+            current_brace_depth += open_braces - close_braces
+
+            if in_test_module and current_brace_depth <= test_brace_depth and (close_braces > 0 or open_braces > 0):
+                in_test_module = False
+
+            if line_is_test:
+                continue
+
+            call_open_positions = {m.end() - 1 for m in RE_RUST_ERR_CALL.finditer(masked)}
+            line_flagged = False
+
+            for pos, ch in enumerate(masked):
+                if pos in call_open_positions:
+                    err_stack.append(paren_depth)
+                if ch == "(":
+                    paren_depth += 1
+                elif ch == ")":
+                    paren_depth -= 1
+                    while err_stack and paren_depth <= err_stack[-1]:
+                        err_stack.pop()
+                if err_stack and not line_flagged and pos < len(line) and RE_CJK_CHAR.match(line[pos]):
+                    line_flagged = True
+                    violations.append(
+                        Violation(
+                            file_path=str(p.as_posix()),
+                            line_number=idx,
+                            rule_id="I18N001_RUST_HARDCODED_CJK_ERROR",
+                            message=f"Hardcoded CJK string in Rust error expression: {raw_lines[idx - 1].strip()}",
+                            fix="Return a structured machine-readable error via crate::i18n_error::{code, with_detail, with_params} and register EN/ZH messages in desktop/src/backendErrorModel.ts.",
+                        )
+                    )
+
+    return violations
+
+
 def run_all_checks(root: pathlib.Path) -> List[Violation]:
     all_violations: List[Violation] = []
     all_violations.extend(check_pure_model_boundaries(root))
@@ -474,6 +730,7 @@ def run_all_checks(root: pathlib.Path) -> List[Violation]:
     all_violations.extend(check_lint_suppressions(root))
     all_violations.extend(check_credential_leakage(root))
     all_violations.extend(check_skill_hygiene(root))
+    all_violations.extend(check_rust_hardcoded_cjk_errors(root))
     return all_violations
 
 

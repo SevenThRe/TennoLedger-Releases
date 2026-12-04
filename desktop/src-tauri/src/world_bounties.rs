@@ -551,7 +551,7 @@ fn invalid_opt_str(value: Option<&str>, max_len: usize) -> bool {
 
 pub fn validate(prefs: &BountyPreferences) -> Result<(), String> {
     if prefs.subscriptions.len() > 100 {
-        return Err("赏金订阅数量不能超过 100 条".into());
+        return Err(crate::i18n_error::code("BOUNTY_SUB_LIMIT_EXCEEDED"));
     }
     let mut seen_ids = BTreeSet::new();
     for sub in &prefs.subscriptions {
@@ -561,16 +561,16 @@ pub fn validate(prefs: &BountyPreferences) -> Result<(), String> {
             || sub.id.chars().any(char::is_control)
             || !seen_ids.insert(sub.id.as_str())
         {
-            return Err("赏金订阅标识无效或重复".into());
+            return Err(crate::i18n_error::code("BOUNTY_SUB_ID_INVALID"));
         }
         if !VALID_SYNDICATES.contains(&sub.syndicate.as_str()) {
-            return Err("赏金订阅的平原/集团无效".into());
+            return Err(crate::i18n_error::code("BOUNTY_SUB_HUB_INVALID"));
         }
         if !VALID_TIERS.contains(&sub.tier_key.as_str()) {
-            return Err("赏金订阅的等级无效".into());
+            return Err(crate::i18n_error::code("BOUNTY_SUB_TIER_INVALID"));
         }
         if !VALID_RARITIES.contains(&sub.rarity.as_str()) {
-            return Err("赏金订阅的稀有度无效".into());
+            return Err(crate::i18n_error::code("BOUNTY_SUB_RARITY_INVALID"));
         }
         if invalid_opt_str(sub.item_id.as_deref(), 512)
             || invalid_opt_str(sub.item_name_zh.as_deref(), 256)
@@ -578,10 +578,10 @@ pub fn validate(prefs: &BountyPreferences) -> Result<(), String> {
             || invalid_opt_str(sub.mission_type.as_deref(), 128)
             || invalid_opt_str(sub.challenge_id.as_deref(), 512)
         {
-            return Err("赏金订阅筛选字段无效".into());
+            return Err(crate::i18n_error::code("BOUNTY_SUB_FILTER_INVALID"));
         }
         if DateTime::parse_from_rfc3339(&sub.created_at).is_err() {
-            return Err("赏金订阅创建时间无效".into());
+            return Err(crate::i18n_error::code("BOUNTY_SUB_TIME_INVALID"));
         }
     }
     Ok(())

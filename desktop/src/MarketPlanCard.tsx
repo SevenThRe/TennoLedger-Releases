@@ -7,6 +7,7 @@ import {
   EyeOff,
   Loader2,
   LogIn,
+  MessageSquare,
   ShieldAlert,
   Store,
   XCircle,
@@ -146,11 +147,13 @@ export default function MarketPlanCard({
   en,
   onCloseDrawer,
   onCardStateChange,
+  onAskFollowUp,
 }: {
   card: AssistantMarketPlanCard;
   en: boolean;
   onCloseDrawer: () => void;
   onCardStateChange?: (patch: Partial<AssistantMarketPlanCard>) => void;
+  onAskFollowUp?: (prompt: string) => void;
 }) {
   const L = (zh: string, english: string) => (en ? english : zh);
   const plan = card.plan;
@@ -334,6 +337,33 @@ export default function MarketPlanCard({
   const failedCount = receiptValues.filter(
     r => r.status === 'failed' || r.status === 'uncertain',
   ).length;
+  const skippedCount = Math.max(0, plan.operations.length - succeededCount - failedCount);
+
+  function buildFollowUpPrompt(): string {
+    if (!plan) return '';
+    const title = en ? plan.summaryEn : plan.summaryZh;
+    if (phase === 'cancelled') {
+      return L(
+        `我取消了市场订单方案「${title}」（共 ${plan.operations.length} 项），请帮我重新评估或调整挂单策略。`,
+        `I cancelled the market order plan "${title}" (${plan.operations.length} op(s)). Please reassess or adjust the listing strategy.`,
+      );
+    }
+    const notes: string[] = [];
+    for (const op of plan.operations) {
+      const r = receipts[op.opId];
+      if (!r || r.status === 'succeeded' || r.status === 'skipped') continue;
+      const itemTitle = en ? op.itemNameEn : op.itemNameZh;
+      const msg = (en ? r.messageEn : r.messageZh).trim();
+      if (notes.length < 3) {
+        notes.push(`${itemTitle}: ${msg || r.status}`);
+      }
+    }
+    const detailText = notes.length > 0 ? ` (${notes.join('; ')})` : '';
+    return L(
+      `市场订单方案「${title}」执行结果：成功 ${succeededCount} 项，失败/待核对 ${failedCount} 项，跳过 ${skippedCount} 项${detailText}。请根据执行结果帮我跟进下一步。`,
+      `Market order plan "${title}" result: ${succeededCount} succeeded, ${failedCount} failed/uncertain, ${skippedCount} skipped${detailText}. Please follow up on the next step.`,
+    );
+  }
   const hasDangerWarning = plan.operations.some(
     op =>
       selectedIds.has(op.opId) &&
@@ -700,6 +730,17 @@ export default function MarketPlanCard({
           <div className="cmdMarketPhaseStatus is-cancelled">
             <span>{L('已取消该操作方案，未对市场订单做任何改动。', 'Plan cancelled. No live orders were modified.')}</span>
           </div>
+        )}
+
+        {(phase === 'completed' || phase === 'cancelled') && onAskFollowUp && (
+          <button
+            type="button"
+            className="cmdGhostCardBtn"
+            onClick={() => onAskFollowUp(buildFollowUpPrompt())}
+          >
+            <MessageSquare size={12} />
+            <span>{L('让 Ordis 跟进结果', 'Ask Ordis to follow up')}</span>
+          </button>
         )}
       </div>
     </div>

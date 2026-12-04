@@ -98,7 +98,7 @@ pub fn validate_used_by(items: &ModUsedBy) -> Result<(), String> {
                 || equips.iter().any(|equip_id| !valid_lotus_id(equip_id))
         })
     {
-        return Err("模组装备去向数据无效".into());
+        return Err(crate::i18n_error::code("LOOSE_MOD_USAGE_INVALID"));
     }
     Ok(())
 }
@@ -135,7 +135,7 @@ pub fn parse(value: &Value, ranks: Option<&BTreeMap<String, Option<BTreeMap<u32,
     Some(result)
 }
 pub fn validate(items:&LooseMods)->Result<(),String>{
-    if items.len()>100000||items.iter().any(|(id,n)|!id.starts_with("/Lotus/")||id.len()>512||n.is_some_and(|n|n>1_000_000_000)){return Err("散装模组库存无效".into());}Ok(())
+    if items.len()>100000||items.iter().any(|(id,n)|!id.starts_with("/Lotus/")||id.len()>512||n.is_some_and(|n|n>1_000_000_000)){return Err(crate::i18n_error::code("LOOSE_MOD_INVENTORY_INVALID"));}Ok(())
 }
 #[cfg(test)]
 mod tests {

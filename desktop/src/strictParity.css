@@ -33,7 +33,7 @@ body,button,input,select,textarea{font-family:inherit}
 .collectionTradeSidebar .collectionTradeTabs>button:focus-visible{outline:2px solid var(--color-tab-lighter);outline-offset:-2px}
 .collectionTradeSidebar>div:not(.collectionTradeTabs),.collectionTradeSidebar>.tradeQuotePanel{animation:railPanelReveal 140ms ease-out}
 @keyframes railPanelReveal{from{opacity:0}to{opacity:1}}
-@media(prefers-reduced-motion:reduce){.collectionTradeSidebar .collectionTradeTabs>button{transition:none}.collectionTradeSidebar>div:not(.collectionTradeTabs),.collectionTradeSidebar>.tradeQuotePanel{animation:none}}
+@media(prefers-reduced-motion:reduce){.collectionTradeSidebar>div:not(.collectionTradeTabs),.collectionTradeSidebar>.tradeQuotePanel{animation:none}}
 .collectionTradeSidebar .worldRailContent{background:var(--color-bg-2);padding:8px;color:var(--color-text)}
 .worldRailContent .railVendors{gap:8px;margin-bottom:8px}
 .railVendors .baroTrigger{min-height:76px;padding:12px;gap:10px;border-radius:10px;border-color:var(--ui-line);background:var(--color-bg-1);color:var(--color-text)}
@@ -113,7 +113,7 @@ body,button,input,select,textarea{font-family:inherit}
 .railRewardPreview{display:flex;align-items:center;gap:10px;width:100%;min-height:60px;padding:10px;border:1px solid var(--ui-line);border-radius:8px;background:var(--color-bg-1);color:var(--color-text);font-size:13px;line-height:19px;text-align:left}
 .railRewardPreview>.sideIcon{width:28px;height:28px;color:var(--color-navigation-hover)}
 .railRewardPreview small{display:block;font-size:12px;line-height:18px;color:var(--color-navigation-hover)}
-.railRewardPopup{position:fixed;z-index:580;overflow:auto;padding:12px;background:var(--color-bg-2);border:1px solid var(--ui-line-strong);border-radius:10px;box-shadow:0 8px 28px #0008;color:var(--color-text);font-size:13px}
+.railRewardPopup{position:fixed;z-index:var(--z-modal-nested,560);overflow:auto;padding:12px;background:var(--color-bg-2);border:1px solid var(--ui-line-strong);border-radius:10px;box-shadow:0 8px 28px #0008;color:var(--color-text);font-size:13px}
 .railRewardPopup .worldRewards{margin-top:0}
 .railRewardPopup .worldRewards>details:first-child>summary{display:none}
 .afResultsMore{grid-column:1/-1;display:flex;justify-content:center;align-items:center;gap:12px;flex-wrap:wrap;padding:14px;font-size:13px;color:var(--color-navigation-hover)}
@@ -121,7 +121,7 @@ body,button,input,select,textarea{font-family:inherit}
 .settingsInlineControls{display:flex;align-items:center;gap:8px;flex:none}
 .settingsInlineControls select{max-width:190px}
 .settingsPage .settingsInlineControls>button{height:32px;padding:0 12px;border:1px solid var(--ui-line-strong);border-radius:6px;background:var(--color-bg-3);font-size:13px}
-.marketAuthShade{position:fixed;right:auto;bottom:auto;z-index:620;border-radius:10px}
+.marketAuthShade{position:fixed;right:auto;bottom:auto;z-index:var(--z-modal-nested,560);border-radius:10px}
 .statsSharingDialog .statsSharing{margin:0;padding:16px;background:var(--color-bg-2);color:var(--color-text);border:1px solid var(--ui-line);border-radius:10px}
 .statsSharingDialog .settingRow{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:44px;padding:8px 0;border-bottom:1px solid var(--ui-line);font-size:13px}
 .statsSharingDialog .settingRow>label,.statsSharingDialog .settingRow>span{flex:1;min-width:0}
@@ -149,3 +149,12 @@ body,button,input,select,textarea{font-family:inherit}
 .worldRailContent .railVendors{grid-template-columns:minmax(0,1fr)}
 .railVendors .railVendorCopy{overflow:visible;flex:1}
 .railVendors .railVendorCopy strong,.railVendors .railVendorCopy time{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+/* Collapsible right WorldRail */
+.unifiedWorldRail{position:relative}
+.worldRailCollapseToggle{position:absolute;top:7px;right:7px;z-index:5;display:inline-flex;align-items:center;justify-content:center;gap:4px;width:24px;height:24px;padding:0;margin:0;border:1px solid var(--ui-line);border-radius:6px;background:var(--color-bg-1);color:var(--color-navigation-hover);cursor:pointer}
+.worldRailCollapseToggle:hover{background:var(--color-card-hover);color:var(--color-text);border-color:var(--ui-line-strong)}
+.unifiedWorldRail:not(.is-collapsed) .collectionTradeTabs{padding-right:36px}
+.collectionWorldLayout:has(>.unifiedWorldRail.is-collapsed){grid-template-columns:minmax(0,1fr) 36px!important}
+.unifiedWorldRail.is-collapsed{width:36px;min-width:36px;max-width:36px;padding:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-start}
+.unifiedWorldRail.is-collapsed .worldRailCollapseToggle{position:static;width:100%;height:100%;min-height:96px;border:0;border-radius:10px;flex-direction:column;padding:12px 4px;gap:8px;background:transparent}
+.worldRailCollapseLabel{writing-mode:vertical-rl;font-size:11px;letter-spacing:.12em;color:var(--color-navigation-hover)}

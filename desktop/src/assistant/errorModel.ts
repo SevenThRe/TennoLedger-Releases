@@ -3,6 +3,11 @@
  * Translates raw provider/network/SDK errors into actionable bilingual diagnostics.
  * Zero React/Tauri/DOM dependencies (ARCH001 pure model).
  */
+import {
+  hasBackendErrorCode,
+  localizeBackendError,
+  parseBackendError,
+} from '../backendErrorModel.ts';
 
 export type AssistantErrorCategory =
   | 'auth_invalid'
@@ -140,11 +145,41 @@ function extractRawMessage(err: unknown): string {
   return String(err ?? '').trim();
 }
 
+function isDirectAbortObject(val: unknown): boolean {
+  if (!val || typeof val !== 'object') return false;
+  if (val instanceof Error && val.name === 'AbortError') return true;
+  return 'name' in val && (val as { name?: unknown }).name === 'AbortError';
+}
+
 export function isAbortError(err: unknown): boolean {
-  if (!err) return false;
-  if (err instanceof Error && err.name === 'AbortError') return true;
-  if (typeof err === 'object' && 'name' in err && (err as { name?: unknown }).name === 'AbortError') {
-    return true;
+  if (hasBackendErrorCode(err, 'AI_REQUEST_ABORTED')) return true;
+  if (!err || typeof err !== 'object') return false;
+  const queue: unknown[] = [err];
+  const seen = new Set<unknown>();
+  let visited = 0;
+  while (queue.length > 0 && visited < 16) {
+    const current = queue.shift();
+    if (!current || seen.has(current)) continue;
+    if (hasBackendErrorCode(current, 'AI_REQUEST_ABORTED')) return true;
+    if (typeof current !== 'object') continue;
+    seen.add(current);
+    visited += 1;
+    if (isDirectAbortObject(current)) return true;
+    const rec = current as Record<string, unknown>;
+    if (rec.lastError && typeof rec.lastError === 'object') {
+      queue.push(rec.lastError);
+    }
+    if (rec.cause !== undefined && rec.cause !== null) {
+      queue.push(rec.cause);
+    }
+    if (Array.isArray(rec.errors)) {
+      for (let i = rec.errors.length - 1; i >= 0; i--) {
+        const item = rec.errors[i];
+        if (item !== undefined && item !== null) {
+          queue.push(item);
+        }
+      }
+    }
   }
   return false;
 }
@@ -190,8 +225,10 @@ export function classifyAssistantError(
   const rawMessage = redactSecrets(extractRawMessage(err) || 'Unknown error', options.redactTokens);
   const lower = rawMessage.toLowerCase();
   const statusCode = extractStatusCode(err, rawMessage);
+  const backendError = parseBackendError(err) ?? parseBackendError(rawMessage);
+  const backendSource = parseBackendError(err) ? err : rawMessage;
 
-  if (isAbortError(err)) {
+  if (isAbortError(err) || backendError?.code === 'AI_REQUEST_ABORTED') {
     return {
       category: 'aborted',
       titleZh: '已停止生成',
@@ -204,9 +241,47 @@ export function classifyAssistantError(
   }
 
   if (
+    backendError?.code === 'AI_OFFICIAL_HOST_MISMATCH' ||
+    /仅允许发送至官方域名|official\s+domain/i.test(rawMessage)
+  ) {
+    return {
+      category: 'auth_invalid',
+      statusCode,
+      titleZh: '官方服务商密钥已拦截跨站请求',
+      titleEn: 'Official provider key blocked cross-origin request',
+      detailZh:
+        '当前使用的是官方服务商预设，已保存的密钥仅允许发送至对应官方域名。若需使用第三方中转/代理接口，请在设置中切换为「自定义（Custom）」预设后填写中转 Base URL 与密钥。',
+      detailEn:
+        'Official provider presets only send saved API keys to their official domains. To use a third-party relay or proxy, switch to the Custom preset in Settings and save your relay Base URL and API key there.',
+      action: 'open_settings',
+      rawMessage,
+    };
+  }
+
+  if (
+    backendError &&
+    (backendError.code === 'AI_KEY_NOT_SAVED' ||
+      backendError.code === 'AI_KEY_INVALID' ||
+      backendError.code === 'AI_KEY_VAULT_CORRUPTED' ||
+      backendError.code === 'AI_KEY_VAULT_INVALID' ||
+      backendError.code === 'AI_KEY_DPAPI_FAILED')
+  ) {
+    return {
+      category: 'auth_invalid',
+      statusCode,
+      titleZh: 'API 密钥无效或未配置',
+      titleEn: 'API key missing or invalid',
+      detailZh: redactSecrets(localizeBackendError(backendSource, 'zh'), options.redactTokens),
+      detailEn: redactSecrets(localizeBackendError(backendSource, 'en'), options.redactTokens),
+      action: 'open_settings',
+      rawMessage,
+    };
+  }
+
+  if (
     statusCode === 401 ||
     statusCode === 403 ||
-    /\b(invalid[_\s-]?api[_\s-]?key|unauthorized|authentication\s+failed|incorrect\s+api\s+key|未保存.*密钥|鉴权失败)\b/i.test(
+    /\b(invalid[_\s-]?api[_\s-]?key|unauthorized|authentication\s+failed|incorrect\s+api\s+key)\b|未保存.*密钥|尚未.*保存.*密钥|鉴权失败/i.test(
       rawMessage,
     )
   ) {
@@ -224,7 +299,7 @@ export function classifyAssistantError(
 
   if (
     statusCode === 402 ||
-    /\b(insufficient[_\s-]?(balance|quota|funds)|insufficient_quota|credit\s+balance|billing|payment\s+required|exceeded\s+your\s+current\s+quota|quota\s+exceeded\s+for\s+metric|余额不足|欠费)\b/i.test(
+    /\b(insufficient[_\s-]?(balance|quota|funds)|insufficient_quota|credit\s+balance|billing|payment\s+required|exceeded\s+your\s+current\s+quota|quota\s+exceeded\s+for\s+metric)\b|余额不足|欠费/i.test(
       rawMessage,
     ) ||
     (/\bresource_exhausted\b/i.test(rawMessage) && /\bquota\b/i.test(rawMessage)) ||
@@ -334,9 +409,10 @@ export function classifyAssistantError(
 
   if (
     options.isLocalEndpoint &&
-    /\b(econnrefused|connection\s+refused|connect\s+error|failed\s+to\s+fetch|os\s+error\s+10061|积极拒绝)\b/i.test(
+    (/\b(econnrefused|connection\s+refused|connect\s+error|failed\s+to\s+fetch|os\s+error\s+10061)\b/i.test(
       rawMessage,
-    )
+    ) ||
+      /积极拒绝/.test(rawMessage))
   ) {
     return {
       category: 'local_unreachable',
@@ -350,7 +426,7 @@ export function classifyAssistantError(
     };
   }
 
-  if (/\b(timed?\s*out|timeout|deadline|etimedout)\b/i.test(lower)) {
+  if (backendError?.code === 'AI_STREAM_TIMEOUT' || /\b(timed?\s*out|timeout|deadline|etimedout)\b/i.test(lower)) {
     return {
       category: 'timeout',
       statusCode,
@@ -363,13 +439,22 @@ export function classifyAssistantError(
     };
   }
 
+  const localizedZh = redactSecrets(
+    backendError ? localizeBackendError(backendSource, 'zh') : localizeBackendError(rawMessage, 'zh'),
+    options.redactTokens,
+  );
+  const localizedEn = redactSecrets(
+    backendError ? localizeBackendError(backendSource, 'en') : localizeBackendError(rawMessage, 'en'),
+    options.redactTokens,
+  );
+
   return {
     category: 'unknown',
     statusCode,
     titleZh: 'AI 请求执行失败',
     titleEn: 'AI request failed',
-    detailZh: rawMessage.slice(0, 260),
-    detailEn: rawMessage.slice(0, 260),
+    detailZh: localizedZh.slice(0, 260),
+    detailEn: localizedEn.slice(0, 260),
     action: 'retry',
     rawMessage,
   };

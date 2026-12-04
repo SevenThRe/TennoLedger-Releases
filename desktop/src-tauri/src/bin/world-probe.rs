@@ -1,8 +1,8 @@
 #![allow(dead_code)]
+#[allow(dead_code)] #[path = "../i18n_error.rs"] mod i18n_error;
 #[cfg(windows)] #[path="../toolkit_toast.rs"] mod toolkit_toast;
 #[path="../world.rs"] mod world;
 #[path="../world_notify.rs"] mod world_notify;
-#[cfg(windows)] #[path="../win_toast.rs"] mod win_toast;
 
 // CLI probe never invokes Tauri AppHandle notification delivery; minimal shims satisfy crate-root references.
 pub struct AppState(pub std::sync::Mutex<ProbeStore>);

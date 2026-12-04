@@ -1,3 +1,4 @@
+import {isMarketSessionResetError} from './backendErrorModel.ts';
 export const GROUP_ALL_ORDER_ID='__group__:all';
 export type OrderQueueContext={accountId:string;platform:string;sessionGeneration:number|null};
 export type OrderMutationKind='update'|'update_group'|'close'|'delete'|'fix';
@@ -35,8 +36,7 @@ export function sameOrderQueueContext(a:OrderQueueContext,b:OrderQueueContext):b
 }
 
 export function isOrderSessionAbortError(error:unknown):boolean{
- const message=error instanceof Error?error.message:String(error??'');
- return /401|请先登录|登录已过期|会话已变化|账号或平台已变化|任务平台与请求平台不匹配|当前登录会话平台不匹配|Market account changed/.test(message);
+ return isMarketSessionResetError(error);
 }
 
 export function projectOrderState<T extends OrderRowBase>(row:T,tasks:readonly OrderMutationTask[]):ProjectedOrder<T>{

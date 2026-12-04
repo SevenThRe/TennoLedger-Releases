@@ -1,0 +1,16 @@
+name = "tennoledger-wiki-rag"
+main = "server.mjs"
+compatibility_date = "2025-10-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+AI_PROVIDER = "openai"
+DAILY_REQUEST_QUOTA = "100"
+DAILY_TOKEN_QUOTA = "200000"
+TRUST_PROXY = "true"
+TRUSTED_PROXY_HOPS = "1"
+
+# Configure secrets via `wrangler secret put`:
+#   WIKI_ADMIN_TOKEN
+#   GATEWAY_API_KEY
+#   AI_UPSTREAM_API_KEY

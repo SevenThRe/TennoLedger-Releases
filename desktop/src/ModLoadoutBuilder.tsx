@@ -21,6 +21,7 @@ import { createPortal } from 'react-dom';
 import { useAccounts } from './AccountProvider.tsx';
 import { describeShard, shardColors } from './archonModel.ts';
 import { useEscapeHandler } from './escapeStack.ts';
+import { useFocusTrap } from './useFocusTrap.ts';
 import { MOTION_DURATIONS, MOTION_EASE, MOTION_SPRINGS } from './motionModel.ts';
 import { MotionNumber, useMotion } from './MotionProvider.tsx';
 import {
@@ -166,7 +167,12 @@ export default function ModLoadoutBuilder({
   const [savedLoadedScope, setSavedLoadedScope] = useState<string | null>(null);
   const prevAccountScopeRef = useRef<string>(accountScope);
   const activeAccountScopeRef = useRef<string>(accountScope);
+  const equipPickerRef = useRef<HTMLDivElement>(null);
+  const slotPickerRef = useRef<HTMLDivElement>(null);
   activeAccountScopeRef.current = accountScope;
+
+  useFocusTrap(equipPickerOpen, equipPickerRef, { autoFocus: false, restoreFocus: true });
+  useFocusTrap(activeSlotIndex !== null, slotPickerRef, { autoFocus: false, restoreFocus: true });
 
   // Escape key closes modals cleanly (LIFO escape stack)
   useEscapeHandler(equipPickerOpen || activeSlotIndex !== null, () => {
@@ -813,6 +819,8 @@ export default function ModLoadoutBuilder({
                   }}
                 >
                   <m.div
+                    ref={equipPickerRef}
+                    tabIndex={-1}
                     className="mlbModalBox"
                     initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 10 }}
                     animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -893,6 +901,8 @@ export default function ModLoadoutBuilder({
                   }}
                 >
                   <m.div
+                    ref={slotPickerRef}
+                    tabIndex={-1}
                     className="mlbModalBox"
                     initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 10 }}
                     animate={{ opacity: 1, scale: 1, y: 0 }}

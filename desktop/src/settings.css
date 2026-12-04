@@ -1,9 +1,9 @@
 /* AlecaFrame 3.0.4 settings.html / modal.css / checkboxes.css dimensions. */
-.settingsBackdrop{position:fixed;right:auto;bottom:auto;z-index:500;display:flex;align-items:center;justify-content:center;box-sizing:border-box;padding:20px;border-radius:10px;background:#000000d9}
+.settingsBackdrop{position:fixed;right:auto;bottom:auto;z-index:var(--z-modal,500);display:flex;align-items:center;justify-content:center;box-sizing:border-box;padding:20px;border-radius:10px;background:#000000d9}
 .settingsBackdrop .settingsPage{box-sizing:border-box;width:760px;height:640px;max-width:100%;max-height:100%;min-width:0;min-height:0;margin:0;padding:0;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--ui-line,#ffffff14);border-radius:16px;background:var(--color-bg-1,#101623);color:var(--color-text,#fff);outline:0}
 .settingsDialogHeader{box-sizing:border-box;height:52px;min-height:52px;padding:12px 20px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--ui-line,#ffffff14);background:var(--color-bg-1,#101623)}
 .settingsDialogHeader h2{margin:0;font-size:18px;font-weight:600;line-height:24px}.settingsDialogHeader button{display:grid;place-items:center;width:30px;height:30px;padding:7px;border:0;border-radius:7px;background:transparent;color:inherit}.settingsDialogHeader button:hover{background:var(--color-card-hover,#272f47)}.settingsDialogHeader img{width:15px;height:15px;object-fit:contain}
-.settingsPage .settingsTabs{display:flex;flex:none;gap:12px;margin:12px 20px 0;padding:0;overflow-x:auto;overflow-y:visible;min-height:40px;border-bottom:1px solid var(--ui-line,#ffffff14)}
+.settingsPage .settingsTabs{display:flex;flex:none;gap:12px;margin:12px 20px 0;padding:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;min-height:40px;border-bottom:1px solid var(--ui-line,#ffffff14)}
 .settingsPage .settingsTabs button{position:relative;display:flex;align-items:center;gap:6px;margin:0;flex:none;white-space:nowrap;padding:9px 0 12px;border:0;border-radius:0;background:none;color:var(--color-navigation,#8a8c95);font-size:14px;line-height:20px;cursor:pointer;transition:color var(--motion-t1-fast,110ms) ease}.settingsPage .settingsTabs button[aria-selected=true]{font-weight:600;color:var(--color-text,#fff)}.settingsPage .settingsTabs button:hover{color:var(--color-navigation-hover,#ccccce)}.settingsPage .settingsTabs button:focus-visible{outline:2px solid var(--color-tab-hover,#5e44af);outline-offset:-2px}
 .settingsSubscriberIcon{width:18px;height:18px;object-fit:contain}
 .settingsPage .settingsBody{display:flex;flex-direction:column;min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;gap:12px;margin:12px 20px 20px;padding:2px 6px 8px 0;scrollbar-width:thin}
@@ -230,3 +230,14 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .ordisVoiceEngineSummary{margin:0;font-size:12px;color:var(--color-text,#dce6f4);line-height:1.45}
 .ordisVoiceEngineHint{font-size:11px;color:var(--color-navigation,#8a8c95);line-height:1.45}
 @media(max-width:650px){.ordisAiRow2,.ordisPersonaChoiceRow,.ordisFoundryCategoryGrid,.ordisVoiceSliders{grid-template-columns:1fr}.ordisChoreoAiRow{flex-direction:column;align-items:stretch}}
+/* Settings cross-tab search */
+.settingsHeaderSearch{position:relative;display:flex;align-items:center;gap:6px;flex:0 1 280px;margin-left:auto;margin-right:10px;padding:0 10px;height:32px;border-radius:8px;border:1px solid var(--ui-line-strong,#ffffff24);background:var(--color-bg-2,#171e30);color:var(--color-navigation-hover,#ccccce)}
+.settingsHeaderSearch>input{flex:1;min-width:0;min-height:0!important;height:28px;border:0!important;background:transparent!important;padding:0!important;color:var(--color-text,#fff)!important;font-size:13px!important;outline:none}
+.settingsHeaderSearch:focus-within{border-color:var(--color-tab-lighter,#b59dff)}
+.settingsPage button.settingsSearchClear{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;margin:0;border:0;border-radius:5px;background:transparent;color:inherit}
+.settingsPage button.settingsSearchClear:hover{background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
+.settingsSearchList{display:flex;flex-direction:column;gap:6px}
+.settingsPage button.settingsSearchResultItem{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;margin:0;padding:11px 14px;border-radius:9px;border:1px solid var(--ui-line,#ffffff14);background:var(--color-bg-2,#171e30);color:var(--color-text,#fff);text-align:left;font-size:13.5px}
+.settingsPage button.settingsSearchResultItem:hover{background:var(--color-card-hover,#272f47);border-color:var(--ui-line-strong,#ffffff24)}
+.settingsSearchResultTab{flex:none;padding:2px 8px;border-radius:999px;border:1px solid var(--ui-line-strong,#ffffff24);background:var(--color-bg-1,#101623);color:var(--color-navigation-hover,#ccccce);font-size:11.5px}
+.settingsSearchEmpty{margin:24px 0;text-align:center;color:var(--color-navigation,#8a8c95);font-size:13px}

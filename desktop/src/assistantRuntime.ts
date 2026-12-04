@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { native } from './api.ts';
+import { createAppCapabilitiesHooks } from './assistant/appHooksRuntime.ts';
 import {
   createTauriMarketProvider,
   fetchAssistantMarketSession,
@@ -60,6 +61,8 @@ export type LiveCollectionWithUpgrades = LiveCollection & {
   upgradeCountsByRank?: AssistantInventorySnapshot['upgradeCountsByRank'];
   looseUnrankedMods?: AssistantInventorySnapshot['looseUnrankedMods'];
   rivens?: AssistantInventorySnapshot['rivens'];
+  pendingEntries?: AssistantInventorySnapshot['pendingEntries'];
+  pending?: AssistantInventorySnapshot['pending'];
 };
 
 export type LiveMarketPriceRow = {
@@ -362,6 +365,8 @@ export function createTauriAssistantHooks(options: {
         ...(view.error ? { error: view.error } : {}),
       };
     },
+
+    capabilities: createAppCapabilitiesHooks({ accountScope: options.accountScope }),
   };
 }
 

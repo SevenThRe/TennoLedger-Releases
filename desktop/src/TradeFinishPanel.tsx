@@ -13,7 +13,7 @@ import TradeReputation from './TradeReputation';
 import {listen} from '@tauri-apps/api/event';
 import {useEffect,useRef,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
-import {native,type Trade} from './api';
+import {isMarketSessionResetError,native,type Trade} from './api';
 import {fetchJsonCached} from './staticDataCache';
 import {useAccounts} from './AccountProvider';
 import type {MarketSession} from './MarketAccount';
@@ -85,7 +85,7 @@ export default function TradeFinishPanel({session,platform,market,onRefresh,onRu
   try{const ledger=await invoke<{data:{trades:Trade[]}}>('load_ledger');if(alive.current&&run===generation.current&&scope===current.current.scope)setTrades(ledger.data.trades.filter(t=>t.category==='chat-confirmed'&&Date.now()-Date.parse(t.ts)<=15*60000&&Date.parse(t.ts)<=Date.now()+60000));}catch(e){if(alive.current&&run===generation.current)setError(String(e));}
  }
  useEffect(()=>{const refresh=()=>{if(open)void load();};window.addEventListener('trades-updated',refresh);return()=>window.removeEventListener('trades-updated',refresh);},[open,key]);
- const request=(context:BulkContext,action:string,id='',body:any={},expectedGeneration:number|null=current.current.sessionGeneration??null)=>invoke<{data:any}>('market_request_scoped',{action,key:id,platform:context.platform,body,expectedAccount:context.accountId,expectedPlatform:context.platform,expectedGeneration}).catch(error=>{if(/401|请先登录|会话已变化|账号或平台已变化/.test(String(error)))window.dispatchEvent(new Event('market-session-changed'));throw error;});
+ const request=(context:BulkContext,action:string,id='',body:any={},expectedGeneration:number|null=current.current.sessionGeneration??null)=>invoke<{data:any}>('market_request_scoped',{action,key:id,platform:context.platform,body,expectedAccount:context.accountId,expectedPlatform:context.platform,expectedGeneration}).catch(error=>{if(isMarketSessionResetError(error))window.dispatchEvent(new Event('market-session-changed'));throw error;});
  async function preview(trade:Trade|GameTradeFinished,automatic=false){
   if(!automatic){autoPlanId.current=null;autoTimer.current?.cancel();}
   if(lock.current||!ctx.accountId)return;lock.current=true;setBusy(true);onRunning(true);setError('');setResults([]);setPlan(null);setManualId('');setManualConfirmed(false);setManualQuantity('capturedAt' in trade?(trade.kind==='sale'?trade.sent[0]?.quantity:trade.received[0]?.quantity)??1:trade.quantity);setRank('');

@@ -7,15 +7,134 @@ pub struct Store {
     pub(crate) db: Connection,
     collection_cache: Mutex<HashMap<String, Option<crate::collection::Snapshot>>>,
 }
-fn checked_scope(scope:&str)->Result<(),String>{if scope==LEGACY||crate::account_scope::valid(scope){Ok(())}else{Err("账户作用域无效".into())}}
+fn checked_scope(scope:&str)->Result<(),String>{if scope==LEGACY||crate::account_scope::valid(scope){Ok(())}else{Err(crate::i18n_error::code("ACCOUNT_SCOPE_INVALID"))}}
 fn set_active(db:&Connection,scope:&str)->Result<(),String>{checked_scope(scope)?;db.execute("INSERT INTO settings(key,value) VALUES('active_account_scope',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[scope]).map_err(|e|e.to_string())?;Ok(())}
+fn bak_path_for(path: &std::path::Path) -> std::path::PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".bak");
+    std::path::PathBuf::from(os)
+}
+
+fn verify_sqlite_integrity(db: &Connection) -> Result<(), String> {
+    let result: String = db
+        .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if result.eq_ignore_ascii_case("ok") {
+        Ok(())
+    } else {
+        Err(format!("sqlite integrity_check failed: {result}"))
+    }
+}
+
+fn open_with_integrity_fallback(path: &std::path::Path) -> Result<Connection, String> {
+    if path == std::path::Path::new(":memory:") {
+        return Connection::open(path).map_err(|e| e.to_string());
+    }
+    let attempt = Connection::open(path)
+        .map_err(|e| e.to_string())
+        .and_then(|conn| {
+            verify_sqlite_integrity(&conn)?;
+            Ok(conn)
+        });
+    match attempt {
+        Ok(conn) => Ok(conn),
+        Err(primary_err) => {
+            let bak = bak_path_for(path);
+            if bak.is_file() {
+                let bak_ok = Connection::open(&bak)
+                    .ok()
+                    .is_some_and(|c| verify_sqlite_integrity(&c).is_ok());
+                if bak_ok {
+                    let ts = chrono::Utc::now().format("%Y%m%dT%H%M%S").to_string();
+                    let mut corrupt_os = path.as_os_str().to_os_string();
+                    corrupt_os.push(format!(".corrupt.{ts}"));
+                    let corrupt_dest = std::path::PathBuf::from(corrupt_os);
+                    let _ = std::fs::rename(path, &corrupt_dest);
+                    let mut wal_os = path.as_os_str().to_os_string();
+                    wal_os.push("-wal");
+                    let _ = std::fs::remove_file(std::path::PathBuf::from(wal_os));
+                    let mut shm_os = path.as_os_str().to_os_string();
+                    shm_os.push("-shm");
+                    let _ = std::fs::remove_file(std::path::PathBuf::from(shm_os));
+                    std::fs::copy(&bak, path).map_err(|e| e.to_string())?;
+                    let conn = Connection::open(path).map_err(|e| e.to_string())?;
+                    verify_sqlite_integrity(&conn)?;
+                    return Ok(conn);
+                }
+            }
+            Err(primary_err)
+        }
+    }
+}
+
+fn sync_relational_indexes(db: &Connection, scope: &str, data: &Dataset) -> Result<(), String> {
+    db.execute("DELETE FROM trade_entries WHERE scope=?1", [scope])
+        .map_err(|e| e.to_string())?;
+    {
+        let mut stmt = db
+            .prepare_cached(
+                "INSERT OR REPLACE INTO trade_entries(scope,id,ts,item_id,name,side,quantity,platinum,partner,category) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            )
+            .map_err(|e| e.to_string())?;
+        for t in &data.trades {
+            stmt.execute(params![
+                scope,
+                &t.id,
+                &t.ts,
+                &t.item_id,
+                &t.name,
+                &t.side,
+                i64::from(t.quantity),
+                t.platinum as i64,
+                &t.partner,
+                &t.category,
+            ])
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    db.execute("DELETE FROM asset_points WHERE scope=?1", [scope])
+        .map_err(|e| e.to_string())?;
+    {
+        let mut stmt = db
+            .prepare_cached(
+                "INSERT OR REPLACE INTO asset_points(scope,ts,plat,credits,endo,ducats,aya,vitus,relic_opened,trades,mr,percentage_completion) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
+            )
+            .map_err(|e| e.to_string())?;
+        for row in &data.general_data_points {
+            let Some(ts) = row.get("ts").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let opt_i64 = |k: &str| row.get(k).and_then(|v| v.as_u64()).map(|n| n as i64);
+            let opt_f64 = |k: &str| row.get(k).and_then(|v| v.as_f64());
+            stmt.execute(params![
+                scope,
+                ts,
+                opt_i64("plat"),
+                opt_i64("credits"),
+                opt_i64("endo"),
+                opt_i64("ducats"),
+                opt_i64("aya"),
+                opt_i64("vitus"),
+                opt_i64("relicOpened"),
+                opt_i64("trades"),
+                opt_f64("mr"),
+                opt_f64("percentageCompletion"),
+            ])
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 fn write_data(db:&Connection,scope:&str,data:&Dataset)->Result<(),String>{
  let json=serde_json::to_string(data).map_err(|e|e.to_string())?;
- if scope==LEGACY{db.execute("INSERT INTO documents(id,payload) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",[json])}else{db.execute("INSERT INTO account_documents(scope,payload) VALUES(?1,?2) ON CONFLICT(scope) DO UPDATE SET payload=excluded.payload",params![scope,json])}.map_err(|e|e.to_string())?;Ok(())
+ if scope==LEGACY{db.execute("INSERT INTO documents(id,payload) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",[json])}else{db.execute("INSERT INTO account_documents(scope,payload) VALUES(?1,?2) ON CONFLICT(scope) DO UPDATE SET payload=excluded.payload",params![scope,json])}.map_err(|e|e.to_string())?;
+ sync_relational_indexes(db, scope, data)?;
+ Ok(())
 }
 fn write_collection(db:&Connection,scope:&str,snapshot:Option<&crate::collection::Snapshot>)->Result<(),String>{
  if let Some(snapshot)=snapshot{
-  if snapshot.account_scope.as_deref().unwrap_or(LEGACY)!=scope{return Err("库存账户作用域不一致".into());}
+  if snapshot.account_scope.as_deref().unwrap_or(LEGACY)!=scope{return Err(crate::i18n_error::code("ACCOUNT_SCOPE_MISMATCH"));}
   let json=serde_json::to_string(snapshot).map_err(|e|e.to_string())?;
   if scope==LEGACY{db.execute("INSERT INTO collection(id,payload) VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",[json])}else{db.execute("INSERT INTO account_collections(scope,payload) VALUES(?1,?2) ON CONFLICT(scope) DO UPDATE SET payload=excluded.payload",params![scope,json])}.map_err(|e|e.to_string())?;
  }else if scope==LEGACY{db.execute("DELETE FROM collection WHERE id=1",[]).map_err(|e|e.to_string())?;}else{db.execute("DELETE FROM account_collections WHERE scope=?1",[scope]).map_err(|e|e.to_string())?;}
@@ -27,14 +146,136 @@ impl Store {
  pub fn acknowledge_inventory_changes(&self,revision:u64,expected:&str)->Result<(),String>{self.require_expected_scope(Some(expected))?;let mut changes=self.inventory_changes_for(expected)?;changes.acknowledge(revision)?;write_changes(&self.db,expected,&changes)}
  // Caller keeps AppState's database lock through the following operation.
  pub fn require_expected_scope(&self,expected:Option<&str>)->Result<(),String>{
-  if let Some(expected)=expected{checked_scope(expected)?;if self.active_scope()?!=expected{return Err("账户已切换，请在当前账户重新操作".into());}}Ok(())
+  if let Some(expected)=expected{checked_scope(expected)?;if self.active_scope()?!=expected{return Err(crate::i18n_error::code("ACCOUNT_SWITCHED"));}}Ok(())
  }
  pub fn with_expected_scope<T>(&self,expected:Option<&str>,action:impl FnOnce(&Self)->Result<T,String>)->Result<T,String>{self.require_expected_scope(expected)?;action(self)}
  pub fn backup_to(&self,path:&std::path::Path)->Result<(),String>{self.db.execute("VACUUM INTO ?1",[path.to_string_lossy().as_ref()]).map_err(|e|e.to_string())?;Ok(())}
+ pub fn refresh_bak(&self, db_path: &std::path::Path) -> Result<(), String> {
+  if db_path == std::path::Path::new(":memory:") {
+   return Ok(());
+  }
+  let bak = bak_path_for(db_path);
+  let tmp = db_path.with_extension(format!(
+   "bak.{}.{}.tmp",
+   std::process::id(),
+   chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+  ));
+  let _ = std::fs::remove_file(&tmp);
+  let res = self.backup_to(&tmp).and_then(|()| {
+   std::fs::rename(&tmp, &bak).map_err(|e| e.to_string())
+  });
+  if res.is_err() {
+   let _ = std::fs::remove_file(&tmp);
+  }
+  res
+ }
+ #[allow(dead_code)]
+ pub fn query_trades_indexed(
+  &self,
+  scope: &str,
+  item_id: Option<&str>,
+  limit: usize,
+ ) -> Result<Vec<domain::Trade>, String> {
+  checked_scope(scope)?;
+  let cap = limit.clamp(1, 50_000) as i64;
+  let mut out = Vec::new();
+  if let Some(item) = item_id {
+   let mut stmt = self.db.prepare(
+    "SELECT id,ts,item_id,name,side,quantity,platinum,partner,category FROM trade_entries WHERE scope=?1 AND item_id=?2 ORDER BY ts DESC LIMIT ?3",
+   ).map_err(|e| e.to_string())?;
+   let rows = stmt.query_map(params![scope, item, cap], |r| {
+    Ok(domain::Trade {
+     id: r.get(0)?,
+     ts: r.get(1)?,
+     item_id: r.get(2)?,
+     name: r.get(3)?,
+     side: r.get(4)?,
+     quantity: r.get::<_, i64>(5)? as u32,
+     platinum: r.get::<_, i64>(6)? as u64,
+     partner: r.get(7)?,
+     category: r.get(8)?,
+    })
+   }).map_err(|e| e.to_string())?;
+   for row in rows {
+    out.push(row.map_err(|e| e.to_string())?);
+   }
+  } else {
+   let mut stmt = self.db.prepare(
+    "SELECT id,ts,item_id,name,side,quantity,platinum,partner,category FROM trade_entries WHERE scope=?1 ORDER BY ts DESC LIMIT ?2",
+   ).map_err(|e| e.to_string())?;
+   let rows = stmt.query_map(params![scope, cap], |r| {
+    Ok(domain::Trade {
+     id: r.get(0)?,
+     ts: r.get(1)?,
+     item_id: r.get(2)?,
+     name: r.get(3)?,
+     side: r.get(4)?,
+     quantity: r.get::<_, i64>(5)? as u32,
+     platinum: r.get::<_, i64>(6)? as u64,
+     partner: r.get(7)?,
+     category: r.get(8)?,
+    })
+   }).map_err(|e| e.to_string())?;
+   for row in rows {
+    out.push(row.map_err(|e| e.to_string())?);
+   }
+  }
+  Ok(out)
+ }
+ #[allow(dead_code)]
+ pub fn indexed_trade_summary(&self, scope: &str) -> Result<(u64, u64, usize), String> {
+  checked_scope(scope)?;
+  self.db.query_row(
+   "SELECT COALESCE(SUM(CASE WHEN side='sale' THEN platinum ELSE 0 END),0), COALESCE(SUM(CASE WHEN side='purchase' THEN platinum ELSE 0 END),0), COUNT(*) FROM trade_entries WHERE scope=?1",
+   [scope],
+   |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)? as u64, r.get::<_, i64>(2)? as usize)),
+  ).map_err(|e| e.to_string())
+ }
+ #[allow(dead_code)]
+ pub fn query_asset_points_indexed(
+  &self,
+  scope: &str,
+  since_ts: Option<&str>,
+  limit: usize,
+ ) -> Result<Vec<serde_json::Value>, String> {
+  checked_scope(scope)?;
+  let normalized_since = since_ts.map(|raw| {
+   chrono::DateTime::parse_from_rfc3339(raw)
+    .map(|dt| {
+     dt.with_timezone(&chrono::Utc)
+      .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    })
+    .unwrap_or_else(|_| raw.to_string())
+  });
+  let cap = limit.clamp(1, 50_000) as i64;
+  let mut stmt = self.db.prepare(
+   "SELECT ts,plat,credits,endo,ducats,aya,vitus,relic_opened,trades,mr,percentage_completion FROM asset_points WHERE scope=?1 AND (?2 IS NULL OR ts>=?2) ORDER BY ts ASC LIMIT ?3",
+  ).map_err(|e| e.to_string())?;
+  let rows = stmt.query_map(params![scope, normalized_since.as_deref(), cap], |r| {
+   Ok(serde_json::json!({
+    "ts": r.get::<_, String>(0)?,
+    "plat": r.get::<_, Option<i64>>(1)?,
+    "credits": r.get::<_, Option<i64>>(2)?,
+    "endo": r.get::<_, Option<i64>>(3)?,
+    "ducats": r.get::<_, Option<i64>>(4)?,
+    "aya": r.get::<_, Option<i64>>(5)?,
+    "vitus": r.get::<_, Option<i64>>(6)?,
+    "relicOpened": r.get::<_, Option<i64>>(7)?,
+    "trades": r.get::<_, Option<i64>>(8)?,
+    "mr": r.get::<_, Option<f64>>(9)?,
+    "percentageCompletion": r.get::<_, Option<f64>>(10)?,
+   }))
+  }).map_err(|e| e.to_string())?;
+  let mut out = Vec::new();
+  for row in rows {
+   out.push(row.map_err(|e| e.to_string())?);
+  }
+  Ok(out)
+ }
  pub fn active_scope(&self)->Result<String,String>{let scope:Option<String>=self.db.query_row("SELECT value FROM settings WHERE key='active_account_scope'",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;let scope=scope.unwrap_or_else(||LEGACY.into());checked_scope(&scope)?;Ok(scope)}
  fn snapshot_target(&self,snapshot:&crate::collection::Snapshot)->Result<String,String>{
   let target=snapshot.account_scope.as_deref().unwrap_or(LEGACY);checked_scope(target)?;
-  if target==LEGACY&&self.active_scope()?!=LEGACY{return Err("身份未明确的库存不能覆盖已识别账户".into());}Ok(target.into())
+  if target==LEGACY&&self.active_scope()?!=LEGACY{return Err(crate::i18n_error::code("ACCOUNT_LEGACY_OVERWRITE_DENIED"));}Ok(target.into())
  }
  fn invalidate_collection_cache(&self, scope: Option<&str>) {
   if let Ok(mut cache) = self.collection_cache.lock() {
@@ -87,7 +328,7 @@ impl Store {
  }
  pub fn select_account(&self,scope:&str)->Result<(),String>{
   checked_scope(scope)?;
-  if !self.account_profiles()?.iter().any(|profile|profile.account_scope==scope){return Err("账户档案不存在".into());}set_active(&self.db,scope)
+  if !self.account_profiles()?.iter().any(|profile|profile.account_scope==scope){return Err(crate::i18n_error::code("ACCOUNT_PROFILE_NOT_FOUND"));}set_active(&self.db,scope)
  }
  pub fn load_collection(&self)->Result<Option<crate::collection::Snapshot>,String>{self.load_collection_for_scope(Some(&self.active_scope()?))}
  fn load_scope(&self,scope:&str)->Result<Dataset,String>{
@@ -106,34 +347,75 @@ impl Store {
  pub fn auto_collect(&self)->Result<bool,String>{let value:Option<String>=self.db.query_row("SELECT value FROM settings WHERE key='auto_collect'",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;Ok(value.as_deref()!=Some("false"))}
  pub fn set_auto_collect(&self,enabled:bool)->Result<(),String>{self.db.execute("INSERT INTO settings(key,value) VALUES('auto_collect',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[if enabled{"true"}else{"false"}]).map_err(|e|e.to_string())?;Ok(())}
  pub fn open(path:&std::path::Path)->Result<Self,String>{
-  let mut db=Connection::open(path).map_err(|e|e.to_string())?;db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;").map_err(|e|e.to_string())?;
+  let mut db=open_with_integrity_fallback(path)?;db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;").map_err(|e|e.to_string())?;
   let tx=db.transaction().map_err(|e|e.to_string())?;
-  tx.execute_batch("CREATE TABLE IF NOT EXISTS documents(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS collection(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS account_documents(scope TEXT PRIMARY KEY,payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS account_collections(scope TEXT PRIMARY KEY,payload TEXT NOT NULL);").map_err(|e|e.to_string())?;
-  for table in ["documents","collection","settings","account_documents","account_collections"]{
+  tx.execute_batch("CREATE TABLE IF NOT EXISTS documents(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS collection(id INTEGER PRIMARY KEY CHECK(id=1),payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS account_documents(scope TEXT PRIMARY KEY,payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS account_collections(scope TEXT PRIMARY KEY,payload TEXT NOT NULL); CREATE TABLE IF NOT EXISTS trade_entries(scope TEXT NOT NULL,id TEXT NOT NULL,ts TEXT NOT NULL,item_id TEXT NOT NULL,name TEXT NOT NULL,side TEXT NOT NULL,quantity INTEGER NOT NULL,platinum INTEGER NOT NULL,partner TEXT NOT NULL,category TEXT NOT NULL,PRIMARY KEY(scope,id)); CREATE INDEX IF NOT EXISTS idx_trade_entries_scope_ts ON trade_entries(scope,ts); CREATE INDEX IF NOT EXISTS idx_trade_entries_scope_item ON trade_entries(scope,item_id); CREATE TABLE IF NOT EXISTS asset_points(scope TEXT NOT NULL,ts TEXT NOT NULL,plat INTEGER,credits INTEGER,endo INTEGER,ducats INTEGER,aya INTEGER,vitus INTEGER,relic_opened INTEGER,trades INTEGER,mr REAL,percentage_completion REAL,PRIMARY KEY(scope,ts)); CREATE INDEX IF NOT EXISTS idx_asset_points_scope_ts ON asset_points(scope,ts);").map_err(|e|e.to_string())?;
+  for table in ["documents","collection","settings","account_documents","account_collections","trade_entries","asset_points"]{
    let count:u32=tx.query_row("SELECT count(*) FROM sqlite_master WHERE name=?1 AND type='table'",[table],|r|r.get(0)).map_err(|e|e.to_string())?;
-   if count!=1{return Err("数据库迁移发现不兼容结构，已保留旧档".into());}
+   if count!=1{return Err(crate::i18n_error::code("STORE_SCHEMA_INCOMPATIBLE"));}
   }
-  for sql in ["SELECT id,payload FROM documents LIMIT 0","SELECT id,payload FROM collection LIMIT 0","SELECT key,value FROM settings LIMIT 0","SELECT scope,payload FROM account_documents LIMIT 0","SELECT scope,payload FROM account_collections LIMIT 0"]{tx.prepare(sql).map_err(|_|"数据库迁移发现不兼容列，已保留旧档")?;}
+  for sql in ["SELECT id,payload FROM documents LIMIT 0","SELECT id,payload FROM collection LIMIT 0","SELECT key,value FROM settings LIMIT 0","SELECT scope,payload FROM account_documents LIMIT 0","SELECT scope,payload FROM account_collections LIMIT 0","SELECT scope,id,ts,item_id,name,side,quantity,platinum,partner,category FROM trade_entries LIMIT 0","SELECT scope,ts,plat,credits,endo,ducats,aya,vitus,relic_opened,trades,mr,percentage_completion FROM asset_points LIMIT 0"]{tx.prepare(sql).map_err(|_|crate::i18n_error::code("STORE_COLUMNS_INCOMPATIBLE"))?;}
   crate::arbitration_history::initialize(&tx)?;
-  let version:u32=tx.query_row("PRAGMA user_version",[],|r|r.get(0)).map_err(|e|e.to_string())?;if version<5{tx.execute_batch("PRAGMA user_version=5;").map_err(|e|e.to_string())?;}tx.commit().map_err(|e|e.to_string())?;Ok(Self{db,collection_cache:Mutex::new(HashMap::new())})
+  crate::trade_receipts::initialize(&tx)?;
+  let version:u32=tx.query_row("PRAGMA user_version",[],|r|r.get(0)).map_err(|e|e.to_string())?;
+  if version<6{
+   // Backfill relational index tables from existing JSON document payloads.
+   if let Some(legacy_json)=tx.query_row("SELECT payload FROM documents WHERE id=1",[],|r|r.get::<_,String>(0)).optional().map_err(|e|e.to_string())?{
+    if let Ok(parsed)=domain::parse(&legacy_json){
+     sync_relational_indexes(&tx,LEGACY,&parsed)?;
+    }
+   }
+   let scoped_rows:Vec<(String,String)>={
+    let mut stmt=tx.prepare("SELECT scope,payload FROM account_documents").map_err(|e|e.to_string())?;
+    let iter=stmt.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).map_err(|e|e.to_string())?;
+    let mut list=Vec::new();
+    for item in iter{list.push(item.map_err(|e|e.to_string())?);}
+    list
+   };
+   for (scope,payload) in scoped_rows{
+    if let Ok(parsed)=domain::parse(&payload){
+     sync_relational_indexes(&tx,&scope,&parsed)?;
+    }
+   }
+   tx.execute_batch("PRAGMA user_version=6;").map_err(|e|e.to_string())?;
+  }
+  tx.commit().map_err(|e|e.to_string())?;Ok(Self{db,collection_cache:Mutex::new(HashMap::new())})
  }
  pub fn load(&self)->Result<Dataset,String>{self.load_scope(&self.active_scope()?)}
  pub fn save(&self,data:&Dataset)->Result<(),String>{write_data(&self.db,&self.active_scope()?,data)}
  pub fn export_backup(&self)->Result<String,String>{
-  let active=self.active_scope()?;let mut scopes=std::collections::BTreeSet::from([LEGACY.to_owned(),active.clone()]);
-  let mut q=self.db.prepare("SELECT scope FROM account_documents UNION SELECT scope FROM account_collections UNION SELECT scope FROM arbitration_runs UNION SELECT scope FROM arbitration_node_notes").map_err(|e|e.to_string())?;
-  for scope in q.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?{scopes.insert(scope.map_err(|e|e.to_string())?);}
-  let mut accounts=vec![];for scope in scopes{accounts.push(crate::backup::AccountBackup{data:self.load_scope(&scope)?,collection:self.load_collection_for_scope(Some(&scope))?,inventory_changes:Some(self.inventory_changes_for(&scope)?),arbitration_runs:crate::arbitration_history::all(self,&scope)?,arbitration_node_notes:crate::arbitration_history::node_notes(self,&scope)?,account_scope:scope});}
+  let (active, accounts) = self.collect_account_backups()?;
   let active_account = accounts
    .iter()
    .find(|account| account.account_scope == active)
-   .ok_or_else(|| "备份缺少活动账户".to_string())?;
+   .ok_or_else(|| crate::i18n_error::code("BACKUP_ACTIVE_ACCOUNT_MISSING"))?;
   crate::backup::encode_accounts(
    active_account.data.clone(),
    active_account.collection.clone(),
    active,
    accounts,
   )
+ }
+ pub fn export_unified_backup(&self, app_data_dir: &std::path::Path) -> Result<String, String> {
+  let (active, accounts) = self.collect_account_backups()?;
+  let active_account = accounts
+   .iter()
+   .find(|account| account.account_scope == active)
+   .ok_or_else(|| crate::i18n_error::code("BACKUP_ACTIVE_ACCOUNT_MISSING"))?;
+  crate::backup::encode_unified(
+   active_account.data.clone(),
+   active_account.collection.clone(),
+   active,
+   accounts,
+   app_data_dir,
+  )
+ }
+ fn collect_account_backups(&self) -> Result<(String, Vec<crate::backup::AccountBackup>), String> {
+  let active=self.active_scope()?;let mut scopes=std::collections::BTreeSet::from([LEGACY.to_owned(),active.clone()]);
+  let mut q=self.db.prepare("SELECT scope FROM account_documents UNION SELECT scope FROM account_collections UNION SELECT scope FROM arbitration_runs UNION SELECT scope FROM arbitration_node_notes").map_err(|e|e.to_string())?;
+  for scope in q.query_map([],|r|r.get::<_,String>(0)).map_err(|e|e.to_string())?{scopes.insert(scope.map_err(|e|e.to_string())?);}
+  let mut accounts=vec![];for scope in scopes{accounts.push(crate::backup::AccountBackup{data:self.load_scope(&scope)?,collection:self.load_collection_for_scope(Some(&scope))?,inventory_changes:Some(self.inventory_changes_for(&scope)?),arbitration_runs:crate::arbitration_history::all(self,&scope)?,arbitration_node_notes:crate::arbitration_history::node_notes(self,&scope)?,account_scope:scope});}
+  Ok((active, accounts))
  }
  pub fn restore_backup(&mut self,b:&crate::backup::Backup)->Result<(),String>{
   let tx=self.db.transaction().map_err(|e|e.to_string())?;
@@ -144,7 +426,7 @@ impl Store {
     for input in &account.arbitration_runs{let mut run=input.clone();if run.status=="recording"{run.status="interrupted".into();run.gap("从备份恢复的未完成记录");}crate::arbitration_history::validate(&run)?;tx.execute("INSERT INTO arbitration_runs(scope,id,started,status,node,payload) VALUES(?1,?2,?3,?4,?5,?6)",params![account.account_scope,run.id,run.start_utc.as_deref().unwrap_or(""),run.status,run.node_id,serde_json::to_string(&run).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;}
     for (node,note) in &account.arbitration_node_notes{tx.execute("INSERT INTO arbitration_node_notes(scope,node,note) VALUES(?1,?2,?3)",params![account.account_scope,node,note]).map_err(|e|e.to_string())?;}
 write_changes(&tx,&account.account_scope,&account.inventory_changes.clone().unwrap_or_default())?;}
-   set_active(&tx,b.active_account_scope.as_deref().ok_or("备份缺少活动账户")?)?;
+   set_active(&tx,b.active_account_scope.as_deref().ok_or_else(|| crate::i18n_error::code("BACKUP_ACTIVE_ACCOUNT_MISSING"))?)?;
   }else{
    // A v1 export has no reliable ownership proof; keep it in the preserved legacy area.
    write_data(&tx,LEGACY,&b.data)?;let mut collection=b.collection.clone();if let Some(s)=&mut collection{s.account_scope=None;}write_collection(&tx,LEGACY,collection.as_ref())?;set_active(&tx,LEGACY)?;
@@ -415,6 +697,41 @@ mod tests {
 
         store.restore_backup(&backup).unwrap();
         assert_eq!(store.load_collection().unwrap().unwrap().credits, Some(200));
+    }
+
+    #[test]
+    fn corrupt_database_automatically_falls_back_to_bak_and_relational_indexes_stay_synced() {
+        let dir = std::env::temp_dir().join(format!(
+            "myframe-integrity-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("myframe.sqlite3");
+
+        // Create healthy DB with trades + asset points and write .bak
+        {
+            let store = Store::open(&db_path).unwrap();
+            let d = domain::parse(r#"{"generalDataPoints":[{"ts":"2026-01-01T00:00:00Z","plat":120,"credits":5000},{"ts":"2026-01-02T00:00:00Z","plat":240}],"trades":[{"id":"t1","ts":"2026-01-01T12:00:00Z","itemId":"item-a","name":"Item A","side":"sale","quantity":1,"platinum":50},{"id":"t2","ts":"2026-01-02T12:00:00Z","itemId":"item-b","name":"Item B","side":"purchase","quantity":2,"platinum":30}]}"#).unwrap();
+            store.save(&d).unwrap();
+            assert_eq!(store.indexed_trade_summary(LEGACY).unwrap(), (50, 30, 2));
+            assert_eq!(store.query_trades_indexed(LEGACY, Some("item-a"), 10).unwrap().len(), 1);
+            assert_eq!(store.query_asset_points_indexed(LEGACY, Some("2026-01-02T00:00:00Z"), 10).unwrap().len(), 1);
+            store.refresh_bak(&db_path).unwrap();
+            assert!(bak_path_for(&db_path).is_file());
+        }
+
+        // Corrupt the primary DB file on disk
+        std::fs::write(&db_path, b"THIS IS CORRUPTED GARBAGE NOT A SQLITE DATABASE").unwrap();
+
+        // Store::open must automatically recover from .bak and preserve relational indexes
+        {
+            let recovered = Store::open(&db_path).unwrap();
+            assert_eq!(recovered.indexed_trade_summary(LEGACY).unwrap(), (50, 30, 2));
+            assert_eq!(recovered.load().unwrap().general_data_points.len(), 2);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
 }

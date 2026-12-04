@@ -1,5 +1,6 @@
 //! Actual SQLite -> JSON file -> fresh SQLite round trip; never prints account payloads.
 #![allow(dead_code)]
+#[allow(dead_code)] #[path = "../i18n_error.rs"] mod i18n_error;
 #[cfg(test)]
 #[path="../inventory_data.rs"] mod inventory_data;
 #[cfg(test)]

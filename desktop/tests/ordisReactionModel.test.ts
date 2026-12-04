@@ -498,7 +498,7 @@ test('parseOrdisQuipPack validates, sanitizes, splits glitch spans, and prioriti
   const roundTripped = parseOrdisQuipPack(serializeOrdisQuipPack(pack));
   assert.deepEqual(roundTripped, pack);
 
-  // Glitch span splitting
+  // Glitch span splitting (both tail and mid-sentence)
   assert.deepEqual(splitOrdisGlitchLine('稳健入账 +100p 【虚空暴富！】'), {
     text: '稳健入账 +100p',
     glitchText: '【虚空暴富！】',
@@ -507,6 +507,22 @@ test('parseOrdisQuipPack validates, sanitizes, splits glitch spans, and prioriti
     text: 'Vault topped up +100p',
     glitchText: '[CORNER MARKET]',
   });
+  assert.deepEqual(
+    splitOrdisGlitchLine('这笔白金进账，我心里简直——【把整座中继站买下来！】——替您高兴。'),
+    {
+      text: '这笔白金进账，我心里简直——',
+      glitchText: '【把整座中继站买下来！】',
+      afterGlitchText: '——替您高兴。',
+    },
+  );
+  assert.deepEqual(
+    splitOrdisGlitchLine('Vault looks—[BUY THE RELAY!]—positively radiant.'),
+    {
+      text: 'Vault looks—',
+      glitchText: '[BUY THE RELAY!]',
+      afterGlitchText: '—positively radiant.',
+    },
+  );
 
   // AI pack priority when enabled & language matches
   const fromAi = pickEconomyReactionQuip('plat_gain', 'medium', 250, false, {}, 0, {
@@ -537,6 +553,25 @@ test('parseOrdisQuipPack validates, sanitizes, splits glitch spans, and prioriti
     useAiQuipPack: true,
   });
   assert.ok(fallbackLang.templateKey?.startsWith('builtin:en:plat_gain:'));
+
+  // Reasoning <think> blocks, unanchored fences, and {delta}/{combo} prose around JSON parse cleanly
+  const thinkAndFenced = [
+    '<think>应该包含 {delta} 占位符，例如 {"draft": true}</think>',
+    '好的指挥官，请使用 {delta} 格式的台词包：',
+    '```json',
+    JSON.stringify({ plat_gain: ['入账 +{delta}p！奥迪斯很满意。'] }),
+    '```',
+    '说明：{delta} 会在运行时自动替换。',
+  ].join('\n');
+  const parsedThink = parseOrdisQuipPack(thinkAndFenced, { defaultLang: 'zh' });
+  assert.ok(parsedThink);
+  assert.deepEqual(parsedThink.lines.plat_gain, ['入账 +{delta}p！奥迪斯很满意。']);
+
+  const unfencedWithBraces =
+    '提示：保留 {delta} 占位符。\n{"plat_gain": ["+{delta}p 落袋为安！"]}\n注：{combo} 可选。';
+  const parsedUnfenced = parseOrdisQuipPack(unfencedWithBraces, { defaultLang: 'zh' });
+  assert.ok(parsedUnfenced);
+  assert.deepEqual(parsedUnfenced.lines.plat_gain, ['+{delta}p 落袋为安！']);
 });
 
 test('bulk Aya exchange in a single snapshot counts every spent Aya into comboCount and accumulates across follow-up syncs', () => {
@@ -598,4 +633,145 @@ test('bulk Aya exchange in a single snapshot counts every spent Aya into comboCo
   assert.equal(r2.reaction.delta, -9);
   assert.equal(r2.reaction.comboCount, 9);
   assert.equal(r2.nextCombo?.count, 9);
+});
+
+test('extractEconomyBaseline treats absent Vitus/Kuva/Aya as 0 only when snapshot.complete === true', () => {
+  const incomplete = extractEconomyBaseline(
+    'acc-complete',
+    {
+      complete: false,
+      counts: {},
+      playerProfile: { platinum: 100, endo: 1000, ducats: 200 },
+    },
+    1000,
+  );
+  assert.equal(incomplete.vitus, null);
+  assert.equal(incomplete.kuva, null);
+  assert.equal(incomplete.aya, null);
+
+  const complete = extractEconomyBaseline(
+    'acc-complete',
+    {
+      complete: true,
+      counts: {},
+      playerProfile: { platinum: 100, endo: 1000, ducats: 200 },
+    },
+    2000,
+  );
+  assert.equal(complete.vitus, 0);
+  assert.equal(complete.kuva, 0);
+  assert.equal(complete.aya, 0);
+
+  // Spending the very last Aya (key vanishes in complete snapshot) triggers aya_exchange
+  const prevWithAya = extractEconomyBaseline(
+    'acc-complete',
+    {
+      complete: true,
+      counts: { [AYA_ITEM_ID]: 3, [VITUS_ITEM_ID]: 15, [KUVA_ITEM_ID]: 2000 },
+      playerProfile: { platinum: 100, endo: 1000, ducats: 200 },
+    },
+    1000,
+  );
+  const res = reconcileEconomySnapshot({
+    prevBaseline: prevWithAya,
+    nextBaseline: complete,
+    pendingDedupe: null,
+    activeCombo: null,
+    prefs: defaultOrdisReactionPreferences(),
+    nowMs: 2000,
+    en: true,
+  });
+  assert.equal(res.reaction?.kind, 'aya_exchange');
+  assert.equal(res.reaction?.oldValue, 3);
+  assert.equal(res.reaction?.newValue, 0);
+  assert.equal(res.reaction?.delta, -3);
+});
+
+test('evaluateTradeFinishedReaction accumulates existingPendingDedupe across back-to-back trades within 12s', () => {
+  const prefs = defaultOrdisReactionPreferences();
+  const baseline = makeBaseline({ platinum: 1000 });
+
+  // Trade 1: +100p sale at t=10_000
+  const t1 = evaluateTradeFinishedReaction({
+    baseline,
+    trade: { direction: 'sale', platinum: 100, partner: 'BuyerA' },
+    prefs,
+    nowMs: 10_000,
+    en: true,
+    seed: 1,
+  });
+  assert.equal(t1.reaction?.oldValue, 1000);
+  assert.equal(t1.reaction?.newValue, 1100);
+  assert.deepEqual(t1.pendingDedupe, {
+    deltaPlatinum: 100,
+    expiresAtMs: 10_000 + TRADE_DEDUPE_WINDOW_MS,
+  });
+
+  // Trade 2: +250p sale at t=15_000 (within 12s, before next snapshot updates baseline)
+  const t2 = evaluateTradeFinishedReaction({
+    baseline,
+    trade: { direction: 'sale', platinum: 250, partner: 'BuyerB' },
+    prefs,
+    nowMs: 15_000,
+    en: true,
+    seed: 2,
+    existingPendingDedupe: t1.pendingDedupe,
+  });
+  assert.equal(t2.reaction?.oldValue, 1100);
+  assert.equal(t2.reaction?.newValue, 1350);
+  assert.equal(t2.reaction?.delta, 250);
+  assert.deepEqual(t2.pendingDedupe, {
+    deltaPlatinum: 350,
+    expiresAtMs: 15_000 + TRADE_DEDUPE_WINDOW_MS,
+  });
+
+  // Subsequent snapshot arriving with combined +350p delta is cleanly deduped
+  const reconciled = reconcileEconomySnapshot({
+    prevBaseline: baseline,
+    nextBaseline: makeBaseline({ platinum: 1350 }),
+    pendingDedupe: t2.pendingDedupe,
+    activeCombo: null,
+    prefs,
+    nowMs: 18_000,
+    en: true,
+  });
+  assert.equal(reconciled.reaction, null);
+  assert.equal(reconciled.pendingDedupe, null);
+
+  // Expired existingPendingDedupe does not offset oldValue or accumulate deltaPlatinum
+  const afterExpiry = evaluateTradeFinishedReaction({
+    baseline,
+    trade: { direction: 'purchase', platinum: 40, partner: 'SellerC' },
+    prefs,
+    nowMs: 15_000 + TRADE_DEDUPE_WINDOW_MS + 1,
+    en: true,
+    seed: 3,
+    existingPendingDedupe: t2.pendingDedupe,
+  });
+  assert.equal(afterExpiry.reaction?.oldValue, 1000);
+  assert.equal(afterExpiry.reaction?.newValue, 960);
+  assert.equal(afterExpiry.pendingDedupe?.deltaPlatinum, -40);
+});
+
+test('all built-in ZH economy reaction quips remain concise without verbose filler', () => {
+  const tiers = ['small', 'medium', 'large'] as const;
+  for (const kind of ORDIS_REACTION_KINDS) {
+    for (const tier of tiers) {
+      for (let seed = 0; seed < 12; seed += 1) {
+        const quip = pickEconomyReactionQuip(
+          kind,
+          tier,
+          100,
+          false,
+          { itemName: '绝路 Prime', partner: 'Tenno', comboCount: 3 },
+          seed,
+        );
+        const full = `${quip.text}${quip.glitchText ?? ''}${quip.afterGlitchText ?? ''}`;
+        assert.ok(
+          full.length <= 52,
+          `expected crisp ZH reaction quip (<= 52 chars) for ${kind}/${tier}/${quip.templateKey}, got ${full.length}: ${full}`,
+        );
+      }
+    }
+  }
 });

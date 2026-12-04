@@ -21,8 +21,10 @@
 .resourceSourceScopeBar b{padding:1px 5px;border-radius:99px;background:rgba(255,255,255,.08);font-size:11px;font-weight:500;font-variant-numeric:tabular-nums}
 .resourceSourceProgressRow{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--color-navigation-hover,#aeb9d0);font-variant-numeric:tabular-nums}
 .resourceSourceProgressTrack{flex:1;height:6px;border-radius:99px;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.06);overflow:hidden}
-.resourceSourceProgressTrack>i{display:block;height:100%;border-radius:inherit;background:#9e7cf5;transition:width .2s ease}
+.resourceSourceProgressTrack>i{display:block;height:100%;border-radius:inherit;background:#9e7cf5;transform-origin:left center;transition:transform 200ms var(--ease-out-expo,ease);animation:motionProgressReveal 200ms var(--ease-out-expo,ease) both}
 .resourceSourceProgressTrack>i.ok{background:#7be0b0}
+:root[data-motion-tier='reduced'] .resourceSourceProgressTrack>i,:root[data-reduced-motion='true'] .resourceSourceProgressTrack>i{animation:none;transition-duration:var(--motion-t1-base,100ms)}
+@media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .resourceSourceProgressTrack>i{animation:none;transition-duration:var(--motion-t1-base,100ms)}}
 .resourceSourceUsage{display:flex;flex-direction:column;gap:8px}
 .resourceUsageHeader{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .resourceUsageHeader h4{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:500}

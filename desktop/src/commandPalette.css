@@ -1,7 +1,7 @@
 .cmdPaletteShade {
   position: fixed;
   inset: 0;
-  z-index: 1200;
+  z-index: var(--z-palette, 1200);
   display: flex;
   align-items: flex-start;
   justify-content: center;
@@ -229,4 +229,93 @@
 
 :root[data-motion-tier='reduced'] .cmdPaletteArrow {
   transform: none;
+}
+
+.cmdPaletteScopes {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--ui-line, #ffffff14);
+  background: var(--color-bg-1, #101623);
+}
+
+.cmdPaletteScopeChip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-line, #ffffff18);
+  background: var(--color-bg-2, #171e30);
+  color: var(--color-navigation-hover, #aeb9d0);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.cmdPaletteScopeChip:hover {
+  background: var(--color-card-hover, #272f47);
+  color: var(--color-text, #fff);
+}
+
+.cmdPaletteScopeChip.is-active {
+  background: var(--color-tab-active, #5923cb);
+  border-color: var(--color-tab-hover, #5e44af);
+  color: var(--color-text-bg, #fff);
+  font-weight: 500;
+}
+
+.cmdPaletteItemWrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.cmdPaletteSectionHeader {
+  padding: 6px 10px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-navigation, #8a8c95);
+}
+
+.cmdPaletteSecondaryAction {
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 45%, var(--ui-line-strong));
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 24%, var(--color-bg-2));
+  color: var(--color-text, #fff);
+  font-size: 11px;
+  line-height: 15px;
+  white-space: nowrap;
+}
+
+.cmdPaletteBadge.kind-setting {
+  border-color: color-mix(in srgb, var(--color-tab-lighter, #a68df2) 35%, transparent);
+  color: var(--color-text, #fff);
+}
+
+.cmdPaletteBadge.kind-tracker {
+  border-color: color-mix(in srgb, var(--color-buy-active, #11a64f) 45%, transparent);
+  color: var(--color-text, #fff);
+}
+
+.cmdPaletteLoading {
+  display: inline-flex;
+  align-items: center;
+  color: var(--color-navigation-hover, #b8c2d8);
+}
+
+@keyframes cmdPaletteSpinKey {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.cmdPaletteSpin {
+  animation: cmdPaletteSpinKey 0.85s linear infinite;
+}
+
+:root[data-motion-tier='reduced'] .cmdPaletteSpin {
+  animation: none;
 }

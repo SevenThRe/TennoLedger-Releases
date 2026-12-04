@@ -56,7 +56,7 @@ fn http_client() -> Result<&'static reqwest::blocking::Client, String> {
                 .redirect(reqwest::redirect::Policy::none())
                 .user_agent("TennoLedger/0.1 public-price-reader")
                 .build()
-                .map_err(|_| "公开价格TLS初始化失败".to_string())
+                .map_err(|_| crate::i18n_error::code("ALECA_TLS_INIT_FAILED"))
         })
         .as_ref()
         .map_err(Clone::clone)
@@ -77,23 +77,23 @@ fn valid_slugs(slugs: &[String]) -> Result<(), String> {
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
         })
     {
-        return Err("公开价格请求仅支持1至200个有效市场slug".into());
+        return Err(crate::i18n_error::code("ALECA_SLUGS_INVALID"));
     }
     Ok(())
 }
 
 fn decode(body: &str, slugs: &[String], at: &str) -> Result<Vec<Price>, String> {
     let values: Vec<serde_json::Value> =
-        serde_json::from_str(body).map_err(|_| "Aleca公开价格响应格式变化")?;
+        serde_json::from_str(body).map_err(|_| crate::i18n_error::code("ALECA_RESPONSE_SCHEMA_CHANGED"))?;
     if values.len() != slugs.len() {
-        return Err("Aleca公开价格响应数量不符，未推测顺序".into());
+        return Err(crate::i18n_error::code("ALECA_RESPONSE_COUNT_MISMATCH"));
     }
     values
         .into_iter()
         .zip(slugs)
         .map(|(value, slug)| {
             if !value.is_null() && !value.is_object() {
-                return Err("Aleca公开价格条目格式变化".into());
+                return Err(crate::i18n_error::code("ALECA_RESPONSE_SCHEMA_CHANGED"));
             }
             let number = |field: &str| -> Result<Option<u32>, String> {
                 let Some(v) = value.get(field).filter(|v| !v.is_null()) else {
@@ -102,14 +102,14 @@ fn decode(body: &str, slugs: &[String], at: &str) -> Result<Vec<Price>, String> 
                 let n = v
                     .as_u64()
                     .filter(|n| *n <= 2147483647)
-                    .ok_or("Aleca公开价格值无效")?;
+                    .ok_or_else(|| crate::i18n_error::code("ALECA_PRICE_VALUE_INVALID"))?;
                 Ok(Some(n as u32))
             };
             let volume = match value.get("volume").filter(|v| !v.is_null()) {
                 Some(v) => Some(
                     v.as_u64()
                         .filter(|n| *n <= 9007199254740991)
-                        .ok_or("公开价格成交量无效")?,
+                        .ok_or_else(|| crate::i18n_error::code("ALECA_PRICE_VALUE_INVALID"))?,
                 ),
                 None => None,
             };
@@ -133,19 +133,19 @@ fn fetch_remote(missing: &[String]) -> Result<Vec<Price>, String> {
         .post(URL)
         .json(missing)
         .send()
-        .map_err(|_| "Aleca公开价格连接失败")?;
+        .map_err(|_| crate::i18n_error::code("ALECA_CONNECT_FAILED"))?;
     if !response.status().is_success() {
-        return Err(format!("Aleca公开价格HTTP {}", response.status().as_u16()));
+        return Err(crate::i18n_error::with_params("ALECA_HTTP_ERROR", serde_json::json!({"status": response.status().as_u16()})));
     }
     let mut bytes = Vec::new();
     response
         .take(262145)
         .read_to_end(&mut bytes)
-        .map_err(|_| "公开价格响应读取失败")?;
+        .map_err(|_| crate::i18n_error::code("ALECA_RESPONSE_READ_FAILED"))?;
     if bytes.len() > 262144 {
-        return Err("公开价格响应超限".into());
+        return Err(crate::i18n_error::code("ALECA_RESPONSE_TOO_LARGE"));
     }
-    let body = std::str::from_utf8(&bytes).map_err(|_| "公开价格响应编码无效")?;
+    let body = std::str::from_utf8(&bytes).map_err(|_| crate::i18n_error::code("ALECA_RESPONSE_UTF8_INVALID"))?;
     decode(body, missing, &chrono::Utc::now().to_rfc3339())
 }
 
@@ -158,10 +158,10 @@ fn read_with(
 ) -> Result<Vec<Price>, String> {
     valid_slugs(&slugs)?;
     if platform != "pc" {
-        return Err("Aleca公开价格源仅确认PC，不套用于其他平台".into());
+        return Err(crate::i18n_error::code("ALECA_PC_ONLY"));
     }
     let (missing, slot) = {
-        let mut cache = cache_mutex.lock().map_err(|_| "公开价格队列锁错误")?;
+        let mut cache = cache_mutex.lock().map_err(|_| crate::i18n_error::code("ALECA_LOCK_FAILED"))?;
         cache.items.retain(|_, (time, _)| time.elapsed() < CACHE_TTL);
         let mut missing: Vec<String> = slugs
             .iter()
@@ -178,7 +178,7 @@ fn read_with(
                         .items
                         .get(&slug)
                         .map(|(_, p)| p.clone())
-                        .ok_or_else(|| "公开价格未返回对应slug".into())
+                        .ok_or_else(|| crate::i18n_error::code("ALECA_SLUG_NOT_RETURNED"))
                 })
                 .collect();
         }
@@ -193,7 +193,7 @@ fn read_with(
     }
     let fetched = fetcher(&missing)?;
 
-    let mut cache = cache_mutex.lock().map_err(|_| "公开价格队列锁错误")?;
+    let mut cache = cache_mutex.lock().map_err(|_| crate::i18n_error::code("ALECA_LOCK_FAILED"))?;
     let inserted_at = Instant::now();
     for price in fetched {
         cache.items.insert(price.slug.clone(), (inserted_at, price));
@@ -205,7 +205,7 @@ fn read_with(
                 .items
                 .get(&slug)
                 .map(|(_, p)| p.clone())
-                .ok_or_else(|| "公开价格未返回对应slug".into())
+                .ok_or_else(|| crate::i18n_error::code("ALECA_SLUG_NOT_RETURNED"))
         })
         .collect()
 }
@@ -219,7 +219,7 @@ fn read(slugs: Vec<String>, platform: &str) -> Result<Vec<Price>, String> {
 pub async fn market_aleca_prices(slugs: Vec<String>, platform: String) -> Result<Vec<Price>, String> {
     tauri::async_runtime::spawn_blocking(move || read(slugs, &platform))
         .await
-        .map_err(|_| "公开价格任务失败".to_string())?
+        .map_err(|_| crate::i18n_error::code("ALECA_TASK_FAILED"))?
 }
 
 #[cfg(test)]

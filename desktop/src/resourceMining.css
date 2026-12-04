@@ -23,7 +23,7 @@
 .miningZoneCard header{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .miningZoneCard header strong{font-size:14px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .miningZoneBar{height:4px;border-radius:99px;background:rgba(0,0,0,.3);overflow:hidden}
-.miningZoneBar>i{display:block;height:100%;border-radius:inherit;background:var(--color-tab-lighter);transition:width .2s ease}
+.miningZoneBar>i{display:block;height:100%;border-radius:inherit;background:var(--color-tab-lighter);transform-origin:left center;transition:transform 200ms var(--ease-out-expo,ease);animation:motionProgressReveal 200ms var(--ease-out-expo,ease) both}
 .miningZoneBar>i.ok{background:#7be0b0}
 .miningZoneBar>i.warn{background:#e8aa62}
 .miningStatusBadge{display:inline-flex;align-items:center;gap:5px;font-size:11px;padding:2px 7px;border-radius:99px;background:var(--color-card);border:1px solid var(--ui-line);color:var(--color-text);white-space:nowrap}
@@ -63,7 +63,7 @@
 .miningCardGrid.ores{grid-template-columns:repeat(4,minmax(0,1fr))}
 .miningCardGrid.gems{grid-template-columns:repeat(3,minmax(0,1fr))}
 .miningCard{position:relative;overflow:hidden;isolation:isolate;display:flex;flex-direction:column;gap:6px;padding:9px 10px;border:1px solid var(--ui-line);border-radius:10px;background-color:var(--color-card);background-image:radial-gradient(circle at 20% 10%,color-mix(in srgb,var(--vein-color,#66b7f0) 14%,transparent),transparent 62%);color:var(--color-text);text-align:left;cursor:pointer;min-width:0;transition:border-color .14s ease,transform .14s ease,background-color .14s ease}
-.miningCard::before{content:'';position:absolute;left:0;right:0;bottom:0;height:var(--fill-pct,0%);background:linear-gradient(0deg,var(--fill-color,transparent) 0%,color-mix(in srgb,var(--fill-color,transparent) 32%,transparent) 100%);pointer-events:none;z-index:0;transition:height .22s ease}
+.miningCard::before{content:'';position:absolute;left:0;right:0;bottom:0;height:100%;transform-origin:bottom center;transform:scaleY(var(--fill-pct,0%));background:linear-gradient(0deg,var(--fill-color,transparent) 0%,color-mix(in srgb,var(--fill-color,transparent) 32%,transparent) 100%);pointer-events:none;z-index:0;transition:transform 220ms var(--ease-out-expo,ease)}
 .miningCard>*{position:relative;z-index:1}
 .miningCard:hover{border-color:color-mix(in srgb,var(--vein-color,#66b7f0) 55%,var(--ui-line-strong));background-color:var(--color-card-hover);transform:translateY(-1px)}
 .miningCard.selected{border-color:var(--color-tab-lighter);background-color:var(--color-card-active)}
@@ -85,7 +85,7 @@
 .miningCardRatio b.muted{color:var(--color-navigation-hover);font-weight:500}
 .miningCardRatio span{color:var(--color-navigation-hover)}
 .miningCardBar{height:6px;border-radius:99px;background:rgba(0,0,0,.34);border:1px solid rgba(255,255,255,.06);overflow:hidden}
-.miningCardBar>i{display:block;height:100%;border-radius:inherit;background:var(--vein-color,#66b7f0);transition:width .2s ease}
+.miningCardBar>i{display:block;height:100%;border-radius:inherit;background:var(--vein-color,#66b7f0);transform-origin:left center;transition:transform 200ms var(--ease-out-expo,ease);animation:motionProgressReveal 200ms var(--ease-out-expo,ease) both}
 .miningCardBar>i.ok,.miningCard.covered .miningCardBar>i{background:#7be0b0}
 .miningCard.bpBlocked .miningCardBar>i{background:#e8aa62}
 
@@ -110,7 +110,7 @@
 .miningBlueprintRow small{font-size:11px;color:var(--color-navigation-hover)}
 .miningBlueprintRow>b{font-size:12px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
 
-.miningDetailShade{position:fixed;inset:0;z-index:60;background:rgba(6,9,14,.74);backdrop-filter:blur(4px);display:grid;place-items:center;padding:20px}
+.miningDetailShade{position:fixed;inset:0;z-index:60;background:rgba(6,9,14,.74);backdrop-filter:blur(var(--motion-t2-blur,4px));display:grid;place-items:center;padding:20px}
 .miningDetailDialog{width:min(560px,100%);max-height:min(82vh,680px);display:flex;flex-direction:column;gap:12px;padding:16px;border:1px solid var(--ui-line-strong);border-radius:12px;background:var(--color-bg-1);color:var(--color-text);box-shadow:0 24px 60px rgba(0,0,0,.55)}
 .miningDrillHeader{display:flex;align-items:center;gap:10px}
 .miningDrillHeader>img{width:46px;height:46px;object-fit:contain;flex:none}
@@ -169,3 +169,8 @@
  .miningCardGrid.ores,.miningCardGrid.gems{grid-template-columns:repeat(2,minmax(0,1fr))}
  .miningDrillNumbers{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+:root[data-motion-tier='reduced'] .miningZoneBar>i,:root[data-reduced-motion='true'] .miningZoneBar>i,:root[data-motion-tier='reduced'] .miningCardBar>i,:root[data-reduced-motion='true'] .miningCardBar>i{animation:none;transition-duration:var(--motion-t1-base,100ms)}
+:root[data-motion-tier='reduced'] .miningCard::before,:root[data-reduced-motion='true'] .miningCard::before{transition-duration:var(--motion-t1-base,100ms)}
+:root[data-motion-tier='reduced'] .miningCard:hover,:root[data-reduced-motion='true'] .miningCard:hover{transform:none}
+:root[data-motion-tier='reduced'] .miningDetailShade,:root[data-reduced-motion='true'] .miningDetailShade{backdrop-filter:none;background:rgba(6,9,14,.88)}
+@media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .miningZoneBar>i,:root:not([data-motion-tier='full']) .miningCardBar>i{animation:none;transition-duration:var(--motion-t1-base,100ms)}:root:not([data-motion-tier='full']) .miningCard::before{transition-duration:var(--motion-t1-base,100ms)}:root:not([data-motion-tier='full']) .miningCard:hover{transform:none}:root:not([data-motion-tier='full']) .miningDetailShade{backdrop-filter:none;background:rgba(6,9,14,.88)}}

@@ -14,18 +14,11 @@ if($LASTEXITCODE -ne 0){throw 'Build resource preparation failed'}
 if($LASTEXITCODE -ne 0){throw 'Helper preparation failed'}
 & $Python (Join-Path $PSScriptRoot 'build_reference_pack.py')
 if($LASTEXITCODE -ne 0){throw 'Reference artwork pack build failed'}
-$collector=Join-Path $root 'desktop/src-tauri/collector-bin/myframe-collector/myframe-collector.exe'
-if($RebuildCollector -or -not(Test-Path -LiteralPath $collector)){
- $hasBuildDependencies=& $Python -c 'import PyInstaller,rapidocr_onnxruntime,setuptools'
- if($LASTEXITCODE -ne 0){
-  $venv=Join-Path $root '.venv'
-  & $Python -m venv $venv
-  if($LASTEXITCODE -ne 0){throw 'Python 3.11 virtual environment creation failed'}
-  $Python=Join-Path $venv 'Scripts/python.exe'
-  & $Python -m pip install -r (Join-Path $root 'collector/requirements-build.txt')
-  if($LASTEXITCODE -ne 0){throw 'Collector build dependency installation failed'}
- }
- & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'collector/build_worker.ps1') -Python $Python
- if($LASTEXITCODE -ne 0){throw 'Collector compilation or self-test failed'}
+$collectorDir=Join-Path $root 'desktop/src-tauri/collector-bin/myframe-collector'
+$collector=Join-Path $collectorDir 'myframe-collector.exe'
+$legacyInternal=Join-Path $collectorDir '_internal'
+if($RebuildCollector -or -not(Test-Path -LiteralPath $collector) -or (Test-Path -LiteralPath $legacyInternal)){
+ & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'collector-rs/build-collector.ps1') -OutDir $collectorDir
+ if($LASTEXITCODE -ne 0){throw 'Rust collector compilation or self-test failed'}
 }
 Write-Output 'Build resources, pinned helper, notification dependency and collector are ready.'

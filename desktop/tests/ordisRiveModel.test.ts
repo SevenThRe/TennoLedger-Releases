@@ -240,7 +240,7 @@ test('computeOrdisSwoopFrame executes 4-beat aerodynamic swoop choreography', ()
   assert.equal(Number.isFinite(zeroDist.diveTilt), true);
 });
 
-test('resolveOrdisRiveTargets enables talking vocal pulse unless reducedMotion or doze is active', () => {
+test('resolveOrdisRiveTargets lets active glitch, reaction, or talking override doze while keeping quiet doze asleep', () => {
   const active = resolveOrdisRiveTargets({
     mood: 'idle',
     facing: 'right',
@@ -257,19 +257,177 @@ test('resolveOrdisRiveTargets enables talking vocal pulse unless reducedMotion o
   });
   assert.equal(reduced.talking, false);
 
-  const dozing = resolveOrdisRiveTargets({
+  // Quiet doze still puts eyes to sleep (moodNum 7) with talking off
+  const quietDoze = resolveOrdisRiveTargets({
+    mood: 'idle',
+    behavior: 'doze',
+    facing: 'right',
+    talking: false,
+    reduced: false,
+  });
+  assert.equal(quietDoze.moodNum, 7);
+  assert.equal(quietDoze.talking, false);
+
+  // Active talking wakes Rive eyes out of doze and pulses vocal layer
+  const talkingWhileDozing = resolveOrdisRiveTargets({
     mood: 'idle',
     behavior: 'doze',
     facing: 'right',
     talking: true,
     reduced: false,
   });
-  assert.equal(dozing.moodNum, 7);
-  assert.equal(dozing.talking, false);
+  assert.equal(talkingWhileDozing.moodNum, 0);
+  assert.equal(talkingWhileDozing.talking, true);
+
+  // Reduced motion keeps talking off even when talking=true during doze
+  const reducedTalkingDoze = resolveOrdisRiveTargets({
+    mood: 'idle',
+    behavior: 'doze',
+    facing: 'right',
+    talking: true,
+    reduced: true,
+  });
+  assert.equal(reducedTalkingDoze.moodNum, 7);
+  assert.equal(reducedTalkingDoze.talking, false);
+
+  // Active glitch overrides doze
+  const glitchWhileDozing = resolveOrdisRiveTargets({
+    mood: 'glitch',
+    behavior: 'doze',
+    facing: 'left',
+  });
+  assert.equal(glitchWhileDozing.moodNum, 4);
+
+  // Active reactions (both gain and spend) override doze
+  const gainWhileDozing = resolveOrdisRiveTargets({
+    mood: 'idle',
+    behavior: 'doze',
+    reactionKind: 'plat_gain',
+    facing: 'left',
+  });
+  assert.equal(gainWhileDozing.moodNum, 5);
+
+  const spendWhileDozing = resolveOrdisRiveTargets({
+    mood: 'idle',
+    behavior: 'doze',
+    reactionKind: 'plat_spend',
+    facing: 'left',
+  });
+  assert.equal(spendWhileDozing.moodNum, 0);
 
   const silent = resolveOrdisRiveTargets({
     mood: 'idle',
     facing: 'right',
   });
   assert.equal(silent.talking, false);
+});
+
+test('resolveOrdisRiveTargets drives subtle lookY, diveTilt, and talking micro-motion for chatter_bob', () => {
+  const step0Right = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'right',
+    behavior: 'chatter_bob',
+    reduced: false,
+  });
+  assert.equal(step0Right.talking, true);
+  assert.ok(step0Right.lookY < 0, `expected upward perk lookY < 0, got ${step0Right.lookY}`);
+  assert.ok(step0Right.diveTilt > 0, `expected subtle positive tilt when facing right, got ${step0Right.diveTilt}`);
+
+  const step0Left = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'left',
+    behavior: 'chatter_bob',
+    reduced: false,
+  });
+  assert.equal(step0Left.talking, true);
+  assert.ok(step0Left.diveTilt < 0, `expected subtle negative tilt when facing left, got ${step0Left.diveTilt}`);
+
+  // Step 1 nods down and counter-tilts for visible multi-beat bobbing
+  const step1Right = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'right',
+    behavior: 'chatter_bob',
+    chatterBobStep: 1,
+    reduced: false,
+  });
+  assert.equal(step1Right.talking, true);
+  assert.ok(step1Right.lookY > 0, `expected downward nod lookY > 0 on step 1, got ${step1Right.lookY}`);
+  assert.ok(step1Right.diveTilt < 0, `expected counter-tilt on step 1, got ${step1Right.diveTilt}`);
+
+  // Explicit diveTiltOverride takes precedence over chatter_bob micro-tilt
+  const overridden = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'right',
+    behavior: 'chatter_bob',
+    diveTiltOverride: 0.75,
+    reduced: false,
+  });
+  assert.equal(overridden.diveTilt, 0.75);
+
+  // Reduced motion disables chatter_bob expressive tilt, lookY offset, and talking pulse
+  const reduced = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'right',
+    behavior: 'chatter_bob',
+    reduced: true,
+  });
+  assert.equal(reduced.lookY, 0);
+  assert.equal(reduced.diveTilt, 0);
+  assert.equal(reduced.talking, false);
+});
+
+test('resolveOrdisRiveTargets resolves audio-reactive voiceLevel and glitchVoice safely', () => {
+  const active = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'right',
+    talking: true,
+    voiceLevel: 0.7345,
+    glitchVoice: false,
+    reduced: false,
+  });
+  assert.equal(active.talking, true);
+  assert.equal(active.voiceLevel, 0.735);
+  assert.equal(active.glitchVoice, false);
+
+  const glitchAudio = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'right',
+    talking: true,
+    voiceLevel: 1.8,
+    glitchVoice: true,
+    reduced: false,
+  });
+  assert.equal(glitchAudio.voiceLevel, 1);
+  assert.equal(glitchAudio.glitchVoice, true);
+
+  // Mood=glitch while talking automatically flags glitchVoice
+  const glitchMood = resolveOrdisRiveTargets({
+    mood: 'glitch',
+    facing: 'left',
+    talking: true,
+    voiceLevel: 0.5,
+  });
+  assert.equal(glitchMood.glitchVoice, true);
+
+  // Silent, dozing, or reduced motion clamps voiceLevel to 0 and glitchVoice to false
+  const silent = resolveOrdisRiveTargets({
+    mood: 'glitch',
+    facing: 'left',
+    talking: false,
+    voiceLevel: 0.9,
+    glitchVoice: true,
+  });
+  assert.equal(silent.voiceLevel, 0);
+  assert.equal(silent.glitchVoice, false);
+
+  const reduced = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'right',
+    talking: true,
+    voiceLevel: 0.8,
+    glitchVoice: true,
+    reduced: true,
+  });
+  assert.equal(reduced.voiceLevel, 0);
+  assert.equal(reduced.glitchVoice, false);
 });

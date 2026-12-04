@@ -1,26 +1,31 @@
 import {
   ArrowUpRight,
   Award,
+  Check,
   Coins,
+  Copy,
   ExternalLink,
   Flame,
   ListChecks,
   MapPin,
   Package,
   PictureInPicture2,
+  Plus,
+  Scale,
   Sparkles,
   Star,
   Store,
   Zap,
 } from 'lucide-react';
-import { memo } from 'react';
-import type { AssistantResultCard } from '../../assistantConfigModel';
+import { memo, useId, useState } from 'react';
+import type { AssistantResultCard, RivenRollEvaluation } from '../../assistantConfigModel';
 import type {
   AssistantMarketTradeTarget,
   AssistantNavigateTarget,
 } from '../../assistantModel';
 import MarketPlanCard from '../../MarketPlanCard';
 import { marketSubtypeLabel } from '../../marketSpecial';
+import AppActionProposalCard from './AppActionProposalCard';
 import BuildLoadoutCard from './BuildLoadoutCard';
 import MissingPurchaseCard from './MissingPurchaseCard';
 import WebSearchCard from './WebSearchCard';
@@ -31,13 +36,101 @@ export type ResultCardRendererProps = {
   accountScope?: string;
   onCloseDrawer: () => void;
   onOpenWiki: (url: string) => void;
+  onOpenExternal?: (url: string) => void;
   onOpenTrade: (target: AssistantMarketTradeTarget) => void;
   onQuickNavigate: (target: AssistantNavigateTarget) => void;
   onFocusTodo: (todoId?: string, readyOnly?: boolean) => void;
   onOpenHud: () => void;
   onAddFavorites?: (itemIds: string[]) => Promise<void> | void;
+  onQuickPrompt?: (prompt: string) => void;
+  onAskFollowUp?: (prompt: string) => void;
   onCardStateChange?: (cardId: string, patch: Partial<AssistantResultCard>) => void;
 };
+
+function InlinePriceSparkline({
+  points,
+  label,
+}: {
+  points: readonly number[];
+  label: string;
+}) {
+  const gradId = useId();
+  if (points.length < 2) return null;
+  const w = 112;
+  const h = 28;
+  const pad = 3;
+  const min = Math.min(...points);
+  const max = Math.max(...points);
+  const span = Math.max(1, max - min);
+  const coords = points.map((val, idx) => {
+    const x = pad + (idx / Math.max(1, points.length - 1)) * (w - pad * 2);
+    const y = h - pad - ((val - min) / span) * (h - pad * 2);
+    return `${x.toFixed(1)},${y.toFixed(1)}`;
+  });
+  const linePath = coords.join(' ');
+  const areaPath = `${pad},${h - pad} ${linePath} ${w - pad},${h - pad}`;
+  const trendUp = points[points.length - 1] >= points[0];
+  const strokeColor = trendUp ? 'var(--cmd-mint, #34d399)' : 'var(--cmd-gold, #e5b869)';
+
+  return (
+    <svg
+      className="ordisSparklineSvg"
+      width={w}
+      height={h}
+      viewBox={`0 0 ${w} ${h}`}
+      role="img"
+      aria-label={label}
+    >
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor={strokeColor} stopOpacity="0.28" />
+          <stop offset="100%" stopColor={strokeColor} stopOpacity="0.02" />
+        </linearGradient>
+      </defs>
+      <polygon points={areaPath} fill={`url(#${gradId})`} />
+      <polyline
+        fill="none"
+        stroke={strokeColor}
+        strokeWidth="1.6"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        points={linePath}
+      />
+    </svg>
+  );
+}
+
+function renderRivenColumn(roll: RivenRollEvaluation, isWinner: boolean, en: boolean) {
+  return (
+    <div className={`ordisRivenCol${isWinner ? ' is-winner' : ''}`}>
+      <div className="ordisRivenColHead">
+        <strong>{roll.label}</strong>
+        <div className="cmdPillRow">
+          <span className={`cmdPillMicro cmdTabular ${isWinner ? 'is-mint' : 'is-gold'}`}>
+            {roll.grade} · {roll.score}
+          </span>
+          {roll.harmlessNegative && (
+            <span className="cmdPillMicro is-mint">
+              {en ? 'Harmless Neg' : '无伤负'}
+            </span>
+          )}
+        </div>
+      </div>
+      <div className="ordisRivenStatList">
+        {roll.breakdown.map((s, idx) => (
+          <div key={`${s.stat}-${idx}`} className={`ordisRivenStatRow is-${s.verdict} cmdTabular`}>
+            <span>
+              {s.value > 0 ? `+${s.value}` : s.value}% {s.stat}
+            </span>
+            <span className="ordisRivenStatImpact">
+              {s.impact >= 0 ? `+${s.impact}` : s.impact}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function ResultCardRenderer({
   card,
@@ -45,14 +138,30 @@ function ResultCardRenderer({
   accountScope,
   onCloseDrawer,
   onOpenWiki,
+  onOpenExternal,
   onOpenTrade,
   onQuickNavigate,
   onFocusTodo,
   onOpenHud,
   onAddFavorites,
+  onQuickPrompt,
+  onAskFollowUp,
   onCardStateChange,
 }: ResultCardRendererProps) {
   const L = (zh: string, english: string) => (en ? english : zh);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [favoritedLocal, setFavoritedLocal] = useState(false);
+
+  const handleCopyText = (key: string, text: string) => {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey(curr => (curr === key ? null : curr)), 1500);
+      })
+      .catch(() => {});
+  };
 
   if (card.kind === 'todo_action') {
     const isReady = card.status === 'ready';
@@ -122,11 +231,10 @@ function ResultCardRenderer({
   }
 
   if (card.kind === 'item_inspect') {
-    const displayName =
-      card.zh && card.zh !== card.name
-        ? en
-          ? `${card.name} · ${card.zh}`
-          : `${card.zh} · ${card.name}`
+    const displayName = en
+      ? card.name || card.zh || card.itemId
+      : card.zh && card.zh !== card.name
+        ? `${card.zh} · ${card.name}`
         : card.zh || card.name;
     return (
       <div className="cmdBentoCard">
@@ -163,6 +271,46 @@ function ResultCardRenderer({
                 .join(' · ')}
             </span>
             <div className="cmdBentoActions">
+              {onAddFavorites && !(card.favorite || favoritedLocal) && (
+                <button
+                  type="button"
+                  className="cmdGhostCardBtn"
+                  onClick={() => {
+                    void Promise.resolve(onAddFavorites([card.itemId]))
+                      .then(() => setFavoritedLocal(true))
+                      .catch(() => {});
+                  }}
+                >
+                  <Star size={12} />
+                  <span>{L('收藏', 'Favorite')}</span>
+                </button>
+              )}
+              {onQuickPrompt && (
+                <button
+                  type="button"
+                  className="cmdGhostCardBtn"
+                  onClick={() =>
+                    onQuickPrompt(
+                      L(
+                        `帮我把「${card.zh || card.name}」加入战术待办清单`,
+                        `Add "${card.name}" to my tactical TodoList`,
+                      ),
+                    )
+                  }
+                >
+                  <Plus size={12} />
+                  <span>{L('加待办', 'Todo')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="cmdGhostCardBtn"
+                title={L('复制物品名称', 'Copy item name')}
+                onClick={() => handleCopyText(`item:${card.itemId}`, en ? card.name : card.zh || card.name)}
+              >
+                {copiedKey === `item:${card.itemId}` ? <Check size={12} className="cmdMintIcon" /> : <Copy size={12} />}
+                <span>{copiedKey === `item:${card.itemId}` ? L('已复制', 'Copied') : L('复制', 'Copy')}</span>
+              </button>
               {card.tradeTarget && (
                 <button
                   type="button"
@@ -222,6 +370,41 @@ function ResultCardRenderer({
               ))}
             </div>
           )}
+          <div className="cmdBentoActions">
+            {onQuickPrompt && (
+              <button
+                type="button"
+                className="cmdGhostCardBtn"
+                onClick={() =>
+                  onQuickPrompt(
+                    L(
+                      `帮我把刷取路线「${card.location}」加入战术待办清单`,
+                      `Add farming route "${card.location}" to my TodoList`,
+                    ),
+                  )
+                }
+              >
+                <Plus size={12} />
+                <span>{L('加入待办', 'Add Todo')}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="cmdGhostCardBtn"
+              onClick={() => handleCopyText(`route:${card.id}`, card.location)}
+            >
+              {copiedKey === `route:${card.id}` ? <Check size={12} className="cmdMintIcon" /> : <Copy size={12} />}
+              <span>{copiedKey === `route:${card.id}` ? L('已复制', 'Copied') : L('复制节点', 'Copy Node')}</span>
+            </button>
+            <button
+              type="button"
+              className="cmdGhostCardBtn"
+              onClick={() => onQuickNavigate({ page: 'planner', view: 'farm-routes' })}
+            >
+              <span>{L('刷图规划', 'Planner')}</span>
+              <ArrowUpRight size={12} />
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -265,6 +448,24 @@ function ResultCardRenderer({
               ))}
             </div>
           )}
+          <div className="cmdBentoActions">
+            <button
+              type="button"
+              className="cmdGhostCardBtn"
+              onClick={() => handleCopyText(`relic:${card.id}`, card.name)}
+            >
+              {copiedKey === `relic:${card.id}` ? <Check size={12} className="cmdMintIcon" /> : <Copy size={12} />}
+              <span>{copiedKey === `relic:${card.id}` ? L('已复制', 'Copied') : L('复制遗物名', 'Copy Name')}</span>
+            </button>
+            <button
+              type="button"
+              className="cmdGhostCardBtn"
+              onClick={() => onQuickNavigate({ page: 'relic' })}
+            >
+              <span>{L('前往遗物页', 'Open Relics')}</span>
+              <ArrowUpRight size={12} />
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -376,16 +577,16 @@ function ResultCardRenderer({
         onCardStateChange={
           onCardStateChange ? patch => onCardStateChange(card.id, patch) : undefined
         }
+        onAskFollowUp={onAskFollowUp}
       />
     );
   }
 
   if (card.kind === 'market_book') {
-    const displayName =
-      card.nameZh && card.nameZh !== card.nameEn
-        ? en
-          ? `${card.nameEn} · ${card.nameZh}`
-          : `${card.nameZh} · ${card.nameEn}`
+    const displayName = en
+      ? card.nameEn || card.slug
+      : card.nameZh && card.nameZh !== card.nameEn
+        ? `${card.nameZh} · ${card.nameEn}`
         : card.nameZh || card.nameEn;
     return (
       <div className="cmdBentoCard">
@@ -407,6 +608,37 @@ function ResultCardRenderer({
               </span>
             </div>
             <div className="cmdBentoActions">
+              {card.priceSparkline && card.priceSparkline.length >= 2 && (
+                <InlinePriceSparkline
+                  points={card.priceSparkline}
+                  label={L(`${displayName} 盘口价位曲线`, `${displayName} orderbook price sparkline`)}
+                />
+              )}
+              {onQuickPrompt && card.suggestedCompetitiveSell !== null && (
+                <button
+                  type="button"
+                  className="cmdGhostCardBtn is-gold"
+                  onClick={() =>
+                    onQuickPrompt(
+                      L(
+                        `帮我为「${card.nameZh || card.nameEn}」(${card.slug}) 生成一条 ${card.suggestedCompetitiveSell}p 的 WM 卖单草稿确认卡`,
+                        `Draft a Warframe.market sell order confirmation card for "${card.nameEn}" (${card.slug}) at ${card.suggestedCompetitiveSell}p`,
+                      ),
+                    )
+                  }
+                >
+                  <Coins size={12} />
+                  <span>{L('草拟卖单', 'Draft Sell')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="cmdGhostCardBtn"
+                onClick={() => handleCopyText(`book:${card.id}`, en ? card.nameEn : card.nameZh || card.nameEn)}
+              >
+                {copiedKey === `book:${card.id}` ? <Check size={12} className="cmdMintIcon" /> : <Copy size={12} />}
+                <span>{copiedKey === `book:${card.id}` ? L('已复制', 'Copied') : L('复制', 'Copy')}</span>
+              </button>
               {card.tradeTarget && (
                 <button
                   type="button"
@@ -550,7 +782,14 @@ function ResultCardRenderer({
   }
 
   if (card.kind === 'web_search') {
-    return <WebSearchCard card={card} en={en} onOpenWiki={onOpenWiki} />;
+    return (
+      <WebSearchCard
+        card={card}
+        en={en}
+        onOpenWiki={onOpenWiki}
+        onOpenExternal={onOpenExternal}
+      />
+    );
   }
 
   if (card.kind === 'build_loadout') {
@@ -585,6 +824,55 @@ function ResultCardRenderer({
         initialPlayerPlatinum={card.playerPlatinum}
         en={en}
       />
+    );
+  }
+
+  if (card.kind === 'app_action_proposal') {
+    return (
+      <AppActionProposalCard
+        card={card}
+        en={en}
+        accountScope={accountScope}
+        onCardStateChange={onCardStateChange}
+        onAskFollowUp={onAskFollowUp}
+      />
+    );
+  }
+
+  if (card.kind === 'riven_compare') {
+    const cmp = card.comparison;
+    return (
+      <div className="ordisCardScope cmdBentoCard is-gold">
+        <div className="cmdBentoStack">
+          <div className="cmdBentoRow">
+            <div className="cmdBentoTitleLine">
+              <Scale size={14} className="cmdGoldIcon" />
+              <strong>
+                {cmp.weapon} · {L('紫卡两洗对比评分', 'Riven Roll A/B Comparison')}
+              </strong>
+              {cmp.disposition !== undefined && (
+                <span className="cmdPillMicro is-slate cmdTabular">
+                  {L(`倾向 ${cmp.disposition.toFixed(2)}`, `Dispo ${cmp.disposition.toFixed(2)}`)}
+                </span>
+              )}
+            </div>
+            <span className="cmdPillMicro is-mint">
+              {cmp.winner === 'tie'
+                ? L('势均力敌', 'Close Tie')
+                : cmp.winner === 'A'
+                  ? L(`胜出：${cmp.rollA.label} (+${cmp.margin})`, `Winner: ${cmp.rollA.label} (+${cmp.margin})`)
+                  : L(`胜出：${cmp.rollB.label} (+${cmp.margin})`, `Winner: ${cmp.rollB.label} (+${cmp.margin})`)}
+            </span>
+          </div>
+
+          <div className="ordisRivenCompareGrid">
+            {renderRivenColumn(cmp.rollA, cmp.winner === 'A', en)}
+            {renderRivenColumn(cmp.rollB, cmp.winner === 'B', en)}
+          </div>
+
+          <p className="cmdBentoSub">{en ? cmp.summaryEn : cmp.summaryZh}</p>
+        </div>
+      </div>
     );
   }
 

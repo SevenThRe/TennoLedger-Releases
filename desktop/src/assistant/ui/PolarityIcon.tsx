@@ -20,6 +20,7 @@ export const POLARITY_LABELS: Record<ModPolarity, { zh: string; en: string }> = 
   naramon: { zh: 'Naramon (-)', en: 'Naramon (-)' },
   zenurik: { zh: 'Zenurik (=)', en: 'Zenurik (=)' },
   unairu: { zh: 'Unairu (R)', en: 'Unairu (R)' },
+  penjaga: { zh: 'Penjaga (Y)', en: 'Penjaga (Y)' },
   umbra: { zh: 'Umbra (U)', en: 'Umbra (U)' },
   aura: { zh: '光环通用', en: 'Aura' },
   universal: { zh: '全能极性', en: 'Omni' },
@@ -69,6 +70,15 @@ export default function PolarityIcon({
       {polarity === 'unairu' && (
         <path
           d="M4 13V3h4.5a3 3 0 0 1 0 6H4m4.2 0L12 13"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      )}
+      {polarity === 'penjaga' && (
+        <path
+          d="M3.2 3.2 8 8.2m4.8-5L8 8.2v5"
           stroke="currentColor"
           strokeWidth="1.7"
           strokeLinecap="round"

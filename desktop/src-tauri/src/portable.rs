@@ -31,7 +31,7 @@ fn no_links(path: &Path) -> Result<(), String> {
     for ancestor in path.ancestors() {
         if let Ok(meta) = fs::symlink_metadata(ancestor) {
             if is_link(&meta) {
-                return Err("便携版路径包含符号链接或挂载点，已拒绝启动".into());
+                return Err(crate::i18n_error::code("PORTABLE_SYMLINK_BLOCKED"));
             }
         }
     }
@@ -48,14 +48,14 @@ pub fn has_marker_file(exe_dir: &Path) -> Result<bool, String> {
         match fs::symlink_metadata(&candidate) {
             Ok(meta) => {
                 if is_link(&meta) {
-                    return Err(format!("便携标记文件不能是链接：{name}"));
+                    return Err(crate::i18n_error::with_params("PORTABLE_MARKER_SYMLINK", serde_json::json!({"name": name})));
                 }
                 if meta.file_type().is_file() {
                     return Ok(true);
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(format!("无法检查便携标记文件 {name}：{err}")),
+            Err(err) => return Err(crate::i18n_error::with_params("PORTABLE_MARKER_CHECK_FAILED", serde_json::json!({"name": name, "detail": err.to_string()}))),
         }
     }
     Ok(false)
@@ -82,11 +82,11 @@ pub fn ensure_writable_data_dir(data_dir: &Path) -> Result<(), String> {
     no_links(data_dir)?;
     if let Ok(meta) = fs::symlink_metadata(data_dir) {
         if is_link(&meta) || !meta.is_dir() {
-            return Err("便携版数据目录（data）不能是文件或链接".into());
+            return Err(crate::i18n_error::code("PORTABLE_DATA_DIR_INVALID"));
         }
     } else {
         fs::create_dir_all(data_dir)
-            .map_err(|_| "便携版数据目录不可写，请将程序解压到具有写入权限的文件夹".to_string())?;
+            .map_err(|_| crate::i18n_error::code("PORTABLE_DATA_DIR_UNWRITABLE"))?;
     }
     no_links(data_dir)?;
     let probe = data_dir.join(format!(
@@ -104,7 +104,7 @@ pub fn ensure_writable_data_dir(data_dir: &Path) -> Result<(), String> {
     })();
     let _ = fs::remove_file(&probe);
     write_result
-        .map_err(|_| "便携版数据目录不可写，请将程序解压到具有写入权限的文件夹".to_string())?;
+        .map_err(|_| crate::i18n_error::code("PORTABLE_DATA_DIR_UNWRITABLE"))?;
     Ok(())
 }
 
@@ -113,8 +113,8 @@ pub fn apply<R: tauri::Runtime>(
     isolated: bool,
     args: &[String],
 ) -> Result<bool, String> {
-    let exe = std::env::current_exe().map_err(|e| format!("无法获取程序路径：{e}"))?;
-    let exe_dir = exe.parent().ok_or("无法定位程序所在目录")?;
+    let exe = std::env::current_exe().map_err(|e| crate::i18n_error::with_detail("PORTABLE_EXE_PATH_FAILED", e))?;
+    let exe_dir = exe.parent().ok_or_else(|| crate::i18n_error::code("PORTABLE_EXE_DIR_MISSING"))?;
     let portable_dir = resolve_portable_data_dir(exe_dir, isolated, args)?;
     if let Some(ref data_dir) = portable_dir {
         context.config_mut().app.app_directories_override =
@@ -150,8 +150,14 @@ pub fn show_startup_error(message: &str) {
         core::HSTRING,
         Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK},
     };
-    let title = HSTRING::from("TennoLedger · 便携版启动失败");
-    let body = HSTRING::from(message);
+    let title_str = if crate::i18n_error::is_os_zh() {
+        "TennoLedger · 便携版启动失败"
+    } else {
+        "TennoLedger - Portable Startup Failed"
+    };
+    let readable = crate::i18n_error::human_fallback(message);
+    let title = HSTRING::from(title_str);
+    let body = HSTRING::from(readable);
     unsafe {
         let _ = MessageBoxW(None, &body, &title, MB_OK | MB_ICONERROR);
     }
@@ -159,7 +165,7 @@ pub fn show_startup_error(message: &str) {
 
 #[cfg(not(windows))]
 pub fn show_startup_error(message: &str) {
-    eprintln!("{message}");
+    eprintln!("{}", crate::i18n_error::human_fallback(message));
 }
 
 #[tauri::command]
@@ -167,27 +173,27 @@ pub fn app_open_data_dir(app: tauri::AppHandle) -> Result<(), String> {
     let directory = app
         .path()
         .app_data_dir()
-        .map_err(|_| "无法定位应用数据目录".to_string())?;
+        .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
     if is_portable() {
         no_links(&directory)?;
     } else if let Ok(meta) = fs::symlink_metadata(&directory) {
         if is_link(&meta) {
-            return Err("应用数据目录不能是链接".into());
+            return Err(crate::i18n_error::code("APP_DATA_DIR_IS_LINK"));
         }
     }
-    fs::create_dir_all(&directory).map_err(|_| "无法创建应用数据目录".to_string())?;
+    fs::create_dir_all(&directory).map_err(|_| crate::i18n_error::code("APP_DATA_DIR_CREATE_FAILED"))?;
     #[cfg(windows)]
     {
         std::process::Command::new("explorer.exe")
             .arg(&directory)
             .spawn()
-            .map_err(|_| "无法打开数据目录".to_string())?;
+            .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_OPEN_FAILED"))?;
         Ok(())
     }
     #[cfg(not(windows))]
     {
         let _ = directory;
-        Err("当前平台不支持打开数据目录".into())
+        Err(crate::i18n_error::code("UNSUPPORTED_PLATFORM"))
     }
 }
 

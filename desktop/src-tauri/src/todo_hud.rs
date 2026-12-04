@@ -1,14 +1,16 @@
 //! Scoped persistent TodoList storage, cross-window sync, notification delivery,
 //! always-on-top Tactical HUD window (`todo-hud`), and Windows `Alt+Shift+T` global hotkey.
 
+use serde::Serialize;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
 pub const HUD_WINDOW_LABEL: &str = "todo-hud";
+pub const DEFAULT_HOTKEY_SPEC: &str = "Alt+Shift+T";
 const MAX_PAYLOAD_BYTES: usize = 512 * 1024;
 const LEGACY_MAX_SCOPE_LEN: usize = 64;
 const MAX_SCOPE_LEN: usize = 96;
@@ -20,6 +22,160 @@ static HOTKEY_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static HOTKEY_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 static HOTKEY_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static TODO_STORE_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyStatus {
+    pub shortcut: String,
+    pub registered: bool,
+    pub conflict: bool,
+    pub error: Option<String>,
+}
+
+impl Default for HotkeyStatus {
+    fn default() -> Self {
+        Self {
+            shortcut: DEFAULT_HOTKEY_SPEC.into(),
+            registered: false,
+            conflict: false,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedHotkey {
+    pub normalized: String,
+    pub alt: bool,
+    pub ctrl: bool,
+    pub shift: bool,
+    pub vk: u32,
+}
+
+#[derive(Default)]
+struct HotkeyRuntime {
+    status: HotkeyStatus,
+    desired: Option<ParsedHotkey>,
+    pending_reload: Option<(Option<ParsedHotkey>, mpsc::SyncSender<HotkeyStatus>)>,
+}
+
+static HOTKEY_RUNTIME: OnceLock<Mutex<HotkeyRuntime>> = OnceLock::new();
+
+fn hotkey_runtime() -> &'static Mutex<HotkeyRuntime> {
+    HOTKEY_RUNTIME.get_or_init(|| {
+        Mutex::new(HotkeyRuntime {
+            status: HotkeyStatus::default(),
+            desired: parse_hotkey_spec(DEFAULT_HOTKEY_SPEC).ok().flatten(),
+            pending_reload: None,
+        })
+    })
+}
+
+pub fn parse_hotkey_spec(raw: &str) -> Result<Option<ParsedHotkey>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("off")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("disabled")
+    {
+        return Ok(None);
+    }
+
+    let mut alt = false;
+    let mut ctrl = false;
+    let mut shift = false;
+    let mut key_token: Option<(String, u32)> = None;
+
+    for part in trimmed.split('+').map(str::trim).filter(|p| !p.is_empty()) {
+        let lower = part.to_ascii_lowercase();
+        match lower.as_str() {
+            "alt" => alt = true,
+            "ctrl" | "control" => ctrl = true,
+            "shift" => shift = true,
+            _ => {
+                if key_token.is_some() {
+                    return Err(crate::i18n_error::with_params(
+                        "TODO_HOTKEY_INVALID",
+                        serde_json::json!({ "shortcut": trimmed }),
+                    ));
+                }
+                let parsed = parse_virtual_key(&lower).ok_or_else(|| {
+                    crate::i18n_error::with_params(
+                        "TODO_HOTKEY_INVALID",
+                        serde_json::json!({ "shortcut": trimmed }),
+                    )
+                })?;
+                key_token = Some(parsed);
+            }
+        }
+    }
+
+    let Some((key_label, vk)) = key_token else {
+        return Err(crate::i18n_error::with_params(
+            "TODO_HOTKEY_INVALID",
+            serde_json::json!({ "shortcut": trimmed }),
+        ));
+    };
+
+    // Require at least one modifier unless it is a function key (F1-F12)
+    let is_function_key = (0x70..=0x7B).contains(&vk);
+    if !alt && !ctrl && !shift && !is_function_key {
+        return Err(crate::i18n_error::with_params(
+            "TODO_HOTKEY_MODIFIER_REQUIRED",
+            serde_json::json!({ "shortcut": trimmed }),
+        ));
+    }
+
+    let mut parts = Vec::with_capacity(4);
+    if ctrl {
+        parts.push("Ctrl".to_string());
+    }
+    if alt {
+        parts.push("Alt".to_string());
+    }
+    if shift {
+        parts.push("Shift".to_string());
+    }
+    parts.push(key_label);
+
+    Ok(Some(ParsedHotkey {
+        normalized: parts.join("+"),
+        alt,
+        ctrl,
+        shift,
+        vk,
+    }))
+}
+
+fn parse_virtual_key(token: &str) -> Option<(String, u32)> {
+    if token.len() == 1 {
+        let b = token.as_bytes()[0];
+        if b.is_ascii_alphabetic() {
+            let upper = b.to_ascii_uppercase();
+            return Some(((upper as char).to_string(), u32::from(upper)));
+        }
+        if b.is_ascii_digit() {
+            return Some(((b as char).to_string(), u32::from(b)));
+        }
+    }
+    match token {
+        "space" => Some(("Space".into(), 0x20)),
+        "tab" => Some(("Tab".into(), 0x09)),
+        "f1" => Some(("F1".into(), 0x70)),
+        "f2" => Some(("F2".into(), 0x71)),
+        "f3" => Some(("F3".into(), 0x72)),
+        "f4" => Some(("F4".into(), 0x73)),
+        "f5" => Some(("F5".into(), 0x74)),
+        "f6" => Some(("F6".into(), 0x75)),
+        "f7" => Some(("F7".into(), 0x76)),
+        "f8" => Some(("F8".into(), 0x77)),
+        "f9" => Some(("F9".into(), 0x78)),
+        "f10" => Some(("F10".into(), 0x79)),
+        "f11" => Some(("F11".into(), 0x7A)),
+        "f12" => Some(("F12".into(), 0x7B)),
+        _ => None,
+    }
+}
 
 fn is_link(meta: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
@@ -36,7 +192,7 @@ fn is_link(meta: &std::fs::Metadata) -> bool {
 fn check_target_not_link(path: &Path) -> Result<(), String> {
     if let Ok(meta) = std::fs::symlink_metadata(path) {
         if is_link(&meta) {
-            return Err("Todo 数据文件路径不能是链接".into());
+            return Err(crate::i18n_error::code("TODO_FILE_SYMLINK"));
         }
     }
     Ok(())
@@ -82,12 +238,12 @@ fn read_validated_todo_file(path: &Path) -> Result<Option<String>, String> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(format!("读取 Todo 数据失败：{err}")),
+        Err(err) => return Err(crate::i18n_error::with_detail("TODO_READ_FAILED", err)),
     };
     let mut bytes = Vec::new();
     file.take((MAX_PAYLOAD_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|err| format!("读取 Todo 数据失败：{err}"))?;
+        .map_err(|err| crate::i18n_error::with_detail("TODO_READ_FAILED", err))?;
     if bytes.len() > MAX_PAYLOAD_BYTES {
         return Ok(Some("[]".into()));
     }
@@ -99,15 +255,12 @@ fn read_validated_todo_file(path: &Path) -> Result<Option<String>, String> {
 
 pub fn validate_payload(payload: &str) -> Result<(), String> {
     if payload.len() > MAX_PAYLOAD_BYTES {
-        return Err(format!(
-            "Todo 数据超过最大限制（{} KB）",
-            MAX_PAYLOAD_BYTES / 1024
-        ));
+        return Err(crate::i18n_error::with_params("TODO_PAYLOAD_TOO_LARGE", serde_json::json!({"maxKb": MAX_PAYLOAD_BYTES / 1024})));
     }
     let parsed: serde_json::Value =
-        serde_json::from_str(payload).map_err(|_| "Todo 数据不是有效的 JSON 格式".to_string())?;
+        serde_json::from_str(payload).map_err(|_| crate::i18n_error::code("TODO_JSON_INVALID"))?;
     if !parsed.is_array() {
-        return Err("Todo 数据必须是 JSON 数组".into());
+        return Err(crate::i18n_error::code("TODO_JSON_NOT_ARRAY"));
     }
     Ok(())
 }
@@ -132,7 +285,7 @@ pub fn load_from_dir(dir: &Path, scope: Option<&str>) -> Result<String, String> 
 
 pub fn save_to_dir(dir: &Path, scope: Option<&str>, payload: &str) -> Result<String, String> {
     validate_payload(payload)?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("创建数据目录失败：{e}"))?;
+    std::fs::create_dir_all(dir).map_err(|e| crate::i18n_error::with_detail("TODO_DIR_CREATE_FAILED", e))?;
     let safe = sanitize_scope(scope);
     let target = dir.join(format!("todos-{safe}.json"));
     check_target_not_link(&target)?;
@@ -157,7 +310,7 @@ pub fn save_to_dir(dir: &Path, scope: Option<&str>, payload: &str) -> Result<Str
 
     if let Err(err) = write_res {
         let _ = std::fs::remove_file(&tmp);
-        return Err(format!("写入临时 Todo 文件失败：{err}"));
+        return Err(crate::i18n_error::with_detail("TODO_WRITE_FAILED", err));
     }
 
     let mut last_err = None;
@@ -180,24 +333,24 @@ pub fn save_to_dir(dir: &Path, scope: Option<&str>, payload: &str) -> Result<Str
         }
     }
     let _ = std::fs::remove_file(&tmp);
-    Err(format!(
-        "保存 Todo 数据失败：{}",
+    Err(crate::i18n_error::with_detail(
+        "TODO_WRITE_FAILED",
         last_err
             .map(|e| e.to_string())
-            .unwrap_or_else(|| "重命名临时文件失败".into())
+            .unwrap_or_else(|| "rename_failed".into()),
     ))
 }
 
 fn validate_notice_fields(id: &str, title: &str, body: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > MAX_NOTICE_ID_LEN || id.chars().any(|c| c.is_control()) {
-        return Err("Todo 提醒 ID 无效".into());
+        return Err(crate::i18n_error::code("TODO_NOTICE_ID_INVALID"));
     }
     let title_trimmed = title.trim();
     if title_trimmed.is_empty()
         || title_trimmed.chars().count() > MAX_NOTICE_TITLE_CHARS
         || title_trimmed.chars().any(|c| c.is_control())
     {
-        return Err("Todo 提醒标题无效".into());
+        return Err(crate::i18n_error::code("TODO_NOTICE_TITLE_INVALID"));
     }
     let body_trimmed = body.trim();
     if body_trimmed.is_empty()
@@ -206,7 +359,7 @@ fn validate_notice_fields(id: &str, title: &str, body: &str) -> Result<(), Strin
             .chars()
             .any(|c| c.is_control() && c != '\n' && c != '\t')
     {
-        return Err("Todo 提醒内容无效".into());
+        return Err(crate::i18n_error::code("TODO_NOTICE_BODY_INVALID"));
     }
     Ok(())
 }
@@ -245,6 +398,7 @@ pub fn open_hud(app: &tauri::AppHandle, focus: bool) -> Result<(), String> {
     .transparent(true)
     .shadow(false)
     .always_on_top(true)
+    .skip_taskbar(true)
     .resizable(true)
     .focused(focus)
     .build()
@@ -283,7 +437,7 @@ pub async fn todo_load(scope: Option<String>, app: tauri::AppHandle) -> Result<S
         load_from_dir(&dir, scope.as_deref())
     })
     .await
-    .map_err(|_| "Todo 读取任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("TODO_TASK_FAILED"))?
 }
 
 #[tauri::command]
@@ -309,7 +463,7 @@ pub async fn todo_save(
         Ok(())
     })
     .await
-    .map_err(|_| "Todo 保存任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("TODO_TASK_FAILED"))?
 }
 
 #[tauri::command]
@@ -331,7 +485,7 @@ pub async fn todo_emit_notice(
     };
     tauri::async_runtime::spawn_blocking(move || crate::world_notify::deliver(&app, &notice))
         .await
-        .map_err(|_| "Todo 提醒任务失败".to_string())?
+        .map_err(|_| crate::i18n_error::code("TODO_TASK_FAILED"))?
 }
 
 #[tauri::command]
@@ -362,9 +516,104 @@ pub fn todo_hud_is_open(app: tauri::AppHandle) -> bool {
     is_hud_open(&app)
 }
 
-/// Registers the `Alt+Shift+T` global Windows hotkey on a lightweight message-loop thread
-/// so players can toggle the Tactical Todo HUD even while Warframe is in the foreground.
-/// Gracefully ignores registration failure if another application holds `Alt+Shift+T`.
+#[tauri::command]
+pub fn todo_hud_hotkey_status() -> HotkeyStatus {
+    hotkey_runtime()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .status
+        .clone()
+}
+
+#[tauri::command]
+pub async fn todo_hud_set_hotkey(
+    shortcut: String,
+    app: tauri::AppHandle,
+) -> Result<HotkeyStatus, String> {
+    let parsed = parse_hotkey_spec(&shortcut)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
+            if !HOTKEY_INITIALIZED.load(Ordering::SeqCst) {
+                {
+                    let mut rt = hotkey_runtime().lock().unwrap_or_else(|e| e.into_inner());
+                    rt.desired = parsed.clone();
+                }
+                initialize(&app);
+                // Wait briefly for the hotkey thread to publish its thread id.
+                for _ in 0..30 {
+                    if HOTKEY_THREAD_ID.load(Ordering::SeqCst) != 0 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+            let tid = HOTKEY_THREAD_ID.load(Ordering::SeqCst);
+            if tid == 0 {
+                let status = HotkeyStatus {
+                    shortcut: parsed
+                        .as_ref()
+                        .map(|p| p.normalized.clone())
+                        .unwrap_or_else(|| "off".into()),
+                    registered: false,
+                    conflict: false,
+                    error: Some(crate::i18n_error::code("TODO_HOTKEY_THREAD_UNAVAILABLE")),
+                };
+                return Err(status.error.unwrap_or_default());
+            }
+            let (tx, rx) = mpsc::sync_channel(1);
+            {
+                let mut rt = hotkey_runtime().lock().unwrap_or_else(|e| e.into_inner());
+                rt.pending_reload = Some((parsed, tx));
+            }
+            unsafe {
+                let _ = ::windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                    tid,
+                    WM_TODO_HOTKEY_RELOAD,
+                    ::windows::Win32::Foundation::WPARAM(0),
+                    ::windows::Win32::Foundation::LPARAM(0),
+                );
+            }
+            let status = rx
+                .recv_timeout(Duration::from_secs(2))
+                .map_err(|_| crate::i18n_error::code("TODO_HOTKEY_TIMEOUT"))?;
+            if status.conflict {
+                return Err(status.error.clone().unwrap_or_else(|| {
+                    crate::i18n_error::with_params(
+                        "TODO_HOTKEY_CONFLICT",
+                        serde_json::json!({ "shortcut": status.shortcut }),
+                    )
+                }));
+            }
+            Ok(status)
+        }
+        #[cfg(not(windows))]
+        {
+            let status = HotkeyStatus {
+                shortcut: parsed
+                    .as_ref()
+                    .map(|p| p.normalized.clone())
+                    .unwrap_or_else(|| "off".into()),
+                registered: false,
+                conflict: false,
+                error: None,
+            };
+            {
+                let mut rt = hotkey_runtime().lock().unwrap_or_else(|e| e.into_inner());
+                rt.desired = parsed;
+                rt.status = status.clone();
+            }
+            let _ = app.emit("todo-hud-hotkey-status", &status);
+            Ok(status)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Registers the configurable global Windows hotkey (default `Alt+Shift+T`) on a lightweight
+/// message-loop thread so players can toggle the Tactical Todo HUD even while Warframe is in the foreground.
+/// Reports registration conflicts explicitly via `todo-hud-hotkey-status` and `todo_hud_hotkey_status`.
 pub fn initialize(app: &tauri::AppHandle) {
     #[cfg(windows)]
     {
@@ -401,11 +650,76 @@ pub fn shutdown() {
 }
 
 #[cfg(windows)]
+const WM_TODO_HOTKEY_RELOAD: u32 = 0x8002; // WM_APP + 2
+
+#[cfg(windows)]
+fn register_hotkey_on_thread(
+    hotkey_id: i32,
+    spec: Option<&ParsedHotkey>,
+    currently_registered: &mut bool,
+) -> HotkeyStatus {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+        MOD_SHIFT,
+    };
+
+    if *currently_registered {
+        unsafe {
+            let _ = UnregisterHotKey(None, hotkey_id);
+        }
+        *currently_registered = false;
+    }
+
+    let Some(parsed) = spec else {
+        return HotkeyStatus {
+            shortcut: "off".into(),
+            registered: false,
+            conflict: false,
+            error: None,
+        };
+    };
+
+    let mut modifiers = MOD_NOREPEAT;
+    if parsed.alt {
+        modifiers |= MOD_ALT;
+    }
+    if parsed.ctrl {
+        modifiers |= MOD_CONTROL;
+    }
+    if parsed.shift {
+        modifiers |= MOD_SHIFT;
+    }
+    let modifiers: HOT_KEY_MODIFIERS = modifiers;
+
+    match unsafe { RegisterHotKey(None, hotkey_id, modifiers, parsed.vk) } {
+        Ok(()) => {
+            *currently_registered = true;
+            HotkeyStatus {
+                shortcut: parsed.normalized.clone(),
+                registered: true,
+                conflict: false,
+                error: None,
+            }
+        }
+        Err(err) => HotkeyStatus {
+            shortcut: parsed.normalized.clone(),
+            registered: false,
+            conflict: true,
+            error: Some(crate::i18n_error::with_params(
+                "TODO_HOTKEY_CONFLICT",
+                serde_json::json!({
+                    "shortcut": parsed.normalized,
+                    "detail": err.to_string(),
+                }),
+            )),
+        },
+    }
+}
+
+#[cfg(windows)]
 fn run_windows_hotkey_loop(app: tauri::AppHandle) {
     use windows::Win32::System::Threading::GetCurrentThreadId;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_NOREPEAT, MOD_SHIFT, VK_T,
-    };
+    use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetMessageW, PeekMessageW, MSG, PM_NOREMOVE, WM_HOTKEY,
     };
@@ -426,13 +740,18 @@ fn run_windows_hotkey_loop(app: tauri::AppHandle) {
         return;
     }
 
-    let modifiers = MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
-    let registered = unsafe { RegisterHotKey(None, HOTKEY_ID, modifiers, u32::from(VK_T.0)) };
-    if registered.is_err() {
-        // Another app already registered Alt+Shift+T; degrade silently without affecting startup.
-        HOTKEY_THREAD_ID.store(0, Ordering::SeqCst);
-        return;
+    let mut currently_registered = false;
+    let initial_spec = {
+        let rt = hotkey_runtime().lock().unwrap_or_else(|e| e.into_inner());
+        rt.desired.clone()
+    };
+    let initial_status =
+        register_hotkey_on_thread(HOTKEY_ID, initial_spec.as_ref(), &mut currently_registered);
+    {
+        let mut rt = hotkey_runtime().lock().unwrap_or_else(|e| e.into_inner());
+        rt.status = initial_status.clone();
     }
+    let _ = app.emit("todo-hud-hotkey-status", &initial_status);
 
     if !HOTKEY_SHUTDOWN.load(Ordering::SeqCst) {
         loop {
@@ -443,12 +762,33 @@ fn run_windows_hotkey_loop(app: tauri::AppHandle) {
             if msg.message == WM_HOTKEY && msg.wParam.0 as i32 == HOTKEY_ID {
                 let focus = !crate::world_notify::notification_game_foreground();
                 let _ = toggle_hud(&app, focus);
+            } else if msg.message == WM_TODO_HOTKEY_RELOAD {
+                let pending = {
+                    let mut rt = hotkey_runtime().lock().unwrap_or_else(|e| e.into_inner());
+                    rt.pending_reload.take()
+                };
+                if let Some((next_spec, reply)) = pending {
+                    let next_status = register_hotkey_on_thread(
+                        HOTKEY_ID,
+                        next_spec.as_ref(),
+                        &mut currently_registered,
+                    );
+                    {
+                        let mut rt = hotkey_runtime().lock().unwrap_or_else(|e| e.into_inner());
+                        rt.desired = next_spec;
+                        rt.status = next_status.clone();
+                    }
+                    let _ = app.emit("todo-hud-hotkey-status", &next_status);
+                    let _ = reply.send(next_status);
+                }
             }
         }
     }
 
-    unsafe {
-        let _ = UnregisterHotKey(None, HOTKEY_ID);
+    if currently_registered {
+        unsafe {
+            let _ = UnregisterHotKey(None, HOTKEY_ID);
+        }
     }
     HOTKEY_THREAD_ID.store(0, Ordering::SeqCst);
 }
@@ -564,5 +904,27 @@ mod tests {
         assert!(!legacy_file.exists());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_hotkey_spec_supports_valid_combos_off_and_rejects_invalid() {
+        let default = parse_hotkey_spec("Alt+Shift+T").unwrap().unwrap();
+        assert_eq!(default.normalized, "Alt+Shift+T");
+        assert!(default.alt && default.shift && !default.ctrl);
+        assert_eq!(default.vk, u32::from(b'T'));
+
+        let custom = parse_hotkey_spec("ctrl + alt + f9").unwrap().unwrap();
+        assert_eq!(custom.normalized, "Ctrl+Alt+F9");
+        assert!(custom.ctrl && custom.alt && !custom.shift);
+        assert_eq!(custom.vk, 0x78);
+
+        let fn_only = parse_hotkey_spec("F8").unwrap().unwrap();
+        assert_eq!(fn_only.normalized, "F8");
+
+        assert!(parse_hotkey_spec("off").unwrap().is_none());
+        assert!(parse_hotkey_spec("").unwrap().is_none());
+        assert!(parse_hotkey_spec("T").is_err(), "plain letter without modifier must fail");
+        assert!(parse_hotkey_spec("Alt+Ctrl").is_err(), "missing key must fail");
+        assert!(parse_hotkey_spec("Alt+T+Y").is_err(), "multiple keys must fail");
     }
 }

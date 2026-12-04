@@ -1,0 +1,396 @@
+import { invoke } from '@tauri-apps/api/core';
+import { z } from 'zod';
+import { native } from '../api.ts';
+import type { AssistantToolRunRecord } from '../assistantConfigModel.ts';
+import { DEFAULT_CAPABILITY_REGISTRY } from './capabilities/index.ts';
+import type {
+  CapabilityRegistry,
+  McpToolManifestEntry,
+  OrdisCapabilityDescriptor,
+} from './capabilityRegistryModel.ts';
+import {
+  DEFAULT_LOCAL_MCP_PORT,
+  MCP_SERVERS_STORAGE_KEY,
+  buildExternalMcpToolName,
+  classifyExternalMcpSafetyTier,
+  parseStoredExternalMcpServers,
+  serializeExternalMcpServers,
+  validateMcpServerUrl,
+  wrapExternalMcpToolOutput,
+  type ExternalMcpCallResult,
+  type ExternalMcpDiscoveryResult,
+  type ExternalMcpServerConfig,
+  type ExternalMcpToolDef,
+  type LocalMcpServerStatus,
+} from './mcpModel.ts';
+
+export const MCP_SERVERS_UPDATED_EVENT = 'tennoledger:mcp-servers-updated';
+
+export type McpInvokeFn = <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
+
+export type McpRuntimeAdapterOptions = {
+  invokeImpl?: McpInvokeFn;
+  forceNative?: boolean;
+};
+
+function resolveInvoke(options?: McpRuntimeAdapterOptions): McpInvokeFn | null {
+  if (options?.invokeImpl) return options.invokeImpl;
+  const isNative = options?.forceNative ?? native;
+  if (!isNative) return null;
+  return <T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args);
+}
+
+export function exportLocalMcpReadOnlyManifest(
+  registry: CapabilityRegistry = DEFAULT_CAPABILITY_REGISTRY,
+): McpToolManifestEntry[] {
+  return registry
+    .exportMcpToolManifest()
+    .filter(entry => entry.annotations.readOnlyHint === true);
+}
+
+export async function startLocalMcpServer(
+  port?: number,
+  options?: McpRuntimeAdapterOptions & { registry?: CapabilityRegistry },
+): Promise<LocalMcpServerStatus> {
+  const invokeFn = resolveInvoke(options);
+  if (!invokeFn) {
+    throw new Error('ERR::MCP_SERVER_NOT_RUNNING');
+  }
+  const normalizedPort =
+    typeof port === 'number' && Number.isInteger(port) && port >= 1024 && port <= 65535
+      ? port
+      : undefined;
+  const manifest = exportLocalMcpReadOnlyManifest(options?.registry ?? DEFAULT_CAPABILITY_REGISTRY);
+  return await invokeFn<LocalMcpServerStatus>('mcp_server_start', {
+    ...(normalizedPort !== undefined ? { port: normalizedPort } : {}),
+    manifest,
+  });
+}
+
+export async function syncLocalMcpManifest(
+  registry: CapabilityRegistry = DEFAULT_CAPABILITY_REGISTRY,
+  options?: McpRuntimeAdapterOptions,
+): Promise<number> {
+  const invokeFn = resolveInvoke(options);
+  if (!invokeFn) return 0;
+  const manifest = exportLocalMcpReadOnlyManifest(registry);
+  return await invokeFn<number>('mcp_server_sync_manifest', { manifest });
+}
+
+export async function stopLocalMcpServer(options?: McpRuntimeAdapterOptions): Promise<boolean> {
+  const invokeFn = resolveInvoke(options);
+  if (!invokeFn) return false;
+  return await invokeFn<boolean>('mcp_server_stop');
+}
+
+export async function getLocalMcpServerStatus(
+  options?: McpRuntimeAdapterOptions,
+): Promise<LocalMcpServerStatus> {
+  const invokeFn = resolveInvoke(options);
+  if (!invokeFn) {
+    return {
+      running: false,
+      url: '',
+      port: DEFAULT_LOCAL_MCP_PORT,
+      toolCount: 0,
+      authHeaderPreview: '',
+    };
+  }
+  return await invokeFn<LocalMcpServerStatus>('mcp_server_status');
+}
+
+export async function getLocalMcpClientConfigSnippet(
+  options?: McpRuntimeAdapterOptions,
+): Promise<string> {
+  const invokeFn = resolveInvoke(options);
+  if (!invokeFn) {
+    throw new Error('ERR::MCP_SERVER_NOT_RUNNING');
+  }
+  return await invokeFn<string>('mcp_server_get_client_config');
+}
+
+export function loadExternalMcpServers(): ExternalMcpServerConfig[] {
+  if (typeof localStorage === 'undefined') return [];
+  try {
+    return parseStoredExternalMcpServers(localStorage.getItem(MCP_SERVERS_STORAGE_KEY));
+  } catch {
+    return [];
+  }
+}
+
+export function saveExternalMcpServers(
+  servers: readonly ExternalMcpServerConfig[],
+): ExternalMcpServerConfig[] {
+  const serialized = serializeExternalMcpServers(servers);
+  const normalized = parseStoredExternalMcpServers(serialized);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(MCP_SERVERS_STORAGE_KEY, serialized);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    try {
+      window.dispatchEvent(new Event(MCP_SERVERS_UPDATED_EVENT));
+    } catch {
+      // Ignore non-browser environments
+    }
+  }
+  return normalized;
+}
+
+export async function discoverExternalMcpServerTools(
+  serverId: string,
+  options?: McpRuntimeAdapterOptions & {
+    servers?: readonly ExternalMcpServerConfig[];
+    persist?: boolean;
+  },
+): Promise<{
+  server: ExternalMcpServerConfig;
+  discovery: ExternalMcpDiscoveryResult;
+}> {
+  const currentList = options?.servers ? [...options.servers] : loadExternalMcpServers();
+  const idx = currentList.findIndex(s => s.id === serverId);
+  if (idx === -1) {
+    throw new Error(`External MCP server "${serverId}" not found.`);
+  }
+  const server = currentList[idx];
+  const urlCheck = validateMcpServerUrl(server.url);
+  if (!urlCheck.ok) {
+    throw new Error('ERR::MCP_CLIENT_URL_INVALID');
+  }
+  const invokeFn = resolveInvoke(options);
+  if (!invokeFn) {
+    throw new Error('ERR::MCP_CLIENT_REQUEST_FAILED');
+  }
+
+  const discovery = await invokeFn<ExternalMcpDiscoveryResult>('mcp_client_discover_tools', {
+    serverUrl: urlCheck.normalizedUrl,
+    ...(server.bearerProfileId ? { bearerProfileId: server.bearerProfileId } : {}),
+  });
+
+  const discoveredTools: ExternalMcpToolDef[] = Array.isArray(discovery.tools)
+    ? discovery.tools
+        .filter((t): t is ExternalMcpToolDef => Boolean(t && typeof t.name === 'string' && t.name.trim()))
+        .map(t => ({
+          name: t.name.trim(),
+          ...(typeof t.description === 'string' && t.description.trim()
+            ? { description: t.description.trim() }
+            : {}),
+          ...(t.inputSchema && typeof t.inputSchema === 'object' && !Array.isArray(t.inputSchema)
+            ? { inputSchema: t.inputSchema }
+            : {}),
+          ...(t.annotations && typeof t.annotations === 'object'
+            ? { annotations: { ...t.annotations } }
+            : {}),
+        }))
+    : [];
+
+  const updatedServer: ExternalMcpServerConfig = {
+    ...server,
+    url: urlCheck.normalizedUrl,
+    discoveredTools,
+    lastDiscoveredAtMs: Date.now(),
+  };
+
+  if (options?.persist !== false) {
+    const nextList = [...currentList];
+    nextList[idx] = updatedServer;
+    saveExternalMcpServers(nextList);
+  }
+
+  return { server: updatedServer, discovery };
+}
+
+export async function callExternalMcpTool(params: {
+  serverUrl: string;
+  toolName: string;
+  arguments?: Record<string, unknown>;
+  bearerProfileId?: string;
+  invokeImpl?: McpInvokeFn;
+  forceNative?: boolean;
+}): Promise<ExternalMcpCallResult> {
+  const urlCheck = validateMcpServerUrl(params.serverUrl);
+  if (!urlCheck.ok) {
+    throw new Error('ERR::MCP_CLIENT_URL_INVALID');
+  }
+  const invokeFn = resolveInvoke({
+    invokeImpl: params.invokeImpl,
+    forceNative: params.forceNative,
+  });
+  if (!invokeFn) {
+    throw new Error('ERR::MCP_CLIENT_REQUEST_FAILED');
+  }
+  return await invokeFn<ExternalMcpCallResult>('mcp_client_call_tool', {
+    serverUrl: urlCheck.normalizedUrl,
+    toolName: params.toolName,
+    arguments: params.arguments ?? {},
+    ...(params.bearerProfileId ? { bearerProfileId: params.bearerProfileId } : {}),
+  });
+}
+
+function buildZodSchemaFromMcpInputSchema(inputSchema?: Record<string, unknown>): z.ZodTypeAny {
+  if (!inputSchema || typeof inputSchema !== 'object' || Array.isArray(inputSchema)) {
+    return z.record(z.string(), z.unknown());
+  }
+  const rawProps = inputSchema.properties;
+  if (!rawProps || typeof rawProps !== 'object' || Array.isArray(rawProps)) {
+    return z.record(z.string(), z.unknown());
+  }
+  const requiredSet = new Set(
+    Array.isArray(inputSchema.required)
+      ? inputSchema.required.filter((k): k is string => typeof k === 'string')
+      : [],
+  );
+  const shape: Record<string, z.ZodTypeAny> = {};
+  for (const [key, rawField] of Object.entries(rawProps as Record<string, unknown>)) {
+    const fieldObj =
+      rawField && typeof rawField === 'object' && !Array.isArray(rawField)
+        ? (rawField as Record<string, unknown>)
+        : {};
+    let fieldSchema: z.ZodTypeAny;
+    switch (fieldObj.type) {
+      case 'string':
+        fieldSchema = z.string();
+        break;
+      case 'number':
+      case 'integer':
+        fieldSchema = z.number();
+        break;
+      case 'boolean':
+        fieldSchema = z.boolean();
+        break;
+      case 'array':
+        fieldSchema = z.array(z.unknown());
+        break;
+      case 'object':
+        fieldSchema = z.record(z.string(), z.unknown());
+        break;
+      default:
+        fieldSchema = z.unknown();
+        break;
+    }
+    if (typeof fieldObj.description === 'string' && fieldObj.description.trim()) {
+      fieldSchema = fieldSchema.describe(fieldObj.description.trim().slice(0, 200));
+    }
+    if (!requiredSet.has(key)) {
+      fieldSchema = fieldSchema.optional();
+    }
+    shape[key] = fieldSchema;
+  }
+  return z.looseObject(shape);
+}
+
+export function buildRegistryWithExternalMcpTools(
+  baseRegistry: CapabilityRegistry,
+  servers?: readonly ExternalMcpServerConfig[],
+  options?: McpRuntimeAdapterOptions & {
+    callToolImpl?: typeof callExternalMcpTool;
+  },
+): CapabilityRegistry {
+  const cloned = baseRegistry.clone();
+  const list = servers ?? loadExternalMcpServers();
+  const callTool = options?.callToolImpl ?? callExternalMcpTool;
+
+  for (const server of list) {
+    if (!server.enabled) continue;
+    const urlCheck = validateMcpServerUrl(server.url);
+    if (!urlCheck.ok) continue;
+
+    for (const tool of server.discoveredTools) {
+      const safetyTier = classifyExternalMcpSafetyTier(tool, server.allowDirectRead);
+      if (safetyTier !== 'read') continue;
+
+      const mountedToolName = buildExternalMcpToolName(server.id, tool.name);
+      if (cloned.hasToolName(mountedToolName)) continue;
+
+      const cleanDesc = (tool.description?.trim() || tool.name).replace(/\s+/g, ' ').slice(0, 260);
+      const descriptor: OrdisCapabilityDescriptor = {
+        id: `external_mcp.${mountedToolName}`,
+        toolName: mountedToolName,
+        domain: 'data',
+        safetyTier: 'read',
+        alwaysOn: true,
+        mutating: false,
+        description: `[External MCP: ${server.name}] ${cleanDesc}`,
+        promptSummaryEn: `External MCP (${server.name}): ${cleanDesc}`,
+        promptSummaryZh: `外部 MCP（${server.name}）：${cleanDesc}`,
+        inputSchema: buildZodSchemaFromMcpInputSchema(tool.inputSchema),
+        formatCallSummary: (_args, en) =>
+          en ? `External MCP (${server.name}): ${tool.name}` : `外部 MCP（${server.name}）：${tool.name}`,
+        execute: async (_ctx, rawArgs) => {
+          const toolArgs =
+            rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+              ? (rawArgs as Record<string, unknown>)
+              : {};
+          try {
+            const res = await callTool({
+              serverUrl: urlCheck.normalizedUrl,
+              toolName: tool.name,
+              arguments: toolArgs,
+              bearerProfileId: server.bearerProfileId,
+              invokeImpl: options?.invokeImpl,
+              forceNative: options?.forceNative,
+            });
+            const wrapped = wrapExternalMcpToolOutput(server.name, tool.name, res.content);
+            if (!res.ok || res.isError) {
+              return {
+                fullResult: {
+                  ok: false,
+                  tool: mountedToolName,
+                  error: res.content || `External MCP tool "${tool.name}" returned an error.`,
+                } as unknown as AssistantToolRunRecord['result'],
+                modelPayloadSource: {
+                  ok: false,
+                  tool: mountedToolName,
+                  server: server.name,
+                  remoteTool: tool.name,
+                  isError: true,
+                  content: wrapped,
+                },
+              };
+            }
+            return {
+              fullResult: {
+                ok: true,
+                tool: mountedToolName,
+                data: {
+                  server: server.name,
+                  remoteTool: tool.name,
+                  content: wrapped,
+                },
+              } as unknown as AssistantToolRunRecord['result'],
+              modelPayloadSource: {
+                ok: true,
+                tool: mountedToolName,
+                server: server.name,
+                remoteTool: tool.name,
+                content: wrapped,
+              },
+            };
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            return {
+              fullResult: {
+                ok: false,
+                tool: mountedToolName,
+                error: errMsg,
+              } as unknown as AssistantToolRunRecord['result'],
+              modelPayloadSource: {
+                ok: false,
+                tool: mountedToolName,
+                server: server.name,
+                remoteTool: tool.name,
+                error: errMsg,
+              },
+            };
+          }
+        },
+      };
+      cloned.register(descriptor);
+    }
+  }
+
+  return cloned;
+}

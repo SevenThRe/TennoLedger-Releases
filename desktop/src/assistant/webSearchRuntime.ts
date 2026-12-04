@@ -18,7 +18,9 @@ import {
   buildRelaySearchRequest,
   classifyProxyHint,
   defaultWebSearchConfig,
+  detectSearchSourcePayloadError,
   extractReadableExcerptFromHtmlOrJson,
+  interleaveSearchResults,
   isAllowedExcerptUrl,
   parseSearchSourcePayload,
   parseStoredWebSearchConfig,
@@ -38,6 +40,11 @@ type AssistantHttpResponse = {
   status: number;
   headers: Record<string, string>;
   body: string;
+};
+
+export type NativeWebSearchTransport = {
+  forceNative?: boolean;
+  invokeImpl?: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
 };
 
 export function loadStoredWebSearchConfig(): WebSearchConfig {
@@ -97,13 +104,45 @@ function createAbortError(): Error {
   return err;
 }
 
-function raceWithAbort<T>(promise: Promise<T>, abortSignal?: AbortSignal): Promise<T> {
-  if (!abortSignal) return promise;
-  if (abortSignal.aborted) return Promise.reject(createAbortError());
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(createAbortError());
+function generateRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `ws-req-${crypto.randomUUID()}`;
+  }
+  return `ws-req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function invokeNativeHttpRequest(
+  request: {
+    url: string;
+    method: string;
+    headers: Record<string, string>;
+    body?: string;
+    timeoutMs: number;
+  },
+  abortSignal?: AbortSignal,
+  transport?: NativeWebSearchTransport,
+): Promise<AssistantHttpResponse> {
+  if (abortSignal?.aborted) {
+    throw createAbortError();
+  }
+  const invokeFn =
+    transport?.invokeImpl ??
+    (<T>(cmd: string, args?: Record<string, unknown>) => invoke<T>(cmd, args));
+  const requestId = generateRequestId();
+  const requestPromise = invokeFn<AssistantHttpResponse>('assistant_http_request', {
+    requestId,
+    request,
+  });
+  if (!abortSignal) {
+    return await requestPromise;
+  }
+  return await new Promise<AssistantHttpResponse>((resolve, reject) => {
+    const onAbort = () => {
+      void invokeFn('assistant_http_cancel', { requestId }).catch(() => {});
+      reject(createAbortError());
+    };
     abortSignal.addEventListener('abort', onAbort, { once: true });
-    promise.then(
+    requestPromise.then(
       value => {
         abortSignal.removeEventListener('abort', onAbort);
         resolve(value);
@@ -119,6 +158,7 @@ function raceWithAbort<T>(promise: Promise<T>, abortSignal?: AbortSignal): Promi
 async function runPreparedHttpSearch(
   req: PreparedHttpSearchRequest,
   abortSignal?: AbortSignal,
+  transport?: NativeWebSearchTransport,
 ): Promise<{ status: WebSearchSourceStatus; items: WebSearchResultItem[] }> {
   if (abortSignal?.aborted) {
     return {
@@ -129,19 +169,19 @@ async function runPreparedHttpSearch(
   try {
     let statusCode = 0;
     let bodyText = '';
+    const useNative = transport?.forceNative ?? native;
 
-    if (native) {
-      const res = await raceWithAbort(
-        invoke<AssistantHttpResponse>('assistant_http_request', {
-          request: {
-            url: req.url,
-            method: req.method,
-            headers: req.headers,
-            ...(req.body !== undefined ? { body: req.body } : {}),
-            timeoutMs: req.timeoutMs,
-          },
-        }),
+    if (useNative) {
+      const res = await invokeNativeHttpRequest(
+        {
+          url: req.url,
+          method: req.method,
+          headers: req.headers,
+          ...(req.body !== undefined ? { body: req.body } : {}),
+          timeoutMs: req.timeoutMs,
+        },
         abortSignal,
+        transport,
       );
       statusCode = res.status;
       bodyText = res.body;
@@ -178,6 +218,14 @@ async function runPreparedHttpSearch(
     } catch {
       return {
         status: { id: req.id, region: req.region, ok: false, count: 0, errorKind: 'other' },
+        items: [],
+      };
+    }
+
+    const payloadError = detectSearchSourcePayloadError(req.parser, parsed);
+    if (payloadError) {
+      return {
+        status: { id: req.id, region: req.region, ok: false, count: 0, errorKind: payloadError },
         items: [],
       };
     }
@@ -237,6 +285,7 @@ export async function fetchWebPageExcerpt(
   url: string,
   timeoutMs = 6_000,
   abortSignal?: AbortSignal,
+  transport?: NativeWebSearchTransport,
 ): Promise<string | null> {
   if (abortSignal?.aborted) return null;
   if (!isAllowedExcerptUrl(url)) return null;
@@ -250,18 +299,18 @@ export async function fetchWebPageExcerpt(
   try {
     let statusCode = 0;
     let bodyText = '';
+    const useNative = transport?.forceNative ?? native;
 
-    if (native) {
-      const res = await raceWithAbort(
-        invoke<AssistantHttpResponse>('assistant_http_request', {
-          request: {
-            url: fetchUrl,
-            method: 'GET',
-            headers,
-            timeoutMs: clampedTimeout,
-          },
-        }),
+    if (useNative) {
+      const res = await invokeNativeHttpRequest(
+        {
+          url: fetchUrl,
+          method: 'GET',
+          headers,
+          timeoutMs: clampedTimeout,
+        },
         abortSignal,
+        transport,
       );
       statusCode = res.status;
       bodyText = res.body;
@@ -296,6 +345,7 @@ async function enrichTopAllowlistedResults(
   items: WebSearchResultItem[],
   forceAllAllowlisted: boolean,
   abortSignal?: AbortSignal,
+  transport?: NativeWebSearchTransport,
 ): Promise<WebSearchResultItem[]> {
   if (abortSignal?.aborted) return items;
   const candidateIndices: number[] = [];
@@ -310,7 +360,7 @@ async function enrichTopAllowlistedResults(
 
   const excerpts = await Promise.all(
     candidateIndices.map(idx =>
-      fetchWebPageExcerpt(items[idx].url, 6_000, abortSignal).catch(() => null),
+      fetchWebPageExcerpt(items[idx].url, 6_000, abortSignal, transport).catch(() => null),
     ),
   );
 
@@ -341,13 +391,14 @@ export async function executeWebSearch(params: {
   configOverride?: WebSearchConfig;
   fetchTopPages?: boolean;
   abortSignal?: AbortSignal;
+  nativeTransport?: NativeWebSearchTransport;
 }): Promise<WebSearchResponse> {
   const query = params.query.trim();
   const siteFocus: WebSearchSiteFocus = params.siteFocus ?? 'all';
   const maxResults = Math.max(1, Math.min(10, Math.round(params.maxResults ?? 6)));
   const lang = params.lang ?? 'zh';
   const config = params.configOverride ?? loadStoredWebSearchConfig();
-  const { abortSignal } = params;
+  const { abortSignal, nativeTransport } = params;
 
   const cancelledResponse = (sources: WebSearchSourceStatus[] = []): WebSearchResponse => ({
     ok: false,
@@ -399,14 +450,14 @@ export async function executeWebSearch(params: {
       lang,
     });
     if (relayReq) {
-      const relayRes = await runPreparedHttpSearch(relayReq, abortSignal);
+      const relayRes = await runPreparedHttpSearch(relayReq, abortSignal, nativeTransport);
       allStatuses.push(relayRes.status);
       if (abortSignal?.aborted) return cancelledResponse(allStatuses);
       if (relayRes.status.ok && relayRes.items.length > 0) {
         const deduped = dedupeResults(relayRes.items, maxResults);
         const results =
           params.fetchTopPages === true
-            ? await enrichTopAllowlistedResults(deduped, true, abortSignal)
+            ? await enrichTopAllowlistedResults(deduped, true, abortSignal, nativeTransport)
             : deduped;
         return {
           ok: true,
@@ -443,14 +494,14 @@ export async function executeWebSearch(params: {
         apiKeyToken,
       });
       if (advReq) {
-        const advRes = await runPreparedHttpSearch(advReq, abortSignal);
+        const advRes = await runPreparedHttpSearch(advReq, abortSignal, nativeTransport);
         allStatuses.push(advRes.status);
         if (abortSignal?.aborted) return cancelledResponse(allStatuses);
         if (advRes.status.ok && advRes.items.length > 0) {
           const deduped = dedupeResults(advRes.items, maxResults);
           const results =
             params.fetchTopPages === true
-              ? await enrichTopAllowlistedResults(deduped, true, abortSignal)
+              ? await enrichTopAllowlistedResults(deduped, true, abortSignal, nativeTransport)
               : deduped;
           return {
             ok: true,
@@ -470,20 +521,21 @@ export async function executeWebSearch(params: {
   // Layer 3: Built-in zero-key public JSON sources (Huiji Wiki, Official Wiki, r/Warframe, Bilibili)
   const builtinReqs = buildBuiltinPublicSearchRequests({ query, siteFocus, maxResults });
   const settled = await Promise.all(
-    builtinReqs.map(req => runPreparedHttpSearch(req, abortSignal)),
+    builtinReqs.map(req => runPreparedHttpSearch(req, abortSignal, nativeTransport)),
   );
-  const collected: WebSearchResultItem[] = [];
+  const perSourceBuckets: WebSearchResultItem[][] = [];
   for (const entry of settled) {
     allStatuses.push(entry.status);
-    collected.push(...entry.items);
+    perSourceBuckets.push(entry.items);
   }
   if (abortSignal?.aborted) return cancelledResponse(allStatuses);
 
-  const deduped = dedupeResults(collected, maxResults);
+  const interleaved = interleaveSearchResults(perSourceBuckets);
+  const deduped = dedupeResults(interleaved, maxResults);
   const results =
     params.fetchTopPages === false
       ? deduped
-      : await enrichTopAllowlistedResults(deduped, params.fetchTopPages === true, abortSignal);
+      : await enrichTopAllowlistedResults(deduped, params.fetchTopPages === true, abortSignal, nativeTransport);
   const proxyHint = classifyProxyHint(allStatuses);
 
   let noticeZh: string | undefined;

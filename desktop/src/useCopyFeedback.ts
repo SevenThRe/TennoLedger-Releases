@@ -13,6 +13,11 @@ export function useCopyFeedback(resetMs = 1500) {
 
   useEffect(() => clear, [clear]);
 
+  const reset = useCallback(() => {
+    clear();
+    setCopiedKey(null);
+  }, [clear]);
+
   const markCopied = useCallback(
     (key = 'default') => {
       clear();
@@ -25,9 +30,39 @@ export function useCopyFeedback(resetMs = 1500) {
     [clear, resetMs],
   );
 
+  const copyText = useCallback(
+    async (text: string, key = 'default'): Promise<boolean> => {
+      if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+        return false;
+      }
+      try {
+        await navigator.clipboard.writeText(text);
+        markCopied(key);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [markCopied],
+  );
+
+  const isCopied = useCallback((key = 'default') => copiedKey === key, [copiedKey]);
+
+  const copyButtonClass = useCallback(
+    (key = 'default', baseClass?: string) => {
+      const copied = copiedKey === key;
+      const prefix = baseClass ? `${baseClass} ` : '';
+      return `${prefix}motionCopyBtn${copied ? ' is-copied' : ''}`;
+    },
+    [copiedKey],
+  );
+
   return {
     copiedKey,
-    isCopied: (key = 'default') => copiedKey === key,
+    isCopied,
     markCopied,
+    copyText,
+    copyButtonClass,
+    reset,
   };
 }

@@ -1,10 +1,14 @@
 use tauri::Manager;
 
-fn is_updater_configured(
+fn is_updater_configured_for(
     identifier: &str,
     updater_config: Option<&serde_json::Value>,
     fixture: bool,
+    is_pre: bool,
 ) -> bool {
+    if crate::pre_build::should_disable_updater(identifier, is_pre) {
+        return false;
+    }
     (!identifier.starts_with("org.myframe.acceptance.") || fixture)
         && updater_config.is_some_and(|v| {
             v["pubkey"].as_str().is_some_and(|s| !s.trim().is_empty())
@@ -12,17 +16,28 @@ fn is_updater_configured(
         })
 }
 
+fn is_updater_configured(
+    identifier: &str,
+    updater_config: Option<&serde_json::Value>,
+    fixture: bool,
+) -> bool {
+    is_updater_configured_for(identifier, updater_config, fixture, false)
+}
+
 #[tauri::command]
 pub fn update_configuration(app: tauri::AppHandle) -> serde_json::Value {
     #[cfg(feature="diagnostics")] let fixture=crate::update_fixture::enabled(app.config());
     #[cfg(not(feature="diagnostics"))] let fixture=false;
-    let configured = is_updater_configured(
+    let is_pre = crate::pre_build::is_pre_build();
+    let configured = is_updater_configured_for(
         &app.config().identifier,
         app.config().plugins.0.get("updater"),
         fixture,
+        is_pre,
     );
     serde_json::json!({
         "configured": configured,
+        "preBuild": is_pre,
         "version": app.package_info().version.to_string(),
         "portable": crate::portable::is_portable(),
         "mirrors": crate::update_mirrors::MirrorId::ALL
@@ -42,6 +57,12 @@ pub async fn update_network_check() -> Result<crate::update_mirrors::NetworkChec
 // Called only after download and signature verification. Keep settings unchanged.
 #[tauri::command]
 pub async fn update_prepare(app: tauri::AppHandle) -> Result<(), String> {
+    if crate::pre_build::should_disable_updater(
+        &app.config().identifier,
+        crate::pre_build::is_pre_build(),
+    ) {
+        return Err(crate::i18n_error::code("UPDATER_DISABLED_IN_PRE"));
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let data_dir=app.path().app_data_dir().map_err(|e|e.to_string())?;
         crate::market::prepare_update(&crate::market_credentials::path(&data_dir))?;
@@ -50,31 +71,54 @@ pub async fn update_prepare(app: tauri::AppHandle) -> Result<(), String> {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let name = format!("before-{}-{}.sqlite3", app.package_info().version,
             chrono::Utc::now().format("%Y%m%dT%H%M%S%fZ"));
-        app.state::<crate::AppState>().0.lock().map_err(|_| "数据库繁忙".to_string())?
+        app.state::<crate::AppState>()
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("DB_BUSY"))?
             .backup_to(&dir.join(name))
     }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn update_resume(app: tauri::AppHandle) -> Result<(), String> {
-    let enabled = app.state::<crate::AppState>().0.lock()
-        .map_err(|_| "数据库繁忙".to_string())?.auto_collect()?;
-    if enabled { app.state::<crate::collector::Collector>().start(&app)?; }
-    Ok(())
+pub async fn update_resume(app: tauri::AppHandle) -> Result<(), String> {
+    if crate::pre_build::should_disable_updater(
+        &app.config().identifier,
+        crate::pre_build::is_pre_build(),
+    ) {
+        return Err(crate::i18n_error::code("UPDATER_DISABLED_IN_PRE"));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let enabled = app
+            .state::<crate::AppState>()
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("DB_BUSY"))?
+            .auto_collect()?;
+        if enabled {
+            app.state::<crate::collector::Collector>().start(&app)?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_updater_configured;
+    use super::{is_updater_configured, is_updater_configured_for};
     use base64::Engine;
 
     #[test]
-    fn updater_configuration_gates_acceptance_profiles_and_requires_pubkey_and_endpoints() {
+    fn updater_configuration_gates_acceptance_and_pre_profiles_and_requires_pubkey_and_endpoints() {
         let valid = serde_json::json!({
             "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ=",
             "endpoints": ["https://github.com/SevenThRe/TennoLedger-Releases/releases/latest/download/latest.json"]
         });
         assert!(is_updater_configured("org.myframe.desktop", Some(&valid), false));
+        assert!(!is_updater_configured("org.myframe.desktop.pre", Some(&valid), false));
+        assert!(!is_updater_configured("org.myframe.desktop.pre", Some(&valid), true));
+        assert!(!is_updater_configured_for("org.myframe.desktop", Some(&valid), false, true));
+        assert!(!is_updater_configured_for("org.myframe.desktop", Some(&valid), true, true));
         assert!(!is_updater_configured("org.myframe.acceptance.e2e", Some(&valid), false));
         assert!(is_updater_configured("org.myframe.acceptance.e2e", Some(&valid), true));
         assert!(!is_updater_configured("org.myframe.desktop", None, false));

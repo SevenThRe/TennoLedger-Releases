@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, m } from 'motion/react';
-import { Bell, Check, CheckCheck, Copy, Trash2, X } from 'lucide-react';
+import { ArrowUpRight, Bell, Check, CheckCheck, Copy, Trash2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
   appToastStore,
@@ -10,12 +10,43 @@ import {
   removeAppToastHistoryItem,
   type AppToastHistoryItem,
 } from './appToast';
+import { useWorld } from './WorldProvider';
+import { notificationStateHint } from './worldModel';
 import { useEscapeHandler } from './escapeStack';
 import { popoverMotionProps, TabPill, useMotion } from './MotionProvider';
 import { useCopyFeedback } from './useCopyFeedback';
 import { useFocusTrap } from './useFocusTrap';
 
 type FilterTab = 'all' | 'error' | 'world';
+
+const INBOX_STORAGE_KEY = 'tennoledger.notifications.inbox.v1';
+const INBOX_READ_KEY = 'tennoledger.notifications.readIds.v1';
+const INBOX_DISMISSED_KEY = 'tennoledger.notifications.dismissedIds.v1';
+const MAX_PERSISTED_ITEMS = 60;
+
+type PersistedInboxItem = AppToastHistoryItem & {
+  worldKind?: string;
+  hint?: string;
+};
+
+function readStoredList<T>(key: string): T[] {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredList(key: string, items: readonly unknown[]): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(items));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
 
 function formatRelativeTime(ts: number, en: boolean): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
@@ -38,6 +69,7 @@ export default function NotificationCenter({
   const en = i18n.language.startsWith('en');
   const L = (zh: string, english: string) => (en ? english : zh);
   const { reduced } = useMotion();
+  const world = useWorld();
 
   const [internalOpen, setInternalOpen] = useState(false);
   const isControlled = typeof controlledOpen === 'boolean';
@@ -48,44 +80,107 @@ export default function NotificationCenter({
   };
 
   const [tab, setTab] = useState<FilterTab>('all');
+  const [persisted, setPersisted] = useState<PersistedInboxItem[]>(() =>
+    readStoredList<PersistedInboxItem>(INBOX_STORAGE_KEY).slice(0, MAX_PERSISTED_ITEMS),
+  );
+  const [readIds, setReadIds] = useState<Set<string>>(
+    () => new Set(readStoredList<string>(INBOX_READ_KEY).slice(-200)),
+  );
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(
+    () => new Set(readStoredList<string>(INBOX_DISMISSED_KEY).slice(-200)),
+  );
+
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLElement>(null);
   const { isCopied, markCopied } = useCopyFeedback(1400);
 
-  const history = useSyncExternalStore(
+  const liveHistory = useSyncExternalStore(
     appToastStore.subscribe,
     appToastStore.getHistory,
     appToastStore.getHistory,
   );
-  const unreadCount = useSyncExternalStore(
-    appToastStore.subscribe,
-    appToastStore.getUnreadCount,
-    appToastStore.getUnreadCount,
+
+  // Merge live appToastStore history + world status notifications + persisted localStorage history.
+  const mergedHistory = useMemo<PersistedInboxItem[]>(() => {
+    const map = new Map<string, PersistedInboxItem>();
+
+    for (const item of persisted) {
+      if (!dismissedIds.has(item.id)) {
+        map.set(item.id, { ...item, read: item.read || readIds.has(item.id) });
+      }
+    }
+
+    for (const notice of world.status.notifications.slice(0, 50)) {
+      const id = `world:${notice.id}`;
+      if (dismissedIds.has(id)) continue;
+      const ts = Date.parse(notice.createdAt) || Date.now();
+      const existing = map.get(id);
+      const hint = notice.deliveryError || notificationStateHint(notice.systemState, en) || undefined;
+      map.set(id, {
+        id,
+        tone: notice.deliveryError ? 'warning' : 'info',
+        title: notice.title,
+        message: notice.body,
+        count: existing?.count ?? 1,
+        createdAt: existing?.createdAt ?? ts,
+        updatedAt: Math.max(existing?.updatedAt ?? 0, ts),
+        read: existing?.read ?? readIds.has(id),
+        source: 'world',
+        meta: notice.kind,
+        worldKind: notice.kind,
+        hint,
+      });
+    }
+
+    for (const item of liveHistory) {
+      if (dismissedIds.has(item.id)) continue;
+      const existing = map.get(item.id);
+      map.set(item.id, {
+        ...existing,
+        ...item,
+        worldKind: item.source === 'world' ? item.meta || existing?.worldKind : existing?.worldKind,
+        read: item.read || readIds.has(item.id),
+      });
+    }
+
+    return [...map.values()]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, MAX_PERSISTED_ITEMS);
+  }, [persisted, world.status.notifications, liveHistory, readIds, dismissedIds, en]);
+
+  // Persist merged snapshot to localStorage whenever new entries arrive.
+  useEffect(() => {
+    writeStoredList(INBOX_STORAGE_KEY, mergedHistory);
+  }, [mergedHistory]);
+
+  const unreadCount = useMemo(
+    () => mergedHistory.reduce((sum, item) => sum + (item.read ? 0 : 1), 0),
+    [mergedHistory],
   );
 
   const hasUnreadError = useMemo(
-    () => history.some((item) => !item.read && item.tone === 'error'),
-    [history],
+    () => mergedHistory.some((item) => !item.read && item.tone === 'error'),
+    [mergedHistory],
   );
 
   const errorCount = useMemo(
-    () => history.filter((item) => item.tone === 'error' || item.tone === 'warning').length,
-    [history],
+    () => mergedHistory.filter((item) => item.tone === 'error' || item.tone === 'warning').length,
+    [mergedHistory],
   );
   const worldCount = useMemo(
-    () => history.filter((item) => item.source === 'world').length,
-    [history],
+    () => mergedHistory.filter((item) => item.source === 'world').length,
+    [mergedHistory],
   );
 
   const filtered = useMemo(() => {
     if (tab === 'error') {
-      return history.filter((item) => item.tone === 'error' || item.tone === 'warning');
+      return mergedHistory.filter((item) => item.tone === 'error' || item.tone === 'warning');
     }
     if (tab === 'world') {
-      return history.filter((item) => item.source === 'world');
+      return mergedHistory.filter((item) => item.source === 'world');
     }
-    return history;
-  }, [history, tab]);
+    return mergedHistory;
+  }, [mergedHistory, tab]);
 
   useEscapeHandler(open, () => setOpen(false));
   useFocusTrap(open, panelRef, { autoFocus: true, restoreFocus: true });
@@ -102,13 +197,59 @@ export default function NotificationCenter({
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [open]);
 
-  useEffect(() => {
-    if (open && unreadCount > 0) {
-      markAppToastHistoryRead();
-    }
-  }, [open, unreadCount]);
+  const markReadByIds = (ids: readonly string[]) => {
+    if (!ids.length) return;
+    setReadIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) next.add(id);
+      const bounded = [...next].slice(-200);
+      writeStoredList(INBOX_READ_KEY, bounded);
+      return new Set(bounded);
+    });
+    setPersisted((prev) => prev.map((item) => (ids.includes(item.id) ? { ...item, read: true } : item)));
+  };
 
-  const copyEntry = (item: AppToastHistoryItem) => {
+  const handleMarkAllRead = () => {
+    markAppToastHistoryRead();
+    markReadByIds(mergedHistory.map((item) => item.id));
+  };
+
+  const handleClearAll = () => {
+    const allIds = mergedHistory.map((item) => item.id);
+    clearAppToastHistory();
+    setPersisted([]);
+    writeStoredList(INBOX_STORAGE_KEY, []);
+    setDismissedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of allIds) next.add(id);
+      const bounded = [...next].slice(-200);
+      writeStoredList(INBOX_DISMISSED_KEY, bounded);
+      return new Set(bounded);
+    });
+  };
+
+  const handleRemoveItem = (id: string) => {
+    removeAppToastHistoryItem(id);
+    setPersisted((prev) => prev.filter((item) => item.id !== id));
+    setDismissedIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      const bounded = [...next].slice(-200);
+      writeStoredList(INBOX_DISMISSED_KEY, bounded);
+      return new Set(bounded);
+    });
+  };
+
+  const handleNavigateItem = (item: PersistedInboxItem) => {
+    markReadByIds([item.id]);
+    const kind = item.worldKind || item.meta || '';
+    if (item.source === 'world' && kind && kind !== 'test') {
+      window.dispatchEvent(new CustomEvent('tennoledger-world-notice-open', { detail: { kind } }));
+      setOpen(false);
+    }
+  };
+
+  const copyEntry = (item: PersistedInboxItem) => {
     const text = item.title ? `${item.title}\n${item.message}` : item.message;
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(text).then(() => markCopied(item.id)).catch(() => {});
@@ -130,7 +271,7 @@ export default function NotificationCenter({
         <Bell size={15} strokeWidth={1.8} aria-hidden="true" />
         {unreadCount > 0 && (
           <span className={'notifCenterBadge' + (hasUnreadError ? ' has-error' : '')}>
-            {unreadCount > 9 ? '9+' : unreadCount}
+            {unreadCount > 99 ? '99+' : unreadCount}
           </span>
         )}
       </button>
@@ -150,12 +291,15 @@ export default function NotificationCenter({
                 {...popoverMotionProps(reduced, 'bottom')}
               >
                 <header className="notifCenterHeader">
-                  <h3>{L('通知历史', 'Notification History')}</h3>
+                  <h3>
+                    {L('通知中心', 'Notifications')}
+                    {unreadCount > 0 && <small className="notifCenterUnreadPill">{unreadCount}</small>}
+                  </h3>
                   <div className="notifCenterHeaderActions">
                     <button
                       type="button"
                       disabled={unreadCount === 0}
-                      onClick={() => markAppToastHistoryRead()}
+                      onClick={handleMarkAllRead}
                       title={L('全部标记已读', 'Mark all as read')}
                     >
                       <CheckCheck size={13} aria-hidden="true" />
@@ -163,8 +307,8 @@ export default function NotificationCenter({
                     </button>
                     <button
                       type="button"
-                      disabled={history.length === 0}
-                      onClick={() => clearAppToastHistory()}
+                      disabled={mergedHistory.length === 0}
+                      onClick={handleClearAll}
                       title={L('清空历史记录', 'Clear history')}
                     >
                       <Trash2 size={13} aria-hidden="true" />
@@ -183,7 +327,7 @@ export default function NotificationCenter({
                 <div className="notifCenterTabs" role="tablist" aria-label={L('消息筛选', 'Filter notifications')}>
                   {(
                     [
-                      ['all', L('全部', 'All'), history.length],
+                      ['all', L('全部', 'All'), mergedHistory.length],
                       ['error', L('警告/错误', 'Issues'), errorCount],
                       ['world', L('世界提醒', 'World'), worldCount],
                     ] as const
@@ -215,10 +359,15 @@ export default function NotificationCenter({
                   ) : (
                     filtered.map((item) => {
                       const copied = isCopied(item.id);
+                      const canNavigate =
+                        item.source === 'world' && Boolean(item.worldKind || item.meta) && (item.worldKind || item.meta) !== 'test';
                       return (
                         <article
                           key={item.id}
-                          className={`notifCenterItem tone-${item.tone}${item.read ? '' : ' is-unread'}`}
+                          className={`notifCenterItem tone-${item.tone}${item.read ? '' : ' is-unread'}${canNavigate ? ' is-actionable' : ''}`}
+                          onClick={() => {
+                            if (!item.read) markReadByIds([item.id]);
+                          }}
                         >
                           <span className="notifCenterDot" aria-hidden="true" />
                           <div className="notifCenterContent">
@@ -240,6 +389,20 @@ export default function NotificationCenter({
                             </div>
                             {item.title && <strong>{item.title}</strong>}
                             <p>{item.message}</p>
+                            {item.hint && <small className="notifCenterHint">{item.hint}</small>}
+                            {canNavigate && (
+                              <button
+                                type="button"
+                                className="notifCenterJumpBtn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleNavigateItem(item);
+                                }}
+                              >
+                                <span>{L('前往查看', 'Open view')}</span>
+                                <ArrowUpRight size={12} aria-hidden="true" />
+                              </button>
+                            )}
                           </div>
                           <div className="notifCenterItemBtns">
                             <button
@@ -247,7 +410,10 @@ export default function NotificationCenter({
                               className={'motionCopyBtn' + (copied ? ' is-copied' : '')}
                               aria-label={copied ? L('已复制', 'Copied') : L('复制内容', 'Copy message')}
                               title={copied ? L('已复制', 'Copied') : L('复制内容', 'Copy message')}
-                              onClick={() => copyEntry(item)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                copyEntry(item);
+                              }}
                             >
                               {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                             </button>
@@ -255,7 +421,10 @@ export default function NotificationCenter({
                               type="button"
                               aria-label={L('移除此条记录', 'Remove entry')}
                               title={L('移除此条记录', 'Remove entry')}
-                              onClick={() => removeAppToastHistoryItem(item.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleRemoveItem(item.id);
+                              }}
                             >
                               <X size={13} aria-hidden="true" />
                             </button>

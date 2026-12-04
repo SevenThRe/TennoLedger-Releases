@@ -1,16 +1,116 @@
 //! Isolated execution of the explicitly selected upstream helper. Child output
 //! is discarded because upstream diagnostics can contain authentication values.
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use tauri::{Emitter, Manager};
+
 const LIMIT: u64 = 16 * 1024 * 1024;
 static NEXT: AtomicU64 = AtomicU64::new(0);
+static SAFE_MODE_ENABLED: AtomicBool = AtomicBool::new(false);
+static ALLOW_MEMORY_SCAN_FALLBACK: AtomicBool = AtomicBool::new(false);
+
+/// Explicit user privacy/safety policy for inventory acquisition.
+/// By default, `allow_memory_scan_fallback` is `false`, requiring explicit user opt-in
+/// before `ReadProcessMemory` is ever attempted on `Warframe.x64.exe`.
+/// When `inventory_safe_mode` is `true`, only `EE.log` + OCR (and cached files) are used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InventorySyncSafety {
+    pub inventory_safe_mode: bool,
+    pub allow_memory_scan_fallback: bool,
+}
+
+pub fn sync_cached_safety(safety: InventorySyncSafety) {
+    SAFE_MODE_ENABLED.store(safety.inventory_safe_mode, Ordering::SeqCst);
+    ALLOW_MEMORY_SCAN_FALLBACK.store(safety.allow_memory_scan_fallback, Ordering::SeqCst);
+}
+
+pub fn cached_safety() -> InventorySyncSafety {
+    InventorySyncSafety {
+        inventory_safe_mode: SAFE_MODE_ENABLED.load(Ordering::SeqCst),
+        allow_memory_scan_fallback: ALLOW_MEMORY_SCAN_FALLBACK.load(Ordering::SeqCst),
+    }
+}
+
+pub fn read_safety(db: &rusqlite::Connection) -> Result<InventorySyncSafety, String> {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT value FROM settings WHERE key='inventory_sync_safety'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    match raw {
+        Some(text) => serde_json::from_str(&text).map_err(|e| e.to_string()),
+        None => Ok(InventorySyncSafety::default()),
+    }
+}
+
+pub fn write_safety(
+    db: &rusqlite::Connection,
+    safety: InventorySyncSafety,
+) -> Result<(), String> {
+    let json = serde_json::to_string(&safety).map_err(|e| e.to_string())?;
+    db.execute(
+        "INSERT INTO settings(key,value) VALUES('inventory_sync_safety',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [json],
+    )
+    .map_err(|e| e.to_string())?;
+    sync_cached_safety(safety);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn inventory_sync_safety_get(
+    app: tauri::AppHandle,
+) -> Result<InventorySyncSafety, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<crate::AppState>();
+        let db = state
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+        let safety = read_safety(&db.db)?;
+        sync_cached_safety(safety);
+        Ok(safety)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn inventory_sync_safety_set(
+    safety: InventorySyncSafety,
+    app: tauri::AppHandle,
+) -> Result<InventorySyncSafety, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        {
+            let state = app.state::<crate::AppState>();
+            let db = state
+                .0
+                .lock()
+                .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+            write_safety(&db.db, safety)?;
+        }
+        let _ = app.emit("inventory-sync-safety-updated", safety);
+        if let Some(collector) = app.try_state::<crate::collector::Collector>() {
+            collector.apply_safety_policy(&app, safety);
+        }
+        Ok(safety)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
 struct WorkDir(PathBuf, PathBuf);
 impl WorkDir {
     fn new() -> Result<Self, String> {
@@ -555,6 +655,20 @@ impl Client {
         pid: u32,
         cancelled: impl Fn() -> bool,
     ) -> Result<Value, String> {
+        self.refresh_with_policy(exe, pid, cached_safety(), cancelled)
+    }
+    pub fn refresh_with_policy(
+        &mut self,
+        exe: Option<&Path>,
+        pid: u32,
+        safety: InventorySyncSafety,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Value, String> {
+        if safety.inventory_safe_mode {
+            self.reset();
+            self.transport = "safe-mode-ocr-only";
+            return Err("safe-mode-ocr-only".into());
+        }
         if self.pid != Some(pid) {
             self.reset();
             self.pid = Some(pid);
@@ -599,8 +713,11 @@ impl Client {
         let (mut value, mut session) = match helper_attempt {
             Ok(result) => result,
             Err(code) if should_fallback_to_compatibility(&code) => {
+                if !safety.allow_memory_scan_fallback {
+                    return Err("memory-scan-consent-required".into());
+                }
                 transport = "compatibility-bootstrap";
-                let (value, session) = compatibility_session(pid, &cancelled)?;
+                let (value, session) = compatibility_session_with_consent(pid, true, &cancelled)?;
                 (value, Some(session))
             }
             Err(code) => {
@@ -615,11 +732,20 @@ impl Client {
             return Err("helper-cancelled".into());
         }
         if session.is_none() {
-            let (verified, context) = compatibility_session(pid, &cancelled)?;
-            value = verified; session = Some(context); transport = "compatibility-bootstrap";
+            if !safety.allow_memory_scan_fallback {
+                return Err("memory-scan-consent-required".into());
+            }
+            let (verified, context) = compatibility_session_with_consent(pid, true, &cancelled)?;
+            value = verified;
+            session = Some(context);
+            transport = "compatibility-bootstrap";
         }
-        if !valid_core(&value) { return Err("helper-invalid-inventory:core-structure".into()); }
-        if let Some(context) = &session { bind_session_identity(&mut value, context)?; }
+        if !valid_core(&value) {
+            return Err("helper-invalid-inventory:core-structure".into());
+        }
+        if let Some(context) = &session {
+            bind_session_identity(&mut value, context)?;
+        }
         self.session = session;
         self.transport = transport;
         Ok(value)
@@ -663,7 +789,14 @@ fn compatibility_session(
     pid: u32,
     cancelled: impl Fn() -> bool,
 ) -> Result<(Value, Session), String> {
-    let candidates = session_scan::scan(pid, &cancelled)?;
+    compatibility_session_with_consent(pid, cached_safety().allow_memory_scan_fallback, cancelled)
+}
+fn compatibility_session_with_consent(
+    pid: u32,
+    allow_memory_scan: bool,
+    cancelled: impl Fn() -> bool,
+) -> Result<(Value, Session), String> {
+    let candidates = session_scan::scan_with_consent(pid, allow_memory_scan, &cancelled)?;
     let refs: Vec<&[u8]> = candidates.iter().map(|c| c.bytes()).collect();
     probe_candidates_with(&refs, Duration::from_secs(40), &cancelled, |session| {
         fetch(session, &cancelled)
@@ -981,5 +1114,43 @@ mod tests {
         assert_eq!(tried, 5);
         assert_eq!(val["ok"], true);
         assert!(session.0.ends_with(b"&nonce=5"));
+    }
+    #[test]
+    fn safety_policy_defaults_to_explicit_memory_scan_consent_and_supports_safe_mode() {
+        let defaults = InventorySyncSafety::default();
+        assert!(!defaults.inventory_safe_mode);
+        assert!(!defaults.allow_memory_scan_fallback);
+
+        let mut c = Client::new();
+        // Without helper exe and without explicit memory scan consent, must require consent.
+        assert_eq!(
+            c.refresh_with_policy(None, 42, defaults, || false).unwrap_err(),
+            "memory-scan-consent-required"
+        );
+
+        // In pure EE.log + OCR safe mode, never invokes helper or memory scan.
+        let safe = InventorySyncSafety {
+            inventory_safe_mode: true,
+            allow_memory_scan_fallback: false,
+        };
+        assert_eq!(
+            c.refresh_with_policy(Some(Path::new("missing")), 42, safe, || false).unwrap_err(),
+            "safe-mode-ocr-only"
+        );
+        assert_eq!(c.transport(), "safe-mode-ocr-only");
+
+        // SQLite persistence roundtrip
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);")
+            .unwrap();
+        assert_eq!(read_safety(&db).unwrap(), defaults);
+        let custom = InventorySyncSafety {
+            inventory_safe_mode: true,
+            allow_memory_scan_fallback: true,
+        };
+        write_safety(&db, custom).unwrap();
+        assert_eq!(read_safety(&db).unwrap(), custom);
+        // Reset global cached safety to defaults after test
+        sync_cached_safety(defaults);
     }
 }

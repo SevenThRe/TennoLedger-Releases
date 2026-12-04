@@ -10,6 +10,7 @@ import {
   getDailySnapshot,
   inspectItem,
   manageTodos,
+  normalizeCatalogCategory,
   planFarming,
   planRelics,
   searchItems,
@@ -117,6 +118,7 @@ export type QueryDataWhere = {
   era?: string;
   veiled?: boolean;
   tradeableOnly?: boolean;
+  summaryOnly?: boolean;
   minPrice?: number;
   maxPrice?: number;
   status?: string;
@@ -417,6 +419,11 @@ export type QueryDataResult =
         stela: number | null;
       };
       favoritesCount: number;
+      pendingCraftCounts?: {
+        total: number;
+        claimable: number;
+        crafting: number;
+      };
       pendingCrafts: {
         itemId: string;
         outputItemId?: string;
@@ -1515,6 +1522,14 @@ export function planAyaExchange(
 // Planner Domain: Baro Ki'Teer Value Optimizer
 // ---------------------------------------------------------------------------
 
+function normalizeBaroCategory(raw: string | undefined): string {
+  const cleaned = (raw ?? '').trim().toLowerCase();
+  if (cleaned === 'mod') return 'mods';
+  if (cleaned === 'weapon') return 'weapons';
+  if (cleaned === 'cosmetic') return 'cosmetics';
+  return cleaned;
+}
+
 export function planBaroValue(
   ctx: AssistantContext,
   options: {
@@ -1560,7 +1575,7 @@ export function planBaroValue(
   const unownedCount = allOffers.filter(o => o.owned === 0).length;
   const unmasteredCount = allOffers.filter(o => o.mastered === false).length;
 
-  const catFilter = (options.category ?? '').trim().toLowerCase();
+  const catFilter = normalizeBaroCategory(options.category);
   const filtered = catFilter
     ? allOffers.filter(o => o.group.toLowerCase() === catFilter)
     : allOffers;
@@ -1965,6 +1980,8 @@ export function queryAssistantData(
   const en = effectiveLang === 'en';
   const limit = clampInt(input.limit, 12, 1, 30);
   const where = input.where ?? {};
+  const normalizedWhereCategory = normalizeCatalogCategory(where.category);
+  const normalizedBaroCategory = normalizeBaroCategory(where.category);
   const sortDir = input.sortDir === 'asc' ? 1 : -1;
   const invKnown = isInventoryKnown(ctx.inventory);
   const catalogById = new Map(ctx.catalog.map(c => [c.id, c]));
@@ -2012,7 +2029,7 @@ export function queryAssistantData(
           },
           {
             name: 'vendors',
-            available: Boolean(ctx.inventory?.vendors?.length || true),
+            available: Array.isArray(ctx.inventory?.vendors) && ctx.inventory.vendors.length > 0,
             count: ctx.inventory?.vendors?.length ?? 0,
             summary: 'Live weekly & rotating vendor inventories (Teshin, Acrithis, Bird 3, Palladino, Tenet, Coda) plus Steel Path weekly rotation.',
             filters: ['queries'],
@@ -2117,7 +2134,7 @@ export function queryAssistantData(
       if (cleanQueries.length > 0) {
         const matched = searchItems(ctx, {
           queries: cleanQueries,
-          ...(where.category ? { categories: [where.category] } : {}),
+          ...(normalizedWhereCategory ? { categories: [normalizedWhereCategory] } : {}),
           limit: 60,
           includeComponents: true,
         });
@@ -2138,7 +2155,7 @@ export function queryAssistantData(
           return { item, owned, mastered, favorite, slug, price };
         })
         .filter(row => {
-          if (where.category && (row.item.category ?? '').toLowerCase() !== where.category.toLowerCase()) {
+          if (normalizedWhereCategory && normalizeCatalogCategory(row.item.category) !== normalizedWhereCategory) {
             return false;
           }
           if (where.ownedOnly && !(row.owned !== null && row.owned > 0)) return false;
@@ -2188,6 +2205,42 @@ export function queryAssistantData(
       const counts = sanitizeCountMap(ctx.inventory?.counts);
       const foundrySummary = buildPendingFoundrySummary(ctx, catalogById, now, en);
       const pendingCrafts = foundrySummary.jobs;
+      const hasStockFilters = Boolean(
+        input.itemId ||
+          (input.queries && input.queries.length > 0) ||
+          normalizedWhereCategory ||
+          where.favoriteOnly ||
+          where.unmasteredOnly ||
+          where.tradeableOnly ||
+          where.minPrice !== undefined ||
+          where.maxPrice !== undefined,
+      );
+
+      if (where.summaryOnly && !hasStockFilters) {
+        return {
+          dataset: 'inventory',
+          inventoryKnown: invKnown,
+          masteryRank: ctx.inventory?.masteryRank ?? null,
+          balances: {
+            platinum: ctx.inventory?.playerProfile?.platinum ?? null,
+            credits: ctx.inventory?.credits ?? null,
+            endo: ctx.inventory?.playerProfile?.endo ?? null,
+            ducats: ctx.inventory?.playerProfile?.ducats ?? null,
+            aya: readBalanceCount(ctx.inventory, AYA_ITEM_ID),
+            voidTraces: readBalanceCount(ctx.inventory, VOID_TRACES_ITEM_ID),
+            stela: readBalanceCount(ctx.inventory, STELA_ITEM_ID),
+          },
+          favoritesCount: favoriteSet.size,
+          pendingCraftCounts: {
+            total: foundrySummary.totalJobs,
+            claimable: foundrySummary.claimableCount,
+            crafting: foundrySummary.craftingCount,
+          },
+          pendingCrafts: [],
+          totalMatched: Object.values(counts).filter(q => q > 0).length,
+          items: [],
+        };
+      }
 
       const rows = Object.entries(counts)
         .filter(([, qty]) => qty > 0)
@@ -2196,12 +2249,14 @@ export function queryAssistantData(
           const zh = cleanZh(cat?.zh);
           const slug = ctx.tradableSlugs?.[id] ?? null;
           const price = lookupPrice(ctx, id, slug);
+          const mastered = cat ? isMastered(cat, ctx.inventory) : null;
           return {
             id,
             name: cat?.name ?? id.split('/').at(-1) ?? id,
             ...(zh ? { zh } : {}),
             ...(cat?.category ? { category: cat.category } : {}),
             owned,
+            mastered,
             favorite: favoriteSet.has(id),
             slug,
             price,
@@ -2210,10 +2265,11 @@ export function queryAssistantData(
         .filter(r => {
           if (input.itemId && r.id !== input.itemId) return false;
           if (!matchesAnyQuery(input.queries, r.name, r.zh, r.id)) return false;
-          if (where.category && (r.category ?? '').toLowerCase() !== where.category.toLowerCase()) {
+          if (normalizedWhereCategory && normalizeCatalogCategory(r.category) !== normalizedWhereCategory) {
             return false;
           }
           if (where.favoriteOnly && !r.favorite) return false;
+          if (where.unmasteredOnly && r.mastered !== false) return false;
           if (where.tradeableOnly && !r.slug) return false;
           if (where.minPrice !== undefined && (r.price === null || r.price < where.minPrice)) return false;
           if (where.maxPrice !== undefined && (r.price === null || r.price > where.maxPrice)) return false;
@@ -2243,7 +2299,7 @@ export function queryAssistantData(
         favoritesCount: favoriteSet.size,
         pendingCrafts,
         totalMatched: rows.length,
-        items: rows.slice(0, limit).map(({ slug: _slug, ...rest }) => rest),
+        items: rows.slice(0, limit).map(({ slug: _slug, mastered: _mastered, ...rest }) => rest),
       };
     }
 
@@ -2573,7 +2629,7 @@ export function queryAssistantData(
       const filtered = allItems.filter(o => {
         if (input.itemId && o.itemId !== input.itemId) return false;
         if (!matchesAnyQuery(input.queries, o.name, o.zh, o.itemId)) return false;
-        if (where.category && o.group.toLowerCase() !== where.category.toLowerCase()) return false;
+        if (normalizedBaroCategory && o.group.toLowerCase() !== normalizedBaroCategory) return false;
         if (where.ownedOnly && !(o.owned !== null && o.owned > 0)) return false;
         if (where.unmasteredOnly && o.mastered !== false) return false;
         return true;
@@ -2759,7 +2815,7 @@ export function queryAssistantData(
       const filtered = entries.filter(e => {
         if (input.itemId && e.id !== input.itemId && e.slug !== input.itemId.toLowerCase()) return false;
         if (!matchesAnyQuery(input.queries, e.name, e.zh, e.slug, e.id)) return false;
-        if (where.category && (e.category ?? '').toLowerCase() !== where.category.toLowerCase()) return false;
+        if (normalizedWhereCategory && normalizeCatalogCategory(e.category) !== normalizedWhereCategory) return false;
         if (where.ownedOnly && !(e.owned !== null && e.owned > 0)) return false;
         if (where.minPrice !== undefined && e.price < where.minPrice) return false;
         if (where.maxPrice !== undefined && e.price > where.maxPrice) return false;
@@ -2866,7 +2922,7 @@ export function queryAssistantData(
         if (input.itemId && r.id !== input.itemId && r.weaponSlug !== input.itemId) return false;
         if (where.veiled !== undefined && r.veiled !== where.veiled) return false;
         if (where.tradeableOnly && !r.tradeable) return false;
-        if (where.category && (r.category ?? '').toLowerCase() !== where.category.toLowerCase()) return false;
+        if (normalizedWhereCategory && normalizeCatalogCategory(r.category ?? undefined) !== normalizedWhereCategory) return false;
         if (
           !matchesAnyQuery(
             input.queries,
@@ -3044,7 +3100,7 @@ export function queryAssistantData(
       const filtered = visible.filter(m => {
         if (input.itemId && m.id !== input.itemId) return false;
         if (!matchesAnyQuery(input.queries, m.name, m.zh, m.category, m.id)) return false;
-        if (where.category && m.category.toLowerCase() !== where.category.toLowerCase()) return false;
+        if (normalizedWhereCategory && normalizeCatalogCategory(m.category) !== normalizedWhereCategory) return false;
         if (where.ownedOnly && !(m.owned !== null && m.owned > 0)) return false;
         if (where.favoriteOnly && !m.favorite) return false;
         if (statusFilter === 'maxed' && !(m.maxed !== null && m.maxed > 0)) return false;
@@ -3142,7 +3198,7 @@ export function queryAssistantData(
           if (!matchesAnyQuery(input.queries, t.name, t.zh, t.partner, t.category, t.itemId)) {
             return false;
           }
-          if (where.category && t.category.toLowerCase() !== where.category.toLowerCase()) return false;
+          if (normalizedWhereCategory && normalizeCatalogCategory(t.category) !== normalizedWhereCategory) return false;
           if ((statusSide === 'sale' || statusSide === 'purchase') && t.side !== statusSide) return false;
           if (effectiveSinceMs !== null || explicitUntilMs !== null) {
             const tsMs = Date.parse(t.ts);

@@ -173,6 +173,37 @@ class TestPrepareResourcesCache(unittest.TestCase):
             with self.assertRaises(ValueError):
                 prepare_resources.prepare(bad_dir, bad_sha)
 
+    def test_prepare_skips_and_purges_obsolete_legacy_resources(self) -> None:
+        stale_icon = self.root / "desktop" / "src-tauri" / "icons" / "icon.ico"
+        stale_notify = self.root / "desktop" / "src-tauri" / "icons" / "notification.png"
+        stale_icon.parent.mkdir(parents=True, exist_ok=True)
+        stale_icon.write_bytes(b"old-ico")
+        stale_notify.write_bytes(b"old-png")
+
+        archive = self.root / "builds" / "dependencies" / "mixed_resources.zip"
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("desktop/src-tauri/icons/icon.ico", b"legacy-ico")
+            zf.writestr("desktop/src-tauri/icons/notification.png", b"legacy-notify")
+            zf.writestr("desktop/public/reference/shell/AlecaFrame.png", b"legacy-shell")
+            zf.writestr("desktop/public/reference/ui/duviriCircuit.png", b"reserved-duviri")
+            zf.writestr("desktop/src-tauri/icons/tenno-ledger.ico", b"new-ico")
+            zf.writestr("desktop/src-tauri/icons/tenno-ledger.png", b"new-png")
+        sha = prepare_resources.digest(archive)
+
+        with mock.patch.object(prepare_resources, "ROOT", self.root):
+            count = prepare_resources.prepare(archive, sha)
+
+        self.assertEqual(count, 3)
+        self.assertFalse(stale_icon.exists())
+        self.assertFalse(stale_notify.exists())
+        self.assertFalse((self.root / "desktop" / "public" / "reference" / "shell" / "AlecaFrame.png").exists())
+        self.assertEqual(
+            (self.root / "desktop" / "public" / "reference" / "ui" / "duviriCircuit.png").read_bytes(),
+            b"reserved-duviri",
+        )
+        self.assertEqual((self.root / "desktop" / "src-tauri" / "icons" / "tenno-ledger.ico").read_bytes(), b"new-ico")
+        self.assertEqual((self.root / "desktop" / "src-tauri" / "icons" / "tenno-ledger.png").read_bytes(), b"new-png")
+
 
 class TestBuildPortableSinglePassVerify(unittest.TestCase):
     def test_verify_catches_corrupted_crc_in_single_pass(self) -> None:

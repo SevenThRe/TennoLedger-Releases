@@ -121,7 +121,7 @@ test('resolveIdleChatterDelayMs respects bounds for low, normal, and chatty freq
   }
 });
 
-test('local 46-line Ordis corpus rotates evenly across all 4 categories and avoids repeats', () => {
+test('local 46-line Ordis corpus weights pun/weird majority (~67%), covers all 4 categories, and avoids repeats', () => {
   const stats = getOrdisIdleLibraryStats();
   assert.equal(stats.total, 46);
   assert.ok(stats.puns >= 12);
@@ -133,14 +133,31 @@ test('local 46-line Ordis corpus rotates evenly across all 4 categories and avoi
   const prefs = defaultOrdisIdlePrefs();
   const categories: readonly OrdisIdleCategory[] = ['pun', 'weird', 'lore', 'farm'];
 
-  // Rotating seeds 0..3 hits all 4 categories evenly without category toggles
+  // Weighted 6-step default schedule hits all 4 categories within seeds 0..5
   const rotatedCats = new Set<OrdisIdleCategory>();
-  for (let seed = 0; seed < 4; seed += 1) {
+  const firstSixIds = new Set<string>();
+  for (let seed = 0; seed < 6; seed += 1) {
     const item = pickOrdisIdleChatter({ prefs, en: false, seed });
     assert.ok(item);
     rotatedCats.add(item.category);
+    firstSixIds.add(item.id);
   }
   assert.deepEqual([...rotatedCats].sort(), [...categories].sort());
+  assert.equal(firstSixIds.size, 6, 'expected repeated pun/weird slots in one cycle to pick distinct lines');
+
+  // Across 60 seeds, iconic Ordis pun + weird dominate (~60–67%) while lore & farm surface regularly
+  const counts: Record<OrdisIdleCategory, number> = { pun: 0, weird: 0, lore: 0, farm: 0 };
+  for (let seed = 0; seed < 60; seed += 1) {
+    const item = pickOrdisIdleChatter({ prefs, en: false, seed });
+    assert.ok(item);
+    counts[item.category] += 1;
+  }
+  const punWeirdRatio = (counts.pun + counts.weird) / 60;
+  assert.ok(
+    punWeirdRatio >= 0.6 && punWeirdRatio <= 0.7,
+    `expected pun+weird ratio in [0.60, 0.70], got ${punWeirdRatio.toFixed(3)}`,
+  );
+  assert.ok(counts.lore >= 8 && counts.farm >= 8, `expected lore & farm to surface regularly, got ${JSON.stringify(counts)}`);
 
   // Force category works for every category in both ZH and EN
   for (const category of categories) {
@@ -158,19 +175,262 @@ test('local 46-line Ordis corpus rotates evenly across all 4 categories and avoi
     }
   }
 
-  // Recent IDs are avoided while fresh lines exist
+  // 18-ID deduplication avoids repeats while fresh lines exist across default rotation
   const recentIds: string[] = [];
-  for (let i = 0; i < 8; i += 1) {
+  for (let i = 0; i < 18; i += 1) {
     const item = pickOrdisIdleChatter({
       prefs,
       en: false,
       recentIds,
       seed: i,
-      forceCategory: 'pun',
     });
     assert.ok(item);
     assert.equal(recentIds.includes(item.id), false);
     recentIds.push(item.id);
+  }
+});
+
+test('all idle chatter, lore, farm, arrival, and scan lines maintain authentic Ordis voice with zero banned slang or fourth-wall copy', () => {
+  const prefs = defaultOrdisIdlePrefs();
+  const bannedSubstrings = [
+    '中枢碎片密档',
+    '北京时间',
+    '光车',
+    '遗物概率档案',
+    '伤害力学笔记',
+    '精通段位提示',
+    '水一波',
+    '白嫖',
+    '稳赚白金的小活儿',
+    '相当香',
+    '紧急福利警报',
+    '战术提醒',
+    '星图雷达命中',
+    '趁热去刷一波',
+    '温馨提示',
+    '提醒一下',
+    '完全不挡您的主视野',
+    '安全屏幕边缘',
+    '紧盯星图与账本动态',
+    '指挥官威武',
+    '账本已全部归档完毕',
+    '蓝土豆',
+    '金土豆',
+    '核桃',
+    'TennoLedger inventory',
+    'Heads-up:',
+    'Friendly reminder:',
+    '00:00 UTC',
+    '13:00 UTC',
+  ];
+
+  const assertAuthentic = (label: string, combinedText: string) => {
+    for (const banned of bannedSubstrings) {
+      assert.equal(
+        combinedText.includes(banned),
+        false,
+        `${label} contained banned term "${banned}": ${combinedText}`,
+      );
+    }
+  };
+
+  // Check all 46 static lines across all 4 categories in both ZH & EN, plus lore glitch density
+  const categories: readonly OrdisIdleCategory[] = ['pun', 'weird', 'lore', 'farm'];
+  let loreGlitchCountZh = 0;
+  let loreGlitchCountEn = 0;
+
+  for (const category of categories) {
+    for (const en of [false, true]) {
+      const seen = new Map<string, string>();
+      for (let seed = 0; seed < 20; seed += 1) {
+        const item = pickOrdisIdleChatter({ prefs, en, seed, forceCategory: category });
+        assert.ok(item);
+        const full = `${item.text}${item.glitchText ?? ''}${item.afterGlitchText ?? ''}`;
+        assertAuthentic(`${category}/${en ? 'en' : 'zh'}/${item.id}`, full);
+        if (!seen.has(item.id)) {
+          seen.set(item.id, full);
+          if (category === 'lore' && item.glitchText) {
+            if (en) loreGlitchCountEn += 1;
+            else loreGlitchCountZh += 1;
+          }
+          if (item.id === 'lore-ordan-origin') {
+            assert.ok(item.glitchText, 'lore-ordan-origin must trigger a suppressed memory glitch');
+            assert.equal(item.heavyGlitch, true);
+            assert.equal(full.includes('在成为奥迪斯之前，他'), false);
+          }
+        }
+      }
+    }
+  }
+  assert.ok(loreGlitchCountZh >= 4, `expected >= 4 glitched ZH lore lines, got ${loreGlitchCountZh}`);
+  assert.ok(loreGlitchCountEn >= 4, `expected >= 4 glitched EN lore lines, got ${loreGlitchCountEn}`);
+
+  // Check all 6 Void portal arrival lines in both ZH & EN, requiring >= 3 glitched lines
+  for (const en of [false, true]) {
+    let arrivalGlitches = 0;
+    const seen = new Set<string>();
+    for (let seed = 0; seed < 6; seed += 1) {
+      const quip = pickVoidPortalArrivalQuip(en, seed);
+      const full = `${quip.text}${quip.glitchText ?? ''}${quip.afterGlitchText ?? ''}`;
+      assertAuthentic(`void-arrival/${en ? 'en' : 'zh'}/${quip.id}`, full);
+      if (!seen.has(quip.id)) {
+        seen.add(quip.id);
+        if (quip.glitchText) arrivalGlitches += 1;
+      }
+    }
+    assert.equal(seen.size, 6);
+    assert.ok(arrivalGlitches >= 3, `expected >= 3 glitched arrival lines (${en ? 'en' : 'zh'}), got ${arrivalGlitches}`);
+  }
+
+  // Check live context farm nudges and telemetry scan events in both ZH & EN
+  const nowMs = Date.parse('2026-12-02T12:00:00Z');
+  const activation = new Date(nowMs - 600_000).toISOString();
+  const expiry = new Date(nowMs + 3_600_000).toISOString();
+  const world = emptyWorld();
+  world.voidTraders = [
+    {
+      Activation: { $date: { $numberLong: String(nowMs - 600_000) } },
+      Expiry: { $date: { $numberLong: String(nowMs + 3_600_000) } },
+      Node: 'Larunda Relay (Mercury)',
+    },
+  ];
+  world.arbitrations = [
+    {
+      id: 'arb-voice',
+      kind: 'arbitration',
+      nodeId: 'SolNode1',
+      node: 'Casta (Ceres)',
+      planet: 'Ceres',
+      missionType: 'Defense',
+      faction: 'Grineer',
+      steelPath: false,
+      activation,
+      expiry,
+      rewards: [],
+      rating: 'S',
+      predicted: false,
+    },
+  ];
+  world.rewardMissions = [
+    {
+      id: 'inv-voice',
+      kind: 'invasion',
+      nodeId: 'SolNode2',
+      node: 'Helene (Saturn)',
+      planet: 'Saturn',
+      missionType: 'Defense',
+      activation,
+      expiry,
+      side: 'attacker',
+      faction: 'Grineer',
+      progressPercent: 45,
+      requiredCompletions: 3,
+      eventTarget: null,
+      rewards: [
+        {
+          id: '/Lotus/Types/Recipes/Components/OrokinCatalystBlueprint',
+          name: 'Orokin Catalyst Blueprint',
+          quantity: 1,
+          category: 'catalyst',
+        },
+      ],
+    },
+  ];
+  world.cycles = [
+    { id: 'cetusCycle', name: 'Cetus', state: 'night', nextState: 'day', expiry },
+  ];
+  world.fissures = [
+    {
+      id: 'fis-voice',
+      kind: 'fissure',
+      nodeId: 'SolNode3',
+      node: 'Tuvul Commons (Zariman)',
+      planet: 'Zariman',
+      missionType: 'Void Cascade',
+      faction: 'Grineer',
+      tier: 'Omnia',
+      steelPath: true,
+      activation,
+      expiry,
+      rewards: [],
+      predicted: false,
+    },
+  ];
+
+  const base = extractTelemetryBaseline('acc-voice', {
+    capturedAt: '2026-12-02T10:00:00Z',
+    counts: { '/Lotus/ItemA': 10, '/Lotus/Types/Items/MiscItems/AlloyPlate': 100 },
+    activity: {
+      capturedAt: '2026-12-02T10:00:00Z',
+      completedSorties: [],
+      lastSortieRewardAt: null,
+      periodicCompletions: [],
+      entratiVaultCount: 0,
+      conquestCompleted: [],
+      completedSeasonChallenges: [],
+      calendarCompletedChallengeDay: 0,
+      endlessXp: [],
+    },
+  });
+  assert.ok(base);
+
+  for (const en of [false, true]) {
+    const nudges = buildContextFarmNudges(
+      {
+        world,
+        collection: { pendingRecipes: { '/Lotus/RecipeA': 1 } },
+        todoSummary: { triggeredNowCount: 2, readyNowCount: 2 },
+        nowMs,
+      },
+      en,
+    );
+    assert.equal(nudges.length, 7);
+    for (const nudge of nudges) {
+      assertAuthentic(
+        `ctx-farm/${en ? 'en' : 'zh'}/${nudge.id}`,
+        `${nudge.text}${nudge.glitchText ?? ''}${nudge.afterGlitchText ?? ''}`,
+      );
+    }
+
+    const scanVariants = [
+      detectTelemetryScanEvent({
+        prev: base,
+        next: { ...base, capturedAt: '2026-12-02T10:05:00Z', calendarChallengeDay: 1 },
+        lastInventoryScanAtMs: 0,
+        nowMs,
+        en,
+      }).event,
+      detectTelemetryScanEvent({
+        prev: base,
+        next: { ...base, capturedAt: '2026-12-02T10:05:00Z', itemCount: 14, discreteCounts: { '/Lotus/ItemA': 14 } },
+        lastInventoryScanAtMs: 0,
+        nowMs,
+        en,
+        seed: 0,
+      }).event,
+      detectTelemetryScanEvent({
+        prev: base,
+        next: {
+          ...base,
+          capturedAt: '2026-12-02T10:05:00Z',
+          resourceCounts: { '/Lotus/Types/Items/MiscItems/AlloyPlate': 500 },
+        },
+        lastInventoryScanAtMs: 0,
+        nowMs,
+        en,
+        seed: 1,
+      }).event,
+      createActivityCompletedScanEvent({ kind: 'sortie', stage: 2 }, en),
+      createActivityCompletedScanEvent({ kind: 'sortie', stage: 3 }, en),
+      createActivityCompletedScanEvent({ kind: 'hardDaily', tag: 'HardDaily1' }, en),
+    ];
+    for (const ev of scanVariants) {
+      assert.ok(ev);
+      assertAuthentic(
+        `telemetry/${en ? 'en' : 'zh'}/${ev.id}`,
+        `${ev.text}${ev.glitchText ?? ''}${ev.afterGlitchText ?? ''}`,
+      );
+    }
   }
 });
 
@@ -298,6 +558,16 @@ test('buildContextFarmNudges generates live Star Chart, Foundry, and Todo nudges
     forceCategory: 'farm',
   });
   assert.ok(pickedLive?.id.startsWith('ctx-'));
+
+  // Default weighted rotation (seed 5 hits the first farm slot) also surfaces live context nudges
+  const pickedLiveDefault = pickOrdisIdleChatter({
+    prefs: defaultOrdisIdlePrefs(),
+    en: false,
+    context: { world, nowMs },
+    seed: 5,
+  });
+  assert.equal(pickedLiveDefault?.category, 'farm');
+  assert.ok(pickedLiveDefault?.id.startsWith('ctx-'));
 });
 
 test('computeEdgeRoamTarget cruises safely on edge bands, avoids center and titlebar across DPI & monitors', () => {
@@ -645,8 +915,31 @@ test('formatOrdisWorldNotice maps every WorldNotice kind to crisp tags, accents,
       assert.equal(formatted.clickable, c.expectedClickable);
       assert.ok(formatted.tag.trim().length > 0);
       assert.equal(formatted.title, 'Alert Title');
-      assert.equal(formatted.body, 'Alert Body');
+      assert.ok(formatted.body === 'Alert Body');
       assert.ok(formatted.durationMs >= 7200 && formatted.durationMs <= 11500);
     }
+  }
+});
+
+test('all static idle chatter and portal arrival ZH lines stay crisp within brevity budget', () => {
+  const prefs = defaultOrdisIdlePrefs();
+  for (const category of ['pun', 'weird', 'lore', 'farm'] as const) {
+    for (let seed = 0; seed < 20; seed += 1) {
+      const item = pickOrdisIdleChatter({ prefs, en: false, seed, forceCategory: category });
+      assert.ok(item);
+      const full = `${item.text}${item.glitchText ?? ''}${item.afterGlitchText ?? ''}`;
+      assert.ok(
+        full.length <= 52,
+        `expected crisp ZH idle line (<= 52 chars) for ${item.id}, got ${full.length}: ${full}`,
+      );
+    }
+  }
+  for (let seed = 0; seed < 6; seed += 1) {
+    const quip = pickVoidPortalArrivalQuip(false, seed);
+    const full = `${quip.text}${quip.glitchText ?? ''}${quip.afterGlitchText ?? ''}`;
+    assert.ok(
+      full.length <= 42,
+      `expected crisp ZH arrival line (<= 42 chars) for ${quip.id}, got ${full.length}: ${full}`,
+    );
   }
 });

@@ -6,7 +6,7 @@ import {MOTION_DURATIONS,MOTION_EASE} from './motionModel';
 import PanelIcon from './PanelIcon';
 import {groupRailFissures,railTime,worldResetTimes} from './worldRailModel';
 import {useTranslation} from 'react-i18next';
-import {ArrowRightIcon,OpenInNewWindowIcon} from '@radix-ui/react-icons';
+import {ArrowRightIcon,ChevronLeftIcon,ChevronRightIcon,OpenInNewWindowIcon} from '@radix-ui/react-icons';
 import {useArbitrations,useWorldNodes} from './useArbitrations';
 import {useArbitrationLiveWindow} from './useArbitrationLiveWindow';
 import {useWorld,worldQA} from './WorldProvider';
@@ -20,7 +20,6 @@ import {
  loadFissureTier,
  matchesFissure,
  missionZh,
- notificationStateHint,
  saveFissureMode,
  saveFissureTier,
  type FissureRule,
@@ -37,23 +36,70 @@ import CircuitPanel from './CircuitPanel';
 import WorldCycles from './WorldCycles';
 import WorldRewardSummary from './WorldRewardSummary';
 import './worldRail.css';
+const WORLD_RAIL_COLLAPSED_KEY='tennoledger.ui.worldRailCollapsed.v1';
+const WORLD_RAIL_COLLAPSE_EVENT='tennoledger-world-rail-toggle';
+function readRailCollapsed():boolean{
+ try{return localStorage.getItem(WORLD_RAIL_COLLAPSED_KEY)==='true';}catch{return false;}
+}
 export type WorldRailProps={view?:'timers'|'fissures';onNavigate?:(page:string)=>void};
 export function WorldRailSidebar({onNavigate}:{onNavigate?:(page:string)=>void}){
- const {i18n}=useTranslation();return <section className="unifiedWorldRail" aria-label={i18n.language.startsWith('en')?'Events sidebar':'事件侧栏'}><TradeSidebar fissures={<WorldRail view="fissures" onNavigate={onNavigate}/>}><WorldRail view="timers" onNavigate={onNavigate}/></TradeSidebar></section>;
+ const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh;
+ const [collapsed,setCollapsed]=useState<boolean>(readRailCollapsed);
+ const toggleCollapsed=()=>{
+  setCollapsed(prev=>{
+   const next=!prev;
+   try{localStorage.setItem(WORLD_RAIL_COLLAPSED_KEY,String(next));}catch{}
+   window.dispatchEvent(new CustomEvent(WORLD_RAIL_COLLAPSE_EVENT,{detail:{collapsed:next}}));
+   return next;
+  });
+ };
+ useEffect(()=>{
+  const onSync=(e:Event)=>{
+   const detail=(e as CustomEvent<{collapsed?:boolean}>).detail;
+   if(typeof detail?.collapsed==='boolean')setCollapsed(detail.collapsed);
+   else setCollapsed(prev=>{
+    const next=!prev;
+    try{localStorage.setItem(WORLD_RAIL_COLLAPSED_KEY,String(next));}catch{}
+    return next;
+   });
+  };
+  const onStorage=(e:StorageEvent)=>{
+   if(e.key===WORLD_RAIL_COLLAPSED_KEY||e.key===null)setCollapsed(readRailCollapsed());
+  };
+  window.addEventListener(WORLD_RAIL_COLLAPSE_EVENT,onSync);
+  window.addEventListener('storage',onStorage);
+  return()=>{
+   window.removeEventListener(WORLD_RAIL_COLLAPSE_EVENT,onSync);
+   window.removeEventListener('storage',onStorage);
+  };
+ },[]);
+ return <section className={'unifiedWorldRail'+(collapsed?' is-collapsed':'')} aria-label={L('事件侧栏','Events sidebar')}>
+  <button
+   type="button"
+   className="worldRailCollapseToggle"
+   aria-label={collapsed?L('展开世界事件栏 (Ctrl+Shift+B)','Expand World Rail (Ctrl+Shift+B)'):L('收起世界事件栏 (Ctrl+Shift+B)','Collapse World Rail (Ctrl+Shift+B)')}
+   aria-expanded={!collapsed}
+   title={collapsed?L('展开世界事件栏 (Ctrl+Shift+B)','Expand World Rail (Ctrl+Shift+B)'):L('收起世界事件栏 (Ctrl+Shift+B)','Collapse World Rail (Ctrl+Shift+B)')}
+   onClick={toggleCollapsed}
+  >
+   {collapsed?<ChevronLeftIcon/>:<ChevronRightIcon/>}
+   {collapsed&&<span className="worldRailCollapseLabel">{L('世界','World')}</span>}
+  </button>
+  {!collapsed&&<TradeSidebar fissures={<WorldRail view="fissures" onNavigate={onNavigate}/>}><WorldRail view="timers" onNavigate={onNavigate}/></TradeSidebar>}
+ </section>;
 }
 export default function WorldRail({view='timers',onNavigate}:WorldRailProps){return view==='fissures'?<FissureRail/>:<TimersRail onNavigate={onNavigate}/>;}
 function TimersRail({onNavigate}:{onNavigate?:WorldRailProps['onNavigate']}){
- const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh,a=useArbitrations(),live=useArbitrationLiveWindow(),nodes=useWorldNodes(),{reduced}=useMotion(),[popup,setPopup]=useState<'resets'|'circuit'|null>(null),[historyOpen,setHistoryOpen]=useState(false);
+ const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh,a=useArbitrations(),live=useArbitrationLiveWindow(),nodes=useWorldNodes(),{reduced}=useMotion(),[popup,setPopup]=useState<'resets'|'circuit'|null>(null);
  const popupRoot=useRef<HTMLDivElement>(null),popupPinned=useRef<'resets'|'circuit'|null>(null);
  const togglePopup=(next:'resets'|'circuit')=>{popupPinned.current=popupPinned.current===next?null:next;setPopup(popupPinned.current);};
- useEscapeHandler(popup!==null||historyOpen,()=>{if(popup!==null){popupPinned.current=null;setPopup(null);}else setHistoryOpen(false);});
+ useEscapeHandler(popup!==null,()=>{popupPinned.current=null;setPopup(null);});
  useEffect(()=>{const close=(event:PointerEvent)=>{if(event.target instanceof Node&&!popupRoot.current?.contains(event.target)){popupPinned.current=null;setPopup(null);}};document.addEventListener('pointerdown',close);return()=>{document.removeEventListener('pointerdown',close);};},[]);
  const resets=worldResetTimes(a.now),upcoming=a.nextMatch&&a.nextMatch.id!==a.next?.id?a.nextMatch:a.next,matched=upcoming===a.nextMatch&&upcoming!==a.next;
  const location=(event:WorldEvent)=>`${en?nodes[event.nodeId]?.name||event.node:nodes[event.nodeId]?.zh||event.node}, ${en?event.planet:nodes[event.nodeId]?.planetZh||event.planet}`;
  const mission=(event:WorldEvent)=>en?event.missionType:missionZh[event.missionType]??event.missionType;
  const pair=(event:WorldEvent|undefined,current:boolean)=><div className="railForecastSlot"><span><PanelIcon name={current?'arbitration':'clock'}/>{current?L('当前','Current'):matched?L('下次匹配','Next match'):L('下一场','Next')}</span>{event?<><strong>{mission(event)}</strong><small>{location(event)}</small><b>{countdown(current?event.expiry:event.activation,a.now,en)}</b><small>{current?L('剩余入场时间','left to enter'):L('距离开始','until it starts')}</small></>:<small>{L('排期暂不可用','Forecast unavailable')}</small>}</div>;
  const bounties=a.status.bounties??[],bountyPrefs=a.status.subscriptions.bountyPreferences??defaultBountyPreferences(),bountyHits=findActiveBountyMatches(bounties,bountyPrefs,a.now),openBounty=bounties.find(s=>s.rotatesRewards&&s.jobs.length>0);
- const notices=a.status.notifications;
  return <section className="worldRailContent" aria-label={L('计时与事件','Timers & Events')}>
   <header className="railPanelHeader">
    <span className="railPanelTitle">{L('世界事件','World events')}</span>
@@ -66,35 +112,8 @@ function TimersRail({onNavigate}:{onNavigate?:WorldRailProps['onNavigate']}){
     >
      {L('今日推荐','Routine')}
     </button>}
-    <button
-     type="button"
-     className={'railIconButton railHistoryToggle'+(historyOpen?' selected':'')}
-     aria-label={L('提醒记录','Notification history')}
-     aria-expanded={historyOpen}
-     title={L('查看近期提醒记录','View recent notification history')}
-     onClick={()=>setHistoryOpen(v=>!v)}
-    >
-     <PanelIcon name={notices.length>0?'bellActive':'bell'}/>
-     {notices.length>0&&<span className="railHistoryCount">{notices.length>99?'99+':notices.length}</span>}
-    </button>
    </div>
   </header>
-  <AnimatePresence>
-   {historyOpen&&<m.section key="rail-history-drawer" className="railHistoryDrawer" aria-label={L('近期提醒记录','Recent notification history')} {...popoverMotionProps(reduced,'bottom')}>
-    <div className="railHistoryHeader">
-     <strong>{L('提醒记录','Notification history')}{notices.length>0&&<span className="railCount">{notices.length}</span>}</strong>
-     <button type="button" className="railIconButton" aria-label={L('关闭提醒记录','Close notification history')} onClick={()=>setHistoryOpen(false)}><PanelIcon name="close"/></button>
-    </div>
-    <div className="railHistoryList">
-     {notices.slice(0,50).map(n=><article className="railHistoryItem" key={n.id}>
-      <div className="railHistoryItemHead"><b>{n.title}</b><time>{new Date(n.createdAt).toLocaleTimeString(i18n.language,{hour:'2-digit',minute:'2-digit'})}</time></div>
-      <p>{n.body}</p>
-      {(n.deliveryError||notificationStateHint(n.systemState,en))&&<small>{n.deliveryError||notificationStateHint(n.systemState,en)}</small>}
-     </article>)}
-     {!notices.length&&<p className="railNotice">{L('暂无提醒记录','No notifications yet')}</p>}
-    </div>
-   </m.section>}
-  </AnimatePresence>
   {a.error&&<p className="railNotice" role="alert">{a.error}</p>}
   <div className="railVendors"><ResurgencePanel traders={a.status.primeVaultTraders??[]} now={a.now} en={en} stale={a.status.stale}/><BaroPanel traders={a.status.voidTraders??[]} now={a.now} en={en} stale={a.status.stale}/></div>
   <div ref={popupRoot} className="railCircuitGroup" onMouseLeave={()=>{if(!popupPinned.current)setPopup(null);}}><div className="railResets"><button onMouseEnter={()=>{if(!popupPinned.current)setPopup('resets');}} onFocus={()=>setPopup('resets')} onClick={()=>togglePopup('resets')} aria-expanded={popup==='resets'}><PanelIcon name="clock"/>{L('重置','Resets')}</button><button onMouseEnter={()=>{if(!popupPinned.current)setPopup('circuit');}} onFocus={()=>setPopup('circuit')} onClick={()=>togglePopup('circuit')} aria-expanded={popup==='circuit'}>{L('回廊','The Circuit')}</button></div><AnimatePresence mode="wait">{popup==='circuit'&&<m.div key="rail-circuit-popup" className="railCircuitPopupWrap" {...popoverMotionProps(reduced,'bottom')}><CircuitPanel schedules={a.status.circuit??[]} now={a.now} en={en}/></m.div>}{popup==='resets'&&<m.div key="rail-resets-popup" className="railResetPopup" role="region" aria-label={L('重置与突击','Resets & Sortie')} {...popoverMotionProps(reduced,'bottom')}><strong>{L('重置与突击','Resets & Sortie')}</strong>{([['daily',L('每日重置','Daily reset')],['sortie',L('突击','Sortie')],['weekly',L('每周重置','Weekly reset')]] as const).map(([key,name])=><div key={key}><span>{name}</span><strong>{railTime(resets[key],a.now)}</strong></div>)}</m.div>}</AnimatePresence></div><WorldCycles now={a.now}/>{a.preferences.showInEvents&&<section className="railForecast" role="button" tabIndex={0} aria-label={L('打开仲裁排期','Open Arbitration schedule')} onClick={()=>onNavigate?.('arbitrations')} onKeyDown={e=>{if(e.target===e.currentTarget&&['Enter',' '].includes(e.key)){e.preventDefault();onNavigate?.('arbitrations');}}}><header><PanelIcon name="arbitration"/><strong>{L('仲裁','Arbitrations')}</strong><small>{L('预测','Forecast')}</small><span className={'railIconButton'+(a.status.subscriptions.arbitrationEnabled?' enabled':'')} title={L('在仲裁排期设置提醒','Configure alerts in Arbitration schedule')}><PanelIcon name={a.status.subscriptions.arbitrationEnabled?'bellActive':'bell'}/></span><button type="button" className={'railIconButton railArbLiveBtn'+(live.liveWindowVisible?' active':live.recording?' recording':'')} disabled={!native||live.busy} aria-label={live.liveWindowVisible?L('聚焦仲裁小窗','Focus Arbitration monitor'):L('唤醒置顶小窗','Open floating monitor')} title={live.liveWindowVisible?L('小窗已开，点击聚焦','Monitor open — click to focus'):live.recording?L('仲裁录制中，唤醒小窗','Arbitration live — wake monitor'):L('唤醒置顶小窗','Open floating monitor')} onClick={e=>{e.stopPropagation();void live.openLive();}} onKeyDown={e=>e.stopPropagation()}><OpenInNewWindowIcon/>{(live.liveWindowVisible||live.recording)&&<i className="railLiveDot" aria-hidden="true"/>}</button></header><div className="railForecastPair">{pair(a.current,true)}<ArrowRightIcon/>{pair(upcoming,false)}</div></section>}

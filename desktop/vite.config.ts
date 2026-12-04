@@ -6,6 +6,29 @@ import { defineConfig, type Plugin } from 'vite';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, 'public');
 const DIST_DIR = path.resolve(__dirname, 'dist');
+const TAURI_CORE_LOCALIZED_PATH = path.resolve(__dirname, 'src', 'tauriCoreLocalized.ts');
+
+function normalizeFilePath(id: string): string {
+  return path.resolve(id.split('?')[0]).toLowerCase();
+}
+
+/**
+ * Redirects `@tauri-apps/api/core` imports app-wide to `src/tauriCoreLocalized.ts`
+ * (except from the shim itself) so every Tauri `invoke` error is automatically
+ * localized while preserving machine-readable `backendErrorCode` metadata.
+ */
+function localizeTauriCoreInvokePlugin(): Plugin {
+  const shimNorm = normalizeFilePath(TAURI_CORE_LOCALIZED_PATH);
+  return {
+    name: 'tennoledger-localize-tauri-core-invoke',
+    enforce: 'pre',
+    resolveId(source, importer) {
+      if (source !== '@tauri-apps/api/core') return null;
+      if (importer && normalizeFilePath(importer) === shimNorm) return null;
+      return TAURI_CORE_LOCALIZED_PATH;
+    },
+  };
+}
 
 /**
  * Externalized public subdirectories served at runtime from `helper/reference-assets.pak`
@@ -44,7 +67,7 @@ export default defineConfig(({ command }) => ({
   // Keep full `public/` available during `vite dev`, while excluding the 248 MB immutable
   // `reference/` + `syndicates/` artwork pack and `qa/` fixtures from production `dist/`.
   publicDir: command === 'serve' ? 'public' : false,
-  plugins: [copyInlinePublicAssetsPlugin()],
+  plugins: [localizeTauriCoreInvokePlugin(), copyInlinePublicAssetsPlugin()],
   assetsInclude: ['**/*.riv'],
   optimizeDeps: { entries: ['index.html'] },
   server: { watch: { ignored: ['**/src-tauri/**', '**/tests/mounted/**'] } },

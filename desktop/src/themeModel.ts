@@ -39,3 +39,122 @@ export function changeThemeSlot(theme:Theme,slot:ThemeSlot,value:string):Theme{i
 export function themeProperties(theme:Theme|null,overlay=false):Record<string,string>{if(!theme||overlay&&!theme.applyToOverlays)return {};const clean=parseTheme(theme),properties:Record<string,string>={};for(const [key,value]of Object.entries(clean.colors))properties['--theme-'+key.replace(/[A-Z]/g,v=>'-'+v.toLowerCase())]=value;for(const slot of themeSlots)properties['--'+slot]=clean.palette[slot];return properties;}
 export function readThemeLibrary(raw:string|null):Theme[]{if(!raw)return [];try{const values:unknown=JSON.parse(raw);if(!Array.isArray(values)||values.length>50)return [];const themes:Theme[]=[];for(const value of values){try{themes.push(parseTheme(value));}catch{}}return themes;}catch{return [];}}
 export function addThemePreset(library:readonly Theme[],theme:Theme):Theme[]{const clean=parseTheme(theme),next=library.filter(t=>t.name!==clean.name||t.author!==clean.author);if(next.length>=50)throw Error('最多保存50个主题');return [...next,clean];}
+
+export type ThemeContrastIssue={
+ pair:string;
+ fgSlot:ThemeSlot;
+ bgSlot:ThemeSlot;
+ ratio:number;
+ required:number;
+};
+
+export type ThemeContrastAudit={
+ pass:boolean;
+ isLight:boolean;
+ minTextRatio:number;
+ minUiRatio:number;
+ issues:ThemeContrastIssue[];
+};
+
+const CONTRAST_PAIRS:readonly {pair:string;fgSlot:ThemeSlot;bgSlot:ThemeSlot;required:number}[]=[
+ {pair:'text/bg-1',fgSlot:'color-text',bgSlot:'color-bg-1',required:4.5},
+ {pair:'text/bg-2',fgSlot:'color-text',bgSlot:'color-bg-2',required:4.5},
+ {pair:'text/card',fgSlot:'color-text',bgSlot:'color-card',required:4.5},
+ {pair:'text/card-hover',fgSlot:'color-text',bgSlot:'color-card-hover',required:4.5},
+ {pair:'text/card-active',fgSlot:'color-text',bgSlot:'color-card-active',required:4.5},
+ {pair:'text-bg/bg-3',fgSlot:'color-text-bg',bgSlot:'color-bg-3',required:4.5},
+ {pair:'text-bg/tab',fgSlot:'color-text-bg',bgSlot:'color-tab',required:4.5},
+ {pair:'text-bg/tab-hover',fgSlot:'color-text-bg',bgSlot:'color-tab-hover',required:4.5},
+ {pair:'text-bg/tab-active',fgSlot:'color-text-bg',bgSlot:'color-tab-active',required:4.5},
+ {pair:'text-bg/buy',fgSlot:'color-text-bg',bgSlot:'color-buy',required:4.5},
+ {pair:'text-bg/sell',fgSlot:'color-text-bg',bgSlot:'color-sell',required:4.5},
+ {pair:'nav/bg-1',fgSlot:'color-navigation',bgSlot:'color-bg-1',required:4.5},
+ {pair:'nav-hover/bg-1',fgSlot:'color-navigation-hover',bgSlot:'color-bg-1',required:4.5},
+ {pair:'nav-hover/bg-2',fgSlot:'color-navigation-hover',bgSlot:'color-bg-2',required:4.5},
+ {pair:'nav-active/tab-active',fgSlot:'color-navigation-active',bgSlot:'color-tab-active',required:4.5},
+ {pair:'icons/bg-1',fgSlot:'color-icons',bgSlot:'color-bg-1',required:3.0},
+ {pair:'icons/card',fgSlot:'color-icons',bgSlot:'color-card',required:3.0},
+ {pair:'icons-bg/tab-active',fgSlot:'color-icons-bg',bgSlot:'color-tab-active',required:3.0},
+];
+
+export function hexToRgb(color:string):[number,number,number]{
+ const clean=color.replace('#','').slice(0,6);
+ if(clean.length!==6)return [0,0,0];
+ const r=Number.parseInt(clean.slice(0,2),16);
+ const g=Number.parseInt(clean.slice(2,4),16);
+ const b=Number.parseInt(clean.slice(4,6),16);
+ return [Number.isFinite(r)?r:0,Number.isFinite(g)?g:0,Number.isFinite(b)?b:0];
+}
+
+export function relativeLuminance(color:string):number{
+ const [r,g,b]=hexToRgb(color).map(channel=>{
+  const s=channel/255;
+  return s<=0.03928?s/12.92:Math.pow((s+0.055)/1.055,2.4);
+ });
+ return 0.2126*r+0.7152*g+0.0722*b;
+}
+
+export function contrastRatio(foreground:string,background:string):number{
+ const l1=relativeLuminance(foreground);
+ const l2=relativeLuminance(background);
+ const lighter=Math.max(l1,l2);
+ const darker=Math.min(l1,l2);
+ return (lighter+0.05)/(darker+0.05);
+}
+
+export function isLightTheme(theme:Theme|null):boolean{
+ if(!theme)return false;
+ return relativeLuminance(theme.palette['color-bg-1'])>0.4;
+}
+
+function hexAlpha(color:string):number{
+ const clean=color.replace('#','');
+ if(clean.length!==8)return 1;
+ const a=Number.parseInt(clean.slice(6,8),16);
+ return Number.isFinite(a)?a/255:1;
+}
+
+function compositeHexOver(foreground:string,background:string):string{
+ const alpha=hexAlpha(foreground);
+ if(alpha>=0.999)return foreground;
+ const [fr,fg,fb]=hexToRgb(foreground);
+ const [br,bg,bb]=hexToRgb(background);
+ const mix=(f:number,b:number)=>Math.round(f*alpha+b*(1-alpha)).toString(16).padStart(2,'0');
+ return `#${mix(fr,br)}${mix(fg,bg)}${mix(fb,bb)}`;
+}
+
+export function auditThemeContrast(theme:Theme):ThemeContrastAudit{
+ const issues:ThemeContrastIssue[]=[];
+ let minTextRatio=21;
+ let minUiRatio=21;
+ const baseBg=theme.palette['color-bg-1'];
+ for(const spec of CONTRAST_PAIRS){
+  const rawBg=theme.palette[spec.bgSlot];
+  const rawFg=theme.palette[spec.fgSlot];
+  const isTranslucentHover=spec.bgSlot==='color-card-hover'&&hexAlpha(rawBg)<0.99;
+  const effectiveBg=compositeHexOver(rawBg,baseBg);
+  const ratio=isTranslucentHover?contrastRatio(effectiveBg,baseBg):contrastRatio(rawFg,effectiveBg);
+  const required=isTranslucentHover?3.0:spec.required;
+  if(required>=4.5){
+   if(ratio<minTextRatio)minTextRatio=ratio;
+  }else if(ratio<minUiRatio){
+   minUiRatio=ratio;
+  }
+  if(ratio<required){
+   issues.push({
+    pair:spec.pair,
+    fgSlot:spec.fgSlot,
+    bgSlot:spec.bgSlot,
+    ratio:Math.round(ratio*100)/100,
+    required,
+   });
+  }
+ }
+ return {
+  pass:issues.length===0,
+  isLight:isLightTheme(theme),
+  minTextRatio:Math.round(minTextRatio*100)/100,
+  minUiRatio:Math.round(minUiRatio*100)/100,
+  issues,
+ };
+}

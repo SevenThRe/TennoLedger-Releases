@@ -27,18 +27,18 @@ pub struct ShardFrame {
 pub fn validate(frames: &[ShardFrame]) -> Result<(), String> {
     let mut instances = BTreeSet::new();
     if frames.len() > 10000 {
-        return Err("源力石战甲列表过长".into());
+        return Err(crate::i18n_error::code("ARCHON_FRAME_LIST_TOO_LONG"));
     }
     for frame in frames {
         if !frame.item_id.starts_with("/Lotus/") || frame.item_id.len() > 512
             || frame.instance_id.is_empty() || frame.instance_id.len() > 600
             || !instances.insert(&frame.instance_id)
         {
-            return Err("源力石战甲标识无效或重复".into());
+            return Err(crate::i18n_error::code("ARCHON_FRAME_ID_INVALID"));
         }
         if let Some(slots) = &frame.slots {
             if slots.len() != 5 || slots.iter().flatten().any(|s| s.color.len() > 128 || s.upgrade_type.len() > 512) {
-                return Err("源力石槽位数据无效".into());
+                return Err(crate::i18n_error::code("ARCHON_SLOTS_INVALID"));
             }
         }
     }

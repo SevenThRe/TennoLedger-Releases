@@ -10,6 +10,8 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, m } from 'motion/react';
+import { popoverMotionProps, useMotion } from '../../MotionProvider';
 import type { AssistantSessionSummary } from '../sessionRuntime';
 
 function formatRelativeTime(tsMs: number, en: boolean): string {
@@ -52,6 +54,7 @@ export default function SessionHistoryPopover({
   onSearch?: (query: string) => void;
 }) {
   const L = (zh: string, english: string) => (en ? english : zh);
+  const { reduced } = useMotion();
   const [filter, setFilter] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
@@ -98,15 +101,17 @@ export default function SessionHistoryPopover({
     return sessions.filter(s => s.title.toLowerCase().includes(q));
   }, [sessions, filter, onSearch]);
 
-  if (!open) return null;
-
   return (
-    <div
-      ref={boxRef}
-      className={isSidebar ? 'cmdSessionSidebar' : 'cmdSessionPopover'}
-      role={isSidebar ? 'complementary' : 'dialog'}
-      aria-label={L('历史会话', 'Session History')}
-    >
+    <AnimatePresence>
+      {open && (
+        <m.div
+          key={isSidebar ? 'session-history-sidebar' : 'session-history-popover'}
+          ref={boxRef}
+          className={isSidebar ? 'cmdSessionSidebar' : 'cmdSessionPopover'}
+          role={isSidebar ? 'complementary' : 'dialog'}
+          aria-label={L('历史会话', 'Session History')}
+          {...popoverMotionProps(reduced, isSidebar ? 'right' : 'bottom')}
+        >
       <div className="cmdSessionPopHead">
         <div className="cmdSessionPopTitle">
           <History size={13} />
@@ -248,6 +253,8 @@ export default function SessionHistoryPopover({
           })
         )}
       </div>
-    </div>
+        </m.div>
+      )}
+    </AnimatePresence>
   );
 }

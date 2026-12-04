@@ -50,9 +50,12 @@ struct CachedOverride<T> {
     value: T,
 }
 
-static CATALOG_OVERRIDE_CACHE: OnceLock<Mutex<Option<CachedOverride<IndexedCatalog>>>> =
+const MAX_CACHED_OVERRIDE_PATHS: usize = 16;
+
+static CATALOG_OVERRIDE_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedOverride<IndexedCatalog>>>> =
     OnceLock::new();
-static MASTERY_OVERRIDE_CACHE: OnceLock<Mutex<Option<CachedOverride<Arc<Value>>>>> = OnceLock::new();
+static MASTERY_OVERRIDE_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedOverride<Arc<Value>>>>> =
+    OnceLock::new();
 
 pub fn set_override_dir(dir: PathBuf) {
     let _ = CUSTOM_OVERRIDE_DIR.set(dir);
@@ -60,6 +63,12 @@ pub fn set_override_dir(dir: PathBuf) {
 
 const BUNDLED_CATALOG: &str = include_str!("../../public/catalog.json");
 const BUNDLED_MASTERY_SOURCES: &str = include_str!("../../public/mastery-account-sources.json");
+
+const DEFAULT_CACHE_PROFILE_ID: &str = if cfg!(feature = "pre-build") {
+    "org.myframe.desktop.pre"
+} else {
+    "org.myframe.desktop"
+};
 
 pub fn override_dir() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os(OVERRIDE_DIR_ENV) {
@@ -75,19 +84,19 @@ pub fn override_dir() -> Option<PathBuf> {
         std::env::var_os("LOCALAPPDATA")
             .or_else(|| std::env::var_os("APPDATA"))
             .filter(|v| !v.is_empty())
-            .map(|base| PathBuf::from(base).join("org.myframe.desktop").join("catalog-cache"))
+            .map(|base| PathBuf::from(base).join(DEFAULT_CACHE_PROFILE_ID).join("catalog-cache"))
     }
     #[cfg(not(windows))]
     {
         if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-            return Some(PathBuf::from(xdg).join("org.myframe.desktop").join("catalog-cache"));
+            return Some(PathBuf::from(xdg).join(DEFAULT_CACHE_PROFILE_ID).join("catalog-cache"));
         }
         std::env::var_os("HOME")
             .filter(|v| !v.is_empty())
             .map(|home| {
                 PathBuf::from(home)
                     .join(".cache")
-                    .join("org.myframe.desktop")
+                    .join(DEFAULT_CACHE_PROFILE_ID)
                     .join("catalog-cache")
             })
     }
@@ -116,7 +125,7 @@ fn read_bounded_utf8(path: &Path, limit: usize) -> Option<String> {
 
 pub fn validate_catalog(catalog: &Catalog) -> Result<(), String> {
     if catalog.items.is_empty() || catalog.items.len() > 200_000 {
-        return Err("目录物品数量无效".into());
+        return Err(crate::i18n_error::code("CATALOG_ITEM_COUNT_INVALID"));
     }
     for item in &catalog.items {
         if !item.id.starts_with("/Lotus/")
@@ -126,7 +135,7 @@ pub fn validate_catalog(catalog: &Catalog) -> Result<(), String> {
             || item.max_rank > 100
             || item.xp_per_rank > 1000
         {
-            return Err("目录物品字段无效".into());
+            return Err(crate::i18n_error::code("CATALOG_ITEM_FIELD_INVALID"));
         }
     }
     Ok(())
@@ -137,63 +146,63 @@ fn numeric_u64(v: &Value) -> Option<u64> {
 }
 
 pub fn validate_mastery_sources(value: &Value) -> Result<(), String> {
-    let obj = value.as_object().ok_or("精通源数据必须为对象")?;
+    let obj = value.as_object().ok_or_else(|| crate::i18n_error::code("CATALOG_MASTERY_SOURCE_INVALID"))?;
     let equipment = obj
         .get("equipment")
         .and_then(Value::as_object)
         .filter(|m| !m.is_empty() && m.len() <= 200_000)
-        .ok_or("精通装备规则表无效")?;
+        .ok_or_else(|| crate::i18n_error::code("CATALOG_MASTERY_RULES_INVALID"))?;
     for (id, rule) in equipment {
         if id.is_empty() || id.len() > 512 {
-            return Err("精通装备标识无效".into());
+            return Err(crate::i18n_error::code("CATALOG_MASTERY_RULES_INVALID"));
         }
-        let rule_obj = rule.as_object().ok_or("精通装备规则无效")?;
+        let rule_obj = rule.as_object().ok_or_else(|| crate::i18n_error::code("CATALOG_MASTERY_RULES_INVALID"))?;
         let xp_per_rank = rule_obj
             .get("xpPerRank")
             .and_then(numeric_u64)
             .filter(|n| *n <= 1000)
-            .ok_or("精通单级经验无效")?;
+            .ok_or_else(|| crate::i18n_error::code("CATALOG_MASTERY_RULES_INVALID"))?;
         let max_rank = rule_obj
             .get("maxRank")
             .and_then(numeric_u64)
             .filter(|n| *n <= 100)
-            .ok_or("精通最高等级无效")?;
+            .ok_or_else(|| crate::i18n_error::code("CATALOG_MASTERY_RULES_INVALID"))?;
         if xp_per_rank == 0 && max_rank > 0 {
-            return Err("精通规则经验与等级冲突".into());
+            return Err(crate::i18n_error::code("CATALOG_MASTERY_RULE_CONFLICT"));
         }
     }
     let node_xp = obj
         .get("nodeXp")
         .and_then(Value::as_object)
         .filter(|m| m.len() <= 50_000)
-        .ok_or("星图节点经验表无效")?;
+        .ok_or_else(|| crate::i18n_error::code("CATALOG_STARCHART_INVALID"))?;
     for (tag, xp) in node_xp {
         if tag.is_empty()
             || tag.len() > 256
             || numeric_u64(xp).is_none_or(|n| n > 1_000_000)
         {
-            return Err("星图节点经验无效".into());
+            return Err(crate::i18n_error::code("CATALOG_STARCHART_INVALID"));
         }
     }
     let known_nodes = obj
         .get("knownNodes")
         .and_then(Value::as_array)
         .filter(|a| a.len() <= 50_000)
-        .ok_or("已知星图节点列表无效")?;
+        .ok_or_else(|| crate::i18n_error::code("CATALOG_STARCHART_INVALID"))?;
     if known_nodes
         .iter()
         .any(|v| v.as_str().is_none_or(|s| s.is_empty() || s.len() > 256))
     {
-        return Err("已知星图节点项无效".into());
+        return Err(crate::i18n_error::code("CATALOG_STARCHART_INVALID"));
     }
     obj.get("normalNodeCount")
         .and_then(numeric_u64)
         .filter(|n| *n > 0 && *n <= 100_000)
-        .ok_or("星图常规节点总数无效")?;
+        .ok_or_else(|| crate::i18n_error::code("CATALOG_STARCHART_INVALID"))?;
     obj.get("sourceSha256")
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty() && s.len() <= 128)
-        .ok_or("精通源校验和无效")?;
+        .ok_or_else(|| crate::i18n_error::code("CATALOG_CHECKSUM_INVALID"))?;
     Ok(())
 }
 
@@ -232,9 +241,9 @@ fn load_indexed_catalog_from_dir(dir: Option<&Path>) -> Result<IndexedCatalog, S
     if let Some(dir) = dir {
         let path = dir.join(CATALOG_FILE);
         if let Some(stamp) = override_file_stamp(&path, MAX_OVERRIDE_BYTES) {
-            let cache = CATALOG_OVERRIDE_CACHE.get_or_init(|| Mutex::new(None));
+            let cache = CATALOG_OVERRIDE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
             if let Ok(guard) = cache.lock() {
-                if let Some(entry) = guard.as_ref() {
+                if let Some(entry) = guard.get(&path) {
                     if entry.stamp == stamp {
                         return Ok(entry.value.clone());
                     }
@@ -245,10 +254,17 @@ fn load_indexed_catalog_from_dir(dir: Option<&Path>) -> Result<IndexedCatalog, S
                     if validate_catalog(&parsed).is_ok() {
                         let indexed = IndexedCatalog::new(parsed);
                         if let Ok(mut guard) = cache.lock() {
-                            *guard = Some(CachedOverride {
-                                stamp,
-                                value: indexed.clone(),
-                            });
+                            if guard.len() >= MAX_CACHED_OVERRIDE_PATHS && !guard.contains_key(&path)
+                            {
+                                guard.clear();
+                            }
+                            guard.insert(
+                                path,
+                                CachedOverride {
+                                    stamp,
+                                    value: indexed.clone(),
+                                },
+                            );
                         }
                         return Ok(indexed);
                     }
@@ -288,7 +304,7 @@ pub fn cached_max_ranks_for(catalog: &Catalog) -> Option<Arc<HashMap<String, u32
     }
     if let Some(cache) = CATALOG_OVERRIDE_CACHE.get() {
         if let Ok(guard) = cache.lock() {
-            if let Some(entry) = guard.as_ref() {
+            for entry in guard.values() {
                 if std::ptr::eq(target, Arc::as_ptr(&entry.value.catalog)) {
                     return Some(Arc::clone(&entry.value.max_ranks));
                 }
@@ -311,9 +327,9 @@ pub fn load_mastery_sources_arc_from_dir(dir: Option<&Path>) -> Arc<Value> {
     if let Some(dir) = dir {
         let path = dir.join(MASTERY_SOURCES_FILE);
         if let Some(stamp) = override_file_stamp(&path, MAX_OVERRIDE_BYTES) {
-            let cache = MASTERY_OVERRIDE_CACHE.get_or_init(|| Mutex::new(None));
+            let cache = MASTERY_OVERRIDE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
             if let Ok(guard) = cache.lock() {
-                if let Some(entry) = guard.as_ref() {
+                if let Some(entry) = guard.get(&path) {
                     if entry.stamp == stamp {
                         return Arc::clone(&entry.value);
                     }
@@ -324,10 +340,17 @@ pub fn load_mastery_sources_arc_from_dir(dir: Option<&Path>) -> Arc<Value> {
                     if validate_mastery_sources(&parsed).is_ok() {
                         let arc = Arc::new(parsed);
                         if let Ok(mut guard) = cache.lock() {
-                            *guard = Some(CachedOverride {
-                                stamp,
-                                value: Arc::clone(&arc),
-                            });
+                            if guard.len() >= MAX_CACHED_OVERRIDE_PATHS && !guard.contains_key(&path)
+                            {
+                                guard.clear();
+                            }
+                            guard.insert(
+                                path,
+                                CachedOverride {
+                                    stamp,
+                                    value: Arc::clone(&arc),
+                                },
+                            );
                         }
                         return arc;
                     }

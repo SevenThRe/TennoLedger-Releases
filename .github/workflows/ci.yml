@@ -1,0 +1,168 @@
+name: TennoLedger CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  boundaries-and-desktop:
+    name: Boundaries & Desktop (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check architectural boundaries
+        run: python tools/check_boundaries.py .
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: TypeScript typecheck
+        working-directory: desktop
+        run: npx tsc --noEmit
+
+      - name: Run desktop unit tests
+        working-directory: desktop
+        run: npm test
+
+      - name: Run desktop mounted UI tests
+        working-directory: desktop
+        run: npm run test:mounted
+
+      - name: Run Ordis mock evaluations
+        working-directory: desktop
+        run: npm run test:evals:mock
+
+  services-node:
+    name: Node 24 Services (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Run all Node service test suites
+        run: node services/run-all-tests.mjs
+
+      - name: Run static data feed tests
+        run: node --test tools/test_static_data_feed.mjs
+
+  services-python:
+    name: Ordis Voice Pytest (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Sync ordis-voice dev environment
+        working-directory: services/ordis-voice
+        run: uv sync --dev
+
+      - name: Run ordis-voice pytest
+        working-directory: services/ordis-voice
+        run: uv run pytest -q
+
+  rust-tests:
+    name: Rust Cargo Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            pkg-config
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            desktop/src-tauri -> target
+
+      - name: Run desktop/src-tauri cargo test
+        working-directory: desktop/src-tauri
+        run: cargo test --locked
+
+      - name: Run collector-rs cargo test (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          if [ -f collector-rs/Cargo.toml ]; then
+            (cd collector-rs && cargo test)
+          else
+            echo "collector-rs/Cargo.toml not present yet; skipping."
+          fi
+
+      - name: Run collector-rs cargo test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Test-Path collector-rs/Cargo.toml) {
+            Push-Location collector-rs
+            try { cargo test } finally { Pop-Location }
+          } else {
+            Write-Host "collector-rs/Cargo.toml not present yet; skipping."
+          }

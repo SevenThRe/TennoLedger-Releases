@@ -42,7 +42,7 @@ fn date(s: &str) -> Result<String, String> {
             d.with_timezone(&chrono::Utc)
                 .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
         })
-        .map_err(|_| format!("无效日期：{s}"))
+        .map_err(|_| crate::i18n_error::with_params("LEDGER_DATE_INVALID", serde_json::json!({ "value": s })))
 }
 // The shipped stats.js defines RX as received and TX as sent. Keep complex
 // exchanges intact; flatten only trades with an unambiguous single-item price.
@@ -106,32 +106,32 @@ fn normalize_reference_trades(raw: &mut serde_json::Value) -> Result<(), String>
     trades.retain(|t|!t.is_null());
     if !exchanges.is_empty(){
         let existing=raw.as_object_mut().unwrap().entry("exchanges").or_insert_with(||serde_json::json!([]));
-        existing.as_array_mut().ok_or("exchanges 必须为数组")?.extend(exchanges);
+        existing.as_array_mut().ok_or_else(|| crate::i18n_error::code("LEDGER_EXCHANGES_NOT_ARRAY"))?.extend(exchanges);
     }
     Ok(())
 }
 pub fn parse(input: &str) -> Result<Dataset, String> {
     if input.len() > 10 * 1024 * 1024 {
-        return Err("文件超过 10 MiB".into());
+        return Err(crate::i18n_error::code("LEDGER_FILE_TOO_LARGE"));
     }
     let mut raw: serde_json::Value = serde_json::from_str(input).map_err(|e| e.to_string())?;
     if !raw.get("generalDataPoints").is_some_and(|v| v.is_array())
         && !raw.get("trades").is_some_and(|v| v.is_array())
         && !raw.get("exchanges").is_some_and(|v|v.is_array())
     {
-        return Err("需要 generalDataPoints 或 trades 数组".into());
+        return Err(crate::i18n_error::code("LEDGER_MISSING_ARRAYS"));
     }
     normalize_reference_trades(&mut raw)?;
     let mut data: Dataset = serde_json::from_value(raw)
-        .map_err(|e| format!("数据格式不兼容：{e}。交易导入需要 MyFrame 格式。"))?;
+        .map_err(|e| crate::i18n_error::with_detail("LEDGER_FORMAT_INCOMPATIBLE", e))?;
     if data.general_data_points.len() > 100000 || data.trades.len()+data.exchanges.len() > 100000 {
-        return Err("记录数超过限制".into());
+        return Err(crate::i18n_error::code("LEDGER_RECORD_LIMIT_EXCEEDED"));
     }
     let mut dates = BTreeSet::new();
     for row in &mut data.general_data_points {
-        let ts = date(row.get("ts").and_then(|v| v.as_str()).ok_or("缺少 ts")?)?;
+        let ts = date(row.get("ts").and_then(|v| v.as_str()).ok_or_else(|| crate::i18n_error::code("LEDGER_MISSING_TIMESTAMP"))?)?;
         if !dates.insert(ts.clone()) {
-            return Err("统计日期重复".into());
+            return Err(crate::i18n_error::code("LEDGER_DUPLICATE_DATE"));
         }
         row.insert("ts".into(), ts.into());
         row.retain(|k, _| {
@@ -156,7 +156,7 @@ pub fn parse(input: &str) -> Result<Dataset, String> {
                 && (!v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0)
                     || k == "percentageCompletion" && v.as_f64().unwrap_or(0.0) > 100.0)
             {
-                return Err(format!("数值无效：{k}"));
+                return Err(crate::i18n_error::with_params("LEDGER_NUMERIC_INVALID", serde_json::json!({ "field": k })));
             }
         }
     }
@@ -173,24 +173,24 @@ pub fn parse(input: &str) -> Result<Dataset, String> {
             || t.quantity == 0
             || t.platinum > 1_000_000_000
         {
-            return Err("交易 ID、方向、数量或金额无效".into());
+            return Err(crate::i18n_error::code("LEDGER_TRADE_INVALID"));
         }
     }
     for e in &mut data.exchanges {
         e.ts=date(&e.ts)?;
-        if e.id.trim().is_empty() || !ids.insert(e.id.clone()) || !["sale","purchase","exchange"].contains(&e.kind.as_str()) || e.sent.is_empty() || e.received.is_empty() || e.sent.len()>100 || e.received.len()>100 {return Err("交换记录 ID、方向或收发条目无效".into());}
+        if e.id.trim().is_empty() || !ids.insert(e.id.clone()) || !["sale","purchase","exchange"].contains(&e.kind.as_str()) || e.sent.is_empty() || e.received.is_empty() || e.sent.len()>100 || e.received.len()>100 {return Err(crate::i18n_error::code("LEDGER_EXCHANGE_INVALID"));}
         for entries in [&e.sent,&e.received] {
             let mut seen=BTreeSet::new();
-            for item in entries {if item.item_id.trim().is_empty() || !seen.insert(&item.item_id) || item.quantity==0 || item.quantity>1_000_000_000 {return Err("交换记录物品或数量无效".into());}}
+            for item in entries {if item.item_id.trim().is_empty() || !seen.insert(&item.item_id) || item.quantity==0 || item.quantity>1_000_000_000 {return Err(crate::i18n_error::code("LEDGER_EXCHANGE_ITEM_INVALID"));}}
         }
         if let Some(first)=&e.reference_item {
             let entries=if e.kind=="sale" {&e.sent} else {&e.received};
             if e.kind=="exchange" || first.quantity==0 || !entries.first().is_some_and(|item|item.item_id==first.item_id && first.quantity<=item.quantity) {
-                return Err("原始首项与交换内容不符".into());
+                return Err(crate::i18n_error::code("LEDGER_EXCHANGE_REF_MISMATCH"));
             }
         }
         if e.kind=="sale" && (e.received.iter().any(|i|i.item_id!="/AF_Special/Platinum") || e.currency(true)==0 || e.currency(false)>0)
-            || e.kind=="purchase" && (e.sent.iter().any(|i|i.item_id!="/AF_Special/Platinum") || e.currency(false)==0 || e.currency(true)>0) {return Err("交换记录买卖方向与收发内容不符".into());}
+            || e.kind=="purchase" && (e.sent.iter().any(|i|i.item_id!="/AF_Special/Platinum") || e.currency(false)==0 || e.currency(true)>0) {return Err(crate::i18n_error::code("LEDGER_EXCHANGE_DIRECTION_MISMATCH"));}
     }
     Ok(data)
 }

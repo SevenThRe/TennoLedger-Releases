@@ -1,15 +1,16 @@
-import {useEffect,useState} from 'react';
+import {useEffect,useMemo,useState} from 'react';
 import {useTranslation} from 'react-i18next';
 import {useTheme,useThemeLibrary} from './useTheme';
 import {native} from './api';
 import {themeCatalog} from './themeCatalog';
-import {parseTheme,parseThemeText,serializeTheme,serializeThemeCss,serializeAlecaTheme,themePresets,themeSlots,changeThemeSlot,type Theme,type ThemeSlot} from './themeModel';
+import {auditThemeContrast,parseTheme,parseThemeText,serializeTheme,serializeThemeCss,serializeAlecaTheme,themePresets,themeSlots,changeThemeSlot,type Theme,type ThemeSlot} from './themeModel';
 import {showErrorToast,showSuccessToast} from './appToast';
 import './theme.css';
 const labels:Record<ThemeSlot,[string,string]>={'color-bg-1':['背景 1','Background 1'],'color-bg-2':['背景 2','Background 2'],'color-bg-3':['背景 3','Background 3'],'color-card':['卡片','Card'],'color-card-hover':['卡片 · 悬停','Card - Hover'],'color-card-active':['卡片 · 按下','Card - Active'],'color-tab':['标签','Tab'],'color-tab-hover':['标签 · 悬停','Tab - Hover'],'color-tab-active':['标签 · 选中','Tab - Active'],'color-buy':['买入','Buy'],'color-buy-hover':['买入 · 悬停','Buy - Hover'],'color-buy-active':['买入 · 按下','Buy - Active'],'color-sell':['卖出','Sell'],'color-sell-hover':['卖出 · 悬停','Sell - Hover'],'color-sell-active':['卖出 · 按下','Sell - Active'],'color-navigation':['导航','Navigation'],'color-navigation-hover':['导航 · 悬停','Navigation - Hover'],'color-navigation-active':['导航 · 选中','Navigation - Active'],'color-text':['文字','Text'],'color-text-bg':['背景上文字','Text on BG'],'color-icons':['图标','Icons'],'color-icons-bg':['背景上图标','Icons on BG']};
 export default function ThemeSettings(){const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a;
  const [saved,save,storageError]=useTheme(),presets=useThemeLibrary(),[draft,setDraft]=useState(saved??themePresets[0]),[message,setMessage]=useState('');
  useEffect(()=>setDraft(saved??themePresets[0]),[saved]);
+ const contrastAudit=useMemo(()=>auditThemeContrast(draft),[draft]);
  async function run(fn:()=>unknown|Promise<unknown>){try{setMessage('');await fn();}catch(e){const text=String(e);setMessage(text);showErrorToast(text);}}
  const apply=(theme:Theme)=>{const clean=parseTheme(theme);setDraft(clean);save(clean);};
  const importTheme=async(text:string,notify=true)=>{const theme=parseThemeText(text);await presets.add(theme);apply(theme);const status=L('主题已导入','Theme imported');setMessage(status);if(notify)showSuccessToast(status);};
@@ -20,7 +21,8 @@ export default function ThemeSettings(){const {i18n}=useTranslation(),en=i18n.la
   <button aria-pressed={!saved} onClick={()=>void run(()=>save(null))}><span className="themePresetImage"><img src="/tenno-ledger.svg" alt=""/></span><span className="themePresetName">{L('默认','Default')}</span><small className="themePresetAuthor">TennoLedger</small></button>
   {themeCatalog(presets.library).map(theme=><button key={theme.name+'\0'+theme.author} aria-pressed={active(theme)} onClick={()=>void run(()=>apply(theme))}><span className="themePresetImage">{theme.iconBase64?<img src={'data:image/png;base64,'+theme.iconBase64} alt=""/>:<span className="themePreview" style={{background:theme.palette['color-bg-1'],borderColor:theme.palette['color-tab-active']}}/>}</span><span className="themePresetName">{theme.name}</span><small className="themePresetAuthor">{theme.author}</small></button>)}
  </div></section>
- <section className="settingGroup"><h2>{L('颜色与覆盖层','Colors & overlays')}</h2>
+ <section className="settingGroup" data-setting-section="themes-catalog"><div className="themeSectionHead"><h2>{L('颜色与覆盖层','Colors & overlays')}</h2><span className={'themeContrastBadge '+(contrastAudit.pass?'is-pass':'is-warn')} role="status" title={contrastAudit.pass?L('所有文字与控件均通过 WCAG AA 对比度标准','All text and UI controls pass WCAG AA contrast'):contrastAudit.issues.map(i=>`${i.pair}: ${i.ratio}:1 (<${i.required}:1)`).join(' · ')}>{contrastAudit.pass?L(`WCAG AA ✓ 最低 ${contrastAudit.minTextRatio.toFixed(1)}:1`,`WCAG AA ✓ min ${contrastAudit.minTextRatio.toFixed(1)}:1`):L(`对比度不足 ${contrastAudit.minTextRatio.toFixed(1)}:1 (${contrastAudit.issues.length} 项)`,`Low contrast ${contrastAudit.minTextRatio.toFixed(1)}:1 (${contrastAudit.issues.length})`)}</span></div>
+ {!contrastAudit.pass&&<p className="themeContrastWarning" role="alert">{L('以下颜色组合低于 WCAG AA 可读标准（文字需 ≥ 4.5:1，图标需 ≥ 3.0:1）：','These color pairs fall below WCAG AA legibility (≥ 4.5:1 text, ≥ 3.0:1 UI): ')}{contrastAudit.issues.slice(0,4).map(issue=>`${issue.pair} (${issue.ratio.toFixed(2)}:1)`).join(' · ')}{contrastAudit.issues.length>4?` +${contrastAudit.issues.length-4}`:''}</p>}
  <label className="settingRow themeOverlayToggle"><input type="checkbox" role="switch" checked={draft.applyToOverlays} onChange={e=>void run(()=>apply({...draft,applyToOverlays:e.target.checked}))}/><span>{L('主题应用到覆盖层','Apply themes to overlays')}</span></label>
  <div className="themeColors">{themeSlots.map(slot=><label key={slot}><input type="color" data-theme-slot={slot} aria-label={L(...labels[slot])} value={draft.palette[slot].slice(0,7)} onChange={e=>void run(()=>apply(changeThemeSlot(draft,slot,e.target.value+draft.palette[slot].slice(7))))}/>{L(...labels[slot])}</label>)}</div>
  </section>

@@ -1,4 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, m } from 'motion/react';
+import { modalBackdropProps, modalPanelProps, popoverMotionProps, useMotion } from './MotionProvider';
 import {
   Check,
   ChevronDown,
@@ -122,6 +124,7 @@ export default function ProviderSettingsModal({
   onModelFilterChange,
 }: ProviderSettingsModalProps) {
   const L = (zh: string, english: string) => (en ? english : zh);
+  const { reduced } = useMotion();
   const modelListId = useId();
   const filterInputRef = useRef<HTMLInputElement>(null);
 
@@ -292,24 +295,27 @@ export default function ProviderSettingsModal({
     [pickerModels, modelFilter],
   );
 
-  if (!open) return null;
-
   const keyRequired = config.requiresApiKey && !isLocalEndpoint;
 
   return (
-    <div
-      className="cmdModalBackdrop"
-      role="presentation"
-      onMouseDown={e => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <section
-        className="cmdModalCard"
-        role="dialog"
-        aria-modal="true"
-        aria-label={L('模型与服务商配置', 'Provider & Model Settings')}
-      >
+    <AnimatePresence>
+      {open && (
+        <m.div
+          key="provider-settings-modal"
+          className="cmdModalBackdrop"
+          role="presentation"
+          onMouseDown={e => {
+            if (e.target === e.currentTarget) onClose();
+          }}
+          {...modalBackdropProps(reduced)}
+        >
+          <m.section
+            className="cmdModalCard"
+            role="dialog"
+            aria-modal="true"
+            aria-label={L('模型与服务商配置', 'Provider & Model Settings')}
+            {...modalPanelProps(reduced)}
+          >
         <header className="cmdModalHeader">
           <div className="cmdModalTitle">
             <SlidersHorizontal size={15} strokeWidth={1.9} />
@@ -480,8 +486,15 @@ export default function ProviderSettingsModal({
 
             {modelsError && <p className="cmdInlineError">{modelsError}</p>}
 
-            {modelPickerOpen && pickerModels.length > 0 && (
-              <div className="cmdModelPopover" role="listbox" aria-label={L('选择模型', 'Select model')}>
+            <AnimatePresence>
+              {modelPickerOpen && pickerModels.length > 0 && (
+                <m.div
+                  key="provider-model-popover"
+                  className="cmdModelPopover"
+                  role="listbox"
+                  aria-label={L('选择模型', 'Select model')}
+                  {...popoverMotionProps(reduced, 'bottom')}
+                >
                 <div className="cmdModelSearchBar">
                   <Search size={13} />
                   <input
@@ -541,8 +554,9 @@ export default function ProviderSettingsModal({
                     })
                   )}
                 </div>
-              </div>
-            )}
+              </m.div>
+              )}
+            </AnimatePresence>
           </div>
 
           {/* 4. API Key & Windows DPAPI Security Bar */}
@@ -842,7 +856,9 @@ export default function ProviderSettingsModal({
             {L('完成', 'Done')}
           </button>
         </footer>
-      </section>
-    </div>
+          </m.section>
+        </m.div>
+      )}
+    </AnimatePresence>
   );
 }

@@ -1,3 +1,4 @@
+import {localizeBackendErrorIfStructured} from './backendErrorModel.ts';
 export type MarketPresenceStatus='online'|'ingame'|'invisible';
 export type MarketPresenceView={accountId:string;platform:string;connected:boolean;authenticated:boolean;ready:boolean;status:MarketPresenceStatus|'offline'|null;pending:boolean;error:string|null;revision:number|null;autoMode?:boolean};
 export const validPresenceStatus=(status:unknown):status is MarketPresenceStatus=>status==='online'||status==='ingame'||status==='invisible';
@@ -12,6 +13,8 @@ export function parseMarketPresence(value:unknown,accountId:string,platform:stri
 }
 
 export function presenceErrorText(error:string,en:boolean){
+ const localized=localizeBackendErrorIfStructured(error,en?'en':'zh');
+ if(localized!==null)return localized;
  if(!en)return error;
  if(error.includes('Cloudflare'))return 'Market status service requires Cloudflare verification (HTTP 403). Check the system proxy and reconnect later.';
  const http=error.match(/HTTP (\d{3})/);

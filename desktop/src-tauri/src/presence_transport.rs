@@ -12,7 +12,7 @@ const HOST: &str = "ws.warframe.market";
 pub fn request() -> Result<tungstenite::http::Request<()>, String> {
     let mut request = "wss://ws.warframe.market/socket"
         .into_client_request()
-        .map_err(|_| "状态协议初始化失败")?;
+        .map_err(|_| crate::i18n_error::code("PRESENCE_TLS_INIT_FAILED"))?;
     request
         .headers_mut()
         .insert("Sec-WebSocket-Protocol", "wfm".parse().unwrap());
@@ -29,58 +29,58 @@ fn tcp(host: &str, port: u16) -> Result<TcpStream, String> {
     let clean_host = host.trim_start_matches('[').trim_end_matches(']');
     let addresses = (clean_host, port)
         .to_socket_addrs()
-        .map_err(|_| "状态连接域名解析失败")?;
+        .map_err(|_| crate::i18n_error::code("PRESENCE_DNS_FAILED"))?;
     for address in addresses.take(4) {
         if let Ok(stream) = TcpStream::connect_timeout(&address, Duration::from_secs(8)) {
             stream
                 .set_read_timeout(Some(Duration::from_secs(10)))
-                .map_err(|_| "状态连接初始化失败")?;
+                .map_err(|_| crate::i18n_error::code("PRESENCE_CONNECT_INIT_FAILED"))?;
             stream
                 .set_write_timeout(Some(Duration::from_secs(8)))
-                .map_err(|_| "状态连接初始化失败")?;
+                .map_err(|_| crate::i18n_error::code("PRESENCE_CONNECT_INIT_FAILED"))?;
             return Ok(stream);
         }
     }
-    Err("状态连接超时，请检查网络或代理是否运行".into())
+    Err(crate::i18n_error::code("PRESENCE_CONNECT_TIMEOUT"))
 }
 
 fn tunnel(stream: &mut TcpStream, auth: Option<&str>) -> Result<(), String> {
     let mut request = format!("CONNECT {HOST}:443 HTTP/1.1\r\nHost: {HOST}:443\r\n");
     if let Some(auth) = auth {
         if auth.contains(['\r', '\n']) {
-            return Err("代理认证配置无效".into());
+            return Err(crate::i18n_error::code("PRESENCE_PROXY_AUTH_INVALID"));
         }
         request.push_str(&format!("Proxy-Authorization: {auth}\r\n"));
     }
     request.push_str("\r\n");
     stream
         .write_all(request.as_bytes())
-        .map_err(|_| "代理隧道请求发送失败")?;
+        .map_err(|_| crate::i18n_error::code("PRESENCE_PROXY_TUNNEL_SEND_FAILED"))?;
     let mut response = Vec::new();
     let mut byte = [0u8; 1];
     while response.len() < 16384 && !response.ends_with(b"\r\n\r\n") {
         if stream
             .read(&mut byte)
-            .map_err(|_| "代理隧道响应超时或断开")?
+            .map_err(|_| crate::i18n_error::code("PRESENCE_PROXY_TUNNEL_TIMEOUT"))?
             == 0
         {
-            return Err("代理隧道提前关闭".into());
+            return Err(crate::i18n_error::code("PRESENCE_PROXY_TUNNEL_CLOSED"));
         }
         response.push(byte[0]);
     }
     if !response.ends_with(b"\r\n\r\n") {
-        return Err("代理响应头超限".into());
+        return Err(crate::i18n_error::code("PRESENCE_PROXY_HEADER_TOO_LARGE"));
     }
     let response = String::from_utf8_lossy(&response);
     let mut status = response.lines().next().unwrap_or("").split_whitespace();
     if !matches!(status.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
-        return Err("代理返回无效响应".into());
+        return Err(crate::i18n_error::code("PRESENCE_PROXY_RESPONSE_INVALID"));
     }
     match status.next().and_then(|s| s.parse::<u16>().ok()) {
         Some(200) => Ok(()),
-        Some(407) => Err("系统代理要求认证，请检查代理账号配置".into()),
-        Some(code) => Err(format!("系统代理拒绝状态隧道（HTTP {code}）")),
-        None => Err("代理返回无效状态码".into()),
+        Some(407) => Err(crate::i18n_error::code("PRESENCE_PROXY_AUTH_REQUIRED")),
+        Some(code) => Err(crate::i18n_error::with_params("PRESENCE_PROXY_HTTP_REJECTED", serde_json::json!({"status": code}))),
+        None => Err(crate::i18n_error::code("PRESENCE_PROXY_RESPONSE_INVALID")),
     }
 }
 
@@ -94,29 +94,29 @@ fn socks5_tunnel(
     // 1. Method negotiation.
     if let Some((user, pass)) = auth {
         if user.len() > 255 || pass.len() > 255 {
-            return Err("SOCKS5 代理用户名或密码过长".into());
+            return Err(crate::i18n_error::code("PRESENCE_SOCKS5_CRED_TOO_LONG"));
         }
         stream
             .write_all(&[0x05, 0x02, 0x00, 0x02])
-            .map_err(|_| "SOCKS5 代理握手请求发送失败")?;
+            .map_err(|_| crate::i18n_error::code("PRESENCE_SOCKS5_HANDSHAKE_FAILED"))?;
     } else {
         stream
             .write_all(&[0x05, 0x01, 0x00])
-            .map_err(|_| "SOCKS5 代理握手请求发送失败")?;
+            .map_err(|_| crate::i18n_error::code("PRESENCE_SOCKS5_HANDSHAKE_FAILED"))?;
     }
 
     let mut method_reply = [0u8; 2];
     stream
         .read_exact(&mut method_reply)
-        .map_err(|_| "SOCKS5 代理握手响应超时或断开")?;
+        .map_err(|_| crate::i18n_error::code("PRESENCE_SOCKS5_HANDSHAKE_FAILED"))?;
     if method_reply[0] != 0x05 {
-        return Err("SOCKS5 代理返回无效协议版本".into());
+        return Err(crate::i18n_error::code("PRESENCE_SOCKS5_HANDSHAKE_FAILED"));
     }
     match method_reply[1] {
         0x00 => {}
         0x02 => {
             let Some((user, pass)) = auth else {
-                return Err("SOCKS5 代理要求用户名和密码认证".into());
+                return Err(crate::i18n_error::code("PRESENCE_SOCKS5_AUTH_REQUIRED"));
             };
             let mut auth_req = Vec::with_capacity(3 + user.len() + pass.len());
             auth_req.push(0x01);
@@ -126,17 +126,17 @@ fn socks5_tunnel(
             auth_req.extend_from_slice(pass.as_bytes());
             stream
                 .write_all(&auth_req)
-                .map_err(|_| "SOCKS5 代理认证请求发送失败")?;
+                .map_err(|_| crate::i18n_error::code("PRESENCE_SOCKS5_AUTH_FAILED"))?;
             let mut auth_reply = [0u8; 2];
             stream
                 .read_exact(&mut auth_reply)
-                .map_err(|_| "SOCKS5 代理认证响应超时或断开")?;
+                .map_err(|_| crate::i18n_error::code("PRESENCE_SOCKS5_AUTH_FAILED"))?;
             if auth_reply[0] != 0x01 || auth_reply[1] != 0x00 {
-                return Err("SOCKS5 代理认证失败，请检查代理账号配置".into());
+                return Err(crate::i18n_error::code("PRESENCE_SOCKS5_AUTH_FAILED"));
             }
         }
-        0xFF => return Err("SOCKS5 代理拒绝认证方式，请检查代理配置".into()),
-        _ => return Err("SOCKS5 代理返回不支持的认证方式".into()),
+        0xFF => return Err(crate::i18n_error::code("PRESENCE_SOCKS5_AUTH_REJECTED")),
+        _ => return Err(crate::i18n_error::code("PRESENCE_SOCKS5_AUTH_REJECTED")),
     }
 
     // 2. CONNECT request (always uses ATYP=DOMAIN for hostnames so socks5/socks5h resolve remotely).
@@ -151,7 +151,7 @@ fn socks5_tunnel(
     } else {
         let host_bytes = target_host.as_bytes();
         if host_bytes.is_empty() || host_bytes.len() > 255 {
-            return Err("SOCKS5 目标主机名无效".into());
+            return Err(crate::i18n_error::code("PRESENCE_SOCKS5_HOST_INVALID"));
         }
         connect_req.push(0x03);
         connect_req.push(host_bytes.len() as u8);
@@ -160,54 +160,44 @@ fn socks5_tunnel(
     connect_req.extend_from_slice(&target_port.to_be_bytes());
     stream
         .write_all(&connect_req)
-        .map_err(|_| "SOCKS5 代理隧道请求发送失败")?;
+        .map_err(|_| crate::i18n_error::code("PRESENCE_PROXY_TUNNEL_SEND_FAILED"))?;
 
     // 3. CONNECT reply + drain exact BND.ADDR + BND.PORT bytes.
     let mut header = [0u8; 4];
     stream
         .read_exact(&mut header)
-        .map_err(|_| "SOCKS5 代理隧道响应超时或断开")?;
+        .map_err(|_| crate::i18n_error::code("PRESENCE_PROXY_TUNNEL_TIMEOUT"))?;
     if header[0] != 0x05 {
-        return Err("SOCKS5 代理返回无效响应版本".into());
+        return Err(crate::i18n_error::code("PRESENCE_SOCKS5_RESPONSE_INVALID"));
     }
     if header[1] != 0x00 {
-        let reason = match header[1] {
-            0x01 => "代理服务器内部错误",
-            0x02 => "代理规则禁止连接目标地址",
-            0x03 => "目标网络不可达",
-            0x04 => "目标主机不可达",
-            0x05 => "目标主机拒绝连接",
-            0x06 => "连接 TTL 超时",
-            0x07 => "代理不支持 CONNECT 命令",
-            0x08 => "代理不支持目标地址类型",
-            _ => "未知错误",
-        };
-        return Err(format!("SOCKS5 代理拒绝状态隧道（0x{:02x}：{reason}）", header[1]));
+        let code = format!("0x{:02x}", header[1]);
+        return Err(crate::i18n_error::with_params("PRESENCE_SOCKS5_TUNNEL_REJECTED", serde_json::json!({"code": code})));
     }
     match header[3] {
         0x01 => {
             let mut rest = [0u8; 6];
             stream
                 .read_exact(&mut rest)
-                .map_err(|_| "SOCKS5 代理响应不完整")?;
+                .map_err(|_| crate::i18n_error::code("PRESENCE_SOCKS5_RESPONSE_INVALID"))?;
         }
         0x04 => {
             let mut rest = [0u8; 18];
             stream
                 .read_exact(&mut rest)
-                .map_err(|_| "SOCKS5 代理响应不完整")?;
+                .map_err(|_| crate::i18n_error::code("PRESENCE_SOCKS5_RESPONSE_INVALID"))?;
         }
         0x03 => {
             let mut len = [0u8; 1];
             stream
                 .read_exact(&mut len)
-                .map_err(|_| "SOCKS5 代理响应不完整")?;
+                .map_err(|_| crate::i18n_error::code("PRESENCE_SOCKS5_RESPONSE_INVALID"))?;
             let mut rest = vec![0u8; len[0] as usize + 2];
             stream
                 .read_exact(&mut rest)
-                .map_err(|_| "SOCKS5 代理响应不完整")?;
+                .map_err(|_| crate::i18n_error::code("PRESENCE_SOCKS5_RESPONSE_INVALID"))?;
         }
-        _ => return Err("SOCKS5 代理返回无效地址类型".into()),
+        _ => return Err(crate::i18n_error::code("PRESENCE_SOCKS5_RESPONSE_INVALID")),
     }
     Ok(())
 }
@@ -215,14 +205,14 @@ fn socks5_tunnel(
 pub fn open() -> Result<TcpStream, String> {
     let destination = "https://ws.warframe.market/socket"
         .parse()
-        .map_err(|_| "状态地址无效")?;
+        .map_err(|_| crate::i18n_error::code("PRESENCE_URL_INVALID"))?;
     open_with_proxy(Matcher::from_system().intercept(&destination))
 }
 
 fn open_with_proxy(proxy: Option<Intercept>) -> Result<TcpStream, String> {
     if let Some(proxy) = proxy {
         let scheme = proxy.uri().scheme_str().unwrap_or("");
-        let host = proxy.uri().host().ok_or("代理地址无效")?;
+        let host = proxy.uri().host().ok_or_else(|| crate::i18n_error::code("PRESENCE_PROXY_ADDR_INVALID"))?;
         match scheme {
             "http" => {
                 let port = proxy.uri().port_u16().unwrap_or(80);
@@ -236,7 +226,7 @@ fn open_with_proxy(proxy: Option<Intercept>) -> Result<TcpStream, String> {
                 socks5_tunnel(&mut stream, HOST, 443, proxy.raw_auth())?;
                 Ok(stream)
             }
-            _ => Err("状态连接暂不支持此代理协议；请使用系统 HTTP 或 SOCKS5 代理".into()),
+            _ => Err(crate::i18n_error::code("PRESENCE_PROXY_SCHEME_UNSUPPORTED")),
         }
     } else {
         tcp(HOST, 443)
@@ -258,22 +248,22 @@ pub fn handshake_error(
                 .and_then(|h| h.to_str().ok())
                 == Some("challenge")
             {
-                "市场状态服务返回 Cloudflare 验证（HTTP 403）；请检查系统代理，稍后重连".into()
+                crate::i18n_error::code("PRESENCE_HANDSHAKE_CF_CHALLENGE")
             } else {
-                format!("市场状态握手被拒绝（HTTP {status}）")
+                crate::i18n_error::with_params("PRESENCE_HANDSHAKE_HTTP_REJECTED", serde_json::json!({"status": status}))
             }
         }
-        HandshakeError::Failure(Error::Tls(_)) => "市场状态 TLS 证书验证或加密协商失败".into(),
+        HandshakeError::Failure(Error::Tls(_)) => crate::i18n_error::code("PRESENCE_HANDSHAKE_TLS_FAILED"),
         HandshakeError::Failure(Error::Io(e))
             if matches!(
                 e.kind(),
                 std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
             ) =>
         {
-            "市场状态握手超时，请检查网络或系统代理".into()
+            crate::i18n_error::code("PRESENCE_HANDSHAKE_TIMEOUT")
         }
-        HandshakeError::Failure(Error::Io(_)) => "市场状态连接中断，请检查网络或系统代理".into(),
-        _ => "市场状态 WebSocket 协议握手失败".into(),
+        HandshakeError::Failure(Error::Io(_)) => crate::i18n_error::code("PRESENCE_HANDSHAKE_IO_FAILED"),
+        _ => crate::i18n_error::code("PRESENCE_HANDSHAKE_FAILED"),
     }
 }
 
@@ -347,7 +337,7 @@ mod tests {
             .unwrap();
         let error = tungstenite::HandshakeError::Failure(tungstenite::Error::Http(Box::new(response)));
         let message = handshake_error(&error);
-        assert!(message.contains("Cloudflare"));
+        assert_eq!(message, "ERR::PRESENCE_HANDSHAKE_CF_CHALLENGE");
         assert!(!message.contains("secret"));
     }
 
@@ -464,7 +454,7 @@ mod tests {
 
         let mut s1 = tcp("127.0.0.1", address.port()).unwrap();
         let err1 = socks5_tunnel(&mut s1, HOST, 443, Some(("u", "p"))).unwrap_err();
-        assert!(err1.contains("认证失败"));
+        assert_eq!(err1, "ERR::PRESENCE_SOCKS5_AUTH_FAILED");
 
         let mut s2 = tcp("127.0.0.1", address.port()).unwrap();
         let err2 = socks5_tunnel(&mut s2, HOST, 443, None).unwrap_err();

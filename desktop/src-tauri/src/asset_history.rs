@@ -8,10 +8,10 @@ const VITUS_ITEM_ID: &str = "/Lotus/Types/Items/MiscItems/Elitium";
 
 pub fn append(data:&mut domain::Dataset,s:&collection::Snapshot)->Result<bool,String>{
     if !matches!(s.source.as_str(),"game-memory"|"warframe-api-helper") {return Ok(false);}
-    let time=chrono::DateTime::parse_from_rfc3339(&s.captured_at).map_err(|_|"资产历史时间无效")?;
+    let time=chrono::DateTime::parse_from_rfc3339(&s.captured_at).map_err(|_|crate::i18n_error::code("ASSET_HISTORY_TIME_INVALID"))?;
     let ts=time.with_timezone(&chrono::Utc).to_rfc3339_opts(chrono::SecondsFormat::Millis,true);
     if data.general_data_points.iter().any(|p|p.get("ts").and_then(Value::as_str).and_then(|t|chrono::DateTime::parse_from_rfc3339(t).ok()).is_some_and(|t|t==time)){return Ok(false);}
-    if data.general_data_points.len()>=100000{return Err("资产历史记录数超过限制".into());}
+    if data.general_data_points.len()>=100000{return Err(crate::i18n_error::code("ASSET_HISTORY_LIMIT_EXCEEDED"));}
     let profile=s.player_profile.as_ref();
     let mut row=BTreeMap::new();row.insert("ts".into(),Value::String(ts));
     for (key,value) in [("plat",profile.and_then(|p|p.platinum)),("credits",s.credits),("endo",profile.and_then(|p|p.endo)),("ducats",profile.and_then(|p|p.ducats)),("mr",s.mastery_rank.map(u64::from)),("aya",collection::count(s,"/Lotus/Types/Items/MiscItems/SchismKey")),("vitus",collection::count(s,VITUS_ITEM_ID))] {

@@ -225,13 +225,13 @@ pub fn missing_owned_groups(value:&Value)->Vec<&'static str>{
 }
 fn add(counts: &mut BTreeMap<String, u64>, id: &str, n: u64) -> Result<(), String> {
     if !id.starts_with("/Lotus/") || id.len() > 512 {
-        return Err("库存物品类型无效".into());
+        return Err(crate::i18n_error::code("INV_ITEM_TYPE_INVALID"));
     }
     let value = counts.entry(id.into()).or_default();
     *value = value
         .checked_add(n)
         .filter(|n| *n <= 1_000_000_000)
-        .ok_or("库存数量超限")?;
+        .ok_or_else(|| crate::i18n_error::code("INV_QUANTITY_EXCEEDED"))?;
     Ok(())
 }
 fn numeric(v: &Value) -> Option<u64> {
@@ -244,8 +244,8 @@ fn upgrade_counts_by_rank(value: &Value) -> Result<Option<BTreeMap<String, Optio
     let mut result: BTreeMap<String, Option<BTreeMap<u32, u64>>> = BTreeMap::new();
     for (entries, stacked) in [(raw, true), (upgraded, false)] {
         for entry in entries {
-            let id = entry["ItemType"].as_str().ok_or("模组缺少物品类型")?;
-            let count = if stacked { entry.get("ItemCount").and_then(numeric).ok_or("模组缺少数量")? } else { 1 };
+            let id = entry["ItemType"].as_str().ok_or_else(|| crate::i18n_error::code("INV_MOD_TYPE_MISSING"))?;
+            let count = if stacked { entry.get("ItemCount").and_then(numeric).ok_or_else(|| crate::i18n_error::code("INV_MOD_COUNT_MISSING"))? } else { 1 };
             let rank = match entry.get("UpgradeFingerprint") {
                 None | Some(Value::Null) => Some(0),
                 Some(Value::String(s)) if s.is_empty() => Some(0),
@@ -258,7 +258,7 @@ fn upgrade_counts_by_rank(value: &Value) -> Result<Option<BTreeMap<String, Optio
             if let Some(rank) = rank {
                 if let Some(ranks) = ranks {
                     let n = ranks.entry(rank).or_default();
-                    *n = n.checked_add(count).filter(|n| *n <= 1_000_000_000).ok_or("模组数量超限")?;
+                    *n = n.checked_add(count).filter(|n| *n <= 1_000_000_000).ok_or_else(|| crate::i18n_error::code("INV_MOD_COUNT_EXCEEDED"))?;
                 }
             } else { *ranks = None; }
         }
@@ -270,21 +270,21 @@ fn optional_number(value: &Value, key: &str) -> Result<Option<u64>, String> {
         None => Ok(None),
         Some(v) => numeric(v)
             .map(Some)
-            .ok_or_else(|| format!("账户数值无效：{key}")),
+            .ok_or_else(|| crate::i18n_error::with_params("INV_ACCOUNT_FIELD_INVALID", serde_json::json!({ "field": key }))),
     }
 }
 fn intrinsic_progress(value: &Value, keys: &[&str]) -> Result<Option<MasteryProgress>, String> {
     let skills = match value.get("PlayerSkills") {
         None | Some(Value::Null) => None,
         Some(v) if v.is_object() => Some(v),
-        Some(_) => return Err("内源之力数据无效".into()),
+        Some(_) => return Err(crate::i18n_error::code("INV_INTRINSICS_INVALID")),
     };
     let mut sum = 0;
     if let Some(skills) = skills {
         for key in keys {
             match optional_number(skills, key)? {
                 Some(n) if n <= 10 => sum += n as u32,
-                Some(_) => return Err("内源之力等级超限".into()),
+                Some(_) => return Err(crate::i18n_error::code("INV_INTRINSICS_RANK_EXCEEDED")),
                 None => {}
             }
         }
@@ -619,11 +619,11 @@ pub fn from_value(
         if let Some(inner) = value.get(field) {
             if let Some(text) = inner.as_str() {
                 if text.len() > LIMIT {
-                    return Err("账户库存超过16MiB".into());
+                    return Err(crate::i18n_error::code("ACCOUNT_INVENTORY_TOO_LARGE"));
                 }
-                let inner: Value = serde_json::from_str(text).map_err(|_| "账户库存JSON无效")?;
+                let inner: Value = serde_json::from_str(text).map_err(|_| crate::i18n_error::code("ACCOUNT_INVENTORY_JSON_INVALID"))?;
                 if inner.get("InventoryJson").is_some() || inner.get("InventoryJSON").is_some() {
-                    return Err("库存包装层无效".into());
+                    return Err(crate::i18n_error::code("ACCOUNT_WRAPPER_INVALID"));
                 }
                 let mut out=from_value(&inner,catalog,None,source,fallback_time)?;
                 out.account_scope=account_scope.or(out.account_scope);
@@ -642,11 +642,11 @@ pub fn from_value(
         || value.get("LastInventorySync").is_none()
         || REQUIRED.iter().any(|k| !value[*k].is_array())
     {
-        return Err("缺少完整账户库存结构".into());
+        return Err(crate::i18n_error::code("INV_STRUCTURE_INCOMPLETE"));
     }
     let captured_at = sync_time(value).unwrap_or_else(|| fallback_time.to_owned());
     if chrono::DateTime::parse_from_rfc3339(&captured_at).is_err() {
-        return Err("库存时间无效".into());
+        return Err(crate::i18n_error::code("INV_TIME_INVALID"));
     }
     let missing_groups: Vec<String> = missing_owned_groups(value)
         .into_iter()
@@ -735,9 +735,9 @@ pub fn from_value(
     }
     for field in STACKS {
         if let Some(entries) = value.get(*field) {
-            let entries = entries.as_array().ok_or("库存列表类型无效")?;
+            let entries = entries.as_array().ok_or_else(|| crate::i18n_error::code("INV_LIST_INVALID"))?;
             for entry in entries {
-                let id = entry["ItemType"].as_str().ok_or("库存缺少物品类型")?;
+                let id = entry["ItemType"].as_str().ok_or_else(|| crate::i18n_error::code("INV_ITEM_MISSING_TYPE"))?;
                 let n = entry
                     .get("ItemCount")
                     .and_then(numeric)
@@ -748,7 +748,7 @@ pub fn from_value(
                             None
                         }
                     })
-                    .ok_or("库存缺少数量")?;
+                    .ok_or_else(|| crate::i18n_error::code("INV_ITEM_MISSING_COUNT"))?;
                 add(
                     &mut out.counts,
                     id,
@@ -761,8 +761,8 @@ pub fn from_value(
     out.incarnon = Some(std::collections::BTreeSet::new());
     for field in EQUIPMENT {
         if let Some(entries) = value.get(*field) {
-            for entry in entries.as_array().ok_or("装备列表类型无效")? {
-                let id = entry["ItemType"].as_str().ok_or("装备缺少物品类型")?;
+            for entry in entries.as_array().ok_or_else(|| crate::i18n_error::code("INV_EQUIP_LIST_INVALID"))? {
+                let id = entry["ItemType"].as_str().ok_or_else(|| crate::i18n_error::code("INV_EQUIP_MISSING_TYPE"))?;
                 add(&mut out.counts, id, 1)?;
                 if ["LongGuns", "Pistols", "Melee"].contains(field)
                     && entry["SkillTree"].as_str().is_some_and(|s| !s.trim().is_empty())
@@ -783,8 +783,8 @@ pub fn from_value(
     }
     let items: BTreeMap<_, _> = catalog.items.iter().map(|i| (i.id.as_str(), i)).collect();
     for entry in value["XPInfo"].as_array().unwrap() {
-        let id = entry["ItemType"].as_str().ok_or("精通记录缺少类型")?;
-        let xp = entry.get("XP").and_then(numeric).ok_or("精通经验无效")?;
+        let id = entry["ItemType"].as_str().ok_or_else(|| crate::i18n_error::code("INV_MASTERY_MISSING_TYPE"))?;
+        let xp = entry.get("XP").and_then(numeric).ok_or_else(|| crate::i18n_error::code("INV_MASTERY_XP_INVALID"))?;
         if let Some(item) = items.get(id) {
             let denominator = if item.xp_per_rank == 200 {
                 1000.0
@@ -827,23 +827,23 @@ pub fn read_cache(path: &Path) -> Result<Value, String> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path)
-        .map_err(|_| "无法读取本地库存缓存")?
+        .map_err(|_| crate::i18n_error::code("INV_CACHE_READ_FAILED"))?
         .take((LIMIT + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|_| "读取库存缓存失败")?;
+        .map_err(|_| crate::i18n_error::code("INV_CACHE_READ_FAILED"))?;
     if bytes.len() > LIMIT {
-        return Err("库存缓存超过16MiB".into());
+        return Err(crate::i18n_error::code("INV_CACHE_TOO_LARGE"));
     }
     let start = bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes);
     if start.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
         bytes = decrypt(&bytes)?;
     }
     let plain = bytes.strip_prefix(&[239, 187, 191]).unwrap_or(&bytes);
-    serde_json::from_slice(plain).map_err(|_| "库存缓存不是有效JSON".into())
+    serde_json::from_slice(plain).map_err(|_| crate::i18n_error::code("INV_CACHE_JSON_INVALID"))
 }
 #[cfg(not(windows))]
 fn decrypt(_: &[u8]) -> Result<Vec<u8>, String> {
-    Err("此平台不支持加密缓存".into())
+    Err(crate::i18n_error::code("INV_CACHE_PLATFORM_UNSUPPORTED"))
 }
 #[cfg(windows)]
 fn decrypt(input: &[u8]) -> Result<Vec<u8>, String> {
@@ -909,13 +909,13 @@ fn decrypt(input: &[u8]) -> Result<Vec<u8>, String> {
     }
     fn check(status: i32) -> Result<(), String> {
         if status < 0 {
-            Err("本地缓存解密失败".into())
+            Err(crate::i18n_error::code("INV_CACHE_DECRYPT_FAILED"))
         } else {
             Ok(())
         }
     }
     if input.is_empty() || input.len() % 16 != 0 {
-        return Err("加密缓存长度无效".into());
+        return Err(crate::i18n_error::code("INV_CACHE_LENGTH_INVALID"));
     }
     let key_bytes = [
         76, 69, 79, 45, 65, 76, 69, 67, 9, 69, 79, 45, 65, 76, 69, 67,

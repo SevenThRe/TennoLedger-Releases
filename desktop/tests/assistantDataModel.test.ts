@@ -1173,4 +1173,34 @@ test('query_data(foundry, vendors, ledger date-range) exposes timers, weekly ven
     assert.equal(ledgerWindow.recentTrades[0].id, 't-mid-buy');
     assert.equal(ledgerWindow.filteredSummary.expenses, 40);
   }
+
+  // Plural/alias category filters normalize cleanly in catalog & inventory queries
+  const pluralFrames = queryAssistantData(richCtx, {
+    dataset: 'catalog',
+    where: { category: 'Warframes' },
+  });
+  assert.equal(pluralFrames.dataset, 'catalog');
+  if (pluralFrames.dataset === 'catalog' && pluralFrames.mode === 'list') {
+    assert.ok(pluralFrames.items.length >= 2);
+    assert.ok(pluralFrames.items.every(i => i.category === 'warframe'));
+  }
+
+  const pluralResources = queryAssistantData(richCtx, {
+    dataset: 'catalog',
+    where: { category: 'Resources' },
+  });
+  assert.equal(pluralResources.dataset, 'catalog');
+  if (pluralResources.dataset === 'catalog' && pluralResources.mode === 'list') {
+    assert.ok(pluralResources.items.length >= 1);
+    assert.ok(pluralResources.items.every(i => i.category === 'resource'));
+  }
+
+  const pluralInvMods = queryAssistantData(richCtx, {
+    dataset: 'inventory',
+    where: { category: 'Mods' },
+  });
+  assert.equal(pluralInvMods.dataset, 'inventory');
+  if (pluralInvMods.dataset === 'inventory') {
+    assert.ok(pluralInvMods.items.every(i => i.category === 'mod'));
+  }
 });

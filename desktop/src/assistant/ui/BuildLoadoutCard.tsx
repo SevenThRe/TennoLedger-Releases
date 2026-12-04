@@ -22,7 +22,10 @@ import type {
   ResolvedBuildLoadout,
   ResolvedLoadoutSlot,
 } from '../loadoutModel.ts';
-import { encodeLoadoutShareCode } from '../loadoutModel.ts';
+import {
+  computeLoadoutStatSummary,
+  encodeLoadoutShareCode,
+} from '../loadoutModel.ts';
 import {
   fetchMissingPurchaseQuotes,
   openLoadoutInBuilder,
@@ -102,12 +105,6 @@ export default function BuildLoadoutCard({
   const [purchasePlans, setPurchasePlans] = useState<MissingPurchaseItemPlan[] | null>(null);
   const [statusNote, setStatusNote] = useState('');
 
-  useEffect(() => {
-    if (initialAdopted !== undefined) {
-      setAdopted(initialAdopted);
-    }
-  }, [initialAdopted]);
-
   const liveLoadout = useMemo<ResolvedBuildLoadout>(() => {
     if (!snapshot || (snapshot.upgradeCountsByRank == null && snapshot.counts == null)) {
       return loadout;
@@ -140,7 +137,10 @@ export default function BuildLoadoutCard({
           ? slot.ownedHighestRank !== null && slot.ownedCount === countFallback
             ? slot.ownedHighestRank
             : isArcane
-              ? Math.min(slot.maxRank, Math.floor(Math.sqrt(countFallback * 2)))
+              ? Math.min(
+                  slot.maxRank,
+                  Math.max(0, Math.floor((Math.sqrt(8 * countFallback + 1) - 3) / 2)),
+                )
               : 0
           : null;
 
@@ -157,22 +157,24 @@ export default function BuildLoadoutCard({
           status = 'missing_untradable';
           missingUntradableCount += 1;
         }
-      } else if (!isArcane && ownedHighestRank !== null && ownedHighestRank < slot.targetRank) {
+      } else if (ownedHighestRank !== null && ownedHighestRank < slot.targetRank) {
         status = 'owned_underleveled';
         underleveledCount += 1;
-        const mult =
-          slot.rarity === 'Legendary'
-            ? 4
-            : slot.rarity === 'Rare'
-              ? 3
-              : slot.rarity === 'Uncommon'
-                ? 2
-                : 1;
-        const cost = modUpgradeCost(ownedHighestRank, slot.targetRank, mult);
-        endoNeeded = cost?.endo ?? 0;
-        creditsNeeded = cost?.credits ?? 0;
-        totalEndoNeeded += endoNeeded;
-        totalCreditsNeeded += creditsNeeded;
+        if (!isArcane) {
+          const mult =
+            slot.rarity === 'Legendary'
+              ? 4
+              : slot.rarity === 'Rare'
+                ? 3
+                : slot.rarity === 'Uncommon'
+                  ? 2
+                  : 1;
+          const cost = modUpgradeCost(ownedHighestRank, slot.targetRank, mult);
+          endoNeeded = cost?.endo ?? 0;
+          creditsNeeded = cost?.credits ?? 0;
+          totalEndoNeeded += endoNeeded;
+          totalCreditsNeeded += creditsNeeded;
+        }
       } else {
         status = 'owned_ready';
         ownedReadyCount += 1;
@@ -243,6 +245,12 @@ export default function BuildLoadoutCard({
     [liveLoadout.slots],
   );
   const conflicts = liveLoadout.conflicts ?? [];
+  const statSummary = useMemo(
+    () =>
+      liveLoadout.statSummary ??
+      computeLoadoutStatSummary(liveLoadout.slots, liveLoadout.templateId, liveLoadout.archonShardFrame),
+    [liveLoadout.statSummary, liveLoadout.slots, liveLoadout.templateId, liveLoadout.archonShardFrame],
+  );
 
   const equipDisplay = en
     ? liveLoadout.equipment.name
@@ -279,6 +287,7 @@ export default function BuildLoadoutCard({
   const handleStartLiveQuotes = async () => {
     if (missingTradableSlots.length === 0 || purchaseLoading) return;
     setPurchaseLoading(true);
+    setStatusNote('');
     try {
       const plans = await fetchMissingPurchaseQuotes({
         items: missingTradableSlots.map(s => ({
@@ -295,6 +304,12 @@ export default function BuildLoadoutCard({
         defaultRankMode: 'r0',
       });
       setPurchasePlans(plans);
+    } catch (err) {
+      setStatusNote(
+        err instanceof Error
+          ? err.message
+          : L('拉取 WM 实时报价失败，请稍后重试', 'Failed to fetch live WFM quotes. Please try again.'),
+      );
     } finally {
       setPurchaseLoading(false);
     }
@@ -318,12 +333,21 @@ export default function BuildLoadoutCard({
 
   const handleAddUnderleveledToPlan = async () => {
     if (underleveledIds.length === 0 || !onAddFavorites) return;
-    await onAddFavorites(underleveledIds);
-    setAddedUpgradeFavs(true);
+    setStatusNote('');
+    try {
+      await onAddFavorites(underleveledIds);
+      setAddedUpgradeFavs(true);
+    } catch (err) {
+      setStatusNote(
+        err instanceof Error
+          ? err.message
+          : L('加入升级计划失败，请稍后重试', 'Failed to add to upgrade plan. Please try again.'),
+      );
+    }
   };
 
   const renderSlotTile = (slot: ResolvedLoadoutSlot) => {
-    const isEmpty = !slot.itemId && !slot.unresolvedName;
+    const isEmpty = !slot.itemId && !slot.riven && !slot.rivenId && !slot.unresolvedName;
     const isArcane = slot.slotKind === 'arcane';
     const label = en ? slot.name : slot.zh || slot.name;
     const kindTag = slotKindLabel(slot.slotKind, en);
@@ -454,6 +478,55 @@ export default function BuildLoadoutCard({
             )}
           </div>
         </div>
+
+        {statSummary?.kind === 'warframe' && (
+          <div className="ordisStatStrip cmdTabular" aria-label={L('战甲技能面板预估', 'Warframe Ability Stats Estimate')}>
+            <span className="cmdRewardChip">
+              {L('强度', 'STR')} <strong>{statSummary.strengthPct}%</strong>
+            </span>
+            <span className="cmdRewardChip">
+              {L('持续', 'DUR')} <strong>{statSummary.durationPct}%</strong>
+            </span>
+            <span className="cmdRewardChip">
+              {L('范围', 'RNG')} <strong>{statSummary.rangePct}%</strong>
+            </span>
+            <span className="cmdRewardChip">
+              {L('效率', 'EFF')} <strong>{statSummary.efficiencyPct}%</strong>
+            </span>
+            {statSummary.archonShardBonuses.length > 0 && (
+              <span className="cmdPillMicro is-gold">
+                {L('源力石', 'Shards')}: {statSummary.archonShardBonuses.join(' · ')}
+              </span>
+            )}
+          </div>
+        )}
+
+        {statSummary?.kind === 'weapon' && (
+          <div className="ordisStatStrip cmdTabular" aria-label={L('武器 DPS 与双暴预估', 'Weapon DPS & Crit/Status Estimate')}>
+            <span className="cmdPillMicro is-gold">
+              {L('爆发 DPS', 'Burst')} {statSummary.burstDpsIndex.toLocaleString()}
+            </span>
+            <span className="cmdPillMicro is-mint">
+              {L('持续 DPS', 'Sustain')} {statSummary.sustainedDpsIndex.toLocaleString()}
+            </span>
+            <span className="cmdRewardChip">
+              {L('双暴', 'Crit')} {statSummary.critChancePct}% / {statSummary.critMultiplier}x
+            </span>
+            <span className="cmdRewardChip">
+              {L('触发', 'Status')} {statSummary.statusChancePct}%
+            </span>
+            {statSummary.multishotMult > 1 && (
+              <span className="cmdRewardChip">
+                {L('多重', 'MS')} {statSummary.multishotMult}x
+              </span>
+            )}
+            {statSummary.activeElements.length > 0 && (
+              <span className="cmdRewardChip">
+                {statSummary.activeElements.join(' + ')}
+              </span>
+            )}
+          </div>
+        )}
 
         {topSlots.length > 0 && (
           <div className="ordisModTopRow">{topSlots.map(renderSlotTile)}</div>

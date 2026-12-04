@@ -39,7 +39,7 @@ pub fn validate(r: &Run) -> Result<(), String> {
         ]
         .contains(&r.status.as_str())
     {
-        return Err("仲裁记录格式无效".into());
+        return Err(crate::i18n_error::code("ARB_RECORD_FORMAT_INVALID"));
     }
     validate_metadata(&r.metadata)?;
     Ok(())
@@ -49,7 +49,7 @@ pub fn validate_metadata(m: &Metadata) -> Result<(), String> {
         || m.role.chars().count() > 80
         || m.manual_vitus.is_some_and(|v| v > 1_000_000)
     {
-        Err("仲裁备注或数量超限".into())
+        Err(crate::i18n_error::code("ARB_RECORD_LIMIT_EXCEEDED"))
     } else {
         Ok(())
     }
@@ -64,7 +64,7 @@ pub fn get(db: &Store, scope: &str, id: &str) -> Result<Option<Run>, String> {
         )
         .optional()
         .map_err(|e| e.to_string())?;
-    json.map(|v| serde_json::from_str(&v).map_err(|_| "仲裁记录损坏".into()))
+    json.map(|v| serde_json::from_str(&v).map_err(|_| crate::i18n_error::code("ARB_RECORD_CORRUPTED")))
         .transpose()
 }
 pub fn save(db: &Store, scope: &str, input: &Run) -> Result<bool, String> {
@@ -132,7 +132,7 @@ pub fn recover(db: &Store) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     drop(q);
     for (scope, payload) in values {
-        let mut r: Run = serde_json::from_str(&payload).map_err(|_| "仲裁检查点损坏")?;
+        let mut r: Run = serde_json::from_str(&payload).map_err(|_| crate::i18n_error::code("ARB_CHECKPOINT_CORRUPTED"))?;
         r.status = "interrupted".into();
         r.gap("程序退出后恢复的检查点");
         save(db, &scope, &r)?;
@@ -155,7 +155,7 @@ pub struct Page {
 }
 pub fn list(db: &Store, scope: &str, f: &Filter) -> Result<Page, String> {
     if f.search.len() > 256 || f.status.len() > 32 {
-        return Err("仲裁筛选无效".into());
+        return Err(crate::i18n_error::code("ARB_FILTER_INVALID"));
     }
     let needle = f.search.to_lowercase();
     let mut q = db
@@ -171,7 +171,7 @@ pub fn list(db: &Store, scope: &str, f: &Filter) -> Result<Page, String> {
         .map_err(|e| e.to_string())?
     {
         let mut r: Run =
-            serde_json::from_str(&value.map_err(|e| e.to_string())?).map_err(|_| "仲裁记录损坏")?;
+            serde_json::from_str(&value.map_err(|e| e.to_string())?).map_err(|_| crate::i18n_error::code("ARB_RECORD_CORRUPTED"))?;
         if (!f.status.is_empty() && f.status != r.status)
             || (f.favorites_only && !r.metadata.favorite)
             || (!needle.is_empty()
@@ -202,7 +202,7 @@ pub fn all(db: &Store, scope: &str) -> Result<Vec<Run>, String> {
         .query_map([scope], |r| r.get::<_, String>(0))
         .map_err(|e| e.to_string())?;
     rows.map(|v| {
-        serde_json::from_str(&v.map_err(|e| e.to_string())?).map_err(|_| "仲裁记录损坏".into())
+        serde_json::from_str(&v.map_err(|e| e.to_string())?).map_err(|_| crate::i18n_error::code("ARB_RECORD_CORRUPTED"))
     })
     .collect()
 }

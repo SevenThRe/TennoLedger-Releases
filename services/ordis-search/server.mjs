@@ -4,10 +4,14 @@
  * Environment variables:
  *   HOST=127.0.0.1
  *   PORT=8788
+ *   ORDIS_SEARCH_API_KEY=<optional Bearer token for relay clients>
  *   TRUST_PROXY=true|false (default: false)
+ *   TRUSTED_PROXY_HOPS=1 (rightmost untrusted hop offset when TRUST_PROXY=true)
  *   SEARCH_PROVIDER=tavily|bocha|brave|serper (default: tavily)
  *   SEARCH_API_KEY=<upstream key>
  *   CACHE_TTL_MS=86400000 (default 24h)
+ *   CACHE_MAX_ENTRIES=2000
+ *   CACHE_PERSIST_PATH=<optional path to JSON cache snapshot>
  *   RATE_LIMIT_PER_HOUR=60
  *   RESTRICT_DOMAINS=true|false (default: true)
  */
@@ -19,24 +23,32 @@ import {
   MemoryTtlCache,
   buildUpstreamRequest,
   cacheKeyForQuery,
+  extractClientIp,
+  isAuthorizedBearer,
   normalizeSearchInput,
   parsePositiveInt,
   parseUpstreamResponse,
 } from './model.mjs';
 
 const DEFAULT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const DEFAULT_CACHE_MAX_ENTRIES = 2000;
 const DEFAULT_RATE_LIMIT_PER_HOUR = 60;
 const DEFAULT_RATE_WINDOW_MS = 60 * 60 * 1000;
 const DEFAULT_MAX_BODY_BYTES = 16_384;
 const DEFAULT_UPSTREAM_TIMEOUT_MS = 15_000;
 
-function sendJson(res, status, data, { close = false, onFinished } = {}) {
+function defaultLogger(record) {
+  process.stdout.write(`${JSON.stringify(record)}\n`);
+}
+
+function sendJson(res, status, data, { close = false, extraHeaders = {}, onFinished } = {}) {
   if (res.writableEnded) return;
   const payload = JSON.stringify(data);
   const headers = {
     'Content-Type': 'application/json; charset=utf-8',
     'X-Content-Type-Options': 'nosniff',
     'Cache-Control': 'no-store',
+    ...extraHeaders,
   };
   if (close) {
     headers.Connection = 'close';
@@ -123,25 +135,25 @@ function parseValidatedRequestUrl(req) {
   }
 }
 
-function clientIp(req, trustProxy) {
-  if (trustProxy) {
-    const xff = req.headers['x-forwarded-for'];
-    if (typeof xff === 'string' && xff.trim()) {
-      return xff.split(',')[0].trim();
-    }
-  }
-  return req.socket?.remoteAddress ?? 'unknown';
-}
-
 export function createSearchServer(options = {}) {
   const provider = String(options.provider ?? process.env.SEARCH_PROVIDER ?? 'tavily')
     .trim()
     .toLowerCase();
   const apiKey = String(options.apiKey ?? process.env.SEARCH_API_KEY ?? '').trim();
+  const relayApiKey = String(
+    options.relayApiKey ?? process.env.ORDIS_SEARCH_API_KEY ?? '',
+  ).trim();
   const cacheTtlMs = parsePositiveInt(
     options.cacheTtlMs ?? process.env.CACHE_TTL_MS,
     DEFAULT_CACHE_TTL_MS,
   );
+  const cacheMaxEntries = parsePositiveInt(
+    options.cacheMaxEntries ?? process.env.CACHE_MAX_ENTRIES,
+    DEFAULT_CACHE_MAX_ENTRIES,
+  );
+  const cachePersistPath = String(
+    options.cachePersistPath ?? process.env.CACHE_PERSIST_PATH ?? '',
+  ).trim();
   const rateLimitPerHour = parsePositiveInt(
     options.rateLimitPerHour ?? process.env.RATE_LIMIT_PER_HOUR,
     DEFAULT_RATE_LIMIT_PER_HOUR,
@@ -156,6 +168,11 @@ export function createSearchServer(options = {}) {
     options.trustProxy !== undefined
       ? Boolean(options.trustProxy)
       : String(process.env.TRUST_PROXY ?? 'false').toLowerCase() === 'true';
+  const trustedProxyHops = parsePositiveInt(
+    options.trustedProxyHops ?? process.env.TRUSTED_PROXY_HOPS,
+    1,
+    { min: 1, max: 16 },
+  );
   const maxBodyBytes = parsePositiveInt(options.maxBodyBytes, DEFAULT_MAX_BODY_BYTES);
   const upstreamTimeoutMs = parsePositiveInt(
     options.upstreamTimeoutMs,
@@ -163,32 +180,85 @@ export function createSearchServer(options = {}) {
   );
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const nowFn = options.now ?? Date.now;
+  const logger = options.logger === undefined ? defaultLogger : options.logger;
 
-  const cache = new MemoryTtlCache(cacheTtlMs);
+  const cache = new MemoryTtlCache(cacheTtlMs, cacheMaxEntries, {
+    persistPath: cachePersistPath,
+    now: nowFn,
+  });
   const limiter = new IpRateLimiter(rateLimitPerHour, rateLimitWindowMs, maxRateLimitBuckets);
 
+  const logRequest = (req, status, startedAt, extra = {}) => {
+    if (typeof logger !== 'function') return;
+    logger({
+      ts: new Date(nowFn()).toISOString(),
+      level: status >= 500 ? 'error' : status >= 400 ? 'warn' : 'info',
+      service: 'ordis-search',
+      method: req.method,
+      path: req.url,
+      status,
+      durationMs: Math.max(0, nowFn() - startedAt),
+      ip: extractClientIp(
+        {
+          xForwardedFor: req.headers['x-forwarded-for'],
+          remoteAddress: req.socket?.remoteAddress,
+        },
+        { trustProxy, trustedProxyHops },
+      ),
+      ...extra,
+    });
+  };
+
   const server = http.createServer(async (req, res) => {
+    const startedAt = nowFn();
+    const respond = (status, data, opts = {}, logExtra = {}) => {
+      sendJson(res, status, data, opts);
+      logRequest(req, status, startedAt, logExtra);
+    };
+
     try {
       const url = parseValidatedRequestUrl(req);
       if (!url) {
-        sendJson(res, 400, { ok: false, error: 'Invalid request URL or Host header' });
+        respond(400, { ok: false, error: 'Invalid request URL or Host header' });
         return;
       }
 
       if (req.method === 'GET' && url.pathname === '/health') {
-        sendJson(res, 200, {
+        respond(200, {
           ok: true,
           service: 'ordis-search',
           provider,
           configured: Boolean(apiKey),
+          authRequired: Boolean(relayApiKey),
+          cacheEntries: cache.size,
         });
         return;
       }
 
       if (req.method === 'POST' && url.pathname === '/api/search') {
-        const rate = limiter.allow(clientIp(req, trustProxy), nowFn());
+        if (!isAuthorizedBearer(req.headers.authorization, relayApiKey)) {
+          respond(
+            401,
+            { ok: false, error: 'Unauthorized' },
+            { extraHeaders: { 'WWW-Authenticate': 'Bearer realm="ordis-search"' } },
+          );
+          return;
+        }
+
+        const ip = extractClientIp(
+          {
+            xForwardedFor: req.headers['x-forwarded-for'],
+            remoteAddress: req.socket?.remoteAddress,
+          },
+          { trustProxy, trustedProxyHops },
+        );
+        const rate = limiter.allow(ip, nowFn());
         if (!rate.allowed) {
-          sendJson(res, 429, { ok: false, error: 'Rate limit exceeded' });
+          respond(
+            429,
+            { ok: false, error: 'Rate limit exceeded' },
+            { extraHeaders: { 'Retry-After': String(rate.retryAfterSec) } },
+          );
           return;
         }
 
@@ -199,37 +269,37 @@ export function createSearchServer(options = {}) {
           const status = err && err.statusCode === 413 ? 413 : 400;
           const message = err instanceof Error ? err.message : 'Bad request';
           if (status === 413) {
-            sendJson(res, 413, { ok: false, error: message }, {
+            respond(413, { ok: false, error: message }, {
               close: true,
               onFinished: () => req.destroy(),
             });
           } else {
-            sendJson(res, status, { ok: false, error: message });
+            respond(status, { ok: false, error: message });
           }
           return;
         }
 
         const normalized = normalizeSearchInput(body);
         if (!normalized.ok) {
-          sendJson(res, 400, { ok: false, error: normalized.error });
+          respond(400, { ok: false, error: normalized.error });
           return;
         }
 
         const key = cacheKeyForQuery(normalized.value);
         const cached = cache.get(key, nowFn());
         if (cached) {
-          sendJson(res, 200, { ok: true, cached: true, results: cached });
+          respond(200, { ok: true, cached: true, results: cached }, {}, { cached: true });
           return;
         }
 
         if (!apiKey) {
-          sendJson(res, 503, { ok: false, error: 'Relay SEARCH_API_KEY is not configured' });
+          respond(503, { ok: false, error: 'Relay SEARCH_API_KEY is not configured' });
           return;
         }
 
         const upstreamReq = buildUpstreamRequest(provider, apiKey, normalized.value);
         if (!upstreamReq) {
-          sendJson(res, 500, { ok: false, error: `Unsupported SEARCH_PROVIDER: ${provider}` });
+          respond(500, { ok: false, error: `Unsupported SEARCH_PROVIDER: ${provider}` });
           return;
         }
 
@@ -241,7 +311,7 @@ export function createSearchServer(options = {}) {
             ...(upstreamReq.body ? { body: upstreamReq.body } : {}),
           });
           if (!upstreamRes.ok) {
-            sendJson(res, 502, { ok: false, error: `Upstream HTTP ${upstreamRes.status}` });
+            respond(502, { ok: false, error: `Upstream HTTP ${upstreamRes.status}` });
             return;
           }
           const upstreamJson = await upstreamRes.json();
@@ -252,13 +322,18 @@ export function createSearchServer(options = {}) {
             restrictDomains,
           );
           cache.set(key, results, nowFn());
-          sendJson(res, 200, { ok: true, cached: false, results });
+          respond(
+            200,
+            { ok: true, cached: false, results },
+            {},
+            { cached: false, resultCount: results.length },
+          );
         } catch (err) {
           const timedOut =
             err &&
             typeof err === 'object' &&
             (err.name === 'TimeoutError' || err.name === 'AbortError');
-          sendJson(res, timedOut ? 504 : 502, {
+          respond(timedOut ? 504 : 502, {
             ok: false,
             error: timedOut
               ? 'Upstream search timed out'
@@ -270,10 +345,10 @@ export function createSearchServer(options = {}) {
         return;
       }
 
-      sendJson(res, 404, { ok: false, error: 'Not found' });
+      respond(404, { ok: false, error: 'Not found' });
     } catch {
       if (!res.writableEnded) {
-        sendJson(res, 500, { ok: false, error: 'Internal server error' }, { close: true });
+        respond(500, { ok: false, error: 'Internal server error' }, { close: true });
       }
     }
   });
@@ -281,6 +356,7 @@ export function createSearchServer(options = {}) {
   server.requestTimeout = Math.max(20_000, upstreamTimeoutMs + 5_000);
   server.headersTimeout = 10_000;
   server.maxHeadersCount = 30;
+  server.flushCache = () => cache.saveToDisk(nowFn());
   return server;
 }
 
@@ -289,7 +365,32 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const port = parsePositiveInt(process.env.PORT, 8788, { min: 1, max: 65535 });
   const provider = String(process.env.SEARCH_PROVIDER ?? 'tavily').trim().toLowerCase();
   const server = createSearchServer();
+
+  const shutdown = signal => {
+    defaultLogger({
+      ts: new Date().toISOString(),
+      level: 'info',
+      service: 'ordis-search',
+      event: 'shutdown',
+      signal,
+    });
+    server.flushCache();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(1), 5000).unref();
+  };
+
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+
   server.listen(port, host, () => {
-    console.log(`[ordis-search] listening on http://${host}:${port} (provider=${provider})`);
+    defaultLogger({
+      ts: new Date().toISOString(),
+      level: 'info',
+      service: 'ordis-search',
+      event: 'listening',
+      host,
+      port,
+      provider,
+    });
   });
 }

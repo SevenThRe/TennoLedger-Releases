@@ -32,6 +32,13 @@ interface GlobalWithAudio{
 
 let sharedAudioContext:AudioContext|null=null;
 let audioUnlockInstalled=false;
+let notificationDuckFactor=1;
+
+export function setNotificationDucking(ducked:boolean,duckGain=0.45):void{
+ notificationDuckFactor=ducked
+  ?Math.min(1,Math.max(0.1,Number.isFinite(duckGain)?duckGain:0.45))
+  :1;
+}
 
 function resolveAudioContext():AudioContext|null{
  if(typeof globalThis==='undefined')return null;
@@ -92,7 +99,7 @@ export async function playNotificationChime(kind:'bounty'|'world'='bounty'):Prom
    osc.type='triangle';
    osc.frequency.setValueAtTime(note.freq,base+note.start);
    gain.gain.setValueAtTime(0.0001,base+note.start);
-   gain.gain.linearRampToValueAtTime(note.peak,base+note.start+0.015);
+   gain.gain.linearRampToValueAtTime(Math.max(0.0002,note.peak*notificationDuckFactor),base+note.start+0.015);
    gain.gain.exponentialRampToValueAtTime(0.0001,base+note.start+note.duration);
    osc.connect(gain);
    gain.connect(ctx.destination);

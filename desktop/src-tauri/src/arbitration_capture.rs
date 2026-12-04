@@ -174,12 +174,12 @@ impl Tail {
             if e.kind() == ErrorKind::NotFound {
                 PollError::NotFound
             } else {
-                PollError::Io("无法打开 Warframe EE.log".into())
+                PollError::Io(crate::i18n_error::code("ARB_EELOG_OPEN_FAILED"))
             }
         })?;
         let meta = file
             .metadata()
-            .map_err(|_| PollError::Io("无法读取日志状态".into()))?;
+            .map_err(|_| PollError::Io(crate::i18n_error::code("ARB_EELOG_STAT_FAILED")))?;
         let prefix_len = if self.prefix.is_empty() {
             64.min(meta.len()) as usize
         } else {
@@ -187,7 +187,7 @@ impl Tail {
         };
         let mut first = vec![0; prefix_len];
         file.read_exact(&mut first)
-            .map_err(|_| PollError::Io("读取日志失败".into()))?;
+            .map_err(|_| PollError::Io(crate::i18n_error::code("ARB_EELOG_READ_FAILED")))?;
         let reset = self.initialized
             && (meta.created().ok() != self.created
                 || meta.len() < self.offset
@@ -196,20 +196,25 @@ impl Tail {
         let mut bootstrap = vec![];
         if !self.initialized || reset {
             file.seek(SeekFrom::Start(0))
-                .map_err(|_| PollError::Io("读取日志失败".into()))?;
+                .map_err(|_| PollError::Io(crate::i18n_error::code("ARB_EELOG_READ_FAILED")))?;
             file.by_ref()
                 .take(65536)
                 .read_to_end(&mut header)
-                .map_err(|_| PollError::Io("读取日志失败".into()))?;
+                .map_err(|_| PollError::Io(crate::i18n_error::code("ARB_EELOG_READ_FAILED")))?;
             const BOOTSTRAP_LIMIT: u64 = 32 * 1024 * 1024;
             let start = meta.len().saturating_sub(BOOTSTRAP_LIMIT);
             file.seek(SeekFrom::Start(start))
-                .map_err(|_| PollError::Io("读取日志失败".into()))?;
+                .map_err(|_| PollError::Io(crate::i18n_error::code("ARB_EELOG_READ_FAILED")))?;
             let mut tail_buf = vec![];
             file.by_ref()
                 .take(BOOTSTRAP_LIMIT)
                 .read_to_end(&mut tail_buf)
-                .map_err(|_| PollError::Io("读取日志失败".into()))?;
+                .map_err(|_| PollError::Io(crate::i18n_error::code("ARB_EELOG_READ_FAILED")))?;
+            let last_newline_end = tail_buf
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(0, |i| i + 1);
+            tail_buf.truncate(last_newline_end);
             let aligned = if start > 0 {
                 tail_buf
                     .iter()
@@ -219,17 +224,17 @@ impl Tail {
                 &tail_buf[..]
             };
             bootstrap = active_tail_after_login(aligned).to_vec();
-            self.offset = meta.len();
+            self.offset = start + last_newline_end as u64;
             self.initialized = true;
         }
         self.created = meta.created().ok();
         self.prefix = first;
         file.seek(SeekFrom::Start(self.offset))
-            .map_err(|_| PollError::Io("定位日志失败".into()))?;
+            .map_err(|_| PollError::Io(crate::i18n_error::code("ARB_EELOG_SEEK_FAILED")))?;
         let mut bytes = vec![];
         file.take(512 * 1024)
             .read_to_end(&mut bytes)
-            .map_err(|_| PollError::Io("读取日志失败".into()))?;
+            .map_err(|_| PollError::Io(crate::i18n_error::code("ARB_EELOG_READ_FAILED")))?;
         self.offset += bytes.len() as u64;
         Ok((reset, header, bootstrap, bytes))
     }
@@ -237,7 +242,7 @@ impl Tail {
     pub fn poll(&mut self, path: &Path) -> Result<(bool, Vec<u8>, Vec<u8>), String> {
         let (reset, header, bootstrap, bytes) =
             self.poll_with_bootstrap(path).map_err(|e| match e {
-                PollError::NotFound => "未找到 Warframe EE.log".into(),
+                PollError::NotFound => crate::i18n_error::code("ARB_EELOG_NOT_FOUND"),
                 PollError::Io(msg) => msg,
             })?;
         Ok((
@@ -308,6 +313,47 @@ fn feed_live_lines(
         parser.line(&entry.text);
     }
     lines.len()
+}
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+struct DirtyFlags {
+    ui: bool,
+    db: bool,
+}
+
+impl DirtyFlags {
+    fn mark_all(&mut self) {
+        self.ui = true;
+        self.db = true;
+    }
+
+    fn clear_all(&mut self) {
+        self.ui = false;
+        self.db = false;
+    }
+
+    fn should_save(
+        &self,
+        changed: bool,
+        has_finished: bool,
+        has_active: bool,
+        since_save: Duration,
+    ) -> bool {
+        changed || has_finished || (self.db && has_active && since_save > Duration::from_secs(2))
+    }
+
+    fn should_emit_ui(&self, has_active: bool, since_emit: Duration) -> bool {
+        self.ui && has_active && since_emit >= Duration::from_secs(1)
+    }
+
+    fn on_saved(&mut self) {
+        self.db = false;
+        self.ui = false;
+    }
+
+    fn on_ui_emitted(&mut self) {
+        self.ui = false;
+    }
 }
 
 struct StreamState {
@@ -408,8 +454,9 @@ impl Capture {
             let mut stream = StreamState::new();
             let mut last_save = Instant::now();
             let mut last_emit = Instant::now();
-            let mut dirty = false;
+            let mut dirty = DirtyFlags::default();
             let mut last_auto_opened_id: Option<String> = None;
+            let mut last_completed_emitted_id: Option<String> = None;
             let mut previous_status = String::new();
             loop {
                 let wait = if stream.live.is_active() {
@@ -443,7 +490,7 @@ impl Capture {
                         rt.last_login_scan_stamp = None;
                         rt.observed_epoch = arb_state.scope_epoch;
                         changed = true;
-                        dirty = true;
+                        dirty.mark_all();
                     } else {
                         rt.parser = Parser::new("live-ee-log", &UtcNow::key());
                         rt.latest = None;
@@ -454,7 +501,7 @@ impl Capture {
                         rt.last_login_scan_stamp = None;
                         rt.observed_epoch = arb_state.scope_epoch;
                         stream.reset();
-                        dirty = false;
+                        dirty.clear_all();
                         last_auto_opened_id = None;
                         changed = true;
                     }
@@ -472,7 +519,7 @@ impl Capture {
                     rt.last_login_scan_stamp = None;
                     rt.observed_epoch = arb_state.scope_epoch;
                     stream.reset();
-                    dirty = false;
+                    dirty.clear_all();
                     last_auto_opened_id = None;
                     changed = true;
                 }
@@ -498,7 +545,7 @@ impl Capture {
                             rt.parser.reset("日志被截断或轮换");
                             rt.unlinked_login = None;
                             rt.last_login_scan_stamp = None;
-                            dirty = true;
+                            dirty.mark_all();
                             last_auto_opened_id = None;
                             changed = true;
                         }
@@ -510,7 +557,7 @@ impl Capture {
                         if !bootstrap.is_empty() {
                             if feed_bootstrap(&mut rt.parser, &header, &bootstrap) {
                                 changed = true;
-                                dirty = true;
+                                dirty.mark_all();
                             }
                         } else {
                             feed_time_origin(&mut rt.parser, &header);
@@ -538,7 +585,7 @@ impl Capture {
                                 || !rt.parser.finished.is_empty()
                                 || changed)
                         {
-                            dirty = true;
+                            dirty.mark_all();
                         }
                         if let Some((scope, epoch)) = binding.clone() {
                             if arb_state.game_exiting
@@ -552,7 +599,7 @@ impl Capture {
                             {
                                 rt.parser.interrupt("游戏已退出");
                                 changed = true;
-                                dirty = true;
+                                dirty.mark_all();
                             }
                             if rt.parser.account_boundary {
                                 rt.parser = Parser::new("live-ee-log", &UtcNow::key());
@@ -565,7 +612,7 @@ impl Capture {
                                 rt.code = "waiting-account".into();
                                 rt.error = None;
                                 stream.reset();
-                                dirty = false;
+                                dirty.clear_all();
                                 last_auto_opened_id = None;
                                 previous_status = format!("{}:{:?}", rt.code, rt.error);
                                 drop(rt);
@@ -576,12 +623,12 @@ impl Capture {
                             }
                             rt.code = "watching".into();
                             rt.error = None;
-                            if changed
-                                || !rt.parser.finished.is_empty()
-                                || (dirty
-                                    && rt.parser.active.is_some()
-                                    && last_save.elapsed() > Duration::from_secs(2))
-                            {
+                            if dirty.should_save(
+                                changed,
+                                !rt.parser.finished.is_empty(),
+                                rt.parser.active.is_some(),
+                                last_save.elapsed(),
+                            ) {
                                 let expected_binding = (scope.clone(), epoch);
                                 let collector = app.state::<crate::collector::Collector>();
                                 if !can_save_arbitration_runs(
@@ -599,7 +646,7 @@ impl Capture {
                                     rt.code = "waiting-account".into();
                                     rt.error = None;
                                     stream.reset();
-                                    dirty = false;
+                                    dirty.clear_all();
                                     last_auto_opened_id = None;
                                 } else {
                                     let mut trigger_refresh = false;
@@ -663,7 +710,41 @@ impl Capture {
                                                         }
                                                     }
                                                 }
-                                                rt.latest = Some(ended);
+                                                rt.latest = Some(ended.clone());
+                                                if matches!(
+                                                    ended.status.as_str(),
+                                                    "completed" | "ended"
+                                                ) && last_completed_emitted_id.as_deref()
+                                                    != Some(ended.id.as_str())
+                                                {
+                                                    last_completed_emitted_id =
+                                                        Some(ended.id.clone());
+                                                    let duration_sec = ended
+                                                        .gameplay_end
+                                                        .and_then(|e| {
+                                                            ended
+                                                                .gameplay_start
+                                                                .map(|s| (e - s).max(0.0))
+                                                        })
+                                                        .unwrap_or_else(|| {
+                                                            (ended.last_log_seconds
+                                                                - ended.start_log_seconds)
+                                                                .max(0.0)
+                                                        });
+                                                    let _ = app.emit(
+                                                        "ordis-arbitration-completed",
+                                                        serde_json::json!({
+                                                            "accountScope": scope,
+                                                            "runId": ended.id,
+                                                            "node": ended.node,
+                                                            "missionType": ended.mission_type,
+                                                            "durationSec": duration_sec,
+                                                            "actualVitus": ended.actual_vitus.or(ended.metadata.manual_vitus),
+                                                            "drones": ended.drone_spawns,
+                                                            "waves": ended.waves_completed,
+                                                        }),
+                                                    );
+                                                }
                                             }
                                             if let Some(pending) = rt.pending_vitus.as_mut() {
                                                 if !pending.refresh_sent
@@ -676,7 +757,7 @@ impl Capture {
                                             }
                                             rt.parser.finished.clear();
                                             rt.error = None;
-                                            dirty = false;
+                                            dirty.on_saved();
                                             last_save = Instant::now();
                                             last_emit = Instant::now();
                                             let _ = app.emit("arbitration-updated", ());
@@ -696,7 +777,7 @@ impl Capture {
                                             rt.code = "waiting-account".into();
                                             rt.error = None;
                                             stream.reset();
-                                            dirty = false;
+                                            dirty.clear_all();
                                             last_auto_opened_id = None;
                                         }
                                         Err(e) => {
@@ -705,11 +786,11 @@ impl Capture {
                                         }
                                     }
                                 }
-                            } else if dirty
-                                && rt.parser.active.is_some()
-                                && last_emit.elapsed() >= Duration::from_secs(1)
-                            {
-                                dirty = false;
+                            } else if dirty.should_emit_ui(
+                                rt.parser.active.is_some(),
+                                last_emit.elapsed(),
+                            ) {
+                                dirty.on_ui_emitted();
                                 last_emit = Instant::now();
                                 let _ = app.emit("arbitration-updated", ());
                             } else if let Some(pending) = rt.pending_vitus.as_mut() {
@@ -746,7 +827,7 @@ impl Capture {
                                 rt.unlinked_login = None;
                                 rt.last_login_scan_stamp = None;
                                 stream.reset();
-                                dirty = false;
+                                dirty.clear_all();
                                 last_auto_opened_id = None;
                                 changed = true;
                             }
@@ -764,11 +845,12 @@ impl Capture {
                             }
                             rt.parser.finished.clear();
                             if changed
-                                || (dirty
-                                    && rt.parser.active.is_some()
-                                    && last_emit.elapsed() >= Duration::from_secs(1))
+                                || dirty.should_emit_ui(
+                                    rt.parser.active.is_some(),
+                                    last_emit.elapsed(),
+                                )
                             {
-                                dirty = false;
+                                dirty.on_ui_emitted();
                                 last_emit = Instant::now();
                                 let _ = app.emit("arbitration-updated", ());
                             }
@@ -914,9 +996,9 @@ pub async fn arbitration_open_report(
     app: tauri::AppHandle,
 ) -> Result<(), String> {
     {
-        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
         db.require_expected_scope(Some(&expected_scope))?;
-        history::get(&db, &expected_scope, &id)?.ok_or("仲裁记录不存在")?;
+        history::get(&db, &expected_scope, &id)?.ok_or_else(|| crate::i18n_error::code("ARB_RECORD_NOT_FOUND"))?;
     }
     tauri::async_runtime::spawn_blocking(move || {
         let label = format!("arbitration-report-{id}");
@@ -955,9 +1037,9 @@ pub async fn arbitration_capture_status(
         let capture = app.state::<Arc<Capture>>();
         let collector = app.state::<crate::collector::Collector>();
         let state = app.state::<AppState>();
-        let rt = capture.0.lock().map_err(|_| "采集锁错误")?;
+        let rt = capture.0.lock().map_err(|_| crate::i18n_error::code("ARB_CAPTURE_LOCK_FAILED"))?;
         let arb_state = collector.arbitration_state();
-        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
         db.require_expected_scope(Some(&expected_scope))?;
         let current = if visible_for_scope(
             rt.binding.as_ref(),
@@ -984,7 +1066,7 @@ pub async fn arbitration_capture_status(
         })
     })
     .await
-    .map_err(|_| "仲裁采集状态读取任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
 }
 #[tauri::command]
 pub async fn arbitration_set_auto_live(
@@ -994,14 +1076,14 @@ pub async fn arbitration_set_auto_live(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         {
-            let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+            let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
             db.db.execute("INSERT INTO settings(key,value) VALUES('arbitration_auto_live',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[if enabled{"true"}else{"false"}]).map_err(|e|e.to_string())?;
         }
         let _ = app.emit("arbitration-updated", ());
         Ok(())
     })
     .await
-    .map_err(|_| "仲裁小窗设置任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
 }
 #[tauri::command]
 pub async fn arbitration_history(
@@ -1012,28 +1094,28 @@ pub async fn arbitration_history(
     tauri::async_runtime::spawn_blocking(move || {
         let _perf = crate::diagnostics::perf_scope("arbitration_history");
         let state = app.state::<AppState>();
-        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
         db.require_expected_scope(Some(&expected_scope))?;
         history::list(&db, &expected_scope, &filter)
     })
     .await
-    .map_err(|_| "仲裁历史读取任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
 }
 #[tauri::command]
 pub async fn arbitration_export_run(expected_scope:String,id:String,format:String,png:Option<Vec<u8>>,window:tauri::WebviewWindow,state:tauri::State<'_,AppState>)->Result<Option<String>,String>{
     let analyzer=format=="analyzer";
-    let (content,extension)={let db=state.0.lock().map_err(|_|"数据库锁错误")?;db.require_expected_scope(Some(&expected_scope))?;let mut r=history::get(&db,&expected_scope,&id)?.ok_or("仲裁记录不存在")?;
+    let (content,extension)={let db=state.0.lock().map_err(|_|crate::i18n_error::code("DB_LOCK_FAILED"))?;db.require_expected_scope(Some(&expected_scope))?;let mut r=history::get(&db,&expected_scope,&id)?.ok_or_else(|| crate::i18n_error::code("ARB_RECORD_NOT_FOUND"))?;
         match format.as_str(){
-            "log"|"analyzer"=>{if r.retained_log.is_empty(){return Err("本局没有保留原始日志".into());}(r.retained_log,"log")},
+            "log"|"analyzer"=>{if r.retained_log.is_empty(){return Err(crate::i18n_error::code("ARB_NO_RETAINED_LOG"));}(r.retained_log,"log")},
             "png"=>(String::new(),"png"),
             "json"=>{r.retained_log.clear();(serde_json::to_string_pretty(&r).map_err(|e|e.to_string())?,"json")},
             "text"=>(format!("TennoLedger — Arbitration\n{} ({})\n{}\nStatus: {}\nDuration: {:?} s\nDrones: {}\nWaves: {}\nRole: {}\nNotes: {}\n",r.node,r.planet,r.mission_type,r.status,r.duration(),r.drone_spawns,r.waves_completed,r.metadata.role,r.metadata.notes),"txt"),
-            _=>return Err("未知导出格式".into())
+            _=>return Err(crate::i18n_error::code("ARB_UNKNOWN_EXPORT_FORMAT"))
         }
     };
-    let image=if format=="png"{let bytes=png.ok_or("缺少报告图像")?;if bytes.len()>8*1024*1024||!bytes.starts_with(b"\x89PNG\r\n\x1a\n"){return Err("报告图像无效".into());}Some(bytes)}else{None};
+    let image=if format=="png"{let bytes=png.ok_or_else(|| crate::i18n_error::code("ARB_REPORT_IMAGE_MISSING"))?;if bytes.len()>8*1024*1024||!bytes.starts_with(b"\x89PNG\r\n\x1a\n"){return Err(crate::i18n_error::code("ARB_REPORT_IMAGE_INVALID"));}Some(bytes)}else{None};
     if analyzer {crate::arbitration_analyzer::open(content)?;return Ok(Some("arbi.guide".into()));}
-    #[cfg(windows)]let owner=window.hwnd().map_err(|_|"无法获取窗口")?.0 as usize;
+    #[cfg(windows)]let owner=window.hwnd().map_err(|_|crate::i18n_error::code("WINDOW_HANDLE_UNAVAILABLE"))?.0 as usize;
     #[cfg(not(windows))]let owner=0usize;
     tauri::async_runtime::spawn_blocking(move||{let name=format!("TennoLedger-{id}.{extension}");let Some(path)=crate::save_dialog::choose(owner,&name)?else{return Ok(None)};if let Some(bytes)=image{crate::backup::write_bytes(&path,&bytes)?;}else{crate::backup::write(&path,&content)?;}Ok(Some(path.to_string_lossy().into_owned()))}).await.map_err(|e|e.to_string())?
 }
@@ -1046,12 +1128,12 @@ pub async fn arbitration_run(
     tauri::async_runtime::spawn_blocking(move || {
         let _perf = crate::diagnostics::perf_scope("arbitration_run");
         let state = app.state::<AppState>();
-        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
         db.require_expected_scope(Some(&expected_scope))?;
-        history::get(&db, &expected_scope, &id)?.ok_or("仲裁记录不存在".into())
+        history::get(&db, &expected_scope, &id)?.ok_or_else(|| crate::i18n_error::code("ARB_RECORD_NOT_FOUND"))
     })
     .await
-    .map_err(|_| "仲裁详情读取任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
 }
 #[tauri::command]
 pub async fn arbitration_metadata(
@@ -1064,9 +1146,9 @@ pub async fn arbitration_metadata(
         history::validate_metadata(&metadata)?;
         let state = app.state::<AppState>();
         let capture = app.state::<Arc<Capture>>();
-        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
         db.require_expected_scope(Some(&expected_scope))?;
-        let mut r = history::get(&db, &expected_scope, &id)?.ok_or("仲裁记录不存在")?;
+        let mut r = history::get(&db, &expected_scope, &id)?.ok_or_else(|| crate::i18n_error::code("ARB_RECORD_NOT_FOUND"))?;
         r.metadata = metadata;
         db.db
             .execute(
@@ -1088,7 +1170,7 @@ pub async fn arbitration_metadata(
         Ok(r)
     })
     .await
-    .map_err(|_| "仲裁元数据更新任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
 }
 #[tauri::command]
 pub async fn arbitration_delete(
@@ -1099,7 +1181,7 @@ pub async fn arbitration_delete(
     tauri::async_runtime::spawn_blocking(move || {
         let capture = app.state::<Arc<Capture>>();
         let state = app.state::<AppState>();
-        let mut rt = capture.0.lock().map_err(|_| "采集锁错误")?;
+        let mut rt = capture.0.lock().map_err(|_| crate::i18n_error::code("ARB_CAPTURE_LOCK_FAILED"))?;
         if rt
             .parser
             .active
@@ -1110,9 +1192,9 @@ pub async fn arbitration_delete(
                 .as_ref()
                 .is_some_and(|(s, _)| s == &expected_scope)
         {
-            return Err("当前局结束并离开任务后可删除".into());
+            return Err(crate::i18n_error::code("ARB_ACTIVE_RUN_DELETE_DENIED"));
         }
-        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
         db.require_expected_scope(Some(&expected_scope))?;
         db.db
             .execute(
@@ -1127,7 +1209,7 @@ pub async fn arbitration_delete(
         Ok(())
     })
     .await
-    .map_err(|_| "仲裁删除任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
 }
 #[tauri::command]
 pub async fn arbitration_node_notes(
@@ -1136,12 +1218,12 @@ pub async fn arbitration_node_notes(
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
         db.require_expected_scope(Some(&expected_scope))?;
         history::node_notes(&db, &expected_scope)
     })
     .await
-    .map_err(|_| "节点备注读取任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
 }
 #[tauri::command]
 pub async fn arbitration_save_node_note(
@@ -1152,10 +1234,10 @@ pub async fn arbitration_save_node_note(
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         if node.len() > 128 || note.chars().count() > 4000 {
-            return Err("节点备注超限".into());
+            return Err(crate::i18n_error::code("ARB_NODE_NOTE_TOO_LONG"));
         }
         let state = app.state::<AppState>();
-        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
         db.require_expected_scope(Some(&expected_scope))?;
         if note.trim().is_empty() {
             db.db
@@ -1172,7 +1254,7 @@ pub async fn arbitration_save_node_note(
         Ok(())
     })
     .await
-    .map_err(|_| "节点备注保存任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ARB_TASK_FAILED"))?
 }
 #[tauri::command]
 pub fn arbitration_import_begin(
@@ -1180,11 +1262,11 @@ pub fn arbitration_import_begin(
     state: tauri::State<AppState>,
     capture: tauri::State<Arc<Capture>>,
 ) -> Result<String, String> {
-    let mut rt = capture.0.lock().map_err(|_| "采集锁错误")?;
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+    let mut rt = capture.0.lock().map_err(|_| crate::i18n_error::code("ARB_CAPTURE_LOCK_FAILED"))?;
+    let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
     db.require_expected_scope(Some(&expected_scope))?;
     if rt.import.is_some() {
-        return Err("已有日志正在导入，请先取消".into());
+        return Err(crate::i18n_error::code("ARB_IMPORT_IN_PROGRESS"));
     }
     let id = UtcNow::key();
     rt.import = Some(Import {
@@ -1204,22 +1286,22 @@ pub fn arbitration_import_chunk(
     capture: tauri::State<Arc<Capture>>,
     state: tauri::State<AppState>,
 ) -> Result<ImportProgress, String> {
-    let mut rt = capture.0.lock().map_err(|_| "采集锁错误")?;
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+    let mut rt = capture.0.lock().map_err(|_| crate::i18n_error::code("ARB_CAPTURE_LOCK_FAILED"))?;
+    let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
     db.require_expected_scope(Some(&expected_scope))?;
     let job = rt
         .import
         .as_mut()
         .filter(|j| j.id == id && j.scope == expected_scope)
-        .ok_or("导入已取消或账户不一致")?;
+        .ok_or_else(|| crate::i18n_error::code("ARB_IMPORT_CANCELLED_OR_MISMATCH"))?;
     if chunk.len() > 1024 * 1024 || job.bytes + chunk.len() as u64 > 512 * 1024 * 1024 {
-        return Err("日志超过导入上限 512MiB".into());
+        return Err(crate::i18n_error::code("ARB_IMPORT_LOG_TOO_LARGE"));
     }
     job.parser.feed(chunk.as_bytes());
     job.bytes += chunk.len() as u64;
     job.runs.append(&mut job.parser.finished);
     if job.runs.len() > 512 {
-        return Err("单次导入超过512局".into());
+        return Err(crate::i18n_error::code("ARB_IMPORT_RUN_LIMIT"));
     }
     Ok(ImportProgress {
         id,
@@ -1234,7 +1316,7 @@ pub fn arbitration_import_cancel(
     id: String,
     capture: tauri::State<Arc<Capture>>,
 ) -> Result<(), String> {
-    let mut rt = capture.0.lock().map_err(|_| "采集锁错误")?;
+    let mut rt = capture.0.lock().map_err(|_| crate::i18n_error::code("ARB_CAPTURE_LOCK_FAILED"))?;
     if rt.import.as_ref().is_some_and(|j| j.id == id) {
         rt.import = None;
     }
@@ -1248,24 +1330,24 @@ pub fn arbitration_import_finish(
     state: tauri::State<AppState>,
     app: tauri::AppHandle,
 ) -> Result<ImportProgress, String> {
-    let mut rt = capture.0.lock().map_err(|_| "采集锁错误")?;
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+    let mut rt = capture.0.lock().map_err(|_| crate::i18n_error::code("ARB_CAPTURE_LOCK_FAILED"))?;
+    let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
     db.require_expected_scope(Some(&expected_scope))?;
     if !rt
         .import
         .as_ref()
         .is_some_and(|j| j.id == id && j.scope == expected_scope)
     {
-        return Err("导入已取消或账户不一致".into());
+        return Err(crate::i18n_error::code("ARB_IMPORT_CANCELLED_OR_MISMATCH"));
     }
     let mut job = rt.import.take().unwrap();
     job.parser.eof();
     job.runs.append(&mut job.parser.finished);
     if job.runs.is_empty() {
-        return Err("日志中没有可识别的仲裁任务".into());
+        return Err(crate::i18n_error::code("ARB_IMPORT_NO_RUNS_FOUND"));
     }
     if job.runs.len() > 512 {
-        return Err("单次导入超过512局".into());
+        return Err(crate::i18n_error::code("ARB_IMPORT_RUN_LIMIT"));
     }
     let added = commit_import(&db, &expected_scope, &job.runs)?;
     let _ = app.emit("arbitration-updated", ());
@@ -1613,5 +1695,77 @@ mod tests {
         let run = parser.active.as_ref().unwrap();
         assert_eq!(run.drone_spawns, 2);
         assert_eq!(run.waves_completed, 1);
+    }
+
+    #[test]
+    fn dirty_flags_ui_emit_does_not_clear_pending_db_flush() {
+        let mut dirty = DirtyFlags::default();
+        dirty.mark_all();
+
+        // At 1s: UI emit runs, DB save does not yet run.
+        assert!(!dirty.should_save(false, false, true, Duration::from_secs(1)));
+        assert!(dirty.should_emit_ui(true, Duration::from_secs(1)));
+        dirty.on_ui_emitted();
+        assert!(!dirty.ui);
+        assert!(dirty.db);
+
+        // At 2.1s with no additional log input: DB save MUST still trigger.
+        assert!(!dirty.should_emit_ui(true, Duration::from_millis(1100)));
+        assert!(dirty.should_save(false, false, true, Duration::from_millis(2100)));
+        dirty.on_saved();
+        assert!(!dirty.ui);
+        assert!(!dirty.db);
+        assert!(!dirty.should_save(false, false, true, Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn bootstrap_trims_trailing_partial_line_so_disk_splitter_completes_it() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!(
+            "myframe-arby-partial-boot-{}.log",
+            UtcNow::key()
+        ));
+        let initial = concat!(
+            "0.021 Sys [Diag]: Current time: Sat Oct 24 23:09:14 2026 [UTC: Sat Oct 24 15:09:14 2026]\n",
+            "50.0 Script [Info]: ThemedSquadOverlay.lua: Mission name: Hyf (Deimos) - Arbitration\n",
+            "51.0 Script [Info]: Host loading SolNode707_EliteAlert\n",
+            "52.0 Game [Info]: OnStateStarted, mission type=MT_DEFENSE\n",
+            "55.0 Script [Info]: WaveDefend.lua: Defense wave: 1\n",
+            "60.0 AI [Info]: OnAgentCreated /Npc/CorpusEliteShieldDroneAgent1 ",
+        );
+        std::fs::write(&path, initial).unwrap();
+
+        let mut tail = Tail::default();
+        let (reset, header, bootstrap, bytes) = tail.poll_with_bootstrap(&path).unwrap();
+        assert!(!reset);
+        // Bootstrap ends cleanly at the last newline; trailing partial line is returned in `bytes`.
+        assert!(bootstrap.ends_with(b"\n"));
+        assert_eq!(
+            bytes,
+            b"60.0 AI [Info]: OnAgentCreated /Npc/CorpusEliteShieldDroneAgent1 "
+        );
+
+        let mut parser = Parser::new("live-ee-log", "partial-boot-test");
+        let mut dedup = dbwin_log::LineDeduplicator::new(64);
+        let mut splitter = DiskLineSplitter::default();
+
+        assert!(feed_bootstrap(&mut parser, &header, &bootstrap));
+        assert_eq!(parser.active.as_ref().unwrap().drone_spawns, 0);
+        // Feed the partial tail into DiskLineSplitter (buffered, not yet a full line).
+        assert_eq!(splitter.feed_bytes(&bytes, &mut dedup, &mut parser), 0);
+
+        // Append the rest of the line + newline.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"Live 3 Spawned 1\n")
+            .unwrap();
+        let (reset2, _, _, bytes2) = tail.poll_with_bootstrap(&path).unwrap();
+        assert!(!reset2);
+        assert_eq!(splitter.feed_bytes(&bytes2, &mut dedup, &mut parser), 1);
+        assert_eq!(parser.active.as_ref().unwrap().drone_spawns, 1);
+
+        std::fs::remove_file(path).unwrap();
     }
 }

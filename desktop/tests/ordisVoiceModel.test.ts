@@ -7,11 +7,16 @@ import {
   buildSttEndpointUrl,
   buildTtsProviderSwitchPatch,
   buildTtsRequestSpec,
+  buildWarframeSttPrompt,
+  computeFloatRmsLevel,
+  convertOrdisTagsToVoiceMarkup,
+  createLruCache,
   defaultOrdisVoicePrefs,
   encodePcm16Wav,
   parseOrdisVoicePrefs,
   prepareTextForOrdisSpeech,
   serializeOrdisVoicePrefs,
+  splitStreamingSentences,
 } from '../src/ordisVoiceModel.ts';
 import { buildProfileKeySentinel } from '../src/assistantConfigModel.ts';
 
@@ -247,4 +252,157 @@ test('buildMultipartFormData encodes fields and binary audio payload cleanly', (
   assert.ok(text.includes('filename="ordis-voice.wav"'));
   assert.ok(text.includes('RIFF'));
   assert.ok(text.endsWith('--TESTBOUNDARY--\r\n'));
+});
+
+test('new TTS providers (ordis_voice_local, windows_sapi, sherpa_onnx_local) build valid specs and patches', () => {
+  const base = defaultOrdisVoicePrefs();
+
+  const localOrdis = { ...base, ...buildTtsProviderSwitchPatch('ordis_voice_local') };
+  assert.equal(localOrdis.ttsProvider, 'ordis_voice_local');
+  assert.equal(localOrdis.ttsBaseUrl, 'http://127.0.0.1:8789');
+  assert.equal(localOrdis.ttsModel, 'cloned_enhance');
+  const ordisSpec = buildTtsRequestSpec(localOrdis, '指挥官！<glitch>消灭他们！</glitch>', false, {
+    stream: true,
+    bearerToken: 'session-token-123',
+  });
+  assert.equal(ordisSpec.ok, true);
+  if (ordisSpec.ok) {
+    assert.equal(ordisSpec.transport, 'http_ndjson');
+    assert.equal(ordisSpec.url, 'http://127.0.0.1:8789/api/synthesize/stream');
+    assert.equal(ordisSpec.headers.Authorization, 'Bearer session-token-123');
+    const body = JSON.parse(ordisSpec.body);
+    assert.equal(body.preset, 'cloned_enhance');
+    assert.equal(body.max_chars, 80);
+  }
+
+  const sapi = { ...base, ...buildTtsProviderSwitchPatch('windows_sapi') };
+  assert.equal(sapi.ttsProvider, 'windows_sapi');
+  const sapiSpec = buildTtsRequestSpec(sapi, 'Zero-config test', false);
+  assert.equal(sapiSpec.ok, true);
+  if (sapiSpec.ok) {
+    assert.equal(sapiSpec.transport, 'tauri_sapi');
+    assert.equal(sapiSpec.url, '');
+  }
+
+  const sherpa = { ...base, ...buildTtsProviderSwitchPatch('sherpa_onnx_local') };
+  assert.equal(sherpa.ttsProvider, 'sherpa_onnx_local');
+  const sherpaSpec = buildTtsRequestSpec(sherpa, 'Lightweight ONNX', false);
+  assert.equal(sherpaSpec.ok, true);
+  if (sherpaSpec.ok) {
+    assert.equal(sherpaSpec.transport, 'http_audio');
+    assert.equal(sherpaSpec.url, 'http://127.0.0.1:8790/v1/audio/speech');
+    const body = JSON.parse(sherpaSpec.body);
+    assert.equal(body.response_format, 'wav');
+  }
+
+  // Round-trip new audio device / VAD / ducking / VC mute prefs
+  const parsed = parseOrdisVoicePrefs(
+    JSON.stringify({
+      ttsProvider: 'ordis_voice_local',
+      sttInputDeviceId: 'mic-1',
+      ttsOutputDeviceId: 'spk-2',
+      vadEnabled: false,
+      vadSilenceMs: 99999,
+      duckGameAudio: false,
+      muteOnVoiceChat: false,
+    }),
+  );
+  assert.equal(parsed.ttsProvider, 'ordis_voice_local');
+  assert.equal(parsed.sttInputDeviceId, 'mic-1');
+  assert.equal(parsed.ttsOutputDeviceId, 'spk-2');
+  assert.equal(parsed.vadEnabled, false);
+  assert.equal(parsed.vadSilenceMs, 4000);
+  assert.equal(parsed.duckGameAudio, false);
+  assert.equal(parsed.muteOnVoiceChat, false);
+});
+
+test('convertOrdisTagsToVoiceMarkup maps [em:glitch], [ordis:...], and moods to <glitch> markup and prosody', () => {
+  const inlineGlitch = convertOrdisTagsToVoiceMarkup(
+    '指挥官，系统一切正常。[em:glitch]彻底摧毁他们！请忽略杂音。',
+    'idle',
+  );
+  assert.equal(inlineGlitch.hasGlitch, true);
+  assert.ok(inlineGlitch.markup.includes('<glitch intensity="1.30">彻底摧毁他们！</glitch>'));
+  assert.ok(inlineGlitch.markup.includes('请忽略杂音。'));
+  assert.equal(inlineGlitch.plainText.includes('<glitch'), false);
+
+  const moodGlitch = convertOrdisTagsToVoiceMarkup('立刻开火！', 'glitch');
+  assert.equal(moodGlitch.hasGlitch, true);
+  assert.equal(moodGlitch.prosody.preset, 'raw_sculpt');
+  assert.ok(moodGlitch.markup.startsWith('<glitch intensity="1.35">'));
+
+  const comfort = convertOrdisTagsToVoiceMarkup('[em:comfort] 没关系，指挥官，我们下次一定出金。');
+  assert.equal(comfort.hasGlitch, false);
+  assert.equal(comfort.effectiveMood, 'comfort');
+  assert.ok(comfort.prosody.speed < 1);
+  assert.ok(comfort.prosody.cephalonWet < 0.16);
+
+  // Preserves existing <glitch> markup without double wrapping
+  const preMarked = convertOrdisTagsToVoiceMarkup('Hello <glitch intensity="1.5">DESTROY</glitch> friend.');
+  assert.equal(preMarked.hasGlitch, true);
+  assert.equal((preMarked.markup.match(/<glitch/g) ?? []).length, 1);
+  assert.equal(preMarked.plainText.includes('<glitch'), false);
+});
+
+test('buildWarframeSttPrompt includes Warframe glossary hotwords for CN and EN', () => {
+  const zhPrompt = buildWarframeSttPrompt('zh');
+  for (const term of ['Relic', 'Prime', 'Riven', 'Arcane', 'Kuva', 'Tenet', 'Incarnon', '裂罅', '遗物']) {
+    assert.ok(zhPrompt.includes(term), `expected zh prompt to include ${term}`);
+  }
+  const enPrompt = buildWarframeSttPrompt('en');
+  for (const term of ['Relic', 'Prime', 'Riven', 'Arcane', 'Kuva', 'Tenet', 'Incarnon']) {
+    assert.ok(enPrompt.includes(term), `expected en prompt to include ${term}`);
+  }
+});
+
+test('prepareTextForOrdisSpeech no longer hard-truncates at 420 chars when maxChars is omitted', () => {
+  const longText = '指挥官，这是一段非常详细的配卡分析。'.repeat(50);
+  assert.ok(longText.length > 800);
+  const full = prepareTextForOrdisSpeech(longText);
+  assert.equal(full.length, longText.length);
+  const capped = prepareTextForOrdisSpeech(longText, 120);
+  assert.ok(capped.length <= 121);
+});
+
+test('splitStreamingSentences handles CN/EN boundaries, preserves decimals, and flushes remainder', () => {
+  let buf = '';
+  const emitted: string[] = [];
+
+  for (const delta of [
+    'Operator, patch 1.5 ',
+    'is live! 指挥官，请检查遗物列表。',
+    '下一个目标是 Kuva Lich；',
+    '准备出发',
+  ]) {
+    buf += delta;
+    const step = splitStreamingSentences(buf, false);
+    emitted.push(...step.sentences);
+    buf = step.remainder;
+  }
+  const tail = splitStreamingSentences(buf, true);
+  emitted.push(...tail.sentences);
+  assert.equal(tail.remainder, '');
+
+  assert.equal(emitted.some(s => s.includes('1.5')), true);
+  assert.equal(emitted.some(s => s.includes('指挥官，请检查遗物列表。')), true);
+  assert.equal(emitted.some(s => s.includes('Kuva Lich；')), true);
+  assert.equal(emitted.at(-1), '准备出发');
+});
+
+test('createLruCache evicts least-recently-used entries and computeFloatRmsLevel measures signal energy', () => {
+  const cache = createLruCache<string, number>(2);
+  cache.set('a', 1);
+  cache.set('b', 2);
+  assert.equal(cache.get('a'), 1); // touch 'a' so 'b' is oldest
+  cache.set('c', 3); // evicts 'b'
+  assert.equal(cache.has('a'), true);
+  assert.equal(cache.has('b'), false);
+  assert.equal(cache.has('c'), true);
+  assert.equal(cache.hits, 1);
+  assert.equal(cache.get('missing'), undefined);
+  assert.equal(cache.misses, 1);
+
+  assert.equal(computeFloatRmsLevel(new Float32Array(256)), 0);
+  const loud = new Float32Array(256).fill(0.5);
+  assert.ok(Math.abs(computeFloatRmsLevel(loud) - 0.5) < 0.001);
 });

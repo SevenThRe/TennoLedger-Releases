@@ -2,13 +2,14 @@
 #[cfg(all(not(debug_assertions), not(feature = "custom-protocol"), not(test)))]
 compile_error!("Standalone release requires --features custom-protocol (or npm run package); otherwise the UI depends on the Vite dev server.");
 mod world;
+mod i18n_error;
 mod world_notify;
-#[cfg(all(windows, test))] mod win_toast;
 #[cfg(windows)] mod toolkit_toast;
 mod collection;
 mod favorites;
 mod asset_history;
 mod acceptance_profile;
+mod pre_build;
 mod portable;
 mod single_instance;
 mod app_preferences;
@@ -57,11 +58,21 @@ mod inventory_data;
 mod riven_inventory;
 mod account_mastery;
 mod assistant_proxy;
+mod semantic_embed;
 mod assistant_sessions;
 mod todo_hud;
+mod audio_session;
+mod ordis_voice_sidecar;
+mod window_capture;
+mod mcp_bridge;
 use std::sync::{Arc,Mutex};
 use tauri::{Emitter,Manager};
 struct AppState(Mutex<store::Store>);
+pub(crate) fn active_account_scope(app: &tauri::AppHandle) -> Option<String> {
+    let state = app.try_state::<AppState>()?;
+    let db = state.0.lock().ok()?;
+    db.active_scope().ok()
+}
 #[tauri::command]
 async fn world_status(app: tauri::AppHandle) -> Result<world::Status, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -70,29 +81,29 @@ async fn world_status(app: tauri::AppHandle) -> Result<world::Status, String> {
             .state::<AppState>()
             .0
             .lock()
-            .map_err(|_| "数据库锁错误")?
+            .map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?
             .active_scope()?;
         let service = Arc::clone(app.state::<Arc<world::WorldService>>().inner());
         Ok(service.status_for_scope(&scope))
     })
     .await
-    .map_err(|_| "世界状态读取任务失败".to_string())?
+    .map_err(|_| i18n_error::code("WORLD_STATUS_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn world_set_subscriptions(settings:world::Settings,app:tauri::AppHandle)->Result<world::Status,String>{
     tauri::async_runtime::spawn_blocking(move||{
         let _perf=diagnostics::perf_scope("world_set_subscriptions");
-        let scope=app.state::<AppState>().0.lock().map_err(|_|"数据库锁错误")?.active_scope()?;
+        let scope=app.state::<AppState>().0.lock().map_err(|_|i18n_error::code("DB_LOCK_FAILED"))?.active_scope()?;
         let service=app.state::<Arc<world::WorldService>>();
         service.set_subscriptions(settings)?;
         Ok(service.status_for_scope(&scope))
-    }).await.map_err(|_|"世界订阅设置任务失败".to_string())?
+    }).await.map_err(|_|i18n_error::code("WORLD_SUBSCRIPTIONS_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn world_notify_riven(id:String,title:String,body:String,expected_scope:String,enabled:bool,app:tauri::AppHandle,state:tauri::State<'_,AppState>,world:tauri::State<'_,Arc<world::WorldService>>)->Result<world::Notice,String>{
- if !enabled||id.is_empty()||id.len()>100||id.chars().any(|c|c.is_control()){return Err("监控提醒未启用或标识无效".into());}
- {let db=state.0.lock().map_err(|_|"数据库锁错误")?;db.require_expected_scope(Some(&expected_scope))?;}
- let service=Arc::clone(&world);tauri::async_runtime::spawn_blocking(move||service.publish_notice(&app,world::Notice{id:format!("riven-monitor:{expected_scope}:{id}"),title,body,created_at:String::new(),kind:"riven-monitor".into(),delivery_error:None,system_state:None})).await.map_err(|_|"监控通知任务失败")?
+ if !enabled||id.is_empty()||id.len()>100||id.chars().any(|c|c.is_control()){return Err(i18n_error::code("RIVEN_MONITOR_NOTIFY_INVALID"));}
+ {let db=state.0.lock().map_err(|_|i18n_error::code("DB_LOCK_FAILED"))?;db.require_expected_scope(Some(&expected_scope))?;}
+ let service=Arc::clone(&world);tauri::async_runtime::spawn_blocking(move||service.publish_notice(&app,world::Notice{id:format!("riven-monitor:{expected_scope}:{id}"),title,body,created_at:String::new(),kind:"riven-monitor".into(),delivery_error:None,system_state:None})).await.map_err(|_|i18n_error::code("RIVEN_MONITOR_NOTIFY_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn world_test_notification(app:tauri::AppHandle,state:tauri::State<'_,Arc<world::WorldService>>)->Result<world::Notice,String>{
@@ -100,14 +111,14 @@ async fn world_test_notification(app:tauri::AppHandle,state:tauri::State<'_,Arc<
     tauri::async_runtime::spawn_blocking(move||{
         std::thread::sleep(std::time::Duration::from_secs(5));
         service.test_notification(&app)
-    }).await.map_err(|_|"测试提醒任务失败".to_string())?
+    }).await.map_err(|_|i18n_error::code("WORLD_TEST_NOTIFICATION_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn world_test_bounty_notification(app:tauri::AppHandle,state:tauri::State<'_,Arc<world::WorldService>>)->Result<world::Notice,String>{
     let service=Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move||{
         service.test_bounty_notification(&app)
-    }).await.map_err(|_|"赏金测试提醒任务失败".to_string())?
+    }).await.map_err(|_|i18n_error::code("WORLD_TEST_BOUNTY_NOTIFICATION_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn crafting_readiness(
@@ -119,25 +130,29 @@ async fn crafting_readiness(
         let s = state
             .0
             .lock()
-            .map_err(|_| "数据库锁错误")?
+            .map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?
             .load_collection()?
             .unwrap_or_default();
         let c = collection::catalog_arc()?;
         collection::crafting_readiness_map(&c, &s)
     })
     .await
-    .map_err(|_| "制造就绪计算任务失败".to_string())?
+    .map_err(|_| i18n_error::code("CRAFTING_READINESS_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn load_collection(app: tauri::AppHandle) -> Result<Option<collection::Snapshot>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _perf = diagnostics::perf_scope("load_collection");
         let state = app.state::<AppState>();
-        let result = state.0.lock().map_err(|_| "数据库锁错误")?.load_collection();
+        let result = state
+            .0
+            .lock()
+            .map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?
+            .load_collection();
         result
     })
     .await
-    .map_err(|_| "库存读取任务失败".to_string())?
+    .map_err(|_| i18n_error::code("COLLECTION_LOAD_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn inventory_changes(
@@ -146,22 +161,25 @@ async fn inventory_changes(
 ) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
-        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        let db = state
+            .0
+            .lock()
+            .map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?;
         db.require_expected_scope(Some(&expected_scope))?;
         let c = db.inventory_changes_for(&expected_scope)?;
         Ok(serde_json::json!({"revision": c.revision, "pending": c.pending}))
     })
     .await
-    .map_err(|_| "库存变动读取任务失败".to_string())?
+    .map_err(|_| i18n_error::code("INVENTORY_CHANGES_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn acknowledge_inventory_changes(revision:u64,expected_scope:String,app:tauri::AppHandle)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||{
         let _perf=diagnostics::perf_scope("acknowledge_inventory_changes");
-        app.state::<AppState>().0.lock().map_err(|_|"数据库锁错误")?.acknowledge_inventory_changes(revision,&expected_scope)?;
+        app.state::<AppState>().0.lock().map_err(|_|i18n_error::code("DB_LOCK_FAILED"))?.acknowledge_inventory_changes(revision,&expected_scope)?;
         let _=app.emit("collection-updated",());
         Ok(())
-    }).await.map_err(|_|"库存变动确认任务失败".to_string())?
+    }).await.map_err(|_|i18n_error::code("INVENTORY_CHANGES_ACK_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn account_profiles(
@@ -172,28 +190,28 @@ async fn account_profiles(
         app.state::<AppState>()
             .0
             .lock()
-            .map_err(|_| "数据库锁错误")?
+            .map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?
             .account_profiles()
     })
     .await
-    .map_err(|_| "账户档案读取任务失败".to_string())?
+    .map_err(|_| i18n_error::code("ACCOUNT_PROFILES_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn select_account(scope:String,expected_scope:Option<String>,app:tauri::AppHandle)->Result<Option<collection::Snapshot>,String>{
     tauri::async_runtime::spawn_blocking(move||{
         let _perf=diagnostics::perf_scope("select_account");
         app.state::<collector::Collector>().select_account(&app,&scope,expected_scope.as_deref())
-    }).await.map_err(|_|"切换账户任务失败".to_string())?
+    }).await.map_err(|_|i18n_error::code("ACCOUNT_SELECT_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn set_collection_favorite(id:String,enabled:bool,expected_scope:Option<String>,app:tauri::AppHandle)->Result<collection::Snapshot,String>{
     tauri::async_runtime::spawn_blocking(move||{
         let _perf=diagnostics::perf_scope("set_collection_favorite");
-        if !collection::catalog_arc()?.items.iter().any(|item| item.id==id) {return Err("物品不在目录中".into());}
+        if !collection::catalog_arc()?.items.iter().any(|item| item.id==id) {return Err(i18n_error::code("CATALOG_ITEM_NOT_FOUND"));}
         let state=app.state::<AppState>();
-        let db=state.0.lock().map_err(|_| "数据库锁错误")?;
+        let db=state.0.lock().map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?;
         db.with_expected_scope(expected_scope.as_deref(),|db|favorites::set(db,&id,enabled))
-    }).await.map_err(|_|"收藏更新任务失败".to_string())?
+    }).await.map_err(|_|i18n_error::code("FAVORITE_UPDATE_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn import_collection(input:String,expected_scope:Option<String>,app:tauri::AppHandle)->Result<collection::Snapshot,String>{
@@ -202,7 +220,7 @@ async fn import_collection(input:String,expected_scope:Option<String>,app:tauri:
         let s=collection::parse(&input)?;
         app.state::<collector::Collector>().mutate_account_storage(&app,expected_scope.as_deref(),|db|db.save_collection(&s))?;
         let _=app.emit("collection-updated",());let _=app.emit("ledger-updated",());Ok(s)
-    }).await.map_err(|_|"库存导入任务失败".to_string())?
+    }).await.map_err(|_|i18n_error::code("COLLECTION_IMPORT_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn crafting_plan(
@@ -216,14 +234,14 @@ async fn crafting_plan(
         let s = state
             .0
             .lock()
-            .map_err(|_| "数据库锁错误")?
+            .map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?
             .load_collection()?
             .unwrap_or_default();
         let c = collection::catalog_arc()?;
         collection::plan(&c, &s, &id, quantity)
     })
     .await
-    .map_err(|_| "制造清单任务失败".to_string())?
+    .map_err(|_| i18n_error::code("CRAFTING_PLAN_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn crafting_tree(
@@ -237,25 +255,29 @@ async fn crafting_tree(
         let s = state
             .0
             .lock()
-            .map_err(|_| "数据库锁错误")?
+            .map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?
             .load_collection()?
             .unwrap_or_default();
         let c = collection::catalog_arc()?;
         workshop::build(&c, &s, &id, quantity)
     })
     .await
-    .map_err(|_| "制造树计算任务失败".to_string())?
+    .map_err(|_| i18n_error::code("CRAFTING_TREE_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn load_data(app: tauri::AppHandle) -> Result<domain::Dataset, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _perf = diagnostics::perf_scope("load_data");
         let state = app.state::<AppState>();
-        let result = state.0.lock().map_err(|_| "数据库锁错误")?.load();
+        let result = state
+            .0
+            .lock()
+            .map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?
+            .load();
         result
     })
     .await
-    .map_err(|_| "账本读取任务失败".to_string())?
+    .map_err(|_| i18n_error::code("LEDGER_LOAD_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn import_data(input: String, expected_scope:Option<String>, app:tauri::AppHandle) -> Result<domain::Dataset, String> {
@@ -263,66 +285,141 @@ async fn import_data(input: String, expected_scope:Option<String>, app:tauri::Ap
         let _perf=diagnostics::perf_scope("import_data");
         let collector=app.state::<collector::Collector>();
         if serde_json::from_str::<serde_json::Value>(&input).ok().is_some_and(|v|v["kind"]=="myframe-backup") {
-            let b=backup::decode(&input)?;collector.mutate_account_storage(&app,expected_scope.as_deref(),|db|db.restore_backup(&b))?;
+            let b=backup::decode(&input)?;
+            collector.mutate_account_storage(&app,expected_scope.as_deref(),|db|db.restore_backup(&b))?;
+            if let Ok(dir)=app.path().app_data_dir(){
+                backup::restore_unified_extras(&b,&dir)?;
+            }
             let _=app.emit("collection-updated",());let _=app.emit("ledger-updated",());return Ok(b.data);
         }
         let d = domain::parse(&input)?;
         collector.mutate_account_storage(&app,expected_scope.as_deref(),|db|db.save(&d))?;
         Ok(d)
-    }).await.map_err(|_|"账本导入任务失败".to_string())?
+    }).await.map_err(|_|i18n_error::code("LEDGER_IMPORT_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn confirm_trade(input:String,expected_scope:Option<String>,app:tauri::AppHandle)->Result<(),String>{
     tauri::async_runtime::spawn_blocking(move||{
         let _perf=diagnostics::perf_scope("confirm_trade");
         let incoming=domain::parse(&input)?;
-        if incoming.trades.len()!=1||!incoming.exchanges.is_empty()||!incoming.general_data_points.is_empty(){return Err("只允许确认一笔交易".into());}
+        if incoming.trades.len()!=1||!incoming.exchanges.is_empty()||!incoming.general_data_points.is_empty(){return Err(i18n_error::code("CONFIRM_TRADE_SINGLE_ONLY"));}
         let state=app.state::<AppState>();
-        let db=state.0.lock().map_err(|_|"数据库锁错误")?;
+        let db=state.0.lock().map_err(|_|i18n_error::code("DB_LOCK_FAILED"))?;
         db.require_expected_scope(expected_scope.as_deref())?;
         let mut data=db.load()?;
         let trade=incoming.trades.into_iter().next().unwrap();
         if data.trades.iter().any(|t|t.id==trade.id){return Ok(());}
-        if data.exchanges.iter().any(|e|game_events::matches_manual(e,&trade)){return Err("此笔交易已由游戏日志确认并记账，请刷新成交记录".into());}
+        if data.exchanges.iter().any(|e|game_events::matches_manual(e,&trade)){return Err(i18n_error::code("CONFIRM_TRADE_ALREADY_RECORDED"));}
         data.trades.push(trade);db.save(&data)
-    }).await.map_err(|_|"确认交易任务失败".to_string())?
+    }).await.map_err(|_|i18n_error::code("CONFIRM_TRADE_TASK_FAILED"))?
 }
+fn delete_ledger_entry_in_store(
+    db: &store::Store,
+    id: &str,
+    expected_scope: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err(i18n_error::code("LEDGER_ENTRY_NOT_FOUND"));
+    }
+    db.require_expected_scope(expected_scope)?;
+    let mut data = db.load()?;
+    let trades_before = data.trades.len();
+    data.trades.retain(|t| t.id != trimmed);
+    let exchanges_before = data.exchanges.len();
+    data.exchanges.retain(|e| e.id != trimmed);
+    let removed = (trades_before - data.trades.len()) + (exchanges_before - data.exchanges.len());
+    if removed == 0 {
+        return Err(i18n_error::code("LEDGER_ENTRY_NOT_FOUND"));
+    }
+    db.save(&data)?;
+    Ok(serde_json::json!({ "deleted": true, "id": trimmed }))
+}
+
+#[tauri::command]
+fn ledger_delete_entry(
+    app: tauri::AppHandle,
+    id: String,
+    expected_scope: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let _perf = diagnostics::perf_scope("ledger_delete_entry");
+    let result = {
+        let state = app.state::<AppState>();
+        let db = state
+            .0
+            .lock()
+            .map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?;
+        delete_ledger_entry_in_store(&db, &id, expected_scope.as_deref())?
+    };
+    let _ = app.emit("ledger-updated", ());
+    Ok(result)
+}
+
 #[tauri::command]
 async fn load_ledger(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _perf = diagnostics::perf_scope("load_ledger");
         let state = app.state::<AppState>();
-        let data = state.0.lock().map_err(|_| "数据库锁错误")?.load()?;
+        let data = state
+            .0
+            .lock()
+            .map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?
+            .load()?;
         let stats = domain::analyze(&data);
         Ok(serde_json::json!({"data": data, "stats": stats}))
     })
     .await
-    .map_err(|_| "账本统计任务失败".to_string())?
+    .map_err(|_| i18n_error::code("LEDGER_STATS_TASK_FAILED"))?
 }
 #[tauri::command]
 async fn analytics(app: tauri::AppHandle) -> Result<domain::Analytics, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _perf = diagnostics::perf_scope("analytics");
         let state = app.state::<AppState>();
-        let data = state.0.lock().map_err(|_| "数据库锁错误")?.load()?;
+        let data = state
+            .0
+            .lock()
+            .map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?
+            .load()?;
         Ok(domain::analyze(&data))
     })
     .await
-    .map_err(|_| "统计分析任务失败".to_string())?
+    .map_err(|_| i18n_error::code("ANALYTICS_TASK_FAILED"))?
 }
 #[tauri::command]
-async fn export_data(kind:String,expected_scope:Option<String>,window:tauri::WebviewWindow,state:tauri::State<'_,AppState>)->Result<Option<String>,String>{
-    let (json,name)={let db=state.0.lock().map_err(|_|"数据库锁错误")?;db.require_expected_scope(expected_scope.as_deref())?;match kind.as_str(){
-        "backup"=>(db.export_backup()?,"myframe-backup.json"),
-        "inventory"=>(serde_json::to_string_pretty(&db.load_collection()?.ok_or("尚无库存数据")?).map_err(|e|e.to_string())?,"myframe-inventory.json"),
-        "arbitration-json"=>(serde_json::to_string_pretty(&arbitration_history::all(&db,&db.active_scope()?)?).map_err(|e|e.to_string())?,"myframe-arbitrations.json"),
-        "stats-csv"=>(stats_export::stats(&db.load()?),"myframe-stats.csv"),
-        "trades-csv"=>(stats_export::trades(&db.load()?)?,"myframe-trades.csv"),
-        _=>return Err("导出类型无效".into())
-    }};
-    #[cfg(windows)]let owner=window.hwnd().map_err(|_|"无法获取窗口")?.0 as usize;
+fn set_window_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), String> {
+    if !scale.is_finite() {
+        return Err(i18n_error::code("WINDOW_ZOOM_INVALID"));
+    }
+    let clamped = scale.clamp(0.70, 1.50);
+    window.set_zoom(clamped).map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn export_data(kind:String,expected_scope:Option<String>,window:tauri::WebviewWindow,app:tauri::AppHandle)->Result<Option<String>,String>{
+    #[cfg(windows)]let owner=window.hwnd().map_err(|_|i18n_error::code("WINDOW_HANDLE_UNAVAILABLE"))?.0 as usize;
     #[cfg(not(windows))]let owner=0usize;
-    tauri::async_runtime::spawn_blocking(move||{let Some(path)=save_dialog::choose(owner,name)? else{return Ok(None)};backup::write(&path,&json)?;Ok(Some(path.to_string_lossy().into_owned()))}).await.map_err(|_|"导出任务失败".to_string())?
+    tauri::async_runtime::spawn_blocking(move||{
+        let _perf=diagnostics::perf_scope("export_data");
+        let (json,name)={
+            let state=app.state::<AppState>();
+            let db=state.0.lock().map_err(|_|i18n_error::code("DB_LOCK_FAILED"))?;
+            db.require_expected_scope(expected_scope.as_deref())?;
+            match kind.as_str(){
+                "backup"=>{
+                    let dir=app.path().app_data_dir().map_err(|e|e.to_string())?;
+                    (db.export_unified_backup(&dir)?,"myframe-backup.json")
+                }
+                "inventory"=>(serde_json::to_string_pretty(&db.load_collection()?.ok_or_else(||i18n_error::code("EXPORT_NO_COLLECTION_DATA"))?).map_err(|e|e.to_string())?,"myframe-inventory.json"),
+                "arbitration-json"=>(serde_json::to_string_pretty(&arbitration_history::all(&db,&db.active_scope()?)?).map_err(|e|e.to_string())?,"myframe-arbitrations.json"),
+                "stats-csv"=>(stats_export::stats(&db.load()?),"myframe-stats.csv"),
+                "trades-csv"=>(stats_export::trades(&db.load()?)?,"myframe-trades.csv"),
+                _=>return Err(i18n_error::code("EXPORT_KIND_INVALID"))
+            }
+        };
+        let Some(path)=save_dialog::choose(owner,name)? else{return Ok(None)};
+        backup::write(&path,&json)?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    }).await.map_err(|_|i18n_error::code("EXPORT_TASK_FAILED"))?
 }
 #[tauri::command]
 fn open_wiki(url: String) -> Result<(), String> {
@@ -332,14 +429,82 @@ fn open_wiki(url: String) -> Result<(), String> {
     }
     open_browser_url(&parsed)
 }
+fn reference_url(url: &str) -> Result<reqwest::Url, String> {
+    if url.len() > 2048 {
+        return Err("Reference URL too long".into());
+    }
+    let parsed = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
+    let host_ok = matches!(
+        parsed.host_str(),
+        Some(
+            "overframe.gg"
+                | "www.overframe.gg"
+                | "bilibili.com"
+                | "www.bilibili.com"
+                | "b23.tv"
+                | "youtube.com"
+                | "www.youtube.com"
+                | "youtu.be"
+                | "reddit.com"
+                | "www.reddit.com"
+                | "old.reddit.com"
+                | "warframe.huijiwiki.com"
+                | "wiki.warframe.com"
+                | "warframe.fandom.com"
+                | "warframe.market"
+                | "riven.market"
+                | "forums.warframe.com"
+                | "www.warframe.com"
+        )
+    );
+    if parsed.scheme() != "https"
+        || !host_ok
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
+        return Err("Unsupported reference URL".into());
+    }
+    Ok(parsed)
+}
+#[tauri::command]
+fn open_reference_url(url: String) -> Result<(), String> {
+    open_browser_url(&reference_url(&url)?)
+}
+#[cfg(test)]
+mod reference_url_tests {
+    use super::reference_url;
+    #[test]
+    fn allows_known_warframe_community_and_wiki_hosts() {
+        for url in [
+            "https://overframe.gg/build/123456/",
+            "https://www.bilibili.com/video/BV1xx411c7mD",
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            "https://www.reddit.com/r/Warframe/comments/abc/build/",
+            "https://warframe.huijiwiki.com/wiki/Torid",
+            "https://wiki.warframe.com/w/Torid",
+        ] {
+            assert!(reference_url(url).is_ok(), "expected allow: {url}");
+        }
+        for bad in [
+            "http://overframe.gg/build/1",
+            "https://evil.example.com/phish",
+            "https://user:pass@overframe.gg/build/1",
+            "https://overframe.gg:8443/build/1",
+            "javascript:alert(1)",
+        ] {
+            assert!(reference_url(bad).is_err(), "expected reject: {bad}");
+        }
+    }
+}
 #[tauri::command]
 fn open_riven_source(url:String)->Result<(),String>{open_browser_url(&riven_source_url(&url)?)}
 fn riven_source_url(url:&str)->Result<reqwest::Url,String>{
- let parsed=reqwest::Url::parse(url).map_err(|_|"来源链接无效")?;
+ let parsed=reqwest::Url::parse(url).map_err(|_|i18n_error::code("RIVEN_SOURCE_URL_INVALID"))?;
  let path_ok=match parsed.host_str(){Some("warframe.market")=>parsed.path().starts_with("/auction/"),Some("riven.market")=>parsed.path().starts_with("/profile/")||parsed.path().starts_with("/list/"),_=>false};
  let queries_ok=parsed.query_pairs().all(|(key,value)|matches!(key.as_ref(),"riven"|"platform")&&!value.is_empty()&&value.len()<=100&&value.bytes().all(|c|c.is_ascii_alphanumeric()||b"_-.".contains(&c)));
  let fragment_ok=parsed.fragment().is_none_or(|value|value.strip_prefix("riven_").is_some_and(|id|!id.is_empty()&&id.len()<=100&&id.bytes().all(|c|c.is_ascii_digit())));
- if url.len()>2048||parsed.scheme()!="https"||!path_ok||!parsed.username().is_empty()||parsed.password().is_some()||parsed.port().is_some()||!queries_ok||!fragment_ok{return Err("只支持已核实的紫卡来源链接".into());}Ok(parsed)
+ if url.len()>2048||parsed.scheme()!="https"||!path_ok||!parsed.username().is_empty()||parsed.password().is_some()||parsed.port().is_some()||!queries_ok||!fragment_ok{return Err(i18n_error::code("RIVEN_SOURCE_URL_UNVERIFIED"));}Ok(parsed)
 }
 #[tauri::command]
 fn open_riven_market(url:String)->Result<(),String>{
@@ -384,46 +549,84 @@ fn open_browser_url(parsed:&reqwest::Url)->Result<(),String>{
     }
     Ok(())
 }
+fn humanize_backend_error(raw: &str, is_zh: bool) -> String {
+    i18n_error::human_fallback_for_lang(raw, is_zh)
+}
+
+fn format_recovery_error_dialog(message: &str, is_zh: bool) -> (String, String) {
+    let readable = humanize_backend_error(message, is_zh);
+    if is_zh {
+        (
+            "TennoLedger · 更新恢复失败".to_owned(),
+            format!(
+                "更新恢复失败：{readable}\n\n如持续无法启动，请检查安装目录下的 .tennoledger-update 文件夹或重新安装。"
+            ),
+        )
+    } else {
+        (
+            "TennoLedger - Update Recovery Failed".to_owned(),
+            format!(
+                "Update recovery failed: {readable}\n\nIf the app still fails to start, inspect the .tennoledger-update folder in the installation directory or reinstall."
+            ),
+        )
+    }
+}
+
 #[cfg(windows)]
 fn show_recovery_error(message: &str) {
     use windows::{
         core::HSTRING,
         Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK},
     };
-    let title = HSTRING::from("TennoLedger · 更新恢复失败");
-    let body = HSTRING::from(format!(
-        "更新恢复失败：{message}\n\n如持续无法启动，请检查安装目录下的 .tennoledger-update 文件夹或重新安装。"
-    ));
+    let (title_text, body_text) =
+        format_recovery_error_dialog(message, pre_build::is_chinese_os_ui_language());
+    let title = HSTRING::from(title_text);
+    let body = HSTRING::from(body_text);
     unsafe {
         let _ = MessageBoxW(None, &body, &title, MB_OK | MB_ICONERROR);
     }
 }
 #[cfg(not(windows))]
 fn show_recovery_error(message: &str) {
-    eprintln!("更新恢复失败：{message}");
+    let (_, body) = format_recovery_error_dialog(message, false);
+    eprintln!("{body}");
 }
 fn main() {
     diagnostics::install_panic_hook();
-    match incremental_update::recover_if_needed() {
-        Ok(true) => return,
-        Ok(false) => {}
-        Err(error) => {
-            show_recovery_error(&error);
-            eprintln!("更新恢复失败：{error}");
-            return;
+    if !pre_build::should_skip_incremental_recovery(pre_build::is_pre_build()) {
+        match incremental_update::recover_if_needed() {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => {
+                show_recovery_error(&error);
+                eprintln!("Update recovery failed: {error}");
+                return;
+            }
         }
     }
     let _instance=match single_instance::acquire(){Ok(Some(guard))=>guard,Ok(None)=>return,Err(error)=>{eprintln!("{error}");std::process::exit(1);}};
+    #[cfg(windows)]
+    toolkit_toast::ensure_process_aumid();
     let args:Vec<String>=std::env::args().collect();
     let acceptance=match acceptance_profile::parse(&args){Ok(value)=>value,Err(error)=>{eprintln!("{error}");std::process::exit(2);}};
     let isolated=acceptance.is_some();
     let mut context=tauri::generate_context!();
-    if let Some(identifier)=acceptance {
-        context.config_mut().identifier=identifier;
-        context.config_mut().plugins.0.insert("updater".into(),serde_json::json!({"pubkey":"","endpoints":[]}));
-        for window in &mut context.config_mut().app.windows {window.title.push_str(" [验收]");}
-    } else if cfg!(feature = "pre-build") {
-        for window in &mut context.config_mut().app.windows {window.title.push_str(" [Pre]");}
+    if let Some(ref identifier) = acceptance {
+        context.config_mut().identifier = identifier.clone();
+        context.config_mut().plugins.0.insert("updater".into(),pre_build::disabled_updater_config());
+        for window in &mut context.config_mut().app.windows {
+            if pre_build::is_pre_build() {
+                window.title = pre_build::window_title(&window.title, true);
+            }
+            window.title.push_str(pre_build::WINDOW_TITLE_ACCEPTANCE_SUFFIX);
+        }
+    } else if pre_build::is_pre_build() {
+        let pre_identifier = pre_build::resolved_identifier(&context.config().identifier, true);
+        context.config_mut().identifier = pre_identifier;
+        context.config_mut().plugins.0.insert("updater".into(), pre_build::disabled_updater_config());
+        for window in &mut context.config_mut().app.windows {
+            window.title = pre_build::window_title(&window.title, true);
+        }
     }
     match portable::apply(&mut context,isolated,&args){
         Ok(true)=>{
@@ -435,7 +638,37 @@ fn main() {
                 toolkit_toast::set_notifications_dir(notifications_dir);
             }
         }
-        Ok(false)=>{}
+        Ok(false)=>{
+            if let Some(ref acceptance_id) = acceptance {
+                if let Some(local_root) = pre_build::default_local_data_root() {
+                    let acc_cache_dir = pre_build::catalog_cache_dir(&local_root, acceptance_id, false);
+                    collection::catalog_cache::set_override_dir(acc_cache_dir);
+                    #[cfg(windows)]
+                    {
+                        let acc_notify_dir = pre_build::notifications_dir(&local_root, acceptance_id, false);
+                        toolkit_toast::set_notifications_dir(acc_notify_dir);
+                    }
+                }
+            } else if pre_build::is_pre_build() {
+                if let Some(local_root) = pre_build::default_local_data_root() {
+                    let pre_cache_dir = pre_build::catalog_cache_dir(
+                        &local_root,
+                        pre_build::BASE_IDENTIFIER,
+                        true,
+                    );
+                    collection::catalog_cache::set_override_dir(pre_cache_dir);
+                    #[cfg(windows)]
+                    {
+                        let pre_notify_dir = pre_build::notifications_dir(
+                            &local_root,
+                            pre_build::BASE_IDENTIFIER,
+                            true,
+                        );
+                        toolkit_toast::set_notifications_dir(pre_notify_dir);
+                    }
+                }
+            }
+        }
         Err(error)=>{
             portable::show_startup_error(&error);
             eprintln!("{error}");
@@ -527,15 +760,21 @@ fn main() {
             prices.start();app.manage(prices);
             let assistant_sessions = assistant_sessions::AssistantSessionStore::open_in_dir(&dir).map_err(std::io::Error::other)?;
             app.manage(assistant_sessions);
+            let db_path = dir.join("myframe.sqlite3");
             let db =
-                store::Store::open(&dir.join("myframe.sqlite3")).map_err(std::io::Error::other)?;
+                store::Store::open(&db_path).map_err(std::io::Error::other)?;
             if isolated {db.set_auto_collect(false).map_err(std::io::Error::other)?;}
+            let safety = helper_inventory::read_safety(&db.db).unwrap_or_default();
+            helper_inventory::sync_cached_safety(safety);
             let prefs=app_preferences::read(&db.db).unwrap_or_default();
             app_preferences::sync_cached(&prefs);
             app_preferences::place_window(app.handle(),&prefs);
             let enabled=db.auto_collect().map_err(std::io::Error::other)?;
             let collector=collector::Collector::default();
             if let Ok(Some(snapshot))=db.load_collection(){collector.restore(&snapshot);}
+            if safety.inventory_safe_mode {
+                collector.apply_safety_policy(app.handle(), safety);
+            }
             app.manage(world_notify::ClientDiagnostics::new(&dir));
             {
                 let notify_handle = app.handle().clone();
@@ -547,9 +786,19 @@ fn main() {
             ordis_float::initialize(app.handle());
             let overlays=Arc::new(overlays::Service::new(&db.db).map_err(std::io::Error::other)?);
             app.manage(AppState(Mutex::new(db)));
+            {
+                let bak_app = app.handle().clone();
+                let bak_db_path = db_path.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    if let Ok(guard) = bak_app.state::<AppState>().0.lock() {
+                        let _ = guard.refresh_bak(&bak_db_path);
+                    }
+                });
+            }
             app.manage(Arc::clone(&overlays));overlays.start(app.handle().clone());
             app.manage(collector.clone());
-            {let state=app.state::<AppState>();let db=state.0.lock().map_err(|_|std::io::Error::other("数据库锁错误"))?;arbitration_history::recover(&db).map_err(std::io::Error::other)?;}
+            {let state=app.state::<AppState>();let db=state.0.lock().map_err(|_|std::io::Error::other(i18n_error::code("DB_LOCK_FAILED")))?;arbitration_history::recover(&db).map_err(std::io::Error::other)?;}
             let arbitration_capture=Arc::new(arbitration_capture::Capture::new());
             app.manage(Arc::clone(&arbitration_capture));
             arbitration_capture.start(app.handle().clone());
@@ -624,6 +873,7 @@ fn main() {
             arbitration_capture::arbitration_import_chunk,
             arbitration_capture::arbitration_import_finish,
             arbitration_capture::arbitration_import_cancel,
+            incremental_update::incremental_peek_status,
             incremental_update::incremental_check,
             incremental_update::incremental_download,
             incremental_update::incremental_install,
@@ -638,13 +888,16 @@ fn main() {
             world_test_bounty_notification,
             world_notify_riven,
             world_notify::world_notification_trace,
+            world_notify::ordis_desktop_interruptibility,
             open_wiki,
+            open_reference_url,
             open_market_account_link,
             open_voice_engine_link,
             open_riven_market,
             open_riven_source,
             load_data,
             load_ledger,
+            ledger_delete_entry,
             import_data,
             confirm_trade,
             export_data,
@@ -678,7 +931,22 @@ fn main() {
             diagnostics::diagnostics_export_report,
             diagnostics::diagnostics_open_logs,
             portable::app_open_data_dir,
+            set_window_zoom,
+            window_capture::capture_warframe_window_image,
+            window_capture::capture_authorized_window_image,
+            ordis_voice_sidecar::ordis_voice_sidecar_status,
+            ordis_voice_sidecar::ordis_voice_sidecar_start,
+            ordis_voice_sidecar::ordis_voice_sidecar_stop,
+            ordis_voice_sidecar::ordis_voice_sidecar_auth_header,
+            ordis_voice_sidecar::ordis_sapi_tts_synthesize,
+            audio_session::audio_session_duck,
+            audio_session::audio_session_vc_active,
+            helper_inventory::inventory_sync_safety_get,
+            helper_inventory::inventory_sync_safety_set,
             stats_share::stats_share,
+            stats_share::stats_share_save_token,
+            stats_share::stats_share_has_token,
+            stats_share::stats_share_clear_token,
             game_events::game_recent_trade_finishes,
             overlays::overlay_preferences,
             overlays::overlay_set_preferences,
@@ -703,6 +971,7 @@ fn main() {
             collector::collector_status,
             collector::collector_request_refresh,
             collector::collector_set_enabled,
+            collector::collector_stderr_tail,
             assistant_proxy::assistant_save_api_key,
             assistant_proxy::assistant_has_api_key,
             assistant_proxy::assistant_clear_api_key,
@@ -725,6 +994,25 @@ fn main() {
             assistant_sessions::assistant_loadout_list,
             assistant_sessions::assistant_loadout_save,
             assistant_sessions::assistant_loadout_delete,
+            assistant_sessions::assistant_memory_list,
+            assistant_sessions::assistant_memory_upsert,
+            assistant_sessions::assistant_memory_delete,
+            assistant_sessions::assistant_memory_clear,
+            assistant_sessions::assistant_memory_search_hybrid,
+            assistant_sessions::assistant_memory_touch,
+            assistant_sessions::assistant_memory_store_vector,
+            assistant_sessions::assistant_memory_supersede,
+            assistant_sessions::assistant_session_search_hybrid,
+            assistant_sessions::assistant_episode_record,
+            assistant_sessions::assistant_episode_list,
+            assistant_sessions::assistant_episode_search,
+            assistant_sessions::assistant_episode_clear,
+            assistant_sessions::ordis_emotion_get,
+            assistant_sessions::ordis_emotion_save,
+            assistant_sessions::assistant_goal_list,
+            assistant_sessions::assistant_goal_upsert,
+            assistant_sessions::assistant_goal_update_status,
+            assistant_sessions::assistant_goal_delete,
             todo_hud::todo_load,
             todo_hud::todo_save,
             todo_hud::todo_emit_notice,
@@ -732,6 +1020,8 @@ fn main() {
             todo_hud::todo_hud_open,
             todo_hud::todo_hud_hide,
             todo_hud::todo_hud_is_open,
+            todo_hud::todo_hud_hotkey_status,
+            todo_hud::todo_hud_set_hotkey,
             ordis_float::ordis_float_show,
             ordis_float::ordis_float_hide,
             ordis_float::ordis_float_geometry,
@@ -739,11 +1029,140 @@ fn main() {
             ordis_float::ordis_float_cursor_pos,
             ordis_float::ordis_float_focus,
             ordis_float::ordis_float_set_shortcut,
+            ordis_float::ordis_float_set_ptt_shortcut,
+            ordis_float::ordis_float_get_shortcuts,
+            ordis_float::ordis_float_list_window_edges,
             ordis_float::ordis_open_assistant,
             ordis_float::ordis_set_notification_takeover,
-            ordis_float::ordis_open_notice_target
+            ordis_float::ordis_open_notice_target,
+            mcp_bridge::mcp_server_start,
+            mcp_bridge::mcp_server_get_client_config,
+            mcp_bridge::mcp_server_stop,
+            mcp_bridge::mcp_server_status,
+            mcp_bridge::mcp_server_sync_manifest,
+            mcp_bridge::mcp_client_discover_tools,
+            mcp_bridge::mcp_client_call_tool
         ])
         .build(context)
         .expect("MyFrame desktop startup failed")
-        .run(|app,event|{if matches!(event,tauri::RunEvent::ExitRequested{..}|tauri::RunEvent::Exit){todo_hud::shutdown();ordis_float::shutdown();market::stop_background_session_service();market_presence::shutdown();app.state::<Arc<overlays::Service>>().stop();app.state::<game_events::Watcher>().stop();app.state::<collector::Collector>().stop();app.state::<Arc<world::WorldService>>().stop();world_notify::cleanup(app);}});
+        .run(|app,event|{if matches!(event,tauri::RunEvent::ExitRequested{..}|tauri::RunEvent::Exit){audio_session::restore_on_exit();ordis_voice_sidecar::shutdown();ordis_voice_sidecar::shutdown_sapi_worker();mcp_bridge::shutdown();todo_hud::shutdown();ordis_float::shutdown();market::stop_background_session_service();market_presence::shutdown();app.state::<Arc<overlays::Service>>().stop();app.state::<game_events::Watcher>().stop();app.state::<collector::Collector>().stop();app.state::<Arc<world::WorldService>>().stop();world_notify::cleanup(app);}});
+}
+
+#[cfg(test)]
+mod main_atomic_and_dialog_tests {
+    use super::*;
+
+    #[test]
+    fn ledger_delete_entry_is_atomic_scope_checked_and_fails_closed() {
+        let db = store::Store::open(std::path::Path::new(":memory:")).unwrap();
+        let initial = domain::Dataset {
+            general_data_points: vec![],
+            trades: vec![
+                domain::Trade {
+                    id: "trade-keep".into(),
+                    ts: "2026-12-01T00:00:00.000Z".into(),
+                    item_id: "/Lotus/Types/Items/Keep".into(),
+                    name: "Keep Item".into(),
+                    side: "sale".into(),
+                    quantity: 1,
+                    platinum: 50,
+                    partner: "TennoA".into(),
+                    category: String::new(),
+                },
+                domain::Trade {
+                    id: "trade-drop".into(),
+                    ts: "2026-12-01T01:00:00.000Z".into(),
+                    item_id: "/Lotus/Types/Items/Drop".into(),
+                    name: "Drop Item".into(),
+                    side: "purchase".into(),
+                    quantity: 1,
+                    platinum: 25,
+                    partner: "TennoB".into(),
+                    category: String::new(),
+                },
+            ],
+            exchanges: vec![domain::Exchange {
+                id: "ex-drop".into(),
+                ts: "2026-12-01T02:00:00.000Z".into(),
+                partner: "TennoC".into(),
+                kind: "exchange".into(),
+                sent: vec![domain::ExchangeItem {
+                    item_id: "/Lotus/Types/Items/SentA".into(),
+                    quantity: 1,
+                }],
+                received: vec![domain::ExchangeItem {
+                    item_id: "/Lotus/Types/Items/RecvB".into(),
+                    quantity: 1,
+                }],
+                reference_item: None,
+            }],
+        };
+        db.save(&initial).unwrap();
+
+        // Unknown / blank IDs fail closed with LEDGER_ENTRY_NOT_FOUND.
+        assert_eq!(
+            delete_ledger_entry_in_store(&db, "missing-id", None).unwrap_err(),
+            i18n_error::code("LEDGER_ENTRY_NOT_FOUND")
+        );
+        assert_eq!(
+            delete_ledger_entry_in_store(&db, "   ", None).unwrap_err(),
+            i18n_error::code("LEDGER_ENTRY_NOT_FOUND")
+        );
+
+        // Wrong expected_scope fails closed with ACCOUNT_SWITCHED without deleting.
+        let other_scope = format!("acct-v1-{}", "0".repeat(64));
+        assert_eq!(
+            delete_ledger_entry_in_store(&db, "trade-drop", Some(&other_scope))
+                .unwrap_err(),
+            i18n_error::code("ACCOUNT_SWITCHED")
+        );
+        assert_eq!(db.load().unwrap().trades.len(), 2);
+
+        // Valid trade delete removes exact ID and preserves others.
+        let res = delete_ledger_entry_in_store(&db, "trade-drop", Some(account_scope::LEGACY)).unwrap();
+        assert_eq!(res["deleted"], true);
+        assert_eq!(res["id"], "trade-drop");
+        let after_trade = db.load().unwrap();
+        assert_eq!(after_trade.trades.len(), 1);
+        assert_eq!(after_trade.trades[0].id, "trade-keep");
+
+        // Deleting the same ID again fails closed.
+        assert_eq!(
+            delete_ledger_entry_in_store(&db, "trade-drop", None).unwrap_err(),
+            i18n_error::code("LEDGER_ENTRY_NOT_FOUND")
+        );
+
+        // Valid exchange delete also works atomically.
+        let ex_res = delete_ledger_entry_in_store(&db, "ex-drop", None).unwrap();
+        assert_eq!(ex_res["deleted"], true);
+        assert_eq!(ex_res["id"], "ex-drop");
+        assert!(db.load().unwrap().exchanges.is_empty());
+    }
+
+    #[test]
+    fn recovery_error_dialog_humanizes_err_codes_and_strips_cjk_in_english() {
+        let encoded = i18n_error::code("INC_UPDATE_INSTALL_DIR_INVALID");
+        let (en_title, en_body) = format_recovery_error_dialog(&encoded, false);
+        assert!(!en_body.contains("ERR::"), "raw ERR:: leaked: {en_body}");
+        assert!(en_body.contains("Invalid installation directory"));
+        assert!(
+            !en_title
+                .chars()
+                .chain(en_body.chars())
+                .any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+            "English recovery dialog leaked CJK"
+        );
+
+        let detailed = i18n_error::with_detail("INC_UPDATE_ACK_LOCK_BUSY", "lock held");
+        let (zh_title, zh_body) = format_recovery_error_dialog(&detailed, true);
+        assert!(zh_title.contains("更新恢复失败"));
+        assert!(!zh_body.contains("ERR::"), "raw ERR:: leaked: {zh_body}");
+        assert!(zh_body.contains("更新确认锁繁忙"));
+        assert!(zh_body.contains("lock held"));
+
+        let unknown = i18n_error::code("INC_UPDATE_SOME_FUTURE_CODE");
+        let (_, fallback_en) = format_recovery_error_dialog(&unknown, false);
+        assert!(!fallback_en.contains("ERR::"));
+        assert!(fallback_en.contains("inc update some future code"));
+    }
 }

@@ -3,11 +3,11 @@ import {mirrorLabel,mirrorProbeSummary,networkCheckSummary,safeUpdateError,type 
 import DiagnosticTools from './DiagnosticTools';
 import {connectionChecks,inventoryFailureText} from './connectionDiagnostics';
 import LocalGuide,{type GuideTopic} from './LocalGuide';
-import {useState,useEffect,useRef} from 'react';
+import {useState,useEffect,useRef,type RefObject} from 'react';
 import {createPortal} from 'react-dom';
 import {AnimatePresence,m} from 'motion/react';
 import {useTranslation} from 'react-i18next';
-import {MotionNumber,TabPill,modalBackdropProps,modalPanelProps,useMotion} from './MotionProvider';
+import {TabPill,modalBackdropProps,modalPanelProps,useMotion} from './MotionProvider';
 import {MOTION_EASE} from './motionModel';
 import {invoke} from '@tauri-apps/api/core';
 import {getVersion} from '@tauri-apps/api/app';
@@ -21,31 +21,47 @@ import MarketIcon from './MarketIcon';
 import ChangelogModal from './ChangelogModal';
 import {useEscapeHandler} from './escapeStack';
 import metadata from '../package.json';
+import {communityThemes} from './themeCatalog';
 import './help.css';
+
+const THEME_STORAGE_KEY='myframe.theme.v1';
+const APPEARANCE_STORAGE_KEY='myframe.appearance.v1';
+const LANGUAGE_STORAGE_KEY='myframe.language.v1';
+
+type WelcomeThemeOption={
+ name:string;
+ author:string;
+ bg:string;
+ accent:string;
+ raw:unknown;
+};
+
+function useDialogFocusTrap(containerRef:RefObject<HTMLElement|null>){
+ useEffect(()=>{
+  const prev=document.activeElement as HTMLElement|null;
+  const node=containerRef.current;
+  if(!node)return;
+  const selector='a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])';
+  const focusables=()=>Array.from(node.querySelectorAll<HTMLElement>(selector)).filter(el=>!el.hidden&&el.offsetParent!==null);
+  (focusables()[0]??node).focus();
+  const onKeyDown=(e:KeyboardEvent)=>{
+   if(e.key==='Tab'&&!e.defaultPrevented){
+    const items=focusables();
+    if(!items.length){e.preventDefault();node.focus();return;}
+    const first=items[0],last=items[items.length-1],active=document.activeElement as HTMLElement|null;
+    if(e.shiftKey){if(!active||active===first||!node.contains(active)){e.preventDefault();last.focus();}}
+    else if(!active||active===last||!node.contains(active)){e.preventDefault();first.focus();}
+   }
+  };
+  document.addEventListener('keydown',onKeyDown);
+  return()=>{document.removeEventListener('keydown',onKeyDown);if(prev&&prev.isConnected)prev.focus();};
+ },[containerRef]);
+}
+
 const tourKey='myframe.welcome.seen.v1';
 export function replayWelcome(){window.dispatchEvent(new Event('myframe-welcome'));}
 const ui=(file:string)=>'/reference/ui/'+file;
-type Copy=[string,string];
-type TourTab={id:string;group:number;icon:string;label:Copy;description:Copy;features:Copy[]};
-const tabs:TourTab[]=[
- {id:'foundry',group:0,icon:'build.png',label:['铸造厂','Foundry'],description:['查看收藏，了解下一次制造还需要什么','Check your collection and see what you need for your next craft'],features:[['查看已拥有、已精通与正在制造的物品','See owned, mastered, and crafting items'],['检查部件、资源与掉落来源','Check components, resources, and drop locations'],['展开制造树并收藏目标','Follow crafting trees and save favorites']]},
- {id:'mastery',group:0,icon:'mastery.png',label:['精通助手','Mastery helper'],description:['为下一个段位寻找可升级的装备','Find equipment to level for your next Mastery rank'],features:[['查看段位经验进度','Check your Mastery progress'],['寻找已拥有但尚未精通的装备','Find unmastered equipment you already own'],['查看接下来可制造或升级的装备','See what to craft or level next']]},
- {id:'inventory',group:1,icon:'misc.png',label:['库存','Inventory'],description:['浏览可交易物品，检查可出售的余量','Browse your tradable items and check what you can spare'],features:[['查看 Prime 部件、MOD、赋能与价格','See Prime parts, mods, Arcanes, and their prices'],['检查制造预留与可挂售数量','Review items kept for crafting and safe-to-list quantities'],['通过可选的 warframe.market 账户创建订单','Create listings with an optional warframe.market account']]},
- {id:'relics',group:1,icon:'axi-intact.png',label:['遗物规划','Relic planner'],description:['根据奖励、缺少的物品与预期价值选择遗物','Choose relics by rewards, missing items, or expected value'],features:[['查看奖励、拥有情况与白金价值','Check rewards, ownership, and platinum values'],['比较精炼等级与奖励概率','Compare refinements and reward chances'],['寻找掉落来源并收藏遗物','Find drop sources and save favorite relics']]},
- {id:'resources',group:1,icon:'miscGame.png',label:['资源','Resources'],description:['检查材料、制造需求与源力石','Check your materials, crafting needs, and Archon shards'],features:[['搜索资源库存','Search your resource inventory'],['通过制造助手查找缺少的材料','Find missing ingredients with Crafting helper'],['查看已安装的源力石、效果与融合配方','Review installed shards, effects, and fusion recipes']]},
- {id:'rivens',group:2,icon:'rivenIcon.png',label:['紫卡','Rivens'],description:['查看紫卡，并与市场中的相似属性比较','Review your Rivens and compare similar rolls on the market'],features:[['浏览已揭示与未揭示紫卡','Browse unveiled and veiled Rivens'],['按武器、属性与报价搜索','Search weapons, attributes, and asking prices'],['跟踪感兴趣的市场挂牌','Follow market listings']]},
- {id:'market',group:2,icon:'wfMarket.png',label:['Warframe Market','Warframe Market'],description:['通过可选的 warframe.market 账户管理挂牌','Manage your listings with an optional warframe.market account'],features:[['管理买单、卖单与紫卡合约','Manage buy orders, sell orders, and Riven contracts'],['更新价格、数量与可见性','Update prices, quantities, and listing visibility'],['检查缺少的物品与成交记录','Check missing items and completed trades']]},
- {id:'analytics',group:2,icon:'analytics.png',label:['交易分析','Trading Analytics'],description:['研究价格与交易活动','Research prices and trading activity'],features:[['查看市场价格与交易活动','Explore prices and market activity'],['比较交易物品与伙伴','Compare traded items and trading partners'],['区分收入、支出与净白金','Review platinum received, spent, and net']]},
- {id:'arbitrations',group:3,icon:'Elitium.png',label:['仲裁','Arbitrations'],description:['查看预测，跟踪实时运行与历史记录','Check the forecast, follow a live run, and review past sessions'],features:[['为偏好的任务设置提醒','Set alerts for preferred missions'],['跟踪波次时间与无人机活动','Follow wave timing and drone activity'],['查看已保存的运行并导出报告','Review saved runs and export reports']]},
- {id:'stats',group:3,icon:'line-chart.png',label:['统计','Stats'],description:['跟踪已记录的资产与活动','Track recorded balances and activity'],features:[['跟踪白金、杜卡德、内融核心、现金、阿耶精华与生息精华','Follow Platinum, Ducats, Endo, Credits, Aya, and Vitus'],['按时间查看活动与交易历史','Review activity and trade history over time'],['选择分享内容，历史始于已记录的数据','Choose what to share. History starts with recorded data']]},
- {id:'planner',group:3,icon:'wrench.png',label:['规划','Planner'],description:['结合内融核心与现金规划 MOD 升级','Plan mod upgrades around your Endo and Credits'],features:[['收藏 MOD 并加入规划','Add favorite mods to Mod Planner'],['将升级消耗与资产比较','Compare upgrade costs with your balances'],['通过内融核心助手检查多余 MOD','Review spare mods in Endo helper']]},
-];
-const inGame=[
- {id:'relicRewards',icon:'prime.png',screenshot:'relic-rewards',title:['遗物奖励','Relic rewards'] as Copy,description:['选择奖励时同时查看价值与收藏情况','Choose a reward with its value and your collection in view'] as Copy,features:[['比较小队奖励的白金与杜卡德价值','Compare platinum and ducat values for the squad rewards'],['查看哪些奖励已拥有或已精通','See which rewards you own or have already mastered']] as Copy[]},
- {id:'relicRecommendations',icon:'axi-intact.png',screenshot:'relic-recommendations',title:['遗物推荐','Relic recommendations'] as Copy,description:['在游戏遗物选择界面寻找下一个遗物','Find your next relic alongside the in-game relic selection screen'] as Copy,features:[['关注价值或尚缺少的奖励','Focus on value or the rewards you still need'],['将遗物规划筛选用于推荐','Apply Relic planner filters to recommendations']] as Copy[]},
- {id:'tradeFinished',icon:'trade.png',screenshot:null,title:['交易覆盖层','Trade overlay'] as Copy,description:['查看检测到的成交，并处理匹配的市场订单','Review detected trades and matching market listings'] as Copy,features:[['查看物品、数量、白金与交易伙伴','Review traded items, quantities, platinum, and partners'],['核对匹配订单与交易记录','Review matching listings and trade records'],['通过市场账户管理成交与评价','Manage completion and feedback through your market account']] as Copy[]},
- {id:'rivenOverlay',icon:'rivenIcon.png',screenshot:'riven-overlay',title:['紫卡覆盖层','Riven overlay'] as Copy,description:['查看聊天链接的紫卡，或比较洗练选择','Check a Riven linked in chat or compare reroll options'] as Copy,features:[['查看属性评级与建议','See attribute grades and suggestions'],['在游戏中比较相似市场挂牌','Compare similar market listings in game']] as Copy[]},
-];
+
 const welcomeStepVariants={
  enter:(dir:number)=>({opacity:0,x:dir*16}),
  center:{opacity:1,x:0},
@@ -56,30 +72,254 @@ const welcomeStepReducedVariants={
  center:{opacity:1},
  exit:{opacity:0},
 };
-function WelcomeScreenshot({name,label,en,crop=false}:{name:string|null;label:string;en:boolean;crop?:boolean}){const {reduced}=useMotion(),[failed,setFailed]=useState(false);useEffect(()=>setFailed(false),[name]);const previewLabel=en?'TennoLedger preview: '+label:'天诺手账页面预览：'+label;return <div className="welcomeScreenshot"><AnimatePresence mode="wait" initial={false}><m.div key={`${name??'placeholder'}:${failed?'err':'ok'}`} className="welcomeScreenshotFrame" initial={{opacity:0}} animate={{opacity:1}} exit={{opacity:0}} transition={{duration:reduced?0.09:0.16,ease:'easeOut'}}>{name&&!failed?(crop?<svg className="welcomeScreenshotCrop" viewBox="0 0 1918 1009" role="img" aria-label={previewLabel}><svg width="1918" height="1009" overflow="hidden"><image href={'/reference/onboarding/'+name+'.png'} x="0" y="-23" width="1918" height="1078" onError={()=>setFailed(true)}/></svg></svg>:<img src={'/reference/onboarding/'+name+'.png'} alt={previewLabel} onError={()=>setFailed(true)}/>):<div className="welcomeScreenshotPlaceholder"><svg viewBox="0 0 40 32"><rect x="1" y="1" width="38" height="30" rx="3"/><path d="M1 8h38M8 5h1m3 0h1M8 25l8-8 6 5 5-7 6 10"/></svg><span>{label}</span></div>}</m.div></AnimatePresence></div>;}
-function useDialogFocus(ref:React.RefObject<HTMLElement|null>,onClose:()=>void){useEscapeHandler(true,onClose);useEffect(()=>{const before=document.activeElement as HTMLElement|null;ref.current?.querySelector<HTMLElement>('button,a[href]')?.focus();const key=(e:KeyboardEvent)=>{if(e.key==='Tab'){const nodes=[...ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),summary')??[]].filter(n=>n.getClientRects().length);const first=nodes[0],last=nodes.at(-1);if(e.shiftKey&&(document.activeElement===first||!ref.current?.contains(document.activeElement))){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}}};document.addEventListener('keydown',key);return()=>{document.removeEventListener('keydown',key);before?.isConnected&&before.focus();};},[]);}
-export function WelcomeTour({onNavigate}:{onNavigate:(page:string)=>void}){const [step,setStep]=useState<number|null>(()=>{try{return localStorage.getItem(tourKey)?null:0;}catch{return null;}});const [direction,setDirection]=useState<1|-1>(1);const goStep=(next:number)=>{setDirection(prev=>step===null?prev:next>=step?1:-1);setStep(next);};const finish=()=>{try{localStorage.setItem(tourKey,'true');}catch{}setStep(null);};useEffect(()=>{const start=()=>{setDirection(1);setStep(0);};window.addEventListener('myframe-welcome',start);return()=>window.removeEventListener('myframe-welcome',start);},[]);return createPortal(<AnimatePresence>{step!==null&&<WelcomeContent key="welcome-tour" step={step} direction={direction} setStep={goStep} onClose={finish} onNavigate={onNavigate}/>}</AnimatePresence>,document.body);}
-function WelcomeContent({step,direction,setStep,onClose,onNavigate}:{step:number;direction:1|-1;setStep:(step:number)=>void;onClose:()=>void;onNavigate:(page:string)=>void}){const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a,{reduced}=useMotion();const ref=useRef<HTMLElement>(null),body=useRef<HTMLDivElement>(null),[tab,setTab]=useState(0),[feature,setFeature]=useState(0),[facts,setFacts]=useState<{catalog:number|null;points:number|null;trades:number|null;observed:number|null}>({catalog:null,points:null,trades:null,observed:null});const {status}=useCollector();useDialogFocus(ref,onClose);
- useEffect(()=>{let live=true;void fetch('/catalog.json').then(r=>{if(!r.ok)throw Error();return r.json();}).then(data=>{if(live&&Array.isArray(data.items))setFacts(old=>({...old,catalog:data.items.length}));}).catch(()=>{});if(native)void invoke<Record<string,unknown>>('app_diagnostics').then(data=>{if(live)setFacts(old=>({...old,points:typeof data.recordedPoints==='number'?data.recordedPoints:null,trades:typeof data.recordedTrades==='number'?data.recordedTrades:null}));}).catch(()=>{});return()=>{live=false;};},[]);
- useEffect(()=>{body.current?.scrollTo({top:0});ref.current?.querySelector('.welcomeTabList .selected,.welcomeInGameList .selected')?.scrollIntoView({block:'nearest',inline:'nearest'});},[step,tab,feature]);
- const next=()=>{if(step===1&&tab<tabs.length-1){setTab(tab+1);return;}if(step===2&&feature<inGame.length-1){setFeature(feature+1);return;}if(step===3){onClose();return;}if(step===0)setTab(0);if(step===1)setFeature(0);setStep(step+1);};const back=()=>{if(step===1&&tab>0){setTab(tab-1);return;}if(step===2&&feature>0){setFeature(feature-1);return;}if(step===2)setTab(tabs.length-1);if(step===3)setFeature(inGame.length-1);setStep(Math.max(0,step-1));};const current=tabs[tab],active=inGame[feature];const groups=[L('收藏','Collection'),L('库存','Inventory'),L('交易','Trading'),L('概览','Overview')];const factRows=[{value:facts.catalog,label:L('目录物品','catalog items')},{value:status.lastReadAt?status.observedItems:null,label:L('最近采集物品','items last observed')},{value:facts.points,label:L('资产记录','recorded data points')},{value:facts.trades,label:L('交易记录','recorded trades')},{value:tabs.length,label:L('功能页面','feature pages')}];
- return <m.div className="welcomeRoot" {...modalBackdropProps(reduced)}><m.section ref={ref} className="welcomeTour modalFULLSize" role="dialog" aria-modal="true" aria-label={L('欢迎使用 TennoLedger','Welcome to TennoLedger')} {...modalPanelProps(reduced)}><div className="welcomeHeader"><div className="welcomeSteps">{[L('欢迎','Welcome'),L('浏览页面','Explore tabs'),L('游戏中','In game'),L('连接','Connect')].map((name,n)=><button key={name} className={step===n?'selected':''} onClick={()=>setStep(n)}><span>{n+1}</span>{name}</button>)}</div><button className="welcomeQuiet" onClick={onClose}>{L('跳过引导','Skip tour')}<MarketIcon name="close"/></button></div><div className="welcomeBody" ref={body}>
- <AnimatePresence mode="wait" initial={false} custom={direction}>
-  <m.div key={`welcome-step-${step}`} className="welcomeStepPane" custom={direction} variants={reduced?welcomeStepReducedVariants:welcomeStepVariants} initial="enter" animate="center" exit="exit" transition={reduced?{duration:0.09,ease:'easeOut'}:{duration:0.2,ease:MOTION_EASE.outExpo}}>
-   {step===0?<div className="welcomeIntro"><div className="welcomeIntroCopy"><h1>{L('欢迎使用 TennoLedger','Welcome to TennoLedger')}</h1><p className="welcomeLead">{L('你的 Warframe 库存、制造、精通与交易助手','Your Warframe companion for inventory, crafting, Mastery and trading')}</p></div><div className="welcomeStats">{factRows.map(fact=><div className="welcomeStat" key={fact.label}><strong>{fact.value===null?'—':<MotionNumber value={fact.value} locales={i18n.language}/>}</strong><span>{fact.label}</span></div>)}</div></div>:step===1?<div className="welcomeExplorer"><div className="welcomeTabList">{groups.map((name,n)=><div className="welcomeTabGroup" key={name}><div className="welcomeGroupName">{name}</div>{tabs.map((entry,index)=>entry.group===n&&<button key={entry.id} className={'motionTabBtn'+(tab===index?' selected':'')} onClick={()=>setTab(index)}>{tab===index&&<TabPill layoutId="welcome-feature-pill"/>}<span className="menuItemIcon" style={{maskImage:`url('${ui(entry.icon)}')`}}/><span>{L(...entry.label)}</span></button>)}</div>)}</div><div className="welcomeTabDetail" key={current.id}><div className="welcomeSectionHeading"><div className="welcomeTitleRow"><h2>{L(...current.label)}</h2></div><p>{L(...current.description)}</p></div><WelcomeScreenshot name={current.id} label={L(...current.label)} en={en}/><div className="welcomeDetailFoot"><ul className="welcomeFeatures">{current.features.map(copy=><li key={copy[1]}>{L(...copy)}</li>)}</ul></div></div></div>:step===2?<div className="welcomeInGame"><div className="welcomeInGameCopy"><div className="welcomeSectionHeading"><h2>{L('在你游玩时','While you play')}</h2><p>{L('在游戏中选择遗物奖励、跟踪交易并比较紫卡','Relic picks, trade updates, and Riven comparisons, right in game')}</p></div><div className="welcomeInGameList">{inGame.map((entry,index)=><button key={entry.id} className={'motionTabBtn'+(feature===index?' selected':'')} onClick={()=>setFeature(index)}>{feature===index&&<TabPill layoutId="welcome-feature-pill"/>}<span className="menuItemIcon" style={{maskImage:`url('${ui(entry.icon)}')`}}/><span>{L(...entry.title)}</span></button>)}</div></div><div className={'welcomeInGameVisual'+(!active.screenshot?' welcomeInGameTextOnly':'')}>{active.screenshot&&<WelcomeScreenshot name={active.screenshot} label={L(...active.title)} en={en} crop/>}<div className="welcomeInGameDetails"><h3>{L(...active.title)}</h3><p>{L(...active.description)}</p><ul className="welcomeFeatures">{active.features.map(copy=><li key={copy[1]}>{L(...copy)}</li>)}</ul></div></div></div>:<div className="welcomeConnect"><div className="welcomeSectionHeading"><h2>{L('库存随游戏数据更新','Your inventory, updated as you play')}</h2><p>{L('游玩 Warframe 时保持 TennoLedger 开启','Keep TennoLedger open alongside Warframe')}</p></div><div className="welcomeConnectColumns"><div><ol className="welcomeSetup">{[[L('在这台电脑上运行 Warframe','Play Warframe on this PC'),L('游玩时保持本应用开启','Keep the app open while you play Warframe on this computer')],[L('登录游戏并正常游玩','Sign in and play as normal'),L('启用自动同步后，程序会定期读取可用库存数据','With automatic sync enabled, the app reads available inventory updates regularly')],[L('需要立即更新？','Need a fresh update?'),L('在左侧账户面板选择立即同步','Choose Sync now in your account panel')]].map(([title,text],n)=><li key={title}><span>{n+1}</span><div><strong>{title}</strong><p>{text}</p></div></li>)}</ol></div><div className="welcomeSetupNotes"><div className="welcomeOverwolf"><strong>{L('自动同步游戏数据','Automatic game data sync')}</strong><p>{L('本机库存采集器与游戏画面识别分别运行，库存以读取结果为准','The local inventory collector and screen recognition run separately. Inventory follows the collected data.')}</p></div><div className="welcomeSetupHelp"><strong>{L('库存没有更新？','Inventory not updating?')}</strong><p>{L('打开左侧账户面板的游戏数据诊断','Open game data troubleshooting from your account panel')}</p><p>{L('无需在应用中输入 Warframe 密码。warframe.market 登录独立且可选','You do not need to enter your Warframe password. Signing in to warframe.market is separate and optional')}</p><button className="welcomeTextButton" onClick={()=>{try{sessionStorage.setItem('myframe.openConnectionHelp','true');}catch{}onClose();onNavigate('help');requestAnimationFrame(()=>window.dispatchEvent(new Event('myframe-connection-help')));}}>{L('更多连接帮助','More connection help')}<MarketIcon name="link"/></button></div></div></div></div>}
-  </m.div>
- </AnimatePresence>
- </div><div className="welcomeFooter"><span className="welcomeReplayHint">{L('可在设置中重播此引导','You can replay this tour in Settings')}</span><div className="welcomeFooterActions"><button className="welcomeButton" disabled={step===0} onClick={back}>{L('上一步','Back')}</button><button className="welcomeButton welcomePrimary" onClick={next}>{step===3?L('完成','Finish'):L('下一步','Next')}<MarketIcon name={step===3?'check':'arrow'}/></button></div></div></m.section></m.div>;
+
+export function WelcomeTour({onNavigate}:{onNavigate:(page:string)=>void}){
+ const [step,setStep]=useState<number|null>(()=>{try{return localStorage.getItem(tourKey)?null:0;}catch{return null;}});
+ const [direction,setDirection]=useState<1|-1>(1);
+ const goStep=(next:number)=>{setDirection(prev=>step===null?prev:next>=step?1:-1);setStep(next);};
+ const finish=()=>{try{localStorage.setItem(tourKey,'true');}catch{}setStep(null);};
+ useEffect(()=>{const start=()=>{setDirection(1);setStep(0);};window.addEventListener('myframe-welcome',start);return()=>window.removeEventListener('myframe-welcome',start);},[]);
+ return createPortal(<AnimatePresence>{step!==null&&<WelcomeContent key="welcome-tour" step={step} direction={direction} setStep={goStep} onClose={finish} onNavigate={onNavigate}/>}</AnimatePresence>,document.body);
 }
-export default function Help({onNavigate}:{onNavigate:(page:string)=>void}){const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a;const [diagnosticOpen,setDiagnosticOpen]=useState(()=>{try{return sessionStorage.getItem('myframe.openConnectionHelp')==='true';}catch{return false;}}),[changelogOpen,setChangelogOpen]=useState(false),[version,setVersion]=useState(metadata.version),[portable,setPortable]=useState(false),[checking,setChecking]=useState(false),[networkChecking,setNetworkChecking]=useState(false),[networkReport,setNetworkReport]=useState<NetworkCheckReport|null>(null),[networkError,setNetworkError]=useState(''),[updateText,setUpdateText]=useState(''),[updateError,setUpdateError]=useState(''),[guide,setGuide]=useState<GuideTopic|null>(null);useEffect(()=>{let alive=true;if(native){void getVersion().then(v=>{if(alive)setVersion(v);}).catch(()=>{});void invoke<UpdateConfiguration>('update_configuration').then(c=>{if(alive)setPortable(Boolean(c.portable));}).catch(()=>{});}const open=()=>{try{sessionStorage.removeItem('myframe.openConnectionHelp');}catch{}setDiagnosticOpen(true);};if(diagnosticOpen)try{sessionStorage.removeItem('myframe.openConnectionHelp');}catch{}window.addEventListener('myframe-connection-help',open);return()=>{alive=false;window.removeEventListener('myframe-connection-help',open);};},[]);
+
+function WelcomeContent({step,direction,setStep,onClose,onNavigate}:{step:number;direction:1|-1;setStep:(step:number)=>void;onClose:()=>void;onNavigate:(page:string)=>void}){
+ const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a,{reduced}=useMotion();
+ const ref=useRef<HTMLElement>(null),body=useRef<HTMLDivElement>(null);
+ const collector=useCollector();
+ const [langPref,setLangPref]=useState(()=>{try{return localStorage.getItem(LANGUAGE_STORAGE_KEY)||'auto';}catch{return 'auto';}});
+ const [selectedThemeName,setSelectedThemeName]=useState<string|null>(()=>{try{const raw=localStorage.getItem(THEME_STORAGE_KEY);const parsed=raw?JSON.parse(raw) as {name?:string}:null;return typeof parsed?.name==='string'?parsed.name:null;}catch{return null;}});
+ const [reducedMotionPref,setReducedMotionPref]=useState<boolean>(()=>{try{const raw=localStorage.getItem(APPEARANCE_STORAGE_KEY);const parsed=raw?JSON.parse(raw) as {reducedMotion?:boolean}:null;return Boolean(parsed?.reducedMotion);}catch{return false;}});
+ const [quickThemes]=useState<WelcomeThemeOption[]>(()=>communityThemes.filter(t=>['Midnight Abyss','Orokin','High Contrast','WFMarket Light','Discord Light'].includes(t.name)).slice(0,5).map(t=>({name:t.name,author:t.author,bg:t.palette['color-bg-1'],accent:t.palette['color-tab-active'],raw:t})));
+ const [syncBusy,setSyncBusy]=useState(false);
+ const [syncMsg,setSyncMsg]=useState('');
+
+ useEscapeHandler(true,onClose);
+ useDialogFocusTrap(ref);
+ useEffect(()=>{body.current?.scrollTo({top:0});},[step]);
+
+ const ready=freshAccount(collector.status,Date.now());
+
+ const handleLanguage=async(next:string)=>{
+  setLangPref(next);
+  try{
+   const mod=await import('./i18n');
+   await mod.changeUiLanguage(next);
+  }catch{
+   try{localStorage.setItem(LANGUAGE_STORAGE_KEY,next);}catch{}
+   await i18n.changeLanguage(next==='en'?'en':'zh-CN');
+  }
+ };
+
+ const applyQuickTheme=(option:WelcomeThemeOption|null)=>{
+  try{
+   if(!option){
+    localStorage.removeItem(THEME_STORAGE_KEY);
+    setSelectedThemeName(null);
+   }else{
+    localStorage.setItem(THEME_STORAGE_KEY,JSON.stringify(option.raw));
+    setSelectedThemeName(option.name);
+   }
+   window.dispatchEvent(new Event(THEME_STORAGE_KEY));
+  }catch{}
+ };
+
+ const toggleReducedMotion=()=>{
+  const next=!reducedMotionPref;
+  setReducedMotionPref(next);
+  try{
+   const raw=localStorage.getItem(APPEARANCE_STORAGE_KEY);
+   const prev=raw?JSON.parse(raw) as Record<string,unknown>:{accent:'violet'};
+   localStorage.setItem(APPEARANCE_STORAGE_KEY,JSON.stringify({...prev,reducedMotion:next}));
+   window.dispatchEvent(new Event(APPEARANCE_STORAGE_KEY));
+  }catch{}
+ };
+
+ const handleEnableSync=async()=>{
+  if(!native||syncBusy)return;
+  setSyncBusy(true);setSyncMsg('');
+  try{
+   collector.setStatus(await invoke('collector_set_enabled',{enabled:true}));
+   await requestGameSync(invoke);
+   setSyncMsg(L('已开启自动同步并请求首次读取','Auto-sync enabled and initial sync requested'));
+  }catch(e){
+   setSyncMsg(String(e));
+  }finally{
+   setSyncBusy(false);
+  }
+ };
+
+ const handleSyncNow=async()=>{
+  if(!native||syncBusy)return;
+  setSyncBusy(true);setSyncMsg('');
+  try{
+   await requestGameSync(invoke);
+   setSyncMsg(L('已请求刷新游戏数据','Game data sync requested'));
+  }catch(e){
+   setSyncMsg(String(e));
+  }finally{
+   setSyncBusy(false);
+  }
+ };
+
+ const next=()=>{if(step>=2){onClose();return;}setStep(step+1);};
+ const back=()=>{setStep(Math.max(0,step-1));};
+
+ return <m.div className="welcomeRoot" {...modalBackdropProps(reduced)}>
+  <m.section ref={ref} tabIndex={-1} onKeyDown={e=>{if(e.key==='Tab'&&!ref.current)e.preventDefault();}} className="welcomeTour modalFULLSize" role="dialog" aria-modal="true" aria-label={L('欢迎使用 TennoLedger','Welcome to TennoLedger')} {...modalPanelProps(reduced)}>
+   <div className="welcomeHeader">
+    <div className="welcomeSteps">
+     {[L('1. 语言与主题','1. Language & Theme'),L('2. 自动同步检查','2. Auto-Sync Check'),L('3. 快捷导航上手','3. Shortcuts & Go')].map((name,n)=>(
+      <button key={name} type="button" className={'motionTabBtn'+(step===n?' selected':'')} onClick={()=>setStep(n)}>
+       {step===n&&<TabPill layoutId="welcome-step-pill" className="motionTabPill"/>}
+       <span className="motionTabLabel">{name}</span>
+      </button>
+     ))}
+    </div>
+    <button type="button" className="welcomeQuiet" onClick={onClose}>{L('跳过引导','Skip setup')}<MarketIcon name="close"/></button>
+   </div>
+   <div className="welcomeBody" ref={body}>
+    <AnimatePresence mode="wait" initial={false} custom={direction}>
+     <m.div key={`welcome-step-${step}`} className="welcomeStepPane" custom={direction} variants={reduced?welcomeStepReducedVariants:welcomeStepVariants} initial="enter" animate="center" exit="exit" transition={reduced?{duration:0.09,ease:'easeOut'}:{duration:0.2,ease:MOTION_EASE.outExpo}}>
+      {step===0&&(
+       <div className="welcomeSetupStep">
+        <div className="welcomeSectionHeading">
+         <h1>{L('欢迎使用 TennoLedger','Welcome to TennoLedger')}</h1>
+         <p>{L('30 秒完成界面语言、配色主题与动效偏好配置，随时可在设置中更改。','Set up your language, theme, and motion preferences in 30 seconds — changeable anytime in Settings.')}</p>
+        </div>
+        <div className="welcomeSetupCards">
+         <section className="welcomeSetupCard">
+          <h3>{L('界面语言','Interface Language')}</h3>
+          <div className="welcomeOptionRow" role="group" aria-label={L('界面语言','Interface Language')}>
+           {([['auto',L('跟随 Warframe','Follow Warframe')],['zh-CN','简体中文'],['en','English']] as const).map(([id,label])=>(
+            <button key={id} type="button" className={'motionTabBtn welcomeChoiceBtn'+(langPref===id?' selected':'')} aria-pressed={langPref===id} onClick={()=>void handleLanguage(id)}>
+             {langPref===id&&<TabPill layoutId="welcome-lang-pill" className="motionTabPill"/>}
+             <span className="motionTabLabel">{label}</span>
+            </button>
+           ))}
+          </div>
+         </section>
+         <section className="welcomeSetupCard">
+          <h3>{L('主题风格（全部符合 WCAG AA 对比度）','Theme (All WCAG AA Verified)')}</h3>
+          <div className="welcomeThemeGrid">
+           <button type="button" className={'welcomeThemeCard'+(!selectedThemeName?' selected':'')} aria-pressed={!selectedThemeName} onClick={()=>applyQuickTheme(null)}>
+            <span className="welcomeThemeSwatch" style={{background:'#101623',borderColor:'#5923cb'}}/>
+            <span><strong>{L('默认暗夜','Default Dark')}</strong><small>TennoLedger</small></span>
+           </button>
+           {quickThemes.map(theme=>{
+            const isSelected=selectedThemeName===theme.name;
+            return <button key={theme.name} type="button" className={'welcomeThemeCard'+(isSelected?' selected':'')} aria-pressed={isSelected} onClick={()=>applyQuickTheme(theme)}>
+             <span className="welcomeThemeSwatch" style={{background:theme.bg,borderColor:theme.accent}}/>
+             <span><strong>{theme.name}</strong><small>{theme.author}</small></span>
+            </button>;
+           })}
+          </div>
+         </section>
+         <section className="welcomeSetupCard">
+          <h3>{L('动效偏好','Motion Preference')}</h3>
+          <label className="welcomeToggleRow">
+           <input type="checkbox" role="switch" checked={reducedMotionPref} onChange={toggleReducedMotion}/>
+           <span><strong>{L('开启「减少动效」','Enable Reduce Motion')}</strong><small>{L('关闭页面滑动与数字滚动等表现型动效，保留清晰的基础状态淡入','Disables expressive slides and rolling counters while preserving subtle functional fades')}</small></span>
+          </label>
+         </section>
+        </div>
+       </div>
+      )}
+      {step===1&&(
+       <div className="welcomeSetupStep">
+        <div className="welcomeSectionHeading">
+         <h2>{L('本地自动同步检查','Local Auto-Sync Check')}</h2>
+         <p>{L('游玩 Warframe 时保持本应用开启，自动读取库存、蓝图与段位进度，无需输入游戏密码。','Keep TennoLedger open while playing Warframe to sync inventory, Foundry, and Mastery locally — no game password required.')}</p>
+        </div>
+        <div className="welcomeConnectColumns">
+         <div className="welcomeSetupCard">
+          <div className={'welcomeSyncBanner'+(ready?' is-ready':collector.status.enabled?' is-enabled':'')}>
+           <MarketIcon name={ready?'check':'refresh'}/>
+           <div>
+            <strong>{ready?L('游戏数据已就绪','Game data is up to date'):collector.status.enabled?L('自动同步已开启，等待游戏会话','Auto-sync enabled — waiting for Warframe'):L('自动同步尚未开启','Auto-sync is currently off')}</strong>
+            <p>{native?L('本机采集器仅在本地读取，数据安全保存在你的电脑。','The local collector runs strictly on your PC with local storage.'):L('浏览器预览模式下无法读取本地游戏进程，请在桌面端使用。','Browser preview cannot read local game data. Use the desktop app.')}</p>
+           </div>
+          </div>
+          <div className="welcomeSyncActions">
+           {!collector.status.enabled?(
+            <button type="button" className="welcomeButton welcomePrimary" disabled={!native||syncBusy} onClick={()=>void handleEnableSync()}>{syncBusy?L('启用中…','Enabling…'):L('一键启用自动同步','Enable Auto-Sync')}</button>
+           ):(
+            <button type="button" className="welcomeButton welcomePrimary" disabled={!native||syncBusy} onClick={()=>void handleSyncNow()}>{syncBusy?L('同步中…','Syncing…'):L('立即同步一次','Sync Now')}</button>
+           )}
+           <button type="button" className="welcomeButton" onClick={()=>{try{sessionStorage.setItem('myframe.openConnectionHelp','true');}catch{}onClose();onNavigate('help');requestAnimationFrame(()=>window.dispatchEvent(new Event('myframe-connection-help')));}}>{L('打开连接诊断','Open Diagnostics')}</button>
+          </div>
+          {syncMsg&&<p className="welcomeSyncFeedback" role="status">{syncMsg}</p>}
+         </div>
+         <div className="welcomeSetupNotes">
+          <div className="welcomeOverwolf">
+           <strong>{L('隐私与账号分离','Privacy & Account Separation')}</strong>
+           <p>{L('• 无需提供任何 Warframe 账号或密码','• Never asks for your Warframe email or password')}</p>
+           <p>{L('• warframe.market 登录完全独立且可选','• warframe.market sign-in is completely separate and optional')}</p>
+           <p>{L('• 可在「设置 → 数据」随时切换同步或导出完整备份','• Manage sync, profiles, and full backups anytime in Settings → Data')}</p>
+          </div>
+         </div>
+        </div>
+       </div>
+      )}
+      {step===2&&(
+       <div className="welcomeSetupStep">
+        <div className="welcomeSectionHeading">
+         <h2>{L('键盘优先 · 极速上手','Keyboard-First Orientation')}</h2>
+         <p>{L('掌握这几个核心快捷键，随时一键跳往任意装备、挂单或 Ordis AI 助手。','Master these core shortcuts to jump to any item, listing, or Ordis AI in one keystroke.')}</p>
+        </div>
+        <div className="welcomeShortcutGrid">
+         {[
+          ['Ctrl + K',L('全局命令面板','Command Palette'),L('输入 > 操作、@ 物品、# 待办、? 设置，支持中文拼音搜索','Prefix > actions, @ items, # todos, ? settings')],
+          ['G → 字母',L('极速页面跳转','Go-To Chords'),L('按 G 后按 F 铸造厂 / I 库存 / R 遗物 / T 市场 / V 紫卡 / O Ordis','Press G then F Foundry / I Inventory / R Relics / T Market / O Ordis')],
+          ['/',L('聚焦当前搜索','Focus Search'),L('任意页面按下 / 直接定位搜索栏，Alt+←/→ 历史后退前进','Press / to focus search, Alt+←/→ to navigate history')],
+          ['?',L('快捷键一览','Shortcuts Help'),L('随时按下 ? 查看完整快捷键表，Ctrl+B 折叠侧栏','Press ? anytime for all shortcuts, Ctrl+B to collapse rails')],
+         ].map(([key,title,desc])=>(
+          <div key={key} className="welcomeShortcutCard">
+           <kbd>{key}</kbd>
+           <strong>{title}</strong>
+           <p>{desc}</p>
+          </div>
+         ))}
+        </div>
+        <div className="welcomeQuickStartRow">
+         <span>{L('天诺手账页面预览：','TennoLedger preview: ')}</span>
+         {([['foundry',L('铸造厂','Foundry')],['inventory',L('库存','Inventory')],['relic',L('遗物规划','Relic Planner')],['ordis',L('Ordis 工作台','Ordis Workspace')]] as const).map(([pageId,label])=>(
+          <button key={pageId} type="button" className="welcomeButton" onClick={()=>{onClose();onNavigate(pageId);}}>{label}</button>
+         ))}
+        </div>
+       </div>
+      )}
+     </m.div>
+    </AnimatePresence>
+   </div>
+   <div className="welcomeFooter">
+    <span className="welcomeReplayHint">{L('可在「设置 → 通用」随时重播此引导','Replay this setup anytime in Settings → General')}</span>
+    <div className="welcomeFooterActions">
+     <button type="button" className="welcomeButton" disabled={step===0} onClick={back}>{L('上一步','Back')}</button>
+     <button type="button" className="welcomeButton welcomePrimary" onClick={next}>{step===2?L('开始使用','Get Started'):L('下一步','Next')}<MarketIcon name={step===2?'check':'arrow'}/></button>
+    </div>
+   </div>
+  </m.section>
+ </m.div>;
+}
+
+export default function Help({onNavigate}:{onNavigate:(page:string)=>void}){
+ const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a;
+ const [diagnosticOpen,setDiagnosticOpen]=useState(()=>{try{return sessionStorage.getItem('myframe.openConnectionHelp')==='true';}catch{return false;}}),[changelogOpen,setChangelogOpen]=useState(false),[version,setVersion]=useState(metadata.version),[portable,setPortable]=useState(false),[checking,setChecking]=useState(false),[networkChecking,setNetworkChecking]=useState(false),[networkReport,setNetworkReport]=useState<NetworkCheckReport|null>(null),[networkError,setNetworkError]=useState(''),[updateText,setUpdateText]=useState(''),[updateError,setUpdateError]=useState(''),[guide,setGuide]=useState<GuideTopic|null>(null);
+ useEffect(()=>{let alive=true;if(native){void getVersion().then(v=>{if(alive)setVersion(v);}).catch(()=>{});void invoke<UpdateConfiguration>('update_configuration').then(c=>{if(alive)setPortable(Boolean(c.portable));}).catch(()=>{});}const open=()=>{try{sessionStorage.removeItem('myframe.openConnectionHelp');}catch{}setDiagnosticOpen(true);};if(diagnosticOpen)try{sessionStorage.removeItem('myframe.openConnectionHelp');}catch{}window.addEventListener('myframe-connection-help',open);return()=>{alive=false;window.removeEventListener('myframe-connection-help',open);};},[]);
 
  async function inspectNetwork(){setNetworkChecking(true);setNetworkError('');try{const report=await checkUpdateNetwork();setNetworkReport(report);}catch(e){setNetworkError(e instanceof Error?e.message:String(e));}finally{setNetworkChecking(false);}}
  async function inspectUpdate(){setChecking(true);setUpdateText('');setUpdateError('');try{const config=await invoke<UpdateConfiguration>('update_configuration');setPortable(Boolean(config.portable));if(!config.configured){setUpdateText(L('更新源未配置','Update source is not configured'));return;}const update=await checkApplicationUpdate({portable:Boolean(config.portable)});try{setUpdateText(update?L('可用版本：','Available version: ')+update.version:L('已是最新版本','Up to date'));}finally{await update?.close();}}catch(e){setUpdateError(safeUpdateError(e));}finally{setChecking(false);}}
- return <section className="helpPage aboutTab"><div className="aboutIntro"><div><h2>TennoLedger</h2><p>{L('Warframe 桌面助手','Warframe desktop companion')}</p></div><img className="aboutBrand" src={'/tenno-ledger.svg'} alt=""/></div><div className="aboutMainLinkContainerOuter"><div className="aboutMainLinkContainer">{([['guide','wiki',L('使用指南','User guide'),L('TennoLedger 功能与使用方法','Using TennoLedger')],['faq','faq',L('常见问题','Frequently asked questions'),L('TennoLedger 问题解答','TennoLedger questions and answers')],['data','wiki',L('数据接入指南','Data connection guide'),L('游戏同步与市场连接','Game sync and market connection')]] as const).map(([topic,icon,title,subtitle])=><button key={topic} className="aboutMainLinkItem" onClick={()=>setGuide(topic)}><span className={'aboutMainLinkItemImage '+icon}/><div className="aboutMainLinkText"><strong>{title}</strong><span>{subtitle}</span></div></button>)}<button className="aboutMainLinkItem aboutSupportCard" onClick={()=>setDiagnosticOpen(true)}><svg className="aboutMainLinkItemImage patreon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z" strokeLinejoin="round"/></svg><div className="aboutMainLinkText"><strong>{L('游戏数据','Warframe data')}</strong><span>{L('账户、库存与进度连接诊断','Troubleshoot account, inventory and progress')}</span></div></button></div></div><div className="aboutSection helpReplay"><h3>{L('探索 TennoLedger','Explore TennoLedger')}</h3><p>{L('浏览功能页面与游戏内覆盖层','Explore the tabs and in-game overlays')}</p><div><button onClick={replayWelcome}>{L('重播欢迎引导','Replay welcome tour')}</button><button onClick={()=>onNavigate('settings')}>{L('设置','Settings')}</button></div></div><DiagnosticTools/><div className="aboutFooter"><div className="aboutSection credits small"><div>TennoLedger · MIT</div><div>{L('第三方 Warframe 应用，与 Digital Extremes 无隶属关系','A third-party Warframe app, not affiliated with Digital Extremes.')}</div></div><div className="aboutUpdateColumn"><div className="aboutVersionLabel">{L('版本','Version')} <span>{version}</span>{portable&&<span> · {L('便携版','Portable')}</span>}</div><div className="aboutUpdateActions"><button type="button" className="buttonChangelog" onClick={()=>setChangelogOpen(true)}>{L('更新日志','What\'s new')}</button><button type="button" className="buttonNetwork" disabled={!native||networkChecking} onClick={()=>void inspectNetwork()}>{networkChecking?L('测速中…','Checking…'):L('网络检查','Check network')}</button><button className="buttonUpdate" disabled={!native||checking} onClick={()=>void inspectUpdate()}>{checking?L('检查中…','Checking…'):L('检查更新','Check for updates')}</button></div>{networkError&&<small role="alert">{networkError}</small>}{networkReport&&<div className="aboutNetworkReport" role="status"><div className="aboutNetworkSummary">{networkCheckSummary(networkReport,en)}</div><div className="aboutNetworkList">{networkReport.mirrors.map(m=><div key={m.id} className={'aboutNetworkRow'+(m.reachable?' ok':' fail')}><span className="aboutNetworkName">{mirrorLabel(m.id,en)}{networkReport.recommended===m.id&&<em className="aboutNetworkBadge">{L('推荐','Recommended')}</em>}</span><span className="aboutNetworkStatus">{mirrorProbeSummary(m,en)}</span><a href={m.releaseUrl} target="_blank" rel="noopener noreferrer">{L('下载页','Download')}</a></div>)}</div></div>}{updateText&&<small role="status">{updateText}</small>}{updateError&&<UpdateFailureNotice error={updateError} en={en}/>}</div></div>{createPortal(<AnimatePresence>{diagnosticOpen&&<ConnectionHelp key="connection-help" onClose={()=>setDiagnosticOpen(false)} onGuide={()=>{setDiagnosticOpen(false);setGuide('data');}}/>}</AnimatePresence>,document.body)}{guide&&<LocalGuide topic={guide} en={en} onClose={()=>setGuide(null)} onNavigate={onNavigate} onDiagnostics={()=>{setGuide(null);setDiagnosticOpen(true);}}/>}<AnimatePresence>{changelogOpen&&<ChangelogModal key="changelog-modal" en={en} version={version} onClose={()=>setChangelogOpen(false)}/>}</AnimatePresence></section>;
+ return <section className="helpPage aboutTab"><div className="aboutIntro"><div><h2>TennoLedger</h2><p>{L('Warframe 桌面助手','Warframe desktop companion')}</p></div><img className="aboutBrand" src={'/tenno-ledger.svg'} alt=""/></div><div className="aboutMainLinkContainerOuter"><div className="aboutMainLinkContainer">{([['guide','wiki',L('使用指南','User guide'),L('TennoLedger 功能与使用方法','Using TennoLedger')],['faq','faq',L('常见问题','Frequently asked questions'),L('TennoLedger 问题解答','TennoLedger questions and answers')],['data','wiki',L('数据接入指南','Data connection guide'),L('游戏同步与市场连接','Game sync and market connection')]] as const).map(([topic,icon,title,subtitle])=><button key={topic} className="aboutMainLinkItem" onClick={()=>setGuide(topic)}><span className={'aboutMainLinkItemImage '+icon}/><div className="aboutMainLinkText"><strong>{title}</strong><span>{subtitle}</span></div></button>)}<button className="aboutMainLinkItem aboutSupportCard" onClick={()=>setDiagnosticOpen(true)}><svg className="aboutMainLinkItemImage patreon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1.1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21l8.8-8.6a5.5 5.5 0 0 0 0-7.8Z" strokeLinejoin="round"/></svg><div className="aboutMainLinkText"><strong>{L('游戏数据','Warframe data')}</strong><span>{L('账户、库存与进度连接诊断','Troubleshoot account, inventory and progress')}</span></div></button></div></div><div className="aboutSection helpReplay"><h3>{L('探索 TennoLedger','Explore TennoLedger')}</h3><p>{L('快速配置语言、主题、自动同步与快捷键','Quick setup for language, themes, auto-sync and shortcuts')}</p><div><button onClick={replayWelcome}>{L('重播欢迎引导','Replay welcome tour')}</button><button onClick={()=>onNavigate('settings')}>{L('设置','Settings')}</button></div></div><DiagnosticTools/><div className="aboutFooter"><div className="aboutSection credits small"><div>TennoLedger · MIT</div><div>{L('第三方 Warframe 应用，与 Digital Extremes 无隶属关系','A third-party Warframe app, not affiliated with Digital Extremes.')}</div></div><div className="aboutUpdateColumn"><div className="aboutVersionLabel">{L('版本','Version')} <span>{version}</span>{portable&&<span> · {L('便携版','Portable')}</span>}</div><div className="aboutUpdateActions"><button type="button" className="buttonChangelog" onClick={()=>setChangelogOpen(true)}>{L('更新日志','What\'s new')}</button><button type="button" className="buttonNetwork" disabled={!native||networkChecking} onClick={()=>void inspectNetwork()}>{networkChecking?L('测速中…','Checking…'):L('网络检查','Check network')}</button><button className="buttonUpdate" disabled={!native||checking} onClick={()=>void inspectUpdate()}>{checking?L('检查中…','Checking…'):L('检查更新','Check for updates')}</button></div>{networkError&&<small role="alert">{networkError}</small>}{networkReport&&<div className="aboutNetworkReport" role="status"><div className="aboutNetworkSummary">{networkCheckSummary(networkReport,en)}</div><div className="aboutNetworkList">{networkReport.mirrors.map(m=><div key={m.id} className={'aboutNetworkRow'+(m.reachable?' ok':' fail')}><span className="aboutNetworkName">{mirrorLabel(m.id,en)}{networkReport.recommended===m.id&&<em className="aboutNetworkBadge">{L('推荐','Recommended')}</em>}</span><span className="aboutNetworkStatus">{mirrorProbeSummary(m,en)}</span><a href={m.releaseUrl} target="_blank" rel="noopener noreferrer">{L('下载页','Download')}</a></div>)}</div></div>}{updateText&&<small role="status">{updateText}</small>}{updateError&&<UpdateFailureNotice error={updateError} en={en}/>}</div></div>{createPortal(<AnimatePresence>{diagnosticOpen&&<ConnectionHelp key="connection-help" onClose={()=>setDiagnosticOpen(false)} onGuide={()=>{setDiagnosticOpen(false);setGuide('data');}}/>}</AnimatePresence>,document.body)}{guide&&<LocalGuide topic={guide} en={en} onClose={()=>setGuide(null)} onNavigate={onNavigate} onDiagnostics={()=>{setGuide(null);setDiagnosticOpen(true);}}/>}<AnimatePresence>{changelogOpen&&<ChangelogModal key="changelog-modal" en={en} version={version} onClose={()=>setChangelogOpen(false)}/>}</AnimatePresence></section>;
 }
-function ConnectionHelp({onClose,onGuide}:{onClose:()=>void;onGuide:()=>void}){const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a,{reduced}=useMotion();const {status}=useCollector(),ref=useRef<HTMLElement>(null),[diagnostics,setDiagnostics]=useState<Record<string,unknown>|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);useDialogFocus(ref,onClose);const alive=useRef(true);useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
+
+function ConnectionHelp({onClose,onGuide}:{onClose:()=>void;onGuide:()=>void}){
+ const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(a:string,b:string)=>en?b:a,{reduced}=useMotion();
+ const {status}=useCollector(),ref=useRef<HTMLElement>(null),[diagnostics,setDiagnostics]=useState<Record<string,unknown>|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+ useEscapeHandler(true,onClose);
+ useDialogFocusTrap(ref);
+ const alive=useRef(true);useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
  async function retrySync(){if(!native||busy)return;setBusy(true);setError('');try{await requestGameSync(invoke);const data=await invoke<Record<string,unknown>>('app_diagnostics');if(alive.current)setDiagnostics(data);}catch(e){if(alive.current)setError(String(e));}finally{if(alive.current)setBusy(false);}}
  async function inspect(){if(!native)return;setBusy(true);setError('');try{const data=await invoke<Record<string,unknown>>('app_diagnostics');if(alive.current)setDiagnostics(data);}catch(e){if(alive.current)setError(String(e));}finally{if(alive.current)setBusy(false);}}useEffect(()=>{void inspect();},[]);
  const ready=freshAccount(status,Date.now()),test=(key:string):boolean|null=>typeof diagnostics?.[key]==='boolean'?diagnostics[key] as boolean:null;const {game,inventory}=connectionChecks(status.scanCode,diagnostics),failure=inventoryFailureText(status.scanCode,en);const ocrAvailable=test('ocrAvailable'),ocrHealthyDiag=test('ocrHealthy'),diagCode=typeof diagnostics?.collectorCode==='string'?diagnostics.collectorCode:status.code,diagGate=typeof diagnostics?.ocrGate==='string'?diagnostics.ocrGate:status.ocrGate,diagEnabled=typeof diagnostics?.collectorEnabled==='boolean'?diagnostics.collectorEnabled:status.enabled,workerDiag=collectorWorkerStatus(diagCode,diagGate,diagEnabled,en),ocrOk=ocrHealthyDiag!==null?ocrHealthyDiag:ocrAvailable===null?null:ocrAvailable&&(!diagEnabled||!workerDiag.degraded),ocrDescription=workerDiag.degraded?`${workerDiag.label}${en?': ':'：'}${workerDiag.hint}`:ocrAvailable===false?L('保留完整安装包中的 collector 目录','Retain the complete collector directory from the application package'):L('画面识别进程未运行，请重新启用自动同步或重启应用','Screen recognition worker is not running; re-enable automatic sync or restart the app');const checks=[{title:L('Warframe 正在运行','Warframe is running'),ok:game,description:L('在这台电脑上打开 Warframe','Open Warframe on this PC')},{title:L('已启用自动同步','Automatic sync enabled'),ok:test('collectorEnabled'),description:L('点击重新同步以启用','Choose Retry sync to enable it')},{title:L('库存采集组件可用','Inventory collector available'),ok:test('helperAvailable'),description:L('保留完整安装包中的 helper 目录','Retain the complete helper directory from the application package')},{title:L('库存数据可用','Inventory data available'),ok:inventory,description:failure??L('登录游戏后请求同步，保留上次数据直至成功','Request a sync after signing in; previous data remains until it succeeds')},{title:L('画面识别组件可用','Screen recognition available'),ok:ocrOk,description:ocrDescription}];
- return <m.div className="connectionHelpShade" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}} {...modalBackdropProps(reduced)}><m.section ref={ref} className="connectionHelpDialog" role="dialog" aria-modal="true" aria-labelledby="connectionHelpTitle" {...modalPanelProps(reduced)}><header><h2 id="connectionHelpTitle">{L('游戏数据','Warframe data')}</h2><button aria-label={L('关闭','Close')} onClick={onClose}><img src={ui('close.png')} alt=""/></button></header><div className="connectionHelpBody"><div className="helpModalContainer"><div className={'connectionHelpSummary'+(ready?' ready':'')}><MarketIcon name={ready?'check':'warning'}/><div><strong>{ready?L('游戏数据已更新','Your data is up to date'):native&&!status.enabled?L('同步已暂停','Sync paused'):L('等待游戏数据','Waiting for game data')}</strong><p>{L('程序会在你游玩时检测账户、库存与进度','The app detects your account, inventory and progress as you play')}</p></div></div>{!ready&&<p className="helpLocalRequirement"><strong>{L('Warframe 必须与应用运行在同一台电脑上。','Warframe must run locally on the same PC as the app.')}</strong> {L('云游戏或其他设备中的游戏数据不可用','Cloud gaming or playing on another device will not provide local game data.')}</p>}<div className="helpDataUpdate"><MarketIcon name="refresh"/><div><strong>{L('触发数据更新','Trigger a data update')}</strong><p>{L('登录游戏后，通过账户面板立即同步。也可点击下方重新同步','After signing in, choose Sync now in the account panel, or Retry sync below.')}</p><div className="helpDiagnosticActions"><button disabled={!native||busy} onClick={()=>void retrySync()}>{L('重新同步','Retry sync')}</button><button disabled={!native||busy} onClick={()=>void inspect()}>{busy?L('检查中…','Checking…'):L('重新检查','Check again')}</button></div></div></div><div className="helpModalChecklistGlobalContainer"><div className="helpChecklistHeading"><strong>{L('设置检查','Setup checklist')}</strong><span>{busy?L('检查中…','Checking…'):L(checks.filter(c=>c.ok===true).length+' / 5 通过',checks.filter(c=>c.ok===true).length+' / 5 passed')}</span></div>{error&&<p className="connectionCheckError" role="alert">{error}</p>}{failure&&<p className="connectionCheckError" role="alert">{failure}</p>}<div className="modalHelpChecklistContainer">{checks.map(item=><div key={item.title} className={'modalHelpChecklistItem '+(item.ok===true?'ok':item.ok===false?'error':'na')}><span className="helpCheckMark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={item.ok===true?'m5 12 4 4L19 6':item.ok===false?'M12 6v7m0 4v.5':'M7 12h10'}/></svg></span><div className="helpCheckContent"><div className="helpCheckHeading"><strong>{item.title}</strong><span className="helpCheckStatus">{item.ok===true?L('通过','Passed'):item.ok===false?L('需要处理','Needs attention'):busy?L('检查中…','Checking…'):L('未检查','Not checked')}</span></div>{item.ok===false&&<p>{item.description}</p>}</div></div>)}</div>{!native&&<p className="helpChecklistDescription">{L('自动检查在桌面版中可用','Automatic checks are available in the desktop app')}</p>}</div></div></div><footer className="connectionHelpFooter"><button onClick={onGuide}>{L('查看 TennoLedger 接入指南','View TennoLedger data guide')}</button>{diagnostics&&<button onClick={()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(diagnostics,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='tennoledger-diagnostics.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}}>{L('导出摘要','Export summary')}</button>}<button onClick={onClose}>{ready?L('完成','Done'):L('关闭','Close')}</button></footer></m.section></m.div>;
+ return <m.div className="connectionHelpShade" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}} {...modalBackdropProps(reduced)}><m.section ref={ref} tabIndex={-1} className="connectionHelpDialog" role="dialog" aria-modal="true" aria-labelledby="connectionHelpTitle" {...modalPanelProps(reduced)}><header><h2 id="connectionHelpTitle">{L('游戏数据','Warframe data')}</h2><button aria-label={L('关闭','Close')} onClick={onClose}><img src={ui('close.png')} alt=""/></button></header><div className="connectionHelpBody"><div className="helpModalContainer"><div className={'connectionHelpSummary'+(ready?' ready':'')}><MarketIcon name={ready?'check':'warning'}/><div><strong>{ready?L('游戏数据已更新','Your data is up to date'):native&&!status.enabled?L('同步已暂停','Sync paused'):L('等待游戏数据','Waiting for game data')}</strong><p>{L('程序会在你游玩时检测账户、库存与进度','The app detects your account, inventory and progress as you play')}</p></div></div>{!ready&&<p className="helpLocalRequirement"><strong>{L('Warframe 必须与应用运行在同一台电脑上。','Warframe must run locally on the same PC as the app.')}</strong> {L('云游戏或其他设备中的游戏数据不可用','Cloud gaming or playing on another device will not provide local game data.')}</p>}<div className="helpDataUpdate"><MarketIcon name="refresh"/><div><strong>{L('触发数据更新','Trigger a data update')}</strong><p>{L('登录游戏后，通过账户面板立即同步。也可点击下方重新同步','After signing in, choose Sync now in the account panel, or Retry sync below.')}</p><div className="helpDiagnosticActions"><button disabled={!native||busy} onClick={()=>void retrySync()}>{L('重新同步','Retry sync')}</button><button disabled={!native||busy} onClick={()=>void inspect()}>{busy?L('检查中…','Checking…'):L('重新检查','Check again')}</button></div></div></div><div className="helpModalChecklistGlobalContainer"><div className="helpChecklistHeading"><strong>{L('设置检查','Setup checklist')}</strong><span>{busy?L('检查中…','Checking…'):L(checks.filter(c=>c.ok===true).length+' / 5 通过',checks.filter(c=>c.ok===true).length+' / 5 passed')}</span></div>{error&&<p className="connectionCheckError" role="alert">{error}</p>}{failure&&<p className="connectionCheckError" role="alert">{failure}</p>}<div className="modalHelpChecklistContainer">{checks.map(item=><div key={item.title} className={'modalHelpChecklistItem '+(item.ok===true?'ok':item.ok===false?'error':'na')}><span className="helpCheckMark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={item.ok===true?'m5 12 4 4L19 6':item.ok===false?'M12 6v7m0 4v.5':'M7 12h10'}/></svg></span><div className="helpCheckContent"><div className="helpCheckHeading"><strong>{item.title}</strong><span className="helpCheckStatus">{item.ok===true?L('通过','Passed'):item.ok===false?L('需要处理','Needs attention'):busy?L('检查中…','Checking…'):L('未检查','Not checked')}</span></div>{item.ok===false&&<p>{item.description}</p>}</div></div>)}</div>{!native&&<p className="helpChecklistDescription">{L('自动检查在桌面版中可用','Automatic checks are available in the desktop app')}</p>}</div></div></div><footer className="connectionHelpFooter"><button onClick={onGuide}>{L('查看 TennoLedger 接入指南','View TennoLedger data guide')}</button>{diagnostics&&<button onClick={()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(diagnostics,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='tennoledger-diagnostics.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}}>{L('导出摘要','Export summary')}</button>}<button onClick={onClose}>{ready?L('完成','Done'):L('关闭','Close')}</button></footer></m.section></m.div>;
 }

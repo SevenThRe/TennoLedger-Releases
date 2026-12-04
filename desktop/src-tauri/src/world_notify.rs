@@ -1,5 +1,53 @@
 use crate::world::Notice;
+use std::sync::OnceLock;
 use tauri::{Emitter, Manager};
+
+const TRACE_KEEP_FILES: usize = 3;
+static WEBHOOK_CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+
+fn shared_webhook_client() -> Result<&'static reqwest::blocking::Client, String> {
+    if let Some(client) = WEBHOOK_CLIENT.get() {
+        return Ok(client);
+    }
+    let built = reqwest::blocking::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| String::new())?;
+    let _ = WEBHOOK_CLIENT.set(built);
+    WEBHOOK_CLIENT.get().ok_or_else(String::new)
+}
+
+fn prune_stale_trace_files(dir: &std::path::Path, current_name: &str, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(std::time::SystemTime, String, std::path::PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("notification-trace-") && name.ends_with(".jsonl") {
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            files.push((modified, name, entry.path()));
+        }
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let max_others = keep.saturating_sub(1);
+    let mut kept_others = 0usize;
+    for (_, name, path) in files {
+        if name == current_name {
+            continue;
+        }
+        if kept_others < max_others {
+            kept_others += 1;
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 pub struct ClientDiagnostics {
     pub ready: std::sync::atomic::AtomicBool,
     path: std::path::PathBuf,
@@ -7,9 +55,11 @@ pub struct ClientDiagnostics {
 }
 impl ClientDiagnostics {
     pub fn new(dir: &std::path::Path) -> Self {
+        let filename = format!("notification-trace-{}.jsonl", std::process::id());
+        prune_stale_trace_files(dir, &filename, TRACE_KEEP_FILES);
         Self {
             ready: std::sync::atomic::AtomicBool::new(false),
-            path: dir.join(format!("notification-trace-{}.jsonl", std::process::id())),
+            path: dir.join(filename),
             lock: std::sync::Mutex::new(()),
         }
     }
@@ -54,7 +104,7 @@ pub fn world_notification_trace(
     if !["ready", "received", "rendered", "dismissed"].contains(&trace.stage.as_str())
         || trace.id.as_ref().is_some_and(|id| id.len() > 256)
     {
-        return Err("提醒诊断字段无效".into());
+        return Err(crate::i18n_error::code("NOTIFY_DIAG_FIELDS_INVALID"));
     }
     if trace.stage == "ready" {
         state.ready.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -130,7 +180,7 @@ pub fn environment() -> String {
 }
 #[cfg(not(windows))]
 fn native(_: &tauri::AppHandle, _: &Notice) -> Result<(), String> {
-    Err("此平台未配置系统通知".into())
+    Err(crate::i18n_error::code("NOTIFY_PLATFORM_UNSUPPORTED"))
 }
 #[cfg(windows)]
 fn native(app: &tauri::AppHandle, notice: &Notice) -> Result<(), String> {
@@ -160,8 +210,8 @@ pub fn valid_webhook(value:&str)->bool{
  url.scheme()=="https"&&url.host_str()==Some("discord.com")&&url.port().is_none()&&url.username().is_empty()&&url.password().is_none()&&url.query().is_none()&&url.fragment().is_none()&&parts.len()==4&&parts[0]=="api"&&parts[1]=="webhooks"&&!parts[2].is_empty()&&parts[2].bytes().all(|b|b.is_ascii_digit())&&!parts[3].is_empty()&&parts[3].len()<=256&&parts[3].bytes().all(|b|b.is_ascii_alphanumeric()||b"_-".contains(&b))
 }
 pub fn validate_delivery(settings:&DeliverySettings)->Result<(),String>{
- for template in [&settings.message_template,&settings.conversation_template,&settings.wfm_message_template]{if template.len()>6000||template.chars().count()>1500||template.chars().any(|c|c.is_control()&&c!='\n'&&c!='\t'){return Err("消息模板无效或超过1500字符".into());}}if settings.message_template.is_empty(){return Err("世界消息模板不能为空".into());}
- if !settings.webhook_url.is_empty()&&!valid_webhook(&settings.webhook_url){return Err("请输入有效的 Discord Webhook HTTPS 地址".into());}Ok(())
+ for template in [&settings.message_template,&settings.conversation_template,&settings.wfm_message_template]{if template.len()>6000||template.chars().count()>1500||template.chars().any(|c|c.is_control()&&c!='\n'&&c!='\t'){return Err(crate::i18n_error::code("NOTIFY_TEMPLATE_INVALID"));}}if settings.message_template.is_empty(){return Err(crate::i18n_error::code("NOTIFY_TEMPLATE_EMPTY"));}
+ if !settings.webhook_url.is_empty()&&!valid_webhook(&settings.webhook_url){return Err(crate::i18n_error::code("NOTIFY_WEBHOOK_URL_INVALID"));}Ok(())
 }
 // Resolve before applying a custom message template, which may omit the tier.
 pub fn notice_icon(notice: &Notice) -> &'static str {
@@ -190,6 +240,214 @@ pub fn game_foreground()->Option<bool>{
  #[cfg(not(windows))]{None}
 }
 pub fn notification_game_foreground()->bool{game_foreground()==Some(true)}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopInterruptibilitySnapshot {
+    pub game_running: bool,
+    pub game_foreground: bool,
+    pub notification_state: String,
+    pub exclusive_fullscreen: bool,
+    pub busy_or_presentation: bool,
+    pub active_window_category: String,
+}
+
+fn classify_process_basename(exe_name: &str) -> &'static str {
+    let lower = exe_name.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    if stem.is_empty() {
+        return "other";
+    }
+    if stem == "warframe" || stem == "warframe.x64" || stem.starts_with("warframe.") || stem.starts_with("warframe-") {
+        return "warframe";
+    }
+    if stem == "tennoledger" || stem == "myframe-desktop" || stem.starts_with("tennoledger-") || stem.starts_with("myframe-desktop-") {
+        return "tennoledger";
+    }
+    match stem {
+        "chrome"
+        | "msedge"
+        | "firefox"
+        | "brave"
+        | "opera"
+        | "vivaldi"
+        | "arc"
+        | "waterfox"
+        | "zen"
+        | "chromium"
+        | "floorp"
+        | "qqbrowser"
+        | "360chrome"
+        | "360se" => "browser",
+        "vlc"
+        | "mpv"
+        | "potplayermini64"
+        | "potplayermini"
+        | "potplayer"
+        | "mpc-hc64"
+        | "mpc-hc"
+        | "mpc-be64"
+        | "mpc-be"
+        | "spotify"
+        | "music.ui"
+        | "video.ui"
+        | "netflix"
+        | "bilibili"
+        | "cloudmusic"
+        | "qqmusic"
+        | "kugou"
+        | "foobar2000"
+        | "obs64"
+        | "obs32"
+        | "wmplayer" => "media",
+        "code"
+        | "code - insiders"
+        | "cursor"
+        | "windsurf"
+        | "devenv"
+        | "idea64"
+        | "pycharm64"
+        | "clion64"
+        | "rustrover64"
+        | "webstorm64"
+        | "goland64"
+        | "rider64"
+        | "notepad++"
+        | "notepad"
+        | "sublime_text"
+        | "zed"
+        | "antigravity"
+        | "winword"
+        | "excel"
+        | "powerpnt"
+        | "obsidian"
+        | "notion"
+        | "typora"
+        | "figma"
+        | "photoshop" => "editor",
+        "discord"
+        | "discordptb"
+        | "discordcanary"
+        | "wechat"
+        | "weixin"
+        | "qq"
+        | "tim"
+        | "telegram"
+        | "slack"
+        | "teams"
+        | "ms-teams"
+        | "kook"
+        | "oopz"
+        | "ts3client_win64"
+        | "ts5client"
+        | "teamspeak"
+        | "element"
+        | "feishu"
+        | "lark"
+        | "dingtalk" => "chat",
+        _ => "other",
+    }
+}
+
+#[cfg(windows)]
+fn foreground_process_basename() -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+    struct OwnedHandle(HANDLE);
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_invalid() {
+        return None;
+    }
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return None;
+    }
+    if pid == std::process::id() {
+        return Some("tennoledger.exe".into());
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()? };
+    let _owned = OwnedHandle(handle);
+    let mut buf = vec![0u16; 1024];
+    let mut len = buf.len() as u32;
+    unsafe {
+        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+            .ok()?;
+    }
+    if len == 0 || (len as usize) > buf.len() {
+        return None;
+    }
+    let full_path = String::from_utf16_lossy(&buf[..len as usize]);
+    std::path::Path::new(&full_path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+}
+
+#[cfg(not(windows))]
+fn foreground_process_basename() -> Option<String> {
+    None
+}
+
+fn build_interruptibility_snapshot(
+    game_running: bool,
+    game_foreground: bool,
+    notification_state: String,
+    foreground_basename: Option<&str>,
+) -> DesktopInterruptibilitySnapshot {
+    let exclusive_fullscreen = notification_state == "d3d-fullscreen";
+    let busy_or_presentation = matches!(
+        notification_state.as_str(),
+        "busy" | "d3d-fullscreen" | "presentation" | "quiet-time"
+    );
+    let active_window_category = match foreground_basename {
+        Some(name) => classify_process_basename(name),
+        None if game_foreground => "warframe",
+        None => "other",
+    }
+    .to_owned();
+    DesktopInterruptibilitySnapshot {
+        game_running,
+        game_foreground,
+        notification_state,
+        exclusive_fullscreen,
+        busy_or_presentation,
+        active_window_category,
+    }
+}
+
+pub fn desktop_interruptibility_snapshot() -> DesktopInterruptibilitySnapshot {
+    let game_running = crate::helper_inventory::game_pid().is_some();
+    let game_foreground = notification_game_foreground();
+    let notification_state = environment();
+    let basename = foreground_process_basename();
+    build_interruptibility_snapshot(
+        game_running,
+        game_foreground,
+        notification_state,
+        basename.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn ordis_desktop_interruptibility() -> DesktopInterruptibilitySnapshot {
+    desktop_interruptibility_snapshot()
+}
 pub fn policy_state(settings:&DeliverySettings)->String{
  if settings.only_background_game&&notification_game_foreground(){return "foreground-suppressed".into();}
  if !settings.windows_enabled&&!settings.webhook_enabled{return "in-app-only".into();}environment()
@@ -225,11 +483,11 @@ pub fn deliver_configured(app:&tauri::AppHandle,notice:&Notice,settings:&Deliver
  // Capture scope before potentially slow channel delivery; never stamp an old
  // account's notice with a new account after the HTTP call returns.
  let scope=app.try_state::<crate::AppState>().and_then(|state|state.0.lock().ok().and_then(|db|db.active_scope().ok())).filter(|scope|notice_scope(notice,scope).is_some());
- if matches!(notice.kind.as_str(),"conversation"|"riven-monitor")&&scope.is_none(){return Err("账户已切换，已取消旧账户提醒".into());}
+ if matches!(notice.kind.as_str(),"conversation"|"riven-monitor")&&scope.is_none(){return Err(crate::i18n_error::code("NOTIFY_ACCOUNT_SWITCHED"));}
  let ordis_takeover=crate::ordis_float::is_notification_takeover_active(app);
  configured_channels_with_takeover(notice,settings,game_foreground(),endpoint,test,ordis_takeover,
   |outgoing,sound|native_with_sound(app,outgoing,sound,notice_icon(notice)),
-  |endpoint,body|reqwest::blocking::Client::builder().timeout(std::time::Duration::from_secs(8)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|String::new()).and_then(|client|client.post(endpoint).json(&serde_json::json!({"content":body,"allowed_mentions":configured_mentions(settings,notice)})).send().map_err(|_|String::new()).and_then(|response|if response.status().is_success(){Ok(())}else{Err(String::new())})),
+  |endpoint,body|shared_webhook_client().and_then(|client|client.post(endpoint).json(&serde_json::json!({"content":body,"allowed_mentions":configured_mentions(settings,notice)})).send().map_err(|_|String::new()).and_then(|response|if response.status().is_success(){Ok(())}else{Err(String::new())})),
   |outgoing|{let mut errors=vec![];if app.emit("world-notification",outgoing).is_err(){errors.push("应用内通知发送失败");}
    if !test{if let (Some(scope),Some(overlays))=(scope.as_deref(),app.try_state::<std::sync::Arc<crate::overlays::Service>>()){
     let payload=serde_json::json!({"accountScope":scope,"capturedAt":outgoing.created_at,"id":outgoing.id,"noticeKind":outgoing.kind,"title":outgoing.title,"body":outgoing.body});
@@ -249,14 +507,14 @@ pub fn deliver_configured(app:&tauri::AppHandle,notice:&Notice,settings:&Deliver
  #[link(name="kernel32")]extern "system"{fn LocalFree(value:*mut std::ffi::c_void)->*mut std::ffi::c_void;}
  let input=Blob{len:bytes.len() as u32,bytes:bytes.as_ptr() as *mut u8};let mut output=Blob{len:0,bytes:std::ptr::null_mut()};
  let success=unsafe{if decrypt{CryptUnprotectData(&input,std::ptr::null_mut(),std::ptr::null(),std::ptr::null_mut(),std::ptr::null_mut(),1,&mut output)}else{CryptProtectData(&input,std::ptr::null(),std::ptr::null(),std::ptr::null_mut(),std::ptr::null_mut(),1,&mut output)}};
- if success==0{return Err("系统密钥保护不可用，未保存 Webhook".into());}
+ if success==0{return Err(crate::i18n_error::code("NOTIFY_DPAPI_UNAVAILABLE"));}
  let result=if output.bytes.is_null()||output.len==0{Vec::new()}else{unsafe{std::slice::from_raw_parts(output.bytes,output.len as usize).to_vec()}};
  if !output.bytes.is_null(){unsafe{LocalFree(output.bytes.cast());}}
  Ok(result)
 }
-#[cfg(not(windows))]fn credential(_: &[u8],_:bool)->Result<Vec<u8>,String>{Err("此平台尚未配置安全密钥存储".into())}
-pub fn protect_webhook(url:&str)->Result<String,String>{if !valid_webhook(url){return Err("Webhook 地址无效".into());}Ok(credential(url.as_bytes(),false)?.iter().map(|b|format!("{b:02x}")).collect())}
-pub fn reveal_webhook(cipher:&str)->Result<String,String>{if cipher.len()>16000||cipher.len()%2!=0||!cipher.bytes().all(|c|c.is_ascii_hexdigit()){return Err("密钥记录无效".into());}let bytes:Vec<u8>=(0..cipher.len()).step_by(2).map(|i|u8::from_str_radix(&cipher[i..i+2],16).map_err(|_|"密钥记录无效")).collect::<Result<_,_>>()?;String::from_utf8(credential(&bytes,true)?).map_err(|_|"密钥无法读取".into())}
+#[cfg(not(windows))]fn credential(_: &[u8],_:bool)->Result<Vec<u8>,String>{Err(crate::i18n_error::code("NOTIFY_CRED_PLATFORM_UNSUPPORTED"))}
+pub fn protect_webhook(url:&str)->Result<String,String>{if !valid_webhook(url){return Err(crate::i18n_error::code("NOTIFY_WEBHOOK_URL_INVALID"));}Ok(credential(url.as_bytes(),false)?.iter().map(|b|format!("{b:02x}")).collect())}
+pub fn reveal_webhook(cipher:&str)->Result<String,String>{if cipher.len()>16000||cipher.len()%2!=0||!cipher.bytes().all(|c|c.is_ascii_hexdigit()){return Err(crate::i18n_error::code("NOTIFY_SECRET_INVALID"));}let bytes:Vec<u8>=(0..cipher.len()).step_by(2).map(|i|u8::from_str_radix(&cipher[i..i+2],16).map_err(|_|crate::i18n_error::code("NOTIFY_SECRET_INVALID"))).collect::<Result<_,_>>()?;String::from_utf8(credential(&bytes,true)?).map_err(|_|crate::i18n_error::code("NOTIFY_SECRET_UNREADABLE"))}
 
 #[cfg(test)]mod preferences_tests{
  use super::*;
@@ -314,6 +572,76 @@ pub fn reveal_webhook(cipher:&str)->Result<String,String>{if cipher.len()>16000|
     |outgoing|{assert_eq!(outgoing.system_state.as_deref(),Some(state));Ok(())},
    ).unwrap();
   }
+ }
+ #[test]
+ fn prunes_stale_notification_trace_files_keeping_latest_three_pids() {
+  let dir = std::env::temp_dir().join(format!(
+   "tennoledger-trace-prune-{}-{}",
+   std::process::id(),
+   chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+  ));
+  std::fs::create_dir_all(&dir).unwrap();
+  for pid in 1001..=1006 {
+   let p = dir.join(format!("notification-trace-{pid}.jsonl"));
+   std::fs::write(&p, b"{}\n").unwrap();
+   std::thread::sleep(std::time::Duration::from_millis(15));
+  }
+  let current = format!("notification-trace-{}.jsonl", std::process::id());
+  std::fs::write(dir.join(&current), b"{}\n").unwrap();
+  prune_stale_trace_files(&dir, &current, TRACE_KEEP_FILES);
+  let remaining: Vec<String> = std::fs::read_dir(&dir)
+   .unwrap()
+   .filter_map(Result::ok)
+   .map(|e| e.file_name().to_string_lossy().into_owned())
+   .collect();
+  assert_eq!(remaining.len(), TRACE_KEEP_FILES);
+  assert!(remaining.contains(&current));
+  let _ = std::fs::remove_dir_all(&dir);
+ }
+
+ #[test]
+ fn desktop_interruptibility_classifies_process_basenames_and_notification_states() {
+  assert_eq!(classify_process_basename("Warframe.x64.exe"), "warframe");
+  assert_eq!(classify_process_basename("TennoLedger.exe"), "tennoledger");
+  assert_eq!(classify_process_basename("myframe-desktop.exe"), "tennoledger");
+  assert_eq!(classify_process_basename("msedge.exe"), "browser");
+  assert_eq!(classify_process_basename("PotPlayerMini64.exe"), "media");
+  assert_eq!(classify_process_basename("Code.exe"), "editor");
+  assert_eq!(classify_process_basename("Discord.exe"), "chat");
+  assert_eq!(classify_process_basename("explorer.exe"), "other");
+  assert_eq!(classify_process_basename(""), "other");
+
+  let fs = build_interruptibility_snapshot(true, true, "d3d-fullscreen".into(), None);
+  assert!(fs.game_running);
+  assert!(fs.game_foreground);
+  assert!(fs.exclusive_fullscreen);
+  assert!(fs.busy_or_presentation);
+  assert_eq!(fs.active_window_category, "warframe");
+
+  let quiet = build_interruptibility_snapshot(false, false, "quiet-time".into(), Some("vlc.exe"));
+  assert!(!quiet.exclusive_fullscreen);
+  assert!(quiet.busy_or_presentation);
+  assert_eq!(quiet.active_window_category, "media");
+
+  let ok = build_interruptibility_snapshot(true, false, "accepts-notifications".into(), Some("chrome.exe"));
+  assert!(!ok.exclusive_fullscreen);
+  assert!(!ok.busy_or_presentation);
+  assert_eq!(ok.active_window_category, "browser");
+
+  let json = serde_json::to_value(&ok).unwrap();
+  assert_eq!(json["gameRunning"], true);
+  assert_eq!(json["gameForeground"], false);
+  assert_eq!(json["notificationState"], "accepts-notifications");
+  assert_eq!(json["exclusiveFullscreen"], false);
+  assert_eq!(json["busyOrPresentation"], false);
+  assert_eq!(json["activeWindowCategory"], "browser");
+
+  let live = desktop_interruptibility_snapshot();
+  assert!(!live.notification_state.is_empty());
+  assert!(matches!(
+   live.active_window_category.as_str(),
+   "warframe" | "tennoledger" | "browser" | "media" | "editor" | "chat" | "other"
+  ));
  }
 
 }

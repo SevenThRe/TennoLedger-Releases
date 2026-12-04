@@ -12,6 +12,11 @@ import {
   serializeOrdisVoicePrefs,
   type OrdisVoicePrefs,
 } from './ordisVoiceModel.ts';
+import {
+  getLocalVoiceTelemetry,
+  subscribeLocalVoiceLevel,
+  type LocalVoiceTelemetry,
+} from './ordisVoiceRuntime.ts';
 
 export function readOrdisVoicePrefs(): OrdisVoicePrefs {
   if (typeof localStorage === 'undefined') return defaultOrdisVoicePrefs();
@@ -103,7 +108,7 @@ export function useOrdisVoicePrefs() {
 }
 
 export function useOrdisVoiceSpeaking(): boolean {
-  const [speaking, setSpeaking] = useState(false);
+  const [speaking, setSpeaking] = useState(() => getLocalVoiceTelemetry().speaking);
 
   useEffect(() => {
     const onLocal = (e: Event) => {
@@ -130,4 +135,49 @@ export function useOrdisVoiceSpeaking(): boolean {
   }, []);
 
   return speaking;
+}
+
+/**
+ * React hook for local 60fps audio-reactive voice telemetry (`speaking`, `voiceLevel`, `glitchVoice`)
+ * combined with coarse cross-window Tauri transition events (zero 18/s IPC spam).
+ */
+export function useOrdisVoiceTelemetry(): LocalVoiceTelemetry {
+  const [telemetry, setTelemetry] = useState<LocalVoiceTelemetry>(getLocalVoiceTelemetry);
+
+  useEffect(() => {
+    const unsubLocal = subscribeLocalVoiceLevel(next => {
+      setTelemetry(next);
+    });
+    let disposed = false;
+    const offNative = native
+      ? listen<{ speaking?: boolean; voiceLevel?: number; glitchVoice?: boolean }>(
+          NATIVE_ORDIS_VOICE_SPEAKING_EVENT,
+          event => {
+            if (disposed || !event.payload) return;
+            const localNow = getLocalVoiceTelemetry();
+            // If this window is the local audio host, keep its 60fps RMS level authoritative.
+            if (localNow.speaking && event.payload.speaking) return;
+            if (typeof event.payload.speaking === 'boolean') {
+              const speaking = event.payload.speaking;
+              const remoteLevel =
+                typeof event.payload.voiceLevel === 'number' && Number.isFinite(event.payload.voiceLevel)
+                  ? Math.max(0, Math.min(1, event.payload.voiceLevel))
+                  : 0.42;
+              setTelemetry({
+                speaking,
+                voiceLevel: speaking ? remoteLevel : 0,
+                glitchVoice: speaking ? Boolean(event.payload.glitchVoice) : false,
+              });
+            }
+          },
+        )
+      : null;
+    return () => {
+      disposed = true;
+      unsubLocal();
+      void offNative?.then(fn => fn()).catch(() => {});
+    };
+  }, []);
+
+  return telemetry;
 }

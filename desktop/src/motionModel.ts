@@ -1,4 +1,5 @@
 export type MotionTier = 'full' | 'reduced';
+export type PriceDeltaDirection = 'up' | 'down' | null;
 
 export function resolveMotionTier(
   userReducedMotion: boolean,
@@ -40,4 +41,33 @@ export function chartAnimationConfig(reduced: boolean) {
     animationDurationUpdate: reduced ? 0 : 280,
     animationEasing: 'cubicOut' as const,
   };
+}
+
+export function resolvePriceDeltaDirection(
+  previous: number | null | undefined,
+  current: number | null | undefined,
+): PriceDeltaDirection {
+  if (
+    previous == null ||
+    current == null ||
+    !Number.isFinite(previous) ||
+    !Number.isFinite(current) ||
+    previous === current
+  ) {
+    return null;
+  }
+  return current > previous ? 'up' : 'down';
+}
+
+export function priceFlashClass(direction: PriceDeltaDirection): string {
+  if (direction === 'up') return 'motionPriceUp';
+  if (direction === 'down') return 'motionPriceDown';
+  return '';
+}
+
+export function resolveBackdropBlurPx(tier: MotionTier, fullBlurPx: number): number {
+  if (tier === 'reduced' || !Number.isFinite(fullBlurPx) || fullBlurPx <= 0) {
+    return 0;
+  }
+  return fullBlurPx;
 }

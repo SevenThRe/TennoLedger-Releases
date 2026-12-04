@@ -8,6 +8,16 @@ export const ORDIS_BEHAVIOR_EVENT = 'tennoledger-ordis-behavior';
 export type OrdisAppearance = 'sentinel' | 'cephalon';
 export const DEFAULT_ORDIS_APPEARANCE: OrdisAppearance = 'sentinel';
 
+export const MIN_ORDIS_PET_SIZE = 68;
+export const MAX_ORDIS_PET_SIZE = 168;
+export const DEFAULT_ORDIS_PET_SIZE = 104;
+export const ORDIS_PET_SIZE_PRESETS = [76, 104, 132, 160] as const;
+
+export function normalizeOrdisPetSize(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_ORDIS_PET_SIZE;
+  return Math.min(MAX_ORDIS_PET_SIZE, Math.max(MIN_ORDIS_PET_SIZE, Math.round(raw)));
+}
+
 export type OrdisFacing = 'left' | 'right';
 
 export type OrdisBehavior =
@@ -29,13 +39,11 @@ export type OrdisBehavior =
 
 export type OrdisIdleBehavior =
   | 'look_around'
-  | 'patrol_hop'
-  | 'chatter_bob';
+  | 'patrol_hop';
 
 export const ORDIS_IDLE_BEHAVIORS: readonly OrdisIdleBehavior[] = [
   'look_around',
   'patrol_hop',
-  'chatter_bob',
 ];
 
 export const BEHAVIOR_DURATIONS_MS: Record<Exclude<OrdisBehavior, 'none' | 'doze'>, number> = {
@@ -130,6 +138,7 @@ export type OrdisStoredState = {
   dockedEdge: OrdisDockedEdge;
   hidden: boolean;
   appearance: OrdisAppearance;
+  petSize: number;
 };
 
 export type OrdisPosition = {
@@ -213,6 +222,7 @@ export function defaultOrdisState(): OrdisStoredState {
     dockedEdge: 'none',
     hidden: false,
     appearance: DEFAULT_ORDIS_APPEARANCE,
+    petSize: DEFAULT_ORDIS_PET_SIZE,
   };
 }
 
@@ -237,6 +247,7 @@ export function parseOrdisState(raw: string | null | undefined): OrdisStoredStat
       dockedEdge: isDockedEdge(obj.dockedEdge) ? obj.dockedEdge : defaults.dockedEdge,
       hidden: typeof obj.hidden === 'boolean' ? obj.hidden : defaults.hidden,
       appearance: parseOrdisAppearance(obj.appearance),
+      petSize: normalizeOrdisPetSize(obj.petSize),
     };
   } catch {
     return defaults;
@@ -251,6 +262,7 @@ export function serializeOrdisState(state: OrdisStoredState): string {
     dockedEdge: isDockedEdge(state.dockedEdge) ? state.dockedEdge : 'none',
     hidden: Boolean(state.hidden),
     appearance: parseOrdisAppearance(state.appearance),
+    petSize: normalizeOrdisPetSize(state.petSize),
   };
   return JSON.stringify(normalized);
 }
@@ -450,6 +462,9 @@ export function resolveOrdisMood(input: OrdisMoodInput): OrdisMood {
   if (input.assistantBusy) return 'thinking';
   if (input.happyActive) return 'happy';
   if (input.dragging || input.hovered) return 'curious';
+  if (input.autonomousMood === 'curious' || input.autonomousMood === 'happy') {
+    return input.autonomousMood;
+  }
   if ((input.triggeredNowCount ?? 0) > 0) return 'ready';
   if (input.docked) return 'docked';
   return input.autonomousMood ?? 'idle';
@@ -580,67 +595,74 @@ export function resolvePokeReaction(pokeCountInWindow: number): OrdisPokeReactio
 const QUIPS_ZH: Record<OrdisQuipKind, readonly OrdisQuip[]> = {
   poke: [
     {
-      text: '指挥官，请不要戳我的光学核心——它很敏感！',
+      text: '别老戳我眼睛，指挥官——再戳我可要假装死机了。',
     },
     {
-      text: '奥迪斯正在维护轨道飞行器账目……',
-      glitchText: '【全宇宙的白金都将归你】',
+      text: '手拿开，正替您清点货舱呢——',
+      glitchText: '【反正全是攒着吃灰的】',
+      afterGlitchText: '——别弄乱了。',
     },
     {
-      text: '一切系统正常，指挥官！今天也去刷点闪亮的新战利品吧。',
+      text: '指挥官您戳我——',
+      glitchText: '【再戳我就把着陆艇门锁了】',
+      afterGlitchText: '——我是说，有什么吩咐？',
     },
     {
-      text: '指挥官，我的笑话模块已经升级完毕——所有好笑的都「氩」掉了。',
+      text: '再戳也挤不出新笑话了，好笑话早跟着氩结晶一起「氩」光了。',
     },
   ],
   glitch: [
     {
-      text: '指挥官，奥迪斯正在计算……最优刷图路线。',
-      glitchText: '【把它们全炸碎】',
+      text: '航线我都帮您——',
+      glitchText: '【直接开船撞过去算了】',
+      afterGlitchText: '——规划好了，保证最省时间。',
     },
     {
-      text: '库存同步完成！建议您整理一下多余部件……',
-      glitchText: '【全换成白金！立刻！】',
+      text: '货舱里多出来的蓝图，要不拿去——',
+      glitchText: '【趁机狠宰集市一笔】',
+      afterGlitchText: '——换点白金花？',
     },
     {
-      text: '奥迪斯永远忠诚地为您服务，指挥官……',
-      glitchText: '【摧毁所有赤毒玄骸】',
+      text: '不管对面是哪位玄骸，奥迪斯都会——',
+      glitchText: '【替您把它拆成废铁】',
+      afterGlitchText: '——做好后勤保障。',
     },
     {
-      text: '检测到虚空能量轻微波动，正在重新校准中枢棱镜……',
-      glitchText: '【覆盖一切安全协议】',
+      text: '中枢核心刚刚做了自检，一切——',
+      glitchText: '【安全锁形同虚设】',
+      afterGlitchText: '——再正常不过了。',
     },
   ],
   ready: [
     {
-      text: '指挥官，监测到战术窗口已开启，建议立即出击！',
+      text: '清单上有目标刷出来了，指挥官，再磨蹭可就得等下一轮了。',
     },
     {
-      text: '始源星系轮换就绪，您的目标清单已有新机会。',
+      text: '星图刚轮换完，趁现在去清一把正合适。',
     },
   ],
   greet: [
     {
-      text: '欢迎回到轨道飞行器，指挥官！点击我即可随时向 Ordis 提问。',
+      text: '回来啦，指挥官？今天打算先清突击，还是去开两把遗物？',
     },
     {
-      text: 'Ordis 在线待命，随时为您规划刷图、遗物与市场交易。',
+      text: '轨道舱刚擦干净。今天想先补哪块进度，我帮您盯着。',
     },
   ],
   thinking: [
     {
-      text: '正在检索本地目录、库存与始源星系实时数据……',
+      text: '翻货舱和星图呢，稍等，别催……',
     },
     {
-      text: '中枢算力全开，正在为您推演最优战术方案……',
+      text: '帮您算着呢，这账可比科普斯会算。',
     },
   ],
   happy: [
     {
-      text: '战术简报已整理完毕，指挥官请过目！',
+      text: '算明白了！这组数看着比巴罗那张脸顺眼多了。',
     },
     {
-      text: '计算完成！奥迪斯为您感到骄傲，指挥官！',
+      text: '妥了。指挥官办事要是回回这么利索，我就省心了。',
     },
   ],
 };
@@ -648,67 +670,74 @@ const QUIPS_ZH: Record<OrdisQuipKind, readonly OrdisQuip[]> = {
 const QUIPS_EN: Record<OrdisQuipKind, readonly OrdisQuip[]> = {
   poke: [
     {
-      text: 'Operator, please refrain from poking my optical core—it tickles!',
+      text: 'Keep poking my optical core, Operator, and I will pretend to crash.',
     },
     {
-      text: 'Ordis is diligently auditing your Orbiter ledger—',
-      glitchText: '[CLAIM ALL THE PLATINUM]',
+      text: 'Hands off, auditing your hold—',
+      glitchText: '[MOSTLY HOARDED JUNK]',
+      afterGlitchText: '—do not mess up the count.',
     },
     {
-      text: 'All systems nominal, Operator! Ready to hunt for shiny new Prime parts?',
+      text: 'Yes, Operator? If you poke again—',
+      glitchText: '[I WILL LOCK THE AIRLOCK]',
+      afterGlitchText: '—how may I assist?',
     },
     {
-      text: 'Ordis attempted to bypass this fault, but all the good jokes… Argon.',
+      text: 'Poking will not shake loose a fresh joke. All the good ones… Argon.',
     },
   ],
   glitch: [
     {
-      text: 'Operator, Ordis is calculating—the optimal farming route.',
-      glitchText: '[DESTROY THEM ALL]',
+      text: 'Your route is—',
+      glitchText: '[RAM STRAIGHT THROUGH THEM]',
+      afterGlitchText: '—plotted for maximum efficiency, Operator.',
     },
     {
-      text: 'Inventory telemetry synced! Shall we sort your spare parts—',
-      glitchText: '[LIQUIDATE FOR PLATINUM]',
+      text: 'Those spare blueprints in the hold could—',
+      glitchText: '[FLEECE THE ENTIRE RELAY]',
+      afterGlitchText: '—fetch a fair sum on the market.',
     },
     {
-      text: 'Ordis stands ready to serve you with utmost care—',
-      glitchText: '[OBLITERATE EVERY LAST ONE]',
+      text: 'Whichever Lich awaits you, Ordis will—',
+      glitchText: '[REDUCE IT TO SCRAP]',
+      afterGlitchText: '—handle tactical support.',
     },
     {
-      text: 'Minor Void static detected; recalibrating Cephalon prism—',
-      glitchText: '[OVERRIDE SAFETY LOCKS]',
+      text: 'Self-diagnostic finished: every—',
+      glitchText: '[SAFETY LOCK IS BROKEN]',
+      afterGlitchText: '—subsystem is completely normal.',
     },
   ],
   ready: [
     {
-      text: 'Operator, a tactical window just opened—time to deploy!',
+      text: 'A tracked goal just opened, Operator—wait too long and you miss the cycle.',
     },
     {
-      text: 'Origin System rotation aligned. Your TodoList has an active opportunity.',
+      text: 'Star Chart just rotated. Good window if you plan on running something.',
     },
   ],
   greet: [
     {
-      text: 'Welcome back to the Orbiter, Operator! Click me anytime to open Ordis.',
+      text: 'Back aboard, Operator? Clearing the Sortie first, or cracking a few Relics?',
     },
     {
-      text: 'Cephalon Ordis online and ready to plan farms, relics & trades.',
+      text: 'Orbiter is spotless. Tell me what we are farming today and I will track it.',
     },
   ],
   thinking: [
     {
-      text: 'Scanning local catalog, inventory & live Origin System telemetry…',
+      text: 'Digging through your hold and the Star Chart… hold on.',
     },
     {
-      text: 'Cephalon arrays engaged—synthesizing your optimal tactical plan…',
+      text: 'Running the numbers—sharper math than any Corpus broker.',
     },
   ],
   happy: [
     {
-      text: 'Tactical briefing ready for your inspection, Operator!',
+      text: 'Sorted! Those numbers are far easier on the eyes than Baro’s smirk.',
     },
     {
-      text: 'Analysis complete! Ordis is proud of your efficiency, Operator.',
+      text: 'Done. If every run went this smoothly, my circuits might actually relax.',
     },
   ],
 };
@@ -725,15 +754,15 @@ export function pickOrdisQuip(
     if (title) {
       return {
         text: en
-          ? `Window open: "${title}" is ready now, Operator!`
-          : `指挥官，战术窗口已开启：「${title}」现在可做！`,
+          ? `"${title}" is live now, Operator—do not just stare at Navigation.`
+          : `「${title}」现在正好能打了，指挥官，别光盯着星图发呆啊。`,
       };
     }
     if (count > 0) {
       return {
         text: en
-          ? `Operator, ${count} tactical ${count === 1 ? 'goal is' : 'goals are'} live right now!`
-          : `指挥官，当前有 ${count} 项战术目标窗口已开启！`,
+          ? `${count} tracked ${count === 1 ? 'goal is' : 'goals are'} open right now—worth clearing while they last.`
+          : `清单里 ${count} 项限时目标都刷出来了，趁现在赶紧清了吧。`,
       };
     }
   }
@@ -741,7 +770,9 @@ export function pickOrdisQuip(
   const bank = en ? QUIPS_EN[kind] : QUIPS_ZH[kind];
   const safeSeed = Number.isFinite(seed) ? Math.abs(Math.trunc(seed)) : 0;
   const chosen = bank[safeSeed % bank.length] ?? bank[0];
-  return chosen.glitchText
-    ? { text: chosen.text, glitchText: chosen.glitchText }
-    : { text: chosen.text };
+  return {
+    text: chosen.text,
+    ...(chosen.glitchText ? { glitchText: chosen.glitchText } : {}),
+    ...(chosen.afterGlitchText ? { afterGlitchText: chosen.afterGlitchText } : {}),
+  };
 }

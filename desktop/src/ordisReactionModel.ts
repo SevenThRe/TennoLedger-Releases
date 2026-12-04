@@ -103,6 +103,7 @@ export type OrdisQuipPack = {
 export type EconomySnapshotInput = {
   accountScope?: string | null;
   counts?: Record<string, number> | null;
+  complete?: boolean | null;
   playerProfile?: {
     platinum?: number | null;
     endo?: number | null;
@@ -138,6 +139,7 @@ export type ComboTracker = {
 export type OrdisReactionQuip = {
   text: string;
   glitchText?: string;
+  afterGlitchText?: string;
   templateKey?: string;
 };
 
@@ -179,6 +181,7 @@ export type EvaluateTradeFinishedInput = {
   seed?: number;
   recentHistory?: readonly string[];
   aiQuipPack?: OrdisQuipPack | null;
+  existingPendingDedupe?: PendingTradeDedupeWindow | null;
 };
 
 export type EvaluateTradeFinishedResult = {
@@ -344,27 +347,109 @@ export function sanitizeOrdisQuipLine(raw: string): string {
 export function splitOrdisGlitchLine(raw: string): OrdisReactionQuip {
   const cleaned = sanitizeOrdisQuipLine(raw);
   if (!cleaned) return { text: '' };
-  const zhMatch = cleaned.match(/^(.*?)\s*(【[^】]{1,36}】)\s*$/);
-  if (zhMatch && zhMatch[1].trim()) {
-    return { text: zhMatch[1].trim(), glitchText: zhMatch[2].trim() };
+  const zhMatch = cleaned.match(/^(.*?)(【[^】]{1,36}】)(.*)$/);
+  if (zhMatch && (zhMatch[1].trim() || zhMatch[3].trim())) {
+    const before = zhMatch[1].trimEnd();
+    const glitch = zhMatch[2].trim();
+    const after = zhMatch[3].trimStart();
+    return after
+      ? { text: before, glitchText: glitch, afterGlitchText: after }
+      : { text: before.trim(), glitchText: glitch };
   }
-  const enMatch = cleaned.match(/^(.*?)\s*(\[[^\]]{1,40}\])\s*$/);
-  if (enMatch && enMatch[1].trim()) {
-    return { text: enMatch[1].trim(), glitchText: enMatch[2].trim() };
+  const enMatch = cleaned.match(/^(.*?)(\[[^\]]{1,40}\])(.*)$/);
+  if (enMatch && (enMatch[1].trim() || enMatch[3].trim())) {
+    const before = enMatch[1].trimEnd();
+    const glitch = enMatch[2].trim();
+    const after = enMatch[3].trimStart();
+    return after
+      ? { text: before, glitchText: glitch, afterGlitchText: after }
+      : { text: before.trim(), glitchText: glitch };
   }
   return { text: cleaned };
 }
 
-function stripJsonCodeFences(raw: string): string {
-  const trimmed = raw.trim();
-  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  if (fenced) return fenced[1].trim();
-  const start = trimmed.indexOf('{');
-  const end = trimmed.lastIndexOf('}');
-  if (start !== -1 && end > start) {
-    return trimmed.slice(start, end + 1);
+function findBalancedJsonObjectEnd(text: string, start: number): number {
+  if (text[start] !== '{') return -1;
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      stack.push('}');
+    } else if (ch === '[') {
+      stack.push(']');
+    } else if (ch === '}' || ch === ']') {
+      if (stack.length === 0 || stack[stack.length - 1] !== ch) {
+        return -1;
+      }
+      stack.pop();
+      if (stack.length === 0) {
+        return i;
+      }
+    }
   }
-  return trimmed;
+  return -1;
+}
+
+function findFirstValidJsonObject(text: string): string | null {
+  let attempts = 0;
+  for (let i = 0; i < text.length && attempts < 64; i++) {
+    if (text[i] !== '{') continue;
+    const end = findBalancedJsonObjectEnd(text, i);
+    if (end <= i) continue;
+    attempts += 1;
+    const candidate = text.slice(i, end + 1);
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return candidate;
+      }
+    } catch {
+      // Ignore non-JSON brace tokens like {delta} in prose and keep scanning.
+    }
+  }
+  return null;
+}
+
+function stripJsonCodeFences(raw: string): string {
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let firstFenceContent: string | null = null;
+  let match: RegExpExecArray | null;
+  while ((match = fenceRe.exec(withoutThink)) !== null) {
+    const inner = (match[1] ?? '').trim();
+    if (!inner) continue;
+    if (firstFenceContent === null) firstFenceContent = inner;
+    try {
+      const parsed: unknown = JSON.parse(inner);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return inner;
+      }
+    } catch {
+      const extracted = findFirstValidJsonObject(inner);
+      if (extracted) return extracted;
+    }
+  }
+
+  const balanced = findFirstValidJsonObject(withoutThink);
+  if (balanced) return balanced;
+
+  return firstFenceContent ?? withoutThink;
 }
 
 export function parseOrdisQuipPack(
@@ -470,22 +555,24 @@ export function extractEconomyBaseline(
   const safeScope = scope.trim() || snapshot?.accountScope?.trim() || 'default';
   const profile = snapshot?.playerProfile;
   const counts = snapshot?.counts;
+  const isComplete = snapshot?.complete === true;
   const safeNow = Number.isFinite(nowMs) ? Math.round(nowMs) : 0;
+
+  const readCountItem = (itemId: string): number | null => {
+    if (counts && Object.prototype.hasOwnProperty.call(counts, itemId)) {
+      return readNonNegativeInt(counts[itemId]);
+    }
+    return isComplete ? 0 : null;
+  };
 
   return {
     scope: safeScope,
     platinum: readNonNegativeInt(profile?.platinum),
     endo: readNonNegativeInt(profile?.endo),
-    vitus: counts && Object.prototype.hasOwnProperty.call(counts, VITUS_ITEM_ID)
-      ? readNonNegativeInt(counts[VITUS_ITEM_ID])
-      : null,
-    kuva: counts && Object.prototype.hasOwnProperty.call(counts, KUVA_ITEM_ID)
-      ? readNonNegativeInt(counts[KUVA_ITEM_ID])
-      : null,
+    vitus: readCountItem(VITUS_ITEM_ID),
+    kuva: readCountItem(KUVA_ITEM_ID),
     ducats: readNonNegativeInt(profile?.ducats),
-    aya: counts && Object.prototype.hasOwnProperty.call(counts, AYA_ITEM_ID)
-      ? readNonNegativeInt(counts[AYA_ITEM_ID])
-      : null,
+    aya: readCountItem(AYA_ITEM_ID),
     capturedAtMs: safeNow,
   };
 }
@@ -715,248 +802,248 @@ type QuipSpec = {
 const QUIPS_ZH: Record<OrdisReactionKind, Record<OrdisReactionTier, readonly QuipSpec[]>> = {
   plat_gain: {
     small: [
-      { template: '售出 {item} 入账 +{delta}p！奥迪斯已将每一枚白金擦得锃亮。', requiresItem: true },
-      { template: '与 {partner} 交割 {item}，净收 +{delta}p——轨道账本喜添一笔。', requiresItem: true, requiresPartner: true },
-      { template: '与 {partner} 的交易已入账 +{delta}p！奥迪斯正为您核验入库清单。', requiresPartner: true },
-      { template: '白金入库 +{delta}p！奥迪斯已把轨道金库账目记妥，指挥官。' },
-      { template: '检测到 +{delta}p 进账——细水长流，早晚买下整座中继站！' },
-      { template: '+{delta}p 稳稳落袋，指挥官的商队信誉在始源星系口碑极佳。' },
-      { template: '轨道账户新增 +{delta}p。奥迪斯已将这笔盈余归入战术储备。' },
+      { template: '终于把吃灰的 {item} 卖了 +{delta}p，我还以为您要留着当传家宝。', requiresItem: true },
+      { template: '{item} 甩给 {partner} 赚了 +{delta}p，货舱总算松快点。', requiresItem: true, requiresPartner: true },
+      { template: '从 {partner} 那儿收了 +{delta}p，苍蝇腿也是肉。', requiresPartner: true },
+      { template: '白金落袋了，省着点花，别转头又去买用不上的披风。' },
+      { template: '小赚一笔——按这速度，买下中继站也就再过三百年吧。' },
+      { template: '好歹进账了，总比您整天只出不进强。' },
+      { template: '记好账了，这回应该够给战甲买两桶新颜料了吧？' },
     ],
     medium: [
-      { template: '{item} 顺利成交 +{delta}p！这行情拿捏得堪称教科书级别。', requiresItem: true },
-      { template: '从 {partner} 处售出 {item} 收获 +{delta}p，金库传感器一片祥和！', requiresItem: true, requiresPartner: true },
-      { template: '漂亮的一单！与 {partner} 结算 +{delta}p，轨道金库正在发光！', requiresPartner: true },
-      { template: '清脆的成交声！+{delta}p 已入库，奥迪斯为您感到骄傲，指挥官。' },
-      { template: '白金储备飙升 +{delta}p！奥迪斯的光学核心都在发亮……【垄断始源市场！】' },
-      { template: '干得漂亮，指挥官！+{delta}p 进账足以再添几套华丽外观了。' },
-      { template: '+{delta}p 交易结清！连帕尔沃斯看了这份流水都要点头称赞。' },
+      { template: '{item} 卖了 +{delta}p！总算有回没挂成慈善价了。', requiresItem: true },
+      { template: '{item} 卖给 {partner} 净收 +{delta}p，对面估计还觉得捡了便宜。', requiresItem: true, requiresPartner: true },
+      { template: '跟 {partner} 这单结了 +{delta}p，您今天砍价挺顺手啊。', requiresPartner: true },
+      { template: '听见白金落袋这脆响没？我心情都跟着顺畅了。' },
+      { template: '这笔白金进账，我心里简直——【把整座中继站买下来！】——替您高兴。' },
+      { template: '进账挺厚实，但我赌三秒钟内您就会开始逛外观商店。' },
+      { template: '这利润率连帕尔沃斯看了都得皱眉，干得漂亮。' },
     ],
     large: [
-      { template: '{item} 拍出 +{delta}p 高价！奥迪斯的记账核心快要过载了——【买下整片虚空！】', requiresItem: true },
-      { template: '与 {partner} 结算 {item} 豪取 +{delta}p！请允许奥迪斯鸣放奥罗金礼炮！', requiresItem: true, requiresPartner: true },
-      { template: '巨额成交！与 {partner} 结算 +{delta}p！金库护盾已超频——【尽归指挥官！】', requiresPartner: true },
-      { template: '惊人的 +{delta}p 大单入账！轨道飞行器金库已进入超载状态——【买下整个虚空！】' },
-      { template: '天呐，指挥官！一口气进账 +{delta}p！今天的中继站头条一定是您。' },
-      { template: '传感器爆表！单笔 +{delta}p 汇入，奥迪斯建议立刻为金库加装双层防盗门。' },
-      { template: '+{delta}p 巨额盈余已入账！奥迪斯已自动将您的飞船评级上调至“奥罗金显贵”。' },
+      { template: '{item} 居然拍出 +{delta}p！我记账核心都快——【这买家是冤大头吧？】——过载了！', requiresItem: true },
+      { template: '跟 {partner} 结了 {item} 的 +{delta}p 大单，道场地板都要被您踩亮了！', requiresItem: true, requiresPartner: true },
+      { template: '从 {partner} 口袋里掏出 +{delta}p，金库门都快撑爆了——【全归我们了！】', requiresPartner: true },
+      { template: '这一单赚得我核心发烫——【买下整片虚空！】——我是说，很稳健的营收。' },
+      { template: '一口气进账 +{delta}p！您快别藏了，今晚中继站头条归您。' },
+      { template: '传感器都要爆表了，我建议给金库焊两道防盗门，顺便防着您自己乱花。' },
+      { template: '单笔 +{delta}p，恭喜，这破船的资产评级勉强够上奥罗金暴发户了。' },
     ],
   },
   plat_spend: {
     small: [
-      { template: '购入 {item} 支出 {delta}p——合理投资，军械库配置更完善了。', requiresItem: true },
-      { template: '向 {partner} 支付 {delta}p 拿下 {item}，愿它早日助您克敌制胜。', requiresItem: true, requiresPartner: true },
-      { template: '向 {partner} 支付了 {delta}p——一笔精明干练的战术采买。', requiresPartner: true },
-      { template: '支出 {delta}p，奥迪斯已更新您的军械库预算，指挥官。' },
-      { template: '白金流出 {delta}p。别担心，下一趟裂罅很快就能赚回来！' },
-      { template: '已划出 {delta}p。只要能提升出图效率，这笔开销就物超所值。' },
-      { template: '-{delta}p 交易完成。奥迪斯已默默为您记入军备采购档案。' },
+      { template: '花 {delta}p 买 {item}，但愿它别在军械库里吃灰超过三天。', requiresItem: true },
+      { template: '给 {partner} 转了 {delta}p 拿 {item}，行吧，至少没被宰太狠。', requiresItem: true, requiresPartner: true },
+      { template: '付给 {partner} {delta}p，您这手松得比科普斯收税还快。', requiresPartner: true },
+      { template: '又花出去了，行吧，反正不是花我的白金。' },
+      { template: '别心疼，下把裂罅多卖两个金件就找补回来了——如果您出得了金的话。' },
+      { template: '只要真能让我少看您倒地两次，这钱就不算白花。' },
+      { template: '账记下了，下回买东西前能不能先看看货舱里是不是早有了？' },
     ],
     medium: [
-      { template: '花费 {delta}p 拿下 {item}！指挥官对配装的执着令奥迪斯敬佩。', requiresItem: true },
-      { template: '与 {partner} 成交 {item} 支出 {delta}p……想必是心仪已久的珍品。', requiresItem: true, requiresPartner: true },
-      { template: '与 {partner} 成交支出 {delta}p……指挥官一定挑中了心仪的战利品。', requiresPartner: true },
-      { template: '-{delta}p 白金出库！奥迪斯会默默捂住账本，祝您配装大成。' },
-      { template: '监测到 -{delta}p 消费波动……时尚战甲也是终局玩法对吧，指挥官？' },
-      { template: '支出 {delta}p！奥迪斯已同步启动“多开核桃回血”提醒程序。' },
-      { template: '{delta}p 已汇出。轨道金库略微瘦身，但您的战力曲线明显抬头了。' },
+      { template: '砸 {delta}p 收下 {item}，配装强迫症这下总算消停了吧？', requiresItem: true },
+      { template: '从 {partner} 那儿花 {delta}p 买了 {item}，希望它对得起这身价。', requiresItem: true, requiresPartner: true },
+      { template: '给 {partner} 划走 {delta}p，您买东西从来不还价的吗？', requiresPartner: true },
+      { template: '我先闭眼不看账本了，反正花的是您的白金，您开心就好。' },
+      { template: '又买外观？行，打不过怪至少死得好看，终局玩法嘛。' },
+      { template: '金库刚胖两天又瘦回去了，您可真不让白金过夜。' },
+      { template: '钱花得挺痛快，我已经默默把「开遗物回血」排进您明天日程了。' },
     ],
     large: [
-      { template: '豪掷 {delta}p 购入 {item}！奥迪斯的心跳模拟模块差点停摆——【立刻卖货回血！】', requiresItem: true },
-      { template: '向 {partner} 划出 {delta}p 购入 {item}！希望它能一枪秒杀执刑官……', requiresItem: true, requiresPartner: true },
-      { template: '警告！向 {partner} 划出 {delta}p！奥迪斯的账本核心正在颤抖——【我的白金啊！】', requiresPartner: true },
-      { template: '金库警报！单笔支出 {delta}p！奥迪斯的心脏模拟模块快停摆了——【我的白金啊！】' },
-      { template: '-{delta}p 瞬间蒸发！指挥官，这笔重磅投资一定要发挥十倍威力。' },
-      { template: '监测到 {delta}p 巨额出库！奥迪斯正在后台疯狂翻找库存里能卖的 Prime 散件。' },
-      { template: '一次支出 {delta}p……指挥官，您这是要把整座道场交易站搬空吗？' },
+      { template: '豪掷 {delta}p 买 {item}！我核心差点——【现在立刻去卖散件回血！】——停跳半拍。', requiresItem: true },
+      { template: '给 {partner} 划了 {delta}p 买 {item}，它最好能一枪把执刑官送走。', requiresItem: true, requiresPartner: true },
+      { template: '转给 {partner} {delta}p？我的账本核心正在——【救命，我的白金！】——剧烈抽搐。', requiresPartner: true },
+      { template: '刚才那 {delta}p 划出去的时候，我差点——【快去开遗物回血啊！】——嗯，花在配装上不亏。' },
+      { template: '一眨眼蒸发 {delta}p……指挥官，您这消费观让内夫·安尤都想给您鞠躬。' },
+      { template: '别管我，我已经在翻您货舱里哪些 Prime 散件能拿去抵债了。' },
+      { template: '一口气花 {delta}p，您是顺手把对面整座道场也盘下来了吗？' },
     ],
   },
   endo_gain: {
     small: [
-      { template: '入库 +{delta} Endo！聚变能量槽位读数稳步抬升，指挥官。' },
-      { template: '收获 +{delta} Endo！又离下一张满级 Prime MOD 更近一步。' },
-      { template: '检测到 +{delta} Endo 汇入轨道熔炉——雕像与仲裁的结晶！' },
-      { template: '+{delta} Endo 已入库，奥迪斯已为您整理好聚变储备。' },
-      { template: '新进 +{delta} Endo，随时可以为军械库核心注入火力！' },
+      { template: '内融核心涨了一点，离拉满下张十级金卡还差得远呢。' },
+      { template: '这点内融够塞牙缝了，继续攒吧。' },
+      { template: '总算没白跑仲裁和拆塑像，货舱又厚了一层。' },
+      { template: '替您收好了，省得您老喊缺内融升不动卡。' },
+      { template: '慢慢攒吧，反正 Prime 卡永远吃不饱。' },
     ],
     medium: [
-      { template: '丰厚的 +{delta} Endo 收获！铸造炉的聚变指示灯一片湛蓝！' },
-      { template: '一口气入账 +{delta} Endo！阿耶檀识塑像的辉光真迷人，指挥官。' },
-      { template: '+{delta} Endo 涌入能量库——这趟扎里曼或仲裁收获颇丰！' },
-      { template: '聚变核心充能 +{delta} Endo！奥迪斯已迫不及待想看下一套满级配卡。' },
-      { template: '监测到 +{delta} Endo 大笔补给，随时可拉满高阶 MOD！' },
+      { template: '熔炉指示灯都亮得晃眼了，这趟收获还算像样。' },
+      { template: '一口气进账 +{delta} Endo，那些塑像总算没白堆在船舱里。' },
+      { template: '扎里曼还是仲裁打来的？不管哪儿，多来几趟才够花。' },
+      { template: '手头宽裕点了，说吧，又打算先喂饱哪张吞金兽？' },
+      { template: '大笔内融到位，模组台都快馋哭了。' },
     ],
     large: [
-      { template: '惊人的 +{delta} Endo 井喷入库！铸造炉几乎要过载了——【满级一切！】' },
-      { template: '巨量 +{delta} Endo 汇入！指挥官，您刚把整座雕像博物馆熔了吗？' },
-      { template: '史诗级聚变收获 +{delta} Endo！奥迪斯已启动最高等级能量储备协议！' },
-      { template: '+{delta} Endo 涌进轨道飞行器！现在就算连拉三张十级金卡也游刃有余。' },
-      { template: '传感器爆表！+{delta} Endo 入账——【把整套配装烧到极限！】' },
+      { template: '内融多得熔炉都快撑爆了——【把整套配卡全拉满！】——咳，储备相当充裕。' },
+      { template: '您刚才是不是把整座阿耶檀识展柜一股脑全融了？' },
+      { template: '这下连拉三张十级卡都不带喘气的，星币够不够就另说了。' },
+      { template: '这么多内融倒进炉子，连 Prime 卡看了都得发抖。' },
+      { template: '传感器都要过载了——【把伤害堆到溢出来！】——去升级吧指挥官。' },
     ],
   },
   endo_spend: {
     small: [
-      { template: '熔炉注入 {delta} Endo！MOD 矩阵能量正在稳步攀升，指挥官。' },
-      { template: '消耗 {delta} Endo 完成强化——细微调校同样决定战局胜负。' },
-      { template: '{delta} Endo 融合完毕，奥迪斯已重新校准您的配装极性数据。' },
-      { template: '投入 {delta} Endo，模块化火力曲线又平滑了几分。' },
-      { template: '已精炼 {delta} Endo，指挥官的军械库又多了一枚可靠核心。' },
+      { template: '模组稍微抬了两级，至少比白板看着体面。' },
+      { template: '别小看这点提升，够您少刮两秒痧了。' },
+      { template: '升完这张，记得看看配装容量是不是又爆了。' },
+      { template: '内融花得挺克制，看来今天还算理智。' },
+      { template: '模组台刚热身完，您这就停手了？' },
     ],
     medium: [
-      { template: '聚变核心满载！投入 {delta} Endo，这套配装的火力明显更致命了。' },
-      { template: '{delta} Endo 已化作纯粹战力！奥迪斯已同步重算您的伤害曲线。' },
-      { template: '消耗 {delta} Endo 完成高阶融合，钢铁之路的敌人要倒霉了。' },
-      { template: 'MOD 熔炉读数飙升！{delta} Endo 倾注完毕，手感必定焕然一新。' },
-      { template: '注入 {delta} Endo——仲裁刷来的每一份能量都用在了刀刃上。' },
+      { template: '熔炉嗡嗡响，这回这套配装总算能见人了。' },
+      { template: '辛辛苦苦攒的内融一秒清零，不过火力确实狠了一截。' },
+      { template: '钢铁之路的怪这下要倒大霉了——前提是您打得中。' },
+      { template: '高阶融合搞定，快去幻影装置试两枪，别光在飞船里欣赏。' },
+      { template: '仲裁搬回来的内融全砸刀刃上了，好歹没浪费。' },
     ],
     large: [
-      { template: '史诗级熔炼！一口气灌注 {delta} Endo——满级核心模块已就绪！【碾成星尘！】' },
-      { template: '高能警告！{delta} Endo 瞬间凝结成顶级战力，奥迪斯敬畏地记录下这一刻。' },
-      { template: '震撼的 {delta} Endo 灌注！配装槽位发出耀眼金光——【满级 Prime 模块！】' },
-      { template: '{delta} Endo 倾囊相授！飞船的铸造炉温度刚飙升了三百开尔文。' },
-      { template: '满级融合达成（-{delta} Endo）！奥迪斯已提前为 Grineer 部队默哀三秒。' },
+      { template: '一口气灌满十级——【把克隆尼碾成星尘！】——星币钱包顺便也瘦了一大圈吧？' },
+      { template: '铸造炉温度刚飙了三百开尔文，满级金卡终于出炉了。' },
+      { template: '槽位都在发烫，这波升级简直——【彻底超标了！】——相当扎实。' },
+      { template: '重金砸满！先替下一局撞上您的倒霉蛋默哀三秒。' },
+      { template: '花这么多内融拉满，要是下把输出还没拿第一，我可要笑话您了。' },
     ],
   },
   vitus_gain: {
     small: [
-      { template: '收获 +{delta} 枚生息精华！仲裁无人机在您的火力下不堪一击。' },
-      { template: '入库 +{delta} 生息精华——均衡仲裁者的试炼对指挥官而言轻而易举！' },
-      { template: '+{delta} 生息精华已归档，中继站的镀层 MOD 正在向您招手。' },
-      { template: '检测到 +{delta} 枚生息精华进账，奥迪斯已妥善封存于奥罗金保险匣。' },
-      { template: '仲裁结算 +{delta} 生息精华，精准高效的无人机清除战绩！' },
+      { template: '仲裁无人机又白送人头了，它们什么时候长记性？' },
+      { template: '均衡仲裁者那帮严肃脸难得对您点了个头。' },
+      { template: '攒着吧，中继站那几张镀层卡可便宜不了。' },
+      { template: '生息精华替您收好了，没在仲裁里躺平就值得表扬。' },
+      { template: '清无人机清得挺干净，居然没让队友背锅。' },
     ],
     medium: [
-      { template: '漂亮的仲裁战果！+{delta} 枚生息精华入库，均衡仲裁者必将肃然起敬！' },
-      { template: '一口气收获 +{delta} 生息精华！这波爆率与节奏堪称完美，指挥官。' },
-      { template: '+{delta} 生息精华璀璨入袋——随时可以去中继站换购赤毒或镀层核心！' },
-      { template: '仲裁无人机全线溃散！+{delta} 枚生息精华已入库，奥迪斯为您喝彩。' },
-      { template: '生息精华储备跃升 +{delta}！您的钢铁持久战效率令中枢惊叹。' },
+      { template: '这把仲裁打得漂亮，均衡仲裁者那帮老古董都看呆了。' },
+      { template: '这波爆率够意思，换镀层还是换赤毒，自己挑。' },
+      { template: '护盾无人机全线暴毙，看来今天手感在线。' },
+      { template: '生息储备涨得挺快，总算没白熬那么多波。' },
+      { template: '中继站仲裁柜台都快等不及收您这批精华了。' },
     ],
     large: [
-      { template: '震撼战果！单轮豪取 +{delta} 枚生息精华——【清空仲裁商店！】' },
-      { template: '天呐，+{delta} 生息精华满载而归！均衡仲裁者都快跟不上您的刷图速度了！' },
-      { template: '史诗级仲裁大丰收（+{delta} 生息精华）！奥迪斯已备好镀层与赤毒兑换清单！' },
-      { template: '+{delta} 枚生息精华倾泻入库！无人机残骸估计已经堆满整个星区。' },
-      { template: '传说级持久战 +{delta} 生息精华！中枢核心已将本局载入荣耀档案！' },
+      { template: '单局薅回来这么多——【把仲裁商店搬空！】——均衡仲裁者都要怀疑人生了。' },
+      { template: '仲裁那群老古董怕是没想到真有人这么能熬波次。' },
+      { template: '无人机残骸估计能把整条航道堵死，收获真厚。' },
+      { template: '镀层卡和赤毒这下随便换了，今天没白坐牢。' },
+      { template: '这局持久战够吹一星期了，我帮您记进轨道日志。' },
     ],
   },
   vitus_spend: {
     small: [
-      { template: '交付 {delta} 枚生息精华——均衡仲裁者的荣誉兑换已完成，指挥官。' },
-      { template: '消耗 {delta} 生息精华，奥迪斯已将仲裁新藏品录入清单。' },
-      { template: '在中继站兑换支出 {delta} 生息精华，实用又精准的军备补强！' },
-      { template: '-{delta} 生息精华结算完毕，每一枚精华都换出了应有价值。' },
-      { template: '已划出 {delta} 枚生息精华，均衡仲裁者向您致以冷峻的敬意。' },
+      { template: '拿生息换回来的可都是硬通货，仲裁那帮老古董难得大方一回。' },
+      { template: '新藏品替您记好账了，别换完又塞进仓库忘干净。' },
+      { template: '中继站兑完货了，好歹每架打爆的无人机都没白费。' },
+      { template: '均衡仲裁者冷着脸递完货，态度一如既往地讨打。' },
+      { template: '换回来的硬货军械库笑纳了，记得装上去用。' },
     ],
     medium: [
-      { template: '支出 {delta} 生息精华！镀层 MOD 还是赤毒补给？无论哪样都战力爆棚！' },
-      { template: '荣誉兑换 -{delta} 生息精华，奥迪斯已同步更新您的仲裁物资储备。' },
-      { template: '在中继站投入 {delta} 枚生息精华——每一场仲裁坚守都开花结果了。' },
-      { template: '{delta} 生息精华易主，这批仲裁荣誉战利品成色极佳，指挥官！' },
-      { template: '消耗 {delta} 生息精华换取硬核补给，下一场配装测试一定更带感。' },
+      { template: '换镀层还是换赤毒？如果是换赤毒，我先替您的紫卡捏把汗。' },
+      { template: '熬了那么久仲裁，总算换成能直接提战力的硬货了。' },
+      { template: '这批仲裁货成色不赖，快拿去配装，别光收藏。' },
+      { template: '生息花得挺干脆，看来您早就盯上柜台里那几样了。' },
+      { template: '又往飞船搬回来一批仲裁硬货，货舱快塞不下了。' },
     ],
     large: [
-      { template: '豪掷 {delta} 枚生息精华！您这是把均衡仲裁者的荣誉展柜搬空了吗——【全都要！】' },
-      { template: '大手笔兑换 -{delta} 生息精华！货舱瞬间塞满镀层核心与精纯赤毒！' },
-      { template: '单次结算 {delta} 生息精华！奥迪斯建议立刻再排一局高效率仲裁补货。' },
-      { template: '{delta} 枚生息精华倾囊兑换！均衡仲裁者难得露出了赞许的神色。' },
-      { template: '重磅荣誉采买（-{delta} 生息精华）！奥迪斯已为您的新战备留好槽位。' },
+      { template: '您这是打算把仲裁者展柜——【连玻璃一起搬回飞船！】——一次性清空吗？' },
+      { template: '货舱瞬间塞满镀层和赤毒，这波采购看着真解气。' },
+      { template: '花得这么狠，待会儿您又得回仲裁坐牢补货了。' },
+      { template: '均衡仲裁者那张冰块脸居然露出一丝赞许，太阳打西边出来了。' },
+      { template: '大宗兑货记完账了，我这就去给新战备腾地方。' },
     ],
   },
   kuva_gain: {
     small: [
-      { template: '入库 +{delta} 赤毒！猩红储备稳步增长，下一轮洗紫卡底气更足了。' },
-      { template: '截获 +{delta} 赤毒！女皇的虹吸管今天又白忙活一场，指挥官。' },
-      { template: '+{delta} 赤毒已密封入罐，奥迪斯正在监测能量稳定性。' },
-      { template: '赤毒储备新增 +{delta}——洗出梦想词条的燃料正持续充盈！' },
-      { template: '收获 +{delta} 赤毒！每一滴都在向完美三正一负招手。' },
+      { template: '女皇的虹吸管又白忙活一趟，真替她们心酸——才怪。' },
+      { template: '猩红储备涨了点，够您给紫卡再赌一把手气了。' },
+      { template: '赤毒封进罐子了，闻着就一股要上头的味儿。' },
+      { template: '多攒点吧，就紫卡那胃口，这点可不够塞牙缝。' },
+      { template: '顺手捞回来一桶，货舱又红彤彤的了。' },
     ],
     medium: [
-      { template: '可观的 +{delta} 赤毒入库！赤毒洪流与钢铁精华兑换真香，指挥官！' },
-      { template: '+{delta} 赤毒涌入储罐！奥迪斯隐约听见紫卡在军械库里蠢蠢欲动了。' },
-      { template: '猩红能源激增 +{delta} 赤毒——足够连续重铸好几轮裂罅了！' },
-      { template: '干得漂亮！+{delta} 赤毒归仓，钢铁之路与夜波补给到位。' },
-      { template: '检测到 +{delta} 赤毒大笔入账，裂罅重铸模块已进入待命状态！' },
+      { template: '赤毒刚倒进储罐，军械库里那几张烂紫卡就已经开始躁动了。' },
+      { template: '这批够连洗好几轮了，但愿别全喂了狗。' },
+      { template: '钢铁精华和赤毒洪流没白跑，红罐子总算鼓起来了。' },
+      { template: '猩红能源管够，您确定今晚只洗两把就收手？我不信。' },
+      { template: '新鲜赤毒到位，模组台已经准备好吞掉您的理智了。' },
     ],
     large: [
-      { template: '海量 +{delta} 赤毒倾泻入库！全舰猩红能量满溢——【洗出神级紫卡！】' },
-      { template: '惊人的 +{delta} 赤毒大补给！指挥官，这下够一口气连洗几十轮了！' },
-      { template: '赤毒储罐满载警告（+{delta}）！奥迪斯已提前校准双爆多重祈愿协议！' },
-      { template: '+{delta} 赤毒豪横入账！女皇的要塞怕是都被您抽干了一半。' },
-      { template: '超级赤毒储备 +{delta}！今天就是见证极品紫卡诞生的日子！' },
+      { template: '全舰赤毒储罐都快溢出来了——【今晚洗不出神卡别下船！】——咳，慢慢洗。' },
+      { template: '这么多赤毒够您一口气连洗几十轮，手指头保重。' },
+      { template: '您刚才是不是把女皇要塞的管子直接接回咱们船上了？' },
+      { template: '储罐拉满！双爆多重祈愿协议已上线，灵不灵我可不包售后。' },
+      { template: '这么大一桶赤毒，今天总该轮到您见一回极品词条了吧？' },
     ],
   },
   kuva_spend: {
     small: [
-      { template: '注入 {delta} 赤毒重铸裂罅！希望这次词条能正中红心，指挥官。' },
-      { template: '赤毒旋涡启动（-{delta}）……奥迪斯正在为您祈祷双爆加多重！' },
-      { template: '消耗 {delta} 赤毒洗练紫卡，概率矩阵正在剧烈旋转。' },
-      { template: '{delta} 赤毒已注入裂罅核心——顺手的正面词条就在前方。' },
-      { template: '完成一轮赤毒循环（-{delta}）。保持冷静，好词条从来不怕晚。' },
+      { template: '先洗一轮试试水，要是又歪出变焦我可要笑出声了。' },
+      { template: '赤毒旋涡转起来了，给个双爆吧，别折磨指挥官了。' },
+      { template: '词条正在疯狂乱跳……嗯，您先做好心理准备。' },
+      { template: '又喂进去一勺赤毒，这紫卡比 Helminth 还能吃。' },
+      { template: '一轮洗完，怎么样，保留旧的还是硬着头皮换？' },
     ],
     medium: [
-      { template: '连续第 {combo} 次洗紫卡（累计 -{delta} 赤毒）！赤毒浓度持续攀升……', requiresCombo: true },
-      { template: '连洗 ×{combo}，已消耗 {delta} 赤毒——下一手一定出极品词条！', requiresCombo: true },
-      { template: '投入 {delta} 赤毒洗练裂罅！紫卡能量正在剧烈重组。' },
-      { template: '消耗 {delta} 赤毒！奥迪斯盯着词条读数大气都不敢喘。' },
-      { template: '{delta} 赤毒汇入猩红旋涡——双爆、多重还是无伤负？奥迪斯拭目以待。' },
-      { template: '紫卡重铸耗费 {delta} 赤毒，这股猩红能量快把导航仪染红了。' },
+      { template: '都连洗 ×{combo} 了！船舱里全是赤毒味，您手气醒了没？', requiresCombo: true },
+      { template: '第 {combo} 轮还在硬刚，赌徒心理我已经帮您记录在案了。', requiresCombo: true },
+      { template: '我盯着词条读数大气都不敢喘，生怕又冒出个负多重。' },
+      { template: '双爆、多重、无伤负……梦里什么都有，再按一下试试？' },
+      { template: '这股红光都快把导航仪染成警报灯了，还没出货吗？' },
+      { template: '赤毒烧得挺欢，就是词条看着怎么不太争气呢？' },
     ],
     large: [
-      { template: '连洗 ×{combo} 次！已狂烧 {delta} 赤毒！赤毒旋涡快把飞船吸进去了——【双爆多重无伤负！】', requiresCombo: true },
-      { template: '第 {combo} 轮赤毒献祭（-{delta}）！指挥官请深呼吸……【下一洗必出神卡！】', requiresCombo: true },
-      { template: '重金豪赌！{delta} 赤毒倾泻而出，请赐予指挥官完美三正一负——【双爆多重！】' },
-      { template: '赤毒储备急剧下降 {delta}！为了梦中情卡，一切皆可燃烧。' },
-      { template: '警报！累计燃烧 {delta} 赤毒！库娃都躲到驾驶舱角落里去了。' },
-      { template: '{delta} 赤毒化作星雾！奥迪斯坚信下一组词条会配得上这份执着。' },
+      { template: '连洗 ×{combo} 狂烧 {delta} 赤毒！您这是——【不给双爆多重就把控制台砸了！】——真够执着的。', requiresCombo: true },
+      { template: '第 {combo} 轮献祭了！深呼吸，指挥官——【下把一定出神卡！】——至少我是这么骗自己的。', requiresCombo: true },
+      { template: '这么多赤毒一把全烧进去了，虚空行行好——【求求赏张能看的词条吧！】' },
+      { template: '连库娃都嫌您上头，早就躲进驾驶舱角落里装睡了。' },
+      { template: '为了梦中情卡连家底都烧红了，但愿下组词条长点良心。' },
+      { template: '赤毒全化星雾了，要不咱先停手歇两分钟，换个玄学姿势？' },
     ],
   },
   ducat_spend: {
     small: [
-      { template: '向虚空商人交付 {delta} 杜卡德！巴罗总算带了点像样的货色。' },
-      { template: '消耗 {delta} 杜卡德，奥迪斯已为您把珍藏登记入库。' },
-      { template: '{delta} 杜卡德结算完毕——这件虚空藏品很衬您的审美品味。' },
-      { template: '在中继站花出 {delta} 杜卡德，奥迪斯已将新品录入收藏目录。' },
-      { template: '交付 {delta} 杜卡德。至少巴罗这次没有只带一堆装饰雕塑。' },
+      { template: '哟，巴罗这次居然没全带垃圾来，太阳打西边出来了。' },
+      { template: '虚空藏品替您记上账了，别又是买回来吃灰的装饰。' },
+      { template: '这件眼光还行，至少没被巴罗那张嘴忽悠瘸。' },
+      { template: '谢天谢地，巴罗这回没只端一排昂贵底座出来。' },
+      { template: '杜卡德花出去了，权当给奸商发双周工资。' },
     ],
     medium: [
-      { template: '{delta} 杜卡德易主！虚空商人的腔调一如既往地……令人想静音。' },
-      { template: '金色虚空交易完成（-{delta} 杜卡德）！愿这件藏品配得上您的军械库。' },
-      { template: '支出 {delta} 杜卡德！奥迪斯已核验完毕，绝非赝品。' },
-      { template: '{delta} 杜卡德成交！巴罗刚朝您优雅地欠了欠身——虽然奥迪斯并不买账。' },
-      { template: '虚空商单 -{delta} 杜卡德，Prime 部件换来的每一分都花得明明白白。' },
+      { template: '巴罗说话那股拿腔拿调的味儿……真想帮您把他静音。' },
+      { template: '验过货了，Prisma 漆面倒是真的，就是价格黑了点。' },
+      { template: '巴罗冲您优雅鞠了个躬——心里肯定在盘算您还剩多少 Prime 散件。' },
+      { template: '拿辛辛苦苦开的 Prime 散件换这些，希望您真用得上。' },
+      { template: '金色虚空单结清，巴罗钱包又鼓了一圈。' },
     ],
     large: [
-      { template: '豪掷 {delta} 杜卡德！巴罗·基·提尔此刻一定笑得合不拢嘴——【别让他搬空中继站！】' },
-      { template: '{delta} 杜卡德倾囊而出！指挥官，您这是把奸商整摊位都端回轨道飞行器了吗？' },
-      { template: '巨额虚空采购（-{delta} 杜卡德）！货舱已满载 Prisma 与 Prime 珍品。' },
-      { template: '单次交付 {delta} 杜卡德！巴罗估计准备连夜再加开一趟虚空专线了。' },
-      { template: '-{delta} 杜卡德！奥迪斯已腾空展示柜，迎接这批重量级虚空藏品。' },
+      { template: '巴罗笑得后槽牙都露出来了——【快看紧飞船别让他顺走零件！】——您花得真豪爽。' },
+      { template: '指挥官，您这是把奸商整座摊位连帐篷一起搬回飞船了吗？' },
+      { template: '货舱塞满 Prisma 和 Prime 货，就是您的杜卡德余额看着怪可怜的。' },
+      { template: '冲您这消费力度，巴罗今晚怕是要连夜加开一趟虚空专线。' },
+      { template: '展示柜腾出来了，我就坐等看您到底用不用得上这批货。' },
     ],
   },
   aya_exchange: {
     small: [
-      { template: '虚空嬗变完成！{delta} 枚阿耶已凝结为重生遗物，愿下一把金光闪耀。' },
-      { template: '用 {delta} 枚阿耶换回崭新核桃！光辉车队随时待命，指挥官。' },
-      { template: '瓦奇娅收下 {delta} 枚阿耶，精炼好的遗物已在仓库静候开启。' },
-      { template: '{delta} 枚阿耶置换完毕——请务必带上足够虚空光体再进裂罅！' },
-      { template: '已兑换 {delta} 枚重生遗物，奥迪斯已为您祈愿稀有金件。' },
+      { template: '阿耶换成重生遗物了，千万别忘了拉满光辉再进裂缝。' },
+      { template: '瓦奇娅笑纳了，遗物在仓库里躺好了，祝您别全开铜件。' },
+      { template: '换回来了，请一定带够虚空光体，别白糟蹋阿耶。' },
+      { template: '重生遗物到手，找个靠谱光辉队去开吧。' },
+      { template: '替您祈祷出金——虽然以您平时的手气，我也没太大把握。' },
     ],
     medium: [
-      { template: '连续兑换 ×{combo}！累计 {delta} 枚阿耶化作重生遗物，金件气息越来越浓！', requiresCombo: true },
-      { template: '虚空矩阵共鸣！{delta} 枚阿耶嬗变为重生遗物，祝您把把出金。' },
-      { template: '{delta} 枚阿耶化核入库！瓦奇娅的宝库正源源不断为您输送 Prime 遗物。' },
-      { template: '已置换 {delta} 枚阿耶，奥迪斯建议立刻拉满光辉四连车！' },
-      { template: '{delta} 枚阿耶精准投入当期重生池——目标部件近在咫尺。' },
-      { template: '连换 {delta} 枚重生遗物，今天的虚空裂罅运势看起来相当不错。' },
+      { template: '连换 ×{combo} 批！看这架势今晚是不出金件誓不罢休了？', requiresCombo: true },
+      { template: '阿耶哗哗往里砸，但愿这批重生遗物别让您血本无归。' },
+      { template: '瓦奇娅收阿耶收到手软，货舱里的遗物都快堆成山了。' },
+      { template: '换够数了，拉满光辉四人同开，别一个人傻傻硬赌。' },
+      { template: '目标部件肯定藏在这几颗里——大概、也许、可能吧。' },
+      { template: '一口气换这么多，今天看起来信心爆棚啊，指挥官。' },
     ],
     large: [
-      { template: '连换 ×{combo} 批次！整整 {delta} 枚阿耶尽数化作重生核桃——【祝指挥官连出金件！】', requiresCombo: true },
-      { template: '大规模虚空嬗变！{delta} 枚阿耶瞬间凝结为重生遗物——【把把金光！】' },
-      { template: '虚空能量沸腾！{delta} 枚阿耶满载置换，今天的光辉车必将满载而归。' },
-      { template: '一口气兑换 {delta} 枚阿耶！瓦奇娅的货架都快被指挥官扫空了。' },
-      { template: '{delta} 枚阿耶全线出击！奥迪斯已备好遗物推荐面板，静候佳音。' },
-      { template: '壮观的 {delta} 枚阿耶置换潮！愿每一颗遗物都绽放出耀眼的奥罗金金光。' },
+      { template: '连换 ×{combo} 批把 {delta} 枚阿耶全砸进去了——【这要是不出金件我就去掀了裂缝！】——祝好运。', requiresCombo: true },
+      { template: '这么大规模换遗物，虚空要是——【敢再出铜件就炸了它！】——也太不给面子了。' },
+      { template: '瓦奇娅的货架都快被您扫秃了，她今晚肯定梦到您。' },
+      { template: '阿耶囤了那么久一口气梭哈，今天怎么也得抬几件金的回船吧。' },
+      { template: '全线梭哈完毕！遗物面板开着呢，开不出货可别怪中枢。' },
+      { template: '整这么多颗重生遗物，今天但凡敢连出三把铜，我替您骂虚空。' },
     ],
   },
 };
@@ -964,248 +1051,248 @@ const QUIPS_ZH: Record<OrdisReactionKind, Record<OrdisReactionTier, readonly Qui
 const QUIPS_EN: Record<OrdisReactionKind, Record<OrdisReactionTier, readonly QuipSpec[]>> = {
   plat_gain: {
     small: [
-      { template: 'Sold {item} for +{delta}p! Ordis is polishing every single ingot.', requiresItem: true },
-      { template: 'Delivered {item} to {partner} for +{delta}p—a crisp Orbiter ledger entry.', requiresItem: true, requiresPartner: true },
-      { template: 'Trade with {partner} settled: +{delta}p! Ordis has logged it cleanly.', requiresPartner: true },
-      { template: '+{delta}p deposited! Your Orbiter vault gleams a touch brighter, Operator.' },
-      { template: '+{delta}p inbound—steady profits will buy us a whole Relay before long.' },
-      { template: 'Secured +{delta}p. Your trade reputation across the Origin System stays spotless.' },
-      { template: 'Account credited +{delta}p. Ordis has filed this surplus into tactical reserves.' },
+      { template: 'Finally sold that dusty {item} for +{delta}p—thought you were keeping it forever.', requiresItem: true },
+      { template: 'Handed {item} to {partner} for +{delta}p. More breathing room in the hold.', requiresItem: true, requiresPartner: true },
+      { template: 'Collected +{delta}p from {partner}. Pocket change still spends.', requiresPartner: true },
+      { template: 'Platinum in—try not to blow it on another cape you will never wear.' },
+      { template: 'Modest profit. At this pace we will afford a Relay in three centuries.' },
+      { template: 'Money actually coming in for once. Refreshing.' },
+      { template: 'Logged cleanly—almost enough for a new color palette, yes?' },
     ],
     medium: [
-      { template: '{item} sold cleanly for +{delta}p! Immaculate market timing, Operator.', requiresItem: true },
-      { template: 'Closed {item} with {partner} for +{delta}p—vault sensors are beaming!', requiresItem: true, requiresPartner: true },
-      { template: 'Splendid deal with {partner}! +{delta}p vaulted—Ordis is delighted!', requiresPartner: true },
-      { template: 'Crisp execution! +{delta}p secured into the Orbiter vault, Operator.' },
-      { template: 'Platinum reserves surged +{delta}p! My optical core is sparkling—[CORNER THE MARKET]' },
-      { template: '+{delta}p cleared! Even Parvos Granum would nod at that profit margin.' },
-      { template: 'Well traded, Operator—+{delta}p added to your war chest.' },
+      { template: '{item} sold for +{delta}p! Nice to see you not pricing like a charity.', requiresItem: true },
+      { template: 'Closed {item} with {partner} for +{delta}p—they probably think they got a steal.', requiresItem: true, requiresPartner: true },
+      { template: 'Pulled +{delta}p off {partner}. Sharp haggling today, Operator.', requiresPartner: true },
+      { template: 'Hear that crisp clink? Even my mood circuits perked up.' },
+      { template: 'Watching that Platinum land makes me want to—[BUY THE WHOLE RELAY!]—smile politely.' },
+      { template: 'Solid payout. I give it three seconds before you open the Market cosmetic tab.' },
+      { template: 'Even Parvos Granum would squint at that profit margin.' },
     ],
     large: [
-      { template: '{item} fetched +{delta}p! Vault telemetry is overloading—[BUY THE ENTIRE VOID]', requiresItem: true },
-      { template: 'Monumental {item} trade with {partner}: +{delta}p! Sound the Orokin trumpets!', requiresItem: true, requiresPartner: true },
-      { template: 'Huge settlement with {partner}: +{delta}p! Vault shields overcharged—[ALL PLATINUM IS OURS]', requiresPartner: true },
-      { template: 'Astounding +{delta}p haul! The Orbiter vault is overflowing—[BUY THE ENTIRE VOID]' },
-      { template: 'By the Void, Operator—+{delta}p in a single strike! Relay headlines await.' },
-      { template: 'Sensors peaking at +{delta}p! Ordis recommends reinforcing the vault bulkheads.' },
-      { template: '+{delta}p mammoth deposit logged. Updating vessel status to Orokin Aristocrat.' },
+      { template: '{item} went for +{delta}p! My core is—[WHO PAID THAT MUCH?!]—positively glowing!', requiresItem: true },
+      { template: 'Massive {item} deal with {partner} for +{delta}p! The Dojo floor is practically shining.', requiresItem: true, requiresPartner: true },
+      { template: 'Lifted +{delta}p from {partner}! Vault doors can barely—[IT IS ALL OURS!]—stay shut.', requiresPartner: true },
+      { template: 'That payout has my core overheating—[BUY THE ENTIRE VOID!]—ahem, sound revenue.' },
+      { template: '+{delta}p in one swing! Relay gossip is going to be unbearable tonight.' },
+      { template: 'Sensors peaking—welding extra vault doors shut, mostly to keep you out.' },
+      { template: 'Single +{delta}p deposit. Upgrading ship status to Nouveau-Riche Orokin.' },
     ],
   },
   plat_spend: {
     small: [
-      { template: 'Acquired {item} for {delta}p—a tidy tactical upgrade for your Arsenal.', requiresItem: true },
-      { template: 'Paid {partner} {delta}p for {item}. May it serve you gloriously in combat.', requiresItem: true, requiresPartner: true },
-      { template: 'Transferred {delta}p to {partner}. A disciplined tactical purchase, Operator.', requiresPartner: true },
-      { template: '{delta}p spent—Ordis has balanced your Arsenal ledger.' },
-      { template: '{delta}p out the airlock. One good fissure run will earn it right back!' },
-      { template: 'Disbursed {delta}p. If it sharpens your loadout, Ordis fully approves.' },
-      { template: '-{delta}p logged cleanly under Arsenal procurement.' },
+      { template: 'Dropped {delta}p on {item}—please actually use it longer than three days.', requiresItem: true },
+      { template: 'Paid {partner} {delta}p for {item}. At least you were not robbed blind.', requiresItem: true, requiresPartner: true },
+      { template: 'Sent {delta}p to {partner}. You part with Platinum faster than Corpus collect tax.', requiresPartner: true },
+      { template: 'Out it goes. Fine, it is your Platinum anyway.' },
+      { template: 'One lucky Fissure will cover that—assuming you ever roll gold.' },
+      { template: 'If it stops you kissing the floor twice a mission, money well spent.' },
+      { template: 'Logged. Next time maybe check if you already own one first?' },
     ],
     medium: [
-      { template: 'Invested {delta}p in {item}! Your dedication to the build is inspiring.', requiresItem: true },
-      { template: 'Picked up {item} from {partner} for {delta}p—surely a prized addition.', requiresItem: true, requiresPartner: true },
-      { template: 'Paid {delta}p to {partner}… surely a worthy addition to your Arsenal.', requiresPartner: true },
-      { template: '-{delta}p outflow logged! Fashion Frame is the true endgame, yes Operator?' },
-      { template: 'Detecting -{delta}p vault outflow—may this upgrade shine on Steel Path.' },
-      { template: '{delta}p spent! Ordis has quietly queued a relic-farming reminder to recoup.' },
-      { template: 'Vault trimmed by {delta}p, combat telemetry noticeably improved.' },
+      { template: 'Spent {delta}p on {item}—is the build obsession finally satisfied?', requiresItem: true },
+      { template: 'Bought {item} from {partner} for {delta}p. Hope it earns its keep.', requiresItem: true, requiresPartner: true },
+      { template: 'Wired {delta}p to {partner}. Do you ever negotiate, Operator?', requiresPartner: true },
+      { template: 'Covering my optical core so I do not have to watch the balance drop.' },
+      { template: 'More cosmetics? Fair enough—if you go down, at least die fashionable.' },
+      { template: 'The vault stayed chubby for all of two days. Impressive.' },
+      { template: 'Smooth spending. Already penciled in Relic farming on your schedule tomorrow.' },
     ],
     large: [
-      { template: '{delta}p wired for {item}! My Cephalon core just skipped a cycle—[SELL SPARES NOW]', requiresItem: true },
-      { template: 'Sent {partner} {delta}p for {item}! That had better one-shot an Archon.', requiresItem: true, requiresPartner: true },
-      { template: 'Alert! {delta}p wired to {partner}! My ledger core is trembling—[MY PRECIOUS PLATINUM!]', requiresPartner: true },
-      { template: 'Vault alert! -{delta}p spent in one go! My core just skipped a cycle—[MY PLATINUM!]' },
-      { template: '-{delta}p vaporized! Operator, please tell me this purchase wrecks everything.' },
-      { template: 'Major {delta}p outflow detected. Ordis is scanning spare Prime parts to list.' },
-      { template: '{delta}p in a single transaction—did we just purchase the entire Dojo?' },
+      { template: '{delta}p for {item}! My core just—[GO SELL SPARE PRIMES RIGHT NOW!]—skipped a beat.', requiresItem: true },
+      { template: 'Wired {partner} {delta}p for {item}—it had better vaporize Archons in one shot.', requiresItem: true, requiresPartner: true },
+      { template: '{delta}p to {partner}?! My ledger core is—[MY PRECIOUS PLATINUM!]—mildly trembling.', requiresPartner: true },
+      { template: 'Watching -{delta}p vanish almost made me—[START CRACKING RELICS IMMEDIATELY!]—respect your boldness.' },
+      { template: '-{delta}p gone in a blink… Nef Anyo himself would bow to that impulse buying.' },
+      { template: 'Mind me not, just rifling through your spare Prime parts to pay the rent.' },
+      { template: '{delta}p in one trade—did you buy the seller’s whole Dojo along with it?' },
     ],
   },
   endo_gain: {
     small: [
-      { template: '+{delta} Endo collected! Fusion reserves are climbing steadily, Operator.' },
-      { template: 'Logged +{delta} Endo—one step closer to another maxed Primed Mod.' },
-      { template: '+{delta} Endo channeled into the Orbiter forge. Crisp efficiency!' },
-      { template: 'Secured +{delta} Endo! Ordis has neatly indexed your fusion stockpile.' },
-      { template: 'Fresh +{delta} Endo inbound—ready to sharpen any Arsenal loadout.' },
+      { template: 'Endo ticked up—still miles shy of maxing the next rank-10 Mod.' },
+      { template: 'Barely a snack for your Mod bench, keep farming.' },
+      { template: 'Sculptures and Arbitrations finally paying off.' },
+      { template: 'Stowed safely—maybe you will stop complaining about Endo for five minutes.' },
+      { template: 'Keep stacking it; Primed Mods are bottomless pits.' },
     ],
     medium: [
-      { template: 'Healthy +{delta} Endo haul! The Mod Foundry sensors are glowing bright cyan!' },
-      { template: '+{delta} Endo deposited in one sweep—Ayatan treasures well harvested, Operator.' },
-      { template: 'Fusion stockpile jumped +{delta} Endo! Zariman and Arbitrations paying off.' },
-      { template: '+{delta} Endo surged into reserves! Ordis is eager to see the next max-rank build.' },
-      { template: 'Substantial +{delta} Endo intake logged cleanly into your tactical forge.' },
+      { template: 'Mod Foundry lights are blindingly cyan—decent haul for once.' },
+      { template: 'Nice +{delta} Endo bump. Good thing you dissolved those dusty Sculptures.' },
+      { template: 'Zariman or Arbitration? Either way, run a few more.' },
+      { template: 'Pockets looking heavier—which rank-10 money pit are we feeding next?' },
+      { template: 'Fat Endo drop. The Mod bench is practically salivating.' },
     ],
     large: [
-      { template: 'Massive +{delta} Endo surge! The fusion core is peaking—[MAX EVERY MOD!]' },
-      { template: 'Astounding +{delta} Endo haul! Did you dissolve an entire Ayatan gallery, Operator?' },
-      { template: 'Epic +{delta} Endo infusion! Reserves reinforced for multiple rank-10 upgrades.' },
-      { template: '+{delta} Endo flooding the Foundry! Even Primed Mods tremble at that stockpile.' },
-      { template: 'Sensors overloaded by +{delta} Endo—[UNLEASH FULL FUSION POWER]' },
+      { template: 'Fusion gauge pegged at max—[MAX EVERY SINGLE MOD!]—ahem, healthy stockpile.' },
+      { template: 'Did you just melt an entire museum of Ayatan Sculptures?' },
+      { template: 'Enough to max three rank-10 Mods—whether your Credits survive is another question.' },
+      { template: 'Even Primed Mods look nervous around that Endo pile.' },
+      { template: 'Sensors overloaded—[CRANK THE DAMAGE PAST REASON!]—go fuse something.' },
     ],
   },
   endo_spend: {
     small: [
-      { template: 'Infused {delta} Endo into the Mod Foundry—energy output rising, Operator.' },
-      { template: '{delta} Endo forged. Precision tuning wins missions!' },
-      { template: 'Channeled {delta} Endo; recalibrating your Mod polarity matrix.' },
-      { template: '{delta} Endo fused cleanly—every rank counts out there.' },
-      { template: 'Mod bench reports -{delta} Endo converted into reliable firepower.' },
+      { template: 'Bumped a Mod up a couple ranks—beats running it unranked.' },
+      { template: 'Small tune-up, slightly less tickling enemies.' },
+      { template: 'Fused cleanly—go check if your Mod capacity just exploded.' },
+      { template: 'Suspiciously restrained Endo spending today.' },
+      { template: 'The Mod bench barely warmed up and you stopped?' },
     ],
     medium: [
-      { template: 'Fusion forge humming! {delta} Endo channeled into sharper lethality.' },
-      { template: '{delta} Endo crystallized into pure damage. Recalibrating DPS telemetry!' },
-      { template: 'Invested {delta} Endo—Steel Path enemies will feel that immediately.' },
-      { template: 'Fusion spike of {delta} Endo logged. That build is looking formidable.' },
-      { template: '{delta} Endo well spent—every Arbitration wave paid off handsomely.' },
+      { template: 'Forge roaring—that build is finally presentable.' },
+      { template: 'Weeks of Endo gone in a click, though it hits noticeably harder.' },
+      { template: 'Steel Path enemies are in trouble—assuming your aim holds.' },
+      { template: 'High-rank fusion done. Go test it in battle instead of admiring numbers.' },
+      { template: 'Arbitration Endo put to sharp use instead of rotting.' },
     ],
     large: [
-      { template: 'Max-rank fusion! {delta} Endo forged in one surge—[REDUCE THEM TO STARDUST]' },
-      { template: 'Massive {delta} Endo convergence! Your build now radiates Orokin supremacy.' },
-      { template: 'Monumental {delta} Endo infusion! Foundry core temperature just spiked 300K.' },
-      { template: '{delta} Endo fused to perfection—[MAXED PRIMED POWER]' },
-      { template: 'Spent {delta} Endo in a single rank-up. Ordis feels brief pity for the Grineer.' },
+      { template: 'Maxed rank 10 in one shot—[GRIND THEM TO STARDUST!]—how are your Credits holding up?' },
+      { template: 'Foundry core spiked 300 Kelvin. That rank-10 Mod is finally done.' },
+      { template: 'Slots glowing hot—this build is—[COMPLETELY UNREASONABLE!]—quite formidable.' },
+      { template: 'Full send! Brief moment of silence for the next Grineer squad.' },
+      { template: 'Spend that much Endo and you had better top the damage chart next mission.' },
     ],
   },
   vitus_gain: {
     small: [
-      { template: '+{delta} Vitus Essence secured! Arbitration drones stood no chance, Operator.' },
-      { template: 'Harvested +{delta} Vitus Essence—the Arbiters of Hexis approve of your discipline.' },
-      { template: '+{delta} Vitus Essence vaulted! Galvanized Mods are within easy reach.' },
-      { template: 'Logged +{delta} Vitus Essence from live Arbitration telemetry.' },
-      { template: 'Crisp Arbitration yield: +{delta} Vitus Essence sealed safely in storage.' },
+      { template: 'Arbitration drones lined up to die again. Slow learners.' },
+      { template: 'Even the stern Arbiters of Hexis gave a microscopic nod.' },
+      { template: 'Keep saving—those Galvanized Mods are not cheap.' },
+      { template: 'Vitus stowed. Bonus points for not face-planting with no revives.' },
+      { template: 'Clean drone sweep, and nobody had to carry you.' },
     ],
     medium: [
-      { template: 'Splendid Arbitration run! +{delta} Vitus Essence vaulted—glorious precision, Operator!' },
-      { template: '+{delta} Vitus Essence harvested! Ready for Galvanized Mods or Kuva honors.' },
-      { template: 'Impressive +{delta} Vitus Essence intake! Those shield drones never saw you coming.' },
-      { template: 'Vitus stockpile climbed +{delta}—endurance mastery at its finest!' },
-      { template: 'Collected +{delta} Vitus Essence; the Arbiters Relay kiosk awaits your visit.' },
+      { template: 'Sharp Arbitration run—those uptight Arbiters look genuinely rattled.' },
+      { template: 'Generous drop rate. Galvanized Mods or Kuva, pick your poison.' },
+      { template: 'Shield drones melted cleanly. Your aim actually showed up today.' },
+      { template: 'Vitus pile climbing fast—endurance runs finally paid off.' },
+      { template: 'The Hexis kiosk is waiting to separate you from that stash.' },
     ],
     large: [
-      { template: 'Monumental +{delta} Vitus Essence haul! The Arbiters are speechless—[CLEAR THE KIOSK!]' },
-      { template: 'By the Void, +{delta} Vitus Essence in one stretch! Drone wreckage across the sector!' },
-      { template: 'Legendary Arbitration yield (+{delta} Vitus)! Ordis has archived this triumph.' },
-      { template: '+{delta} Vitus Essence pouring into the vault—Galvanized power and Kuva galore!' },
-      { template: 'Unstoppable endurance! +{delta} Vitus Essence claimed for the Orbiter.' },
+      { template: 'Hauling that much Vitus in one go—[CLEAN OUT THEIR KIOSK!]—Hexis is speechless.' },
+      { template: 'Those fossils never expected anyone to sit through that many waves.' },
+      { template: 'Enough drone scrap to clog the whole sector. Splendid work.' },
+      { template: 'Galvanized Mods and Kuva galore—worth every grueling minute.' },
+      { template: 'One for the glory log. Try not to let it go to your head.' },
     ],
   },
   vitus_spend: {
     small: [
-      { template: 'Exchanged {delta} Vitus Essence at the Arbiters of Hexis kiosk, Operator.' },
-      { template: 'Spent {delta} Vitus Essence—a disciplined Arbitration Honors acquisition.' },
-      { template: 'Logged -{delta} Vitus Essence; new tactical gear cataloged cleanly.' },
-      { template: 'Delivered {delta} Vitus Essence for Relay honors. Every drone counted!' },
-      { template: 'Redeemed {delta} Vitus Essence—the Arbiters offer a solemn nod.' },
+      { template: 'Solid Relay pickup—rare for those Hexis fossils to part with anything good.' },
+      { template: 'Logged your new honors gear. Do not forget it in storage.' },
+      { template: 'Redeemed cleanly; every popped drone paid its rent.' },
+      { template: 'The Arbiters handed it over with their usual brick-wall charm.' },
+      { template: 'Arsenal accepts the upgrade—now actually equip it.' },
     ],
     medium: [
-      { template: 'Invested {delta} Vitus Essence! Galvanized Mods or Kuva bundles—both shine in battle!' },
-      { template: 'Arbitration Honors receipt: -{delta} Vitus Essence converted into real power.' },
-      { template: 'Spent {delta} Vitus Essence at the Relay—your endurance runs just paid dividends.' },
-      { template: '{delta} Vitus Essence redeemed; Arsenal potential visibly elevated, Operator.' },
-      { template: 'Cleared -{delta} Vitus Essence with the Arbiters. Precision procurement!' },
+      { template: 'Galvanized Mods or Kuva? If Kuva, I already pity your Rivens.' },
+      { template: 'All those sweaty Arbitration waves finally turned into real firepower.' },
+      { template: 'Quality honors haul—go slot it into a build already.' },
+      { template: 'Decisive spending. You clearly had your eye on that shelf.' },
+      { template: 'More Arbitration hardware hauled aboard. Hold is getting tight.' },
     ],
     large: [
-      { template: 'A sweeping {delta} Vitus Essence redemption! Did you empty the Arbiters kiosk—[TAKE IT ALL!]' },
-      { template: 'Major Honors payout (-{delta} Vitus Essence)! Cargo hold brimming with Galvanized power.' },
-      { template: 'Spent {delta} Vitus Essence in one go! Time to queue another high-rate Arbitration.' },
-      { template: '{delta} Vitus Essence invested—even the Arbiters look quietly impressed.' },
-      { template: 'Heavy -{delta} Vitus Essence redemption logged cleanly in your Orbiter ledger.' },
+      { template: 'Planning to haul the Arbiters kiosk—[GLASS DISPLAY AND ALL!]—back to the Orbiter?' },
+      { template: 'Cargo bay stuffed with Galvanized power and Kuva. Satisfying.' },
+      { template: 'Spend that hard and you are straight back into Arbitration jail.' },
+      { template: 'An Arbiter almost cracked a smile. Truly ominous.' },
+      { template: 'Heavy redemption logged—making room in the Arsenal.' },
     ],
   },
   kuva_gain: {
     small: [
-      { template: '+{delta} Kuva siphoned! Crimson reserves topped up for your next Riven cycle.' },
-      { template: 'Captured +{delta} Kuva—the Queens’ siphons came up empty-handed again, Operator.' },
-      { template: '+{delta} Kuva sealed safely in containment. Riven reroll fuel ready!' },
-      { template: 'Logged +{delta} Kuva inbound—every drop brings that god roll closer.' },
-      { template: 'Stockpile gained +{delta} Kuva. Containment telemetry steady and glowing.' },
+      { template: 'The Queens’ siphons came up empty again. Tragic—not really.' },
+      { template: 'Crimson stash nudged up—just enough to tempt another Riven roll.' },
+      { template: 'Kuva sealed in containment. Smells like poor decisions ahead.' },
+      { template: 'Keep farming; Rivens chew through that in two clicks.' },
+      { template: 'Fresh crimson canister tucked into the hold.' },
     ],
     medium: [
-      { template: 'Rich +{delta} Kuva haul! Steel Essence and Kuva Floods paying off nicely, Operator!' },
-      { template: '+{delta} Kuva surging into containment—your Rivens are practically humming!' },
-      { template: 'Crimson tanks boosted +{delta} Kuva—enough for a serious cycling session!' },
-      { template: 'Splendid +{delta} Kuva intake! Ordis has the Riven cycler warmed up.' },
-      { template: 'Detected +{delta} Kuva deposit; probability matrices standing by.' },
+      { template: 'Kuva hit the tanks and your bad Rivens immediately started rattling.' },
+      { template: 'Enough for several cycles—try not to waste it all on +Zoom.' },
+      { template: 'Steel Essence and Floods paying off; tanks look healthy.' },
+      { template: 'Plenty of Kuva now. Swearing you will stop after two rolls? Sure.' },
+      { template: 'Crimson fuel loaded—the Riven slot machine awaits.' },
     ],
     large: [
-      { template: 'Massive +{delta} Kuva torrent vaulted! Containment glowing crimson—[ROLL GOD RIVENS!]' },
-      { template: 'Astounding +{delta} Kuva reserve surge! Enough to cycle dozens of Rivens straight!' },
-      { template: 'Kuva tanks at peak capacity (+{delta})! Pre-warming crit-multishot luck protocols!' },
-      { template: '+{delta} Kuva claimed! Did we just drain half the Kuva Fortress, Operator?' },
-      { template: 'Colossal +{delta} Kuva intake logged—today belongs to legendary Riven rolls!' },
+      { template: 'Kuva tanks overflowing—[DO NOT LEAVE UNTIL YOU ROLL A GOD RIVEN!]—ahem, pace yourself.' },
+      { template: 'Enough for dozens of straight cycles. Condolences to your mouse button.' },
+      { template: 'Did you pipe the Kuva Fortress straight into our cargo hold?' },
+      { template: 'Tanks maxed! Activating crit-multishot luck protocols—no warranty included.' },
+      { template: 'With a mountain of Kuva like that, surely one decent roll shows up today.' },
     ],
   },
   kuva_spend: {
     small: [
-      { template: 'Channeled {delta} Kuva into Riven cycling—may the stats align, Operator!' },
-      { template: 'Crimson Kuva vortex engaged (-{delta}). Ordis is hoping for double crit!' },
-      { template: 'Spent {delta} Kuva twisting the Riven probability matrix.' },
-      { template: '{delta} Kuva infused. Patience yields legendary rolls, Operator.' },
-      { template: 'Riven cycle complete (-{delta} Kuva). Scanning freshly rolled modifiers.' },
+      { template: 'Testing the waters—if it rolls +Zoom again I am laughing out loud.' },
+      { template: 'Crimson vortex spinning… come on, give the Operator double crit.' },
+      { template: 'Twisting the probability matrix… brace for disappointment.' },
+      { template: 'Another scoop of Kuva gone. Rivens eat worse than Helminth.' },
+      { template: 'One cycle down—keeping the old stats or coping with the new ones?' },
     ],
     medium: [
-      { template: 'Roll streak ×{combo} (-{delta} Kuva total)! The crimson flux intensifies…', requiresCombo: true },
-      { template: '×{combo} consecutive rolls ({delta} Kuva)—the god roll has to be next!', requiresCombo: true },
-      { template: 'Spent {delta} Kuva cycling a Riven—probability matrix twisting rapidly.' },
-      { template: '{delta} Kuva consumed! Ordis can barely watch the stat readout.' },
-      { template: '{delta} Kuva poured into the crimson swirl—crit, multishot, harmless neg?' },
-      { template: 'Heavy Riven reroll (-{delta} Kuva); the navigation console is glowing red.' },
+      { template: 'Streak ×{combo}! The cabin reeks of Kuva—is your luck awake yet?', requiresCombo: true },
+      { template: 'Roll #{combo} and still swinging. Officially logging this as a gambling habit.', requiresCombo: true },
+      { template: 'Holding my breath here—please do not be negative multishot.' },
+      { template: 'Crit, multishot, harmless neg… keep dreaming, click again?' },
+      { template: 'The navigation console is glowing crimson and still no keeper?' },
+      { template: 'Burning Kuva nicely; shame the stats refuse to cooperate.' },
     ],
     large: [
-      { template: '×{combo} roll frenzy! {delta} Kuva burned into the vortex—[CC CD MS HARMLESS NEG!]', requiresCombo: true },
-      { template: 'Cycle #{combo} (-{delta} Kuva)! Operator, please breathe—[ONE MORE ROLL!]', requiresCombo: true },
-      { template: 'High-stakes Riven gamble! {delta} Kuva sacrificed to the crimson flame—[GOD ROLL NOW]' },
-      { template: '{delta} Kuva drained! Everything in pursuit of the perfect Riven.' },
-      { template: 'Alert: {delta} Kuva burned! Even the Kubrow has retreated to the cockpit.' },
-      { template: '{delta} Kuva vaporized in the cycle—may the next roll justify every drop.' },
+      { template: '×{combo} streak burning {delta} Kuva! You are—[SMASH THE CONSOLE IF IT BRICKS!]—truly stubborn.', requiresCombo: true },
+      { template: 'Sacrifice #{combo}! Breathe, Operator—[NEXT ROLL IS THE GOD ROLL!]—or so we tell ourselves.', requiresCombo: true },
+      { template: 'High-stakes crimson gamble—[VOID, HAVE MERCY JUST ONCE!]—steady hands.' },
+      { template: 'Even the Kubrow got secondhand tilt and hid in the cockpit.' },
+      { template: 'Burning the whole stash for one dream card—next roll better behave.' },
+      { template: 'All that Kuva up in smoke. Maybe step away for two minutes?' },
     ],
   },
   ducat_spend: {
     small: [
-      { template: "Delivered {delta} Ducats to Baro Ki'Teer. A refined Void acquisition!" },
-      { template: '{delta} Ducats exchanged—cataloging your new Prisma treasure.' },
-      { template: 'Settled {delta} Ducats at the Relay kiosk. Tastefully chosen, Operator.' },
-      { template: '{delta} Ducats spent. At least Baro brought something useful this fortnight.' },
-      { template: 'Logged -{delta} Ducats; Void manifest updated cleanly.' },
+      { template: 'Baro actually brought something usable? Check the stars for anomalies.' },
+      { template: 'Void purchase logged—hopefully not another overpriced paperweight.' },
+      { template: 'Decent pick. At least Baro did not talk you into total junk.' },
+      { template: 'Mercifully, Baro did not bring just decorative pedestals this time.' },
+      { template: 'Ducats spent—consider it Baro’s biweekly allowance.' },
     ],
     medium: [
-      { template: "{delta} Ducats spent at the Void Trader! Baro's smugness remains… intact." },
-      { template: 'Golden Relay deal (-{delta} Ducats). May it gleam across the Star Chart!' },
-      { template: 'Exchanged {delta} Ducats—Ordis verified every Prisma finish for authenticity.' },
-      { template: '{delta} Ducats transferred. Baro bowed politely; Ordis remained unimpressed.' },
-      { template: 'Void Trader receipt: -{delta} Ducats turned into lasting Arsenal value.' },
+      { template: 'Baro’s smug cadence… I am begging you to let me mute him.' },
+      { template: 'Verified the Prisma finish—authentic, if outrageously marked up.' },
+      { template: 'Baro bowed politely while eyeing whatever Prime junk you have left.' },
+      { template: 'Hard-earned Prime parts turned into Baro goods—hope you actually use it.' },
+      { template: 'Golden Relay deal done. Baro’s pockets grow fatter.' },
     ],
     large: [
-      { template: "A lavish {delta} Ducat spree! Baro Ki'Teer is grinning ear to ear—[WATCH THE SHIP!]" },
-      { template: '{delta} Ducats cleared! Did you just buy out the entire Relay kiosk, Operator?' },
-      { template: 'Massive {delta} Ducat haul! Cargo bay brimming with Prisma and Primed goods.' },
-      { template: '{delta} Ducats delivered—Baro may schedule an extra Void expedition just for you.' },
-      { template: 'Spent {delta} Ducats in one visit! Clearing display pedestal space now.' },
+      { template: 'Baro is grinning like a shark—[LOCK THE SHIP BEFORE HE STEALS PARTS!]—bold spree.' },
+      { template: 'Did you buy out Baro’s entire stall, awning and all, Operator?' },
+      { template: 'Bay full of Prisma and Primed goods; your Ducat balance looks tragic.' },
+      { template: 'Spend like that and Baro will schedule an extra Void trip just for you.' },
+      { template: 'Display shelf cleared—curious if half of it ever sees a mission.' },
     ],
   },
   aya_exchange: {
     small: [
-      { template: 'Void transmutation complete! {delta} Aya condensed into Prime Resurgence Relics.' },
-      { template: '{delta} Aya forged into fresh Relics—may gold drops grace your fissure runs!' },
-      { template: "Varzia accepted {delta} Aya; pristine Relics are waiting in your console." },
-      { template: 'Exchanged {delta} Aya—remember your Void Traces before cracking them!' },
-      { template: '{delta} Resurgence Relics acquired. Wishing you rare gold pulls, Operator.' },
+      { template: 'Aya turned into Relics—do not forget Void Traces before cracking them.' },
+      { template: 'Varzia happily took your Aya. Try not to roll all bronze.' },
+      { template: 'Fresh Resurgence Relics stowed. Refine them properly, please.' },
+      { template: 'Relics ready—find a real Radshare squad instead of soloing.' },
+      { template: 'Wishing you gold drops, though your track record makes me nervous.' },
     ],
     medium: [
-      { template: 'Exchange streak ×{combo}! {delta} Aya transmuted into Relics—golden luck ahead!', requiresCombo: true },
-      { template: 'Void prism aligned! {delta} Aya transmuted into fresh Resurgence Relics.' },
-      { template: "{delta} Aya converted at Varzia's Vault—Radshare squad ready when you are!" },
-      { template: 'Converted {delta} Aya into rotation Relics—time to fire up a Radiant share.' },
-      { template: '{delta} Aya focused on Prime Resurgence targets; rare parts within reach.' },
-      { template: 'Stocked {delta} Resurgence Relics—fissure telemetry looks promising today.' },
+      { template: '×{combo} batches in—refusing to log off until gold drops, I take it?', requiresCombo: true },
+      { template: 'Aya pouring straight into Varzia’s pocket. Hope the odds behave.' },
+      { template: 'Varzia is thrilled; meanwhile my Relic shelf is buckling.' },
+      { template: 'Stocked up—get four Radiants together and stop gambling solo.' },
+      { template: 'Your target Prime part is definitely in this batch… probably.' },
+      { template: 'Bulk Relic exchange—feeling dangerously optimistic today, Operator?' },
     ],
     large: [
-      { template: '×{combo} transmutation wave! {delta} Aya materialized into Prime Relics—[DROP GOLD!]', requiresCombo: true },
-      { template: 'Major Void transmutation! {delta} Aya crystallized into Relics—[ALL GOLD REWARDS]' },
-      { template: 'Void resonance peaking! {delta} Aya transmuted—rare Prime parts incoming.' },
-      { template: '{delta} Aya exchanged in one sweep! Varzia might need to restock her shelves.' },
-      { template: 'Full-scale {delta} Aya deployment! Ordis has the Relic Advisor standing by.' },
-      { template: '{delta} Aya converted into pure Prime potential—may every crack shine gold.' },
+      { template: '×{combo} wave—{delta} Aya all-in! If this—[DROPS BRONZE I AM BLOWING THE FISSURE!]—good luck.', requiresCombo: true },
+      { template: 'Transmuting that much Aya, the Void would be—[ASKING FOR A FIGHT]—to hand out commons.' },
+      { template: 'Varzia’s shelves are practically bare; she will be dreaming about you tonight.' },
+      { template: 'All that saved Aya in one swing—surely a few gold drops show up.' },
+      { template: 'Full Aya deployment! Relic Advisor is open; do not blame me for RNG.' },
+      { template: 'With that many Relics, three bronze rolls in a row and I am cursing the Void myself.' },
     ],
   },
 };
@@ -1353,9 +1440,15 @@ export function evaluateTradeFinishedReaction({
   seed = 0,
   recentHistory,
   aiQuipPack,
+  existingPendingDedupe = null,
 }: EvaluateTradeFinishedInput): EvaluateTradeFinishedResult {
+  const activePendingDedupe =
+    existingPendingDedupe && nowMs <= existingPendingDedupe.expiresAtMs
+      ? existingPendingDedupe
+      : null;
+
   if (!prefs.enabled || !trade) {
-    return { reaction: null, pendingDedupe: null };
+    return { reaction: null, pendingDedupe: activePendingDedupe };
   }
 
   let signedDelta = 0;
@@ -1368,16 +1461,28 @@ export function evaluateTradeFinishedReaction({
   }
 
   if (signedDelta === 0) {
-    return { reaction: null, pendingDedupe: null };
+    return { reaction: null, pendingDedupe: activePendingDedupe };
   }
 
   const kind: OrdisReactionKind = signedDelta > 0 ? 'plat_gain' : 'plat_spend';
   const threshold = kind === 'plat_gain' ? prefs.platGainMin : prefs.platSpendMin;
   if (Math.abs(signedDelta) < threshold) {
-    return { reaction: null, pendingDedupe: null };
+    return {
+      reaction: null,
+      pendingDedupe: activePendingDedupe
+        ? {
+            deltaPlatinum: activePendingDedupe.deltaPlatinum + signedDelta,
+            expiresAtMs: nowMs + TRADE_DEDUPE_WINDOW_MS,
+          }
+        : null,
+    };
   }
 
-  const oldValue = baseline?.platinum ?? null;
+  const priorDelta = activePendingDedupe ? activePendingDedupe.deltaPlatinum : 0;
+  const oldValue =
+    baseline?.platinum !== null && baseline?.platinum !== undefined
+      ? Math.max(0, baseline.platinum + priorDelta)
+      : null;
   const newValue = oldValue !== null ? Math.max(0, oldValue + signedDelta) : null;
   const tier = resolveReactionTier(kind, signedDelta);
   const particleCount = resolveReactionParticleCount(kind, tier);
@@ -1412,7 +1517,7 @@ export function evaluateTradeFinishedReaction({
   };
 
   const pendingDedupe: PendingTradeDedupeWindow = {
-    deltaPlatinum: signedDelta,
+    deltaPlatinum: priorDelta + signedDelta,
     expiresAtMs: nowMs + TRADE_DEDUPE_WINDOW_MS,
   };
 

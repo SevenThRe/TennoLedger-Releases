@@ -1,0 +1,14 @@
+name = "tennoledger-release-control"
+main = "server.mjs"
+compatibility_date = "2025-10-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+TRUST_PROXY = "true"
+TRUSTED_PROXY_HOPS = "1"
+RATE_LIMIT_PER_MIN = "180"
+
+# Configure secrets via `wrangler secret put`:
+#   RELEASE_ADMIN_TOKEN
+#   CONTROL_SIGNING_PRIVATE_KEY_PEM
+#   CONTROL_SIGNING_PUBLIC_KEY_PEM

@@ -1,3 +1,4 @@
+import { parseBackendError } from './backendErrorModel.ts';
 export type BulkAction='prices'|'show'|'hide'|'fix'|'delete';
 export type BulkContext={accountId:string;platform:string};
 export type BulkOrder={id:string;itemId:string;type:'sell'|'buy';platinum:number;quantity:number;visible?:boolean;rank?:number|null;subtype?:string|null;charges?:number|null;amberStars?:number|null;cyanStars?:number|null;perTrade?:number|null};
@@ -49,8 +50,13 @@ export function buildBulkPlan(action:BulkAction,selected:readonly BulkOrder[],al
 export type BulkStatus='pending'|'running'|'succeeded'|'unchanged'|'skipped'|'failed'|'uncertain'|'cancelled';
 export type BulkResult={id:string;status:BulkStatus;message:string};
 export function isGroupEndpointUnsupported(error:unknown):boolean{
+ const parsed = parseBackendError(error);
+ if (parsed && parsed.code.startsWith('MARKET_HTTP_')) {
+  const status = Number(parsed.params?.status);
+  if (status === 404 || status === 405) return true;
+ }
  const message=error instanceof Error?error.message:String(error??'');
- return /^市场 HTTP (404|405)：/.test(message);
+ return /^(?:市场|Market) HTTP (404|405)(?:[：:(\s]|$)/i.test(message);
 }
 export function canUseGroupVisibility(plan:Pick<BulkPlan,'action'|'items'|'scope'|'totalOrders'>):boolean{
  return (plan.action==='show'||plan.action==='hide')

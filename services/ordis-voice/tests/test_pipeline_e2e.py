@@ -223,3 +223,45 @@ async def test_pipeline_propagates_tts_error() -> None:
     async with VoicePipeline(cfg, backend=_FailingBackend()) as pipeline:
         with pytest.raises(TTSError):
             await pipeline.synthesize("hello")
+
+
+@pytest.mark.asyncio
+async def test_pipeline_lru_cache_avoids_redundant_backend_calls_and_evicts_oldest() -> None:
+    cfg = _make_config(backend="mock", preset_name="cloned_enhance", sample_rate=24000)
+    injected = _TrackingBackend(sample_rate=16000)
+
+    async with VoicePipeline(cfg, backend=injected, cache_size=2) as pipeline:
+        wav_a1 = await pipeline.synthesize_wav("Line A")
+        wav_a2 = await pipeline.synthesize_wav("Line A")
+        assert wav_a1 == wav_a2
+        assert len(injected.calls) == 1
+
+        await pipeline.synthesize_wav("Line B")
+        assert len(injected.calls) == 2
+
+        # Touch Line A so Line B becomes least-recently-used.
+        await pipeline.synthesize_wav("Line A")
+        assert len(injected.calls) == 2
+
+        # Adding Line C evicts Line B, keeping Line A cached.
+        await pipeline.synthesize_wav("Line C")
+        assert len(injected.calls) == 3
+
+        await pipeline.synthesize_wav("Line A")
+        assert len(injected.calls) == 3
+
+        await pipeline.synthesize_wav("Line B")
+        assert len(injected.calls) == 4
+
+        stats = pipeline.cache_stats()
+        assert stats["capacity"] == 2
+        assert stats["wav_entries"] == 2
+        assert stats["hits"] == 3
+        assert stats["misses"] == 4
+
+        # Streaming synthesis also caches repeated identical requests.
+        s1 = [f async for f in pipeline.synthesize_stream("Stream line")]
+        calls_after_s1 = len(injected.calls)
+        s2 = [f async for f in pipeline.synthesize_stream("Stream line")]
+        assert len(injected.calls) == calls_after_s1
+        assert len(s1) == len(s2)

@@ -219,7 +219,7 @@ pub fn probe_all_with_timeout(timeout: Duration) -> Result<NetworkCheckReport, S
         .connect_timeout(timeout)
         .timeout(timeout)
         .build()
-        .map_err(|e| format!("网络检查客户端初始化失败：{e}"))?;
+        .map_err(|e| crate::i18n_error::with_detail("MIRROR_CLIENT_INIT_FAILED", e))?;
 
     let probes = std::thread::scope(|scope| {
         let handles: Vec<_> = MirrorId::ALL

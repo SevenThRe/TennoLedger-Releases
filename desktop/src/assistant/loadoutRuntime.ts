@@ -8,6 +8,7 @@
  *   with exact `/w` buy whispers + 1.5x overprice guard).
  */
 import { invoke } from '@tauri-apps/api/core';
+import { emit } from '@tauri-apps/api/event';
 import { native } from '../api.ts';
 import { summarizeMarketBook } from '../assistantMarketModel.ts';
 import { createTauriMarketProvider } from '../assistantMarketRuntime.ts';
@@ -22,6 +23,8 @@ import {
 
 export const LOADOUT_OPEN_BUILDER_EVENT = 'tennoledger-open-loadout-builder';
 export const LOADOUT_SAVED_EVENT = 'tennoledger-loadout-saved';
+export const NATIVE_LOADOUT_OPEN_BUILDER_EVENT = 'ordis-float-open-loadout';
+export const NATIVE_LOADOUT_SAVED_EVENT = 'loadout-saved';
 const BROWSER_LOADOUTS_PREFIX = 'tennoledger.loadouts.v1:';
 
 export type SavedLoadoutEntry = {
@@ -50,7 +53,7 @@ type RawRustLoadoutRecord = {
 
 function sanitizeScope(scope?: string | null): string {
   if (!scope) return 'default';
-  const cleaned = scope.trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+  const cleaned = scope.trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
   return cleaned || 'default';
 }
 
@@ -163,6 +166,9 @@ export async function saveAdoptedLoadout(
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(LOADOUT_SAVED_EVENT, { detail: entry }));
   }
+  if (native) {
+    void emit(NATIVE_LOADOUT_SAVED_EVENT, entry).catch(() => {});
+  }
   return entry;
 }
 
@@ -217,6 +223,9 @@ export async function renameSavedLoadout(
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent(LOADOUT_SAVED_EVENT, { detail: updatedEntry }));
   }
+  if (native) {
+    void emit(NATIVE_LOADOUT_SAVED_EVENT, updatedEntry).catch(() => {});
+  }
   return updatedEntry;
 }
 
@@ -227,19 +236,30 @@ export async function deleteSavedLoadout(
   const safeScope = sanitizeScope(scope);
   if (native) {
     await invoke('assistant_loadout_delete', { scope: safeScope, id });
-    return;
+  } else {
+    writeBrowserLoadouts(
+      safeScope,
+      readBrowserLoadouts(safeScope).filter(x => x.id !== id),
+    );
   }
-  writeBrowserLoadouts(
-    safeScope,
-    readBrowserLoadouts(safeScope).filter(x => x.id !== id),
-  );
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(LOADOUT_SAVED_EVENT, { detail: { id, deleted: true } }));
+  }
+  if (native) {
+    void emit(NATIVE_LOADOUT_SAVED_EVENT, { id, deleted: true }).catch(() => {});
+  }
 }
 
 export function openLoadoutInBuilder(draft: LoadoutDraft): void {
-  if (typeof window === 'undefined') return;
-  window.dispatchEvent(
-    new CustomEvent<LoadoutDraft>(LOADOUT_OPEN_BUILDER_EVENT, { detail: draft }),
-  );
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent<LoadoutDraft>(LOADOUT_OPEN_BUILDER_EVENT, { detail: draft }),
+    );
+  }
+  if (native) {
+    void emit(NATIVE_LOADOUT_OPEN_BUILDER_EVENT, draft).catch(() => {});
+    void invoke('ordis_open_assistant', { tab: 'reveal' }).catch(() => {});
+  }
 }
 
 function createLoadoutAbortError(): Error {
@@ -290,15 +310,20 @@ export async function fetchMissingPurchaseQuotes(params: {
   abortSignal?: AbortSignal;
 }): Promise<MissingPurchaseItemPlan[]> {
   if (params.abortSignal?.aborted) {
-    return [];
+    throw createLoadoutAbortError();
   }
   const provider = createTauriMarketProvider();
   const session = await raceLoadoutWithAbort(
     provider.getSession().catch(() => ({ connected: false, platform: 'pc' })),
     params.abortSignal,
-  ).catch(() => ({ connected: false, platform: 'pc' }));
+  ).catch(err => {
+    if (params.abortSignal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw createLoadoutAbortError();
+    }
+    return { connected: false, platform: 'pc' };
+  });
   if (params.abortSignal?.aborted) {
-    return [];
+    throw createLoadoutAbortError();
   }
   const defaultRankMode = params.defaultRankMode ?? 'r0';
 
@@ -306,7 +331,7 @@ export async function fetchMissingPurchaseQuotes(params: {
     (typeof params.items)[number],
     MissingPurchaseItemPlan | null
   >(params.items, 3, async (item): Promise<MissingPurchaseItemPlan | null> => {
-    if (params.abortSignal?.aborted) return null;
+    if (params.abortSignal?.aborted) throw createLoadoutAbortError();
     const rankMode = item.rankMode ?? defaultRankMode;
     const desiredRank = rankMode === 'max' ? item.maxRank : 0;
 
@@ -350,7 +375,7 @@ export async function fetchMissingPurchaseQuotes(params: {
         provider.getBook(session, item.slug),
         params.abortSignal,
       );
-      if (params.abortSignal?.aborted) return null;
+      if (params.abortSignal?.aborted) throw createLoadoutAbortError();
       const summary = summarizeMarketBook(rawOrders, { rank: desiredRank });
       const rawSells =
         summary.topIngameSells.length > 0
@@ -391,7 +416,9 @@ export async function fetchMissingPurchaseQuotes(params: {
         ownedNow: false,
       } satisfies MissingPurchaseItemPlan;
     } catch (err) {
-      if (params.abortSignal?.aborted) return null;
+      if (params.abortSignal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+        throw createLoadoutAbortError();
+      }
       return {
         itemId: item.itemId,
         nameEn: item.nameEn,
@@ -411,6 +438,10 @@ export async function fetchMissingPurchaseQuotes(params: {
       } satisfies MissingPurchaseItemPlan;
     }
   });
+
+  if (params.abortSignal?.aborted) {
+    throw createLoadoutAbortError();
+  }
 
   return rawResults.filter((r): r is MissingPurchaseItemPlan => r !== null);
 }

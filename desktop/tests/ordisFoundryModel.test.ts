@@ -341,3 +341,72 @@ test('formatFoundryReadyBatchMessage formats single, 2-3 item, and 5 item comple
   assert.match(formatFoundryReadyBatchMessage(five, false), /「夜灵 Vazarin 晶体」、「猛虎」、「死亡魔方」等 5 件道具/);
   assert.match(formatFoundryReadyBatchMessage(five, true), /"Eidolon Vazarin Lens", "Tigris", "Dethcube" and 2 more items/);
 });
+
+test('classifyFoundryCategory classifies Excalibur Umbra, Skiajati, Umbra Forma, and explicit categories accurately', () => {
+  assert.equal(
+    classifyFoundryCategory({
+      itemId: '/Lotus/Powersuits/Excalibur/ExcaliburUmbra',
+      name: 'Excalibur Umbra',
+      catalogCategory: 'warframe',
+    }),
+    'warframe',
+  );
+  assert.equal(
+    classifyFoundryCategory({
+      itemId: '/Lotus/Weapons/Tenno/Melee/Swords/UmbraKatana/UmbraKatana',
+      itemType: '/Lotus/Types/Recipes/Weapons/UmbraKatanaBlueprint',
+      name: 'Skiajati',
+      catalogCategory: 'Melee',
+    }),
+    'weapon',
+  );
+  // Even without catalogCategory, bare "umbra" must not trigger upgrade classification.
+  assert.equal(
+    classifyFoundryCategory({
+      itemId: '/Lotus/Powersuits/Excalibur/ExcaliburUmbra',
+      name: 'Excalibur Umbra',
+    }),
+    'misc',
+  );
+  // Real Umbra Forma and other Forma variants still classify as upgrade.
+  assert.equal(
+    classifyFoundryCategory({
+      itemId: '/Lotus/Types/Items/MiscItems/UmbraForma',
+      name: 'Umbra Forma',
+      catalogCategory: 'misc',
+    }),
+    'upgrade',
+  );
+  assert.equal(
+    classifyFoundryCategory({
+      itemId: '/Lotus/Types/Recipes/Components/FormaBlueprint',
+      catalogCategory: 'misc',
+    }),
+    'upgrade',
+  );
+  assert.equal(
+    classifyFoundryCategory({
+      itemId: '/Lotus/Types/Items/MiscItems/AuraForma',
+      name: 'Aura Forma',
+    }),
+    'upgrade',
+  );
+  // Substring "forma" inside another word must not trigger upgrade classification.
+  assert.equal(
+    classifyFoundryCategory({
+      itemId: '/Lotus/Types/Items/MiscItems/TransformationCore',
+      name: 'Transformation Core',
+      catalogCategory: 'misc',
+    }),
+    'misc',
+  );
+  // Explicit companion category takes precedence over heuristic regex.
+  assert.equal(
+    classifyFoundryCategory({
+      itemId: '/Lotus/Types/Sentinels/SentinelPowersuits/ExilusDrone',
+      name: 'Exilus Drone',
+      catalogCategory: 'Sentinel',
+    }),
+    'companion',
+  );
+});

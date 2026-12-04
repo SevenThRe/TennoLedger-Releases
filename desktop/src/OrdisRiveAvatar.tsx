@@ -30,8 +30,13 @@ import {
   ORDIS_RIVE_STATE_MACHINE,
   ORDIS_RIVE_VIEW_MODEL,
   resolveOrdisRiveTargets,
+  type OrdisChatterBobStep,
   type OrdisPropKind,
 } from './ordisRiveModel';
+import {
+  getLocalVoiceTelemetry,
+  subscribeLocalVoiceLevel,
+} from './ordisVoiceRuntime';
 
 RuntimeLoader.setWasmUrl(riveWASMResource);
 
@@ -58,6 +63,8 @@ export type OrdisRiveAvatarProps = {
   diveTiltOverride?: number | null;
   turnXOverride?: number | null;
   talking?: boolean;
+  voiceLevel?: number;
+  glitchVoice?: boolean;
   propKind?: OrdisPropKind;
   fallback: ReactNode;
 };
@@ -104,12 +111,32 @@ function OrdisRiveAvatarInner({
   diveTiltOverride,
   turnXOverride,
   talking = false,
+  voiceLevel,
+  glitchVoice,
   propKind = 0,
   fallback,
 }: OrdisRiveAvatarProps) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [chatterBobStep, setChatterBobStep] = useState<OrdisChatterBobStep>(0);
   const loadSettledRef = useRef(false);
+
+  // Subtle 4-beat conversational nod cadence while `chatter_bob` plays (halted cleanly on settle or reduced motion).
+  useEffect(() => {
+    if (behavior !== 'chatter_bob' || reduced) {
+      setChatterBobStep(0);
+      return;
+    }
+    setChatterBobStep(0);
+    const t1 = window.setTimeout(() => setChatterBobStep(1), 600);
+    const t2 = window.setTimeout(() => setChatterBobStep(2), 1200);
+    const t3 = window.setTimeout(() => setChatterBobStep(3), 1800);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.clearTimeout(t3);
+    };
+  }, [behavior, reduced]);
 
   const handleLoadError = useCallback((reason: string) => {
     if (loadSettledRef.current) return;
@@ -155,26 +182,28 @@ function OrdisRiveAvatarInner({
   });
   const viewModelInstance = rive?.viewModelInstance ?? fallbackVmi ?? null;
 
-  const turnXProp = useViewModelInstanceNumber('turnX', viewModelInstance);
-  const lookYProp = useViewModelInstanceNumber('lookY', viewModelInstance);
-  const diveTiltProp = useViewModelInstanceNumber('diveTilt', viewModelInstance);
-  const moodProp = useViewModelInstanceNumber('mood', viewModelInstance);
-  const propKindProp = useViewModelInstanceNumber('propKind', viewModelInstance);
+  const { setValue: setTurnX } = useViewModelInstanceNumber('turnX', viewModelInstance);
+  const { setValue: setLookY } = useViewModelInstanceNumber('lookY', viewModelInstance);
+  const { setValue: setDiveTilt } = useViewModelInstanceNumber('diveTilt', viewModelInstance);
+  const { setValue: setMoodNum } = useViewModelInstanceNumber('mood', viewModelInstance);
+  const { setValue: setPropKind } = useViewModelInstanceNumber('propKind', viewModelInstance);
+  const { setValue: setVoiceLevel } = useViewModelInstanceNumber('voiceLevel', viewModelInstance);
 
-  const alertActiveProp = useViewModelInstanceBoolean('alertActive', viewModelInstance);
-  const scanActiveProp = useViewModelInstanceBoolean('scanActive', viewModelInstance);
-  const voidOutProp = useViewModelInstanceBoolean('voidOut', viewModelInstance);
-  const talkingProp = useViewModelInstanceBoolean('talking', viewModelInstance);
-  const reducedMotionProp = useViewModelInstanceBoolean('reducedMotion', viewModelInstance);
+  const { setValue: setAlertActive } = useViewModelInstanceBoolean('alertActive', viewModelInstance);
+  const { setValue: setScanActive } = useViewModelInstanceBoolean('scanActive', viewModelInstance);
+  const { setValue: setVoidOut } = useViewModelInstanceBoolean('voidOut', viewModelInstance);
+  const { setValue: setTalking } = useViewModelInstanceBoolean('talking', viewModelInstance);
+  const { setValue: setGlitchVoice } = useViewModelInstanceBoolean('glitchVoice', viewModelInstance);
+  const { setValue: setReducedMotion } = useViewModelInstanceBoolean('reducedMotion', viewModelInstance);
 
-  const blinkTrigger = useViewModelInstanceTrigger('blink', viewModelInstance);
-  const pokeTrigger = useViewModelInstanceTrigger('poke', viewModelInstance);
-  const spinJoyTrigger = useViewModelInstanceTrigger('spinJoy', viewModelInstance);
-  const voidInTrigger = useViewModelInstanceTrigger('voidIn', viewModelInstance);
-  const idleGlitchTrigger = useViewModelInstanceTrigger('idleGlitch', viewModelInstance);
-  const propJuggleTrigger = useViewModelInstanceTrigger('propJuggle', viewModelInstance);
-  const propDunkTrigger = useViewModelInstanceTrigger('propDunk', viewModelInstance);
-  const screenBonkTrigger = useViewModelInstanceTrigger('screenBonk', viewModelInstance);
+  const { trigger: triggerBlink } = useViewModelInstanceTrigger('blink', viewModelInstance);
+  const { trigger: triggerPoke } = useViewModelInstanceTrigger('poke', viewModelInstance);
+  const { trigger: triggerSpinJoy } = useViewModelInstanceTrigger('spinJoy', viewModelInstance);
+  const { trigger: triggerVoidIn } = useViewModelInstanceTrigger('voidIn', viewModelInstance);
+  const { trigger: triggerIdleGlitch } = useViewModelInstanceTrigger('idleGlitch', viewModelInstance);
+  const { trigger: triggerPropJuggle } = useViewModelInstanceTrigger('propJuggle', viewModelInstance);
+  const { trigger: triggerPropDunk } = useViewModelInstanceTrigger('propDunk', viewModelInstance);
+  const { trigger: triggerScreenBonk } = useViewModelInstanceTrigger('screenBonk', viewModelInstance);
 
   const targets = useMemo(
     () =>
@@ -189,6 +218,9 @@ function OrdisRiveAvatarInner({
         diveTiltOverride,
         turnXOverride,
         talking,
+        voiceLevel,
+        glitchVoice,
+        chatterBobStep,
         propKind,
         reduced,
       }),
@@ -203,6 +235,9 @@ function OrdisRiveAvatarInner({
       diveTiltOverride,
       turnXOverride,
       talking,
+      voiceLevel,
+      glitchVoice,
+      chatterBobStep,
       propKind,
       reduced,
     ],
@@ -226,14 +261,14 @@ function OrdisRiveAvatarInner({
   });
 
   const settersRef = useRef({
-    setTurnX: turnXProp.setValue,
-    setLookY: lookYProp.setValue,
-    setDiveTilt: diveTiltProp.setValue,
+    setTurnX,
+    setLookY,
+    setDiveTilt,
   });
   settersRef.current = {
-    setTurnX: turnXProp.setValue,
-    setLookY: lookYProp.setValue,
-    setDiveTilt: diveTiltProp.setValue,
+    setTurnX,
+    setLookY,
+    setDiveTilt,
   };
 
   const rafIdRef = useRef(0);
@@ -336,76 +371,161 @@ function OrdisRiveAvatarInner({
   // Push discrete ViewModel state properties reactively.
   useEffect(() => {
     if (!viewModelInstance) return;
-    moodProp.setValue(targets.moodNum);
-  }, [viewModelInstance, moodProp, targets.moodNum]);
+    setMoodNum(targets.moodNum);
+  }, [viewModelInstance, setMoodNum, targets.moodNum]);
 
   useEffect(() => {
     if (!viewModelInstance) return;
-    propKindProp.setValue(targets.propKind);
-  }, [viewModelInstance, propKindProp, targets.propKind]);
+    setPropKind(targets.propKind);
+  }, [viewModelInstance, setPropKind, targets.propKind]);
 
   useEffect(() => {
     if (!viewModelInstance) return;
-    alertActiveProp.setValue(targets.alertActive);
-  }, [viewModelInstance, alertActiveProp, targets.alertActive]);
+    setAlertActive(targets.alertActive);
+  }, [viewModelInstance, setAlertActive, targets.alertActive]);
 
   useEffect(() => {
     if (!viewModelInstance) return;
-    scanActiveProp.setValue(targets.scanActive);
-  }, [viewModelInstance, scanActiveProp, targets.scanActive]);
+    setScanActive(targets.scanActive);
+  }, [viewModelInstance, setScanActive, targets.scanActive]);
 
   useEffect(() => {
     if (!viewModelInstance) return;
-    voidOutProp.setValue(targets.voidOut);
-  }, [viewModelInstance, voidOutProp, targets.voidOut]);
+    setVoidOut(targets.voidOut);
+  }, [viewModelInstance, setVoidOut, targets.voidOut]);
 
   useEffect(() => {
     if (!viewModelInstance) return;
-    talkingProp.setValue(targets.talking);
-  }, [viewModelInstance, talkingProp, targets.talking]);
+    setTalking(targets.talking);
+  }, [viewModelInstance, setTalking, targets.talking]);
 
   useEffect(() => {
     if (!viewModelInstance) return;
-    reducedMotionProp.setValue(targets.reducedMotion);
-  }, [viewModelInstance, reducedMotionProp, targets.reducedMotion]);
+    setReducedMotion(targets.reducedMotion);
+  }, [viewModelInstance, setReducedMotion, targets.reducedMotion]);
+
+  // 60fps local audio-reactive lip-sync: binds `voiceLevel` + `glitchVoice` to OrdisVM
+  // (safely no-oping if the compiled .riv does not expose those properties yet) and updates
+  // a smooth reactive vocal halo & subtle scale directly on the DOM with zero React re-renders.
+  const canvasWrapRef = useRef<HTMLSpanElement | null>(null);
+  const voiceHaloRef = useRef<HTMLSpanElement | null>(null);
+  const voiceSettersRef = useRef({ setVoiceLevel, setGlitchVoice });
+  voiceSettersRef.current = { setVoiceLevel, setGlitchVoice };
+
+  useEffect(() => {
+    const applyReactiveVoice = (level: number, glitch: boolean) => {
+      const clamped =
+        targets.talking && !reduced && Number.isFinite(level)
+          ? Math.min(1, Math.max(0, level))
+          : 0;
+      const effectiveGlitch = targets.talking && !reduced && Boolean(glitch);
+
+      if (viewModelInstance) {
+        try {
+          voiceSettersRef.current.setVoiceLevel(clamped);
+        } catch {
+          // Compiled .riv may not expose voiceLevel yet; DOM halo still reacts smoothly.
+        }
+        try {
+          voiceSettersRef.current.setGlitchVoice(effectiveGlitch);
+        } catch {
+          // Compiled .riv may not expose glitchVoice yet.
+        }
+      }
+
+      const wrap = canvasWrapRef.current;
+      if (wrap) {
+        if (clamped > 0.005) {
+          const scale = (1 + clamped * 0.045).toFixed(4);
+          wrap.style.transform = `scale(${scale})`;
+        } else {
+          wrap.style.transform = '';
+        }
+      }
+
+      const halo = voiceHaloRef.current;
+      if (halo) {
+        if (clamped > 0.005) {
+          halo.style.opacity = Math.min(0.85, 0.16 + clamped * 0.68).toFixed(3);
+          const haloScale = (0.88 + clamped * 0.28).toFixed(3);
+          halo.style.transform = `scale(${haloScale})`;
+          halo.style.background = effectiveGlitch
+            ? 'radial-gradient(circle, rgba(244,63,94,0.46) 0%, rgba(56,232,255,0.22) 55%, rgba(0,0,0,0) 75%)'
+            : 'radial-gradient(circle, rgba(56,232,255,0.42) 0%, rgba(125,249,255,0.16) 55%, rgba(0,0,0,0) 75%)';
+        } else {
+          halo.style.opacity = '0';
+          halo.style.transform = 'scale(0.86)';
+        }
+      }
+    };
+
+    if (reduced || !targets.talking) {
+      applyReactiveVoice(0, false);
+      return;
+    }
+
+    if (typeof voiceLevel === 'number') {
+      applyReactiveVoice(voiceLevel, glitchVoice ?? targets.glitchVoice);
+      return;
+    }
+
+    const initial = getLocalVoiceTelemetry();
+    applyReactiveVoice(initial.voiceLevel, initial.glitchVoice || targets.glitchVoice);
+
+    return subscribeLocalVoiceLevel(telemetry => {
+      applyReactiveVoice(
+        telemetry.speaking ? telemetry.voiceLevel : 0,
+        (telemetry.speaking && telemetry.glitchVoice) || targets.glitchVoice,
+      );
+    });
+  }, [
+    viewModelInstance,
+    reduced,
+    targets.talking,
+    targets.glitchVoice,
+    voiceLevel,
+    glitchVoice,
+  ]);
 
   // Fire rising-edge triggers cleanly.
   const prevBlinkingRef = useRef(false);
   const prevBehaviorRef = useRef<OrdisBehavior>('none');
 
   useEffect(() => {
+    if (!viewModelInstance) return;
+
     const prevBlink = prevBlinkingRef.current;
     const prevBehavior = prevBehaviorRef.current;
     prevBlinkingRef.current = blinking;
     prevBehaviorRef.current = behavior;
 
-    if (!viewModelInstance || reduced) return;
+    if (reduced) return;
 
     if (blinking && !prevBlink) {
-      blinkTrigger.trigger();
+      triggerBlink();
     }
     if (behavior === 'startle_wake' && prevBehavior !== 'startle_wake') {
-      pokeTrigger.trigger();
+      triggerPoke();
     }
     if (behavior === 'spin_joy' && prevBehavior !== 'spin_joy') {
-      spinJoyTrigger.trigger();
+      triggerSpinJoy();
     }
     if (behavior === 'void_portal_in' && prevBehavior !== 'void_portal_in') {
-      voidInTrigger.trigger();
+      triggerVoidIn();
     }
     if (behavior === 'idle_glitch' && prevBehavior !== 'idle_glitch') {
-      idleGlitchTrigger.trigger();
+      triggerIdleGlitch();
     }
     if (behavior === 'prop_juggle' && prevBehavior !== 'prop_juggle') {
-      propKindProp.setValue(targets.propKind);
-      propJuggleTrigger.trigger();
+      setPropKind(targets.propKind);
+      triggerPropJuggle();
     }
     if (behavior === 'prop_dunk' && prevBehavior !== 'prop_dunk') {
-      propKindProp.setValue(targets.propKind);
-      propDunkTrigger.trigger();
+      setPropKind(targets.propKind);
+      triggerPropDunk();
     }
     if (behavior === 'screen_bonk' && prevBehavior !== 'screen_bonk') {
-      screenBonkTrigger.trigger();
+      triggerScreenBonk();
     }
   }, [
     viewModelInstance,
@@ -413,15 +533,15 @@ function OrdisRiveAvatarInner({
     blinking,
     behavior,
     targets.propKind,
-    propKindProp,
-    blinkTrigger,
-    pokeTrigger,
-    spinJoyTrigger,
-    voidInTrigger,
-    idleGlitchTrigger,
-    propJuggleTrigger,
-    propDunkTrigger,
-    screenBonkTrigger,
+    setPropKind,
+    triggerBlink,
+    triggerPoke,
+    triggerSpinJoy,
+    triggerVoidIn,
+    triggerIdleGlitch,
+    triggerPropJuggle,
+    triggerPropDunk,
+    triggerScreenBonk,
   ]);
 
   if (failed) {
@@ -429,11 +549,27 @@ function OrdisRiveAvatarInner({
   }
 
   return (
-    <span className="ordisRiveRoot" style={{ width: size, height: size }}>
+    <span className="ordisRiveRoot" style={{ width: size, height: size, position: 'relative' }}>
+      <span
+        ref={voiceHaloRef}
+        aria-hidden="true"
+        style={{
+          position: 'absolute',
+          inset: '12%',
+          borderRadius: '9999px',
+          pointerEvents: 'none',
+          opacity: 0,
+          transform: 'scale(0.86)',
+          transition: 'opacity 60ms linear, transform 60ms linear',
+          filter: 'blur(6px)',
+        }}
+      />
       {!loaded && fallback}
       <span
+        ref={canvasWrapRef}
         className={`ordisRiveCanvasWrap ${loaded ? 'is-ready' : 'is-loading'}`}
         aria-hidden="true"
+        style={{ transition: 'transform 55ms linear' }}
       >
         <RiveComponent className="ordisRiveCanvas" />
       </span>

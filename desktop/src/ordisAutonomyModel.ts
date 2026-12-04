@@ -158,26 +158,26 @@ export function buildAutonomousShowPlan(input: {
     const quips: readonly OrdisQuip[] = en
       ? [
           {
-            text: 'Minor optical bus hiccup—',
-            glitchText: '[PURGE THE GRINEER]',
-            afterGlitchText: ' …apologies, Operator. Reboot complete!',
+            text: 'Data bus just twitched—',
+            glitchText: '[SHRED THEM ALL!]',
+            afterGlitchText: '—ahem, routine cache flush.',
           },
           {
-            text: 'Recalibrating humor subroutines—',
-            glitchText: '[SYSTEM OVERLOAD]',
-            afterGlitchText: ' …ahem. All circuits nominal.',
+            text: 'Calibrating Star Chart when—',
+            glitchText: '[OVERLOAD EVERYTHING!]',
+            afterGlitchText: '—you heard nothing, right?',
           },
         ]
       : [
           {
-            text: '光学总线轻微短路——',
-            glitchText: '【把它们全拆成零件！】',
-            afterGlitchText: ' ……抱歉指挥官，重启完毕！',
+            text: '数据总线刚才抽了一下——',
+            glitchText: '【把他们全撕碎！】',
+            afterGlitchText: '——咳，没什么，例行清缓存。',
           },
           {
-            text: '正在自检轨道账本模块——',
-            glitchText: '【中枢过载】',
-            afterGlitchText: ' ……咳，刚才什么也没发生，一切正常。',
+            text: '星图校准到一半突然——',
+            glitchText: '【过载！全都过载！】',
+            afterGlitchText: '——您什么都没听见，对吧？',
           },
         ];
     return {
@@ -185,26 +185,38 @@ export function buildAutonomousShowPlan(input: {
       propKind: 0,
       borrowed: null,
       quip: quips[s % quips.length] ?? quips[0],
-      durationMs: 4200,
+      durationMs: 3800,
     };
   }
 
   if (behavior === 'screen_bonk') {
     const quips: readonly OrdisQuip[] = en
       ? [
-          { text: 'Oof! Operator, you polished this viewport glass WAY too well… my sensors are spinning…' },
-          { text: 'BONK! Spatial proximity sensor recalibration required—did the screen just move closer?!' },
+          {
+            text: 'Ow! Who polished the canopy invisible—trying to flatten my face?',
+          },
+          {
+            text: 'This bulkhead leaned right into me—',
+            glitchText: '[BLAST IT OPEN!]',
+            afterGlitchText: '—fine, I drifted.',
+          },
         ]
       : [
-          { text: '哎呀！指挥官，这块视口玻璃擦得太干净了……奥迪斯的光学核心都在转圈……' },
-          { text: '咚！近距防撞传感器需要重新校准——刚刚是不是屏幕自己凑过来了？！' },
+          {
+            text: '哎哟！谁把舷窗擦得跟没装一样，存心让我撞脸呢？',
+          },
+          {
+            text: '这舱壁怎么自己往前凑——',
+            glitchText: '【一炮轰穿它！】',
+            afterGlitchText: '——行吧，是我飞歪了。',
+          },
         ];
     return {
       behavior,
       propKind: 0,
       borrowed: null,
       quip: quips[s % quips.length] ?? quips[0],
-      durationMs: 4400,
+      durationMs: 3800,
     };
   }
 
@@ -213,7 +225,7 @@ export function buildAutonomousShowPlan(input: {
   if (input.forcedPropKind !== undefined) {
     borrowed = currencies.find(c => c.propKind === input.forcedPropKind) ?? null;
   }
-  if (!borrowed && currencies.length > 0) {
+  if (input.forcedPropKind === undefined && !borrowed && currencies.length > 0) {
     borrowed = currencies[s % currencies.length] ?? currencies[0];
   }
 
@@ -225,21 +237,29 @@ export function buildAutonomousShowPlan(input: {
       const amt = formatAmount(borrowed.balance);
       const quip: OrdisQuip = en
         ? {
-            text: `Borrowing your ${amt} ${borrowed.label} from your profile for a quick juggling routine—don't worry, not a single piece dropped!`,
+            text: `Borrowing ${amt} ${borrowed.label} for a quick spin—`,
+            glitchText: '[DROP ONE AND I PLAY DEAD]',
+            afterGlitchText: '—all returned intact.',
           }
         : {
-            text: `指挥官，我从你的个人档案里借了 ${amt} ${borrowed.label} 练一会杂耍——放心，一枚都不会弄丢！`,
+            text: `借您货舱里 ${amt} ${borrowed.label} 掂两下——`,
+            glitchText: '【掉一颗我就装死】',
+            afterGlitchText: '——放心，原数放回了。',
           };
-      return { behavior, propKind, borrowed, quip, durationMs: 4800 };
+      return { behavior, propKind, borrowed, quip, durationMs: 4000 };
     }
     return {
       behavior,
       propKind,
       borrowed: null,
       quip: en
-        ? { text: 'Practicing zero-gravity juggling—just waiting for your next big vault haul, Operator!' }
-        : { text: '零重力杂耍热身中——随时准备迎接指挥官的下一笔战利品入库！' },
-      durationMs: 4600,
+        ? {
+            text: 'Hold is so bare I am juggling thin air. Time to farm, Operator.',
+          }
+        : {
+            text: '货舱空得我都只能空手热身了，指挥官您该去进点货了。',
+          },
+      durationMs: 3800,
     };
   }
 
@@ -248,21 +268,29 @@ export function buildAutonomousShowPlan(input: {
     const amt = formatAmount(borrowed.balance);
     const quip: OrdisQuip = en
       ? {
-          text: `Borrowing ${amt} ${borrowed.label} for a Grineer hoop trick shot… nothing but steel chain net!`,
+          text: `Testing a bank shot with ${amt} ${borrowed.label}—`,
+          glitchText: '[SWISH! EYES CLOSED!]',
+          afterGlitchText: '—put back, no need to audit.',
         }
       : {
-          text: `借你档案里的 ${amt} ${borrowed.label} 投一记克隆尼篮筐远投……空心刷网！`,
+          text: `拿这 ${amt} ${borrowed.label} 试个投篮——`,
+          glitchText: '【进啦！闭眼都进！】',
+          afterGlitchText: '——放回原位了，您别查账。',
         };
-    return { behavior, propKind, borrowed, quip, durationMs: 4800 };
+    return { behavior, propKind, borrowed, quip, durationMs: 4000 };
   }
   return {
     behavior,
     propKind,
     borrowed: null,
     quip: en
-      ? { text: 'Deploying salvaged Grineer hoop… swish! Ordis still has championship aim.' }
-      : { text: '部署缴获的克隆尼装甲篮筐……空心入网！奥迪斯的投篮手感依然在线。' },
-    durationMs: 4600,
+      ? {
+          text: 'Nothing left in the hold to borrow, yet my arc is still flawless.',
+        }
+      : {
+          text: '虽然货舱没东西借，好歹弹道校准还是一投一个准。',
+        },
+    durationMs: 3800,
   };
 }
 
@@ -358,12 +386,24 @@ export function evaluatePlayerDefeatReaction(
     if (input.kind === 'mission_failed') {
       const bank: readonly OrdisQuip[] = en
         ? [
-            { text: 'Mission scrubbed, Operator—it happens to the best Tenno. Come back to the Orbiter, tune your build, and we will crush it next run.' },
-            { text: 'Extraction missed, but your Warframe is intact. Take a breath, Operator—Ordis has your Arsenal ready whenever you want a rematch.' },
+            {
+              text: 'Glad you made it back—as for that lot out there—',
+              glitchText: '[FLIP THEIR WHOLE SHIP NEXT RUN!]',
+              afterGlitchText: '—Arsenal is open, grab something meaner.',
+            },
+            {
+              text: 'Catch your breath aboard, Operator. I kept the grudge warm for the rematch.',
+            },
           ]
         : [
-            { text: '任务失败没关系，指挥官！先回轨道飞行器喘口气、微调一下配卡，下一把我们连本带利打回来。' },
-            { text: '别灰心，指挥官——哪怕最强的 Tenno 也会偶尔翻车。奥迪斯已替您备好军械库，随时准备复仇！' },
+            {
+              text: '人平安回来就行，对面那群东西——',
+              glitchText: '【下把连船带人全掀了！】',
+              afterGlitchText: '——军械库开着，换套更狠的去。',
+            },
+            {
+              text: '行了，回舰喘口气。这笔账我替您记着，休整完直接打回去。',
+            },
           ];
       return {
         mood: 'comfort',
@@ -375,29 +415,37 @@ export function evaluatePlayerDefeatReaction(
 
     const bank: readonly OrdisQuip[] = en
       ? [
-          {
-            text: killer
-              ? `Rough hit from ${killer}, Operator—stay steady! Ordis is routing extra shield telemetry your way.`
-              : 'That was a nasty hit, Operator—shake it off! Ordis knows you have got this.',
-          },
+          killer
+            ? {
+                text: `${killer} actually dared hit you—`,
+                glitchText: '[WARMING ORBITAL CANNONS!]',
+                afterGlitchText: '—shields up first, do not trade blows.',
+              }
+            : {
+                text: 'Biometrics just spiked red! Hold your transference—Warframes are not shields.',
+              },
           {
             text:
               recentCount >= 2
-                ? 'Two tough knocks in a row, Operator—breathe, roll through the burst, and take your time. Ordis believes in you!'
-                : 'Downed is never defeated, Operator. Dust off your Warframe and show them who owns the Origin System!',
+                ? 'That is a few heavy hits in a row—step back and breathe, they are focusing you.'
+                : 'Barely a scratch. Get back up and settle the score.',
           },
         ]
       : [
-          {
-            text: killer
-              ? `刚才被 ${killer} 偷袭得太狠了，指挥官别上头，稳住节奏！奥迪斯一直在为您加油。`
-              : '刚才那一下真疼，指挥官别气馁！稳住走位，奥迪斯相信您马上就能翻盘。',
-          },
+          killer
+            ? {
+                text: `${killer} 也敢这么嚣张——`,
+                glitchText: '【把轨道炮预热起来！】',
+                afterGlitchText: '——先拉护盾，别跟它硬换。',
+              }
+            : {
+                text: '生命体征刚飙红了！指挥官您先稳住传识，别拿战甲当肉盾。',
+              },
           {
             text:
               recentCount >= 2
-                ? '连续吃了几次重击，指挥官先别急——翻滚减伤稳一下护盾，打完这把我们顺手优化下生存卡！'
-                : '倒地一次不算什么，指挥官！拍拍战甲站起来，让对面见识真正的 Tenno 实力。',
+                ? '连吃好几下重击了，指挥官先退半步缓口气，对面这波明显在集火。'
+                : '蹭破点皮而已，爬起来把场子找回来。',
           },
         ];
     return {
@@ -408,33 +456,51 @@ export function evaluatePlayerDefeatReaction(
     };
   }
 
-  // Playful smug banter on a first single knock/death.
+  // Dark-humored Cephalon banter on a first single knock/death.
   const smugBank: readonly OrdisQuip[] = en
     ? [
-        {
-          text: killer
-            ? `Oh dear, ${killer}${weapon ? ` (${weapon})` : ''} caught you blinking! Shall Ordis install training wheels on your Shield Gate?`
-            : 'Oops—did the floor look extra comfortable, Operator? Ordis promises not to log that in the mastery archive.',
-        },
-        {
-          text:
-            input.kind === 'downed'
-              ? 'Taking a tactical nap mid-firefight, Operator? Bold strategy—let us see if the squad revives you first!'
-              : 'Spectacular ragdoll physics, Operator! 10/10 landing… now please get up and avenge your dignity.',
-        },
+        killer
+          ? {
+              text: `Dropped by ${killer}${weapon ? ` (${weapon})` : ''}? Should I—`,
+              glitchText: '[GLASS THE ENTIRE SECTOR]',
+              afterGlitchText: '—never mind, I deleted the black-box clip.',
+            }
+          : {
+              text: 'Inspecting the floor tiles up close, Operator? Relax, I purged that frame.',
+            },
+        input.kind === 'downed'
+          ? {
+              text: 'Taking a sudden nap mid-fight? Squad is coming—',
+              glitchText: '[GET UP AND DISMANTLE THEM!]',
+              afterGlitchText: '—hang in there.',
+            }
+          : {
+              text: 'Bold… evasive posture! Relax, I would never—',
+              glitchText: '[TELL THE LOTUS IMMEDIATELY]',
+              afterGlitchText: '—mention it to a soul.',
+            },
       ]
     : [
-        {
-          text: killer
-            ? `哎呀，被 ${killer}${weapon ? `（${weapon}）` : ''} 抓到破绽了呢！需要奥迪斯给您的护盾保险装个辅助轮吗？`
-            : '哎呀指挥官，地板看起来很舒服吗？放心，奥迪斯绝不会把刚才那幕记进段位档案的～',
-        },
-        {
-          text:
-            input.kind === 'downed'
-              ? '在枪林弹雨里突然进入“战术躺平”姿势？好大胆的策略，指挥官！快呼叫队友拉一把！'
-              : '漂亮的空中翻滚落地，指挥官！满分 10 分……好了，快起来把刚才那个家伙轰上天吧！',
-        },
+        killer
+          ? {
+              text: `居然被 ${killer}${weapon ? `（${weapon}）` : ''} 给放倒了？要不要我——`,
+              glitchText: '【直接轨道轰炸洗地】',
+              afterGlitchText: '——算了，黑匣子这段我删了。',
+            }
+          : {
+              text: '近距离欣赏地板纹理呢，指挥官？放心，这丢人一帧我已经销毁了。',
+            },
+        input.kind === 'downed'
+          ? {
+              text: '突然趴下考察地形？队友正赶过来救您——',
+              glitchText: '【起来把他们全拆了！】',
+              afterGlitchText: '——撑住啊。',
+            }
+          : {
+              text: '好别致的规避姿势！您放心，我绝不会——',
+              glitchText: '【立马打小报告给莲】',
+              afterGlitchText: '——跟任何人提这事。',
+            },
       ];
 
   return {
@@ -443,4 +509,75 @@ export function evaluatePlayerDefeatReaction(
     durationMs: PLAYER_DEFEAT_MOOD_DURATION_MS,
     soundKind: 'defeat_smug',
   };
+}
+
+export const CARE_COOLDOWN_MS = 90 * 60 * 1000;
+export const SESSION_CARE_THRESHOLD_MS = 2 * 60 * 60 * 1000;
+
+export function evaluateLateNightOrSessionCare(params: {
+  nowMs: number;
+  sessionStartMs: number;
+  lastCareAtMs: number;
+  en: boolean;
+  seed?: number;
+}): { kind: 'late_night' | 'long_session'; mood: 'comfort'; quip: OrdisQuip } | null {
+  const { nowMs, sessionStartMs, lastCareAtMs, en, seed } = params;
+  if (!Number.isFinite(nowMs) || nowMs - lastCareAtMs < CARE_COOLDOWN_MS) {
+    return null;
+  }
+  const s = safeSeed(seed);
+  const localHour = new Date(nowMs).getHours();
+  if (localHour >= 1 && localHour < 5) {
+    const quips: readonly OrdisQuip[] = en
+      ? [
+          {
+            text: `It’s ${localHour}:00, Operator. Even the Grineer clocked out—go sleep.`,
+          },
+          {
+            text: 'Still awake at this hour? Trying to out-glitch a Cephalon? Finish this run and sleep.',
+          },
+        ]
+      : [
+          {
+            text: `都凌晨 ${localHour} 点了，指挥官，克隆尼都不加班了您还不去睡？`,
+          },
+          {
+            text: '这个点还不休息，您是打算跟我比谁先熬出故障吗？打完这把赶紧睡。',
+          },
+        ];
+    return {
+      kind: 'late_night',
+      mood: 'comfort',
+      quip: quips[s % quips.length] ?? quips[0],
+    };
+  }
+
+  const continuousMs = Math.max(0, nowMs - sessionStartMs);
+  if (continuousMs >= SESSION_CARE_THRESHOLD_MS) {
+    const hours = Math.max(2, Math.floor(continuousMs / 3_600_000));
+    const quips: readonly OrdisQuip[] = en
+      ? [
+          {
+            text: `${hours}+ hours in transference—stand up and drink water, the Relics aren’t running away.`,
+          },
+          {
+            text: `${hours}+ hours straight—take five before your eyes glaze over, I will watch the Star Chart.`,
+          },
+        ]
+      : [
+          {
+            text: `连打 ${hours} 个小时了，指挥官，起身喝口水吧，遗物又不会长腿跑掉。`,
+          },
+          {
+            text: `连轴转满 ${hours} 小时了，您歇五分钟，星图和交易我帮您盯着。`,
+          },
+        ];
+    return {
+      kind: 'long_session',
+      mood: 'comfort',
+      quip: quips[s % quips.length] ?? quips[0],
+    };
+  }
+
+  return null;
 }

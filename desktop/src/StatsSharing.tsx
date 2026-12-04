@@ -7,7 +7,7 @@ const Context=createContext<ShareState|null>(null);
 export function StatsShareProvider({children}:{children:ReactNode}){
  const {scope}=useAccounts(),session=useRef(new StatsShareSession()),latestScope=useRef(scope);latestScope.current=scope;
  const [connected,setConnected]=useState(false),[serviceUrl,setServiceUrl]=useState(''),[grants,setGrants]=useState<Grant[]>([]),[created,setCreated]=useState<Created|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[lastSync,setLastSync]=useState('');
- const clear=useCallback(()=>{session.current.disconnect();setConnected(false);setServiceUrl('');setGrants([]);setCreated(null);setLastSync('');setBusy(false);setError('');},[]);
+ const clear=useCallback(()=>{const prevUrl=serviceUrl;session.current.disconnect();setConnected(false);setServiceUrl('');setGrants([]);setCreated(null);setLastSync('');setBusy(false);setError('');if(native&&prevUrl)void invoke('stats_share_clear_token',{url:prevUrl}).catch(()=>{});},[serviceUrl]);
  useEffect(()=>{if(session.current.switchScope(scope))clear();},[scope,clear]);
  useEffect(()=>()=>session.current.disconnect(),[]);
  const execute=useCallback(async<T,>(fn:(operation:ShareOperation,raw:(action:string,extra?:Record<string,unknown>)=>Promise<any>)=>Promise<T>,connection?:Connection)=>{
@@ -15,7 +15,7 @@ export function StatsShareProvider({children}:{children:ReactNode}){
   const raw=(action:string,extra:Record<string,unknown>={})=>{
    if(!gate.current(operation)||latestScope.current!==operation.connection.scope)throw Error('统计操作已取消');
    const c=operation.connection;
-   return invoke<any>('stats_share',{action,url:c.url,adminToken:c.token,expectedScope:c.scope,id:null,fields:null,expiresDays:null,title:null,...extra});
+   return invoke<any>('stats_share',{action,url:c.url,adminToken:c.token||null,expectedScope:c.scope,id:null,fields:null,expiresDays:null,title:null,...extra});
   };
   try{return await fn(operation,raw);}catch(e){if(gate.current(operation)&&latestScope.current===operation.connection.scope)setError(String(e));throw e;}
   finally{if(gate.current(operation)&&latestScope.current===operation.connection.scope)setBusy(false);gate.finish(operation);}
@@ -23,7 +23,7 @@ export function StatsShareProvider({children}:{children:ReactNode}){
  const update=useCallback(()=>execute(async(operation,raw)=>{await raw('update');if((session.current.current(operation)&&latestScope.current===operation.connection.scope)){const result=await raw('list');if((session.current.current(operation)&&latestScope.current===operation.connection.scope)){setLastSync(new Date().toISOString());setGrants(result.shares);}}}),[execute]);
  useEffect(()=>{if(!native||!connected)return;let live=true;let timer:ReturnType<typeof setTimeout>|undefined;const flush=()=>{if(!live)return;if(session.current.busy){timer=setTimeout(flush,500);return;}void update().catch(()=>{});};const off=listen('ledger-updated',()=>{if(live){clearTimeout(timer);timer=setTimeout(flush,1000);}});return()=>{live=false;clearTimeout(timer);void off.then(f=>f());};},[update,connected]);
  const value:ShareState={connected,serviceUrl,grants,created,error,busy,lastSync,
-  connect:(url,token)=>execute(async(operation,raw)=>{try{const result=await raw('list');if((session.current.current(operation)&&latestScope.current===operation.connection.scope)){setGrants(result.shares);setServiceUrl(operation.connection.url);setConnected(true);}}catch(e){if((session.current.current(operation)&&latestScope.current===operation.connection.scope)){clear();setError(String(e));}throw e;}},{url,token}),
+  connect:async(url,token)=>{if(native&&token.trim())await invoke('stats_share_save_token',{url,adminToken:token.trim()});return execute(async(operation,raw)=>{try{const result=await raw('list');if((session.current.current(operation)&&latestScope.current===operation.connection.scope)){setGrants(result.shares);setServiceUrl(operation.connection.url);setConnected(true);}}catch(e){if((session.current.current(operation)&&latestScope.current===operation.connection.scope)){clear();setError(String(e));}throw e;}},{url,token:''});},
   disconnect:clear,
   refresh:()=>execute(async(operation,raw)=>{const result=await raw('list');if((session.current.current(operation)&&latestScope.current===operation.connection.scope))setGrants(result.shares);}),
   create:(fields,title,days)=>execute(async(operation,raw)=>{const result=await raw('create',{fields,title,expiresDays:days});if(!(session.current.current(operation)&&latestScope.current===operation.connection.scope))return;setCreated(result);const list=await raw('list');if((session.current.current(operation)&&latestScope.current===operation.connection.scope))setGrants(list.shares);}),

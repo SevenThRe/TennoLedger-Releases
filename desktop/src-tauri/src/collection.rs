@@ -288,7 +288,7 @@ pub fn catalog_arc() -> Result<Arc<Catalog>, String> {
 }
 pub fn parse(input: &str) -> Result<Snapshot, String> {
     if input.len() > 10 * 1024 * 1024 {
-        return Err("库存文件超过 10 MiB".into());
+        return Err(crate::i18n_error::code("COLLECTION_FILE_TOO_LARGE"));
     }
     let s: Snapshot = serde_json::from_str(input).map_err(|e| e.to_string())?;
     let max_ranks = catalog_cache::load_catalog_max_ranks_arc()?;
@@ -310,10 +310,10 @@ fn validate_with_max_ranks(
     s: &Snapshot,
     max_rank_of: impl Fn(&str) -> Option<u32>,
 ) -> Result<(), String> {
-    if s.account_scope.as_deref().is_some_and(|scope|!crate::account_scope::valid(scope)){return Err("账户作用域无效".into());}
+    if s.account_scope.as_deref().is_some_and(|scope|!crate::account_scope::valid(scope)){return Err(crate::i18n_error::code("ACCOUNT_SCOPE_INVALID"));}
     if let Some(frames) = &s.archon_shard_frames { archon_inventory::validate(frames)?; }
     if s.pending_recipes.as_ref().is_some_and(|rows| rows.len() > 10000 || rows.iter().any(|(id, count)| !id.starts_with("/Lotus/") || id.len() > 512 || *count == 0 || *count > 10000)) {
-        return Err("制造队列数据无效".into());
+        return Err(crate::i18n_error::code("COLLECTION_FOUNDRY_INVALID"));
     }
     if s.pending_recipe_entries.as_ref().is_some_and(|rows| {
         rows.len() > 10000
@@ -326,16 +326,16 @@ fn validate_with_max_ranks(
                         .is_some_and(|dt| chrono::DateTime::parse_from_rfc3339(dt).is_err())
             })
     }) {
-        return Err("制造队列明细数据无效".into());
+        return Err(crate::i18n_error::code("COLLECTION_FOUNDRY_INVALID"));
     }
     if let Some(standing) = &s.standing {
         if chrono::DateTime::parse_from_rfc3339(&standing.captured_at).is_err()
             || standing.affiliations.len() > 256 || standing.daily_remaining.len() > 32
             || standing.affiliations.iter().any(|a| a.tag.is_empty() || a.tag.len() > 128 || !a.tag.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_') || a.rank.is_some_and(|r| !(-2..=10000).contains(&r)) || a.standing.is_some_and(|n| !(-1_000_000..=1_000_000_000).contains(&n)))
-            || standing.daily_remaining.iter().any(|(k,n)| !k.starts_with("DailyAffiliation") || k.len()>64 || *n>1_000_000) { return Err("集团声望数据无效".into()); }
+            || standing.daily_remaining.iter().any(|(k,n)| !k.starts_with("DailyAffiliation") || k.len()>64 || *n>1_000_000) { return Err(crate::i18n_error::code("COLLECTION_SYNDICATE_INVALID")); }
     }
     if let Some(vendors) = &s.vendors {
-        if vendors.len()>3 || vendors.iter().any(|v| !matches!(v.id.as_str(),"tenet"|"coda"|"teshin") || chrono::DateTime::parse_from_rfc3339(&v.captured_at).is_err() || v.expiry.as_ref().is_some_and(|d|chrono::DateTime::parse_from_rfc3339(d).is_err()) || v.offers.len()>128 || v.offers.iter().any(|o| !o.item_id.starts_with("/Lotus/") || o.item_id.len()>512 || chrono::DateTime::parse_from_rfc3339(&o.expiry).is_err() || o.quantity>1_000_000 || o.prices.len()>8 || o.prices.iter().any(|p|!p.item_id.starts_with("/Lotus/")||p.item_id.len()>512||p.quantity>1_000_000) || o.bonus_percent.is_some_and(|p|!p.is_finite()|| !(0.0..=100.0).contains(&p)))) { return Err("商店轮换数据无效".into()); }
+        if vendors.len()>3 || vendors.iter().any(|v| !matches!(v.id.as_str(),"tenet"|"coda"|"teshin") || chrono::DateTime::parse_from_rfc3339(&v.captured_at).is_err() || v.expiry.as_ref().is_some_and(|d|chrono::DateTime::parse_from_rfc3339(d).is_err()) || v.offers.len()>128 || v.offers.iter().any(|o| !o.item_id.starts_with("/Lotus/") || o.item_id.len()>512 || chrono::DateTime::parse_from_rfc3339(&o.expiry).is_err() || o.quantity>1_000_000 || o.prices.len()>8 || o.prices.iter().any(|p|!p.item_id.starts_with("/Lotus/")||p.item_id.len()>512||p.quantity>1_000_000) || o.bonus_percent.is_some_and(|p|!p.is_finite()|| !(0.0..=100.0).contains(&p)))) { return Err(crate::i18n_error::code("COLLECTION_VENDOR_INVALID")); }
     }
     if let Some(r) = &s.rivens {
         crate::riven_inventory::validate(r)?;
@@ -344,18 +344,18 @@ fn validate_with_max_ranks(
         || s.source.trim().is_empty()
         || chrono::DateTime::parse_from_rfc3339(&s.captured_at).is_err()
     {
-        return Err("库存版本、来源或时间无效".into());
+        return Err(crate::i18n_error::code("COLLECTION_HEADER_INVALID"));
     }
     if s.counts.values().any(|n| *n > 1_000_000_000)
         || s.ranks.values().any(|n| *n > 100)
         || s.mastery_rank.is_some_and(|n| n > 100)
     {
-        return Err("库存数量或等级无效".into());
+        return Err(crate::i18n_error::code("COLLECTION_COUNTS_INVALID"));
     }
     if s.credits.is_some_and(|n| n > 1_000_000_000_000) {
-        return Err("现金数值无效".into());
+        return Err(crate::i18n_error::code("COLLECTION_CREDITS_INVALID"));
     }
-    if let Some(items)=&s.unranked_equipment_counts {if items.len()>100000||items.iter().any(|(id,n)|!id.starts_with("/Lotus/")||id.len()>512||n.is_some_and(|n|n>1_000_000_000)){return Err("未升级装备实例数量无效".into());}}
+    if let Some(items)=&s.unranked_equipment_counts {if items.len()>100000||items.iter().any(|(id,n)|!id.starts_with("/Lotus/")||id.len()>512||n.is_some_and(|n|n>1_000_000_000)){return Err(crate::i18n_error::code("COLLECTION_UNRANKED_INVALID"));}}
     if let Some(items) = &s.loose_unranked_mods { loose_mod_inventory::validate(items)?; }
     if let Some(used_by) = &s.mod_used_by { loose_mod_inventory::validate_used_by(used_by)?; }
     if let Some(bonuses) = &s.progenitor_bonuses {
@@ -371,14 +371,14 @@ fn validate_with_max_ranks(
                     })
             })
         {
-            return Err("先驱元素加成数据无效".into());
+            return Err(crate::i18n_error::code("COLLECTION_PROGENITOR_INVALID"));
         }
     }
     if let Some(items) = &s.upgrade_counts_by_rank {
         for (id, ranks) in items {
             if !id.starts_with("/Lotus/") || id.len() > 512
                 || ranks.as_ref().is_some_and(|r| r.iter().any(|(rank, count)| *rank > 100 || *count > 1_000_000_000)) {
-                return Err("模组分级库存无效".into());
+                return Err(crate::i18n_error::code("COLLECTION_MOD_RANKS_INVALID"));
             }
         }
     }
@@ -390,7 +390,7 @@ fn validate_with_max_ranks(
             .flatten()
             .any(|n| n > 1_000_000_000_000)
         {
-            return Err("玩家资料数值无效".into());
+            return Err(crate::i18n_error::code("COLLECTION_PROFILE_INVALID"));
         }
     }
     if let Some(a) = &s.mastery_account {
@@ -409,13 +409,13 @@ fn validate_with_max_ranks(
             || a.railjack.as_ref().is_some_and(|p| p.max != 50)
             || a.duviri.as_ref().is_some_and(|p| p.max != 40)
         {
-            return Err("账户精通进度无效".into());
+            return Err(crate::i18n_error::code("COLLECTION_MASTERY_INVALID"));
         }
     }
     for (id, r) in &s.ranks {
         if let Some(max_rank) = max_rank_of(id.as_str()) {
             if *r > max_rank {
-                return Err(format!("精通等级超出上限：{id}"));
+                return Err(crate::i18n_error::with_params("COLLECTION_MASTERY_RANK_EXCEEDED", serde_json::json!({ "id": id })));
             }
         }
     }
@@ -447,11 +447,11 @@ pub struct Plan {
 }
 pub fn plan_item(i: &Item, s: &Snapshot, quantity: u64) -> Result<Plan, String> {
     if quantity == 0 || quantity > 1000 {
-        return Err("制造数量必须为 1–1000".into());
+        return Err(crate::i18n_error::code("FOUNDRY_BATCH_INVALID"));
     }
-    let r = i.recipe.as_ref().ok_or("没有制造配方")?;
+    let r = i.recipe.as_ref().ok_or_else(|| crate::i18n_error::code("FOUNDRY_NO_RECIPE"))?;
     if r.output == 0 {
-        return Err("配方产量无效".into());
+        return Err(crate::i18n_error::code("FOUNDRY_YIELD_INVALID"));
     }
     let batches = quantity.div_ceil(r.output);
     let mut amounts = BTreeMap::<String, u64>::new();
@@ -459,13 +459,13 @@ pub fn plan_item(i: &Item, s: &Snapshot, quantity: u64) -> Result<Plan, String> 
         let n = if p.reusable {
             p.quantity
         } else {
-            p.quantity.checked_mul(batches).ok_or("配方数量溢出")?
+            p.quantity.checked_mul(batches).ok_or_else(|| crate::i18n_error::code("FOUNDRY_OVERFLOW"))?
         };
         let v = amounts.entry(p.item_id.clone()).or_default();
         *v = if p.reusable {
             (*v).max(n)
         } else {
-            v.checked_add(n).ok_or("配方数量溢出")?
+            v.checked_add(n).ok_or_else(|| crate::i18n_error::code("FOUNDRY_OVERFLOW"))?
         };
     }
     let needs: Vec<_> = amounts
@@ -480,7 +480,7 @@ pub fn plan_item(i: &Item, s: &Snapshot, quantity: u64) -> Result<Plan, String> 
             }
         })
         .collect();
-    let credits = r.credits.checked_mul(batches).ok_or("现金溢出")?;
+    let credits = r.credits.checked_mul(batches).ok_or_else(|| crate::i18n_error::code("FOUNDRY_CREDITS_OVERFLOW"))?;
     let enough_mastery = s.mastery_rank.map(|m| m >= i.mastery_req);
     let credit_ok = s.credits.map(|n| n >= credits);
     let ready = if needs.iter().any(|n| n.missing.is_some_and(|n| n > 0))
@@ -514,9 +514,9 @@ pub fn plan_item(i: &Item, s: &Snapshot, quantity: u64) -> Result<Plan, String> 
 }
 pub fn plan(c: &Catalog, s: &Snapshot, id: &str, quantity: u64) -> Result<Plan, String> {
     if quantity == 0 || quantity > 1000 {
-        return Err("制造数量必须为 1–1000".into());
+        return Err(crate::i18n_error::code("FOUNDRY_BATCH_INVALID"));
     }
-    let i = c.items.iter().find(|i| i.id == id).ok_or("物品不存在")?;
+    let i = c.items.iter().find(|i| i.id == id).ok_or_else(|| crate::i18n_error::code("CATALOG_ITEM_NOT_FOUND"))?;
     plan_item(i, s, quantity)
 }
 pub fn crafting_readiness_map(

@@ -29,23 +29,23 @@ fn valid(value: &SavedSession) -> bool {
         && ["pc", "ps4", "xbox", "switch", "mobile"].contains(&value.platform.as_str())
 }
 pub fn save(path: &Path, value: &SavedSession) -> Result<(), String> {
-    if !valid(value) { return Err("市场登录记录无效".into()); }
+    if !valid(value) { return Err(crate::i18n_error::code("MARKET_CRED_INVALID")); }
     let _guard = CRED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut plain = serde_json::to_vec(value).map_err(|_| "无法保存市场登录")?;
+    let mut plain = serde_json::to_vec(value).map_err(|_| crate::i18n_error::code("MARKET_CRED_SAVE_FAILED"))?;
     let cipher_result = protect(&plain, false);
     zeroize_bytes(&mut plain);
     let cipher = cipher_result?;
     let mut bytes = b"TLWM1".to_vec(); bytes.extend(cipher);
-    let parent = path.parent().ok_or("登录存储位置无效")?;
-    std::fs::create_dir_all(parent).map_err(|_| "无法创建安全登录存储")?;
+    let parent = path.parent().ok_or_else(|| crate::i18n_error::code("MARKET_CRED_PATH_UNAVAILABLE"))?;
+    std::fs::create_dir_all(parent).map_err(|_| crate::i18n_error::code("MARKET_CRED_SAVE_FAILED"))?;
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let temporary = parent.join(format!("wm-session.{}.{seq}.tmp", std::process::id()));
     {
-        let mut file = std::fs::File::create(&temporary).map_err(|_| "无法写入加密登录记录")?;
+        let mut file = std::fs::File::create(&temporary).map_err(|_| crate::i18n_error::code("MARKET_CRED_SAVE_FAILED"))?;
         if file.write_all(&bytes).is_err() || file.sync_all().is_err() {
             drop(file);
             let _ = std::fs::remove_file(&temporary);
-            return Err("无法写入加密登录记录".into());
+            return Err(crate::i18n_error::code("MARKET_CRED_SAVE_FAILED"));
         }
     }
     for attempt in 0..6 {
@@ -57,23 +57,23 @@ pub fn save(path: &Path, value: &SavedSession) -> Result<(), String> {
         }
     }
     let _ = std::fs::remove_file(&temporary);
-    Err("无法更新加密登录记录".into())
+    Err(crate::i18n_error::code("MARKET_CRED_SAVE_FAILED"))
 }
 pub fn load(path: &Path) -> Result<Option<SavedSession>, String> {
     let _guard = CRED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err("无法读取保存的市场登录，请重新登录".into()),
+        Err(_) => return Err(crate::i18n_error::code("MARKET_CRED_READ_FAILED")),
     };
     if bytes.len() > 65536 || !bytes.starts_with(b"TLWM1") {
-        return Err("保存的市场登录已损坏，请重新登录".into());
+        return Err(crate::i18n_error::code("MARKET_CRED_CORRUPTED"));
     }
     let mut plain = protect(&bytes[5..], true)?;
     let parsed: Result<SavedSession, _> = serde_json::from_slice(&plain);
     zeroize_bytes(&mut plain);
-    let value = parsed.map_err(|_| "保存的市场登录无效，请重新登录")?;
-    if !valid(&value) { return Err("保存的市场登录无效，请重新登录".into()); }
+    let value = parsed.map_err(|_| crate::i18n_error::code("MARKET_CRED_CORRUPTED"))?;
+    if !valid(&value) { return Err(crate::i18n_error::code("MARKET_CRED_CORRUPTED")); }
     Ok(Some(value))
 }
 pub fn clear(path: &Path) -> Result<(), String> {
@@ -81,7 +81,7 @@ pub fn clear(path: &Path) -> Result<(), String> {
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(_) => Err("当前会话已断开，但保存的登录未能清除，请检查文件权限".into()),
+        Err(_) => Err(crate::i18n_error::code("MARKET_CRED_CLEAR_FAILED")),
     }
 }
 
@@ -96,7 +96,7 @@ fn protect(bytes: &[u8], decrypt: bool) -> Result<Vec<u8>, String> {
     let input=Blob{len:bytes.len() as u32,bytes:bytes.as_ptr() as *mut u8};
     let mut output=Blob{len:0,bytes:std::ptr::null_mut()};
     let success=unsafe{if decrypt {CryptUnprotectData(&input,std::ptr::null_mut(),std::ptr::null(),std::ptr::null_mut(),std::ptr::null_mut(),1,&mut output)} else {CryptProtectData(&input,std::ptr::null(),std::ptr::null(),std::ptr::null_mut(),std::ptr::null_mut(),1,&mut output)}};
-    if success==0 { return Err("Windows 无法保护或恢复此登录，请在当前用户下重新登录".into()); }
+    if success==0 { return Err(crate::i18n_error::code("MARKET_CRED_DPAPI_FAILED")); }
     let result=if output.bytes.is_null()||output.len==0 { Vec::new() } else { unsafe{std::slice::from_raw_parts(output.bytes,output.len as usize).to_vec()} };
     if !output.bytes.is_null() {
         unsafe {
@@ -109,7 +109,7 @@ fn protect(bytes: &[u8], decrypt: bool) -> Result<Vec<u8>, String> {
     Ok(result)
 }
 #[cfg(not(windows))]
-fn protect(_: &[u8], _: bool) -> Result<Vec<u8>, String> { Err("此平台尚未配置安全登录存储".into()) }
+fn protect(_: &[u8], _: bool) -> Result<Vec<u8>, String> { Err(crate::i18n_error::code("MARKET_CRED_PLATFORM_UNSUPPORTED")) }
 
 #[cfg(test)] mod tests {
     use super::*;

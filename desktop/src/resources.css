@@ -29,6 +29,8 @@
 @container resources (max-width:470px){.resourceCards{grid-template-columns:repeat(2,minmax(0,1fr))}.resourceCards>.resourceInventoryCard{padding:12px 9px}.resourceToolbar{flex-wrap:wrap}.resourceToolbar input:not([type=radio]):not([type=checkbox]){flex-basis:100%}.resourceToolbar select{max-width:none;flex:1}}
 .resourceCardProgress{display:flex;align-items:center;gap:8px;width:100%;margin-top:2px;font-variant-numeric:tabular-nums}
 .resourceCardBar{flex:1;height:4px;border-radius:99px;background:rgba(0,0,0,.35);overflow:hidden}
-.resourceCardBar>i{display:block;height:100%;border-radius:inherit;background:#9e7cf5;transition:width .2s ease}
+.resourceCardBar>i{display:block;height:100%;border-radius:inherit;background:#9e7cf5;transform-origin:left center;transition:transform 200ms var(--ease-out-expo,ease);animation:motionProgressReveal 200ms var(--ease-out-expo,ease) both}
 .resourceCardBar>i.ok{background:#7be0b0}
 .resourceCardProgress>b{font-size:10px;font-weight:500;color:var(--color-navigation-hover);white-space:nowrap}
+:root[data-motion-tier='reduced'] .resourceCardBar>i,:root[data-reduced-motion='true'] .resourceCardBar>i{animation:none;transition-duration:var(--motion-t1-base,100ms)}
+@media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .resourceCardBar>i{animation:none;transition-duration:var(--motion-t1-base,100ms)}}

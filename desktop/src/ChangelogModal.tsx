@@ -431,35 +431,34 @@ export default function ChangelogModal({en,version,onClose}:{en:boolean;version?
  const root=useRef<HTMLElement>(null);
  useEscapeHandler(true,onClose);
  useEffect(()=>{
-  const before=document.activeElement as HTMLElement|null;
-  root.current?.querySelector<HTMLElement>('button:not(:disabled)')?.focus();
-  return()=>{
-   if(before?.isConnected)before.focus();
+  const prev=document.activeElement as HTMLElement|null;
+  const node=root.current;
+  if(!node)return;
+  const selector='a[href],button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled),[tabindex]:not([tabindex="-1"])';
+  const focusables=()=>Array.from(node.querySelectorAll<HTMLElement>(selector)).filter(el=>!el.hidden&&el.offsetParent!==null);
+  (focusables()[0]??node).focus();
+  const onKeyDown=(e:KeyboardEvent)=>{
+   if(e.key!=='Tab'||e.defaultPrevented)return;
+   const items=focusables();
+   if(!items.length){e.preventDefault();node.focus();return;}
+   const first=items[0],last=items[items.length-1],active=document.activeElement as HTMLElement|null;
+   if(e.shiftKey){if(!active||active===first||!node.contains(active)){e.preventDefault();last.focus();}}
+   else if(!active||active===last||!node.contains(active)){e.preventDefault();first.focus();}
   };
+  document.addEventListener('keydown',onKeyDown);
+  return()=>{document.removeEventListener('keydown',onKeyDown);if(prev&&prev.isConnected)prev.focus();};
  },[]);
  const activeVersion=version?.trim()||CHANGELOG_RELEASES[0]?.version||'0.1.15';
  return createPortal(
   <m.div className="changelogModalShade" {...modalBackdropProps(reduced)} onMouseDown={event=>{if(event.target===event.currentTarget)onClose();}}>
    <m.section
     ref={root}
+    tabIndex={-1}
     className="changelogModal"
     {...modalPanelProps(reduced)}
     role="dialog"
     aria-modal="true"
     aria-labelledby="changelogModalTitle"
-    onKeyDown={event=>{
-     if(event.key!=='Tab')return;
-     const nodes=[...event.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),a[href],summary,[tabindex="0"]')].filter(n=>n.getClientRects().length);
-     const first=nodes[0],last=nodes.at(-1);
-     if(!first){event.preventDefault();return;}
-     if(event.shiftKey&&(document.activeElement===first||!event.currentTarget.contains(document.activeElement))){
-      event.preventDefault();
-      last?.focus();
-     }else if(!event.shiftKey&&document.activeElement===last){
-      event.preventDefault();
-      first.focus();
-     }
-    }}
    >
     <header className="changelogModalHeader">
      <div>

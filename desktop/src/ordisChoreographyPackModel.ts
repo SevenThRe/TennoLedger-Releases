@@ -189,29 +189,118 @@ export function normalizeChoreographyClip(
   };
 }
 
+function findBalancedJsonEnd(text: string, start: number): number {
+  const open = text[start];
+  if (open !== '{' && open !== '[') return -1;
+  const stack: string[] = [];
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      stack.push('}');
+    } else if (ch === '[') {
+      stack.push(']');
+    } else if (ch === '}' || ch === ']') {
+      if (stack.length === 0 || stack[stack.length - 1] !== ch) {
+        return -1;
+      }
+      stack.pop();
+      if (stack.length === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+function isPreferredChoreographyJsonRoot(parsed: unknown): boolean {
+  if (!parsed || typeof parsed !== 'object') return false;
+  if (!Array.isArray(parsed)) return true;
+  return parsed.length > 0 && Boolean(parsed[0]) && typeof parsed[0] === 'object' && !Array.isArray(parsed[0]);
+}
+
+function scanBalancedJsonCandidate(text: string): { preferred: string | null; fallback: string | null } {
+  let fallback: string | null = null;
+  let attempts = 0;
+  for (let i = 0; i < text.length && attempts < 64; i++) {
+    const ch = text[i];
+    if (ch !== '{' && ch !== '[') continue;
+    const end = findBalancedJsonEnd(text, i);
+    if (end <= i) continue;
+    attempts += 1;
+    const candidate = text.slice(i, end + 1);
+    try {
+      const parsed: unknown = JSON.parse(candidate);
+      if (isPreferredChoreographyJsonRoot(parsed)) {
+        return { preferred: candidate, fallback: fallback ?? candidate };
+      }
+      if (fallback === null && parsed && typeof parsed === 'object') {
+        fallback = candidate;
+      }
+    } catch {
+      // Ignore non-JSON brace/bracket snippets like {delta} or [Note] in prose.
+    }
+  }
+  return { preferred: null, fallback };
+}
+
 /**
- * Extracts a JSON payload from raw user input or LLM markdown output (```json ... ```).
+ * Extracts a JSON payload from raw user input or LLM markdown output (```json ... ```),
+ * stripping reasoning `<think>...</think>` blocks and using balanced brace/bracket scanning.
  */
 export function extractJsonCandidate(raw: string): string {
-  const trimmed = raw.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  if (fenced && fenced[1]) {
-    return fenced[1].trim();
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let firstFenceContent: string | null = null;
+  let fallbackJson: string | null = null;
+  let match: RegExpExecArray | null;
+  while ((match = fenceRe.exec(withoutThink)) !== null) {
+    const inner = (match[1] ?? '').trim();
+    if (!inner) continue;
+    if (firstFenceContent === null) firstFenceContent = inner;
+    try {
+      const parsed: unknown = JSON.parse(inner);
+      if (isPreferredChoreographyJsonRoot(parsed)) {
+        return inner;
+      }
+      if (fallbackJson === null && parsed && typeof parsed === 'object') {
+        fallbackJson = inner;
+      }
+    } catch {
+      const scanned = scanBalancedJsonCandidate(inner);
+      if (scanned.preferred) return scanned.preferred;
+      if (fallbackJson === null && scanned.fallback) fallbackJson = scanned.fallback;
+    }
   }
-  const firstObj = trimmed.indexOf('{');
-  const firstArr = trimmed.indexOf('[');
+
+  const firstObj = withoutThink.indexOf('{');
+  const firstArr = withoutThink.indexOf('[');
   const start =
     firstObj >= 0 && firstArr >= 0
       ? Math.min(firstObj, firstArr)
       : Math.max(firstObj, firstArr);
-  if (start > 0) {
-    const endChar = trimmed[start] === '[' ? ']' : '}';
-    const end = trimmed.lastIndexOf(endChar);
-    if (end > start) {
-      return trimmed.slice(start, end + 1);
-    }
+  if (start >= 0) {
+    const scanned = scanBalancedJsonCandidate(withoutThink.slice(start));
+    if (scanned.preferred) return scanned.preferred;
+    if (fallbackJson === null && scanned.fallback) fallbackJson = scanned.fallback;
   }
-  return trimmed;
+
+  return fallbackJson ?? firstFenceContent ?? withoutThink;
 }
 
 export function parseChoreographyPackJson(

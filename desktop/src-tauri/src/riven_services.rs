@@ -22,7 +22,7 @@ fn http_client() -> Result<&'static reqwest::blocking::Client, String> {
                 .redirect(reqwest::redirect::Policy::none())
                 .user_agent("MyFrame/0.1.0 public-riven-reader")
                 .build()
-                .map_err(|_| "公开紫卡 HTTP 客户端不可用".to_owned())
+                .map_err(|_| crate::i18n_error::code("RIVEN_HTTP_CLIENT_UNAVAILABLE"))
         })
         .as_ref()
         .map_err(Clone::clone)
@@ -37,7 +37,7 @@ fn cache_get(
     let cache = store
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
-        .map_err(|_| lock_err.to_owned())?;
+        .map_err(|_| crate::i18n_error::code(lock_err))?;
     Ok(cache
         .get(key)
         .filter(|(at, _)| at.elapsed() < ttl)
@@ -53,7 +53,7 @@ fn cache_put(
     let mut cache = store
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
-        .map_err(|_| lock_err.to_owned())?;
+        .map_err(|_| crate::i18n_error::code(lock_err))?;
     if cache.len() >= 100 {
         cache.clear();
     }
@@ -73,7 +73,7 @@ fn slug(value: &str) -> Result<(), String> {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
     {
-        return Err("武器市场标识无效".into());
+        return Err(crate::i18n_error::code("RIVEN_WEAPON_SLUG_INVALID"));
     }
     Ok(())
 }
@@ -86,36 +86,33 @@ pub async fn riven_history(weapon_slug: String) -> Result<Value, String> {
             &CACHE,
             &weapon_slug,
             Duration::from_secs(900),
-            "历史行情队列锁错误",
+            "RIVEN_CACHE_LOCK_FAILED",
         )? {
             return Ok(cached);
         }
-        let client = http_client().map_err(|_| "历史行情客户端不可用".to_owned())?;
+        let client = http_client().map_err(|_| crate::i18n_error::code("RIVEN_HTTP_CLIENT_UNAVAILABLE"))?;
         let response = client
             .get("https://api.alecaframe.com/rivens/rivenWeaponHistory")
             .query(&[("weaponURLname", weapon_slug.as_str())])
             .send()
-            .map_err(|_| "历史来源连接失败或超时")?;
+            .map_err(|_| crate::i18n_error::code("RIVEN_HISTORY_CONNECT_FAILED"))?;
         if !response.status().is_success() {
-            return Err(format!(
-                "历史来源 HTTP {}；未读取任何账户凭据",
-                response.status().as_u16()
-            ));
+            return Err(crate::i18n_error::with_params("RIVEN_HISTORY_HTTP_ERROR", json!({"status": response.status().as_u16()})));
         }
         if response.content_length().is_some_and(|n| n > 4 * 1024 * 1024) {
-            return Err("历史来源响应过大".into());
+            return Err(crate::i18n_error::code("RIVEN_SOURCE_RESPONSE_TOO_LARGE"));
         }
         let mut bytes = Vec::new();
         response
             .take(4 * 1024 * 1024 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| "历史来源读取失败")?;
+            .map_err(|_| crate::i18n_error::code("RIVEN_SOURCE_READ_FAILED"))?;
         if bytes.len() > 4 * 1024 * 1024 {
-            return Err("历史来源响应过大".into());
+            return Err(crate::i18n_error::code("RIVEN_SOURCE_RESPONSE_TOO_LARGE"));
         }
-        let data: Value = serde_json::from_slice(&bytes).map_err(|_| "历史来源不是有效 JSON")?;
+        let data: Value = serde_json::from_slice(&bytes).map_err(|_| crate::i18n_error::code("RIVEN_SOURCE_JSON_INVALID"))?;
         if !data.as_array().is_some_and(|v| v.len() <= 20000) {
-            return Err("历史来源数据结构已变化".into());
+            return Err(crate::i18n_error::code("RIVEN_SOURCE_SCHEMA_CHANGED"));
         }
         // This independent endpoint has no publication timestamp. Its reading
         // time must never be inserted as a new point in the historical chart.
@@ -134,10 +131,10 @@ pub async fn riven_history(weapon_slug: String) -> Result<Value, String> {
                     .read_to_end(&mut bytes)
                     .map_err(|e| e.to_string())?;
                 if bytes.len() > 4096 {
-                    return Err("响应过大".into());
+                    return Err(crate::i18n_error::code("RIVEN_SOURCE_RESPONSE_TOO_LARGE"));
                 }
                 let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-                minimum_price(&value).ok_or_else(|| "最低价格式无效或暂无报价".to_owned())
+                minimum_price(&value).ok_or_else(|| crate::i18n_error::code("RIVEN_MIN_PRICE_UNAVAILABLE"))
             });
         let minimum_at = chrono::Utc::now().to_rfc3339();
         let value = json!({
@@ -151,11 +148,11 @@ pub async fn riven_history(weapon_slug: String) -> Result<Value, String> {
             "minimumError": minimum.err(),
             "minimumSourceTimestamp": null
         });
-        cache_put(&CACHE, weapon_slug, value.clone(), "历史行情队列锁错误")?;
+        cache_put(&CACHE, weapon_slug, value.clone(), "RIVEN_CACHE_LOCK_FAILED")?;
         Ok(value)
     })
     .await
-    .map_err(|_| "历史行情任务失败".to_owned())?
+    .map_err(|_| crate::i18n_error::code("RIVEN_TASK_FAILED"))?
 }
 
 // Complete Warframe internal riven modifier tags synchronized with riven-catalog.json
@@ -239,20 +236,20 @@ fn similar_request(weapon: &str, attrs: &Value, filters: &Value) -> Result<Value
     let list = attrs
         .as_array()
         .filter(|a| a.len() <= 4)
-        .ok_or("最多选择4个已核实词条")?;
+        .ok_or_else(|| crate::i18n_error::code("RIVEN_SIMILAR_ATTR_LIMIT"))?;
     let mut seen = std::collections::HashSet::new();
     for item in list {
-        let name = item["name"].as_str().ok_or("词条标识无效")?;
+        let name = item["name"].as_str().ok_or_else(|| crate::i18n_error::code("MARKET_SEARCH_INVALID"))?;
         if !SIMILAR_TAGS.contains(&name)
             || !seen.insert(name)
             || !item["positive"].is_boolean()
             || !item["required"].is_boolean()
             || item.as_object().is_none_or(|o| o.len() != 3)
         {
-            return Err("词条合同未核实".into());
+            return Err(crate::i18n_error::code("RIVEN_SIMILAR_FILTER_INVALID"));
         }
     }
-    let object = filters.as_object().ok_or("筛选合同无效")?;
+    let object = filters.as_object().ok_or_else(|| crate::i18n_error::code("RIVEN_SIMILAR_FILTER_INVALID"))?;
     let keys = [
         "minPrice",
         "maxPrice",
@@ -262,21 +259,21 @@ fn similar_request(weapon: &str, attrs: &Value, filters: &Value) -> Result<Value
         "negativeRequired",
     ];
     if object.len() != keys.len() || keys.iter().any(|key| !object.contains_key(*key)) {
-        return Err("筛选字段未核实".into());
+        return Err(crate::i18n_error::code("RIVEN_SIMILAR_FILTER_INVALID"));
     }
     for key in &keys[..5] {
         if !filters[*key]
             .as_u64()
             .is_some_and(|n| n <= if *key == "minSimilarity" { 100 } else { 10_000_000 })
         {
-            return Err("筛选范围无效".into());
+            return Err(crate::i18n_error::code("MARKET_SEARCH_INVALID"));
         }
     }
     if !filters["negativeRequired"].is_boolean()
         || filters["minPrice"].as_u64() > filters["maxPrice"].as_u64()
         || filters["minRerolls"].as_u64() > filters["maxRerolls"].as_u64()
     {
-        return Err("筛选范围无效".into());
+        return Err(crate::i18n_error::code("MARKET_SEARCH_INVALID"));
     }
     Ok(json!({"weaponURLName": weapon, "source": 6, "attrs": attrs, "filters": filters}))
 }
@@ -294,36 +291,33 @@ pub async fn riven_similar(
             &SIMILAR_CACHE,
             &key,
             Duration::from_secs(120),
-            "合并来源队列锁错误",
+            "RIVEN_CACHE_LOCK_FAILED",
         )? {
             return Ok(cached);
         }
-        let client = http_client().map_err(|_| "合并来源客户端不可用".to_owned())?;
+        let client = http_client().map_err(|_| crate::i18n_error::code("RIVEN_HTTP_CLIENT_UNAVAILABLE"))?;
         let response = client
             .post("https://api.alecaframe.com/rivens/similarRivens")
             .json(&body)
             .send()
-            .map_err(|_| "AlecaFrame公开合并来源连接失败")?;
+            .map_err(|_| crate::i18n_error::code("RIVEN_SIMILAR_CONNECT_FAILED"))?;
         if !response.status().is_success() {
-            return Err(format!(
-                "AlecaFrame公开合并来源 HTTP {}",
-                response.status().as_u16()
-            ));
+            return Err(crate::i18n_error::with_params("RIVEN_SIMILAR_HTTP_ERROR", json!({"status": response.status().as_u16()})));
         }
         let mut bytes = Vec::new();
         response
             .take(4 * 1024 * 1024 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| "合并来源读取失败")?;
+            .map_err(|_| crate::i18n_error::code("RIVEN_SOURCE_READ_FAILED"))?;
         if bytes.len() > 4 * 1024 * 1024 {
-            return Err("合并来源响应过大".into());
+            return Err(crate::i18n_error::code("RIVEN_SOURCE_RESPONSE_TOO_LARGE"));
         }
-        let data: Value = serde_json::from_slice(&bytes).map_err(|_| "合并来源不是JSON")?;
+        let data: Value = serde_json::from_slice(&bytes).map_err(|_| crate::i18n_error::code("RIVEN_SOURCE_JSON_INVALID"))?;
         if !data["similarRivens"]
             .as_array()
             .is_some_and(|rows| rows.len() <= 1000)
         {
-            return Err("合并来源合同变化".into());
+            return Err(crate::i18n_error::code("RIVEN_SOURCE_SCHEMA_CHANGED"));
         }
         let value = json!({
             "data": data["similarRivens"],
@@ -333,11 +327,11 @@ pub async fn riven_similar(
             "source": "AlecaFrame public merged WFM + Riven.market",
             "sourceUrl": "https://api.alecaframe.com/rivens/similarRivens"
         });
-        cache_put(&SIMILAR_CACHE, key, value.clone(), "合并来源队列锁错误")?;
+        cache_put(&SIMILAR_CACHE, key, value.clone(), "RIVEN_CACHE_LOCK_FAILED")?;
         Ok(value)
     })
     .await
-    .map_err(|_| "合并来源任务失败".to_owned())?
+    .map_err(|_| crate::i18n_error::code("RIVEN_TASK_FAILED"))?
 }
 
 fn attribute(input: &str, key: &str) -> Option<String> {
@@ -397,9 +391,9 @@ fn parse_list(input: &str, weapon: &str, platform: &str) -> Result<Vec<Value>, S
         if attributes.is_empty() {
             continue;
         }
-        let mut link = reqwest::Url::parse("https://riven.market/").map_err(|_| "来源链接无效")?;
+        let mut link = reqwest::Url::parse("https://riven.market/").map_err(|_| crate::i18n_error::code("RIVEN_MARKET_URL_INVALID"))?;
         link.path_segments_mut()
-            .map_err(|_| "来源链接无效")?
+            .map_err(|_| crate::i18n_error::code("RIVEN_MARKET_URL_INVALID"))?
             .extend(["list", platform, weapon]);
         link.set_fragment(Some(&format!("riven_{id}")));
         rows.push(json!({
@@ -424,7 +418,7 @@ fn parse_list(input: &str, weapon: &str, platform: &str) -> Result<Vec<Value>, S
         if matching_entries
             || !input.contains("riven-list") && !input.to_lowercase().contains("no rivens")
         {
-            return Err("Riven.market 页面结构变化或挂牌字段不完整，未生成推测挂牌".into());
+            return Err(crate::i18n_error::code("RIVEN_MARKET_SCHEMA_CHANGED"));
         }
     }
     Ok(rows)
@@ -436,8 +430,8 @@ fn riven_market_platform(platform: &str) -> Result<&'static str, String> {
         "ps4" => Ok("PS4"),
         "xbox" => Ok("XB1"),
         "switch" => Ok("NSW"),
-        "mobile" => Err("Riven.market 暂未收录移动端（Mobile）挂牌，请切换至 PC 或使用 Warframe.market 直连来源".into()),
-        _ => Err("来源平台无效".into()),
+        "mobile" => Err(crate::i18n_error::code("RIVEN_MARKET_MOBILE_UNSUPPORTED")),
+        _ => Err(crate::i18n_error::code("RIVEN_MARKET_PLATFORM_INVALID")),
     }
 }
 
@@ -454,7 +448,7 @@ pub async fn riven_market_list(
             .all(|c| c.is_ascii_alphanumeric() || " '&-().".contains(c))
         || !(1..=100).contains(&page)
     {
-        return Err("来源武器名称或页码无效".into());
+        return Err(crate::i18n_error::code("RIVEN_MARKET_QUERY_INVALID"));
     }
     let platform = riven_market_platform(&platform)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -463,11 +457,11 @@ pub async fn riven_market_list(
             &LIST_CACHE,
             &key,
             Duration::from_secs(120),
-            "来源队列锁错误",
+            "RIVEN_CACHE_LOCK_FAILED",
         )? {
             return Ok(cached);
         }
-        let client = http_client().map_err(|_| "来源客户端不可用".to_owned())?;
+        let client = http_client().map_err(|_| crate::i18n_error::code("RIVEN_HTTP_CLIENT_UNAVAILABLE"))?;
         let page_text = page.to_string();
         let query = [
             ("baseurl", "Lw=="),
@@ -492,7 +486,7 @@ pub async fn riven_market_list(
             .get("https://riven.market/_modules/riven/showrivens.php")
             .query(&query)
             .send()
-            .map_err(|_| "Riven.market 连接失败或超时")?;
+            .map_err(|_| crate::i18n_error::code("RIVEN_MARKET_CONNECT_FAILED"))?;
         if !response.status().is_success() {
             return Err(format!("Riven.market HTTP {}", response.status().as_u16()));
         }
@@ -500,11 +494,11 @@ pub async fn riven_market_list(
         response
             .take(2 * 1024 * 1024 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| "来源读取失败")?;
+            .map_err(|_| crate::i18n_error::code("RIVEN_SOURCE_READ_FAILED"))?;
         if bytes.len() > 2 * 1024 * 1024 {
-            return Err("来源响应过大".into());
+            return Err(crate::i18n_error::code("RIVEN_SOURCE_RESPONSE_TOO_LARGE"));
         }
-        let html = String::from_utf8(bytes).map_err(|_| "来源文字编码无效")?;
+        let html = String::from_utf8(bytes).map_err(|_| crate::i18n_error::code("RIVEN_MARKET_UTF8_INVALID"))?;
         let rows = parse_list(&html, &weapon_name, platform)?;
         let has_more = html.split("id=\"riven_").count().saturating_sub(1) >= 25;
         let value = json!({
@@ -516,11 +510,11 @@ pub async fn riven_market_list(
             "limit": 25,
             "hasMore": has_more
         });
-        cache_put(&LIST_CACHE, key, value.clone(), "来源队列锁错误")?;
+        cache_put(&LIST_CACHE, key, value.clone(), "RIVEN_CACHE_LOCK_FAILED")?;
         Ok(value)
     })
     .await
-    .map_err(|_| "来源读取任务失败".to_owned())?
+    .map_err(|_| crate::i18n_error::code("RIVEN_TASK_FAILED"))?
 }
 
 #[cfg(test)]
@@ -619,7 +613,7 @@ mod tests {
         }
         assert_eq!(super::riven_market_platform("pc").unwrap(), "PC");
         let mobile_err = super::riven_market_platform("mobile").unwrap_err();
-        assert!(mobile_err.contains("Mobile") || mobile_err.contains("移动端"));
+        assert_eq!(mobile_err, "ERR::RIVEN_MARKET_MOBILE_UNSUPPORTED");
         assert!(super::riven_market_platform("unknown").is_err());
     }
 }

@@ -431,7 +431,7 @@ export function extractOrdisDirectorTags(
   cleanText: string;
   cue: OrdisDirectorCue | null;
 } {
-  if (!rawText || (!rawText.includes('[em:') && !rawText.includes('[ordis:'))) {
+  if (!rawText || !/\[(?:em|ordis):/i.test(rawText)) {
     return { cleanText: rawText, cue: null };
   }
 
@@ -483,13 +483,21 @@ export function splitStreamedDirectorPrefix(
   cue: OrdisDirectorCue | null;
   pendingTag: boolean;
 } {
-  const leading = accumulatedRaw.trimStart();
-  const lower = leading.toLowerCase();
-  if (lower.startsWith('[') && !leading.includes(']') && leading.length < 180) {
-    const maybeEm = '[em:'.startsWith(lower) || lower.startsWith('[em:');
-    const maybeOrdis = '[ordis:'.startsWith(lower) || lower.startsWith('[ordis:');
-    if (maybeEm || maybeOrdis) {
-      return { visibleText: '', cue: null, pendingTag: true };
+  const lastOpen = accumulatedRaw.lastIndexOf('[');
+  if (lastOpen >= 0 && accumulatedRaw.indexOf(']', lastOpen) === -1) {
+    const tail = accumulatedRaw.slice(lastOpen);
+    const tailLower = tail.toLowerCase();
+    if (tail.length < 240) {
+      const maybeEm = '[em:'.startsWith(tailLower) || tailLower.startsWith('[em:');
+      const maybeOrdis = '[ordis:'.startsWith(tailLower) || tailLower.startsWith('[ordis:');
+      if (maybeEm || maybeOrdis) {
+        const prefix = accumulatedRaw.slice(0, lastOpen);
+        if (!prefix.trim()) {
+          return { visibleText: '', cue: null, pendingTag: true };
+        }
+        const { cleanText, cue } = extractOrdisDirectorTags(prefix, options);
+        return { visibleText: cleanText, cue, pendingTag: true };
+      }
     }
   }
   const { cleanText, cue } = extractOrdisDirectorTags(accumulatedRaw, options);
@@ -509,9 +517,21 @@ export function deriveDirectorCueFromToolResult(
   const id = `tr-${toolName}-${Date.now()}`;
 
   if (toolName === 'market_read') {
+    const resultObj =
+      data.result && typeof data.result === 'object'
+        ? (data.result as Record<string, unknown>)
+        : null;
+    const analysisObj =
+      resultObj?.analysis && typeof resultObj.analysis === 'object'
+        ? (resultObj.analysis as Record<string, unknown>)
+        : null;
     const undercuts = Array.isArray(data.undercuts) ? data.undercuts.length : 0;
     const undercutCount =
-      typeof data.undercutCount === 'number' ? data.undercutCount : undercuts;
+      typeof analysisObj?.undercutCount === 'number'
+        ? analysisObj.undercutCount
+        : typeof data.undercutCount === 'number'
+          ? data.undercutCount
+          : undercuts;
     if (undercutCount > 0) {
       return {
         id,
@@ -522,11 +542,25 @@ export function deriveDirectorCueFromToolResult(
   }
 
   if (toolName === 'propose_build_loadout') {
-    const summary =
-      data.summary && typeof data.summary === 'object'
-        ? (data.summary as Record<string, unknown>)
+    const loadoutObj =
+      data.loadout && typeof data.loadout === 'object'
+        ? (data.loadout as Record<string, unknown>)
         : null;
-    const missing = typeof summary?.missingCount === 'number' ? summary.missingCount : null;
+    const summary =
+      loadoutObj?.summary && typeof loadoutObj.summary === 'object'
+        ? (loadoutObj.summary as Record<string, unknown>)
+        : data.summary && typeof data.summary === 'object'
+          ? (data.summary as Record<string, unknown>)
+          : null;
+    const missing =
+      summary &&
+      (typeof summary.missingTradableCount === 'number' ||
+        typeof summary.missingUntradableCount === 'number')
+        ? (typeof summary.missingTradableCount === 'number' ? summary.missingTradableCount : 0) +
+          (typeof summary.missingUntradableCount === 'number' ? summary.missingUntradableCount : 0)
+        : typeof summary?.missingCount === 'number'
+          ? summary.missingCount
+          : null;
     if (missing === 0) {
       return {
         id,
@@ -552,12 +586,24 @@ export function deriveDirectorCueFromToolResult(
   }
 
   if (toolName === 'plan_relics_and_economy') {
+    const resultObj =
+      data.result && typeof data.result === 'object'
+        ? (data.result as Record<string, unknown>)
+        : null;
+    const liquidObj =
+      resultObj?.estimatedLiquidPlatinum && typeof resultObj.estimatedLiquidPlatinum === 'object'
+        ? (resultObj.estimatedLiquidPlatinum as Record<string, unknown>)
+        : null;
     const totalPlat =
-      typeof data.totalEstimatedPlatinum === 'number'
-        ? data.totalEstimatedPlatinum
-        : typeof data.totalPlatinum === 'number'
-          ? data.totalPlatinum
-          : 0;
+      typeof resultObj?.bestTotalEstimatedPlatinum === 'number'
+        ? resultObj.bestTotalEstimatedPlatinum
+        : typeof liquidObj?.completeSetsTotal === 'number'
+          ? liquidObj.completeSetsTotal
+          : typeof data.totalEstimatedPlatinum === 'number'
+            ? data.totalEstimatedPlatinum
+            : typeof data.totalPlatinum === 'number'
+              ? data.totalPlatinum
+              : 0;
     if (totalPlat >= 500) {
       return {
         id,

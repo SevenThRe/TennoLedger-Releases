@@ -134,15 +134,22 @@ pub fn read(db: &rusqlite::Connection) -> Result<Preferences, String> {
     Ok(prefs)
 }
 
+pub const fn autostart_registry_value_name() -> &'static str {
+    crate::pre_build::current_autostart_registry_value_name()
+}
+
 #[tauri::command]
 pub async fn app_preferences(app: tauri::AppHandle) -> Result<Preferences, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<crate::AppState>();
-        let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+        let db = state
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
         read(&db.db)
     })
     .await
-    .map_err(|_| "应用偏好读取任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("APP_PREFERENCES_READ_TASK_FAILED"))?
 }
 
 #[tauri::command]
@@ -151,7 +158,10 @@ pub fn app_set_preferences(
     state: tauri::State<crate::AppState>,
 ) -> Result<Preferences, String> {
     preferences.warn_on_close = matches!(preferences.close_action, CloseAction::Ask);
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+    let db = state
+        .0
+        .lock()
+        .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
     db.db
         .execute(
             "INSERT INTO settings(key,value) VALUES('app_preferences',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
@@ -252,7 +262,10 @@ pub fn app_diagnostics(
     collector: tauri::State<crate::collector::Collector>,
 ) -> Result<serde_json::Value, String> {
     let status = collector.status();
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+    let db = state
+        .0
+        .lock()
+        .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
     let snapshot = db.load_collection()?;
     let dataset = db.load()?;
     let resource = app.path().resource_dir().ok();
@@ -274,7 +287,7 @@ pub fn app_diagnostics(
     let ocr_available = available("collector/myframe-collector.exe");
     let ocr_is_healthy = ocr_healthy(ocr_available, &status);
     Ok(
-        serde_json::json!({"appVersion":app.package_info().version.to_string(),"collectorEnabled":status.enabled,"collectorRunning":status.running,"collectorCode":status.code,"ocrGate":status.ocr_gate,"ocrHealthy":ocr_is_healthy,"accountCode":status.account_code,"gameDetected":crate::helper_inventory::game_pid().is_some(),"inventoryFailureStage":status.scan_code.strip_prefix("helper-invalid-inventory:"),"attemptInventoryComplete":status.scan.get("attemptInventoryComplete"),"missingInventoryGroups":status.scan.get("missingInventoryGroups"),"scanCode":status.scan_code,"lastReadAt":status.last_read_at,"inventoryPresent":snapshot.is_some(),"inventoryComplete":snapshot.as_ref().map(|s|s.complete),"inventoryAvailable":snapshot.as_ref().map(|s|s.inventory_available()),"inventoryCapturedAt":snapshot.as_ref().map(|s|&s.captured_at),"recordedPoints":dataset.general_data_points.len(),"recordedTrades":dataset.trades.len(),"helperAvailable":available("helper/warframe-api-helper.exe"),"ocrAvailable":ocr_available}),
+        serde_json::json!({"appVersion":app.package_info().version.to_string(),"preBuild":crate::pre_build::is_pre_build(),"profileIdentifier":app.config().identifier,"autostartKey":autostart_registry_value_name(),"collectorEnabled":status.enabled,"collectorRunning":status.running,"collectorCode":status.code,"ocrGate":status.ocr_gate,"ocrHealthy":ocr_is_healthy,"accountCode":status.account_code,"gameDetected":crate::helper_inventory::game_pid().is_some(),"inventoryFailureStage":status.scan_code.strip_prefix("helper-invalid-inventory:"),"attemptInventoryComplete":status.scan.get("attemptInventoryComplete"),"missingInventoryGroups":status.scan.get("missingInventoryGroups"),"scanCode":status.scan_code,"lastReadAt":status.last_read_at,"inventoryPresent":snapshot.is_some(),"inventoryComplete":snapshot.as_ref().map(|s|s.complete),"inventoryAvailable":snapshot.as_ref().map(|s|s.inventory_available()),"inventoryCapturedAt":snapshot.as_ref().map(|s|&s.captured_at),"recordedPoints":dataset.general_data_points.len(),"recordedTrades":dataset.trades.len(),"helperAvailable":available("helper/warframe-api-helper.exe"),"ocrAvailable":ocr_available}),
     )
 }
 #[cfg(test)]
@@ -353,5 +366,17 @@ mod tests {
             status.code = error_code.into();
             assert!(!ocr_healthy(true, &status), "expected unhealthy for {error_code}");
         }
+    }
+
+    #[test]
+    fn autostart_registry_value_name_separates_pre_and_release() {
+        assert_eq!(
+            autostart_registry_value_name(),
+            crate::pre_build::current_autostart_registry_value_name()
+        );
+        assert_ne!(
+            crate::pre_build::autostart_registry_value_name(false),
+            crate::pre_build::autostart_registry_value_name(true)
+        );
     }
 }

@@ -38,6 +38,13 @@
   transform: none;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion-tier='full']) .foundryCraftIconBadge:hover,
+  :root:not([data-motion-tier='full']) .foundryCraftIconBadge:focus-visible {
+    transform: none;
+  }
+}
+
 .foundryCraftIconBadge.claimable {
   color: #f5d57a;
   border-color: rgba(233, 185, 73, 0.62);
@@ -218,7 +225,22 @@
   height: 100%;
   border-radius: inherit;
   background: linear-gradient(90deg, #2563eb 0%, #38bdf8 65%, #7dd3fc 100%);
-  transition: width 300ms ease-out;
+  transform-origin: left center;
+  transition: transform 300ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1));
+  animation: motionProgressReveal 300ms var(--ease-out-expo, cubic-bezier(0.16, 1, 0.3, 1)) both;
+}
+
+:root[data-motion-tier='reduced'] .foundryCraftPopoverFill,
+:root[data-reduced-motion='true'] .foundryCraftPopoverFill {
+  animation: none;
+  transition-duration: var(--motion-t1-base, 100ms);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion-tier='full']) .foundryCraftPopoverFill {
+    animation: none;
+    transition-duration: var(--motion-t1-base, 100ms);
+  }
 }
 
 .foundryCraftPopoverSub {

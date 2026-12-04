@@ -29,7 +29,7 @@ tungstenite = { version = "=0.30.0", default-features = false, features = ["hand
 hyper-util = { version = "0.1.21", features = ["client-proxy", "client-proxy-system"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Registry", "Win32_System_Threading", "Win32_Security", "Win32_UI_Notifications"] }
+windows = { version = "0.62.2", features = ["Data_Xml_Dom", "UI_Notifications", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_System_Registry", "Win32_System_Threading", "Win32_Security", "Win32_UI_Notifications"] }
 
 [target.'cfg(windows)'.dependencies.windows-core]
 version = "0.62.2"
@@ -75,16 +75,6 @@ required-features = ["diagnostics"]
 [[bin]]
 name = "mastery-audit"
 path = "src/bin/mastery-audit.rs"
-required-features = ["diagnostics"]
-
-[[bin]]
-name = "toast-compare"
-path = "src/bin/toast-compare.rs"
-required-features = ["diagnostics"]
-
-[[bin]]
-name = "toast-diagnose"
-path = "src/bin/toast-diagnose.rs"
 required-features = ["diagnostics"]
 
 [[bin]]

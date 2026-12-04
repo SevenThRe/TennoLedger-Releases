@@ -58,9 +58,26 @@ fn segment(s: &str) -> Result<&str, String> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
     {
-        return Err("无效的市场标识".into());
+        return Err(crate::i18n_error::code("MARKET_SLUG_INVALID"));
     }
     Ok(s)
+}
+fn profile_slug(s: &str) -> Result<&str, String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 100
+        || matches!(trimmed, "." | "..")
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    {
+        return Err(crate::i18n_error::code("MARKET_SLUG_INVALID"));
+    }
+    Ok(trimmed)
+}
+fn auctions_mine_path(profile: &Value) -> Result<String, String> {
+    let slug = profile_slug(profile["slug"].as_str().ok_or_else(|| crate::i18n_error::code("MARKET_ACCOUNT_SLUG_MISSING"))?)?;
+    Ok(format!("/v1/profile/{slug}/auctions"))
 }
 // Strict format validation for WFM riven attribute slugs so future game updates
 // never break searches/auctions while still preventing path/query injection.
@@ -75,7 +92,7 @@ fn attribute_slug(s: &str) -> Result<&str, String> {
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'/' | b'-'))
     {
-        return Err("无效紫卡词条标识".into());
+        return Err(crate::i18n_error::code("MARKET_RIVEN_ATTR_INVALID"));
     }
     Ok(s)
 }
@@ -86,10 +103,10 @@ fn authorize_profile(profile: &Value, write: bool) -> Result<(), String> {
     if write {
         match verification(profile) {
             Some(true) => {}
-            Some(false) => return Err("请先在Warframe Market验证游戏账户".into()),
+            Some(false) => return Err(crate::i18n_error::code("MARKET_ACCOUNT_NOT_VERIFIED")),
             None => {
                 return Err(
-                    "市场账户响应缺少verification状态，无法确认发布权限；请重新登录或等待接口适配"
+                    crate::i18n_error::code("MARKET_VERIFICATION_UNKNOWN")
                         .into(),
                 )
             }
@@ -99,7 +116,7 @@ fn authorize_profile(profile: &Value, write: bool) -> Result<(), String> {
 }
 fn reputation_partner(key: &str) -> Result<String, String> {
     let partner=key.trim().to_lowercase();
-    if partner.is_empty() || partner.len()>64 || matches!(partner.as_str(),"."|"..") || !partner.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.')) {return Err("交易对象的市场标识待核实".into());}
+    if partner.is_empty() || partner.len()>64 || matches!(partner.as_str(),"."|"..") || !partner.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'.')) {return Err(crate::i18n_error::code("MARKET_PARTNER_INVALID"));}
     Ok(partner)
 }
 fn route(action: &str, key: &str) -> Result<(&'static str, String, bool), String> {
@@ -116,7 +133,7 @@ fn route(action: &str, key: &str) -> Result<(&'static str, String, bool), String
             if matches!(key, "all" | "ungrouped") {
                 ("PATCH", format!("/v2/orders/group/{key}"), true)
             } else {
-                return Err("不支持的订单分组".into());
+                return Err(crate::i18n_error::code("MARKET_GROUP_UNSUPPORTED"));
             }
         }
         "delete" => ("DELETE", format!("/v2/order/{}", segment(key)?), true),
@@ -137,27 +154,27 @@ fn route(action: &str, key: &str) -> Result<(&'static str, String, bool), String
         "riven_attributes" => ("GET", "/v2/riven/attributes".into(), false),
         "riven_weapons" => ("GET", "/v2/riven/weapons".into(), false),
         "rivens" => ("GET", "/v1/auctions/search".into(), false),
-        _ => return Err("不支持的市场操作".into()),
+        _ => return Err(crate::i18n_error::code("MARKET_ACTION_UNSUPPORTED")),
     })
 }
 fn validate(action: &str, body: &Value) -> Result<(), String> {
     if action=="review" {
-        let o=body.as_object().ok_or("需要评价对象")?;
-        if o.len()!=2 || body["review_type"].as_u64()!=Some(1) || !body["text"].as_str().is_some_and(|text|text.chars().count()<=500 && !text.contains('\0')) {return Err("评价内容无效".into());}
+        let o=body.as_object().ok_or_else(|| crate::i18n_error::code("MARKET_REVIEW_INVALID"))?;
+        if o.len()!=2 || body["review_type"].as_u64()!=Some(1) || !body["text"].as_str().is_some_and(|text|text.chars().count()<=500 && !text.contains('\0')) {return Err(crate::i18n_error::code("MARKET_REVIEW_INVALID"));}
         return Ok(());
     }
     if action.starts_with("auction_") {
         return validate_auction(action, body);
     }
     if action == "update_group" {
-        let o = body.as_object().ok_or("需要订单分组对象")?;
+        let o = body.as_object().ok_or_else(|| crate::i18n_error::code("MARKET_GROUP_UNSUPPORTED"))?;
         if o.len() != 1 || body.get("visible").and_then(Value::as_bool).is_none() {
-            return Err("订单分组仅支持更新可见性".into());
+            return Err(crate::i18n_error::code("MARKET_GROUP_ONLY_VISIBILITY"));
         }
         return Ok(());
     }
     if matches!(action, "create" | "update" | "close") {
-        let o = body.as_object().ok_or("需要订单对象")?;
+        let o = body.as_object().ok_or_else(|| crate::i18n_error::code("MARKET_ORDER_OBJECT_REQUIRED"))?;
         for (k, v) in o {
             let max = match k.as_str() {
                 "platinum" => 900000,
@@ -172,7 +189,7 @@ fn validate(action: &str, body: &Value) -> Result<(), String> {
                         && (n > 0 || !matches!(k.as_str(), "platinum" | "quantity" | "perTrade"))
                 })
             {
-                return Err(format!("无效字段: {k}"));
+                return Err(crate::i18n_error::with_params("MARKET_ORDER_FIELD_INVALID", serde_json::json!({ "field": k })));
             }
             if !matches!(
                 k.as_str(),
@@ -188,20 +205,20 @@ fn validate(action: &str, body: &Value) -> Result<(), String> {
                     | "amberStars"
                     | "cyanStars"
             ) {
-                return Err("未知订单字段".into());
+                return Err(crate::i18n_error::code("MARKET_ORDER_FIELD_UNKNOWN"));
             }
         }
         if action == "create" {
-            segment(body["itemId"].as_str().ok_or("缺少物品ID")?)?;
+            segment(body["itemId"].as_str().ok_or_else(|| crate::i18n_error::code("MARKET_ORDER_ITEM_ID_MISSING"))?)?;
             if !matches!(body["type"].as_str(), Some("sell" | "buy"))
                 || body.get("platinum").is_none()
                 || body.get("quantity").is_none()
             {
-                return Err("缺少价格、数量或买卖方向".into());
+                return Err(crate::i18n_error::code("MARKET_ORDER_REQUIRED_FIELDS"));
             }
         }
         if action == "close" && (o.len() != 1 || body.get("quantity").is_none()) {
-            return Err("成交登记需要数量".into());
+            return Err(crate::i18n_error::code("MARKET_CLOSE_QUANTITY_REQUIRED"));
         }
     }
     Ok(())
@@ -339,13 +356,13 @@ fn platform_check(p: &str) -> Result<(), String> {
     if ["pc", "ps4", "xbox", "switch", "mobile"].contains(&p) {
         Ok(())
     } else {
-        Err("不支持的平台".into())
+        Err(crate::i18n_error::code("MARKET_PLATFORM_UNSUPPORTED"))
     }
 }
 fn token_check(t: &str) -> Result<String, String> {
     let trimmed = t.trim();
     if trimmed.eq_ignore_ascii_case("jwt") || trimmed.eq_ignore_ascii_case("bearer") {
-        return Err("无效会话令牌".into());
+        return Err(crate::i18n_error::code("MARKET_TOKEN_INVALID"));
     }
     let stripped = if trimmed.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("jwt ")) {
         &trimmed[4..]
@@ -356,7 +373,7 @@ fn token_check(t: &str) -> Result<String, String> {
     }
     .trim();
     if stripped.is_empty() || stripped.len() > 8192 || !stripped.bytes().all(|b| b.is_ascii_graphic()) {
-        Err("无效会话令牌".into())
+        Err(crate::i18n_error::code("MARKET_TOKEN_INVALID"))
     } else {
         Ok(stripped.into())
     }
@@ -369,8 +386,8 @@ fn extract_rotated_token(headers: &reqwest::header::HeaderMap) -> Option<String>
 }
 pub(super) struct PresenceCredential { pub account_id: String, pub platform: String, pub token: String, pub epoch: u64 }
 pub(super) fn presence_credential(account: &str, platform: &str, write: bool) -> Result<PresenceCredential, String> {
-    let g = gate().lock().map_err(|_| "网络队列锁错误")?;
-    let s = g.session.as_ref().ok_or("请先登录Warframe Market")?;
+    let g = gate().lock().map_err(|_| crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?;
+    let s = g.session.as_ref().ok_or_else(|| crate::i18n_error::code("MARKET_LOGIN_REQUIRED"))?;
     authorize_context(&s.profile, &s.platform, account, platform)?;
     authorize_profile(&s.profile, write)?;
     Ok(PresenceCredential { account_id: account.into(), platform: platform.into(), token: s.token.clone(), epoch: SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) })
@@ -381,7 +398,7 @@ fn session_account_id(profile: &Value) -> Option<&str> {
 }
 fn authorize_context(profile: &Value, actual_platform: &str, expected_account: &str, expected_platform: &str) -> Result<(), String> {
     if expected_account.is_empty() || session_account_id(profile) != Some(expected_account) || actual_platform != expected_platform {
-        return Err("市场账号或平台已变化，请重新预览任务".into());
+        return Err(crate::i18n_error::code("MARKET_ACCOUNT_CHANGED"));
     }
     Ok(())
 }
@@ -395,7 +412,7 @@ fn session_view(s: Option<&Session>) -> Value {
 }
 fn wait_riven_cooldown() -> Result<(), String> {
     let lock = LAST_RIVEN.get_or_init(|| Mutex::new(None));
-    let mut last = lock.lock().map_err(|_| "网络队列锁错误")?;
+    let mut last = lock.lock().map_err(|_| crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?;
     let d = Duration::from_millis(6100);
     if let Some(at) = *last {
         let elapsed = at.elapsed();
@@ -464,7 +481,7 @@ fn should_release_write_fingerprint(status: u16, result: &Result<Value, String>)
         || result
             .as_ref()
             .err()
-            .is_some_and(|e| e.starts_with("市场业务拒绝："))
+            .is_some_and(|e| e.starts_with("ERR::MARKET_BUSINESS_REJECTED"))
 }
 fn evict_platform_order_book_cache(cache: &mut HashMap<String, (Instant, Value)>, platform: &str) {
     let prefix = format!("{platform}/v2/orders/item/");
@@ -502,24 +519,24 @@ fn is_html_response(r: &reqwest::blocking::Response) -> bool {
 }
 fn http_error(status:u16,body:&Value,html:bool)->String{
     if status == 401 && html {
-        return "市场 HTTP 401（网页拦截）：WM 的网页访问检查拦截了请求，请检查网络或代理状态".into();
+        return crate::i18n_error::with_params("MARKET_HTTP_WAF_BLOCKED", json!({"status": status}));
     }
     let codes=error_codes(body);let lower=codes.join(" ").to_ascii_lowercase();
-    let message=if lower.contains("notverified")||lower.contains("unverified") {"WM 账号尚未完成游戏账号验证"}
-    else if lower.contains("banned") {"WM 限制了此账号的交易权限"}
-    else if lower.contains("orderlimit") {"已达到 WM 挂单数量上限"}
-    else if lower.contains("alreadyexists") {"WM 已存在相同挂单，请刷新我的订单"}
-    else if status==403&&html {"WM 的网页访问检查拦截了请求，请检查网络或官网访问状态"}
+    let code_name=if lower.contains("notverified")||lower.contains("unverified") {"MARKET_HTTP_NOT_VERIFIED"}
+    else if lower.contains("banned") {"MARKET_HTTP_BANNED"}
+    else if lower.contains("orderlimit") {"MARKET_HTTP_ORDER_LIMIT"}
+    else if lower.contains("alreadyexists") {"MARKET_HTTP_ALREADY_EXISTS"}
+    else if status==403&&html {"MARKET_HTTP_WAF_BLOCKED"}
     else {match status {
-        400|422=>"WM 拒绝了订单字段，请检查物品、数量、价格和等级",
-        401=>"登录会话已过期，请重新登录 WM",
-        403=>"WM 拒绝了此操作，需检查账号权限或服务的访问限制",
-        409=>"订单冲突，请刷新我的订单",
-        429=>"请求过快，请稍后再试",
-        _=>"请求失败；写操作请先刷新挂单，勿直接重复提交",
+        400|422=>"MARKET_HTTP_INVALID_FIELDS",
+        401=>"MARKET_HTTP_SESSION_EXPIRED",
+        403=>"MARKET_HTTP_FORBIDDEN",
+        409=>"MARKET_HTTP_CONFLICT",
+        429=>"MARKET_HTTP_RATE_LIMITED",
+        _=>"MARKET_HTTP_FAILED",
     }};
     let detail=if codes.is_empty(){String::new()}else{format!(" [{}]",codes.join("; "))};
-    format!("市场 HTTP {status}：{message}{detail}")
+    crate::i18n_error::with_params(code_name, json!({"status": status, "detail": detail}))
 }
 fn read_bounded_json_reader(
     reader: impl std::io::Read,
@@ -527,17 +544,17 @@ fn read_bounded_json_reader(
 ) -> Result<Value, String> {
     use std::io::Read;
     if content_length.is_some_and(|n| n > MAX_RESPONSE_BYTES as u64) {
-        return Err("市场响应体过大".into());
+        return Err(crate::i18n_error::code("MARKET_RESPONSE_TOO_LARGE"));
     }
     let mut bytes = Vec::new();
     reader
         .take((MAX_RESPONSE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|_| "市场响应读取失败".to_string())?;
+        .map_err(|_| crate::i18n_error::code("MARKET_RESPONSE_READ_FAILED"))?;
     if bytes.len() > MAX_RESPONSE_BYTES {
-        return Err("市场响应体过大".into());
+        return Err(crate::i18n_error::code("MARKET_RESPONSE_TOO_LARGE"));
     }
-    serde_json::from_slice(&bytes).map_err(|_| "市场响应格式异常，请先刷新挂单".into())
+    serde_json::from_slice(&bytes).map_err(|_| crate::i18n_error::code("MARKET_RESPONSE_INVALID_JSON"))
 }
 fn read_bounded_json(r: reqwest::blocking::Response) -> Result<Value, String> {
     let content_length = r.content_length();
@@ -558,14 +575,12 @@ fn response(r: reqwest::blocking::Response) -> Result<Value, String> {
         || v.get("errors").is_some_and(|e| !e.is_null())
     {
         let codes = error_codes(&v);
-        return Err(format!(
-            "市场业务拒绝：请检查账户权限和订单字段{}",
-            if codes.is_empty() {
-                String::new()
-            } else {
-                format!(" [{}]", codes.join("; "))
-            }
-        ));
+        let detail = if codes.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", codes.join("; "))
+        };
+        return Err(crate::i18n_error::with_detail("MARKET_BUSINESS_REJECTED", detail));
     }
     Ok(v)
 }
@@ -828,7 +843,7 @@ fn fetch_profile_with_client(
         .send()
         .map_err(|e| {
             trace.network(&e);
-            ProfileFetchError::Transient(format!("账户校验连接失败 [诊断编号 {}]", trace.id()))
+            ProfileFetchError::Transient(crate::i18n_error::with_params("MARKET_PROFILE_CONNECT_FAILED", json!({"traceId": trace.id()})))
         })?;
     let status = r.status().as_u16();
     if status == 429 {
@@ -856,9 +871,9 @@ fn fetch_profile_with_client(
     let profile = v
         .get("data")
         .cloned()
-        .ok_or_else(|| ProfileFetchError::Transient("账户响应格式变化".into()))?;
+        .ok_or_else(|| ProfileFetchError::Transient(crate::i18n_error::code("MARKET_PROFILE_SCHEMA_CHANGED")))?;
     if profile["slug"].as_str().is_none() {
-        return Err(ProfileFetchError::Transient("账户缺少市场名称".into()));
+        return Err(ProfileFetchError::Transient(crate::i18n_error::code("MARKET_PROFILE_NAME_MISSING")));
     }
     Ok((profile, rotated))
 }
@@ -1184,23 +1199,23 @@ fn prepare_session_update(g:&Gateway,path:&std::path::Path)->Result<(),String>{
             token:session.token.clone(),platform:session.platform.clone(),
         })?;
     }
-    crate::market_credentials::load(path)?.ok_or("WM 登录记录未保存，暂不安装更新，请重新登录后重试")?;
+    crate::market_credentials::load(path)?.ok_or_else(|| crate::i18n_error::code("MARKET_UPDATE_CRED_MISSING"))?;
     Ok(())
 }
 pub(crate) fn prepare_update(path:&std::path::Path)->Result<(),String>{
-    let g=gate().lock().map_err(|_|"网络队列锁错误")?;
+    let g=gate().lock().map_err(|_|crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?;
     prepare_session_update(&g,path)
 }
 async fn read_session(path:Option<PathBuf>)->Result<Value,String> {
     tauri::async_runtime::spawn_blocking(move || {
         restore_session_outside_gate(path, false);
-        let g = gate().lock().map_err(|_| "网络队列锁错误")?;
+        let g = gate().lock().map_err(|_| crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?;
         Ok(session_status(&g))
-    }).await.map_err(|_|"账户任务失败".to_string())?
+    }).await.map_err(|_|crate::i18n_error::code("MARKET_TASK_FAILED"))?
 }
 #[tauri::command]
 pub async fn market_session(app:tauri::AppHandle) -> Result<Value, String> {
-    read_session(Some(crate::market_credentials::path(&app.path().app_data_dir().map_err(|_|"登录存储位置不可用")?))).await
+    read_session(Some(crate::market_credentials::path(&app.path().app_data_dir().map_err(|_|crate::i18n_error::code("MARKET_CRED_PATH_UNAVAILABLE"))?))).await
 }
 fn logout_inner(g: &mut Gateway, path: Option<PathBuf>) -> Result<Value, String> {
     if let Some(path) = path {
@@ -1229,15 +1244,15 @@ fn logout_inner(g: &mut Gateway, path: Option<PathBuf>) -> Result<Value, String>
 async fn logout(path:Option<PathBuf>)->Result<Value,String> {
     let result = tauri::async_runtime::spawn_blocking(move || {
         let _io = cred_io_lock();
-        let mut g = gate().lock().map_err(|_| "网络队列锁错误")?;
+        let mut g = gate().lock().map_err(|_| crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?;
         logout_inner(&mut g, path)
-    }).await.map_err(|_|"账户任务失败".to_string())?;
+    }).await.map_err(|_|crate::i18n_error::code("MARKET_TASK_FAILED"))?;
     emit_session_changed();
     result
 }
 #[tauri::command]
 pub async fn market_logout(app:tauri::AppHandle) -> Result<Value, String> {
-    logout(Some(crate::market_credentials::path(&app.path().app_data_dir().map_err(|_|"登录存储位置不可用")?))).await
+    logout(Some(crate::market_credentials::path(&app.path().app_data_dir().map_err(|_|crate::i18n_error::code("MARKET_CRED_PATH_UNAVAILABLE"))?))).await
 }
 #[cfg(test)]
 fn refresh_connected_session_with(
@@ -1284,7 +1299,7 @@ fn refresh_connected_session_with_gate(
 ) -> Result<(), ProfileFetchError> {
     let snapshot = {
         let Ok(mut g) = target_gate.lock() else {
-            return Err(ProfileFetchError::Transient("网络队列锁错误".into()));
+            return Err(ProfileFetchError::Transient(crate::i18n_error::code("MARKET_GATE_LOCK_FAILED")));
         };
         if g.refresh_in_flight {
             return Ok(());
@@ -1315,7 +1330,7 @@ fn refresh_connected_session_with_gate(
 
     let (result, follow_up) = {
         let Ok(mut g) = target_gate.lock() else {
-            return Err(ProfileFetchError::Transient("网络队列锁错误".into()));
+            return Err(ProfileFetchError::Transient(crate::i18n_error::code("MARKET_GATE_LOCK_FAILED")));
         };
         g.refresh_in_flight = false;
         std::mem::forget(in_flight);
@@ -1496,11 +1511,11 @@ pub(crate) fn stop_background_session_service() {
 }
 #[tauri::command]
 pub async fn market_refresh_session(app: tauri::AppHandle) -> Result<Value, String> {
-    let path = crate::market_credentials::path(&app.path().app_data_dir().map_err(|_| "登录存储位置不可用")?);
+    let path = crate::market_credentials::path(&app.path().app_data_dir().map_err(|_| crate::i18n_error::code("MARKET_CRED_PATH_UNAVAILABLE"))?);
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         let connected = gate()
             .lock()
-            .map_err(|_| "网络队列锁错误")?
+            .map_err(|_| crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?
             .session
             .is_some();
         if connected {
@@ -1509,11 +1524,11 @@ pub async fn market_refresh_session(app: tauri::AppHandle) -> Result<Value, Stri
         } else {
             restore_session_outside_gate(Some(path), true);
         }
-        let g = gate().lock().map_err(|_| "网络队列锁错误")?;
+        let g = gate().lock().map_err(|_| crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?;
         Ok(session_status(&g))
     })
     .await
-    .map_err(|_| "账户任务失败".to_string())?;
+    .map_err(|_| crate::i18n_error::code("MARKET_TASK_FAILED"))?;
     emit_session_changed();
     outcome
 }
@@ -1528,7 +1543,7 @@ pub async fn market_login(
     let path = crate::market_credentials::path(
         &app.path()
             .app_data_dir()
-            .map_err(|_| "登录存储位置不可用")?,
+            .map_err(|_| crate::i18n_error::code("MARKET_CRED_PATH_UNAVAILABLE"))?,
     );
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         platform_check(&platform)?;
@@ -1537,10 +1552,10 @@ pub async fn market_login(
             || password.is_empty()
             || password.len() > 1024
         {
-            return Err("请输入有效邮箱和密码".into());
+            return Err(crate::i18n_error::code("MARKET_LOGIN_INPUT_INVALID"));
         }
         let (client, login_epoch) = {
-            let g = gate().lock().map_err(|_| "网络队列锁错误")?;
+            let g = gate().lock().map_err(|_| crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?;
             (g.client.clone(), SESSION_EPOCH.load(Ordering::SeqCst))
         };
         pace(false)?;
@@ -1561,11 +1576,11 @@ pub async fn market_login(
             .map_err(|error| {
                 trace.network(&error);
                 if error.is_timeout() {
-                    "登录请求超时，请稍后重试"
+                    crate::i18n_error::code("MARKET_LOGIN_TIMEOUT")
                 } else if error.is_connect() {
-                    "无法连接 Warframe Market，请检查网络或代理设置"
+                    crate::i18n_error::code("MARKET_LOGIN_CONNECT_FAILED")
                 } else {
-                    "登录请求发送失败，请检查网络连接"
+                    crate::i18n_error::code("MARKET_LOGIN_SEND_FAILED")
                 }
             })?;
         let token = r
@@ -1589,15 +1604,12 @@ pub async fn market_login(
         );
         validation.map_err(|message| {
             // Some upstream validation messages echo input. Never echo credentials.
-            format!(
-                "{} [诊断编号 {}]",
-                message
-                    .replace(&password, "[已隐藏]")
-                    .replace(&email, "[已隐藏]"),
-                trace.id()
-            )
+            let scrubbed = message
+                .replace(&password, "[REDACTED]")
+                .replace(&email, "[REDACTED]");
+            crate::i18n_error::with_params("MARKET_LOGIN_WITH_TRACE", json!({"detail": scrubbed, "traceId": trace.id()}))
         })?;
-        let raw_token = token.ok_or("登录未返回会话；请到 Warframe Market 官网检查账户状态后重试登录")?;
+        let raw_token = token.ok_or_else(|| crate::i18n_error::code("MARKET_LOGIN_NO_SESSION"))?;
         let validated_token = token_check(&raw_token)?;
         let (profile, rotated) =
             fetch_profile_with_client(&client, &validated_token, &platform)
@@ -1606,9 +1618,9 @@ pub async fn market_login(
         let remember_flag = remember.unwrap_or(true);
 
         let new_epoch = {
-            let mut g = gate().lock().map_err(|_| "网络队列锁错误")?;
+            let mut g = gate().lock().map_err(|_| crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?;
             if SESSION_EPOCH.load(Ordering::SeqCst) != login_epoch {
-                return Err("市场会话状态已变化，请重试登录".into());
+                return Err(crate::i18n_error::code("MARKET_LOGIN_SESSION_CHANGED"));
             }
             invalidate_presence();
             let new_epoch = SESSION_EPOCH.load(Ordering::SeqCst);
@@ -1665,30 +1677,34 @@ pub async fn market_login(
             }
         }
 
-        let g = gate().lock().map_err(|_| "网络队列锁错误")?;
+        let g = gate().lock().map_err(|_| crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?;
         Ok(session_status(&g))
     })
     .await
-    .map_err(|_| "登录任务失败")?;
+    .map_err(|_| crate::i18n_error::code("MARKET_TASK_FAILED"))?;
     emit_session_changed();
     outcome
 }
 fn validate_login_response(status: u16, body: Option<&Value>) -> Result<(), String> {
     let detail = body.map(login_error_detail).unwrap_or_default();
     if !(200..300).contains(&status) {
-        let reason = match status {
-            400 | 422 => "登录信息未被接受，请检查邮箱和密码",
-            401 => "登录验证失败，请检查邮箱和密码",
-            403 => "服务要求额外验证，请到 Warframe Market 官网检查账户状态后重试",
-            429 => "登录请求过快，请稍后重试",
-            500..=599 => "市场登录服务暂时不可用，请稍后重试",
-            _ => "市场未接受登录请求，请稍后重试",
+        let code_or_detail = if detail.is_empty() {
+            match status {
+                400 | 422 => crate::i18n_error::code("MARKET_LOGIN_INPUT_INVALID"),
+                401 => crate::i18n_error::with_params("MARKET_HTTP_SESSION_EXPIRED", json!({"status": status, "detail": ""})),
+                403 => crate::i18n_error::with_params("MARKET_HTTP_FORBIDDEN", json!({"status": status, "detail": ""})),
+                429 => crate::i18n_error::with_params("MARKET_HTTP_RATE_LIMITED", json!({"status": status, "detail": ""})),
+                _ => crate::i18n_error::with_params("MARKET_HTTP_FAILED", json!({"status": status, "detail": ""})),
+            }
+        } else {
+            detail
         };
-        return Err(format!("登录 HTTP {status}：{}", if detail.is_empty() { reason } else { &detail }));
+        return Err(crate::i18n_error::with_params("MARKET_LOGIN_HTTP_ERROR", json!({"status": status, "detail": code_or_detail})));
     }
-    let body = body.filter(|value| value.is_object()).ok_or("登录响应格式异常，请稍后重试")?;
+    let body = body.filter(|value| value.is_object()).ok_or_else(|| crate::i18n_error::code("MARKET_LOGIN_RESPONSE_INVALID"))?;
     if ["error", "errors"].iter().any(|key| body.get(key).is_some_and(login_has_error)) {
-        return Err(format!("登录失败：{}", if detail.is_empty() { "请检查登录信息或到 Warframe Market 官网确认账户状态" } else { &detail }));
+        let detail_val = if detail.is_empty() { crate::i18n_error::code("MARKET_LOGIN_NO_SESSION") } else { detail };
+        return Err(crate::i18n_error::with_detail("MARKET_LOGIN_FAILED", detail_val));
     }
     Ok(())
 }
@@ -1731,14 +1747,14 @@ fn validate_auction(action: &str, b: &Value) -> Result<(), String> {
         if b.as_object().is_some_and(|o| o.is_empty()) {
             return Ok(());
         }
-        return Err("关闭挂单不接受字段".into());
+        return Err(crate::i18n_error::code("MARKET_AUCTION_CLOSE_NO_FIELDS"));
     }
-    let o = b.as_object().ok_or("需要挂单对象")?;
+    let o = b.as_object().ok_or_else(|| crate::i18n_error::code("MARKET_AUCTION_OBJECT_REQUIRED"))?;
     for (k, v) in o {
         match k.as_str() {
             "visible" | "private" => {
                 if !v.is_boolean() {
-                    return Err("可见性应为布尔值".into());
+                    return Err(crate::i18n_error::code("MARKET_AUCTION_VISIBLE_BOOL"));
                 }
             }
             "starting_price" | "minimal_reputation" | "buyout_price" => {
@@ -1747,28 +1763,28 @@ fn validate_auction(action: &str, b: &Value) -> Result<(), String> {
                         .as_u64()
                         .is_some_and(|n| n <= 9999999 && (k != "starting_price" || n > 0))
                 {
-                    return Err("无效价格或声望".into());
+                    return Err(crate::i18n_error::code("MARKET_AUCTION_PRICE_INVALID"));
                 }
             }
             "note" => {
                 if !v.as_str().is_some_and(|s| s.chars().count() <= 500) {
-                    return Err("描述过长".into());
+                    return Err(crate::i18n_error::code("MARKET_AUCTION_DESC_TOO_LONG"));
                 }
             }
             "item" if action == "auction_create" => {}
-            _ => return Err(format!("不支持挂单字段: {k}")),
+            _ => return Err(crate::i18n_error::with_params("MARKET_AUCTION_FIELD_UNSUPPORTED", serde_json::json!({ "field": k }))),
         }
     }
     if let (Some(start), Some(buy)) = (b["starting_price"].as_u64(), b["buyout_price"].as_u64()) {
         if buy < start {
-            return Err("一口价不得低于起拍价".into());
+            return Err(crate::i18n_error::code("MARKET_AUCTION_BUYOUT_LT_START"));
         }
     }
     if action == "auction_create" {
         if b["starting_price"].as_u64().is_none() {
-            return Err("缺少价格".into());
+            return Err(crate::i18n_error::code("MARKET_AUCTION_PRICE_MISSING"));
         }
-        let i = b["item"].as_object().ok_or("缺少紫卡信息")?;
+        let i = b["item"].as_object().ok_or_else(|| crate::i18n_error::code("MARKET_AUCTION_RIVEN_MISSING"))?;
         if i.keys().any(|k| {
             ![
                 "weapon_url_name",
@@ -1782,65 +1798,65 @@ fn validate_auction(action: &str, b: &Value) -> Result<(), String> {
             ]
             .contains(&k.as_str())
         }) {
-            return Err("未知紫卡字段".into());
+            return Err(crate::i18n_error::code("MARKET_AUCTION_RIVEN_FIELD_UNKNOWN"));
         }
         segment(
             b["item"]["weapon_url_name"]
                 .as_str()
-                .ok_or("缺少武器标识")?,
+                .ok_or_else(|| crate::i18n_error::code("MARKET_AUCTION_WEAPON_MISSING"))?,
         )?;
         if b["item"]["type"] != "riven"
             || !b["item"]["name"]
                 .as_str()
                 .is_some_and(|s| !s.trim().is_empty() && s.chars().count() <= 100)
         {
-            return Err("无效紫卡名称或类型".into());
+            return Err(crate::i18n_error::code("MARKET_AUCTION_RIVEN_NAME_INVALID"));
         }
         for (k, max) in [("mastery_level", 18), ("mod_rank", 8), ("re_rolls", 999999)] {
             if !b["item"][k]
                 .as_u64()
                 .is_some_and(|n| n <= max && (k != "mastery_level" || n >= 8))
             {
-                return Err(format!("无效紫卡字段: {k}"));
+                return Err(crate::i18n_error::with_params("MARKET_AUCTION_RIVEN_FIELD_INVALID", serde_json::json!({ "field": k })));
             }
         }
         if !matches!(
             b["item"]["polarity"].as_str(),
             Some("madurai" | "vazarin" | "naramon" | "zenurik" | "unairu" | "penjaga")
         ) {
-            return Err("无效极性".into());
+            return Err(crate::i18n_error::code("MARKET_AUCTION_POLARITY_INVALID"));
         }
-        let attrs = b["item"]["attributes"].as_array().ok_or("缺少词条")?;
+        let attrs = b["item"]["attributes"].as_array().ok_or_else(|| crate::i18n_error::code("MARKET_AUCTION_ATTRS_MISSING"))?;
         if !(2..=4).contains(&attrs.len()) {
-            return Err("紫卡需要2至4条词条".into());
+            return Err(crate::i18n_error::code("MARKET_AUCTION_ATTRS_COUNT"));
         }
         let mut names = std::collections::HashSet::new();
         let mut positive = 0;
         let mut negative = 0;
         for a in attrs {
-            let o = a.as_object().ok_or("无效词条")?;
+            let o = a.as_object().ok_or_else(|| crate::i18n_error::code("MARKET_AUCTION_ATTR_INVALID"))?;
             if o.len() != 3
                 || !a["value"]
                     .as_f64()
                     .is_some_and(|n| n.is_finite() && n.abs() <= 100000.)
             {
-                return Err("无效词条数值".into());
+                return Err(crate::i18n_error::code("MARKET_AUCTION_ATTR_INVALID"));
             }
-            let name = attribute_slug(a["url_name"].as_str().ok_or("缺少词条标识")?)?;
+            let name = attribute_slug(a["url_name"].as_str().ok_or_else(|| crate::i18n_error::code("MARKET_AUCTION_ATTR_INVALID"))?)?;
             if !names.insert(name) {
-                return Err("词条重复".into());
+                return Err(crate::i18n_error::code("MARKET_AUCTION_ATTR_DUP"));
             }
             match a["positive"].as_bool() {
                 Some(true) => positive += 1,
                 Some(false) => negative += 1,
-                _ => return Err("词条缺少正负属性".into()),
+                _ => return Err(crate::i18n_error::code("MARKET_AUCTION_ATTR_SIGN_MISSING")),
             }
         }
         if positive < 2 || positive > 3 || negative > 1 {
-            return Err("紫卡必须有2或3条正词条，最多1条负词条".into());
+            return Err(crate::i18n_error::code("MARKET_AUCTION_ATTR_SIGN_RULES"));
         }
     } else if o.is_empty() {
-        return Err("没有修改字段".into());
+        return Err(crate::i18n_error::code("MARKET_AUCTION_NO_CHANGES"));
     }
     Ok(())
 }
@@ -1852,43 +1868,43 @@ fn search_path(key: &str, b: &Value) -> Result<String, String> {
         let mut q = url.query_pairs_mut();
         q.append_pair("type", "riven")
             .append_pair("weapon_url_name", weapon);
-        let o = b.as_object().ok_or("搜索条件必须为对象")?;
+        let o = b.as_object().ok_or_else(|| crate::i18n_error::code("MARKET_SEARCH_INVALID"))?;
         for (k, v) in o {
             match k.as_str() {
                 "weapon" => {}
                 "positive_stats" | "negative_stats" => {
-                    let a = v.as_array().ok_or("词条筛选应为数组")?;
+                    let a = v.as_array().ok_or_else(|| crate::i18n_error::code("MARKET_SEARCH_INVALID"))?;
                     if a.len() > 3 {
-                        return Err("词条筛选过多".into());
+                        return Err(crate::i18n_error::code("MARKET_SEARCH_INVALID"));
                     }
                     let mut slugs = Vec::new();
                     for s in a {
-                        slugs.push(attribute_slug(s.as_str().ok_or("词条标识无效")?)?);
+                        slugs.push(attribute_slug(s.as_str().ok_or_else(|| crate::i18n_error::code("MARKET_SEARCH_INVALID"))?)?);
                     }
                     if !slugs.is_empty() {
                         q.append_pair(k, &slugs.join(","));
                     }
                 }
                 "mastery_rank_min" | "mastery_rank_max" | "re_rolls_min" | "re_rolls_max" => {
-                    let n = v.as_u64().filter(|n| *n <= 999999).ok_or("筛选范围无效")?;
+                    let n = v.as_u64().filter(|n| *n <= 999999).ok_or_else(|| crate::i18n_error::code("MARKET_SEARCH_INVALID"))?;
                     q.append_pair(k, &n.to_string());
                 }
                 "polarity" => {
-                    q.append_pair(k, segment(v.as_str().ok_or("极性无效")?)?);
+                    q.append_pair(k, segment(v.as_str().ok_or_else(|| crate::i18n_error::code("MARKET_SEARCH_INVALID"))?)?);
                 }
                 "buyout_policy" => {
                     if !matches!(v.as_str(), Some("direct" | "with" | "without")) {
-                        return Err("无效售卖方式".into());
+                        return Err(crate::i18n_error::code("MARKET_SEARCH_INVALID"));
                     }
                     q.append_pair(k, v.as_str().unwrap());
                 }
                 "sort_by" => {
                     if !matches!(v.as_str(), Some("price_asc" | "price_desc")) {
-                        return Err("无效排序".into());
+                        return Err(crate::i18n_error::code("MARKET_SEARCH_INVALID"));
                     }
                     q.append_pair(k, v.as_str().unwrap());
                 }
-                _ => return Err(format!("未知筛选条件: {k}")),
+                _ => return Err(crate::i18n_error::with_params("MARKET_SEARCH_FILTER_UNKNOWN", serde_json::json!({ "field": k }))),
             }
         }
         if !o.contains_key("sort_by") {
@@ -1901,16 +1917,16 @@ fn search_path(key: &str, b: &Value) -> Result<String, String> {
 // Compare only order identity, tradable variant, price, quantity and visibility.
 fn listing_order_state(value:&Value)->Result<Value,String>{
     let rows:Vec<&Value>=if let Some(rows)=value.as_array(){rows.iter().collect()}else{
-        let sell=value["sell"].as_array().ok_or("卖单格式无效")?;let buy=value["buy"].as_array().ok_or("买单格式无效")?;sell.iter().chain(buy.iter()).collect()
+        let sell=value["sell"].as_array().ok_or_else(|| crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"))?;let buy=value["buy"].as_array().ok_or_else(|| crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"))?;sell.iter().chain(buy.iter()).collect()
     };
     let mut state=std::collections::BTreeMap::new();
     for row in rows{
-        let id=row["id"].as_str().filter(|s|!s.is_empty()).ok_or("订单 ID 缺失")?;
-        if row["itemId"].as_str().filter(|s|!s.is_empty()).is_none()||!matches!(row["type"].as_str(),Some("sell"|"buy"))||row["quantity"].as_u64().filter(|n|*n>0).is_none()||row["platinum"].as_u64().filter(|n|*n>0).is_none(){return Err("订单字段无效".into());}
+        let id=row["id"].as_str().filter(|s|!s.is_empty()).ok_or_else(|| crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"))?;
+        if row["itemId"].as_str().filter(|s|!s.is_empty()).is_none()||!matches!(row["type"].as_str(),Some("sell"|"buy"))||row["quantity"].as_u64().filter(|n|*n>0).is_none()||row["platinum"].as_u64().filter(|n|*n>0).is_none(){return Err(crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"));}
         let fields=json!([row["itemId"],row["type"],row["quantity"],row["platinum"],row["visible"].as_bool().unwrap_or(true),row["rank"],row["subtype"],row["perTrade"].as_u64().unwrap_or(1),row["charges"],row["amberStars"],row["cyanStars"]]);
-        if state.insert(id.to_owned(),fields).is_some(){return Err("重复订单 ID".into());}
+        if state.insert(id.to_owned(),fields).is_some(){return Err(crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"));}
     }
-    serde_json::to_value(state).map_err(|_|"订单校验失败".into())
+    serde_json::to_value(state).map_err(|_|crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"))
 }
 
 fn release_write_fingerprint(write: bool, fingerprint: &str) {
@@ -1961,36 +1977,33 @@ fn request_scoped(
         && (!matches!(action.as_str(), "create" | "update")
             || expected.as_ref().and_then(|v| v.2).is_none())
     {
-        return Err("批量任务验证参数无效".into());
+        return Err(crate::i18n_error::code("MARKET_BULK_GUARD_INVALID"));
     }
     let write = method != "GET";
     let fingerprint = format!("{action}:{key}:{platform}:{body}");
 
     let (client, mut token, session_epoch, has_session, verification_state, ck) = {
-        let mut g = gate().lock().map_err(|_| "网络队列锁错误")?;
+        let mut g = gate().lock().map_err(|_| crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?;
         let session_epoch = SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
         // Compare while holding the same lock as login/logout before snapshotting credentials.
         if let Some((account, expected_platform, generation)) = expected.as_ref() {
             if generation.is_some_and(|epoch| epoch != session_epoch) {
-                return Err("市场会话已变化，请重新生成预览".into());
+                return Err(crate::i18n_error::code("MARKET_SESSION_CHANGED_PREVIEW"));
             }
-            let session = g.session.as_ref().ok_or("请先登录Warframe Market")?;
+            let session = g.session.as_ref().ok_or_else(|| crate::i18n_error::code("MARKET_LOGIN_REQUIRED"))?;
             authorize_context(&session.profile, &session.platform, account, expected_platform)?;
             if &platform != expected_platform {
-                return Err("任务平台与请求平台不匹配".into());
+                return Err(crate::i18n_error::code("MARKET_PLATFORM_MISMATCH"));
             }
         }
         if auth {
-            let s = g.session.as_ref().ok_or("请先登录Warframe Market")?;
+            let s = g.session.as_ref().ok_or_else(|| crate::i18n_error::code("MARKET_LOGIN_REQUIRED"))?;
             if s.platform != platform {
-                return Err("当前登录会话平台不匹配".into());
+                return Err(crate::i18n_error::code("MARKET_PLATFORM_MISMATCH"));
             }
             authorize_profile(&s.profile, write)?;
             if action == "auctions_mine" {
-                path = format!(
-                    "/v1/profile/{}/auctions",
-                    segment(s.profile["slug"].as_str().ok_or("账户无市场标识")?)?
-                );
+                path = auctions_mine_path(&s.profile)?;
             }
         }
         let ck = format!("{platform}{path}");
@@ -2006,7 +2019,7 @@ fn request_scoped(
                 .get(&fingerprint)
                 .is_some_and(|at| at.elapsed() < Duration::from_secs(30))
             {
-                return Err("相同写操作刚提交过；请刷新挂单确认结果后再操作".into());
+                return Err(crate::i18n_error::code("MARKET_WRITE_DUPLICATE"));
             }
             if g.writes.len() > 200 {
                 g.writes
@@ -2029,25 +2042,25 @@ fn request_scoped(
             let wanted = listing_order_state(expected_orders)?;
             crate::wm_rate::wait_interactive()?;
             if SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) != session_epoch {
-                return Err("市场会话已变化，请重新生成预览".into());
+                return Err(crate::i18n_error::code("MARKET_SESSION_CHANGED_PREVIEW"));
             }
-            let guard_token = token.as_deref().ok_or("请先登录")?;
+            let guard_token = token.as_deref().ok_or_else(|| crate::i18n_error::code("MARKET_LOGIN_REQUIRED"))?;
             let response = client
                 .get("https://api.warframe.market/v2/orders/my")
                 .header("Platform", &platform)
                 .bearer_auth(guard_token)
                 .send()
-                .map_err(|_| "上架前订单核对失败；未发送变更".to_string())?;
+                .map_err(|_| crate::i18n_error::code("MARKET_PRECHECK_FAILED"))?;
             if !response.status().is_success() {
-                return Err("上架前订单核对被拒绝；未发送变更".into());
+                return Err(crate::i18n_error::code("MARKET_PRECHECK_REJECTED"));
             }
             let rotated_guard = extract_rotated_token(response.headers());
             let value = read_bounded_json(response)
-                .map_err(|_| "上架前订单数据无效；未发送变更".to_string())?;
+                .map_err(|_| crate::i18n_error::code("MARKET_PRECHECK_DATA_INVALID"))?;
             if let Some(new_token) = rotated_guard {
                 let should_persist = {
                     let Ok(mut g) = gate().lock() else {
-                        return Err("网络队列锁错误".into());
+                        return Err(crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"));
                     };
                     SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) == session_epoch
                         && stage_rotated_token(&mut g, new_token.clone()).is_some()
@@ -2057,19 +2070,19 @@ fn request_scoped(
                 }
                 token = Some(new_token);
             }
-            if listing_order_state(value.get("data").ok_or("订单数据缺失")?)? != wanted {
-                return Err("订单已变化，请重新生成预览；未发送变更".into());
+            if listing_order_state(value.get("data").ok_or_else(|| crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"))?)? != wanted {
+                return Err(crate::i18n_error::code("MARKET_ORDERS_CHANGED_PREVIEW"));
             }
             let current = app
                 .state::<crate::AppState>()
                 .0
                 .lock()
-                .map_err(|_| "库存繁忙")?
+                .map_err(|_| crate::i18n_error::code("MARKET_INVENTORY_BUSY"))?
                 .load_collection()?
-                .ok_or("库存不可用")?;
-            let current = serde_json::to_value(current).map_err(|_| "库存校验失败")?;
+                .ok_or_else(|| crate::i18n_error::code("MARKET_INVENTORY_UNAVAILABLE"))?;
+            let current = serde_json::to_value(current).map_err(|_| crate::i18n_error::code("MARKET_INVENTORY_UNAVAILABLE"))?;
             if &current != expected_inventory {
-                return Err("库存已变化，请重新生成预览；未发送变更".into());
+                return Err(crate::i18n_error::code("MARKET_INVENTORY_CHANGED_PREVIEW"));
             }
             Ok(())
         })();
@@ -2087,7 +2100,7 @@ fn request_scoped(
         && SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) != session_epoch
     {
         release_write_fingerprint(write, &fingerprint);
-        return Err("市场会话已变化，请重新生成预览".into());
+        return Err(crate::i18n_error::code("MARKET_SESSION_CHANGED_PREVIEW"));
     }
 
     let mut trace = crate::diagnostics::RequestTrace::begin(
@@ -2109,7 +2122,7 @@ fn request_scoped(
         .header("Language", if action == "items" { "zh-hans" } else { "en" })
         .header("auth_type", "header");
     if auth {
-        let t = token.as_deref().ok_or("请先登录Warframe Market")?;
+        let t = token.as_deref().ok_or_else(|| crate::i18n_error::code("MARKET_LOGIN_REQUIRED"))?;
         req = req.header(
             "Authorization",
             format!(
@@ -2127,15 +2140,12 @@ fn request_scoped(
     }
     let r = req.send().map_err(|e| {
         trace.network(&e);
-        format!(
-            "{} [诊断编号 {}]",
-            if write {
-                "市场连接失败或超时；写操作未自动重试，请先刷新挂单"
-            } else {
-                "无法读取 WM 数据，请检查网络或代理"
-            },
-            trace.id()
-        )
+        let err_code = if write {
+            "MARKET_WRITE_CONNECT_FAILED"
+        } else {
+            "MARKET_READ_CONNECT_FAILED"
+        };
+        crate::i18n_error::with_params(err_code, json!({"traceId": trace.id()}))
     })?;
 
     let status = r.status().as_u16();
@@ -2154,7 +2164,7 @@ fn request_scoped(
 
     let v1_probe = if result.is_err() && status == 401 && auth && !html && !is_v2 {
         let probe_target = {
-            let g = gate().lock().map_err(|_| "网络队列锁错误")?;
+            let g = gate().lock().map_err(|_| crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?;
             if SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) == session_epoch {
                 g.session.as_ref().map(|s| {
                     (
@@ -2183,7 +2193,7 @@ fn request_scoped(
         .and_then(|v| extract_market_envelope(&action, &path, write, v));
 
     let (pending_save, pending_clear_path, session_expired) = {
-        let mut g = gate().lock().map_err(|_| "网络队列锁错误")?;
+        let mut g = gate().lock().map_err(|_| crate::i18n_error::code("MARKET_GATE_LOCK_FAILED"))?;
         let epoch_matches =
             SESSION_EPOCH.load(std::sync::atomic::Ordering::SeqCst) == session_epoch;
         let mut pending_save = false;
@@ -2260,13 +2270,13 @@ fn request_scoped(
     trace.response(status, html, &result);
     if session_expired {
         emit_session_changed();
-        let message = result
-            .err()
-            .unwrap_or_else(|| "WM 登录已过期，请重新登录".into());
-        return Err(format!("{message} [诊断编号 {}]", trace.id()));
+        if let Err(message) = result {
+            return Err(crate::i18n_error::with_params("MARKET_LOGIN_WITH_TRACE", json!({"detail": message, "traceId": trace.id()})));
+        }
+        return Err(crate::i18n_error::with_params("MARKET_SESSION_EXPIRED_TRACE", json!({"traceId": trace.id()})));
     }
-    let _ = result.map_err(|e| format!("{e} [诊断编号 {}]", trace.id()))?;
-    prepared_envelope.ok_or_else(|| "市场接口格式变化".into())
+    let _ = result.map_err(|e| crate::i18n_error::with_params("MARKET_LOGIN_WITH_TRACE", json!({"detail": e, "traceId": trace.id()})))?;
+    prepared_envelope.ok_or_else(|| crate::i18n_error::code("MARKET_SCHEMA_CHANGED"))
 }
 #[tauri::command]
 pub async fn market_request(
@@ -2290,7 +2300,7 @@ pub async fn market_request(
         )
     })
     .await
-    .map_err(|_| "市场任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("MARKET_TASK_FAILED"))?
 }
 #[tauri::command]
 pub async fn market_request_scoped(
@@ -2298,9 +2308,9 @@ pub async fn market_request_scoped(
     expected_account: String, expected_platform: String, expected_generation: Option<u64>,
     expected_inventory:Option<Value>, expected_orders:Option<Value>, force_refresh:Option<bool>, app:tauri::AppHandle,
 ) -> Result<Value, String> {
-    let guards=match(expected_inventory,expected_orders){(Some(inventory),Some(orders))=>Some((app,inventory,orders)),(None,None)=>None,_=>return Err("批量校验数据不完整".into())};
+    let guards=match(expected_inventory,expected_orders){(Some(inventory),Some(orders))=>Some((app,inventory,orders)),(None,None)=>None,_=>return Err(crate::i18n_error::code("MARKET_BULK_GUARD_INVALID"))};
     tauri::async_runtime::spawn_blocking(move || request_scoped(action, key, platform, String::new(), body, Some((expected_account, expected_platform, expected_generation)),guards,force_refresh.unwrap_or(false)))
-        .await.map_err(|_| "市场任务失败".to_string())?
+        .await.map_err(|_| crate::i18n_error::code("MARKET_TASK_FAILED"))?
 }
 #[cfg(test)]
 mod bulk_context_tests {
@@ -2434,6 +2444,45 @@ mod riven_tests {
         );
         assert!(route("auction_delete", "abc").is_err());
     }
+    #[test]
+    fn auctions_mine_profile_slug_allows_dots_and_rejects_traversal() {
+        assert_eq!(
+            auctions_mine_path(&json!({"slug": "Tenno.Prime-01_x"})).unwrap(),
+            "/v1/profile/Tenno.Prime-01_x/auctions"
+        );
+        assert_eq!(
+            auctions_mine_path(&json!({"slug": "  dot.user  "})).unwrap(),
+            "/v1/profile/dot.user/auctions"
+        );
+        assert_eq!(
+            profile_slug(&"a".repeat(100)).unwrap().len(),
+            100
+        );
+        let too_long = "a".repeat(101);
+        for bad in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "../admin",
+            "a/b",
+            "a\\b",
+            "bad slug",
+            "slug?x=1",
+            "slug#frag",
+            too_long.as_str(),
+        ] {
+            assert!(
+                profile_slug(bad).is_err(),
+                "expected profile_slug rejection for {bad:?}"
+            );
+            assert!(
+                auctions_mine_path(&json!({"slug": bad})).is_err(),
+                "expected auctions_mine_path rejection for {bad:?}"
+            );
+        }
+        assert!(auctions_mine_path(&json!({})).is_err());
+    }
 }
 #[cfg(test)]
 mod permission_tests {
@@ -2476,9 +2525,10 @@ mod permission_tests {
     fn read_permission_does_not_require_verification() {
         assert!(authorize_profile(&json!({}), false).is_ok());
         assert!(authorize_profile(&json!({"verification":false}), false).is_ok());
-        assert!(authorize_profile(&json!({}), true)
-            .unwrap_err()
-            .contains("verification"));
+        assert_eq!(
+            authorize_profile(&json!({}), true).unwrap_err(),
+            "ERR::MARKET_VERIFICATION_UNKNOWN"
+        );
         assert!(authorize_profile(&json!({"verification":false}), true).is_err());
         assert!(authorize_profile(&json!({"verification":true}), true).is_ok());
         let s = Session {
@@ -2507,9 +2557,9 @@ mod async_session_tests {
     use super::*;
     #[test] fn forbidden_errors_keep_machine_reason_without_inventing_verification_failure(){
         let error=http_error(403,&json!({"error":{"request":["app.errors.forbidden"]}}),false);
-        assert!(error.contains("app.errors.forbidden"));assert!(!error.contains("账号未验证"));
-        assert!(http_error(403,&json!({"error":{"request":["app.errors.notVerified"]}}),false).contains("尚未完成"));
-        assert!(http_error(403,&Value::Null,true).contains("网页访问检查"));
+        assert!(error.contains("app.errors.forbidden"));assert!(!error.contains("MARKET_HTTP_NOT_VERIFIED"));
+        assert!(http_error(403,&json!({"error":{"request":["app.errors.notVerified"]}}),false).starts_with("ERR::MARKET_HTTP_NOT_VERIFIED::"));
+        assert!(http_error(403,&Value::Null,true).starts_with("ERR::MARKET_HTTP_WAF_BLOCKED::"));
         let secret="synthetic-private-jwt";let error=http_error(403,&json!({"error":{"request":[secret],"inputs":{"password":secret,"platinum":"app.field.tooSmall"}},"message":secret}),false);
         assert!(!error.contains(secret));assert!(error.contains("platinum: app.field.tooSmall"));
     }
@@ -2807,12 +2857,12 @@ mod async_session_tests {
         assert!(handle_market_response(&mut g, false, true, true, key, ok).is_ok());
         assert!(!g.writes.contains_key(key));
 
-        // 2xx business rejection (`市场业务拒绝：`) also releases the write fingerprint.
+        // 2xx business rejection (`ERR::MARKET_BUSINESS_REJECTED`) also releases the write fingerprint.
         g.writes.insert(key.into(), Instant::now());
         let biz_err = http_response(200, r#"{"error":{"request":["app.errors.orderLimit"]}}"#);
         assert!(handle_market_response(&mut g, false, true, true, key, biz_err)
             .unwrap_err()
-            .starts_with("市场业务拒绝："));
+            .starts_with("ERR::MARKET_BUSINESS_REJECTED"));
         assert!(!g.writes.contains_key(key));
 
         // 2xx with unreadable/malformed body is uncertain -> retains 30s dedup guard.
@@ -2859,7 +2909,7 @@ mod async_session_tests {
         // HTML 401 (proxy / Cloudflare block) must NOT expire session or delete DPAPI file.
         let html_401=http_response_with(401,"text/html; charset=utf-8",None,"<html>blocked</html>");
         let err=handle_market_response_with(&mut g,true,true,false,"k",html_401,|_,_,_|unreachable!()).unwrap_err();
-        assert!(err.contains("网页拦截"));
+        assert!(err.starts_with("ERR::MARKET_HTTP_WAF_BLOCKED"));
         assert!(g.session.is_some());
         assert!(g.remembered);
         assert!(path.exists());
@@ -2956,15 +3006,14 @@ mod async_session_tests {
             read_bounded_json_reader(&b"{\"data\":[]}"[..], None).unwrap()["data"],
             json!([])
         );
-        assert!(read_bounded_json_reader(
-            &b"{}"[..],
-            Some((MAX_RESPONSE_BYTES + 1) as u64)
-        )
-        .unwrap_err()
-        .contains("过大"));
+        assert_eq!(
+            read_bounded_json_reader(&b"{}"[..], Some((MAX_RESPONSE_BYTES + 1) as u64)).unwrap_err(),
+            "ERR::MARKET_RESPONSE_TOO_LARGE"
+        );
         let oversized = vec![b' '; MAX_RESPONSE_BYTES + 1];
-        assert!(read_bounded_json_reader(&oversized[..], None)
-            .unwrap_err()
-            .contains("过大"));
+        assert_eq!(
+            read_bounded_json_reader(&oversized[..], None).unwrap_err(),
+            "ERR::MARKET_RESPONSE_TOO_LARGE"
+        );
     }
 }

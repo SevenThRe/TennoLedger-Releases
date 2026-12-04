@@ -158,6 +158,34 @@ interface AudioEngineBus {
 
 let sharedBus: AudioEngineBus | null = null;
 let audioUnlockInstalled = false;
+let sfxDuckFactor = 1;
+
+export function getOrdisSfxDuckFactor(): number {
+  return sfxDuckFactor;
+}
+
+/**
+ * Smoothly ducks or restores the procedural Ordis SFX master bus when Ordis TTS is speaking.
+ */
+export function setOrdisSfxDucking(ducked: boolean, duckGain = 0.32): void {
+  const safeTarget = ducked
+    ? Math.min(1, Math.max(0.05, Number.isFinite(duckGain) ? duckGain : 0.32))
+    : 1;
+  sfxDuckFactor = safeTarget;
+  if (!sharedBus || sharedBus.ctx.state === 'closed') return;
+  try {
+    const { ctx, master } = sharedBus;
+    const now = ctx.currentTime;
+    const param = master.gain as AudioParam & { cancelScheduledValues?: (t: number) => AudioParam };
+    if (typeof param.cancelScheduledValues === 'function') {
+      param.cancelScheduledValues(now);
+    }
+    param.setValueAtTime(Math.max(GAIN_FLOOR, param.value || 1), now);
+    param.linearRampToValueAtTime(safeTarget, now + (ducked ? 0.06 : 0.18));
+  } catch {
+    // Ignore audio context state errors in headless/test environments.
+  }
+}
 
 function clampPeak(peak: number): number {
   if (!Number.isFinite(peak) || peak <= GAIN_FLOOR) return GAIN_FLOOR;
@@ -193,7 +221,7 @@ function resolveAudioBus(): AudioEngineBus | null {
   try {
     const ctx = new Ctor();
     const master = ctx.createGain();
-    master.gain.setValueAtTime(1, ctx.currentTime);
+    master.gain.setValueAtTime(sfxDuckFactor, ctx.currentTime);
     if (typeof ctx.createDynamicsCompressor === 'function') {
       const comp = ctx.createDynamicsCompressor();
       comp.threshold.setValueAtTime(-16, ctx.currentTime);

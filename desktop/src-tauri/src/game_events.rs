@@ -87,12 +87,23 @@ enum Event {
         killer: Option<String>,
         weapon: Option<String>,
     },
+    MissionState {
+        phase: String,
+        mission_tag: Option<String>,
+        era: Option<String>,
+    },
+}
+struct PendingTrade {
+    offset: u64,
+    started_at: chrono::DateTime<chrono::Utc>,
+    lines: Vec<String>,
+    dialog_closed: bool,
 }
 #[derive(Default)]
 struct Parser {
     requiem: bool,
     era: Option<String>,
-    trade: Option<(u64, chrono::DateTime<chrono::Utc>, Vec<String>)>,
+    trade: Option<PendingTrade>,
     riven_hud: i32,
     riven_reroll: bool,
     last_console: Option<chrono::DateTime<chrono::Utc>>,
@@ -103,6 +114,8 @@ struct Parser {
     local_player_name: Option<String>,
     last_defeat_at: Option<chrono::DateTime<chrono::Utc>>,
     last_mission_failed_at: Option<chrono::DateTime<chrono::Utc>>,
+    mission_tag: Option<String>,
+    last_mission_phase: Option<(String, chrono::DateTime<chrono::Utc>)>,
 }
 fn parse_logged_in_name(line: &str) -> Option<Option<String>> {
     let (prefix, message) = line.split_once(" Sys [Info]: ")?;
@@ -197,6 +210,66 @@ fn parse_player_combat_defeat(
         weapon_raw.and_then(clean_combat_label),
     ))
 }
+fn sanitize_whisper_player(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control() && (c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')))
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+fn parse_mission_tag(line: &str) -> Option<String> {
+    let raw = if let Some((_, rest)) = line.split_once("activeMissionTag=") {
+        rest.split(|c: char| c.is_whitespace() || matches!(c, ',' | '"' | '\'' | ')' | '}' | ']'))
+            .next()
+    } else if let Some((_, rest)) = line.split_once("\"activeMissionTag\" : \"") {
+        rest.split('"').next()
+    } else if line.contains("ThemedSquadOverlay.lua:") {
+        line.split_once("\"name\":\"")
+            .or_else(|| line.split_once("\"name\" : \""))
+            .and_then(|(_, rest)| rest.split('"').next())
+    } else {
+        None
+    }?;
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/'))
+        .take(64)
+        .collect();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+fn is_orbiter_return_line(line: &str) -> bool {
+    if line.contains("Chat [") {
+        return false;
+    }
+    if line.contains("Level=/Lotus/Levels/Proc/PlayerShip/")
+        || line.contains("EIDOLONMP: Going back to hub")
+        || line.contains("MainMenu::LoginDone")
+        || line.contains("/Lotus/Interface/Liset")
+        || line.contains("LisetMain.lua")
+        || line.contains("Returning to Liset")
+        || line.contains("Returning to Orbiter")
+    {
+        return true;
+    }
+    if line.contains("Net [Info]: SetSquadMission") && !line.contains("SolNode") {
+        return true;
+    }
+    (line.contains("Sys [Info]:")
+        || line.contains("Game [Info]:")
+        || line.contains("Script [Info]:"))
+        && (line.contains("Orbiter") || line.contains("Loadout"))
+}
 fn is_trade_confirm_start(line: &str) -> bool {
     line.contains("Are you sure you want to accept this trade? You are offering")
         || line.contains("你确定要接受这次交易")
@@ -224,6 +297,31 @@ fn is_riven_cycle_dialog(line: &str) -> bool {
             || line.contains("/Lotus/Language/Menu/CycleRiven"))
 }
 impl Parser {
+    fn push_mission_state(
+        &mut self,
+        out: &mut Vec<Event>,
+        phase: &'static str,
+        now: chrono::DateTime<chrono::Utc>,
+    ) {
+        let debounced = self.last_mission_phase.as_ref().is_some_and(|(prev, at)| {
+            prev == phase && now.signed_duration_since(*at).num_milliseconds() < 3000
+        });
+        if debounced {
+            return;
+        }
+        self.last_mission_phase = Some((phase.to_owned(), now));
+        let (mission_tag, era) = if phase == "orbiter" {
+            self.mission_tag = None;
+            (None, None)
+        } else {
+            (self.mission_tag.clone(), self.era.clone())
+        };
+        out.push(Event::MissionState {
+            phase: phase.to_owned(),
+            mission_tag,
+            era,
+        });
+    }
     fn line(&mut self, line: &str, offset: u64, now: chrono::DateTime<chrono::Utc>) -> Vec<Event> {
         let mut out = vec![];
         if let Some(updated_login) = parse_logged_in_name(line) {
@@ -262,11 +360,14 @@ impl Parser {
         if self
             .trade
             .as_ref()
-            .is_some_and(|(_, started, _)| now.signed_duration_since(*started).num_minutes() > 15)
+            .is_some_and(|trade| now.signed_duration_since(trade.started_at).num_minutes() > 15)
         {
             self.trade = None;
         }
         if line.contains("activeMissionTag=") || line.contains("\"activeMissionTag\" : \"") {
+            if let Some(tag) = parse_mission_tag(line) {
+                self.mission_tag = Some(tag);
+            }
             self.requiem = line
                 .split("activeMissionTag=")
                 .nth(1)
@@ -290,6 +391,9 @@ impl Parser {
         if line.contains("ThemedSquadOverlay.lua: Host loading")
             || line.contains("ThemedSquadOverlay.lua: Client loaded")
         {
+            if let Some(tag) = parse_mission_tag(line) {
+                self.mission_tag = Some(tag);
+            }
             self.pending_sortie_stage = None;
             self.pending_hard_daily = None;
             if line.contains("_HardDaily") {
@@ -299,6 +403,28 @@ impl Parser {
                     .map(|part| part.trim_matches(|c: char| !c.is_alphanumeric() && c != '_'))
                     .filter(|part| !part.is_empty() && part.len() <= 64);
                 self.pending_hard_daily = Some(token.unwrap_or("HardDaily").to_owned());
+            }
+        }
+        if !line.contains("Chat [") {
+            if line.contains("ThemedSquadOverlay.lua: Host loading")
+                || line.contains("ThemedSquadOverlay.lua: Client loading")
+            {
+                if let Some(tag) = parse_mission_tag(line) {
+                    self.mission_tag = Some(tag);
+                }
+                self.push_mission_state(&mut out, "loading", now);
+            } else if line.contains("ThemedSquadOverlay.lua: Client loaded")
+                || line.contains("Game [Info]: OnStateStarted, mission type=")
+            {
+                self.push_mission_state(&mut out, "in_mission", now);
+            } else if line.contains("EndOfMatch.lua: Mission Succeeded")
+                || line.contains("EndOfMatch.lua: Mission Failed")
+                || line.contains("GiveMissionRewards.")
+                || line.contains("ExtractionTimer.lua: EOM: All players extracting")
+            {
+                self.push_mission_state(&mut out, "extraction", now);
+            } else if is_orbiter_return_line(line) {
+                self.push_mission_state(&mut out, "orbiter", now);
             }
         }
         if let Some(tag) = line.split("sortieTag=").nth(1) {
@@ -393,23 +519,38 @@ impl Parser {
         let ok_dialog = ok_cancel || line.contains("Dialog::CreateOk(description=");
         let begins = ok_cancel && is_trade_confirm_start(line);
         if begins {
-            self.trade = Some((offset, now, vec![line.into()]));
+            let dialog_closed = strip_dialog_tail(line) != line;
+            self.trade = Some(PendingTrade {
+                offset,
+                started_at: now,
+                lines: vec![line.into()],
+                dialog_closed,
+            });
         } else if line.contains("The trade was successful!, ")
             || (ok_dialog
                 && (line.contains("交易成功") || line.contains("/Lotus/Language/Menu/TradeSuccess")))
         {
-            if let Some((offset, _, lines)) = self.trade.take() {
-                out.push(Event::Trade { offset, lines });
+            if let Some(trade) = self.trade.take() {
+                out.push(Event::Trade {
+                    offset: trade.offset,
+                    lines: trade.lines,
+                });
             }
         } else if line.contains("Dialog.lua: Dialog::SendResult(4)") {
             self.trade = None;
-        } else if let Some((_, _, lines)) = &mut self.trade {
-            if lines.len() < 100
-                && lines.iter().map(String::len).sum::<usize>() + line.len() < 65536
-            {
-                lines.push(line.into());
-            } else {
-                self.trade = None;
+        } else if let Some(trade) = &mut self.trade {
+            if !trade.dialog_closed {
+                if trade.lines.len() < 100
+                    && trade.lines.iter().map(String::len).sum::<usize>() + line.len() < 65536
+                {
+                    let closed_here = strip_dialog_tail(line) != line;
+                    trade.lines.push(line.into());
+                    if closed_here {
+                        trade.dialog_closed = true;
+                    }
+                } else {
+                    self.trade = None;
+                }
             }
         }
         if line.contains(
@@ -623,87 +764,95 @@ fn parse_trade(
         .iter()
         .flat_map(|s| s.split("\\n").flat_map(|s| s.split('\n')))
     {
-        let mut line = strip_dialog_tail(text.trim());
-        if let Some((_, rest)) = line.split_once("description=") {
-            line = rest.trim();
-        }
-        if let Some(rest) = strip_trade_offer_header(line) {
-            opened = true;
-            line = rest;
-        }
-        if !opened {
-            continue;
-        }
-        match parse_trade_receive_header(line) {
-            ReceiveHeader::Matched {
-                partner: parsed_partner,
-                rest,
-            } => {
-                partner = parsed_partner;
-                receive = true;
+        let trimmed = text.trim();
+        let stripped = strip_dialog_tail(trimmed);
+        let reached_dialog_tail = stripped != trimmed;
+        let mut line = stripped;
+        'line: {
+            if let Some((_, rest)) = line.split_once("description=") {
+                line = rest.trim();
+            }
+            if let Some(rest) = strip_trade_offer_header(line) {
+                opened = true;
                 line = rest;
             }
-            ReceiveHeader::Malformed => {
-                complete = false;
-                continue;
+            if !opened {
+                break 'line;
             }
-            ReceiveHeader::None => {}
-        }
-        let value = clean(line);
-        if value.is_empty()
-            || matches!(
-                value.as_str(),
-                ":" | "：" | "以下物品" | "以下物品：" | "以下物品:"
-            )
-        {
-            continue;
-        }
-        if value.contains("Dialog.lua:")
-            || value.contains("Sys [")
-            || value.contains(" [Info]: ")
-            || value.contains(" [Warning]: ")
-        {
-            continue;
-        }
-        let (name, quantity) = if let Some((name, count)) = split_quantity(&value) {
-            match count.trim().parse::<u64>() {
-                Ok(n) if (1..=1_000_000_000).contains(&n) => (name.trim().to_owned(), n),
-                _ => {
-                    complete = false;
-                    continue;
+            match parse_trade_receive_header(line) {
+                ReceiveHeader::Matched {
+                    partner: parsed_partner,
+                    rest,
+                } => {
+                    partner = parsed_partner;
+                    receive = true;
+                    line = rest;
                 }
+                ReceiveHeader::Malformed => {
+                    complete = false;
+                    break 'line;
+                }
+                ReceiveHeader::None => {}
             }
-        } else {
-            (value, 1)
-        };
-        let item = if matches!(name.to_lowercase().as_str(), "platinum" | "白金") {
-            Some("/AF_Special/Platinum".into())
-        } else {
-            names
-                .get(&name.to_lowercase())
-                .filter(|ids| ids.len() == 1)
-                .and_then(|ids| ids.first().cloned())
-        };
-        if item.is_none() {
-            complete = false;
+            let value = clean(line);
+            if value.is_empty()
+                || matches!(
+                    value.as_str(),
+                    ":" | "：" | "以下物品" | "以下物品：" | "以下物品:"
+                )
+            {
+                break 'line;
+            }
+            if value.contains("Dialog.lua:")
+                || value.contains("Sys [")
+                || value.contains(" [Info]: ")
+                || value.contains(" [Warning]: ")
+            {
+                break 'line;
+            }
+            let (name, quantity) = if let Some((name, count)) = split_quantity(&value) {
+                match count.trim().parse::<u64>() {
+                    Ok(n) if (1..=1_000_000_000).contains(&n) => (name.trim().to_owned(), n),
+                    _ => {
+                        complete = false;
+                        break 'line;
+                    }
+                }
+            } else {
+                (value, 1)
+            };
+            let item = if matches!(name.to_lowercase().as_str(), "platinum" | "白金") {
+                Some("/AF_Special/Platinum".into())
+            } else {
+                names
+                    .get(&name.to_lowercase())
+                    .filter(|ids| ids.len() == 1)
+                    .and_then(|ids| ids.first().cloned())
+            };
+            if item.is_none() {
+                complete = false;
+            }
+            let rank_known = item.as_ref().is_some_and(|id| {
+                !catalog
+                    .items
+                    .iter()
+                    .any(|i| i.id == *id && matches!(i.category.as_str(), "mod" | "arcane"))
+            });
+            let part = Part {
+                item_id: item,
+                quantity,
+                raw_display_name: name,
+                rank: None,
+                rank_known,
+            };
+            if receive {
+                rx.push(part);
+            } else {
+                tx.push(part);
+            }
         }
-        let rank_known = item.as_ref().is_some_and(|id| {
-            !catalog
-                .items
-                .iter()
-                .any(|i| i.id == *id && matches!(i.category.as_str(), "mod" | "arcane"))
-        });
-        let part = Part {
-            item_id: item,
-            quantity,
-            raw_display_name: name,
-            rank: None,
-            rank_known,
-        };
-        if receive {
-            rx.push(part);
-        } else {
-            tx.push(part);
+        if opened && reached_dialog_tail {
+            break;
         }
     }
     if partner.is_empty()
@@ -840,7 +989,7 @@ fn record(
     if crate::app_preferences::read(&tx)?.record_stats {
         let mut data = db.load()?;
         let ts = chrono::DateTime::parse_from_rfc3339(at)
-            .map_err(|_| "事件时间无效")?
+            .map_err(|_| crate::i18n_error::code("GAME_EVENT_TIME_INVALID"))?
             .with_timezone(&chrono::Utc)
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
         let field = if kind == "relic" {
@@ -858,7 +1007,7 @@ fn record(
                 .and_then(Value::as_u64)
                 .unwrap_or(0)
                 .checked_add(1)
-                .ok_or("事件数量溢出")?;
+                .ok_or_else(|| crate::i18n_error::code("GAME_EVENT_COUNT_OVERFLOW"))?;
             row.insert(field.into(), json!(count));
         } else {
             let row = BTreeMap::from([("ts".into(), json!(ts)), (field.into(), json!(1))]);
@@ -918,6 +1067,36 @@ fn recommendation_payload(
         "era": era,
         "selectionSession": format!("log-{stamp}-{offset}"),
         "eraEvidence": "game-log",
+    })
+}
+
+fn mission_state_payload(
+    scope: &str,
+    phase: &str,
+    mission_tag: Option<&str>,
+    era: Option<&str>,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Value {
+    json!({
+        "accountScope": scope,
+        "phase": phase,
+        "missionTag": mission_tag,
+        "era": era,
+        "capturedAt": at.to_rfc3339(),
+    })
+}
+
+fn whisper_payload(
+    id: &str,
+    scope: &str,
+    player: &str,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Value {
+    json!({
+        "id": id,
+        "accountScope": scope,
+        "player": player,
+        "capturedAt": at.to_rfc3339(),
     })
 }
 
@@ -1048,6 +1227,12 @@ fn dispatch_events(
                     "conversation-{:x}",
                     Sha256::digest(format!("{scope}:{stamp}:{position}:conversation").as_bytes())
                 );
+                if let Some(safe_player) = sanitize_whisper_player(&player) {
+                    let _ = app.emit(
+                        "game-whisper-received",
+                        whisper_payload(&id, scope, &safe_player, at),
+                    );
+                }
                 if let Some(world) = app.try_state::<Arc<crate::world::WorldService>>() {
                     let _ = world.publish_conversation(app, id, scope, &player);
                 }
@@ -1104,6 +1289,22 @@ fn dispatch_events(
                         "killer": killer,
                         "weapon": weapon,
                     }),
+                );
+            }
+            Event::MissionState {
+                phase,
+                mission_tag,
+                era,
+            } => {
+                let _ = app.emit(
+                    "game-mission-state",
+                    mission_state_payload(
+                        scope,
+                        &phase,
+                        mission_tag.as_deref(),
+                        era.as_deref(),
+                        at,
+                    ),
                 );
             }
         }
@@ -1323,7 +1524,7 @@ pub fn game_recent_trade_finishes(
     expected_scope: String,
     state: tauri::State<AppState>,
 ) -> Result<Vec<Finished>, String> {
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
+    let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
     db.require_expected_scope(Some(&expected_scope))?;
     initialize(&db.db)?;
     let since = (chrono::Utc::now() - chrono::Duration::minutes(15)).to_rfc3339();
@@ -1886,10 +2087,14 @@ mod tests {
         p.line(r#"4832.047 Script [Info]: ThemedSquadOverlay.lua: Host loading {"name":"SolNode64_Sortie"} with MissionInfo:"#, 1, now);
         p.line("    sortieTag=Mission2", 2, now);
         let ev1 = p.line("4864.515 Script [Info]: EndOfMatch.lua: Mission Succeeded", 3, now);
-        assert!(matches!(
-            ev1.as_slice(),
-            [Event::ActivityCompleted { kind, stage: Some(2), tag: None }] if kind == "sortie"
-        ));
+        assert!(ev1.iter().any(|ev| matches!(
+            ev,
+            Event::ActivityCompleted { kind, stage: Some(2), tag: None } if kind == "sortie"
+        )));
+        assert!(ev1.iter().any(|ev| matches!(
+            ev,
+            Event::MissionState { phase, .. } if phase == "extraction"
+        )));
         // Second reward line in same EndOfMatch should not double-emit
         let ev1_dup = p.line("4864.515 Script [Info]: EndOfMatch.lua: EndOfMatch.lua: GiveMissionRewards. success=true", 4, now);
         assert!(ev1_dup.is_empty());
@@ -1897,10 +2102,10 @@ mod tests {
         p.line(r#"2201.294 Script [Info]: ThemedSquadOverlay.lua: Host loading {"name":"SolNode748_HardDaily"} with MissionInfo:"#, 5, now);
         p.line("    periodicMissionTag=HardDaily7", 6, now);
         let ev2 = p.line("2300.000 Script [Info]: EndOfMatch.lua: Mission Succeeded", 7, now);
-        assert!(matches!(
-            ev2.as_slice(),
-            [Event::ActivityCompleted { kind, stage: None, tag: Some(tag) }] if kind == "hardDaily" && tag == "HardDaily7"
-        ));
+        assert!(ev2.iter().any(|ev| matches!(
+            ev,
+            Event::ActivityCompleted { kind, stage: None, tag: Some(tag) } if kind == "hardDaily" && tag == "HardDaily7"
+        )));
     }
 
     #[test]
@@ -1970,14 +2175,18 @@ mod tests {
             7,
             t0 + chrono::Duration::seconds(20),
         );
-        assert!(matches!(
-            ev_fail.as_slice(),
-            [Event::PlayerDefeat {
+        assert!(ev_fail.iter().any(|ev| matches!(
+            ev,
+            Event::PlayerDefeat {
                 kind: PlayerDefeatKind::MissionFailed,
                 killer: None,
                 weapon: None,
-            }]
-        ));
+            }
+        )));
+        assert!(ev_fail.iter().any(|ev| matches!(
+            ev,
+            Event::MissionState { phase, .. } if phase == "extraction"
+        )));
         assert!(p
             .line(
                 "55.200 Script [Info]: EndOfMatch.lua: GiveMissionRewards. success=false",
@@ -1985,5 +2194,251 @@ mod tests {
                 t0 + chrono::Duration::seconds(21),
             )
             .is_empty());
+    }
+
+    #[test]
+    fn trade_stops_appending_after_dialog_tail_and_survives_noisy_logs() {
+        let catalog = collection::catalog().unwrap();
+        let now = chrono::Utc::now();
+        let mut p = Parser::default();
+
+        p.line(
+            "Dialog.lua: Dialog::CreateOkCancel(description=Are you sure you want to accept this trade? You are offering",
+            10,
+            now,
+        );
+        p.line("Serration x 2", 11, now);
+        p.line("and will receive from Fixture the following:", 12, now);
+        p.line(
+            "Platinum x 20, title= leftItem=/Menu/Confirm_Item_Ok",
+            13,
+            now,
+        );
+
+        // Emit >100 noisy lines (including [Error]: and [Diag]: lines that would otherwise
+        // trigger the 100-line drop cap or corrupt parse_trade as unknown items).
+        for i in 0..150u64 {
+            assert!(p
+                .line(
+                    &format!("{i}.100 Net [Error]: Background noise packet {i}"),
+                    100 + i,
+                    now + chrono::Duration::seconds(1),
+                )
+                .is_empty());
+            assert!(p
+                .line(
+                    &format!("{i}.200 Sys [Diag]: Diagnostic trace {i}"),
+                    300 + i,
+                    now + chrono::Duration::seconds(1),
+                )
+                .is_empty());
+        }
+
+        let events = p.line(
+            "The trade was successful!, ",
+            999,
+            now + chrono::Duration::seconds(5),
+        );
+        let lines = match events.as_slice() {
+            [Event::Trade { offset: 10, lines }] => lines.clone(),
+            other => panic!("expected Trade event, got {other:?}"),
+        };
+        assert_eq!(lines.len(), 4);
+
+        let parsed = parse_trade(
+            "noisy".into(),
+            "scope".into(),
+            &lines,
+            &catalog,
+            now.to_rfc3339(),
+        );
+        assert!(parsed.complete);
+        assert_eq!(parsed.partner, "Fixture");
+        assert_eq!(parsed.kind, "sale");
+        assert_eq!(parsed.platinum, Some(20));
+        assert_eq!(parsed.sent.len(), 1);
+        assert_eq!(parsed.sent[0].quantity, 2);
+        assert_eq!(parsed.received.len(), 1);
+        assert_eq!(parsed.received[0].quantity, 20);
+
+        // Verify SendResult(4) and 15-min timeout still cancel a closed pending trade.
+        p.line(
+            "Dialog.lua: Dialog::CreateOkCancel(description=Are you sure you want to accept this trade? You are offering\\nSerration\\nand will receive from Bob the following:\\nPlatinum x 5, title= leftItem=/Menu/Confirm_Item_Ok",
+            1000,
+            now,
+        );
+        assert!(p.line("Dialog.lua: Dialog::SendResult(4)", 1001, now).is_empty());
+        assert!(p.line("The trade was successful!, ", 1002, now).is_empty());
+
+        p.line(
+            "Dialog.lua: Dialog::CreateOkCancel(description=Are you sure you want to accept this trade? You are offering\\nSerration\\nand will receive from Bob the following:\\nPlatinum x 5, title= leftItem=/Menu/Confirm_Item_Ok",
+            1010,
+            now,
+        );
+        assert!(p
+            .line(
+                "The trade was successful!, ",
+                1011,
+                now + chrono::Duration::minutes(16),
+            )
+            .is_empty());
+    }
+
+    #[test]
+    fn parse_trade_breaks_after_dialog_tail_line() {
+        let catalog = collection::catalog().unwrap();
+        let lines = vec![
+            "Dialog.lua: Dialog::CreateOkCancel(description=Are you sure you want to accept this trade? You are offering".into(),
+            "Serration".into(),
+            "and will receive from Fixture the following:".into(),
+            "Platinum x 15, title= leftItem=/Menu/Confirm_Item_Ok".into(),
+            "123.456 Net [Error]: Stray error line after dialog".into(),
+            "123.789 Sys [Diag]: Stray diag line after dialog".into(),
+            "Platinum x 999".into(),
+        ];
+        let parsed = parse_trade(
+            "tail-break".into(),
+            "scope".into(),
+            &lines,
+            &catalog,
+            chrono::Utc::now().to_rfc3339(),
+        );
+        assert!(parsed.complete);
+        assert_eq!(parsed.kind, "sale");
+        assert_eq!(parsed.platinum, Some(15));
+        assert_eq!(parsed.received.len(), 1);
+        assert_eq!(parsed.received[0].quantity, 15);
+
+        // Also break when the dialog tail sits on an empty/punctuation-only line.
+        let lines_empty_tail = vec![
+            "Dialog.lua: Dialog::CreateOkCancel(description=Are you sure you want to accept this trade? You are offering".into(),
+            "Serration".into(),
+            "and will receive from Fixture the following:".into(),
+            "Platinum x 15".into(),
+            ", title= leftItem=/Menu/Confirm_Item_Ok".into(),
+            "123.456 Net [Error]: Must be ignored".into(),
+        ];
+        let parsed_empty = parse_trade(
+            "empty-tail-break".into(),
+            "scope".into(),
+            &lines_empty_tail,
+            &catalog,
+            chrono::Utc::now().to_rfc3339(),
+        );
+        assert!(parsed_empty.complete);
+        assert_eq!(parsed_empty.platinum, Some(15));
+    }
+
+    #[test]
+    fn emits_mission_state_lifecycle_with_debounce_and_sanitized_whisper_payload() {
+        let mut p = Parser::default();
+        let t0 = chrono::Utc::now();
+
+        p.line("activeMissionTag=VoidT3", 1, t0);
+        let ev_load = p.line(
+            r#"10.0 Script [Info]: ThemedSquadOverlay.lua: Host loading {"name":"SolNode64"} with MissionInfo:"#,
+            2,
+            t0,
+        );
+        assert!(matches!(
+            ev_load.as_slice(),
+            [Event::MissionState {
+                phase,
+                mission_tag: Some(tag),
+                era: Some(era),
+            }] if phase == "loading" && tag == "SolNode64" && era == "Neo"
+        ));
+
+        assert!(p
+            .line(
+                "11.0 Script [Info]: ThemedSquadOverlay.lua: Host loading {\"name\":\"SolNode64\"}",
+                3,
+                t0 + chrono::Duration::seconds(2),
+            )
+            .is_empty());
+
+        let ev_in = p.line(
+            "15.0 Script [Info]: ThemedSquadOverlay.lua: Client loaded",
+            4,
+            t0 + chrono::Duration::seconds(3),
+        );
+        assert!(matches!(
+            ev_in.as_slice(),
+            [Event::MissionState {
+                phase,
+                mission_tag: Some(tag),
+                era: Some(era),
+            }] if phase == "in_mission" && tag == "SolNode64" && era == "Neo"
+        ));
+
+        let ev_ext = p.line(
+            "200.0 Script [Info]: GiveMissionRewards. success=true",
+            5,
+            t0 + chrono::Duration::seconds(20),
+        );
+        assert!(matches!(
+            ev_ext.as_slice(),
+            [Event::MissionState {
+                phase,
+                mission_tag: Some(tag),
+                era: Some(era),
+            }] if phase == "extraction" && tag == "SolNode64" && era == "Neo"
+        ));
+
+        let ev_orb = p.line(
+            "220.0 Sys [Info]: Level=/Lotus/Levels/Proc/PlayerShip/PlayerShip",
+            6,
+            t0 + chrono::Duration::seconds(25),
+        );
+        assert!(matches!(
+            ev_orb.as_slice(),
+            [Event::MissionState {
+                phase,
+                mission_tag: None,
+                era: None,
+            }] if phase == "orbiter"
+        ));
+
+        // Same orbiter phase within 3s is debounced; after 3s emits again.
+        assert!(p
+            .line(
+                "221.0 Net [Info]: SetSquadMission",
+                7,
+                t0 + chrono::Duration::seconds(27),
+            )
+            .is_empty());
+        let ev_orb2 = p.line(
+            "225.0 Sys [Info]: Returning to Liset",
+            8,
+            t0 + chrono::Duration::seconds(29),
+        );
+        assert!(matches!(
+            ev_orb2.as_slice(),
+            [Event::MissionState { phase, .. }] if phase == "orbiter"
+        ));
+
+        // Chat spoof lines must not trigger mission transitions.
+        assert!(p
+            .line(
+                "230.0 Chat [Info]: Returning to Orbiter",
+                9,
+                t0 + chrono::Duration::seconds(35),
+            )
+            .is_empty());
+
+        let m_payload = mission_state_payload("acct-1", "in_mission", Some("SolNode64"), Some("Neo"), t0);
+        assert_eq!(m_payload["accountScope"], "acct-1");
+        assert_eq!(m_payload["phase"], "in_mission");
+        assert_eq!(m_payload["missionTag"], "SolNode64");
+        assert_eq!(m_payload["era"], "Neo");
+        assert!(m_payload["capturedAt"].as_str().is_some());
+
+        assert_eq!(sanitize_whisper_player(" Tenno_Prime-1\n\r "), Some("Tenno_Prime-1".into()));
+        assert_eq!(sanitize_whisper_player("   \x07\n "), None);
+        let w_payload = whisper_payload("conv-1", "acct-1", "Tenno_Prime-1", t0);
+        assert_eq!(w_payload["id"], "conv-1");
+        assert_eq!(w_payload["accountScope"], "acct-1");
+        assert_eq!(w_payload["player"], "Tenno_Prime-1");
+        assert!(w_payload["capturedAt"].as_str().is_some());
     }
 }

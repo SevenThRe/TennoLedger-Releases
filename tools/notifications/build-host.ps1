@@ -1,4 +1,7 @@
-param([string]$OutputDirectory)
+param(
+    [string]$OutputDirectory,
+    [switch]$PreBuild
+)
 $ErrorActionPreference = 'Stop'
 $source = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../../desktop/src-tauri/notification-host'))
 if (-not $OutputDirectory) { $OutputDirectory = $source }
@@ -25,11 +28,18 @@ foreach ($contract in @('Windows.Foundation.FoundationContract','Windows.Foundat
     $refs += '/reference:' + $file.FullName
 }
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+$isPre = $PreBuild.IsPresent -or ([bool]$env:CARGO_FEATURE_PRE_BUILD)
 $config = Get-Content -LiteralPath (Join-Path $source '../tauri.conf.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $brand = $config.app.windows[0].title
 if (-not $brand) { $brand = $config.productName }
+if ($isPre -and -not $brand.EndsWith(' [Pre]')) {
+    $brand = "$brand [Pre]"
+}
+$company = if ($isPre) { 'TennoLedger Pre' } else { 'TennoLedger' }
+$exeName = if ($isPre) { 'TennoLedger.Pre.Notifications.exe' } else { 'TennoLedger.Notifications.exe' }
 $brandLiteral = ConvertTo-Json -InputObject ([string]$brand) -Compress
+$companyLiteral = ConvertTo-Json -InputObject ([string]$company) -Compress
 $brandingFile = Join-Path $OutputDirectory 'NotificationBranding.cs'
-[IO.File]::WriteAllText($brandingFile, "using System.Reflection;`n[assembly: AssemblyTitle($brandLiteral)]`n[assembly: AssemblyProduct($brandLiteral)]`n", (New-Object Text.UTF8Encoding($false)))
-& $compiler /nologo /target:exe /platform:x64 /nowarn:1701 ('/win32icon:' + (Join-Path $source '../icons/tenno-ledger.ico')) ('/out:' + (Join-Path $OutputDirectory 'TennoLedger.Notifications.exe')) @refs $brandingFile (Join-Path $source 'Program.cs')
+[IO.File]::WriteAllText($brandingFile, "using System.Reflection;`n[assembly: AssemblyTitle($brandLiteral)]`n[assembly: AssemblyProduct($brandLiteral)]`n[assembly: AssemblyCompany($companyLiteral)]`n", (New-Object Text.UTF8Encoding($false)))
+& $compiler /nologo /target:exe /platform:x64 /nowarn:1701 ('/win32icon:' + (Join-Path $source '../icons/tenno-ledger.ico')) ('/out:' + (Join-Path $OutputDirectory $exeName)) @refs $brandingFile (Join-Path $source 'Program.cs')
 if ($LASTEXITCODE -ne 0) { throw "Notification host compiler failed: $LASTEXITCODE" }

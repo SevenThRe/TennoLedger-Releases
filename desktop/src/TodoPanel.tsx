@@ -44,7 +44,7 @@ import { AnimatePresence, m } from 'motion/react';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { showSuccessToast } from './appToast';
 import { MOTION_DURATIONS, MOTION_EASE, MOTION_SPRINGS } from './motionModel';
-import { popoverMotionProps, useMotion } from './MotionProvider';
+import { popoverMotionProps, TabPill, useMotion } from './MotionProvider';
 import {
   TODO_CYCLE_IDS,
   TODO_CYCLE_LABELS,
@@ -1204,9 +1204,10 @@ export default function TodoPanel({
           type="button"
           role="tab"
           aria-selected={activeFilter === 'all'}
-          className={'todoFilterChip' + (activeFilter === 'all' ? ' is-active' : '')}
+          className={'todoFilterChip motionTabBtn' + (activeFilter === 'all' ? ' is-active' : '')}
           onClick={() => setFilter('all')}
         >
+          {activeFilter === 'all' && <TabPill layoutId="todo-filter-pill" />}
           <span>{L('全部', 'All')}</span>
           <span className="todoFilterCount cmdTabular">{counts.totalCount}</span>
         </button>
@@ -1216,12 +1217,13 @@ export default function TodoPanel({
           role="tab"
           aria-selected={activeFilter === 'ready'}
           className={
-            'todoFilterChip is-ready' +
+            'todoFilterChip motionTabBtn is-ready' +
             (activeFilter === 'ready' ? ' is-active' : '') +
             (counts.triggeredNowCount > 0 ? ' has-triggered' : '')
           }
           onClick={() => setFilter('ready')}
         >
+          {activeFilter === 'ready' && <TabPill layoutId="todo-filter-pill" />}
           {counts.readyNowCount > 0 && <i className="cmdPulseDot" aria-hidden="true" />}
           <span>{L('当前可做', 'Ready')}</span>
           <span className="todoFilterCount cmdTabular">{counts.readyNowCount}</span>
@@ -1231,9 +1233,10 @@ export default function TodoPanel({
           type="button"
           role="tab"
           aria-selected={activeFilter === 'waiting'}
-          className={'todoFilterChip' + (activeFilter === 'waiting' ? ' is-active' : '')}
+          className={'todoFilterChip motionTabBtn' + (activeFilter === 'waiting' ? ' is-active' : '')}
           onClick={() => setFilter('waiting')}
         >
+          {activeFilter === 'waiting' && <TabPill layoutId="todo-filter-pill" />}
           <Clock size={11} />
           <span>{L('等待窗口', 'Waiting')}</span>
           <span className="todoFilterCount cmdTabular">{counts.waitingCount}</span>
@@ -1243,9 +1246,10 @@ export default function TodoPanel({
           type="button"
           role="tab"
           aria-selected={activeFilter === 'completed'}
-          className={'todoFilterChip' + (activeFilter === 'completed' ? ' is-active' : '')}
+          className={'todoFilterChip motionTabBtn' + (activeFilter === 'completed' ? ' is-active' : '')}
           onClick={() => setFilter('completed')}
         >
+          {activeFilter === 'completed' && <TabPill layoutId="todo-filter-pill" />}
           <Check size={11} />
           <span>{L('已完成', 'Done')}</span>
           <span className="todoFilterCount cmdTabular">{counts.completedCount}</span>

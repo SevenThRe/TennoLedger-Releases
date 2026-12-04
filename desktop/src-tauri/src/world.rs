@@ -355,13 +355,13 @@ impl WorldService {
         result
     }
     pub fn set_subscriptions(&self,mut settings:Settings)->Result<Status,String>{
-        validate_settings(&settings)?;let mut shared=self.status.lock().map_err(|_|"世界状态锁失败")?;let mut c=db(&self.path)?;
+        validate_settings(&settings)?;let mut shared=self.status.lock().map_err(|_|crate::i18n_error::code("WORLD_LOCK_FAILED"))?;let mut c=db(&self.path)?;
         let existing=preference(&c,"webhook_protected");
         let protected=if settings.delivery.clear_webhook{None}else if !settings.delivery.webhook_url.is_empty(){Some(crate::world_notify::protect_webhook(&settings.delivery.webhook_url)?)}else{existing};
-        if settings.delivery.webhook_enabled&&protected.is_none(){return Err("请先显式配置 Webhook，再开启 Discord 通知".into());}
+        if settings.delivery.webhook_enabled&&protected.is_none(){return Err(crate::i18n_error::code("WORLD_WEBHOOK_REQUIRED"));}
         settings.delivery.webhook_configured=protected.is_some();settings.delivery.webhook_url.clear();settings.delivery.clear_webhook=false;
         let tx=c.transaction().map_err(|e|e.to_string())?;
-        if let Some(cipher)=protected{tx.execute("INSERT OR REPLACE INTO world_preferences VALUES('webhook_protected',?)",[cipher]).map_err(|_|"无法保存受保护密钥")?;}else{tx.execute("DELETE FROM world_preferences WHERE key='webhook_protected'",[]).map_err(|_|"无法删除密钥")?;}
+        if let Some(cipher)=protected{tx.execute("INSERT OR REPLACE INTO world_preferences VALUES('webhook_protected',?)",[cipher]).map_err(|_|crate::i18n_error::code("WORLD_SECRET_SAVE_FAILED"))?;}else{tx.execute("DELETE FROM world_preferences WHERE key='webhook_protected'",[]).map_err(|_|crate::i18n_error::code("WORLD_SECRET_DELETE_FAILED"))?;}
         tx.execute("INSERT OR REPLACE INTO world_preferences VALUES('settings',?)",[serde_json::to_string(&settings).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;tx.commit().map_err(|e|e.to_string())?;
         shared.subscriptions=settings;drop(shared);Ok(self.status())
     }
@@ -370,7 +370,7 @@ impl WorldService {
     }
     pub fn status_for_scope(&self,scope:&str)->Status{let mut status=self.status();status.notifications.retain(|notice|crate::world_notify::notice_visible(&notice.id,scope));status}
     pub fn publish_conversation(&self,app:&tauri::AppHandle,id:String,scope:&str,player:&str)->Result<(),String>{
-        {let state=app.state::<crate::AppState>();let db=state.0.lock().map_err(|_|"数据库锁错误")?;db.require_expected_scope(Some(scope))?;}
+        {let state=app.state::<crate::AppState>();let db=state.0.lock().map_err(|_|crate::i18n_error::code("DB_LOCK_FAILED"))?;db.require_expected_scope(Some(scope))?;}
         let settings=self.status().subscriptions.delivery;let Some(notice)=conversation_notice(&id,scope,player,&settings)?else{return Ok(());};
         self.publish_notice_with(notice,|notice,settings,endpoint|crate::world_notify::deliver_configured(app,notice,settings,endpoint,false)).map(|_|())
     }
@@ -380,21 +380,68 @@ impl WorldService {
         self.publish_notice_with(notice,|notice,settings,endpoint|crate::world_notify::deliver_configured(app,notice,settings,endpoint,false)).map(Some)
     }
     fn publish_notice_with(&self,mut notice:Notice,deliver:impl FnOnce(&Notice,&crate::world_notify::DeliverySettings,Option<&str>)->Result<(),String>)->Result<Notice,String>{
-        if !(notice.kind=="riven-monitor"&&notice.id.starts_with("riven-monitor:")||notice.kind=="conversation"&&notice.id.starts_with("conversation:")||notice.kind=="wfm-message"&&notice.id.starts_with("wfm-message:"))||notice.id.len()>256||notice.id.chars().any(char::is_control)||notice.title.is_empty()||notice.title.len()>500||notice.body.len()>6000||notice.title.chars().any(char::is_control)||notice.body.chars().any(|c|c.is_control()&&c!='\n'&&c!='\t'){return Err("通知回执字段无效".into());}
-        let mut shared=self.status.lock().map_err(|_|"世界状态锁失败")?;
-        if notice.kind=="conversation"&&(!shared.subscriptions.delivery.conversation_enabled||shared.subscriptions.delivery.conversation_template.is_empty()){return Err("游戏会话提醒已关闭".into());}
-        if notice.kind=="wfm-message"&&shared.subscriptions.delivery.wfm_message_template.trim().is_empty(){return Err("WFM 消息提醒已关闭".into());}
-        let c=db(&self.path)?;
-        let previous:Option<String>=c.query_row("SELECT payload FROM world_external_receipts WHERE id=?",[&notice.id],|row|row.get(0)).optional().map_err(|e|e.to_string())?;
-        if let Some(previous)=previous{return serde_json::from_str(&previous).map_err(|_|"通知回执损坏".into());}
-        notice.created_at=Utc::now().to_rfc3339();notice.delivery_error=Some("投递尚未确认；相同回执不会自动重发".into());
-        c.execute("INSERT INTO world_external_receipts VALUES(?,?)",params![notice.id,serde_json::to_string(&notice).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
-        let endpoint=preference(&c,"webhook_protected").and_then(|cipher|crate::world_notify::reveal_webhook(&cipher).ok());
-        notice.system_state=Some(crate::world_notify::policy_state(&shared.subscriptions.delivery));notice.delivery_error=deliver(&notice,&shared.subscriptions.delivery,endpoint.as_deref()).err();
-        let payload=serde_json::to_string(&notice).map_err(|e|e.to_string())?;
-        c.execute("UPDATE world_external_receipts SET payload=? WHERE id=?",params![payload,notice.id]).map_err(|e|e.to_string())?;
-        c.execute("INSERT OR REPLACE INTO world_notices VALUES(?,?)",params![notice.id,payload]).map_err(|e|e.to_string())?;
-        shared.notifications.retain(|entry|entry.id!=notice.id);shared.notifications.insert(0,notice.clone());shared.notifications.truncate(100);Ok(notice)
+        if !(notice.kind=="riven-monitor"&&notice.id.starts_with("riven-monitor:")||notice.kind=="conversation"&&notice.id.starts_with("conversation:")||notice.kind=="wfm-message"&&notice.id.starts_with("wfm-message:"))||notice.id.len()>256||notice.id.chars().any(char::is_control)||notice.title.is_empty()||notice.title.len()>500||notice.body.len()>6000||notice.title.chars().any(char::is_control)||notice.body.chars().any(|c|c.is_control()&&c!='\n'&&c!='\t'){return Err(crate::i18n_error::code("WORLD_NOTICE_FIELDS_INVALID"));}
+        let (delivery_settings, endpoint) = {
+            let shared = self.status.lock().map_err(|_| crate::i18n_error::code("WORLD_LOCK_FAILED"))?;
+            if notice.kind == "conversation"
+                && (!shared.subscriptions.delivery.conversation_enabled
+                    || shared.subscriptions.delivery.conversation_template.is_empty())
+            {
+                return Err(crate::i18n_error::code("WORLD_CONVERSATION_NOTIFY_DISABLED"));
+            }
+            if notice.kind == "wfm-message"
+                && shared.subscriptions.delivery.wfm_message_template.trim().is_empty()
+            {
+                return Err(crate::i18n_error::code("WORLD_WFM_NOTIFY_DISABLED"));
+            }
+            let c = db(&self.path)?;
+            let previous: Option<String> = c
+                .query_row(
+                    "SELECT payload FROM world_external_receipts WHERE id=?",
+                    [&notice.id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if let Some(previous) = previous {
+                return serde_json::from_str(&previous).map_err(|_| crate::i18n_error::code("WORLD_NOTICE_RECEIPT_CORRUPTED"));
+            }
+            notice.created_at = Utc::now().to_rfc3339();
+            notice.delivery_error = Some("投递尚未确认；相同回执不会自动重发".into());
+            c.execute(
+                "INSERT INTO world_external_receipts VALUES(?,?)",
+                params![notice.id, serde_json::to_string(&notice).map_err(|e| e.to_string())?],
+            )
+            .map_err(|e| e.to_string())?;
+            let endpoint = preference(&c, "webhook_protected")
+                .and_then(|cipher| crate::world_notify::reveal_webhook(&cipher).ok());
+            let delivery_settings = shared.subscriptions.delivery.clone();
+            notice.system_state = Some(crate::world_notify::policy_state(&delivery_settings));
+            (delivery_settings, endpoint)
+        };
+        notice.delivery_error = deliver(&notice, &delivery_settings, endpoint.as_deref()).err();
+        let mut shared = self.status.lock().map_err(|_| crate::i18n_error::code("WORLD_LOCK_FAILED"))?;
+        let c = db(&self.path)?;
+        let payload = serde_json::to_string(&notice).map_err(|e| e.to_string())?;
+        c.execute(
+            "UPDATE world_external_receipts SET payload=? WHERE id=?",
+            params![payload, notice.id],
+        )
+        .map_err(|e| e.to_string())?;
+        c.execute(
+            "INSERT OR REPLACE INTO world_notices VALUES(?,?)",
+            params![notice.id, payload],
+        )
+        .map_err(|e| e.to_string())?;
+        c.execute(
+            "DELETE FROM world_notices WHERE rowid NOT IN (SELECT rowid FROM world_notices ORDER BY rowid DESC LIMIT 100)",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        shared.notifications.retain(|entry| entry.id != notice.id);
+        shared.notifications.insert(0, notice.clone());
+        shared.notifications.truncate(100);
+        Ok(notice)
     }
     pub fn deliver_notice(&self,app:&tauri::AppHandle,notice:&Notice)->Result<(),String>{
         let settings=self.status().subscriptions.delivery;
@@ -414,12 +461,12 @@ impl WorldService {
         })
     }
     pub fn notification_failure(&self, id: &str, error: String) -> Result<Notice, String> {
-        let mut shared = self.status.lock().map_err(|_| "世界状态锁失败")?;
+        let mut shared = self.status.lock().map_err(|_| crate::i18n_error::code("WORLD_LOCK_FAILED"))?;
         let notice = shared
             .notifications
             .iter_mut()
             .find(|n| n.id == id)
-            .ok_or("提醒已过期")?;
+            .ok_or_else(|| crate::i18n_error::code("WORLD_ALERT_EXPIRED"))?;
         notice.delivery_error = Some(error);
         let result = notice.clone();
         db(&self.path)?
@@ -437,9 +484,9 @@ impl WorldService {
         &self,
         deliver: impl FnOnce(&Notice) -> Result<(), String>,
     ) -> Result<Notice, String> {
-        let mut last = self.last_test.lock().map_err(|_| "测试提醒锁失败")?;
+        let mut last = self.last_test.lock().map_err(|_| crate::i18n_error::code("WORLD_LOCK_FAILED"))?;
         if last.is_some_and(|at| at.elapsed() < Duration::from_secs(10)) {
-            return Err("请稍后再测试提醒".into());
+            return Err(crate::i18n_error::code("WORLD_TEST_RATE_LIMITED"));
         }
         *last = Some(std::time::Instant::now());
         drop(last);
@@ -458,7 +505,7 @@ impl WorldService {
             system_state: None,
         };
         // Serialize with refresh so its earlier network snapshot cannot erase this history entry.
-        let mut shared = self.status.lock().map_err(|_| "世界状态锁失败")?;
+        let mut shared = self.status.lock().map_err(|_| crate::i18n_error::code("WORLD_LOCK_FAILED"))?;
         let c = db(&self.path)?;
         notice.system_state = Some(crate::world_notify::policy_state(&shared.subscriptions.delivery));
         notice.delivery_error = deliver(&notice).err();
@@ -479,9 +526,9 @@ impl WorldService {
         &self,
         deliver: impl FnOnce(&Notice) -> Result<(), String>,
     ) -> Result<Notice, String> {
-        let mut last = self.last_bounty_test.lock().map_err(|_| "赏金测试提醒锁失败")?;
+        let mut last = self.last_bounty_test.lock().map_err(|_| crate::i18n_error::code("WORLD_LOCK_FAILED"))?;
         if last.is_some_and(|at| at.elapsed() < Duration::from_secs(2)) {
-            return Err("请稍后再测试赏金提醒".into());
+            return Err(crate::i18n_error::code("WORLD_TEST_RATE_LIMITED"));
         }
         *last = Some(std::time::Instant::now());
         drop(last);
@@ -499,7 +546,7 @@ impl WorldService {
             delivery_error: None,
             system_state: None,
         };
-        let mut shared = self.status.lock().map_err(|_| "世界状态锁失败")?;
+        let mut shared = self.status.lock().map_err(|_| crate::i18n_error::code("WORLD_LOCK_FAILED"))?;
         let c = db(&self.path)?;
         notice.system_state = Some(crate::world_notify::policy_state(&shared.subscriptions.delivery));
         notice.delivery_error = deliver(&notice).err();
@@ -555,12 +602,12 @@ impl WorldService {
         let mut raw_world: Option<Value> = None;
         let response = fetch(client, WORLD_URL, 4 * 1024 * 1024)
             .and_then(|body| {
-                serde_json::from_str::<Value>(&body).map_err(|_| "官方世界状态JSON无效".to_string())
+                serde_json::from_str::<Value>(&body).map_err(|_| crate::i18n_error::code("WORLD_JSON_INVALID"))
             })
             .and_then(|raw| {
-                let server_time = raw["Time"].as_i64().ok_or("官方世界状态缺少时间戳")?;
+                let server_time = raw["Time"].as_i64().ok_or_else(|| crate::i18n_error::code("WORLD_TIMESTAMP_MISSING"))?;
                 if now.abs_diff(server_time) > 300 {
-                    return Err("官方世界状态已过期；保留上次数据".into());
+                    return Err(crate::i18n_error::code("WORLD_DATA_STALE"));
                 }
                 let parsed = parse_official(&raw, now)?;
                 reward_missions=Some(rewards::parse(&raw,now));
@@ -716,7 +763,7 @@ impl WorldService {
             return Ok(current);
         }
         let mut notices = {
-            let mut shared = self.status.lock().map_err(|_| "世界状态锁失败")?;
+            let mut shared = self.status.lock().map_err(|_| crate::i18n_error::code("WORLD_LOCK_FAILED"))?;
             current.subscriptions = shared.subscriptions.clone();
             current.notifications = shared.notifications.clone();
             // Each provider has its own first-load baseline; stale official data cannot create pushes.
@@ -724,7 +771,7 @@ impl WorldService {
                 &mut connection,
                 &current,
                 now,
-                &mut *self.observed.lock().map_err(|_| "提醒状态锁失败")?,
+                &mut *self.observed.lock().map_err(|_| crate::i18n_error::code("WORLD_LOCK_FAILED"))?,
             )?;
             for notice in &mut notices {
                 notice.system_state = app
@@ -787,7 +834,7 @@ impl WorldService {
                     }
                 }
                 if any_error {
-                    let mut shared = self.status.lock().map_err(|_| "世界状态锁失败")?;
+                    let mut shared = self.status.lock().map_err(|_| crate::i18n_error::code("WORLD_LOCK_FAILED"))?;
                     for notice in &notices {
                         if notice.delivery_error.is_some() {
                             if let Some(entry) =
@@ -959,19 +1006,19 @@ fn fetch(client: &Client, url: &str, limit: u64) -> Result<String, String> {
     let response = client
         .get(url)
         .send()
-        .map_err(|_| "世界状态网络请求失败")?
+        .map_err(|_| crate::i18n_error::code("WORLD_FETCH_FAILED"))?
         .error_for_status()
-        .map_err(|_| "世界状态服务返回错误")?;
+        .map_err(|_| crate::i18n_error::code("WORLD_HTTP_ERROR"))?;
     if response.content_length().is_some_and(|n| n > limit) {
-        return Err("世界状态响应超限".into());
+        return Err(crate::i18n_error::code("WORLD_RESPONSE_TOO_LARGE"));
     }
     let mut body = String::new();
     response
         .take(limit + 1)
         .read_to_string(&mut body)
-        .map_err(|_| "世界状态响应读取失败")?;
+        .map_err(|_| crate::i18n_error::code("WORLD_RESPONSE_READ_FAILED"))?;
     if body.len() as u64 > limit {
-        return Err("世界状态响应超限".into());
+        return Err(crate::i18n_error::code("WORLD_RESPONSE_TOO_LARGE"));
     }
     Ok(body)
 }
@@ -981,9 +1028,9 @@ fn allowed(value: &str, values: &[&str]) -> bool {
 pub fn validate_settings(s: &Settings) -> Result<(), String> {
     crate::world_notify::validate_delivery(&s.delivery)?;
     bounties::validate(&s.bounty_preferences)?;
-    if s.reward_preferences.weapon_parts.len()>256||s.reward_preferences.weapon_parts.iter().any(|id|!id.starts_with("/Lotus/Types/Recipes/Weapons/")||id.len()>512){return Err("奖励订阅无效".into());}
+    if s.reward_preferences.weapon_parts.len()>256||s.reward_preferences.weapon_parts.iter().any(|id|!id.starts_with("/Lotus/Types/Recipes/Weapons/")||id.len()>512){return Err(crate::i18n_error::code("WORLD_REWARD_SUB_INVALID"));}
     if s.timer_lead_minutes > 60 {
-        return Err("世界周期提前提醒必须为 0 到 60 分钟".into());
+        return Err(crate::i18n_error::code("WORLD_CYCLE_LEAD_INVALID"));
     }
     if s.fissure_rules.len() > 32
         || s.alert_rewards.len() > 100
@@ -991,7 +1038,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), String> {
         || s.cycle_states.len() > 10
         || s.arbitration_tiers.len() > 6
     {
-        return Err("订阅条件过多".into());
+        return Err(crate::i18n_error::code("WORLD_SUB_LIMIT_EXCEEDED"));
     }
     let nodes = nodes();
     if let Some(p)=&s.arbitration_preferences {arbitration::validate(p,nodes)?;}
@@ -1016,7 +1063,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), String> {
             || (r.location != "all" && !planets.contains(r.location.as_str()))
             || (r.mode != "all" && !modes.contains(r.mode.as_str()))
         {
-            return Err("裂缝订阅条件无效".into());
+            return Err(crate::i18n_error::code("WORLD_FISSURE_SUB_INVALID"));
         }
     }
     if s.alert_rewards
@@ -1044,7 +1091,7 @@ pub fn validate_settings(s: &Settings) -> Result<(), String> {
             )
         })
     {
-        return Err("世界提醒条件无效".into());
+        return Err(crate::i18n_error::code("WORLD_ALERT_FILTER_INVALID"));
     }
     Ok(())
 }
@@ -1278,7 +1325,7 @@ pub fn parse_official(
     now: i64,
 ) -> Result<(Vec<Event>, Vec<Event>, Vec<Cycle>), String> {
     if !raw.is_object() || !raw["ActiveMissions"].is_array() || !raw["Alerts"].is_array() {
-        return Err("官方世界状态缺少任务列表".into());
+        return Err(crate::i18n_error::code("WORLD_MISSIONS_MISSING"));
     }
     let nodes = nodes();
     let mut fissures = vec![];
@@ -1490,13 +1537,13 @@ pub fn parse_schedule(text: &str, now: i64) -> Result<Vec<Event>, String> {
         });
     }
     if valid == 0 {
-        return Err("仲裁排期无有效记录".into());
+        return Err(crate::i18n_error::code("WORLD_ARB_SCHEDULE_EMPTY"));
     }
     events.sort_by(|a, b| a.activation.cmp(&b.activation));
     Ok(events)
 }
 fn conversation_notice(id:&str,scope:&str,player:&str,settings:&crate::world_notify::DeliverySettings)->Result<Option<Notice>,String>{
- if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')||player.is_empty()||player.len()>64||!player.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)){return Err("游戏会话事件字段无效".into());}
+ if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-')||player.is_empty()||player.len()>64||!player.bytes().all(|b|b.is_ascii_alphanumeric()||b"._-".contains(&b)){return Err(crate::i18n_error::code("WORLD_CONVERSATION_EVENT_INVALID"));}
  if !settings.conversation_enabled||settings.conversation_template.is_empty(){return Ok(None);}
  Ok(Some(Notice{id:format!("conversation:{scope}:{id}"),title:"新的游戏会话".into(),body:settings.conversation_template.replace("<PLAYER_NAME>",player),kind:"conversation".into(),created_at:String::new(),delivery_error:None,system_state:None}))
 }
@@ -1507,7 +1554,7 @@ fn truncate_utf8_bytes(s:&str,max_bytes:usize)->String{
  s[..end].to_owned()
 }
 fn wfm_message_notice(id:&str,account_id:&str,sender:Option<&str>,message:&str,settings:&crate::world_notify::DeliverySettings)->Result<Option<Notice>,String>{
- if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-.:".contains(&b))||account_id.is_empty()||account_id.len()>100||!account_id.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-.".contains(&b)){return Err("WFM 消息事件字段无效".into());}
+ if id.is_empty()||id.len()>100||!id.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-.:".contains(&b))||account_id.is_empty()||account_id.len()>100||!account_id.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-.".contains(&b)){return Err(crate::i18n_error::code("WORLD_WFM_EVENT_INVALID"));}
  if settings.wfm_message_template.trim().is_empty(){return Ok(None);}
  let clean_message:String=message.trim().chars().filter(|c|!c.is_control()||*c=='\n'||*c=='\t').take(1000).collect();
  if clean_message.is_empty(){return Ok(None);}
@@ -1557,6 +1604,7 @@ pub fn overlay_notice_allowed(kind:&str,id:&str,status:&Status)->bool {
         "conversation"=>status.subscriptions.delivery.conversation_enabled && !status.subscriptions.delivery.conversation_template.is_empty(),
         "wfm-message"=>id.starts_with("wfm-message:") && !status.subscriptions.delivery.wfm_message_template.trim().is_empty(),
         "riven-monitor"=>id.starts_with("riven-monitor:"),
+        "todo"=>id.starts_with("todo:"),
         _=>false,
     }
 }
@@ -2564,6 +2612,74 @@ mod tests {
         assert_eq!(notices.len(), 1);
         assert_eq!(notices[0].kind, "reward");
         assert!(overlay_notice_allowed("reward", &notices[0].id, &s));
+    }
+
+    #[test]
+    fn overlay_notice_allows_todo_prefix_only() {
+        let s = status();
+        assert!(overlay_notice_allowed("todo", "todo:daily-sortie", &s));
+        assert!(overlay_notice_allowed("todo", "todo:123", &s));
+        assert!(!overlay_notice_allowed("todo", "todo", &s));
+        assert!(!overlay_notice_allowed("todo", "other:123", &s));
+    }
+
+    #[test]
+    fn publish_notice_releases_status_lock_during_delivery_and_trims_world_notices() {
+        let path = std::env::temp_dir().join(format!(
+            "myframe-world-publish-lock-{}-{}.sqlite3",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let service = WorldService::new(path.clone()).unwrap();
+        let probe = Notice {
+            id: "riven-monitor:lock-probe".into(),
+            title: "紫卡监控提醒".into(),
+            body: "检测到低价紫卡".into(),
+            created_at: String::new(),
+            kind: "riven-monitor".into(),
+            delivery_error: None,
+            system_state: None,
+        };
+        let mut status_lock_was_free = false;
+        service
+            .publish_notice_with(probe, |_, _, _| {
+                // Must not deadlock or report WouldBlock while blocking I/O runs.
+                assert!(service.status.try_lock().is_ok());
+                let _snapshot = service.status();
+                status_lock_was_free = true;
+                Ok(())
+            })
+            .unwrap();
+        assert!(status_lock_was_free);
+
+        // Publish 105 more notices and ensure world_notices table is capped at 100 rows.
+        for i in 0..105usize {
+            let n = Notice {
+                id: format!("riven-monitor:trim-{i}"),
+                title: format!("紫卡提醒 #{i}"),
+                body: format!("body {i}"),
+                created_at: String::new(),
+                kind: "riven-monitor".into(),
+                delivery_error: None,
+                system_state: None,
+            };
+            service.publish_notice_with(n, |_, _, _| Ok(())).unwrap();
+        }
+        assert_eq!(service.status().notifications.len(), 100);
+        assert_eq!(
+            service.status().notifications[0].id,
+            "riven-monitor:trim-104"
+        );
+        let c = db(&path).unwrap();
+        let row_count: i64 = c
+            .query_row("SELECT COUNT(*) FROM world_notices", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(row_count, 100);
+        drop(c);
+        drop(service);
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
     }
 
 }

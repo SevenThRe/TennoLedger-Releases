@@ -1,7 +1,8 @@
-/* TennoLedger Three-Tier Motion System (M-00)
+/* TennoLedger Three-Tier Motion System (M-00 / G1.2 / G1.3)
  * Tier 0: Structural & A11y (focus rings, keyboard nav, @dnd-kit drag) - untouched
  * Tier 1: Functional micro-feedback (hover, switch, crisp opacity fades) - preserved & accelerated when reduced
  * Tier 2: Expressive choreography (springs, layoutId pills, staggers, glows, rolling digits) - disabled when reduced
+ * Theme Rule: Zero hardcoded accent hex/rgba colors — derive all accents from 22-slot theme tokens via color-mix().
  */
 
 :root {
@@ -13,6 +14,7 @@
   --motion-t1-fast: 110ms;
   --motion-t1-base: 150ms;
   --motion-t1-fade: 120ms;
+  --motion-press-scale: 0.975;
 
   /* Tier 2 — Expressive / spatial / decorative */
   --motion-t2-enter: 220ms;
@@ -22,7 +24,7 @@
   --motion-t2-distance: 10px;
   --motion-t2-lift: -2px;
   --motion-t2-scale-from: 0.97;
-  --motion-t2-blur: 4px;
+  --motion-t2-blur: 14px;
 }
 
 :root[data-motion-tier='reduced'],
@@ -30,6 +32,7 @@
   --motion-t1-fast: 80ms;
   --motion-t1-base: 100ms;
   --motion-t1-fade: 90ms;
+  --motion-press-scale: 1;
 
   --motion-t2-enter: 0ms;
   --motion-t2-exit: 0ms;
@@ -47,6 +50,7 @@
     --motion-t1-fast: 80ms;
     --motion-t1-base: 100ms;
     --motion-t1-fade: 90ms;
+    --motion-press-scale: 1;
 
     --motion-t2-enter: 0ms;
     --motion-t2-exit: 0ms;
@@ -56,6 +60,7 @@
     --motion-t2-lift: 0px;
     --motion-t2-scale-from: 1;
     --motion-t2-blur: 0px;
+    scroll-behavior: auto;
   }
 }
 
@@ -63,6 +68,11 @@
   display: inline-flex;
   align-items: baseline;
   font-variant-numeric: tabular-nums;
+}
+
+/* Universal Tier-1 tactile button press feedback (zero-specificity, @dnd-kit & reduced-motion safe) */
+:where(button:not(:disabled):not([aria-disabled='true']):not(.todoDragHandle):not([aria-roledescription='sortable']):not([data-dnd-dragging='true']):not(.is-dragging):not(.ordisPetHit):not(.ordisModelDropBtn):active) {
+  transform: scale(var(--motion-press-scale, 0.975));
 }
 
 /* Shared-element pill & underline primitives */
@@ -75,7 +85,8 @@
 .motionTabBtn > span:not(.motionTabPill):not(.motionTabUnderline):not(.motionTierRail),
 .motionTabBtn > svg,
 .motionTabBtn > img,
-.motionTabBtn > small {
+.motionTabBtn > small,
+.motionTabBtn > i {
   position: relative;
   z-index: 1;
 }
@@ -95,11 +106,16 @@
   pointer-events: none;
   background: linear-gradient(
     105deg,
-    color-mix(in srgb, var(--color-tab, #432289) 92%, transparent),
-    color-mix(in srgb, var(--color-tab-active, #5923cb) 95%, transparent)
+    color-mix(in srgb, var(--color-tab) 92%, transparent),
+    color-mix(in srgb, var(--color-tab-active) 95%, transparent)
   );
-  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 38%, var(--ui-line-strong, #ffffff24));
-  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.22);
+  border: 1px solid color-mix(in srgb, var(--color-tab-lighter) 38%, var(--ui-line-strong));
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--color-bg-1) 48%, transparent);
+}
+
+.todoFilterBar button.todoFilterChip.motionTabBtn.is-active {
+  background: transparent;
+  border-color: transparent;
 }
 
 .motionTabUnderline {
@@ -112,8 +128,8 @@
   z-index: 2;
   border-radius: 2px;
   pointer-events: none;
-  background: var(--color-tab-lighter, #a68df2);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--color-tab-lighter, #a68df2) 45%, transparent);
+  background: var(--color-tab-lighter);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--color-tab-lighter) 45%, transparent);
 }
 
 .motionTierRail {
@@ -125,59 +141,134 @@
   z-index: 2;
   border-radius: 0 3px 3px 0;
   pointer-events: none;
-  background: var(--color-tab-lighter, #a68df2);
+  background: var(--color-tab-lighter);
 }
 
-/* Favorite star pop (M-07 / M-16) */
+/* Shared composited progress bar initial reveal */
+@keyframes motionProgressReveal {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+/* Favorite star pop (M-07 / M-16, strictly compositor transform + opacity) */
 @keyframes motionStarPop {
-  0% { transform: scale(0.78); }
-  55% { transform: scale(1.22); filter: drop-shadow(0 0 6px color-mix(in srgb, #f2cf7e 65%, transparent)); }
-  100% { transform: scale(1); filter: none; }
+  0% {
+    transform: scale(0.78);
+    opacity: 0.85;
+  }
+  55% {
+    transform: scale(1.22);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
 }
 
 .motionStarPop {
   animation: motionStarPop 280ms var(--ease-out-expo);
 }
 
-:root[data-motion-tier='reduced'] .motionStarPop {
-  animation: none;
-}
-
-/* Single-shot highlight pulse (M-06 Todo / M-10 TradeFinish) */
+/* Single-shot highlight pulse (M-06 Todo / M-10 TradeFinish — composited ::after ring) */
 @keyframes motionFocusPulse {
   0% {
-    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-tab-lighter, #e6c27a) 55%, transparent);
+    opacity: 0.72;
+    transform: scale(0.985);
   }
-  50% {
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--color-tab-lighter, #e6c27a) 22%, transparent);
+  55% {
+    opacity: 0.34;
+    transform: scale(1.018);
   }
   100% {
-    box-shadow: 0 0 0 0 transparent;
+    opacity: 0;
+    transform: scale(1.03);
   }
 }
 
 .motionFocusPulse {
-  animation: motionFocusPulse 620ms var(--ease-out-expo) 1;
+  position: relative;
 }
 
-:root[data-motion-tier='reduced'] .motionFocusPulse {
-  animation: none;
+.motionFocusPulse::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 2px solid color-mix(in srgb, var(--color-tab-lighter) 65%, transparent);
+  pointer-events: none;
+  animation: motionFocusPulse 620ms var(--ease-out-expo) 1 forwards;
 }
 
-/* Copy confirmation micro-flash (M-10) */
+/* Copy confirmation micro-flash (M-10, composited ::after opacity flash) */
 @keyframes motionCopyFlash {
-  0% { background-color: color-mix(in srgb, #6ee7b7 22%, transparent); }
-  100% { background-color: transparent; }
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
 }
 
 .motionCopyFlash {
-  animation: motionCopyFlash 320ms ease-out 1;
+  position: relative;
+}
+
+.motionCopyFlash::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--color-buy-active) 24%, transparent);
+  animation: motionCopyFlash 320ms ease-out 1 forwards;
+}
+
+/* Live market price uptick / downtick flash utilities (G1.3, composited opacity overlay) */
+@keyframes motionPriceTickFlash {
+  0% {
+    opacity: 0.85;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.motionPriceUp,
+.motionPriceDown {
+  position: relative;
+}
+
+.motionPriceUp::after,
+.motionPriceDown::after {
+  content: '';
+  position: absolute;
+  inset: -1px -4px;
+  border-radius: 5px;
+  pointer-events: none;
+  animation: motionPriceTickFlash 480ms var(--ease-out-expo) 1 forwards;
+}
+
+.motionPriceUp::after {
+  background: color-mix(in srgb, var(--color-buy-active) 28%, transparent);
+}
+
+.motionPriceDown::after {
+  background: color-mix(in srgb, var(--color-sell-active) 28%, transparent);
 }
 
 /* Toast remaining-duration bar (M-04) */
 @keyframes motionToastCountdown {
-  from { transform: scaleX(1); }
-  to { transform: scaleX(0); }
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
 }
 
 .appToastProgress {
@@ -187,7 +278,7 @@
   bottom: 0;
   height: 2px;
   border-radius: 2px;
-  background: color-mix(in srgb, var(--toast-accent, #c7b4f5) 72%, transparent);
+  background: color-mix(in srgb, var(--toast-accent, var(--color-tab-lighter)) 72%, transparent);
   transform-origin: left center;
   animation: motionToastCountdown var(--toast-duration, 4500ms) linear forwards;
   pointer-events: none;
@@ -198,21 +289,12 @@
   animation-play-state: paused;
 }
 
-:root[data-motion-tier='reduced'] .appToastProgress {
-  display: none;
-}
-
 /* Main page transition container (M-03) */
 .motionPageFrame {
   min-width: 0;
   min-height: 0;
   width: 100%;
   height: 100%;
-}
-
-/* Disable Tier 2 hover lifts/glows when reduced */
-:root[data-motion-tier='reduced'] .motionTabUnderline {
-  box-shadow: none;
 }
 
 /* Smooth theme preset swap (transient 190ms root class, #5) */
@@ -233,35 +315,51 @@
     color 160ms ease !important;
 }
 
-/* Shimmer skeleton placeholder (#2) */
+/* Shimmer skeleton placeholder (#2 — GPU-composited ::after translateX sweep) */
 @keyframes motionSkeletonSweep {
-  0% { background-position: 180% 0; }
-  100% { background-position: -80% 0; }
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
 }
 
 .motionSkeleton {
+  position: relative;
+  overflow: hidden;
   border-radius: 7px;
+  background: color-mix(in srgb, var(--color-bg-3) 88%, transparent);
+}
+
+.motionSkeleton::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
   background: linear-gradient(
     100deg,
-    color-mix(in srgb, var(--color-bg-3, #1e263b) 88%, transparent) 25%,
-    color-mix(in srgb, var(--color-card-hover, #2b3550) 95%, #ffffff0d) 50%,
-    color-mix(in srgb, var(--color-bg-3, #1e263b) 88%, transparent) 75%
+    transparent 15%,
+    color-mix(in srgb, var(--color-card-hover) 92%, color-mix(in srgb, var(--color-text) 10%, transparent)) 50%,
+    transparent 85%
   );
-  background-size: 240% 100%;
+  will-change: transform;
   animation: motionSkeletonSweep 1.35s ease-in-out infinite;
 }
 
-:root[data-motion-tier='reduced'] .motionSkeleton,
-:root[data-reduced-motion='true'] .motionSkeleton {
-  animation: none;
-  background: color-mix(in srgb, var(--color-bg-3, #1e263b) 90%, transparent);
-}
-
-/* Warframe Orokin milestone gleam (#4, Tier 2) */
+/* Warframe Orokin milestone gleam (#4, Tier 2, theme-token driven) */
 @keyframes motionRankGleam {
-  0% { transform: translateX(-110%); opacity: 0; }
-  30% { opacity: 0.9; }
-  100% { transform: translateX(220%); opacity: 0; }
+  0% {
+    transform: translate3d(-110%, 0, 0);
+    opacity: 0;
+  }
+  30% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(220%, 0, 0);
+    opacity: 0;
+  }
 }
 
 .motionRankGleam::after {
@@ -273,55 +371,71 @@
   background: linear-gradient(
     105deg,
     transparent 0%,
-    rgba(245, 217, 146, 0.55) 48%,
-    rgba(255, 246, 214, 0.72) 52%,
+    color-mix(in srgb, var(--color-tab-lighter) 55%, transparent) 48%,
+    color-mix(in srgb, var(--color-text) 72%, var(--color-tab-lighter)) 52%,
     transparent 100%
   );
   animation: motionRankGleam 950ms var(--ease-out-expo) 1 forwards;
 }
 
-:root[data-motion-tier='reduced'] .motionRankGleam::after,
-:root[data-reduced-motion='true'] .motionRankGleam::after {
-  display: none;
-}
-
-/* Emerald single-shot success ripple (#4: trade completion / set complete) */
+/* Single-shot success ripple (#4: trade completion / set complete — composited ::after ring) */
 @keyframes motionSuccessRipple {
   0% {
-    box-shadow: 0 0 0 0 rgba(110, 231, 183, 0.52);
-    border-color: rgba(110, 231, 183, 0.75);
+    opacity: 0.82;
+    transform: scale(0.98);
   }
   65% {
-    box-shadow: 0 0 0 5px rgba(110, 231, 183, 0.14);
+    opacity: 0.28;
+    transform: scale(1.03);
   }
   100% {
-    box-shadow: 0 0 0 8px rgba(110, 231, 183, 0);
+    opacity: 0;
+    transform: scale(1.05);
   }
 }
 
 .motionSuccessRipple {
-  animation: motionSuccessRipple 680ms var(--ease-out-expo) 1;
+  position: relative;
 }
 
-:root[data-motion-tier='reduced'] .motionSuccessRipple,
-:root[data-reduced-motion='true'] .motionSuccessRipple {
-  animation: none;
+.motionSuccessRipple::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 2px solid color-mix(in srgb, var(--color-buy-active) 76%, var(--color-text));
+  pointer-events: none;
+  animation: motionSuccessRipple 680ms var(--ease-out-expo) 1 forwards;
 }
 
-/* Subtle sync completion heartbeat (#4: PlayerCard / Collector) */
+/* Subtle sync completion heartbeat (#4: PlayerCard / Collector — composited ::after ring) */
 @keyframes motionSyncPulse {
-  0% { box-shadow: 0 0 0 0 rgba(159, 227, 194, 0.55); }
-  70% { box-shadow: 0 0 0 6px rgba(159, 227, 194, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(159, 227, 194, 0); }
+  0% {
+    opacity: 0.78;
+    transform: scale(0.96);
+  }
+  70% {
+    opacity: 0.16;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.08);
+  }
 }
 
 .motionSyncPulse {
-  animation: motionSyncPulse 780ms var(--ease-out-expo) 1;
+  position: relative;
 }
 
-:root[data-motion-tier='reduced'] .motionSyncPulse,
-:root[data-reduced-motion='true'] .motionSyncPulse {
-  animation: none;
+.motionSyncPulse::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: inherit;
+  border: 2px solid color-mix(in srgb, var(--color-buy-active) 62%, var(--color-tab-lighter));
+  pointer-events: none;
+  animation: motionSyncPulse 780ms var(--ease-out-expo) 1 forwards;
 }
 
 /* Scroll-aware toolbar elevation (#3) */
@@ -332,7 +446,7 @@
 }
 
 .motionScrollHeader[data-scrolled='true'] {
-  box-shadow: 0 8px 20px -10px rgba(0, 0, 0, 0.62);
+  box-shadow: 0 8px 20px -10px color-mix(in srgb, var(--color-bg-1) 85%, transparent);
 }
 
 /* Unified copy confirmation button micro-feedback (#6) */
@@ -349,12 +463,90 @@
 }
 
 .motionCopyBtn.is-copied {
-  color: #8ee5be !important;
-  border-color: color-mix(in srgb, #6ee7b7 52%, var(--ui-line-strong)) !important;
+  color: color-mix(in srgb, var(--color-buy-active) 76%, var(--color-text)) !important;
+  border-color: color-mix(in srgb, var(--color-buy-active) 52%, var(--ui-line-strong)) !important;
 }
 
-:root[data-motion-tier='reduced'] .motionCopyBtn:active:not(:disabled) {
+/* Three-Tier Reduced Motion: unify [data-motion-tier='reduced'], [data-reduced-motion='true'], AND OS media query */
+:root[data-motion-tier='reduced'] .motionStarPop,
+:root[data-reduced-motion='true'] .motionStarPop,
+:root[data-motion-tier='reduced'] .motionFocusPulse::after,
+:root[data-reduced-motion='true'] .motionFocusPulse::after,
+:root[data-motion-tier='reduced'] .motionSuccessRipple::after,
+:root[data-reduced-motion='true'] .motionSuccessRipple::after,
+:root[data-motion-tier='reduced'] .motionSyncPulse::after,
+:root[data-reduced-motion='true'] .motionSyncPulse::after {
+  animation: none;
+  display: none;
+}
+
+:root[data-motion-tier='reduced'] .motionCopyFlash::after,
+:root[data-reduced-motion='true'] .motionCopyFlash::after,
+:root[data-motion-tier='reduced'] .motionPriceUp::after,
+:root[data-reduced-motion='true'] .motionPriceUp::after,
+:root[data-motion-tier='reduced'] .motionPriceDown::after,
+:root[data-reduced-motion='true'] .motionPriceDown::after {
+  animation-duration: var(--motion-t1-fade, 90ms);
+}
+
+:root[data-motion-tier='reduced'] .appToastProgress,
+:root[data-reduced-motion='true'] .appToastProgress,
+:root[data-motion-tier='reduced'] .motionRankGleam::after,
+:root[data-reduced-motion='true'] .motionRankGleam::after,
+:root[data-motion-tier='reduced'] .motionSkeleton::after,
+:root[data-reduced-motion='true'] .motionSkeleton::after {
+  animation: none;
+  display: none;
+}
+
+:root[data-motion-tier='reduced'] .motionSkeleton,
+:root[data-reduced-motion='true'] .motionSkeleton {
+  background: color-mix(in srgb, var(--color-bg-3) 90%, transparent);
+}
+
+:root[data-motion-tier='reduced'] .motionTabUnderline,
+:root[data-reduced-motion='true'] .motionTabUnderline {
+  box-shadow: none;
+}
+
+:root[data-motion-tier='reduced'] .motionCopyBtn:active:not(:disabled),
+:root[data-reduced-motion='true'] .motionCopyBtn:active:not(:disabled) {
   transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion-tier='full']) .motionStarPop,
+  :root:not([data-motion-tier='full']) .motionFocusPulse::after,
+  :root:not([data-motion-tier='full']) .motionSuccessRipple::after,
+  :root:not([data-motion-tier='full']) .motionSyncPulse::after {
+    animation: none;
+    display: none;
+  }
+
+  :root:not([data-motion-tier='full']) .motionCopyFlash::after,
+  :root:not([data-motion-tier='full']) .motionPriceUp::after,
+  :root:not([data-motion-tier='full']) .motionPriceDown::after {
+    animation-duration: var(--motion-t1-fade, 90ms);
+  }
+
+  :root:not([data-motion-tier='full']) .appToastProgress,
+  :root:not([data-motion-tier='full']) .motionRankGleam::after,
+  :root:not([data-motion-tier='full']) .motionSkeleton::after {
+    animation: none;
+    display: none;
+  }
+
+  :root:not([data-motion-tier='full']) .motionSkeleton {
+    background: color-mix(in srgb, var(--color-bg-3) 90%, transparent);
+  }
+
+  :root:not([data-motion-tier='full']) .motionTabUnderline {
+    box-shadow: none;
+  }
+
+  :root:not([data-motion-tier='full']) .motionCopyBtn:active:not(:disabled) {
+    transform: none;
+  }
 }
 
 /* Structured skeleton layout helpers */
@@ -378,10 +570,15 @@
 
 /* Pause decorative infinite CSS loops when TennoLedger is unfocused/backgrounded to protect game frame pacing */
 :root[data-window-inactive='true'] .ordisAvatarSvg *,
+:root[data-window-inactive='true'] .ordisAvatarStage *,
 :root[data-window-inactive='true'] .ordisFloatBody,
 :root[data-window-inactive='true'] .ordisReadyBadge::after,
 :root[data-window-inactive='true'] .shardVariantStack > .shardGem,
-:root[data-window-inactive='true'] .motionSkeleton {
+:root[data-window-inactive='true'] .motionSkeleton,
+:root[data-window-inactive='true'] .motionSkeleton::after,
+:root[data-window-inactive='true'] .cmdPulseDot,
+:root[data-window-inactive='true'] .motionTierPreviewDot,
+:root[data-window-inactive='true'] .syncSpinner,
+:root[data-window-inactive='true'] .ordisLoadingSpinner {
   animation-play-state: paused !important;
 }
-

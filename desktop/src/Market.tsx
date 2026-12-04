@@ -60,9 +60,20 @@ const qa=!native&&import.meta.env.DEV&&new URLSearchParams(location.search).get(
 const icon=(name:string)=>'/reference/ui/'+name+'.png';
 function Icon({name}:{name:string}){return <img src={icon(name)} alt=""/>;}
 function Artwork({item}:{item?:Row}){const [fallback,setFallback]=useState(false);useEffect(()=>setFallback(false),[item?.id]);const src=fallback?icon(item?.category==='mod'?'mods':'misc'):item?.image||item?.imageUrl||icon('misc');return <img src={src} alt="" onError={()=>setFallback(true)}/>;}
-function orders(data:any):OrderRow[]{if(Array.isArray(data))return data;if(data&&Array.isArray(data.sell)&&Array.isArray(data.buy))return [...data.sell,...data.buy];throw Error('订单响应格式变化，请刷新后重试');}
+function orders(data:any,en=false):OrderRow[]{if(Array.isArray(data))return data;if(data&&Array.isArray(data.sell)&&Array.isArray(data.buy))return [...data.sell,...data.buy];throw Error(en?'Order response format changed; refresh and retry':'订单响应格式变化，请刷新后重试');}
+const MARKET_FILTERS_KEY='tennoledger.market.filters.v1';
+type SavedMarketFilters={category?:string;sort?:string;reverse?:boolean;visibility?:string;orderType?:string};
+function readSavedMarketFilters():SavedMarketFilters{
+ try{
+  const raw=localStorage.getItem(MARKET_FILTERS_KEY);
+  if(!raw)return {};
+  const p:unknown=JSON.parse(raw);
+  return p&&typeof p==='object'&&!Array.isArray(p)?(p as SavedMarketFilters):{};
+ }catch{return {};}
+}
 export default function Market({rail,fissures,onContracts,focusTradeFinish}:{rail?:ReactNode;fissures?:ReactNode;onContracts?:()=>void;focusTradeFinish?:TradeFinishFocus|null}={}){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh;
+ const savedMarket=useMemo(readSavedMarketFilters,[]);
  const {reduced}=useMotion();
  const [appPreferences]=useAppPreferences();
  const {preferences:marketPreferences}=useMarketPreferences();
@@ -74,10 +85,13 @@ export default function Market({rail,fissures,onContracts,focusTradeFinish}:{rai
  const [relics,setRelics]=useState<Relic[]>([]);
  const [setContracts,setSetContracts]=useState<InventorySet[]>([]);
  useEffect(()=>{let live=true;void fetch('/inventory-sets.json').then(r=>{if(!r.ok)throw Error();return r.json();}).then(d=>{if(live&&Array.isArray(d.sets))setSetContracts(d.sets);}).catch(()=>{});return()=>{live=false;};},[]);
- useEffect(()=>{let live=true;void fetch('/relic-catalog.json').then(r=>{if(!r.ok)throw Error('遗物目录不可用');return r.json();}).then(d=>{if(live)setRelics(d.items);}).catch(()=>{});return()=>{live=false;};},[]);
- const session=useMarketSession(),[platform,setPlatform]=useState('pc'),[items,setItems]=useState<Row[]>([]),[catalog,setCatalog]=useState<Row[]>([]),[artwork,setArtwork]=useState<Record<string,Row>>({}),[snapshot,setSnapshot]=useState<Row|null>(null),[query,setQuery]=useState(''),[item,setItem]=useState<Row|null>(null),[rows,setRows]=useState<OrderRow[]>([]),[book,setBook]=useState<Row[]>([]),[category,setCategory]=useState('all'),[orderSearch,setOrderSearch]=useState(''),[sort,setSort]=useState('name'),[price,setPrice]=useState<number|''>(''),[quantity,setQuantity]=useState(1),[side,setSide]=useState('sell'),[rank,setRank]=useState(0),[extra,setExtra]=useState<MarketExtras>({}),[sideBusy,setSideBusy]=useState(false),[refreshing,setRefreshing]=useState(false),[message,setRawMessage]=useState(''),[stamp,setStamp]=useState(''),[editing,setEditing]=useState<Row|null>(null),[editPrice,setEditPrice]=useState(1),[editQuantity,setEditQuantity]=useState(1),[lowest,setLowest]=useState<Record<string,number|null|'error'>>({}),[sources,setSources]=useState<Row|null>(null);
+ useEffect(()=>{let live=true;void fetch('/relic-catalog.json').then(r=>{if(!r.ok)throw Error(L('遗物目录不可用','Relic catalog unavailable'));return r.json();}).then(d=>{if(live)setRelics(d.items);}).catch(()=>{});return()=>{live=false;};},[]);
+ const session=useMarketSession(),[platform,setPlatform]=useState('pc'),[items,setItems]=useState<Row[]>([]),[catalog,setCatalog]=useState<Row[]>([]),[artwork,setArtwork]=useState<Record<string,Row>>({}),[snapshot,setSnapshot]=useState<Row|null>(null),[query,setQuery]=useState(''),[item,setItem]=useState<Row|null>(null),[rows,setRows]=useState<OrderRow[]>([]),[book,setBook]=useState<Row[]>([]),[category,setCategory]=useState(savedMarket.category||'all'),[orderSearch,setOrderSearch]=useState(''),[sort,setSort]=useState(savedMarket.sort||'name'),[price,setPrice]=useState<number|''>(''),[quantity,setQuantity]=useState(1),[side,setSide]=useState('sell'),[rank,setRank]=useState(0),[extra,setExtra]=useState<MarketExtras>({}),[sideBusy,setSideBusy]=useState(false),[refreshing,setRefreshing]=useState(false),[message,setRawMessage]=useState(''),[stamp,setStamp]=useState(''),[editing,setEditing]=useState<Row|null>(null),[editPrice,setEditPrice]=useState(1),[editQuantity,setEditQuantity]=useState(1),[lowest,setLowest]=useState<Record<string,number|null|'error'>>({}),[sources,setSources]=useState<Row|null>(null);
  const [accountLoading,setAccountLoading]=useState(false);
- const [filterOpen,setFilterOpen]=useState(false),[visibility,setVisibility]=useState(''),[orderType,setOrderType]=useState(''),[missingOnly,setMissingOnly]=useState(false),[missingNo,setMissingNo]=useState(false),[reverse,setReverse]=useState(true),[newOrderOpen,setNewOrderOpen]=useState(false),[confirmation,setConfirmation]=useState<{id:string;action:'delete'|'fix'}|null>(null);
+ const [filterOpen,setFilterOpen]=useState(false),[visibility,setVisibility]=useState(savedMarket.visibility||''),[orderType,setOrderType]=useState(savedMarket.orderType||''),[missingOnly,setMissingOnly]=useState(false),[missingNo,setMissingNo]=useState(false),[reverse,setReverse]=useState(savedMarket.reverse!==false),[newOrderOpen,setNewOrderOpen]=useState(false),[confirmation,setConfirmation]=useState<{id:string;action:'delete'|'fix'}|null>(null);
+ useEffect(()=>{
+  try{localStorage.setItem(MARKET_FILTERS_KEY,JSON.stringify({category,sort,reverse,visibility,orderType}));}catch{}
+ },[category,sort,reverse,visibility,orderType]);
  const [bulkRunning,setBulkRunning]=useState(false);
  const [tradeFinishDetailsOpen,setTradeFinishDetailsOpen]=useState(Boolean(focusTradeFinish));
  const tradeFinishDetailsRef=useRef<HTMLDetailsElement>(null);
@@ -121,8 +135,8 @@ export default function Market({rail,fissures,onContracts,focusTradeFinish}:{rai
  async function runSide(fn:()=>Promise<void>){if(accountLoading||bulkRunning)return;await actionGate.current.run(async()=>{setSideBusy(true);setMessage('');try{await fn();}catch(e){const err=String(e);setMessage(err);showErrorToast(err);}finally{setSideBusy(false);}});}
  async function runRefresh(){if(accountLoading||bulkRunning||refreshing)return;setRefreshing(true);setMessage('');try{await refresh();}catch(e){setMessage(String(e));}finally{if(aliveRef.current)setRefreshing(false);}}
  const runRefreshRef=useRef(runRefresh);runRefreshRef.current=runRefresh;
- async function refresh(){if(!current())return;const id=++orderRead.current,r=await request('mine');if(current()&&id===orderRead.current){setRows(orders(r.data));setStamp(r.fetchedAt);void notifyMarketOrdersChanged({kind:'synced',source:'market-refresh'});}}
- async function loadItems(){if(!current())return;const id=++catalogRead.current,r=await request('items');if(!current()||id!==catalogRead.current)return;if(!Array.isArray(r.data))throw Error('物品目录格式变化');setItems(r.data);}
+ async function refresh(){if(!current())return;const id=++orderRead.current,r=await request('mine');if(current()&&id===orderRead.current){setRows(orders(r.data,en));setStamp(r.fetchedAt);void notifyMarketOrdersChanged({kind:'synced',source:'market-refresh'});}}
+ async function loadItems(){if(!current())return;const id=++catalogRead.current,r=await request('items');if(!current()||id!==catalogRead.current)return;if(!Array.isArray(r.data))throw Error(L('物品目录格式变化','Market catalog format changed'));setItems(r.data);}
  const queueHandlersRef=useRef<{
   execute:(task:OrderMutationTask)=>Promise<unknown>;
   onConfirmed:(task:OrderMutationTask,responseData:unknown)=>void;
@@ -202,14 +216,14 @@ export default function Market({rail,fissures,onContracts,focusTradeFinish}:{rai
  useEffect(()=>{
   let live=true;
   void fetchJsonCached<Record<string,Row>>('/market-artwork.json').then(d=>{if(live)setArtwork(d);}).catch(()=>{});
-  void fetchJsonCached<{items:Row[]}>('/catalog.json').then(d=>{if(live)setCatalog(d.items);}).catch(e=>{if(live)setMessage('物品目录读取失败：'+String(e));});
-  const fixture=qa?fetch('/qa/market.json').then(r=>{if(!r.ok)throw Error('演示库存读取失败');return r.json();}):null;
+  void fetchJsonCached<{items:Row[]}>('/catalog.json').then(d=>{if(live)setCatalog(d.items);}).catch(e=>{if(live)setMessage(L('物品目录读取失败：','Failed to load item catalog: ')+String(e));});
+  const fixture=qa?fetch('/qa/market.json').then(r=>{if(!r.ok)throw Error(L('演示库存读取失败','Failed to load demo inventory'));return r.json();}):null;
   if(fixture)void fixture.then(d=>{if(live){setItems(d.items);setRows(d.orders);}}).catch(e=>{if(live)setMessage(String(e));});
   const reader=inventoryRefresh<Row|null>(async()=>native?invoke<Row|null>('load_collection'):(await fixture)?.snapshot??null,setSnapshot,setInventoryLoading,setInventoryError);
   const sync=()=>{void reader.refresh();};
   if(native||qa)sync();
   const off=native?listen('collection-updated',sync):null;
-  if(off)void off.catch(e=>{if(live)setInventoryError('库存同步监听失败：'+String(e));});
+  if(off)void off.catch(e=>{if(live)setInventoryError(L('库存同步监听失败：','Inventory sync listener failed: ')+String(e));});
   return()=>{live=false;reader.dispose();if(off)void off.then(f=>f()).catch(()=>{});};
  },[]);
 
@@ -223,8 +237,8 @@ export default function Market({rail,fissures,onContracts,focusTradeFinish}:{rai
   if(!session.connected){setAccountLoading(false);return;}
   const reader=inventoryRefresh(async()=>{
    const [catalog,owned]=await Promise.all([request('items'),request('mine')]);
-   if(!Array.isArray(catalog.data))throw Error('物品目录格式变化');
-   return {items:catalog.data,rows:orders(owned.data),stamp:owned.fetchedAt};
+   if(!Array.isArray(catalog.data))throw Error(L('物品目录格式变化','Market catalog format changed'));
+   return {items:catalog.data,rows:orders(owned.data,en),stamp:owned.fetchedAt};
   },value=>{if(current()){setItems(value.items);setRows(value.rows);setStamp(value.stamp);}},setAccountLoading,error=>{if(error)setMessage(error);});
   void reader.refresh();
   return()=>reader.dispose();
@@ -235,7 +249,7 @@ export default function Market({rail,fissures,onContracts,focusTradeFinish}:{rai
  const catalogById=useMemo(()=>new Map(catalog.map(item=>[item.id,item])),[catalog]);
  const localItem=useMemo(()=>marketCatalogResolver(catalog,sources?.marketSlugs),[catalog,sources]);
  const marketById=useMemo(()=>new Map(items.map(i=>[i.id,i])),[items]);
- const marketName=(i?:Row)=>i?.i18n?.en?.name??i?.name??i?.slug??'未知物品';
+ const marketName=(i?:Row)=>i?.i18n?.en?.name??i?.name??i?.slug??L('未知物品','Unknown item');
 
  const displayName=useCallback((m:Row)=>marketDisplayName(m,localItem(m),i18n.language),[localItem,i18n.language]);
  const info=useCallback((order:Row):{market:Row;local?:Row;name:string;category:string}=>{const m=marketById.get(order.itemId)??order.item??{id:order.itemId,name:order.itemId};const local=localItem(m);return {market:m,local:local?{...local,...(artwork[local.id]??artwork[m.slug])}:artwork[m.slug]?{image:artwork[m.slug].image}:m.slug?.includes('riven')?{image:icon('mod_riven')}:undefined,name:displayName(m),category:marketOrderCategory(m,local)};},[marketById,localItem,artwork,displayName]);
@@ -364,7 +378,7 @@ export default function Market({rail,fissures,onContracts,focusTradeFinish}:{rai
  const queueTitle=queueState.runningTask?`${queueState.runningTask.label} (${queueActionLabel(queueState.runningTask.kind)})${queueState.queuedCount?` · ${L('待发送','Queued')}: ${queueState.queuedCount}`:''}`:'';
  const marketSide=(<section className="marketSide"><div className="marketQuickTrade"><div className="marketSideTitle"><Icon name="wfMarketIconBW"/>{L('交易市场','Trading')}</div><div className="marketSearch" onFocus={()=>{if(!items.length&&native)void runSide(loadItems);}}><label htmlFor="market-search">{L('市场搜索:','Search:')}</label><SearchInput id="market-search" ariaLabel={L('搜索物品','Search items')} clearLabel={L('清空搜索','Clear search')} placeholder={L('搜索物品','Search items')} value={query} onChange={setQuery}/><button aria-label={L('加载市场目录','Load market catalog')} title={L('加载市场目录','Load market catalog')} disabled={sideBusy||accountLoading} onClick={()=>void runSide(loadItems)}><Icon name="search"/></button></div>
    <div className="marketSearchResults" ref={searchRoot}>{(query.trim()?matches.slice(0,searchLimit):item?[item]:[]).map(m=><div className="marketSearchResult" key={m.id}><button className="sellPill" onClick={()=>void runSide(()=>browse(m,'sell'))}>{L('卖出','Sell')}</button><button className="marketResultName" onClick={()=>void runSide(()=>browse(m,side))}>{displayName(m)}</button><button className="buyPill" onClick={()=>void runSide(()=>browse(m,'buy'))}>{L('买入','Buy')}</button></div>)}{query.trim()&&searchLimit<matches.length&&<div ref={searchEnd} className="marketSearchEnd" aria-hidden="true"/>}{query.trim()&&items.length>0&&!matches.length&&<p className="marketSearchHint">{L('没有匹配的物品','No matching items')}</p>}{!items.length&&<p className="marketSearchHint">{L('搜索前先加载物品目录','Load the market catalog to search')}</p>}</div>
-   <form className="marketPostBar" onSubmit={e=>{e.preventDefault();void runSide(async()=>{if(!item)throw Error('请先选择物品');if(price===''||!Number.isInteger(price)||price<1||price>900000)throw Error('请输入有效价格');const props=marketExtras(item,extra,quantity);const created=await publishMarketOrder(()=>request('create','',{...props,itemId:item.id,type:side,platinum:price,quantity,visible:true,...(item.maxRank!==undefined?{rank}:{})}),refresh);setMessage(created);showSuccessToast(created);});}}><button className={side==='sell'?'sellPill':'buyPill'} disabled={sideBusy||accountLoading||bulkRunning||!session.connected||!item}>{side==='sell'?L('发布出售','Create sell order'):L('发布收购','Create buy order')}</button><div><label>{L('数量:','Quantity:')}<input type="number" min="1" max="9999" required value={quantity} onChange={e=>setQuantity(Number(e.target.value))}/></label><label>{(extra.perTrade??1)>1?L(`每 ${extra.perTrade} 个（白金）`,`Platinum / ${extra.perTrade} items`):L('单价（白金）','Platinum / item')}:<input type="number" min="1" max="900000" required value={price} onChange={e=>{priceRevision.current++;setPrice(e.target.value===''?'':Number(e.target.value));}}/></label><label className="marketPostType">{L('类型:','Type:')}<ThemeSelect label={L('类型','Type')} value={side} onChange={setSide} options={[['sell',L('卖出','Sell')],['buy',L('买入','Buy')]]}/></label>{item?.maxRank!==undefined&&<label>{L('等级:','Rank:')}<input type="number" min="0" max={item.maxRank} value={rank} onChange={e=>setRank(Number(e.target.value))}/></label>}</div></form>
+   <form className="marketPostBar" onSubmit={e=>{e.preventDefault();void runSide(async()=>{if(!item)throw Error(L('请先选择物品','Select an item first'));if(price===''||!Number.isInteger(price)||price<1||price>900000)throw Error(L('请输入有效价格','Enter a valid price'));const props=marketExtras(item,extra,quantity);const created=await publishMarketOrder(()=>request('create','',{...props,itemId:item.id,type:side,platinum:price,quantity,visible:true,...(item.maxRank!==undefined?{rank}:{})}),refresh);setMessage(created);showSuccessToast(created);});}}><button className={side==='sell'?'sellPill':'buyPill'} disabled={sideBusy||accountLoading||bulkRunning||!session.connected||!item}>{side==='sell'?L('发布出售','Create sell order'):L('发布收购','Create buy order')}</button><div><label>{L('数量:','Quantity:')}<input type="number" min="1" max="9999" required value={quantity} onChange={e=>setQuantity(Number(e.target.value))}/></label><label>{(extra.perTrade??1)>1?L(`每 ${extra.perTrade} 个（白金）`,`Platinum / ${extra.perTrade} items`):L('单价（白金）','Platinum / item')}:<input type="number" min="1" max="900000" required value={price} onChange={e=>{priceRevision.current++;setPrice(e.target.value===''?'':Number(e.target.value));}}/></label><label className="marketPostType">{L('类型:','Type:')}<ThemeSelect label={L('类型','Type')} value={side} onChange={setSide} options={[['sell',L('卖出','Sell')],['buy',L('买入','Buy')]]}/></label>{item?.maxRank!==undefined&&<label>{L('等级:','Rank:')}<input type="number" min="0" max={item.maxRank} value={rank} onChange={e=>setRank(Number(e.target.value))}/></label>}</div></form>
    {item&&<div className="marketSpecialControls">{item.subtypes?.length>0&&<label>{L('物品类型','Item variant')}<ThemeSelect label={L('物品类型','Item variant')} value={extra.subtype??''} onChange={value=>setExtra({...extra,subtype:value})} options={item.subtypes.map((value:string)=>[value,en?value:marketSubtypeLabel(value)])}/></label>}{specialNumbers.map(([field,label,limit])=>item[limit]!=null&&<label key={field}>{en?({charges:'Charges',amberStars:'Amber stars',cyanStars:'Cyan stars'})[field]:label}<input aria-label={en?field:label} type="number" min="0" max={item[limit]} step="1" value={extra[field]??0} onChange={e=>setExtra({...extra,[field]:Number(e.target.value)})}/></label>)}{item.bulkTradable&&<label>{L('每组数量','Items per trade')}<input aria-label={L('每组数量','Items per trade')} type="number" min="1" max={Math.min(6,quantity)} step="1" value={extra.perTrade??1} onChange={e=>setExtra({...extra,perTrade:Number(e.target.value)})}/></label>}</div>}
   </div><div className="marketQuotes">{item?<><h3>{displayName(item)}</h3>{shownQuotes.length?<div className="marketQuoteList">{shownQuotes.map(r=><div key={r.id} className={goodPrices.has(r)?'goodPrice':undefined}><span>{r.user?.ingameName??'—'}<small>{r.type==='sell'?L('卖出','Sell'):L('买入','Buy')} · {r.user?.status==='ingame'?L('游戏中','In game'):r.user?.status==='online'?L('在线','Online'):L('离线','Offline')}</small></span><b>{r.platinum}<Icon name="platinum"/>{(r.perTrade??1)>1&&<small> / {r.perTrade} {L('个','items')}</small>}</b><button disabled={!r.user?.ingameName} title={L('复制交易密语','Copy trade whisper')} aria-label={L('复制密语 ','Copy whisper ')+r.user?.ingameName} onClick={()=>void runSide(async()=>{await navigator.clipboard.writeText(marketWhisper(marketName(item),r));const copied=L('交易密语已复制','Trade whisper copied');setMessage(copied);showSuccessToast(copied);})}><Icon name="copy"/></button></div>)}</div>:<p>{L('暂无符合当前条件的报价','No matching listings')}</p>}</>:<><Icon name="market"/><p>{L('选择物品查看市场挂牌','Choose an item to view market listings')}</p></>}</div></section>);
  return <div className={"marketWorkspace"+(rail!=null?" withWorldRail":"")}>

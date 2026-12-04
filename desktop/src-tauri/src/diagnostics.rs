@@ -104,22 +104,70 @@ struct Event {
     #[serde(default,skip_serializing_if="Option::is_none")] column:Option<u32>,
     #[serde(skip_serializing_if="Option::is_none")] fault:Option<String>,
     #[serde(skip_serializing_if="Option::is_none")] line:Option<u32>,
+    #[serde(default,skip_serializing_if="Option::is_none")] backtrace:Option<String>,
 }
 fn selected(value:&str,allowed:&[&str])->String{if allowed.contains(&value){value.into()}else{"other".into()}}
 fn field(value:&str)->bool{["itemId","type","platinum","quantity","visible","rank","perTrade","charges","subtype","amberStars","cyanStars","attributes","starting_price","buyout_price"].contains(&value)}
 fn code(value:&str)->bool{value.len()<=120&&(value.starts_with("app.errors.")||value.starts_with("app.field."))&&value.bytes().all(|c|c.is_ascii_alphanumeric()||b"._-".contains(&c))}
+fn sanitize_backtrace(raw: &str) -> Option<String> {
+    let mut lines = Vec::new();
+    let mut total_len = 0usize;
+    for line in raw.lines().take(24) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Strip potential OS user directory prefixes (`C:\Users\<name>\...` or `/home/<name>/...`).
+        let redacted = redact_user_paths(trimmed);
+        let safe: String = redacted
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(180)
+            .collect();
+        if safe.is_empty() {
+            continue;
+        }
+        if total_len + safe.len() + 1 > 2048 {
+            break;
+        }
+        total_len += safe.len() + 1;
+        lines.push(safe);
+    }
+    if lines.is_empty() {
+        None
+    } else {
+        Some(lines.join("\n"))
+    }
+}
+fn redact_user_paths(input: &str) -> String {
+    let mut out = input.to_string();
+    for marker in ["\\Users\\", "/Users/", "/home/"] {
+        while let Some(pos) = out.find(marker) {
+            let after = pos + marker.len();
+            let rest = &out[after..];
+            let sep = if marker.starts_with('\\') { '\\' } else { '/' };
+            let end = rest.find(sep).map(|i| after + i).unwrap_or(out.len());
+            if &out[after..end] == "<user>" {
+                break;
+            }
+            out.replace_range(after..end, "<user>");
+        }
+    }
+    out
+}
 impl Event {
-    fn new(component:&str,operation:&str)->Self{Self{timestamp:chrono::Utc::now().to_rfc3339(),process:std::process::id(),id:SEQUENCE.fetch_add(1,Ordering::Relaxed),component:component.into(),operation:operation.into(),phase:"start".into(),status:None,elapsed_ms:None,platform:None,authenticated:None,verified:None,html_response:None,fields:vec![],codes:vec![],source:None,column:None,fault:None,line:None}}
+    fn new(component:&str,operation:&str)->Self{Self{timestamp:chrono::Utc::now().to_rfc3339(),process:std::process::id(),id:SEQUENCE.fetch_add(1,Ordering::Relaxed),component:component.into(),operation:operation.into(),phase:"start".into(),status:None,elapsed_ms:None,platform:None,authenticated:None,verified:None,html_response:None,fields:vec![],codes:vec![],source:None,column:None,fault:None,line:None,backtrace:None}}
     fn clean(mut self)->Self{
         self.timestamp=chrono::DateTime::parse_from_rfc3339(&self.timestamp).map(|t|t.to_rfc3339()).unwrap_or_default();
         self.component=selected(&self.component,&["app","wm","frontend","collector"]);
-        self.operation=selected(&self.operation,&["startup","native_panic","window_error","unhandled_rejection","handled_error","session_validate","signin","items","book","mine","review","create","update","delete","close","auction","auction_create","auction_update","auction_close","auctions_mine","riven_attributes","riven_weapons","rivens","updater","inventory_sync"]);
+        self.operation=selected(&self.operation,&["startup","native_panic","window_error","unhandled_rejection","handled_error","session_validate","signin","items","book","mine","review","create","update","delete","close","auction","auction_create","auction_update","auction_close","auctions_mine","riven_attributes","riven_weapons","rivens","updater","inventory_sync","worker_lifecycle"]);
         self.phase=selected(&self.phase,&["start","success","rejected","uncertain","interrupted","error"]);
         self.platform=self.platform.filter(|v|["pc","ps4","xbox","switch","mobile"].contains(&v.as_str()));
         self.fields.retain(|v|field(v));self.fields.sort();self.fields.dedup();self.fields.truncate(16);
         self.codes.retain(|v|code(v));self.codes.sort();self.codes.dedup();self.codes.truncate(8);
         self.source=self.source.filter(|s|s=="app_bundle"||(s.len()<=64&&s.ends_with(".rs")&&s[..s.len()-3].bytes().all(|b|b.is_ascii_lowercase()||b.is_ascii_digit()||b==b'_')));
         self.fault=self.fault.map(|s|selected(&s,&["timeout","connection","transport","type_error","reference_error","syntax_error","network_error","native_panic","other"]));
+        self.backtrace=self.backtrace.and_then(|bt|sanitize_backtrace(&bt));
         self
     }
 }
@@ -148,11 +196,32 @@ pub fn initialize(directory:&Path){
 pub fn ready(){let mut event=Event::new("app","startup");event.phase="success".into();record(event);}
 fn inventory_event(scan_code:&str,complete:Option<bool>,elapsed_ms:u64)->Event{
     let stage=scan_code.strip_prefix("helper-invalid-inventory:").unwrap_or(scan_code);
-    let stage=selected(stage,&["helper-current","helper-missing","helper-session-unavailable","helper-auth-failed","helper-account-mismatch","helper-network-failed","helper-start-failed","helper-timeout","helper-cancelled","identity-invalid","login-changed-during-read","storage-lock","storage-active-scope","identity-selection-blocked","storage-load","storage-save","history-save-failed","normalize-core-structure","normalize-timestamp","normalize-item-type","normalize-quantity","normalize-quantity-limit","normalize-list-type","normalize-xp","normalize-validation","acquisition-older","acquisition-live-preferred","acquisition-incomplete","acquisition-invalid-time","acquisition-unknown-identity","account-not-accepted","core-structure","invalid-json","identity-root","output-missing"]);
+    let stage=selected(stage,&["helper-current","helper-missing","helper-session-unavailable","helper-auth-failed","helper-account-mismatch","helper-network-failed","helper-start-failed","helper-timeout","helper-cancelled","safe-mode-ocr-only","memory-scan-consent-required","identity-invalid","login-changed-during-read","storage-lock","storage-active-scope","identity-selection-blocked","storage-load","storage-save","history-save-failed","normalize-core-structure","normalize-timestamp","normalize-item-type","normalize-quantity","normalize-quantity-limit","normalize-list-type","normalize-xp","normalize-validation","acquisition-older","acquisition-live-preferred","acquisition-incomplete","acquisition-invalid-time","acquisition-unknown-identity","account-not-accepted","core-structure","invalid-json","identity-root","output-missing"]);
     let mut event=Event::new("collector","inventory_sync");event.phase=if stage=="helper-current"{"success"}else{"rejected"}.into();event.elapsed_ms=Some(elapsed_ms);event.verified=complete;event.codes=vec![format!("app.errors.collector.{stage}")];event
 }
 pub fn inventory_result(scan_code:&str,complete:Option<bool>,elapsed_ms:u64){record(inventory_event(scan_code,complete,elapsed_ms));}
-pub fn install_panic_hook(){let previous=std::panic::take_hook();std::panic::set_hook(Box::new(move|info|{let mut event=Event::new("app","native_panic");event.phase="error".into();event.fault=Some("native_panic".into());event.line=info.location().map(|p|p.line());event.source=info.location().and_then(|p|Path::new(p.file()).file_name()).map(|s|s.to_string_lossy().to_string());if let Some(store)=STORE.get(){if let Ok(store)=store.try_lock(){let _=store.append(event);}}previous(info);}));}
+pub fn collector_worker_event(stage:&str,restart_attempt:Option<u32>){
+    let safe_stage=selected(stage,&["worker-stderr","worker-restarting","worker-crashed-limit","worker-start-failed"]);
+    let mut event=Event::new("collector","worker_lifecycle");
+    event.phase=if safe_stage=="worker-restarting"{"interrupted"}else{"error"}.into();
+    event.codes=vec![format!("app.errors.collector.{safe_stage}")];
+    event.line=restart_attempt;
+    record(event);
+}
+pub fn install_panic_hook(){
+    let previous=std::panic::take_hook();
+    std::panic::set_hook(Box::new(move|info|{
+        let bt=std::backtrace::Backtrace::force_capture().to_string();
+        let mut event=Event::new("app","native_panic");
+        event.phase="error".into();
+        event.fault=Some("native_panic".into());
+        event.line=info.location().map(|p|p.line());
+        event.source=info.location().and_then(|p|Path::new(p.file()).file_name()).map(|s|s.to_string_lossy().to_string());
+        event.backtrace=sanitize_backtrace(&bt);
+        if let Some(store)=STORE.get(){if let Ok(store)=store.try_lock(){let _=store.append(event);}}
+        previous(info);
+    }));
+}
 pub struct RequestTrace{event:Event,start:Instant,finished:bool}
 impl RequestTrace {
     pub fn begin(operation:&str,platform:&str,authenticated:bool,verified:Option<bool>,body:&Value)->Self{
@@ -175,26 +244,26 @@ pub fn diagnostics_client_event(kind:String,code:String,line:Option<u32>,column:
 pub fn diagnostics_log_status()->Value{json!({"enabled":STORE.get().is_some(),"writeFailures":FAILURES.load(Ordering::Relaxed),"maxBytes":LIMIT*3,"automaticUpload":false})}
 #[tauri::command]
 pub fn diagnostics_open_logs()->Result<(),String>{
-    let directory=STORE.get().ok_or("日志尚未初始化")?.lock().map_err(|_|"日志繁忙")?.directory.clone();
-    #[cfg(windows)]{std::process::Command::new("explorer.exe").arg(directory).spawn().map_err(|_|"无法打开日志目录")?;Ok(())}
-    #[cfg(not(windows))]{let _=directory;Err("当前平台不支持打开日志目录".into())}
+    let directory=STORE.get().ok_or_else(|| crate::i18n_error::code("DIAGNOSTICS_NOT_INITIALIZED"))?.lock().map_err(|_|crate::i18n_error::code("DIAGNOSTICS_LOCK_BUSY"))?.directory.clone();
+    #[cfg(windows)]{std::process::Command::new("explorer.exe").arg(directory).spawn().map_err(|_|crate::i18n_error::code("DIAGNOSTICS_OPEN_DIR_FAILED"))?;Ok(())}
+    #[cfg(not(windows))]{let _=directory;Err(crate::i18n_error::code("DIAGNOSTICS_OPEN_DIR_UNSUPPORTED"))}
 }
 #[tauri::command]
 pub async fn diagnostics_export_report(app:tauri::AppHandle,window:tauri::WebviewWindow)->Result<Option<String>,String>{
-    #[cfg(windows)]let owner=window.hwnd().map_err(|_|"无法获取窗口")?.0 as usize;
+    #[cfg(windows)]let owner=window.hwnd().map_err(|_|crate::i18n_error::code("WINDOW_HANDLE_UNAVAILABLE"))?.0 as usize;
     #[cfg(not(windows))]let owner=0usize;
     tauri::async_runtime::spawn_blocking(move||{
         use sha2::{Digest,Sha256};use std::io::Read;
-        let events=STORE.get().ok_or("日志尚未初始化")?.lock().map_err(|_|"日志繁忙")?.events();
-        let mut hash=Sha256::new();let mut file=std::fs::File::open(std::env::current_exe().map_err(|_|"无法读取程序版本")?).map_err(|_|"无法读取程序版本")?;let mut buffer=[0u8;65536];loop{let n=file.read(&mut buffer).map_err(|_|"无法读取程序版本")?;if n==0{break;}hash.update(&buffer[..n]);}
+        let events=STORE.get().ok_or_else(|| crate::i18n_error::code("DIAGNOSTICS_NOT_INITIALIZED"))?.lock().map_err(|_|crate::i18n_error::code("DIAGNOSTICS_LOCK_BUSY"))?.events();
+        let mut hash=Sha256::new();let mut file=std::fs::File::open(std::env::current_exe().map_err(|_|crate::i18n_error::code("DIAGNOSTICS_EXE_READ_FAILED"))?).map_err(|_|crate::i18n_error::code("DIAGNOSTICS_EXE_READ_FAILED"))?;let mut buffer=[0u8;65536];loop{let n=file.read(&mut buffer).map_err(|_|crate::i18n_error::code("DIAGNOSTICS_EXE_READ_FAILED"))?;if n==0{break;}hash.update(&buffer[..n]);}
         let readiness=crate::app_preferences::app_diagnostics(app.clone(),app.state::<crate::AppState>(),app.state::<crate::collector::Collector>()).ok();
         let readiness=json!({"collectorEnabled":readiness.as_ref().and_then(|s|s["collectorEnabled"].as_bool()),"helperAvailable":readiness.as_ref().and_then(|s|s["helperAvailable"].as_bool()),"ocrAvailable":readiness.as_ref().and_then(|s|s["ocrAvailable"].as_bool()),"inventoryComplete":readiness.as_ref().and_then(|s|s["inventoryComplete"].as_bool())});
         let market=crate::market::diagnostic_state();
         let report=build_report(events,&app.package_info().version.to_string(),&format!("{:x}",hash.finalize()),&readiness,&market);
         let name=format!("TennoLedger-debug-{}.json",chrono::Utc::now().format("%Y%m%d-%H%M%S"));
         let Some(path)=crate::save_dialog::choose(owner,&name)? else{return Ok(None)};
-        crate::backup::write(&path,&serde_json::to_string_pretty(&report).map_err(|_|"无法生成诊断报告")?)?;Ok(Some(path.to_string_lossy().into_owned()))
-    }).await.map_err(|_|"诊断报告导出失败".to_string())?
+        crate::backup::write(&path,&serde_json::to_string_pretty(&report).map_err(|_|crate::i18n_error::code("DIAGNOSTICS_SERIALIZE_FAILED"))?)?;Ok(Some(path.to_string_lossy().into_owned()))
+    }).await.map_err(|_|crate::i18n_error::code("DIAGNOSTICS_EXPORT_FAILED"))?
 }
 fn safe_status(value:&Value,keys:&[&str],platform:bool)->Value{
     let mut result=serde_json::Map::new();for key in keys{if let Some(v)=value.get(*key).and_then(Value::as_bool){result.insert((*key).into(),json!(v));}}
@@ -227,4 +296,12 @@ fn build_report(mut events:Vec<Event>,version:&str,hash:&str,readiness:&Value,ma
         let path=std::env::temp_dir().join(format!("tennoledger-report-test-{}.json",std::process::id()));crate::backup::write(&path,&text).unwrap();let saved:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();assert_eq!(saved["schemaVersion"],1);std::fs::remove_file(path).unwrap();
     }
     #[test]fn arbitrary_server_text_and_paths_are_not_loggable_codes(){for s in ["Authorization: Bearer secret","C:/Users/Private/wm-session.dpapi","person@example.com","app.errors.a b"]{assert!(!code(s));}assert!(code("app.errors.notVerified"));}
+    #[test]fn panic_backtrace_sanitizer_redacts_user_paths_and_bounds_size(){
+        let raw="   0: myframe_desktop::panic_site\n             at C:\\Users\\SecretPlayer\\repo\\src\\main.rs:42\n   1: std::panicking::begin_panic\n             at /Users/OtherUser/rust/lib.rs:10\n";
+        let sanitized=sanitize_backtrace(raw).unwrap();
+        assert!(!sanitized.contains("SecretPlayer"));
+        assert!(!sanitized.contains("OtherUser"));
+        assert!(sanitized.contains("\\Users\\<user>\\repo\\src\\main.rs:42"));
+        assert!(sanitized.contains("/Users/<user>/rust/lib.rs:10"));
+    }
 }

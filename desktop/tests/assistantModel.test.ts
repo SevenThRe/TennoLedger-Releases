@@ -332,8 +332,14 @@ test('search_items ranks exact EN/ZH, pinyin, multi-query dedupe, category filte
     '/Lotus/Types/Recipes/WarframeRecipes/GaussPrimeSystemsComponent',
   );
 
-  // Category filter restricts strictly to requested categories
+  // Category filter restricts strictly to requested categories (including plural/alias normalization)
   const onlyMods = searchItems(ctx, { queries: ['膛线', 'Gauss'], categories: ['mod'] });
+  assert.equal(onlyMods.items.length, 1);
+  assert.equal(onlyMods.items[0].category, 'mod');
+
+  const pluralWarframes = searchItems(ctx, { queries: ['膛线', 'Gauss'], categories: ['Warframes'] });
+  assert.ok(pluralWarframes.items.length >= 1);
+  assert.ok(pluralWarframes.items.every(i => i.category === 'warframe'));
   assert.equal(onlyMods.totalMatched, 1);
   assert.equal(onlyMods.items[0].id, '/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod');
 

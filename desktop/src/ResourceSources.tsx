@@ -12,6 +12,7 @@ import {useDropLocation} from './useDropLocation';
 import {searchText} from './searchText';
 import SearchInput from './SearchInput';
 import {useEscapeHandler} from './escapeStack';
+import {useFocusTrap} from './useFocusTrap';
 import {relicImage} from './relicImage';
 import Artwork from './Artwork';
 import WikiLinks from './WikiLinks';
@@ -41,9 +42,9 @@ export default function ResourceSources({item:initialItem,items,catalog,snapshot
  const favoriteCount=favoritePlan?.inventoryKnown?(favoritePlan.requirements[item.id]?.usedBy.length??0):0;
  const L=(zh:string,eng:string)=>en?eng:zh,name=craftingNames(items,en),location=useDropLocation(en);
  const [data,setData]=useState<{relics:Relic[];sources:Sources}|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0),[search,setSearch]=useState(''),[limit,setLimit]=useState(40),[opened,setOpened]=useState<Relic|null>(null);
- const close=useRef<HTMLButtonElement>(null),scroll=useRef<HTMLDivElement>(null),end=useRef<HTMLDivElement>(null);
+ const close=useRef<HTMLButtonElement>(null),dialogRef=useRef<HTMLElement>(null),scroll=useRef<HTMLDivElement>(null),end=useRef<HTMLDivElement>(null);
  useEscapeHandler(!opened,onClose);
- useEffect(()=>{const previous=document.activeElement as HTMLElement|null;close.current?.focus();return()=>{if(previous?.isConnected)previous.focus();};},[]);
+ useFocusTrap(!opened,dialogRef,{autoFocus:true,restoreFocus:true});
  useEffect(()=>{const controller=new AbortController();let active=true;setError('');setData(null);const timer=setTimeout(()=>controller.abort(),15000);
   loadResourceSourceData(async url=>{const r=await fetch(url,{signal:controller.signal});if(!r.ok)throw Error(`${url}: ${r.status}`);return r.json();}).then(result=>{if(active){setData(result);if(result.failed)setError('partial');}}).catch(e=>{if(active)setError(String(e));}).finally(()=>clearTimeout(timer));return()=>{active=false;clearTimeout(timer);controller.abort();};},[retry]);
  const inventoryKnown=isInventoryAvailable(snapshot);
@@ -69,7 +70,7 @@ export default function ResourceSources({item:initialItem,items,catalog,snapshot
  const officialWiki=useOfficialWiki(item.category!=='resource'?item.id:undefined,item.detail?.wiki);
  const parentOfficialWiki=useOfficialWiki(rawWikiParent?.id,rawWikiParent?.officialWiki);
  const wikiParent=rawWikiParent?{...rawWikiParent,officialWiki:parentOfficialWiki}:undefined;
- return createPortal(<div className="resourceSourceShade" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><section className="resourceSourceDialog" role="dialog" aria-modal="true" aria-label={L('来源与详情','Sources & details')} onKeyDown={e=>{if(opened)return;if(e.key==='Tab'){const nodes=[...e.currentTarget.querySelectorAll<HTMLElement>('button:not(:disabled),input,a[href]')];const first=nodes[0],last=nodes.at(-1);if(e.shiftKey&&document.activeElement===first){e.preventDefault();last?.focus();}else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first?.focus();}}}}>
+ return createPortal(<div className="resourceSourceShade" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><section ref={dialogRef} tabIndex={-1} onKeyDown={e=>{if(e.key==='Tab'&&!dialogRef.current)e.preventDefault();}} className="resourceSourceDialog" role="dialog" aria-modal="true" aria-label={L('来源与详情','Sources & details')}>
   <header><Artwork item={item}/><h3>{name(item.id)}</h3><button ref={close} aria-label={L('关闭来源详情','Close source details')} onClick={onClose}>×</button></header>
   <div className="resourceSourceBody" ref={scroll}>
    {history.length>1&&<button className="resourceBack" onClick={()=>setHistory(h=>h.slice(0,-1))}>{L('返回 ','Back to ')+name(history.at(-2)!.id)}</button>}

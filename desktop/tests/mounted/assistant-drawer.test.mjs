@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { JSDOM } from 'jsdom';
+import { COHESIVE_TOOL_SCHEMAS, ON_DEMAND_TOOL_SCHEMAS } from '../../src/assistant/toolSchemas.ts';
 
 const require = createRequire(new URL('../../package.json', import.meta.url));
 const { build } = require('esbuild');
@@ -75,7 +76,19 @@ createRoot(document.getElementById('root')).render(<App />);`,
             case 'api':
               return {
                 loader: 'js',
-                contents: 'export const native = true; export const loadLedger = async () => null;',
+                contents: `
+                  export const native = true;
+                  export const loadLedger = async () => null;
+                  export const openReferenceUrl = async url => { window.openedRefUrl = url; };
+                  export const registerUiLangResolver = () => {};
+                  export const formatBackendError = err => (err instanceof Error ? err.message : String(err ?? ''));
+                  export const localizeBackendError = err => (err instanceof Error ? err.message : String(err ?? ''));
+                  export const parseBackendError = () => null;
+                  export const hasBackendErrorCode = () => false;
+                  export const isMarketSessionResetError = () => false;
+                  export const toLocalizedError = err => (err instanceof Error ? err : new Error(String(err ?? '')));
+                  export const createLocalizedBackendError = err => (err instanceof Error ? err : new Error(String(err ?? '')));
+                `,
               };
             case 'assistantClient':
               return {
@@ -84,6 +97,7 @@ createRoot(document.getElementById('root')).render(<App />);`,
                   export const runAssistantTurnStream = (...args) => window.mockRunStream(...args);
                   export const fetchProviderModels = (...args) => window.mockFetchModels ? window.mockFetchModels(...args) : Promise.resolve({ models: [], source: 'remote', fetchedAt: '' });
                   export const testAssistantConnection = async () => ({ ok: true, latencyMs: 1, reply: 'OK', toolCalling: 'supported' });
+                  export const runBackgroundMemoryConsolidationLlm = async () => null;
                 `,
               };
             case 'assistantMarketRuntime':
@@ -92,6 +106,7 @@ createRoot(document.getElementById('root')).render(<App />);`,
                 contents: `
                   export const executeMarketOrderPlan = (...args) => window.mockExecutePlan(...args);
                   export const createTauriMarketProvider = () => ({ getSession: async () => ({ connected: false, platform: 'pc' }), getBook: async () => [] });
+                  export const fetchAssistantMarketSession = async () => ({ connected: false, platform: 'pc', user: null });
                 `,
               };
             case 'assistantRuntime':
@@ -121,7 +136,13 @@ createRoot(document.getElementById('root')).render(<App />);`,
                   export const renameAssistantSession = async () => {};
                   export const pinAssistantSession = async () => {};
                   export const deleteAssistantSession = async () => {};
+                  export const searchAssistantSessionsHybrid = async () => [];
                   export const truncateAssistantSessionFrom = async () => {};
+                  export const loadSessionBranches = () => ({});
+                  export const saveSessionBranches = () => {};
+                  export const snapshotBranchBeforeFork = () => ({});
+                  export const selectBranchAtFork = () => ({ branches: {}, messages: [] });
+                  export const commitActiveBranchTail = () => ({});
                 `,
               };
             case 'AccountProvider':
@@ -170,12 +191,28 @@ createRoot(document.getElementById('root')).render(<App />);`,
             case 'todoRuntime':
               return {
                 loader: 'js',
-                contents: 'export const isTodoHudOpen = async () => false; export const openTodoHud = async () => {}; export const toggleTodoHud = async () => false; export const subscribeTodoHudState = () => () => {};',
+                contents: 'export const isTodoHudOpen = async () => false; export const openTodoHud = async () => {}; export const toggleTodoHud = async () => false; export const subscribeTodoHudState = () => () => {}; export const loadTodos = async () => [];',
               };
             case 'react-i18next':
-              return { loader: 'js', contents: 'export const useTranslation = () => ({ i18n: { language: "en" } });' };
+              return {
+                loader: 'js',
+                contents: 'export const useTranslation = () => ({ i18n: { language: "en" }, t: k => k }); export const initReactI18next = { type: "3rdParty", init() {} };',
+              };
             case 'core':
-              return { loader: 'js', contents: 'export const invoke = async () => null; export class Channel {};' };
+              return {
+                loader: 'js',
+                contents: `
+                  export const invoke = async (cmd, args) => {
+                    if (typeof window !== 'undefined' && typeof window.mockInvoke === 'function') {
+                      return window.mockInvoke(cmd, args);
+                    }
+                    if (cmd === 'ordis_emotion_save' && args?.state) return args.state;
+                    return null;
+                  };
+                  export class Channel {};
+                  export const isTauri = () => false;
+                `,
+              };
             case 'event':
               return { loader: 'js', contents: 'export const listen = async () => () => {}; export const emit = async () => {}; export const emitTo = async () => {};' };
             default:
@@ -266,6 +303,13 @@ createRoot(document.getElementById('root')).render(<Harness />);`,
 });
 
 const tick = (ms = 40) => new Promise(r => setTimeout(r, ms));
+async function waitFor(pred, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (pred()) return;
+    await tick(20);
+  }
+}
 
 function setupDom() {
   const dom = new JSDOM('<div id="root"></div>', {
@@ -451,11 +495,11 @@ function makeSamplePlanCard() {
   const { dom, w } = setupDom();
   let resolveStatic;
   let streamStarts = 0;
+  const staticPromise = new Promise(resolve => {
+    resolveStatic = () => resolve({ catalog: [], relics: [] });
+  });
 
-  w.mockLoadStaticData = () =>
-    new Promise(resolve => {
-      resolveStatic = () => resolve({ catalog: [], relics: [] });
-    });
+  w.mockLoadStaticData = () => staticPromise;
   w.mockListSessions = async () => [];
   w.mockSaveTurn = async () => {};
   w.mockExecutePlan = async () => ({ receipts: [] });
@@ -493,7 +537,8 @@ function makeSamplePlanCard() {
   await tick(20);
 
   resolveStatic();
-  await tick(80);
+  await waitFor(() => streamStarts >= 1);
+  await tick(40);
   assert.equal(streamStarts, 1, 'FE-04: Concurrent double-send during static load must start only 1 stream');
   dom.window.close();
   console.log('PASS FE-04: concurrent sendPrompt during static load executes only once');
@@ -737,16 +782,27 @@ function makeSamplePlanCard() {
   });
 
   w.eval(drawerBuilt.outputFiles[0].text);
-  await tick(80);
+  await waitFor(
+    () =>
+      fetchedModelsCount >= 1 &&
+      loadedSessionIds.includes('sess-existing') &&
+      /16k tok/.test(w.document.querySelector('.cmdContextBudgetPill')?.textContent ?? ''),
+  );
 
   // Verify initial session loaded
   assert.ok(loadedSessionIds.includes('sess-existing'), 'Initial workspace session should load');
   assert.match(w.document.body.textContent, /Old reply/, 'Initial session message should render');
 
-  // Verify dynamic tool count in engineTelemetryTooltip (must NOT be hardcoded 14 when 15 schemas exist)
+  // Verify dynamic tool count in engineTelemetryTooltip matches registered cohesive + on-demand tool count
+  const expectedToolCount =
+    Object.keys(COHESIVE_TOOL_SCHEMAS).length + Object.keys(ON_DEMAND_TOOL_SCHEMAS).length;
   const brandEl = w.document.querySelector('.cmdBrand');
   assert.ok(brandEl, 'Brand telemetry element should render');
-  assert.match(brandEl.getAttribute('title') ?? '', /\b15 tools\b/, 'A-P2-2: Engine tooltip must reflect dynamic tool count');
+  assert.match(
+    brandEl.getAttribute('title') ?? '',
+    new RegExp(`\\b${expectedToolCount} tools\\b`),
+    `A-P2-2: Engine tooltip must reflect dynamic tool count (${expectedToolCount})`,
+  );
 
   // Verify remote model contextLength (128000 * 0.45 = 57600 -> capped at 16000 -> "16k tok") vs 32k fallback (14.4k tok -> "14k tok")
   assert.ok(fetchedModelsCount >= 1, 'A-P2-2: Should fetch remote models for contextLength lookup');
@@ -765,4 +821,230 @@ function makeSamplePlanCard() {
   console.log('PASS A-P0-1 & A-P2-2: Floating session handoff, dynamic tool count, and remote contextLength');
 }
 
-console.log('PASS 4 mounted AssistantDrawer/Card regression suites');
+// ---------------------------------------------------------------------------
+// Scenario 5 (M2B): Thumbs Up/Down emotion feedback, Closed-Loop card receipts & follow-up, Mid-Turn Queue & Steer
+// ---------------------------------------------------------------------------
+{
+  const { dom, w } = setupDom();
+  const capturedPrompts = [];
+  const savedTurns = [];
+  const streamControllers = [];
+  const pendingResolvers = [];
+
+  w.mockLoadStaticData = async () => ({ catalog: [], relics: [] });
+  w.mockListSessions = async () => [];
+  w.mockSaveTurn = async (scope, session, msgs) => {
+    savedTurns.push({ scope, session, msgs });
+  };
+  w.mockExecutePlan = async () => ({
+    receipts: [
+      {
+        opId: 'op-1',
+        status: 'succeeded',
+        messageZh: '已上架',
+        messageEn: 'Order posted',
+      },
+    ],
+  });
+  w.mockRunStream = async params => {
+    const idx = capturedPrompts.length;
+    const lastUser = [...(params.messages ?? [])].reverse().find(m => m.role === 'user');
+    capturedPrompts.push(String(lastUser?.content ?? ''));
+    streamControllers.push(params.abortSignal);
+
+    if (idx === 0) {
+      return {
+        text: 'Market plan prepared for review.',
+        reasoning: '',
+        toolRuns: [],
+        cards: [makeSamplePlanCard()],
+        followUps: [],
+        telemetry: {
+          profileId: 'deepseek',
+          modelId: 'deepseek-chat',
+          finishReason: 'stop',
+          totalDurationMs: 25,
+          steps: [],
+        },
+        finishReason: 'stop',
+        hitStepLimit: false,
+      };
+    }
+
+    return await new Promise((resolve, reject) => {
+      if (params.abortSignal?.aborted) {
+        const err = new Error('Aborted');
+        err.name = 'AbortError';
+        reject(err);
+        return;
+      }
+      const onAbort = () => {
+        const err = new Error('Aborted');
+        err.name = 'AbortError';
+        reject(err);
+      };
+      params.abortSignal?.addEventListener('abort', onAbort, { once: true });
+      pendingResolvers.push(() => {
+        params.abortSignal?.removeEventListener('abort', onAbort);
+        resolve({
+          text: `Completed turn #${idx + 1}`,
+          reasoning: '',
+          toolRuns: [],
+          cards: [],
+          followUps: [],
+          telemetry: {
+            profileId: 'deepseek',
+            modelId: 'deepseek-chat',
+            finishReason: 'stop',
+            totalDurationMs: 20,
+            steps: [],
+          },
+          finishReason: 'stop',
+          hitStepLimit: false,
+        });
+      });
+    });
+  };
+
+  w.eval(drawerBuilt.outputFiles[0].text);
+  await tick(60);
+
+  const setTextareaVal = val => {
+    const ta = w.document.querySelector('textarea');
+    assert.ok(ta, 'Composer textarea should exist');
+    assert.equal(ta.disabled, false, 'M2B: Textarea must stay enabled');
+    Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set.call(ta, val);
+    ta.dispatchEvent(new w.Event('input', { bubbles: true }));
+    return ta;
+  };
+
+  // Turn 1: produces a MarketPlanCard and a completed assistant bubble
+  const ta1 = setTextareaVal('Draft Galvanized Chamber sell order');
+  await tick(20);
+  ta1.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await waitFor(() => Boolean(w.document.querySelector('button[aria-label="Thumbs up"]')));
+
+  // Verify Thumbs Up / Down feedback buttons & single-fire emotion state update
+  const upBtn = w.document.querySelector('button[aria-label="Thumbs up"]');
+  const downBtn = w.document.querySelector('button[aria-label="Thumbs down"]');
+  assert.ok(upBtn && downBtn, 'M2B: Thumbs up and thumbs down buttons must render on completed reply');
+  assert.equal(upBtn.disabled, false);
+  assert.equal(downBtn.disabled, false);
+  upBtn.click();
+  await tick(50);
+  assert.equal(upBtn.getAttribute('aria-pressed'), 'true', 'M2B: Thumbs up must mark aria-pressed="true"');
+  assert.equal(upBtn.disabled, true, 'M2B: Thumbs up must lock after click to prevent double-fire');
+  assert.equal(downBtn.disabled, true, 'M2B: Thumbs down must lock after feedback is recorded');
+  const storedEmoRaw = w.localStorage.getItem('tennoledger.ordis-emotion.v1:acc-1');
+  assert.ok(storedEmoRaw, 'M2B: Emotion state must persist after thumbs feedback');
+  const storedEmo = JSON.parse(storedEmoRaw);
+  assert.equal(storedEmo.mood, 'happy', 'M2B: Positive feedback must update Ordis mood to happy');
+  assert.ok(storedEmo.affinity > 50, 'M2B: Positive feedback must raise affinity');
+
+  // Settle MarketPlanCard post-stream -> verify action receipt attached & Follow-Up button wired
+  const confirmBtn = Array.from(w.document.querySelectorAll('button')).find(b =>
+    /Confirm\s*&\s*Submit/i.test(b.textContent ?? ''),
+  );
+  assert.ok(confirmBtn, 'M2B: Post-stream MarketPlanCard confirm button should exist');
+  confirmBtn.click();
+  await waitFor(() =>
+    Array.from(w.document.querySelectorAll('button')).some(b =>
+      /Ask Ordis to follow up/i.test(b.textContent ?? ''),
+    ),
+  );
+
+  const receiptSave = savedTurns.find(t =>
+    t.msgs.some(m => Array.isArray(m.memory?.actionReceipts) && m.memory.actionReceipts.length > 0),
+  );
+  assert.ok(receiptSave, 'M2B: Settling card must persist actionReceipts in TurnWorkingMemory');
+  const savedReceiptMsg = receiptSave.msgs.find(m => m.role === 'assistant');
+  assert.equal(savedReceiptMsg.memory.actionReceipts[0].phase, 'completed');
+  assert.equal(savedReceiptMsg.memory.actionReceipts[0].succeededCount, 1);
+  assert.match(
+    savedReceiptMsg.memory.plannerSummary ?? '',
+    /Action Receipt:.*market_plan/i,
+    'M2B: Settled card receipt must also populate plannerSummary',
+  );
+
+  // Click "Ask Ordis to follow up" -> starts Turn 2 (which stays pending/streaming)
+  const followUpBtn = Array.from(w.document.querySelectorAll('button')).find(b =>
+    /Ask Ordis to follow up/i.test(b.textContent ?? ''),
+  );
+  assert.ok(followUpBtn, 'M2B: Follow-up button must appear on settled MarketPlanCard');
+  followUpBtn.click();
+  await waitFor(() => capturedPrompts.length === 2);
+  assert.match(
+    capturedPrompts[1],
+    /Create 1 sell order.*1 succeeded/i,
+    'M2B: Clicking follow-up button must send a grounded receipt summary prompt',
+  );
+
+  // Mid-Turn Queue UI while Turn 2 is streaming: enqueue via Enter, cancel, re-queue via Queue button
+  const ta2 = setTextareaVal('Temporary queued question');
+  await tick(20);
+  ta2.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await waitFor(() => Boolean(w.document.querySelector('.ordisQueuedFollowUpBar')));
+  assert.match(
+    w.document.querySelector('.ordisQueuedFollowUpBar')?.textContent ?? '',
+    /Temporary queued question/,
+    'M2B: Queued bar must display preview text',
+  );
+  const cancelQueueBtn = Array.from(
+    w.document.querySelectorAll('.ordisQueuedFollowUpBar button'),
+  ).find(b => /Cancel/i.test(b.textContent ?? ''));
+  assert.ok(cancelQueueBtn, 'M2B: Queued bar must provide Cancel button');
+  cancelQueueBtn.click();
+  await tick(30);
+  assert.equal(
+    w.document.querySelector('.ordisQueuedFollowUpBar'),
+    null,
+    'M2B: Clicking Cancel must dismiss queued follow-up bar',
+  );
+
+  // Queue via Queue button, complete Turn 2 normally -> auto-submits Turn 3!
+  setTextareaVal('Auto follow-up after turn 2');
+  await tick(20);
+  const queueBtn = w.document.querySelector('button[aria-label="Queue follow-up"]');
+  assert.ok(queueBtn, 'M2B: Queue button must render when typing during generation');
+  queueBtn.click();
+  await waitFor(() => Boolean(w.document.querySelector('.ordisQueuedFollowUpBar')));
+
+  pendingResolvers.shift()();
+  await waitFor(() => capturedPrompts.length === 3);
+  assert.equal(
+    capturedPrompts[2],
+    'Auto follow-up after turn 2',
+    'M2B: Normal turn completion must automatically pop and submit queued follow-up',
+  );
+
+  // Mid-Turn Steering: while Turn 3 is streaming, queue another prompt and click "Interrupt & Ask Now"
+  const ta3 = setTextareaVal('Urgent steering override');
+  await tick(20);
+  ta3.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await waitFor(() => Boolean(w.document.querySelector('.ordisQueuedFollowUpBar')));
+  const steerBtn = Array.from(
+    w.document.querySelectorAll('.ordisQueuedFollowUpBar button'),
+  ).find(b => /Interrupt/i.test(b.textContent ?? ''));
+  assert.ok(steerBtn, 'M2B: Queued bar must provide Interrupt & Ask Now button');
+  steerBtn.click();
+  await waitFor(() => capturedPrompts.length === 4);
+  assert.equal(
+    streamControllers[2]?.aborted,
+    true,
+    'M2B: Steering must abort the active turn immediately',
+  );
+  assert.equal(
+    capturedPrompts[3],
+    'Urgent steering override',
+    'M2B: Steering must immediately run the queued prompt',
+  );
+
+  // Finish Turn 4 cleanly
+  pendingResolvers.pop()?.();
+  await tick(40);
+
+  dom.window.close();
+  console.log('PASS M2B: Thumbs feedback, closed-loop action receipts + follow-up, mid-turn queue & steering');
+}
+
+console.log('PASS 5 mounted AssistantDrawer/Card regression suites');

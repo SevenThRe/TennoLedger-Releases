@@ -16,48 +16,71 @@ fn is_link(metadata:&fs::Metadata)->bool{
  #[cfg(not(windows))]{metadata.file_type().is_symlink()}
 }
 fn directory(base:&Path)->Result<PathBuf,String>{
- fs::create_dir_all(base).map_err(|_|"无法创建应用数据目录")?;let base_meta=fs::symlink_metadata(base).map_err(|_|"应用数据目录不可用")?;if is_link(&base_meta)||!base_meta.is_dir(){return Err("应用数据目录不能是链接".into());}let base=base.canonicalize().map_err(|_|"应用数据目录不可用")?;let path=base.join("themes");
- match fs::symlink_metadata(&path){Ok(meta)=>{if is_link(&meta)||!meta.is_dir(){return Err("主题目录不能是链接或文件".into());}},Err(e)if e.kind()==std::io::ErrorKind::NotFound=>fs::create_dir(&path).map_err(|_|"无法创建主题目录")?,Err(_)=>return Err("主题目录不可用".into())}
- let canonical=path.canonicalize().map_err(|_|"主题目录不可用")?;if canonical.parent()!=Some(base.as_path()){return Err("主题目录超出应用范围".into());}Ok(canonical)
+ fs::create_dir_all(base).map_err(|_|crate::i18n_error::code("APP_DATA_DIR_CREATE_FAILED"))?;let base_meta=fs::symlink_metadata(base).map_err(|_|crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;if is_link(&base_meta)||!base_meta.is_dir(){return Err(crate::i18n_error::code("APP_DATA_DIR_IS_LINK"));}let base=base.canonicalize().map_err(|_|crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;let path=base.join("themes");
+ match fs::symlink_metadata(&path){Ok(meta)=>{if is_link(&meta)||!meta.is_dir(){return Err(crate::i18n_error::code("THEME_DIR_INVALID"));}},Err(e)if e.kind()==std::io::ErrorKind::NotFound=>fs::create_dir(&path).map_err(|_|crate::i18n_error::code("THEME_DIR_CREATE_FAILED"))?,Err(_)=>return Err(crate::i18n_error::code("THEME_DIR_INVALID"))}
+ let canonical=path.canonicalize().map_err(|_|crate::i18n_error::code("THEME_DIR_INVALID"))?;if canonical.parent()!=Some(base.as_path()){return Err(crate::i18n_error::code("THEME_DIR_INVALID"));}Ok(canonical)
 }
 fn icon_bytes(value:&str)->Result<Vec<u8>,String>{
- if value.is_empty(){return Ok(vec![]);}if value.len()>22000||value.len()%4!=0{return Err("图标超过15KB或格式无效".into());}
+ if value.is_empty(){return Ok(vec![]);}if value.len()>22000||value.len()%4!=0{return Err(crate::i18n_error::code("THEME_ICON_INVALID"));}
  let digit=|c:u8|->Option<u32>{match c{b'A'..=b'Z'=>Some(u32::from(c-b'A')),b'a'..=b'z'=>Some(u32::from(c-b'a')+26),b'0'..=b'9'=>Some(u32::from(c-b'0')+52),b'+'=>Some(62),b'/'=>Some(63),_=>None}};
- let mut bytes=vec![];for (index,chunk)in value.as_bytes().chunks_exact(4).enumerate(){let a=digit(chunk[0]).ok_or("图标编码无效")?;let b=digit(chunk[1]).ok_or("图标编码无效")?;let last=(index+1)*4==value.len();if chunk[2]==b'='&&!last||chunk[3]==b'='&&!last||chunk[2]==b'='&&chunk[3]!=b'='{return Err("图标编码无效".into());}let c=if chunk[2]==b'='{0}else{digit(chunk[2]).ok_or("图标编码无效")?};let d=if chunk[3]==b'='{0}else{digit(chunk[3]).ok_or("图标编码无效")?};let n=a<<18|b<<12|c<<6|d;bytes.push((n>>16)as u8);if chunk[2]!=b'='{bytes.push((n>>8)as u8);}if chunk[3]!=b'='{bytes.push(n as u8);}}
- if bytes.len()>15000||bytes.len()<24||&bytes[..8]!=b"\x89PNG\r\n\x1a\n"||&bytes[12..16]!=b"IHDR"{return Err("图标必须是15KB以内PNG".into());}let w=u32::from_be_bytes(bytes[16..20].try_into().unwrap());let h=u32::from_be_bytes(bytes[20..24].try_into().unwrap());if !(1..=1024).contains(&w)||!(1..=1024).contains(&h){return Err("主题图标尺寸无效".into());}Ok(bytes)
+ let mut bytes=vec![];for (index,chunk)in value.as_bytes().chunks_exact(4).enumerate(){let a=digit(chunk[0]).ok_or_else(|| crate::i18n_error::code("THEME_ICON_INVALID"))?;let b=digit(chunk[1]).ok_or_else(|| crate::i18n_error::code("THEME_ICON_INVALID"))?;let last=(index+1)*4==value.len();if chunk[2]==b'='&&!last||chunk[3]==b'='&&!last||chunk[2]==b'='&&chunk[3]!=b'='{return Err(crate::i18n_error::code("THEME_ICON_INVALID"));}let c=if chunk[2]==b'='{0}else{digit(chunk[2]).ok_or_else(|| crate::i18n_error::code("THEME_ICON_INVALID"))?};let d=if chunk[3]==b'='{0}else{digit(chunk[3]).ok_or_else(|| crate::i18n_error::code("THEME_ICON_INVALID"))?};let n=a<<18|b<<12|c<<6|d;bytes.push((n>>16)as u8);if chunk[2]!=b'='{bytes.push((n>>8)as u8);}if chunk[3]!=b'='{bytes.push(n as u8);}}
+ if bytes.len()>15000||bytes.len()<24||&bytes[..8]!=b"\x89PNG\r\n\x1a\n"||&bytes[12..16]!=b"IHDR"{return Err(crate::i18n_error::code("THEME_ICON_INVALID"));}let w=u32::from_be_bytes(bytes[16..20].try_into().unwrap());let h=u32::from_be_bytes(bytes[20..24].try_into().unwrap());if !(1..=1024).contains(&w)||!(1..=1024).contains(&h){return Err(crate::i18n_error::code("THEME_ICON_INVALID"));}Ok(bytes)
 }
 fn validated(mut preset:ThemePreset)->Result<ThemePreset,String>{
- if preset.name.trim().is_empty()||preset.name.encode_utf16().count()>64||preset.author.encode_utf16().count()>64||preset.name.chars().any(char::is_control)||preset.author.chars().any(char::is_control){return Err("主题名称或作者无效".into());}preset.name=preset.name.trim().into();preset.author=preset.author.trim().into();
- if preset.color_data.len()>16384{return Err("主题颜色文本过大".into());}let mut seen=std::collections::BTreeSet::new();let mut colors=vec![];
- for line in preset.color_data.lines().map(str::trim).filter(|s|!s.is_empty()){let(key,value)=line.split_once(':').ok_or("主题颜色格式无效")?;let key=key.trim().strip_prefix("--").ok_or("主题颜色字段无效")?;if !SLOTS.contains(&key)||!seen.insert(key.to_owned()){return Err("主题颜色字段未知或重复".into());}let value=value.trim().strip_suffix(';').unwrap_or(value.trim()).trim();if !matches!(value.len(),7|9)||!value.starts_with('#')||!value[1..].bytes().all(|b|b.is_ascii_hexdigit()){return Err("主题颜色必须是六位或八位十六进制颜色".into());}colors.push(format!("--{key}: {};",value.to_ascii_lowercase()));}
- if colors.is_empty(){return Err("主题颜色为空".into());}preset.color_data=colors.join("\r\n");icon_bytes(&preset.icon_base64)?;
- if let Some(date)=&preset.creation_date{if date.len()>64||chrono::DateTime::parse_from_rfc3339(date).is_err(){return Err("主题日期无效".into());}}else{preset.creation_date=Some(chrono::Utc::now().to_rfc3339());}Ok(preset)
+ if preset.name.trim().is_empty()||preset.name.encode_utf16().count()>64||preset.author.encode_utf16().count()>64||preset.name.chars().any(char::is_control)||preset.author.chars().any(char::is_control){return Err(crate::i18n_error::code("THEME_META_INVALID"));}preset.name=preset.name.trim().into();preset.author=preset.author.trim().into();
+ if preset.color_data.len()>16384{return Err(crate::i18n_error::code("THEME_COLORS_TOO_LARGE"));}let mut seen=std::collections::BTreeSet::new();let mut colors=vec![];
+ for line in preset.color_data.lines().map(str::trim).filter(|s|!s.is_empty()){let(key,value)=line.split_once(':').ok_or_else(|| crate::i18n_error::code("THEME_COLORS_INVALID"))?;let key=key.trim().strip_prefix("--").ok_or_else(|| crate::i18n_error::code("THEME_COLORS_INVALID"))?;if !SLOTS.contains(&key)||!seen.insert(key.to_owned()){return Err(crate::i18n_error::code("THEME_COLORS_INVALID"));}let value=value.trim().strip_suffix(';').unwrap_or(value.trim()).trim();if !matches!(value.len(),7|9)||!value.starts_with('#')||!value[1..].bytes().all(|b|b.is_ascii_hexdigit()){return Err(crate::i18n_error::code("THEME_COLORS_INVALID"));}colors.push(format!("--{key}: {};",value.to_ascii_lowercase()));}
+ if colors.is_empty(){return Err(crate::i18n_error::code("THEME_COLORS_EMPTY"));}preset.color_data=colors.join("\r\n");icon_bytes(&preset.icon_base64)?;
+ if let Some(date)=&preset.creation_date{if date.len()>64||chrono::DateTime::parse_from_rfc3339(date).is_err(){return Err(crate::i18n_error::code("THEME_DATE_INVALID"));}}else{preset.creation_date=Some(chrono::Utc::now().to_rfc3339());}Ok(preset)
 }
 fn safe_name(value:&str)->bool{!value.is_empty()&&value.len()<=240&&value.ends_with(".alecatheme")&&!value.starts_with('.')&&value.chars().all(|c|!c.is_control()&&!"/\\:<>|?*".contains(c))}
 fn read_file(dir:&Path,name:&str)->Result<ThemeFile,String>{
- if !safe_name(name){return Err("主题文件名无效".into());}let path=dir.join(name);let meta=fs::symlink_metadata(&path).map_err(|_|"主题文件不可读")?;if is_link(&meta)||!meta.is_file()||meta.len()>MAX_BYTES{return Err("主题文件不能是链接且必须小于64KB".into());}
- let mut options=OpenOptions::new();options.read(true);#[cfg(windows)]{use std::os::windows::fs::OpenOptionsExt;options.custom_flags(0x00200000);}let file=options.open(path).map_err(|_|"主题文件不可读")?;let opened=file.metadata().map_err(|_|"主题文件不可读")?;if is_link(&opened)||!opened.is_file(){return Err("主题文件不能是链接".into());}
- let mut content=String::new();file.take(MAX_BYTES+1).read_to_string(&mut content).map_err(|_|"主题文件不是有效UTF-8")?;if content.len()>MAX_BYTES as usize{return Err("主题文件过大".into());}let preset:ThemePreset=serde_json::from_str(content.trim_start_matches('\u{feff}')).map_err(|_|"主题JSON无效")?;let preset=validated(preset)?;
- Ok(ThemeFile{file_name:name.into(),content:serde_json::to_string(&preset).map_err(|_|"主题序列化失败")?})
+ if !safe_name(name){return Err(crate::i18n_error::code("THEME_FILENAME_INVALID"));}let path=dir.join(name);let meta=fs::symlink_metadata(&path).map_err(|_|crate::i18n_error::code("THEME_FILE_READ_FAILED"))?;if is_link(&meta)||!meta.is_file()||meta.len()>MAX_BYTES{return Err(crate::i18n_error::code("THEME_FILE_LINK_OR_LARGE"));}
+ let mut options=OpenOptions::new();options.read(true);#[cfg(windows)]{use std::os::windows::fs::OpenOptionsExt;options.custom_flags(0x00200000);}let file=options.open(path).map_err(|_|crate::i18n_error::code("THEME_FILE_READ_FAILED"))?;let opened=file.metadata().map_err(|_|crate::i18n_error::code("THEME_FILE_READ_FAILED"))?;if is_link(&opened)||!opened.is_file(){return Err(crate::i18n_error::code("THEME_FILE_LINK_OR_LARGE"));}
+ let mut content=String::new();file.take(MAX_BYTES+1).read_to_string(&mut content).map_err(|_|crate::i18n_error::code("THEME_FILE_UTF8_INVALID"))?;if content.len()>MAX_BYTES as usize{return Err(crate::i18n_error::code("THEME_FILE_LINK_OR_LARGE"));}let preset:ThemePreset=serde_json::from_str(content.trim_start_matches('\u{feff}')).map_err(|_|crate::i18n_error::code("THEME_FILE_JSON_INVALID"))?;let preset=validated(preset)?;
+ Ok(ThemeFile{file_name:name.into(),content:serde_json::to_string(&preset).map_err(|_|crate::i18n_error::code("THEME_SERIALIZE_FAILED"))?})
 }
-fn list_at(base:&Path)->Result<ThemeLibrary,String>{let dir=directory(base)?;let mut names=vec![];for (index,entry)in fs::read_dir(&dir).map_err(|_|"主题目录不可读")?.enumerate(){if index>=500{return Err("主题目录文件过多".into());}let entry=entry.map_err(|_|"主题目录不可读")?;let Some(name)=entry.file_name().to_str().map(str::to_owned)else{continue;};if name.ends_with(".alecatheme"){names.push(name);}}if names.len()>MAX_FILES{return Err("主题目录最多支持50个主题".into());}names.sort();let mut files=vec![];let mut errors=vec![];for name in names{match read_file(&dir,&name){Ok(file)=>files.push(file),Err(error)=>errors.push(ThemeError{file_name:name,error})}}Ok(ThemeLibrary{files,errors})}
-fn save_at(base:&Path,preset:ThemePreset)->Result<ThemeFile,String>{let preset=validated(preset)?;let dir=directory(base)?;let name=format!("{:x}.alecatheme",Sha256::digest(format!("{}\0{}",preset.name,preset.author).as_bytes()));let target=dir.join(&name);if let Ok(meta)=fs::symlink_metadata(&target){if is_link(&meta)||!meta.is_file(){return Err("目标主题文件不能是链接".into());}}else{let entries=fs::read_dir(&dir).map_err(|_|"主题目录不可读")?.take(501).collect::<Result<Vec<_>,_>>().map_err(|_|"主题目录不可读")?;if entries.len()>500{return Err("主题目录文件过多".into());}let count=entries.iter().filter(|entry|entry.file_name().to_string_lossy().ends_with(".alecatheme")).count();if count>=MAX_FILES{return Err("最多保存50个主题".into());}}
- let content=serde_json::to_string_pretty(&preset).map_err(|_|"主题序列化失败")?;if content.len()>MAX_BYTES as usize{return Err("主题文件过大".into());}let temp=dir.join(format!(".theme-{}-{}.tmp",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
- let result:Result<(),String>=(||{let mut file=OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|_|"无法创建主题临时文件")?;file.write_all(content.as_bytes()).map_err(|_|"主题写入失败")?;file.sync_all().map_err(|_|"主题写入失败")?;drop(file);fs::rename(&temp,&target).map_err(|_|"主题替换失败")?;Ok(())})();if result.is_err(){let _=fs::remove_file(temp);}result?;Ok(ThemeFile{file_name:name,content})
+pub(crate) fn list_at(base:&Path)->Result<ThemeLibrary,String>{let dir=directory(base)?;let mut names=vec![];for (index,entry)in fs::read_dir(&dir).map_err(|_|crate::i18n_error::code("THEME_DIR_READ_FAILED"))?.enumerate(){if index>=500{return Err(crate::i18n_error::code("THEME_DIR_LIMIT_EXCEEDED"));}let entry=entry.map_err(|_|crate::i18n_error::code("THEME_DIR_READ_FAILED"))?;let Some(name)=entry.file_name().to_str().map(str::to_owned)else{continue;};if name.ends_with(".alecatheme"){names.push(name);}}if names.len()>MAX_FILES{return Err(crate::i18n_error::code("THEME_DIR_LIMIT_EXCEEDED"));}names.sort();let mut files=vec![];let mut errors=vec![];for name in names{match read_file(&dir,&name){Ok(file)=>files.push(file),Err(error)=>errors.push(ThemeError{file_name:name,error})}}Ok(ThemeLibrary{files,errors})}
+pub(crate) fn save_at(base:&Path,preset:ThemePreset)->Result<ThemeFile,String>{let preset=validated(preset)?;let dir=directory(base)?;let name=format!("{:x}.alecatheme",Sha256::digest(format!("{}\0{}",preset.name,preset.author).as_bytes()));let target=dir.join(&name);if let Ok(meta)=fs::symlink_metadata(&target){if is_link(&meta)||!meta.is_file(){return Err(crate::i18n_error::code("THEME_FILE_LINK_OR_LARGE"));}}else{let entries=fs::read_dir(&dir).map_err(|_|crate::i18n_error::code("THEME_DIR_READ_FAILED"))?.take(501).collect::<Result<Vec<_>,_>>().map_err(|_|crate::i18n_error::code("THEME_DIR_READ_FAILED"))?;if entries.len()>500{return Err(crate::i18n_error::code("THEME_DIR_LIMIT_EXCEEDED"));}let count=entries.iter().filter(|entry|entry.file_name().to_string_lossy().ends_with(".alecatheme")).count();if count>=MAX_FILES{return Err(crate::i18n_error::code("THEME_DIR_LIMIT_EXCEEDED"));}}
+ let content=serde_json::to_string_pretty(&preset).map_err(|_|crate::i18n_error::code("THEME_SERIALIZE_FAILED"))?;if content.len()>MAX_BYTES as usize{return Err(crate::i18n_error::code("THEME_FILE_LINK_OR_LARGE"));}let temp=dir.join(format!(".theme-{}-{}.tmp",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
+ let result:Result<(),String>=(||{let mut file=OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|_|crate::i18n_error::code("THEME_WRITE_FAILED"))?;file.write_all(content.as_bytes()).map_err(|_|crate::i18n_error::code("THEME_WRITE_FAILED"))?;file.sync_all().map_err(|_|crate::i18n_error::code("THEME_WRITE_FAILED"))?;drop(file);fs::rename(&temp,&target).map_err(|_|crate::i18n_error::code("THEME_WRITE_FAILED"))?;Ok(())})();if result.is_err(){let _=fs::remove_file(temp);}result?;Ok(ThemeFile{file_name:name,content})
 }
-fn delete_at(base:&Path,name:&str)->Result<(),String>{let dir=directory(base)?;read_file(&dir,name)?;fs::remove_file(dir.join(name)).map_err(|_|"主题删除失败".into())}
-fn app_base(app:&tauri::AppHandle)->Result<PathBuf,String>{app.path().app_data_dir().map_err(|_|"应用数据目录不可用".into())}
-#[tauri::command]pub fn theme_presets_list(app:tauri::AppHandle)->Result<ThemeLibrary,String>{list_at(&app_base(&app)?)}
-#[tauri::command]pub fn theme_presets_save(preset:ThemePreset,app:tauri::AppHandle)->Result<ThemeFile,String>{save_at(&app_base(&app)?,preset)}
-#[tauri::command]pub fn theme_presets_delete(file_name:String,app:tauri::AppHandle)->Result<(),String>{delete_at(&app_base(&app)?,&file_name)}
-#[tauri::command]pub fn theme_presets_open(app:tauri::AppHandle)->Result<(),String>{let dir=directory(&app_base(&app)?)?;open_directory(&dir)}
-#[cfg(windows)]fn open_directory(dir:&Path)->Result<(),String>{use std::os::windows::ffi::OsStrExt;let operation:Vec<u16>="open".encode_utf16().chain(Some(0)).collect();let path:Vec<u16>=dir.as_os_str().encode_wide().chain(Some(0)).collect();#[link(name="shell32")]extern "system"{fn ShellExecuteW(window:*mut std::ffi::c_void,verb:*const u16,file:*const u16,params:*const u16,directory:*const u16,show:i32)->isize;}let result=unsafe{ShellExecuteW(std::ptr::null_mut(),operation.as_ptr(),path.as_ptr(),std::ptr::null(),std::ptr::null(),1)};if result<=32{Err("无法打开主题目录".into())}else{Ok(())}}
-#[cfg(not(windows))]fn open_directory(_: &Path)->Result<(),String>{Err("此平台尚未配置主题目录打开方式".into())}
+fn delete_at(base:&Path,name:&str)->Result<(),String>{let dir=directory(base)?;read_file(&dir,name)?;fs::remove_file(dir.join(name)).map_err(|_|crate::i18n_error::code("THEME_DELETE_FAILED"))}
+fn app_base(app:&tauri::AppHandle)->Result<PathBuf,String>{app.path().app_data_dir().map_err(|_|crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))}
+#[tauri::command]
+pub async fn theme_presets_list(app:tauri::AppHandle)->Result<ThemeLibrary,String>{
+ tauri::async_runtime::spawn_blocking(move||list_at(&app_base(&app)?))
+  .await
+  .map_err(|_|crate::i18n_error::code("THEME_DIR_READ_FAILED"))?
+}
+#[tauri::command]
+pub async fn theme_presets_save(preset:ThemePreset,app:tauri::AppHandle)->Result<ThemeFile,String>{
+ tauri::async_runtime::spawn_blocking(move||save_at(&app_base(&app)?,preset))
+  .await
+  .map_err(|_|crate::i18n_error::code("THEME_WRITE_FAILED"))?
+}
+#[tauri::command]
+pub async fn theme_presets_delete(file_name:String,app:tauri::AppHandle)->Result<(),String>{
+ tauri::async_runtime::spawn_blocking(move||delete_at(&app_base(&app)?,&file_name))
+  .await
+  .map_err(|_|crate::i18n_error::code("THEME_DELETE_FAILED"))?
+}
+#[tauri::command]
+pub async fn theme_presets_open(app:tauri::AppHandle)->Result<(),String>{
+ tauri::async_runtime::spawn_blocking(move||{let dir=directory(&app_base(&app)?)?;open_directory(&dir)})
+  .await
+  .map_err(|_|crate::i18n_error::code("THEME_OPEN_DIR_FAILED"))?
+}
+#[cfg(windows)]fn open_directory(dir:&Path)->Result<(),String>{use std::os::windows::ffi::OsStrExt;let operation:Vec<u16>="open".encode_utf16().chain(Some(0)).collect();let path:Vec<u16>=dir.as_os_str().encode_wide().chain(Some(0)).collect();#[link(name="shell32")]extern "system"{fn ShellExecuteW(window:*mut std::ffi::c_void,verb:*const u16,file:*const u16,params:*const u16,directory:*const u16,show:i32)->isize;}let result=unsafe{ShellExecuteW(std::ptr::null_mut(),operation.as_ptr(),path.as_ptr(),std::ptr::null(),std::ptr::null(),1)};if result<=32{Err(crate::i18n_error::code("THEME_OPEN_DIR_FAILED"))}else{Ok(())}}
+#[cfg(not(windows))]fn open_directory(_: &Path)->Result<(),String>{Err(crate::i18n_error::code("THEME_OPEN_DIR_UNSUPPORTED"))}
 #[cfg(test)]mod tests{use super::*;
  #[test]fn reference_community_presets_validate_and_keep_alpha(){
   let presets:Vec<ThemePreset>=serde_json::from_str(include_str!("../../src/communityThemes.json")).unwrap();
   assert_eq!(presets.len(),17);
-  for preset in presets{let name=preset.name.clone();let valid=validated(preset).unwrap_or_else(|e|panic!("{name}: {e}"));if name=="Legacy"{assert!(valid.color_data.contains("#efd948bd"));}}
+  for preset in presets{let name=preset.name.clone();validated(preset).unwrap_or_else(|e|panic!("{name}: {e}"));}
+  let mut alpha_preset=preset();
+  alpha_preset.color_data="--color-buy: #EFD948BD;".into();
+  assert!(validated(alpha_preset).unwrap().color_data.contains("#efd948bd"));
  }
  fn root()->PathBuf{let dir=std::env::temp_dir().join(format!("myframe-theme-test-{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap()));fs::create_dir_all(&dir).unwrap();dir}
  fn preset()->ThemePreset{ThemePreset{name:"Synthetic theme".into(),author:"Fixture".into(),icon_base64:String::new(),color_data:SLOTS.iter().map(|key|format!("--{key}: #123456;")).collect::<Vec<_>>().join("\n"),creation_date:None}}

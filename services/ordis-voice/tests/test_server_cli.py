@@ -55,7 +55,7 @@ def test_server_health_redacts_secrets_and_paths(tmp_path: Path) -> None:
         resp = client.get("/health", headers={"Origin": "http://tauri.localhost"})
 
     assert resp.status_code == 200
-    assert resp.headers.get("access-control-allow-origin") == "*"
+    assert resp.headers.get("access-control-allow-origin") == "http://tauri.localhost"
 
     raw_body = resp.text
     assert secret_key not in raw_body
@@ -335,3 +335,126 @@ def test_cli_serve_invokes_uvicorn_with_overrides(monkeypatch: pytest.MonkeyPatc
     assert called["port"] == 9123
     assert called["app"].state.config.preset_name == "bypass"
     assert called["app"].state.config.backend == "mock"
+
+
+def test_server_strict_cors_blocks_external_origins_and_allows_localhost() -> None:
+    cfg = _make_config(backend="mock")
+    app = create_app(cfg)
+
+    with TestClient(app) as client:
+        for origin in (
+            "http://127.0.0.1:5173",
+            "http://localhost:1420",
+            "http://tauri.localhost",
+            "https://tauri.localhost",
+        ):
+            r = client.get("/health", headers={"Origin": origin})
+            assert r.status_code == 200
+            assert r.headers.get("access-control-allow-origin") == origin
+
+        blocked = client.get("/health", headers={"Origin": "https://evil.example"})
+        assert blocked.status_code == 200
+        assert blocked.headers.get("access-control-allow-origin") is None
+
+
+def test_server_bearer_auth_and_text_length_and_cache_header() -> None:
+    cfg = _make_config(backend="mock")
+    secret = "ordis-session-secret-token-42"
+    app = create_app(cfg, auth_token=secret, max_text_chars=50)
+
+    with TestClient(app) as client:
+        health = client.get("/health")
+        assert health.status_code == 200
+        assert health.json()["auth_required"] is True
+        assert secret not in health.text
+
+        unauth_presets = client.get("/api/presets")
+        assert unauth_presets.status_code == 401
+
+        bad_synth = client.post(
+            "/api/synthesize",
+            headers={"Authorization": "Bearer wrong-token"},
+            json={"text": "Hello Operator"},
+        )
+        assert bad_synth.status_code == 401
+
+        auth_headers = {"Authorization": f"Bearer {secret}"}
+        ok_presets = client.get("/api/presets", headers=auth_headers)
+        assert ok_presets.status_code == 200
+
+        too_long = client.post(
+            "/api/synthesize",
+            headers=auth_headers,
+            json={"text": "a" * 51},
+        )
+        assert too_long.status_code == 400
+
+        too_long_stream = client.post(
+            "/api/synthesize/stream",
+            headers=auth_headers,
+            json={"text": "b" * 51},
+        )
+        assert too_long_stream.status_code == 400
+
+        first = client.post(
+            "/api/synthesize",
+            headers=auth_headers,
+            json={"text": "Operator, systems nominal."},
+        )
+        assert first.status_code == 200
+        assert first.headers.get("X-Ordis-Cache") == "MISS"
+
+        second = client.post(
+            "/api/synthesize",
+            headers=auth_headers,
+            json={"text": "Operator, systems nominal."},
+        )
+        assert second.status_code == 200
+        assert second.headers.get("X-Ordis-Cache") == "HIT"
+        assert second.content == first.content
+
+
+@pytest.mark.asyncio
+async def test_server_concurrency_semaphore_caps_parallel_syntheses() -> None:
+    import asyncio
+    import httpx
+
+    active = 0
+    peak = 0
+
+    class _SlowBackend:
+        name = "slow"
+
+        async def synthesize(
+            self,
+            text: str,
+            mode: VoiceMode,
+            *,
+            sample_rate: int = 24000,
+        ) -> AudioBuffer:
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            try:
+                await asyncio.sleep(0.05)
+                samples = np.zeros(int(sample_rate * 0.1), dtype=np.float32)
+                return AudioBuffer(samples=samples, sample_rate=sample_rate)
+            finally:
+                active -= 1
+
+        async def aclose(self) -> None:
+            return None
+
+    cfg = _make_config(backend="mock")
+    app = create_app(cfg, backend=_SlowBackend(), max_concurrent=2)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:8789") as client:
+        responses = await asyncio.gather(
+            *[
+                client.post("/api/synthesize", json={"text": f"Unique line {idx}"})
+                for idx in range(5)
+            ]
+        )
+
+    assert all(r.status_code == 200 for r in responses)
+    assert peak <= 2

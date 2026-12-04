@@ -1,0 +1,14 @@
+name = "tennoledger-stats-share"
+main = "server.mjs"
+compatibility_date = "2025-10-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+TRUST_PROXY = "true"
+TRUSTED_PROXY_HOPS = "1"
+STATS_RATE_LIMIT_PER_MIN = "120"
+ADMIN_RATE_LIMIT_PER_MIN = "60"
+
+# Configure secrets via `wrangler secret put`:
+#   MYFRAME_SHARE_ADMIN_TOKEN
+#   MYFRAME_SHARE_PUBLIC_URL

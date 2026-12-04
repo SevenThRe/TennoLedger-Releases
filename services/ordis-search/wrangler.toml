@@ -1,0 +1,16 @@
+name = "tennoledger-ordis-search"
+main = "server.mjs"
+compatibility_date = "2025-10-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+SEARCH_PROVIDER = "tavily"
+RESTRICT_DOMAINS = "true"
+CACHE_TTL_MS = "86400000"
+RATE_LIMIT_PER_HOUR = "60"
+TRUST_PROXY = "true"
+TRUSTED_PROXY_HOPS = "1"
+
+# Configure secrets via `wrangler secret put`:
+#   SEARCH_API_KEY
+#   ORDIS_SEARCH_API_KEY

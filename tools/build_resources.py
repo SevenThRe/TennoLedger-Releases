@@ -2,6 +2,11 @@
 import argparse, hashlib, json, zipfile
 from pathlib import Path
 
+try:
+    from tools.prepare_resources import OBSOLETE_RESOURCES
+except ImportError:
+    from prepare_resources import OBSOLETE_RESOURCES
+
 ROOT = Path(__file__).resolve().parent.parent
 ROOTS = ['desktop/public', 'desktop/tests/fixtures', 'desktop/src-tauri/icons']
 EXTRA = ['desktop/src-tauri/notification-host/Microsoft.Toolkit.Uwp.Notifications.dll',
@@ -18,6 +23,7 @@ def main():
     paths = {p for name in ROOTS for p in (ROOT / name).rglob('*') if p.is_file()}
     paths.update(ROOT / name for name in EXTRA)
     paths.difference_update(ROOT/name for name in ['desktop/public/tenno-ledger.svg','desktop/public/mod-card-placeholder.svg'])
+    paths.difference_update(ROOT / name for name in OBSOLETE_RESOURCES)
     if any(not p.is_file() for p in paths): raise SystemExit('Required build resource missing')
     # Only software data/images/fonts and the pinned notification dependency belong here.
     forbidden = {'.sqlite3', '.db', '.key', '.pdb', '.exe', '.log', '.har', '.pcap', '.xml'}

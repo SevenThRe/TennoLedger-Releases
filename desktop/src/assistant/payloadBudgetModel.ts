@@ -36,6 +36,16 @@ export type CompactToolOutputResult = {
 };
 
 const DEFAULT_MAX_MODEL_CHARS = 7_200;
+const MAX_TRIM_DEPTH = 10;
+
+export function resolveModelToolPayloadBudget(contextLength?: number): number {
+  if (typeof contextLength !== 'number' || !Number.isFinite(contextLength) || contextLength <= 32_000) {
+    return DEFAULT_MAX_MODEL_CHARS;
+  }
+  if (contextLength >= 128_000) return 14_000;
+  if (contextLength >= 64_000) return 10_000;
+  return 8_400;
+}
 
 function trimArrayDeep(
   value: unknown,
@@ -56,14 +66,15 @@ function trimArrayDeep(
   if (typeof value !== 'object') {
     return { value, truncated: false };
   }
-  if (depth >= 6) {
+  if (depth >= MAX_TRIM_DEPTH) {
     return { value: '[nested]', truncated: true };
   }
 
   if (Array.isArray(value)) {
     let anyTruncated = value.length > maxArrayItems;
+    const childLimit = Math.min(maxArrayItems, Math.max(1, Math.floor(maxArrayItems * 0.75)));
     const sliced = value.slice(0, maxArrayItems).map(item => {
-      const res = trimArrayDeep(item, Math.max(4, Math.floor(maxArrayItems * 0.75)), maxStringChars, depth + 1);
+      const res = trimArrayDeep(item, childLimit, maxStringChars, depth + 1);
       if (res.truncated) anyTruncated = true;
       return res.value;
     });
@@ -133,15 +144,79 @@ export function compactToolResultForModel(
     }
   }
 
-  // Final hard-cap fallback to guarantee bounded token consumption.
-  const fallback = {
-    ok: true,
+  // Final hard-cap fallback to guarantee bounded token consumption while preserving status metadata.
+  const srcObj =
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : null;
+  const preservedOk = typeof srcObj?.ok === 'boolean' ? srcObj.ok : undefined;
+  const preservedTool =
+    typeof srcObj?.tool === 'string' && srcObj.tool.trim()
+      ? srcObj.tool.trim().slice(0, 80)
+      : undefined;
+  const rawError =
+    typeof srcObj?.error === 'string' && srcObj.error.trim()
+      ? srcObj.error.trim()
+      : undefined;
+
+  const sliceSafePrefix = (str: string, len: number): string => {
+    if (len <= 0) return '';
+    if (len >= str.length) return str;
+    const code = str.charCodeAt(len - 1);
+    // Avoid splitting a UTF-16 high surrogate from its low surrogate.
+    const safeLen = code >= 0xd800 && code <= 0xdbff ? len - 1 : len;
+    return str.slice(0, safeLen);
+  };
+
+  const buildFallback = (previewText: string, errorText?: string): Record<string, unknown> => ({
+    ...(preservedOk !== undefined ? { ok: preservedOk } : {}),
+    ...(preservedTool !== undefined ? { tool: preservedTool } : {}),
+    ...(errorText !== undefined ? { error: errorText } : {}),
     _truncated: {
       compacted: true,
       originalChars: originalBytes,
-      preview: compactedJson.slice(0, Math.max(256, maxChars - 240)),
+      preview: previewText,
     },
-  };
+  });
+
+  let preservedError: string | undefined = rawError;
+  if (rawError !== undefined) {
+    const emptyWithFullError = JSON.stringify(buildFallback('', rawError));
+    if (emptyWithFullError.length > maxChars) {
+      let lo = 0;
+      let hi = rawError.length;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        const cand = mid < rawError.length ? `${sliceSafePrefix(rawError, mid)}…` : rawError;
+        if (JSON.stringify(buildFallback('', cand)).length <= maxChars) {
+          lo = mid;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      preservedError = lo < rawError.length ? `${sliceSafePrefix(rawError, lo)}…` : rawError;
+    }
+  }
+
+  let preview = '';
+  const baseLen = JSON.stringify(buildFallback('', preservedError)).length;
+  const remaining = maxChars - baseLen;
+  if (remaining > 0 && compactedJson.length > 0) {
+    let lo = 0;
+    let hi = Math.min(compactedJson.length, remaining);
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      const cand = sliceSafePrefix(compactedJson, mid);
+      if (JSON.stringify(buildFallback(cand, preservedError)).length <= maxChars) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    preview = sliceSafePrefix(compactedJson, lo);
+  }
+
+  const fallback = buildFallback(preview, preservedError);
   const fallbackJson = JSON.stringify(fallback);
   return {
     payload: fallback,

@@ -19,7 +19,10 @@
 .marketWorkspace .marketPriceProgressSummary { margin: 14px 0 18px; font-size: 14px; line-height: 22px; overflow-wrap: anywhere; }
 .marketWorkspace .marketPriceProgressLabels { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; font-size: 14px; font-variant-numeric: tabular-nums; }
 .marketWorkspace .marketPriceProgressTrack { height: 8px; overflow: hidden; border-radius: 5px; background: var(--color-bg-1); }
-.marketWorkspace .marketPriceProgressTrack > div { height: 100%; border-radius: inherit; background: var(--color-tab-lighter); transition: width 180ms ease; }
+.marketWorkspace .marketPriceProgressTrack > div { height: 100%; border-radius: inherit; background: var(--color-tab-lighter); transform-origin: left center; transition: transform 180ms var(--ease-out-expo, ease); animation: motionProgressReveal 180ms var(--ease-out-expo, ease) both; }
+:root[data-motion-tier='reduced'] .marketWorkspace .marketPriceProgressTrack > div,
+:root[data-reduced-motion='true'] .marketWorkspace .marketPriceProgressTrack > div { animation: none; transition-duration: var(--motion-t1-fast, 80ms); }
+@media (prefers-reduced-motion: reduce) { :root:not([data-motion-tier='full']) .marketWorkspace .marketPriceProgressTrack > div { animation: none; transition-duration: var(--motion-t1-fast, 80ms); } }
 .marketWorkspace .marketPriceProgressHint { margin: 14px 0 18px; color: var(--color-navigation-hover); font-size: 13px; line-height: 19px; }
 .marketWorkspace .marketPriceProgressActions { display: flex; justify-content: flex-end; }
 .marketWorkspace .marketPriceProgressActions button { min-width: 92px; }

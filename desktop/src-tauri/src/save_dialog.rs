@@ -6,10 +6,10 @@ pub fn choose(owner:usize,name:&str)->Result<Option<std::path::PathBuf>,String>{
     let (filter_text,default_extension)=file_format(name);
     let filter:Vec<u16>=filter_text.encode_utf16().collect();let title:Vec<u16>="导出数据 / Export data\0".encode_utf16().collect();let ext:Vec<u16>=default_extension.encode_utf16().collect();let mut file=vec![0u16;32768];for (i,c) in name.encode_utf16().take(255).enumerate(){file[i]=c;}
     unsafe {let mut info:OpenFileName=std::mem::zeroed();info.size=std::mem::size_of::<OpenFileName>() as u32;info.owner=owner as *mut c_void;info.filter=filter.as_ptr();info.filter_index=1;info.file=file.as_mut_ptr();info.max_file=file.len() as u32;info.title=title.as_ptr();info.default_ext=ext.as_ptr();info.flags=0x80000|0x800|0x8|0x2;
-        if GetSaveFileNameW(&mut info)==0 {return if CommDlgExtendedError()==0{Ok(None)}else{Err("无法打开保存对话框".into())};}}
+        if GetSaveFileNameW(&mut info)==0 {return if CommDlgExtendedError()==0{Ok(None)}else{Err(crate::i18n_error::code("SAVE_DIALOG_FAILED"))};}}
     let len=file.iter().position(|c|*c==0).unwrap_or(file.len());Ok(Some(OsString::from_wide(&file[..len]).into()))
 }
-#[cfg(not(windows))]pub fn choose(_:usize,_:&str)->Result<Option<std::path::PathBuf>,String>{Err("此平台不支持保存对话框".into())}
+#[cfg(not(windows))]pub fn choose(_:usize,_:&str)->Result<Option<std::path::PathBuf>,String>{Err(crate::i18n_error::code("SAVE_DIALOG_UNSUPPORTED"))}
 
 #[cfg(any(windows,test))]
 fn file_format(name:&str)->(&'static str,&'static str){

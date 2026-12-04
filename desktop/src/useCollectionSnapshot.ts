@@ -117,7 +117,7 @@ export function loadSharedCollectionSnapshot(options?:{force?:boolean;scope?:str
    if(run===sharedGeneration){
     sharedState={
      loaded:true,
-     loadedScope:value?.accountScope??legacyScope,
+     loadedScope:value?(value.accountScope??legacyScope):targetScope,
      snapshot:value,
     };
     emitShared();

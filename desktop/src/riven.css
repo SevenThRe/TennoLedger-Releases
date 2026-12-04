@@ -25,7 +25,7 @@ main.rivenWorkspace{padding:14px 16px;height:100vh;overflow:hidden;display:flex;
 .rivenInventoryCard{cursor:pointer;position:relative}
 .rivenTitle{overflow-wrap:anywhere}
 .rivenSortDirection{padding:6px 9px}
-@media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .rivenInventoryCard{transition:none}:root:not([data-motion-tier='full']) .rivenInventoryCard:hover{transform:none}}
+@media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .rivenInventoryCard:hover{transform:none}}
 @media(max-width:900px){.rivenLayout{display:block;overflow:auto}.rivenPage{overflow:visible}.rivenMarketRail{margin-top:10px;min-height:180px}}
 
 .rivenQuality,.rivenQualitySummary{display:flex;gap:8px;justify-content:center;align-items:center;font-size:11px;color:#b9a9ce;padding:3px 8px}
@@ -100,8 +100,8 @@ main.rivenWorkspace{padding:14px 16px;height:100vh;overflow:hidden;display:flex;
 .rivenPage #riven-inventory-search:focus,.rivenPage #riven-inventory-search:focus-visible{outline:none;box-shadow:none}
 .rivenInventorySearch>button{display:grid;place-items:center;flex:none;width:23px;height:26px;padding:3px;border:0;background:transparent}
 .rivenInventorySearch>button img{width:16px;height:16px}
-:root[data-motion-tier='reduced'] .rivenInventorySearch{transition:none}
-@media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .rivenInventorySearch{transition:none}}
+:root[data-motion-tier='reduced'] .rivenInventorySearch,:root[data-reduced-motion='true'] .rivenInventorySearch{transition-duration:var(--motion-t1-fast,80ms)}
+@media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .rivenInventorySearch{transition-duration:var(--motion-t1-fast,80ms)}}
 /* Installed 3.0.4 main workspace: section tabs and one stash, no permanent account rail. */
 .rivenLayout{display:flex;flex-direction:column;gap:10px;min-width:0;min-height:0}.rivenLayout>.rivenPage{flex:1;min-height:0;background:var(--color-bg-2);border-radius:0;padding:0 4px 12px;scrollbar-gutter:stable}.rivenPage .rivenTabs{position:static;justify-content:flex-start;gap:6px;margin:0 0 12px;border-bottom:1px solid var(--ui-line);background:var(--color-bg-2);padding-bottom:8px}.rivenPage .rivenTabs button{display:flex;align-items:center;gap:7px;padding:7px 10px;border:0;border-radius:7px;color:var(--color-navigation-hover);font-size:13px;white-space:nowrap}.rivenPage .rivenTabs button.active{background:var(--color-card-active);color:var(--color-text);border:0}.rivenTabIcon{display:inline-block;width:20px;height:20px;flex:none;background:currentColor;mask-position:center;mask-size:contain;mask-repeat:no-repeat;-webkit-mask-position:center;-webkit-mask-size:contain;-webkit-mask-repeat:no-repeat}
 .rivenPageHeading{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:10px}.rivenPageHeading h2{font-size:24px;line-height:30px;font-weight:500;margin:0}.rivenLookup{display:flex;align-items:center;gap:8px;font-size:12px;min-width:0}.rivenPage .rivenLookup input{width:250px;max-width:100%;border-radius:7px;background:var(--color-bg-1);border-color:var(--ui-line)}.rivenLookup button{display:flex;align-items:center;gap:6px;white-space:nowrap;padding:7px 10px;border:1px solid var(--ui-line-strong);border-radius:7px;background:var(--color-bg-1);color:var(--color-text);font-size:12px}
@@ -128,13 +128,13 @@ main.rivenWorkspace{padding:14px 16px;height:100vh;overflow:hidden;display:flex;
 .rivenPage .rivenInventoryCard.rivenCardPerfect::after{content:'';position:absolute;inset:0;pointer-events:none;background:linear-gradient(115deg,transparent 25%,color-mix(in srgb,var(--color-tab-lighter,#e5c36b) 18%,rgba(229,195,107,0.22)) 50%,transparent 75%);opacity:0;transform:translateX(-120%);transition:transform 520ms var(--ease-out-expo),opacity 220ms ease}
 .rivenPage .rivenInventoryCard.rivenCardPerfect:hover::after{opacity:1;transform:translateX(120%)}
 @keyframes rivenStatBarReveal{from{transform:scaleX(0)}to{transform:scaleX(1)}}
-.rivenModifiersPanel .rivenStatBar>i{transform-origin:left center;transition:width 340ms var(--ease-out-expo);animation:rivenStatBarReveal 340ms var(--ease-out-expo) both}
+.rivenModifiersPanel .rivenStatBar>i{transform-origin:left center;transition:transform 340ms var(--ease-out-expo);animation:rivenStatBarReveal 340ms var(--ease-out-expo) both}
 .rivenModifiersPanel .rivenDetailStat:nth-child(1) .rivenStatBar>i{animation-delay:0ms}
 .rivenModifiersPanel .rivenDetailStat:nth-child(2) .rivenStatBar>i{animation-delay:35ms}
 .rivenModifiersPanel .rivenDetailStat:nth-child(3) .rivenStatBar>i{animation-delay:70ms}
 .rivenModifiersPanel .rivenDetailStat:nth-child(4) .rivenStatBar>i{animation-delay:105ms}
-:root[data-motion-tier='reduced'] .rivenPage .rivenInventoryCard{transition:border-color var(--motion-t1-base) ease,background-color var(--motion-t1-base) ease}
-:root[data-motion-tier='reduced'] .rivenPage .rivenInventoryCard:hover{transform:none}
-:root[data-motion-tier='reduced'] .rivenPage .rivenInventoryCard.rivenCardPerfect::after{display:none}
-:root[data-motion-tier='reduced'] .rivenModifiersPanel .rivenStatBar>i{animation:none;transition:none}
-@media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .rivenPage .rivenInventoryCard{transition:border-color var(--motion-t1-base) ease,background-color var(--motion-t1-base) ease}:root:not([data-motion-tier='full']) .rivenPage .rivenInventoryCard:hover{transform:none}:root:not([data-motion-tier='full']) .rivenPage .rivenInventoryCard.rivenCardPerfect::after{display:none}:root:not([data-motion-tier='full']) .rivenModifiersPanel .rivenStatBar>i{animation:none;transition:none}}
+:root[data-motion-tier='reduced'] .rivenPage .rivenInventoryCard,:root[data-reduced-motion='true'] .rivenPage .rivenInventoryCard{transition:border-color var(--motion-t1-base) ease,background-color var(--motion-t1-base) ease}
+:root[data-motion-tier='reduced'] .rivenPage .rivenInventoryCard:hover,:root[data-reduced-motion='true'] .rivenPage .rivenInventoryCard:hover{transform:none}
+:root[data-motion-tier='reduced'] .rivenPage .rivenInventoryCard.rivenCardPerfect::after,:root[data-reduced-motion='true'] .rivenPage .rivenInventoryCard.rivenCardPerfect::after{display:none}
+:root[data-motion-tier='reduced'] .rivenModifiersPanel .rivenStatBar>i,:root[data-reduced-motion='true'] .rivenModifiersPanel .rivenStatBar>i{animation:none;transition-duration:var(--motion-t1-base,100ms)}
+@media(prefers-reduced-motion:reduce){:root:not([data-motion-tier='full']) .rivenPage .rivenInventoryCard{transition:border-color var(--motion-t1-base) ease,background-color var(--motion-t1-base) ease}:root:not([data-motion-tier='full']) .rivenPage .rivenInventoryCard:hover{transform:none}:root:not([data-motion-tier='full']) .rivenPage .rivenInventoryCard.rivenCardPerfect::after{display:none}:root:not([data-motion-tier='full']) .rivenModifiersPanel .rivenStatBar>i{animation:none;transition-duration:var(--motion-t1-base,100ms)}}

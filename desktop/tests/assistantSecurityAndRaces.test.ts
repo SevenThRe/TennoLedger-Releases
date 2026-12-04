@@ -870,25 +870,28 @@ test('loadoutRuntime: browser CRUD updates existing id without duplicating & FE-
     assert.equal(quotes.length, 1);
     assert.equal(quotes[0].offers[0]?.platinum, 25);
 
-    // FE-10: Aborted signal returns immediately with empty plans
+    // FE-10: Aborted signal rejects immediately with AbortError instead of faking empty success
     const ctrl = new AbortController();
     ctrl.abort();
-    const abortedQuotes = await fetchMissingPurchaseQuotes({
-      items: [
-        {
-          itemId: '/Lotus/Upgrades/Mods/Rifle/GalvanizedChamber',
-          nameEn: 'Galvanized Chamber',
-          nameZh: '镀层膛室',
-          slug: 'galvanized_chamber',
-          category: 'mod',
-          targetRank: 10,
-          maxRank: 10,
-          referencePrice: 25,
-        },
-      ],
-      abortSignal: ctrl.signal,
-    });
-    assert.equal(abortedQuotes.length, 0);
+    await assert.rejects(
+      () =>
+        fetchMissingPurchaseQuotes({
+          items: [
+            {
+              itemId: '/Lotus/Upgrades/Mods/Rifle/GalvanizedChamber',
+              nameEn: 'Galvanized Chamber',
+              nameZh: '镀层膛室',
+              slug: 'galvanized_chamber',
+              category: 'mod',
+              targetRank: 10,
+              maxRank: 10,
+              referencePrice: 25,
+            },
+          ],
+          abortSignal: ctrl.signal,
+        }),
+      (err: unknown) => err instanceof Error && err.name === 'AbortError',
+    );
   });
 });
 

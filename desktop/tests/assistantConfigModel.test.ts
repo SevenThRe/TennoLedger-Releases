@@ -4,12 +4,13 @@ import {
   ASSISTANT_PROVIDER_PRESETS,
   ASSISTANT_SAVED_KEY_SENTINEL,
   applyPresetToConfig,
-  buildAssistantSystemPrompt,
   buildModelsEndpointRequest,
   defaultAssistantConfig,
   extractAssistantCardsFromToolResults,
   filterProviderModels,
   getAssistantPreset,
+  getOfficialPresetHostWarning,
+  OFFICIAL_PRESET_HOST_SUFFIXES,
   parseProviderModelsResponse,
   parseStoredAssistantConfig,
   serializeAssistantConfig,
@@ -160,36 +161,10 @@ test('validateAssistantConfig checks baseUrl, model, and API key rules across cl
   assert.equal(emptyModel.errors.some(e => e.field === 'model'), true);
 });
 
-test('buildAssistantSystemPrompt returns localized tool-grounded instructions for all 6 canonical primitives', () => {
-  const zh = buildAssistantSystemPrompt('zh');
-  for (const toolName of [
-    'query_data',
-    'run_planner',
-    'market_read',
-    'propose_market_orders',
-    'app_action',
-    'resolve_wiki',
-  ]) {
-    assert.ok(zh.includes(toolName), `zh prompt missing ${toolName}`);
-  }
-  assert.ok(zh.includes('Ordis'));
-  assert.ok(zh.includes('aya_exchange'));
-
-  const en = buildAssistantSystemPrompt('en');
-  assert.ok(en.includes('Ordis'));
-  assert.ok(en.includes('TennoLedger Assistant'));
-  assert.ok(en.includes('openBrowser: true'));
-  for (const toolName of [
-    'query_data',
-    'run_planner',
-    'market_read',
-    'propose_market_orders',
-    'app_action',
-    'resolve_wiki',
-  ]) {
-    assert.ok(en.includes(toolName), `en prompt missing ${toolName}`);
-  }
-  assert.ok(en.includes('aya_exchange'));
+test('google preset defaults to gemini-2.5-flash and omits dead legacy prompt builder', () => {
+  const google = getAssistantPreset('google');
+  assert.equal(google.defaultModel, 'gemini-2.5-flash');
+  assert.ok(google.suggestedModels.includes('gemini-2.5-pro'));
 });
 
 test('buildModelsEndpointRequest constructs protocol-specific URLs, auth headers, and Ollama fallback', () => {
@@ -229,7 +204,7 @@ test('buildModelsEndpointRequest constructs protocol-specific URLs, auth headers
 });
 
 test('parseProviderModelsResponse parses OpenAI, Ollama, Anthropic, and Google Gemini formats and filters cleanly', () => {
-  // OpenAI / OpenAI-compatible with duplicates & utility models
+  // OpenAI / OpenAI-compatible with duplicates & utility models (utility/embedding models filtered out)
   const openaiModels = parseProviderModelsResponse('openai', {
     data: [
       { id: 'text-embedding-3-large', owned_by: 'openai' },
@@ -240,7 +215,7 @@ test('parseProviderModelsResponse parses OpenAI, Ollama, Anthropic, and Google G
   });
   assert.deepEqual(
     openaiModels.map(m => m.id),
-    ['gpt-4.1-mini', 'gpt-4.1', 'text-embedding-3-large'],
+    ['gpt-4.1-mini', 'gpt-4.1'],
   );
   assert.equal(openaiModels[0].contextLength, 1000000);
 
@@ -279,12 +254,37 @@ test('parseProviderModelsResponse parses OpenAI, Ollama, Anthropic, and Google G
   assert.equal(anthropicModels[0].label, 'Claude Sonnet 4');
   assert.equal(anthropicModels[0].ownedBy, 'anthropic');
 
-  // Google Gemini format: strips models/ prefix & filters out non-generateContent models
+  // Google Gemini format: strips models/ prefix, filters out non-chat media/utility models & ranks flash-lite ahead of gemma/preview
   const googleModels = parseProviderModelsResponse('google', {
     models: [
       {
-        name: 'models/gemini-2.5-flash',
-        displayName: 'Gemini 2.5 Flash',
+        name: 'models/gemini-2.5-flash-preview-tts',
+        displayName: 'Gemini 2.5 Flash TTS',
+        supportedGenerationMethods: ['generateContent'],
+      },
+      {
+        name: 'models/gemini-2.5-flash-image',
+        displayName: 'Gemini 2.5 Flash Image',
+        supportedGenerationMethods: ['generateContent'],
+      },
+      {
+        name: 'models/lyria-3.5',
+        displayName: 'Lyria 3.5',
+        supportedGenerationMethods: ['generateContent'],
+      },
+      {
+        name: 'models/gemini-robotics-er-2-preview',
+        displayName: 'Gemini Robotics',
+        supportedGenerationMethods: ['generateContent'],
+      },
+      {
+        name: 'models/gemma-4-26b-a4b-it',
+        displayName: 'Gemma 4',
+        supportedGenerationMethods: ['generateContent'],
+      },
+      {
+        name: 'models/gemini-3.5-flash-lite',
+        displayName: 'Gemini 3.5 Flash Lite',
         inputTokenLimit: 1048576,
         supportedGenerationMethods: ['generateContent', 'countTokens'],
       },
@@ -302,9 +302,9 @@ test('parseProviderModelsResponse parses OpenAI, Ollama, Anthropic, and Google G
   });
   assert.deepEqual(
     googleModels.map(m => m.id),
-    ['gemini-2.5-flash', 'gemini-2.5-pro'],
+    ['gemini-3.5-flash-lite', 'gemini-2.5-pro', 'gemma-4-26b-a4b-it'],
   );
-  assert.equal(googleModels[0].label, 'Gemini 2.5 Flash');
+  assert.equal(googleModels[0].label, 'Gemini 3.5 Flash Lite');
   assert.equal(googleModels[0].contextLength, 1048576);
 
   // filterProviderModels
@@ -316,7 +316,7 @@ test('parseProviderModelsResponse parses OpenAI, Ollama, Anthropic, and Google G
   );
   assert.deepEqual(
     filterProviderModels(all, 'google flash').map(m => m.id),
-    ['gemini-2.5-flash'],
+    ['gemini-3.5-flash-lite'],
   );
 });
 
@@ -732,4 +732,91 @@ test('extractAssistantCardsFromToolResults extracts cards from all 6 canonical p
     assert.equal(todoCards[0].isTriggeredWindow, true);
     assert.equal(todoCards[0].badgeZh, '夜灵平野·夜晚');
   }
+});
+
+test('getOfficialPresetHostWarning detects mismatched relay hosts and matches Rust suffix rules', () => {
+  // All 13 cloud presets have official domain suffixes
+  assert.equal(Object.keys(OFFICIAL_PRESET_HOST_SUFFIXES).length, 13);
+
+  // Valid official hosts & subdomains (including alternate official domains & trailing dot)
+  assert.equal(
+    getOfficialPresetHostWarning({ presetId: 'deepseek', baseUrl: 'https://api.deepseek.com/v1' }).mismatch,
+    false,
+  );
+  assert.equal(
+    getOfficialPresetHostWarning({ presetId: 'openai', baseUrl: 'https://api.openai.com./v1' }).mismatch,
+    false,
+  );
+  assert.equal(
+    getOfficialPresetHostWarning({
+      presetId: 'qwen',
+      baseUrl: 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+    }).mismatch,
+    false,
+  );
+  assert.equal(
+    getOfficialPresetHostWarning({ presetId: 'kimi', baseUrl: 'https://api.moonshot.ai/v1' }).mismatch,
+    false,
+  );
+  assert.equal(
+    getOfficialPresetHostWarning({ presetId: 'glm', baseUrl: 'https://api.z.ai/api/paas/v4' }).mismatch,
+    false,
+  );
+  assert.equal(
+    getOfficialPresetHostWarning({ presetId: 'minimax', baseUrl: 'https://api.minimax.io/v1' }).mismatch,
+    false,
+  );
+  assert.equal(
+    getOfficialPresetHostWarning({
+      presetId: 'google',
+      baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    }).mismatch,
+    false,
+  );
+
+  // Mismatched third-party relays, lookalike suffix spoofing, and loopback relays under official presets
+  const relayWarn = getOfficialPresetHostWarning({
+    presetId: 'openai',
+    baseUrl: 'https://my-relay.example.com/v1',
+  });
+  assert.equal(relayWarn.mismatch, true);
+  assert.equal(relayWarn.host, 'my-relay.example.com');
+  assert.deepEqual(relayWarn.expectedDomains, ['openai.com']);
+
+  const spoofWarn = getOfficialPresetHostWarning({
+    presetId: 'openai',
+    baseUrl: 'https://evilopenai.com/v1',
+  });
+  assert.equal(spoofWarn.mismatch, true);
+  assert.equal(spoofWarn.host, 'evilopenai.com');
+
+  const googleSubdomainWarn = getOfficialPresetHostWarning({
+    presetId: 'google',
+    baseUrl: 'https://proxy.googleapis.com/v1beta',
+  });
+  assert.equal(googleSubdomainWarn.mismatch, true);
+  assert.deepEqual(googleSubdomainWarn.expectedDomains, ['generativelanguage.googleapis.com']);
+
+  const loopbackOnOfficial = getOfficialPresetHostWarning({
+    presetId: 'deepseek',
+    baseUrl: 'http://127.0.0.1:8080/v1',
+  });
+  assert.equal(loopbackOnOfficial.mismatch, true);
+  assert.equal(loopbackOnOfficial.host, '127.0.0.1');
+
+  // Custom & local presets never warn; empty/invalid URLs do not double-warn
+  assert.equal(
+    getOfficialPresetHostWarning({ presetId: 'custom', baseUrl: 'https://my-relay.example.com/v1' }).mismatch,
+    false,
+  );
+  assert.equal(
+    getOfficialPresetHostWarning({ presetId: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1' }).mismatch,
+    false,
+  );
+  assert.equal(
+    getOfficialPresetHostWarning({ presetId: 'lmstudio', baseUrl: 'http://127.0.0.1:1234/v1' }).mismatch,
+    false,
+  );
+  assert.equal(getOfficialPresetHostWarning({ presetId: 'openai', baseUrl: '' }).mismatch, false);
+  assert.equal(getOfficialPresetHostWarning({ presetId: 'openai', baseUrl: 'not-a-url' }).mismatch, false);
 });

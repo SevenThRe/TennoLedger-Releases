@@ -29,11 +29,24 @@ export type WorkingMemoryTodoRef = {
   status: string;
 };
 
+export type ActionExecutionReceipt = {
+  cardId: string;
+  kind: 'app_proposal' | 'market_plan';
+  title: string;
+  phase: 'completed' | 'cancelled';
+  succeededCount: number;
+  failedCount: number;
+  skippedCount: number;
+  summary: string;
+  atMs: number;
+};
+
 export type TurnWorkingMemory = {
   items?: WorkingMemoryItemRef[];
   marketOrders?: WorkingMemoryOrderRef[];
   todos?: WorkingMemoryTodoRef[];
   plannerSummary?: string;
+  actionReceipts?: ActionExecutionReceipt[];
 };
 
 export type SessionModelInputMessage = {
@@ -93,6 +106,33 @@ export function extractTurnWorkingMemory(
             status: entry.evaluation.status,
           });
         }
+      } else if (data.dataset === 'foundry') {
+        summaries.push(
+          `Foundry: ${data.claimableCount} claimable, ${data.craftingCount} crafting (${data.totalJobs} total)`,
+        );
+      } else if (data.dataset === 'rivens') {
+        const sample = (data.rivens ?? [])
+          .slice(0, 4)
+          .map(r => `${r.weaponName || r.name}${r.letterGrade ? `(${r.letterGrade})` : ''}`)
+          .join(', ');
+        summaries.push(`Rivens: ${data.totalMatched} matched${sample ? ` [${sample}]` : ''}`);
+      } else if (data.dataset === 'shards') {
+        const reg = data.colors.reduce((acc, c) => acc + (c.available ?? 0) + (c.equipped ?? 0), 0);
+        const tau = data.colors.reduce((acc, c) => acc + (c.availableTau ?? 0) + (c.equippedTau ?? 0), 0);
+        summaries.push(
+          `Archon Shards: ${reg} regular, ${tau} Tauforged, ${data.stela ?? 0} Stela`,
+        );
+      } else if (data.dataset === 'vendors') {
+        summaries.push(`Vendors: ${data.vendors?.length ?? 0} inspected`);
+      } else if (data.dataset === 'mods') {
+        summaries.push(`Mods: ${data.totalMatched} matched`);
+      } else if (data.dataset === 'ledger') {
+        summaries.push(
+          `Ledger: rev ${data.filteredSummary.revenue}p, exp ${data.filteredSummary.expenses}p, net ${data.filteredSummary.netFlow}p (${data.filteredSummary.tradeCount} trades)`,
+        );
+      } else if (data.dataset === 'relics') {
+        const count = data.mode === 'list' ? data.totalMatched : data.plan.recommendedRelics.length;
+        summaries.push(`Relics: ${count} matched`);
       }
     } else if (run.result.tool === 'market_read') {
       const m = run.result.data;
@@ -118,6 +158,12 @@ export function extractTurnWorkingMemory(
             qty: ord.quantity,
           });
         }
+      } else if (m.kind === 'riven_search') {
+        summaries.push(
+          `Riven search (${m.result.weaponName || m.result.weaponSlug || 'query'}): ${m.result.auctions.length} auctions`,
+        );
+      } else if (m.kind === 'my_auctions') {
+        summaries.push(`My Riven auctions: ${m.result.auctions.length} contracts`);
       }
     } else if (run.result.tool === 'app_action' && run.result.data.kind === 'todo') {
       const affected = run.result.data.result.affectedTodo;
@@ -140,6 +186,30 @@ export function extractTurnWorkingMemory(
         const sets = planned.result.estimatedLiquidPlatinum.completeSetsTotal;
         const dupes = planned.result.estimatedLiquidPlatinum.duplicatesOnlyTotal;
         summaries.push(`Inventory liquid value: complete sets ${sets ?? 0}p, duplicates ${dupes ?? 0}p`);
+      } else if (planned.domain === 'farming') {
+        summaries.push(`Farming plan: ${planned.result.missingMaterials?.length ?? 0} missing materials`);
+      } else if (planned.domain === 'mastery') {
+        summaries.push(
+          `Mastery plan: MR ${planned.result.masteryRank ?? '?'}, ${planned.result.ready.length + planned.result.relics.length} picks`,
+        );
+      } else if (planned.domain === 'mining') {
+        summaries.push(`Mining plan: ${planned.result.topMissingMinerals?.length ?? 0} minerals`);
+      } else if (planned.domain === 'mods_endo') {
+        summaries.push(`Mods/Endo plan: ${planned.result.upgradePlan?.totalEndoNeeded ?? 0} Endo needed`);
+      } else if (planned.domain === 'baro_value') {
+        summaries.push(`Baro value ranking: ${planned.result.bestValueItems?.length ?? 0} offers`);
+      } else if (planned.domain === 'relics') {
+        summaries.push(`Relic planner: ${planned.result.recommendedRelics?.length ?? 0} recommendations`);
+      }
+    } else if ((run.result as { tool?: string }).tool === 'manage_loadouts') {
+      const resData = (run.result as { data?: Record<string, unknown> }).data;
+      const saved = resData?.saved as { id?: string; title?: string } | undefined;
+      const list = Array.isArray(resData?.loadouts) ? (resData.loadouts as { id?: string; title?: string }[]) : [];
+      if (saved?.id) {
+        summaries.push(`Saved loadout "${saved.title || saved.id}" [loadoutId=${saved.id}]`);
+      } else if (list.length > 0) {
+        const refs = list.slice(0, 4).map(l => `${l.title || l.id}[loadoutId=${l.id}]`).join(', ');
+        summaries.push(`Loadouts: ${refs}`);
       }
     } else if (run.result.tool === 'propose_build_loadout') {
       const { loadout } = run.result.data;
@@ -186,6 +256,180 @@ export function extractTurnWorkingMemory(
       if (data.items.length > 0) {
         summaries.push(`Missing purchase queue "${data.title}": ${data.items.length} tradable items`);
       }
+    } else if (run.result.tool === 'propose_market_orders') {
+      const plan = run.result.data.plan;
+      if (plan) {
+        const opRefs: string[] = [];
+        for (const op of plan.operations.slice(0, 8)) {
+          if (op.orderId && !seenOrderIds.has(op.orderId)) {
+            seenOrderIds.add(op.orderId);
+            marketOrders.push({
+              index: marketOrders.length + 1,
+              orderId: op.orderId,
+              itemName: op.itemNameZh || op.itemNameEn || op.slug || op.orderId,
+              type: op.orderType === 'buy' ? 'buy' : 'sell',
+              plat: op.platinum ?? 0,
+              qty: op.quantity ?? 1,
+            });
+          }
+          if (op.lotusItemId || op.wfmItemId) {
+            pushItem({
+              id: op.lotusItemId || op.wfmItemId || op.slug || op.opId,
+              name: op.itemNameEn || op.slug || op.opId,
+              ...(op.itemNameZh ? { zh: op.itemNameZh } : {}),
+              ...(op.slug ? { slug: op.slug } : {}),
+            });
+          }
+          opRefs.push(
+            `${op.kind}${op.orderId ? `[orderId=${op.orderId}]` : op.slug ? `[slug=${op.slug}]` : ''}`,
+          );
+        }
+        summaries.push(
+          `Market order plan [planId=${plan.planId}]: ${opRefs.join(', ') || `${plan.operations.length} ops`}`,
+        );
+      }
+    } else if (run.result.tool === 'propose_app_actions') {
+      const plan = run.result.data.plan;
+      if (plan) {
+        const opRefs = plan.operations
+          .slice(0, 6)
+          .map(op => `${op.kind}${op.targetId ? `[targetId=${op.targetId}]` : ''}`)
+          .join(', ');
+        summaries.push(
+          `App proposal "${plan.title}" [planId=${plan.planId}]: ${opRefs || `${plan.operations.length} ops`}`,
+        );
+      }
+    } else if (run.result.tool === 'manage_arbitrations') {
+      const arb = run.result.data;
+      const runIds: string[] = [];
+      const payload = arb.data;
+      if (payload && typeof payload === 'object') {
+        const rec = payload as Record<string, unknown>;
+        const directId =
+          typeof rec.runId === 'string'
+            ? rec.runId
+            : typeof rec.id === 'string'
+              ? rec.id
+              : '';
+        if (directId) runIds.push(`runId=${directId}`);
+        const list = Array.isArray(rec.runs)
+          ? rec.runs
+          : Array.isArray(rec.history)
+            ? rec.history
+            : Array.isArray(payload)
+              ? payload
+              : [];
+        for (const item of list.slice(0, 5)) {
+          if (item && typeof item === 'object') {
+            const r = item as Record<string, unknown>;
+            const id = typeof r.id === 'string' ? r.id : typeof r.runId === 'string' ? r.runId : '';
+            const node = typeof r.node === 'string' ? r.node : '';
+            if (id) runIds.push(node ? `${node}[runId=${id}]` : `runId=${id}`);
+          }
+        }
+      }
+      if (arb.proposalPlan) {
+        for (const op of arb.proposalPlan.operations.slice(0, 4)) {
+          if (op.targetId) runIds.push(`runId=${op.targetId}`);
+        }
+      }
+      summaries.push(
+        `Arbitrations (${arb.action})${runIds.length > 0 ? `: ${runIds.join(', ')}` : arb.summary ? `: ${arb.summary}` : ''}`,
+      );
+    } else if (run.result.tool === 'manage_alerts_and_snipers') {
+      const alerts = run.result.data;
+      const refs: string[] = [];
+      const payload = alerts.data;
+      if (payload && typeof payload === 'object') {
+        const list = Array.isArray(payload)
+          ? payload
+          : Array.isArray((payload as { rules?: unknown[] }).rules)
+            ? (payload as { rules: unknown[] }).rules
+            : Array.isArray((payload as { snipers?: unknown[] }).snipers)
+              ? (payload as { snipers: unknown[] }).snipers
+              : [];
+        for (const item of list.slice(0, 5)) {
+          if (item && typeof item === 'object') {
+            const r = item as Record<string, unknown>;
+            const id = typeof r.id === 'string' ? r.id : typeof r.ruleId === 'string' ? r.ruleId : '';
+            const label =
+              typeof r.weaponSlug === 'string'
+                ? r.weaponSlug
+                : typeof r.name === 'string'
+                  ? r.name
+                  : '';
+            if (id) refs.push(label ? `${label}[ruleId=${id}]` : `ruleId=${id}`);
+          }
+        }
+      }
+      if (alerts.proposalPlan) {
+        refs.push(`planId=${alerts.proposalPlan.planId}`);
+      }
+      summaries.push(
+        `Alerts/${alerts.domain} (${alerts.action})${refs.length > 0 ? `: ${refs.join(', ')}` : ''}`,
+      );
+    } else if (run.result.tool === 'manage_memory') {
+      const memData = run.result.data as Record<string, unknown>;
+      const memRefs: string[] = [];
+      const collectMemory = (obj: unknown) => {
+        if (!obj || typeof obj !== 'object') return;
+        const r = obj as Record<string, unknown>;
+        if (typeof r.id === 'string' && r.id.trim()) {
+          const content = typeof r.content === 'string' ? r.content.slice(0, 40) : '';
+          memRefs.push(content ? `${content}[memoryId=${r.id}]` : `memoryId=${r.id}`);
+        }
+      };
+      const payload = memData.payload;
+      if (Array.isArray(payload)) {
+        for (const entry of payload.slice(0, 6)) collectMemory(entry);
+      } else if (payload && typeof payload === 'object') {
+        const p = payload as Record<string, unknown>;
+        collectMemory(p);
+        if (p.entry) collectMemory(p.entry);
+        if (p.saved) collectMemory(p.saved);
+        if (Array.isArray(p.memories)) {
+          for (const entry of p.memories.slice(0, 6)) collectMemory(entry);
+        }
+        if (Array.isArray(p.entries)) {
+          for (const entry of p.entries.slice(0, 6)) collectMemory(entry);
+        }
+        if (Array.isArray(p.removedIds)) {
+          for (const id of p.removedIds.slice(0, 6)) {
+            if (typeof id === 'string' && id.trim()) memRefs.push(`removed[memoryId=${id}]`);
+          }
+        }
+      }
+      const action = typeof memData.action === 'string' ? memData.action : 'list';
+      summaries.push(
+        `Memory (${action})${memRefs.length > 0 ? `: ${memRefs.slice(0, 6).join(', ')}` : ''}`,
+      );
+    } else if (run.result.tool === 'compare_riven_rolls') {
+      const cmp = run.result.data;
+      summaries.push(
+        `Riven compare (${cmp.weapon}): winner=${cmp.winner} (A ${cmp.rollA.grade} ${cmp.rollA.score} vs B ${cmp.rollB.grade} ${cmp.rollB.score})`,
+      );
+    } else if (run.result.tool === 'search_past_sessions') {
+      const ss = run.result.data as Record<string, unknown>;
+      const hits = Array.isArray(ss.hits) ? ss.hits : [];
+      const refs = hits
+        .slice(0, 5)
+        .map(h => {
+          if (!h || typeof h !== 'object') return '';
+          const rec = h as Record<string, unknown>;
+          const id =
+            typeof rec.sessionId === 'string'
+              ? rec.sessionId
+              : typeof rec.id === 'string'
+                ? rec.id
+                : '';
+          const title = typeof rec.title === 'string' ? rec.title.slice(0, 40) : '';
+          return id ? (title ? `"${title}"[sessionId=${id}]` : `sessionId=${id}`) : '';
+        })
+        .filter(Boolean);
+      const q = typeof ss.query === 'string' ? ss.query : '';
+      summaries.push(
+        `Past sessions "${q}": ${refs.length > 0 ? refs.join(', ') : `${hits.length} hits`}`,
+      );
     }
   }
 
@@ -223,6 +467,16 @@ export function formatWorkingMemoryBlock(memory: TurnWorkingMemory): string {
       .map(t => `${t.title} [todoId=${t.id}, status=${t.status}]`)
       .join('; ');
     lines.push(`- Todos: ${formatted}`);
+  }
+  if (memory.actionReceipts && memory.actionReceipts.length > 0) {
+    const formatted = memory.actionReceipts
+      .slice(-6)
+      .map(
+        r =>
+          `[${r.kind}:${r.phase}] "${r.title}" (ok=${r.succeededCount}, failed=${r.failedCount}, skipped=${r.skippedCount}${r.summary ? `; ${r.summary}` : ''})`,
+      )
+      .join('; ');
+    lines.push(`- User Action Receipts: ${formatted}`);
   }
   if (memory.plannerSummary) {
     lines.push(`- Summary: ${memory.plannerSummary}`);
@@ -299,6 +553,12 @@ export function buildDeterministicRollingSummary(params: {
         const todos = msg.memory.todos.slice(0, 3).map(t => `${t.title}[${t.status}]`);
         entityParts.push(`Todos: ${todos.join(', ')}`);
       }
+      if (msg.memory.actionReceipts && msg.memory.actionReceipts.length > 0) {
+        const receipts = msg.memory.actionReceipts
+          .slice(-3)
+          .map(r => `${r.title}[${r.phase}:${r.succeededCount}/${r.failedCount}/${r.skippedCount}]`);
+        entityParts.push(`Receipts: ${receipts.join(', ')}`);
+      }
       if (msg.memory.plannerSummary) {
         entityParts.push(condenseSingleLine(msg.memory.plannerSummary, 140));
       }
@@ -371,7 +631,7 @@ export function buildModelMessagesForTurn(params: {
       (effectiveSummaryUptoSeq === 0 || typeof m.seq !== 'number' || m.seq > effectiveSummaryUptoSeq),
   );
   const assistantIndicesWithMemory = new Set<number>();
-  let memorySlotsLeft = 2;
+  let memorySlotsLeft = 4;
   for (let i = cleanHistory.length - 1; i >= 0 && memorySlotsLeft > 0; i--) {
     if (cleanHistory[i].role === 'assistant' && cleanHistory[i].memory) {
       assistantIndicesWithMemory.add(i);

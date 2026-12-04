@@ -12,6 +12,9 @@
         <Joystick posX="-90" posY="360" width="80" height="80" xId="0:302" name="DiveJoystick" id="0:41">
             <DataBindContext sourcePathIds="0:10-0:14" propertyKey="299"/>
         </Joystick>
+        <Joystick posX="-90" posY="464" width="80" height="80" xId="0:1377" name="VoiceLevelJoystick" id="0:1376">
+            <DataBindContext sourcePathIds="0:10-0:1374" propertyKey="299"/>
+        </Joystick>
 
         <!-- ============================================================
              ROUTE B HYBRID HIERARCHY (Front-to-Back Draw Order)
@@ -521,7 +524,9 @@
                                                 <Node x="0" y="0" rotation="0" scaleX="1" scaleY="1" name="LidScrollWrap" id="0:1100">
                                                     <Node x="0" y="0" rotation="0" scaleX="1" scaleY="1" name="LidScrollGlitchWrap" id="0:1131">
                                                         <Node x="0" y="-92" rotation="0" scaleX="1" scaleY="1" name="LidScrollTalkWrap" id="0:1128">
-                                                            <Image x="0" y="92" assetId="0:34" name="LidScrollSprite" id="0:1101"/>
+                                                            <Node x="0" y="0" rotation="0" scaleX="1" scaleY="1" name="LidScrollVoiceWrap" id="0:1378">
+                                                                <Image x="0" y="92" assetId="0:34" name="LidScrollSprite" id="0:1101"/>
+                                                            </Node>
                                                         </Node>
                                                     </Node>
                                                 </Node>
@@ -1429,30 +1434,32 @@
 
                                     <!-- Vocal Resonance Halo & Comm-Link Pulse (driven exclusively by TalkingLayer when talking=true & mood!=7) -->
                                     <Node x="0" y="-82" opacity="0" scaleX="1" scaleY="1" name="TalkGlowWrap" id="0:1129">
-                                        <Shape x="0" y="0" name="TalkVoiceHalo" id="0:1134">
-                                            <Ellipse width="164" height="36" name="Path"/>
-                                            <Fill name="VoiceHaloFill" fillRule="clockwise">
-                                                <RadialGradient startX="0" startY="0" endX="82" endY="0" name="VoiceHaloGrad">
-                                                    <GradientStop colorValue="EEFFFFFF" position="0" id="0:1136"/>
-                                                    <GradientStop colorValue="BB58F2FF" position="0.45" id="0:1137"/>
-                                                    <GradientStop colorValue="0022D3EE" position="1" id="0:1138"/>
-                                                </RadialGradient>
-                                                <Feather strength="10" name="VoiceHaloFeather"/>
-                                            </Fill>
-                                        </Shape>
-                                        <Shape x="0" y="2" name="TalkVoiceBar" id="0:1135">
-                                            <Rectangle width="118" height="6" cornerRadiusTL="3" cornerRadiusTR="3" cornerRadiusBL="3" cornerRadiusBR="3" name="Path"/>
-                                            <Fill name="VoiceBarFill">
-                                                <LinearGradient startX="-59" startY="0" endX="59" endY="0" name="VoiceBarGrad">
-                                                    <GradientStop colorValue="0038E8FF" position="0"/>
-                                                    <GradientStop colorValue="EEB8FAFF" position="0.3" id="0:1139"/>
-                                                    <GradientStop colorValue="FFFFFFFF" position="0.5" id="0:1140"/>
-                                                    <GradientStop colorValue="EEB8FAFF" position="0.7" id="0:1141"/>
-                                                    <GradientStop colorValue="0038E8FF" position="1"/>
-                                                </LinearGradient>
-                                                <Feather strength="3" name="VoiceBarFeather"/>
-                                            </Fill>
-                                        </Shape>
+                                        <Node x="0" y="0" rotation="0" scaleX="1" scaleY="1" name="TalkVoiceAudioWrap" id="0:1379">
+                                            <Shape x="0" y="0" name="TalkVoiceHalo" id="0:1134">
+                                                <Ellipse width="164" height="36" name="Path"/>
+                                                <Fill name="VoiceHaloFill" fillRule="clockwise">
+                                                    <RadialGradient startX="0" startY="0" endX="82" endY="0" name="VoiceHaloGrad">
+                                                        <GradientStop colorValue="EEFFFFFF" position="0" id="0:1136"/>
+                                                        <GradientStop colorValue="BB58F2FF" position="0.45" id="0:1137"/>
+                                                        <GradientStop colorValue="0022D3EE" position="1" id="0:1138"/>
+                                                    </RadialGradient>
+                                                    <Feather strength="10" name="VoiceHaloFeather"/>
+                                                </Fill>
+                                            </Shape>
+                                            <Shape x="0" y="2" name="TalkVoiceBar" id="0:1135">
+                                                <Rectangle width="118" height="6" cornerRadiusTL="3" cornerRadiusTR="3" cornerRadiusBL="3" cornerRadiusBR="3" name="Path"/>
+                                                <Fill name="VoiceBarFill">
+                                                    <LinearGradient startX="-59" startY="0" endX="59" endY="0" name="VoiceBarGrad">
+                                                        <GradientStop colorValue="0038E8FF" position="0"/>
+                                                        <GradientStop colorValue="EEB8FAFF" position="0.3" id="0:1139"/>
+                                                        <GradientStop colorValue="FFFFFFFF" position="0.5" id="0:1140"/>
+                                                        <GradientStop colorValue="EEB8FAFF" position="0.7" id="0:1141"/>
+                                                        <GradientStop colorValue="0038E8FF" position="1"/>
+                                                    </LinearGradient>
+                                                    <Feather strength="3" name="VoiceBarFeather"/>
+                                                </Fill>
+                                            </Shape>
+                                        </Node>
                                     </Node>
 
                                     <!-- 4-Layer Front-Baseline Body Cloak (conflict-free nested mood/action/dive wrappers) -->
@@ -2144,7 +2151,12 @@
                 <EntryState x="0" y="0"><StateTransition stateToId="0:470"/></EntryState>
                 <!-- TalkIdle (interlocked: refuses entry when mood == 7 Doze or reducedMotion == true) -->
                 <AnimationState x="160" y="0" animationId="0:370" id="0:470">
-                    <!-- Glitch Speech (mood == 4) -->
+                    <!-- Glitch Speech (glitchVoice == true or mood == 4) -->
+                    <StateTransition stateToId="0:473" duration="35">
+                        <TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:24" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="true"/></TransitionViewModelCondition>
+                        <TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:19" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="false"/></TransitionViewModelCondition>
+                        <TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:1375" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="true"/></TransitionViewModelCondition>
+                    </StateTransition>
                     <StateTransition stateToId="0:473" duration="40">
                         <TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:24" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="true"/></TransitionViewModelCondition>
                         <TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:19" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="false"/></TransitionViewModelCondition>
@@ -2189,6 +2201,7 @@
                     <StateTransition stateToId="0:470" duration="80"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:24" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="false"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:470" duration="60"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:19" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="true"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:470" duration="80"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="7"/></TransitionViewModelCondition></StateTransition>
+                    <StateTransition stateToId="0:473" duration="35"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:1375" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="true"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:473" duration="40"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="4"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:1219" duration="50"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="8"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:472" duration="60"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="5"/></TransitionViewModelCondition></StateTransition>
@@ -2200,6 +2213,7 @@
                     <StateTransition stateToId="0:470" duration="80"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:24" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="false"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:470" duration="60"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:19" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="true"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:470" duration="80"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="7"/></TransitionViewModelCondition></StateTransition>
+                    <StateTransition stateToId="0:473" duration="35"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:1375" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="true"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:473" duration="40"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="4"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:1219" duration="50"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="8"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:471" duration="60">
@@ -2216,11 +2230,24 @@
                     <StateTransition stateToId="0:470" duration="60"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:24" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="false"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:470" duration="60"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:19" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="true"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:470" duration="60"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="7"/></TransitionViewModelCondition></StateTransition>
-                    <StateTransition stateToId="0:1219" duration="50"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="8"/></TransitionViewModelCondition></StateTransition>
-                    <StateTransition stateToId="0:472" duration="50"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="5"/></TransitionViewModelCondition></StateTransition>
-                    <StateTransition stateToId="0:472" duration="50"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="2"/></TransitionViewModelCondition></StateTransition>
-                    <StateTransition stateToId="0:472" duration="50"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="9"/></TransitionViewModelCondition></StateTransition>
+                    <StateTransition stateToId="0:1219" duration="50">
+                        <TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:1375" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="false"/></TransitionViewModelCondition>
+                        <TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="8"/></TransitionViewModelCondition>
+                    </StateTransition>
+                    <StateTransition stateToId="0:472" duration="50">
+                        <TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:1375" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="false"/></TransitionViewModelCondition>
+                        <TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="5"/></TransitionViewModelCondition>
+                    </StateTransition>
+                    <StateTransition stateToId="0:472" duration="50">
+                        <TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:1375" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="false"/></TransitionViewModelCondition>
+                        <TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="2"/></TransitionViewModelCondition>
+                    </StateTransition>
+                    <StateTransition stateToId="0:472" duration="50">
+                        <TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:1375" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="false"/></TransitionViewModelCondition>
+                        <TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="9"/></TransitionViewModelCondition>
+                    </StateTransition>
                     <StateTransition stateToId="0:471" duration="50">
+                        <TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:1375" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="false"/></TransitionViewModelCondition>
                         <TransitionViewModelCondition opValue="notEqual"><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="4"/></TransitionViewModelCondition>
                         <TransitionViewModelCondition opValue="notEqual"><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="2"/></TransitionViewModelCondition>
                         <TransitionViewModelCondition opValue="notEqual"><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="5"/></TransitionViewModelCondition>
@@ -2234,6 +2261,7 @@
                     <StateTransition stateToId="0:470" duration="60"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:24" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="false"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:470" duration="60"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:19" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="true"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:470" duration="60"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="7"/></TransitionViewModelCondition></StateTransition>
+                    <StateTransition stateToId="0:473" duration="35"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyBoolean><DataBindContext sourcePathIds="0:10-0:1375" propertyKey="634"/></BindablePropertyBoolean></TransitionPropertyViewModelComparator><TransitionValueBooleanComparator value="true"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:473" duration="40"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="4"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:472" duration="50"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="5"/></TransitionViewModelCondition></StateTransition>
                     <StateTransition stateToId="0:472" duration="50"><TransitionViewModelCondition><TransitionPropertyViewModelComparator><BindablePropertyNumber><DataBindContext sourcePathIds="0:10-0:15" propertyKey="636"/></BindablePropertyNumber></TransitionPropertyViewModelComparator><TransitionValueNumberComparator value="2"/></TransitionViewModelCondition></StateTransition>
@@ -5805,6 +5833,37 @@
         </LinearAnimation>
 
         <!-- ============================================================
+             AUDIO-REACTIVE VOICE LEVEL POSE (VoiceLevelJoystick: voiceLevel 0..1 -> frames 60..120)
+             Owns LidScrollVoiceWrap (0:1378) and TalkVoiceAudioWrap (0:1379) exclusively.
+             ============================================================ -->
+        <LinearAnimation duration="120" name="PoseVoiceLevel" id="0:1377">
+            <KeyedObject objectId="0:1378">
+                <KeyedProperty property="y">
+                    <KeyFrameDouble value="0" frame="0" interpolationType="linear"/>
+                    <KeyFrameDouble value="0" frame="60" interpolationType="linear"/>
+                    <KeyFrameDouble value="5" frame="120" interpolationType="hold"/>
+                </KeyedProperty>
+                <KeyedProperty property="scaleY">
+                    <KeyFrameDouble value="1" frame="0" interpolationType="linear"/>
+                    <KeyFrameDouble value="1" frame="60" interpolationType="linear"/>
+                    <KeyFrameDouble value="1.1" frame="120" interpolationType="hold"/>
+                </KeyedProperty>
+            </KeyedObject>
+            <KeyedObject objectId="0:1379">
+                <KeyedProperty property="scaleX">
+                    <KeyFrameDouble value="1" frame="0" interpolationType="linear"/>
+                    <KeyFrameDouble value="1" frame="60" interpolationType="linear"/>
+                    <KeyFrameDouble value="1.28" frame="120" interpolationType="hold"/>
+                </KeyedProperty>
+                <KeyedProperty property="scaleY">
+                    <KeyFrameDouble value="1" frame="0" interpolationType="linear"/>
+                    <KeyFrameDouble value="1" frame="60" interpolationType="linear"/>
+                    <KeyFrameDouble value="1.42" frame="120" interpolationType="hold"/>
+                </KeyedProperty>
+            </KeyedObject>
+        </LinearAnimation>
+
+        <!-- ============================================================
              TALKING VOCAL PULSE TIMELINES (Ordis comm-link speech cadence)
              ============================================================ -->
         <LinearAnimation duration="10" name="TalkIdle" id="0:370">
@@ -6198,6 +6257,8 @@
         <ViewModelPropertyTrigger name="propJuggle" id="0:27"/>
         <ViewModelPropertyTrigger name="propDunk" id="0:28"/>
         <ViewModelPropertyTrigger name="screenBonk" id="0:29"/>
+        <ViewModelPropertyNumber name="voiceLevel" id="0:1374"/>
+        <ViewModelPropertyBoolean name="glitchVoice" id="0:1375"/>
 
         <ViewModelInstance exports="true" name="Default" id="0:11">
             <ViewModelInstanceNumber propertyValue="0" viewModelPropertyId="0:12"/>
@@ -6218,6 +6279,8 @@
             <ViewModelInstanceTrigger propertyValue="0" viewModelPropertyId="0:27"/>
             <ViewModelInstanceTrigger propertyValue="0" viewModelPropertyId="0:28"/>
             <ViewModelInstanceTrigger propertyValue="0" viewModelPropertyId="0:29"/>
+            <ViewModelInstanceNumber propertyValue="0" viewModelPropertyId="0:1374"/>
+            <ViewModelInstanceBoolean propertyValue="false" viewModelPropertyId="0:1375"/>
         </ViewModelInstance>
     </ViewModel>
 </Rive>

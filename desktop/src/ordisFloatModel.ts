@@ -82,7 +82,7 @@ const BUBBLE_VERT_EXT = 210;
 const QUICK_REPLY_SIDE_EXT = 320;
 const QUICK_REPLY_VERT_EXT = 324;
 const MENU_W = 240;
-const MENU_H = 352;
+const MENU_H = 396;
 const MENU_GAP = 10;
 export const ORDIS_CHAT_COMPACT_W = 364;
 export const ORDIS_CHAT_COMPACT_H = 168;
@@ -242,10 +242,12 @@ export function computeOrdisFloatWindowFrame(
   const minAboveForBubble = input.hasQuickReply ? 310 : 210;
   const bubbleBelow = spaceAboveLogical < minAboveForBubble && spaceBelowLogical > spaceAboveLogical;
 
-  let padLeft = COMPACT_PAD;
-  let padRight = COMPACT_PAD;
-  let padTop = COMPACT_PAD;
-  let padBottom = COMPACT_PAD;
+  const compactPad =
+    petSize <= 68 ? COMPACT_PAD : Math.max(COMPACT_PAD, Math.round(petSize * 0.28));
+  let padLeft = compactPad;
+  let padRight = compactPad;
+  let padTop = compactPad;
+  let padBottom = compactPad;
 
   if (!input.dragging) {
     if (input.showHoverChip) {
@@ -312,11 +314,11 @@ export function computeOrdisFloatWindowFrame(
 
   const windowLogicalW = Math.min(
     monitorLogicalW,
-    Math.max(petSize + COMPACT_PAD * 2, petSize + padLeft + padRight),
+    Math.max(petSize + compactPad * 2, petSize + padLeft + padRight),
   );
   const windowLogicalH = Math.min(
     monitorLogicalH,
-    Math.max(petSize + COMPACT_PAD * 2, petSize + padTop + padBottom),
+    Math.max(petSize + compactPad * 2, petSize + padTop + padBottom),
   );
 
   const windowPhysW = Math.min(monitor.width, Math.round(windowLogicalW * scale));

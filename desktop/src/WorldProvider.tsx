@@ -217,9 +217,15 @@ function WorldToastHost({isOrdisFloatHost}:{isOrdisFloatHost:boolean}){
  return createPortal(<AnimatePresence mode="wait">{toast&&<m.div key={toast.id} className="worldToast" role="status" tabIndex={0} initial={reduced?{opacity:0}:{opacity:0,x:10}} animate={{opacity:1,x:0}} exit={reduced?{opacity:0}:{opacity:0,x:10}} transition={reduced?{duration:MOTION_DURATIONS.t1Fade,ease:'easeOut'}:MOTION_SPRINGS.panel} onMouseEnter={()=>setToastHovered(true)} onMouseLeave={()=>setToastHovered(false)} onFocus={()=>setToastFocused(true)} onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget as Node|null))setToastFocused(false);}}><img src="/reference/ui/notification.png" alt=""/><div className="worldToastBody"><b>{toast.title}</b><p>{toast.body}</p>{toast.deliveryError&&<small>{toast.deliveryError}</small>}{notificationStateHint(toast.systemState,en)&&<small>{notificationStateHint(toast.systemState,en)}</small>}<div className="worldToastFooter">{toast.kind!=='test'&&<button type="button" className="worldToastJump" onClick={()=>openNoticeTarget(toast.kind)}>{L('查看详情','View details')}</button>}{queue.length>1&&<small className="worldToastPending">{L(`另有 ${queue.length-1} 条提醒`,`${queue.length-1} more pending`)}</small>}{queue.length>1&&<button type="button" className="worldToastDismissAll" onClick={dismissAll}>{L('全部关闭','Dismiss all')}</button>}</div></div><button type="button" className="worldToastClose" aria-label={L('关闭此提醒','Dismiss notification')} title={L('关闭此提醒','Dismiss notification')} onClick={dismissCurrent}>×</button>{canAutoDismissNotice(toast,visible,focused)&&<span className="worldToastProgress" aria-hidden="true" style={{'--toast-duration':`${DEFAULT_NOTICE_DISPLAY_MS}ms`,animationPlayState:toastPaused?'paused':'running'} as CSSProperties}/>}</m.div>}</AnimatePresence>,document.body);
 }
 
+function detectSubWindowHost():boolean{
+ if(typeof location==='undefined')return false;
+ const params=new URLSearchParams(location.search);
+ return params.get('ordisFloat')==='1'||params.get('todoHud')==='1'||params.get('arbitrationLive')==='1'||params.has('overlay');
+}
+
 export default function WorldProvider({children}:{children:ReactNode}){
  const {scope}=useAccounts(),scopeRef=useRef(scope);scopeRef.current=scope;
- const isOrdisFloatHost=typeof location!=='undefined'&&new URLSearchParams(location.search).get('ordisFloat')==='1';
+ const isOrdisFloatHost=detectSubWindowHost();
  const ordisTakeover=useOrdisNotificationTakeover();
  const ordisTakeoverRef=useRef(ordisTakeover);ordisTakeoverRef.current=ordisTakeover;
  const scoped=useCallback((next:WorldStatus)=>({...next,notifications:next.notifications.filter(notice=>noticeForScope(notice,scopeRef.current))}),[]);
@@ -246,6 +252,7 @@ export default function WorldProvider({children}:{children:ReactNode}){
     title:notice.title,
     message:notice.body,
     source:'world',
+    meta:notice.kind,
     createdAt:Date.parse(notice.createdAt)||Date.now(),
    });
   }
@@ -277,5 +284,5 @@ export default function WorldProvider({children}:{children:ReactNode}){
  return notice;
  }finally{testPending.current=false;setTesting(false);}},[receive,scoped]);
  const value=useMemo(()=>({status,loaded,busy,testing,testNotice,testBountyNotice,save}),[status,loaded,busy,testing,testNotice,testBountyNotice,save]);
- return <Context.Provider value={value}>{children}<AppToastHost/><WorldToastHost isOrdisFloatHost={isOrdisFloatHost}/></Context.Provider>;
+ return <Context.Provider value={value}>{children}{!isOrdisFloatHost&&<AppToastHost/>}<WorldToastHost isOrdisFloatHost={isOrdisFloatHost}/></Context.Provider>;
 }

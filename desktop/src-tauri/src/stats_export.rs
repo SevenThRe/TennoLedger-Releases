@@ -46,9 +46,9 @@ pub fn trades(data: &Dataset) -> Result<String, String> {
         ("trade", serde_json::to_value(&data.trades)),
         ("exchange", serde_json::to_value(&data.exchanges)),
     ] {
-        let values = values.map_err(|_| "交易 CSV 转换失败")?;
-        for value in values.as_array().ok_or("交易 CSV 记录格式无效")? {
-            let mut row = value.as_object().ok_or("交易 CSV 记录格式无效")?.clone();
+        let values = values.map_err(|_| crate::i18n_error::code("STATS_CSV_CONVERT_FAILED"))?;
+        for value in values.as_array().ok_or_else(|| crate::i18n_error::code("STATS_CSV_FORMAT_INVALID"))? {
+            let mut row = value.as_object().ok_or_else(|| crate::i18n_error::code("STATS_CSV_FORMAT_INVALID"))?.clone();
             row.insert("recordType".into(), record_type.into());
             rows.push(row);
         }

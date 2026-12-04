@@ -1,0 +1,189 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import {
+  buildGatewayRequest,
+  chunkDocument,
+  isSafeUpstreamBaseUrl,
+  scoreBm25Chunks,
+  tokenizeHybrid,
+} from './model.mjs';
+import { createWikiRagServer } from './server.mjs';
+
+async function start(options = {}) {
+  const server = createWikiRagServer({ logger: null, ...options });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  return {
+    server,
+    baseUrl,
+    close: () => {
+      server.closeAllConnections();
+      return new Promise(resolve => server.close(resolve));
+    },
+  };
+}
+
+test('hybrid tokenizer & BM25 rank both English and Chinese Warframe queries accurately', () => {
+  const tokens = tokenizeHybrid('Torid 托里德 Incarnon 灵化');
+  assert.ok(tokens.includes('torid'));
+  assert.ok(tokens.includes('托里'));
+  assert.ok(tokens.includes('灵化'));
+
+  const chunks = [
+    {
+      docId: 'torid',
+      chunkIndex: 0,
+      title: 'Torid Incarnon 托里德灵化',
+      heading: 'Evolution IV',
+      category: 'wiki',
+      lang: 'zh',
+      sourceUrl: 'https://wiki.warframe.com/w/Torid',
+      versionTag: 'U38',
+      text: '托里德灵化形态直接射击敌人即可充能，无需爆头，搭配病毒切割或腐蚀火焰输出极高。',
+    },
+    {
+      docId: 'fishing',
+      chunkIndex: 0,
+      title: 'Plains Fishing',
+      heading: 'Spears',
+      category: 'wiki',
+      lang: 'en',
+      sourceUrl: 'https://wiki.warframe.com/w/Fishing',
+      versionTag: 'U38',
+      text: 'Use Lanzo spear during daylight on the Plains of Eidolon to catch Mortus Lungfish.',
+    },
+  ];
+  const hits = scoreBm25Chunks('托里德 灵化 充能', chunks);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].docId, 'torid');
+});
+
+test('chunkDocument preserves section headings and splits long text', () => {
+  const md = `# Overview\n\n${'Warframe '.repeat(60)}\n\n## Incarnon Form\n\nDirect body hits charge the gauge.`;
+  const pieces = chunkDocument(md, { chunkSize: 160, overlap: 30 });
+  assert.ok(pieces.length >= 3);
+  assert.equal(pieces[0].heading, 'Overview');
+  assert.equal(pieces.at(-1).heading, 'Incarnon Form');
+});
+
+test('buildGatewayRequest rejects private SSRF URLs and supports multi-provider formats', () => {
+  assert.equal(isSafeUpstreamBaseUrl('https://127.0.0.1/v1'), false);
+  assert.equal(isSafeUpstreamBaseUrl('http://api.example.com/v1'), false);
+  assert.equal(isSafeUpstreamBaseUrl('https://api.example.com/v1'), true);
+
+  const anth = buildGatewayRequest('anthropic', 'sk-ant', {
+    model: 'claude-3-5-haiku-latest',
+    messages: [
+      { role: 'system', content: 'Be Ordis' },
+      { role: 'user', content: 'Hi' },
+    ],
+  });
+  assert.equal(anth.url, 'https://api.anthropic.com/v1/messages');
+  assert.equal(anth.headers['x-api-key'], 'sk-ant');
+});
+
+test('HTTP server indexes wiki docs, retrieves BM25 hits, injects RAG context into AI gateway, and enforces daily quota', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'wiki-rag-'));
+  const dbPath = join(dir, 'rag.sqlite');
+  let capturedUpstreamBody = null;
+  const ctx = await start({
+    dbPath,
+    adminToken: 'wiki-admin-secret',
+    gatewayApiKey: 'gateway-client-key',
+    upstreamProvider: 'openai',
+    upstreamApiKey: 'sk-upstream-test',
+    dailyRequestQuota: 1,
+    fetchImpl: async (_url, init) => {
+      capturedUpstreamBody = JSON.parse(init.body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{ message: { content: 'Torid charges on body shots!' } }],
+          usage: { total_tokens: 140 },
+        }),
+      };
+    },
+  });
+
+  try {
+    const indexRes = await fetch(`${ctx.baseUrl}/api/v1/index/documents`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer wiki-admin-secret',
+      },
+      body: JSON.stringify({
+        documents: [
+          {
+            docId: 'wiki-torid',
+            title: 'Torid Incarnon Genesis',
+            category: 'wiki',
+            lang: 'en',
+            sourceUrl: 'https://wiki.warframe.com/w/Torid',
+            versionTag: '38.5',
+            content:
+              '## Charging\n\nUnlike other Incarnon weapons, the Torid charges on direct body hits rather than headshots.',
+          },
+          {
+            docId: 'patch-38-5',
+            title: 'Update 38.5 Patch Notes',
+            category: 'patch_notes',
+            lang: 'en',
+            sourceUrl: 'https://forums.warframe.com/topic/38-5',
+            versionTag: '38.5',
+            content: 'Adjusted Steel Path Omni Fissure drop tables and Arcane dissolution rates.',
+          },
+        ],
+      }),
+    });
+    assert.equal(indexRes.status, 201);
+
+    const ret = await (
+      await fetch(`${ctx.baseUrl}/api/v1/retrieve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: 'Torid direct body hits', category: 'wiki' }),
+      })
+    ).json();
+    assert.equal(ret.ok, true);
+    assert.equal(ret.hits[0].docId, 'wiki-torid');
+
+    // Gateway chat injects RAG citation context
+    const chat1 = await fetch(`${ctx.baseUrl}/api/v1/gateway/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer gateway-client-key',
+      },
+      body: JSON.stringify({
+        clientId: 'tenno-alpha',
+        messages: [{ role: 'user', content: 'How does Torid charge?' }],
+      }),
+    });
+    assert.equal(chat1.status, 200);
+    const chatBody = await chat1.json();
+    assert.equal(chatBody.citations[0].docId, 'wiki-torid');
+    assert.match(capturedUpstreamBody.messages[0].content, /Torid Incarnon Genesis/);
+
+    // Second request exceeds dailyRequestQuota=1 -> 429
+    const chat2 = await fetch(`${ctx.baseUrl}/api/v1/gateway/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer gateway-client-key',
+      },
+      body: JSON.stringify({
+        clientId: 'tenno-alpha',
+        messages: [{ role: 'user', content: 'Another question' }],
+      }),
+    });
+    assert.equal(chat2.status, 429);
+  } finally {
+    await ctx.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

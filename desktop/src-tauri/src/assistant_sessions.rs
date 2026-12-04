@@ -1,17 +1,41 @@
 //! Account-scoped persistent AI conversation store backed by an isolated SQLite WAL database
 //! (`assistant-sessions.sqlite3`) so chat writes never contend with the main ledger/collector lock.
 
+use crate::semantic_embed::{
+    cosine_similarity, decode_f32_le, embed_local_text, encode_f32_le, l2_norm, rrf_fuse,
+    LOCAL_EMBED_DIM, LOCAL_EMBED_MODEL_ID, MAX_VECTOR_DIM,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
-use tauri::Manager;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{Emitter, Manager};
+
+pub const ASSISTANT_SESSIONS_UPDATED_EVENT: &str = "assistant-sessions-updated";
+pub const ORDIS_MEMORIES_UPDATED_EVENT: &str = "ordis-memory-updated";
+pub const ORDIS_EMOTION_UPDATED_EVENT: &str = "ordis-emotion-updated";
+pub const ORDIS_GOALS_UPDATED_EVENT: &str = "ordis-goals-updated";
 
 const DB_FILE_NAME: &str = "assistant-sessions.sqlite3";
 const LEGACY_MAX_SCOPE_LEN: usize = 64;
 const MAX_SCOPE_LEN: usize = 96;
 const MAX_ID_LEN: usize = 128;
 const MAX_TITLE_CHARS: usize = 160;
+const MAX_MEMORY_CHARS: usize = 400;
+const MAX_MEMORIES_PER_SCOPE: i64 = 200;
+const MAX_EPISODES_PER_SCOPE: i64 = 500;
+const MAX_GOALS_PER_SCOPE: i64 = 60;
+const MAX_GOAL_PROGRESS_CHARS: usize = 400;
+const MAX_GOAL_TARGET_JSON_BYTES: usize = 16 * 1024;
+const MAX_EPISODE_SUMMARY_CHARS: usize = 1000;
+const MAX_EPISODE_ENTITIES: usize = 32;
+const MAX_MODEL_ID_LEN: usize = 96;
+const MAX_SESSION_EMBED_CHARS: usize = 12_000;
+const SESSION_SNIPPET_CHARS: usize = 240;
+const VECTOR_MATCH_THRESHOLD: f64 = 0.15;
+const RRF_K: f32 = 60.0;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_JSON_BYTES: usize = 512 * 1024;
 const DEFAULT_PRUNE_KEEP: usize = 60;
@@ -106,6 +130,221 @@ pub struct SaveLoadoutInput {
     pub updated_at_ms: i64,
 }
 
+fn default_memory_type() -> String {
+    "semantic".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrdisMemoryRecord {
+    pub id: String,
+    pub account_scope: String,
+    pub category: String,
+    pub content: String,
+    pub importance: i64,
+    pub pinned: bool,
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topic_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seen_count: Option<i64>,
+    #[serde(default = "default_memory_type")]
+    pub memory_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<String>,
+    #[serde(default)]
+    pub recall_count: i64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    pub last_used_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrdisMemoryUpsertInput {
+    pub id: String,
+    pub category: String,
+    pub content: String,
+    #[serde(default)]
+    pub importance: Option<i64>,
+    #[serde(default)]
+    pub pinned: Option<bool>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub topic_key: Option<String>,
+    #[serde(default)]
+    pub confidence: Option<f64>,
+    #[serde(default)]
+    pub seen_count: Option<i64>,
+    #[serde(default)]
+    pub memory_type: Option<String>,
+    #[serde(default)]
+    pub valid_until_ms: Option<i64>,
+    #[serde(default)]
+    pub superseded_by: Option<String>,
+    #[serde(default)]
+    pub recall_count: Option<i64>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    #[serde(default)]
+    pub last_used_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrdisMemorySearchHit {
+    pub record: OrdisMemoryRecord,
+    pub hybrid_score: f64,
+    pub lexical_rank: Option<u32>,
+    pub vector_score: f64,
+    pub match_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrdisSessionSearchHit {
+    pub session_id: String,
+    pub title: String,
+    pub updated_at_ms: i64,
+    pub message_count: usize,
+    pub snippet: String,
+    pub hybrid_score: f64,
+    pub vector_score: f64,
+    pub match_source: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrdisEpisodeInput {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub summary: String,
+    #[serde(default)]
+    pub entities: Vec<String>,
+    #[serde(default)]
+    pub importance: Option<i64>,
+    pub occurred_at_ms: i64,
+    #[serde(default)]
+    pub created_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrdisEpisodeRecord {
+    pub id: String,
+    pub account_scope: String,
+    pub kind: String,
+    pub title: String,
+    pub summary: String,
+    pub entities: Vec<String>,
+    pub importance: i64,
+    pub occurred_at_ms: i64,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrdisEpisodeSearchHit {
+    pub episode: OrdisEpisodeRecord,
+    pub hybrid_score: f64,
+    pub vector_score: f64,
+    pub match_source: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrdisEmotionRecord {
+    pub account_scope: String,
+    pub mood: String,
+    pub valence: f64,
+    pub energy: f64,
+    pub affinity: i64,
+    pub total_turns: i64,
+    pub streak_days: i64,
+    pub last_interaction_day: Option<String>,
+    pub last_interaction_ms: i64,
+    pub glitch_intensity: String,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrdisEmotionSaveInput {
+    pub mood: String,
+    pub valence: f64,
+    pub energy: f64,
+    pub affinity: i64,
+    pub total_turns: i64,
+    pub streak_days: i64,
+    #[serde(default)]
+    pub last_interaction_day: Option<String>,
+    pub last_interaction_ms: i64,
+    #[serde(default)]
+    pub glitch_intensity: Option<String>,
+    pub updated_at_ms: i64,
+}
+
+fn de_string_or_default<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn de_i64_or_default<'de, D>(deserializer: D) -> Result<i64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<i64>::deserialize(deserializer)?.unwrap_or(0))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrdisGoalRecord {
+    pub id: String,
+    pub account_scope: String,
+    pub title: String,
+    pub goal_type: String,
+    pub target_json: String,
+    pub status: String,
+    pub progress_summary: String,
+    pub last_checked_ms: i64,
+    pub last_notified_ms: i64,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OrdisGoalUpsertInput {
+    #[serde(deserialize_with = "de_string_or_default")]
+    pub id: String,
+    #[serde(deserialize_with = "de_string_or_default")]
+    pub title: String,
+    #[serde(deserialize_with = "de_string_or_default")]
+    pub goal_type: String,
+    #[serde(deserialize_with = "de_string_or_default")]
+    pub target_json: String,
+    #[serde(deserialize_with = "de_string_or_default")]
+    pub status: String,
+    #[serde(deserialize_with = "de_string_or_default")]
+    pub progress_summary: String,
+    #[serde(deserialize_with = "de_i64_or_default")]
+    pub last_checked_ms: i64,
+    #[serde(deserialize_with = "de_i64_or_default")]
+    pub last_notified_ms: i64,
+    #[serde(deserialize_with = "de_i64_or_default")]
+    pub created_at_ms: i64,
+    #[serde(deserialize_with = "de_i64_or_default")]
+    pub updated_at_ms: i64,
+}
+
 fn sanitize_scope(scope: Option<&str>) -> String {
     let Some(raw) = scope else {
         return "default".into();
@@ -139,13 +378,205 @@ fn migrate_legacy_scope(conn: &Connection, safe_scope: &str) -> Result<(), Strin
         "UPDATE assistant_sessions SET account_scope = ?1 WHERE account_scope = ?2",
         params![safe_scope, legacy_scope],
     )
-    .map_err(|e| format!("迁移旧版会话作用域失败：{e}"))?;
+    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_MIGRATION_FAILED", e))?;
+    conn.execute(
+        "UPDATE ordis_sessions_fts SET account_scope = ?1 WHERE account_scope = ?2",
+        params![safe_scope, legacy_scope],
+    )
+    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_MIGRATION_FAILED", e))?;
     conn.execute(
         "UPDATE assistant_loadouts SET account_scope = ?1 WHERE account_scope = ?2",
         params![safe_scope, legacy_scope],
     )
-    .map_err(|e| format!("迁移旧版配卡作用域失败：{e}"))?;
+    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_MIGRATION_FAILED", e))?;
+    conn.execute(
+        "UPDATE ordis_session_vectors SET account_scope = ?1 WHERE account_scope = ?2",
+        params![safe_scope, legacy_scope],
+    )
+    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_MIGRATION_FAILED", e))?;
     Ok(())
+}
+
+fn current_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn valid_model_id(model_id: &str) -> bool {
+    let trimmed = model_id.trim();
+    !trimmed.is_empty()
+        && trimmed.len() <= MAX_MODEL_ID_LEN
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-'))
+}
+
+fn validate_embedding_vector(vector: &[f32]) -> Result<f32, String> {
+    if vector.is_empty() || vector.len() > MAX_VECTOR_DIM {
+        return Err(crate::i18n_error::code("ASSISTANT_MEMORY_VECTOR_INVALID"));
+    }
+    if vector.iter().any(|v| !v.is_finite()) {
+        return Err(crate::i18n_error::code("ASSISTANT_MEMORY_VECTOR_INVALID"));
+    }
+    let norm = l2_norm(vector);
+    if !norm.is_finite() || norm <= 1e-12 {
+        return Err(crate::i18n_error::code("ASSISTANT_MEMORY_VECTOR_INVALID"));
+    }
+    Ok(norm)
+}
+
+fn build_fts5_or_query(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() < 3 {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut seen = HashSet::new();
+    for tok in trimmed.split_whitespace() {
+        let t = tok.trim();
+        if t.chars().count() >= 3 && seen.insert(t) {
+            let escaped = t.replace('"', "\"\"");
+            parts.push(format!("\"{escaped}\""));
+        }
+    }
+    if parts.is_empty() {
+        build_fts5_trigram_query(trimmed)
+    } else {
+        Some(parts.join(" OR "))
+    }
+}
+
+fn query_tokens_lower(raw: &str) -> Vec<String> {
+    let lower = raw.trim().to_lowercase();
+    if lower.is_empty() {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = lower
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '，' | '。' | '、' | '?' | '？' | '!' | '！'))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    if out.is_empty() {
+        out.push(lower);
+    }
+    out
+}
+
+fn lexical_token_overlap_score(haystack_lower: &str, full_query_lower: &str, tokens: &[String]) -> f64 {
+    if full_query_lower.is_empty() {
+        return 0.0;
+    }
+    let mut score = 0.0;
+    if haystack_lower.contains(full_query_lower) {
+        score += 3.0;
+    }
+    for tok in tokens {
+        if haystack_lower.contains(tok.as_str()) {
+            score += 1.0 + (tok.chars().count().min(8) as f64) * 0.1;
+        }
+    }
+    score
+}
+
+fn recency_boost(ts_ms: i64, now_ms: i64, max_boost: f64) -> f64 {
+    if ts_ms <= 0 || now_ms <= 0 {
+        return 0.0;
+    }
+    let age_days = ((now_ms - ts_ms).max(0) as f64) / 86_400_000.0;
+    max_boost / (1.0 + age_days / 30.0)
+}
+
+fn memory_embedding_text(category: &str, content: &str, topic_key: Option<&str>) -> String {
+    let mut text = String::with_capacity(category.len() + content.len() + 32);
+    text.push_str(category);
+    if let Some(tk) = topic_key.map(str::trim).filter(|s| !s.is_empty()) {
+        text.push(' ');
+        text.push_str(&tk.replace(['_', ':'], " "));
+    }
+    text.push(' ');
+    text.push_str(content);
+    text
+}
+
+fn episode_embedding_text(kind: &str, title: &str, summary: &str, entities: &[String]) -> String {
+    let mut text = String::with_capacity(kind.len() + title.len() + summary.len() + 64);
+    text.push_str(kind);
+    text.push(' ');
+    text.push_str(title);
+    text.push(' ');
+    text.push_str(summary);
+    for ent in entities {
+        text.push(' ');
+        text.push_str(ent);
+    }
+    text
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    for ch in text.chars() {
+        if count >= max_chars {
+            out.push_str("...");
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    out
+}
+
+fn extract_snippet_window(content: &str, query_lower: &str, tokens: &[String], max_chars: usize) -> String {
+    let collapsed = content.trim().replace(['\r', '\n'], " ");
+    let chars: Vec<char> = collapsed.chars().collect();
+    if chars.len() <= max_chars {
+        return collapsed;
+    }
+    let lower_chars: Vec<char> = collapsed.to_lowercase().chars().collect();
+    let mut match_char_idx: Option<usize> = None;
+
+    let find_subslice = |needle: &str| -> Option<usize> {
+        let n_chars: Vec<char> = needle.chars().collect();
+        if n_chars.is_empty() || n_chars.len() > lower_chars.len() {
+            return None;
+        }
+        lower_chars.windows(n_chars.len()).position(|w| w == n_chars.as_slice())
+    };
+
+    if !query_lower.is_empty() {
+        match_char_idx = find_subslice(query_lower);
+    }
+    if match_char_idx.is_none() {
+        for tok in tokens {
+            if let Some(pos) = find_subslice(tok) {
+                match_char_idx = Some(pos);
+                break;
+            }
+        }
+    }
+
+    let center = match_char_idx.unwrap_or(0);
+    let half = max_chars / 2;
+    let start = if center > half {
+        (center - half).min(chars.len().saturating_sub(max_chars))
+    } else {
+        0
+    };
+    let end = (start + max_chars).min(chars.len());
+    let mut snippet = String::new();
+    if start > 0 {
+        snippet.push_str("...");
+    }
+    for &ch in &chars[start..end] {
+        snippet.push(ch);
+    }
+    if end < chars.len() {
+        snippet.push_str("...");
+    }
+    snippet
 }
 
 fn valid_id(id: &str) -> bool {
@@ -187,6 +618,355 @@ fn escape_like_pattern(raw: &str) -> String {
     escaped
 }
 
+fn build_fts5_trigram_query(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.chars().count() < 3 {
+        return None;
+    }
+    let escaped = trimmed.replace('"', "\"\"");
+    Some(format!("\"{escaped}\""))
+}
+
+fn sanitize_topic_key(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    let cleaned: String = s
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(64)
+        .collect();
+    let trimmed = cleaned.trim_matches('_').to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+fn ensure_memory_metadata_columns(conn: &Connection) -> Result<(), String> {
+    let mut stmt = conn
+        .prepare("PRAGMA table_info(ordis_memories)")
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_INIT_FAILED", e))?;
+    let existing_cols: Vec<String> = stmt
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_INIT_FAILED", e))?
+        .filter_map(Result::ok)
+        .collect();
+    if !existing_cols.iter().any(|c| c == "topic_key") {
+        conn.execute("ALTER TABLE ordis_memories ADD COLUMN topic_key TEXT", [])
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_MIGRATION_FAILED", e))?;
+    }
+    if !existing_cols.iter().any(|c| c == "confidence") {
+        conn.execute("ALTER TABLE ordis_memories ADD COLUMN confidence REAL", [])
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_MIGRATION_FAILED", e))?;
+    }
+    if !existing_cols.iter().any(|c| c == "seen_count") {
+        conn.execute("ALTER TABLE ordis_memories ADD COLUMN seen_count INTEGER", [])
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_MIGRATION_FAILED", e))?;
+    }
+    if !existing_cols.iter().any(|c| c == "memory_type") {
+        conn.execute(
+            "ALTER TABLE ordis_memories ADD COLUMN memory_type TEXT NOT NULL DEFAULT 'semantic'",
+            [],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_MIGRATION_FAILED", e))?;
+    }
+    if !existing_cols.iter().any(|c| c == "valid_until_ms") {
+        conn.execute("ALTER TABLE ordis_memories ADD COLUMN valid_until_ms INTEGER", [])
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_MIGRATION_FAILED", e))?;
+    }
+    if !existing_cols.iter().any(|c| c == "superseded_by") {
+        conn.execute("ALTER TABLE ordis_memories ADD COLUMN superseded_by TEXT", [])
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_MIGRATION_FAILED", e))?;
+    }
+    if !existing_cols.iter().any(|c| c == "recall_count") {
+        conn.execute(
+            "ALTER TABLE ordis_memories ADD COLUMN recall_count INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_MIGRATION_FAILED", e))?;
+    }
+    Ok(())
+}
+
+fn sync_memory_local_vector(conn: &Connection, memory_id: &str) -> Result<(), String> {
+    let row: Option<(String, String, String, Option<String>, i64)> = conn
+        .query_row(
+            "SELECT account_scope, category, content, topic_key, updated_at_ms
+             FROM ordis_memories
+             WHERE id = ?1",
+            params![memory_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+    let Some((account_scope, category, content, topic_key, updated_at_ms)) = row else {
+        conn.execute(
+            "DELETE FROM ordis_memory_vectors WHERE memory_id = ?1",
+            params![memory_id],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        return Ok(());
+    };
+    let text = memory_embedding_text(&category, &content, topic_key.as_deref());
+    let vec = embed_local_text(&text);
+    let norm = l2_norm(&vec) as f64;
+    let blob = encode_f32_le(&vec);
+    conn.execute(
+        "INSERT INTO ordis_memory_vectors (
+             memory_id, account_scope, model_id, dim, vector_blob, norm, updated_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(memory_id, model_id) DO UPDATE SET
+             account_scope = excluded.account_scope,
+             dim = excluded.dim,
+             vector_blob = excluded.vector_blob,
+             norm = excluded.norm,
+             updated_at_ms = excluded.updated_at_ms",
+        params![
+            memory_id,
+            account_scope,
+            LOCAL_EMBED_MODEL_ID,
+            LOCAL_EMBED_DIM as i64,
+            blob,
+            norm,
+            updated_at_ms,
+        ],
+    )
+    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+    Ok(())
+}
+
+fn sync_session_local_vector(conn: &Connection, session_id: &str) -> Result<(), String> {
+    let row: Option<(String, String, Option<String>, String, i64)> = conn
+        .query_row(
+            "SELECT s.account_scope, s.title, s.rolling_summary,
+                    COALESCE((SELECT GROUP_CONCAT(m.content, ' ') FROM assistant_messages m WHERE m.session_id = s.id), ''),
+                    s.updated_at_ms
+             FROM assistant_sessions s
+             WHERE s.id = ?1",
+            params![session_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+    let Some((account_scope, title, summary, content, updated_at_ms)) = row else {
+        conn.execute(
+            "DELETE FROM ordis_session_vectors WHERE session_id = ?1",
+            params![session_id],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        return Ok(());
+    };
+    let mut combined = String::with_capacity(title.len() + 256);
+    combined.push_str(&title);
+    if let Some(ref s) = summary {
+        if !s.trim().is_empty() {
+            combined.push(' ');
+            combined.push_str(s.trim());
+        }
+    }
+    if !content.trim().is_empty() {
+        combined.push(' ');
+        for ch in content.chars().take(MAX_SESSION_EMBED_CHARS) {
+            combined.push(ch);
+        }
+    }
+    let vec = embed_local_text(&combined);
+    let norm = l2_norm(&vec) as f64;
+    let blob = encode_f32_le(&vec);
+    conn.execute(
+        "INSERT INTO ordis_session_vectors (
+             session_id, account_scope, model_id, dim, vector_blob, norm, updated_at_ms
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(session_id, model_id) DO UPDATE SET
+             account_scope = excluded.account_scope,
+             dim = excluded.dim,
+             vector_blob = excluded.vector_blob,
+             norm = excluded.norm,
+             updated_at_ms = excluded.updated_at_ms",
+        params![
+            session_id,
+            account_scope,
+            LOCAL_EMBED_MODEL_ID,
+            LOCAL_EMBED_DIM as i64,
+            blob,
+            norm,
+            updated_at_ms,
+        ],
+    )
+    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+    Ok(())
+}
+
+fn backfill_local_vectors(conn: &Connection) -> Result<(), String> {
+    let missing_memories: Vec<String> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT m.id FROM ordis_memories m
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM ordis_memory_vectors v
+                     WHERE v.memory_id = m.id AND v.model_id = ?1
+                 )",
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_INIT_FAILED", e))?;
+        let rows = stmt
+            .query_map(params![LOCAL_EMBED_MODEL_ID], |r| r.get::<_, String>(0))
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_INIT_FAILED", e))?;
+        let mut ids = Vec::new();
+        for r in rows {
+            ids.push(r.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_INIT_FAILED", e))?);
+        }
+        ids
+    };
+    for mem_id in missing_memories {
+        sync_memory_local_vector(conn, &mem_id)?;
+    }
+
+    let missing_sessions: Vec<String> = {
+        let mut stmt = conn
+            .prepare(
+                "SELECT s.id FROM assistant_sessions s
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM ordis_session_vectors v
+                     WHERE v.session_id = s.id AND v.model_id = ?1
+                 )",
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_INIT_FAILED", e))?;
+        let rows = stmt
+            .query_map(params![LOCAL_EMBED_MODEL_ID], |r| r.get::<_, String>(0))
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_INIT_FAILED", e))?;
+        let mut ids = Vec::new();
+        for r in rows {
+            ids.push(r.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_INIT_FAILED", e))?);
+        }
+        ids
+    };
+    for sess_id in missing_sessions {
+        sync_session_local_vector(conn, &sess_id)?;
+    }
+    Ok(())
+}
+
+fn sync_session_fts(conn: &Connection, session_id: &str) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM ordis_sessions_fts WHERE session_id = ?1",
+        params![session_id],
+    )
+    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+    let row: Option<(String, String, String)> = conn
+        .query_row(
+            "SELECT s.account_scope, s.title,
+                    COALESCE((SELECT GROUP_CONCAT(m.content, ' ') FROM assistant_messages m WHERE m.session_id = s.id), '')
+             FROM assistant_sessions s
+             WHERE s.id = ?1",
+            params![session_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+    if let Some((account_scope, title, content)) = row {
+        conn.execute(
+            "INSERT INTO ordis_sessions_fts (session_id, account_scope, title, content)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![session_id, account_scope, title, content],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+    }
+    Ok(())
+}
+
+fn sync_memory_fts(conn: &Connection, memory_id: &str) -> Result<(), String> {
+    conn.execute(
+        "DELETE FROM ordis_memories_fts WHERE memory_id = ?1",
+        params![memory_id],
+    )
+    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+    let row: Option<(String, String, String, String)> = conn
+        .query_row(
+            "SELECT account_scope, category, content, COALESCE(topic_key, '')
+             FROM ordis_memories
+             WHERE id = ?1",
+            params![memory_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+    if let Some((account_scope, category, content, topic_key)) = row {
+        conn.execute(
+            "INSERT INTO ordis_memories_fts (memory_id, account_scope, category, content, topic_key)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![memory_id, account_scope, category, content, topic_key],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+    }
+    Ok(())
+}
+
+fn init_fts5_tables(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE VIRTUAL TABLE IF NOT EXISTS ordis_sessions_fts USING fts5(
+             session_id UNINDEXED,
+             account_scope UNINDEXED,
+             title,
+             content,
+             tokenize='trigram'
+         );
+         CREATE VIRTUAL TABLE IF NOT EXISTS ordis_memories_fts USING fts5(
+             memory_id UNINDEXED,
+             account_scope UNINDEXED,
+             category,
+             content,
+             topic_key,
+             tokenize='trigram'
+         );",
+    )
+    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_INIT_FAILED", e))?;
+
+    let sess_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM assistant_sessions", [], |r| r.get(0))
+        .unwrap_or(0);
+    let sess_fts_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM ordis_sessions_fts", [], |r| r.get(0))
+        .unwrap_or(0);
+    if sess_count > 0 && sess_fts_count == 0 {
+        conn.execute(
+            "INSERT INTO ordis_sessions_fts (session_id, account_scope, title, content)
+             SELECT s.id, s.account_scope, s.title,
+                    COALESCE((SELECT GROUP_CONCAT(m.content, ' ') FROM assistant_messages m WHERE m.session_id = s.id), '')
+             FROM assistant_sessions s",
+            [],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_INIT_FAILED", e))?;
+    }
+
+    let mem_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM ordis_memories", [], |r| r.get(0))
+        .unwrap_or(0);
+    let mem_fts_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM ordis_memories_fts", [], |r| r.get(0))
+        .unwrap_or(0);
+    if mem_count > 0 && mem_fts_count == 0 {
+        conn.execute(
+            "INSERT INTO ordis_memories_fts (memory_id, account_scope, category, content, topic_key)
+             SELECT id, account_scope, category, content, COALESCE(topic_key, '')
+             FROM ordis_memories",
+            [],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_INIT_FAILED", e))?;
+    }
+
+    Ok(())
+}
+
 fn map_session_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
     Ok(SessionSummary {
         id: row.get(0)?,
@@ -202,7 +982,7 @@ fn map_session_summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionS
 fn check_opt_bytes(field: &Option<String>, max_bytes: usize, label: &str) -> Result<(), String> {
     if let Some(ref s) = field {
         if s.len() > max_bytes {
-            return Err(format!("{label} 超过最大长度限制"));
+            return Err(crate::i18n_error::with_params("ASSISTANT_SESSION_FIELD_TOO_LARGE", serde_json::json!({ "field": label })));
         }
     }
     Ok(())
@@ -210,12 +990,12 @@ fn check_opt_bytes(field: &Option<String>, max_bytes: usize, label: &str) -> Res
 
 impl AssistantSessionStore {
     pub fn open_in_dir(dir: &Path) -> Result<Self, String> {
-        std::fs::create_dir_all(dir).map_err(|e| format!("无法创建会话数据目录：{e}"))?;
+        std::fs::create_dir_all(dir).map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_DIR_FAILED", e))?;
         Self::open(&dir.join(DB_FILE_NAME))
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
-        let conn = Connection::open(path).map_err(|e| format!("无法打开 AI 会话数据库：{e}"))?;
+        let conn = Connection::open(path).map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_OPEN_FAILED", e))?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
              PRAGMA synchronous = NORMAL;
@@ -267,9 +1047,110 @@ impl AssistantSessionStore {
              );
 
              CREATE INDEX IF NOT EXISTS idx_assistant_loadouts_scope_updated
-                 ON assistant_loadouts(account_scope, updated_at_ms DESC);",
+                 ON assistant_loadouts(account_scope, updated_at_ms DESC);
+
+             CREATE TABLE IF NOT EXISTS ordis_memories (
+                 id              TEXT PRIMARY KEY,
+                 account_scope   TEXT NOT NULL,
+                 category        TEXT NOT NULL,
+                 content         TEXT NOT NULL,
+                 importance      INTEGER NOT NULL DEFAULT 3,
+                 pinned          INTEGER NOT NULL DEFAULT 0,
+                 source          TEXT NOT NULL DEFAULT 'user',
+                 topic_key       TEXT,
+                 confidence      REAL,
+                 seen_count      INTEGER,
+                 memory_type     TEXT NOT NULL DEFAULT 'semantic',
+                 valid_until_ms  INTEGER,
+                 superseded_by   TEXT,
+                 recall_count    INTEGER NOT NULL DEFAULT 0,
+                 created_at_ms   INTEGER NOT NULL,
+                 updated_at_ms   INTEGER NOT NULL,
+                 last_used_at_ms INTEGER NOT NULL
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_ordis_memories_scope_rank
+                 ON ordis_memories(account_scope, pinned DESC, importance DESC, updated_at_ms DESC);
+
+             CREATE TABLE IF NOT EXISTS ordis_memory_vectors (
+                 memory_id     TEXT NOT NULL,
+                 account_scope TEXT NOT NULL,
+                 model_id      TEXT NOT NULL,
+                 dim           INTEGER NOT NULL,
+                 vector_blob   BLOB NOT NULL,
+                 norm          REAL NOT NULL,
+                 updated_at_ms INTEGER NOT NULL,
+                 PRIMARY KEY (memory_id, model_id)
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_ordis_memory_vectors_scope_model
+                 ON ordis_memory_vectors(account_scope, model_id);
+
+             CREATE TABLE IF NOT EXISTS ordis_session_vectors (
+                 session_id    TEXT NOT NULL,
+                 account_scope TEXT NOT NULL,
+                 model_id      TEXT NOT NULL,
+                 dim           INTEGER NOT NULL,
+                 vector_blob   BLOB NOT NULL,
+                 norm          REAL NOT NULL,
+                 updated_at_ms INTEGER NOT NULL,
+                 PRIMARY KEY (session_id, model_id)
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_ordis_session_vectors_scope_model
+                 ON ordis_session_vectors(account_scope, model_id);
+
+             CREATE TABLE IF NOT EXISTS ordis_episodes (
+                 id             TEXT PRIMARY KEY,
+                 account_scope  TEXT NOT NULL,
+                 kind           TEXT NOT NULL,
+                 title          TEXT NOT NULL,
+                 summary        TEXT NOT NULL,
+                 entities_json  TEXT NOT NULL DEFAULT '[]',
+                 importance     INTEGER NOT NULL DEFAULT 3,
+                 occurred_at_ms INTEGER NOT NULL,
+                 created_at_ms  INTEGER NOT NULL,
+                 vector_blob    BLOB
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_ordis_episodes_scope_occurred
+                 ON ordis_episodes(account_scope, occurred_at_ms DESC);
+
+             CREATE TABLE IF NOT EXISTS ordis_emotion_state (
+                 account_scope        TEXT PRIMARY KEY,
+                 mood                 TEXT NOT NULL,
+                 valence              REAL NOT NULL,
+                 energy               REAL NOT NULL,
+                 affinity             INTEGER NOT NULL,
+                 total_turns          INTEGER NOT NULL,
+                 streak_days          INTEGER NOT NULL,
+                 last_interaction_day TEXT,
+                 last_interaction_ms  INTEGER NOT NULL,
+                 glitch_intensity     TEXT NOT NULL DEFAULT 'classic',
+                 updated_at_ms        INTEGER NOT NULL
+             );
+
+             CREATE TABLE IF NOT EXISTS ordis_goals (
+                 id               TEXT PRIMARY KEY,
+                 account_scope    TEXT NOT NULL,
+                 title            TEXT NOT NULL,
+                 goal_type        TEXT NOT NULL DEFAULT 'custom',
+                 target_json      TEXT NOT NULL DEFAULT '{}',
+                 status           TEXT NOT NULL DEFAULT 'active',
+                 progress_summary TEXT NOT NULL DEFAULT '',
+                 last_checked_ms  INTEGER NOT NULL DEFAULT 0,
+                 last_notified_ms INTEGER NOT NULL DEFAULT 0,
+                 created_at_ms    INTEGER NOT NULL,
+                 updated_at_ms    INTEGER NOT NULL
+             );
+
+             CREATE INDEX IF NOT EXISTS idx_ordis_goals_scope_status
+                 ON ordis_goals(account_scope, status, updated_at_ms DESC);",
         )
-        .map_err(|e| format!("无法初始化 AI 会话表结构：{e}"))?;
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_INIT_FAILED", e))?;
+        ensure_memory_metadata_columns(&conn)?;
+        init_fts5_tables(&conn)?;
+        backfill_local_vectors(&conn)?;
         Ok(Self {
             db: Mutex::new(conn),
         })
@@ -284,36 +1165,61 @@ impl AssistantSessionStore {
         let safe_scope = sanitize_scope(scope);
         let safe_limit = limit.clamp(1, 200) as i64;
         let normalized_query = query.map(str::trim).filter(|q| !q.is_empty());
-        let conn = self.db.lock().map_err(|_| "AI 会话数据库锁错误".to_string())?;
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
         migrate_legacy_scope(&conn, &safe_scope)?;
 
         let mut out = Vec::new();
         if let Some(q) = normalized_query {
-            let pattern = escape_like_pattern(q);
-            let mut stmt = conn
-                .prepare(
-                    "SELECT s.id, s.account_scope, s.title, s.pinned,
-                            (SELECT COUNT(*) FROM assistant_messages m WHERE m.session_id = s.id) AS msg_count,
-                            s.created_at_ms, s.updated_at_ms
-                     FROM assistant_sessions s
-                     WHERE s.account_scope = ?1
-                       AND (
-                           s.title LIKE ?2 ESCAPE '\\'
-                           OR EXISTS (
-                               SELECT 1 FROM assistant_messages m
-                               WHERE m.session_id = s.id
-                                 AND m.content LIKE ?2 ESCAPE '\\'
+            if let Some(fts_q) = build_fts5_trigram_query(q) {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT s.id, s.account_scope, s.title, s.pinned,
+                                (SELECT COUNT(*) FROM assistant_messages m WHERE m.session_id = s.id) AS msg_count,
+                                s.created_at_ms, s.updated_at_ms
+                         FROM assistant_sessions s
+                         WHERE s.account_scope = ?1
+                           AND s.id IN (
+                               SELECT session_id FROM ordis_sessions_fts
+                               WHERE ordis_sessions_fts MATCH ?2
+                                 AND account_scope = ?1
                            )
-                       )
-                     ORDER BY s.pinned DESC, s.updated_at_ms DESC
-                     LIMIT ?3",
-                )
-                .map_err(|e| format!("搜索会话列表失败：{e}"))?;
-            let rows = stmt
-                .query_map(params![safe_scope, pattern, safe_limit], map_session_summary_row)
-                .map_err(|e| format!("读取搜索结果失败：{e}"))?;
-            for row in rows {
-                out.push(row.map_err(|e| format!("解析会话记录失败：{e}"))?);
+                         ORDER BY s.pinned DESC, s.updated_at_ms DESC
+                         LIMIT ?3",
+                    )
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                let rows = stmt
+                    .query_map(params![safe_scope, fts_q, safe_limit], map_session_summary_row)
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                for row in rows {
+                    out.push(row.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?);
+                }
+            } else {
+                let pattern = escape_like_pattern(q);
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT s.id, s.account_scope, s.title, s.pinned,
+                                (SELECT COUNT(*) FROM assistant_messages m WHERE m.session_id = s.id) AS msg_count,
+                                s.created_at_ms, s.updated_at_ms
+                         FROM assistant_sessions s
+                         WHERE s.account_scope = ?1
+                           AND (
+                               s.title LIKE ?2 ESCAPE '\\'
+                               OR EXISTS (
+                                   SELECT 1 FROM assistant_messages m
+                                   WHERE m.session_id = s.id
+                                     AND m.content LIKE ?2 ESCAPE '\\'
+                               )
+                           )
+                         ORDER BY s.pinned DESC, s.updated_at_ms DESC
+                         LIMIT ?3",
+                    )
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                let rows = stmt
+                    .query_map(params![safe_scope, pattern, safe_limit], map_session_summary_row)
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                for row in rows {
+                    out.push(row.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?);
+                }
             }
         } else {
             let mut stmt = conn
@@ -326,12 +1232,12 @@ impl AssistantSessionStore {
                      ORDER BY s.pinned DESC, s.updated_at_ms DESC
                      LIMIT ?2",
                 )
-                .map_err(|e| format!("查询会话列表失败：{e}"))?;
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
             let rows = stmt
                 .query_map(params![safe_scope, safe_limit], map_session_summary_row)
-                .map_err(|e| format!("读取会话列表失败：{e}"))?;
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
             for row in rows {
-                out.push(row.map_err(|e| format!("解析会话记录失败：{e}"))?);
+                out.push(row.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?);
             }
         }
         Ok(out)
@@ -339,10 +1245,10 @@ impl AssistantSessionStore {
 
     pub fn load(&self, scope: Option<&str>, session_id: &str) -> Result<Option<SessionDetail>, String> {
         if !valid_id(session_id) {
-            return Err("无效的会话 ID".into());
+            return Err(crate::i18n_error::code("ASSISTANT_SESSION_ID_INVALID"));
         }
         let safe_scope = sanitize_scope(scope);
-        let conn = self.db.lock().map_err(|_| "AI 会话数据库锁错误".to_string())?;
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
         migrate_legacy_scope(&conn, &safe_scope)?;
         let session_row: Option<(String, String, String, i64, Option<String>, i64, i64, i64)> = conn
             .query_row(
@@ -364,7 +1270,7 @@ impl AssistantSessionStore {
                 },
             )
             .optional()
-            .map_err(|e| format!("读取会话失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
 
         let Some((id, account_scope, title, pinned, rolling_summary, summary_upto_seq, created_at_ms, updated_at_ms)) =
             session_row
@@ -379,7 +1285,7 @@ impl AssistantSessionStore {
                  WHERE session_id = ?1
                  ORDER BY seq ASC, created_at_ms ASC",
             )
-            .map_err(|e| format!("查询会话消息失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
         let rows = stmt
             .query_map(params![&id], |row| {
                 Ok(PersistedMessage {
@@ -396,11 +1302,11 @@ impl AssistantSessionStore {
                     created_at_ms: row.get(10)?,
                 })
             })
-            .map_err(|e| format!("读取会话消息失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
 
         let mut messages = Vec::new();
         for row in rows {
-            messages.push(row.map_err(|e| format!("解析会话消息失败：{e}"))?);
+            messages.push(row.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?);
         }
 
         Ok(Some(SessionDetail {
@@ -423,10 +1329,10 @@ impl AssistantSessionStore {
         messages: &[PersistedMessage],
     ) -> Result<(), String> {
         if !valid_id(&session.id) {
-            return Err("无效的会话 ID".into());
+            return Err(crate::i18n_error::code("ASSISTANT_SESSION_ID_INVALID"));
         }
         if messages.len() > 200 {
-            return Err("单次保存的消息条数超过上限".into());
+            return Err(crate::i18n_error::code("ASSISTANT_SESSION_MSG_LIMIT"));
         }
         let safe_scope = sanitize_scope(scope);
         let raw_title = sanitize_title_optional(&session.title);
@@ -435,30 +1341,30 @@ impl AssistantSessionStore {
         } else {
             raw_title.clone()
         };
-        check_opt_bytes(&session.rolling_summary, MAX_TEXT_BYTES, "会话摘要")?;
+        check_opt_bytes(&session.rolling_summary, MAX_TEXT_BYTES, "rollingSummary")?;
 
         for msg in messages {
             if !valid_id(&msg.id) {
-                return Err("无效的消息 ID".into());
+                return Err(crate::i18n_error::code("ASSISTANT_SESSION_MSG_ID_INVALID"));
             }
             if msg.role != "user" && msg.role != "assistant" {
-                return Err("无效的消息角色".into());
+                return Err(crate::i18n_error::code("ASSISTANT_SESSION_MSG_ROLE_INVALID"));
             }
             if msg.content.len() > MAX_TEXT_BYTES {
-                return Err("消息正文超过大小限制".into());
+                return Err(crate::i18n_error::code("ASSISTANT_SESSION_MSG_TOO_LARGE"));
             }
-            check_opt_bytes(&msg.reasoning, MAX_TEXT_BYTES, "思考过程")?;
-            check_opt_bytes(&msg.error_json, MAX_JSON_BYTES, "错误数据")?;
-            check_opt_bytes(&msg.tools_json, MAX_JSON_BYTES, "工具记录")?;
-            check_opt_bytes(&msg.cards_json, MAX_JSON_BYTES, "结果卡片")?;
-            check_opt_bytes(&msg.memory_json, MAX_JSON_BYTES, "工作记忆")?;
-            check_opt_bytes(&msg.telemetry_json, MAX_JSON_BYTES, "遥测数据")?;
+            check_opt_bytes(&msg.reasoning, MAX_TEXT_BYTES, "reasoning")?;
+            check_opt_bytes(&msg.error_json, MAX_JSON_BYTES, "errorJson")?;
+            check_opt_bytes(&msg.tools_json, MAX_JSON_BYTES, "toolsJson")?;
+            check_opt_bytes(&msg.cards_json, MAX_JSON_BYTES, "cardsJson")?;
+            check_opt_bytes(&msg.memory_json, MAX_JSON_BYTES, "memoryJson")?;
+            check_opt_bytes(&msg.telemetry_json, MAX_JSON_BYTES, "telemetryJson")?;
         }
 
-        let mut conn = self.db.lock().map_err(|_| "AI 会话数据库锁错误".to_string())?;
+        let mut conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
         let tx = conn
             .transaction()
-            .map_err(|e| format!("开启会话写入事务失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
         migrate_legacy_scope(&tx, &safe_scope)?;
 
         // Prevent cross-scope hijack if session ID already exists under another account scope.
@@ -469,10 +1375,10 @@ impl AssistantSessionStore {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| format!("检查会话归属失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
         if let Some(owner) = existing_scope {
             if owner != safe_scope {
-                return Err("拒绝跨账号修改 AI 会话".into());
+                return Err(crate::i18n_error::code("ASSISTANT_SESSION_CROSS_ACCOUNT_DENIED"));
             }
         }
 
@@ -498,7 +1404,7 @@ impl AssistantSessionStore {
                 &raw_title,
             ],
         )
-        .map_err(|e| format!("保存会话元信息失败：{e}"))?;
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
 
         for msg in messages {
             let changed = tx.execute(
@@ -531,9 +1437,9 @@ impl AssistantSessionStore {
                     msg.created_at_ms,
                 ],
             )
-            .map_err(|e| format!("保存会话消息失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
             if changed == 0 {
-                return Err("拒绝跨会话覆写 AI 消息".into());
+                return Err(crate::i18n_error::code("ASSISTANT_SESSION_CROSS_SESSION_DENIED"));
             }
         }
 
@@ -548,9 +1454,26 @@ impl AssistantSessionStore {
              )",
             params![&safe_scope, DEFAULT_PRUNE_KEEP as i64],
         )
-        .map_err(|e| format!("清理历史会话失败：{e}"))?;
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
 
-        tx.commit().map_err(|e| format!("提交会话事务失败：{e}"))?;
+        sync_session_fts(&tx, session.id.trim())?;
+        sync_session_local_vector(&tx, session.id.trim())?;
+        tx.execute(
+            "DELETE FROM ordis_sessions_fts
+             WHERE account_scope = ?1
+               AND session_id NOT IN (SELECT id FROM assistant_sessions WHERE account_scope = ?1)",
+            params![&safe_scope],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        tx.execute(
+            "DELETE FROM ordis_session_vectors
+             WHERE account_scope = ?1
+               AND session_id NOT IN (SELECT id FROM assistant_sessions WHERE account_scope = ?1)",
+            params![&safe_scope],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+
+        tx.commit().map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
         Ok(())
     }
 
@@ -562,13 +1485,13 @@ impl AssistantSessionStore {
         cards_json: &str,
     ) -> Result<bool, String> {
         if !valid_id(session_id) || !valid_id(message_id) {
-            return Err("无效的会话或消息 ID".into());
+            return Err(crate::i18n_error::code("ASSISTANT_SESSION_ID_INVALID"));
         }
         if cards_json.len() > MAX_JSON_BYTES {
-            return Err("卡片数据超过大小限制".into());
+            return Err(crate::i18n_error::code("ASSISTANT_SESSION_CARD_TOO_LARGE"));
         }
         let safe_scope = sanitize_scope(scope);
-        let conn = self.db.lock().map_err(|_| "AI 会话数据库锁错误".to_string())?;
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
         migrate_legacy_scope(&conn, &safe_scope)?;
         let changed = conn
             .execute(
@@ -582,24 +1505,28 @@ impl AssistantSessionStore {
                    )",
                 params![cards_json, message_id.trim(), session_id.trim(), safe_scope],
             )
-            .map_err(|e| format!("更新卡片状态失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
         Ok(changed > 0)
     }
 
     pub fn rename(&self, scope: Option<&str>, session_id: &str, title: &str) -> Result<bool, String> {
         if !valid_id(session_id) {
-            return Err("无效的会话 ID".into());
+            return Err(crate::i18n_error::code("ASSISTANT_SESSION_ID_INVALID"));
         }
         let safe_scope = sanitize_scope(scope);
         let safe_title = sanitize_title(title);
-        let conn = self.db.lock().map_err(|_| "AI 会话数据库锁错误".to_string())?;
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
         migrate_legacy_scope(&conn, &safe_scope)?;
         let changed = conn
             .execute(
                 "UPDATE assistant_sessions SET title = ?1 WHERE id = ?2 AND account_scope = ?3",
                 params![safe_title, session_id.trim(), safe_scope],
             )
-            .map_err(|e| format!("重命名会话失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        if changed > 0 {
+            sync_session_fts(&conn, session_id.trim())?;
+            sync_session_local_vector(&conn, session_id.trim())?;
+        }
         Ok(changed > 0)
     }
 
@@ -610,33 +1537,45 @@ impl AssistantSessionStore {
         pinned: bool,
     ) -> Result<bool, String> {
         if !valid_id(session_id) {
-            return Err("无效的会话 ID".into());
+            return Err(crate::i18n_error::code("ASSISTANT_SESSION_ID_INVALID"));
         }
         let safe_scope = sanitize_scope(scope);
-        let conn = self.db.lock().map_err(|_| "AI 会话数据库锁错误".to_string())?;
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
         migrate_legacy_scope(&conn, &safe_scope)?;
         let changed = conn
             .execute(
                 "UPDATE assistant_sessions SET pinned = ?1 WHERE id = ?2 AND account_scope = ?3",
                 params![i64::from(pinned), session_id.trim(), safe_scope],
             )
-            .map_err(|e| format!("更新会话置顶状态失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
         Ok(changed > 0)
     }
 
     pub fn delete(&self, scope: Option<&str>, session_id: &str) -> Result<bool, String> {
         if !valid_id(session_id) {
-            return Err("无效的会话 ID".into());
+            return Err(crate::i18n_error::code("ASSISTANT_SESSION_ID_INVALID"));
         }
         let safe_scope = sanitize_scope(scope);
-        let conn = self.db.lock().map_err(|_| "AI 会话数据库锁错误".to_string())?;
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
         migrate_legacy_scope(&conn, &safe_scope)?;
         let changed = conn
             .execute(
                 "DELETE FROM assistant_sessions WHERE id = ?1 AND account_scope = ?2",
                 params![session_id.trim(), safe_scope],
             )
-            .map_err(|e| format!("删除会话失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        if changed > 0 {
+            conn.execute(
+                "DELETE FROM ordis_sessions_fts WHERE session_id = ?1",
+                params![session_id.trim()],
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+            conn.execute(
+                "DELETE FROM ordis_session_vectors WHERE session_id = ?1",
+                params![session_id.trim()],
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        }
         Ok(changed > 0)
     }
 
@@ -647,13 +1586,13 @@ impl AssistantSessionStore {
         from_seq: i64,
     ) -> Result<usize, String> {
         if !valid_id(session_id) {
-            return Err("无效的会话 ID".into());
+            return Err(crate::i18n_error::code("ASSISTANT_SESSION_ID_INVALID"));
         }
         let safe_scope = sanitize_scope(scope);
-        let mut conn = self.db.lock().map_err(|_| "AI 会话数据库锁错误".to_string())?;
+        let mut conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
         let tx = conn
             .transaction()
-            .map_err(|e| format!("开启会话截断事务失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
         migrate_legacy_scope(&tx, &safe_scope)?;
         let removed = tx
             .execute(
@@ -666,16 +1605,43 @@ impl AssistantSessionStore {
                    )",
                 params![session_id.trim(), from_seq, safe_scope],
             )
-            .map_err(|e| format!("截断会话消息失败：{e}"))?;
-        tx.execute(
-            "UPDATE assistant_sessions
-             SET rolling_summary = NULL, summary_upto_seq = 0
-             WHERE id = ?1 AND account_scope = ?2 AND summary_upto_seq >= ?3",
-            params![session_id.trim(), safe_scope, from_seq],
-        )
-        .map_err(|e| format!("重置会话摘要失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        let remaining: i64 = tx
+            .query_row(
+                "SELECT COUNT(*) FROM assistant_messages WHERE session_id = ?1",
+                params![session_id.trim()],
+                |row| row.get(0),
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+        if remaining == 0 {
+            tx.execute(
+                "DELETE FROM assistant_sessions WHERE id = ?1 AND account_scope = ?2",
+                params![session_id.trim(), safe_scope],
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+            tx.execute(
+                "DELETE FROM ordis_sessions_fts WHERE session_id = ?1",
+                params![session_id.trim()],
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+            tx.execute(
+                "DELETE FROM ordis_session_vectors WHERE session_id = ?1",
+                params![session_id.trim()],
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        } else {
+            tx.execute(
+                "UPDATE assistant_sessions
+                 SET rolling_summary = NULL, summary_upto_seq = 0
+                 WHERE id = ?1 AND account_scope = ?2 AND summary_upto_seq >= ?3",
+                params![session_id.trim(), safe_scope, from_seq],
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+            sync_session_fts(&tx, session_id.trim())?;
+            sync_session_local_vector(&tx, session_id.trim())?;
+        }
         tx.commit()
-            .map_err(|e| format!("提交会话截断事务失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
         Ok(removed)
     }
     pub fn list_loadouts(
@@ -685,7 +1651,7 @@ impl AssistantSessionStore {
     ) -> Result<Vec<SavedLoadoutRecord>, String> {
         let safe_scope = sanitize_scope(scope);
         let safe_limit = limit.clamp(1, 200) as i64;
-        let conn = self.db.lock().map_err(|_| "AI 配卡数据库锁错误".to_string())?;
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
         migrate_legacy_scope(&conn, &safe_scope)?;
         let mut stmt = conn
             .prepare(
@@ -695,7 +1661,7 @@ impl AssistantSessionStore {
                  ORDER BY updated_at_ms DESC
                  LIMIT ?2",
             )
-            .map_err(|e| format!("查询已保存配卡失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
         let rows = stmt
             .query_map(params![safe_scope, safe_limit], |row| {
                 Ok(SavedLoadoutRecord {
@@ -710,10 +1676,10 @@ impl AssistantSessionStore {
                     updated_at_ms: row.get(8)?,
                 })
             })
-            .map_err(|e| format!("读取配卡列表失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
         let mut out = Vec::new();
         for row in rows {
-            out.push(row.map_err(|e| format!("解析配卡记录失败：{e}"))?);
+            out.push(row.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?);
         }
         Ok(out)
     }
@@ -724,17 +1690,17 @@ impl AssistantSessionStore {
         input: &SaveLoadoutInput,
     ) -> Result<(), String> {
         if !valid_id(&input.id) {
-            return Err("无效的配卡 ID".into());
+            return Err(crate::i18n_error::code("ASSISTANT_LOADOUT_ID_INVALID"));
         }
         if input.equipment_id.trim().is_empty() || input.equipment_id.len() > 256 {
-            return Err("无效的装备 ID".into());
+            return Err(crate::i18n_error::code("ASSISTANT_LOADOUT_EQUIP_ID_INVALID"));
         }
         if input.loadout_json.len() > MAX_JSON_BYTES {
-            return Err("配卡数据超过大小限制".into());
+            return Err(crate::i18n_error::code("ASSISTANT_LOADOUT_TOO_LARGE"));
         }
         let safe_scope = sanitize_scope(scope);
         let safe_title = sanitize_title(&input.title);
-        let conn = self.db.lock().map_err(|_| "AI 配卡数据库锁错误".to_string())?;
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
         migrate_legacy_scope(&conn, &safe_scope)?;
 
         let existing_scope: Option<String> = conn
@@ -744,10 +1710,10 @@ impl AssistantSessionStore {
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|e| format!("检查配卡归属失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
         if let Some(owner) = existing_scope {
             if owner != safe_scope {
-                return Err("拒绝跨账号修改已保存配卡".into());
+                return Err(crate::i18n_error::code("ASSISTANT_LOADOUT_CROSS_ACCOUNT_DENIED"));
             }
         }
 
@@ -774,25 +1740,1873 @@ impl AssistantSessionStore {
                 input.updated_at_ms,
             ],
         )
-        .map_err(|e| format!("保存配卡失败：{e}"))?;
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
         Ok(())
     }
 
     pub fn delete_loadout(&self, scope: Option<&str>, id: &str) -> Result<bool, String> {
         if !valid_id(id) {
-            return Err("无效的配卡 ID".into());
+            return Err(crate::i18n_error::code("ASSISTANT_LOADOUT_ID_INVALID"));
         }
         let safe_scope = sanitize_scope(scope);
-        let conn = self.db.lock().map_err(|_| "AI 配卡数据库锁错误".to_string())?;
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
         migrate_legacy_scope(&conn, &safe_scope)?;
         let changed = conn
             .execute(
                 "DELETE FROM assistant_loadouts WHERE id = ?1 AND account_scope = ?2",
                 params![id.trim(), safe_scope],
             )
-            .map_err(|e| format!("删除配卡失败：{e}"))?;
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
         Ok(changed > 0)
     }
+
+    pub fn memory_list(
+        &self,
+        scope: Option<&str>,
+        limit: u32,
+        query: Option<&str>,
+    ) -> Result<Vec<OrdisMemoryRecord>, String> {
+        let safe_scope = sanitize_scope(scope);
+        let safe_limit = limit.clamp(1, 200) as i64;
+        let normalized_query = query.map(str::trim).filter(|q| !q.is_empty());
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let mut out = Vec::new();
+        if let Some(q) = normalized_query {
+            if let Some(fts_q) = build_fts5_trigram_query(q) {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, account_scope, category, content, importance, pinned, source,
+                                topic_key, confidence, seen_count,
+                                memory_type, valid_until_ms, superseded_by, recall_count,
+                                created_at_ms, updated_at_ms, last_used_at_ms
+                         FROM ordis_memories
+                         WHERE account_scope = ?1
+                           AND id IN (
+                               SELECT memory_id FROM ordis_memories_fts
+                               WHERE ordis_memories_fts MATCH ?2
+                                 AND account_scope = ?1
+                           )
+                         ORDER BY pinned DESC, importance DESC, updated_at_ms DESC
+                         LIMIT ?3",
+                    )
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                let rows = stmt
+                    .query_map(params![safe_scope, fts_q, safe_limit], map_memory_row)
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                for r in rows {
+                    out.push(r.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?);
+                }
+            } else {
+                let pattern = escape_like_pattern(q);
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT id, account_scope, category, content, importance, pinned, source,
+                                topic_key, confidence, seen_count,
+                                memory_type, valid_until_ms, superseded_by, recall_count,
+                                created_at_ms, updated_at_ms, last_used_at_ms
+                         FROM ordis_memories
+                         WHERE account_scope = ?1
+                           AND (content LIKE ?2 ESCAPE '\\' OR category LIKE ?2 ESCAPE '\\' OR COALESCE(topic_key, '') LIKE ?2 ESCAPE '\\')
+                         ORDER BY pinned DESC, importance DESC, updated_at_ms DESC
+                         LIMIT ?3",
+                    )
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                let rows = stmt
+                    .query_map(params![safe_scope, pattern, safe_limit], map_memory_row)
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                for r in rows {
+                    out.push(r.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?);
+                }
+            }
+        } else {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, account_scope, category, content, importance, pinned, source,
+                            topic_key, confidence, seen_count,
+                            memory_type, valid_until_ms, superseded_by, recall_count,
+                            created_at_ms, updated_at_ms, last_used_at_ms
+                     FROM ordis_memories
+                     WHERE account_scope = ?1
+                     ORDER BY pinned DESC, importance DESC, updated_at_ms DESC
+                     LIMIT ?2",
+                )
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+            let rows = stmt
+                .query_map(params![safe_scope, safe_limit], map_memory_row)
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+            for r in rows {
+                out.push(r.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn memory_upsert(
+        &self,
+        scope: Option<&str>,
+        input: &OrdisMemoryUpsertInput,
+    ) -> Result<(), String> {
+        if !valid_id(&input.id) {
+            return Err(crate::i18n_error::code("ASSISTANT_MEMORY_ID_INVALID"));
+        }
+        let safe_content: String = input
+            .content
+            .trim()
+            .replace(['\r', '\n'], " ")
+            .chars()
+            .take(MAX_MEMORY_CHARS)
+            .collect();
+        if safe_content.is_empty() {
+            return Err(crate::i18n_error::code("ASSISTANT_MEMORY_EMPTY"));
+        }
+        let safe_scope = sanitize_scope(scope);
+        let safe_category = sanitize_memory_category(&input.category);
+        let safe_importance = input.importance.unwrap_or(3).clamp(1, 5);
+        let safe_pinned: i64 = if input.pinned.unwrap_or(false) { 1 } else { 0 };
+        let safe_source: String = input
+            .source
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("user")
+            .chars()
+            .take(32)
+            .collect();
+        let safe_topic_key = sanitize_topic_key(input.topic_key.as_deref());
+        let safe_confidence = input
+            .confidence
+            .filter(|v| v.is_finite())
+            .map(|v| (v.clamp(0.0, 1.0) * 1000.0).round() / 1000.0);
+        let safe_seen_count = input.seen_count.map(|v| v.clamp(1, 999));
+        let explicit_memory_type = input
+            .memory_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(sanitize_memory_type);
+        let insert_memory_type = explicit_memory_type.unwrap_or("semantic");
+        let safe_superseded_by = input
+            .superseded_by
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| valid_id(s))
+            .map(str::to_string);
+        let safe_recall_count = input.recall_count.unwrap_or(0).max(0);
+        let last_used = input.last_used_at_ms.unwrap_or(input.updated_at_ms);
+
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let existing_scope: Option<String> = conn
+            .query_row(
+                "SELECT account_scope FROM ordis_memories WHERE id = ?1",
+                params![input.id.trim()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+        if let Some(owner) = existing_scope {
+            if owner != safe_scope {
+                return Err(crate::i18n_error::code("ASSISTANT_MEMORY_CROSS_ACCOUNT_DENIED"));
+            }
+        }
+
+        conn.execute(
+            "INSERT INTO ordis_memories (
+                 id, account_scope, category, content, importance, pinned, source,
+                 topic_key, confidence, seen_count,
+                 memory_type, valid_until_ms, superseded_by, recall_count,
+                 created_at_ms, updated_at_ms, last_used_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             ON CONFLICT(id) DO UPDATE SET
+                 category = excluded.category,
+                 content = excluded.content,
+                 importance = excluded.importance,
+                 pinned = excluded.pinned,
+                 source = excluded.source,
+                 topic_key = COALESCE(excluded.topic_key, ordis_memories.topic_key),
+                 confidence = COALESCE(excluded.confidence, ordis_memories.confidence),
+                 seen_count = COALESCE(excluded.seen_count, ordis_memories.seen_count),
+                 memory_type = COALESCE(?18, ordis_memories.memory_type),
+                 valid_until_ms = COALESCE(excluded.valid_until_ms, ordis_memories.valid_until_ms),
+                 superseded_by = COALESCE(excluded.superseded_by, ordis_memories.superseded_by),
+                 recall_count = MAX(ordis_memories.recall_count, excluded.recall_count),
+                 updated_at_ms = excluded.updated_at_ms,
+                 last_used_at_ms = MAX(ordis_memories.last_used_at_ms, excluded.last_used_at_ms)",
+            params![
+                input.id.trim(),
+                safe_scope,
+                safe_category,
+                safe_content,
+                safe_importance,
+                safe_pinned,
+                safe_source,
+                safe_topic_key,
+                safe_confidence,
+                safe_seen_count,
+                insert_memory_type,
+                input.valid_until_ms,
+                safe_superseded_by,
+                safe_recall_count,
+                input.created_at_ms,
+                input.updated_at_ms,
+                last_used,
+                explicit_memory_type,
+            ],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+
+        conn.execute(
+            "DELETE FROM ordis_memories
+             WHERE account_scope = ?1
+               AND pinned = 0
+               AND id NOT IN (
+                   SELECT id FROM ordis_memories
+                   WHERE account_scope = ?1 AND pinned = 0
+                   ORDER BY importance DESC, updated_at_ms DESC
+                   LIMIT ?2
+               )",
+            params![safe_scope, MAX_MEMORIES_PER_SCOPE],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+
+        sync_memory_fts(&conn, input.id.trim())?;
+        sync_memory_local_vector(&conn, input.id.trim())?;
+        conn.execute(
+            "DELETE FROM ordis_memories_fts
+             WHERE account_scope = ?1
+               AND memory_id NOT IN (SELECT id FROM ordis_memories WHERE account_scope = ?1)",
+            params![safe_scope],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        conn.execute(
+            "DELETE FROM ordis_memory_vectors
+             WHERE account_scope = ?1
+               AND memory_id NOT IN (SELECT id FROM ordis_memories WHERE account_scope = ?1)",
+            params![safe_scope],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        Ok(())
+    }
+
+    pub fn memory_delete(&self, scope: Option<&str>, id: &str) -> Result<bool, String> {
+        if !valid_id(id) {
+            return Err(crate::i18n_error::code("ASSISTANT_MEMORY_ID_INVALID"));
+        }
+        let safe_scope = sanitize_scope(scope);
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let changed = conn
+            .execute(
+                "DELETE FROM ordis_memories WHERE id = ?1 AND account_scope = ?2",
+                params![id.trim(), safe_scope],
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        if changed > 0 {
+            conn.execute(
+                "DELETE FROM ordis_memories_fts WHERE memory_id = ?1",
+                params![id.trim()],
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+            conn.execute(
+                "DELETE FROM ordis_memory_vectors WHERE memory_id = ?1",
+                params![id.trim()],
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        }
+        Ok(changed > 0)
+    }
+
+    pub fn memory_clear(&self, scope: Option<&str>) -> Result<usize, String> {
+        let safe_scope = sanitize_scope(scope);
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM ordis_memories WHERE account_scope = ?1",
+                params![safe_scope],
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        conn.execute(
+            "DELETE FROM ordis_memories_fts WHERE account_scope = ?1",
+            params![safe_scope],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        conn.execute(
+            "DELETE FROM ordis_memory_vectors WHERE account_scope = ?1",
+            params![safe_scope],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        Ok(deleted)
+    }
+
+    pub fn memory_search_hybrid(
+        &self,
+        scope: Option<&str>,
+        query: &str,
+        query_vector: Option<&[f32]>,
+        model_id: Option<&str>,
+        limit: u32,
+        include_expired: bool,
+        touch_recalled: bool,
+    ) -> Result<Vec<OrdisMemorySearchHit>, String> {
+        let safe_scope = sanitize_scope(scope);
+        let safe_limit = limit.clamp(1, 200) as usize;
+        let trimmed_query = query.trim();
+        let now_ms = current_unix_ms();
+
+        let mut conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let candidates: Vec<OrdisMemoryRecord> = {
+            let sql = if include_expired {
+                "SELECT id, account_scope, category, content, importance, pinned, source,
+                        topic_key, confidence, seen_count,
+                        memory_type, valid_until_ms, superseded_by, recall_count,
+                        created_at_ms, updated_at_ms, last_used_at_ms
+                 FROM ordis_memories
+                 WHERE account_scope = ?1
+                 ORDER BY pinned DESC, importance DESC, updated_at_ms DESC"
+            } else {
+                "SELECT id, account_scope, category, content, importance, pinned, source,
+                        topic_key, confidence, seen_count,
+                        memory_type, valid_until_ms, superseded_by, recall_count,
+                        created_at_ms, updated_at_ms, last_used_at_ms
+                 FROM ordis_memories
+                 WHERE account_scope = ?1
+                   AND (valid_until_ms IS NULL OR valid_until_ms > ?2)
+                 ORDER BY pinned DESC, importance DESC, updated_at_ms DESC"
+            };
+            let mut stmt = conn
+                .prepare(sql)
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+            let mut list = Vec::new();
+            if include_expired {
+                let rows = stmt
+                    .query_map(params![&safe_scope], map_memory_row)
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                for r in rows {
+                    list.push(r.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?);
+                }
+            } else {
+                let rows = stmt
+                    .query_map(params![&safe_scope, now_ms], map_memory_row)
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                for r in rows {
+                    list.push(r.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?);
+                }
+            }
+            list
+        };
+
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let valid_ids: HashSet<&str> = candidates.iter().map(|m| m.id.as_str()).collect();
+        let has_valid_ext_vec = query_vector
+            .filter(|v| !v.is_empty() && v.len() <= MAX_VECTOR_DIM && v.iter().all(|x| x.is_finite()) && l2_norm(v) > 1e-12)
+            .is_some();
+
+        let mut hits: Vec<OrdisMemorySearchHit> = if trimmed_query.is_empty() && !has_valid_ext_vec {
+            candidates
+                .into_iter()
+                .take(safe_limit)
+                .map(|record| {
+                    let meta_score = (if record.pinned { 0.40 } else { 0.0 })
+                        + (record.importance.clamp(1, 5) as f64) * 0.12
+                        + recency_boost(record.updated_at_ms.max(record.last_used_at_ms), now_ms, 0.10);
+                    OrdisMemorySearchHit {
+                        record,
+                        hybrid_score: (meta_score * 10000.0).round() / 10000.0,
+                        lexical_rank: None,
+                        vector_score: 0.0,
+                        match_source: "fallback".to_string(),
+                    }
+                })
+                .collect()
+        } else {
+            // 1. Lexical ranking via FTS5 BM25 + short-token fallback
+            let mut lexical_ranks: HashMap<String, usize> = HashMap::new();
+            if !trimmed_query.is_empty() {
+                if let Some(fts_q) = build_fts5_or_query(trimmed_query) {
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT memory_id
+                             FROM ordis_memories_fts
+                             WHERE ordis_memories_fts MATCH ?1
+                               AND account_scope = ?2
+                             ORDER BY bm25(ordis_memories_fts) ASC
+                             LIMIT 100",
+                        )
+                        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                    if let Ok(rows) = stmt.query_map(params![fts_q, &safe_scope], |r| r.get::<_, String>(0)) {
+                        let mut rank = 1usize;
+                        for mem_id in rows.flatten() {
+                            if valid_ids.contains(mem_id.as_str()) && !lexical_ranks.contains_key(&mem_id) {
+                                lexical_ranks.insert(mem_id, rank);
+                                rank += 1;
+                            }
+                        }
+                    };
+                }
+
+                // Supplement with direct substring/token overlap for short (<3 char) CJK/ASCII terms
+                let q_lower = trimmed_query.to_lowercase();
+                let q_tokens = query_tokens_lower(trimmed_query);
+                let mut sub_scored: Vec<(String, f64)> = Vec::new();
+                for m in &candidates {
+                    if lexical_ranks.contains_key(&m.id) {
+                        continue;
+                    }
+                    let hay = memory_embedding_text(&m.category, &m.content, m.topic_key.as_deref()).to_lowercase();
+                    let s = lexical_token_overlap_score(&hay, &q_lower, &q_tokens);
+                    if s > 0.0 {
+                        sub_scored.push((m.id.clone(), s));
+                    }
+                }
+                sub_scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+                let mut next_rank = lexical_ranks.len() + 1;
+                for (id, _) in sub_scored {
+                    lexical_ranks.insert(id, next_rank);
+                    next_rank += 1;
+                }
+            }
+
+            // 2. Dense vector similarity (prefer caller's model_id + query_vector if stored vectors match dim)
+            let mut active_vectors: HashMap<String, Vec<f32>> = HashMap::new();
+            let mut active_query_vec: Option<Vec<f32>> = None;
+
+            if let (Some(ext_vec), Some(ext_model)) = (query_vector, model_id.map(str::trim).filter(|m| valid_model_id(m))) {
+                if validate_embedding_vector(ext_vec).is_ok() {
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT memory_id, vector_blob
+                             FROM ordis_memory_vectors
+                             WHERE account_scope = ?1 AND model_id = ?2 AND dim = ?3",
+                        )
+                        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                    let rows = stmt
+                        .query_map(params![&safe_scope, ext_model, ext_vec.len() as i64], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+                        })
+                        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                    for r in rows {
+                        let (id, blob) = r.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                        if valid_ids.contains(id.as_str()) {
+                            let decoded = decode_f32_le(&blob);
+                            if decoded.len() == ext_vec.len() {
+                                active_vectors.insert(id, decoded);
+                            }
+                        }
+                    }
+                    if !active_vectors.is_empty() {
+                        active_query_vec = Some(ext_vec.to_vec());
+                    }
+                }
+            }
+
+            if active_query_vec.is_none() && !trimmed_query.is_empty() {
+                let local_q = embed_local_text(trimmed_query);
+                if l2_norm(&local_q) > 1e-12 {
+                    let mut stmt = conn
+                        .prepare(
+                            "SELECT memory_id, vector_blob
+                             FROM ordis_memory_vectors
+                             WHERE account_scope = ?1 AND model_id = ?2 AND dim = ?3",
+                        )
+                        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                    let rows = stmt
+                        .query_map(params![&safe_scope, LOCAL_EMBED_MODEL_ID, LOCAL_EMBED_DIM as i64], |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+                        })
+                        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                    for r in rows {
+                        let (id, blob) = r.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                        if valid_ids.contains(id.as_str()) {
+                            let decoded = decode_f32_le(&blob);
+                            if decoded.len() == LOCAL_EMBED_DIM {
+                                active_vectors.insert(id, decoded);
+                            }
+                        }
+                    }
+                    active_query_vec = Some(local_q);
+                }
+            }
+
+            let mut vector_scores: HashMap<String, f64> = HashMap::new();
+            let mut vec_ranked_pairs: Vec<(String, f64)> = Vec::new();
+            if let Some(ref qv) = active_query_vec {
+                for m in &candidates {
+                    let sim = if let Some(stored) = active_vectors.get(&m.id) {
+                        f64::from(cosine_similarity(qv, stored))
+                    } else if qv.len() == LOCAL_EMBED_DIM {
+                        let text = memory_embedding_text(&m.category, &m.content, m.topic_key.as_deref());
+                        f64::from(cosine_similarity(qv, &embed_local_text(&text)))
+                    } else {
+                        0.0
+                    };
+                    vector_scores.insert(m.id.clone(), sim);
+                    if sim >= VECTOR_MATCH_THRESHOLD {
+                        vec_ranked_pairs.push((m.id.clone(), sim));
+                    }
+                }
+                vec_ranked_pairs.sort_by(|a, b| b.1.total_cmp(&a.1));
+            }
+            let mut vector_ranks: HashMap<String, usize> = HashMap::new();
+            for (idx, (id, _)) in vec_ranked_pairs.into_iter().enumerate() {
+                vector_ranks.insert(id, idx + 1);
+            }
+
+            // 3. Fuse via RRF + metadata boosts
+            let mut scored_hits: Vec<OrdisMemorySearchHit> = Vec::new();
+            for m in candidates {
+                let lex_rank = lexical_ranks.get(&m.id).copied();
+                let vec_rank = vector_ranks.get(&m.id).copied();
+                if lex_rank.is_none() && vec_rank.is_none() {
+                    continue;
+                }
+                let vec_score = vector_scores.get(&m.id).copied().unwrap_or(0.0);
+                let rrf_norm = f64::from(rrf_fuse(lex_rank, vec_rank, RRF_K)) * f64::from(RRF_K);
+                let vec_contrib = vec_score.max(0.0) * 0.65;
+                let pinned_boost = if m.pinned { 0.28 } else { 0.0 };
+                let importance_boost = ((m.importance.clamp(1, 5) - 3) as f64) * 0.06;
+                let confidence_boost = (m.confidence.unwrap_or(0.8).clamp(0.0, 1.0) - 0.5) * 0.12;
+                let seen_boost = ((m.seen_count.unwrap_or(1).max(1) as f64).ln_1p() * 0.04).min(0.12);
+                let recency = recency_boost(m.updated_at_ms.max(m.last_used_at_ms), now_ms, 0.10);
+                let hybrid_score = (rrf_norm
+                    + vec_contrib
+                    + pinned_boost
+                    + importance_boost
+                    + confidence_boost
+                    + seen_boost
+                    + recency)
+                    .max(0.0);
+
+                let match_source = match (lex_rank.is_some(), vec_rank.is_some()) {
+                    (true, true) => "hybrid",
+                    (false, true) => "vector",
+                    (true, false) => "lexical",
+                    (false, false) => "fallback",
+                };
+
+                scored_hits.push(OrdisMemorySearchHit {
+                    record: m,
+                    hybrid_score: (hybrid_score * 10000.0).round() / 10000.0,
+                    lexical_rank: lex_rank.map(|r| r as u32),
+                    vector_score: (vec_score * 10000.0).round() / 10000.0,
+                    match_source: match_source.to_string(),
+                });
+            }
+
+            scored_hits.sort_by(|a, b| {
+                b.hybrid_score
+                    .total_cmp(&a.hybrid_score)
+                    .then_with(|| b.vector_score.total_cmp(&a.vector_score))
+                    .then_with(|| b.record.pinned.cmp(&a.record.pinned))
+                    .then_with(|| b.record.importance.cmp(&a.record.importance))
+                    .then_with(|| b.record.updated_at_ms.cmp(&a.record.updated_at_ms))
+            });
+            scored_hits.truncate(safe_limit);
+            scored_hits
+        };
+
+        if touch_recalled && !hits.is_empty() {
+            let tx = conn
+                .transaction()
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
+            for hit in &mut hits {
+                let changed = tx
+                    .execute(
+                        "UPDATE ordis_memories
+                         SET last_used_at_ms = ?1, recall_count = recall_count + 1
+                         WHERE id = ?2 AND account_scope = ?3",
+                        params![now_ms, &hit.record.id, &safe_scope],
+                    )
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+                if changed > 0 {
+                    hit.record.last_used_at_ms = now_ms;
+                    hit.record.recall_count += 1;
+                }
+            }
+            tx.commit()
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
+        }
+
+        Ok(hits)
+    }
+
+    pub fn memory_touch(
+        &self,
+        scope: Option<&str>,
+        ids: &[String],
+        now_ms: Option<i64>,
+    ) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let mut unique_ids = Vec::with_capacity(ids.len());
+        let mut seen = HashSet::new();
+        for raw in ids {
+            if !valid_id(raw) {
+                return Err(crate::i18n_error::code("ASSISTANT_MEMORY_ID_INVALID"));
+            }
+            let trimmed = raw.trim();
+            if seen.insert(trimmed) {
+                unique_ids.push(trimmed);
+            }
+        }
+        let safe_scope = sanitize_scope(scope);
+        let ts = now_ms.unwrap_or_else(current_unix_ms);
+        let mut conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
+        let mut updated = 0usize;
+        for id in unique_ids {
+            updated += tx
+                .execute(
+                    "UPDATE ordis_memories
+                     SET last_used_at_ms = ?1, recall_count = recall_count + 1
+                     WHERE id = ?2 AND account_scope = ?3",
+                    params![ts, id, &safe_scope],
+                )
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        }
+        tx.commit()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
+        Ok(updated)
+    }
+
+    pub fn memory_store_vector(
+        &self,
+        scope: Option<&str>,
+        memory_id: &str,
+        model_id: &str,
+        vector: &[f32],
+    ) -> Result<bool, String> {
+        if !valid_id(memory_id) {
+            return Err(crate::i18n_error::code("ASSISTANT_MEMORY_ID_INVALID"));
+        }
+        if !valid_model_id(model_id) {
+            return Err(crate::i18n_error::code("ASSISTANT_MEMORY_VECTOR_INVALID"));
+        }
+        let norm = validate_embedding_vector(vector)?;
+        let safe_scope = sanitize_scope(scope);
+        let trimmed_id = memory_id.trim();
+        let trimmed_model = model_id.trim();
+
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let existing_scope: Option<String> = conn
+            .query_row(
+                "SELECT account_scope FROM ordis_memories WHERE id = ?1",
+                params![trimmed_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+        match existing_scope {
+            None => return Ok(false),
+            Some(owner) if owner != safe_scope => {
+                return Err(crate::i18n_error::code("ASSISTANT_MEMORY_CROSS_ACCOUNT_DENIED"));
+            }
+            Some(_) => {}
+        }
+
+        let blob = encode_f32_le(vector);
+        let now_ms = current_unix_ms();
+        conn.execute(
+            "INSERT INTO ordis_memory_vectors (
+                 memory_id, account_scope, model_id, dim, vector_blob, norm, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(memory_id, model_id) DO UPDATE SET
+                 account_scope = excluded.account_scope,
+                 dim = excluded.dim,
+                 vector_blob = excluded.vector_blob,
+                 norm = excluded.norm,
+                 updated_at_ms = excluded.updated_at_ms",
+            params![
+                trimmed_id,
+                safe_scope,
+                trimmed_model,
+                vector.len() as i64,
+                blob,
+                f64::from(norm),
+                now_ms,
+            ],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        Ok(true)
+    }
+
+    pub fn memory_supersede(
+        &self,
+        scope: Option<&str>,
+        old_id: &str,
+        new_id: &str,
+        now_ms: Option<i64>,
+    ) -> Result<bool, String> {
+        if !valid_id(old_id) || !valid_id(new_id) || old_id.trim() == new_id.trim() {
+            return Err(crate::i18n_error::code("ASSISTANT_MEMORY_ID_INVALID"));
+        }
+        let safe_scope = sanitize_scope(scope);
+        let trimmed_old = old_id.trim();
+        let trimmed_new = new_id.trim();
+        let ts = now_ms.unwrap_or_else(current_unix_ms);
+
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let old_owner: Option<String> = conn
+            .query_row(
+                "SELECT account_scope FROM ordis_memories WHERE id = ?1",
+                params![trimmed_old],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+        match old_owner {
+            None => return Ok(false),
+            Some(owner) if owner != safe_scope => {
+                return Err(crate::i18n_error::code("ASSISTANT_MEMORY_CROSS_ACCOUNT_DENIED"));
+            }
+            Some(_) => {}
+        }
+
+        let new_owner: Option<String> = conn
+            .query_row(
+                "SELECT account_scope FROM ordis_memories WHERE id = ?1",
+                params![trimmed_new],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+        if let Some(owner) = new_owner {
+            if owner != safe_scope {
+                return Err(crate::i18n_error::code("ASSISTANT_MEMORY_CROSS_ACCOUNT_DENIED"));
+            }
+        }
+
+        let changed = conn
+            .execute(
+                "UPDATE ordis_memories
+                 SET valid_until_ms = ?1,
+                     superseded_by = ?2,
+                     updated_at_ms = MAX(updated_at_ms, ?1)
+                 WHERE id = ?3 AND account_scope = ?4",
+                params![ts, trimmed_new, trimmed_old, safe_scope],
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        Ok(changed > 0)
+    }
+
+    pub fn session_search_hybrid(
+        &self,
+        scope: Option<&str>,
+        query: &str,
+        query_vector: Option<&[f32]>,
+        model_id: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<OrdisSessionSearchHit>, String> {
+        let safe_scope = sanitize_scope(scope);
+        let safe_limit = limit.clamp(1, 100) as usize;
+        let trimmed_query = query.trim();
+        let now_ms = current_unix_ms();
+
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        migrate_legacy_scope(&conn, &safe_scope)?;
+
+        struct SessionRow {
+            id: String,
+            title: String,
+            pinned: bool,
+            rolling_summary: Option<String>,
+            updated_at_ms: i64,
+            message_count: usize,
+        }
+
+        let sessions: Vec<SessionRow> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT s.id, s.title, s.pinned, s.rolling_summary, s.updated_at_ms,
+                            (SELECT COUNT(*) FROM assistant_messages m WHERE m.session_id = s.id) AS msg_count
+                     FROM assistant_sessions s
+                     WHERE s.account_scope = ?1
+                     ORDER BY s.pinned DESC, s.updated_at_ms DESC",
+                )
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+            let rows = stmt
+                .query_map(params![&safe_scope], |r| {
+                    Ok(SessionRow {
+                        id: r.get(0)?,
+                        title: r.get(1)?,
+                        pinned: r.get::<_, i64>(2)? != 0,
+                        rolling_summary: r.get(3)?,
+                        updated_at_ms: r.get(4)?,
+                        message_count: r.get::<_, i64>(5)?.max(0) as usize,
+                    })
+                })
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+            let mut list = Vec::new();
+            for r in rows {
+                list.push(r.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?);
+            }
+            list
+        };
+
+        if sessions.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let valid_ids: HashSet<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+        let has_valid_ext_vec = query_vector
+            .filter(|v| !v.is_empty() && v.len() <= MAX_VECTOR_DIM && v.iter().all(|x| x.is_finite()) && l2_norm(v) > 1e-12)
+            .is_some();
+
+        let q_lower = trimmed_query.to_lowercase();
+        let q_tokens = query_tokens_lower(trimmed_query);
+        let local_q_vec = if trimmed_query.is_empty() {
+            Vec::new()
+        } else {
+            embed_local_text(trimmed_query)
+        };
+
+        let pick_snippet = |session: &SessionRow| -> Result<String, String> {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT content FROM assistant_messages
+                     WHERE session_id = ?1
+                     ORDER BY seq ASC, created_at_ms ASC",
+                )
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+            let msgs: Vec<String> = stmt
+                .query_map(params![&session.id], |r| r.get::<_, String>(0))
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?
+                .filter_map(Result::ok)
+                .filter(|c| !c.trim().is_empty())
+                .collect();
+
+            if msgs.is_empty() {
+                if let Some(ref summary) = session.rolling_summary {
+                    if !summary.trim().is_empty() {
+                        return Ok(extract_snippet_window(summary, &q_lower, &q_tokens, SESSION_SNIPPET_CHARS));
+                    }
+                }
+                return Ok(truncate_chars(&session.title, SESSION_SNIPPET_CHARS));
+            }
+
+            if trimmed_query.is_empty() {
+                let latest = msgs.last().map(String::as_str).unwrap_or("");
+                return Ok(truncate_chars(&latest.trim().replace(['\r', '\n'], " "), SESSION_SNIPPET_CHARS));
+            }
+
+            let mut best_msg: Option<&str> = None;
+            let mut best_score = 0.0_f64;
+            for msg in &msgs {
+                let lex = lexical_token_overlap_score(&msg.to_lowercase(), &q_lower, &q_tokens);
+                if lex > best_score {
+                    best_score = lex;
+                    best_msg = Some(msg.as_str());
+                }
+            }
+            if let Some(matched) = best_msg {
+                return Ok(extract_snippet_window(matched, &q_lower, &q_tokens, SESSION_SNIPPET_CHARS));
+            }
+
+            if !local_q_vec.is_empty() {
+                let mut best_sem_msg: Option<&str> = None;
+                let mut best_sem_score = -1.0_f32;
+                for msg in &msgs {
+                    let sim = cosine_similarity(&local_q_vec, &embed_local_text(msg));
+                    if sim > best_sem_score {
+                        best_sem_score = sim;
+                        best_sem_msg = Some(msg.as_str());
+                    }
+                }
+                if let Some(matched) = best_sem_msg {
+                    return Ok(truncate_chars(&matched.trim().replace(['\r', '\n'], " "), SESSION_SNIPPET_CHARS));
+                }
+            }
+
+            Ok(truncate_chars(&msgs[0].trim().replace(['\r', '\n'], " "), SESSION_SNIPPET_CHARS))
+        };
+
+        if trimmed_query.is_empty() && !has_valid_ext_vec {
+            let mut out = Vec::new();
+            for s in sessions.iter().take(safe_limit) {
+                let snippet = pick_snippet(s)?;
+                let score = (if s.pinned { 0.30 } else { 0.0 }) + recency_boost(s.updated_at_ms, now_ms, 0.50);
+                out.push(OrdisSessionSearchHit {
+                    session_id: s.id.clone(),
+                    title: s.title.clone(),
+                    updated_at_ms: s.updated_at_ms,
+                    message_count: s.message_count,
+                    snippet,
+                    hybrid_score: (score * 10000.0).round() / 10000.0,
+                    vector_score: 0.0,
+                    match_source: "fallback".to_string(),
+                });
+            }
+            return Ok(out);
+        }
+
+        // 1. Lexical ranking via FTS5 BM25 + LIKE fallback for short (<3 char) queries
+        let mut lexical_ranks: HashMap<String, usize> = HashMap::new();
+        if !trimmed_query.is_empty() {
+            if let Some(fts_q) = build_fts5_or_query(trimmed_query) {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT session_id
+                         FROM ordis_sessions_fts
+                         WHERE ordis_sessions_fts MATCH ?1
+                           AND account_scope = ?2
+                         ORDER BY bm25(ordis_sessions_fts) ASC
+                         LIMIT 100",
+                    )
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                if let Ok(rows) = stmt.query_map(params![fts_q, &safe_scope], |r| r.get::<_, String>(0)) {
+                    let mut rank = 1usize;
+                    for sid in rows.flatten() {
+                        if valid_ids.contains(sid.as_str()) && !lexical_ranks.contains_key(&sid) {
+                            lexical_ranks.insert(sid, rank);
+                            rank += 1;
+                        }
+                    }
+                };
+            }
+            if lexical_ranks.is_empty() || q_tokens.iter().any(|t| t.chars().count() < 3) {
+                let pattern = escape_like_pattern(trimmed_query);
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT s.id
+                         FROM assistant_sessions s
+                         WHERE s.account_scope = ?1
+                           AND (
+                               s.title LIKE ?2 ESCAPE '\\'
+                               OR EXISTS (
+                                   SELECT 1 FROM assistant_messages m
+                                   WHERE m.session_id = s.id AND m.content LIKE ?2 ESCAPE '\\'
+                               )
+                           )
+                         ORDER BY s.pinned DESC, s.updated_at_ms DESC
+                         LIMIT 100",
+                    )
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                let mut next_rank = lexical_ranks.len() + 1;
+                if let Ok(rows) = stmt.query_map(params![&safe_scope, pattern], |r| r.get::<_, String>(0)) {
+                    for sid in rows.flatten() {
+                        if valid_ids.contains(sid.as_str()) && !lexical_ranks.contains_key(&sid) {
+                            lexical_ranks.insert(sid, next_rank);
+                            next_rank += 1;
+                        }
+                    }
+                };
+            }
+        }
+
+        // 2. Dense vector similarity over ordis_session_vectors
+        let mut active_vectors: HashMap<String, Vec<f32>> = HashMap::new();
+        let mut active_query_vec: Option<Vec<f32>> = None;
+
+        if let (Some(ext_vec), Some(ext_model)) = (query_vector, model_id.map(str::trim).filter(|m| valid_model_id(m))) {
+            if validate_embedding_vector(ext_vec).is_ok() {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT session_id, vector_blob
+                         FROM ordis_session_vectors
+                         WHERE account_scope = ?1 AND model_id = ?2 AND dim = ?3",
+                    )
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                let rows = stmt
+                    .query_map(params![&safe_scope, ext_model, ext_vec.len() as i64], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+                    })
+                    .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                for r in rows {
+                    let (id, blob) = r.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                    if valid_ids.contains(id.as_str()) {
+                        let decoded = decode_f32_le(&blob);
+                        if decoded.len() == ext_vec.len() {
+                            active_vectors.insert(id, decoded);
+                        }
+                    }
+                }
+                if !active_vectors.is_empty() {
+                    active_query_vec = Some(ext_vec.to_vec());
+                }
+            }
+        }
+
+        if active_query_vec.is_none() && !local_q_vec.is_empty() && l2_norm(&local_q_vec) > 1e-12 {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT session_id, vector_blob
+                     FROM ordis_session_vectors
+                     WHERE account_scope = ?1 AND model_id = ?2 AND dim = ?3",
+                )
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+            let rows = stmt
+                .query_map(params![&safe_scope, LOCAL_EMBED_MODEL_ID, LOCAL_EMBED_DIM as i64], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+                })
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+            for r in rows {
+                let (id, blob) = r.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+                if valid_ids.contains(id.as_str()) {
+                    let decoded = decode_f32_le(&blob);
+                    if decoded.len() == LOCAL_EMBED_DIM {
+                        active_vectors.insert(id, decoded);
+                    }
+                }
+            }
+            active_query_vec = Some(local_q_vec.clone());
+        }
+
+        let mut vector_scores: HashMap<String, f64> = HashMap::new();
+        let mut vec_ranked_pairs: Vec<(String, f64)> = Vec::new();
+        if let Some(ref qv) = active_query_vec {
+            for s in &sessions {
+                let sim = active_vectors
+                    .get(&s.id)
+                    .map(|sv| f64::from(cosine_similarity(qv, sv)))
+                    .unwrap_or(0.0);
+                vector_scores.insert(s.id.clone(), sim);
+                if sim >= VECTOR_MATCH_THRESHOLD {
+                    vec_ranked_pairs.push((s.id.clone(), sim));
+                }
+            }
+            vec_ranked_pairs.sort_by(|a, b| b.1.total_cmp(&a.1));
+        }
+        let mut vector_ranks: HashMap<String, usize> = HashMap::new();
+        for (idx, (id, _)) in vec_ranked_pairs.into_iter().enumerate() {
+            vector_ranks.insert(id, idx + 1);
+        }
+
+        let mut ranked: Vec<(&SessionRow, f64, f64, &'static str)> = Vec::new();
+        for s in &sessions {
+            let lex_rank = lexical_ranks.get(&s.id).copied();
+            let vec_rank = vector_ranks.get(&s.id).copied();
+            if lex_rank.is_none() && vec_rank.is_none() {
+                continue;
+            }
+            let vec_score = vector_scores.get(&s.id).copied().unwrap_or(0.0);
+            let rrf_norm = f64::from(rrf_fuse(lex_rank, vec_rank, RRF_K)) * f64::from(RRF_K);
+            let hybrid_score = (rrf_norm
+                + vec_score.max(0.0) * 0.65
+                + if s.pinned { 0.08 } else { 0.0 }
+                + recency_boost(s.updated_at_ms, now_ms, 0.08))
+            .max(0.0);
+            let match_source = match (lex_rank.is_some(), vec_rank.is_some()) {
+                (true, true) => "hybrid",
+                (false, true) => "vector",
+                (true, false) => "lexical",
+                (false, false) => "fallback",
+            };
+            ranked.push((s, hybrid_score, vec_score, match_source));
+        }
+
+        ranked.sort_by(|a, b| {
+            b.1.total_cmp(&a.1)
+                .then_with(|| b.2.total_cmp(&a.2))
+                .then_with(|| b.0.updated_at_ms.cmp(&a.0.updated_at_ms))
+        });
+        ranked.truncate(safe_limit);
+
+        let mut out = Vec::with_capacity(ranked.len());
+        for (s, hybrid_score, vec_score, match_source) in ranked {
+            let snippet = pick_snippet(s)?;
+            out.push(OrdisSessionSearchHit {
+                session_id: s.id.clone(),
+                title: s.title.clone(),
+                updated_at_ms: s.updated_at_ms,
+                message_count: s.message_count,
+                snippet,
+                hybrid_score: (hybrid_score * 10000.0).round() / 10000.0,
+                vector_score: (vec_score * 10000.0).round() / 10000.0,
+                match_source: match_source.to_string(),
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn episode_record(
+        &self,
+        scope: Option<&str>,
+        input: &OrdisEpisodeInput,
+    ) -> Result<bool, String> {
+        if !valid_id(&input.id) {
+            return Err(crate::i18n_error::code("ASSISTANT_EPISODE_ID_INVALID"));
+        }
+        let safe_title: String = input
+            .title
+            .trim()
+            .replace(['\r', '\n'], " ")
+            .chars()
+            .take(MAX_TITLE_CHARS)
+            .collect();
+        let safe_summary: String = input
+            .summary
+            .trim()
+            .replace(['\r', '\n'], " ")
+            .chars()
+            .take(MAX_EPISODE_SUMMARY_CHARS)
+            .collect();
+        if safe_title.is_empty() || safe_summary.is_empty() {
+            return Err(crate::i18n_error::code("ASSISTANT_EPISODE_EMPTY"));
+        }
+
+        let safe_scope = sanitize_scope(scope);
+        let safe_kind = sanitize_episode_kind(&input.kind);
+        let safe_entities: Vec<String> = input
+            .entities
+            .iter()
+            .map(|e| e.trim().replace(['\r', '\n'], " "))
+            .filter(|e| !e.is_empty())
+            .take(MAX_EPISODE_ENTITIES)
+            .map(|e| e.chars().take(80).collect())
+            .collect();
+        let entities_json = serde_json::to_string(&safe_entities)
+            .unwrap_or_else(|_| "[]".to_string());
+        let safe_importance = input.importance.unwrap_or(3).clamp(1, 5);
+        let created_at_ms = input.created_at_ms.unwrap_or(input.occurred_at_ms);
+
+        let embed_text = episode_embedding_text(&safe_kind, &safe_title, &safe_summary, &safe_entities);
+        let vec = embed_local_text(&embed_text);
+        let vector_blob = encode_f32_le(&vec);
+
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let existing_scope: Option<String> = conn
+            .query_row(
+                "SELECT account_scope FROM ordis_episodes WHERE id = ?1",
+                params![input.id.trim()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+        if let Some(owner) = existing_scope {
+            if owner != safe_scope {
+                return Err(crate::i18n_error::code("ASSISTANT_EPISODE_CROSS_ACCOUNT_DENIED"));
+            }
+        }
+
+        conn.execute(
+            "INSERT INTO ordis_episodes (
+                 id, account_scope, kind, title, summary, entities_json,
+                 importance, occurred_at_ms, created_at_ms, vector_blob
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+                 kind = excluded.kind,
+                 title = excluded.title,
+                 summary = excluded.summary,
+                 entities_json = excluded.entities_json,
+                 importance = excluded.importance,
+                 occurred_at_ms = excluded.occurred_at_ms,
+                 vector_blob = excluded.vector_blob",
+            params![
+                input.id.trim(),
+                &safe_scope,
+                safe_kind,
+                safe_title,
+                safe_summary,
+                entities_json,
+                safe_importance,
+                input.occurred_at_ms,
+                created_at_ms,
+                vector_blob,
+            ],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+
+        conn.execute(
+            "DELETE FROM ordis_episodes
+             WHERE account_scope = ?1
+               AND id NOT IN (
+                   SELECT id FROM ordis_episodes
+                   WHERE account_scope = ?1
+                   ORDER BY occurred_at_ms DESC, created_at_ms DESC
+                   LIMIT ?2
+               )",
+            params![&safe_scope, MAX_EPISODES_PER_SCOPE],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+
+        Ok(true)
+    }
+
+    pub fn episode_list(
+        &self,
+        scope: Option<&str>,
+        limit: u32,
+        since_ms: Option<i64>,
+        kind: Option<&str>,
+    ) -> Result<Vec<OrdisEpisodeRecord>, String> {
+        let safe_scope = sanitize_scope(scope);
+        let safe_limit = limit.clamp(1, 500) as i64;
+        let kind_filter = kind
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(sanitize_episode_kind);
+
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, account_scope, kind, title, summary, entities_json,
+                        importance, occurred_at_ms, created_at_ms
+                 FROM ordis_episodes
+                 WHERE account_scope = ?1
+                   AND (?2 IS NULL OR occurred_at_ms >= ?2)
+                   AND (?3 IS NULL OR kind = ?3)
+                 ORDER BY occurred_at_ms DESC, created_at_ms DESC
+                 LIMIT ?4",
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+        let rows = stmt
+            .query_map(params![safe_scope, since_ms, kind_filter, safe_limit], map_episode_row)
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?);
+        }
+        Ok(out)
+    }
+
+    pub fn episode_search(
+        &self,
+        scope: Option<&str>,
+        query: &str,
+        limit: u32,
+    ) -> Result<Vec<OrdisEpisodeSearchHit>, String> {
+        let safe_scope = sanitize_scope(scope);
+        let safe_limit = limit.clamp(1, 200) as usize;
+        let trimmed_query = query.trim();
+        let now_ms = current_unix_ms();
+
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let rows: Vec<(OrdisEpisodeRecord, Option<Vec<u8>>)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, account_scope, kind, title, summary, entities_json,
+                            importance, occurred_at_ms, created_at_ms, vector_blob
+                     FROM ordis_episodes
+                     WHERE account_scope = ?1
+                     ORDER BY occurred_at_ms DESC, created_at_ms DESC
+                     LIMIT ?2",
+                )
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+            let mapped = stmt
+                .query_map(params![&safe_scope, MAX_EPISODES_PER_SCOPE], |row| {
+                    Ok((map_episode_row(row)?, row.get::<_, Option<Vec<u8>>>(9)?))
+                })
+                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+            let mut list = Vec::new();
+            for r in mapped {
+                list.push(r.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?);
+            }
+            list
+        };
+
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        if trimmed_query.is_empty() {
+            return Ok(rows
+                .into_iter()
+                .take(safe_limit)
+                .map(|(episode, _)| {
+                    let score = (episode.importance.clamp(1, 5) as f64) * 0.12
+                        + recency_boost(episode.occurred_at_ms, now_ms, 0.40);
+                    OrdisEpisodeSearchHit {
+                        episode,
+                        hybrid_score: (score * 10000.0).round() / 10000.0,
+                        vector_score: 0.0,
+                        match_source: "fallback".to_string(),
+                    }
+                })
+                .collect());
+        }
+
+        let q_lower = trimmed_query.to_lowercase();
+        let q_tokens = query_tokens_lower(trimmed_query);
+        let q_vec = embed_local_text(trimmed_query);
+
+        let mut lex_pairs: Vec<(usize, f64)> = Vec::new();
+        let mut vec_pairs: Vec<(usize, f64)> = Vec::new();
+        let mut vec_scores = vec![0.0_f64; rows.len()];
+
+        for (idx, (ep, blob)) in rows.iter().enumerate() {
+            let text = episode_embedding_text(&ep.kind, &ep.title, &ep.summary, &ep.entities);
+            let lex = lexical_token_overlap_score(&text.to_lowercase(), &q_lower, &q_tokens);
+            if lex > 0.0 {
+                lex_pairs.push((idx, lex));
+            }
+            let stored_vec = blob
+                .as_deref()
+                .map(decode_f32_le)
+                .filter(|v| v.len() == LOCAL_EMBED_DIM)
+                .unwrap_or_else(|| embed_local_text(&text));
+            let sim = f64::from(cosine_similarity(&q_vec, &stored_vec));
+            vec_scores[idx] = sim;
+            if sim >= VECTOR_MATCH_THRESHOLD {
+                vec_pairs.push((idx, sim));
+            }
+        }
+
+        lex_pairs.sort_by(|a, b| b.1.total_cmp(&a.1));
+        vec_pairs.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+        let mut lex_ranks: HashMap<usize, usize> = HashMap::new();
+        for (rank_idx, (row_idx, _)) in lex_pairs.into_iter().enumerate() {
+            lex_ranks.insert(row_idx, rank_idx + 1);
+        }
+        let mut vec_ranks: HashMap<usize, usize> = HashMap::new();
+        for (rank_idx, (row_idx, _)) in vec_pairs.into_iter().enumerate() {
+            vec_ranks.insert(row_idx, rank_idx + 1);
+        }
+
+        let mut hits: Vec<OrdisEpisodeSearchHit> = Vec::new();
+        for (idx, (episode, _)) in rows.into_iter().enumerate() {
+            let lex_rank = lex_ranks.get(&idx).copied();
+            let vec_rank = vec_ranks.get(&idx).copied();
+            if lex_rank.is_none() && vec_rank.is_none() {
+                continue;
+            }
+            let vec_score = vec_scores[idx];
+            let rrf_norm = f64::from(rrf_fuse(lex_rank, vec_rank, RRF_K)) * f64::from(RRF_K);
+            let importance_boost = ((episode.importance.clamp(1, 5) - 3) as f64) * 0.06;
+            let recency = recency_boost(episode.occurred_at_ms, now_ms, 0.12);
+            let hybrid_score = (rrf_norm + vec_score.max(0.0) * 0.65 + importance_boost + recency).max(0.0);
+            let match_source = match (lex_rank.is_some(), vec_rank.is_some()) {
+                (true, true) => "hybrid",
+                (false, true) => "vector",
+                (true, false) => "lexical",
+                (false, false) => "fallback",
+            };
+            hits.push(OrdisEpisodeSearchHit {
+                episode,
+                hybrid_score: (hybrid_score * 10000.0).round() / 10000.0,
+                vector_score: (vec_score * 10000.0).round() / 10000.0,
+                match_source: match_source.to_string(),
+            });
+        }
+
+        hits.sort_by(|a, b| {
+            b.hybrid_score
+                .total_cmp(&a.hybrid_score)
+                .then_with(|| b.vector_score.total_cmp(&a.vector_score))
+                .then_with(|| b.episode.occurred_at_ms.cmp(&a.episode.occurred_at_ms))
+        });
+        hits.truncate(safe_limit);
+        Ok(hits)
+    }
+
+    pub fn episode_clear(&self, scope: Option<&str>) -> Result<usize, String> {
+        let safe_scope = sanitize_scope(scope);
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let deleted = conn
+            .execute(
+                "DELETE FROM ordis_episodes WHERE account_scope = ?1",
+                params![safe_scope],
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        Ok(deleted)
+    }
+
+    pub fn emotion_get(&self, scope: Option<&str>) -> Result<Option<OrdisEmotionRecord>, String> {
+        let safe_scope = sanitize_scope(scope);
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        conn.query_row(
+            "SELECT account_scope, mood, valence, energy, affinity, total_turns, streak_days,
+                    last_interaction_day, last_interaction_ms, glitch_intensity, updated_at_ms
+             FROM ordis_emotion_state
+             WHERE account_scope = ?1",
+            params![safe_scope],
+            |row| {
+                Ok(OrdisEmotionRecord {
+                    account_scope: row.get(0)?,
+                    mood: row.get(1)?,
+                    valence: row.get(2)?,
+                    energy: row.get(3)?,
+                    affinity: row.get(4)?,
+                    total_turns: row.get(5)?,
+                    streak_days: row.get(6)?,
+                    last_interaction_day: row.get(7)?,
+                    last_interaction_ms: row.get(8)?,
+                    glitch_intensity: row.get(9)?,
+                    updated_at_ms: row.get(10)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))
+    }
+
+    pub fn emotion_save(
+        &self,
+        scope: Option<&str>,
+        input: &OrdisEmotionSaveInput,
+    ) -> Result<OrdisEmotionRecord, String> {
+        let safe_scope = sanitize_scope(scope);
+        let safe_mood = sanitize_mood(&input.mood);
+        let safe_valence = if input.valence.is_finite() {
+            input.valence.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let safe_energy = if input.energy.is_finite() {
+            input.energy.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let safe_affinity = input.affinity.clamp(0, 1000);
+        let safe_turns = input.total_turns.max(0);
+        let safe_streak = input.streak_days.max(0);
+        let safe_day = input
+            .last_interaction_day
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().take(16).collect::<String>());
+        let safe_glitch = sanitize_glitch_intensity(input.glitch_intensity.as_deref());
+
+        let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        conn.execute(
+            "INSERT INTO ordis_emotion_state (
+                 account_scope, mood, valence, energy, affinity, total_turns, streak_days,
+                 last_interaction_day, last_interaction_ms, glitch_intensity, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(account_scope) DO UPDATE SET
+                 mood = excluded.mood,
+                 valence = excluded.valence,
+                 energy = excluded.energy,
+                 affinity = excluded.affinity,
+                 total_turns = excluded.total_turns,
+                 streak_days = excluded.streak_days,
+                 last_interaction_day = excluded.last_interaction_day,
+                 last_interaction_ms = excluded.last_interaction_ms,
+                 glitch_intensity = excluded.glitch_intensity,
+                 updated_at_ms = excluded.updated_at_ms",
+            params![
+                safe_scope,
+                safe_mood,
+                safe_valence,
+                safe_energy,
+                safe_affinity,
+                safe_turns,
+                safe_streak,
+                safe_day,
+                input.last_interaction_ms,
+                safe_glitch,
+                input.updated_at_ms,
+            ],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+
+        Ok(OrdisEmotionRecord {
+            account_scope: safe_scope,
+            mood: safe_mood.to_string(),
+            valence: safe_valence,
+            energy: safe_energy,
+            affinity: safe_affinity,
+            total_turns: safe_turns,
+            streak_days: safe_streak,
+            last_interaction_day: safe_day,
+            last_interaction_ms: input.last_interaction_ms,
+            glitch_intensity: safe_glitch.to_string(),
+            updated_at_ms: input.updated_at_ms,
+        })
+    }
+
+    pub fn goal_list(
+        &self,
+        scope: Option<&str>,
+        status: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<OrdisGoalRecord>, String> {
+        let safe_scope = sanitize_scope(scope);
+        let safe_limit = limit.clamp(1, MAX_GOALS_PER_SCOPE as u32) as i64;
+        let status_filter = status
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+            .map(sanitize_goal_status);
+        let conn = self
+            .db
+            .lock()
+            .map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, account_scope, title, goal_type, target_json, status,
+                        progress_summary, last_checked_ms, last_notified_ms,
+                        created_at_ms, updated_at_ms
+                 FROM ordis_goals
+                 WHERE account_scope = ?1
+                   AND (?2 IS NULL OR status = ?2)
+                 ORDER BY CASE
+                     WHEN status = 'active' THEN 0
+                     WHEN status = 'paused' THEN 1
+                     ELSE 2
+                 END ASC,
+                 updated_at_ms DESC,
+                 created_at_ms DESC
+                 LIMIT ?3",
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+        let rows = stmt
+            .query_map(params![safe_scope, status_filter, safe_limit], map_goal_row)
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?);
+        }
+        Ok(out)
+    }
+
+    pub fn goal_upsert(
+        &self,
+        scope: Option<&str>,
+        input: &OrdisGoalUpsertInput,
+    ) -> Result<OrdisGoalRecord, String> {
+        if !valid_id(&input.id) {
+            return Err(crate::i18n_error::code("ASSISTANT_GOAL_ID_INVALID"));
+        }
+        let safe_title = sanitize_title_optional(&input.title);
+        if safe_title.is_empty() {
+            return Err(crate::i18n_error::code("ASSISTANT_GOAL_EMPTY"));
+        }
+        let goal_id = input.id.trim().to_string();
+        let safe_scope = sanitize_scope(scope);
+        let safe_type = sanitize_goal_type(&input.goal_type);
+        let safe_target_json = sanitize_goal_target_json(&input.target_json);
+        let safe_status = sanitize_goal_status(&input.status);
+        let safe_progress = sanitize_goal_progress(&input.progress_summary);
+        let now_ms = current_unix_ms();
+        let safe_last_checked_ms = input.last_checked_ms.max(0);
+        let safe_last_notified_ms = input.last_notified_ms.max(0);
+        let safe_updated_at_ms = if input.updated_at_ms > 0 {
+            input.updated_at_ms
+        } else {
+            now_ms
+        };
+
+        let conn = self
+            .db
+            .lock()
+            .map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let existing: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT account_scope, created_at_ms FROM ordis_goals WHERE id = ?1",
+                params![&goal_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+        let safe_created_at_ms = if let Some((owner, existing_created)) = existing {
+            if owner != safe_scope {
+                return Err(crate::i18n_error::code("ASSISTANT_GOAL_CROSS_ACCOUNT_DENIED"));
+            }
+            if input.created_at_ms > 0 {
+                input.created_at_ms
+            } else {
+                existing_created
+            }
+        } else if input.created_at_ms > 0 {
+            input.created_at_ms
+        } else {
+            safe_updated_at_ms
+        };
+
+        conn.execute(
+            "INSERT INTO ordis_goals (
+                 id, account_scope, title, goal_type, target_json, status,
+                 progress_summary, last_checked_ms, last_notified_ms,
+                 created_at_ms, updated_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(id) DO UPDATE SET
+                 title = excluded.title,
+                 goal_type = excluded.goal_type,
+                 target_json = excluded.target_json,
+                 status = excluded.status,
+                 progress_summary = excluded.progress_summary,
+                 last_checked_ms = MAX(ordis_goals.last_checked_ms, excluded.last_checked_ms),
+                 last_notified_ms = MAX(ordis_goals.last_notified_ms, excluded.last_notified_ms),
+                 updated_at_ms = excluded.updated_at_ms",
+            params![
+                &goal_id,
+                &safe_scope,
+                &safe_title,
+                safe_type,
+                &safe_target_json,
+                safe_status,
+                &safe_progress,
+                safe_last_checked_ms,
+                safe_last_notified_ms,
+                safe_created_at_ms,
+                safe_updated_at_ms,
+            ],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+
+        conn.execute(
+            "DELETE FROM ordis_goals
+             WHERE account_scope = ?1
+               AND id NOT IN (
+                   SELECT id FROM ordis_goals
+                   WHERE account_scope = ?1
+                   ORDER BY CASE WHEN status = 'active' THEN 0 ELSE 1 END ASC,
+                            updated_at_ms DESC,
+                            created_at_ms DESC
+                   LIMIT ?2
+               )",
+            params![&safe_scope, MAX_GOALS_PER_SCOPE],
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+
+        let persisted: Option<OrdisGoalRecord> = conn
+            .query_row(
+                "SELECT id, account_scope, title, goal_type, target_json, status,
+                        progress_summary, last_checked_ms, last_notified_ms,
+                        created_at_ms, updated_at_ms
+                 FROM ordis_goals
+                 WHERE id = ?1 AND account_scope = ?2",
+                params![&goal_id, &safe_scope],
+                map_goal_row,
+            )
+            .optional()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+
+        Ok(persisted.unwrap_or(OrdisGoalRecord {
+            id: goal_id,
+            account_scope: safe_scope,
+            title: safe_title,
+            goal_type: safe_type.to_string(),
+            target_json: safe_target_json,
+            status: safe_status.to_string(),
+            progress_summary: safe_progress,
+            last_checked_ms: safe_last_checked_ms,
+            last_notified_ms: safe_last_notified_ms,
+            created_at_ms: safe_created_at_ms,
+            updated_at_ms: safe_updated_at_ms,
+        }))
+    }
+
+    pub fn goal_update_status(
+        &self,
+        scope: Option<&str>,
+        id: &str,
+        status: &str,
+        progress_summary: Option<&str>,
+        last_checked_ms: Option<i64>,
+        last_notified_ms: Option<i64>,
+    ) -> Result<bool, String> {
+        if !valid_id(id) {
+            return Err(crate::i18n_error::code("ASSISTANT_GOAL_ID_INVALID"));
+        }
+        let goal_id = id.trim();
+        let safe_scope = sanitize_scope(scope);
+        let safe_status = sanitize_goal_status(status);
+        let safe_progress = progress_summary.map(sanitize_goal_progress);
+        let safe_checked = last_checked_ms.map(|v| v.max(0));
+        let safe_notified = last_notified_ms.map(|v| v.max(0));
+        let now_ms = current_unix_ms();
+
+        let conn = self
+            .db
+            .lock()
+            .map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let existing_scope: Option<String> = conn
+            .query_row(
+                "SELECT account_scope FROM ordis_goals WHERE id = ?1",
+                params![goal_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+        let Some(owner) = existing_scope else {
+            return Ok(false);
+        };
+        if owner != safe_scope {
+            return Err(crate::i18n_error::code("ASSISTANT_GOAL_CROSS_ACCOUNT_DENIED"));
+        }
+
+        let changed = conn
+            .execute(
+                "UPDATE ordis_goals
+                 SET status = ?1,
+                     progress_summary = COALESCE(?2, progress_summary),
+                     last_checked_ms = COALESCE(?3, last_checked_ms),
+                     last_notified_ms = COALESCE(?4, last_notified_ms),
+                     updated_at_ms = MAX(updated_at_ms, ?5)
+                 WHERE id = ?6 AND account_scope = ?7",
+                params![
+                    safe_status,
+                    safe_progress,
+                    safe_checked,
+                    safe_notified,
+                    now_ms,
+                    goal_id,
+                    safe_scope,
+                ],
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        Ok(changed > 0)
+    }
+
+    pub fn goal_delete(&self, scope: Option<&str>, id: &str) -> Result<bool, String> {
+        if !valid_id(id) {
+            return Err(crate::i18n_error::code("ASSISTANT_GOAL_ID_INVALID"));
+        }
+        let safe_scope = sanitize_scope(scope);
+        let conn = self
+            .db
+            .lock()
+            .map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        let changed = conn
+            .execute(
+                "DELETE FROM ordis_goals WHERE id = ?1 AND account_scope = ?2",
+                params![id.trim(), safe_scope],
+            )
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        Ok(changed > 0)
+    }
+}
+
+fn sanitize_memory_category(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "preference" => "preference",
+        "goal" => "goal",
+        "playstyle" => "playstyle",
+        "milestone" => "milestone",
+        _ => "fact",
+    }
+}
+
+fn sanitize_memory_type(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "episodic" => "episodic",
+        "procedural" => "procedural",
+        _ => "semantic",
+    }
+}
+
+fn sanitize_episode_kind(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(32)
+        .collect();
+    if cleaned.is_empty() {
+        "event".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn sanitize_mood(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "happy" => "happy",
+        "excited" => "excited",
+        "concerned" => "concerned",
+        "proud" => "proud",
+        "glitched" => "glitched",
+        "comforting" => "comforting",
+        "sleepy" => "sleepy",
+        _ => "idle",
+    }
+}
+
+fn sanitize_glitch_intensity(raw: Option<&str>) -> &'static str {
+    match raw.unwrap_or("classic").trim().to_ascii_lowercase().as_str() {
+        "subtle" => "subtle",
+        "off" => "off",
+        _ => "classic",
+    }
+}
+
+fn sanitize_goal_type(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "price_watch" => "price_watch",
+        "farm_target" => "farm_target",
+        "mastery_target" => "mastery_target",
+        "craft_target" => "craft_target",
+        _ => "custom",
+    }
+}
+
+fn sanitize_goal_status(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "completed" => "completed",
+        "paused" => "paused",
+        "archived" => "archived",
+        _ => "active",
+    }
+}
+
+fn sanitize_goal_progress(raw: &str) -> String {
+    raw.trim()
+        .replace(['\r', '\n'], " ")
+        .chars()
+        .take(MAX_GOAL_PROGRESS_CHARS)
+        .collect()
+}
+
+fn sanitize_goal_target_json(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_GOAL_TARGET_JSON_BYTES {
+        return "{}".to_string();
+    }
+    if serde_json::from_str::<serde_json::Value>(trimmed).is_ok() {
+        trimmed.to_string()
+    } else {
+        "{}".to_string()
+    }
+}
+
+fn map_goal_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OrdisGoalRecord> {
+    Ok(OrdisGoalRecord {
+        id: row.get(0)?,
+        account_scope: row.get(1)?,
+        title: row.get(2)?,
+        goal_type: row.get(3)?,
+        target_json: row.get(4)?,
+        status: row.get(5)?,
+        progress_summary: row.get(6)?,
+        last_checked_ms: row.get(7)?,
+        last_notified_ms: row.get(8)?,
+        created_at_ms: row.get(9)?,
+        updated_at_ms: row.get(10)?,
+    })
+}
+
+fn map_memory_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OrdisMemoryRecord> {
+    Ok(OrdisMemoryRecord {
+        id: row.get(0)?,
+        account_scope: row.get(1)?,
+        category: row.get(2)?,
+        content: row.get(3)?,
+        importance: row.get(4)?,
+        pinned: row.get::<_, i64>(5)? != 0,
+        source: row.get(6)?,
+        topic_key: row.get(7)?,
+        confidence: row.get(8)?,
+        seen_count: row.get(9)?,
+        memory_type: row.get::<_, Option<String>>(10)?.unwrap_or_else(default_memory_type),
+        valid_until_ms: row.get(11)?,
+        superseded_by: row.get(12)?,
+        recall_count: row.get::<_, Option<i64>>(13)?.unwrap_or(0),
+        created_at_ms: row.get(14)?,
+        updated_at_ms: row.get(15)?,
+        last_used_at_ms: row.get(16)?,
+    })
+}
+
+fn map_episode_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OrdisEpisodeRecord> {
+    let entities_json: String = row.get(5)?;
+    let entities: Vec<String> = serde_json::from_str(&entities_json).unwrap_or_default();
+    Ok(OrdisEpisodeRecord {
+        id: row.get(0)?,
+        account_scope: row.get(1)?,
+        kind: row.get(2)?,
+        title: row.get(3)?,
+        summary: row.get(4)?,
+        entities,
+        importance: row.get(6)?,
+        occurred_at_ms: row.get(7)?,
+        created_at_ms: row.get(8)?,
+    })
 }
 
 #[tauri::command]
@@ -807,7 +3621,7 @@ pub async fn assistant_loadout_list(
             .list_loadouts(scope.as_deref(), limit.unwrap_or(100))
     })
     .await
-    .map_err(|_| "配卡读取任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
 }
 
 #[tauri::command]
@@ -822,7 +3636,7 @@ pub async fn assistant_loadout_save(
             .save_loadout(scope.as_deref(), &loadout)
     })
     .await
-    .map_err(|_| "配卡保存任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
 }
 
 #[tauri::command]
@@ -836,7 +3650,7 @@ pub async fn assistant_loadout_delete(
             .delete_loadout(scope.as_deref(), &id)
     })
     .await
-    .map_err(|_| "配卡删除任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
 }
 
 #[tauri::command]
@@ -855,7 +3669,7 @@ pub async fn assistant_session_list(
         )
     })
     .await
-    .map_err(|_| "会话列表读取任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
 }
 
 #[tauri::command]
@@ -870,7 +3684,7 @@ pub async fn assistant_session_load(
             .load(scope.as_deref(), &session_id)
     })
     .await
-    .map_err(|_| "会话加载任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
 }
 
 #[tauri::command]
@@ -882,11 +3696,16 @@ pub async fn assistant_session_upsert_turn(
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let _perf = crate::diagnostics::perf_scope("assistant_session_upsert_turn");
-        app.state::<AssistantSessionStore>()
-            .upsert_turn(scope.as_deref(), &session, &messages)
+        let result = app
+            .state::<AssistantSessionStore>()
+            .upsert_turn(scope.as_deref(), &session, &messages);
+        if result.is_ok() {
+            let _ = app.emit(ASSISTANT_SESSIONS_UPDATED_EVENT, ());
+        }
+        result
     })
     .await
-    .map_err(|_| "会话保存任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
 }
 
 #[tauri::command]
@@ -906,7 +3725,7 @@ pub async fn assistant_session_update_cards(
         )
     })
     .await
-    .map_err(|_| "卡片更新任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
 }
 
 #[tauri::command]
@@ -917,11 +3736,16 @@ pub async fn assistant_session_rename(
     app: tauri::AppHandle,
 ) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AssistantSessionStore>()
-            .rename(scope.as_deref(), &session_id, &title)
+        let result = app
+            .state::<AssistantSessionStore>()
+            .rename(scope.as_deref(), &session_id, &title);
+        if matches!(result, Ok(true)) {
+            let _ = app.emit(ASSISTANT_SESSIONS_UPDATED_EVENT, ());
+        }
+        result
     })
     .await
-    .map_err(|_| "会话重命名任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
 }
 
 #[tauri::command]
@@ -932,11 +3756,16 @@ pub async fn assistant_session_pin(
     app: tauri::AppHandle,
 ) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AssistantSessionStore>()
-            .set_pinned(scope.as_deref(), &session_id, pinned)
+        let result = app
+            .state::<AssistantSessionStore>()
+            .set_pinned(scope.as_deref(), &session_id, pinned);
+        if matches!(result, Ok(true)) {
+            let _ = app.emit(ASSISTANT_SESSIONS_UPDATED_EVENT, ());
+        }
+        result
     })
     .await
-    .map_err(|_| "会话置顶任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
 }
 
 #[tauri::command]
@@ -946,11 +3775,16 @@ pub async fn assistant_session_delete(
     app: tauri::AppHandle,
 ) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AssistantSessionStore>()
-            .delete(scope.as_deref(), &session_id)
+        let result = app
+            .state::<AssistantSessionStore>()
+            .delete(scope.as_deref(), &session_id);
+        if matches!(result, Ok(true)) {
+            let _ = app.emit(ASSISTANT_SESSIONS_UPDATED_EVENT, ());
+        }
+        result
     })
     .await
-    .map_err(|_| "会话删除任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
 }
 
 #[tauri::command]
@@ -961,14 +3795,399 @@ pub async fn assistant_session_truncate_from(
     app: tauri::AppHandle,
 ) -> Result<usize, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        app.state::<AssistantSessionStore>().truncate_from(
+        let result = app.state::<AssistantSessionStore>().truncate_from(
             scope.as_deref(),
             &session_id,
             from_seq,
+        );
+        if result.is_ok() {
+            let _ = app.emit(ASSISTANT_SESSIONS_UPDATED_EVENT, ());
+        }
+        result
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_memory_list(
+    scope: Option<String>,
+    limit: Option<u32>,
+    query: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<Vec<OrdisMemoryRecord>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_memory_list");
+        app.state::<AssistantSessionStore>().memory_list(
+            scope.as_deref(),
+            limit.unwrap_or(100),
+            query.as_deref(),
         )
     })
     .await
-    .map_err(|_| "会话截断任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_memory_upsert(
+    scope: Option<String>,
+    memory: OrdisMemoryUpsertInput,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_memory_upsert");
+        let result = app
+            .state::<AssistantSessionStore>()
+            .memory_upsert(scope.as_deref(), &memory);
+        if result.is_ok() {
+            let _ = app.emit(ORDIS_MEMORIES_UPDATED_EVENT, ());
+        }
+        result
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_memory_delete(
+    scope: Option<String>,
+    id: String,
+    app: tauri::AppHandle,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_memory_delete");
+        let result = app
+            .state::<AssistantSessionStore>()
+            .memory_delete(scope.as_deref(), &id);
+        if matches!(result, Ok(true)) {
+            let _ = app.emit(ORDIS_MEMORIES_UPDATED_EVENT, ());
+        }
+        result
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_memory_clear(
+    scope: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_memory_clear");
+        let result = app
+            .state::<AssistantSessionStore>()
+            .memory_clear(scope.as_deref());
+        if result.is_ok() {
+            let _ = app.emit(ORDIS_MEMORIES_UPDATED_EVENT, ());
+        }
+        result
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_memory_search_hybrid(
+    scope: Option<String>,
+    query: String,
+    query_vector: Option<Vec<f32>>,
+    model_id: Option<String>,
+    limit: Option<u32>,
+    include_expired: Option<bool>,
+    touch_recalled: Option<bool>,
+    app: tauri::AppHandle,
+) -> Result<Vec<OrdisMemorySearchHit>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_memory_search_hybrid");
+        app.state::<AssistantSessionStore>().memory_search_hybrid(
+            scope.as_deref(),
+            &query,
+            query_vector.as_deref(),
+            model_id.as_deref(),
+            limit.unwrap_or(20),
+            include_expired.unwrap_or(false),
+            touch_recalled.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_memory_touch(
+    scope: Option<String>,
+    ids: Vec<String>,
+    now_ms: Option<i64>,
+    app: tauri::AppHandle,
+) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_memory_touch");
+        app.state::<AssistantSessionStore>()
+            .memory_touch(scope.as_deref(), &ids, now_ms)
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_memory_store_vector(
+    scope: Option<String>,
+    memory_id: String,
+    model_id: String,
+    vector: Vec<f32>,
+    app: tauri::AppHandle,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_memory_store_vector");
+        app.state::<AssistantSessionStore>().memory_store_vector(
+            scope.as_deref(),
+            &memory_id,
+            &model_id,
+            &vector,
+        )
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_memory_supersede(
+    scope: Option<String>,
+    old_id: String,
+    new_id: String,
+    now_ms: Option<i64>,
+    app: tauri::AppHandle,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_memory_supersede");
+        let result = app.state::<AssistantSessionStore>().memory_supersede(
+            scope.as_deref(),
+            &old_id,
+            &new_id,
+            now_ms,
+        );
+        if matches!(result, Ok(true)) {
+            let _ = app.emit(ORDIS_MEMORIES_UPDATED_EVENT, ());
+        }
+        result
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_session_search_hybrid(
+    scope: Option<String>,
+    query: String,
+    query_vector: Option<Vec<f32>>,
+    model_id: Option<String>,
+    limit: Option<u32>,
+    app: tauri::AppHandle,
+) -> Result<Vec<OrdisSessionSearchHit>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_session_search_hybrid");
+        app.state::<AssistantSessionStore>().session_search_hybrid(
+            scope.as_deref(),
+            &query,
+            query_vector.as_deref(),
+            model_id.as_deref(),
+            limit.unwrap_or(10),
+        )
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_episode_record(
+    scope: Option<String>,
+    episode: OrdisEpisodeInput,
+    app: tauri::AppHandle,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_episode_record");
+        app.state::<AssistantSessionStore>()
+            .episode_record(scope.as_deref(), &episode)
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_episode_list(
+    scope: Option<String>,
+    limit: Option<u32>,
+    since_ms: Option<i64>,
+    kind: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<Vec<OrdisEpisodeRecord>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_episode_list");
+        app.state::<AssistantSessionStore>().episode_list(
+            scope.as_deref(),
+            limit.unwrap_or(50),
+            since_ms,
+            kind.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_episode_search(
+    scope: Option<String>,
+    query: String,
+    limit: Option<u32>,
+    app: tauri::AppHandle,
+) -> Result<Vec<OrdisEpisodeSearchHit>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_episode_search");
+        app.state::<AssistantSessionStore>().episode_search(
+            scope.as_deref(),
+            &query,
+            limit.unwrap_or(10),
+        )
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_episode_clear(
+    scope: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_episode_clear");
+        app.state::<AssistantSessionStore>()
+            .episode_clear(scope.as_deref())
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn ordis_emotion_get(
+    scope: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<Option<OrdisEmotionRecord>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("ordis_emotion_get");
+        app.state::<AssistantSessionStore>()
+            .emotion_get(scope.as_deref())
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn ordis_emotion_save(
+    scope: Option<String>,
+    state: OrdisEmotionSaveInput,
+    app: tauri::AppHandle,
+) -> Result<OrdisEmotionRecord, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("ordis_emotion_save");
+        let result = app
+            .state::<AssistantSessionStore>()
+            .emotion_save(scope.as_deref(), &state);
+        if let Ok(ref saved) = result {
+            let _ = app.emit(ORDIS_EMOTION_UPDATED_EVENT, saved);
+        }
+        result
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_goal_list(
+    scope: Option<String>,
+    status: Option<String>,
+    limit: Option<u32>,
+    app: tauri::AppHandle,
+) -> Result<Vec<OrdisGoalRecord>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_goal_list");
+        app.state::<AssistantSessionStore>().goal_list(
+            scope.as_deref(),
+            status.as_deref(),
+            limit.unwrap_or(MAX_GOALS_PER_SCOPE as u32),
+        )
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_goal_upsert(
+    scope: Option<String>,
+    goal: OrdisGoalUpsertInput,
+    app: tauri::AppHandle,
+) -> Result<OrdisGoalRecord, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_goal_upsert");
+        let result = app
+            .state::<AssistantSessionStore>()
+            .goal_upsert(scope.as_deref(), &goal);
+        if result.is_ok() {
+            let _ = app.emit(ORDIS_GOALS_UPDATED_EVENT, ());
+        }
+        result
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_goal_update_status(
+    scope: Option<String>,
+    id: String,
+    status: String,
+    progress_summary: Option<String>,
+    last_checked_ms: Option<i64>,
+    last_notified_ms: Option<i64>,
+    app: tauri::AppHandle,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_goal_update_status");
+        let result = app.state::<AssistantSessionStore>().goal_update_status(
+            scope.as_deref(),
+            &id,
+            &status,
+            progress_summary.as_deref(),
+            last_checked_ms,
+            last_notified_ms,
+        );
+        if matches!(result, Ok(true)) {
+            let _ = app.emit(ORDIS_GOALS_UPDATED_EVENT, ());
+        }
+        result
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
+}
+
+#[tauri::command]
+pub async fn assistant_goal_delete(
+    scope: Option<String>,
+    id: String,
+    app: tauri::AppHandle,
+) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _perf = crate::diagnostics::perf_scope("assistant_goal_delete");
+        let result = app
+            .state::<AssistantSessionStore>()
+            .goal_delete(scope.as_deref(), &id);
+        if matches!(result, Ok(true)) {
+            let _ = app.emit(ORDIS_GOALS_UPDATED_EVENT, ());
+        }
+        result
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("ASSISTANT_SESSION_TASK_FAILED"))?
 }
 
 #[cfg(test)]
@@ -1325,7 +4544,7 @@ mod tests {
                 &[make_msg("shared-msg-id", 1, "user", "篡改内容")],
             )
             .unwrap_err();
-        assert!(hijack_err.contains("拒绝跨会话"));
+        assert_eq!(hijack_err, "ERR::ASSISTANT_SESSION_CROSS_SESSION_DENIED");
         let s1_loaded = store.load(Some("acc-x"), "sess-one").unwrap().unwrap();
         assert_eq!(s1_loaded.messages[0].content, "原始消息");
 
@@ -1340,5 +4559,641 @@ mod tests {
         assert!(after_summary_truncate.rolling_summary.is_none());
         assert_eq!(after_summary_truncate.summary_upto_seq, 0);
         assert_eq!(after_summary_truncate.messages.len(), 1);
+    }
+
+    #[test]
+    fn truncate_from_deletes_empty_ghost_session_and_respects_scope() {
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+        let sess = SessionUpsertInput {
+            id: "sess-ghost".into(),
+            title: "首条重试会话".into(),
+            pinned: Some(false),
+            rolling_summary: None,
+            summary_upto_seq: Some(0),
+            created_at_ms: 1_700_000_000_000,
+            updated_at_ms: 1_700_000_002_000,
+        };
+        store
+            .upsert_turn(
+                Some("acc-a"),
+                &sess,
+                &[
+                    make_msg("g1", 1, "user", "你好"),
+                    make_msg("g2", 2, "assistant", "你好，指挥官"),
+                ],
+            )
+            .unwrap();
+
+        // Cross-scope truncate must not touch acc-a's messages or session row.
+        assert_eq!(store.truncate_from(Some("acc-b"), "sess-ghost", 1).unwrap(), 0);
+        assert_eq!(
+            store.load(Some("acc-a"), "sess-ghost").unwrap().unwrap().messages.len(),
+            2
+        );
+
+        // Truncating all messages (from seq 1) removes both messages AND the empty ghost session row.
+        assert_eq!(store.truncate_from(Some("acc-a"), "sess-ghost", 1).unwrap(), 2);
+        assert!(store.load(Some("acc-a"), "sess-ghost").unwrap().is_none());
+        assert!(store.list(Some("acc-a"), 20, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn ordis_memories_and_emotion_round_trip_scope_isolation_and_pruning() {
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+
+        store
+            .memory_upsert(
+                Some("acc-1"),
+                &OrdisMemoryUpsertInput {
+                    id: "mem-pinned".into(),
+                    category: "preference".into(),
+                    content: "指挥官喜欢用 Torid 紫卡清理钢铁防线".into(),
+                    importance: Some(5),
+                    pinned: Some(true),
+                    source: Some("user".into()),
+                    topic_key: Some("main_weapon".into()),
+                    confidence: Some(0.95),
+                    seen_count: Some(3),
+                    memory_type: None,
+                    valid_until_ms: None,
+                    superseded_by: None,
+                    recall_count: None,
+                    created_at_ms: 100,
+                    updated_at_ms: 100,
+                    last_used_at_ms: Some(100),
+                },
+            )
+            .unwrap();
+
+        // Cross-account isolation
+        assert!(store.memory_list(Some("acc-2"), 50, None).unwrap().is_empty());
+        assert!(store
+            .memory_upsert(
+                Some("acc-2"),
+                &OrdisMemoryUpsertInput {
+                    id: "mem-pinned".into(),
+                    category: "fact".into(),
+                    content: "劫持测试".into(),
+                    importance: Some(1),
+                    pinned: Some(false),
+                    source: None,
+                    topic_key: None,
+                    confidence: None,
+                    seen_count: None,
+                    memory_type: None,
+                    valid_until_ms: None,
+                    superseded_by: None,
+                    recall_count: None,
+                    created_at_ms: 200,
+                    updated_at_ms: 200,
+                    last_used_at_ms: None,
+                },
+            )
+            .is_err());
+
+        // Search and pruning cap at 200 unpinned + preserve pinned
+        for idx in 0..205 {
+            store
+                .memory_upsert(
+                    Some("acc-1"),
+                    &OrdisMemoryUpsertInput {
+                        id: format!("mem-auto-{idx:03}"),
+                        category: "fact".into(),
+                        content: format!("记录条目 #{idx}"),
+                        importance: Some(2),
+                        pinned: Some(false),
+                        source: Some("agent".into()),
+                        topic_key: None,
+                        confidence: Some(0.75),
+                        seen_count: Some(1),
+                        memory_type: None,
+                        valid_until_ms: None,
+                        superseded_by: None,
+                        recall_count: None,
+                        created_at_ms: 1_000 + idx,
+                        updated_at_ms: 1_000 + idx,
+                        last_used_at_ms: None,
+                    },
+                )
+                .unwrap();
+        }
+        let all_acc1 = store.memory_list(Some("acc-1"), 200, None).unwrap();
+        assert_eq!(all_acc1.len(), 200);
+        let pinned_row = all_acc1.iter().find(|m| m.id == "mem-pinned").unwrap();
+        assert_eq!(pinned_row.topic_key.as_deref(), Some("main_weapon"));
+        assert_eq!(pinned_row.confidence, Some(0.95));
+        assert_eq!(pinned_row.seen_count, Some(3));
+        let searched = store.memory_list(Some("acc-1"), 50, Some("Torid")).unwrap();
+        assert_eq!(searched.len(), 1);
+        let searched_by_topic = store.memory_list(Some("acc-1"), 50, Some("main_weapon")).unwrap();
+        assert_eq!(searched_by_topic.len(), 1);
+        assert!(store.memory_delete(Some("acc-1"), "mem-pinned").unwrap());
+        assert!(store.memory_list(Some("acc-1"), 50, Some("Torid")).unwrap().is_empty());
+        assert!(store.memory_clear(Some("acc-1")).unwrap() > 0);
+        assert!(store.memory_list(Some("acc-1"), 50, None).unwrap().is_empty());
+
+        // Emotion state persistence & clamping
+        assert!(store.emotion_get(Some("acc-1")).unwrap().is_none());
+        let saved = store
+            .emotion_save(
+                Some("acc-1"),
+                &OrdisEmotionSaveInput {
+                    mood: "proud".into(),
+                    valence: 2.5,
+                    energy: -0.2,
+                    affinity: 1200,
+                    total_turns: 42,
+                    streak_days: 7,
+                    last_interaction_day: Some("2026-12-04".into()),
+                    last_interaction_ms: 1_700_000_000_000,
+                    glitch_intensity: Some("subtle".into()),
+                    updated_at_ms: 1_700_000_000_000,
+                },
+            )
+            .unwrap();
+        assert_eq!(saved.valence, 1.0);
+        assert_eq!(saved.energy, 0.0);
+        assert_eq!(saved.affinity, 1000);
+        assert_eq!(saved.glitch_intensity, "subtle");
+        let fetched = store.emotion_get(Some("acc-1")).unwrap().unwrap();
+        assert_eq!(fetched.mood, "proud");
+        assert_eq!(fetched.streak_days, 7);
+        assert!(store.emotion_get(Some("acc-2")).unwrap().is_none());
+    }
+
+    fn make_memory_input(id: &str, category: &str, content: &str, ts: i64) -> OrdisMemoryUpsertInput {
+        OrdisMemoryUpsertInput {
+            id: id.into(),
+            category: category.into(),
+            content: content.into(),
+            importance: Some(3),
+            pinned: Some(false),
+            source: Some("user".into()),
+            topic_key: None,
+            confidence: Some(0.9),
+            seen_count: Some(1),
+            memory_type: Some("semantic".into()),
+            valid_until_ms: None,
+            superseded_by: None,
+            recall_count: None,
+            created_at_ms: ts,
+            updated_at_ms: ts,
+            last_used_at_ms: Some(ts),
+        }
+    }
+
+    #[test]
+    fn hybrid_memory_search_bilingual_paraphrase_touch_supersede_and_remote_vectors() {
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+
+        let mut m_relic = make_memory_input("mem-relic", "goal", "周末准备开光辉核桃刷圣装部件", 10_000);
+        m_relic.topic_key = Some("relic_plan".into());
+        let m_crit = make_memory_input("mem-crit", "playstyle", "主武器习惯走双暴配卡输出流", 10_100);
+        let m_rj = make_memory_input("mem-rj", "fact", "九重天航道星舰内源之力已满级", 10_200);
+
+        store.memory_upsert(Some("acc-a"), &m_relic).unwrap();
+        store.memory_upsert(Some("acc-a"), &m_crit).unwrap();
+        store.memory_upsert(Some("acc-a"), &m_rj).unwrap();
+        store
+            .memory_upsert(
+                Some("acc-b"),
+                &make_memory_input("mem-b-relic", "goal", "acc-b relic farming goal", 10_300),
+            )
+            .unwrap();
+
+        // Zero literal character overlap: "void fissure" retrieves Chinese "核桃" memory via dense vector
+        let relic_hits = store
+            .memory_search_hybrid(Some("acc-a"), "void fissure", None, None, 5, false, true)
+            .unwrap();
+        assert!(!relic_hits.is_empty());
+        assert_eq!(relic_hits[0].record.id, "mem-relic");
+        assert!(relic_hits[0].vector_score > 0.35);
+        assert_eq!(relic_hits[0].match_source, "vector");
+        assert_eq!(relic_hits[0].lexical_rank, None);
+        assert_eq!(relic_hits[0].record.recall_count, 1);
+
+        // Combined lexical (topic_key "relic_plan") + vector match yields "hybrid"
+        let hybrid_hits = store
+            .memory_search_hybrid(Some("acc-a"), "void fissure relic", None, None, 5, false, false)
+            .unwrap();
+        assert!(!hybrid_hits.is_empty());
+        assert_eq!(hybrid_hits[0].record.id, "mem-relic");
+        assert_eq!(hybrid_hits[0].match_source, "hybrid");
+        assert_eq!(hybrid_hits[0].lexical_rank, Some(1));
+
+        // Verify recall_count persisted in SQLite
+        let listed = store.memory_list(Some("acc-a"), 20, None).unwrap();
+        let persisted_relic = listed.iter().find(|m| m.id == "mem-relic").unwrap();
+        assert_eq!(persisted_relic.recall_count, 1);
+
+        // Explicit memory_touch increments recall_count and respects scope
+        assert_eq!(
+            store
+                .memory_touch(Some("acc-a"), &["mem-relic".into(), "mem-b-relic".into()], Some(99_999))
+                .unwrap(),
+            1
+        );
+        let listed_after_touch = store.memory_list(Some("acc-a"), 20, None).unwrap();
+        let touched = listed_after_touch.iter().find(|m| m.id == "mem-relic").unwrap();
+        assert_eq!(touched.recall_count, 2);
+        assert_eq!(touched.last_used_at_ms, 99_999);
+
+        // Bilingual "crit build" retrieves "双暴配卡"
+        let crit_hits = store
+            .memory_search_hybrid(Some("acc-a"), "crit build", None, None, 5, false, false)
+            .unwrap();
+        assert!(!crit_hits.is_empty());
+        assert_eq!(crit_hits[0].record.id, "mem-crit");
+        assert!(crit_hits[0].vector_score > 0.35);
+
+        // Remote vector storage enforces scope and validates vector
+        assert!(store
+            .memory_store_vector(Some("acc-b"), "mem-relic", "text-embedding-3-small", &[1.0, 0.0, 0.0, 0.0])
+            .is_err());
+        assert!(store
+            .memory_store_vector(Some("acc-a"), "mem-relic", "text-embedding-3-small", &[])
+            .is_err());
+        assert!(store
+            .memory_store_vector(Some("acc-a"), "mem-relic", "text-embedding-3-small", &[0.0, 1.0, 0.0, 0.0])
+            .unwrap());
+        assert!(store
+            .memory_store_vector(Some("acc-a"), "mem-rj", "text-embedding-3-small", &[1.0, 0.0, 0.0, 0.0])
+            .unwrap());
+
+        let remote_hits = store
+            .memory_search_hybrid(
+                Some("acc-a"),
+                "unrelated query",
+                Some(&[1.0, 0.0, 0.0, 0.0]),
+                Some("text-embedding-3-small"),
+                5,
+                false,
+                false,
+            )
+            .unwrap();
+        assert!(!remote_hits.is_empty());
+        assert_eq!(remote_hits[0].record.id, "mem-rj");
+        assert!((remote_hits[0].vector_score - 1.0).abs() < 1e-4);
+
+        // Supersede excludes expired memory by default and exposes it with include_expired=true
+        let mut m_relic_v2 = make_memory_input("mem-relic-v2", "goal", "改刷钢铁之路高波不砸核桃了", 20_000);
+        m_relic_v2.memory_type = Some("procedural".into());
+        store.memory_upsert(Some("acc-a"), &m_relic_v2).unwrap();
+
+        assert!(store
+            .memory_supersede(Some("acc-b"), "mem-relic", "mem-relic-v2", Some(1_000))
+            .is_err());
+        assert!(store
+            .memory_supersede(Some("acc-a"), "mem-relic", "mem-relic-v2", Some(1_000))
+            .unwrap());
+
+        let active_only = store
+            .memory_search_hybrid(Some("acc-a"), "void fissure relic", None, None, 10, false, false)
+            .unwrap();
+        assert!(!active_only.iter().any(|h| h.record.id == "mem-relic"));
+
+        let with_expired = store
+            .memory_search_hybrid(Some("acc-a"), "void fissure relic", None, None, 10, true, false)
+            .unwrap();
+        let old_hit = with_expired.iter().find(|h| h.record.id == "mem-relic").unwrap();
+        assert_eq!(old_hit.record.valid_until_ms, Some(1_000));
+        assert_eq!(old_hit.record.superseded_by.as_deref(), Some("mem-relic-v2"));
+    }
+
+    #[test]
+    fn legacy_db_migration_and_local_vector_backfill_are_idempotent() {
+        let dir = std::env::temp_dir().join(format!(
+            "ordis-mem-migrate-test-{}",
+            current_unix_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("legacy.sqlite3");
+
+        // Create legacy pre-migration DB without new columns or vector/episode tables
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE assistant_sessions (
+                     id TEXT PRIMARY KEY,
+                     account_scope TEXT NOT NULL,
+                     title TEXT NOT NULL,
+                     pinned INTEGER NOT NULL DEFAULT 0,
+                     rolling_summary TEXT,
+                     summary_upto_seq INTEGER NOT NULL DEFAULT 0,
+                     created_at_ms INTEGER NOT NULL,
+                     updated_at_ms INTEGER NOT NULL
+                 );
+                 CREATE TABLE assistant_messages (
+                     id TEXT PRIMARY KEY,
+                     session_id TEXT NOT NULL,
+                     seq INTEGER NOT NULL,
+                     role TEXT NOT NULL,
+                     content TEXT NOT NULL,
+                     reasoning TEXT,
+                     error_json TEXT,
+                     tools_json TEXT,
+                     cards_json TEXT,
+                     memory_json TEXT,
+                     telemetry_json TEXT,
+                     created_at_ms INTEGER NOT NULL
+                 );
+                 CREATE TABLE ordis_memories (
+                     id TEXT PRIMARY KEY,
+                     account_scope TEXT NOT NULL,
+                     category TEXT NOT NULL,
+                     content TEXT NOT NULL,
+                     importance INTEGER NOT NULL DEFAULT 3,
+                     pinned INTEGER NOT NULL DEFAULT 0,
+                     source TEXT NOT NULL DEFAULT 'user',
+                     created_at_ms INTEGER NOT NULL,
+                     updated_at_ms INTEGER NOT NULL,
+                     last_used_at_ms INTEGER NOT NULL
+                 );
+                 INSERT INTO assistant_sessions VALUES ('s-old', 'acc-mig', '旧对话', 0, NULL, 0, 1000, 1000);
+                 INSERT INTO assistant_messages (id, session_id, seq, role, content, created_at_ms)
+                     VALUES ('m-old', 's-old', 1, 'user', '我想攒白金倒卖紫卡', 1001);
+                 INSERT INTO ordis_memories VALUES ('mem-old', 'acc-mig', 'goal', '刷阿耶换光辉核桃', 4, 0, 'user', 1000, 1000, 1000);",
+            )
+            .unwrap();
+        }
+
+        // Opening twice must migrate + backfill cleanly and idempotently
+        let store1 = AssistantSessionStore::open(&db_path).unwrap();
+        drop(store1);
+        let store2 = AssistantSessionStore::open(&db_path).unwrap();
+
+        let mem_hits = store2
+            .memory_search_hybrid(Some("acc-mig"), "relic resurgence", None, None, 5, false, false)
+            .unwrap();
+        assert_eq!(mem_hits.len(), 1);
+        assert_eq!(mem_hits[0].record.id, "mem-old");
+        assert_eq!(mem_hits[0].record.memory_type, "semantic");
+        assert_eq!(mem_hits[0].record.recall_count, 0);
+
+        let sess_hits = store2
+            .session_search_hybrid(Some("acc-mig"), "platinum riven trade", None, None, 5)
+            .unwrap();
+        assert_eq!(sess_hits.len(), 1);
+        assert_eq!(sess_hits[0].session_id, "s-old");
+        assert!(sess_hits[0].snippet.contains("白金"));
+
+        drop(store2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hybrid_session_search_extracts_message_snippet_and_syncs_on_delete() {
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+
+        let long_prefix = "这是一段很长的背景寒暄内容，用来测试摘要窗口提取逻辑是否会精确定位到匹配片段而不是只截断标题。".repeat(3);
+        let msg_body = format!("{long_prefix} 重点建议：托里德灵化在钢铁生存里优先走病毒切割配卡搭配暴击词条。");
+
+        store
+            .upsert_turn(
+                Some("acc-s"),
+                &SessionUpsertInput {
+                    id: "sess-build".into(),
+                    title: "随便聊聊".into(),
+                    pinned: Some(false),
+                    rolling_summary: None,
+                    summary_upto_seq: Some(0),
+                    created_at_ms: 1_000,
+                    updated_at_ms: 2_000,
+                },
+                &[
+                    make_msg("m1", 1, "user", "帮我看下配卡思路"),
+                    make_msg("m2", 2, "assistant", &msg_body),
+                ],
+            )
+            .unwrap();
+
+        let hits = store
+            .session_search_hybrid(Some("acc-s"), "病毒切割", None, None, 5)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, "sess-build");
+        assert_eq!(hits[0].message_count, 2);
+        assert!(hits[0].snippet.contains("病毒切割"), "snippet was: {}", hits[0].snippet);
+        assert!(hits[0].snippet.chars().count() <= SESSION_SNIPPET_CHARS + 6);
+
+        // Zero-overlap English query still finds the Chinese session via vector search
+        let sem_hits = store
+            .session_search_hybrid(Some("acc-s"), "steel path viral slash crit build", None, None, 5)
+            .unwrap();
+        assert_eq!(sem_hits.len(), 1);
+        assert_eq!(sem_hits[0].session_id, "sess-build");
+        assert!(sem_hits[0].vector_score > 0.35);
+
+        assert!(store.delete(Some("acc-s"), "sess-build").unwrap());
+        assert!(store
+            .session_search_hybrid(Some("acc-s"), "病毒切割", None, None, 5)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn episodes_round_trip_scope_isolation_search_and_500_cap() {
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+
+        assert!(store
+            .episode_record(
+                Some("acc-e1"),
+                &OrdisEpisodeInput {
+                    id: "ep-1".into(),
+                    kind: "trade_milestone".into(),
+                    title: "大单出货极品紫卡".into(),
+                    summary: "在集市以 1200 白金成功卖出托里德双暴紫卡".into(),
+                    entities: vec!["Torid".into(), "Riven".into()],
+                    importance: Some(5),
+                    occurred_at_ms: 50_000,
+                    created_at_ms: Some(50_000),
+                },
+            )
+            .unwrap());
+
+        // Cross-account overwrite denied
+        assert!(store
+            .episode_record(
+                Some("acc-e2"),
+                &OrdisEpisodeInput {
+                    id: "ep-1".into(),
+                    kind: "hijack".into(),
+                    title: "bad".into(),
+                    summary: "bad".into(),
+                    entities: vec![],
+                    importance: Some(1),
+                    occurred_at_ms: 60_000,
+                    created_at_ms: None,
+                },
+            )
+            .is_err());
+
+        // Semantic episode search with zero overlap
+        let ep_hits = store
+            .episode_search(Some("acc-e1"), "platinum market riven sale", 5)
+            .unwrap();
+        assert_eq!(ep_hits.len(), 1);
+        assert_eq!(ep_hits[0].episode.id, "ep-1");
+        assert_eq!(ep_hits[0].episode.entities, vec!["Torid", "Riven"]);
+        assert!(ep_hits[0].vector_score > 0.35);
+
+        // List with since_ms and kind filters
+        assert_eq!(
+            store
+                .episode_list(Some("acc-e1"), 20, Some(40_000), Some("trade_milestone"))
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(store
+            .episode_list(Some("acc-e1"), 20, Some(60_000), None)
+            .unwrap()
+            .is_empty());
+
+        // Cap at 500 newest episodes per scope
+        for idx in 0..515i64 {
+            store
+                .episode_record(
+                    Some("acc-cap"),
+                    &OrdisEpisodeInput {
+                        id: format!("ep-cap-{idx:04}"),
+                        kind: "turn".into(),
+                        title: format!("事件 #{idx}"),
+                        summary: format!("第 {idx} 次常规记录"),
+                        entities: vec![],
+                        importance: Some(2),
+                        occurred_at_ms: 100_000 + idx,
+                        created_at_ms: Some(100_000 + idx),
+                    },
+                )
+                .unwrap();
+        }
+        let capped = store.episode_list(Some("acc-cap"), 500, None, None).unwrap();
+        assert_eq!(capped.len(), 500);
+        assert_eq!(capped[0].id, "ep-cap-0514");
+        assert_eq!(capped[499].id, "ep-cap-0015");
+
+        assert_eq!(store.episode_clear(Some("acc-cap")).unwrap(), 500);
+        assert!(store.episode_list(Some("acc-cap"), 50, None, None).unwrap().is_empty());
+        // Other scope untouched
+        assert_eq!(store.episode_list(Some("acc-e1"), 50, None, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn goals_round_trip_validation_scope_isolation_and_60_cap() {
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+
+        // Validation errors use exact i18n codes
+        assert_eq!(
+            store
+                .goal_upsert(
+                    Some("acc-g1"),
+                    &OrdisGoalUpsertInput {
+                        id: "bad id with spaces".into(),
+                        title: "Valid".into(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_err(),
+            crate::i18n_error::code("ASSISTANT_GOAL_ID_INVALID")
+        );
+        assert_eq!(
+            store
+                .goal_upsert(
+                    Some("acc-g1"),
+                    &OrdisGoalUpsertInput {
+                        id: "goal-empty".into(),
+                        title: "   \n ".into(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_err(),
+            crate::i18n_error::code("ASSISTANT_GOAL_EMPTY")
+        );
+
+        // Minimal camelCase JSON deserializes cleanly with defaults
+        let parsed_input: OrdisGoalUpsertInput = serde_json::from_str(
+            r#"{"id":"goal-1","title":"Rhino Prime 降价提醒","goalType":"price_watch","targetJson":"{\"itemSlug\":\"rhino_prime_set\",\"maxPlat\":120}","progressSummary":null}"#,
+        )
+        .unwrap();
+        let saved = store.goal_upsert(Some("acc-g1"), &parsed_input).unwrap();
+        assert_eq!(saved.id, "goal-1");
+        assert_eq!(saved.account_scope, "acc-g1");
+        assert_eq!(saved.goal_type, "price_watch");
+        assert_eq!(saved.status, "active");
+        assert!(saved.created_at_ms > 0);
+        assert!(saved.updated_at_ms > 0);
+
+        // Cross-account upsert & update_status denied
+        assert_eq!(
+            store
+                .goal_upsert(
+                    Some("acc-g2"),
+                    &OrdisGoalUpsertInput {
+                        id: "goal-1".into(),
+                        title: "Hijack".into(),
+                        ..Default::default()
+                    },
+                )
+                .unwrap_err(),
+            crate::i18n_error::code("ASSISTANT_GOAL_CROSS_ACCOUNT_DENIED")
+        );
+        assert_eq!(
+            store
+                .goal_update_status(Some("acc-g2"), "goal-1", "completed", None, None, None)
+                .unwrap_err(),
+            crate::i18n_error::code("ASSISTANT_GOAL_CROSS_ACCOUNT_DENIED")
+        );
+        // Cross-account delete leaves owner's row untouched
+        assert!(!store.goal_delete(Some("acc-g2"), "goal-1").unwrap());
+
+        // Update status & metadata
+        assert!(store
+            .goal_update_status(
+                Some("acc-g1"),
+                "goal-1",
+                "paused",
+                Some("当前最低 135p"),
+                Some(50_000),
+                Some(50_500),
+            )
+            .unwrap());
+        let paused = store.goal_list(Some("acc-g1"), Some("paused"), 60).unwrap();
+        assert_eq!(paused.len(), 1);
+        assert_eq!(paused[0].progress_summary, "当前最低 135p");
+        assert_eq!(paused[0].last_checked_ms, 50_000);
+        assert_eq!(paused[0].last_notified_ms, 50_500);
+        assert!(store.goal_list(Some("acc-g1"), Some("active"), 60).unwrap().is_empty());
+        assert!(!store
+            .goal_update_status(Some("acc-g1"), "goal-missing", "completed", None, None, None)
+            .unwrap());
+
+        // Cap at 60 goals per scope
+        for idx in 0..65i64 {
+            store
+                .goal_upsert(
+                    Some("acc-cap"),
+                    &OrdisGoalUpsertInput {
+                        id: format!("g-cap-{idx:03}"),
+                        title: format!("目标 #{idx}"),
+                        goal_type: "farm_target".into(),
+                        target_json: "{}".into(),
+                        status: "active".into(),
+                        progress_summary: String::new(),
+                        last_checked_ms: 0,
+                        last_notified_ms: 0,
+                        created_at_ms: 10_000 + idx,
+                        updated_at_ms: 10_000 + idx,
+                    },
+                )
+                .unwrap();
+        }
+        let capped = store.goal_list(Some("acc-cap"), None, 100).unwrap();
+        assert_eq!(capped.len(), 60);
+        assert_eq!(capped[0].id, "g-cap-064");
+        assert_eq!(capped[59].id, "g-cap-005");
+
+        assert!(store.goal_delete(Some("acc-g1"), "goal-1").unwrap());
+        assert!(store.goal_list(Some("acc-g1"), None, 60).unwrap().is_empty());
     }
 }

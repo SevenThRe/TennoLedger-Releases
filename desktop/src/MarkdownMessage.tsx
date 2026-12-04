@@ -1,8 +1,50 @@
-import { memo, useMemo } from 'react';
+import { Check, Copy } from 'lucide-react';
+import { isValidElement, memo, useMemo, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { native } from './api';
 import { isSupportedWikiUrl } from './wiki';
+
+function extractTextFromReactNode(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(extractTextFromReactNode).join('');
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractTextFromReactNode(node.props.children);
+  }
+  return '';
+}
+
+function CopyableCodePre({ children }: { children?: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = () => {
+    const raw = extractTextFromReactNode(children).replace(/\n$/, '');
+    if (!raw || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
+    void navigator.clipboard
+      .writeText(raw)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1600);
+      })
+      .catch(() => {});
+  };
+
+  return (
+    <div className="ordisCodeBlockWrap">
+      <button
+        type="button"
+        className="ordisCodeCopyBtn"
+        aria-label={copied ? 'Copied code' : 'Copy code'}
+        title={copied ? 'Copied' : 'Copy'}
+        onClick={handleCopy}
+      >
+        {copied ? <Check size={12} /> : <Copy size={12} />}
+        <span>{copied ? 'Copied' : 'Copy'}</span>
+      </button>
+      <pre>{children}</pre>
+    </div>
+  );
+}
 
 type MarkdownMessageProps = {
   content: string;
@@ -93,6 +135,7 @@ function MarkdownMessage({
         );
       },
       img: ({ alt }) => <span className="cmdMdPlainLink">{alt || ''}</span>,
+      pre: ({ children }) => <CopyableCodePre>{children}</CopyableCodePre>,
       code: ({ className, children, ...props }) => {
         const isBlock = typeof className === 'string' && className.includes('language-');
         if (isBlock) {

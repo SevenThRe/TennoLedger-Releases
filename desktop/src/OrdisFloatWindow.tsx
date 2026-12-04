@@ -28,6 +28,7 @@ const EMPTY_TODO_SUMMARY: TodoSummaryCounts = {
 export default function OrdisFloatWindow() {
   const { scope } = useAccounts();
   const collection = useCollectionSnapshot();
+  const [hidden, setHidden] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [assistantBusy, setAssistantBusy] = useState(false);
   const [lastAssistantCompletedAt, setLastAssistantCompletedAt] = useState(0);
@@ -38,8 +39,21 @@ export default function OrdisFloatWindow() {
     document.documentElement.dataset.ordisFloat = 'true';
     return () => {
       delete document.documentElement.dataset.ordisFloat;
+      delete document.documentElement.dataset.windowInactive;
     };
   }, []);
+
+  useEffect(() => {
+    const syncActivity = () => {
+      const inactive = document.hidden || hidden;
+      document.documentElement.dataset.windowInactive = inactive ? 'true' : 'false';
+    };
+    syncActivity();
+    document.addEventListener('visibilitychange', syncActivity);
+    return () => {
+      document.removeEventListener('visibilitychange', syncActivity);
+    };
+  }, [hidden]);
 
   useEffect(() => {
     if (!native) return;
@@ -59,10 +73,17 @@ export default function OrdisFloatWindow() {
         setActivePage(p.activePage);
       }
     });
+    const offState = listen<{ hidden?: boolean }>('ordis-float-state', event => {
+      if (!alive || !event.payload) return;
+      if (typeof event.payload.hidden === 'boolean') {
+        setHidden(event.payload.hidden);
+      }
+    });
     void emit('ordis-companion-request-sync', {}).catch(() => {});
     return () => {
       alive = false;
       void offSync.then(fn => fn()).catch(() => {});
+      void offState.then(fn => fn()).catch(() => {});
     };
   }, []);
 
@@ -84,6 +105,7 @@ export default function OrdisFloatWindow() {
 
   const handleHiddenChange = useCallback((nextHidden: boolean) => {
     if (nextHidden) {
+      setHidden(true);
       void invoke('ordis_float_hide').catch(() => {});
     }
   }, []);
@@ -91,7 +113,7 @@ export default function OrdisFloatWindow() {
   return (
     <OrdisCompanion
       desktopWindow={true}
-      hidden={false}
+      hidden={hidden}
       onHiddenChange={handleHiddenChange}
       drawerOpen={drawerOpen}
       assistantBusy={assistantBusy}

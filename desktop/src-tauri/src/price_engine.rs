@@ -675,20 +675,31 @@ mod tests {
         }
         assert!(service.job().unwrap().is_none());
 
-        // Partial invalid batch rolls back without elevating priority or scheduling slug1.
-        assert!(service
+        // Partial invalid batch skips unknown slugs gracefully while scheduling valid unfetched/stale entries.
+        service
             .request_many(&[slug1.clone(), "nonexistent_slug_xyz".into()], "pc")
-            .is_err());
+            .unwrap();
+        let first = service.job().unwrap().unwrap();
+        assert_eq!(first.0, slug1);
         assert!(service.job().unwrap().is_none());
+        {
+            let db = service.db.lock().unwrap();
+            let inserted_unknown: bool = db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM price_quotes WHERE slug='nonexistent_slug_xyz')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(!inserted_unknown);
+        }
 
-        // Valid batch elevates priority and resets next_due past cooldown in one transaction.
+        // Valid batch elevates priority and resets next_due past cooldown for unfetched/stale items.
         service
             .request_many(&[slug1.clone(), slug2.clone()], "pc")
             .unwrap();
-        let first = service.job().unwrap().unwrap();
         let second = service.job().unwrap().unwrap();
-        let picked = [first.0, second.0];
-        assert!(picked.contains(&slug1) && picked.contains(&slug2));
+        assert_eq!(second.0, slug2);
 
         drop(service);
         let _ = std::fs::remove_file(&path);
@@ -847,6 +858,289 @@ mod tests {
         assert!(read_bounded_json_reader(&large[..], None)
             .unwrap_err()
             .contains("too large"));
+    }
+
+    #[test]
+    fn case_a_spike_writes_stabilized_history_and_precedes_sustained() {
+        let path = std::env::temp_dir().join(format!(
+            "tenno-price-case-a-guard-{}-{}.sqlite",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let service = PriceEngine::open(&path).unwrap();
+        let slug = "athodai_prime_blueprint";
+        let base_t = now() - 3600;
+        for i in 0..4 {
+            service
+                .record(
+                    slug,
+                    "pc",
+                    Ok(calculate(&json!([
+                        order("a", 4.),
+                        order("b", 4.),
+                        order("c", 5.),
+                        order("d", 4.),
+                    ]))
+                    .unwrap()),
+                    base_t + i * 300,
+                )
+                .unwrap();
+        }
+        assert_eq!(service.quote(slug, "pc").unwrap()["price"], 4.);
+
+        // Repeated 10x Case A bot spikes ([4, 40, 45]) must stay stabilized at 4p
+        // and write stabilized 4p observations so history is never poisoned.
+        for step in 1..=4 {
+            service
+                .record(
+                    slug,
+                    "pc",
+                    Ok(calculate(&json!([
+                        order("real", 4.),
+                        order("bot1", 40.),
+                        order("bot2", 45.),
+                    ]))
+                    .unwrap()),
+                    base_t + 1200 + step * 100,
+                )
+                .unwrap();
+            assert_eq!(
+                service.quote(slug, "pc").unwrap()["price"],
+                4.,
+                "repeated Case A spike step {step} must stay anchored to 4p"
+            );
+        }
+        {
+            let db = service.db.lock().unwrap();
+            let max_obs: f64 = db
+                .query_row(
+                    "SELECT MAX(price) FROM price_observations WHERE slug=?1 AND platform='pc'",
+                    [slug],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(max_obs, 4., "Case A must not write raw 40p spikes into history");
+        }
+
+        // Two consecutive 10x single-sample Case B spikes write raw observations (so
+        // sustained shifts can later confirm) while keeping the quote at 4p.
+        for step in 1..=2 {
+            service
+                .record(
+                    slug,
+                    "pc",
+                    Ok(calculate(&json!([order("troll", 40.)])).unwrap()),
+                    base_t + 1700 + step * 100,
+                )
+                .unwrap();
+            assert_eq!(
+                service.quote(slug, "pc").unwrap()["price"],
+                4.,
+                "Case B single-sample 10x spike step {step} must retain healthy 4p quote"
+            );
+        }
+
+        // Even with 2 high raw observations at the head of history (`sustained == true`),
+        // a returning real 4p seller alongside 2 bots ([4, 40, 45]) must hit Case A first
+        // and stabilize back to 4p instead of letting `sustained` bypass Case A.
+        service
+            .record(
+                slug,
+                "pc",
+                Ok(calculate(&json!([
+                    order("real", 4.),
+                    order("bot1", 40.),
+                    order("bot2", 45.),
+                ]))
+                .unwrap()),
+                base_t + 2000,
+            )
+            .unwrap();
+        assert_eq!(service.quote(slug, "pc").unwrap()["price"], 4.);
+
+        drop(service);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn request_many_preserves_fresh_cache_and_rewinds_stale_or_unfetched() {
+        let path = std::env::temp_dir().join(format!(
+            "tenno-price-req-many-fresh-{}-{}.sqlite",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let service = PriceEngine::open(&path).unwrap();
+        let fresh_slug = "baza_prime_set".to_string();
+        let stale_slug = "styanax_prime_blueprint".to_string();
+        let unfetched_slug = "athodai_prime_blueprint".to_string();
+        let t = now();
+        {
+            let db = service.db.lock().unwrap();
+            db.execute("UPDATE price_quotes SET next_due=?1, priority=0", [t + 3600])
+                .unwrap();
+            db.execute(
+                "UPDATE price_quotes SET fetched=?1, next_due=?2, priority=0 WHERE slug=?3 AND platform='pc'",
+                params![t - 60, t + 540, fresh_slug],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE price_quotes SET fetched=?1, next_due=?2, priority=0 WHERE slug=?3 AND platform='pc'",
+                params![t - 700, t + 300, stale_slug],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE price_quotes SET fetched=NULL, next_due=?1, priority=0 WHERE slug=?2 AND platform='pc'",
+                params![t + 3600, unfetched_slug],
+            )
+            .unwrap();
+        }
+
+        // Requesting a fresh item alongside an unknown slug must not rewind next_due.
+        service
+            .request_many(&[fresh_slug.clone(), "unknown_slug_ignored".into()], "pc")
+            .unwrap();
+        assert!(service.job().unwrap().is_none());
+
+        // Single-item unknown slug request still errors explicitly.
+        assert!(service.request("unknown_slug_ignored", "pc").is_err());
+
+        // Stale and unfetched entries ARE rewound and scheduled; fresh entry stays unscheduled.
+        service
+            .request_many(
+                &[
+                    fresh_slug.clone(),
+                    stale_slug.clone(),
+                    unfetched_slug.clone(),
+                    "another_unknown".into(),
+                ],
+                "pc",
+            )
+            .unwrap();
+        let j1 = service.job().unwrap().unwrap().0;
+        let j2 = service.job().unwrap().unwrap().0;
+        assert!(service.job().unwrap().is_none());
+        let picked = [j1, j2];
+        assert!(picked.contains(&stale_slug));
+        assert!(picked.contains(&unfetched_slug));
+        assert!(!picked.contains(&fresh_slug));
+
+        drop(service);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn shutdown_skips_record_and_never_persists_stopped_error() {
+        let path = std::env::temp_dir().join(format!(
+            "tenno-price-shutdown-{}-{}.sqlite",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let service = PriceEngine::open(&path).unwrap();
+        let slug = "styanax_prime_blueprint";
+        {
+            let db = service.db.lock().unwrap();
+            db.execute("DELETE FROM price_quotes", []).unwrap();
+        }
+        service.request(slug, "pc").unwrap();
+        let (job_slug, job_platform) = service.job().unwrap().unwrap();
+        assert_eq!(job_slug, slug);
+        assert!(service
+            .active
+            .lock()
+            .unwrap()
+            .contains(&(job_slug.clone(), job_platform.clone())));
+
+        service.stop();
+        service.run_job(&job_slug, &job_platform);
+
+        assert!(!service
+            .active
+            .lock()
+            .unwrap()
+            .contains(&(job_slug.clone(), job_platform.clone())));
+        let db = service.db.lock().unwrap();
+        let obs_count: i64 = db
+            .query_row("SELECT COUNT(*) FROM price_observations", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(obs_count, 0, "shutdown must not write stopped observations");
+        let (failures, error): (i64, Option<String>) = db
+            .query_row(
+                "SELECT failures, error FROM price_quotes WHERE slug=?1 AND platform='pc'",
+                [slug],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(failures, 0);
+        assert!(error.is_none(), "shutdown must never persist Price engine stopped");
+
+        drop(db);
+        drop(service);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn expired_quotes_null_sample_fields_in_quote_and_snapshot() {
+        let path = std::env::temp_dir().join(format!(
+            "tenno-price-expired-fields-{}-{}.sqlite",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let service = PriceEngine::open(&path).unwrap();
+        let slug = "styanax_prime_blueprint";
+        let mut buy_order = order("buyer", 8.);
+        buy_order["type"] = json!("buy");
+        let computed = calculate(&json!([order("s1", 10.), order("s2", 12.), buy_order])).unwrap();
+
+        // Record an expired (>24h) quote.
+        service
+            .record(slug, "pc", Ok(computed.clone()), now() - 86401)
+            .unwrap();
+        let q = service.quote(slug, "pc").unwrap();
+        assert!(q["price"].is_null());
+        assert!(q["sampleCount"].is_null());
+        assert!(q["minimumSell"].is_null());
+        assert!(q["maximumBuy"].is_null());
+        assert!(q["samples"].is_null());
+        assert_eq!(q["stale"], true);
+
+        let snap = service.snapshot_for_platform("pc").unwrap();
+        let row = snap["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["slug"].as_str() == Some(slug))
+            .unwrap();
+        assert!(row["unitPrice"].is_null());
+        assert!(row["sampleCount"].is_null());
+        assert!(row["minimumSell"].is_null());
+        assert!(row["maximumBuy"].is_null());
+        assert!(row["samples"].is_null());
+        assert_eq!(row["stale"], true);
+
+        // Fresh quote restores all fields in both quote and snapshot.
+        service.record(slug, "pc", Ok(computed), now()).unwrap();
+        let q_fresh = service.quote(slug, "pc").unwrap();
+        assert_eq!(q_fresh["price"], 11.);
+        assert_eq!(q_fresh["sampleCount"], 2);
+        assert_eq!(q_fresh["minimumSell"], 10.);
+        assert_eq!(q_fresh["maximumBuy"], 8.);
+        assert_eq!(q_fresh["samples"].as_array().unwrap().len(), 2);
+
+        let snap_fresh = service.snapshot_for_platform("pc").unwrap();
+        let row_fresh = snap_fresh["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["slug"].as_str() == Some(slug))
+            .unwrap();
+        assert_eq!(row_fresh["unitPrice"], 11.);
+        assert_eq!(row_fresh["sampleCount"], 2);
+        assert_eq!(row_fresh["minimumSell"], 10.);
+        assert_eq!(row_fresh["maximumBuy"], 8.);
+        assert_eq!(row_fresh["samples"].as_array().unwrap().len(), 2);
+
+        drop(service);
+        let _ = std::fs::remove_file(&path);
     }
 }
 
@@ -1116,7 +1410,9 @@ impl PriceEngine {
             let mut upsert = tx
                 .prepare_cached(
                     "INSERT INTO price_quotes(slug,platform,priority,next_due) VALUES(?1,?2,1,0) \
-                     ON CONFLICT(slug,platform) DO UPDATE SET priority=1, next_due=MIN(next_due, ?3)",
+                     ON CONFLICT(slug,platform) DO UPDATE SET priority=1, \
+                     next_due=CASE WHEN fetched IS NULL OR fetched <= ?3 - 600 OR next_due <= ?3 \
+                     THEN MIN(next_due, ?3) ELSE next_due END",
                 )
                 .map_err(err)?;
             for slug in slugs {
@@ -1124,7 +1420,7 @@ impl PriceEngine {
                     .query_row([slug.as_str()], |r| r.get(0))
                     .map_err(err)?;
                 if !exists {
-                    return Err("Unknown market item".into());
+                    continue;
                 }
                 upsert
                     .execute(params![slug.as_str(), platform, at])
@@ -1171,18 +1467,14 @@ impl PriceEngine {
         let Some(baseline) = median_f64(&sorted_history) else {
             return Ok(Some(q));
         };
-        // If the 2 most recent prior observations already moved above the spike
-        // threshold, treat this as a genuine sustained price shift rather than noise.
-        let sustained = history.len() >= 2
-            && history[0] >= baseline * 1.8
-            && history[1] >= baseline * 1.8;
-        if sustained || raw_price < baseline * 2.2 || raw_price - baseline < 8.0 {
+        if raw_price < baseline * 2.2 || raw_price - baseline < 8.0 {
             return Ok(Some(q));
         }
 
         // Case A: lowest live ask still matches the recent baseline (e.g. [4, 29, 30]
         // where 1 real seller is outvoted by 2 overpriced 24/7 bots). Anchor to the
         // live asks consistent with history instead of letting bots hijack the median.
+        // Evaluate before `sustained` so returning real sellers always override bot noise.
         let min_sell = q["minimumSell"]
             .as_f64()
             .filter(|p| p.is_finite() && *p > 0.);
@@ -1216,6 +1508,15 @@ impl PriceEngine {
                 }
             }
             q["price"] = json!(round_price(min_p));
+            return Ok(Some(q));
+        }
+
+        // If the 2 most recent prior observations already moved above the spike
+        // threshold, treat this as a genuine sustained price shift rather than noise.
+        let sustained = history.len() >= 2
+            && history[0] >= baseline * 1.8
+            && history[1] >= baseline * 1.8;
+        if sustained {
             return Ok(Some(q));
         }
 
@@ -1273,26 +1574,58 @@ impl PriceEngine {
         } else {
             vec![]
         };
-        let (price, count, error) = match &result {
-            Ok(q) => (q["price"].as_f64(), q["sampleCount"].as_i64(), None),
-            Err(e) => (None, None, Some(e.as_str())),
-        };
-        db.execute(
-            "INSERT INTO price_observations VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![slug, platform, at, price, count, error, ALGORITHM],
-        )
-        .map_err(err)?;
         match result {
             Ok(q) => {
+                let raw_price = q["price"].as_f64();
+                let raw_count = q["sampleCount"].as_i64();
                 if let Some(stabilized) =
                     Self::stabilize_quote_with_history(&db, slug, platform, q, at, &history)?
                 {
+                    db.execute(
+                        "INSERT INTO price_observations VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                        params![
+                            slug,
+                            platform,
+                            at,
+                            stabilized["price"].as_f64(),
+                            stabilized["sampleCount"].as_i64(),
+                            Option::<&str>::None,
+                            ALGORITHM
+                        ],
+                    )
+                    .map_err(err)?;
                     db.execute("UPDATE price_quotes SET fetched=?3,attempted=?3,next_due=?4,quote=?5,error=NULL,failures=0,priority=0 WHERE slug=?1 AND platform=?2",params![slug,platform,at,at+600,stabilized.to_string()]).map_err(err)?;
                 } else {
+                    db.execute(
+                        "INSERT INTO price_observations VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                        params![
+                            slug,
+                            platform,
+                            at,
+                            raw_price,
+                            raw_count,
+                            Option::<&str>::None,
+                            ALGORITHM
+                        ],
+                    )
+                    .map_err(err)?;
                     db.execute("UPDATE price_quotes SET attempted=?3,next_due=?4,error=NULL,failures=0,priority=0 WHERE slug=?1 AND platform=?2",params![slug,platform,at,at+600]).map_err(err)?;
                 }
             }
             Err(error) => {
+                db.execute(
+                    "INSERT INTO price_observations VALUES(?1,?2,?3,?4,?5,?6,?7)",
+                    params![
+                        slug,
+                        platform,
+                        at,
+                        Option::<f64>::None,
+                        Option::<i64>::None,
+                        Some(error.as_str()),
+                        ALGORITHM
+                    ],
+                )
+                .map_err(err)?;
                 let failures: i64 = db
                     .query_row(
                         "SELECT failures FROM price_quotes WHERE slug=?1 AND platform=?2",
@@ -1337,6 +1670,17 @@ impl PriceEngine {
         }
         calculate(&body["data"])
     }
+    fn run_job(&self, slug: &str, platform: &str) {
+        let result = self.fetch(slug, platform);
+        if !self.stop.load(Ordering::Relaxed) {
+            if let Err(e) = self.record(slug, platform, result, now()) {
+                eprintln!("Price persistence failed: {e}");
+            }
+        }
+        if let Ok(mut active) = self.active.lock() {
+            active.remove(&(slug.to_string(), platform.to_string()));
+        }
+    }
     pub fn start(self: &Arc<Self>) {
         for _ in 0..2 {
             let service = Arc::clone(self);
@@ -1344,13 +1688,7 @@ impl PriceEngine {
                 while !service.stop.load(Ordering::Relaxed) {
                     match service.job() {
                         Ok(Some((slug, platform))) => {
-                            let result = service.fetch(&slug, &platform);
-                            if let Err(e) = service.record(&slug, &platform, result, now()) {
-                                eprintln!("Price persistence failed: {e}");
-                            }
-                            if let Ok(mut active) = service.active.lock() {
-                                active.remove(&(slug, platform));
-                            }
+                            service.run_job(&slug, &platform);
                         }
                         _ => {
                             service.flush_pending_notify();
@@ -1526,7 +1864,7 @@ impl PriceEngine {
             row["algorithm"] = json!(ALGORITHM);
             row["source"] = json!(SOURCE);
             for k in ["sampleCount", "minimumSell", "maximumBuy", "samples"] {
-                row[k] = q[k].clone();
+                row[k] = if valid { q[k].clone() } else { Value::Null };
             }
             row["stale"] = json!(!age.is_some_and(|a| (0..=900).contains(&a)));
             if required == Some(1) {
@@ -1570,8 +1908,12 @@ impl PriceEngine {
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .unwrap_or(json!({"price":null,"algorithm":ALGORITHM,"source":SOURCE}));
         let age = t.map(|t| now() - t);
-        if !age.is_some_and(|a| (0..=86400).contains(&a)) {
+        let valid = age.is_some_and(|a| (0..=86400).contains(&a));
+        if !valid {
             q["price"] = Value::Null;
+            for k in ["sampleCount", "minimumSell", "maximumBuy", "samples"] {
+                q[k] = Value::Null;
+            }
         }
         q["fetchedAt"] = json!(t.map(stamp).unwrap_or_default());
         q["stale"] = json!(!age.is_some_and(|a| (0..=900).contains(&a)));

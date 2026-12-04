@@ -14,17 +14,17 @@ impl Default for Preferences {fn default()->Self{Self{show_in_events:true,favori
 fn includes(values:&[String],value:&str)->bool{values.is_empty()||values.iter().any(|v|v==value)}
 pub fn matches(e:&Event,p:&Preferences)->bool{if let Some(legacy)=&p.legacy_match{return legacy.tiers.iter().any(|t|Some(t.as_str())==e.rating.as_deref())||legacy.node_ids.contains(&e.node_id);}let f=&p.alert_filter;includes(&f.mission_types,&e.mission_type)&&includes(&f.planets,&e.planet)&&includes(&f.node_ids,&e.node_id)&&includes(&f.factions,&e.faction)&&includes(&f.tiers,e.rating.as_deref().unwrap_or("Unrated"))&&(!f.favorites_only||p.favorite_node_ids.contains(&e.node_id))}
 pub fn validate(p:&Preferences,nodes:&std::collections::BTreeMap<String,serde_json::Value>)->Result<(),String>{
- if ![0,5,10,15,30,60].contains(&p.lead_minutes){return Err("仲裁提前提醒时间无效".into());}
+ if ![0,5,10,15,30,60].contains(&p.lead_minutes){return Err(crate::i18n_error::code("ARB_LEAD_MINUTES_INVALID"));}
  let f=&p.alert_filter;
- if let Some(legacy)=&p.legacy_match {if legacy.tiers.len()>6||legacy.node_ids.len()>100||legacy.tiers.iter().any(|t|!["S","A","B","C","D","F"].contains(&t.as_str()))||legacy.node_ids.iter().any(|id|!nodes.contains_key(id)){return Err("旧版仲裁偏好无效".into());}}
+ if let Some(legacy)=&p.legacy_match {if legacy.tiers.len()>6||legacy.node_ids.len()>100||legacy.tiers.iter().any(|t|!["S","A","B","C","D","F"].contains(&t.as_str()))||legacy.node_ids.iter().any(|id|!nodes.contains_key(id)){return Err(crate::i18n_error::code("ARB_LEGACY_PREFS_INVALID"));}}
  for list in [&p.favorite_node_ids,&p.reminder_ids,&f.mission_types,&f.planets,&f.node_ids,&f.factions,&f.tiers] {
-  if list.len()>200||list.iter().any(|v|v.is_empty()||v.len()>256||v.chars().any(char::is_control))||list.iter().collect::<std::collections::BTreeSet<_>>().len()!=list.len(){return Err("仲裁偏好无效或过多".into());}
+  if list.len()>200||list.iter().any(|v|v.is_empty()||v.len()>256||v.chars().any(char::is_control))||list.iter().collect::<std::collections::BTreeSet<_>>().len()!=list.len(){return Err(crate::i18n_error::code("ARB_PREFS_INVALID"));}
  }
- if p.favorite_node_ids.iter().chain(&f.node_ids).any(|id|!nodes.contains_key(id))||f.tiers.iter().any(|t|!["S","A","B","C","D","F","Unrated"].contains(&t.as_str())) {return Err("仲裁节点或等级无效".into());}
- for (values,field) in [(&f.mission_types,"missionType"),(&f.planets,"planet"),(&f.factions,"faction")] {if values.iter().any(|v|!nodes.values().any(|n|n[field].as_str()==Some(v))){return Err("仲裁筛选条件无效".into());}}
+ if p.favorite_node_ids.iter().chain(&f.node_ids).any(|id|!nodes.contains_key(id))||f.tiers.iter().any(|t|!["S","A","B","C","D","F","Unrated"].contains(&t.as_str())) {return Err(crate::i18n_error::code("ARB_NODE_OR_TIER_INVALID"));}
+ for (values,field) in [(&f.mission_types,"missionType"),(&f.planets,"planet"),(&f.factions,"faction")] {if values.iter().any(|v|!nodes.values().any(|n|n[field].as_str()==Some(v))){return Err(crate::i18n_error::code("ARB_FILTER_INVALID"));}}
  for id in &p.reminder_ids {
   let parts:Vec<_>=id.split(':').collect();
-  if parts.len()!=3||parts[0]!="arbitration"||parts[1].parse::<i64>().ok().is_none_or(|t|!(946684800..=4102444800).contains(&t))||!nodes.contains_key(parts[2]) {return Err("仲裁轮次提醒无效".into());}
+  if parts.len()!=3||parts[0]!="arbitration"||parts[1].parse::<i64>().ok().is_none_or(|t|!(946684800..=4102444800).contains(&t))||!nodes.contains_key(parts[2]) {return Err(crate::i18n_error::code("ARB_ALERT_INVALID"));}
  }
  Ok(())
 }

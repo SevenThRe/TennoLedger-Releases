@@ -4,6 +4,9 @@ import { readFileSync } from 'node:fs';
 import {
   BEHAVIOR_DURATIONS_MS,
   DEFAULT_ORDIS_APPEARANCE,
+  DEFAULT_ORDIS_PET_SIZE,
+  MAX_ORDIS_PET_SIZE,
+  MIN_ORDIS_PET_SIZE,
   ORDIS_APPEARANCE_EVENT,
   ORDIS_IDLE_BEHAVIORS,
   ORDIS_STORAGE_KEY,
@@ -13,6 +16,7 @@ import {
   computeOrdisEyeLook,
   computePatrolOffset,
   defaultOrdisState,
+  normalizeOrdisPetSize,
   parseOrdisAppearance,
   parseOrdisState,
   pickNextIdleBehavior,
@@ -49,6 +53,7 @@ test('parseOrdisState and serializeOrdisState handle defaults, clamping, legacy 
     dockedEdge: 'none',
     hidden: false,
     appearance: 'sentinel',
+    petSize: DEFAULT_ORDIS_PET_SIZE,
   });
 
   assert.deepEqual(parseOrdisState(null), defaults);
@@ -57,7 +62,7 @@ test('parseOrdisState and serializeOrdisState handle defaults, clamping, legacy 
   assert.deepEqual(parseOrdisState('[]'), defaults);
   assert.deepEqual(parseOrdisState('"string"'), defaults);
 
-  // Legacy stored JSON without `appearance` cleanly migrates to `'sentinel'`
+  // Legacy stored JSON without `appearance` or `petSize` cleanly migrates to defaults
   const legacy = parseOrdisState(
     JSON.stringify({
       xRatio: 0.4,
@@ -72,9 +77,10 @@ test('parseOrdisState and serializeOrdisState handle defaults, clamping, legacy 
     dockedEdge: 'right',
     hidden: false,
     appearance: 'sentinel',
+    petSize: DEFAULT_ORDIS_PET_SIZE,
   });
 
-  // Clamping out-of-range ratios and invalid dockedEdge/appearance
+  // Clamping out-of-range ratios, petSize, and invalid dockedEdge/appearance
   const clamped = parseOrdisState(
     JSON.stringify({
       xRatio: 1.85,
@@ -82,6 +88,7 @@ test('parseOrdisState and serializeOrdisState handle defaults, clamping, legacy 
       dockedEdge: 'top',
       hidden: true,
       appearance: 'unknown',
+      petSize: 999,
     }),
   );
   assert.deepEqual(clamped, {
@@ -90,7 +97,11 @@ test('parseOrdisState and serializeOrdisState handle defaults, clamping, legacy 
     dockedEdge: 'none',
     hidden: true,
     appearance: 'sentinel',
+    petSize: MAX_ORDIS_PET_SIZE,
   });
+  assert.equal(normalizeOrdisPetSize(12), MIN_ORDIS_PET_SIZE);
+  assert.equal(normalizeOrdisPetSize('bad'), DEFAULT_ORDIS_PET_SIZE);
+  assert.equal(normalizeOrdisPetSize(132.4), 132);
 
   // Non-finite numbers fall back to defaults while preserving `'cephalon'`
   const nonFinite = parseOrdisState(
@@ -100,6 +111,7 @@ test('parseOrdisState and serializeOrdisState handle defaults, clamping, legacy 
       dockedEdge: 'left',
       hidden: false,
       appearance: 'cephalon',
+      petSize: Number.NaN,
     }),
   );
   assert.deepEqual(nonFinite, {
@@ -108,6 +120,7 @@ test('parseOrdisState and serializeOrdisState handle defaults, clamping, legacy 
     dockedEdge: 'left',
     hidden: false,
     appearance: 'cephalon',
+    petSize: DEFAULT_ORDIS_PET_SIZE,
   });
 
   // Round-trip serialization for both sentinel and cephalon appearances
@@ -118,6 +131,7 @@ test('parseOrdisState and serializeOrdisState handle defaults, clamping, legacy 
       dockedEdge: 'right',
       hidden: true,
       appearance: 'cephalon',
+      petSize: 132,
     }),
   );
   assert.deepEqual(roundTripCephalon, {
@@ -126,6 +140,7 @@ test('parseOrdisState and serializeOrdisState handle defaults, clamping, legacy 
     dockedEdge: 'right',
     hidden: true,
     appearance: 'cephalon',
+    petSize: 132,
   });
 
   const roundTripSentinel = parseOrdisState(
@@ -135,6 +150,7 @@ test('parseOrdisState and serializeOrdisState handle defaults, clamping, legacy 
       dockedEdge: 'none',
       hidden: false,
       appearance: 'sentinel',
+      petSize: 160,
     }),
   );
   assert.deepEqual(roundTripSentinel, {
@@ -143,6 +159,7 @@ test('parseOrdisState and serializeOrdisState handle defaults, clamping, legacy 
     dockedEdge: 'none',
     hidden: false,
     appearance: 'sentinel',
+    petSize: 160,
   });
 });
 
@@ -307,6 +324,43 @@ test('resolveOrdisMood enforces deterministic priority order', () => {
   );
 
   assert.equal(resolveOrdisMood({}), 'idle');
+
+  // Expressive autonomous moods ('curious' / 'happy') break permanent 'ready' or 'docked' lock
+  assert.equal(
+    resolveOrdisMood({
+      triggeredNowCount: 2,
+      autonomousMood: 'curious',
+    }),
+    'curious',
+  );
+  assert.equal(
+    resolveOrdisMood({
+      triggeredNowCount: 2,
+      autonomousMood: 'happy',
+    }),
+    'happy',
+  );
+  assert.equal(
+    resolveOrdisMood({
+      triggeredNowCount: 2,
+      autonomousMood: 'idle',
+    }),
+    'ready',
+  );
+  assert.equal(
+    resolveOrdisMood({
+      docked: true,
+      autonomousMood: 'happy',
+    }),
+    'happy',
+  );
+  assert.equal(
+    resolveOrdisMood({
+      docked: true,
+      autonomousMood: 'idle',
+    }),
+    'docked',
+  );
 });
 
 test('pickOrdisQuip returns authentic non-empty ZH and EN lines for all kinds', () => {
@@ -320,6 +374,10 @@ test('pickOrdisQuip returns authentic non-empty ZH and EN lines for all kinds', 
           typeof quip.glitchText === 'string' && quip.glitchText.trim().length > 0,
           `expected glitchText for glitch quip (en=${en})`,
         );
+        assert.ok(
+          typeof quip.afterGlitchText === 'string' && quip.afterGlitchText.trim().length > 0,
+          `expected mid-sentence afterGlitchText for glitch quip (en=${en})`,
+        );
       }
     }
   }
@@ -329,6 +387,16 @@ test('pickOrdisQuip returns authentic non-empty ZH and EN lines for all kinds', 
 
   const readyCountEn = pickOrdisQuip('ready', true, { triggeredCount: 3 });
   assert.match(readyCountEn.text, /3/);
+
+  // Polished greet & happy lines retain authentic Ordis voice (no generic boilerplate)
+  assert.notEqual(
+    pickOrdisQuip('greet', false, undefined, 1).text,
+    'Ordis 在线待命，随时为您规划刷图、遗物与市场交易。',
+  );
+  assert.notEqual(
+    pickOrdisQuip('happy', false, undefined, 0).text,
+    '战术简报已整理完毕，指挥官请过目！',
+  );
 });
 
 test('Ordis components obey TennoLedger motion and UI hygiene rules', () => {
@@ -428,7 +496,9 @@ test('resolveOrdisFacing defaults inward by screen half, respects cursor ±28px 
   );
 });
 
-test('pickNextIdleBehavior avoids immediate repeats and computePatrolOffset clamps safely inside viewport', () => {
+test('pickNextIdleBehavior avoids immediate repeats, excludes silent chatter_bob, and computePatrolOffset clamps safely inside viewport', () => {
+  assert.equal((ORDIS_IDLE_BEHAVIORS as readonly string[]).includes('chatter_bob'), false);
+  assert.ok(BEHAVIOR_DURATIONS_MS.chatter_bob > 0);
   for (const prev of ORDIS_IDLE_BEHAVIORS) {
     for (let seed = 0; seed < 8; seed += 1) {
       const next = pickNextIdleBehavior(prev, seed);
@@ -491,4 +561,29 @@ test('resolvePokeReaction escalates cleanly across poke 1, 2, and 3+', () => {
   assert.equal(p3.quipKind, 'glitch');
 
   assert.equal(resolvePokeReaction(9).level, 3);
+});
+
+test('OrdisCompanion idle scheduler prevents edge-roam stall, bounds doze naps, and avoids desktop drawer/dock freeze', () => {
+  const companionSrc = readFileSync(new URL('../src/OrdisCompanion.tsx', import.meta.url), 'utf8');
+
+  // Doze idle threshold is 3 minutes (180s) with bounded autonomous nap duration
+  assert.match(companionSrc, /DOZE_IDLE_THRESHOLD_MS\s*=\s*180_000/);
+  assert.match(companionSrc, /DOZE_NAP_MIN_MS\s*=\s*35_000/);
+  assert.match(companionSrc, /DOZE_NAP_MAX_MS\s*=\s*55_000/);
+
+  // startEdgeRoam & void portal completion re-arm the scheduler via idleCycleTick / bumpIdleCycle
+  assert.match(companionSrc, /const \[idleCycleTick,\s*setIdleCycleTick\]\s*=\s*useState\(0\)/);
+  assert.match(companionSrc, /bumpIdleCycle\(\)/);
+  assert.match(companionSrc, /idleCycleTick,/);
+
+  // Desktop floating pet is not frozen by main-window drawerOpen
+  assert.match(companionSrc, /const blockedByDrawer\s*=\s*!isDesktopMode\s*&&\s*drawerOpen/);
+
+  // Autonomous mood drift/decay timer is present
+  assert.match(companionSrc, /const scheduleDrift\s*=\s*\(\)\s*=>/);
+
+  // Director cues are deduplicated by cue.id and SFX is gated against hidden/echoing windows
+  assert.match(companionSrc, /seenDirectorCueIdsRef/);
+  assert.match(companionSrc, /if\s*\(seen\.has\(cue\.id\)\)\s*return/);
+  assert.match(companionSrc, /if\s*\(step\.sound\s*&&\s*isWindowVisible\s*&&\s*!drawerOpenRef\.current\)/);
 });

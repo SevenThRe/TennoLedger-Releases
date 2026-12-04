@@ -3,39 +3,288 @@
 //! independent of the main TennoLedger window bounds or minimized state.
 
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use tauri::{Emitter, Manager};
 
 pub const ORDIS_WINDOW_LABEL: &str = "ordis-float";
-const DEFAULT_COMPACT_LOGICAL_SIZE: f64 = 116.0;
+const DEFAULT_COMPACT_LOGICAL_SIZE: f64 = 162.0;
 const MIN_WINDOW_PHYS_SIZE: u32 = 64;
-const MAX_WINDOW_PHYS_SIZE: u32 = 1600;
+const MAX_WINDOW_PHYS_SIZE: u32 = 2400;
 const DEFAULT_EDGE_MARGIN_LOGICAL: f64 = 16.0;
+const MIN_DESKTOP_WINDOW_WIDTH: i32 = 200;
+const MIN_DESKTOP_WINDOW_HEIGHT: i32 = 120;
+const MAX_DESKTOP_WINDOW_EDGES: usize = 12;
+const OFFSCREEN_COORD_LIMIT: i32 = 16_000;
 
 const SHORTCUT_OFF: u8 = 0;
 const SHORTCUT_DOUBLE_SHIFT: u8 = 1;
 const SHORTCUT_ALT_SPACE: u8 = 2;
 const SHORTCUT_CTRL_SHIFT_SPACE: u8 = 3;
 
-static QUICK_ASK_SHORTCUT: AtomicU8 = AtomicU8::new(SHORTCUT_DOUBLE_SHIFT);
+const DEFAULT_PTT_SHORTCUT: &str = "Alt+V";
+const PTT_FLAG_ENABLED: u32 = 1 << 31;
+const PTT_FLAG_ALT: u32 = 1 << 30;
+const PTT_FLAG_CTRL: u32 = 1 << 29;
+const PTT_FLAG_SHIFT: u32 = 1 << 28;
+const PTT_VK_MASK: u32 = 0xFFFF;
+const DEFAULT_PTT_PACKED: u32 = PTT_FLAG_ENABLED | PTT_FLAG_ALT | (b'V' as u32);
+
+static QUICK_ASK_SHORTCUT: AtomicU8 = AtomicU8::new(SHORTCUT_ALT_SPACE);
+static PTT_SHORTCUT_PACKED: AtomicU32 = AtomicU32::new(DEFAULT_PTT_PACKED);
+static PTT_SHORTCUT_LABEL: std::sync::OnceLock<std::sync::Mutex<String>> =
+    std::sync::OnceLock::new();
 static NOTIFICATION_TAKEOVER_ENABLED: AtomicBool = AtomicBool::new(true);
 static HOOK_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static HOOK_SHUTDOWN: AtomicBool = AtomicBool::new(false);
 static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static WINDOW_OP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static BOUNDS_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn ptt_label_store() -> &'static std::sync::Mutex<String> {
+    PTT_SHORTCUT_LABEL.get_or_init(|| std::sync::Mutex::new(DEFAULT_PTT_SHORTCUT.into()))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PttBinding {
+    enabled: bool,
+    alt: bool,
+    ctrl: bool,
+    shift: bool,
+    vk: u16,
+}
+
+impl PttBinding {
+    fn pack(self) -> u32 {
+        if !self.enabled || self.vk == 0 {
+            return 0;
+        }
+        let mut bits = PTT_FLAG_ENABLED | u32::from(self.vk);
+        if self.alt {
+            bits |= PTT_FLAG_ALT;
+        }
+        if self.ctrl {
+            bits |= PTT_FLAG_CTRL;
+        }
+        if self.shift {
+            bits |= PTT_FLAG_SHIFT;
+        }
+        bits
+    }
+
+    fn unpack(bits: u32) -> Self {
+        Self {
+            enabled: (bits & PTT_FLAG_ENABLED) != 0,
+            alt: (bits & PTT_FLAG_ALT) != 0,
+            ctrl: (bits & PTT_FLAG_CTRL) != 0,
+            shift: (bits & PTT_FLAG_SHIFT) != 0,
+            vk: (bits & PTT_VK_MASK) as u16,
+        }
+    }
+}
+
+#[derive(Default, Debug)]
+struct PttDetector {
+    active: bool,
+}
+
+impl PttDetector {
+    fn on_key_event(
+        &mut self,
+        binding: PttBinding,
+        vk: u16,
+        is_down: bool,
+        is_up: bool,
+        alt_down: bool,
+        ctrl_down: bool,
+        shift_down: bool,
+        win_down: bool,
+    ) -> Option<bool> {
+        if !binding.enabled || binding.vk == 0 {
+            if self.active {
+                self.active = false;
+                return Some(false);
+            }
+            return None;
+        }
+
+        let is_alt_key = matches!(vk, 0x12 | 0xA4 | 0xA5);
+        let is_ctrl_key = matches!(vk, 0x11 | 0xA2 | 0xA3);
+        let is_shift_key = matches!(vk, 0x10 | 0xA0 | 0xA1);
+
+        if is_down && vk == binding.vk {
+            let modifiers_match = alt_down == binding.alt
+                && ctrl_down == binding.ctrl
+                && shift_down == binding.shift
+                && !win_down;
+            if modifiers_match && !self.active {
+                self.active = true;
+                return Some(true);
+            }
+            return None;
+        }
+
+        if is_up && self.active {
+            let released_trigger = vk == binding.vk;
+            let released_required_mod = (binding.alt && is_alt_key)
+                || (binding.ctrl && is_ctrl_key)
+                || (binding.shift && is_shift_key);
+            if released_trigger || released_required_mod {
+                self.active = false;
+                return Some(false);
+            }
+        }
+
+        None
+    }
+}
+
+fn parse_ptt_shortcut(raw: &str) -> Result<(PttBinding, String), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("off")
+        || trimmed.eq_ignore_ascii_case("none")
+        || trimmed.eq_ignore_ascii_case("disabled")
+    {
+        return Ok((
+            PttBinding {
+                enabled: false,
+                alt: false,
+                ctrl: false,
+                shift: false,
+                vk: 0,
+            },
+            "off".into(),
+        ));
+    }
+
+    let mut alt = false;
+    let mut ctrl = false;
+    let mut shift = false;
+    let mut key: Option<(String, u16)> = None;
+
+    for part in trimmed.split('+').map(str::trim).filter(|p| !p.is_empty()) {
+        let lower = part.to_ascii_lowercase();
+        match lower.as_str() {
+            "alt" => alt = true,
+            "ctrl" | "control" => ctrl = true,
+            "shift" => shift = true,
+            _ => {
+                if key.is_some() {
+                    return Err(crate::i18n_error::with_params(
+                        "ORDIS_PTT_SHORTCUT_INVALID",
+                        serde_json::json!({ "shortcut": trimmed }),
+                    ));
+                }
+                let parsed = parse_ptt_vk(&lower).ok_or_else(|| {
+                    crate::i18n_error::with_params(
+                        "ORDIS_PTT_SHORTCUT_INVALID",
+                        serde_json::json!({ "shortcut": trimmed }),
+                    )
+                })?;
+                key = Some(parsed);
+            }
+        }
+    }
+
+    let Some((label, vk)) = key else {
+        return Err(crate::i18n_error::with_params(
+            "ORDIS_PTT_SHORTCUT_INVALID",
+            serde_json::json!({ "shortcut": trimmed }),
+        ));
+    };
+
+    let standalone_ok = matches!(vk, 0x14 | 0x70..=0x7B | 0xC0); // CapsLock, F1-F12, Backquote
+    if !alt && !ctrl && !shift && !standalone_ok {
+        return Err(crate::i18n_error::with_params(
+            "ORDIS_PTT_MODIFIER_REQUIRED",
+            serde_json::json!({ "shortcut": trimmed }),
+        ));
+    }
+
+    let mut parts = Vec::with_capacity(4);
+    if ctrl {
+        parts.push("Ctrl".to_string());
+    }
+    if alt {
+        parts.push("Alt".to_string());
+    }
+    if shift {
+        parts.push("Shift".to_string());
+    }
+    parts.push(label);
+
+    Ok((
+        PttBinding {
+            enabled: true,
+            alt,
+            ctrl,
+            shift,
+            vk,
+        },
+        parts.join("+"),
+    ))
+}
+
+fn parse_ptt_vk(token: &str) -> Option<(String, u16)> {
+    if token.len() == 1 {
+        let b = token.as_bytes()[0];
+        if b.is_ascii_alphabetic() {
+            let upper = b.to_ascii_uppercase();
+            return Some(((upper as char).to_string(), u16::from(upper)));
+        }
+        if b.is_ascii_digit() {
+            return Some(((b as char).to_string(), u16::from(b)));
+        }
+    }
+    match token {
+        "space" => Some(("Space".into(), 0x20)),
+        "capslock" | "caps" => Some(("CapsLock".into(), 0x14)),
+        "backquote" | "`" | "tilde" => Some(("Backquote".into(), 0xC0)),
+        "f1" => Some(("F1".into(), 0x70)),
+        "f2" => Some(("F2".into(), 0x71)),
+        "f3" => Some(("F3".into(), 0x72)),
+        "f4" => Some(("F4".into(), 0x73)),
+        "f5" => Some(("F5".into(), 0x74)),
+        "f6" => Some(("F6".into(), 0x75)),
+        "f7" => Some(("F7".into(), 0x76)),
+        "f8" => Some(("F8".into(), 0x77)),
+        "f9" => Some(("F9".into(), 0x78)),
+        "f10" => Some(("F10".into(), 0x79)),
+        "f11" => Some(("F11".into(), 0x7A)),
+        "f12" => Some(("F12".into(), 0x7B)),
+        _ => None,
+    }
+}
+
+fn shortcut_mode_name(mode: u8) -> &'static str {
+    match mode {
+        SHORTCUT_OFF => "off",
+        SHORTCUT_DOUBLE_SHIFT => "double_shift",
+        SHORTCUT_CTRL_SHIFT_SPACE => "ctrl_shift_space",
+        _ => "alt_space",
+    }
+}
+
+fn next_bounds_seq(counter: &AtomicU64) -> u64 {
+    counter.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+fn is_bounds_seq_current(seq: u64, counter: &AtomicU64) -> bool {
+    seq == counter.load(Ordering::Acquire)
+}
 
 #[derive(Default, Debug)]
 struct DoubleShiftDetector {
-    shift_down_at: Option<u64>,
+    shift_down_at: Option<u32>,
     interrupted: bool,
-    last_clean_tap_at: Option<u64>,
-    last_fired_at: Option<u64>,
+    last_clean_tap_at: Option<u32>,
+    last_fired_at: Option<u32>,
 }
 
 impl DoubleShiftDetector {
-    const MAX_SINGLE_TAP_MS: u64 = 260;
-    const MAX_DOUBLE_TAP_GAP_MS: u64 = 380;
-    const MIN_RETRIGGER_COOLDOWN_MS: u64 = 450;
+    const MAX_SINGLE_TAP_MS: u32 = 260;
+    const MAX_DOUBLE_TAP_GAP_MS: u32 = 380;
+    const MIN_RETRIGGER_COOLDOWN_MS: u32 = 450;
 
     fn reset(&mut self) {
         self.shift_down_at = None;
@@ -43,7 +292,7 @@ impl DoubleShiftDetector {
         self.last_clean_tap_at = None;
     }
 
-    fn on_shift_down(&mut self, now_ms: u64) {
+    fn on_shift_down(&mut self, now_ms: u32) {
         if self.shift_down_at.is_some() {
             // Ignore OS key auto-repeat while Shift is held down.
             return;
@@ -57,25 +306,27 @@ impl DoubleShiftDetector {
         self.last_clean_tap_at = None;
     }
 
-    fn on_shift_up(&mut self, now_ms: u64) -> bool {
+    fn on_shift_up(&mut self, now_ms: u32) -> bool {
         let Some(down_at) = self.shift_down_at.take() else {
             return false;
         };
         let was_interrupted = self.interrupted;
         self.interrupted = false;
 
-        let hold_ms = now_ms.saturating_sub(down_at);
+        let hold_ms = now_ms.wrapping_sub(down_at);
         if was_interrupted || hold_ms > Self::MAX_SINGLE_TAP_MS {
             self.last_clean_tap_at = None;
             return false;
         }
 
         if let Some(prev_tap) = self.last_clean_tap_at {
-            if now_ms.saturating_sub(prev_tap) <= Self::MAX_DOUBLE_TAP_GAP_MS {
+            if now_ms.wrapping_sub(prev_tap) <= Self::MAX_DOUBLE_TAP_GAP_MS {
                 self.last_clean_tap_at = None;
                 let cooled_down = self
                     .last_fired_at
-                    .map_or(true, |last| now_ms.saturating_sub(last) >= Self::MIN_RETRIGGER_COOLDOWN_MS);
+                    .map_or(true, |last| {
+                        now_ms.wrapping_sub(last) >= Self::MIN_RETRIGGER_COOLDOWN_MS
+                    });
                 if cooled_down {
                     self.last_fired_at = Some(now_ms);
                     return true;
@@ -89,12 +340,33 @@ impl DoubleShiftDetector {
     }
 }
 
+#[derive(Default, Debug)]
+struct ComboCooldown {
+    last_fired_at: Option<u32>,
+}
+
+impl ComboCooldown {
+    const MIN_INTERVAL_MS: u32 = 350;
+
+    fn try_fire(&mut self, now_ms: u32) -> bool {
+        let ready = self
+            .last_fired_at
+            .map_or(true, |prev| now_ms.wrapping_sub(prev) >= Self::MIN_INTERVAL_MS);
+        if ready {
+            self.last_fired_at = Some(now_ms);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 fn parse_shortcut_mode(mode: &str) -> u8 {
     match mode.trim().to_ascii_lowercase().as_str() {
         "off" | "none" | "disabled" => SHORTCUT_OFF,
-        "alt_space" => SHORTCUT_ALT_SPACE,
-        "ctrl_shift_space" => SHORTCUT_CTRL_SHIFT_SPACE,
-        _ => SHORTCUT_DOUBLE_SHIFT,
+        "double_shift" | "double+shift" => SHORTCUT_DOUBLE_SHIFT,
+        "ctrl_shift_space" | "ctrl+shift+space" => SHORTCUT_CTRL_SHIFT_SPACE,
+        "alt_space" | "alt+space" | _ => SHORTCUT_ALT_SPACE,
     }
 }
 
@@ -118,6 +390,308 @@ pub struct OrdisWindowGeometry {
     pub height: u32,
     pub scale_factor: f64,
     pub monitors: Vec<OrdisMonitorInfo>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopWindowRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub is_foreground: bool,
+    pub category: String,
+}
+
+pub fn is_valid_desktop_window_rect(x: i32, y: i32, width: i32, height: i32) -> bool {
+    if width < MIN_DESKTOP_WINDOW_WIDTH || height < MIN_DESKTOP_WINDOW_HEIGHT {
+        return false;
+    }
+    if x <= -OFFSCREEN_COORD_LIMIT
+        || y <= -OFFSCREEN_COORD_LIMIT
+        || x >= OFFSCREEN_COORD_LIMIT * 2
+        || y >= OFFSCREEN_COORD_LIMIT * 2
+    {
+        return false;
+    }
+    x.saturating_add(width) > -OFFSCREEN_COORD_LIMIT
+        && y.saturating_add(height) > -OFFSCREEN_COORD_LIMIT
+}
+
+pub fn classify_desktop_window_category(exe_name: Option<&str>) -> &'static str {
+    let Some(raw) = exe_name else {
+        return "other";
+    };
+    let lower = raw.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    if stem.is_empty() {
+        return "other";
+    }
+    if stem == "warframe"
+        || stem == "warframe.x64"
+        || stem.starts_with("warframe.")
+        || stem.starts_with("warframe-")
+    {
+        return "warframe";
+    }
+    match stem {
+        "chrome"
+        | "msedge"
+        | "firefox"
+        | "brave"
+        | "opera"
+        | "vivaldi"
+        | "arc"
+        | "waterfox"
+        | "zen"
+        | "chromium"
+        | "floorp"
+        | "qqbrowser"
+        | "360chrome"
+        | "360se" => "browser",
+        "code"
+        | "code - insiders"
+        | "cursor"
+        | "windsurf"
+        | "devenv"
+        | "idea64"
+        | "pycharm64"
+        | "clion64"
+        | "rustrover64"
+        | "webstorm64"
+        | "goland64"
+        | "rider64"
+        | "notepad++"
+        | "notepad"
+        | "sublime_text"
+        | "zed"
+        | "antigravity"
+        | "winword"
+        | "excel"
+        | "powerpnt"
+        | "obsidian"
+        | "notion"
+        | "typora"
+        | "figma"
+        | "photoshop" => "editor",
+        "vlc"
+        | "mpv"
+        | "potplayermini64"
+        | "potplayermini"
+        | "potplayer"
+        | "mpc-hc64"
+        | "mpc-hc"
+        | "mpc-be64"
+        | "mpc-be"
+        | "spotify"
+        | "music.ui"
+        | "video.ui"
+        | "netflix"
+        | "bilibili"
+        | "cloudmusic"
+        | "qqmusic"
+        | "kugou"
+        | "foobar2000"
+        | "obs64"
+        | "obs32"
+        | "wmplayer" => "media",
+        "discord"
+        | "discordptb"
+        | "discordcanary"
+        | "wechat"
+        | "weixin"
+        | "qq"
+        | "tim"
+        | "telegram"
+        | "slack"
+        | "teams"
+        | "ms-teams"
+        | "kook"
+        | "oopz"
+        | "ts3client_win64"
+        | "ts5client"
+        | "teamspeak"
+        | "element"
+        | "feishu"
+        | "lark"
+        | "dingtalk" => "chat",
+        _ => "other",
+    }
+}
+
+pub fn filter_desktop_window_rects(candidates: Vec<DesktopWindowRect>) -> Vec<DesktopWindowRect> {
+    candidates
+        .into_iter()
+        .filter(|w| is_valid_desktop_window_rect(w.x, w.y, w.width, w.height))
+        .take(MAX_DESKTOP_WINDOW_EDGES)
+        .collect()
+}
+
+#[cfg(windows)]
+fn query_pid_basename(pid: u32) -> Option<String> {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    struct OwnedHandle(HANDLE);
+    impl Drop for OwnedHandle {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+
+    if pid == 0 {
+        return None;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()? };
+    let _owned = OwnedHandle(handle);
+    let mut buf = vec![0u16; 1024];
+    let mut len = buf.len() as u32;
+    unsafe {
+        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len)
+            .ok()?;
+    }
+    if len == 0 || (len as usize) > buf.len() {
+        return None;
+    }
+    let full_path = String::from_utf16_lossy(&buf[..len as usize]);
+    std::path::Path::new(&full_path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+}
+
+#[cfg(windows)]
+fn enumerate_visible_desktop_windows() -> Vec<DesktopWindowRect> {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_TOOLWINDOW,
+    };
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmGetWindowAttribute(
+            hwnd: HWND,
+            dw_attribute: u32,
+            pv_attribute: *mut std::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+
+    struct EnumState {
+        self_pid: u32,
+        game_pid: Option<u32>,
+        fg_hwnd: HWND,
+        out: Vec<DesktopWindowRect>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = &mut *(lparam.0 as *mut EnumState);
+        if state.out.len() >= MAX_DESKTOP_WINDOW_EDGES {
+            return BOOL(0);
+        }
+        if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+            return BOOL(1);
+        }
+
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TOOLWINDOW.0) != 0 {
+            return BOOL(1);
+        }
+
+        const DWMWA_CLOAKED: u32 = 14;
+        let mut cloaked: u32 = 0;
+        if DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        ) == 0
+            && cloaked != 0
+        {
+            return BOOL(1);
+        }
+
+        let mut win_pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut win_pid));
+        if win_pid == 0 || win_pid == state.self_pid {
+            return BOOL(1);
+        }
+
+        let mut class_buf = [0u16; 64];
+        let class_len = GetClassNameW(hwnd, &mut class_buf);
+        if class_len > 0 {
+            let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+            if matches!(
+                class_name.as_str(),
+                "Progman"
+                    | "WorkerW"
+                    | "Shell_TrayWnd"
+                    | "Shell_SecondaryTrayWnd"
+                    | "Windows.UI.Core.CoreWindow"
+            ) {
+                return BOOL(1);
+            }
+        }
+
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return BOOL(1);
+        }
+        let width = rect.right - rect.left;
+        let height = rect.bottom - rect.top;
+        if !is_valid_desktop_window_rect(rect.left, rect.top, width, height) {
+            return BOOL(1);
+        }
+
+        let category = if state.game_pid == Some(win_pid) {
+            "warframe"
+        } else {
+            classify_desktop_window_category(query_pid_basename(win_pid).as_deref())
+        };
+
+        state.out.push(DesktopWindowRect {
+            x: rect.left,
+            y: rect.top,
+            width,
+            height,
+            is_foreground: hwnd == state.fg_hwnd,
+            category: category.to_string(),
+        });
+
+        if state.out.len() >= MAX_DESKTOP_WINDOW_EDGES {
+            BOOL(0)
+        } else {
+            BOOL(1)
+        }
+    }
+
+    let mut state = EnumState {
+        self_pid: std::process::id(),
+        game_pid: crate::helper_inventory::game_pid(),
+        fg_hwnd: unsafe { GetForegroundWindow() },
+        out: Vec::with_capacity(MAX_DESKTOP_WINDOW_EDGES),
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut state as *mut EnumState as isize));
+    }
+    state.out
+}
+
+#[cfg(not(windows))]
+fn enumerate_visible_desktop_windows() -> Vec<DesktopWindowRect> {
+    Vec::new()
+}
+
+#[tauri::command]
+pub fn ordis_float_list_window_edges() -> Vec<DesktopWindowRect> {
+    filter_desktop_window_rects(enumerate_visible_desktop_windows())
 }
 
 fn collect_monitors(app: &tauri::AppHandle) -> Vec<OrdisMonitorInfo> {
@@ -278,7 +852,7 @@ fn read_cursor_pos() -> Result<(i32, i32), String> {
 
 #[cfg(not(windows))]
 fn read_cursor_pos() -> Result<(i32, i32), String> {
-    Err("当前平台不支持全局鼠标坐标读取".into())
+    Err(crate::i18n_error::code("ORDIS_FLOAT_CURSOR_UNSUPPORTED"))
 }
 
 fn emit_state(app: &tauri::AppHandle, hidden: bool) {
@@ -397,14 +971,19 @@ pub async fn ordis_float_set_bounds(
     height: u32,
     app: tauri::AppHandle,
 ) -> Result<(i32, i32), String> {
+    let seq = next_bounds_seq(&BOUNDS_SEQ);
     tauri::async_runtime::spawn_blocking(move || {
+        let _guard = WINDOW_OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let w_clamped = width.clamp(MIN_WINDOW_PHYS_SIZE, MAX_WINDOW_PHYS_SIZE);
         let h_clamped = height.clamp(MIN_WINDOW_PHYS_SIZE, MAX_WINDOW_PHYS_SIZE);
         let Some(window) = app.get_webview_window(ORDIS_WINDOW_LABEL) else {
-            return Err("悬浮 Ordis 窗口尚未初始化".into());
+            return Err(crate::i18n_error::code("ORDIS_FLOAT_NOT_INITIALIZED"));
         };
         let monitors = collect_monitors(&app);
         let (cx, cy) = clamp_bounds_to_monitors(x, y, w_clamped, h_clamped, &monitors);
+        if !is_bounds_seq_current(seq, &BOUNDS_SEQ) {
+            return Ok((cx, cy));
+        }
         apply_bounds_atomic(&window, cx, cy, w_clamped, h_clamped)?;
         Ok((cx, cy))
     })
@@ -429,6 +1008,15 @@ pub async fn ordis_float_focus(app: tauri::AppHandle) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+fn normalize_open_assistant_tab(tab: Option<&str>) -> &'static str {
+    match tab.map(str::trim) {
+        Some("todo") => "todo",
+        Some("routine") => "routine",
+        Some("settings") => "settings",
+        _ => "copilot",
+    }
+}
+
 #[tauri::command]
 pub async fn ordis_open_assistant(
     tab: Option<String>,
@@ -441,14 +1029,10 @@ pub async fn ordis_open_assistant(
         if let Some(main) = app.get_webview_window("main") {
             crate::app_preferences::reveal_main_window(&main);
         }
-        if tab.as_deref() == Some("reveal") {
+        if tab.as_deref().map(str::trim) == Some("reveal") {
             return Ok(());
         }
-        let normalized_tab = match tab.as_deref() {
-            Some("todo") => "todo",
-            Some("routine") => "routine",
-            _ => "copilot",
-        };
+        let normalized_tab = normalize_open_assistant_tab(tab.as_deref());
         let clean_prompt = prompt
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
@@ -507,8 +1091,30 @@ pub fn ordis_float_set_shortcut(mode: String) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+pub fn ordis_float_set_ptt_shortcut(shortcut: String) -> Result<String, String> {
+    let (binding, label) = parse_ptt_shortcut(&shortcut)?;
+    PTT_SHORTCUT_PACKED.store(binding.pack(), Ordering::SeqCst);
+    *ptt_label_store().lock().unwrap_or_else(|e| e.into_inner()) = label.clone();
+    Ok(label)
+}
+
+#[tauri::command]
+pub fn ordis_float_get_shortcuts() -> serde_json::Value {
+    let quick_ask = shortcut_mode_name(QUICK_ASK_SHORTCUT.load(Ordering::Relaxed));
+    let ptt = ptt_label_store()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    serde_json::json!({
+        "quickAsk": quick_ask,
+        "ptt": ptt,
+    })
+}
+
 /// Starts a lightweight Windows low-level keyboard hook thread to detect the global
-/// Ordis Quick-Ask shortcut (default: Double Shift) while the floating Ordis is visible.
+/// Ordis Quick-Ask shortcut (default: Alt+Space; Double Shift preserved as user option)
+/// and the non-activating Push-to-Talk (PTT) hotkey (default: Alt+V).
 pub fn initialize(app: &tauri::AppHandle) {
     #[cfg(windows)]
     {
@@ -546,12 +1152,17 @@ pub fn shutdown() {
 
 #[cfg(windows)]
 const WM_ORDIS_QUICK_ASK_TRIGGER: u32 = 0x8001; // WM_APP + 1
+#[cfg(windows)]
+const WM_ORDIS_PTT_STATE: u32 = 0x8003; // WM_APP + 3
 
 #[cfg(windows)]
 std::thread_local! {
     static DOUBLE_SHIFT_STATE: std::cell::RefCell<DoubleShiftDetector> =
         std::cell::RefCell::new(DoubleShiftDetector::default());
-    static LAST_COMBO_FIRE_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static LAST_COMBO_FIRE_MS: std::cell::RefCell<ComboCooldown> =
+        std::cell::RefCell::new(ComboCooldown::default());
+    static PTT_STATE: std::cell::RefCell<PttDetector> =
+        std::cell::RefCell::new(PttDetector::default());
 }
 
 #[cfg(windows)]
@@ -571,72 +1182,101 @@ unsafe extern "system" fn low_level_keyboard_proc(
 
     if code >= 0 && lparam.0 != 0 {
         let mode = QUICK_ASK_SHORTCUT.load(Ordering::Relaxed);
-        if mode != SHORTCUT_OFF {
+        let ptt_binding = PttBinding::unpack(PTT_SHORTCUT_PACKED.load(Ordering::Relaxed));
+        if mode != SHORTCUT_OFF || ptt_binding.enabled {
             let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
             let injected = (kb.flags.0 & LLKHF_INJECTED.0) != 0;
             if !injected {
                 let msg = wparam.0 as u32;
                 let vk = kb.vkCode as u16;
-                let now_ms = u64::from(kb.time);
+                let now_ms = kb.time;
                 let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
                 let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
 
-                let mut should_fire = false;
-                if mode == SHORTCUT_DOUBLE_SHIFT {
-                    let is_shift =
-                        vk == VK_LSHIFT.0 || vk == VK_RSHIFT.0 || vk == VK_SHIFT.0;
-                    DOUBLE_SHIFT_STATE.with(|cell| {
-                        let mut det = cell.borrow_mut();
-                        if is_shift {
-                            if is_down {
-                                det.on_shift_down(now_ms);
-                            } else if is_up && det.on_shift_up(now_ms) {
-                                should_fire = true;
-                            }
-                        } else if is_down {
-                            det.on_other_key_down();
-                        }
-                    });
-                } else if is_down && vk == VK_SPACE.0 {
-                    let alt_down = GetAsyncKeyState(i32::from(VK_MENU.0)) < 0
-                        || GetAsyncKeyState(i32::from(VK_LMENU.0)) < 0
-                        || GetAsyncKeyState(i32::from(VK_RMENU.0)) < 0;
-                    let ctrl_down = GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0
-                        || GetAsyncKeyState(i32::from(VK_LCONTROL.0)) < 0
-                        || GetAsyncKeyState(i32::from(VK_RCONTROL.0)) < 0;
-                    let shift_down = GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0
-                        || GetAsyncKeyState(i32::from(VK_LSHIFT.0)) < 0
-                        || GetAsyncKeyState(i32::from(VK_RSHIFT.0)) < 0;
-                    let win_down = GetAsyncKeyState(i32::from(VK_LWIN.0)) < 0
-                        || GetAsyncKeyState(i32::from(VK_RWIN.0)) < 0;
+                let alt_down = GetAsyncKeyState(i32::from(VK_MENU.0)) < 0
+                    || GetAsyncKeyState(i32::from(VK_LMENU.0)) < 0
+                    || GetAsyncKeyState(i32::from(VK_RMENU.0)) < 0;
+                let ctrl_down = GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0
+                    || GetAsyncKeyState(i32::from(VK_LCONTROL.0)) < 0
+                    || GetAsyncKeyState(i32::from(VK_RCONTROL.0)) < 0;
+                let shift_down = GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0
+                    || GetAsyncKeyState(i32::from(VK_LSHIFT.0)) < 0
+                    || GetAsyncKeyState(i32::from(VK_RSHIFT.0)) < 0;
+                let win_down = GetAsyncKeyState(i32::from(VK_LWIN.0)) < 0
+                    || GetAsyncKeyState(i32::from(VK_RWIN.0)) < 0;
 
-                    let matched = match mode {
-                        SHORTCUT_ALT_SPACE => alt_down && !ctrl_down && !shift_down && !win_down,
-                        SHORTCUT_CTRL_SHIFT_SPACE => {
-                            ctrl_down && shift_down && !alt_down && !win_down
-                        }
-                        _ => false,
-                    };
-                    if matched {
-                        let prev = LAST_COMBO_FIRE_MS.with(|c| c.get());
-                        if now_ms.saturating_sub(prev) >= 350 {
-                            LAST_COMBO_FIRE_MS.with(|c| c.set(now_ms));
-                            should_fire = true;
-                        }
-                    }
-                } else if is_down {
-                    DOUBLE_SHIFT_STATE.with(|cell| cell.borrow_mut().reset());
-                }
-
-                if should_fire {
+                // Non-activating Push-to-Talk transition check (active even while Warframe has focus)
+                if let Some(active) = PTT_STATE.with(|cell| {
+                    cell.borrow_mut().on_key_event(
+                        ptt_binding,
+                        vk,
+                        is_down,
+                        is_up,
+                        alt_down,
+                        ctrl_down,
+                        shift_down,
+                        win_down,
+                    )
+                }) {
                     let tid = HOOK_THREAD_ID.load(Ordering::Relaxed);
                     if tid != 0 {
                         let _ = PostThreadMessageW(
                             tid,
-                            WM_ORDIS_QUICK_ASK_TRIGGER,
-                            windows::Win32::Foundation::WPARAM(0),
+                            WM_ORDIS_PTT_STATE,
+                            windows::Win32::Foundation::WPARAM(usize::from(active)),
                             windows::Win32::Foundation::LPARAM(0),
                         );
+                    }
+                }
+
+                if mode != SHORTCUT_OFF {
+                    let mut should_fire = false;
+                    if mode == SHORTCUT_DOUBLE_SHIFT {
+                        let is_shift =
+                            vk == VK_LSHIFT.0 || vk == VK_RSHIFT.0 || vk == VK_SHIFT.0;
+                        DOUBLE_SHIFT_STATE.with(|cell| {
+                            let mut det = cell.borrow_mut();
+                            if is_shift {
+                                if is_down {
+                                    det.on_shift_down(now_ms);
+                                } else if is_up && det.on_shift_up(now_ms) {
+                                    should_fire = true;
+                                }
+                            } else if is_down {
+                                det.on_other_key_down();
+                            }
+                        });
+                    } else if is_down && vk == VK_SPACE.0 {
+                        let matched = match mode {
+                            SHORTCUT_ALT_SPACE => {
+                                alt_down && !ctrl_down && !shift_down && !win_down
+                            }
+                            SHORTCUT_CTRL_SHIFT_SPACE => {
+                                ctrl_down && shift_down && !alt_down && !win_down
+                            }
+                            _ => false,
+                        };
+                        if matched {
+                            let fired = LAST_COMBO_FIRE_MS
+                                .with(|cell| cell.borrow_mut().try_fire(now_ms));
+                            if fired {
+                                should_fire = true;
+                            }
+                        }
+                    } else if is_down {
+                        DOUBLE_SHIFT_STATE.with(|cell| cell.borrow_mut().reset());
+                    }
+
+                    if should_fire {
+                        let tid = HOOK_THREAD_ID.load(Ordering::Relaxed);
+                        if tid != 0 {
+                            let _ = PostThreadMessageW(
+                                tid,
+                                WM_ORDIS_QUICK_ASK_TRIGGER,
+                                windows::Win32::Foundation::WPARAM(0),
+                                windows::Win32::Foundation::LPARAM(0),
+                            );
+                        }
                     }
                 }
             }
@@ -678,7 +1318,21 @@ fn run_windows_quick_ask_hook(app: tauri::AppHandle) {
             if status.0 <= 0 {
                 break;
             }
-            if msg.message == WM_ORDIS_QUICK_ASK_TRIGGER {
+            if msg.message == WM_ORDIS_PTT_STATE {
+                // Emit globally without activating or focusing any window so Warframe keeps focus.
+                let active = msg.wParam.0 != 0;
+                let shortcut = ptt_label_store()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                let _ = app.emit(
+                    "ordis-ptt-state",
+                    serde_json::json!({
+                        "active": active,
+                        "shortcut": shortcut,
+                    }),
+                );
+            } else if msg.message == WM_ORDIS_QUICK_ASK_TRIGGER {
                 if crate::world_notify::notification_game_foreground() {
                     continue;
                 }
@@ -802,12 +1456,40 @@ mod tests {
     }
 
     #[test]
-    fn parse_shortcut_mode_defaults_to_double_shift() {
-        assert_eq!(parse_shortcut_mode("double_shift"), SHORTCUT_DOUBLE_SHIFT);
-        assert_eq!(parse_shortcut_mode(""), SHORTCUT_DOUBLE_SHIFT);
+    fn parse_shortcut_mode_defaults_to_alt_space_and_preserves_double_shift() {
+        assert_eq!(parse_shortcut_mode(""), SHORTCUT_ALT_SPACE);
         assert_eq!(parse_shortcut_mode("alt_space"), SHORTCUT_ALT_SPACE);
+        assert_eq!(parse_shortcut_mode("Alt+Space"), SHORTCUT_ALT_SPACE);
+        assert_eq!(parse_shortcut_mode("double_shift"), SHORTCUT_DOUBLE_SHIFT);
         assert_eq!(parse_shortcut_mode("ctrl_shift_space"), SHORTCUT_CTRL_SHIFT_SPACE);
         assert_eq!(parse_shortcut_mode("off"), SHORTCUT_OFF);
+    }
+
+    #[test]
+    fn ptt_binding_pack_parse_and_detector_handle_hold_and_release() {
+        let (binding, label) = parse_ptt_shortcut("Alt+V").unwrap();
+        assert_eq!(label, "Alt+V");
+        assert!(binding.enabled && binding.alt && !binding.ctrl && !binding.shift);
+        assert_eq!(binding.vk, u16::from(b'V'));
+        assert_eq!(PttBinding::unpack(binding.pack()), binding);
+
+        let (off_binding, off_label) = parse_ptt_shortcut("off").unwrap();
+        assert!(!off_binding.enabled);
+        assert_eq!(off_label, "off");
+        assert!(parse_ptt_shortcut("V").is_err(), "letter without modifier rejected");
+        assert!(parse_ptt_shortcut("F8").is_ok());
+
+        let mut det = PttDetector::default();
+        // Press V without Alt -> ignored
+        assert_eq!(det.on_key_event(binding, u16::from(b'V'), true, false, false, false, false, false), None);
+        // Press Alt+V -> activates
+        assert_eq!(det.on_key_event(binding, u16::from(b'V'), true, false, true, false, false, false), Some(true));
+        // Auto-repeat while held -> no duplicate emit
+        assert_eq!(det.on_key_event(binding, u16::from(b'V'), true, false, true, false, false, false), None);
+        // Release Alt while V still held -> deactivates
+        assert_eq!(det.on_key_event(binding, 0xA4, false, true, false, false, false, false), Some(false));
+        // Subsequent release of V -> already inactive
+        assert_eq!(det.on_key_event(binding, u16::from(b'V'), false, true, false, false, false, false), None);
     }
 
     #[test]
@@ -817,5 +1499,134 @@ mod tests {
         assert!(!NOTIFICATION_TAKEOVER_ENABLED.load(Ordering::Relaxed));
         ordis_set_notification_takeover(true);
         assert!(NOTIFICATION_TAKEOVER_ENABLED.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn bounds_seq_rejects_stale_updates_and_accepts_latest() {
+        let counter = AtomicU64::new(0);
+        let seq1 = next_bounds_seq(&counter);
+        let seq2 = next_bounds_seq(&counter);
+        let seq3 = next_bounds_seq(&counter);
+        assert_eq!((seq1, seq2, seq3), (1, 2, 3));
+        assert!(!is_bounds_seq_current(seq1, &counter));
+        assert!(!is_bounds_seq_current(seq2, &counter));
+        assert!(is_bounds_seq_current(seq3, &counter));
+    }
+
+    #[test]
+    fn double_shift_and_combo_cooldown_handle_u32_tick_wraparound() {
+        // 49.7-day KBDLLHOOKSTRUCT::time u32 wraparound during double-tap gap.
+        let mut det = DoubleShiftDetector::default();
+        det.on_shift_down(u32::MAX - 100);
+        assert!(!det.on_shift_up(u32::MAX - 20)); // 80ms hold
+        det.on_shift_down(40);
+        assert!(det.on_shift_up(100)); // 60ms hold, 121ms gap across wraparound
+
+        // Cooldown immediately after wraparound must still block rapid re-trigger.
+        det.on_shift_down(150);
+        assert!(!det.on_shift_up(200));
+        det.on_shift_down(250);
+        assert!(!det.on_shift_up(300)); // 200ms since last fire (<450ms)
+
+        // Long Shift hold spanning u32::MAX must NOT be misclassified as a 0ms short tap.
+        let mut hold_det = DoubleShiftDetector::default();
+        hold_det.on_shift_down(u32::MAX - 200);
+        assert!(!hold_det.on_shift_up(200)); // 401ms hold (>260ms)
+        hold_det.on_shift_down(250);
+        assert!(!hold_det.on_shift_up(300)); // no prior clean tap
+
+        // Cooldown spanning u32::MAX must unblock once >=450ms has elapsed after wrap.
+        let mut cool_det = DoubleShiftDetector::default();
+        cool_det.on_shift_down(u32::MAX - 250);
+        assert!(!cool_det.on_shift_up(u32::MAX - 200));
+        cool_det.on_shift_down(u32::MAX - 150);
+        assert!(cool_det.on_shift_up(u32::MAX - 100)); // fired at u32::MAX - 100
+        cool_det.on_shift_down(50);
+        assert!(!cool_det.on_shift_up(100));
+        cool_det.on_shift_down(150);
+        assert!(!cool_det.on_shift_up(200)); // 301ms elapsed (<450ms) -> blocked
+        cool_det.on_shift_down(360);
+        assert!(!cool_det.on_shift_up(400));
+        cool_det.on_shift_down(440);
+        assert!(cool_det.on_shift_up(480)); // 581ms elapsed (>=450ms) -> fires
+
+        // Combo shortcut cooldown handles initial t=0 and u32::MAX wraparound.
+        let mut combo = ComboCooldown::default();
+        assert!(combo.try_fire(0)); // first fire works even at tick 0
+        assert!(!combo.try_fire(349));
+        assert!(combo.try_fire(u32::MAX - 100));
+        assert!(!combo.try_fire(100)); // 201ms elapsed (<350ms)
+        assert!(combo.try_fire(250)); // 351ms elapsed (>=350ms)
+    }
+
+    #[test]
+    fn normalize_open_assistant_tab_preserves_settings_todo_routine_and_defaults_copilot() {
+        assert_eq!(normalize_open_assistant_tab(Some("settings")), "settings");
+        assert_eq!(normalize_open_assistant_tab(Some("  settings  ")), "settings");
+        assert_eq!(normalize_open_assistant_tab(Some("todo")), "todo");
+        assert_eq!(normalize_open_assistant_tab(Some("routine")), "routine");
+        assert_eq!(normalize_open_assistant_tab(Some("copilot")), "copilot");
+        assert_eq!(normalize_open_assistant_tab(Some("unknown")), "copilot");
+        assert_eq!(normalize_open_assistant_tab(None), "copilot");
+    }
+
+    #[test]
+    fn desktop_window_rect_filtering_caps_z_order_and_rejects_tiny_or_offscreen() {
+        assert!(is_valid_desktop_window_rect(0, 0, 1280, 720));
+        assert!(is_valid_desktop_window_rect(-1920, 40, 1920, 1040));
+        assert!(!is_valid_desktop_window_rect(0, 0, 199, 300));
+        assert!(!is_valid_desktop_window_rect(0, 0, 400, 119));
+        assert!(!is_valid_desktop_window_rect(-32000, -32000, 800, 600));
+
+        let mut candidates = Vec::new();
+        candidates.push(DesktopWindowRect {
+            x: 10,
+            y: 10,
+            width: 100,
+            height: 80,
+            is_foreground: false,
+            category: "other".into(),
+        });
+        candidates.push(DesktopWindowRect {
+            x: -32000,
+            y: -32000,
+            width: 1200,
+            height: 800,
+            is_foreground: false,
+            category: "browser".into(),
+        });
+        for idx in 0..15 {
+            candidates.push(DesktopWindowRect {
+                x: idx * 40,
+                y: idx * 20,
+                width: 800,
+                height: 600,
+                is_foreground: idx == 0,
+                category: "editor".into(),
+            });
+        }
+
+        let filtered = filter_desktop_window_rects(candidates);
+        assert_eq!(filtered.len(), MAX_DESKTOP_WINDOW_EDGES);
+        assert!(filtered[0].is_foreground);
+        assert_eq!(filtered[0].x, 0);
+        assert!(!filtered[1].is_foreground);
+
+        let serialized = serde_json::to_value(&filtered[0]).unwrap();
+        assert_eq!(serialized["isForeground"], true);
+        assert_eq!(serialized["category"], "editor");
+        assert_eq!(serialized["width"], 800);
+        assert_eq!(serialized["height"], 600);
+    }
+
+    #[test]
+    fn desktop_window_category_classifies_known_apps_safely() {
+        assert_eq!(classify_desktop_window_category(Some("Warframe.x64.exe")), "warframe");
+        assert_eq!(classify_desktop_window_category(Some("firefox.exe")), "browser");
+        assert_eq!(classify_desktop_window_category(Some("Code.exe")), "editor");
+        assert_eq!(classify_desktop_window_category(Some("Spotify.exe")), "media");
+        assert_eq!(classify_desktop_window_category(Some("Discord.exe")), "chat");
+        assert_eq!(classify_desktop_window_category(Some("custom-app.exe")), "other");
+        assert_eq!(classify_desktop_window_category(None), "other");
     }
 }

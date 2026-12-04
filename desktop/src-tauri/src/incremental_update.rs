@@ -23,7 +23,7 @@ pub struct Manifest {pub schema:u32,pub version:String,pub archive_size:u64,pub 
 #[derive(Clone,Serialize)]struct Change {path:String,sha256:String,size:u64,before:Option<String>}
 struct Pending {manifest:Manifest,changed:Vec<FileEntry>,removed:Vec<String>,root:PathBuf,stage:PathBuf,token:String,mirror:MirrorId,downloaded:bool}
 #[derive(Default)]pub struct Service(Mutex<Option<Pending>>);
-fn version(value:&str)->Result<(u32,u32,u32),String>{let p=value.split('.').map(str::parse::<u32>).collect::<Result<Vec<_>,_>>().map_err(|_|"更新版本无效")?;if p.len()!=3{return Err("更新版本无效".into());}Ok((p[0],p[1],p[2]))}
+fn version(value:&str)->Result<(u32,u32,u32),String>{let p=value.split('.').map(str::parse::<u32>).collect::<Result<Vec<_>,_>>().map_err(|_|crate::i18n_error::code("INC_UPDATE_VERSION_INVALID"))?;if p.len()!=3{return Err(crate::i18n_error::code("INC_UPDATE_VERSION_INVALID"));}Ok((p[0],p[1],p[2]))}
 fn valid_path(value:&str)->bool{
  (value=="myframe-desktop.exe"||value.starts_with("collector/")||value.starts_with("helper/"))&&value.len()<400&&value.split('/').all(|part|{
   let stem=part.split('.').next().unwrap_or("").to_ascii_uppercase();
@@ -32,17 +32,17 @@ fn valid_path(value:&str)->bool{
 }
 fn no_links(path:&Path)->Result<(),String>{
  for p in path.ancestors(){if let Ok(m)=fs::symlink_metadata(p){
-  #[cfg(windows)] {use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return Err("更新路径包含链接".into());}}
-  if m.file_type().is_symlink(){return Err("更新路径包含链接".into());}
+  #[cfg(windows)] {use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return Err(crate::i18n_error::code("INC_UPDATE_PATH_SYMLINK"));}}
+  if m.file_type().is_symlink(){return Err(crate::i18n_error::code("INC_UPDATE_PATH_SYMLINK"));}
  }}Ok(())
 }
-fn target(root:&Path,relative:&str)->Result<PathBuf,String>{if !valid_path(relative){return Err("更新文件路径无效".into());}let path=root.join(relative);no_links(&path)?;Ok(path)}
+fn target(root:&Path,relative:&str)->Result<PathBuf,String>{if !valid_path(relative){return Err(crate::i18n_error::code("INC_UPDATE_PATH_INVALID"));}let path=root.join(relative);no_links(&path)?;Ok(path)}
 fn hash(path:&Path)->Result<Option<String>,String>{if !path.exists(){return Ok(None);}no_links(path)?;let mut f=fs::File::open(path).map_err(|e|e.to_string())?;let mut h=Sha256::new();let mut buf=[0;65536];loop{let n=f.read(&mut buf).map_err(|e|e.to_string())?;if n==0{break;}h.update(&buf[..n]);}Ok(Some(format!("{:x}",h.finalize())))}
 fn validate(m:&Manifest)->Result<(),String>{
- version(&m.version)?;if m.schema!=1||m.archive_size>2*1024*1024*1024||m.files.is_empty()||m.files.len()>10000{return Err("更新清单结构无效".into());}
+ version(&m.version)?;if m.schema!=1||m.archive_size>2*1024*1024*1024||m.files.is_empty()||m.files.len()>10000{return Err(crate::i18n_error::code("INC_UPDATE_MANIFEST_INVALID"));}
  let mut seen=BTreeSet::new();let mut total=0u64;
- for f in &m.files{if !valid_path(&f.path)||!seen.insert(f.path.to_ascii_lowercase())||f.sha256.len()!=64||!f.sha256.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase())||f.offset.checked_add(f.compressed_size).is_none_or(|end|end>m.archive_size)||f.size>MAX_FILE||f.compressed_size>MAX_FILE||f.compressed_size==0{return Err("更新文件条目无效".into());}total=total.checked_add(f.size).ok_or("更新体积无效")?;}
- if total>2*1024*1024*1024||!seen.contains("myframe-desktop.exe"){return Err("更新清单不完整或过大".into());}Ok(())
+ for f in &m.files{if !valid_path(&f.path)||!seen.insert(f.path.to_ascii_lowercase())||f.sha256.len()!=64||!f.sha256.bytes().all(|b|b.is_ascii_hexdigit()&&!b.is_ascii_uppercase())||f.offset.checked_add(f.compressed_size).is_none_or(|end|end>m.archive_size)||f.size>MAX_FILE||f.compressed_size>MAX_FILE||f.compressed_size==0{return Err(crate::i18n_error::code("INC_UPDATE_FILE_ENTRY_INVALID"));}total=total.checked_add(f.size).ok_or_else(|| crate::i18n_error::code("INC_UPDATE_SIZE_INVALID"))?;}
+ if total>2*1024*1024*1024||!seen.contains("myframe-desktop.exe"){return Err(crate::i18n_error::code("INC_UPDATE_MANIFEST_INCOMPLETE"));}Ok(())
 }
 fn changed_files(manifest:&Manifest,root:&Path)->Result<Vec<FileEntry>,String>{
  let mut changed=vec![];for file in &manifest.files{if hash(&target(root,&file.path)?)?.as_deref()!=Some(file.sha256.as_str()){changed.push(file.clone());}}Ok(changed)
@@ -71,7 +71,7 @@ fn verify(raw:&[u8],sig:&str,key:&str)->Result<Manifest,String>{
 fn write_atomic(path:&Path,data:&[u8])->Result<(),String>{
  use std::io::Write as _;
  no_links(path)?;
- let parent=path.parent().ok_or("更新文件路径无效")?;
+ let parent=path.parent().ok_or_else(|| crate::i18n_error::code("INC_UPDATE_PATH_INVALID"))?;
  fs::create_dir_all(parent).map_err(|e|e.to_string())?;
  let name=path.file_name().and_then(|n|n.to_str()).unwrap_or("file");
  let seq=ATOMIC_TMP_SEQ.fetch_add(1,Ordering::Relaxed);
@@ -97,7 +97,7 @@ fn write_atomic(path:&Path,data:&[u8])->Result<(),String>{
   }
  }
  let _=fs::remove_file(&tmp);
- Err(last_err.map(|e|e.to_string()).unwrap_or_else(||"原子替换更新状态文件失败".into()))
+ Err(last_err.map(|e|e.to_string()).unwrap_or_else(||crate::i18n_error::code("INC_UPDATE_STATE_WRITE_FAILED")))
 }
 fn fetch_verified_manifest_from_endpoints<T:Copy>(http:&reqwest::blocking::Client,endpoints:&[(T,&str,&str)],key:&str)->Result<Option<(T,Manifest)>,String>{
  let mut last_error:Option<String>=None;
@@ -283,16 +283,72 @@ fn download_entry_parallel_to_file(
  on_progress((downloaded_before+f.compressed_size).min(total),total);
  Ok(prefer_fallback.load(Ordering::Relaxed))
 }
+fn peek_status_for(service: &Service, disabled: bool, current_version: &str) -> serde_json::Value {
+ if disabled {
+  return serde_json::json!({
+   "disabled": true,
+   "busy": false,
+   "hasPending": false,
+   "downloaded": false,
+   "version": serde_json::Value::Null,
+   "currentVersion": current_version,
+  });
+ }
+ match service.0.try_lock() {
+  Err(_) => serde_json::json!({
+   "disabled": false,
+   "busy": true,
+   "hasPending": false,
+   "downloaded": false,
+   "version": serde_json::Value::Null,
+   "currentVersion": current_version,
+  }),
+  Ok(guard) => match guard.as_ref() {
+   Some(p) => serde_json::json!({
+    "disabled": false,
+    "busy": false,
+    "hasPending": true,
+    "downloaded": p.downloaded,
+    "version": p.manifest.version,
+    "files": p.changed.len() + p.removed.len(),
+    "bytes": p.changed.iter().map(|f| f.compressed_size).sum::<u64>(),
+    "mirror": p.mirror.as_str(),
+    "currentVersion": current_version,
+   }),
+   None => serde_json::json!({
+    "disabled": false,
+    "busy": false,
+    "hasPending": false,
+    "downloaded": false,
+    "version": serde_json::Value::Null,
+    "currentVersion": current_version,
+   }),
+  },
+ }
+}
+
+/// Side-effect-free inspection of the current incremental update state.
+/// Never clears an already-prepared/downloaded update offer and never hits the network.
+#[tauri::command]
+pub async fn incremental_peek_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+ let identifier = app.config().identifier.clone();
+ let disabled = crate::pre_build::should_disable_updater(&identifier, crate::pre_build::is_pre_build())
+  || identifier.starts_with("org.myframe.acceptance.");
+ let current_version = app.package_info().version.to_string();
+ let service = app.state::<Service>();
+ Ok(peek_status_for(&service, disabled, &current_version))
+}
+
 #[tauri::command]pub async fn incremental_check(app:tauri::AppHandle)->Result<Option<Offer>,String>{tauri::async_runtime::spawn_blocking(move||{
- if app.config().identifier.starts_with("org.myframe.acceptance."){return Ok(None);}
+ if crate::pre_build::should_disable_updater(&app.config().identifier, crate::pre_build::is_pre_build()) || app.config().identifier.starts_with("org.myframe.acceptance."){return Ok(None);}
  let http=client()?;
- let key=app.config().plugins.0.get("updater").and_then(|v|v["pubkey"].as_str()).ok_or("更新公钥缺失")?.to_owned();
+ let key=app.config().plugins.0.get("updater").and_then(|v|v["pubkey"].as_str()).ok_or_else(|| crate::i18n_error::code("INC_UPDATE_PUBKEY_MISSING"))?.to_owned();
  let mirrors=ordered_mirrors();
  let Some((mirror,manifest))=fetch_verified_manifest(&http,&mirrors,&key)? else{return Ok(None);};
- let service=app.state::<Service>();let mut guard=service.0.try_lock().map_err(|_|"更新操作正在进行")?;
+ let service=app.state::<Service>();let mut guard=service.0.try_lock().map_err(|_|crate::i18n_error::code("INC_UPDATE_IN_PROGRESS"))?;
  *guard=None;
  if version(&manifest.version)?<=version(&app.package_info().version.to_string())?{return Ok(None);}
- let exe=std::env::current_exe().map_err(|e|e.to_string())?;let root=exe.parent().ok_or("安装路径无效")?.to_path_buf();no_links(&root)?;
+ let exe=std::env::current_exe().map_err(|e|e.to_string())?;let root=exe.parent().ok_or_else(|| crate::i18n_error::code("INC_UPDATE_INSTALL_DIR_INVALID"))?.to_path_buf();no_links(&root)?;
  let changed=changed_files(&manifest,&root)?;
  let baseline:Vec<String>=serde_json::from_str(include_str!(concat!(env!("OUT_DIR"),"/installed-file-list.json"))).map_err(|e|e.to_string())?;
  let latest:BTreeSet<_>=manifest.files.iter().map(|f|f.path.to_ascii_lowercase()).collect();
@@ -302,7 +358,7 @@ fn download_entry_parallel_to_file(
  *guard=Some(Pending{manifest,changed,removed,root,stage,token,mirror,downloaded:false});Ok(Some(offer))
 }).await.map_err(|e|e.to_string())?}
 #[tauri::command]pub async fn incremental_download(app:tauri::AppHandle)->Result<(),String>{tauri::async_runtime::spawn_blocking(move||{
- let service=app.state::<Service>();let mut guard=service.0.try_lock().map_err(|_|"更新操作正在进行")?;let p=guard.as_mut().ok_or("请先检查更新")?;
+ let service=app.state::<Service>();let mut guard=service.0.try_lock().map_err(|_|crate::i18n_error::code("INC_UPDATE_IN_PROGRESS"))?;let p=guard.as_mut().ok_or_else(|| crate::i18n_error::code("INC_UPDATE_CHECK_FIRST"))?;
  p.downloaded=false;no_links(&p.stage)?;fs::create_dir_all(&p.stage).map_err(|e|e.to_string())?;
  let http=chunk_client()?;let total:u64=p.changed.iter().map(|f|f.compressed_size).sum();let mut downloaded=0;let mut changes=vec![];
  let mut active_mirror=p.mirror;
@@ -360,7 +416,7 @@ fn download_entry_parallel_to_file(
   use std::os::windows::process::CommandExt;
   let data_dir=app.path().app_data_dir().map_err(|e|e.to_string())?;
   crate::market::prepare_update(&crate::market_credentials::path(&data_dir))?;
-  let service=app.state::<Service>();let guard=service.0.try_lock().map_err(|_|"更新操作正在进行")?;let p=guard.as_ref().filter(|p|p.downloaded).ok_or("更新文件尚未校验完成")?;no_links(&p.stage)?;
+  let service=app.state::<Service>();let guard=service.0.try_lock().map_err(|_|crate::i18n_error::code("INC_UPDATE_IN_PROGRESS"))?;let p=guard.as_ref().filter(|p|p.downloaded).ok_or_else(|| crate::i18n_error::code("INC_UPDATE_NOT_VERIFIED"))?;no_links(&p.stage)?;
   let runner=p.stage.join("TennoLedger.Update.exe");fs::write(&runner,include_bytes!(concat!(env!("OUT_DIR"),"/TennoLedger.Update.exe"))).map_err(|e|e.to_string())?;
   let state_path=p.stage.join("state");
   let pending_path=p.root.join(".tennoledger-update").join("pending");
@@ -373,7 +429,7 @@ fn download_entry_parallel_to_file(
   }
   app.exit(0);Ok(())
  }
- #[cfg(not(windows))] {let _=app;Err("当前平台不支持增量安装".into())}
+ #[cfg(not(windows))] {let _=app;Err(crate::i18n_error::code("INC_UPDATE_UNSUPPORTED_PLATFORM"))}
 }
 #[cfg(windows)]
 fn acquire_ack_lock(dir:&Path)->Result<fs::File,String>{
@@ -383,7 +439,7 @@ fn acquire_ack_lock(dir:&Path)->Result<fs::File,String>{
  loop{
   match fs::OpenOptions::new().read(true).write(true).create(true).share_mode(0).open(&path){
    Ok(file)=>return Ok(file),
-   Err(_)=>if Instant::now()>=deadline{return Err("更新确认锁繁忙".into());}else{std::thread::sleep(std::time::Duration::from_millis(50));}
+   Err(_)=>if Instant::now()>=deadline{return Err(crate::i18n_error::code("INC_UPDATE_ACK_LOCK_BUSY"));}else{std::thread::sleep(std::time::Duration::from_millis(50));}
   }
  }
 }
@@ -475,7 +531,7 @@ pub fn recover_if_needed()->Result<bool,String>{
   use std::os::windows::process::CommandExt;
   if std::env::var_os("TENNOLEDGER_UPDATE_ACK").is_some(){return Ok(false);}
   let exe=std::env::current_exe().map_err(|e|e.to_string())?;
-  let base=exe.parent().ok_or("安装路径无效")?.join(".tennoledger-update");
+  let base=exe.parent().ok_or_else(|| crate::i18n_error::code("INC_UPDATE_INSTALL_DIR_INVALID"))?.join(".tennoledger-update");
   recover_from_base(&base,crate::single_instance::is_running,|stage|{
    let runner=stage.join("TennoLedger.Recovery.exe");
    let embedded=include_bytes!(concat!(env!("OUT_DIR"),"/TennoLedger.Update.exe"));
@@ -490,16 +546,16 @@ pub fn recover_if_needed()->Result<bool,String>{
  #[cfg(not(windows))] {Ok(false)}
 }
 #[tauri::command]pub fn incremental_ready(app:tauri::AppHandle)->Result<(),String>{
- if std::env::var_os("TENNOLEDGER_UPDATE_ROLLBACK").is_some(){return Err("上次更新失败，已恢复旧版。可以继续使用并导出诊断信息。".into());}
+ if std::env::var_os("TENNOLEDGER_UPDATE_ROLLBACK").is_some(){return Err(crate::i18n_error::code("INC_UPDATE_ROLLED_BACK"));}
  let Ok(token)=std::env::var("TENNOLEDGER_UPDATE_ACK")else{return Ok(());};
- if token.len()<8||token.len()>80||!token.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err("更新启动标记无效".into());}
- let exe=std::env::current_exe().map_err(|e|e.to_string())?;let dir=exe.parent().ok_or("安装路径无效")?.join(".tennoledger-update").join(token);no_links(&dir)?;
+ if token.len()<8||token.len()>80||!token.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-'){return Err(crate::i18n_error::code("INC_UPDATE_TOKEN_INVALID"));}
+ let exe=std::env::current_exe().map_err(|e|e.to_string())?;let dir=exe.parent().ok_or_else(|| crate::i18n_error::code("INC_UPDATE_INSTALL_DIR_INVALID"))?.join(".tennoledger-update").join(token);no_links(&dir)?;
  let confirmed={
   let _ack=acquire_ack_lock(&dir)?;
   match read_trimmed_state(&dir.join("state"))?.as_deref(){
    Some("starting")=>{write_atomic(&dir.join("ready"),b"ready")?;true}
    Some("committed")=>false,
-   Some("rolling-back")|Some("rolled-back")=>return Err("更新启动超时，正在恢复旧版。".into()),
+   Some("rolling-back")|Some("rolled-back")=>return Err(crate::i18n_error::code("INC_UPDATE_STARTUP_TIMEOUT")),
    _=>false,
   }
  };
@@ -651,6 +707,28 @@ pub fn recover_if_needed()->Result<bool,String>{
   let archive_size=prefix_len+payload.len() as u64+64;
   let payload_for_fb=payload.clone();
 
+  fn read_http_headers(stream: &mut std::net::TcpStream) -> String {
+   let _ = stream.set_nonblocking(false);
+   let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+   let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+   let mut req_bytes = Vec::with_capacity(512);
+   let mut buf = [0u8; 512];
+   while req_bytes.len() < 8192 {
+    match stream.read(&mut buf) {
+     Ok(0) => break,
+     Ok(n) => {
+      req_bytes.extend_from_slice(&buf[..n]);
+      if req_bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+       break;
+      }
+     }
+     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+     Err(_) => break,
+    }
+   }
+   String::from_utf8_lossy(&req_bytes).into_owned()
+  }
+
   // Primary listener returns 503 on every request -> workers must fail over to fallback cleanly.
   let lp=TcpListener::bind("127.0.0.1:0").unwrap();let ap=lp.local_addr().unwrap();
   lp.set_nonblocking(true).unwrap();
@@ -659,8 +737,9 @@ pub fn recover_if_needed()->Result<bool,String>{
   let tp=std::thread::spawn(move||{
    while !stop_p_ref.load(Ordering::Relaxed){
     if let Ok((mut s,_))=lp.accept(){
-     let mut b=[0u8;1024];let _=s.read(&mut b);
+     let _=read_http_headers(&mut s);
      let _=write!(s,"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+     let _=s.flush();
     }else{
      std::thread::sleep(Duration::from_millis(5));
     }
@@ -675,8 +754,7 @@ pub fn recover_if_needed()->Result<bool,String>{
   let tf=std::thread::spawn(move||{
    while !stop_f_ref.load(Ordering::Relaxed){
     if let Ok((mut s,_))=lf.accept(){
-     let mut b=[0u8;2048];let n=s.read(&mut b).unwrap_or(0);
-     let req=String::from_utf8_lossy(&b[..n]);
+     let req=read_http_headers(&mut s);
      if let Some(line)=req.lines().find(|l|l.to_ascii_lowercase().starts_with("range: bytes=")){
       let spec=line.split("bytes=").nth(1).unwrap_or("").trim();
       let mut parts=spec.split('-');
@@ -688,6 +766,7 @@ pub fn recover_if_needed()->Result<bool,String>{
       let header=format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{archive_size}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",slice.len());
       let _=s.write_all(header.as_bytes());
       let _=s.write_all(slice);
+      let _=s.flush();
      }
     }else{
      std::thread::sleep(Duration::from_millis(5));
@@ -721,5 +800,63 @@ pub fn recover_if_needed()->Result<bool,String>{
   assert_eq!(last_done.load(Ordering::Relaxed),payload.len() as u64);
   assert_eq!(fs::read(&gz_path).unwrap(),payload);
   let _=fs::remove_dir_all(&dir);
+ }
+
+ #[test]
+ fn incremental_peek_status_is_side_effect_free_and_reports_busy_disabled_and_pending() {
+  let service = Service::default();
+  let empty = peek_status_for(&service, false, "0.1.20");
+  assert_eq!(empty["disabled"], false);
+  assert_eq!(empty["busy"], false);
+  assert_eq!(empty["hasPending"], false);
+  assert_eq!(empty["downloaded"], false);
+  assert!(empty["version"].is_null());
+
+  let disabled = peek_status_for(&service, true, "0.1.20");
+  assert_eq!(disabled["disabled"], true);
+  assert_eq!(disabled["hasPending"], false);
+
+  {
+   let mut guard = service.0.lock().unwrap();
+   *guard = Some(Pending {
+    manifest: Manifest {
+     schema: 1,
+     version: "0.1.21".into(),
+     archive_size: 1024,
+     files: vec![],
+    },
+    changed: vec![FileEntry {
+     path: "myframe-desktop.exe".into(),
+     sha256: "0".repeat(64),
+     size: 2048,
+     compressed_size: 512,
+     offset: 0,
+    }],
+    removed: vec![],
+    root: PathBuf::from("."),
+    stage: PathBuf::from("."),
+    token: "tok-12345678".into(),
+    mirror: MirrorId::Github,
+    downloaded: true,
+   });
+   // Holding lock simulates active check/download -> peek must report busy without blocking.
+   let busy = peek_status_for(&service, false, "0.1.20");
+   assert_eq!(busy["busy"], true);
+   assert_eq!(busy["hasPending"], false);
+  }
+
+  let pending = peek_status_for(&service, false, "0.1.20");
+  assert_eq!(pending["busy"], false);
+  assert_eq!(pending["hasPending"], true);
+  assert_eq!(pending["downloaded"], true);
+  assert_eq!(pending["version"], "0.1.21");
+  assert_eq!(pending["files"], 1);
+  assert_eq!(pending["bytes"], 512);
+
+  // Peeking again must still see the exact same downloaded offer untouched.
+  let pending_again = peek_status_for(&service, false, "0.1.20");
+  assert_eq!(pending_again["hasPending"], true);
+  assert_eq!(pending_again["downloaded"], true);
+  assert_eq!(pending_again["version"], "0.1.21");
  }
 }

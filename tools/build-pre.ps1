@@ -1,15 +1,18 @@
-param(
+﻿param(
  [switch]$SkipTypecheck,
  [switch]$FrontendOnly,
- [switch]$StopRunning
+ [switch]$StopRunning,
+ [switch]$SkipShortcutUpdate
 )
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $desktopDir = Join-Path $root 'desktop'
 $manifestPath = Join-Path $root 'desktop/src-tauri/Cargo.toml'
-$targetDir = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $root 'desktop/src-tauri/target' }
-$preExe = Join-Path $targetDir 'release/myframe-desktop.exe'
+$targetDir = if ($env:CARGO_TARGET_DIR) { [IO.Path]::GetFullPath($env:CARGO_TARGET_DIR) } else { Join-Path $root 'desktop/src-tauri/target-pre' }
+$builtExe = Join-Path $targetDir 'release/myframe-desktop.exe'
+$preExe = Join-Path $targetDir 'release/TennoLedger-Pre.exe'
+$legacyReleaseExe = Join-Path $root 'desktop/src-tauri/target/release/myframe-desktop.exe'
 
 # Ensure Node >= 20 is active on PATH (auto-select latest nvm install if system default is legacy Node).
 $nodeMajor = 0
@@ -39,12 +42,29 @@ if ($nodeMajor -lt 20) {
 }
 
 if (-not $FrontendOnly) {
- $runningPre = @(Get-Process -Name 'myframe-desktop' -ErrorAction SilentlyContinue | Where-Object {
-  try { $_.Path -and ([IO.Path]::GetFullPath($_.Path) -ieq [IO.Path]::GetFullPath($preExe)) } catch { $false }
- })
+ $allDesktop = @(Get-Process -Name 'TennoLedger-Pre','myframe-desktop' -ErrorAction SilentlyContinue)
+ $runningPre = @()
+ $runningRelease = @()
+ $resolvedPreExe = [IO.Path]::GetFullPath($preExe)
+ $resolvedBuiltExe = [IO.Path]::GetFullPath($builtExe)
+ foreach ($proc in $allDesktop) {
+  $procPath = $null
+  try {
+   if ($proc.Path) { $procPath = [IO.Path]::GetFullPath($proc.Path) }
+  } catch { $procPath = $null }
+  if ($procPath -and (($procPath -ieq $resolvedPreExe) -or ($procPath -ieq $resolvedBuiltExe))) {
+   $runningPre += $proc
+  } elseif ($procPath) {
+   $runningRelease += $procPath
+  }
+ }
+ if ($runningRelease.Count -gt 0) {
+  Write-Output "Detected running Release instance(s) untouched: $($runningRelease -join ', ')"
+  Write-Output "Pre uses dedicated target dir ($targetDir), isolated profile 'org.myframe.desktop.pre', and runs safely side-by-side with Release."
+ }
  if ($runningPre.Count -gt 0) {
   if ($StopRunning) {
-   Write-Output "Stopping running Pre instance(s) of myframe-desktop.exe..."
+   Write-Output "Stopping running Pre instance(s) under $targetDir (Release untouched)..."
    foreach ($proc in $runningPre) {
     Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
    }
@@ -73,19 +93,70 @@ if ($FrontendOnly) {
  exit 0
 }
 
-Write-Output '=== [2/2] Building Pre Tauri release binary (custom-protocol) ==='
+Write-Output "=== [2/2] Building Pre Tauri release binary into dedicated target dir ($targetDir) ==="
 & python (Join-Path $PSScriptRoot 'build_reference_pack.py')
 if ($LASTEXITCODE -ne 0) { throw 'Reference artwork pack build failed' }
 . (Join-Path $PSScriptRoot 'import-msvc.ps1')
-& cargo build --manifest-path $manifestPath --release --features custom-protocol,pre-build --bin myframe-desktop --locked
-if ($LASTEXITCODE -ne 0) { throw 'Cargo release build failed for myframe-desktop' }
+$prevTargetDir = $env:CARGO_TARGET_DIR
+$env:CARGO_TARGET_DIR = $targetDir
+try {
+ & cargo build --manifest-path $manifestPath --release --features custom-protocol,pre-build --bin myframe-desktop --locked
+ if ($LASTEXITCODE -ne 0) { throw 'Cargo release build failed for myframe-desktop (pre-build)' }
+} finally {
+ if ($null -eq $prevTargetDir) {
+  Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue
+ } else {
+  $env:CARGO_TARGET_DIR = $prevTargetDir
+ }
+}
 
+if (-not (Test-Path -LiteralPath $builtExe -PathType Leaf)) {
+ throw "Expected built Pre binary not found: $builtExe"
+}
+
+Copy-Item -LiteralPath $builtExe -Destination $preExe -Force
 if (-not (Test-Path -LiteralPath $preExe -PathType Leaf)) {
- throw "Expected Pre binary not found: $preExe"
+ throw "Expected Pre executable not found after copy: $preExe"
 }
 
 $info = Get-Item -LiteralPath $preExe
 $sizeMb = [Math]::Round($info.Length / 1MB, 1)
-Write-Output "Pre build ready for desktop shortcut verification:"
-Write-Output "  dist: $(Join-Path $desktopDir 'dist')"
-Write-Output "  exe : $($info.FullName) ($sizeMb MB, updated $($info.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')))"
+$shortcutUpdated = $false
+$shortcutPath = $null
+if (-not $SkipShortcutUpdate) {
+ $desktopCandidates = @(
+  [Environment]::GetFolderPath('Desktop'),
+  (Join-Path $env:USERPROFILE 'Desktop')
+ ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique
+ foreach ($deskDir in $desktopCandidates) {
+  $candidateLnk = Join-Path $deskDir 'TennoLedger (Pre).lnk'
+  if (Test-Path -LiteralPath $candidateLnk -PathType Leaf) {
+   try {
+    $shell = New-Object -ComObject WScript.Shell
+    $lnk = $shell.CreateShortcut($candidateLnk)
+    $lnk.TargetPath = $info.FullName
+    $lnk.WorkingDirectory = $info.DirectoryName
+    $lnk.Save()
+    $shortcutUpdated = $true
+    $shortcutPath = $candidateLnk
+   } catch {
+    Write-Warning "Failed to retarget shortcut '$candidateLnk': $($_.Exception.Message)"
+   }
+  }
+ }
+}
+
+Write-Output "Pre preview build ready for side-by-side verification:"
+Write-Output "  dist        : $(Join-Path $desktopDir 'dist')"
+Write-Output "  pre exe     : $($info.FullName) ($sizeMb MB, updated $($info.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')))"
+Write-Output "  target dir  : $targetDir (Release target/release/myframe-desktop.exe untouched)"
+Write-Output "  profile id  : org.myframe.desktop.pre (isolated AppData, LocalAppData/WebView2, SQLite DBs, DPAPI vaults, catalog cache, notifications)"
+Write-Output "  window title: TennoLedger Preview · 天诺手账 (never collides with installed v0.1.20 Release)"
+Write-Output "  mutex       : Local\TennoLedger.Desktop.Pre.Singleton.v1"
+Write-Output "  updater     : disabled (pre-build)"
+Write-Output "  side-by-side: safe to run simultaneously alongside installed Release TennoLedger"
+if ($shortcutUpdated) {
+ Write-Output "  shortcut    : updated '$shortcutPath' -> $($info.FullName)"
+} else {
+ Write-Output "  shortcut tip: if your 'TennoLedger (Pre)' shortcut still points to $legacyReleaseExe, update its target to $($info.FullName)"
+}

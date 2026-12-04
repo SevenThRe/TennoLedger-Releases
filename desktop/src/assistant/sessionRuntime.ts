@@ -12,7 +12,22 @@ import type {
 import type { AssistantResultCard } from '../assistantConfigModel.ts';
 import type { TurnWorkingMemory } from './contextWindowModel.ts';
 import type { ClassifiedAssistantError } from './errorModel.ts';
+import {
+  rankSessionsHybridLocal,
+  type HybridMatchSource,
+} from './semanticVectorModel.ts';
 import type { FollowUpChip } from './suggestionsModel.ts';
+
+export type AssistantSessionSearchHit = {
+  sessionId: string;
+  title: string;
+  updatedAtMs: number;
+  messageCount: number;
+  snippet: string;
+  hybridScore: number;
+  vectorScore: number;
+  matchSource: HybridMatchSource | string;
+};
 
 export type AssistantSessionSummary = {
   id: string;
@@ -81,12 +96,29 @@ type RawRustSessionDetail = {
   messages: RawRustMessage[];
 };
 
+export type SessionBranchSnapshot = {
+  id: string;
+  forkSeq: number;
+  createdAtMs: number;
+  label: string;
+  messages: StoredUiMessage[];
+};
+
+export type SessionBranchGroup = {
+  activeIndex: number;
+  branches: SessionBranchSnapshot[];
+};
+
+export type SessionBranchMap = Record<number, SessionBranchGroup>;
+
 const BROWSER_SESSIONS_PREFIX = 'tennoledger.assistant.sessions.v1:';
+const SESSION_BRANCHES_PREFIX = 'tennoledger.assistant.branches.v1:';
 const MAX_BROWSER_SESSIONS = 12;
+const MAX_BRANCHES_PER_FORK = 8;
 
 function sanitizeScope(scope?: string | null): string {
   if (!scope) return 'default';
-  const cleaned = scope.trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 64);
+  const cleaned = scope.trim().replace(/[^A-Za-z0-9_-]/g, '').slice(0, 96);
   return cleaned || 'default';
 }
 
@@ -396,12 +428,249 @@ export async function deleteAssistantSession(
   sessionId: string,
 ): Promise<void> {
   const safeScope = sanitizeScope(scope);
+  clearSessionBranches(safeScope, sessionId);
   if (native) {
     await invoke('assistant_session_delete', { scope: safeScope, sessionId });
     return;
   }
   const next = readBrowserSessions(safeScope).filter(s => s.id !== sessionId);
   writeBrowserSessions(safeScope, next);
+}
+
+function branchesKey(scope: string | null | undefined, sessionId: string): string {
+  return `${SESSION_BRANCHES_PREFIX}${sanitizeScope(scope)}:${sessionId.trim()}`;
+}
+
+export function loadSessionBranches(
+  scope: string | null | undefined,
+  sessionId: string | null | undefined,
+): SessionBranchMap {
+  if (!sessionId || typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(branchesKey(scope, sessionId));
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: SessionBranchMap = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      const seq = Number(k);
+      if (!Number.isFinite(seq) || seq < 1 || !v || typeof v !== 'object' || Array.isArray(v)) continue;
+      const rec = v as Record<string, unknown>;
+      const branches = Array.isArray(rec.branches)
+        ? (rec.branches as SessionBranchSnapshot[]).filter(
+            b => b && typeof b.id === 'string' && Array.isArray(b.messages),
+          )
+        : [];
+      if (branches.length === 0) continue;
+      const activeIndex =
+        typeof rec.activeIndex === 'number' && Number.isFinite(rec.activeIndex)
+          ? Math.max(0, Math.min(branches.length - 1, Math.round(rec.activeIndex)))
+          : branches.length - 1;
+      out[seq] = { activeIndex, branches };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function saveSessionBranches(
+  scope: string | null | undefined,
+  sessionId: string | null | undefined,
+  map: SessionBranchMap,
+): void {
+  if (!sessionId || typeof localStorage === 'undefined') return;
+  try {
+    if (Object.keys(map).length === 0) {
+      localStorage.removeItem(branchesKey(scope, sessionId));
+      return;
+    }
+    localStorage.setItem(branchesKey(scope, sessionId), JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function clearSessionBranches(
+  scope: string | null | undefined,
+  sessionId: string | null | undefined,
+): void {
+  if (!sessionId || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(branchesKey(scope, sessionId));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function makeBranchLabel(tail: readonly StoredUiMessage[]): string {
+  const firstUser = tail.find(m => m.role === 'user');
+  const raw = (firstUser?.content ?? tail[0]?.content ?? '').replace(/\s+/g, ' ').trim();
+  return raw.length > 42 ? `${raw.slice(0, 42)}…` : raw || 'Branch';
+}
+
+export function snapshotBranchBeforeFork(
+  map: SessionBranchMap,
+  currentMessages: readonly StoredUiMessage[],
+  forkSeq: number,
+  nowMs = Date.now(),
+): SessionBranchMap {
+  const tail = currentMessages.filter(m => m.seq >= forkSeq);
+  if (tail.length === 0) return map;
+  const existing = map[forkSeq];
+  const snapshot: SessionBranchSnapshot = {
+    id: `br-${forkSeq}-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+    forkSeq,
+    createdAtMs: nowMs,
+    label: makeBranchLabel(tail),
+    messages: tail.map(m => ({ ...m })),
+  };
+  if (!existing || existing.branches.length === 0) {
+    return {
+      ...map,
+      [forkSeq]: {
+        activeIndex: 0,
+        branches: [snapshot],
+      },
+    };
+  }
+  const nextBranches = existing.branches.map((b, idx) =>
+    idx === existing.activeIndex
+      ? { ...b, label: snapshot.label, messages: snapshot.messages }
+      : b,
+  );
+  return {
+    ...map,
+    [forkSeq]: {
+      activeIndex: existing.activeIndex,
+      branches: nextBranches.slice(-MAX_BRANCHES_PER_FORK),
+    },
+  };
+}
+
+export function commitActiveBranchTail(
+  map: SessionBranchMap,
+  currentMessages: readonly StoredUiMessage[],
+  forkSeq: number,
+  options?: { appendNew?: boolean; nowMs?: number },
+): SessionBranchMap {
+  const tail = currentMessages.filter(m => m.seq >= forkSeq);
+  if (tail.length === 0) return map;
+  const nowMs = options?.nowMs ?? Date.now();
+  const existing = map[forkSeq];
+  const snapshot: SessionBranchSnapshot = {
+    id: `br-${forkSeq}-${nowMs}-${Math.random().toString(36).slice(2, 6)}`,
+    forkSeq,
+    createdAtMs: nowMs,
+    label: makeBranchLabel(tail),
+    messages: tail.map(m => ({ ...m })),
+  };
+  if (!existing || existing.branches.length === 0) {
+    return {
+      ...map,
+      [forkSeq]: {
+        activeIndex: 0,
+        branches: [snapshot],
+      },
+    };
+  }
+  if (options?.appendNew) {
+    const appended = [...existing.branches, snapshot].slice(-MAX_BRANCHES_PER_FORK);
+    return {
+      ...map,
+      [forkSeq]: {
+        activeIndex: appended.length - 1,
+        branches: appended,
+      },
+    };
+  }
+  const updated = existing.branches.map((b, idx) =>
+    idx === existing.activeIndex
+      ? { ...b, label: snapshot.label, messages: snapshot.messages }
+      : b,
+  );
+  return {
+    ...map,
+    [forkSeq]: {
+      activeIndex: existing.activeIndex,
+      branches: updated,
+    },
+  };
+}
+
+export function selectBranchAtFork(
+  map: SessionBranchMap,
+  currentMessages: readonly StoredUiMessage[],
+  forkSeq: number,
+  nextIndex: number,
+): { map: SessionBranchMap; messages: StoredUiMessage[] } {
+  const group = map[forkSeq];
+  if (!group || group.branches.length === 0) {
+    return { map, messages: [...currentMessages] };
+  }
+  const clamped = Math.max(0, Math.min(group.branches.length - 1, Math.round(nextIndex)));
+  const savedMap = commitActiveBranchTail(map, currentMessages, forkSeq, { appendNew: false });
+  const updatedGroup = savedMap[forkSeq]!;
+  const chosen = updatedGroup.branches[clamped];
+  const prefix = currentMessages.filter(m => m.seq < forkSeq);
+  const nextMap: SessionBranchMap = {
+    ...savedMap,
+    [forkSeq]: {
+      ...updatedGroup,
+      activeIndex: clamped,
+    },
+  };
+  return {
+    map: nextMap,
+    messages: [...prefix, ...chosen.messages.map(m => ({ ...m }))],
+  };
+}
+
+export async function searchAssistantSessionsHybrid(
+  scope: string | null | undefined,
+  query: string,
+  options?: {
+    limit?: number;
+    queryVector?: readonly number[];
+    modelId?: string;
+  },
+): Promise<AssistantSessionSearchHit[]> {
+  const safeScope = sanitizeScope(scope);
+  const trimmedQuery = query.trim();
+  const limit = Math.max(1, Math.min(20, options?.limit ?? 6));
+  if (!trimmedQuery) return [];
+
+  if (native) {
+    try {
+      const rows = await invoke<AssistantSessionSearchHit[]>('assistant_session_search_hybrid', {
+        scope: safeScope,
+        query: trimmedQuery,
+        ...(options?.queryVector ? { queryVector: [...options.queryVector] } : {}),
+        ...(options?.modelId ? { modelId: options.modelId } : {}),
+        limit,
+      });
+      if (Array.isArray(rows)) {
+        return rows.slice(0, limit).map(hit => ({
+          sessionId: String(hit.sessionId ?? ''),
+          title: String(hit.title ?? ''),
+          updatedAtMs: typeof hit.updatedAtMs === 'number' ? hit.updatedAtMs : 0,
+          messageCount: typeof hit.messageCount === 'number' ? hit.messageCount : 0,
+          snippet: String(hit.snippet ?? ''),
+          hybridScore: typeof hit.hybridScore === 'number' ? hit.hybridScore : 0,
+          vectorScore: typeof hit.vectorScore === 'number' ? hit.vectorScore : 0,
+          matchSource: typeof hit.matchSource === 'string' ? hit.matchSource : 'fallback',
+        }));
+      }
+    } catch {
+      // fall through to local hybrid ranker
+    }
+  }
+
+  const sessions = readBrowserSessions(safeScope);
+  return rankSessionsHybridLocal(sessions, trimmedQuery, {
+    limit,
+    queryVector: options?.queryVector,
+  });
 }
 
 export async function truncateAssistantSessionFrom(

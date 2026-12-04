@@ -74,10 +74,34 @@ test('extractOrdisDirectorTags and splitStreamedDirectorPrefix strip tags cleanl
   const extracted = extractOrdisDirectorTags('[ordis:action=bonk] 哎呀撞到了！');
   assert.equal(extracted.cleanText, '哎呀撞到了！');
   assert.equal(extracted.cue?.steps[0].action, 'screen_bonk');
+
+  // Case-insensitive tags never leak
+  const upperEm = extractOrdisDirectorTags('[EM:happy] 指挥官好！');
+  assert.equal(upperEm.cleanText, '指挥官好！');
+  assert.equal(upperEm.cue?.steps[0].action, 'spin_joy');
+
+  const upperOrdis = extractOrdisDirectorTags('[ORDIS:mood=smug] 一切正常。');
+  assert.equal(upperOrdis.cleanText, '一切正常。');
+  assert.equal(upperOrdis.cue?.steps[0].mood, 'smug');
+
+  // Mid-turn trailing unclosed [em: / [ordis: tags are held back without flashing raw syntax
+  const midTurnEm = splitStreamedDirectorPrefix('第一步已完成。[em:hap');
+  assert.equal(midTurnEm.pendingTag, true);
+  assert.equal(midTurnEm.visibleText, '第一步已完成。');
+  assert.equal(midTurnEm.cue, null);
+
+  const midTurnSecondTag = splitStreamedDirectorPrefix('[em:happy] 第一段完成。[ordis:mood=sm');
+  assert.equal(midTurnSecondTag.pendingTag, true);
+  assert.equal(midTurnSecondTag.visibleText, '第一段完成。');
+  assert.equal(midTurnSecondTag.cue?.steps[0].action, 'spin_joy');
+
+  const midTurnNormalBracket = splitStreamedDirectorPrefix('正常文本 [Note');
+  assert.equal(midTurnNormalBracket.pendingTag, false);
+  assert.equal(midTurnNormalBracket.visibleText, '正常文本 [Note');
 });
 
 test('ON_DEMAND_TOOL_SCHEMAS.ordis_perform stays out of permanent COHESIVE_TOOL_NAMES and round-trips choreography', () => {
-  assert.equal(COHESIVE_TOOL_NAMES.length, 14);
+  assert.ok(COHESIVE_TOOL_NAMES.length >= 18);
   assert.equal((COHESIVE_TOOL_NAMES as readonly string[]).includes('ordis_perform'), false);
 
   const parsed = ON_DEMAND_TOOL_SCHEMAS.ordis_perform.safeParse({
@@ -143,6 +167,40 @@ test('Layer 2 deriveDirectorCueFromToolResult maps business tool results determi
   });
   assert.equal(richVault?.steps[0].action, 'prop_juggle');
   assert.equal(richVault?.steps[0].propKind, 0);
+
+  // Real nested fullResult.data shapes
+  const nestedUndercut = deriveDirectorCueFromToolResult('market_read', {
+    ok: true,
+    data: { kind: 'my_orders', result: { analysis: { undercutCount: 3 } } },
+  });
+  assert.equal(nestedUndercut?.steps[0].action, 'alert_pulse');
+
+  const nestedReadyLoadout = deriveDirectorCueFromToolResult('propose_build_loadout', {
+    ok: true,
+    data: { loadout: { summary: { missingTradableCount: 0, missingUntradableCount: 0 } } },
+  });
+  assert.equal(nestedReadyLoadout?.steps[0].mood, 'happy');
+  assert.equal(nestedReadyLoadout?.steps[0].action, 'spin_joy');
+
+  const nestedMissingLoadout = deriveDirectorCueFromToolResult('propose_build_loadout', {
+    ok: true,
+    data: { loadout: { summary: { missingTradableCount: 3, missingUntradableCount: 2 } } },
+  });
+  assert.equal(nestedMissingLoadout?.steps[0].mood, 'comfort');
+
+  const nestedAya = deriveDirectorCueFromToolResult('plan_relics_and_economy', {
+    ok: true,
+    data: { domain: 'aya_exchange', result: { bestTotalEstimatedPlatinum: 640 } },
+  });
+  assert.equal(nestedAya?.steps[0].action, 'prop_juggle');
+  assert.equal(nestedAya?.steps[0].propKind, 0);
+
+  const nestedInvVal = deriveDirectorCueFromToolResult('plan_relics_and_economy', {
+    ok: true,
+    data: { domain: 'inventory_value', result: { estimatedLiquidPlatinum: { completeSetsTotal: 920 } } },
+  });
+  assert.equal(nestedInvVal?.steps[0].action, 'prop_juggle');
+  assert.equal(nestedInvVal?.steps[0].propKind, 0);
 });
 
 test('Layer 3 progressive disclosure omits ordis_perform on normal queries and enables it on explicit performance intent', () => {

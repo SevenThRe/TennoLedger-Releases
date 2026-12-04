@@ -1,5 +1,6 @@
 //! Opt-in helper diagnostic. Never prints raw account data or helper stdout.
 #![allow(dead_code)]
+#[allow(dead_code)] #[path = "../i18n_error.rs"] mod i18n_error;
 #[path = "../account_scope.rs"]
 mod account_scope;
 #[path = "../acquisition.rs"]

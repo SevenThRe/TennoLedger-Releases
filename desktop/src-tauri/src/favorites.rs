@@ -2,7 +2,7 @@ use crate::{collection,store};
 
 // Caller holds AppState's database mutex across this read/modify/write.
 pub fn set(db:&store::Store,id:&str,enabled:bool)->Result<collection::Snapshot,String>{
-    let mut current=db.load_collection()?.ok_or("尚未读取库存，无法保存收藏")?;
+    let mut current=db.load_collection()?.ok_or_else(|| crate::i18n_error::code("FAVORITES_INVENTORY_REQUIRED"))?;
     if enabled {current.favorites.insert(id.to_owned());} else {current.favorites.remove(id);}
     db.save_collection(&current)?;
     Ok(current)

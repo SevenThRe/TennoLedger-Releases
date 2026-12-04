@@ -1,4 +1,5 @@
-import {useEffect,useMemo,useState} from 'react';
+import {useEffect,useMemo,useRef,useState} from 'react';
+import {useFocusTrap} from './useFocusTrap';
 import './farmRoutes.css';
 import {fetchJsonCached} from './staticDataCache';
 import Artwork from './Artwork';
@@ -126,7 +127,9 @@ export default function FarmRoutes({
  const [focusedTarget,setFocusedTarget]=useState('');
  const [limit,setLimit]=useState(40);
  const [pickerOpen,setPickerOpen]=useState(false);
+ const pickerDialogRef=useRef<HTMLElement>(null);
  useEscapeHandler(pickerOpen,()=>{setPickerOpen(false);});
+ useFocusTrap(pickerOpen,pickerDialogRef,{autoFocus:false,restoreFocus:true});
  const [pickerSearch,setPickerSearch]=useState('');
  const [notice,setNotice]=useState('');
  const [extra,setExtra]=useState<ExtraData>(EMPTY_EXTRA);
@@ -483,7 +486,7 @@ export default function FarmRoutes({
   </div>
 
   {pickerOpen&&<div className="modPlanShade" onMouseDown={e=>{if(e.target===e.currentTarget)setPickerOpen(false);}}>
-   <section className="modPlanDetails" role="dialog" aria-modal="true" aria-label={L('添加刷取目标','Add farm target')}>
+   <section ref={pickerDialogRef} tabIndex={-1} className="modPlanDetails" role="dialog" aria-modal="true" aria-label={L('添加刷取目标','Add farm target')}>
     <header><h3>{L('添加刷取目标','Add farm target')}</h3><button type="button" onClick={()=>setPickerOpen(false)}>×</button></header>
     <div>
      <SearchInput autoFocus value={pickerSearch} onChange={setPickerSearch} placeholder={L('搜索 MOD、资源或物品名称','Search mods, resources, or items')} ariaLabel={L('搜索目标物品','Search target items')} clearLabel={L('清空搜索','Clear search')}/>

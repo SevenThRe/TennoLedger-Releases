@@ -1,5 +1,6 @@
 //! Read-only diagnostics: no database writes, raw JSON, account identifiers or memory dumps.
 #![allow(dead_code)]
+#[allow(dead_code)] #[path = "../i18n_error.rs"] mod i18n_error;
 #[path="../account_scope.rs"] mod account_scope;
 #[path="../riven_inventory.rs"] mod riven_inventory;
 #[path = "../account_mastery.rs"] mod account_mastery;

@@ -23,6 +23,7 @@ import {rewardQuote,cachedRewardQuote} from './priceService';
 import {loadRelicQuotes} from './relicQuotes';
 import {relicImage} from './relicImage';
 import {useEffect,useMemo,useRef,useState} from 'react';
+import {useVirtualizer} from '@tanstack/react-virtual';
 import {AnimatePresence,m} from 'motion/react';
 import {MOTION_DURATIONS,MOTION_EASE} from './motionModel';
 import {MotionNumber,popoverMotionProps,TabPill,useMotion} from './MotionProvider';
@@ -37,8 +38,19 @@ import {rewardParentState} from './relicExtrasModel';
 import RelicExtras from './RelicExtras';
 import {expectedBest,lowestSell} from './relicExtrasModel';
 const relicQA=import.meta.env.DEV&&new URLSearchParams(location.search).get('qa')==='workshop';
+const RELIC_FILTERS_KEY='tennoledger.relicPlanner.filters.v1';
+type SavedRelicFilters={era?:string;level?:string;stock?:string;vault?:string;players?:number;sort?:string;descending?:boolean;rewardFilter?:string;parentFilter?:string;favoriteMode?:string;tenCopies?:string};
+function readSavedRelicFilters():SavedRelicFilters{
+ try{
+  const raw=localStorage.getItem(RELIC_FILTERS_KEY);
+  if(!raw)return {};
+  const p:unknown=JSON.parse(raw);
+  return p&&typeof p==='object'&&!Array.isArray(p)?(p as SavedRelicFilters):{};
+ }catch{return {};}
+}
 export default function RelicPlanner(){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en');
+ const savedRelic=useMemo(readSavedRelicFilters,[]);
  const {reduced}=useMotion();
  const gridRef=useRef<HTMLDivElement|null>(null);
  const [scrolled,setScrolled]=useState(false);
@@ -54,7 +66,7 @@ export default function RelicPlanner(){
  useEffect(()=>()=>{if(filterTimer.current!==null)clearTimeout(filterTimer.current);},[]);
  const L=(zh:string,english:string)=>en?english:zh;
  const [overview,setOverview]=useState<Relic|null>(null);
- const [catalog,setCatalog]=useState<MasteryItem[]>([]),[sources,setSources]=useState<Sources|null>(null),[rewardFilter,setRewardFilter]=useState('all'),[parentFilter,setParentFilter]=useState('all');
+ const [catalog,setCatalog]=useState<MasteryItem[]>([]),[sources,setSources]=useState<Sources|null>(null),[rewardFilter,setRewardFilter]=useState(savedRelic.rewardFilter||'all'),[parentFilter,setParentFilter]=useState(savedRelic.parentFilter||'all');
  useEffect(()=>{void Promise.all([fetch('/catalog.json').then(r=>r.json()),fetch('/mastery-sources.json').then(r=>r.json())]).then(([c,s])=>{setCatalog(c.items);setSources(s);}).catch(()=>{});},[]);
  const lookup=useMemo(()=>{const parents=new Map<string,MasteryItem[]>(),images=new Map(catalog.map(i=>[i.id,i.image]));for(const item of catalog){if(item.maxRank<=0)continue;for(const id of new Set([item.id,...(sources?.items[item.id]?.parts??[]).flatMap(p=>[p.itemId,p.ownedItemId].filter((x):x is string=>!!x))])){const group=parents.get(id)??[];group.push(item);parents.set(id,group);}}return {parents,images};},[catalog,sources]);
  const rewardNames=useMemo(()=>{const byId=new Map(catalog.map(i=>[i.id,i])),name=craftingNames(byId);return (id:string)=>byId.has(id)?name(id):'';},[catalog]);
@@ -65,9 +77,12 @@ export default function RelicPlanner(){
  const [quotes,setQuotes]=useState<Record<string,number|null>>({}),[pricing,setPricing]=useState('');
  const {favorites,toggleFavorite,favoriteError}=useRelicFavorites();
  const {scope}=useAccounts();
- const [favoriteMode,setFavoriteMode]=useState('all'),[tenCopies,setTenCopies]=useState('');
+ const [favoriteMode,setFavoriteMode]=useState(savedRelic.favoriteMode||'all'),[tenCopies,setTenCopies]=useState(savedRelic.tenCopies||'');
  const onlyFavorites=favoriteMode==='yes';
- const [items,setItems]=useState<Relic[]>([]),[snapshot,setSnapshot]=useState<Inventory|null>(null),[error,setError]=useState(''),[q,setQ]=useState(''),[era,setEra]=useState(''),[level,setLevel]=useState(''),[stock,setStock]=useState('owned'),[vault,setVault]=useState('all'),[minimum,setMinimum]=useState(1),[players,setPlayers]=useState(1),[selected,setSelected]=useState<string|null>(null),[wanted,setWanted]=useState<Set<string>>(new Set()),[sort,setSort]=useState('plat'),[descending,setDescending]=useState(true);
+ const [items,setItems]=useState<Relic[]>([]),[snapshot,setSnapshot]=useState<Inventory|null>(null),[error,setError]=useState(''),[q,setQ]=useState(''),[era,setEra]=useState(savedRelic.era||''),[level,setLevel]=useState(savedRelic.level||''),[stock,setStock]=useState(savedRelic.stock||'owned'),[vault,setVault]=useState(savedRelic.vault||'all'),[minimum,setMinimum]=useState(1),[players,setPlayers]=useState(typeof savedRelic.players==='number'&&savedRelic.players>=1&&savedRelic.players<=4?savedRelic.players:1),[selected,setSelected]=useState<string|null>(null),[wanted,setWanted]=useState<Set<string>>(new Set()),[sort,setSort]=useState(savedRelic.sort||'plat'),[descending,setDescending]=useState(savedRelic.descending!==false);
+ useEffect(()=>{
+  try{localStorage.setItem(RELIC_FILTERS_KEY,JSON.stringify({era,level,stock,vault,players,sort,descending,rewardFilter,parentFilter,favoriteMode,tenCopies}));}catch{}
+ },[era,level,stock,vault,players,sort,descending,rewardFilter,parentFilter,favoriteMode,tenCopies]);
  useEffect(()=>{
   if(!native)return;
   const restored:Record<string,number|null>={};
@@ -89,6 +104,27 @@ export default function RelicPlanner(){
  const score=(g:{base:string;variants:Relic[]})=>{if(sort==='stock'){const n=g.variants.map(r=>count(r.id));return n.some(x=>x===null)?null:n.reduce<number>((a,b)=>a+(b??0),0);}if(sort==='missing'){const n=g.variants[0].rewards.filter(r=>!isFormaReward(r.id)).map(r=>{const n=count(r.id),p=parentOwned(r.id);return missingReward(n,p);});return n.some(x=>x===null)?null:n.filter(x=>x===true).length;}if(sort==='efficiency'||sort==='platEfficiency'){return refinementGain(allVariants.get(g.base)??[],value);}return groupedValue(g.variants.map(value),descending);};
  const groups=groupRelics(rows).sort((a,b)=>{const byName=a.base.localeCompare(b.base,undefined,{numeric:true});if(favoriteMode==='order'){const fav=(g:typeof a)=>isRelicFavorite(favorites,g.variants[0],items)||g.variants[0].rewards.some(r=>rewardFavorite(r.id));const difference=Number(fav(b))-Number(fav(a));if(difference)return difference;}return sort==='name'?(descending?byName:-byName):compareRelicValues(score(a),score(b),descending)||byName;});
  const {items:visibleGroups,limited:resultsLimited}=relicResultWindow(groups,preferences.fullInventoryExperienceEnabled,showAllResults);
+ const [relicCols,setRelicCols]=useState(2);
+ useEffect(()=>{
+  const node=gridRef.current;
+  if(!node)return;
+  const compute=()=>{
+   const w=node.clientWidth||720;
+   setRelicCols(Math.max(1,Math.floor((w+12)/(340+12))));
+  };
+  compute();
+  const observer=new ResizeObserver(compute);
+  observer.observe(node);
+  return()=>observer.disconnect();
+ },[]);
+ const relicRowCount=Math.ceil(visibleGroups.length/Math.max(1,relicCols));
+ const relicVirtualizer=useVirtualizer({
+  count:relicRowCount,
+  getScrollElement:()=>gridRef.current,
+  estimateSize:()=>280,
+  overscan:3,
+  gap:12,
+ });
 
  const priceRun=useRef(0),[priceNotice,setPriceNotice]=useState('');
  useEffect(()=>{priceRun.current++;setPricing('');return()=>{priceRun.current++;};},[q,era,level,stock,vault,minimum,sort,descending,rewardFilter,parentFilter,onlyFavorites,snapshot,favoriteMode,tenCopies]);
@@ -155,10 +191,10 @@ export default function RelicPlanner(){
 <div className="relicListStatus"><span>{visibleGroups.length} {L('种遗物','relics')}{resultsLimited?L(' 已显示',' shown'):''}</span><button disabled={!native||!!pricing} onClick={()=>void refreshVisible()}>{pricing||L('刷新行情 · PC','Refresh prices · PC')}</button>{priceNotice&&<small role="status">{priceNotice}</small>}</div>
 </div>
 <div className="relicPlannerBody"><div className="relicGrid" ref={gridRef} onScroll={e=>{const next=e.currentTarget.scrollTop>4;setScrolled(prev=>prev===next?prev:next);}}>
-{visibleGroups.map(g=>{const first=g.variants[0],favorite=isRelicFavorite(favorites,first,items)||first.rewards.some(r=>rewardFavorite(r.id));return <article className={'relicPlannerCard '+(active?.base===g.base?'selected ':'')+(favorite?'favoriteRelic':'')} key={g.base} onClick={e=>{if(!(e.target as HTMLElement).closest('button'))choose(first);}}>
+{visibleGroups.length>0&&<div className="virtualGridContainer" style={{height:relicVirtualizer.getTotalSize()}}>{(()=>{const vRows=relicVirtualizer.getVirtualItems();const rowsToRender=vRows.length>0?vRows:Array.from({length:Math.min(relicRowCount,4)},(_,index)=>({index,start:index*292}));return rowsToRender.map(vRow=>{const slice=visibleGroups.slice(vRow.index*relicCols,(vRow.index+1)*relicCols);return <div key={vRow.index} data-index={vRow.index} ref={relicVirtualizer.measureElement} className="virtualGridRow" style={{transform:`translateY(${vRow.start}px)`,gridTemplateColumns:`repeat(${relicCols},minmax(0,1fr))`}}>{slice.map(g=>{const first=g.variants[0],favorite=isRelicFavorite(favorites,first,items)||first.rewards.some(r=>rewardFavorite(r.id));return <article className={'relicPlannerCard '+(active?.base===g.base?'selected ':'')+(favorite?'favoriteRelic':'')} key={g.base} onClick={e=>{if(!(e.target as HTMLElement).closest('button'))choose(first);}}>
 <div className="relicCardHeader"><div className="relicArtwork"><img src={relicImage(first.era,g.variants.some(r=>r.refinement==='Radiant'&&(count(r.id)??0)>0)?'Radiant':first.refinement)} alt=""/><span className="relicOwnedCount">×{g.variants.some(r=>count(r.id)===null)?'—':g.variants.reduce((n,r)=>n+(count(r.id)??0),0)}</span></div><div className="relicCardTitle"><h3>{g.base}</h3><div className="relicCardBadges"><span className={'relicVaultBadge '+(first.vaulted?'vaulted':'')}><img src={'/reference/ui/'+(first.vaulted===true?'vaulted.png':first.vaulted===false?'notVaulted.png':'question.png')} alt=""/>{first.vaulted===null?L('入库未知','Vault unknown'):first.vaulted?L('已入库','Vaulted'):L('未入库','Unvaulted')}</span><button className="relicFavoriteButton" aria-label={L('收藏 ','Favorite ')+g.base} aria-pressed={isRelicFavorite(favorites,first,items)} onClick={()=>toggleFavorite(first,items)}><img src={'/reference/ui/'+(favorite?'star2.png':'starEmpty.png')} alt=""/></button></div></div><button className="relicOpenButton" aria-label={L('打开遗物详情 ','Open relic details ')+g.base} onClick={()=>choose(first)}><svg viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button></div>
 <div className="relicRefinementTable"><div className="relicRefinementTableHeader"><span>{L('精炼','Refinement')}</span><span>{L('拥有','Owned')}</span><span><img src="/reference/ui/platinum.png" alt={L('白金','Platinum')}/>{L('均值','Avg.')}</span><span><img src="/reference/ui/ducats.png" alt={L('杜卡德','Ducats')}/>{L('均值','Avg.')}</span></div>{plannerRefinementRows(g.variants,snapshot,stock).map(r=><button key={r.id} className={'relicRefinementRow '+((count(r.id)??0)===0?'not-owned':'')} title={L('查看精炼奖励：','View refinement rewards: ')+refinementLabel(r.refinement,en)} onClick={()=>choose(r)}><span>{refinementLabel(r.refinement,en)}</span><span>×{count(r.id)??'—'}</span><strong>{expectedBest(r,quotes,players)?.toFixed(1)??'—'}</strong><strong>{expectedBest(r,relicDucatValues(r),players)?.toFixed(1)??'—'}</strong></button>)}</div>
-<div className="relicCardRewards">{first.rewards.map(r=><button key={r.id} className={'relicRewardPreview '+((count(r.id)??0)>0?'owned ':'')+(matchesRelicReward(r,q,rewardNames(r.id))?'search-match':'')} title={(en?r.name:rewardNames(r.id)||r.name)} onClick={()=>choose(first)}><span className="relicRewardPicture">{rewardImage(r.id)&&<img src={rewardImage(r.id)} alt=""/>}</span><span className="relicRewardText"><span className="relicRewardName">{en?r.name:rewardNames(r.id)||r.name}</span><span className="relicRewardMeta">{(count(r.id)??0)>0&&<span>{L('已拥有','Owned')} ×{count(r.id)}</span>}{parentOwned(r.id)===true&&<img src="/reference/ui/tick.png" alt={parentState(r.id)==='mastered'?L('成品已精通','Parent mastered'):L('成品已拥有','Parent owned')}/>}{rewardFavorite(r.id)&&<img src="/reference/ui/star2.png" alt={L('已收藏','Favorite')}/>}</span></span></button>)}</div></article>;})}
+<div className="relicCardRewards">{first.rewards.map(r=><button key={r.id} className={'relicRewardPreview '+((count(r.id)??0)>0?'owned ':'')+(matchesRelicReward(r,q,rewardNames(r.id))?'search-match':'')} title={(en?r.name:rewardNames(r.id)||r.name)} onClick={()=>choose(first)}><span className="relicRewardPicture">{rewardImage(r.id)&&<img src={rewardImage(r.id)} alt=""/>}</span><span className="relicRewardText"><span className="relicRewardName">{en?r.name:rewardNames(r.id)||r.name}</span><span className="relicRewardMeta">{(count(r.id)??0)>0&&<span>{L('已拥有','Owned')} ×{count(r.id)}</span>}{parentOwned(r.id)===true&&<img src="/reference/ui/tick.png" alt={parentState(r.id)==='mastered'?L('成品已精通','Parent mastered'):L('成品已拥有','Parent owned')}/>}{rewardFavorite(r.id)&&<img src="/reference/ui/star2.png" alt={L('已收藏','Favorite')}/>}</span></span></button>)}</div></article>;})}</div>;});})()}</div>}
 {resultsLimited&&<div className="relicResultsMore"><span>{L('显示前 50 条匹配结果','Showing the first 50 matches')}</span><button onClick={()=>setShowAllResults(true)}>{L('显示全部匹配结果','Show all matches')}</button></div>}
 {!rows.length&&<div className="relicPlannerEmpty"><h3>{L('没有匹配的遗物','No matching relics')}</h3><p>{L('尝试其他搜索条件，或清除筛选。','Try a different search or clear your filters.')}</p><button onClick={()=>{setQ('');setEra('');clearFilters();}}>{L('清除搜索与筛选','Clear search & filters')}</button></div>}
 </div></div>

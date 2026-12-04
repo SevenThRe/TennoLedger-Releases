@@ -2,13 +2,36 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, m } from 'motion/react';
 import { useTranslation } from 'react-i18next';
-import { Search, ArrowRight, Sparkles, Compass, SlidersHorizontal, RefreshCw, Layers, Bell, PictureInPicture2 } from 'lucide-react';
+import {
+  Search,
+  ArrowRight,
+  Sparkles,
+  Compass,
+  SlidersHorizontal,
+  RefreshCw,
+  Layers,
+  Bell,
+  PictureInPicture2,
+  Keyboard,
+  PanelLeft,
+  PanelRight,
+  ListChecks,
+  Loader2,
+} from 'lucide-react';
 import { useEscapeHandler } from './escapeStack';
 import { useFocusTrap } from './useFocusTrap';
 import { modalBackdropProps, modalPanelProps, TabPill, useMotion } from './MotionProvider';
-import { queryCommandPalette, type PaletteCatalogItem, type PaletteEntry, type PaletteRouteTarget } from './commandPaletteModel';
+import {
+  parsePaletteQuery,
+  queryCommandPalette,
+  type PaletteCatalogItem,
+  type PaletteEntry,
+  type PaletteRouteTarget,
+  type PaletteTrackerItem,
+} from './commandPaletteModel';
 import Artwork from './Artwork';
 import type { DetailItem } from './ItemDetails';
+import { useTodos } from './useTodos';
 import './commandPalette.css';
 
 type FullCatalogItem = DetailItem & PaletteCatalogItem;
@@ -59,6 +82,8 @@ function recordRecentId(id: string): string[] {
   return next;
 }
 
+type SectionKey = 'recent' | 'page' | 'setting' | 'action' | 'tracker' | 'item';
+
 export default function CommandPalette({
   open,
   statsTabEnabled,
@@ -72,6 +97,9 @@ export default function CommandPalette({
   onSyncGame,
   onOpenNotifications,
   onOpenArbLive,
+  onOpenShortcuts,
+  onToggleNavRail,
+  onToggleWorldRail,
 }: {
   open: boolean;
   statsTabEnabled: boolean;
@@ -85,15 +113,20 @@ export default function CommandPalette({
   onSyncGame: () => void;
   onOpenNotifications?: () => void;
   onOpenArbLive?: () => void;
+  onOpenShortcuts?: () => void;
+  onToggleNavRail?: () => void;
+  onToggleWorldRail?: () => void;
 }) {
   const { i18n } = useTranslation();
   const en = i18n.language.startsWith('en');
   const L = (zh: string, english: string) => (en ? english : zh);
   const { reduced } = useMotion();
+  const todoStore = useTodos();
 
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
   const [catalog, setCatalog] = useState<FullCatalogItem[]>(() => cachedCatalog ?? []);
+  const [catalogLoading, setCatalogLoading] = useState(() => !cachedCatalog);
   const [recentIds, setRecentIds] = useState<string[]>(() => readRecentIds());
   const dialogRef = useRef<HTMLElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -108,9 +141,14 @@ export default function CommandPalette({
     setActiveIndex(0);
     setRecentIds(readRecentIds());
     let active = true;
-    void loadPaletteCatalog().then((list) => {
-      if (active) setCatalog(list);
-    });
+    if (!cachedCatalog) setCatalogLoading(true);
+    void loadPaletteCatalog()
+      .then((list) => {
+        if (active) setCatalog(list);
+      })
+      .finally(() => {
+        if (active) setCatalogLoading(false);
+      });
     const timer = setTimeout(() => inputRef.current?.focus(), 10);
     return () => {
       active = false;
@@ -123,11 +161,34 @@ export default function CommandPalette({
     [catalog],
   );
 
+  const trackers = useMemo<PaletteTrackerItem[]>(() => {
+    return todoStore.todos
+      .filter((todo) => !todo.completed)
+      .slice(0, 20)
+      .map((todo) => ({
+        id: `todo:${todo.id}`,
+        kind: 'todo' as const,
+        zh: todo.title,
+        en: todo.title,
+        subtitleZh: todo.notes || (todo.resetPolicy !== 'none' ? '循环目标 · 前往日常与待办' : '战术待办目标 · 前往 Ordis'),
+        subtitleEn: todo.notes || (todo.resetPolicy !== 'none' ? 'Recurring goal · Open Routine' : 'Tactical todo · Open Ordis'),
+        target: todo.resetPolicy !== 'none' ? { page: 'routine' } : { page: 'ordis' },
+        keywords: [todo.category, String(todo.priority), todo.resetPolicy],
+      }));
+  }, [todoStore.todos]);
+
   const recentSet = useMemo(() => new Set(recentIds), [recentIds]);
+  const parsedQuery = useMemo(() => parsePaletteQuery(query), [query]);
 
   const results = useMemo(
-    () => queryCommandPalette(query, catalog, { statsTabEnabled, maxItems: 12, recentIds }),
-    [query, catalog, statsTabEnabled, recentIds],
+    () =>
+      queryCommandPalette(query, catalog, {
+        statsTabEnabled,
+        maxItems: 12,
+        recentIds,
+        trackers,
+      }),
+    [query, catalog, statsTabEnabled, recentIds, trackers],
   );
 
   useEffect(() => {
@@ -135,12 +196,30 @@ export default function CommandPalette({
   }, [query]);
 
   const clampedIndex = results.length ? Math.min(activeIndex, results.length - 1) : -1;
+  const activeOptionId = clampedIndex >= 0 ? `cmd-palette-opt-${clampedIndex}` : undefined;
+
+  const sectionForEntry = useCallback(
+    (entry: PaletteEntry): SectionKey => {
+      if (!query.trim() && recentSet.has(entry.id)) return 'recent';
+      return entry.kind;
+    },
+    [query, recentSet],
+  );
+
+  const sectionTitle = (key: SectionKey): string => {
+    if (key === 'recent') return L('最近使用', 'Recent');
+    if (key === 'action') return L('快捷操作', 'Actions');
+    if (key === 'page') return L('页面与子视图', 'Pages & Views');
+    if (key === 'setting') return L('设置直达', 'Settings');
+    if (key === 'tracker') return L('待办与追踪', 'Todos & Trackers');
+    return L('物品与图鉴', 'Catalog Items');
+  };
 
   const execute = useCallback(
     (entry: PaletteEntry, secondary = false) => {
       setRecentIds(recordRecentId(entry.id));
       onClose();
-      if (entry.kind === 'page') {
+      if (entry.kind === 'page' || entry.kind === 'setting' || entry.kind === 'tracker') {
         onNavigate(entry.target);
         return;
       }
@@ -155,9 +234,12 @@ export default function CommandPalette({
       if (entry.id === 'toggle-assistant') onToggleAssistant();
       else if (entry.id === 'toggle-reduced-motion') onToggleReducedMotion();
       else if (entry.id === 'sync-game') onSyncGame();
-      else if (entry.id === 'open-settings') onNavigate({ page: 'settings' });
+      else if (entry.id === 'open-settings') onNavigate({ page: 'settings', view: 'general' });
       else if (entry.id === 'open-notifications') onOpenNotifications?.();
       else if (entry.id === 'open-arb-live') onOpenArbLive?.();
+      else if (entry.id === 'open-shortcuts') onOpenShortcuts?.();
+      else if (entry.id === 'toggle-nav-rail') onToggleNavRail?.();
+      else if (entry.id === 'toggle-world-rail') onToggleWorldRail?.();
     },
     [
       catalogMap,
@@ -167,9 +249,12 @@ export default function CommandPalette({
       onOpenArbLive,
       onOpenItem,
       onOpenNotifications,
+      onOpenShortcuts,
       onSyncGame,
       onToggleAssistant,
+      onToggleNavRail,
       onToggleReducedMotion,
+      onToggleWorldRail,
     ],
   );
 
@@ -187,15 +272,30 @@ export default function CommandPalette({
         </span>
       );
     }
+    if (entry.kind === 'setting') {
+      return <SlidersHorizontal size={16} aria-hidden="true" />;
+    }
+    if (entry.kind === 'tracker') {
+      return <ListChecks size={16} aria-hidden="true" />;
+    }
     if (entry.kind === 'action') {
       if (entry.id === 'toggle-assistant') return <Compass size={16} aria-hidden="true" />;
       if (entry.id === 'sync-game') return <RefreshCw size={16} aria-hidden="true" />;
       if (entry.id === 'toggle-reduced-motion') return <Sparkles size={16} aria-hidden="true" />;
       if (entry.id === 'open-notifications') return <Bell size={16} aria-hidden="true" />;
       if (entry.id === 'open-arb-live') return <PictureInPicture2 size={16} aria-hidden="true" />;
+      if (entry.id === 'open-shortcuts') return <Keyboard size={16} aria-hidden="true" />;
+      if (entry.id === 'toggle-nav-rail') return <PanelLeft size={16} aria-hidden="true" />;
+      if (entry.id === 'toggle-world-rail') return <PanelRight size={16} aria-hidden="true" />;
       return <SlidersHorizontal size={16} aria-hidden="true" />;
     }
     return <Layers size={16} aria-hidden="true" />;
+  };
+
+  const applyScopePrefix = (prefix: '' | '>' | '@' | '#' | '?') => {
+    const clean = parsedQuery.term;
+    setQuery(prefix ? `${prefix} ${clean}`.trimEnd() + (clean ? '' : ' ') : clean);
+    inputRef.current?.focus();
   };
 
   if (typeof document === 'undefined') return null;
@@ -227,6 +327,12 @@ export default function CommandPalette({
               } else if (e.key === 'ArrowUp') {
                 e.preventDefault();
                 setActiveIndex((idx) => (idx - 1 + results.length) % results.length);
+              } else if (e.key === 'Home') {
+                e.preventDefault();
+                setActiveIndex(0);
+              } else if (e.key === 'End') {
+                e.preventDefault();
+                setActiveIndex(results.length - 1);
               } else if (e.key === 'Enter' && clampedIndex >= 0) {
                 e.preventDefault();
                 execute(results[clampedIndex], e.ctrlKey || e.metaKey);
@@ -238,25 +344,68 @@ export default function CommandPalette({
               <input
                 ref={inputRef}
                 type="text"
+                role="combobox"
+                aria-expanded={open}
+                aria-controls="cmd-palette-listbox"
+                aria-activedescendant={activeOptionId}
+                aria-autocomplete="list"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={L(
-                  '搜索战甲/武器/MOD（支持拼音）、页面或快捷操作…',
-                  'Search warframes, weapons, mods, pages, or actions…',
+                  '搜索战甲/武器/MOD、子视图，或输入 > 操作 / @ 物品 / # 待办 / ? 设置…',
+                  'Search items, views, or prefix > actions / @ items / # todos / ? settings…',
                 )}
                 aria-label={L('搜索命令与物品', 'Search commands and items')}
               />
+              {catalogLoading && (
+                <span className="cmdPaletteLoading" role="status" aria-label={L('正在加载目录…', 'Loading catalog…')}>
+                  <Loader2 size={14} className="cmdPaletteSpin" aria-hidden="true" />
+                </span>
+              )}
               <kbd className="cmdPaletteEsc">ESC</kbd>
             </div>
 
-            <div className="cmdPaletteList" ref={listRef} role="listbox">
+            <div className="cmdPaletteScopes" role="group" aria-label={L('范围筛选', 'Scope filters')}>
+              {(
+                [
+                  ['', L('全部', 'All')],
+                  ['>', L('> 操作', '> Actions')],
+                  ['@', L('@ 物品', '@ Items')],
+                  ['#', L('# 待办/订单', '# Todos/Orders')],
+                  ['?', L('? 设置', '? Settings')],
+                ] as const
+              ).map(([prefix, label]) => (
+                <button
+                  key={prefix || 'all'}
+                  type="button"
+                  className={'cmdPaletteScopeChip' + (parsedQuery.prefix === prefix ? ' is-active' : '')}
+                  aria-pressed={parsedQuery.prefix === prefix}
+                  onClick={() => applyScopePrefix(prefix)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            <div
+              id="cmd-palette-listbox"
+              className="cmdPaletteList"
+              ref={listRef}
+              role="listbox"
+              aria-label={L('命令面板结果', 'Command palette results')}
+            >
               {results.length === 0 ? (
                 <div className="cmdPaletteEmpty">
-                  {L('未找到匹配的页面、命令或物品', 'No matching pages, actions, or items')}
+                  {catalogLoading && (parsedQuery.scope === 'item' || parsedQuery.term.length > 0)
+                    ? L('正在加载物品目录…', 'Loading catalog items…')
+                    : L('未找到匹配的页面、命令或物品', 'No matching pages, actions, or items')}
                 </div>
               ) : (
                 results.map((entry, idx) => {
                   const active = idx === clampedIndex;
+                  const section = sectionForEntry(entry);
+                  const prevSection = idx > 0 ? sectionForEntry(results[idx - 1]) : null;
+                  const showHeader = section !== prevSection;
                   const title = en ? entry.en : entry.zh;
                   const subtitle =
                     entry.kind === 'item'
@@ -275,32 +424,59 @@ export default function CommandPalette({
                     ? L('最近', 'Recent')
                     : entry.kind === 'item'
                       ? L('详情', 'Details')
-                      : entry.kind === 'action'
-                        ? entry.shortcut ?? L('操作', 'Action')
-                        : L('页面', 'Page');
+                      : entry.kind === 'setting'
+                        ? L('设置', 'Settings')
+                        : entry.kind === 'tracker'
+                          ? entry.trackerKind === 'todo'
+                            ? L('待办', 'Todo')
+                            : L('订单', 'Order')
+                          : entry.kind === 'action'
+                            ? entry.shortcut ?? L('操作', 'Action')
+                            : L('页面', 'Page');
 
                   return (
-                    <button
-                      type="button"
-                      key={entry.id}
-                      role="option"
-                      aria-selected={active}
-                      data-palette-idx={idx}
-                      className={'cmdPaletteRow motionTabBtn' + (active ? ' active' : '')}
-                      onMouseEnter={() => setActiveIndex(idx)}
-                      onClick={() => execute(entry)}
-                    >
-                      {active && <TabPill layoutId="cmd-palette-active" className="motionTabPill cmdPaletteActiveBg" />}
-                      <span className="cmdPaletteRowIcon">{renderEntryIcon(entry)}</span>
-                      <span className="cmdPaletteRowBody">
-                        <strong>{title}</strong>
-                        <small>{subtitle}</small>
-                      </span>
-                      <span className="cmdPaletteRowMeta">
-                        <span className={'cmdPaletteBadge kind-' + entry.kind}>{badge}</span>
-                        <ArrowRight size={13} className="cmdPaletteArrow" aria-hidden="true" />
-                      </span>
-                    </button>
+                    <div key={entry.id} className="cmdPaletteItemWrap">
+                      {showHeader && (
+                        <div className="cmdPaletteSectionHeader" role="presentation">
+                          {sectionTitle(section)}
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        id={`cmd-palette-opt-${idx}`}
+                        role="option"
+                        aria-selected={active}
+                        data-palette-idx={idx}
+                        className={'cmdPaletteRow motionTabBtn' + (active ? ' active' : '')}
+                        onMouseEnter={() => setActiveIndex(idx)}
+                        onClick={() => execute(entry)}
+                      >
+                        {active && <TabPill layoutId="cmd-palette-active" className="motionTabPill cmdPaletteActiveBg" />}
+                        <span className="cmdPaletteRowIcon">{renderEntryIcon(entry)}</span>
+                        <span className="cmdPaletteRowBody">
+                          <strong>{title}</strong>
+                          <small>{subtitle}</small>
+                        </span>
+                        <span className="cmdPaletteRowMeta">
+                          {entry.kind === 'item' && onAskItem && active && (
+                            <span
+                              className="cmdPaletteSecondaryAction"
+                              role="button"
+                              tabIndex={-1}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                execute(entry, true);
+                              }}
+                              title={L('向 Ordis 提问此物品 (Ctrl+Enter)', 'Ask Ordis about this item (Ctrl+Enter)')}
+                            >
+                              {L('问 Ordis', 'Ask AI')}
+                            </span>
+                          )}
+                          <span className={'cmdPaletteBadge kind-' + entry.kind}>{badge}</span>
+                          <ArrowRight size={13} className="cmdPaletteArrow" aria-hidden="true" />
+                        </span>
+                      </button>
+                    </div>
                   );
                 })
               )}

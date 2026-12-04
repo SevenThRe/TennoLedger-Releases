@@ -10,7 +10,7 @@
  * - Standard Warframe.market whisper builder & 1.5x overprice guard.
  * Zero React/Tauri/DOM dependencies (ARCH001 pure model).
  */
-import type { ShardFrame } from '../archonModel.ts';
+import { describeShard, type ShardFrame } from '../archonModel.ts';
 import type { PlannerMod } from '../modPlannerModel.ts';
 import { modRankOwnership, modUpgradeCost } from '../modUpgradePlan.ts';
 import type { Riven } from '../rivenModel.ts';
@@ -23,6 +23,7 @@ export type ModPolarity =
   | 'naramon'
   | 'zenurik'
   | 'unairu'
+  | 'penjaga'
   | 'umbra'
   | 'aura'
   | 'universal';
@@ -132,6 +133,33 @@ export type ResolvedLoadoutSlot = LoadoutSlotDraft & {
   riven?: Riven;
 };
 
+export type WarframeAbilityStatsEstimate = {
+  kind: 'warframe';
+  strengthPct: number;
+  durationPct: number;
+  rangePct: number;
+  efficiencyPct: number;
+  rawEfficiencyPct: number;
+  archonShardBonuses: string[];
+};
+
+export type WeaponDpsEstimate = {
+  kind: 'weapon';
+  damageMult: number;
+  multishotMult: number;
+  critChancePct: number;
+  critMultiplier: number;
+  statusChancePct: number;
+  elementalMult: number;
+  fireRateMult: number;
+  avgCritMult: number;
+  burstDpsIndex: number;
+  sustainedDpsIndex: number;
+  activeElements: string[];
+};
+
+export type LoadoutStatSummary = WarframeAbilityStatsEstimate | WeaponDpsEstimate;
+
 export type ResolvedBuildLoadout = {
   draft: LoadoutDraft;
   templateId: LoadoutTemplateId;
@@ -165,6 +193,7 @@ export type ResolvedBuildLoadout = {
     platinumSufficient: boolean | null;
   };
   archonShardFrame?: ShardFrame;
+  statSummary?: LoadoutStatSummary;
 };
 
 export type RawBuildProposalSlotInput = {
@@ -224,6 +253,7 @@ const VALID_POLARITIES = new Set<ModPolarity>([
   'naramon',
   'zenurik',
   'unairu',
+  'penjaga',
   'umbra',
   'aura',
   'universal',
@@ -237,6 +267,7 @@ export function normalizePolarity(raw: string | undefined | null): ModPolarity {
   if (lower === '-' || lower === 'dash' || lower === 'tactic') return 'naramon';
   if (lower === '=' || lower === 'scratch' || lower === 'ability') return 'zenurik';
   if (lower === 'r' || lower === 'ward') return 'unairu';
+  if (lower === 'y' || lower === 'precept') return 'penjaga';
   if (lower === 'u' || lower === 'umbral') return 'umbra';
   if (VALID_POLARITIES.has(lower as ModPolarity)) return lower as ModPolarity;
   return 'none';
@@ -333,8 +364,9 @@ export function computeSlotDrain(params: {
   if (slotKind === 'arcane') {
     return { effectiveDrain: 0, match: 'neutral' };
   }
-  const raw = Math.max(0, Math.round(baseDrain) + Math.max(0, Math.round(rank)));
   const isBonusSlot = slotKind === 'aura' || slotKind === 'stance' || slotKind === 'posture';
+  const absBase = isBonusSlot ? Math.abs(Math.round(baseDrain)) : Math.max(0, Math.round(baseDrain));
+  const raw = Math.max(0, absBase + Math.max(0, Math.round(rank)));
 
   if (slotPolarity === 'none' || modPolarity === 'none') {
     return { effectiveDrain: raw, match: 'neutral' };
@@ -343,7 +375,8 @@ export function computeSlotDrain(params: {
   const matches =
     slotPolarity === modPolarity ||
     slotPolarity === 'universal' ||
-    (isBonusSlot && slotPolarity === 'aura');
+    (isBonusSlot && slotPolarity === 'aura') ||
+    (slotKind === 'aura' && modPolarity === 'aura');
 
   if (matches) {
     return {
@@ -357,6 +390,42 @@ export function computeSlotDrain(params: {
   };
 }
 
+const MELEE_WEAPON_CLASS_COMPATS = new Set([
+  'assault saw',
+  'bayonet',
+  'blade and whip',
+  'claws',
+  'daggers',
+  'dual daggers',
+  'dual nikanas',
+  'dual swords',
+  'fists',
+  'glaives',
+  'gunblade',
+  'hammers',
+  'heavy blade',
+  'heavy scythe',
+  'machetes',
+  'nikanas',
+  'nunchaku',
+  'polearms',
+  'rapiers',
+  'scythes',
+  'sparring',
+  'staves',
+  'sword and shield',
+  'swords',
+  'tonfas',
+  'two-handed nikana',
+  'warfans',
+  'whips',
+  // Singular / legacy aliases
+  'stance',
+  'sword',
+  'nikana',
+  'glaive',
+]);
+
 export function isModCompatibleWithEquipment(
   modItem: LoadoutCatalogItem,
   equipment: Pick<LoadoutCatalogItem, 'name' | 'zh' | 'category'>,
@@ -367,7 +436,9 @@ export function isModCompatibleWithEquipment(
     const eqCat = (equipment.category ?? '').toLowerCase();
     const arcCat = (modItem.arcane?.category ?? '').toLowerCase();
     if (!arcCat) return true;
-    if (eqCat === 'warframe') return arcCat.includes('warframe') || !/(primary|secondary|melee|zaw|kitgun|amp)/i.test(arcCat);
+    if (eqCat === 'warframe') {
+      return arcCat.includes('warframe') || !/(primary|secondary|melee|zaw|kitgun|amp|operator|bow|shotgun)/i.test(arcCat);
+    }
     if (eqCat === 'primary') return arcCat.includes('primary') || arcCat.includes('bow') || arcCat.includes('shotgun');
     if (eqCat === 'secondary') return arcCat.includes('secondary') || arcCat.includes('kitgun');
     if (eqCat === 'melee') return arcCat.includes('melee') || arcCat.includes('zaw');
@@ -376,11 +447,23 @@ export function isModCompatibleWithEquipment(
 
   if ((modItem.category ?? '').toLowerCase() !== 'mod') return false;
   const compat = (modItem.mod?.compatName ?? '').trim().toLowerCase();
-  if (!compat || compat === 'any') return true;
+  const baseDrain = modItem.mod?.baseDrain;
+  const hasNegativeDrain = typeof baseDrain === 'number' && Number.isFinite(baseDrain) && baseDrain < 0;
+  const modPolarity = normalizePolarity(modItem.mod?.polarity);
 
   if (slotKind === 'aura') return compat === 'aura';
   if (compat === 'aura') return false;
+
   const eqCat = (equipment.category ?? '').toLowerCase();
+
+  if (slotKind === 'stance') {
+    if (eqCat !== 'melee' || !hasNegativeDrain) return false;
+    if (compat === 'claws' && modPolarity === 'penjaga') return false;
+    return compat === 'melee' || MELEE_WEAPON_CLASS_COMPATS.has(compat);
+  }
+
+  if (!compat || compat === 'any') return true;
+
   const eqNameLower = equipment.name.toLowerCase();
   const eqBaseLower = eqNameLower.replace(/\s+(prime|umbra)$/i, '').trim();
 
@@ -396,7 +479,9 @@ export function isModCompatibleWithEquipment(
     return ['secondary', 'pistol', 'tome', 'dual pistols'].includes(compat);
   }
   if (eqCat === 'melee') {
-    return compat.includes('melee') || compat === 'stance' || compat === 'sword' || compat === 'nikana' || compat === 'glaive';
+    if (hasNegativeDrain) return false;
+    if (compat === 'claws') return false;
+    return compat === 'melee' || compat === 'thrown melee' || MELEE_WEAPON_CLASS_COMPATS.has(compat);
   }
   if (eqCat === 'sentinel') {
     return ['companion', 'robotic', 'sentinel'].includes(compat);
@@ -907,11 +992,14 @@ export function resolveBuildLoadout(params: {
       const rankOwn = modRankOwnership(inventory?.upgradeCountsByRank, item.id, maxRank);
       const countFallback = inventory?.counts?.[item.id] ?? 0;
       ownedCount = rankOwn.known ? (rankOwn.owned ?? 0) : countFallback;
-      ownedHighestRank = rankOwn.known
-        ? rankOwn.highestRank
-        : countFallback > 0
-          ? (isArcane ? Math.min(maxRank, Math.floor(Math.sqrt(countFallback * 2))) : 0)
-          : null;
+      ownedHighestRank =
+        (ownedCount ?? 0) <= 0
+          ? null
+          : rankOwn.known
+            ? rankOwn.highestRank
+            : isArcane
+              ? Math.min(maxRank, Math.max(0, Math.floor((Math.sqrt(8 * countFallback + 1) - 3) / 2)))
+              : 0;
 
       if ((ownedCount ?? 0) <= 0) {
         if (tradable) {
@@ -922,15 +1010,17 @@ export function resolveBuildLoadout(params: {
           status = 'missing_untradable';
           missingUntradableCount += 1;
         }
-      } else if (!isArcane && ownedHighestRank !== null && ownedHighestRank < clampedRank) {
+      } else if (ownedHighestRank !== null && ownedHighestRank < clampedRank) {
         status = 'owned_underleveled';
         underleveledCount += 1;
-        const mult = pMod?.rarityMultiplier ?? (item.mod?.rarity === 'Legendary' ? 4 : item.mod?.rarity === 'Rare' ? 3 : item.mod?.rarity === 'Uncommon' ? 2 : 1);
-        const cost = modUpgradeCost(ownedHighestRank, clampedRank, mult);
-        endoNeeded = cost?.endo ?? 0;
-        creditsNeeded = cost?.credits ?? 0;
-        totalEndoNeeded += endoNeeded;
-        totalCreditsNeeded += creditsNeeded;
+        if (!isArcane) {
+          const mult = pMod?.rarityMultiplier ?? (item.mod?.rarity === 'Legendary' ? 4 : item.mod?.rarity === 'Rare' ? 3 : item.mod?.rarity === 'Uncommon' ? 2 : 1);
+          const cost = modUpgradeCost(ownedHighestRank, clampedRank, mult);
+          endoNeeded = cost?.endo ?? 0;
+          creditsNeeded = cost?.credits ?? 0;
+          totalEndoNeeded += endoNeeded;
+          totalCreditsNeeded += creditsNeeded;
+        }
       } else {
         status = 'owned_ready';
         ownedReadyCount += 1;
@@ -1022,6 +1112,8 @@ export function resolveBuildLoadout(params: {
       ? inventory?.archonShardFrames?.find(f => f.itemId === draft.equipmentId)
       : undefined;
 
+  const statSummary = computeLoadoutStatSummary(resolvedSlots, templateId, archonShardFrame);
+
   return {
     draft,
     templateId,
@@ -1055,7 +1147,387 @@ export function resolveBuildLoadout(params: {
       platinumSufficient,
     },
     ...(archonShardFrame ? { archonShardFrame } : {}),
+    ...(statSummary ? { statSummary } : {}),
   };
+}
+
+type WarframeModStatDelta = {
+  strength?: number;
+  duration?: number;
+  range?: number;
+  efficiency?: number;
+};
+
+type WeaponModStatDelta = {
+  damagePct?: number;
+  multishotPct?: number;
+  critChancePct?: number;
+  critDamagePct?: number;
+  statusChancePct?: number;
+  fireRatePct?: number;
+  elemental?: { kind: 'heat' | 'cold' | 'electricity' | 'toxin'; pct: number };
+};
+
+const KNOWN_WARFRAME_MOD_STATS: Readonly<Record<string, WarframeModStatDelta>> = {
+  intensify: { strength: 30 },
+  'umbral intensify': { strength: 44 },
+  'archon intensify': { strength: 30 },
+  'precision intensify': { strength: 90 },
+  'blind rage': { strength: 99, efficiency: -55 },
+  'transient fortitude': { strength: 55, duration: -27.5 },
+  'augur secrets': { strength: 24 },
+  'power drift': { strength: 15 },
+  'growing power': { strength: 25 },
+  stretch: { range: 45 },
+  overextended: { range: 90, strength: -60 },
+  'augur reach': { range: 30 },
+  'cunning drift': { range: 15 },
+  continuity: { duration: 30 },
+  'primed continuity': { duration: 55 },
+  'archon continuity': { duration: 55 },
+  'narrow minded': { duration: 99, range: -66 },
+  'augur message': { duration: 24 },
+  constitution: { duration: 28 },
+  streamline: { efficiency: 30 },
+  'fleeting expertise': { efficiency: 60, duration: -60 },
+  'boreal\'s hatred': { efficiency: 15 },
+  'amar\'s hatred': { strength: 15 },
+  'nira\'s hatred': { duration: 15 },
+};
+
+const KNOWN_WEAPON_MOD_STATS: Readonly<Record<string, WeaponModStatDelta>> = {
+  serration: { damagePct: 165 },
+  'hornet strike': { damagePct: 220 },
+  'point blank': { damagePct: 90 },
+  'primed point blank': { damagePct: 165 },
+  'pressure point': { damagePct: 120 },
+  'primed pressure point': { damagePct: 165 },
+  'sacrificial pressure': { damagePct: 110 },
+  'heavy caliber': { damagePct: 165 },
+  'split chamber': { multishotPct: 90 },
+  'galvanized chamber': { multishotPct: 230 },
+  "hell's chamber": { multishotPct: 120 },
+  'galvanized hell': { multishotPct: 230 },
+  'barrel diffusion': { multishotPct: 120 },
+  'galvanized diffusion': { multishotPct: 230 },
+  'lethal torrent': { multishotPct: 60, fireRatePct: 60 },
+  'point strike': { critChancePct: 150 },
+  'critical delay': { critChancePct: 200, fireRatePct: -20 },
+  'creeping bullseye': { critChancePct: 200, fireRatePct: -20 },
+  'critical deceleration': { critChancePct: 200, fireRatePct: -20 },
+  'pistol gambit': { critChancePct: 120 },
+  'primed pistol gambit': { critChancePct: 187 },
+  'true steel': { critChancePct: 120 },
+  'sacrificial steel': { critChancePct: 220 },
+  'blood rush': { critChancePct: 440 },
+  'vital sense': { critDamagePct: 120 },
+  'target cracker': { critDamagePct: 60 },
+  'primed target cracker': { critDamagePct: 110 },
+  ravage: { critDamagePct: 60 },
+  'primed ravage': { critDamagePct: 110 },
+  'organ shatter': { critDamagePct: 90 },
+  'galvanized aptitude': { statusChancePct: 80 },
+  'galvanized savvy': { statusChancePct: 80 },
+  'galvanized shot': { statusChancePct: 80 },
+  'weeping wounds': { statusChancePct: 440 },
+  'malignant force': { statusChancePct: 60, elemental: { kind: 'toxin', pct: 60 } },
+  'rime rounds': { statusChancePct: 60, elemental: { kind: 'cold', pct: 60 } },
+  'thermite rounds': { statusChancePct: 60, elemental: { kind: 'heat', pct: 60 } },
+  'high voltage': { statusChancePct: 60, elemental: { kind: 'electricity', pct: 60 } },
+  'infected clip': { elemental: { kind: 'toxin', pct: 90 } },
+  'cryo rounds': { elemental: { kind: 'cold', pct: 90 } },
+  'primed cryo rounds': { elemental: { kind: 'cold', pct: 165 } },
+  hellfire: { elemental: { kind: 'heat', pct: 90 } },
+  stormbringer: { elemental: { kind: 'electricity', pct: 90 } },
+  'primed heated charge': { elemental: { kind: 'heat', pct: 165 } },
+  'primed fever strike': { elemental: { kind: 'toxin', pct: 165 } },
+  'speed trigger': { fireRatePct: 60 },
+  'vile acceleration': { fireRatePct: 90, damagePct: -15 },
+  shred: { fireRatePct: 30 },
+  'primed shred': { fireRatePct: 55 },
+  fury: { fireRatePct: 30 },
+  'primed fury': { fireRatePct: 55 },
+  'berserker fury': { fireRatePct: 70 },
+  'quickening': { fireRatePct: 40 },
+  'primary merciless': { damagePct: 360 },
+  'primary deadhead': { damagePct: 360 },
+  'secondary merciless': { damagePct: 360 },
+  'secondary deadhead': { damagePct: 360 },
+};
+
+const COMBINED_ELEMENTS: Readonly<Record<string, string>> = {
+  'cold+toxin': 'Viral',
+  'toxin+cold': 'Viral',
+  'electricity+toxin': 'Corrosive',
+  'toxin+electricity': 'Corrosive',
+  'electricity+heat': 'Radiation',
+  'heat+electricity': 'Radiation',
+  'cold+heat': 'Blast',
+  'heat+cold': 'Blast',
+  'cold+electricity': 'Magnetic',
+  'electricity+cold': 'Magnetic',
+  'heat+toxin': 'Gas',
+  'toxin+heat': 'Gas',
+};
+
+const BASE_ELEMENT_LABELS: Readonly<Record<'heat' | 'cold' | 'electricity' | 'toxin', string>> = {
+  heat: 'Heat',
+  cold: 'Cold',
+  electricity: 'Electricity',
+  toxin: 'Toxin',
+};
+
+function rankScaleFactor(targetRank: number, maxRank: number): number {
+  const safeMax = Math.max(0, maxRank);
+  if (safeMax === 0) return 1;
+  const clamped = Math.max(0, Math.min(safeMax, targetRank));
+  return (clamped + 1) / (safeMax + 1);
+}
+
+function parseWarframeStatsFromText(text: string): WarframeModStatDelta {
+  const out: WarframeModStatDelta = {};
+  const addMatch = (re: RegExp, key: keyof WarframeModStatDelta) => {
+    const m = text.match(re);
+    if (!m) return;
+    const val = Number(m[1]);
+    if (Number.isFinite(val)) out[key] = (out[key] ?? 0) + val;
+  };
+  addMatch(/([+-]?\d+(?:\.\d+)?)%\s*(?:ability\s*strength|技能强度)/i, 'strength');
+  addMatch(/([+-]?\d+(?:\.\d+)?)%\s*(?:ability\s*duration|技能持续时间)/i, 'duration');
+  addMatch(/([+-]?\d+(?:\.\d+)?)%\s*(?:ability\s*range|技能范围)/i, 'range');
+  addMatch(/([+-]?\d+(?:\.\d+)?)%\s*(?:ability\s*efficiency|技能效率)/i, 'efficiency');
+  return out;
+}
+
+function parseWeaponStatsFromText(text: string): WeaponModStatDelta {
+  const out: WeaponModStatDelta = {};
+  const matchNum = (re: RegExp): number | null => {
+    const m = text.match(re);
+    if (!m) return null;
+    const val = Number(m[1]);
+    return Number.isFinite(val) ? val : null;
+  };
+  const ms = matchNum(/([+-]?\d+(?:\.\d+)?)%\s*(?:multishot|多重射击)/i);
+  if (ms !== null) out.multishotPct = ms;
+  const cc = matchNum(/([+-]?\d+(?:\.\d+)?)%\s*(?:critical\s*chance|暴击几率)/i);
+  if (cc !== null) out.critChancePct = cc;
+  const cd = matchNum(/([+-]?\d+(?:\.\d+)?)%\s*(?:critical\s*damage|暴击伤害)/i);
+  if (cd !== null) out.critDamagePct = cd;
+  const sc = matchNum(/([+-]?\d+(?:\.\d+)?)%\s*(?:status\s*chance|触发几率)/i);
+  if (sc !== null) out.statusChancePct = sc;
+  const fr = matchNum(/([+-]?\d+(?:\.\d+)?)%\s*(?:fire\s*rate|attack\s*speed|射速|攻击速度)/i);
+  if (fr !== null) out.fireRatePct = fr;
+  const dmg = matchNum(/([+-]?\d+(?:\.\d+)?)%\s*(?:melee\s*)?(?:damage|伤害)(?!\s*(?:to|vs|against|over))/i);
+  if (dmg !== null && !/critical\s*damage|暴击伤害/i.test(text)) out.damagePct = dmg;
+
+  const tox = matchNum(/([+-]?\d+(?:\.\d+)?)%\s*(?:toxin|毒素)/i);
+  const cold = matchNum(/([+-]?\d+(?:\.\d+)?)%\s*(?:cold|冰冻)/i);
+  const heat = matchNum(/([+-]?\d+(?:\.\d+)?)%\s*(?:heat|火焰)/i);
+  const elec = matchNum(/([+-]?\d+(?:\.\d+)?)%\s*(?:electricity|电击)/i);
+  if (tox !== null) out.elemental = { kind: 'toxin', pct: tox };
+  else if (cold !== null) out.elemental = { kind: 'cold', pct: cold };
+  else if (heat !== null) out.elemental = { kind: 'heat', pct: heat };
+  else if (elec !== null) out.elemental = { kind: 'electricity', pct: elec };
+  return out;
+}
+
+export function computeLoadoutStatSummary(
+  slots: readonly ResolvedLoadoutSlot[],
+  templateId: LoadoutTemplateId,
+  archonShardFrame?: ShardFrame,
+): LoadoutStatSummary | undefined {
+  const equipped = slots.filter(
+    s => s.status !== 'empty' && s.status !== 'unresolved' && (s.itemId || s.riven),
+  );
+
+  if (templateId === 'warframe') {
+    let strength = 100;
+    let duration = 100;
+    let range = 100;
+    let efficiency = 100;
+    const archonShardBonuses: string[] = [];
+
+    for (const slot of equipped) {
+      const fromText = slot.effectPreview ? parseWarframeStatsFromText(slot.effectPreview) : {};
+      const hasTextStats =
+        fromText.strength !== undefined ||
+        fromText.duration !== undefined ||
+        fromText.range !== undefined ||
+        fromText.efficiency !== undefined;
+
+      if (hasTextStats) {
+        strength += fromText.strength ?? 0;
+        duration += fromText.duration ?? 0;
+        range += fromText.range ?? 0;
+        efficiency += fromText.efficiency ?? 0;
+      } else {
+        const known = KNOWN_WARFRAME_MOD_STATS[slot.name.trim().toLowerCase()];
+        if (known) {
+          const scale = rankScaleFactor(slot.targetRank, slot.maxRank);
+          if (known.strength) strength += known.strength * scale;
+          if (known.duration) duration += known.duration * scale;
+          if (known.range) range += known.range * scale;
+          if (known.efficiency) efficiency += known.efficiency * scale;
+        }
+      }
+    }
+
+    if (archonShardFrame?.slots) {
+      for (const rawShard of archonShardFrame.slots) {
+        const desc = describeShard(rawShard);
+        if (!desc.installed) continue;
+        const eff = desc.effectId.toLowerCase();
+        const prefix = desc.tau ? 'Tau ' : '';
+        if (eff.includes('strength') || (desc.color === 'red' && !eff)) {
+          const bonus = desc.tau ? 15 : 10;
+          strength += bonus;
+          archonShardBonuses.push(`${prefix}+${bonus}% Str`);
+        } else if (eff.includes('duration')) {
+          const bonus = desc.tau ? 15 : 10;
+          duration += bonus;
+          archonShardBonuses.push(`${prefix}+${bonus}% Dur`);
+        } else if (eff.includes('casting') || eff.includes('cast_speed')) {
+          const bonus = desc.tau ? 37.5 : 25;
+          archonShardBonuses.push(`${prefix}+${bonus}% Cast`);
+        } else if (eff.includes('energy')) {
+          const bonus = desc.tau ? 75 : 50;
+          archonShardBonuses.push(`${prefix}+${bonus} Energy`);
+        } else if (desc.color) {
+          archonShardBonuses.push(`${prefix}${desc.color}`);
+        }
+      }
+    }
+
+    const rawEfficiencyPct = Math.round(efficiency);
+    return {
+      kind: 'warframe',
+      strengthPct: Math.max(10, Math.round(strength)),
+      durationPct: Math.max(10, Math.round(duration)),
+      rangePct: Math.max(10, Math.round(range)),
+      efficiencyPct: Math.max(45, Math.min(175, rawEfficiencyPct)),
+      rawEfficiencyPct,
+      archonShardBonuses,
+    };
+  }
+
+  if (templateId === 'gun' || templateId === 'melee' || templateId === 'companion_weapon' || templateId === 'arch') {
+    let damagePct = 0;
+    let multishotPct = 0;
+    let critChancePctBonus = 0;
+    let critDamagePctBonus = 0;
+    let statusChancePctBonus = 0;
+    let fireRatePctBonus = 0;
+    let elementalPctTotal = 0;
+    const elemOrder: ('heat' | 'cold' | 'electricity' | 'toxin')[] = [];
+
+    const pushElement = (kind: 'heat' | 'cold' | 'electricity' | 'toxin', pct: number) => {
+      elementalPctTotal += pct;
+      if (!elemOrder.includes(kind)) elemOrder.push(kind);
+    };
+
+    for (const slot of equipped) {
+      if (slot.riven && Array.isArray(slot.riven.attributes)) {
+        for (const attr of slot.riven.attributes) {
+          const tag = `${attr.slug ?? ''} ${attr.name ?? ''}`.toLowerCase();
+          const rawVal = typeof attr.value === 'number' && Number.isFinite(attr.value) ? attr.value : 0;
+          const val = attr.positive === false ? -Math.abs(rawVal) : rawVal;
+          if (tag.includes('crit_chance') || tag.includes('critical_chance') || tag.includes('criticalchance')) critChancePctBonus += val;
+          else if (tag.includes('crit_damage') || tag.includes('critical_damage') || tag.includes('criticaldamage')) critDamagePctBonus += val;
+          else if (tag.includes('multishot')) multishotPct += val;
+          else if (tag.includes('status_chance') || tag.includes('statuschance')) statusChancePctBonus += val;
+          else if (tag.includes('fire_rate') || tag.includes('attackspeed') || tag.includes('attack_speed')) fireRatePctBonus += val;
+          else if (tag.includes('toxin')) pushElement('toxin', val);
+          else if (tag.includes('cold') || tag.includes('freeze')) pushElement('cold', val);
+          else if (tag.includes('heat') || tag.includes('fire')) pushElement('heat', val);
+          else if (tag.includes('electric')) pushElement('electricity', val);
+          else if (tag.includes('damage') && !tag.includes('faction')) damagePct += val;
+        }
+        continue;
+      }
+
+      const known = KNOWN_WEAPON_MOD_STATS[slot.name.trim().toLowerCase()];
+      const fromText = slot.effectPreview ? parseWeaponStatsFromText(slot.effectPreview) : {};
+      const hasTextStats =
+        fromText.damagePct !== undefined ||
+        fromText.multishotPct !== undefined ||
+        fromText.critChancePct !== undefined ||
+        fromText.critDamagePct !== undefined ||
+        fromText.statusChancePct !== undefined ||
+        fromText.fireRatePct !== undefined ||
+        fromText.elemental !== undefined;
+
+      if (hasTextStats) {
+        damagePct += fromText.damagePct ?? 0;
+        multishotPct += fromText.multishotPct ?? 0;
+        critChancePctBonus += fromText.critChancePct ?? 0;
+        critDamagePctBonus += fromText.critDamagePct ?? 0;
+        statusChancePctBonus += fromText.statusChancePct ?? 0;
+        fireRatePctBonus += fromText.fireRatePct ?? 0;
+        if (fromText.elemental) pushElement(fromText.elemental.kind, fromText.elemental.pct);
+      } else if (known) {
+        const scale = rankScaleFactor(slot.targetRank, slot.maxRank);
+        if (known.damagePct) damagePct += known.damagePct * scale;
+        if (known.multishotPct) multishotPct += known.multishotPct * scale;
+        if (known.critChancePct) critChancePctBonus += known.critChancePct * scale;
+        if (known.critDamagePct) critDamagePctBonus += known.critDamagePct * scale;
+        if (known.statusChancePct) statusChancePctBonus += known.statusChancePct * scale;
+        if (known.fireRatePct) fireRatePctBonus += known.fireRatePct * scale;
+        if (known.elemental) pushElement(known.elemental.kind, known.elemental.pct * scale);
+      }
+    }
+
+    const activeElements: string[] = [];
+    for (let i = 0; i < elemOrder.length; i += 2) {
+      if (i + 1 < elemOrder.length) {
+        const pair = COMBINED_ELEMENTS[`${elemOrder[i]}+${elemOrder[i + 1]}`];
+        if (pair) activeElements.push(pair);
+      } else {
+        activeElements.push(BASE_ELEMENT_LABELS[elemOrder[i]]);
+      }
+    }
+
+    // Standard deterministic baseline (25% base CC, 2.0x base CD, 20% base SC, 100 base dmg, 5.0 base RoF)
+    const baseCc = 25;
+    const baseCd = 2.0;
+    const baseSc = 20;
+    const baseDmg = 100;
+    const baseRoF = templateId === 'melee' ? 1.0 : 5.0;
+
+    const damageMult = Math.max(0.2, Math.round((1 + damagePct / 100) * 100) / 100);
+    const multishotMult =
+      templateId === 'melee'
+        ? 1
+        : Math.max(0.5, Math.round((1 + multishotPct / 100) * 100) / 100);
+    const critChancePct = Math.max(0, Math.round(baseCc * (1 + critChancePctBonus / 100) * 10) / 10);
+    const critMultiplier = Math.max(1.0, Math.round(baseCd * (1 + critDamagePctBonus / 100) * 100) / 100);
+    const statusChancePct = Math.max(0, Math.round(baseSc * (1 + statusChancePctBonus / 100) * 10) / 10);
+    const elementalMult = Math.max(1.0, Math.round((1 + elementalPctTotal / 100) * 100) / 100);
+    const fireRateMult = Math.max(0.25, Math.round((1 + fireRatePctBonus / 100) * 100) / 100);
+    const avgCritMult = Math.round((1 + (critChancePct / 100) * (critMultiplier - 1)) * 100) / 100;
+
+    const burstDpsIndex = Math.round(
+      baseDmg * damageMult * multishotMult * elementalMult * avgCritMult * (baseRoF * fireRateMult),
+    );
+    const sustainFactor = templateId === 'melee' ? 1.0 : 0.82;
+    const sustainedDpsIndex = Math.round(burstDpsIndex * sustainFactor);
+
+    return {
+      kind: 'weapon',
+      damageMult,
+      multishotMult,
+      critChancePct,
+      critMultiplier,
+      statusChancePct,
+      elementalMult,
+      fireRateMult,
+      avgCritMult,
+      burstDpsIndex,
+      sustainedDpsIndex,
+      activeElements,
+    };
+  }
+
+  return undefined;
 }
 
 /**
@@ -1107,6 +1579,7 @@ const POLARITY_TO_SHORT: Record<ModPolarity, string> = {
   naramon: 'n',
   zenurik: 'z',
   unairu: 'r',
+  penjaga: 'p',
   umbra: 'u',
   aura: 'a',
   universal: 'w',
@@ -1117,6 +1590,7 @@ const SHORT_TO_POLARITY: Record<string, ModPolarity> = {
   n: 'naramon',
   z: 'zenurik',
   r: 'unairu',
+  p: 'penjaga',
   u: 'umbra',
   a: 'aura',
   w: 'universal',

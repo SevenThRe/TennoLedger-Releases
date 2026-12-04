@@ -25,9 +25,13 @@ import OrdisChoreographySettings from './OrdisChoreographySettings';
 import OrdisVoiceSettings from './OrdisVoiceSettings';
 import OrdisAvatar from './OrdisAvatar';
 import {
+  MAX_ORDIS_PET_SIZE,
+  MIN_ORDIS_PET_SIZE,
+  ORDIS_PET_SIZE_PRESETS,
   ORDIS_STATE_SYNC_EVENT,
   ORDIS_STORAGE_KEY,
   defaultOrdisState,
+  normalizeOrdisPetSize,
   parseOrdisState,
   serializeOrdisState,
   type OrdisAppearance,
@@ -55,6 +59,7 @@ import { useOrdisIdlePrefs } from './useOrdisIdlePrefs';
 import {
   ORDIS_FOUNDRY_CATEGORIES,
   ORDIS_FOUNDRY_PREVIEW_EVENT,
+  classifyFoundryCategory,
   type FoundryCatalogItemLike,
   type OrdisFoundryCategory,
   type OrdisFoundryFilterMode,
@@ -339,6 +344,17 @@ export default function OrdisReactionSettings() {
     persistCompanionState(next);
   };
 
+  const handlePetSizeChange = (rawSize: number) => {
+    const latest = readCompanionState();
+    const next: OrdisStoredState = {
+      ...latest,
+      appearance: ordisAppearance,
+      petSize: normalizeOrdisPetSize(rawSize),
+    };
+    setCompanionState(next);
+    persistCompanionState(next);
+  };
+
   const handleQuickAskShortcutChange = (nextRaw: string) => {
     const next = parseQuickAskShortcut(nextRaw);
     setQuickAskShortcut(next);
@@ -523,7 +539,11 @@ export default function OrdisReactionSettings() {
           itemType: matched.id,
           nameEn: matched.name,
           nameZh: matched.zh?.trim() || matched.name,
-          foundryCategory: 'warframe',
+          foundryCategory: classifyFoundryCategory({
+            itemId: matched.id,
+            name: matched.name,
+            catalogCategory: matched.category,
+          }),
           ...(matched.category ? { catalogCategory: matched.category } : {}),
           ...(matched.image ? { image: matched.image } : {}),
           ...(matched.imageUrl ? { imageUrl: matched.imageUrl } : {}),
@@ -543,6 +563,9 @@ export default function OrdisReactionSettings() {
     window.dispatchEvent(
       new CustomEvent<OrdisFoundryReadyNotice>(ORDIS_FOUNDRY_PREVIEW_EVENT, { detail: sample }),
     );
+    if (native) {
+      void emit('ordis-foundry-preview', sample).catch(() => {});
+    }
   };
 
   return (
@@ -571,6 +594,55 @@ export default function OrdisReactionSettings() {
             onChange={e => handleToggleFloatingVisible(e.target.checked)}
           />
         </label>
+
+        <div className="settingRow">
+          <div>
+            <span>{L('悬浮 Ordis 尺寸', 'Floating Ordis size')}</span>
+            <small>
+              {L(
+                '自定义桌面悬浮 Ordis 大小（68–168 px），调整后即时生效',
+                'Adjust floating Ordis size (68–168 px); applies immediately',
+              )}
+            </small>
+          </div>
+          <div className="ordisSizeControl">
+            <div className="ordisSizeSliderWrap">
+              <input
+                type="range"
+                aria-label={L('悬浮 Ordis 尺寸', 'Floating Ordis size')}
+                min={MIN_ORDIS_PET_SIZE}
+                max={MAX_ORDIS_PET_SIZE}
+                step={4}
+                value={normalizeOrdisPetSize(companionState.petSize)}
+                onChange={e => handlePetSizeChange(Number(e.target.value))}
+              />
+              <span className="ordisSizeValue">{normalizeOrdisPetSize(companionState.petSize)}px</span>
+            </div>
+            <div className="ordisSizePresetRow" role="group" aria-label={L('尺寸预设', 'Size presets')}>
+              {ORDIS_PET_SIZE_PRESETS.map(preset => {
+                const active = normalizeOrdisPetSize(companionState.petSize) === preset;
+                const label =
+                  preset === 76
+                    ? L('小 76', 'S 76')
+                    : preset === 104
+                      ? L('标准 104', 'M 104')
+                      : preset === 132
+                        ? L('大 132', 'L 132')
+                        : L('超大 160', 'XL 160');
+                return (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={'ordisSizePresetBtn' + (active ? ' is-active' : '')}
+                    onClick={() => handlePetSizeChange(preset)}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
 
         <div className="settingRow">
           <div>

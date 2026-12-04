@@ -231,76 +231,86 @@ export function buildBuiltinPublicSearchRequests(params: {
       .trim() || params.query.trim();
   const limit = Math.max(2, Math.min(6, Math.round(params.maxResults)));
 
-  const requests: PreparedHttpSearchRequest[] = [
-    {
-      id: 'huiji_wiki',
-      region: 'domestic',
-      parser: 'huiji_wiki',
-      url: `https://warframe.huijiwiki.com/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanWikiTerm)}&srlimit=${limit}&utf8=1&format=json`,
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      timeoutMs: 8_000,
-    },
-    {
-      id: 'official_wiki',
-      region: 'international',
-      parser: 'official_wiki',
-      url: `https://wiki.warframe.com/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanWikiTerm)}&srlimit=${limit}&utf8=1&format=json`,
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      timeoutMs: 8_000,
-    },
-  ];
+  const huijiReq: PreparedHttpSearchRequest = {
+    id: 'huiji_wiki',
+    region: 'domestic',
+    parser: 'huiji_wiki',
+    url: `https://warframe.huijiwiki.com/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanWikiTerm)}&srlimit=${limit}&utf8=1&format=json`,
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    timeoutMs: 8_000,
+  };
+  const officialReq: PreparedHttpSearchRequest = {
+    id: 'official_wiki',
+    region: 'international',
+    parser: 'official_wiki',
+    url: `https://wiki.warframe.com/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanWikiTerm)}&srlimit=${limit}&utf8=1&format=json`,
+    method: 'GET',
+    headers: { Accept: 'application/json' },
+    timeoutMs: 8_000,
+  };
 
-  if (params.siteFocus !== 'wiki') {
-    const isBuildIntent =
-      params.siteFocus === 'builds' ||
-      params.siteFocus === 'overframe' ||
-      /\b(build|builds|mod|mods|modding|loadout|steel\s*path|arcane|archon|helminth|forma)\b|配卡|配装|MOD|赋能|钢铁/i.test(
-        params.query,
-      );
-    const redditQ =
-      isBuildIntent && !/\bbuild\b/i.test(cleanWikiTerm)
-        ? `${cleanWikiTerm} build`.trim()
-        : cleanWikiTerm;
-    requests.push({
-      id: 'reddit_warframe',
-      region: 'international',
-      parser: 'reddit_warframe',
-      url: `https://www.reddit.com/r/Warframe/search.json?q=${encodeURIComponent(redditQ)}&restrict_sr=1&sort=relevance&t=year&limit=${limit}`,
-      method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': 'TennoLedgerDesktop/0.1 (Warframe Companion)',
-      },
-      timeoutMs: 8_000,
-    });
-
-    const biliBase = /warframe|星际战甲/i.test(cleanWikiTerm)
-      ? cleanWikiTerm
-      : `Warframe ${cleanWikiTerm}`;
-    const term =
-      (params.siteFocus === 'builds' || params.siteFocus === 'overframe' || /配卡|攻略|build/i.test(params.query)) &&
-      !/配卡/i.test(biliBase)
-        ? `${biliBase} 配卡`
-        : biliBase;
-    requests.push({
-      id: 'bilibili_public',
-      region: 'domestic',
-      parser: 'bilibili_public',
-      url: `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(term)}&page_size=${limit}`,
-      method: 'GET',
-      headers: {
-        Accept: 'application/json',
-        Referer: 'https://www.bilibili.com/',
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-      },
-      timeoutMs: 8_000,
-    });
+  if (params.siteFocus === 'wiki') {
+    return [huijiReq, officialReq];
   }
 
-  return requests;
+  const isBuildIntent =
+    params.siteFocus === 'builds' ||
+    params.siteFocus === 'overframe' ||
+    /\b(build|builds|mod|mods|modding|loadout|steel\s*path|arcane|archon|helminth|forma)\b|配卡|配装|MOD|赋能|钢铁/i.test(
+      params.query,
+    );
+  const redditQ =
+    isBuildIntent && !/\bbuild\b/i.test(cleanWikiTerm)
+      ? `${cleanWikiTerm} build`.trim()
+      : cleanWikiTerm;
+  const redditReq: PreparedHttpSearchRequest = {
+    id: 'reddit_warframe',
+    region: 'international',
+    parser: 'reddit_warframe',
+    url: `https://www.reddit.com/r/Warframe/search.json?q=${encodeURIComponent(redditQ)}&restrict_sr=1&sort=relevance&t=year&limit=${limit}`,
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      'User-Agent': 'TennoLedgerDesktop/0.1 (Warframe Companion)',
+    },
+    timeoutMs: 8_000,
+  };
+
+  const biliBase = /warframe|星际战甲/i.test(cleanWikiTerm)
+    ? cleanWikiTerm
+    : `Warframe ${cleanWikiTerm}`;
+  const term =
+    (params.siteFocus === 'builds' || params.siteFocus === 'overframe' || /配卡|攻略|build/i.test(params.query)) &&
+    !/配卡/i.test(biliBase)
+      ? `${biliBase} 配卡`
+      : biliBase;
+  const bilibiliReq: PreparedHttpSearchRequest = {
+    id: 'bilibili_public',
+    region: 'domestic',
+    parser: 'bilibili_public',
+    url: `https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword=${encodeURIComponent(term)}&page_size=${limit}`,
+    method: 'GET',
+    headers: {
+      Accept: 'application/json',
+      Referer: 'https://www.bilibili.com/',
+      'User-Agent':
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+    },
+    timeoutMs: 8_000,
+  };
+
+  switch (params.siteFocus) {
+    case 'bilibili':
+      return [bilibiliReq, huijiReq, officialReq, redditReq];
+    case 'builds':
+    case 'overframe':
+    case 'youtube':
+      return [redditReq, bilibiliReq, huijiReq, officialReq];
+    case 'all':
+    default:
+      return [huijiReq, officialReq, redditReq, bilibiliReq];
+  }
 }
 
 export function buildAdvancedProviderRequest(params: {
@@ -453,6 +463,43 @@ export function sanitizeHttpUrl(raw: unknown): string | null {
   }
 }
 
+export function detectSearchSourcePayloadError(
+  parser: PreparedHttpSearchRequest['parser'],
+  payload: unknown,
+): WebSearchSourceStatus['errorKind'] | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return 'other';
+  }
+  const obj = payload as Record<string, unknown>;
+  if (parser === 'bilibili_public') {
+    if (obj.code !== undefined && obj.code !== null) {
+      const numericCode = typeof obj.code === 'number' ? obj.code : Number(obj.code);
+      if (!Number.isFinite(numericCode) || numericCode !== 0) {
+        return 'http';
+      }
+    }
+  }
+  return null;
+}
+
+export function interleaveSearchResults(
+  buckets: readonly (readonly WebSearchResultItem[])[],
+): WebSearchResultItem[] {
+  const out: WebSearchResultItem[] = [];
+  let maxLen = 0;
+  for (const bucket of buckets) {
+    if (bucket.length > maxLen) maxLen = bucket.length;
+  }
+  for (let i = 0; i < maxLen; i++) {
+    for (const bucket of buckets) {
+      if (i < bucket.length) {
+        out.push(bucket[i]);
+      }
+    }
+  }
+  return out;
+}
+
 export function parseSearchSourcePayload(
   parser: PreparedHttpSearchRequest['parser'],
   payload: unknown,
@@ -529,6 +576,9 @@ export function parseSearchSourcePayload(
   }
 
   if (parser === 'bilibili_public') {
+    if (detectSearchSourcePayloadError('bilibili_public', obj) !== null) {
+      return out;
+    }
     const data = obj.data as Record<string, unknown> | undefined;
     const list = Array.isArray(data?.result) ? data.result : [];
     for (const item of list) {

@@ -63,9 +63,7 @@ impl Limiter {
                     let remaining = until - now;
                     if remaining > self.interactive_fail_fast {
                         let secs = remaining.as_secs().max(1);
-                        return Err(format!(
-                            "Warframe Market 请求限流冷却中，请在 {secs} 秒后重试"
-                        ));
+                        return Err(crate::i18n_error::with_params("WM_RATE_LIMIT_COOLDOWN", serde_json::json!({"seconds": secs})));
                     }
                     let slot = state.next_slot.max(until);
                     state.next_slot = slot + self.slot_spacing;
@@ -199,8 +197,7 @@ mod tests {
         let started = Instant::now();
         let err = limiter.wait_interactive().unwrap_err();
         assert!(started.elapsed() < Duration::from_millis(200));
-        assert!(err.contains("限流冷却中"));
-        assert!(err.contains("秒后重试"));
+        assert!(err.starts_with("ERR::WM_RATE_LIMIT_COOLDOWN::"));
     }
 
     #[test]

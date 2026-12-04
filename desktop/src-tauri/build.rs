@@ -24,9 +24,23 @@ fn main() {
         println!("cargo:rerun-if-changed=icons/tenno-ledger.ico");
         println!("cargo:rerun-if-changed=notification-host/Microsoft.Toolkit.Uwp.Notifications.dll");
         println!("cargo:rerun-if-changed=../../tools/notifications/build-host.ps1");
-        let status = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "../../tools/notifications/build-host.ps1", "-OutputDirectory"])
-            .arg(std::env::var_os("OUT_DIR").unwrap()).status().expect("start notification host compiler");
+        println!("cargo:rerun-if-env-changed=CARGO_FEATURE_PRE_BUILD");
+        let is_pre_build = std::env::var_os("CARGO_FEATURE_PRE_BUILD").is_some();
+        let mut host_cmd = std::process::Command::new("powershell.exe");
+        host_cmd
+            .args([
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                "../../tools/notifications/build-host.ps1",
+                "-OutputDirectory",
+            ])
+            .arg(std::env::var_os("OUT_DIR").unwrap());
+        if is_pre_build {
+            host_cmd.arg("-PreBuild");
+        }
+        let status = host_cmd.status().expect("start notification host compiler");
         assert!(status.success(), "notification host build failed");
     }
     tauri_build::build()

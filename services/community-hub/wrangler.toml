@@ -1,0 +1,12 @@
+name = "tennoledger-community-hub"
+main = "server.mjs"
+compatibility_date = "2025-10-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+TRUST_PROXY = "true"
+TRUSTED_PROXY_HOPS = "1"
+RATE_LIMIT_PER_MIN = "90"
+
+# Configure secrets via `wrangler secret put`:
+#   HUB_MODERATOR_TOKEN

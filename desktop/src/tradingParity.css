@@ -5,7 +5,12 @@
 .windowContent .tradingPage .collectionWorldMain{padding:0;display:flex;flex-direction:column;border-radius:15px;overflow:hidden}
 .windowContent .tradingPage .collectionWorldMain>.rivenLayout{height:100%;min-height:0;overflow:hidden;padding:14px}
 .windowContent .tradingPage .rivenLayout>.rivenPage{min-height:0;overflow:auto;padding:0 4px 12px;container:riven-workspace/inline-size}
-.windowContent .tradingPage :is(.rivenTabs,.rivenContractTabs,.marketSectionHeader){display:none}
+.windowContent .tradingPage :is(.rivenTabs,.rivenContractTabs,.marketSectionHeader){display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0 0 10px;padding:4px;border:1px solid var(--ui-line);border-radius:10px;background:var(--color-bg-1)}
+.windowContent .tradingPage :is(.rivenTabs,.rivenContractTabs,.marketSectionHeader)>button{position:relative;display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 12px;margin:0;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--color-navigation-hover);font:inherit;font-size:13px;font-weight:500;cursor:pointer}
+.windowContent .tradingPage :is(.rivenTabs,.rivenContractTabs,.marketSectionHeader)>button:hover:not(:disabled){background:var(--color-card-hover);color:var(--color-text)}
+.windowContent .tradingPage :is(.rivenTabs,.rivenContractTabs,.marketSectionHeader)>button:is(.active,.selected,[aria-pressed=true],[aria-current=page]){background:var(--color-card-active);border-color:var(--ui-line-strong);color:var(--color-text)}
+.windowContent .tradingPage .rivenTabs>button:is(.active,[aria-pressed=true]){background:transparent;border-color:transparent}
+.windowContent .tradingPage .marketSectionHeader>button>img,.windowContent .tradingPage .rivenContractTabs>button>img{width:16px;height:16px;object-fit:contain}
 .windowContent .tradingPage .rivenPageHeading{min-height:36px;margin:0 0 10px;padding:0 6px;gap:8px 12px;height:auto;background:none;border:0}
 .windowContent .tradingPage .rivenPageHeading h2,.windowContent .tradingPage .marketBoard .tabPageHeading h2{font-size:24px;line-height:30px;font-weight:500;margin:0}
 .windowContent .tradingPage .rivenPageHeading .rivenLookup{display:flex;align-items:center;gap:7px;max-width:100%;width:340px;margin-left:auto}

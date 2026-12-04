@@ -18,6 +18,7 @@ import { MOTION_DURATIONS, MOTION_EASE } from '../../motionModel.ts';
 import { MotionNumber, useMotion } from '../../MotionProvider.tsx';
 import { useCollectionSnapshot } from '../../useCollectionSnapshot.ts';
 import {
+  evaluateOverpriceGuard,
   getRequiredPurchaseRank,
   isPurchaseItemOwnedInSnapshot,
   matchTradeReceivedForPurchaseItem,
@@ -69,6 +70,11 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
   return false;
 }
 
+function deriveInitialRankMode(list: readonly MissingPurchaseItemPlan[]): 'r0' | 'max' {
+  const first = list.find(i => !i.ownedNow) ?? list[0];
+  return first?.rankMode === 'max' ? 'max' : 'r0';
+}
+
 export default function MissingPurchaseCard({
   title,
   initialItems,
@@ -82,7 +88,9 @@ export default function MissingPurchaseCard({
   const [items, setItems] = useState<MissingPurchaseItemPlan[]>(() =>
     initialItems.map(item => ({ ...item })),
   );
-  const [globalRankMode, setGlobalRankMode] = useState<'r0' | 'max'>('r0');
+  const [globalRankMode, setGlobalRankMode] = useState<'r0' | 'max'>(() =>
+    deriveInitialRankMode(initialItems),
+  );
   const [refreshingId, setRefreshingId] = useState<string | null>(null);
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [autoCopyActive, setAutoCopyActive] = useState(false);
@@ -97,15 +105,25 @@ export default function MissingPurchaseCard({
   const prevOwnedSetRef = useRef<Set<string>>(
     new Set(initialItems.filter(i => i.ownedNow).map(i => i.itemId)),
   );
+  const prevItemIdsSigRef = useRef<string>(initialItems.map(i => i.itemId).join('|'));
   const rankReqSeqRef = useRef<number>(0);
+
+  const initialOffersSig = initialItems
+    .map(i => `${i.itemId}:${i.rankMode}:${i.offers.map(o => `${o.orderId}@${o.platinum}`).join(',')}`)
+    .join('|');
 
   useEffect(() => {
     setItems(initialItems.map(item => ({ ...item })));
-    setTradeAcquiredIds({});
-    setTradeVerifyRankIds({});
-    lastAutoCopiedKeyRef.current = '';
+    setGlobalRankMode(deriveInitialRankMode(initialItems));
+    const nextItemIdsSig = initialItems.map(i => i.itemId).join('|');
+    if (prevItemIdsSigRef.current !== nextItemIdsSig) {
+      prevItemIdsSigRef.current = nextItemIdsSig;
+      setTradeAcquiredIds({});
+      setTradeVerifyRankIds({});
+      lastAutoCopiedKeyRef.current = '';
+    }
     prevOwnedSetRef.current = new Set(initialItems.filter(i => i.ownedNow).map(i => i.itemId));
-  }, [initialItems]);
+  }, [initialOffersSig]);
 
   const showToast = useCallback((text: string, tone: 'mint' | 'warn' = 'mint') => {
     setToast({ text, tone });
@@ -137,8 +155,7 @@ export default function MissingPurchaseCard({
       const ownedNow =
         item.ownedNow ||
         fromSnapshot ||
-        (requiredRank <= 0 && Boolean(tradeAcquiredIds[item.itemId])) ||
-        (requiredRank > 0 && Boolean(tradeAcquiredIds[item.itemId]));
+        Boolean(tradeAcquiredIds[item.itemId]);
       const needsRankVerify = !ownedNow && Boolean(tradeVerifyRankIds[item.itemId]);
       return { ...item, ownedNow, needsRankVerify, requiredRank };
     });
@@ -414,6 +431,15 @@ export default function MissingPurchaseCard({
       if (refreshed) {
         setItems(prev => prev.map(i => (i.itemId === itemId ? refreshed : i)));
       }
+    } catch (err) {
+      if (rankReqSeqRef.current === reqSeq) {
+        showToast(
+          err instanceof Error
+            ? err.message
+            : L('拉取报价失败，请稍后重试', 'Failed to refresh quote'),
+          'warn',
+        );
+      }
     } finally {
       if (rankReqSeqRef.current === reqSeq) {
         setRefreshingId(null);
@@ -423,7 +449,9 @@ export default function MissingPurchaseCard({
 
   const handleSwitchGlobalRank = async (nextMode: 'r0' | 'max') => {
     if (globalRankMode === nextMode || refreshingAll) return;
+    const prevMode = globalRankMode;
     const reqSeq = (rankReqSeqRef.current += 1);
+    setRefreshingId(null);
     setGlobalRankMode(nextMode);
     setRefreshingAll(true);
     try {
@@ -446,6 +474,16 @@ export default function MissingPurchaseCard({
       if (rankReqSeqRef.current !== reqSeq) return;
       const byId = new Map(refreshed.map(r => [r.itemId, r]));
       setItems(prev => prev.map(i => byId.get(i.itemId) ?? i));
+    } catch (err) {
+      if (rankReqSeqRef.current === reqSeq) {
+        setGlobalRankMode(prevMode);
+        showToast(
+          err instanceof Error
+            ? err.message
+            : L('批量切换等级失败，请稍后重试', 'Failed to switch rank quotes'),
+          'warn',
+        );
+      }
     } finally {
       if (rankReqSeqRef.current === reqSeq) {
         setRefreshingAll(false);
@@ -474,6 +512,9 @@ export default function MissingPurchaseCard({
   };
 
   const allDone = enrichedItems.length > 0 && remainingItems.length === 0;
+  const activeAutoTargetId = autoCopyActive
+    ? (remainingItems.find(i => i.offers.length > 0)?.itemId ?? null)
+    : null;
 
   return (
     <div className="ordisCardScope cmdBentoCard is-gold ordisPurchaseCard">
@@ -585,8 +626,11 @@ export default function MissingPurchaseCard({
         <div className="ordisPurchaseList">
           {enrichedItems.map((item, idx) => {
             const offer = item.offers[item.selectedOfferIndex] ?? item.offers[0] ?? null;
+            const overpriceCheck = offer
+              ? evaluateOverpriceGuard(offer.platinum, item.referencePrice)
+              : { overpriced: false, ratio: null };
             const isActiveTarget =
-              autoCopyActive && !item.ownedNow && remainingItems[0]?.itemId === item.itemId;
+              activeAutoTargetId !== null && !item.ownedNow && activeAutoTargetId === item.itemId;
             const isBusy = refreshingId === item.itemId || refreshingAll;
             const isCopied = copiedItemId === item.itemId;
             const isJustOwned = Boolean(justOwnedIds[item.itemId]);
@@ -647,14 +691,14 @@ export default function MissingPurchaseCard({
                       <span className="cmdPillMicro is-gold cmdTabular">
                         <MotionNumber value={offer.platinum} suffix="p" />
                       </span>
-                      {item.overpriced && (
+                      {overpriceCheck.overpriced && (
                         <span
                           className="cmdPillMicro is-warn"
                           title={
                             item.referencePrice !== null
                               ? L(
-                                  `高于参考价 ${item.referencePrice}p（${item.overpriceRatio}×）`,
-                                  `Above ref ${item.referencePrice}p (${item.overpriceRatio}x)`,
+                                  `高于参考价 ${item.referencePrice}p（${overpriceCheck.ratio}×）`,
+                                  `Above ref ${item.referencePrice}p (${overpriceCheck.ratio}x)`,
                                 )
                               : undefined
                           }

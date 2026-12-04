@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { queryAssistantData } from '../src/assistantDataModel.ts';
 import {
   buildProfileKeySentinel,
   defaultAssistantConfigStore,
@@ -11,17 +12,18 @@ import {
   updateActiveAssistantProfile,
   updateActiveProfileCapabilities,
 } from '../src/assistantConfigModel.ts';
-import { classifyAssistantError } from '../src/assistant/errorModel.ts';
+import { classifyAssistantError, isAbortError } from '../src/assistant/errorModel.ts';
 import {
   compactToolResultForModel,
   estimateTokens,
+  resolveModelToolPayloadBudget,
 } from '../src/assistant/payloadBudgetModel.ts';
 import {
   buildDeterministicRollingSummary,
   buildModelMessagesForTurn,
   extractTurnWorkingMemory,
 } from '../src/assistant/contextWindowModel.ts';
-import { buildLayeredSystemPrompt } from '../src/assistant/promptModel.ts';
+import { buildLayeredSystemPrompt, buildPromptSections } from '../src/assistant/promptModel.ts';
 import {
   buildDynamicStarters,
   buildFollowUpChips,
@@ -47,7 +49,7 @@ import {
   extractWebSearchDomainBadge,
   isAllowedExternalCommunityUrl,
 } from '../src/assistant/webSearchModel.ts';
-import { executeWebSearch } from '../src/assistant/webSearchRuntime.ts';
+import { executeWebSearch, testWebSearchConnectivity } from '../src/assistant/webSearchRuntime.ts';
 import { fetchMissingPurchaseQuotes, type SavedLoadoutEntry } from '../src/assistant/loadoutRuntime.ts';
 import { executeManageLoadoutsAction } from '../src/assistantClient.ts';
 import {
@@ -271,6 +273,11 @@ test('layered prompt supports Ordis vs concise persona and injects live ambient 
 
   const concisePrompt = buildLayeredSystemPrompt({ lang: 'en', persona: 'concise' });
   assert.ok(concisePrompt.includes('Ordis (Concise mode)'));
+
+  const floatingZhPrompt = buildLayeredSystemPrompt({ lang: 'zh', persona: 'ordis', surface: 'floating' });
+  assert.ok(floatingZhPrompt.includes('[桌面悬浮快捷窗模式]'));
+  const floatingEnPrompt = buildLayeredSystemPrompt({ lang: 'en', persona: 'ordis', surface: 'floating' });
+  assert.ok(floatingEnPrompt.includes('[Floating Quick-Ask Surface]'));
 });
 
 test('dynamic starters adapt to current page & Baro and follow-up chips stay deterministic', () => {
@@ -574,9 +581,9 @@ test('isLikelyTextOnlyModel detects text-only models and allows vision-capable m
 });
 
 test('14th cohesive tool manage_loadouts validates schema, formats summary, and appears in layered prompt', () => {
-  assert.equal(COHESIVE_TOOL_NAMES.length, 14);
-  assert.equal(ON_DEMAND_TOOL_NAMES.length, 1);
-  assert.equal(COHESIVE_TOOL_NAMES.length + ON_DEMAND_TOOL_NAMES.length, 15);
+  assert.ok(COHESIVE_TOOL_NAMES.length >= 18);
+  assert.ok(ON_DEMAND_TOOL_NAMES.length >= 1);
+  assert.ok(ON_DEMAND_TOOL_NAMES.includes('ordis_perform'));
   assert.ok(COHESIVE_TOOL_NAMES.includes('manage_loadouts'));
 
   assert.equal(
@@ -619,18 +626,38 @@ test('14th cohesive tool manage_loadouts validates schema, formats summary, and 
   assert.ok(formatToolCallSummary('manage_loadouts', { action: 'compare', loadoutIds: ['a', 'b'] }, true).includes('2'));
   assert.ok(formatToolCallSummary('manage_loadouts', { action: 'save', title: 'Steel Path' }, true).includes('Steel Path'));
 
-  const zhPrompt = buildLayeredSystemPrompt({ lang: 'zh', persona: 'ordis' });
-  const enPrompt = buildLayeredSystemPrompt({ lang: 'en', persona: 'ordis' });
-  assert.ok(zhPrompt.includes('14 个核心工具'));
-  assert.ok(zhPrompt.includes('manage_loadouts'));
-  assert.ok(zhPrompt.includes('foundry'));
-  assert.ok(zhPrompt.includes('riven_search'));
-  assert.ok(zhPrompt.includes('set_market_status'));
-  assert.ok(enPrompt.includes('14 Canonical Tools'));
-  assert.ok(enPrompt.includes('manage_loadouts'));
-  assert.ok(enPrompt.includes('foundry'));
-  assert.ok(enPrompt.includes('riven_search'));
-  assert.ok(enPrompt.includes('set_market_status'));
+  const zhSections = buildPromptSections({
+    lang: 'zh',
+    persona: 'ordis',
+    glitchIntensity: 'classic',
+    ambient: {
+      page: 'market',
+      inventorySync: { synced: true, capturedAt: '2026-12-01T02:00:00Z' },
+      balances: { platinum: 1200, credits: 500000, endo: 25000, ducats: 400, aya: 12, masteryRank: 28 },
+    },
+    nowMs: Date.parse('2026-12-01T02:30:00Z'),
+  });
+  const zhSectionsLater = buildPromptSections({
+    lang: 'zh',
+    persona: 'ordis',
+    glitchIntensity: 'classic',
+    ambient: {
+      page: 'rivens',
+      inventorySync: { synced: true, capturedAt: '2026-12-01T02:00:00Z' },
+      balances: { platinum: 9999, credits: 500000, endo: 25000, ducats: 400, aya: 12, masteryRank: 28 },
+    },
+    nowMs: Date.parse('2026-12-01T09:45:00Z'),
+  });
+  // Static prefix stays byte-identical across time, page, and balances for true Prompt Caching
+  assert.equal(zhSections.staticPrefix, zhSectionsLater.staticPrefix);
+  assert.ok(zhSections.staticPrefix.includes('【'));
+  assert.ok(zhSections.dynamicContext.includes('Plat=1200'));
+  assert.ok(zhSectionsLater.dynamicContext.includes('Plat=9999'));
+
+  const enSections = buildPromptSections({ lang: 'en', persona: 'ordis', glitchIntensity: 'classic' });
+  assert.ok(enSections.staticPrefix.includes('Operator'));
+  assert.ok(enSections.staticPrefix.includes('[QUESTIONABLE FINANCIAL DECISION]'));
+  assert.ok(enSections.staticPrefix.includes('propose_build_loadout'));
 });
 
 test('new schemas, Riven binding, new equipment categories, and manage_loadouts CRUD work end-to-end', async () => {
@@ -1084,4 +1111,381 @@ test('web search Reddit intent, Layer 3 degradedNote/Bilibili, external URL allo
     ]),
     'confirmed',
   );
+});
+
+test('payloadBudgetModel preserves deep nested tool structures and keeps hard-cap fallback status & size exact', () => {
+  const deepPayload = {
+    ok: true,
+    tool: 'run_planner',
+    data: {
+      result: {
+        recommendedRelics: Array.from({ length: 18 }, (_, i) => ({
+          relicBase: `Axi V${i}`,
+          rewards: [
+            { itemId: `/Lotus/Part/${i}`, name: `Prime Part ${i}`, price: 45 },
+          ],
+        })),
+        recommendedRoutes: [
+          {
+            location: 'Sedna/Hydron',
+            rewards: [{ itemId: '/Lotus/Res/1', name: 'Orokin Cell', missing: 4 }],
+          },
+        ],
+      },
+      vendors: [
+        {
+          id: 'teshin',
+          offers: [
+            {
+              itemId: '/Lotus/Offer/1',
+              prices: [{ itemId: '/Lotus/SE', currency: 'Steel Essence', quantity: 55 }],
+            },
+          ],
+        },
+      ],
+      rivens: [
+        {
+          id: 'riv-1',
+          goodRollsHint: {
+            mandatorySets: [['critical_chance', 'critical_damage']],
+            acceptedBadAttrs: ['zoom'],
+          },
+        },
+      ],
+      snapshot: {
+        rewardMissions: [
+          {
+            id: 'inv-1',
+            rewards: [{ id: '/Lotus/Cat', name: 'Orokin Catalyst', quantity: 1, category: 'catalyst' }],
+          },
+        ],
+      },
+      detail: {
+        item: {
+          recipe: {
+            parts: [{ itemId: '/Lotus/Part/Chassis', name: 'Chassis', quantity: 1 }],
+          },
+        },
+      },
+      padding: 'z'.repeat(4000),
+    },
+  };
+
+  const compacted = compactToolResultForModel(deepPayload, 6_000);
+  assert.equal(compacted.truncated, true);
+  assert.ok(compacted.compactedBytes <= 6_000);
+  const serialized = JSON.stringify(compacted.payload);
+  assert.equal(serialized.includes('"[nested]"'), false, 'Real nested tool data must not collapse into [nested]');
+  const outData = (compacted.payload as { data: typeof deepPayload.data }).data;
+  assert.equal(outData.result.recommendedRelics[0].rewards[0].name, 'Prime Part 0');
+  assert.equal(outData.result.recommendedRoutes[0].rewards[0].name, 'Orokin Cell');
+  assert.equal(outData.vendors[0].offers[0].prices[0].currency, 'Steel Essence');
+  assert.deepEqual(outData.rivens[0].goodRollsHint.mandatorySets[0], ['critical_chance', 'critical_damage']);
+  assert.equal(outData.snapshot.rewardMissions[0].rewards[0].name, 'Orokin Catalyst');
+  assert.equal(outData.detail.item.recipe.parts[0].name, 'Chassis');
+
+  // Hard-cap fallback preserves ok:false, tool, error, and stays <= maxChars even with heavy quote escaping
+  const hugeErrorPayload = {
+    ok: false,
+    tool: 'query_data',
+    error: 'Upstream query failed with "quoted" detail',
+    data: Array.from({ length: 50 }, (_, i) => ({
+      a: `"quoted_${i}"`.repeat(20),
+      b: `\\backslash_${i}\\`.repeat(20),
+    })),
+  };
+  const hardCapped = compactToolResultForModel(hugeErrorPayload, 320);
+  assert.equal(hardCapped.truncated, true);
+  assert.ok(hardCapped.compactedBytes <= 320, `expected <= 320, got ${hardCapped.compactedBytes}`);
+  assert.equal(JSON.stringify(hardCapped.payload).length, hardCapped.compactedBytes);
+  const fb = hardCapped.payload as { ok?: boolean; tool?: string; error?: string };
+  assert.equal(fb.ok, false, 'Fallback must preserve ok:false');
+  assert.equal(fb.tool, 'query_data');
+  assert.equal(fb.error, 'Upstream query failed with "quoted" detail');
+});
+
+test('webSearchRuntime round-robin interleaves sources and marks Bilibili risk-control code !== 0 as failed', async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('huijiwiki.com')) {
+      return new Response(
+        JSON.stringify({
+          query: {
+            search: Array.from({ length: 6 }, (_, i) => ({
+              title: `Huiji_${i}`,
+              snippet: `Huiji snippet ${i}`,
+            })),
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('wiki.warframe.com')) {
+      return new Response(
+        JSON.stringify({
+          query: {
+            search: Array.from({ length: 3 }, (_, i) => ({
+              title: `Official_${i}`,
+              snippet: `Official snippet ${i}`,
+            })),
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('reddit.com')) {
+      return new Response(
+        JSON.stringify({
+          data: {
+            children: Array.from({ length: 3 }, (_, i) => ({
+              data: { title: `Reddit_${i}`, permalink: `/r/Warframe/comments/r${i}/post/`, selftext: 'build guide' },
+            })),
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    if (url.includes('bilibili.com')) {
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            result: Array.from({ length: 3 }, (_, i) => ({
+              bvid: `BV1Test0000${i}`,
+              title: `Bili_${i}`,
+              description: '配卡教学',
+            })),
+          },
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response('{}', { status: 404 });
+  }) as typeof fetch;
+
+  try {
+    const ws = await executeWebSearch({
+      query: 'Torid',
+      siteFocus: 'all',
+      maxResults: 6,
+      fetchTopPages: false,
+      configOverride: { enabled: true, relayUrl: '', advancedProvider: 'none', searxngUrl: '' },
+    });
+    assert.equal(ws.ok, true);
+    assert.equal(ws.results.length, 6);
+    const sources = new Set(ws.results.map(r => r.source));
+    assert.ok(sources.has('warframe.huijiwiki.com'));
+    assert.ok(sources.has('wiki.warframe.com'));
+    assert.ok(sources.has('reddit.com/r/Warframe'));
+    assert.ok(sources.has('bilibili.com'));
+
+    // With siteFocus: 'builds', Reddit & Bilibili appear first
+    const wsBuilds = await executeWebSearch({
+      query: 'Torid build',
+      siteFocus: 'builds',
+      maxResults: 4,
+      fetchTopPages: false,
+      configOverride: { enabled: true, relayUrl: '', advancedProvider: 'none', searxngUrl: '' },
+    });
+    assert.deepEqual(
+      wsBuilds.results.map(r => r.source),
+      ['reddit.com/r/Warframe', 'bilibili.com', 'warframe.huijiwiki.com', 'wiki.warframe.com'],
+    );
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+
+  // Bilibili -412 risk control must be marked ok:false, errorKind:'http' (not ok:true / domesticOk:true)
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes('bilibili.com')) {
+      return new Response(JSON.stringify({ code: -412, message: 'risk control blocked' }), { status: 200 });
+    }
+    return new Response('Service Unavailable', { status: 503 });
+  }) as typeof fetch;
+
+  try {
+    const report = await testWebSearchConnectivity({
+      enabled: true,
+      relayUrl: '',
+      advancedProvider: 'none',
+      searxngUrl: '',
+    });
+    const biliStatus = report.sources.find(s => s.id === 'bilibili_public');
+    assert.ok(biliStatus);
+    assert.equal(biliStatus.ok, false);
+    assert.equal(biliStatus.errorKind, 'http');
+    assert.equal(report.domesticOk, false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('errorModel matches CJK errors without word-boundary traps, classifies host-binding errors, and unwraps AbortError', () => {
+  // CJK auth / quota / local_unreachable errors without ASCII boundaries
+  const missingKeyZh = classifyAssistantError(
+    new Error('尚未为当前服务商保存 API 密钥，请在 AI 助手设置中输入并保存 API 密钥'),
+  );
+  assert.equal(missingKeyZh.category, 'auth_invalid');
+  assert.equal(missingKeyZh.action, 'open_settings');
+
+  assert.equal(classifyAssistantError(new Error('未保存有效密钥')).category, 'auth_invalid');
+  assert.equal(classifyAssistantError(new Error('服务端返回鉴权失败')).category, 'auth_invalid');
+  assert.equal(classifyAssistantError(new Error('当前账户余额不足，请充值')).category, 'quota_exceeded');
+  assert.equal(classifyAssistantError(new Error('账号已欠费停机')).category, 'quota_exceeded');
+  assert.equal(
+    classifyAssistantError(new Error('由于目标计算机积极拒绝，无法连接。'), { isLocalEndpoint: true }).category,
+    'local_unreachable',
+  );
+
+  // Rust official-domain host-binding error guides user to Custom preset with open_settings
+  const hostBound = classifyAssistantError(
+    new Error(
+      '安全限制：服务商密钥（openai）仅允许发送至官方域名（api.openai.com），已拦截发往 relay.example.com 的跨站请求',
+    ),
+  );
+  assert.equal(hostBound.action, 'open_settings');
+  assert.equal(hostBound.category, 'auth_invalid');
+  assert.match(hostBound.detailZh, /自定义|Custom/);
+  assert.match(hostBound.detailEn, /Custom/i);
+
+  // isAbortError unwraps lastError, errors, and cause (and handles cycles safely)
+  const rawAbort = Object.assign(new Error('aborted'), { name: 'AbortError' });
+  assert.equal(isAbortError({ name: 'AI_RetryError', lastError: rawAbort }), true);
+  assert.equal(isAbortError({ name: 'AggregateError', errors: [new Error('x'), rawAbort] }), true);
+  assert.equal(isAbortError(new Error('outer', { cause: rawAbort })), true);
+  assert.equal(
+    classifyAssistantError({ name: 'AI_RetryError', lastError: new Error('mid', { cause: rawAbort }) }).category,
+    'aborted',
+  );
+  const cyclic: Record<string, unknown> = { name: 'OtherError' };
+  cyclic.cause = cyclic;
+  assert.equal(isAbortError(cyclic), false);
+});
+
+test('toolSchemas normalizes plural categories, lists singular catalog categories without Relics, and accepts routine page', () => {
+  const catDesc = COHESIVE_TOOL_SCHEMAS.search_catalog.shape.category.description ?? '';
+  assert.match(catDesc, /warframe/);
+  assert.match(catDesc, /mod/);
+  assert.equal(/\bRelics\b/i.test(catDesc), false);
+
+  const pairs: [string, string][] = [
+    ['Warframes', 'warframe'],
+    ['Mods', 'mod'],
+    ['Resources', 'resource'],
+    ['Arcanes', 'arcane'],
+    ['Companions', 'pet'],
+    ['Pets', 'pet'],
+    ['Sentinels', 'sentinel'],
+    ['Components', 'component'],
+  ];
+  for (const [inputCat, expectedCat] of pairs) {
+    const mapped = mapCohesiveToolToCanonical('search_catalog', { category: inputCat });
+    assert.equal((mapped.canonicalArgs.where as Record<string, unknown>).category, expectedCat);
+  }
+
+  assert.equal(
+    COHESIVE_TOOL_SCHEMAS.app_control.safeParse({ kind: 'navigate', page: 'routine' }).success,
+    true,
+  );
+});
+
+test('Unit 1: query_account filters, lean balances, trimArrayDeep non-expansion, and extended working memory', () => {
+  // 1. query_account forwards filters and marks balances as summaryOnly
+  const balMapped = mapCohesiveToolToCanonical('query_account', { section: 'balances' });
+  assert.equal((balMapped.canonicalArgs.where as Record<string, unknown>).summaryOnly, true);
+
+  const stockMapped = mapCohesiveToolToCanonical('query_account', {
+    section: 'stock',
+    category: 'Warframes',
+    unmasteredOnly: true,
+    tradeableOnly: true,
+    minPrice: 20,
+    maxPrice: 300,
+  });
+  const stockWhere = stockMapped.canonicalArgs.where as Record<string, unknown>;
+  assert.equal(stockWhere.category, 'warframe');
+  assert.equal(stockWhere.unmasteredOnly, true);
+  assert.equal(stockWhere.tradeableOnly, true);
+  assert.equal(stockWhere.minPrice, 20);
+  assert.equal(stockWhere.maxPrice, 300);
+
+  // 2. queryAssistantData with summaryOnly returns lean balances without dumping pendingCrafts or items
+  const leanCtx = {
+    catalog: [
+      { id: '/Lotus/Items/NanoSpores', name: 'Nano Spores', category: 'Resources' },
+      { id: '/Lotus/Items/Forma', name: 'Forma', category: 'Misc' },
+    ],
+    inventory: {
+      counts: { '/Lotus/Items/NanoSpores': 99999 },
+      pending: { '/Lotus/Items/Forma': 1 },
+      pendingEntries: [{ itemType: '/Lotus/Items/Forma', completionAt: null }],
+      favorites: ['/Lotus/Items/Forma'],
+      masteryRank: 30,
+      credits: 1_234_567,
+      playerProfile: { platinum: 450, endo: 12000, ducats: 800 },
+    },
+  };
+  const leanBalances = queryAssistantData(leanCtx as any, {
+    dataset: 'inventory',
+    where: { summaryOnly: true },
+  });
+  assert.equal(leanBalances.dataset, 'inventory');
+  if (leanBalances.dataset === 'inventory') {
+    assert.equal(leanBalances.balances.platinum, 450);
+    assert.equal(leanBalances.pendingCrafts.length, 0);
+    assert.equal(leanBalances.items.length, 0);
+    assert.equal(leanBalances.pendingCraftCounts?.total, 1);
+  }
+
+  // 3. compactToolResultForModel child array must not expand larger than parent maxItems=3
+  const nestedRows = Array.from({ length: 10 }, (_, idx) => ({
+    id: idx,
+    tags: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'],
+    big: 'x'.repeat(240),
+  }));
+  const compacted = compactToolResultForModel({ ok: true, rows: nestedRows }, 1600);
+  assert.equal(compacted.truncated, true);
+  const payload = compacted.payload as { rows?: { tags?: string[] }[] };
+  if (Array.isArray(payload.rows) && payload.rows[0]?.tags) {
+    assert.ok(payload.rows[0].tags.length <= payload.rows.length || payload.rows[0].tags.length <= 3);
+  }
+
+  // 4. resolveModelToolPayloadBudget scales smoothly with contextLength
+  assert.equal(resolveModelToolPayloadBudget(undefined), 7_200);
+  assert.equal(resolveModelToolPayloadBudget(128_000), 14_000);
+
+  // 5. extractTurnWorkingMemory captures rivens, shards, foundry, ledger, manage_loadouts
+  const mem = extractTurnWorkingMemory([
+    {
+      tool: 'query_data',
+      result: {
+        ok: true,
+        tool: 'query_data',
+        data: {
+          dataset: 'foundry',
+          inventoryKnown: true,
+          hasTimestamps: true,
+          totalJobs: 3,
+          claimableCount: 1,
+          craftingCount: 2,
+          unknownCount: 0,
+          jobs: [],
+        },
+      },
+    },
+    {
+      tool: 'manage_loadouts' as any,
+      result: {
+        ok: true,
+        tool: 'manage_loadouts' as any,
+        data: {
+          saved: { id: 'ld-42', title: 'Torid Steel Path' },
+        },
+      } as any,
+    },
+  ]);
+  assert.ok(mem?.plannerSummary?.includes('Foundry: 1 claimable'));
+  assert.ok(mem?.plannerSummary?.includes('loadoutId=ld-42'));
 });

@@ -22,6 +22,7 @@ import {refinementLabel,relicEraLabel} from '../src/relicLabels.ts';
 import {searchText} from '../src/searchText.ts';
 import {saleValuation} from '../src/saleValuation.ts';
 import {isRelicFavorite} from '../src/relicFavorites.ts';
+import {isInventoryAvailable} from '../src/resourceDemand.ts';
 
 const baseFacts:InventoryFacts={
  itemOwned:true,
@@ -299,6 +300,7 @@ test('InventorySale exposes 3-state controls, ThemeSelect, Favorites-only warnin
   './staticDataCache':{fetchJsonCached:async()=>({})},
   './ThemeSelect':{default:({label,value,options}:{label:string;value:string;options:readonly (readonly string[])[]})=>React.createElement('button',{'data-theme-select':'true','aria-label':label},options.find(o=>o[0]===value)?.[1]??value),__esModule:true},
   './InventorySaleTooltip':{default:()=>null,SALE_TOOLTIP_CLOSE_GRACE_MS:160,__esModule:true},
+  './resourceDemand':{isInventoryAvailable},
   './MotionProvider':{TabPill:({className}:{className?:string})=>React.createElement('span',{className,'aria-hidden':'true'})},
  });
 

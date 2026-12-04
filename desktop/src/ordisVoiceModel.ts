@@ -9,6 +9,7 @@ import {
   validateAssistantBaseUrl,
 } from './assistantConfigModel.ts';
 import { extractOrdisDirectorTags } from './ordisDirectorModel.ts';
+import type { OrdisMood } from './ordisModel.ts';
 
 export const ORDIS_VOICE_PREFS_KEY = 'tennoledger.ordis-voice-prefs.v1';
 export const ORDIS_VOICE_PREFS_EVENT = 'tennoledger-ordis-voice-prefs';
@@ -16,13 +17,52 @@ export const NATIVE_ORDIS_VOICE_PREFS_EVENT = 'ordis-voice-prefs-sync';
 
 export const ORDIS_VOICE_SPEAKING_EVENT = 'tennoledger-ordis-voice-speaking';
 export const NATIVE_ORDIS_VOICE_SPEAKING_EVENT = 'ordis-voice-speaking';
+export const ORDIS_VOICE_STOP_ALL_EVENT = 'tennoledger-ordis-voice-stop-all';
+export const NATIVE_ORDIS_VOICE_STOP_ALL_EVENT = 'ordis-voice-stop-all';
+
+/** Compute normalized 0..1 RMS speaking amplitude from 8-bit unsigned PCM time-domain samples (center=128). */
+export function computePcmRmsAmplitude(samples: Uint8Array): number {
+  if (samples.length === 0) return 0;
+  let sumSq = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const centered = (samples[i] - 128) / 128;
+    sumSq += centered * centered;
+  }
+  const rms = Math.sqrt(sumSq / samples.length);
+  return Math.max(0, Math.min(1, Number((rms * 2.8).toFixed(3))));
+}
+
+/** Compute normalized 0..1 RMS energy level from Float32 mono PCM samples (-1..+1). */
+export function computeFloatRmsLevel(samples: Float32Array): number {
+  if (samples.length === 0) return 0;
+  let sumSq = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const s = samples[i];
+    sumSq += s * s;
+  }
+  const rms = Math.sqrt(sumSq / samples.length);
+  return Math.max(0, Math.min(1, Number(rms.toFixed(4))));
+}
 
 export const ORDIS_VOICE_STT_KEY_PROFILE = 'voice_stt';
 export const ORDIS_VOICE_TTS_KEY_PROFILE = 'voice_tts';
 
 export type OrdisSttProvider = 'browser' | 'whisper_api';
-export type OrdisTtsProvider = 'openai_tts' | 'fish_speech_local';
+export type OrdisTtsProvider =
+  | 'ordis_voice_local'
+  | 'windows_sapi'
+  | 'sherpa_onnx_local'
+  | 'openai_tts'
+  | 'fish_speech_local';
 export type OrdisSttLang = 'auto' | 'zh-CN' | 'en-US';
+
+const VALID_TTS_PROVIDERS: ReadonlySet<string> = new Set<OrdisTtsProvider>([
+  'ordis_voice_local',
+  'windows_sapi',
+  'sherpa_onnx_local',
+  'openai_tts',
+  'fish_speech_local',
+]);
 
 export type OrdisSttPreset = {
   id: string;
@@ -70,6 +110,9 @@ export type OrdisVoicePrefs = {
   sttModel: string;
   sttLang: OrdisSttLang;
   sttAutoSend: boolean;
+  sttInputDeviceId: string;
+  vadEnabled: boolean;
+  vadSilenceMs: number;
 
   ttsEnabled: boolean;
   ttsProvider: OrdisTtsProvider;
@@ -81,10 +124,16 @@ export type OrdisVoicePrefs = {
   ttsVolume: number;
   ttsAutoReadReplies: boolean;
   ttsCephalonFilter: boolean;
+  ttsOutputDeviceId: string;
+  duckGameAudio: boolean;
+  muteOnVoiceChat: boolean;
+  wakeWordEnabled?: boolean;
+  bargeInEnabled?: boolean;
+  fastReflexEnabled?: boolean;
 };
 
 export type OrdisOptionalVoiceEngineGuide = {
-  id: 'fish_speech' | 'whisper_cpp' | 'siliconflow_cloud';
+  id: 'ordis_voice' | 'sherpa_onnx' | 'fish_speech' | 'whisper_cpp' | 'siliconflow_cloud';
   kind: 'tts' | 'stt' | 'both';
   titleZh: string;
   titleEn: string;
@@ -98,6 +147,32 @@ export type OrdisOptionalVoiceEngineGuide = {
 };
 
 export const ORDIS_VOICE_OPTIONAL_ENGINES: readonly OrdisOptionalVoiceEngineGuide[] = [
+  {
+    id: 'ordis_voice',
+    kind: 'tts',
+    titleZh: 'Ordis 双态中枢语音服务（本地 NDJSON 流式 + 故障音 DSP）',
+    titleEn: 'Ordis Dual-State Voice Sidecar (Local NDJSON Stream + Glitch DSP)',
+    sizeBadge: 'Sidecar',
+    summaryZh: '内置正常态与 <glitch> 故障态双通道合成、切换电流音效与低延迟 NDJSON 分块流式播放，支持在设置中一键启停。',
+    summaryEn: 'Dual-state normal/glitch synthesis with transition zap SFX and low-latency NDJSON streaming; one-click start/stop from Settings.',
+    downloadUrl: 'https://github.com/fishaudio/fish-speech/releases',
+    defaultBaseUrl: 'http://127.0.0.1:8789',
+    launchHintZh: '将 TTS 引擎切为「Ordis 本地双态语音服务」，点击上方「启动本地服务」或手动运行 ordis-voice serve --port 8789。',
+    launchHintEn: 'Select "Ordis Dual-State Voice Sidecar", click "Start Sidecar" above, or run ordis-voice serve --port 8789.',
+  },
+  {
+    id: 'sherpa_onnx',
+    kind: 'tts',
+    titleZh: 'Sherpa-ONNX 轻量离线神经语音（Tier-2 无需独立显卡）',
+    titleEn: 'Sherpa-ONNX Lightweight Offline Neural TTS (Tier-2 CPU-Friendly)',
+    sizeBadge: '~60–150 MB',
+    summaryZh: '基于 ONNX Runtime 的超轻量中英双语 VITS/Kokoro 离线语音模型，纯 CPU 实时合成且内存占用极低。',
+    summaryEn: 'Ultra-lightweight ONNX Runtime bilingual VITS/Kokoro neural TTS running real-time on CPU with minimal RAM.',
+    downloadUrl: 'https://github.com/k2-fsa/sherpa-onnx/releases',
+    defaultBaseUrl: 'http://127.0.0.1:8790/v1',
+    launchHintZh: '下载 sherpa-onnx 离线 TTS 服务监听 127.0.0.1:8790，再将 TTS 引擎切为「Sherpa-ONNX 本地轻量语音」即可连接。',
+    launchHintEn: 'Run a local Sherpa-ONNX OpenAI-compatible TTS endpoint on 127.0.0.1:8790 and select "Sherpa-ONNX Local Lightweight TTS".',
+  },
   {
     id: 'fish_speech',
     kind: 'tts',
@@ -151,6 +226,9 @@ export function defaultOrdisVoicePrefs(): OrdisVoicePrefs {
     sttModel: 'whisper-1',
     sttLang: 'auto',
     sttAutoSend: true,
+    sttInputDeviceId: '',
+    vadEnabled: true,
+    vadSilenceMs: 1200,
 
     ttsEnabled: false,
     ttsProvider: 'fish_speech_local',
@@ -162,12 +240,42 @@ export function defaultOrdisVoicePrefs(): OrdisVoicePrefs {
     ttsVolume: 0.85,
     ttsAutoReadReplies: true,
     ttsCephalonFilter: true,
+    ttsOutputDeviceId: '',
+    duckGameAudio: true,
+    muteOnVoiceChat: true,
+    wakeWordEnabled: false,
+    bargeInEnabled: true,
+    fastReflexEnabled: true,
   };
 }
 
 export function buildTtsProviderSwitchPatch(
   nextProvider: OrdisTtsProvider,
 ): Pick<OrdisVoicePrefs, 'ttsProvider' | 'ttsBaseUrl' | 'ttsModel' | 'ttsVoice'> {
+  if (nextProvider === 'ordis_voice_local') {
+    return {
+      ttsProvider: 'ordis_voice_local',
+      ttsBaseUrl: 'http://127.0.0.1:8789',
+      ttsModel: 'cloned_enhance',
+      ttsVoice: '',
+    };
+  }
+  if (nextProvider === 'windows_sapi') {
+    return {
+      ttsProvider: 'windows_sapi',
+      ttsBaseUrl: '',
+      ttsModel: '',
+      ttsVoice: '',
+    };
+  }
+  if (nextProvider === 'sherpa_onnx_local') {
+    return {
+      ttsProvider: 'sherpa_onnx_local',
+      ttsBaseUrl: 'http://127.0.0.1:8790/v1',
+      ttsModel: 'vits-melo-tts-zh_en',
+      ttsVoice: '0',
+    };
+  }
   if (nextProvider === 'openai_tts') {
     return {
       ttsProvider: 'openai_tts',
@@ -192,7 +300,7 @@ export function parseOrdisVoicePrefs(raw: string | null | undefined): OrdisVoice
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return base;
     const rec = parsed as Record<string, unknown>;
     const hasValidTtsProvider =
-      rec.ttsProvider === 'openai_tts' || rec.ttsProvider === 'fish_speech_local';
+      typeof rec.ttsProvider === 'string' && VALID_TTS_PROVIDERS.has(rec.ttsProvider);
     const migratedFromLegacyTts = !hasValidTtsProvider;
     const ttsProvider: OrdisTtsProvider = hasValidTtsProvider
       ? (rec.ttsProvider as OrdisTtsProvider)
@@ -201,6 +309,14 @@ export function parseOrdisVoicePrefs(raw: string | null | undefined): OrdisVoice
       typeof rec.ttsBaseUrl === 'string' && rec.ttsBaseUrl.trim()
         ? rec.ttsBaseUrl.trim().slice(0, 300)
         : '';
+    const defaultBaseForProvider =
+      ttsProvider === 'ordis_voice_local'
+        ? 'http://127.0.0.1:8789'
+        : ttsProvider === 'sherpa_onnx_local'
+          ? 'http://127.0.0.1:8790/v1'
+          : ttsProvider === 'windows_sapi'
+            ? ''
+            : 'http://127.0.0.1:8080';
     return {
       sttEnabled: typeof rec.sttEnabled === 'boolean' ? rec.sttEnabled : base.sttEnabled,
       sttProvider:
@@ -220,10 +336,19 @@ export function parseOrdisVoicePrefs(raw: string | null | undefined): OrdisVoice
           ? rec.sttLang
           : base.sttLang,
       sttAutoSend: typeof rec.sttAutoSend === 'boolean' ? rec.sttAutoSend : base.sttAutoSend,
+      sttInputDeviceId:
+        typeof rec.sttInputDeviceId === 'string'
+          ? rec.sttInputDeviceId.trim().slice(0, 200)
+          : base.sttInputDeviceId,
+      vadEnabled: typeof rec.vadEnabled === 'boolean' ? rec.vadEnabled : base.vadEnabled,
+      vadSilenceMs:
+        typeof rec.vadSilenceMs === 'number' && Number.isFinite(rec.vadSilenceMs)
+          ? Math.round(clamp(rec.vadSilenceMs, 400, 4000))
+          : base.vadSilenceMs,
 
       ttsEnabled: typeof rec.ttsEnabled === 'boolean' ? rec.ttsEnabled : base.ttsEnabled,
       ttsProvider,
-      ttsBaseUrl: rawTtsBaseUrl || 'http://127.0.0.1:8080',
+      ttsBaseUrl: rawTtsBaseUrl || defaultBaseForProvider,
       ttsModel:
         typeof rec.ttsModel === 'string' && rec.ttsModel.trim()
           ? rec.ttsModel.trim().slice(0, 120)
@@ -253,6 +378,20 @@ export function parseOrdisVoicePrefs(raw: string | null | undefined): OrdisVoice
         typeof rec.ttsCephalonFilter === 'boolean'
           ? rec.ttsCephalonFilter
           : base.ttsCephalonFilter,
+      ttsOutputDeviceId:
+        typeof rec.ttsOutputDeviceId === 'string'
+          ? rec.ttsOutputDeviceId.trim().slice(0, 200)
+          : base.ttsOutputDeviceId,
+      duckGameAudio:
+        typeof rec.duckGameAudio === 'boolean' ? rec.duckGameAudio : base.duckGameAudio,
+      muteOnVoiceChat:
+        typeof rec.muteOnVoiceChat === 'boolean' ? rec.muteOnVoiceChat : base.muteOnVoiceChat,
+      wakeWordEnabled:
+        typeof rec.wakeWordEnabled === 'boolean' ? rec.wakeWordEnabled : base.wakeWordEnabled,
+      bargeInEnabled:
+        typeof rec.bargeInEnabled === 'boolean' ? rec.bargeInEnabled : base.bargeInEnabled,
+      fastReflexEnabled:
+        typeof rec.fastReflexEnabled === 'boolean' ? rec.fastReflexEnabled : base.fastReflexEnabled,
     };
   } catch {
     return base;
@@ -268,29 +407,38 @@ export function resolveSttRecognitionLang(prefLang: OrdisSttLang, uiLang: 'zh' |
   return uiLang === 'en' ? 'en-US' : 'zh-CN';
 }
 
+const STRAY_DIRECTOR_CLOSE_TAG_RE = /\[\/(?:em|ordis)\]/gi;
+const BRACKETED_GLITCH_ASIDE_RE = /(?:【([^】]{2,48})】|\[([A-Z][A-Z0-9\s!?.,'"-]{2,48})\])/g;
+
 /**
  * Cleans markdown, director control prefixes, code fences, and raw URLs so TTS sounds natural.
+ * When `maxChars` is omitted (or <= 0), preserves full text without 420-char hard truncation so
+ * streaming sentence chunkers can speak arbitrarily long replies cleanly.
  */
-export function prepareTextForOrdisSpeech(raw: string, maxChars = 420): string {
+export function prepareTextForOrdisSpeech(raw: string, maxChars?: number): string {
   if (!raw || !raw.trim()) return '';
   let text = extractOrdisDirectorTags(raw).cleanText;
-  // Remove fenced code blocks.
+  text = text.replace(STRAY_DIRECTOR_CLOSE_TAG_RE, ' ');
+  text = text.replace(/<\/?glitch\b[^>]*>/gi, ' ');
   text = text.replace(/```[\s\S]*?```/g, ' ');
-  // Remove markdown table divider rows and collapse pipes.
   text = text.replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*$/gm, ' ');
   text = text.replace(/\|/g, '，');
-  // Replace markdown links [label](url) with label.
   text = text.replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/)[^)]+\)/g, '$1');
-  // Strip bare URLs.
+  text = text.replace(BRACKETED_GLITCH_ASIDE_RE, (_m, zhInner?: string, enInner?: string) => {
+    const inner = (zhInner ?? enInner ?? '').trim();
+    return inner ? ` ${inner} ` : ' ';
+  });
   text = text.replace(/https?:\/\/\S+/g, '');
-  // Strip inline markdown formatting markers.
   text = text.replace(/[`*_~#>]+/g, ' ');
-  // Collapse whitespace.
   text = text.replace(/\s+/g, ' ').trim();
 
-  if (text.length <= maxChars) return text;
-  // Cut cleanly at the nearest sentence boundary before maxChars when possible.
-  const slice = text.slice(0, maxChars);
+  if (typeof maxChars !== 'number' || !Number.isFinite(maxChars) || maxChars <= 0) {
+    return text;
+  }
+  const limit = Math.floor(maxChars);
+  if (text.length <= limit) return text;
+  // Cut cleanly at the nearest sentence boundary before limit when possible.
+  const slice = text.slice(0, limit);
   const lastPunct = Math.max(
     slice.lastIndexOf('。'),
     slice.lastIndexOf('！'),
@@ -299,10 +447,542 @@ export function prepareTextForOrdisSpeech(raw: string, maxChars = 420): string {
     slice.lastIndexOf('! '),
     slice.lastIndexOf('? '),
   );
-  if (lastPunct >= Math.floor(maxChars * 0.55)) {
+  if (lastPunct >= Math.floor(limit * 0.55)) {
     return slice.slice(0, lastPunct + 1).trim();
   }
   return slice.trim() + '…';
+}
+
+export type OrdisVoiceProsody = {
+  speed: number;
+  pitch: number;
+  glitchIntensity: number;
+  cephalonWet: number;
+  preset: 'cloned_enhance' | 'raw_sculpt';
+};
+
+export type OrdisVoiceMarkupResult = {
+  markup: string;
+  plainText: string;
+  hasGlitch: boolean;
+  effectiveMood: OrdisMood;
+  prosody: OrdisVoiceProsody;
+};
+
+function cleanSpeechMarkdownPreservingGlitch(raw: string): string {
+  if (!raw || !raw.trim()) return '';
+  let text = raw.replace(STRAY_DIRECTOR_CLOSE_TAG_RE, ' ');
+  text = text.replace(/```[\s\S]*?```/g, ' ');
+  text = text.replace(/^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*$/gm, ' ');
+  text = text.replace(/\|/g, '，');
+  text = text.replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/)[^)]+\)/g, '$1');
+  text = text.replace(/https?:\/\/\S+/g, '');
+  // Preserve <glitch ...> and </glitch> tags while stripping markdown markers.
+  const preserved: string[] = [];
+  text = text.replace(/<\/?glitch(?:\s+intensity\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+))?\s*>/gi, m => {
+    const idx = preserved.push(m) - 1;
+    return `\u0000GLITCH${idx}\u0000`;
+  });
+  text = text.replace(/[`*_~#>]+/g, ' ');
+  text = text.replace(/\u0000GLITCH(\d+)\u0000/g, (_m, idxStr: string) => {
+    const idx = Number(idxStr);
+    return preserved[idx] ?? '';
+  });
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+export function resolveOrdisMoodProsody(mood: OrdisMood = 'idle'): OrdisVoiceProsody {
+  switch (mood) {
+    case 'glitch':
+      return {
+        speed: 1.08,
+        pitch: 0.92,
+        glitchIntensity: 1.35,
+        cephalonWet: 0.28,
+        preset: 'raw_sculpt',
+      };
+    case 'happy':
+      return {
+        speed: 1.12,
+        pitch: 1.08,
+        glitchIntensity: 0,
+        cephalonWet: 0.16,
+        preset: 'cloned_enhance',
+      };
+    case 'smug':
+      return {
+        speed: 1.04,
+        pitch: 1.02,
+        glitchIntensity: 0.25,
+        cephalonWet: 0.18,
+        preset: 'cloned_enhance',
+      };
+    case 'comfort':
+      return {
+        speed: 0.94,
+        pitch: 0.98,
+        glitchIntensity: 0,
+        cephalonWet: 0.12,
+        preset: 'cloned_enhance',
+      };
+    case 'curious':
+      return {
+        speed: 1.06,
+        pitch: 1.06,
+        glitchIntensity: 0,
+        cephalonWet: 0.16,
+        preset: 'cloned_enhance',
+      };
+    default:
+      return {
+        speed: 1.0,
+        pitch: 1.0,
+        glitchIntensity: 0,
+        cephalonWet: 0.16,
+        preset: 'cloned_enhance',
+      };
+  }
+}
+
+const INLINE_TAG_SPLIT_RE = /(\[\/(?:em|ordis)\]|\[(?:em|ordis):[^\]]{1,220}\])/gi;
+const GLITCH_CLAUSE_BOUNDARY_RE = /^([\s\S]*?(?:[。！？；!?;]+|\.(?:\s|$)))([\s\S]*)$/;
+const GLITCH_TAG_SPLIT_RE = /(<glitch(?:\s+[^>]*)?>[\s\S]*?<\/glitch>)/gi;
+
+function wrapBracketedGlitchAsides(
+  text: string,
+  intensity = 1.3,
+): { text: string; wrapped: boolean } {
+  let wrapped = false;
+  const intensityStr = intensity.toFixed(2);
+  const replaced = text.replace(
+    BRACKETED_GLITCH_ASIDE_RE,
+    (_m, zhInner?: string, enInner?: string) => {
+      const inner = (zhInner ?? enInner ?? '').trim();
+      if (!inner) return ' ';
+      wrapped = true;
+      return ` <glitch intensity="${intensityStr}">${inner}</glitch> `;
+    },
+  );
+  return { text: replaced.replace(/\s+/g, ' ').trim(), wrapped };
+}
+
+/**
+ * Bridges TennoLedger `[em:...]` / `[ordis:...]` director tags, bracketed glitch asides, and Ordis moods
+ * into `services/ordis-voice` `<glitch intensity="...">...</glitch>` markup + prosody parameters.
+ */
+export function convertOrdisTagsToVoiceMarkup(
+  rawText: string,
+  mood: OrdisMood = 'idle',
+): OrdisVoiceMarkupResult {
+  const extracted = extractOrdisDirectorTags(rawText);
+  const firstStepMood = extracted.cue?.steps[0]?.mood;
+  const hasGlitchStep = Boolean(
+    extracted.cue?.steps.some(step => step.mood === 'glitch' || step.action === 'idle_glitch'),
+  );
+  const effectiveMood: OrdisMood = hasGlitchStep
+    ? 'glitch'
+    : (firstStepMood ?? mood);
+  const prosody = resolveOrdisMoodProsody(effectiveMood);
+
+  const plainText = prepareTextForOrdisSpeech(rawText);
+  if (!plainText) {
+    return {
+      markup: '',
+      plainText: '',
+      hasGlitch: false,
+      effectiveMood,
+      prosody,
+    };
+  }
+
+  // If explicit <glitch> markup already exists, clean surrounding markdown and preserve it.
+  if (/<glitch\b/i.test(rawText)) {
+    const withoutDirector = rawText.replace(INLINE_TAG_SPLIT_RE, '');
+    const cleaned = cleanSpeechMarkdownPreservingGlitch(withoutDirector);
+    return {
+      markup: cleaned,
+      plainText,
+      hasGlitch: true,
+      effectiveMood: effectiveMood === 'idle' ? 'glitch' : effectiveMood,
+      prosody: effectiveMood === 'idle' ? resolveOrdisMoodProsody('glitch') : prosody,
+    };
+  }
+
+  // Walk inline [em:...] / [ordis:...] / [/em] / [/ordis] tags so inline glitch tags wrap their clause.
+  const tokens = rawText.split(INLINE_TAG_SPLIT_RE);
+  let activeGlitchIntensity = 0;
+  let sawGlitchMarkup = false;
+  const outParts: string[] = [];
+
+  for (const token of tokens) {
+    if (!token) continue;
+    if (/^\[\/(?:em|ordis)\]$/i.test(token)) {
+      activeGlitchIntensity = 0;
+      continue;
+    }
+    if (/^\[(?:em|ordis):/i.test(token)) {
+      const lower = token.toLowerCase();
+      if (
+        lower === '[em:glitch]' ||
+        /\bmood\s*=\s*glitch\b/.test(lower) ||
+        /\bact(?:ion)?\s*=\s*(?:idle_?glitch|glitch)\b/.test(lower)
+      ) {
+        activeGlitchIntensity = 1.3;
+      } else {
+        activeGlitchIntensity = 0;
+      }
+      continue;
+    }
+
+    const cleanedSeg = cleanSpeechMarkdownPreservingGlitch(token);
+    if (!cleanedSeg) continue;
+
+    if (activeGlitchIntensity > 0) {
+      const intensityStr = activeGlitchIntensity.toFixed(2);
+      const unwrappedSeg = cleanedSeg.replace(
+        BRACKETED_GLITCH_ASIDE_RE,
+        (_m, zhInner?: string, enInner?: string) => (zhInner ?? enInner ?? '').trim(),
+      );
+      const match = GLITCH_CLAUSE_BOUNDARY_RE.exec(unwrappedSeg);
+      if (match && match[1].trim()) {
+        outParts.push(`<glitch intensity="${intensityStr}">${match[1].trim()}</glitch>`);
+        if (match[2].trim()) {
+          const tail = wrapBracketedGlitchAsides(match[2].trim(), 1.3);
+          if (tail.wrapped) sawGlitchMarkup = true;
+          outParts.push(tail.text);
+        }
+      } else {
+        outParts.push(`<glitch intensity="${intensityStr}">${unwrappedSeg}</glitch>`);
+      }
+      sawGlitchMarkup = true;
+      activeGlitchIntensity = 0;
+    } else {
+      const wrapped = wrapBracketedGlitchAsides(cleanedSeg, 1.3);
+      if (wrapped.wrapped) sawGlitchMarkup = true;
+      if (wrapped.text) outParts.push(wrapped.text);
+    }
+  }
+
+  let markup = outParts.join(' ').replace(/\s+/g, ' ').trim();
+  if (!sawGlitchMarkup && mood === 'glitch' && markup) {
+    markup = `<glitch intensity="${prosody.glitchIntensity.toFixed(2)}">${markup}</glitch>`;
+    sawGlitchMarkup = true;
+  }
+
+  return {
+    markup,
+    plainText,
+    hasGlitch: sawGlitchMarkup,
+    effectiveMood,
+    prosody,
+  };
+}
+
+export type OrdisGlitchSpeechSegment = {
+  text: string;
+  glitch: boolean;
+  mood: OrdisMood;
+};
+
+/**
+ * Splits a sentence into ordered normal vs glitch speech segments so any TTS backend can
+ * synthesize and play intra-sentence Cephalon glitch transitions cleanly.
+ */
+export function splitGlitchSpeechSegments(
+  rawText: string,
+  mood: OrdisMood = 'idle',
+): OrdisGlitchSpeechSegment[] {
+  const converted = convertOrdisTagsToVoiceMarkup(rawText, mood);
+  if (!converted.markup) return [];
+
+  const extracted = extractOrdisDirectorTags(rawText);
+  const firstStepMood = extracted.cue?.steps[0]?.mood;
+  const normalMood: OrdisMood =
+    firstStepMood && firstStepMood !== 'glitch'
+      ? firstStepMood
+      : mood !== 'glitch'
+        ? mood
+        : 'idle';
+
+  const parts = converted.markup.split(GLITCH_TAG_SPLIT_RE);
+  const segments: OrdisGlitchSpeechSegment[] = [];
+
+  for (const part of parts) {
+    if (!part) continue;
+    const glitchMatch = /^<glitch(?:\s+[^>]*)?>([\s\S]*?)<\/glitch>$/i.exec(part);
+    const isGlitch = Boolean(glitchMatch);
+    const text = (glitchMatch ? glitchMatch[1] : part)
+      .replace(/<\/?glitch\b[^>]*>/gi, ' ')
+      .replace(STRAY_DIRECTOR_CLOSE_TAG_RE, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!text) continue;
+    const prev = segments[segments.length - 1];
+    if (prev && prev.glitch === isGlitch) {
+      prev.text = `${prev.text} ${text}`.replace(/\s+/g, ' ').trim();
+    } else {
+      segments.push({
+        text,
+        glitch: isGlitch,
+        mood: isGlitch ? 'glitch' : normalMood,
+      });
+    }
+  }
+
+  return segments;
+}
+
+export const DEFAULT_ORDIS_WAKE_PHRASES: readonly string[] = [
+  'hey ordis',
+  'ordis',
+  '嘿奥迪斯',
+  '奥迪斯',
+];
+
+function escapeRegexLiteral(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Checks whether a spoken transcript starts with a recognized Ordis wake phrase
+ * and strips the wake prefix to return the trailing command.
+ */
+export function matchesOrdisWakePhrase(
+  transcript: string,
+  phrases: readonly string[] = DEFAULT_ORDIS_WAKE_PHRASES,
+): { matched: boolean; strippedPrompt: string } {
+  const cleaned = transcript.replace(/^[\s,，.。!！?？:：;；~—-]+/, '').trim();
+  if (!cleaned) return { matched: false, strippedPrompt: '' };
+
+  const ordered = [...phrases]
+    .map(p => p.trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+
+  for (const phrase of ordered) {
+    const isAscii = /^[a-z0-9\s'-]+$/i.test(phrase);
+    if (isAscii) {
+      const words = phrase.split(/\s+/).filter(Boolean).map(escapeRegexLiteral);
+      const pattern = new RegExp(
+        `^${words.join('[\\s,，]+')}(?=$|[\\s,，.。!！?？:：;；~—-])([\\s\\S]*)$`,
+        'i',
+      );
+      const match = pattern.exec(cleaned);
+      if (match) {
+        const rest = (match[1] ?? '').replace(/^[\s,，.。!！?？:：;；~—-]+/, '').trim();
+        return { matched: true, strippedPrompt: rest };
+      }
+    } else {
+      const chars = Array.from(phrase);
+      const body =
+        chars.length >= 2 && chars[0] === '嘿'
+          ? `嘿[\\s,，、]*${escapeRegexLiteral(chars.slice(1).join(''))}`
+          : escapeRegexLiteral(phrase);
+      const pattern = new RegExp(`^${body}(?=$|[\\s,，.。!！?？:：;；~—-]|[^\\s])([\\s\\S]*)$`, 'i');
+      const match = pattern.exec(cleaned);
+      if (match) {
+        const rest = (match[1] ?? '').replace(/^[\s,，.。!！?？:：;；~—-]+/, '').trim();
+        return { matched: true, strippedPrompt: rest };
+      }
+    }
+  }
+
+  return { matched: false, strippedPrompt: '' };
+}
+
+const WARFRAME_STT_HOTWORDS_ZH =
+  'Warframe 星际战甲 Ordis 奥迪斯 Tenno 指挥官 Prime 遗物 Relic Lith Meso Neo Axi Requiem 裂罅 Riven 紫卡 赋能 Arcane 赤毒 Kuva 信条 Tenet 灵化 Incarnon 钢铁之路 Steel Path 仲裁 Arbitration 虚空裂缝 Fissure 杜卡德 Ducats 白金 Platinum 内融核心 Endo Forma 极化 Orokin Grineer Corpus Infested Sentient 扎里曼 Zariman 1999 Höllvania Coda。';
+
+const WARFRAME_STT_HOTWORDS_EN =
+  'Warframe, Ordis, Tenno, Operator, Prime, Relic, Lith, Meso, Neo, Axi, Requiem, Riven, Arcane, Kuva, Tenet, Incarnon, Steel Path, Arbitration, Void Fissure, Ducats, Platinum, Endo, Forma, Orokin, Grineer, Corpus, Infested, Sentient, Zariman, 1999, Hollvania, Technocyte Coda.';
+
+/**
+ * Builds a concise Warframe domain glossary prompt for Whisper / SenseVoice STT hotword biasing.
+ */
+export function buildWarframeSttPrompt(lang: 'zh' | 'en' | 'auto' = 'auto'): string {
+  if (lang === 'en') return WARFRAME_STT_HOTWORDS_EN;
+  return WARFRAME_STT_HOTWORDS_ZH;
+}
+
+export type StreamingSentenceSplitResult = {
+  sentences: string[];
+  remainder: string;
+};
+
+/**
+ * Pure incremental CN/EN sentence/clause splitter for streaming LLM -> TTS pipelines.
+ * Splits cleanly at `。！？.!?\n；;` without breaking decimals (`1.5`, `v2.4`) and packs short
+ * fragments while keeping long run-ons bounded by `maxChunkChars`.
+ */
+export function splitStreamingSentences(
+  buffer: string,
+  flush: boolean,
+  options?: { minChunkChars?: number; maxChunkChars?: number },
+): StreamingSentenceSplitResult {
+  const minChunkChars = Math.max(1, Math.floor(options?.minChunkChars ?? 8));
+  const maxChunkChars = Math.max(minChunkChars + 4, Math.floor(options?.maxChunkChars ?? 140));
+  if (!buffer) return { sentences: [], remainder: '' };
+
+  const sentences: string[] = [];
+  let start = 0;
+
+  const isBoundaryAt = (text: string, idx: number): boolean => {
+    const ch = text[idx];
+    if (ch === '\n' || ch === '。' || ch === '！' || ch === '？' || ch === '；') {
+      return true;
+    }
+    if (ch === '!' || ch === '?' || ch === ';') {
+      return true;
+    }
+    if (ch === '.') {
+      const prev = idx > 0 ? text[idx - 1] : '';
+      const next = idx + 1 < text.length ? text[idx + 1] : '';
+      // Do not split decimal numbers (e.g. 1.5), ellipsis mid-run, or domain/file extensions.
+      if (/\d/.test(prev) && /\d/.test(next)) return false;
+      if (next === '.') return false;
+      if (next === '' && !flush) return false;
+      if (next === '' || /\s/.test(next) || /[\u4e00-\u9fff"”'’)\]）】》]/.test(next)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const emitChunk = (rawPiece: string) => {
+    const cleaned = rawPiece.replace(/\s+/g, ' ').trim();
+    if (!cleaned) return;
+    if (cleaned.length <= maxChunkChars) {
+      sentences.push(cleaned);
+      return;
+    }
+    // Sub-split overly long run-ons along clause commas or spaces.
+    let rest = cleaned;
+    while (rest.length > maxChunkChars) {
+      const windowSlice = rest.slice(0, maxChunkChars);
+      let cut = Math.max(
+        windowSlice.lastIndexOf('，'),
+        windowSlice.lastIndexOf(','),
+        windowSlice.lastIndexOf('、'),
+        windowSlice.lastIndexOf(' '),
+      );
+      if (cut < Math.floor(maxChunkChars * 0.45)) {
+        cut = maxChunkChars - 1;
+      }
+      const head = rest.slice(0, cut + 1).trim();
+      if (head) sentences.push(head);
+      rest = rest.slice(cut + 1).trim();
+    }
+    if (rest) sentences.push(rest);
+  };
+
+  let i = 0;
+  while (i < buffer.length) {
+    if (isBoundaryAt(buffer, i)) {
+      // Include trailing closing quotes / brackets / repeated punctuation.
+      let end = i + 1;
+      while (end < buffer.length && /[。！？!?…\."”'’)\]）】》]/.test(buffer[end])) {
+        end += 1;
+      }
+      const candidate = buffer.slice(start, end);
+      const trimmed = candidate.trim();
+      const strongEnd = /[。！？!?\n]/.test(buffer[i]);
+      if (trimmed.length >= minChunkChars || strongEnd || flush) {
+        emitChunk(trimmed);
+        start = end;
+      }
+      i = end;
+      continue;
+    }
+
+    // If a single run-on exceeds maxChunkChars without sentence punctuation, split at clause comma.
+    if (i - start >= maxChunkChars) {
+      const slice = buffer.slice(start, i + 1);
+      const cut = Math.max(
+        slice.lastIndexOf('，'),
+        slice.lastIndexOf(','),
+        slice.lastIndexOf('、'),
+        slice.lastIndexOf(' '),
+      );
+      if (cut >= Math.floor(maxChunkChars * 0.45)) {
+        emitChunk(slice.slice(0, cut + 1));
+        start = start + cut + 1;
+      }
+    }
+    i += 1;
+  }
+
+  let remainder = buffer.slice(start);
+  if (flush) {
+    const tail = remainder.trim();
+    if (tail) emitChunk(tail);
+    remainder = '';
+  }
+
+  return { sentences, remainder };
+}
+
+export type SimpleLruCache<K, V> = {
+  get: (key: K) => V | undefined;
+  set: (key: K, value: V) => void;
+  has: (key: K) => boolean;
+  delete: (key: K) => boolean;
+  clear: () => void;
+  readonly size: number;
+  readonly hits: number;
+  readonly misses: number;
+};
+
+/** Pure in-memory LRU cache backed by ES Map insertion order (default 48 entries). */
+export function createLruCache<K, V>(maxEntries = 48): SimpleLruCache<K, V> {
+  const cap = Math.max(1, Math.floor(maxEntries));
+  const map = new Map<K, V>();
+  let hits = 0;
+  let misses = 0;
+
+  return {
+    get(key: K): V | undefined {
+      if (!map.has(key)) {
+        misses += 1;
+        return undefined;
+      }
+      const val = map.get(key) as V;
+      map.delete(key);
+      map.set(key, val);
+      hits += 1;
+      return val;
+    },
+    set(key: K, value: V): void {
+      if (map.has(key)) {
+        map.delete(key);
+      }
+      map.set(key, value);
+      while (map.size > cap) {
+        const oldest = map.keys().next();
+        if (oldest.done) break;
+        map.delete(oldest.value);
+      }
+    },
+    has(key: K): boolean {
+      return map.has(key);
+    },
+    delete(key: K): boolean {
+      return map.delete(key);
+    },
+    clear(): void {
+      map.clear();
+      hits = 0;
+      misses = 0;
+    },
+    get size(): number {
+      return map.size;
+    },
+    get hits(): number {
+      return hits;
+    },
+    get misses(): number {
+      return misses;
+    },
+  };
 }
 
 export function buildSttEndpointUrl(baseUrl: string): string {
@@ -313,12 +993,20 @@ export function buildSttEndpointUrl(baseUrl: string): string {
   return `${clean}/v1/audio/transcriptions`;
 }
 
+export type TtsRequestTransport = 'http_audio' | 'http_ndjson' | 'tauri_sapi';
+
 export function buildTtsRequestSpec(
   prefs: OrdisVoicePrefs,
   text: string,
   hasSavedKey: boolean,
+  options?: {
+    stream?: boolean;
+    bearerToken?: string;
+    presetOverride?: string;
+  },
 ): {
   ok: true;
+  transport: TtsRequestTransport;
   url: string;
   headers: Record<string, string>;
   body: string;
@@ -327,13 +1015,26 @@ export function buildTtsRequestSpec(
   errorZh: string;
   errorEn: string;
 } {
+  if (prefs.ttsProvider === 'windows_sapi') {
+    return {
+      ok: true,
+      transport: 'tauri_sapi',
+      url: '',
+      headers: {},
+      body: JSON.stringify({
+        text,
+        rate: clamp(prefs.ttsRate, 0.6, 1.6),
+      }),
+    };
+  }
+
   const cleanBase = prefs.ttsBaseUrl.trim().replace(/\/+$/, '');
   const urlCheck = validateAssistantBaseUrl(cleanBase);
   if (!urlCheck.ok) {
     return { ok: false, errorZh: urlCheck.messageZh, errorEn: urlCheck.messageEn };
   }
   const loopback = isLoopbackBaseUrl(cleanBase);
-  if (!loopback && !hasSavedKey) {
+  if (!loopback && !hasSavedKey && !options?.bearerToken) {
     return {
       ok: false,
       errorZh: '远程 TTS 接口需要先在语音设置中保存语音 API 密钥。',
@@ -344,8 +1045,32 @@ export function buildTtsRequestSpec(
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  if (hasSavedKey) {
+  if (options?.bearerToken && options.bearerToken.trim()) {
+    headers.Authorization = `Bearer ${options.bearerToken.trim()}`;
+  } else if (hasSavedKey) {
     headers.Authorization = `Bearer ${buildProfileKeySentinel(ORDIS_VOICE_TTS_KEY_PROFILE)}`;
+  }
+
+  if (prefs.ttsProvider === 'ordis_voice_local') {
+    const useStream = options?.stream !== false;
+    const baseRoot = cleanBase.replace(/\/api\/synthesize(?:\/stream)?$/i, '');
+    const url = useStream
+      ? `${baseRoot}/api/synthesize/stream`
+      : `${baseRoot}/api/synthesize`;
+    const preset = (options?.presetOverride || prefs.ttsModel || 'cloned_enhance').trim() || 'cloned_enhance';
+    const payload: Record<string, unknown> = {
+      text,
+      preset,
+      strict: false,
+      ...(useStream ? { max_chars: 80 } : {}),
+    };
+    return {
+      ok: true,
+      transport: useStream ? 'http_ndjson' : 'http_audio',
+      url,
+      headers,
+      body: JSON.stringify(payload),
+    };
   }
 
   if (prefs.ttsProvider === 'fish_speech_local') {
@@ -362,7 +1087,23 @@ export function buildTtsRequestSpec(
     if (prefs.ttsVoice.trim()) {
       payload.reference_id = prefs.ttsVoice.trim();
     }
-    return { ok: true, url, headers, body: JSON.stringify(payload) };
+    return { ok: true, transport: 'http_audio', url, headers, body: JSON.stringify(payload) };
+  }
+
+  if (prefs.ttsProvider === 'sherpa_onnx_local') {
+    const url = /\/audio\/speech$/i.test(cleanBase)
+      ? cleanBase
+      : /\/v1$/i.test(cleanBase)
+        ? `${cleanBase}/audio/speech`
+        : `${cleanBase}/v1/audio/speech`;
+    const payload: Record<string, unknown> = {
+      model: prefs.ttsModel.trim() || 'vits-melo-tts-zh_en',
+      input: text,
+      voice: prefs.ttsVoice.trim() || '0',
+      response_format: 'wav',
+      speed: clamp(prefs.ttsRate, 0.5, 2.0),
+    };
+    return { ok: true, transport: 'http_audio', url, headers, body: JSON.stringify(payload) };
   }
 
   // OpenAI-compatible `/audio/speech` (OpenAI, SiliconFlow Fish Speech / CosyVoice, Kokoro, etc.)
@@ -378,7 +1119,7 @@ export function buildTtsRequestSpec(
     response_format: 'mp3',
     speed: clamp(prefs.ttsRate, 0.5, 2.0),
   };
-  return { ok: true, url, headers, body: JSON.stringify(payload) };
+  return { ok: true, transport: 'http_audio', url, headers, body: JSON.stringify(payload) };
 }
 
 /**

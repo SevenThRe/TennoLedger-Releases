@@ -1,0 +1,242 @@
+//! Structured, locale-independent backend error wire format (`ERR::<CODE>` or `ERR::<CODE>::<JSON>`).
+//! Rust commands return stable machine-readable error codes rather than hardcoded Chinese prose;
+//! the frontend maps codes to localized EN/ZH messages via `backendErrorModel.ts` / `errorModel.ts`.
+
+use serde_json::Value;
+use std::fmt::Display;
+
+pub const PREFIX: &str = "ERR::";
+
+/// Encode a parameterless backend error code: `ERR::<CODE>`.
+pub fn code(error_code: &str) -> String {
+    format!("{PREFIX}{error_code}")
+}
+
+/// Encode a backend error code with a single `{ "detail": ... }` parameter.
+pub fn with_detail(error_code: &str, detail: impl Display) -> String {
+    let payload = serde_json::json!({ "detail": detail.to_string() });
+    format!("{PREFIX}{error_code}::{payload}")
+}
+
+/// Encode a backend error code with structured JSON parameters.
+pub fn with_params(error_code: &str, params: Value) -> String {
+    format!("{PREFIX}{error_code}::{params}")
+}
+
+/// Detect whether the current OS UI language is Chinese (primary LANGID == 0x04).
+#[cfg(windows)]
+#[allow(dead_code)]
+pub fn is_os_zh() -> bool {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    let lang_id = unsafe { GetUserDefaultUILanguage() };
+    (lang_id & 0x03ff) == 0x04
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+pub fn is_os_zh() -> bool {
+    false
+}
+
+fn parse_wire_token(raw: &str) -> Option<(&str, Option<Value>)> {
+    let start = raw.find(PREFIX)?;
+    let rest = &raw[start + PREFIX.len()..];
+    let code_end = rest
+        .find(|c: char| !(c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
+        .unwrap_or(rest.len());
+    if code_end == 0 {
+        return None;
+    }
+    let err_code = &rest[..code_end];
+    let tail = &rest[code_end..];
+    let params = if let Some(json_tail) = tail.strip_prefix("::") {
+        serde_json::from_str::<Value>(json_tail.trim()).ok()
+    } else {
+        None
+    };
+    Some((err_code, params))
+}
+
+fn pre_webview_template(err_code: &str, zh: bool) -> Option<&'static str> {
+    let pair = match err_code {
+        "PORTABLE_SYMLINK_BLOCKED" => (
+            "便携版路径包含符号链接或挂载点，已拒绝启动。",
+            "Portable path contains a symlink or mount point; startup blocked.",
+        ),
+        "PORTABLE_MARKER_SYMLINK" => (
+            "便携标记文件不能是符号链接：{name}",
+            "Portable marker file must not be a symlink: {name}",
+        ),
+        "PORTABLE_MARKER_CHECK_FAILED" => (
+            "无法检查便携标记文件 {name}：{detail}",
+            "Failed to inspect portable marker file {name}: {detail}",
+        ),
+        "PORTABLE_DATA_DIR_INVALID" => (
+            "便携版数据目录（data）不能是文件或符号链接。",
+            "Portable data directory must not be a file or symlink.",
+        ),
+        "PORTABLE_DATA_DIR_UNWRITABLE" => (
+            "便携版数据目录不可写，请将程序解压到具有写入权限的文件夹。",
+            "Portable data directory is not writable. Extract the app to a writable folder.",
+        ),
+        "PORTABLE_EXE_PATH_FAILED" => (
+            "无法获取程序路径：{detail}",
+            "Failed to locate executable path: {detail}",
+        ),
+        "PORTABLE_EXE_DIR_MISSING" => (
+            "无法定位程序所在目录。",
+            "Unable to locate executable directory.",
+        ),
+        "INC_UPDATE_ROLLED_BACK" => (
+            "上次更新失败，已恢复旧版。可以继续使用并导出诊断信息。",
+            "The previous update failed and was rolled back. You may continue using the app and export diagnostics.",
+        ),
+        "INC_UPDATE_STARTUP_TIMEOUT" => (
+            "更新启动超时，正在恢复旧版。",
+            "Update startup timed out; rolling back to the previous version.",
+        ),
+        "INC_UPDATE_TOKEN_INVALID" => (
+            "更新启动标记无效。",
+            "Invalid update launch token.",
+        ),
+        "INC_UPDATE_INSTALL_DIR_INVALID" => (
+            "安装路径无效。",
+            "Invalid installation directory.",
+        ),
+        "INC_UPDATE_PATH_SYMLINK" => (
+            "更新路径包含符号链接，已拒绝继续。",
+            "Update path contains a symlink; operation blocked.",
+        ),
+        "INC_UPDATE_STATE_WRITE_FAILED" => (
+            "更新状态文件写入失败。",
+            "Failed to write update state file.",
+        ),
+        "INC_UPDATE_ACK_LOCK_BUSY" => (
+            "更新确认锁繁忙：{detail}",
+            "Update acknowledgement lock is busy: {detail}",
+        ),
+        "SINGLE_INSTANCE_LOCK_FAILED" => (
+            "单实例互斥锁初始化失败。",
+            "Failed to initialize single-instance lock.",
+        ),
+        "APP_DATA_DIR_UNAVAILABLE" => (
+            "无法定位应用数据目录。",
+            "Unable to locate application data directory.",
+        ),
+        "APP_DATA_DIR_IS_LINK" => (
+            "应用数据目录不能是符号链接。",
+            "Application data directory must not be a symlink.",
+        ),
+        "APP_DATA_DIR_CREATE_FAILED" => (
+            "无法创建应用数据目录。",
+            "Failed to create application data directory.",
+        ),
+        _ => return None,
+    };
+    Some(if zh { pair.0 } else { pair.1 })
+}
+
+/// Convert a wire-format `ERR::<CODE>` / `ERR::<CODE>::<JSON>` string into human-readable
+/// text for native pre-WebView MessageBoxes, never exposing raw `ERR::` tokens.
+#[allow(dead_code)]
+pub fn human_fallback_for_lang(raw: &str, zh: bool) -> String {
+    let trimmed = raw.trim();
+    let Some((err_code, params)) = parse_wire_token(trimmed) else {
+        return trimmed.to_string();
+    };
+    let get_param = |key: &str| -> String {
+        params
+            .as_ref()
+            .and_then(|v| v.get(key))
+            .map(|v| match v {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            })
+            .unwrap_or_default()
+    };
+
+    if let Some(template) = pre_webview_template(err_code, zh) {
+        let mut out = template.to_string();
+        for key in ["detail", "name", "path", "host", "ip", "status"] {
+            let placeholder = format!("{{{key}}}");
+            if out.contains(&placeholder) {
+                out = out.replace(&placeholder, &get_param(key));
+            }
+        }
+        return out;
+    }
+
+    let readable_code = err_code.to_ascii_lowercase().replace('_', " ");
+    let detail = get_param("detail");
+    if zh {
+        if detail.is_empty() {
+            format!("应用启动或系统错误（{err_code}）")
+        } else {
+            format!("应用启动或系统错误（{err_code}）：{detail}")
+        }
+    } else if detail.is_empty() {
+        format!("Application error ({readable_code})")
+    } else {
+        format!("Application error ({readable_code}): {detail}")
+    }
+}
+
+/// Locale-aware pre-WebView fallback using the current OS UI language.
+#[allow(dead_code)]
+pub fn human_fallback(raw: &str) -> String {
+    human_fallback_for_lang(raw, is_os_zh())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_code_and_params_consistently() {
+        assert_eq!(code("AI_REQUEST_ABORTED"), "ERR::AI_REQUEST_ABORTED");
+        let detailed = with_detail("AI_CLIENT_INIT_FAILED", "tls failed");
+        assert!(detailed.starts_with("ERR::AI_CLIENT_INIT_FAILED::"));
+        let json_part = detailed.strip_prefix("ERR::AI_CLIENT_INIT_FAILED::").unwrap();
+        let parsed: Value = serde_json::from_str(json_part).unwrap();
+        assert_eq!(parsed["detail"], "tls failed");
+
+        let with_obj = with_params("MARKET_INVALID_FIELD", serde_json::json!({ "field": "rank" }));
+        let obj_part = with_obj.strip_prefix("ERR::MARKET_INVALID_FIELD::").unwrap();
+        let parsed_obj: Value = serde_json::from_str(obj_part).unwrap();
+        assert_eq!(parsed_obj["field"], "rank");
+    }
+
+    #[test]
+    fn human_fallback_renders_readable_en_and_zh_without_raw_err_prefix() {
+        let portable = code("PORTABLE_DATA_DIR_UNWRITABLE");
+        let en = human_fallback_for_lang(&portable, false);
+        let zh = human_fallback_for_lang(&portable, true);
+        assert!(!en.contains(PREFIX));
+        assert!(!zh.contains(PREFIX));
+        assert!(en.contains("not writable"));
+        assert!(zh.contains("不可写"));
+
+        let marker = with_params(
+            "PORTABLE_MARKER_CHECK_FAILED",
+            serde_json::json!({ "name": "portable.txt", "detail": "access denied" }),
+        );
+        let marker_en = human_fallback_for_lang(&marker, false);
+        assert!(marker_en.contains("portable.txt") && marker_en.contains("access denied"));
+        assert!(!marker_en.contains(PREFIX));
+
+        let wrapped = format!("更新恢复失败：{}", code("INC_UPDATE_ROLLED_BACK"));
+        let wrapped_en = human_fallback_for_lang(&wrapped, false);
+        assert!(wrapped_en.contains("rolled back"));
+        assert!(!wrapped_en.contains(PREFIX));
+
+        let unknown = with_detail("CUSTOM_BOOT_ERR", "disk full");
+        let unknown_en = human_fallback_for_lang(&unknown, false);
+        assert!(!unknown_en.contains(PREFIX));
+        assert!(unknown_en.contains("disk full"));
+
+        assert_eq!(human_fallback_for_lang("plain text", false), "plain text");
+    }
+}

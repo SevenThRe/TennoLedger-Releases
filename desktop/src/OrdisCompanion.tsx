@@ -3,11 +3,14 @@ import {
   ArrowUpRight,
   BellRing,
   CalendarCheck2,
+  Camera,
   Check,
+  Clock,
   Copy,
   EyeOff,
   ImagePlus,
   ListChecks,
+  Loader2,
   MessageSquare,
   Mic,
   MicOff,
@@ -18,9 +21,12 @@ import {
   RotateCcw,
   Sparkles,
   Square,
+  ThumbsDown,
+  ThumbsUp,
   Volume2,
   VolumeX,
   X,
+  Zap,
 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import {
@@ -38,7 +44,7 @@ import {
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
-import { emitTo, listen } from '@tauri-apps/api/event';
+import { emit, emitTo, listen } from '@tauri-apps/api/event';
 import { loadLedger, native } from './api';
 import {
   ORDIS_CHAT_COMPACT_H,
@@ -65,7 +71,17 @@ import { MOTION_DURATIONS, MOTION_EASE } from './motionModel';
 import { useMotion } from './MotionProvider';
 import Artwork from './Artwork';
 import { fetchJsonCached } from './staticDataCache';
-import OrdisAvatar from './OrdisAvatar';
+import OrdisAvatar, { type OrdisAvatarProps } from './OrdisAvatar';
+import {
+  computeActiveWindowAvoidanceOffset,
+  computeDesktopCursorGaze,
+  computeDesktopFlingBounds,
+  createOrdisFlingState,
+  findWindowPerchTarget,
+  shouldLaunchOrdisFling,
+  stepOrdisFling,
+  type DesktopWindowRect,
+} from './ordisFloatPhysicsModel';
 import { computeOrdisSwoopFrame } from './ordisRiveModel';
 import {
   OrdisReactionCapsule,
@@ -74,6 +90,7 @@ import {
 import {
   BEHAVIOR_DURATIONS_MS,
   ORDIS_BEHAVIOR_EVENT,
+  ORDIS_PET_SIZE_PRESETS,
   ORDIS_STATE_SYNC_EVENT,
   ORDIS_STORAGE_KEY,
   ORDIS_TRIGGERED_EVENT,
@@ -83,6 +100,7 @@ import {
   computeOrdisEyeLook,
   computePatrolOffset,
   defaultOrdisState,
+  normalizeOrdisPetSize,
   parseOrdisState,
   pickNextIdleBehavior,
   pickOrdisQuip,
@@ -125,6 +143,7 @@ import { playOrdisSound } from './ordisAudio';
 import {
   PLAYER_DEFEAT_COMFORT_WINDOW_MS,
   buildAutonomousShowPlan,
+  evaluateLateNightOrSessionCare,
   evaluatePlayerDefeatReaction,
   parsePlayerDefeatPayload,
   pickAutonomousIdleMood,
@@ -152,12 +171,21 @@ import {
 } from './ordisFoundryModel';
 import type { PendingRecipeMeta } from './pendingFoundryModel';
 import { useOrdisFoundryPrefs } from './useOrdisFoundryPrefs';
-import { useOrdisVoicePrefs, useOrdisVoiceSpeaking } from './useOrdisVoicePrefs';
 import {
+  useOrdisVoicePrefs,
+  useOrdisVoiceSpeaking,
+  useOrdisVoiceTelemetry,
+} from './useOrdisVoicePrefs';
+import {
+  createOrdisSpeechStreamer,
+  speakFastReflexAck,
   speakOrdisText,
   startOrdisVoiceCapture,
+  startOrdisWakeWordListener,
   stopOrdisSpeech,
+  type OrdisSpeechStreamer,
   type OrdisVoiceCaptureHandle,
+  type OrdisWakeWordHandle,
 } from './ordisVoiceRuntime';
 import type { OrdisPropKind } from './ordisRiveModel';
 import {
@@ -165,7 +193,10 @@ import {
   computeEdgeRoamTarget,
   computeVoidPortalTarget,
   createActivityCompletedScanEvent,
+  createArbitrationCompletedQuip,
+  createRivenOpenedQuip,
   detectTelemetryScanEvent,
+  evaluateInventoryDropHighlight,
   extractTelemetryBaseline,
   formatOrdisWorldNotice,
   pickOrdisIdleChatter,
@@ -176,6 +207,45 @@ import {
   type OrdisTelemetryScanEvent,
   type OrdisWorldAlertItem,
 } from './ordisIdleChatterModel';
+import {
+  NATIVE_ORDIS_EMOTION_UPDATED_EVENT,
+  ORDIS_EMOTION_UPDATED_EVENT,
+  getLastOrbiterShipLog,
+  listOrdisMemories,
+  loadOrdisEmotionState,
+  recordOrdisEmotionEvent,
+  recordOrdisEpisode,
+} from './assistant/memoryRuntime';
+import { evaluateAndNotifyActiveGoals } from './assistant/goalRuntime';
+import type { CaptureStatus } from './arbitrationRunModel';
+import {
+  createArbitrationCoPilotState,
+  evaluateArbitrationLiveMilestone,
+  evaluateTradeWhisperAdvice,
+  parseTradeWhisperPayload,
+  type ArbitrationCoPilotState,
+} from './ordisCoPilotModel';
+import {
+  computeGameplaySessionMinutes,
+  createGameplaySessionTracker,
+  evaluateInterruptibility,
+  parseGameMissionStatePayload,
+  updateGameplaySessionTracker,
+  type DesktopInterruptibilitySnapshot,
+  type GameMissionPhase,
+  type GameplaySessionTracker,
+  type ProactivePriority,
+} from './ordisInterruptibilityModel';
+import {
+  fetchDesktopInterruptibility,
+  runInnerMonologueEvaluation,
+} from './ordisInnerMonologueRuntime';
+import {
+  defaultOrdisEmotionState,
+  mapEmotionMoodToAvatarMood,
+  type OrdisEmotionState,
+} from './ordisEmotionModel';
+import type { AssistantAmbientContext } from './assistant/promptModel';
 import {
   NATIVE_IDLE_CHATTER_TRIGGER_EVENT,
   useOrdisIdlePrefs,
@@ -212,7 +282,15 @@ import type {
   AssistantToolActivity,
   AssistantTurnTelemetry,
 } from './assistantClient';
-import type { AssistantResultCard } from './assistantConfigModel';
+import {
+  ASSISTANT_CONFIG_STORAGE_KEY,
+  ASSISTANT_CONFIG_UPDATED_EVENT,
+  ASSISTANT_PROFILES_STORAGE_KEY,
+  getActiveAssistantProfile,
+  isLikelyTextOnlyModel,
+  parseStoredAssistantConfigStore,
+  type AssistantResultCard,
+} from './assistantConfigModel';
 import type { TurnWorkingMemory } from './assistant/contextWindowModel';
 import type { FollowUpChip } from './assistant/suggestionsModel';
 import type {
@@ -223,17 +301,18 @@ import type {
 import type { StoredUiMessage } from './assistant/sessionRuntime';
 import './ordisCompanion.css';
 
-const PET_SIZE = 68;
 const VIEWPORT_MARGIN = 16;
 const TOP_OFFSET = 44;
 const DRAG_THRESHOLD_PX = 6;
 const DOCK_SNAP_THRESHOLD = 42;
-const MENU_ESTIMATED_W = 232;
-const MENU_ESTIMATED_H = 340;
+const MENU_ESTIMATED_W = 240;
+const MENU_ESTIMATED_H = 396;
 const RELIC_ADVICE_DURATION_MS = 14_000;
 const MAX_QUIP_HISTORY = 8;
 const MAX_IDLE_CHATTER_HISTORY = 18;
-const DOZE_IDLE_THRESHOLD_MS = 45_000;
+const DOZE_IDLE_THRESHOLD_MS = 180_000;
+const DOZE_NAP_MIN_MS = 35_000;
+const DOZE_NAP_MAX_MS = 55_000;
 const POKE_ESCALATION_WINDOW_MS = 7_000;
 const ZERO_LOOK: OrdisEyeLook = { dx: 0, dy: 0, tiltDeg: 0, engaged: false };
 const ZERO_PATROL = { dx: 0, dy: 0 };
@@ -278,7 +357,7 @@ let relicAdvisorStaticPromise: Promise<RelicAdvisorStaticData> | null = null;
 function loadRelicAdvisorStaticData(): Promise<RelicAdvisorStaticData> {
   if (!relicAdvisorStaticPromise) {
     relicAdvisorStaticPromise = Promise.all([
-      fetch('/catalog.json').then(r => (r.ok ? r.json() : null)).catch(() => null),
+      fetchJsonCached<{ items?: AdvisorCatalogItem[] }>('/catalog.json').catch(() => null),
       fetch('/inventory-sets.json').then(r => (r.ok ? r.json() : null)).catch(() => null),
       fetch('/relic-catalog.json').then(r => (r.ok ? r.json() : null)).catch(() => null),
     ]).then(([catalogJson, setsJson, relicJson]) => {
@@ -319,9 +398,159 @@ type DesktopChatMessage = {
   errorDetail?: string | null;
   errorAction?: 'retry' | 'open_settings' | 'new_session' | 'none' | null;
   retryPrompt?: string;
+  retryImages?: AssistantImageAttachment[];
+  retryUserMsgId?: string;
   copied?: boolean;
+  feedback?: 'up' | 'down';
   createdAtMs: number;
 };
+
+type RecentAmbientEventKind =
+  | 'trade'
+  | 'rare_drop'
+  | 'defeat'
+  | 'arbitration'
+  | 'foundry'
+  | 'physical_poke'
+  | 'physical_fling'
+  | 'mission'
+  | 'custom';
+
+type RecentAmbientEvent = {
+  kind: RecentAmbientEventKind;
+  summary: string;
+  atMs: number;
+};
+
+const AMBIENT_EVENT_TTL_MS = 5 * 60_000;
+const MAX_AMBIENT_EVENTS = 6;
+
+type DesktopActionReceipt = {
+  cardId: string;
+  kind: 'app_proposal' | 'market_plan';
+  title: string;
+  phase: 'completed' | 'cancelled';
+  succeededCount: number;
+  failedCount: number;
+  skippedCount: number;
+  summary: string;
+  atMs: number;
+};
+
+type ExtendedDesktopWorkingMemory = TurnWorkingMemory & {
+  actionReceipts?: DesktopActionReceipt[];
+};
+
+function buildDesktopCardActionReceipt(
+  card: AssistantResultCard,
+  en: boolean,
+  atMs = Date.now(),
+): DesktopActionReceipt | null {
+  if (card.kind === 'market_plan') {
+    const phase = card.executionPhase;
+    if (phase !== 'completed' && phase !== 'cancelled') return null;
+    const ops = card.plan?.operations ?? [];
+    const recMap =
+      card.executionReceipts ??
+      (card.executionReceipt ? { [card.executionReceipt.opId]: card.executionReceipt } : {});
+    const values = Object.values(recMap);
+    const succeededCount = values.filter(r => r.status === 'succeeded').length;
+    const failedCount = values.filter(r => r.status === 'failed' || r.status === 'uncertain').length;
+    const skippedCount = Math.max(0, ops.length - succeededCount - failedCount);
+    const title = (en ? card.plan?.summaryEn : card.plan?.summaryZh)?.trim() || 'Market plan';
+    const notes: string[] = [];
+    for (const r of values) {
+      if (r.status === 'failed' || r.status === 'uncertain') {
+        const msg = (en ? r.messageEn : r.messageZh).trim();
+        if (msg && notes.length < 2) notes.push(msg);
+      }
+    }
+    const detail = notes.length > 0 ? ` (${notes.join('; ')})` : '';
+    const summary =
+      phase === 'cancelled'
+        ? `market_plan "${title}" cancelled (${ops.length} op(s))`
+        : `market_plan "${title}" completed: ${succeededCount} ok, ${failedCount} failed, ${skippedCount} skipped${detail}`;
+    return {
+      cardId: card.id,
+      kind: 'market_plan',
+      title,
+      phase,
+      succeededCount,
+      failedCount,
+      skippedCount,
+      summary,
+      atMs,
+    };
+  }
+  if (card.kind === 'app_action_proposal') {
+    const phase = card.executionPhase;
+    if (phase !== 'completed' && phase !== 'cancelled') return null;
+    const ops = card.plan.operations;
+    const recMap = card.executionReceipts ?? {};
+    const values = Object.values(recMap);
+    const succeededCount = values.filter(r => r.status === 'succeeded').length;
+    const failedCount = values.filter(r => r.status === 'failed' && !r.cancelled).length;
+    const skippedCount = Math.max(0, ops.length - succeededCount - failedCount);
+    const title = card.plan.title.trim() || 'Action proposal';
+    const notes: string[] = [];
+    for (const r of values) {
+      if (r.status === 'failed' && !r.cancelled) {
+        const msg = (en ? r.messageEn : r.messageZh).trim();
+        if (msg && notes.length < 2) notes.push(msg);
+      }
+    }
+    const detail = notes.length > 0 ? ` (${notes.join('; ')})` : '';
+    const summary =
+      phase === 'cancelled'
+        ? `app_proposal "${title}" cancelled (${ops.length} op(s))`
+        : `app_proposal "${title}" completed: ${succeededCount} ok, ${failedCount} failed, ${skippedCount} skipped${detail}`;
+    return {
+      cardId: card.id,
+      kind: 'app_proposal',
+      title,
+      phase,
+      succeededCount,
+      failedCount,
+      skippedCount,
+      summary,
+      atMs,
+    };
+  }
+  return null;
+}
+
+function mergeDesktopActionReceiptIntoMemory(
+  existing: TurnWorkingMemory | undefined,
+  receipt: DesktopActionReceipt,
+): ExtendedDesktopWorkingMemory {
+  const prev = (existing ?? {}) as ExtendedDesktopWorkingMemory;
+  const prevList = Array.isArray(prev.actionReceipts) ? prev.actionReceipts : [];
+  const nextList = [...prevList.filter(r => r.cardId !== receipt.cardId), receipt].slice(-8);
+  const receiptTag = `[Action Receipt: ${receipt.summary}]`;
+  const prevSummary = (prev.plannerSummary ?? '').trim();
+  const nextSummary = prevSummary.includes(receiptTag)
+    ? prevSummary
+    : prevSummary
+      ? `${prevSummary} | ${receiptTag}`
+      : receiptTag;
+  return {
+    ...prev,
+    actionReceipts: nextList,
+    plannerSummary: nextSummary.slice(0, 800),
+  };
+}
+
+function readActiveAiModelFromStorage(): string {
+  try {
+    const store = parseStoredAssistantConfigStore(
+      localStorage.getItem(ASSISTANT_PROFILES_STORAGE_KEY),
+      localStorage.getItem(ASSISTANT_CONFIG_STORAGE_KEY),
+    );
+    return getActiveAssistantProfile(store).model.trim();
+  } catch {
+    return '';
+  }
+}
 
 type DesktopChatSessionMeta = {
   id: string;
@@ -369,7 +598,17 @@ function renderQuickReplyBody(text: string): ReactNode {
   });
 }
 
-type BubbleKind = 'poke' | 'glitch' | 'ready' | 'relic' | 'scan' | 'foundry' | OrdisIdleCategory;
+type BubbleKind =
+  | 'poke'
+  | 'glitch'
+  | 'ready'
+  | 'relic'
+  | 'scan'
+  | 'foundry'
+  | 'goal'
+  | 'whisper'
+  | 'copilot'
+  | OrdisIdleCategory;
 
 type BubbleState = {
   id: number;
@@ -378,9 +617,21 @@ type BubbleState = {
   clickableTodo: boolean;
   actionKind?: 'routine' | 'todo' | 'foundry';
   actionLabel?: string;
+  copyText?: string;
+  copyLabel?: string;
   heavyGlitch?: boolean;
   foundryNotice?: OrdisFoundryReadyNotice;
   durationMs: number;
+};
+
+type DeferredProactiveNotice = {
+  kind: BubbleKind;
+  quip: OrdisQuip;
+  durationMs: number;
+  clickableTodo?: boolean;
+  copyText?: string;
+  copyLabel?: string;
+  speakText?: string;
 };
 
 type TriggeredEventDetail = {
@@ -457,6 +708,17 @@ function getViewportSize(): { width: number; height: number } {
   };
 }
 
+function VoiceReactiveOrdisAvatar(props: OrdisAvatarProps) {
+  const telemetry = useOrdisVoiceTelemetry();
+  return (
+    <OrdisAvatar
+      {...props}
+      voiceLevel={telemetry.speaking ? telemetry.voiceLevel : 0}
+      glitchVoice={telemetry.speaking && telemetry.glitchVoice}
+    />
+  );
+}
+
 export default function OrdisCompanion({
   desktopWindow = false,
   hidden,
@@ -487,6 +749,9 @@ export default function OrdisCompanion({
     ...readStoredOrdisState(),
     hidden,
   }));
+  const petSize = normalizeOrdisPetSize(stored.petSize);
+  const petSizeRef = useRef(petSize);
+  petSizeRef.current = petSize;
   const [viewport, setViewport] = useState(getViewportSize);
   const [dragPos, setDragPos] = useState<OrdisPosition | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -507,16 +772,17 @@ export default function OrdisCompanion({
       readStoredOrdisState(),
       vp.width,
       vp.height,
-      PET_SIZE,
+      petSizeRef.current,
       VIEWPORT_MARGIN,
       TOP_OFFSET,
     );
     return resolveOrdisFacing({
-      centerX: initialPos.x + PET_SIZE / 2,
+      centerX: initialPos.x + petSizeRef.current / 2,
       viewportW: vp.width,
     });
   });
   const [behavior, setBehavior] = useState<OrdisBehavior>('none');
+  const [idleCycleTick, setIdleCycleTick] = useState(0);
   const [behaviorFacing, setBehaviorFacing] = useState<OrdisFacing | null>(null);
   const [patrolOffset, setPatrolOffset] = useState(ZERO_PATROL);
   const [spinNonce, setSpinNonce] = useState(0);
@@ -534,7 +800,28 @@ export default function OrdisCompanion({
     nonce: number;
   } | null>(null);
   const [reaction, setReaction] = useState<OrdisReactionEvent | null>(null);
+  const reactionRef = useRef<OrdisReactionEvent | null>(null);
+  reactionRef.current = reaction;
+  const lastReactionSnapshotRef = useRef<OrdisReactionEvent | null>(null);
   const [reactionPaused, setReactionPaused] = useState(false);
+  const [emotionState, setEmotionState] = useState<OrdisEmotionState>(() =>
+    defaultOrdisEmotionState(),
+  );
+  const welcomedGapScopesRef = useRef<Set<string>>(new Set());
+  const recentAmbientEventsRef = useRef<RecentAmbientEvent[]>([]);
+  const [quickQueuedFollowUp, setQuickQueuedFollowUp] = useState('');
+  const quickQueuedFollowUpRef = useRef('');
+  const quickSteerPromptRef = useRef<string | null>(null);
+  const runInlineQuickAskRef = useRef<
+    (
+      promptText: string,
+      options?: {
+        images?: readonly AssistantImageAttachment[];
+        removeMsgIds?: readonly string[];
+        voiceInitiated?: boolean;
+      },
+    ) => Promise<void>
+  >(async () => {});
   const [menuPos, setMenuPos] = useState<OrdisPosition | null>(null);
   const [quickAskOpen, setQuickAskOpen] = useState(false);
   const [quickAskText, setQuickAskText] = useState('');
@@ -542,25 +829,37 @@ export default function OrdisCompanion({
   const [pendingImages, setPendingImages] = useState<AssistantImageAttachment[]>([]);
   const pendingImagesRef = useRef<AssistantImageAttachment[]>(pendingImages);
   pendingImagesRef.current = pendingImages;
+  const [capturingQuickScreen, setCapturingQuickScreen] = useState(false);
   const [quickAskNotice, setQuickAskNotice] = useState('');
   const quickAskFileInputRef = useRef<HTMLInputElement>(null);
   const [chatMessages, setChatMessages] = useState<DesktopChatMessage[]>([]);
   const chatMessagesRef = useRef<DesktopChatMessage[]>(chatMessages);
   chatMessagesRef.current = chatMessages;
   const desktopSessionRef = useRef<DesktopChatSessionMeta | null>(null);
+  const desktopSavePromiseRef = useRef<Promise<unknown> | null>(null);
+  const onStopActiveRunRef = useRef<(() => void) | null>(null);
   const draftCardPatchesRef = useRef<Map<string, Partial<AssistantResultCard>>>(new Map());
   const desktopRollingSummaryRef = useRef<string | null>(null);
   const desktopSummaryUptoSeqRef = useRef<number>(0);
+  const [activeAiModel, setActiveAiModel] = useState<string>(readActiveAiModelFromStorage);
   const chatAbortRef = useRef<AbortController | null>(null);
   const chatRunIdRef = useRef(0);
   const chatThreadRef = useRef<HTMLDivElement>(null);
   const chatCopyTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const { prefs: voicePrefs } = useOrdisVoicePrefs();
+  const voicePrefsRef = useRef(voicePrefs);
+  voicePrefsRef.current = voicePrefs;
   const voiceSpeaking = useOrdisVoiceSpeaking();
   const [voiceCaptureState, setVoiceCaptureState] = useState<'idle' | 'listening' | 'transcribing'>('idle');
+  const voiceCaptureStateRef = useRef(voiceCaptureState);
+  voiceCaptureStateRef.current = voiceCaptureState;
   const [voiceErrorText, setVoiceErrorText] = useState('');
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const voiceCaptureRef = useRef<OrdisVoiceCaptureHandle | null>(null);
+  const wakeWordRef = useRef<OrdisWakeWordHandle | null>(null);
+  const flingRafRef = useRef(0);
+  const facingRef = useRef(facing);
+  facingRef.current = facing;
   const [quickAskShortcut, setQuickAskShortcut] = useState<OrdisQuickAskShortcut>(() => {
     try {
       return parseQuickAskShortcut(localStorage.getItem(ORDIS_QUICK_ASK_SHORTCUT_KEY));
@@ -599,6 +898,9 @@ export default function OrdisCompanion({
   const smugTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const comfortTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const directorTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const seenDirectorCueIdsRef = useRef<Set<string>>(new Set());
+  const drawerOpenRef = useRef(drawerOpen);
+  drawerOpenRef.current = drawerOpen;
   const foundryWatcherRef = useRef<FoundryWatcherState | null>(null);
   const foundryCatalogRef = useRef<{
     catalog: FoundryCatalogItemLike[];
@@ -622,6 +924,19 @@ export default function OrdisCompanion({
   const telemetryFxNonceRef = useRef(0);
   const telemetryBaselineRef = useRef<OrdisTelemetryBaseline | null>(null);
   const lastInventoryScanAtRef = useRef(0);
+  const lastRivenReactionAtRef = useRef(0);
+  const lastRareDropAtRef = useRef(0);
+  const lastCareAtRef = useRef(0);
+  const missionPhaseRef = useRef<GameMissionPhase>('orbiter');
+  const desktopInterruptibilityRef = useRef<DesktopInterruptibilitySnapshot | null>(null);
+  const gameplayTrackerRef = useRef<GameplaySessionTracker>(createGameplaySessionTracker());
+  const deferredProactiveQueueRef = useRef<DeferredProactiveNotice[]>([]);
+  const arbCoPilotStateRef = useRef<ArbitrationCoPilotState>(createArbitrationCoPilotState());
+  const lastMonologueByKindRef = useRef<Record<string, number>>({});
+  const lastAnyProactiveMsRef = useRef(0);
+  const emotionStateRef = useRef(emotionState);
+  emotionStateRef.current = emotionState;
+  const [bubbleCopied, setBubbleCopied] = useState(false);
   const edgeRoamRafRef = useRef(0);
   const autonomousMovingRef = useRef(false);
   const voidPortalTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
@@ -692,7 +1007,11 @@ export default function OrdisCompanion({
     desktopLastPetY?: number;
     desktopPrevCursorX?: number;
     desktopPrevCursorY?: number;
+    lastVx?: number;
+    lastVy?: number;
   } | null>(null);
+
+  const prevHiddenRef = useRef(hidden);
 
   // Sync external hidden prop into persisted state (preserving live appearance).
   useEffect(() => {
@@ -703,6 +1022,15 @@ export default function OrdisCompanion({
       writeStoredOrdisState(next);
       return next;
     });
+  }, [hidden]);
+
+  // Immediately stop any active TTS playback when transitioning to hidden.
+  useEffect(() => {
+    if (hidden && !prevHiddenRef.current) {
+      stopOrdisSpeech();
+      setSpeakingMsgId(null);
+    }
+    prevHiddenRef.current = hidden;
   }, [hidden]);
 
   // Keep local stored snapshot aligned whenever appearance is switched externally.
@@ -747,7 +1075,7 @@ export default function OrdisCompanion({
               if (disposed) return;
               const mons = Array.isArray(geo.monitors) ? geo.monitors : [];
               setDesktopMonitors(mons);
-              const def = defaultDesktopPetPosition(mons, PET_SIZE);
+              const def = defaultDesktopPetPosition(mons, petSizeRef.current);
               setDesktopPos(def);
               writeDesktopPetPos(def);
               setMenuPos(null);
@@ -776,10 +1104,10 @@ export default function OrdisCompanion({
           setDesktopMonitors(mons);
           const saved = readDesktopPetPos();
           if (saved) {
-            const clamped = clampDesktopPetPosition(saved.petX, saved.petY, mons, PET_SIZE);
+            const clamped = clampDesktopPetPosition(saved.petX, saved.petY, mons, petSizeRef.current);
             setDesktopPos({ petX: clamped.petX, petY: clamped.petY, dockedEdge: saved.dockedEdge });
           } else {
-            const def = defaultDesktopPetPosition(mons, PET_SIZE);
+            const def = defaultDesktopPetPosition(mons, petSizeRef.current);
             setDesktopPos(def);
             writeDesktopPetPos(def);
           }
@@ -831,7 +1159,7 @@ export default function OrdisCompanion({
         stored,
         viewport.width,
         viewport.height,
-        PET_SIZE,
+        petSizeRef.current,
         VIEWPORT_MARGIN,
         TOP_OFFSET,
       ),
@@ -841,6 +1169,75 @@ export default function OrdisCompanion({
   const activePos = dragPos ?? restingPos;
   const posRef = useRef(activePos);
   posRef.current = activePos;
+
+  const activeAlert = alertQueue[0] ?? null;
+  const hasActiveAlert = activeAlert !== null;
+  const blockedByDrawer = !isDesktopMode && drawerOpen;
+  const effectiveDockedEdge = isDesktopMode
+    ? (desktopPos?.dockedEdge ?? stored.dockedEdge)
+    : stored.dockedEdge;
+  const isDocked = !dragging && effectiveDockedEdge !== 'none';
+  const reactionVisible = !dragging && !blockedByDrawer;
+  const hasReaction = reaction !== null && reactionVisible;
+  const hasChatHistory = chatMessages.length > 0;
+  const showHoverChip =
+    hovered && !dragging && !blockedByDrawer && menuPos === null && !quickAskOpen && !hasReaction;
+  const hasActiveAlertRef = useRef(hasActiveAlert);
+  hasActiveAlertRef.current = hasActiveAlert;
+  const hasReactionRef = useRef(hasReaction);
+  hasReactionRef.current = hasReaction;
+
+  const desktopFrame = useMemo(() => {
+    if (!isDesktopMode) return null;
+    const anchor = desktopPos ?? defaultDesktopPetPosition(desktopMonitors, petSize);
+    return computeOrdisFloatWindowFrame({
+      petX: anchor.petX,
+      petY: anchor.petY,
+      monitors: desktopMonitors,
+      petSize,
+      showHoverChip,
+      hasBubble: bubble !== null || activeAlert !== null,
+      hasChatHistory: quickAskOpen && hasChatHistory,
+      hasReaction,
+      hasMenu: menuPos !== null,
+      hasQuickAsk: quickAskOpen,
+      hasQuickAskConfirm: quickAskDiscardConfirm || pendingImages.length > 0,
+      dragging,
+    });
+  }, [
+    isDesktopMode,
+    desktopPos,
+    desktopMonitors,
+    petSize,
+    showHoverChip,
+    bubble,
+    activeAlert,
+    hasChatHistory,
+    hasReaction,
+    menuPos,
+    quickAskOpen,
+    quickAskDiscardConfirm,
+    pendingImages.length,
+    dragging,
+  ]);
+
+  useEffect(() => {
+    if (!isDesktopMode) return;
+    setDesktopPos(prev => {
+      if (!prev) return prev;
+      const clamped = clampDesktopPetPosition(prev.petX, prev.petY, desktopMonitorsRef.current, petSize);
+      if (clamped.petX === prev.petX && clamped.petY === prev.petY) return prev;
+      const next = { ...prev, petX: clamped.petX, petY: clamped.petY };
+      writeDesktopPetPos(next);
+      return next;
+    });
+  }, [isDesktopMode, petSize]);
+  const desktopFrameRef = useRef(desktopFrame);
+  desktopFrameRef.current = desktopFrame;
+
+  if (desktopFrame) {
+    posRef.current = { x: desktopFrame.petLocalX, y: desktopFrame.petLocalY };
+  }
 
   const clearBehaviorTimers = useCallback(() => {
     for (const id of behaviorTimersRef.current) {
@@ -866,16 +1263,25 @@ export default function OrdisCompanion({
     }, ORDIS_TELEMETRY_FX_DURATION_MS[mode] + 40);
   }, []);
 
+  const bumpIdleCycle = useCallback(() => {
+    setIdleCycleTick(n => n + 1);
+  }, []);
+
   const cancelAutonomousMove = useCallback(() => {
+    const wasMoving = autonomousMovingRef.current;
     if (edgeRoamRafRef.current) {
       window.cancelAnimationFrame(edgeRoamRafRef.current);
       edgeRoamRafRef.current = 0;
+    }
+    if (flingRafRef.current) {
+      window.cancelAnimationFrame(flingRafRef.current);
+      flingRafRef.current = 0;
     }
     for (const id of voidPortalTimersRef.current) {
       clearTimeout(id);
     }
     voidPortalTimersRef.current = [];
-    if (autonomousMovingRef.current) {
+    if (wasMoving) {
       setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
       setBehaviorFacing(null);
     }
@@ -883,7 +1289,12 @@ export default function OrdisCompanion({
     setDiveTiltOverride(null);
     setTurnXOverride(null);
     autonomousMovingRef.current = false;
-  }, []);
+    if (wasMoving) {
+      bumpIdleCycle();
+    }
+  }, [bumpIdleCycle]);
+
+  const startBehaviorRef = useRef<(next: OrdisBehavior) => void>(() => {});
 
   const startBehavior = useCallback(
     (next: OrdisBehavior) => {
@@ -903,16 +1314,32 @@ export default function OrdisCompanion({
         lastIdleBehaviorRef.current = next;
       }
 
-      if (next === 'doze') {
-        setBehaviorFacing(null);
-        setPatrolOffset(ZERO_PATROL);
-        return;
-      }
-
       const schedule = (fn: () => void, ms: number) => {
         const id = setTimeout(fn, ms);
         behaviorTimersRef.current.push(id);
       };
+
+      if (next === 'doze') {
+        setBehaviorFacing(null);
+        setPatrolOffset(ZERO_PATROL);
+        const napMs =
+          DOZE_NAP_MIN_MS + Math.round(Math.random() * (DOZE_NAP_MAX_MS - DOZE_NAP_MIN_MS));
+        schedule(() => {
+          lastInteractionAtRef.current = Date.now();
+          if (
+            reducedRef.current ||
+            hiddenRef.current ||
+            quickAskOpenRef.current ||
+            hasReactionRef.current ||
+            hasActiveAlertRef.current
+          ) {
+            stopBehavior();
+            return;
+          }
+          startBehaviorRef.current(Math.random() < 0.5 ? 'startle_wake' : 'look_around');
+        }, napMs);
+        return;
+      }
 
       if (next === 'spin_joy') {
         setBehaviorFacing(null);
@@ -931,8 +1358,15 @@ export default function OrdisCompanion({
 
       if (next === 'look_around') {
         setPatrolOffset(ZERO_PATROL);
-        const vpW = viewportRef.current.width;
-        const inward: OrdisFacing = posRef.current.x + PET_SIZE / 2 >= vpW / 2 ? 'left' : 'right';
+        const frame = desktopFrameRef.current;
+        const inward: OrdisFacing =
+          isDesktopMode && frame
+            ? frame.isOnRightHalf
+              ? 'left'
+              : 'right'
+            : posRef.current.x + petSizeRef.current / 2 >= viewportRef.current.width / 2
+              ? 'left'
+              : 'right';
         const opposite: OrdisFacing = inward === 'left' ? 'right' : 'left';
         setBehaviorFacing(opposite);
         schedule(() => setBehaviorFacing(inward), 1100);
@@ -942,16 +1376,32 @@ export default function OrdisCompanion({
       }
 
       if (next === 'patrol_hop') {
-        const patrol = computePatrolOffset(
-          posRef.current.x,
-          posRef.current.y,
-          viewportRef.current.width,
-          viewportRef.current.height,
-          PET_SIZE,
-          VIEWPORT_MARGIN,
-          TOP_OFFSET,
-          32,
-        );
+        const frame = desktopFrameRef.current;
+        let patrol: { dx: number; dy: number; facing: OrdisFacing };
+        if (isDesktopMode && frame) {
+          const safePad = 8;
+          const maxLeft = Math.max(0, frame.petLocalX - safePad);
+          const maxRight = Math.max(0, frame.windowLogicalW - (frame.petLocalX + petSizeRef.current) - safePad);
+          const maxUp = Math.max(0, frame.petLocalY - safePad);
+          const inwardDir = frame.isOnRightHalf ? -1 : 1;
+          const maxInward = inwardDir < 0 ? maxLeft : maxRight;
+          const dx = Math.round(inwardDir * Math.min(16, maxInward));
+          const dy = -Math.round(Math.min(6, maxUp));
+          const patrolFacing: OrdisFacing =
+            dx < 0 ? 'left' : dx > 0 ? 'right' : frame.isOnRightHalf ? 'left' : 'right';
+          patrol = { dx, dy, facing: patrolFacing };
+        } else {
+          patrol = computePatrolOffset(
+            posRef.current.x,
+            posRef.current.y,
+            viewportRef.current.width,
+            viewportRef.current.height,
+            petSizeRef.current,
+            VIEWPORT_MARGIN,
+            TOP_OFFSET,
+            32,
+          );
+        }
         setBehaviorFacing(patrol.facing);
         setPatrolOffset({ dx: patrol.dx, dy: patrol.dy });
         schedule(() => {
@@ -967,8 +1417,9 @@ export default function OrdisCompanion({
       setPatrolOffset(ZERO_PATROL);
       schedule(() => stopBehavior(), BEHAVIOR_DURATIONS_MS[next]);
     },
-    [clearBehaviorTimers, stopBehavior],
+    [clearBehaviorTimers, isDesktopMode, stopBehavior],
   );
+  startBehaviorRef.current = startBehavior;
 
   const wakeIfDozing = useCallback(() => {
     lastInteractionAtRef.current = Date.now();
@@ -980,23 +1431,36 @@ export default function OrdisCompanion({
   // Keep resting inward facing synced whenever Ordis settles, resizes, or changes behavior override.
   useEffect(() => {
     if (dragging) return;
+    if (isDesktopMode && desktopFrame) {
+      const override = reduced ? null : behaviorFacing;
+      setFacing(override ?? (desktopFrame.isOnRightHalf ? 'left' : 'right'));
+      return;
+    }
     setFacing(prev =>
       resolveOrdisFacing({
-        centerX: activePos.x + PET_SIZE / 2,
+        centerX: activePos.x + petSizeRef.current / 2,
         viewportW: viewport.width,
         prevFacing: prev,
         behaviorFacingOverride: reduced ? null : behaviorFacing,
       }),
     );
-  }, [activePos.x, viewport.width, dragging, behaviorFacing, reduced]);
+  }, [
+    isDesktopMode,
+    desktopFrame?.isOnRightHalf,
+    activePos.x,
+    viewport.width,
+    dragging,
+    behaviorFacing,
+    reduced,
+  ]);
 
-  // Clear Tier 2 autonomous behaviors when Reduce Motion, hidden, drag, drawer, or menu activates.
+  // Clear Tier 2 autonomous behaviors when Reduce Motion, hidden, drag, in-app drawer, or menu activates.
   useEffect(() => {
-    if (reduced || hidden || dragging || drawerOpen || menuPos !== null) {
+    if (reduced || hidden || dragging || blockedByDrawer || menuPos !== null) {
       cancelAutonomousMove();
       stopBehavior();
     }
-  }, [reduced, hidden, dragging, drawerOpen, menuPos, cancelAutonomousMove, stopBehavior]);
+  }, [reduced, hidden, dragging, blockedByDrawer, menuPos, cancelAutonomousMove, stopBehavior]);
 
   // If user disables autonomous movement, immediately cancel any active roaming/portal/patrol while keeping in-place doze.
   useEffect(() => {
@@ -1039,6 +1503,7 @@ export default function OrdisCompanion({
   const dismissBubble = useCallback(() => {
     clearTimeout(bubbleTimerRef.current);
     bubbleRemainingMsRef.current = 0;
+    bubbleStartedAtRef.current = 0;
     setBubblePaused(false);
     setBubble(null);
   }, []);
@@ -1052,14 +1517,17 @@ export default function OrdisCompanion({
       extras?: {
         actionKind?: 'routine' | 'todo' | 'foundry';
         actionLabel?: string;
+        copyText?: string;
+        copyLabel?: string;
         heavyGlitch?: boolean;
         foundryNotice?: OrdisFoundryReadyNotice;
       },
     ) => {
       clearTimeout(bubbleTimerRef.current);
       bubbleRemainingMsRef.current = durationMs;
-      bubbleStartedAtRef.current = Date.now();
+      bubbleStartedAtRef.current = 0;
       setBubblePaused(false);
+      setBubbleCopied(false);
       setBubble({
         id: Date.now() + quipSeedRef.current,
         kind,
@@ -1067,6 +1535,8 @@ export default function OrdisCompanion({
         clickableTodo,
         actionKind: extras?.actionKind,
         actionLabel: extras?.actionLabel,
+        copyText: extras?.copyText,
+        copyLabel: extras?.copyLabel,
         heavyGlitch: extras?.heavyGlitch,
         foundryNotice: extras?.foundryNotice,
         durationMs,
@@ -1075,13 +1545,80 @@ export default function OrdisCompanion({
     [],
   );
 
-  // Auto-dismiss comms bubble with clean pause/resume when the user hovers to finish reading.
+  const deliverProactiveNotice = useCallback(
+    (params: {
+      priority: ProactivePriority;
+      kind: BubbleKind;
+      quip: OrdisQuip;
+      durationMs: number;
+      clickableTodo?: boolean;
+      copyText?: string;
+      copyLabel?: string;
+      speakText?: string;
+    }): 'shown' | 'audio_only' | 'deferred' | 'suppressed' => {
+      const decision = evaluateInterruptibility({
+        desktop: desktopInterruptibilityRef.current,
+        missionPhase: missionPhaseRef.current,
+        priority: params.priority,
+        userBusyInUi: quickAskOpenRef.current || drawerOpenRef.current,
+      });
+      const spokenLine = (
+        params.speakText ??
+        [params.quip.text, params.quip.glitchText ?? '', params.quip.afterGlitchText ?? ''].join('')
+      ).trim();
+
+      if (decision.action === 'suppress_combat' || decision.action === 'suppress_busy') {
+        return 'suppressed';
+      }
+      if (decision.deferUntilOrbiter) {
+        deferredProactiveQueueRef.current = [
+          ...deferredProactiveQueueRef.current.slice(-4),
+          {
+            kind: params.kind,
+            quip: params.quip,
+            durationMs: params.durationMs,
+            clickableTodo: params.clickableTodo,
+            copyText: params.copyText,
+            copyLabel: params.copyLabel,
+            speakText: spokenLine,
+          },
+        ];
+        return 'deferred';
+      }
+      if (decision.allowAudio && voicePrefsRef.current.ttsEnabled && spokenLine) {
+        void speakOrdisText(spokenLine, voicePrefsRef.current, enRef.current ? 'en' : 'zh').catch(() => {});
+      }
+      if (!decision.allowVisualBubble) {
+        return 'audio_only';
+      }
+      showBubble(params.kind, params.quip, params.durationMs, Boolean(params.clickableTodo), {
+        copyText: params.copyText,
+        copyLabel: params.copyLabel,
+      });
+      return 'shown';
+    },
+    [showBubble],
+  );
+
+  const effectiveBubblePaused =
+    bubblePaused || quickAskOpen || dragging || hasReaction || hasActiveAlert;
+
+  useEffect(() => {
+    if (quickAskOpen || dragging || hasReaction || hasActiveAlert) {
+      setBubblePaused(false);
+    }
+  }, [quickAskOpen, dragging, hasReaction, hasActiveAlert]);
+
+  // Auto-dismiss comms bubble with clean pause/resume on hover or higher-priority occlusion.
   useEffect(() => {
     if (!bubble) return;
-    if (bubblePaused) {
+    if (effectiveBubblePaused) {
       clearTimeout(bubbleTimerRef.current);
-      const elapsed = Math.max(0, Date.now() - bubbleStartedAtRef.current);
-      bubbleRemainingMsRef.current = Math.max(1200, bubbleRemainingMsRef.current - elapsed);
+      if (bubbleStartedAtRef.current > 0) {
+        const elapsed = Math.max(0, Date.now() - bubbleStartedAtRef.current);
+        bubbleRemainingMsRef.current = Math.max(1200, bubbleRemainingMsRef.current - elapsed);
+        bubbleStartedAtRef.current = 0;
+      }
       return;
     }
     bubbleStartedAtRef.current = Date.now();
@@ -1090,12 +1627,21 @@ export default function OrdisCompanion({
       dismissBubble();
     }, delay);
     return () => clearTimeout(bubbleTimerRef.current);
-  }, [bubble?.id, bubble?.durationMs, bubblePaused, dismissBubble]);
+  }, [bubble?.id, bubble?.durationMs, effectiveBubblePaused, dismissBubble]);
 
   const speakIdleChatter = useCallback(
     (forceCategory?: OrdisIdleCategory, ignoreEnabled = false) => {
       const prefs = idlePrefsRef.current;
       if (!ignoreEnabled && !prefs.enabled) return;
+      if (!ignoreEnabled) {
+        const gate = evaluateInterruptibility({
+          desktop: desktopInterruptibilityRef.current,
+          missionPhase: missionPhaseRef.current,
+          priority: 'low',
+          userBusyInUi: quickAskOpenRef.current || drawerOpenRef.current,
+        });
+        if (!gate.allowVisualBubble) return;
+      }
       idleChatterSeedRef.current += 1;
       const seed =
         idleChatterSeedRef.current + Math.floor(Math.random() * 11);
@@ -1120,8 +1666,15 @@ export default function OrdisCompanion({
       ].slice(-MAX_IDLE_CHATTER_HISTORY);
 
       quipSeedRef.current += 1;
+      const wasDozing = behaviorRef.current === 'doze';
+      if (wasDozing) {
+        lastInteractionAtRef.current = Date.now();
+      }
       if (!reducedRef.current) {
         if (item.glitchText) {
+          if (wasDozing) {
+            startBehavior('startle_wake');
+          }
           void playOrdisSound('glitch_micro');
           setGlitchActive(true);
           clearTimeout(glitchTimerRef.current);
@@ -1129,9 +1682,11 @@ export default function OrdisCompanion({
             () => setGlitchActive(false),
             item.heavyGlitch ? 520 : 360,
           );
-        } else if (behaviorRef.current === 'none' || behaviorRef.current === 'doze') {
+        } else if (behaviorRef.current === 'none' || wasDozing) {
           startBehavior('chatter_bob');
         }
+      } else if (wasDozing) {
+        stopBehavior();
       }
 
       showBubble(
@@ -1150,7 +1705,7 @@ export default function OrdisCompanion({
         },
       );
     },
-    [showBubble, startBehavior],
+    [showBubble, startBehavior, stopBehavior],
   );
 
   // Trigger a meaningful reactive Synthesis/Cephalon telemetry scan (weekly/daily completion or throttled inventory sync).
@@ -1192,13 +1747,13 @@ export default function OrdisCompanion({
 
       if (isDesktopMode) {
         const mons = desktopMonitorsRef.current;
-        const anchor = desktopPosRef.current ?? defaultDesktopPetPosition(mons, PET_SIZE);
+        const anchor = desktopPosRef.current ?? defaultDesktopPetPosition(mons, petSizeRef.current);
         const monitor = pickMonitorForPoint(anchor.petX, anchor.petY, mons);
         const target = computeEdgeRoamTarget({
           petX: anchor.petX,
           petY: anchor.petY,
           monitor,
-          petSize: PET_SIZE,
+          petSize: petSizeRef.current,
           marginLogical: VIEWPORT_MARGIN,
           topOffsetLogical: TOP_OFFSET,
           seed,
@@ -1233,7 +1788,7 @@ export default function OrdisCompanion({
             Math.round(frame.x * scale),
             Math.round(frame.y * scale),
             mons,
-            PET_SIZE,
+            petSizeRef.current,
           );
           const nextPos: OrdisDesktopPosition = {
             petX: t >= 1 ? target.petX : clamped.petX,
@@ -1252,6 +1807,7 @@ export default function OrdisCompanion({
             edgeRoamRafRef.current = 0;
             autonomousMovingRef.current = false;
             writeDesktopPetPos(nextPos);
+            bumpIdleCycle();
             return;
           }
           edgeRoamRafRef.current = window.requestAnimationFrame(step);
@@ -1266,7 +1822,7 @@ export default function OrdisCompanion({
         petX: cur.x,
         petY: cur.y,
         monitor: { x: 0, y: 0, width: vp.width, height: vp.height, scaleFactor: 1 },
-        petSize: PET_SIZE,
+        petSize: petSizeRef.current,
         marginLogical: VIEWPORT_MARGIN,
         topOffsetLogical: TOP_OFFSET,
         seed,
@@ -1296,7 +1852,7 @@ export default function OrdisCompanion({
                 frame.y,
                 vp.width,
                 vp.height,
-                PET_SIZE,
+                petSizeRef.current,
                 0,
                 TOP_OFFSET,
               );
@@ -1305,7 +1861,7 @@ export default function OrdisCompanion({
           clamped.y,
           vp.width,
           vp.height,
-          PET_SIZE,
+          petSizeRef.current,
           VIEWPORT_MARGIN,
           TOP_OFFSET,
         );
@@ -1328,6 +1884,7 @@ export default function OrdisCompanion({
           edgeRoamRafRef.current = 0;
           autonomousMovingRef.current = false;
           writeStoredOrdisState(nextStored);
+          bumpIdleCycle();
           return;
         }
         edgeRoamRafRef.current = window.requestAnimationFrame(step);
@@ -1335,13 +1892,17 @@ export default function OrdisCompanion({
       edgeRoamRafRef.current = window.requestAnimationFrame(step);
       return true;
     },
-    [cancelAutonomousMove, isDesktopMode],
+    [bumpIdleCycle, cancelAutonomousMove, isDesktopMode],
   );
 
   // Open a Void wormhole portal, vanish cleanly, teleport in 1 atomic step to a far edge on the SAME monitor, and emerge!
   const startVoidPortalBlink = useCallback(
-    (seed: number): boolean => {
-      if (reducedRef.current || hiddenRef.current || !idlePrefsRef.current.autonomousMotion) {
+    (seed: number, bypassMotionGate = false): boolean => {
+      if (
+        reducedRef.current ||
+        hiddenRef.current ||
+        (!bypassMotionGate && !idlePrefsRef.current.autonomousMotion)
+      ) {
         return false;
       }
       cancelAutonomousMove();
@@ -1352,13 +1913,13 @@ export default function OrdisCompanion({
 
       if (isDesktopMode) {
         const mons = desktopMonitorsRef.current;
-        const anchor = desktopPosRef.current ?? defaultDesktopPetPosition(mons, PET_SIZE);
+        const anchor = desktopPosRef.current ?? defaultDesktopPetPosition(mons, petSizeRef.current);
         const monitor = pickMonitorForPoint(anchor.petX, anchor.petY, mons);
         const target = computeVoidPortalTarget({
           petX: anchor.petX,
           petY: anchor.petY,
           monitor,
-          petSize: PET_SIZE,
+          petSize: petSizeRef.current,
           marginLogical: VIEWPORT_MARGIN,
           topOffsetLogical: TOP_OFFSET,
           seed,
@@ -1374,7 +1935,7 @@ export default function OrdisCompanion({
           petX: cur.x,
           petY: cur.y,
           monitor: { x: 0, y: 0, width: vp.width, height: vp.height, scaleFactor: 1 },
-          petSize: PET_SIZE,
+          petSize: petSizeRef.current,
           marginLogical: VIEWPORT_MARGIN,
           topOffsetLogical: TOP_OFFSET,
           seed,
@@ -1405,7 +1966,7 @@ export default function OrdisCompanion({
             targetY,
             vp.width,
             vp.height,
-            PET_SIZE,
+            petSizeRef.current,
             VIEWPORT_MARGIN,
             TOP_OFFSET,
           );
@@ -1428,6 +1989,7 @@ export default function OrdisCompanion({
 
         const tFinish = setTimeout(() => {
           autonomousMovingRef.current = false;
+          bumpIdleCycle();
           if (
             idlePrefsRef.current.enabled &&
             seed % 3 === 0 &&
@@ -1453,7 +2015,7 @@ export default function OrdisCompanion({
       voidPortalTimersRef.current.push(tSwap);
       return true;
     },
-    [cancelAutonomousMove, isDesktopMode, playTelemetryFx, showBubble, startBehavior],
+    [bumpIdleCycle, cancelAutonomousMove, isDesktopMode, playTelemetryFx, showBubble, startBehavior],
   );
 
   // Trigger an interactive idle show (currency prop juggle/Grineer hoop dunk, random short-circuit glitch, or screen bonk).
@@ -1464,6 +2026,15 @@ export default function OrdisCompanion({
       suppressBubble = false,
     ): boolean => {
       if (reducedRef.current || hiddenRef.current) return false;
+      if (!forcedBehavior) {
+        const gate = evaluateInterruptibility({
+          desktop: desktopInterruptibilityRef.current,
+          missionPhase: missionPhaseRef.current,
+          priority: 'low',
+          userBusyInUi: quickAskOpenRef.current || drawerOpenRef.current,
+        });
+        if (!gate.allowAutonomousMotion) return false;
+      }
       cancelAutonomousMove();
       behaviorSeedRef.current += 1;
       const seed = behaviorSeedRef.current + Math.floor(Math.random() * 13);
@@ -1488,7 +2059,7 @@ export default function OrdisCompanion({
       void playOrdisSound(plan.behavior);
       startBehavior(plan.behavior);
 
-      if (plan.borrowed && !isDesktopMode) {
+      if (plan.borrowed) {
         try {
           window.dispatchEvent(
             new CustomEvent('tennoledger-ordis-borrow-currency', {
@@ -1500,6 +2071,12 @@ export default function OrdisCompanion({
           );
         } catch {
           // Ignore non-browser test environments.
+        }
+        if (isDesktopMode) {
+          void emit('ordis-borrow-currency', {
+            key: plan.borrowed.key,
+            balance: plan.borrowed.balance,
+          }).catch(() => {});
         }
       }
 
@@ -1524,7 +2101,7 @@ export default function OrdisCompanion({
       if (detail === 'void_portal_blink') {
         lastInteractionAtRef.current = Date.now();
         behaviorSeedRef.current += 1;
-        startVoidPortalBlink(behaviorSeedRef.current);
+        startVoidPortalBlink(behaviorSeedRef.current, true);
         return;
       }
       if (
@@ -1566,13 +2143,13 @@ export default function OrdisCompanion({
         let inward: OrdisFacing;
         if (isDesktopMode) {
           const mons = desktopMonitorsRef.current;
-          const anchor = desktopPosRef.current ?? defaultDesktopPetPosition(mons, PET_SIZE);
+          const anchor = desktopPosRef.current ?? defaultDesktopPetPosition(mons, petSizeRef.current);
           const mon = pickMonitorForPoint(anchor.petX, anchor.petY, mons);
           const scale = mon.scaleFactor || 1;
-          inward = anchor.petX + (PET_SIZE * scale) / 2 >= mon.x + mon.width / 2 ? 'left' : 'right';
+          inward = anchor.petX + (petSizeRef.current * scale) / 2 >= mon.x + mon.width / 2 ? 'left' : 'right';
         } else {
           const vpW = viewportRef.current.width;
-          inward = posRef.current.x + PET_SIZE / 2 >= vpW / 2 ? 'left' : 'right';
+          inward = posRef.current.x + petSizeRef.current / 2 >= vpW / 2 ? 'left' : 'right';
         }
         const opposite: OrdisFacing = inward === 'left' ? 'right' : 'left';
         setBehaviorFacing(opposite);
@@ -1635,6 +2212,117 @@ export default function OrdisCompanion({
     isDesktopMode,
   ]);
 
+  const pushAmbientEvent = useCallback((kind: RecentAmbientEventKind, summary: string) => {
+    const clean = summary.trim().slice(0, 140);
+    if (!clean) return;
+    const now = Date.now();
+    const fresh = recentAmbientEventsRef.current.filter(e => now - e.atMs <= AMBIENT_EVENT_TTL_MS);
+    fresh.push({ kind, summary: clean, atMs: now });
+    recentAmbientEventsRef.current = fresh.slice(-MAX_AMBIENT_EVENTS);
+  }, []);
+
+  const getRecentAmbientEvents = useCallback((): RecentAmbientEvent[] => {
+    const now = Date.now();
+    const fresh = recentAmbientEventsRef.current.filter(e => now - e.atMs <= AMBIENT_EVENT_TTL_MS);
+    recentAmbientEventsRef.current = fresh;
+    return fresh;
+  }, []);
+
+  const updateQuickQueuedFollowUp = useCallback((next: string) => {
+    quickQueuedFollowUpRef.current = next;
+    setQuickQueuedFollowUp(next);
+  }, []);
+
+  // Load persistent Ordis emotion state, subscribe to cross-window updates, and greet after >=6h gap.
+  useEffect(() => {
+    let alive = true;
+    const normalizedScope = (accountScope ?? '').trim() || 'default';
+    const scopeMatches = (incoming: unknown): boolean => {
+      if (typeof incoming !== 'string' || !incoming.trim()) return true;
+      return incoming.trim() === normalizedScope;
+    };
+
+    void loadOrdisEmotionState(accountScope)
+      .then(loaded => {
+        if (!alive) return;
+        setEmotionState(loaded);
+
+        if (
+          !welcomedGapScopesRef.current.has(normalizedScope) &&
+          loaded.totalTurns > 0 &&
+          loaded.lastInteractionMs > 0
+        ) {
+          const gapHours = (Date.now() - loaded.lastInteractionMs) / 3_600_000;
+          if (gapHours >= 6) {
+            welcomedGapScopesRef.current.add(normalizedScope);
+            const roundedHours = Math.max(6, Math.round(gapHours));
+            void recordOrdisEmotionEvent(accountScope, {
+              type: 'returning_after_gap',
+              gapHours: roundedHours,
+            })
+              .then(next => {
+                if (alive) setEmotionState(next);
+              })
+              .catch(() => {});
+
+            const shipLog = getLastOrbiterShipLog(accountScope);
+            const shipHint = shipLog
+              ? enRef.current
+                ? shipLog.greetingHintEn || shipLog.headlineEn
+                : shipLog.greetingHintZh || shipLog.headlineZh
+              : '';
+            const welcomeText =
+              shipHint.trim() ||
+              (enRef.current
+                ? `Welcome back to the Orbiter, Operator! ${roundedHours}h since our last briefing — Ordis kept all systems ready.`
+                : `欢迎回到轨道飞行器，指挥官！距离上次交流已过 ${roundedHours} 小时，Ordis 一直为您守候在舰桥。`);
+            if (!hiddenRef.current && !quickAskOpenRef.current) {
+              showBubble('ready', { text: welcomeText }, 7500, false);
+            }
+          }
+        }
+      })
+      .catch(() => {});
+
+    const onWindowEmotion = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{ accountScope?: string; state?: OrdisEmotionState } | OrdisEmotionState | undefined>
+      ).detail;
+      if (!detail) {
+        void loadOrdisEmotionState(accountScope)
+          .then(next => {
+            if (alive) setEmotionState(next);
+          })
+          .catch(() => {});
+        return;
+      }
+      if ('state' in detail && detail.state) {
+        if (!scopeMatches(detail.accountScope)) return;
+        setEmotionState(detail.state);
+        return;
+      }
+      setEmotionState(detail as OrdisEmotionState);
+    };
+
+    window.addEventListener(ORDIS_EMOTION_UPDATED_EVENT, onWindowEmotion);
+    const offNativeEmotion = native
+      ? listen<Record<string, unknown>>(NATIVE_ORDIS_EMOTION_UPDATED_EVENT, evt => {
+          if (!alive || !scopeMatches(evt.payload?.accountScope)) return;
+          void loadOrdisEmotionState(accountScope)
+            .then(next => {
+              if (alive) setEmotionState(next);
+            })
+            .catch(() => {});
+        })
+      : null;
+
+    return () => {
+      alive = false;
+      window.removeEventListener(ORDIS_EMOTION_UPDATED_EVENT, onWindowEmotion);
+      void offNativeEmotion?.then(fn => fn()).catch(() => {});
+    };
+  }, [accountScope, showBubble]);
+
   // Escalating poke reaction: 1 → startle_wake + curious quip; 2 → spin_joy + happy quip; 3+ → glitch outburst!
   const triggerPokeGlitch = useCallback(() => {
     const now = Date.now();
@@ -1642,6 +2330,13 @@ export default function OrdisCompanion({
     const withinWindow = now - pokeWindowRef.current.lastAt <= POKE_ESCALATION_WINDOW_MS;
     const nextCount = withinWindow ? pokeWindowRef.current.count + 1 : 1;
     pokeWindowRef.current = { count: nextCount, lastAt: now };
+    pushAmbientEvent('physical_poke', `Operator poked Ordis (${nextCount}x combo)`);
+    void recordOrdisEmotionEvent(accountScope, {
+      type: 'physical_poke',
+      comboCount: nextCount,
+    })
+      .then(next => setEmotionState(next))
+      .catch(() => {});
 
     const poke = resolvePokeReaction(nextCount);
     quipSeedRef.current += 1;
@@ -1664,7 +2359,7 @@ export default function OrdisCompanion({
     }
 
     showBubble(poke.moodOverride === 'glitch' ? 'glitch' : 'poke', quip, 4500, false);
-  }, [en, reduced, showBubble, startBehavior, stopBehavior]);
+  }, [accountScope, en, pushAmbientEvent, reduced, showBubble, startBehavior, stopBehavior]);
 
   // Listen for newly triggered conditional Todo notices from TodoRuntimeHost.
   useEffect(() => {
@@ -1701,20 +2396,17 @@ export default function OrdisCompanion({
   }, [hidden, en, showBubble, wakeIfDozing, isDesktopMode]);
 
   // Autonomous idle desktop-pet behavior scheduler (Tier 2).
-  // When `autonomousMotion` is ON: rotates look_around, patrol_hop, edge_roam, void_portal_blink, and doze at 45s.
-  // When `autonomousMotion` is OFF: keeps in-place doze (at 45s) and gentle look_around without ever leaving position!
-  const isDockedForScheduler = !dragging && stored.dockedEdge !== 'none';
+  // When `autonomousMotion` is ON (and not docked): rotates shows, void_portal_blink, edge_roam, look_around, patrol_hop, and bounded naps at 3m.
+  // When `autonomousMotion` is OFF or docked to an edge: keeps in-place quirks, prop tricks, look_around, and bounded naps without leaving perch!
   const hasReactionForScheduler = reaction !== null;
   const hasRelicAdviceForScheduler = bubble?.kind === 'relic';
   const hasAnyBubbleForScheduler = bubble !== null;
-  const activeAlert = alertQueue[0] ?? null;
-  const hasActiveAlert = activeAlert !== null;
 
   useEffect(() => {
     if (
       hidden ||
       reduced ||
-      drawerOpen ||
+      blockedByDrawer ||
       dragging ||
       menuPos !== null ||
       quickAskOpen ||
@@ -1726,7 +2418,6 @@ export default function OrdisCompanion({
       happyActive ||
       smugActive ||
       comfortActive ||
-      isDockedForScheduler ||
       behavior !== 'none' ||
       autonomousMovingRef.current
     ) {
@@ -1744,7 +2435,7 @@ export default function OrdisCompanion({
         startBehavior('doze');
         return;
       }
-      const randomWait = 12_000 + Math.round(Math.random() * 10_000);
+      const randomWait = 9_000 + Math.round(Math.random() * 7_000);
       const timeUntilDoze = Math.max(2000, DOZE_IDLE_THRESHOLD_MS - idleMs);
       const delay = Math.min(randomWait, timeUntilDoze);
       timerId = setTimeout(() => {
@@ -1762,9 +2453,9 @@ export default function OrdisCompanion({
         }
 
         const showRoll = Math.random();
-        if (!idlePrefsRef.current.autonomousMotion) {
-          // Anchored mode: mix in-place quirks/prop tricks (no position drift) until 45s doze.
-          if (showRoll < 0.35 && startAutonomousShow(undefined, undefined, !idlePrefsRef.current.enabled)) {
+        if (!idlePrefsRef.current.autonomousMotion || isDocked) {
+          // Anchored or edge-docked mode: mix in-place quirks/prop tricks & look_around (no position drift) until bounded nap.
+          if (showRoll < 0.45 && startAutonomousShow(undefined, undefined, !idlePrefsRef.current.enabled)) {
             return;
           }
           startBehavior('look_around');
@@ -1772,13 +2463,13 @@ export default function OrdisCompanion({
         }
 
         const roll = Math.random();
-        if (roll < 0.28 && startAutonomousShow(undefined, undefined, !idlePrefsRef.current.enabled)) {
+        if (roll < 0.34 && startAutonomousShow(undefined, undefined, !idlePrefsRef.current.enabled)) {
           return;
         }
-        if (roll < 0.46 && startVoidPortalBlink(seed)) {
+        if (roll < 0.5 && startVoidPortalBlink(seed)) {
           return;
         }
-        if (roll < 0.68 && startEdgeRoam(seed)) {
+        if (roll < 0.7 && startEdgeRoam(seed)) {
           return;
         }
         const nextIdle = pickNextIdleBehavior(lastIdleBehaviorRef.current, seed);
@@ -1807,7 +2498,7 @@ export default function OrdisCompanion({
     hidden,
     reduced,
     idlePrefs.autonomousMotion,
-    drawerOpen,
+    blockedByDrawer,
     dragging,
     menuPos,
     quickAskOpen,
@@ -1819,8 +2510,9 @@ export default function OrdisCompanion({
     happyActive,
     smugActive,
     comfortActive,
-    isDockedForScheduler,
+    isDocked,
     behavior,
+    idleCycleTick,
     startBehavior,
     startAutonomousShow,
     stopBehavior,
@@ -1829,21 +2521,84 @@ export default function OrdisCompanion({
     startVoidPortalBlink,
   ]);
 
+  // Autonomous mood drift & decay timer (~20-30s) so resting moods cycle naturally instead of sticking indefinitely.
+  useEffect(() => {
+    if (reduced) {
+      setAutonomousMood('idle');
+      return;
+    }
+    if (
+      hidden ||
+      blockedByDrawer ||
+      dragging ||
+      menuPos !== null ||
+      quickAskOpen ||
+      assistantBusy ||
+      behavior === 'doze'
+    ) {
+      return;
+    }
+
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    let alive = true;
+
+    const scheduleDrift = () => {
+      clearTimeout(timerId);
+      if (!alive || document.visibilityState !== 'visible') return;
+      const delay = 20_000 + Math.round(Math.random() * 10_000);
+      timerId = setTimeout(() => {
+        if (!alive || document.visibilityState !== 'visible') return;
+        behaviorSeedRef.current += 1;
+        const seed = behaviorSeedRef.current + Math.floor(Math.random() * 7);
+        setAutonomousMood(prev => {
+          if (prev !== 'idle' && Math.random() < 0.6) {
+            return 'idle';
+          }
+          return pickAutonomousIdleMood(prev, seed);
+        });
+      }, delay);
+    };
+
+    const onVisibility = () => {
+      clearTimeout(timerId);
+      if (document.visibilityState === 'visible') {
+        scheduleDrift();
+      }
+    };
+
+    scheduleDrift();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      alive = false;
+      clearTimeout(timerId);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [
+    hidden,
+    reduced,
+    blockedByDrawer,
+    dragging,
+    menuPos,
+    quickAskOpen,
+    assistantBusy,
+    behavior,
+    autonomousMood,
+  ]);
+
   // Autonomous local idle chatter scheduler (puns, weird signals, Warframe lore, live/evergreen farm nudges; 0 API key).
-  // Runs independently of `doze` and `reduced` (Tier 1 fade bubble still works in reduced motion).
+  // Runs independently of `doze`, `docked`, and `reduced` (Tier 1 fade bubble still works in reduced motion).
   useEffect(() => {
     if (
       hidden ||
       !idlePrefs.enabled ||
-      drawerOpen ||
+      blockedByDrawer ||
       dragging ||
       menuPos !== null ||
       quickAskOpen ||
       hasReactionForScheduler ||
       hasAnyBubbleForScheduler ||
       hasActiveAlert ||
-      assistantBusy ||
-      isDockedForScheduler
+      assistantBusy
     ) {
       return;
     }
@@ -1879,7 +2634,7 @@ export default function OrdisCompanion({
     hidden,
     idlePrefs.enabled,
     idlePrefs.frequency,
-    drawerOpen,
+    blockedByDrawer,
     dragging,
     menuPos,
     quickAskOpen,
@@ -1887,7 +2642,6 @@ export default function OrdisCompanion({
     hasAnyBubbleForScheduler,
     hasActiveAlert,
     assistantBusy,
-    isDockedForScheduler,
     speakIdleChatter,
   ]);
 
@@ -1896,6 +2650,7 @@ export default function OrdisCompanion({
   const dismissCurrentAlert = useCallback(() => {
     clearTimeout(alertTimerRef.current);
     alertRemainingMsRef.current = 0;
+    alertStartedAtRef.current = 0;
     setAlertPaused(false);
     setAlertQueue(q => (q.length <= 1 ? [] : q.slice(1)));
   }, []);
@@ -1972,17 +2727,28 @@ export default function OrdisCompanion({
       startBehavior('alert_pulse');
     }
     alertRemainingMsRef.current = activeAlert.durationMs;
-    alertStartedAtRef.current = Date.now();
+    alertStartedAtRef.current = 0;
     setAlertPaused(false);
   }, [activeAlert?.id, cancelAutonomousMove, playTelemetryFx, startBehavior]);
 
-  // Auto-dismiss active alert bubble with hover pause/resume.
+  const effectiveAlertPaused = alertPaused || dragging;
+
+  useEffect(() => {
+    if (dragging) {
+      setAlertPaused(false);
+    }
+  }, [dragging]);
+
+  // Auto-dismiss active alert bubble with hover & occlusion pause/resume.
   useEffect(() => {
     if (!activeAlert) return;
-    if (alertPaused) {
+    if (effectiveAlertPaused) {
       clearTimeout(alertTimerRef.current);
-      const elapsed = Math.max(0, Date.now() - alertStartedAtRef.current);
-      alertRemainingMsRef.current = Math.max(1400, alertRemainingMsRef.current - elapsed);
+      if (alertStartedAtRef.current > 0) {
+        const elapsed = Math.max(0, Date.now() - alertStartedAtRef.current);
+        alertRemainingMsRef.current = Math.max(1400, alertRemainingMsRef.current - elapsed);
+        alertStartedAtRef.current = 0;
+      }
       return;
     }
     alertStartedAtRef.current = Date.now();
@@ -1991,7 +2757,7 @@ export default function OrdisCompanion({
       dismissCurrentAlert();
     }, delay);
     return () => clearTimeout(alertTimerRef.current);
-  }, [activeAlert?.id, activeAlert?.durationMs, alertPaused, dismissCurrentAlert]);
+  }, [activeAlert?.id, activeAlert?.durationMs, effectiveAlertPaused, dismissCurrentAlert]);
 
   // Listen for live Tauri `game-activity-completed` events -> reactive Telemetry Scan + praise!
   useEffect(() => {
@@ -2012,11 +2778,414 @@ export default function OrdisCompanion({
         triggerTelemetryScan(scanEvent);
       }
     });
+    const offArb = listen<{
+      accountScope?: string;
+      runId?: string;
+      node?: string;
+      missionType?: string;
+      durationSec?: number;
+      actualVitus?: number | null;
+      drones?: number;
+      waves?: number;
+    }>('ordis-arbitration-completed', event => {
+      if (disposed || !event.payload) return;
+      const p = event.payload;
+      if (p.accountScope && accountScope && p.accountScope !== accountScope) return;
+      quipSeedRef.current += 1;
+      const text = createArbitrationCompletedQuip(p, enRef.current);
+      if (!quickAskOpenRef.current) {
+        showBubble('ready', { text }, 8500, false);
+      }
+      setHappyActive(true);
+      clearTimeout(happyTimerRef.current);
+      happyTimerRef.current = setTimeout(() => setHappyActive(false), 2600);
+      void recordOrdisEmotionEvent(accountScope, {
+        type: 'arbitration_win',
+        vitusCount: typeof p.actualVitus === 'number' ? p.actualVitus : undefined,
+      }).catch(() => {});
+      pushAmbientEvent(
+        'arbitration',
+        `Arbitration completed${p.node ? ` at ${p.node}` : ''}${typeof p.actualVitus === 'number' ? ` (+${p.actualVitus} Vitus)` : ''}`,
+      );
+    });
+    const offRivenOpen = listen<{
+      accountScope?: string;
+      mode?: string;
+    }>('game-riven-opened', event => {
+      if (disposed || !event.payload) return;
+      const p = event.payload;
+      if (p.accountScope && accountScope && p.accountScope !== accountScope) return;
+      const now = Date.now();
+      if (now - lastRivenReactionAtRef.current < 90_000) return;
+      lastRivenReactionAtRef.current = now;
+      quipSeedRef.current += 1;
+      const text = createRivenOpenedQuip(p.mode, enRef.current, quipSeedRef.current);
+      if (!quickAskOpenRef.current) {
+        showBubble('weird', { text }, 7200, false);
+      }
+      void recordOrdisEmotionEvent(accountScope, { type: 'rare_drop' }).catch(() => {});
+      pushAmbientEvent('rare_drop', `Opened Riven mod${p.mode ? ` (${p.mode})` : ''}`);
+    });
     return () => {
       disposed = true;
       void offPromise.then(fn => fn()).catch(() => {});
+      void offArb.then(fn => fn()).catch(() => {});
+      void offRivenOpen.then(fn => fn()).catch(() => {});
     };
-  }, [hidden, accountScope, triggerTelemetryScan]);
+  }, [hidden, accountScope, triggerTelemetryScan, showBubble, pushAmbientEvent]);
+
+  // Poll desktop interruptibility every 15s (native mode) and track real Warframe gameplay session time.
+  useEffect(() => {
+    if (hidden || !native) return;
+    let alive = true;
+    const pollInterruptibility = async () => {
+      const snap = await fetchDesktopInterruptibility();
+      if (!alive) return;
+      desktopInterruptibilityRef.current = snap;
+      const nowMs = Date.now();
+      gameplayTrackerRef.current = updateGameplaySessionTracker(gameplayTrackerRef.current, {
+        gameRunning: Boolean(snap?.gameRunning),
+        missionPhase: missionPhaseRef.current,
+        nowMs,
+      });
+      if (
+        deferredProactiveQueueRef.current.length > 0 &&
+        missionPhaseRef.current === 'orbiter' &&
+        !quickAskOpenRef.current &&
+        !drawerOpenRef.current &&
+        nowMs - lastAnyProactiveMsRef.current >= 90_000
+      ) {
+        const nextNotice = deferredProactiveQueueRef.current.shift();
+        if (nextNotice) {
+          const outcomeStatus = deliverProactiveNotice({
+            priority: 'normal',
+            kind: nextNotice.kind,
+            quip: nextNotice.quip,
+            durationMs: nextNotice.durationMs,
+            clickableTodo: nextNotice.clickableTodo,
+            copyText: nextNotice.copyText,
+            copyLabel: nextNotice.copyLabel,
+            speakText: nextNotice.speakText,
+          });
+          if (outcomeStatus === 'shown' || outcomeStatus === 'audio_only') {
+            lastAnyProactiveMsRef.current = nowMs;
+          }
+        }
+      }
+      if (
+        isDesktopMode &&
+        !hiddenRef.current &&
+        !snap?.exclusiveFullscreen &&
+        !quickAskOpenRef.current &&
+        !drawerOpenRef.current &&
+        !dragSessionRef.current &&
+        !autonomousMovingRef.current &&
+        !flingRafRef.current
+      ) {
+        const curPos = desktopPosRef.current;
+        const mons = desktopMonitorsRef.current;
+        if (curPos && curPos.dockedEdge === 'none' && mons.length > 0) {
+          const monitor = pickMonitorForPoint(curPos.petX, curPos.petY, mons);
+          const scale = monitor && monitor.scaleFactor > 0 ? monitor.scaleFactor : 1;
+          const petSizePhys = Math.round(petSizeRef.current * scale);
+          const boundsInfo = computeDesktopFlingBounds(mons, curPos.petX, curPos.petY, petSizeRef.current);
+          if (boundsInfo) {
+            void invoke<DesktopWindowRect[]>('ordis_float_list_window_edges')
+              .then(windows => {
+                if (!alive || !Array.isArray(windows)) return;
+                const fg = windows.find(w => w.isForeground);
+                const avoidance = computeActiveWindowAvoidanceOffset(
+                  { x: curPos.petX, y: curPos.petY, width: petSizePhys, height: petSizePhys },
+                  fg,
+                  boundsInfo.bounds,
+                );
+                if (avoidance.shouldMove) {
+                  const nextPos: OrdisDesktopPosition = {
+                    petX: avoidance.targetX,
+                    petY: avoidance.targetY,
+                    dockedEdge: 'none',
+                  };
+                  setDesktopPos(nextPos);
+                  writeDesktopPetPos(nextPos);
+                }
+              })
+              .catch(() => {});
+          }
+        }
+      }
+    };
+    void pollInterruptibility();
+    const timer = setInterval(() => void pollInterruptibility(), 15_000);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+    };
+  }, [hidden, deliverProactiveNotice]);
+
+  // Listen to live EE.log mission phase transitions, trade whispers, and arbitration updates.
+  useEffect(() => {
+    if (hidden || !native) return;
+    let disposed = false;
+
+    const offMission = listen<unknown>('game-mission-state', event => {
+      if (disposed) return;
+      const parsed = parseGameMissionStatePayload(event.payload);
+      if (!parsed) return;
+      if (parsed.accountScope && accountScope && parsed.accountScope !== accountScope) return;
+      const prevPhase = missionPhaseRef.current;
+      missionPhaseRef.current = parsed.phase;
+      gameplayTrackerRef.current = updateGameplaySessionTracker(gameplayTrackerRef.current, {
+        gameRunning: desktopInterruptibilityRef.current?.gameRunning ?? parsed.phase !== 'orbiter',
+        missionPhase: parsed.phase,
+        nowMs: Date.now(),
+      });
+      pushAmbientEvent(
+        'mission',
+        `Mission phase: ${parsed.phase}${parsed.missionTag ? ` (${parsed.missionTag})` : ''}`,
+      );
+      if (parsed.phase === 'orbiter' && prevPhase !== 'orbiter' && deferredProactiveQueueRef.current.length > 0) {
+        const nextNotice = deferredProactiveQueueRef.current.shift();
+        if (nextNotice) {
+          deliverProactiveNotice({
+            priority: 'normal',
+            kind: nextNotice.kind,
+            quip: nextNotice.quip,
+            durationMs: nextNotice.durationMs,
+            clickableTodo: nextNotice.clickableTodo,
+            copyText: nextNotice.copyText,
+            copyLabel: nextNotice.copyLabel,
+            speakText: nextNotice.speakText,
+          });
+        }
+      }
+    });
+
+    const offWhisper = listen<unknown>('game-whisper-received', event => {
+      if (disposed) return;
+      const parsed = parseTradeWhisperPayload(event.payload);
+      if (!parsed) return;
+      if (parsed.accountScope && accountScope && parsed.accountScope !== accountScope) return;
+      const advice = evaluateTradeWhisperAdvice({
+        player: parsed.player,
+        rawText: parsed.rawText,
+        marketRows: priceSnapshotRef.current?.rows ?? null,
+        collection: collectionRef.current
+          ? {
+              counts: collectionRef.current.counts,
+              pendingRecipes: collectionRef.current.pendingRecipes,
+              masteryRank: collectionRef.current.masteryRank,
+            }
+          : null,
+        en: enRef.current,
+      });
+      quipSeedRef.current += 1;
+      deliverProactiveNotice({
+        priority: 'high',
+        kind: 'whisper',
+        quip: { text: advice.summary },
+        durationMs: 12_000,
+        copyText: advice.suggestedReply,
+        copyLabel: enRef.current ? 'Copy polite reply' : '一键复制礼貌回复',
+        speakText: advice.summary,
+      });
+      pushAmbientEvent('trade', `Whisper from ${advice.player}${advice.matchedItemName ? ` (${advice.matchedItemName})` : ''}`);
+    });
+
+    const offArbUpdate = listen<unknown>('arbitration-updated', () => {
+      if (disposed) return;
+      void invoke<CaptureStatus>('arbitration_capture_status', {
+        expectedScope: accountScope,
+      })
+        .then(status => {
+          if (disposed || !status) return;
+          const decision = evaluateArbitrationLiveMilestone(
+            status,
+            arbCoPilotStateRef.current,
+            enRef.current,
+            Date.now(),
+          );
+          arbCoPilotStateRef.current = decision.nextState;
+          if (decision.extractionEpisode) {
+            void recordOrdisEpisode({
+              accountScope,
+              episode: decision.extractionEpisode,
+            }).catch(() => {});
+          }
+          if (decision.milestone) {
+            quipSeedRef.current += 1;
+            deliverProactiveNotice({
+              priority: decision.milestone.priority,
+              kind: 'copilot',
+              quip: { text: decision.milestone.message },
+              durationMs: 8500,
+              speakText: decision.milestone.message,
+            });
+            pushAmbientEvent('arbitration', decision.milestone.message);
+          }
+        })
+        .catch(() => {});
+    });
+
+    return () => {
+      disposed = true;
+      void offMission.then(fn => fn()).catch(() => {});
+      void offWhisper.then(fn => fn()).catch(() => {});
+      void offArbUpdate.then(fn => fn()).catch(() => {});
+    };
+  }, [hidden, accountScope, deliverProactiveNotice, pushAmbientEvent]);
+
+  // Periodic 60s persistent goal evaluator -> Inner Monologue -> interruptibility-gated bubble + TTS + episode.
+  useEffect(() => {
+    if (hidden) return;
+    let alive = true;
+    const runGoalCheck = async () => {
+      if (!alive || hiddenRef.current) return;
+      const lang: 'zh' | 'en' = enRef.current ? 'en' : 'zh';
+      const nowMs = Date.now();
+      const { triggered } = await evaluateAndNotifyActiveGoals({
+        accountScope,
+        marketRows: priceSnapshotRef.current?.rows ?? null,
+        collection: collectionRef.current
+          ? {
+              counts: collectionRef.current.counts,
+              pendingRecipes: collectionRef.current.pendingRecipes,
+              masteryRank: collectionRef.current.masteryRank,
+            }
+          : null,
+        lang,
+        nowMs,
+      }).catch(() => ({ evaluated: 0, triggered: [] }));
+      if (!alive || triggered.length === 0) return;
+
+      const first = triggered[0];
+      const title =
+        (lang === 'en' ? first.evaluation.alertTitleEn : first.evaluation.alertTitleZh) ||
+        first.goal.title;
+      const detail =
+        (lang === 'en' ? first.evaluation.alertDetailEn : first.evaluation.alertDetailZh) ||
+        first.goal.progressSummary;
+
+      let activeCfg = null;
+      let hasSavedKey = false;
+      try {
+        const store = parseStoredAssistantConfigStore(
+          localStorage.getItem(ASSISTANT_PROFILES_STORAGE_KEY),
+          localStorage.getItem(ASSISTANT_CONFIG_STORAGE_KEY),
+        );
+        const profile = getActiveAssistantProfile(store);
+        activeCfg = profile;
+        if (profile.proactiveLlmEnabled === true) {
+          const runtimeMod = await import('./assistantRuntime');
+          const saved = await runtimeMod.listSavedAssistantKeyProfiles().catch(() => [] as string[]);
+          hasSavedKey = saved.includes(profile.id);
+        }
+      } catch {
+        // Fall back to deterministic local quip
+      }
+
+      const memories = await listOrdisMemories({ accountScope, limit: 30 }).catch(() => []);
+      const outcome = await runInnerMonologueEvaluation({
+        accountScope,
+        candidate: {
+          id: `goal-monologue-${first.goal.id}-${nowMs}`,
+          kind: 'goal_triggered',
+          priority: 'high',
+          title,
+          detail,
+          entities: [first.goal.title],
+          createdAtMs: nowMs,
+        },
+        desktop: desktopInterruptibilityRef.current,
+        missionPhase: missionPhaseRef.current,
+        userBusyInUi: quickAskOpenRef.current || drawerOpenRef.current,
+        lastSpokenByKindMs: lastMonologueByKindRef.current,
+        lastAnyProactiveMs: lastAnyProactiveMsRef.current,
+        memories,
+        emotionState: emotionStateRef.current,
+        lang,
+        config: activeCfg,
+        profileId: activeCfg?.id,
+        hasSavedKey,
+        nowMs,
+        persistEpisode: true,
+      });
+
+      if (!alive) return;
+      if (outcome.verdict.defer) {
+        deferredProactiveQueueRef.current = [
+          ...deferredProactiveQueueRef.current.slice(-4),
+          {
+            kind: 'goal',
+            quip: { text: detail },
+            durationMs: 10_000,
+            speakText: detail,
+          },
+        ];
+        return;
+      }
+      if (!outcome.verdict.speak || !outcome.quip) return;
+
+      lastMonologueByKindRef.current.goal_triggered = nowMs;
+      lastAnyProactiveMsRef.current = nowMs;
+      quipSeedRef.current += 1;
+      deliverProactiveNotice({
+        priority: 'high',
+        kind: 'goal',
+        quip: outcome.quip,
+        durationMs: 10_000,
+        speakText: outcome.text ?? detail,
+      });
+    };
+
+    const initial = setTimeout(() => void runGoalCheck(), 18_000);
+    const timer = setInterval(() => void runGoalCheck(), 60_000);
+    return () => {
+      alive = false;
+      clearTimeout(initial);
+      clearInterval(timer);
+    };
+  }, [hidden, accountScope, deliverProactiveNotice]);
+
+  // Gentle late-night & continuous Warframe gameplay care check (90-min cooldown).
+  useEffect(() => {
+    if (hidden || dragging) return;
+    const runCareCheck = () => {
+      if (hiddenRef.current || quickAskOpenRef.current) return;
+      const nowMs = Date.now();
+      const gameplayMinutes = computeGameplaySessionMinutes(gameplayTrackerRef.current, nowMs);
+      const effectiveSessionStartMs =
+        gameplayMinutes > 0 ? nowMs - gameplayMinutes * 60_000 : nowMs;
+      quipSeedRef.current += 1;
+      const care = evaluateLateNightOrSessionCare({
+        nowMs,
+        sessionStartMs: effectiveSessionStartMs,
+        lastCareAtMs: lastCareAtRef.current,
+        en: enRef.current,
+        seed: quipSeedRef.current,
+      });
+      if (!care) return;
+      lastCareAtRef.current = nowMs;
+      setComfortActive(true);
+      clearTimeout(comfortTimerRef.current);
+      comfortTimerRef.current = setTimeout(() => setComfortActive(false), 5000);
+      deliverProactiveNotice({
+        priority: 'normal',
+        kind: 'poke',
+        quip: care.quip,
+        durationMs: 8500,
+      });
+      void recordOrdisEmotionEvent(accountScope, {
+        type: 'late_night',
+        localHour: new Date(nowMs).getHours(),
+      }).catch(() => {});
+    };
+    const initialTimer = setTimeout(runCareCheck, 45_000);
+    const interval = setInterval(runCareCheck, 10 * 60 * 1000);
+    return () => {
+      clearTimeout(initialTimer);
+      clearInterval(interval);
+    };
+  }, [hidden, dragging, accountScope, deliverProactiveNotice]);
 
   // Listen for live EE.log player death / downed / mission-failed events -> smug banter or warm comfort!
   useEffect(() => {
@@ -2063,6 +3232,17 @@ export default function OrdisCompanion({
       if (!quickAskOpenRef.current) {
         showBubble('weird', plan.quip, plan.durationMs, false);
       }
+      pushAmbientEvent(
+        'defeat',
+        `Player ${parsed.kind}${parsed.killer ? ` by ${parsed.killer}` : ''} (${recent.length} recent)`,
+      );
+      void recordOrdisEmotionEvent(accountScope, {
+        type: 'player_defeat',
+        kind: parsed.kind,
+        recentCount: recent.length,
+      })
+        .then(next => setEmotionState(next))
+        .catch(() => {});
     };
 
     const onBrowserDefeat = (e: Event) => {
@@ -2083,7 +3263,7 @@ export default function OrdisCompanion({
       window.removeEventListener('tennoledger-ordis-player-defeat', onBrowserDefeat);
       void offNative?.then(fn => fn()).catch(() => {});
     };
-  }, [hidden, accountScope, showBubble, wakeIfDozing]);
+  }, [hidden, accountScope, showBubble, wakeIfDozing, pushAmbientEvent]);
 
   // AI Puppet Director: executes single or multi-beat custom Rive choreography from `ordis_perform` or inline tags!
   useEffect(() => {
@@ -2097,6 +3277,15 @@ export default function OrdisCompanion({
       if (reducedRef.current || hiddenRef.current) return;
       const cue: OrdisDirectorCue | null = parseOrdisDirectorCue(rawPayload);
       if (!cue) return;
+      if (cue.id) {
+        const seen = seenDirectorCueIdsRef.current;
+        if (seen.has(cue.id)) return;
+        seen.add(cue.id);
+        if (seen.size > 120) {
+          const oldest = seen.values().next().value;
+          if (oldest !== undefined) seen.delete(oldest);
+        }
+      }
 
       clearDirectorTimers();
       cancelAutonomousMove();
@@ -2136,16 +3325,19 @@ export default function OrdisCompanion({
             setBlinking(true);
             directorTimersRef.current.push(setTimeout(() => setBlinking(false), 150));
           }
-          if (step.sound) {
+          const isWindowVisible = document.visibilityState === 'visible';
+          if (step.sound && isWindowVisible && !drawerOpenRef.current) {
             void playOrdisSound(step.sound);
           }
           if (step.action && step.action !== 'none') {
             if (step.action === 'void_portal_blink') {
               behaviorSeedRef.current += 1;
-              startVoidPortalBlink(behaviorSeedRef.current);
+              startVoidPortalBlink(behaviorSeedRef.current, true);
             } else {
               if (
                 !step.sound &&
+                isWindowVisible &&
+                !drawerOpenRef.current &&
                 (step.action === 'idle_glitch' ||
                   step.action === 'prop_juggle' ||
                   step.action === 'prop_dunk' ||
@@ -2170,6 +3362,7 @@ export default function OrdisCompanion({
       directorTimersRef.current.push(
         setTimeout(() => {
           setDirectorMoodOverride(null);
+          setPropKind(0);
           setTurnXOverride(null);
           setDirectorLookYOverride(null);
           setDiveTiltOverride(null);
@@ -2228,9 +3421,57 @@ export default function OrdisCompanion({
           foundryNotice: primary,
         },
       );
+      pushAmbientEvent(
+        'foundry',
+        `Foundry ready: ${primary.nameEn || primary.nameZh}${list.length > 1 ? ` (+${list.length - 1} more)` : ''}`,
+      );
     },
-    [showBubble, startBehavior, wakeIfDozing],
+    [pushAmbientEvent, showBubble, startBehavior, wakeIfDozing],
   );
+
+  const [foundryQueue, setFoundryQueue] = useState<OrdisFoundryReadyNotice[]>([]);
+
+  const enqueueFoundryNotices = useCallback(
+    (input: OrdisFoundryReadyNotice | readonly OrdisFoundryReadyNotice[]) => {
+      const list = Array.isArray(input) ? input : [input];
+      if (list.length === 0) return;
+      setFoundryQueue(prev => {
+        const existingIds = new Set(prev.map(item => item.id));
+        const additions = list.filter(item => item && item.id && !existingIds.has(item.id));
+        if (additions.length === 0) return prev;
+        return [...prev, ...additions].slice(-24);
+      });
+    },
+    [],
+  );
+
+  // Dequeue queued Foundry completion notices once no higher-priority UI blocks the bubble.
+  useEffect(() => {
+    if (
+      hidden ||
+      quickAskOpen ||
+      hasReaction ||
+      hasActiveAlert ||
+      dragging ||
+      foundryQueue.length === 0 ||
+      bubble?.kind === 'foundry' ||
+      bubble?.kind === 'relic'
+    ) {
+      return;
+    }
+    const batch = foundryQueue;
+    setFoundryQueue([]);
+    announceFoundryReady(batch);
+  }, [
+    hidden,
+    quickAskOpen,
+    hasReaction,
+    hasActiveAlert,
+    dragging,
+    foundryQueue,
+    bubble?.kind,
+    announceFoundryReady,
+  ]);
 
   useEffect(() => {
     if (hidden) return;
@@ -2276,8 +3517,8 @@ export default function OrdisCompanion({
       });
       foundryWatcherRef.current = nextState;
 
-      if (completedNotices.length > 0 && !quickAskOpenRef.current) {
-        announceFoundryReady(completedNotices);
+      if (completedNotices.length > 0) {
+        enqueueFoundryNotices(completedNotices);
       }
     };
 
@@ -2287,20 +3528,42 @@ export default function OrdisCompanion({
       void ensureCatalogAndReconcile();
     }, 15_000);
 
-    const onPreviewFoundry = (e: Event) => {
-      const detail = (e as CustomEvent<OrdisFoundryReadyNotice | undefined>).detail;
-      if (detail && detail.itemId) {
+    const handlePreviewFoundryNotice = (detail: OrdisFoundryReadyNotice | null | undefined) => {
+      if (!detail || !detail.itemId) return;
+      if (quickAskOpenRef.current || hasReactionRef.current || hasActiveAlertRef.current) {
+        enqueueFoundryNotices(detail);
+      } else {
         announceFoundryReady(detail);
       }
     };
+
+    const onPreviewFoundry = (e: Event) => {
+      handlePreviewFoundryNotice((e as CustomEvent<OrdisFoundryReadyNotice | undefined>).detail);
+    };
     window.addEventListener(ORDIS_FOUNDRY_PREVIEW_EVENT, onPreviewFoundry);
+    let disposed = false;
+    const offNativePreview = isDesktopMode
+      ? listen<OrdisFoundryReadyNotice>('ordis-foundry-preview', event => {
+          if (disposed) return;
+          handlePreviewFoundryNotice(event.payload);
+        })
+      : null;
 
     return () => {
       alive = false;
+      disposed = true;
       clearInterval(tickId);
       window.removeEventListener(ORDIS_FOUNDRY_PREVIEW_EVENT, onPreviewFoundry);
+      void offNativePreview?.then(fn => fn()).catch(() => {});
     };
-  }, [hidden, accountScope, collection?.pendingRecipeEntries, announceFoundryReady]);
+  }, [
+    hidden,
+    accountScope,
+    collection?.pendingRecipeEntries,
+    announceFoundryReady,
+    enqueueFoundryNotices,
+    isDesktopMode,
+  ]);
 
   // Listen for on-demand local chatter triggers from Settings or deterministic QA events.
   useEffect(() => {
@@ -2386,7 +3649,7 @@ export default function OrdisCompanion({
 
   // Smooth rAF-throttled cursor eye-tracking + dynamic facing turn + wake-from-doze (Tier 2).
   useEffect(() => {
-    if (hidden || reduced || drawerOpen || dragging || menuPos !== null) {
+    if (hidden || reduced || blockedByDrawer || dragging || menuPos !== null) {
       setLook(ZERO_LOOK);
       return;
     }
@@ -2399,8 +3662,8 @@ export default function OrdisCompanion({
     const flush = () => {
       scheduled = false;
       const pos = posRef.current;
-      const centerX = pos.x + PET_SIZE / 2;
-      const centerY = pos.y + PET_SIZE / 2;
+      const centerX = pos.x + petSizeRef.current / 2;
+      const centerY = pos.y + petSizeRef.current / 2;
       const next = computeOrdisEyeLook(pendingX, pendingY, centerX, centerY);
 
       if (next.engaged) {
@@ -2417,15 +3680,29 @@ export default function OrdisCompanion({
       );
 
       if (behaviorFacingRef.current === null) {
-        setFacing(prev =>
-          resolveOrdisFacing({
-            centerX,
-            viewportW: viewportRef.current.width,
-            prevFacing: prev,
-            pointerX: pendingX,
-            pointerEngaged: next.engaged,
-          }),
-        );
+        const frame = desktopFrameRef.current;
+        if (isDesktopMode && frame) {
+          const restFacing: OrdisFacing = frame.isOnRightHalf ? 'left' : 'right';
+          setFacing(prev => {
+            if (next.engaged) {
+              const dx = pendingX - centerX;
+              if (dx > 28) return 'right';
+              if (dx < -28) return 'left';
+              return prev;
+            }
+            return restFacing;
+          });
+        } else {
+          setFacing(prev =>
+            resolveOrdisFacing({
+              centerX,
+              viewportW: viewportRef.current.width,
+              prevFacing: prev,
+              pointerX: pendingX,
+              pointerEngaged: next.engaged,
+            }),
+          );
+        }
       }
     };
 
@@ -2446,13 +3723,18 @@ export default function OrdisCompanion({
       }
       setLook(ZERO_LOOK);
       if (behaviorFacingRef.current === null) {
-        setFacing(prev =>
-          resolveOrdisFacing({
-            centerX: posRef.current.x + PET_SIZE / 2,
-            viewportW: viewportRef.current.width,
-            prevFacing: prev,
-          }),
-        );
+        const frame = desktopFrameRef.current;
+        if (isDesktopMode && frame) {
+          setFacing(frame.isOnRightHalf ? 'left' : 'right');
+        } else {
+          setFacing(prev =>
+            resolveOrdisFacing({
+              centerX: posRef.current.x + petSizeRef.current / 2,
+              viewportW: viewportRef.current.width,
+              prevFacing: prev,
+            }),
+          );
+        }
       }
     };
 
@@ -2465,7 +3747,73 @@ export default function OrdisCompanion({
       document.removeEventListener('mouseleave', onLeave);
       window.removeEventListener('blur', onLeave);
     };
-  }, [hidden, reduced, drawerOpen, dragging, menuPos, wakeIfDozing]);
+  }, [hidden, reduced, blockedByDrawer, dragging, menuPos, isDesktopMode, wakeIfDozing]);
+
+  // Low-power desktop-wide cursor gaze (8Hz poll via `ordis_float_cursor_pos`, paused when hidden/inactive/reduced).
+  useEffect(() => {
+    if (
+      !isDesktopMode ||
+      hidden ||
+      reduced ||
+      blockedByDrawer ||
+      dragging ||
+      menuPos !== null ||
+      quickAskOpen
+    ) {
+      return;
+    }
+    let alive = true;
+    let inFlight = false;
+    const poll = () => {
+      if (
+        !alive ||
+        inFlight ||
+        document.visibilityState !== 'visible' ||
+        flingRafRef.current !== 0 ||
+        autonomousMovingRef.current
+      ) {
+        return;
+      }
+      const dPos = desktopPosRef.current;
+      const frame = desktopFrameRef.current;
+      if (!dPos || !frame) return;
+      inFlight = true;
+      void invoke<[number, number]>('ordis_float_cursor_pos')
+        .then(cursor => {
+          inFlight = false;
+          if (!alive || !Array.isArray(cursor) || cursor.length < 2) return;
+          const gaze = computeDesktopCursorGaze({
+            cursorX: cursor[0],
+            cursorY: cursor[1],
+            petX: dPos.petX,
+            petY: dPos.petY,
+            petSizeLogical: petSizeRef.current,
+            scaleFactor: frame.scaleFactor,
+            isOnRightHalf: frame.isOnRightHalf,
+            prevFacing: facingRef.current,
+          });
+          setLook(prev =>
+            prev.dx === gaze.look.dx &&
+            prev.dy === gaze.look.dy &&
+            prev.tiltDeg === gaze.look.tiltDeg &&
+            prev.engaged === gaze.look.engaged
+              ? prev
+              : gaze.look,
+          );
+          if (behaviorFacingRef.current === null) {
+            setFacing(prev => (prev === gaze.facing ? prev : gaze.facing));
+          }
+        })
+        .catch(() => {
+          inFlight = false;
+        });
+    };
+    const timer = window.setInterval(poll, 125);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [isDesktopMode, hidden, reduced, blockedByDrawer, dragging, menuPos, quickAskOpen]);
 
   // Close context menu cleanly on Escape (LIFO stack), outside pointerdown, or window blur.
   useEscapeHandler(menuPos !== null, () => {
@@ -2510,6 +3858,7 @@ export default function OrdisCompanion({
   }, []);
 
   const playReaction = useCallback((event: OrdisReactionEvent) => {
+    if (hiddenRef.current) return;
     clearTimeout(bubbleTimerRef.current);
     setBubble(null);
     clearTimeout(reactionTimerRef.current);
@@ -2520,7 +3869,19 @@ export default function OrdisCompanion({
     reactionStartedAtRef.current = Date.now();
     setReactionPaused(false);
     setReaction(event);
+    lastReactionSnapshotRef.current = event;
     broadcastOrdisLiveReaction(event);
+    if (
+      event.kind === 'plat_gain' ||
+      event.kind === 'plat_spend' ||
+      event.kind === 'aya_exchange' ||
+      event.kind === 'ducat_spend'
+    ) {
+      pushAmbientEvent(
+        'trade',
+        `${event.kind} ${event.delta >= 0 ? `+${event.delta}` : event.delta}${event.partner ? ` (${event.partner})` : ''}`,
+      );
+    }
 
     if (
       event.kind === 'plat_gain' ||
@@ -2553,7 +3914,7 @@ export default function OrdisCompanion({
         glitchTimerRef.current = setTimeout(() => setGlitchActive(false), 180);
       }, glitchDelay);
     }
-  }, [rememberQuip, startBehavior]);
+  }, [pushAmbientEvent, rememberQuip, startBehavior]);
 
   // Clean internal event listener for deterministic economy reaction previews (no Settings debug buttons).
   useEffect(() => {
@@ -2648,11 +4009,12 @@ export default function OrdisCompanion({
         seed: quipSeedRef.current,
         recentHistory: recentQuipHistoryRef.current,
         aiQuipPack: aiQuipPackRef.current,
+        existingPendingDedupe: pendingDedupeRef.current,
       });
       if (result.pendingDedupe) {
         pendingDedupeRef.current = result.pendingDedupe;
       }
-      if (result.reaction) {
+      if (result.reaction && !hiddenRef.current) {
         playReaction(result.reaction);
       }
     });
@@ -2672,7 +4034,24 @@ export default function OrdisCompanion({
       return;
     }
     const nowMs = Date.now();
-    const nextBaseline = extractEconomyBaseline(accountScope, collection, nowMs);
+    const nextBaseline = extractEconomyBaseline(
+      accountScope,
+      {
+        accountScope: collection.accountScope,
+        counts: collection.counts,
+        playerProfile: collection.playerProfile,
+        complete: collection.complete,
+      },
+      nowMs,
+    );
+    const nextTelemetry = extractTelemetryBaseline(accountScope, collection);
+    if (hiddenRef.current) {
+      baselineRef.current = nextBaseline;
+      pendingDedupeRef.current = null;
+      comboRef.current = null;
+      telemetryBaselineRef.current = nextTelemetry;
+      return;
+    }
     quipSeedRef.current += 1;
     const result = reconcileEconomySnapshot({
       prevBaseline: baselineRef.current,
@@ -2692,13 +4071,41 @@ export default function OrdisCompanion({
     const hadEconomyReaction = result.reaction !== null;
     if (result.reaction) {
       playReaction(result.reaction);
+      if (result.reaction.kind === 'plat_gain') {
+        void recordOrdisEmotionEvent(accountScope, {
+          type: 'trade_profit',
+          platinum: result.reaction.delta,
+        }).catch(() => {});
+      }
     }
 
-    const nextTelemetry = extractTelemetryBaseline(accountScope, collection);
     const prevTelemetry = telemetryBaselineRef.current;
     telemetryBaselineRef.current = nextTelemetry;
     if (prevTelemetry && nextTelemetry) {
       quipSeedRef.current += 1;
+      const dropHighlight =
+        nowMs - lastRareDropAtRef.current >= 90_000
+          ? evaluateInventoryDropHighlight({
+              prevDiscreteCounts: prevTelemetry.discreteCounts,
+              nextDiscreteCounts: nextTelemetry.discreteCounts,
+              en: enRef.current,
+              seed: quipSeedRef.current,
+            })
+          : null;
+      if (dropHighlight && !hadEconomyReaction) {
+        lastRareDropAtRef.current = nowMs;
+        if (!quickAskOpenRef.current) {
+          showBubble('weird', { text: dropHighlight.text }, 8000, false);
+        }
+        if (dropHighlight.kind === 'rare_drop') {
+          setHappyActive(true);
+          clearTimeout(happyTimerRef.current);
+          happyTimerRef.current = setTimeout(() => setHappyActive(false), 2200);
+          void recordOrdisEmotionEvent(accountScope, { type: 'rare_drop' }).catch(() => {});
+          pushAmbientEvent('rare_drop', dropHighlight.text.slice(0, 120));
+        }
+      }
+
       const detected = detectTelemetryScanEvent({
         prev: prevTelemetry,
         next: nextTelemetry,
@@ -2706,7 +4113,7 @@ export default function OrdisCompanion({
         nowMs,
         en: enRef.current,
         seed: quipSeedRef.current,
-        suppressedByEconomyReaction: hadEconomyReaction,
+        suppressedByEconomyReaction: hadEconomyReaction || Boolean(dropHighlight),
       });
       if (detected.didInventoryScan) {
         lastInventoryScanAtRef.current = nowMs;
@@ -2715,7 +4122,7 @@ export default function OrdisCompanion({
         triggerTelemetryScan(detected.event);
       }
     }
-  }, [collection, accountScope, playReaction, triggerTelemetryScan]);
+  }, [collection, accountScope, playReaction, pushAmbientEvent, showBubble, triggerTelemetryScan]);
 
   // Listen for live in-game Relic Reward events so main-window Ordis recommends the optimal pick.
   useEffect(() => {
@@ -2905,7 +4312,7 @@ export default function OrdisCompanion({
           session.desktopPrevCursorX = cursor[0];
           session.desktopPrevCursorY = cursor[1];
           if (session.desktopStartPetX === undefined || session.desktopStartPetY === undefined) {
-            const fallback = defaultDesktopPetPosition(mons, PET_SIZE);
+            const fallback = defaultDesktopPetPosition(mons, petSizeRef.current);
             session.desktopStartPetX = fallback.petX;
             session.desktopStartPetY = fallback.petY;
             session.desktopLastPetX = fallback.petX;
@@ -2958,11 +4365,13 @@ export default function OrdisCompanion({
             rawPetX,
             rawPetY,
             desktopMonitorsRef.current,
-            PET_SIZE,
+            petSizeRef.current,
           );
           const scale = clamped.monitor.scaleFactor || 1;
           const vx = (cursor[0] - (session.desktopPrevCursorX ?? cursor[0])) / scale / dtFrames;
           const vy = (cursor[1] - (session.desktopPrevCursorY ?? cursor[1])) / scale / dtFrames;
+          session.lastVx = (session.lastVx ?? vx) * 0.4 + vx * 0.6;
+          session.lastVy = (session.lastVy ?? vy) * 0.4 + vy * 0.6;
           session.desktopPrevCursorX = cursor[0];
           session.desktopPrevCursorY = cursor[1];
           session.prevTimeMs = nowMs;
@@ -2973,7 +4382,7 @@ export default function OrdisCompanion({
           if (!reduced) {
             setFacing(prev =>
               resolveOrdisFacing({
-                centerX: (clamped.petX - clamped.monitor.x) / scale + PET_SIZE / 2,
+                centerX: (clamped.petX - clamped.monitor.x) / scale + petSizeRef.current / 2,
                 viewportW: clamped.monitor.width / scale,
                 prevFacing: prev,
                 dragging: true,
@@ -2999,6 +4408,8 @@ export default function OrdisCompanion({
     const dtFrames = Math.max(0.5, (nowMs - session.prevTimeMs) / 16);
     const vx = (e.clientX - session.prevClientX) / dtFrames;
     const vy = (e.clientY - session.prevClientY) / dtFrames;
+    session.lastVx = (session.lastVx ?? vx) * 0.4 + vx * 0.6;
+    session.lastVy = (session.lastVy ?? vy) * 0.4 + vy * 0.6;
     session.prevClientX = e.clientX;
     session.prevClientY = e.clientY;
     session.prevTimeMs = nowMs;
@@ -3008,7 +4419,7 @@ export default function OrdisCompanion({
       session.originY + deltaY,
       viewport.width,
       viewport.height,
-      PET_SIZE,
+      petSizeRef.current,
       0,
       TOP_OFFSET,
     );
@@ -3019,7 +4430,7 @@ export default function OrdisCompanion({
     if (!reduced) {
       setFacing(prev =>
         resolveOrdisFacing({
-          centerX: next.x + PET_SIZE / 2,
+          centerX: next.x + petSizeRef.current / 2,
           viewportW: viewport.width,
           prevFacing: prev,
           dragging: true,
@@ -3050,60 +4461,221 @@ export default function OrdisCompanion({
 
     if (session.moved) {
       setDragging(false);
-      setDragPos(null);
+      const releaseVx = session.lastVx ?? 0;
+      const releaseVy = session.lastVy ?? 0;
+      const canFling = !cancelled && !reduced && shouldLaunchOrdisFling(releaseVx, releaseVy);
+
       if (isDesktopMode) {
+        setDragPos(null);
         if (!cancelled) {
           const finalX = session.desktopLastPetX ?? desktopPosRef.current?.petX;
           const finalY = session.desktopLastPetY ?? desktopPosRef.current?.petY;
           if (typeof finalX === 'number' && typeof finalY === 'number') {
-            const snapped = snapDesktopPetToEdge(
-              finalX,
-              finalY,
-              desktopMonitorsRef.current,
-              PET_SIZE,
-              DOCK_SNAP_THRESHOLD,
-            );
-            setDesktopPos(snapped);
-            writeDesktopPetPos(snapped);
-            const nextStored: OrdisStoredState = {
-              ...readStoredOrdisState(),
-              dockedEdge: snapped.dockedEdge,
-              hidden: false,
+            const commitDesktopSnap = (px: number, py: number) => {
+              const applyDesktopPos = (snapped: OrdisDesktopPosition) => {
+                setDesktopPos(snapped);
+                writeDesktopPetPos(snapped);
+                const nextStored: OrdisStoredState = {
+                  ...readStoredOrdisState(),
+                  dockedEdge: snapped.dockedEdge,
+                  hidden: false,
+                };
+                setStored(nextStored);
+                writeStoredOrdisState(nextStored);
+              };
+              const fallbackSnap = snapDesktopPetToEdge(
+                px,
+                py,
+                desktopMonitorsRef.current,
+                petSizeRef.current,
+                DOCK_SNAP_THRESHOLD,
+              );
+              if (native) {
+                const monitor = pickMonitorForPoint(px, py, desktopMonitorsRef.current);
+                const scale = monitor && monitor.scaleFactor > 0 ? monitor.scaleFactor : 1;
+                const petSizePhys = Math.round(petSizeRef.current * scale);
+                void invoke<DesktopWindowRect[]>('ordis_float_list_window_edges')
+                  .then(windows => {
+                    const perch = findWindowPerchTarget(
+                      px,
+                      py,
+                      petSizePhys,
+                      Array.isArray(windows) ? windows : [],
+                      Math.round(56 * scale),
+                    );
+                    if (perch) {
+                      applyDesktopPos({ petX: perch.x, petY: perch.y, dockedEdge: 'none' });
+                      return;
+                    }
+                    applyDesktopPos(fallbackSnap);
+                  })
+                  .catch(() => {
+                    applyDesktopPos(fallbackSnap);
+                  });
+                return;
+              }
+              applyDesktopPos(fallbackSnap);
             };
-            setStored(nextStored);
-            writeStoredOrdisState(nextStored);
+
+            const desktopBounds = canFling
+              ? computeDesktopFlingBounds(desktopMonitorsRef.current, finalX, finalY, petSizeRef.current)
+              : null;
+
+            if (canFling && desktopBounds) {
+              if (flingRafRef.current) {
+                window.cancelAnimationFrame(flingRafRef.current);
+                flingRafRef.current = 0;
+              }
+              let flingState = createOrdisFlingState(
+                finalX,
+                finalY,
+                releaseVx * desktopBounds.scaleFactor,
+                releaseVy * desktopBounds.scaleFactor,
+                42 * desktopBounds.scaleFactor,
+              );
+              let lastTickMs = performance.now();
+              let bounceCount = 0;
+              const tickDesktopFling = (now: number) => {
+                const dtMs = Math.min(40, Math.max(4, now - lastTickMs));
+                lastTickMs = now;
+                const stepped = stepOrdisFling(flingState, desktopBounds.bounds, dtMs, {
+                  stopSpeed: 0.35 * desktopBounds.scaleFactor,
+                });
+                flingState = stepped.state;
+                setDesktopPos({
+                  petX: Math.round(flingState.x),
+                  petY: Math.round(flingState.y),
+                  dockedEdge: 'none',
+                });
+                const logVx = flingState.vx / desktopBounds.scaleFactor;
+                const logVy = flingState.vy / desktopBounds.scaleFactor;
+                if (stepped.hitEdge) {
+                  bounceCount += 1;
+                  pushAmbientEvent('physical_fling', `Operator flung Ordis into screen edge (bounce #${bounceCount})`);
+                  if (document.visibilityState === 'visible' && !drawerOpenRef.current) {
+                    void playOrdisSound('glitch_micro');
+                  }
+                }
+                if (flingState.active) {
+                  setFlightVelocity({ vx: logVx, vy: logVy });
+                  setDragInertia(computeOrdisDragInertia(logVx, logVy));
+                  if (Math.abs(logVx) > 0.6) {
+                    setFacing(logVx > 0 ? 'right' : 'left');
+                  }
+                  flingRafRef.current = window.requestAnimationFrame(tickDesktopFling);
+                } else {
+                  flingRafRef.current = 0;
+                  setFlightVelocity(null);
+                  setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
+                  if (bounceCount > 0) {
+                    void recordOrdisEmotionEvent(accountScope, {
+                      type: 'physical_fling',
+                      bounceCount,
+                    })
+                      .then(next => setEmotionState(next))
+                      .catch(() => {});
+                  }
+                  commitDesktopSnap(Math.round(flingState.x), Math.round(flingState.y));
+                }
+              };
+              flingRafRef.current = window.requestAnimationFrame(tickDesktopFling);
+            } else {
+              commitDesktopSnap(finalX, finalY);
+            }
           }
         }
         return;
       }
+
       if (!cancelled) {
-        const snapped = resolveOrdisDockSnap(
-          session.lastX,
-          session.lastY,
-          viewport.width,
-          viewport.height,
-          PET_SIZE,
-          DOCK_SNAP_THRESHOLD,
-          TOP_OFFSET,
-        );
-        const ratios = positionToOrdisRatios(
-          snapped.x,
-          snapped.y,
-          viewport.width,
-          viewport.height,
-          PET_SIZE,
-          VIEWPORT_MARGIN,
-          TOP_OFFSET,
-        );
-        const nextStored: OrdisStoredState = {
-          xRatio: ratios.xRatio,
-          yRatio: ratios.yRatio,
-          dockedEdge: snapped.dockedEdge,
-          hidden: false,
-          appearance: readStoredOrdisState().appearance,
+        const commitViewportSnap = (px: number, py: number) => {
+          setDragPos(null);
+          const snapped = resolveOrdisDockSnap(
+            px,
+            py,
+            viewportRef.current.width,
+            viewportRef.current.height,
+            petSizeRef.current,
+            DOCK_SNAP_THRESHOLD,
+            TOP_OFFSET,
+          );
+          const ratios = positionToOrdisRatios(
+            snapped.x,
+            snapped.y,
+            viewportRef.current.width,
+            viewportRef.current.height,
+            petSizeRef.current,
+            VIEWPORT_MARGIN,
+            TOP_OFFSET,
+          );
+          const currentStored = readStoredOrdisState();
+          const nextStored: OrdisStoredState = {
+            xRatio: ratios.xRatio,
+            yRatio: ratios.yRatio,
+            dockedEdge: snapped.dockedEdge,
+            hidden: false,
+            appearance: currentStored.appearance,
+            petSize: currentStored.petSize,
+          };
+          setStored(nextStored);
+          writeStoredOrdisState(nextStored);
         };
-        setStored(nextStored);
-        writeStoredOrdisState(nextStored);
+
+        if (canFling) {
+          if (flingRafRef.current) {
+            window.cancelAnimationFrame(flingRafRef.current);
+            flingRafRef.current = 0;
+          }
+          const vpBounds = {
+            minX: VIEWPORT_MARGIN,
+            maxX: Math.max(VIEWPORT_MARGIN, viewportRef.current.width - petSizeRef.current - VIEWPORT_MARGIN),
+            minY: TOP_OFFSET,
+            maxY: Math.max(TOP_OFFSET, viewportRef.current.height - petSizeRef.current - VIEWPORT_MARGIN),
+          };
+          let flingState = createOrdisFlingState(session.lastX, session.lastY, releaseVx, releaseVy);
+          let lastTickMs = performance.now();
+          let bounceCount = 0;
+          const tickViewportFling = (now: number) => {
+            const dtMs = Math.min(40, Math.max(4, now - lastTickMs));
+            lastTickMs = now;
+            const stepped = stepOrdisFling(flingState, vpBounds, dtMs);
+            flingState = stepped.state;
+            setDragPos({ x: flingState.x, y: flingState.y });
+            if (stepped.hitEdge) {
+              bounceCount += 1;
+              pushAmbientEvent('physical_fling', `Operator flung Ordis into screen edge (bounce #${bounceCount})`);
+              if (document.visibilityState === 'visible' && !drawerOpenRef.current) {
+                void playOrdisSound('glitch_micro');
+              }
+            }
+            if (flingState.active) {
+              setFlightVelocity({ vx: flingState.vx, vy: flingState.vy });
+              setDragInertia(computeOrdisDragInertia(flingState.vx, flingState.vy));
+              if (Math.abs(flingState.vx) > 0.6) {
+                setFacing(flingState.vx > 0 ? 'right' : 'left');
+              }
+              flingRafRef.current = window.requestAnimationFrame(tickViewportFling);
+            } else {
+              flingRafRef.current = 0;
+              setFlightVelocity(null);
+              setDragInertia(ZERO_ORDIS_DRAG_INERTIA);
+              if (bounceCount > 0) {
+                void recordOrdisEmotionEvent(accountScope, {
+                  type: 'physical_fling',
+                  bounceCount,
+                })
+                  .then(next => setEmotionState(next))
+                  .catch(() => {});
+              }
+              commitViewportSnap(flingState.x, flingState.y);
+            }
+          };
+          flingRafRef.current = window.requestAnimationFrame(tickViewportFling);
+        } else {
+          commitViewportSnap(session.lastX, session.lastY);
+        }
+      } else {
+        setDragPos(null);
       }
       return;
     }
@@ -3179,18 +4751,76 @@ export default function OrdisCompanion({
     }, 25);
   }, [isDesktopMode]);
 
+  const queueDesktopSave = useCallback((task: () => Promise<unknown>) => {
+    const prev = desktopSavePromiseRef.current ?? Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(task)
+      .catch(() => {});
+    desktopSavePromiseRef.current = next;
+    void next.finally(() => {
+      if (desktopSavePromiseRef.current === next) {
+        desktopSavePromiseRef.current = null;
+      }
+    });
+    return next;
+  }, []);
+
+  // Keep Quick Ask's active AI model synced with Settings -> Ordis across windows.
+  useEffect(() => {
+    const syncModel = () => setActiveAiModel(readActiveAiModelFromStorage());
+    const onStorage = (e: StorageEvent) => {
+      if (
+        e.key === ASSISTANT_PROFILES_STORAGE_KEY ||
+        e.key === ASSISTANT_CONFIG_STORAGE_KEY ||
+        e.key === null
+      ) {
+        syncModel();
+      }
+    };
+    window.addEventListener(ASSISTANT_CONFIG_UPDATED_EVENT, syncModel);
+    window.addEventListener('storage', onStorage);
+    let alive = true;
+    const offConfig = native
+      ? listen('assistant-config-updated', () => {
+          if (alive) syncModel();
+        })
+      : null;
+    return () => {
+      alive = false;
+      window.removeEventListener(ASSISTANT_CONFIG_UPDATED_EVENT, syncModel);
+      window.removeEventListener('storage', onStorage);
+      if (offConfig) {
+        void offConfig.then(fn => fn()).catch(() => {});
+      }
+    };
+  }, []);
+
   const stopQuickReply = useCallback(() => {
     const controller = chatAbortRef.current;
     if (controller) {
       chatAbortRef.current = null;
       controller.abort();
     }
+    const activeStop = onStopActiveRunRef.current;
+    if (activeStop) {
+      onStopActiveRunRef.current = null;
+      activeStop();
+      return;
+    }
     setChatMessages(prev => {
       const next: DesktopChatMessage[] = [];
       for (const m of prev) {
         if (m.status === 'thinking' || m.status === 'streaming') {
-          if (m.content.trim().length > 0) {
-            next.push({ ...m, status: 'done', toolLabel: null });
+          const hasCards = Boolean(m.cards && m.cards.length > 0);
+          if (m.content.trim().length > 0 || hasCards) {
+            next.push({
+              ...m,
+              status: 'done',
+              stopped: true,
+              toolLabel: null,
+              content: m.content.trim() || L('已停止本次生成。', 'Generation stopped.'),
+            });
           }
           // drop empty thinking stub
         } else {
@@ -3199,9 +4829,10 @@ export default function OrdisCompanion({
       }
       return next;
     });
-  }, []);
+  }, [en]);
 
   const clearDesktopChat = useCallback(() => {
+    onStopActiveRunRef.current = null;
     chatAbortRef.current?.abort();
     chatAbortRef.current = null;
     chatRunIdRef.current += 1;
@@ -3210,6 +4841,8 @@ export default function OrdisCompanion({
     draftCardPatchesRef.current.clear();
     desktopRollingSummaryRef.current = null;
     desktopSummaryUptoSeqRef.current = 0;
+    quickSteerPromptRef.current = null;
+    updateQuickQueuedFollowUp('');
     setChatMessages([]);
     setPendingImages([]);
     setQuickAskNotice('');
@@ -3217,7 +4850,16 @@ export default function OrdisCompanion({
     setTimeout(() => {
       quickAskInputRef.current?.focus();
     }, 25);
-  }, []);
+  }, [updateQuickQueuedFollowUp]);
+
+  // Reset Desktop Quick Ask session state when switching account scopes (skip initial mount).
+  const prevAccountScopeRef = useRef(accountScope);
+  useEffect(() => {
+    if (prevAccountScopeRef.current === accountScope) return;
+    prevAccountScopeRef.current = accountScope;
+    clearDesktopChat();
+    setFoundryQueue([]);
+  }, [accountScope, clearDesktopChat]);
 
   useEscapeHandler(quickAskOpen, () => {
     if (chatMessagesRef.current.some(m => m.status === 'thinking' || m.status === 'streaming')) {
@@ -3504,12 +5146,34 @@ export default function OrdisCompanion({
     [accountScope],
   );
 
+  const handleCardOpenExternal = useCallback(
+    (url: string) => {
+      if (!native && typeof window !== 'undefined' && typeof window.open === 'function') {
+        window.open(url, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      void import('./api')
+        .then(m => m.openReferenceUrl(url))
+        .catch(() => {
+          if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+            void navigator.clipboard
+              .writeText(url)
+              .then(() => {
+                setQuickAskNotice(L(`该域名不在外链白名单中，已复制链接：${url}`, `Host not allowlisted; copied link: ${url}`));
+              })
+              .catch(() => {
+                setQuickAskNotice(L(`外部链接：${url}`, `External link: ${url}`));
+              });
+          } else {
+            setQuickAskNotice(L(`外部链接：${url}`, `External link: ${url}`));
+          }
+        });
+    },
+    [en],
+  );
+
   const handleCardFocusTodo = useCallback(() => {
-    if (native) {
-      void openTodoHud().catch(() => {});
-      return;
-    }
-    onOpenAssistant('todo');
+    onOpenAssistant('routine');
   }, [onOpenAssistant]);
 
   const handleCardOpenHud = useCallback(() => {
@@ -3523,18 +5187,34 @@ export default function OrdisCompanion({
   const handleCardAddFavorites = useCallback(
     async (itemIds: string[]) => {
       if (itemIds.length === 0) return;
-      try {
-        const { createTauriAssistantHooks } = await import('./assistantRuntime');
-        const hookBridge = createTauriAssistantHooks({ accountScope });
-        if (!hookBridge.setFavorite) return;
-        for (const id of itemIds) {
-          await Promise.resolve(hookBridge.setFavorite(id, true)).catch(() => {});
+      const { createTauriAssistantHooks } = await import('./assistantRuntime');
+      const hookBridge = createTauriAssistantHooks({ accountScope });
+      if (!hookBridge.setFavorite) {
+        throw new Error(L('收藏同步当前不可用', 'Favorite sync is unavailable'));
+      }
+      let failedCount = 0;
+      let firstErr: unknown = null;
+      for (const id of itemIds) {
+        try {
+          await hookBridge.setFavorite(id, true);
+        } catch (err) {
+          failedCount += 1;
+          if (firstErr === null) firstErr = err;
         }
-      } catch {
-        // Ignore favorite errors
+      }
+      if (failedCount > 0) {
+        const msg =
+          firstErr instanceof Error
+            ? firstErr.message
+            : L(
+                `有 ${failedCount} 项加入收藏失败`,
+                `Failed to add ${failedCount} item(s) to favorites`,
+              );
+        setQuickAskNotice(msg);
+        throw firstErr instanceof Error ? firstErr : new Error(msg);
       }
     },
-    [accountScope],
+    [accountScope, en],
   );
 
   const handleUpdateDesktopCard = useCallback(
@@ -3552,43 +5232,112 @@ export default function OrdisCompanion({
         );
       }
       let updatedCards: AssistantResultCard[] | null = null;
+      let settledReceipt: DesktopActionReceipt | null = null;
+      const patchPhase = (patch as { executionPhase?: string }).executionPhase;
+      const shouldRecordReceipt = patchPhase === 'completed' || patchPhase === 'cancelled';
+
       const nextMessages = chatMessagesRef.current.map(m => {
         if (m.id !== messageId || !m.cards) return m;
-        updatedCards = m.cards.map(c =>
-          c.id === cardId ? ({ ...c, ...patch } as AssistantResultCard) : c,
-        );
-        return { ...m, cards: updatedCards };
+        let settledCard: AssistantResultCard | null = null;
+        updatedCards = m.cards.map(c => {
+          if (c.id !== cardId) return c;
+          const nextCard = { ...c, ...patch } as AssistantResultCard;
+          if (shouldRecordReceipt) settledCard = nextCard;
+          return nextCard;
+        });
+        if (settledCard) {
+          settledReceipt = buildDesktopCardActionReceipt(settledCard, en);
+        }
+        const nextMemory = settledReceipt
+          ? mergeDesktopActionReceiptIntoMemory(m.memory, settledReceipt)
+          : m.memory;
+        return {
+          ...m,
+          cards: updatedCards,
+          ...(nextMemory ? { memory: nextMemory } : {}),
+        };
       });
       if (!updatedCards) return;
       chatMessagesRef.current = nextMessages;
       const cardsToPersist = updatedCards;
+      const receiptToPersist = settledReceipt;
+      const messageToPersist = nextMessages.find(m => m.id === messageId) ?? null;
       setChatMessages(prev =>
-        prev.map(m =>
-          m.id === messageId && m.cards
-            ? {
-                ...m,
-                cards: m.cards.map(c =>
-                  c.id === cardId ? ({ ...c, ...patch } as AssistantResultCard) : c,
-                ),
-              }
-            : m,
-        ),
+        prev.map(m => {
+          if (m.id !== messageId || !m.cards) return m;
+          const nextCards = m.cards.map(c =>
+            c.id === cardId ? ({ ...c, ...patch } as AssistantResultCard) : c,
+          );
+          const nextMemory = receiptToPersist
+            ? mergeDesktopActionReceiptIntoMemory(m.memory, receiptToPersist)
+            : m.memory;
+          return {
+            ...m,
+            cards: nextCards,
+            ...(nextMemory ? { memory: nextMemory } : {}),
+          };
+        }),
       );
-      const activeSessionId = desktopSessionRef.current?.id;
-      if (!isStreamingMsg && activeSessionId) {
-        void import('./assistant/sessionRuntime')
-          .then(m =>
-            m.updateAssistantMessageCards(accountScope, activeSessionId, messageId, cardsToPersist),
-          )
-          .catch(() => {});
+      const activeSessionMeta = desktopSessionRef.current;
+      if (!isStreamingMsg && activeSessionMeta?.id) {
+        void queueDesktopSave(async () => {
+          const m = await import('./assistant/sessionRuntime');
+          await m.updateAssistantMessageCards(
+            accountScope,
+            activeSessionMeta.id,
+            messageId,
+            cardsToPersist,
+          );
+          if (receiptToPersist && messageToPersist) {
+            const storedMsg: StoredUiMessage = {
+              id: messageToPersist.id,
+              seq: messageToPersist.seq ?? 2,
+              role: messageToPersist.role,
+              content: messageToPersist.content,
+              ...(messageToPersist.reasoning ? { reasoning: messageToPersist.reasoning } : {}),
+              ...(messageToPersist.tools?.length ? { tools: messageToPersist.tools } : {}),
+              cards: cardsToPersist,
+              ...(messageToPersist.memory ? { memory: messageToPersist.memory } : {}),
+              ...(messageToPersist.followUps?.length ? { followUps: messageToPersist.followUps } : {}),
+              ...(messageToPersist.telemetry ? { telemetry: messageToPersist.telemetry } : {}),
+              ...(messageToPersist.elapsedMs !== undefined ? { elapsedMs: messageToPersist.elapsedMs } : {}),
+              ...(messageToPersist.stopped ? { stopped: true } : {}),
+              ...(messageToPersist.hitStepLimit ? { hitStepLimit: true } : {}),
+              createdAtMs: messageToPersist.createdAtMs,
+            };
+            await m.saveAssistantTurn(
+              accountScope,
+              {
+                id: activeSessionMeta.id,
+                title: activeSessionMeta.title,
+                ...(desktopRollingSummaryRef.current !== null
+                  ? { rollingSummary: desktopRollingSummaryRef.current }
+                  : {}),
+                ...(desktopSummaryUptoSeqRef.current > 0
+                  ? { summaryUptoSeq: desktopSummaryUptoSeqRef.current }
+                  : {}),
+                createdAtMs: activeSessionMeta.createdAtMs,
+                updatedAtMs: Date.now(),
+              },
+              [storedMsg],
+            );
+          }
+        });
       }
     },
-    [accountScope],
+    [accountScope, en, queueDesktopSave],
   );
 
   const runInlineQuickAsk = useCallback(
-    async (promptText: string, overrideImages?: readonly AssistantImageAttachment[]) => {
-      const attachedImages = [...(overrideImages ?? pendingImagesRef.current)];
+    async (
+      promptText: string,
+      options?: {
+        images?: readonly AssistantImageAttachment[];
+        removeMsgIds?: readonly string[];
+        voiceInitiated?: boolean;
+      },
+    ) => {
+      const attachedImages = [...(options?.images ?? pendingImagesRef.current)];
       const trimmed = promptText.trim();
       const effectivePrompt =
         trimmed ||
@@ -3600,6 +5349,7 @@ export default function OrdisCompanion({
           : '');
       if (!effectivePrompt && attachedImages.length === 0) return;
 
+      onStopActiveRunRef.current = null;
       chatAbortRef.current?.abort();
       clearTimeout(chatCopyTimerRef.current);
       const controller = new AbortController();
@@ -3619,8 +5369,12 @@ export default function OrdisCompanion({
       setQuickAskNotice('');
       draftCardPatchesRef.current.clear();
 
+      const removeIdSet = new Set(options?.removeMsgIds ?? []);
       const completedHistory = chatMessagesRef.current.filter(
-        m => (!m.status || m.status === 'done') && m.content.trim().length > 0,
+        m =>
+          !removeIdSet.has(m.id) &&
+          (!m.status || m.status === 'done') &&
+          (m.content.trim().length > 0 || Boolean(m.cards && m.cards.length > 0)),
       );
       const nextSeqBase =
         completedHistory.reduce((max, m, idx) => Math.max(max, m.seq ?? idx + 1), 0) + 1;
@@ -3630,7 +5384,7 @@ export default function OrdisCompanion({
           : effectivePrompt;
 
       setChatMessages(prev => [
-        ...prev.filter(m => m.status !== 'thinking'),
+        ...prev.filter(m => m.status !== 'thinking' && !removeIdSet.has(m.id)),
         {
           id: userMsgId,
           seq: nextSeqBase,
@@ -3656,24 +5410,127 @@ export default function OrdisCompanion({
         );
       };
 
+      const applyDraftCardPatches = (
+        cards: readonly AssistantResultCard[],
+      ): AssistantResultCard[] => {
+        const patches = draftCardPatchesRef.current;
+        if (patches.size === 0) return [...cards];
+        return cards.map(c => {
+          const patch = patches.get(c.id);
+          return patch ? ({ ...c, ...patch } as AssistantResultCard) : c;
+        });
+      };
+
+      const persistIncrementalTurn = (
+        userStored: StoredUiMessage,
+        asstStored: StoredUiMessage,
+        doneAt: number,
+      ) => {
+        const rollingSummary = desktopRollingSummaryRef.current;
+        const summaryUptoSeq = desktopSummaryUptoSeqRef.current;
+        void queueDesktopSave(async () => {
+          const sessionMod = await import('./assistant/sessionRuntime');
+          const meta = desktopSessionRef.current ?? {
+            id: sessionMod.createSessionId(),
+            title: sessionMod.deriveSessionTitle(effectivePrompt, L('桌面对话', 'Desktop Chat')),
+            createdAtMs: nowMs,
+          };
+          desktopSessionRef.current = meta;
+          await sessionMod.saveAssistantTurn(
+            accountScope,
+            {
+              id: meta.id,
+              title: meta.title,
+              ...(rollingSummary !== null ? { rollingSummary } : {}),
+              ...(summaryUptoSeq > 0 ? { summaryUptoSeq } : {}),
+              createdAtMs: meta.createdAtMs,
+              updatedAtMs: doneAt,
+            },
+            [userStored, asstStored],
+          );
+        });
+      };
+
+      let bufferedText = '';
+      let bufferedReasoning = '';
+      const turnToolLog: AssistantToolActivity[] = [];
+      let liveCards: AssistantResultCard[] = [];
+      let flushTimer: ReturnType<typeof setTimeout> | null = null;
+      let settled = false;
+      let completedNormally = false;
+
+      const commitStoppedTurn = () => {
+        if (settled) return;
+        settled = true;
+        if (flushTimer !== null) {
+          clearTimeout(flushTimer);
+          flushTimer = null;
+        }
+        if (chatRunIdRef.current !== runId) return;
+        const doneAt = Date.now();
+        const finalCards = applyDraftCardPatches(liveCards);
+        draftCardPatchesRef.current.clear();
+        const partialText = bufferedText.trim();
+        const partialReasoning = bufferedReasoning.trim();
+        if (partialText.length > 0 || finalCards.length > 0) {
+          const finalText = partialText || L('已停止本次生成。', 'Generation stopped.');
+          patchAsst({
+            status: 'done',
+            seq: nextSeqBase + 1,
+            content: finalText,
+            toolLabel: null,
+            stopped: true,
+            ...(partialReasoning ? { reasoning: partialReasoning } : {}),
+            ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
+            cards: finalCards,
+          });
+          persistIncrementalTurn(
+            {
+              id: userMsgId,
+              seq: nextSeqBase,
+              role: 'user',
+              content: displayUserContent,
+              createdAtMs: nowMs,
+            },
+            {
+              id: asstMsgId,
+              seq: nextSeqBase + 1,
+              role: 'assistant',
+              content: finalText,
+              ...(partialReasoning ? { reasoning: partialReasoning } : {}),
+              ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
+              ...(finalCards.length > 0 ? { cards: finalCards } : {}),
+              stopped: true,
+              createdAtMs: doneAt,
+            },
+            doneAt,
+          );
+        } else {
+          setChatMessages(prev => prev.filter(m => m.id !== asstMsgId));
+        }
+      };
+
+      onStopActiveRunRef.current = commitStoppedTurn;
+
       try {
         const [
           configMod,
           runtimeMod,
-          clientMod,
+          unifiedMod,
           errorMod,
           todoMod,
-          contextMod,
         ] = await Promise.all([
           import('./assistantConfigModel'),
           import('./assistantRuntime'),
-          import('./assistantClient'),
+          import('./assistant/useOrdisChatRuntime'),
           import('./assistant/errorModel'),
           import('./todoRuntime'),
-          import('./assistant/contextWindowModel'),
         ]);
 
-        if (controller.signal.aborted || chatRunIdRef.current !== runId) return;
+        if (controller.signal.aborted || chatRunIdRef.current !== runId) {
+          if (chatRunIdRef.current === runId) commitStoppedTurn();
+          return;
+        }
 
         let rawV2: string | null = null;
         let rawV1: string | null = null;
@@ -3685,22 +5542,38 @@ export default function OrdisCompanion({
         }
         const store = configMod.parseStoredAssistantConfigStore(rawV2, rawV1);
         const activeProfile = configMod.getActiveAssistantProfile(store);
-        const [savedProfiles, envProfiles] = await Promise.all([
+        let [savedProfiles, envProfiles] = await Promise.all([
           runtimeMod.listSavedAssistantKeyProfiles().catch(() => [] as string[]),
           runtimeMod.listEnvAssistantKeyProfiles().catch(() => ({}) as Record<string, string>),
         ]);
+        if (savedProfiles.includes('__legacy__') && !savedProfiles.includes(activeProfile.id)) {
+          try {
+            await runtimeMod.migrateLegacyAssistantKey(activeProfile.id);
+            savedProfiles = await runtimeMod
+              .listSavedAssistantKeyProfiles()
+              .catch(() => savedProfiles);
+          } catch {
+            // Keep existing savedProfiles on migration failure
+          }
+        }
 
-        if (controller.signal.aborted || chatRunIdRef.current !== runId) return;
+        if (controller.signal.aborted || chatRunIdRef.current !== runId) {
+          if (chatRunIdRef.current === runId) commitStoppedTurn();
+          return;
+        }
 
         const hasSavedKey =
           savedProfiles.includes(activeProfile.id) || Boolean(envProfiles[activeProfile.id]);
         const validation = configMod.validateAssistantConfig(activeProfile, hasSavedKey);
         if (!validation.ok) {
+          settled = true;
           const firstErr = validation.errors[0];
           patchAsst({
             status: 'error',
             toolLabel: null,
             retryPrompt: effectivePrompt,
+            ...(attachedImages.length > 0 ? { retryImages: attachedImages } : {}),
+            retryUserMsgId: userMsgId,
             errorTitle: L('尚未配置 AI 服务商或密钥', 'AI provider or API key not configured'),
             errorDetail:
               (firstErr ? (en ? firstErr.messageEn : firstErr.messageZh) : null) ??
@@ -3713,8 +5586,7 @@ export default function OrdisCompanion({
           return;
         }
 
-        const [staticData, todos, ledger, livePriceSnap] = await Promise.all([
-          runtimeMod.loadAssistantStaticData().catch(() => null),
+        const [todos, ledger, livePriceSnap] = await Promise.all([
           todoMod.loadTodos(accountScope).catch(() => []),
           loadLedger().catch(() => null),
           priceSnapshotRef.current
@@ -3722,105 +5594,59 @@ export default function OrdisCompanion({
             : loadMarketPrices().catch(() => null),
         ]);
 
-        if (controller.signal.aborted || chatRunIdRef.current !== runId) return;
+        if (controller.signal.aborted || chatRunIdRef.current !== runId) {
+          if (chatRunIdRef.current === runId) commitStoppedTurn();
+          return;
+        }
 
         const lang: 'en' | 'zh' = en ? 'en' : 'zh';
         const liveMarketRows = livePriceSnap?.rows ?? priceSnapshotRef.current?.rows ?? null;
-        const ctx = staticData
-          ? runtimeMod.buildLiveAssistantContext(
-              staticData,
-              collection as Parameters<typeof runtimeMod.buildLiveAssistantContext>[1],
-              worldStatus,
-              lang,
-              liveMarketRows,
-              todos,
-              ledger,
-            )
-          : {
-              catalog: [],
-              officialWikis: {},
-              farmCatalog: [],
-              itemDetails: {},
-              relics: [],
-              masterySources: null,
-              marketPrices: {},
-              tradableSlugs: {},
-              inventorySets: [],
-              plannerMods: [],
-              demandCatalog: null,
-              rivenCatalog: null,
-              vendorCatalog: [],
-              inventory: null,
-              world: worldStatus,
-              standing: null,
-              syndicates: [],
-              todos,
-              ...(ledger ? { ledger } : {}),
-              defaultLang: lang,
-            };
-
-        const hooks = runtimeMod.createTauriAssistantHooks({
-          accountScope,
-          onNavigate: handleCardNavigate,
-        });
-        if (isDesktopMode) {
-          hooks.openMarketTrade = async target => {
-            const valid = inventoryTradeTarget(target);
-            if (!valid) {
-              throw new Error('Invalid Warframe.market trade target');
-            }
-            await invoke('ordis_open_assistant', { tab: 'reveal' }).catch(() => {});
-            await emitTo('main', 'ordis-float-open-market', valid);
-          };
-        }
-
-        const assembled = contextMod.buildModelMessagesForTurn({
-          history: completedHistory.map((m, idx) => ({
-            seq: m.seq ?? idx + 1,
-            role: m.role,
-            content: m.content,
-            ...(m.memory ? { memory: m.memory } : {}),
-          })),
-          newUserPrompt: effectivePrompt,
-          rollingSummary: desktopRollingSummaryRef.current,
-          summaryUptoSeq: desktopSummaryUptoSeqRef.current,
-        });
-        if (assembled.droppedCount > 0 && assembled.droppedMessages.length > 0) {
-          desktopRollingSummaryRef.current = contextMod.buildDeterministicRollingSummary({
-            droppedMessages: assembled.droppedMessages,
-            existingSummary: desktopRollingSummaryRef.current,
-          });
-          desktopSummaryUptoSeqRef.current = assembled.droppedMessages.reduce(
-            (max, m) => (typeof m.seq === 'number' ? Math.max(max, m.seq) : max),
-            desktopSummaryUptoSeqRef.current,
+        const ambientNowMs = Date.now();
+        const worldHighlights: string[] = [];
+        const baroPresent = Boolean(
+          worldStatus?.voidTraders?.some(t => {
+            const act = Number(t.Activation?.$date?.$numberLong ?? 0);
+            const exp = Number(t.Expiry?.$date?.$numberLong ?? 0);
+            return act <= ambientNowMs && exp > ambientNowMs;
+          }),
+        );
+        if (baroPresent) worldHighlights.push("Baro Ki'Teer PRESENT");
+        if (todoSummary.triggeredNowCount > 0) {
+          worldHighlights.push(
+            `${todoSummary.triggeredNowCount} tactical Todo windows active now`,
           );
         }
-        const turnMessages =
-          attachedImages.length > 0 && assembled.messages.length > 0
-            ? assembled.messages.map((m, idx) =>
-                idx === assembled.messages.length - 1 ? { ...m, images: attachedImages } : m,
-              )
-            : assembled.messages;
-
-        const applyDraftCardPatches = (
-          cards: readonly AssistantResultCard[],
-        ): AssistantResultCard[] => {
-          const patches = draftCardPatchesRef.current;
-          if (patches.size === 0) return [...cards];
-          return cards.map(c => {
-            const patch = patches.get(c.id);
-            return patch ? ({ ...c, ...patch } as AssistantResultCard) : c;
-          });
+        const activeOrRecentReaction =
+          reactionRef.current ??
+          (lastReactionSnapshotRef.current &&
+          ambientNowMs - lastReactionSnapshotRef.current.createdAtMs <= AMBIENT_EVENT_TTL_MS
+            ? lastReactionSnapshotRef.current
+            : null);
+        const recentEvents = getRecentAmbientEvents();
+        const baseAmbient = unifiedMod.buildUnifiedAmbientContext({
+          page: activePage,
+          collection: collection as Parameters<typeof unifiedMod.buildUnifiedAmbientContext>[0]['collection'],
+          ...(worldHighlights.length > 0 ? { worldHighlights } : {}),
+        });
+        const ambient: AssistantAmbientContext & {
+          recentEvents?: ReadonlyArray<RecentAmbientEvent>;
+        } = {
+          ...baseAmbient,
+          recentReaction: activeOrRecentReaction
+            ? {
+                kind: activeOrRecentReaction.kind,
+                delta: activeOrRecentReaction.delta,
+                comboCount: activeOrRecentReaction.comboCount,
+                partner: activeOrRecentReaction.partner,
+                atMs: activeOrRecentReaction.createdAtMs,
+              }
+            : null,
+          ...(recentEvents.length > 0 ? { recentEvents } : {}),
         };
 
-        let bufferedText = '';
-        let bufferedReasoning = '';
-        const turnToolLog: AssistantToolActivity[] = [];
-        let liveCards: AssistantResultCard[] = [];
-        let flushTimer: ReturnType<typeof setTimeout> | null = null;
         const flushStream = () => {
           flushTimer = null;
-          if (controller.signal.aborted || chatRunIdRef.current !== runId) return;
+          if (controller.signal.aborted || chatRunIdRef.current !== runId || settled) return;
           const patchedCards = applyDraftCardPatches(liveCards);
           setChatMessages(prev =>
             prev.map(m =>
@@ -3838,30 +5664,134 @@ export default function OrdisCompanion({
           );
         };
 
+        const speechState: { streamer: OrdisSpeechStreamer | null; started: boolean } = {
+          streamer: null,
+          started: false,
+        };
+        let fastReflexTimer: ReturnType<typeof setTimeout> | null = null;
+        let fastReflexFired = false;
+        let receivedFirstText = false;
+        const clearFastReflexTimer = () => {
+          if (fastReflexTimer !== null) {
+            clearTimeout(fastReflexTimer);
+            fastReflexTimer = null;
+          }
+        };
+        const emitLocalAudioDirectorCue = (cue: {
+          id: string;
+          source: 'glitch_span' | 'inline_tag';
+          steps: Array<{
+            mood?: 'idle' | 'curious' | 'ready' | 'thinking' | 'glitch' | 'happy' | 'smug' | 'comfort';
+            action?: 'idle_glitch';
+            durationMs: number;
+          }>;
+        }) => {
+          try {
+            window.dispatchEvent(new CustomEvent(ORDIS_DIRECTOR_EVENT, { detail: cue }));
+          } catch {
+            // ignore
+          }
+          if (native) {
+            void emit(NATIVE_ORDIS_DIRECTOR_EVENT, cue).catch(() => {});
+          }
+        };
+        const cancelQuickSpeech = () => {
+          clearFastReflexTimer();
+          if (speechState.streamer) {
+            speechState.streamer.cancel();
+            speechState.streamer = null;
+          }
+          setSpeakingMsgId(prev => (prev === asstMsgId ? null : prev));
+        };
+        controller.signal.addEventListener('abort', cancelQuickSpeech, { once: true });
+
         try {
-          const response = await clientMod.runAssistantTurnStream({
+          const unifiedResult = await unifiedMod.executeUnifiedOrdisTurn({
             config: activeProfile,
             profileId: activeProfile.id,
             accountScope,
             hasSavedKey,
             lang,
             persona: store.persona,
-            ambient: {
-              page: activePage,
-              inventorySync: {
-                synced: Boolean(collection),
-                complete: Boolean(collection?.complete),
-                capturedAt: collection?.capturedAt ?? null,
-              },
+            surface: 'floating',
+            ambient,
+            history: completedHistory.map((m, idx) => ({
+              seq: m.seq ?? idx + 1,
+              role: m.role,
+              content: m.content,
+              ...(m.memory ? { memory: m.memory } : {}),
+            })),
+            newUserPrompt: effectivePrompt,
+            rollingSummary: desktopRollingSummaryRef.current,
+            summaryUptoSeq: desktopSummaryUptoSeqRef.current,
+            attachedImages,
+            collection: collection as Parameters<typeof unifiedMod.executeUnifiedOrdisTurn>[0]['collection'],
+            worldStatus,
+            marketRows: liveMarketRows,
+            todos,
+            ledger,
+            onNavigate: handleCardNavigate,
+            onSaveTodos: next => {
+              void todoMod.saveTodos(accountScope, next).catch(() => {});
             },
-            messages: turnMessages,
-            ctx,
-            hooks,
+            onOpenMarketTrade: isDesktopMode
+              ? async target => {
+                  const valid = inventoryTradeTarget(target);
+                  if (!valid) {
+                    throw new Error('Invalid Warframe.market trade target');
+                  }
+                  await invoke('ordis_open_assistant', { tab: 'reveal' }).catch(() => {});
+                  await emitTo('main', 'ordis-float-open-market', valid);
+                }
+              : undefined,
             abortSignal: controller.signal,
             onTextDelta: (_delta, fullText) => {
+              receivedFirstText = true;
+              clearFastReflexTimer();
               bufferedText = fullText;
               if (flushTimer === null) {
                 flushTimer = setTimeout(flushStream, 50);
+              }
+            },
+            onRawTextDelta: (rawDelta, _rawFullText, detectedMood) => {
+              receivedFirstText = true;
+              clearFastReflexTimer();
+              if (
+                rawDelta &&
+                !controller.signal.aborted &&
+                chatRunIdRef.current === runId &&
+                !settled
+              ) {
+                const vpLive = voicePrefsRef.current;
+                if (vpLive.ttsEnabled && vpLive.ttsAutoReadReplies) {
+                  if (!speechState.streamer) {
+                    speechState.streamer = createOrdisSpeechStreamer({
+                      prefs: vpLive,
+                      lang,
+                      mood: detectedMood,
+                      onSegmentPlayStart: seg => {
+                        if (seg.glitch) {
+                          emitLocalAudioDirectorCue({
+                            id: `audio-glitch-${Date.now()}-${seg.index}`,
+                            source: 'glitch_span',
+                            steps: [{ mood: 'glitch', action: 'idle_glitch', durationMs: 1100 }],
+                          });
+                        } else if (seg.mood && seg.mood !== 'idle' && seg.mood !== 'docked') {
+                          emitLocalAudioDirectorCue({
+                            id: `audio-mood-${Date.now()}-${seg.index}`,
+                            source: 'inline_tag',
+                            steps: [{ mood: seg.mood, durationMs: 1400 }],
+                          });
+                        }
+                      },
+                    });
+                    speechState.started = true;
+                    setSpeakingMsgId(asstMsgId);
+                  } else {
+                    speechState.streamer.setMood?.(detectedMood);
+                  }
+                  speechState.streamer.push(rawDelta);
+                }
               }
             },
             onReasoningDelta: (_delta, fullReasoning) => {
@@ -3871,15 +5801,53 @@ export default function OrdisCompanion({
               }
             },
             onToolActivity: activity => {
-              if (controller.signal.aborted || chatRunIdRef.current !== runId) return;
+              if (controller.signal.aborted || chatRunIdRef.current !== runId || settled) return;
               if (activity.status === 'running') {
                 turnToolLog.push({ ...activity });
+                if (
+                  options?.voiceInitiated &&
+                  !receivedFirstText &&
+                  !fastReflexFired &&
+                  fastReflexTimer === null &&
+                  voicePrefsRef.current.ttsEnabled &&
+                  voicePrefsRef.current.fastReflexEnabled !== false
+                ) {
+                  fastReflexTimer = setTimeout(() => {
+                    fastReflexTimer = null;
+                    if (
+                      !receivedFirstText &&
+                      !fastReflexFired &&
+                      !controller.signal.aborted &&
+                      chatRunIdRef.current === runId &&
+                      !settled
+                    ) {
+                      fastReflexFired = true;
+                      void speakFastReflexAck(voicePrefsRef.current, lang);
+                    }
+                  }, 950);
+                }
               } else {
-                const idx = [...turnToolLog]
-                  .reverse()
-                  .findIndex(item => item.tool === activity.tool && item.status === 'running');
-                if (idx >= 0) {
-                  turnToolLog[turnToolLog.length - 1 - idx] = { ...activity };
+                const incomingCallId = (activity as { toolCallId?: string }).toolCallId;
+                let matchIndex = -1;
+                if (incomingCallId) {
+                  for (let i = turnToolLog.length - 1; i >= 0; i -= 1) {
+                    const itemCallId = (turnToolLog[i] as { toolCallId?: string }).toolCallId;
+                    if (itemCallId === incomingCallId && turnToolLog[i].status === 'running') {
+                      matchIndex = i;
+                      break;
+                    }
+                  }
+                }
+                if (matchIndex < 0) {
+                  for (let i = turnToolLog.length - 1; i >= 0; i -= 1) {
+                    if (turnToolLog[i].tool === activity.tool && turnToolLog[i].status === 'running') {
+                      matchIndex = i;
+                      break;
+                    }
+                  }
+                }
+                if (matchIndex >= 0) {
+                  turnToolLog[matchIndex] = { ...activity };
                 } else {
                   turnToolLog.push({ ...activity });
                 }
@@ -3888,7 +5856,7 @@ export default function OrdisCompanion({
               patchAsst({ toolLabel: activity.status === 'running' ? label : null });
             },
             onCardsUpdate: nextCards => {
-              if (controller.signal.aborted || chatRunIdRef.current !== runId) return;
+              if (controller.signal.aborted || chatRunIdRef.current !== runId || settled) return;
               liveCards = nextCards;
               const patchedCards = applyDraftCardPatches(nextCards);
               patchAsst({
@@ -3898,12 +5866,31 @@ export default function OrdisCompanion({
             },
           });
 
-          if (flushTimer !== null) clearTimeout(flushTimer);
-          if (controller.signal.aborted || chatRunIdRef.current !== runId) return;
+          desktopRollingSummaryRef.current = unifiedResult.rollingSummary;
+          desktopSummaryUptoSeqRef.current = unifiedResult.summaryUptoSeq;
+          clearFastReflexTimer();
+          const response = unifiedResult.response;
+
+          if (flushTimer !== null) {
+            clearTimeout(flushTimer);
+            flushTimer = null;
+          }
+          if (controller.signal.aborted || chatRunIdRef.current !== runId) {
+            if (chatRunIdRef.current === runId) commitStoppedTurn();
+            return;
+          }
+          settled = true;
 
           const doneAt = Date.now();
           const finalCards = applyDraftCardPatches(response.cards);
           draftCardPatchesRef.current.clear();
+          let finalMemory: TurnWorkingMemory | undefined = response.memory;
+          for (const fc of finalCards) {
+            const settledReceipt = buildDesktopCardActionReceipt(fc, en, doneAt);
+            if (settledReceipt) {
+              finalMemory = mergeDesktopActionReceiptIntoMemory(finalMemory, settledReceipt);
+            }
+          }
 
           const finalText =
             response.text.trim() ||
@@ -3923,7 +5910,7 @@ export default function OrdisCompanion({
             ...(response.reasoning ? { reasoning: response.reasoning } : {}),
             ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
             cards: finalCards,
-            ...(response.memory ? { memory: response.memory } : {}),
+            ...(finalMemory ? { memory: finalMemory } : {}),
             ...(response.followUps.length > 0 ? { followUps: response.followUps } : {}),
             telemetry: response.telemetry,
             elapsedMs: response.telemetry.totalDurationMs,
@@ -3932,91 +5919,81 @@ export default function OrdisCompanion({
             errorDetail: null,
             errorAction: null,
           });
+          setEmotionState(unifiedResult.emotionState);
+          completedNormally = !controller.signal.aborted;
 
-          // Persist full structured turn payload into session history so workspace handoff retains cards & memory.
-          void import('./assistant/sessionRuntime')
-            .then(sessionMod => {
-              const meta = desktopSessionRef.current ?? {
-                id: sessionMod.createSessionId(),
-                title: sessionMod.deriveSessionTitle(effectivePrompt, L('桌面对话', 'Desktop Chat')),
-                createdAtMs: nowMs,
-              };
-              desktopSessionRef.current = meta;
-              const toStored = (m: DesktopChatMessage, fallbackSeq: number): StoredUiMessage => ({
-                id: m.id,
-                seq: m.seq ?? fallbackSeq,
-                role: m.role,
-                content: m.content,
-                ...(m.reasoning ? { reasoning: m.reasoning } : {}),
-                ...(m.tools && m.tools.length > 0 ? { tools: m.tools } : {}),
-                ...(m.cards && m.cards.length > 0 ? { cards: m.cards } : {}),
-                ...(m.memory ? { memory: m.memory } : {}),
-                ...(m.followUps && m.followUps.length > 0 ? { followUps: m.followUps } : {}),
-                ...(m.telemetry ? { telemetry: m.telemetry } : {}),
-                ...(m.elapsedMs !== undefined ? { elapsedMs: m.elapsedMs } : {}),
-                ...(m.stopped ? { stopped: true } : {}),
-                ...(m.hitStepLimit ? { hitStepLimit: true } : {}),
-                createdAtMs: m.createdAtMs,
-              });
-              const priorStored = completedHistory.map((m, idx) => toStored(m, idx + 1));
-              const userStored: StoredUiMessage = {
-                id: userMsgId,
-                seq: nextSeqBase,
-                role: 'user',
-                content: displayUserContent,
-                createdAtMs: nowMs,
-              };
-              const asstStored: StoredUiMessage = {
-                id: asstMsgId,
-                seq: nextSeqBase + 1,
-                role: 'assistant',
-                content: finalText,
-                ...(response.reasoning ? { reasoning: response.reasoning } : {}),
-                ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
-                ...(finalCards.length > 0 ? { cards: finalCards } : {}),
-                ...(response.memory ? { memory: response.memory } : {}),
-                ...(response.followUps.length > 0 ? { followUps: response.followUps } : {}),
-                telemetry: response.telemetry,
-                elapsedMs: response.telemetry.totalDurationMs,
-                ...(response.hitStepLimit ? { hitStepLimit: true } : {}),
-                createdAtMs: doneAt,
-              };
-              return sessionMod.saveAssistantTurn(
-                accountScope,
-                {
-                  id: meta.id,
-                  title: meta.title,
-                  ...(desktopRollingSummaryRef.current !== null
-                    ? { rollingSummary: desktopRollingSummaryRef.current }
-                    : {}),
-                  ...(desktopSummaryUptoSeqRef.current > 0
-                    ? { summaryUptoSeq: desktopSummaryUptoSeqRef.current }
-                    : {}),
-                  createdAtMs: meta.createdAtMs,
-                  updatedAtMs: doneAt,
-                },
-                [...priorStored, userStored, asstStored],
-              );
-            })
-            .catch(() => {});
+          persistIncrementalTurn(
+            {
+              id: userMsgId,
+              seq: nextSeqBase,
+              role: 'user',
+              content: displayUserContent,
+              createdAtMs: nowMs,
+            },
+            {
+              id: asstMsgId,
+              seq: nextSeqBase + 1,
+              role: 'assistant',
+              content: finalText,
+              ...(response.reasoning ? { reasoning: response.reasoning } : {}),
+              ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
+              ...(finalCards.length > 0 ? { cards: finalCards } : {}),
+              ...(finalMemory ? { memory: finalMemory } : {}),
+              ...(response.followUps.length > 0 ? { followUps: response.followUps } : {}),
+              telemetry: response.telemetry,
+              elapsedMs: response.telemetry.totalDurationMs,
+              ...(response.hitStepLimit ? { hitStepLimit: true } : {}),
+              createdAtMs: doneAt,
+            },
+            doneAt,
+          );
 
           setHappyActive(true);
           clearTimeout(happyTimerRef.current);
           happyTimerRef.current = setTimeout(() => setHappyActive(false), 1800);
 
-          if (voicePrefs.ttsEnabled && voicePrefs.ttsAutoReadReplies && finalText.trim()) {
+          const vpDone = voicePrefsRef.current;
+          if (speechState.streamer) {
+            const activeStreamer = speechState.streamer;
+            speechState.streamer = null;
+            void activeStreamer
+              .finish()
+              .catch(() => {})
+              .finally(() => {
+                setSpeakingMsgId(prev => (prev === asstMsgId ? null : prev));
+              });
+          } else if (
+            !speechState.started &&
+            vpDone.ttsEnabled &&
+            vpDone.ttsAutoReadReplies &&
+            finalText.trim()
+          ) {
             setSpeakingMsgId(asstMsgId);
-            void speakOrdisText(finalText, voicePrefs, en ? 'en' : 'zh')
+            void speakOrdisText(finalText, vpDone, en ? 'en' : 'zh')
               .catch(() => {})
               .finally(() => {
                 setSpeakingMsgId(prev => (prev === asstMsgId ? null : prev));
               });
           }
         } catch (err) {
-          if (flushTimer !== null) clearTimeout(flushTimer);
-          if (controller.signal.aborted || errorMod.isAbortError(err) || chatRunIdRef.current !== runId) {
+          cancelQuickSpeech();
+          if (flushTimer !== null) {
+            clearTimeout(flushTimer);
+            flushTimer = null;
+          }
+          if (controller.signal.aborted || errorMod.isAbortError(err)) {
+            if (chatRunIdRef.current === runId) {
+              commitStoppedTurn();
+            }
             return;
           }
+          if (chatRunIdRef.current !== runId) {
+            return;
+          }
+          settled = true;
+          const doneAt = Date.now();
+          const finalCards = applyDraftCardPatches(liveCards);
+          const partialText = bufferedText.trim();
           const classified = errorMod.classifyAssistantError(err, {
             isLocalEndpoint: configMod.isLoopbackBaseUrl(activeProfile.baseUrl),
           });
@@ -4025,29 +6002,86 @@ export default function OrdisCompanion({
             classified.rawMessage && classified.rawMessage !== baseDetail
               ? `\n[${classified.statusCode ? `HTTP ${classified.statusCode} · ` : ''}${classified.rawMessage.slice(0, 160)}]`
               : '';
+          const errorDetail = `${baseDetail}${rawSnippet}`;
+          const errorTitle = en ? classified.titleEn : classified.titleZh;
           patchAsst({
             status: 'error',
+            seq: nextSeqBase + 1,
+            content: partialText,
+            ...(finalCards.length > 0 ? { cards: finalCards } : {}),
+            ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
             toolLabel: null,
             retryPrompt: effectivePrompt,
-            errorTitle: en ? classified.titleEn : classified.titleZh,
-            errorDetail: `${baseDetail}${rawSnippet}`,
+            ...(attachedImages.length > 0 ? { retryImages: attachedImages } : {}),
+            retryUserMsgId: userMsgId,
+            errorTitle,
+            errorDetail,
             errorAction: classified.action,
           });
+          if (finalCards.length > 0 || turnToolLog.length > 0 || partialText.length > 0) {
+            persistIncrementalTurn(
+              {
+                id: userMsgId,
+                seq: nextSeqBase,
+                role: 'user',
+                content: displayUserContent,
+                createdAtMs: nowMs,
+              },
+              {
+                id: asstMsgId,
+                seq: nextSeqBase + 1,
+                role: 'assistant',
+                content: partialText || errorDetail,
+                ...(bufferedReasoning ? { reasoning: bufferedReasoning } : {}),
+                ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
+                ...(finalCards.length > 0 ? { cards: finalCards } : {}),
+                error: true,
+                errorInfo: classified,
+                createdAtMs: doneAt,
+              },
+              doneAt,
+            );
+          }
         }
       } catch (err) {
-        if (controller.signal.aborted || chatRunIdRef.current !== runId) return;
+        if (controller.signal.aborted) {
+          if (chatRunIdRef.current === runId) commitStoppedTurn();
+          return;
+        }
+        if (chatRunIdRef.current !== runId) return;
+        settled = true;
         const msg = err instanceof Error ? err.message : String(err);
         patchAsst({
           status: 'error',
           toolLabel: null,
           retryPrompt: effectivePrompt,
+          ...(attachedImages.length > 0 ? { retryImages: attachedImages } : {}),
+          retryUserMsgId: userMsgId,
           errorTitle: L('桌面对话初始化失败', 'Desktop chat failed to initialize'),
           errorDetail: msg.slice(0, 220),
           errorAction: 'retry',
         });
       } finally {
+        if (onStopActiveRunRef.current === commitStoppedTurn) {
+          onStopActiveRunRef.current = null;
+        }
         if (chatAbortRef.current === controller) {
           chatAbortRef.current = null;
+        }
+        if (chatRunIdRef.current === runId) {
+          const pendingSteer = quickSteerPromptRef.current?.trim() ?? '';
+          if (pendingSteer) {
+            quickSteerPromptRef.current = null;
+            setTimeout(() => {
+              void runInlineQuickAskRef.current(pendingSteer);
+            }, 0);
+          } else if (completedNormally && quickQueuedFollowUpRef.current.trim()) {
+            const nextQueued = quickQueuedFollowUpRef.current.trim();
+            updateQuickQueuedFollowUp('');
+            setTimeout(() => {
+              void runInlineQuickAskRef.current(nextQueued);
+            }, 0);
+          }
         }
       }
     },
@@ -4056,13 +6090,18 @@ export default function OrdisCompanion({
       activePage,
       collection,
       en,
+      getRecentAmbientEvents,
       handleCardNavigate,
       isDesktopMode,
+      queueDesktopSave,
+      todoSummary.triggeredNowCount,
+      updateQuickQueuedFollowUp,
       voicePrefs,
       wakeIfDozing,
       worldStatus,
     ],
   );
+  runInlineQuickAskRef.current = runInlineQuickAsk;
 
   const handleCopyDesktopMsg = useCallback((msgId: string, content: string) => {
     const text = content.trim();
@@ -4082,14 +6121,134 @@ export default function OrdisCompanion({
     }
   }, [dragging]);
 
+  const handleQuickFeedback = useCallback(
+    (msgId: string, kind: 'up' | 'down') => {
+      const target = chatMessagesRef.current.find(m => m.id === msgId);
+      if (!target || target.feedback) return;
+      const nextMessages = chatMessagesRef.current.map(m =>
+        m.id === msgId ? { ...m, feedback: kind } : m,
+      );
+      chatMessagesRef.current = nextMessages;
+      setChatMessages(nextMessages);
+      void recordOrdisEmotionEvent(accountScope, {
+        type: kind === 'up' ? 'positive_feedback' : 'negative_feedback',
+      })
+        .then(next => setEmotionState(next))
+        .catch(() => {});
+    },
+    [accountScope],
+  );
+
   const handleSubmitQuickAsk = () => {
     const trimmed = quickAskText.trim();
+    const busyNow = chatMessagesRef.current.some(
+      m => m.status === 'thinking' || m.status === 'streaming',
+    );
+    if (busyNow) {
+      if (!trimmed) return;
+      updateQuickQueuedFollowUp(trimmed);
+      setQuickAskText('');
+      return;
+    }
     if (!trimmed && pendingImagesRef.current.length === 0) {
       quickAskInputRef.current?.focus();
       return;
     }
     setVoiceErrorText('');
     void runInlineQuickAsk(trimmed);
+  };
+
+  const handleSteerQuickAsk = useCallback(() => {
+    const next = quickQueuedFollowUpRef.current.trim();
+    if (!next) return;
+    updateQuickQueuedFollowUp('');
+    const busyNow = chatMessagesRef.current.some(
+      m => m.status === 'thinking' || m.status === 'streaming',
+    );
+    if (busyNow) {
+      quickSteerPromptRef.current = next;
+      stopQuickReply();
+    } else {
+      void runInlineQuickAskRef.current(next);
+    }
+  }, [stopQuickReply, updateQuickQueuedFollowUp]);
+
+  const handleQuickAskFollowUp = useCallback(
+    (promptText: string) => {
+      const clean = promptText.trim();
+      if (!clean) return;
+      const busyNow = chatMessagesRef.current.some(
+        m => m.status === 'thinking' || m.status === 'streaming',
+      );
+      if (busyNow) {
+        updateQuickQueuedFollowUp(clean);
+      } else {
+        void runInlineQuickAskRef.current(clean);
+      }
+    },
+    [updateQuickQueuedFollowUp],
+  );
+
+  const handleCaptureQuickScreen = async () => {
+    if (capturingQuickScreen) return;
+    if (pendingImagesRef.current.length >= 2) {
+      setQuickAskNotice(L('单次最多附带 2 张配卡截图', 'Up to 2 screenshots per turn'));
+      return;
+    }
+    if (!native) {
+      setQuickAskNotice(
+        L(
+          '游戏窗口一键截屏仅在桌面客户端可用；您可按 Ctrl+V 直接粘贴截图。',
+          'One-click Warframe screen capture requires the desktop app; press Ctrl+V to paste instead.',
+        ),
+      );
+      return;
+    }
+    setCapturingQuickScreen(true);
+    setQuickAskNotice('');
+    try {
+      const res = await invoke<{
+        ok?: boolean;
+        mime?: string;
+        dataBase64?: string;
+        width?: number;
+        height?: number;
+        error?: string;
+      }>('capture_warframe_window_image');
+      if (!res || res.ok === false || !res.dataBase64) {
+        setQuickAskNotice(
+          res?.error ||
+            L(
+              '未检测到正在运行的 Warframe 窗口，请确认游戏已打开后再截屏。',
+              'Warframe window not detected. Ensure the game is running and try again.',
+            ),
+        );
+        return;
+      }
+      const mime = res.mime && res.mime.startsWith('image/') ? res.mime : 'image/png';
+      const dataUrl = res.dataBase64.startsWith('data:')
+        ? res.dataBase64
+        : `data:${mime};base64,${res.dataBase64}`;
+      const attachment: AssistantImageAttachment = {
+        id: `wf-quick-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: `warframe-${res.width ?? 0}x${res.height ?? 0}.${mime.includes('jpeg') ? 'jpg' : 'png'}`,
+        mimeType: mime,
+        dataUrl,
+      };
+      setPendingImages(prev => [...prev, attachment].slice(0, 2));
+      setQuickAskNotice(
+        L('已捕获 Warframe 画面并附带到快问输入框。', 'Captured Warframe screen into Quick Ask.'),
+      );
+      setTimeout(() => quickAskInputRef.current?.focus(), 30);
+    } catch (err) {
+      setQuickAskNotice(
+        err instanceof Error
+          ? err.message
+          : L('捕获 Warframe 窗口失败，请确认游戏未最小化。', 'Failed to capture Warframe window.'),
+      );
+    } finally {
+      setCapturingQuickScreen(false);
+    }
   };
 
   const handleToggleQuickVoice = () => {
@@ -4103,32 +6262,130 @@ export default function OrdisCompanion({
       setVoiceCaptureState('idle');
       return;
     }
+    if (voicePrefsRef.current.bargeInEnabled !== false) {
+      const busyNow = chatMessagesRef.current.some(
+        m => m.status === 'thinking' || m.status === 'streaming',
+      );
+      if (voiceSpeaking) {
+        stopOrdisSpeech();
+        setSpeakingMsgId(null);
+      }
+      if (busyNow) {
+        quickSteerPromptRef.current = null;
+        stopQuickReply();
+      }
+    }
+    wakeWordRef.current?.pause();
     setVoiceErrorText('');
     setVoiceCaptureState('listening');
-    voiceCaptureRef.current = startOrdisVoiceCapture(voicePrefs, en ? 'en' : 'zh', {
+    let handle: OrdisVoiceCaptureHandle | null = null;
+    let endedSync = false;
+    handle = startOrdisVoiceCapture(voicePrefsRef.current, en ? 'en' : 'zh', {
       onInterim: text => {
+        if (handle !== null && voiceCaptureRef.current !== handle) return;
         setQuickAskText(text);
       },
       onTranscribing: () => {
+        if (handle !== null && voiceCaptureRef.current !== handle) return;
         setVoiceCaptureState('transcribing');
       },
       onResult: finalText => {
+        if (handle !== null && voiceCaptureRef.current !== handle) return;
         setQuickAskText(finalText);
-        if (voicePrefs.sttAutoSend) {
-          void runInlineQuickAsk(finalText);
+        if (voicePrefsRef.current.sttAutoSend) {
+          void runInlineQuickAskRef.current(finalText, { voiceInitiated: true });
         } else {
           quickAskInputRef.current?.focus();
         }
       },
       onError: message => {
+        if (handle !== null && voiceCaptureRef.current !== handle) return;
         setVoiceErrorText(message);
       },
       onEnd: () => {
+        wakeWordRef.current?.resume();
+        if (handle === null) {
+          endedSync = true;
+          setVoiceCaptureState('idle');
+          return;
+        }
+        if (voiceCaptureRef.current !== handle) return;
         voiceCaptureRef.current = null;
         setVoiceCaptureState('idle');
       },
     });
+    if (!endedSync) {
+      voiceCaptureRef.current = handle;
+    }
   };
+
+  const handleToggleQuickVoiceRef = useRef(handleToggleQuickVoice);
+  handleToggleQuickVoiceRef.current = handleToggleQuickVoice;
+
+  // Opt-in hands-free wake-phrase listener ("Hey Ordis" / "奥迪斯") with echo cancellation & VC auto-pause.
+  useEffect(() => {
+    if (hidden || !voicePrefs.sttEnabled || !voicePrefs.wakeWordEnabled) {
+      wakeWordRef.current?.stop();
+      wakeWordRef.current = null;
+      return;
+    }
+    const listener = startOrdisWakeWordListener({
+      prefs: voicePrefs,
+      lang: en ? 'en' : 'zh',
+      onWakeTriggered: strippedPrompt => {
+        wakeIfDozing();
+        if (voicePrefsRef.current.bargeInEnabled !== false) {
+          const busyNow = chatMessagesRef.current.some(
+            m => m.status === 'thinking' || m.status === 'streaming',
+          );
+          if (busyNow) {
+            quickSteerPromptRef.current = null;
+            stopQuickReply();
+          }
+        }
+        if (strippedPrompt.trim()) {
+          void runInlineQuickAskRef.current(strippedPrompt.trim(), { voiceInitiated: true });
+        } else {
+          if (voiceCaptureStateRef.current === 'idle') {
+            handleToggleQuickVoiceRef.current();
+          }
+        }
+      },
+      onError: message => {
+        setVoiceErrorText(message);
+      },
+    });
+    wakeWordRef.current = listener;
+    return () => {
+      listener.stop();
+      if (wakeWordRef.current === listener) {
+        wakeWordRef.current = null;
+      }
+    };
+  }, [hidden, en, voicePrefs, wakeIfDozing]);
+
+  // Global non-activating Push-to-Talk (`Alt+V` from `ordis_float.rs`):
+  // Starts/stops voice capture seamlessly without stealing foreground focus from Warframe.
+  useEffect(() => {
+    if (!native || hidden) return;
+    let alive = true;
+    const off = listen<{ active?: boolean }>('ordis-ptt-state', event => {
+      if (!alive || !event.payload) return;
+      const active = Boolean(event.payload.active);
+      if (active) {
+        if (!voicePrefsRef.current.sttEnabled) return;
+        if (voiceCaptureStateRef.current !== 'idle') return;
+        wakeIfDozing();
+        handleToggleQuickVoiceRef.current();
+      } else if (voiceCaptureStateRef.current === 'listening') {
+        voiceCaptureRef.current?.stop();
+      }
+    });
+    return () => {
+      alive = false;
+      void off.then(fn => fn()).catch(() => {});
+    };
+  }, [hidden, wakeIfDozing]);
 
   const handleToggleSpeakDesktopMsg = (msgId: string, content: string) => {
     if (voiceSpeaking && speakingMsgId === msgId) {
@@ -4147,9 +6404,54 @@ export default function OrdisCompanion({
       });
   };
 
-  const handleExpandFullOrdis = () => {
+  const handleRetryDesktopMsg = useCallback(
+    (errMsg: DesktopChatMessage) => {
+      if (!errMsg.retryPrompt && !errMsg.retryImages?.length) return;
+      const removeIds: string[] = [errMsg.id];
+      if (errMsg.retryUserMsgId) {
+        removeIds.push(errMsg.retryUserMsgId);
+      } else {
+        const list = chatMessagesRef.current;
+        const idx = list.findIndex(m => m.id === errMsg.id);
+        if (idx > 0 && list[idx - 1]?.role === 'user') {
+          removeIds.push(list[idx - 1].id);
+        }
+      }
+      void runInlineQuickAsk(errMsg.retryPrompt ?? '', {
+        ...(errMsg.retryImages?.length ? { images: errMsg.retryImages } : {}),
+        removeMsgIds: removeIds,
+      });
+    },
+    [runInlineQuickAsk],
+  );
+
+  const handleOpenAiSettings = useCallback(() => {
+    if (isDesktopMode || native) {
+      void invoke('ordis_open_assistant', { tab: 'settings' }).catch(() => {});
+      return;
+    }
+    window.dispatchEvent(new Event('ordis-open-settings'));
+  }, [isDesktopMode]);
+
+  const handleExpandFullOrdis = async () => {
     const draft = quickAskText.trim();
+    const pendingSave = desktopSavePromiseRef.current;
+    if (pendingSave) {
+      await pendingSave.catch(() => {});
+    }
     const sessionId = desktopSessionRef.current?.id;
+    onStopActiveRunRef.current = null;
+    chatAbortRef.current?.abort();
+    chatAbortRef.current = null;
+    chatRunIdRef.current += 1;
+    clearTimeout(chatCopyTimerRef.current);
+    desktopSessionRef.current = null;
+    draftCardPatchesRef.current.clear();
+    desktopRollingSummaryRef.current = null;
+    desktopSummaryUptoSeqRef.current = 0;
+    quickSteerPromptRef.current = null;
+    updateQuickQueuedFollowUp('');
+    setChatMessages([]);
     setQuickAskDiscardConfirm(false);
     setQuickAskOpen(false);
     setQuickAskText('');
@@ -4194,7 +6496,7 @@ export default function OrdisCompanion({
     setStored(next);
     writeStoredOrdisState(next);
     if (isDesktopMode) {
-      const def = defaultDesktopPetPosition(desktopMonitorsRef.current, PET_SIZE);
+      const def = defaultDesktopPetPosition(desktopMonitorsRef.current, petSizeRef.current);
       setDesktopPos(def);
       writeDesktopPetPos(def);
     }
@@ -4206,11 +6508,24 @@ export default function OrdisCompanion({
     setMenuPos(null);
   };
 
+  const handleSelectPetSize = (nextSize: number) => {
+    const normalized = normalizeOrdisPetSize(nextSize);
+    const next: OrdisStoredState = {
+      ...stored,
+      appearance: readStoredOrdisState().appearance,
+      petSize: normalized,
+    };
+    setStored(next);
+    writeStoredOrdisState(next);
+  };
+
   const handleHideOrdis = () => {
     setMenuPos(null);
     setQuickAskOpen(false);
     setBubble(null);
     clearDesktopChat();
+    stopOrdisSpeech();
+    setSpeakingMsgId(null);
     setHovered(false);
     const next: OrdisStoredState = {
       ...stored,
@@ -4236,51 +6551,16 @@ export default function OrdisCompanion({
     }
   };
 
-  const reactionVisible = !dragging && (isDesktopMode || !drawerOpen);
-  const hasReaction = reaction !== null && reactionVisible;
-  const hasChatHistory = chatMessages.length > 0;
   const chatBusy = chatMessages.some(m => m.status === 'thinking' || m.status === 'streaming');
   const chatStreaming = chatMessages.some(m => m.status === 'streaming');
   const effectiveAssistantBusy = assistantBusy || chatBusy;
-  const showHoverChip =
-    hovered && !dragging && !drawerOpen && menuPos === null && !quickAskOpen && !hasReaction;
 
-  const desktopFrame = useMemo(() => {
-    if (!isDesktopMode) return null;
-    const anchor = desktopPos ?? defaultDesktopPetPosition(desktopMonitors, PET_SIZE);
-    return computeOrdisFloatWindowFrame({
-      petX: anchor.petX,
-      petY: anchor.petY,
-      monitors: desktopMonitors,
-      petSize: PET_SIZE,
-      showHoverChip,
-      hasBubble: bubble !== null || activeAlert !== null,
-      hasChatHistory: quickAskOpen && hasChatHistory,
-      hasReaction,
-      hasMenu: menuPos !== null,
-      hasQuickAsk: quickAskOpen,
-      hasQuickAskConfirm: quickAskDiscardConfirm || pendingImages.length > 0,
-      dragging,
-    });
-  }, [
-    isDesktopMode,
-    desktopPos,
-    desktopMonitors,
-    showHoverChip,
-    bubble,
-    activeAlert,
-    hasChatHistory,
-    hasReaction,
-    menuPos,
-    quickAskOpen,
-    quickAskDiscardConfirm,
-    pendingImages.length,
-    dragging,
-  ]);
-
-  if (desktopFrame) {
-    posRef.current = { x: desktopFrame.petLocalX, y: desktopFrame.petLocalY };
-  }
+  // Wake cleanly from doze whenever Ordis begins speaking via TTS or streaming a reply.
+  useEffect(() => {
+    if ((chatStreaming || voiceSpeaking) && behaviorRef.current === 'doze') {
+      wakeIfDozing();
+    }
+  }, [chatStreaming, voiceSpeaking, wakeIfDozing]);
 
   useEffect(() => {
     if (!quickAskOpen) {
@@ -4333,25 +6613,28 @@ export default function OrdisCompanion({
     return null;
   }
 
-  const isDocked = !dragging && stored.dockedEdge !== 'none';
   const hasRelicAdvice = bubble?.kind === 'relic';
+  const emotionAvatarMood = mapEmotionMoodToAvatarMood(emotionState.mood);
+  const resolvedBaseMood = resolveOrdisMood({
+    assistantBusy: effectiveAssistantBusy,
+    glitchActive,
+    comfortActive,
+    smugActive,
+    happyActive,
+    hovered,
+    dragging,
+    docked: isDocked && !hasReaction && !quickAskOpen,
+    triggeredNowCount: todoSummary.triggeredNowCount,
+    readyNowCount: todoSummary.readyNowCount,
+    autonomousMood: emotionAvatarMood === 'idle' ? autonomousMood : 'idle',
+  });
   const mood = hasRelicAdvice
     ? 'ready'
     : directorMoodOverride
       ? directorMoodOverride
-      : resolveOrdisMood({
-          assistantBusy: effectiveAssistantBusy,
-          glitchActive,
-          comfortActive,
-          smugActive,
-          happyActive,
-          hovered,
-          dragging,
-          docked: isDocked && !hasReaction && !quickAskOpen,
-          triggeredNowCount: todoSummary.triggeredNowCount,
-          readyNowCount: todoSummary.readyNowCount,
-          autonomousMood,
-        });
+      : resolvedBaseMood === 'idle' && emotionAvatarMood !== 'idle'
+        ? emotionAvatarMood
+        : resolvedBaseMood;
 
   const effectiveLook =
     directorLookYOverride !== null
@@ -4360,12 +6643,11 @@ export default function OrdisCompanion({
 
   const isTalking =
     !reduced &&
-    behavior !== 'doze' &&
-    Boolean(bubble || activeAlert || chatStreaming || voiceSpeaking);
+    Boolean(chatStreaming || voiceSpeaking);
 
   const isOnRightHalf = desktopFrame
     ? desktopFrame.isOnRightHalf
-    : activePos.x + PET_SIZE / 2 >= viewport.width / 2;
+    : activePos.x + petSizeRef.current / 2 >= viewport.width / 2;
   const bubbleBelow = desktopFrame ? desktopFrame.bubbleBelow : activePos.y < 168;
 
   const statusText = effectiveAssistantBusy
@@ -4388,9 +6670,13 @@ export default function OrdisCompanion({
               ? L('Ordis · 点击或 Ctrl+Shift+Space', 'Ordis · Click or Ctrl+Shift+Space')
               : L('Ordis · 点击快速提问', 'Ordis · Click to ask');
 
-  const rootStyle: CSSProperties = desktopFrame
-    ? { transform: `translate3d(${desktopFrame.petLocalX}px, ${desktopFrame.petLocalY}px, 0)` }
-    : { transform: `translate3d(${activePos.x}px, ${activePos.y}px, 0)` };
+  const rootStyle: CSSProperties = {
+    ...(desktopFrame
+      ? { transform: `translate3d(${desktopFrame.petLocalX}px, ${desktopFrame.petLocalY}px, 0)` }
+      : { transform: `translate3d(${activePos.x}px, ${activePos.y}px, 0)` }),
+    ['--ordis-pet-size' as string]: `${petSize}px`,
+    ['--ordis-pet-scale' as string]: String(Number((petSize / 68).toFixed(3))),
+  };
   const resolvedMenuPos = desktopFrame ? desktopFrame.menuLocalPos : menuPos;
 
   const patrolSlideStyle: CSSProperties =
@@ -4402,15 +6688,15 @@ export default function OrdisCompanion({
     'ordisPetRoot',
     dragging ? 'is-dragging' : '',
     hovered ? 'is-hovered' : '',
-    drawerOpen ? 'is-drawer-open' : '',
+    blockedByDrawer ? 'is-drawer-open' : '',
     menuPos !== null ? 'is-menu-open' : '',
     quickAskOpen ? 'is-quick-ask-open' : '',
     bubble !== null ? 'has-bubble' : '',
     hasReaction ? 'has-reaction' : '',
     !reduced && behavior !== 'none' ? `is-behavior-${behavior}` : '',
     reduced ? 'is-reduced' : '',
-    !dragging && stored.dockedEdge === 'left' ? 'is-docked-left' : '',
-    !dragging && stored.dockedEdge === 'right' ? 'is-docked-right' : '',
+    !dragging && effectiveDockedEdge === 'left' ? 'is-docked-left' : '',
+    !dragging && effectiveDockedEdge === 'right' ? 'is-docked-right' : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -4586,9 +6872,15 @@ export default function OrdisCompanion({
                       ? L('ORDIS · 开核桃推荐', 'ORDIS · RELIC PICK')
                       : bubble.kind === 'foundry'
                         ? L('ORDIS · 铸造厂完工', 'ORDIS · FOUNDRY READY')
-                        : bubble.kind === 'ready'
-                          ? L('ORDIS · 目标就绪', 'ORDIS · GOAL READY')
-                          : 'ORDIS'}
+                        : bubble.kind === 'goal'
+                          ? L('ORDIS · 目标触发', 'ORDIS · GOAL ALERT')
+                          : bubble.kind === 'whisper'
+                            ? L('ORDIS · 交易私聊参谋', 'ORDIS · TRADE WHISPER')
+                            : bubble.kind === 'copilot'
+                              ? L('ORDIS · 实时战术参谋', 'ORDIS · LIVE CO-PILOT')
+                              : bubble.kind === 'ready'
+                                ? L('ORDIS · 目标就绪', 'ORDIS · GOAL READY')
+                                : 'ORDIS'}
                   </span>
                 </span>
                 <button
@@ -4625,6 +6917,28 @@ export default function OrdisCompanion({
                   )}
                   {bubble.quip.afterGlitchText}
                 </p>
+              )}
+              {bubble.copyText && (
+                <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="ordisAiActionBtn is-cyan"
+                    onClick={e => {
+                      e.stopPropagation();
+                      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                        void navigator.clipboard.writeText(bubble.copyText!).catch(() => {});
+                      }
+                      setBubbleCopied(true);
+                    }}
+                  >
+                    {bubbleCopied ? <Check size={11} /> : <Copy size={11} />}
+                    <span>
+                      {bubbleCopied
+                        ? L('已复制回复', 'Reply copied')
+                        : bubble.copyLabel ?? L('复制回复', 'Copy reply')}
+                    </span>
+                  </button>
+                </div>
               )}
               {(bubble.actionLabel || bubble.clickableTodo) && (
                 <div className="ordisBubbleActionHint">
@@ -4708,6 +7022,30 @@ export default function OrdisCompanion({
                 reduced={reduced}
                 nonce={telemetryFx?.nonce}
               />
+              {voiceCaptureState !== 'idle' && (
+                <div
+                  className={`ordisListeningRing${voiceCaptureState === 'transcribing' ? ' is-transcribing' : ''}`}
+                  role="status"
+                  aria-live="polite"
+                  aria-label={
+                    voiceCaptureState === 'transcribing'
+                      ? L('正在转写语音', 'Transcribing voice')
+                      : L('正在聆听语音指令', 'Listening for voice command')
+                  }
+                  style={{
+                    position: 'absolute',
+                    inset: -5,
+                    borderRadius: '999px',
+                    pointerEvents: 'none',
+                    border: `2px solid ${voiceCaptureState === 'transcribing' ? 'rgba(250, 204, 21, 0.85)' : 'rgba(56, 189, 248, 0.92)'}`,
+                    boxShadow:
+                      voiceCaptureState === 'transcribing'
+                        ? '0 0 14px rgba(250, 204, 21, 0.45)'
+                        : '0 0 16px rgba(56, 189, 248, 0.55)',
+                    zIndex: 6,
+                  }}
+                />
+              )}
               <button
                 type="button"
                 className="ordisTriggerBtn"
@@ -4734,8 +7072,8 @@ export default function OrdisCompanion({
                   }
                 }}
               >
-                <OrdisAvatar
-                  size={62}
+                <VoiceReactiveOrdisAvatar
+                  size={Math.round(petSize * 0.96)}
                   mood={mood}
                   appearance={ordisAppearance}
                   reactionKind={reaction?.kind ?? null}
@@ -4793,19 +7131,19 @@ export default function OrdisCompanion({
                       : quickAskDiscardConfirm
                         ? 212
                         : ORDIS_CHAT_COMPACT_H;
-                    const openDown = activePos.y + PET_SIZE - qaH < TOP_OFFSET;
+                    const openDown = activePos.y + petSizeRef.current - qaH < TOP_OFFSET;
                     return {
                       left: Math.max(
                         12,
                         Math.min(
-                          isOnRightHalf ? activePos.x - qaW - 12 : activePos.x + PET_SIZE + 12,
+                          isOnRightHalf ? activePos.x - qaW - 12 : activePos.x + petSizeRef.current + 12,
                           viewport.width - qaW - 12,
                         ),
                       ),
                       top: Math.max(
                         TOP_OFFSET,
                         Math.min(
-                          openDown ? activePos.y : activePos.y + PET_SIZE - qaH,
+                          openDown ? activePos.y : activePos.y + petSizeRef.current - qaH,
                           viewport.height - qaH - 12,
                         ),
                       ),
@@ -4855,7 +7193,7 @@ export default function OrdisCompanion({
                 <button
                   type="button"
                   className="ordisChatIconBtn"
-                  onClick={handleExpandFullOrdis}
+                  onClick={() => void handleExpandFullOrdis()}
                   title={L('在主界面打开完整工作台', 'Open full workspace')}
                   aria-label={L('在主界面打开完整工作台', 'Open full workspace')}
                 >
@@ -4872,6 +7210,54 @@ export default function OrdisCompanion({
                 </button>
               </div>
             </div>
+
+            {activeAlert && (
+              <div
+                className={`ordisQuickAskAlertStrip is-accent-${activeAlert.accent}`}
+                role="status"
+                aria-live="polite"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '6px 10px',
+                  fontSize: 12,
+                  background: 'rgba(245, 215, 140, 0.12)',
+                  borderBottom: '1px solid rgba(245, 215, 140, 0.25)',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeAlert.clickable) handleOpenAlertTarget(activeAlert);
+                  }}
+                  style={{
+                    all: 'unset',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    flex: 1,
+                    minWidth: 0,
+                    cursor: activeAlert.clickable ? 'pointer' : 'default',
+                  }}
+                >
+                  <BellRing size={12} />
+                  <strong style={{ whiteSpace: 'nowrap' }}>{activeAlert.tag}</strong>
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {activeAlert.title}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="ordisBubbleClose"
+                  aria-label={L('关闭通知播报', 'Dismiss alert')}
+                  onClick={dismissCurrentAlert}
+                >
+                  <X size={11} />
+                </button>
+              </div>
+            )}
 
             {hasChatHistory ? (
               <div ref={chatThreadRef} className="ordisChatThread">
@@ -4906,11 +7292,11 @@ export default function OrdisCompanion({
                             {msg.errorTitle && <strong>{msg.errorTitle}</strong>}
                             {msg.errorDetail && <p>{msg.errorDetail}</p>}
                             <div className="ordisChatErrorActions">
-                              {msg.retryPrompt && (
+                              {(msg.retryPrompt || (msg.retryImages && msg.retryImages.length > 0)) && (
                                 <button
                                   type="button"
                                   className="ordisChatInlineBtn is-primary"
-                                  onClick={() => void runInlineQuickAsk(msg.retryPrompt!)}
+                                  onClick={() => handleRetryDesktopMsg(msg)}
                                 >
                                   <RefreshCw size={11} />
                                   <span>{L('重试', 'Retry')}</span>
@@ -4920,7 +7306,7 @@ export default function OrdisCompanion({
                                 <button
                                   type="button"
                                   className="ordisChatInlineBtn"
-                                  onClick={handleExpandFullOrdis}
+                                  onClick={handleOpenAiSettings}
                                 >
                                   <ArrowUpRight size={11} />
                                   <span>{L('前往设置', 'Settings')}</span>
@@ -4946,11 +7332,14 @@ export default function OrdisCompanion({
                                     accountScope={accountScope}
                                     onCloseDrawer={() => setQuickAskOpen(false)}
                                     onOpenWiki={handleCardOpenWiki}
+                                    onOpenExternal={handleCardOpenExternal}
                                     onOpenTrade={target => void handleCardOpenTrade(target)}
                                     onQuickNavigate={handleCardNavigate}
                                     onFocusTodo={handleCardFocusTodo}
                                     onOpenHud={handleCardOpenHud}
                                     onAddFavorites={handleCardAddFavorites}
+                                    onQuickPrompt={handleQuickAskFollowUp}
+                                    onAskFollowUp={handleQuickAskFollowUp}
                                     onCardStateChange={(cardId, patch) =>
                                       handleUpdateDesktopCard(msg.id, msgBusy, cardId, patch)
                                     }
@@ -4979,6 +7368,28 @@ export default function OrdisCompanion({
                               )}
                             {!msgBusy && msg.content && (
                               <div className="ordisChatMsgActions">
+                                <button
+                                  type="button"
+                                  className="ordisChatCopyBtn"
+                                  disabled={Boolean(msg.feedback)}
+                                  aria-pressed={msg.feedback === 'up'}
+                                  aria-label={L('赞', 'Thumbs up')}
+                                  title={L('赞（让 Ordis 更有干劲）', 'Helpful')}
+                                  onClick={() => handleQuickFeedback(msg.id, 'up')}
+                                >
+                                  <ThumbsUp size={11} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ordisChatCopyBtn"
+                                  disabled={Boolean(msg.feedback)}
+                                  aria-pressed={msg.feedback === 'down'}
+                                  aria-label={L('踩', 'Thumbs down')}
+                                  title={L('踩（提醒 Ordis 调整）', 'Not helpful')}
+                                  onClick={() => handleQuickFeedback(msg.id, 'down')}
+                                >
+                                  <ThumbsDown size={11} />
+                                </button>
                                 <button
                                   type="button"
                                   className="ordisChatCopyBtn"
@@ -5066,6 +7477,59 @@ export default function OrdisCompanion({
               </div>
             )}
 
+            {pendingImages.length > 0 && isLikelyTextOnlyModel(activeAiModel) && (
+              <div className="ordisQuickAskVoiceError" role="status">
+                {L(
+                  `当前模型（${activeAiModel}）可能不支持识图，建议切换多模态模型或直接粘贴配卡文字。`,
+                  `Model "${activeAiModel}" is likely text-only. Switch to a vision model or paste build text instead.`,
+                )}
+              </div>
+            )}
+
+            {quickQueuedFollowUp && (
+              <div
+                className="ordisQueuedFollowUpBar"
+                role="status"
+                aria-live="polite"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  padding: '5px 8px',
+                  margin: '0 8px 4px',
+                  borderRadius: 8,
+                  background: 'rgba(120, 190, 255, 0.12)',
+                  border: '1px solid rgba(120, 190, 255, 0.25)',
+                  fontSize: 11,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, flex: 1 }}>
+                  <Clock size={11} />
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {quickQueuedFollowUp}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="ordisChatInlineBtn is-primary"
+                    onClick={handleSteerQuickAsk}
+                  >
+                    <Zap size={10} />
+                    <span>{L('立即改问', 'Steer')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ordisChatInlineBtn"
+                    onClick={() => updateQuickQueuedFollowUp('')}
+                  >
+                    <span>{L('取消', 'Cancel')}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="ordisChatComposerBox">
               {pendingImages.length > 0 && (
                 <div className="ordisQuickImages">
@@ -5112,6 +7576,16 @@ export default function OrdisCompanion({
                 >
                   <ImagePlus size={14} />
                 </button>
+                <button
+                  type="button"
+                  className="ordisQuickAskImgBtn"
+                  disabled={chatBusy || capturingQuickScreen || pendingImages.length >= 2}
+                  aria-label={L('截取 Warframe 游戏画面', 'Capture Warframe screen')}
+                  title={L('一键截取当前 Warframe 窗口画面', 'One-click capture active Warframe window')}
+                  onClick={() => void handleCaptureQuickScreen()}
+                >
+                  {capturingQuickScreen ? <Loader2 size={14} className="ordisSpin" /> : <Camera size={14} />}
+                </button>
                 <textarea
                   ref={quickAskInputRef}
                   rows={1}
@@ -5153,7 +7627,7 @@ export default function OrdisCompanion({
                     }
                   }}
                 />
-                {voicePrefs.sttEnabled && !chatBusy && (
+                {voicePrefs.sttEnabled && (
                   <button
                     type="button"
                     className={
@@ -5167,12 +7641,16 @@ export default function OrdisCompanion({
                     aria-label={
                       voiceCaptureState === 'listening'
                         ? L('停止语音输入', 'Stop voice input')
-                        : L('语音输入', 'Voice input')
+                        : chatBusy || voiceSpeaking
+                          ? L('打断当前回复并语音输入', 'Interrupt and start voice input')
+                          : L('语音输入', 'Voice input')
                     }
                     title={
                       voiceCaptureState === 'listening'
                         ? L('点击结束录音并转写', 'Stop recording & transcribe')
-                        : L('点击开始语音输入', 'Start voice input')
+                        : chatBusy || voiceSpeaking
+                          ? L('立即打断播报/生成并开始说话', 'Interrupt current reply and speak')
+                          : L('点击开始语音输入', 'Start voice input')
                     }
                     onClick={handleToggleQuickVoice}
                   >
@@ -5180,15 +7658,32 @@ export default function OrdisCompanion({
                   </button>
                 )}
                 {chatBusy ? (
-                  <button
-                    type="button"
-                    className="ordisQuickAskSendBtn is-stop"
-                    aria-label={L('停止生成', 'Stop generating')}
-                    title={L('停止生成', 'Stop generating')}
-                    onClick={stopQuickReply}
-                  >
-                    <Square size={11} fill="currentColor" />
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    {quickAskText.trim().length > 0 && (
+                      <button
+                        type="button"
+                        className="ordisChatInlineBtn is-primary"
+                        aria-label={L('排队追问', 'Queue follow-up')}
+                        title={L('排队追问（当前回复完成后自动发送）', 'Queue follow-up')}
+                        onClick={handleSubmitQuickAsk}
+                      >
+                        <Clock size={11} />
+                        <span>{L('排队', 'Queue')}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="ordisQuickAskSendBtn is-stop"
+                      aria-label={L('停止生成', 'Stop generating')}
+                      title={L('停止生成', 'Stop generating')}
+                      onClick={() => {
+                        quickSteerPromptRef.current = null;
+                        stopQuickReply();
+                      }}
+                    >
+                      <Square size={11} fill="currentColor" />
+                    </button>
+                  </div>
                 ) : (
                   <button
                     type="button"
@@ -5242,7 +7737,15 @@ export default function OrdisCompanion({
             >
               <MessageSquare size={14} />
               <span>{L('桌面对话', 'Chat with Ordis')}</span>
-              <span className="ordisMenuShortcut">2×Shift</span>
+              {quickAskShortcut !== 'off' && (
+                <span className="ordisMenuShortcut">
+                  {quickAskShortcut === 'double_shift'
+                    ? '2×Shift'
+                    : quickAskShortcut === 'alt_space'
+                      ? 'Alt+Space'
+                      : 'Ctrl+Shift+Space'}
+                </span>
+              )}
             </button>
 
             <button
@@ -5251,7 +7754,7 @@ export default function OrdisCompanion({
               className="ordisMenuItem"
               onClick={() => {
                 setMenuPos(null);
-                onOpenAssistant('copilot', undefined, true, desktopSessionRef.current?.id);
+                void handleExpandFullOrdis();
               }}
             >
               <ArrowUpRight size={14} />
@@ -5327,6 +7830,27 @@ export default function OrdisCompanion({
               <Sparkles size={14} />
               <span>{L('戳一下 Ordis', 'Poke Ordis')}</span>
             </button>
+
+            <div className="ordisMenuSizeRow" role="group" aria-label={L('悬浮尺寸', 'Companion size')}>
+              <span>{L('尺寸', 'Size')}</span>
+              <div className="ordisMenuSizeChips">
+                {ORDIS_PET_SIZE_PRESETS.map(preset => {
+                  const active = petSize === preset;
+                  const shortLabel =
+                    preset === 76 ? 'S' : preset === 104 ? 'M' : preset === 132 ? 'L' : 'XL';
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      className={'ordisMenuSizeChip' + (active ? ' is-active' : '')}
+                      onClick={() => handleSelectPetSize(preset)}
+                    >
+                      {shortLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             <button
               type="button"

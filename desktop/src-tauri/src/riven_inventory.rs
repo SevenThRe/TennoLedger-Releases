@@ -309,7 +309,7 @@ fn decode(fp: &Value, t: &Value, cat: &RivenCatalog, r: &mut OwnedRiven) -> Resu
             preview.attributes.clear();
             // A variant need not have its own market slug to support in-game preview.
             let result = decode_base(fp, Some(id), t, cat, &mut preview);
-            if result.as_ref().is_err_and(|error| error != "武器尚未映射市场目录") {
+            if result.as_ref().is_err_and(|error| error.as_str() != "ERR::RIVEN_WEAPON_UNMAPPED") {
                 continue;
             }
             let attributes = preview.attributes;
@@ -336,7 +336,7 @@ fn decode_base(
 ) -> Result<(), String> {
     let compat = match compat_override
         .or_else(|| fp["compat"].as_str())
-        .ok_or("缺少紫卡武器")?
+        .ok_or_else(|| crate::i18n_error::code("RIVEN_WEAPON_MISSING"))?
     {
         "/Lotus/Weapons/Tenno/Melee/Dagger/DarkDaggerBase" => {
             "/Lotus/Weapons/Tenno/Melee/Dagger/DarkDagger"
@@ -350,18 +350,18 @@ fn decode_base(
         .weapons_by_id
         .get(compat)
         .map(|&idx| &cat.weapons[idx])
-        .ok_or("紫卡武器目录尚未收录")?;
+        .ok_or_else(|| crate::i18n_error::code("RIVEN_WEAPON_NOT_IN_CATALOG"))?;
     r.weapon_name = w.name.clone();
     if let Some(category) = w.category.as_deref() {
         r.category = Some(category.to_lowercase());
     }
     r.weapon_slug = w.slug.clone();
-    let buffs = fp["buffs"].as_array().ok_or("紫卡正面词条缺失")?;
+    let buffs = fp["buffs"].as_array().ok_or_else(|| crate::i18n_error::code("RIVEN_BUFFS_MISSING"))?;
     let curses = fp["curses"].as_array().cloned().unwrap_or_default();
     let multi = cat
         .multipliers
         .get(&(buffs.len() as u64, curses.len() as u64))
-        .ok_or("紫卡词条数量无效")?;
+        .ok_or_else(|| crate::i18n_error::code("RIVEN_ATTR_COUNT_INVALID"))?;
     if ["lvl", "lvlReq", "rerolls"]
         .iter()
         .any(|k| fp.get(*k).is_some_and(|v| !v.is_null()) && n(fp, k).is_none())
@@ -369,19 +369,19 @@ fn decode_base(
         || !(8..=16).contains(&r.mastery_level)
         || r.polarity.is_empty()
     {
-        return Err("紫卡等级、极性或洗练字段无效".into());
+        return Err(crate::i18n_error::code("RIVEN_FIELDS_INVALID"));
     }
     let mut names = vec![];
     for (entries, positive) in [(buffs, true), (&curses, false)] {
         for a in entries {
-            let tag = a["Tag"].as_str().ok_or("紫卡词条标识缺失")?;
+            let tag = a["Tag"].as_str().ok_or_else(|| crate::i18n_error::code("RIVEN_ATTR_TAG_MISSING"))?;
             let s = &t["rivenStats"][tag];
             let random = a["Value"]
                 .as_i64()
                 .filter(|n| *n >= 0 && *n <= 1_073_741_820)
-                .ok_or("紫卡随机词条数值无效")?;
-            let base = s["baseValue"].as_f64().ok_or("紫卡词条不在目录中")?;
-            let disposition = w.omega_att.ok_or("武器倾向缺失")?;
+                .ok_or_else(|| crate::i18n_error::code("RIVEN_ATTR_VALUE_INVALID"))?;
+            let base = s["baseValue"].as_f64().ok_or_else(|| crate::i18n_error::code("RIVEN_ATTR_NOT_IN_CATALOG"))?;
+            let disposition = w.omega_att.ok_or_else(|| crate::i18n_error::code("RIVEN_DISPOSITION_MISSING"))?;
             let factor = if positive { multi.good } else { multi.bad };
             let loc = s["localizationString"].as_str().unwrap_or("");
             let mut v = 90.0 * base * disposition * factor;
@@ -397,7 +397,7 @@ fn decode_base(
             v *= (0.9 + random as f64 / 53_687_091.0 / 100.0).clamp(0.9, 1.1);
             let values_by_rank = rank_values(v, loc.contains("Damage to"));
             let v = values_by_rank[r.rank as usize];
-            let slug = s["slug"].as_str().ok_or("紫卡词条尚未映射市场属性")?;
+            let slug = s["slug"].as_str().ok_or_else(|| crate::i18n_error::code("RIVEN_ATTR_UNMAPPED"))?;
             r.attributes.push(RivenAttribute {
                 slug: slug.into(),
                 name: s["name"].as_str().unwrap_or(slug).into(),
@@ -425,7 +425,7 @@ fn decode_base(
     let mut chars = name.chars();
     r.name = chars.next().unwrap().to_uppercase().collect::<String>() + chars.as_str();
     if r.weapon_slug.is_none() {
-        return Err("武器尚未映射市场目录".into());
+        return Err(crate::i18n_error::code("RIVEN_WEAPON_UNMAPPED"));
     }
     Ok(())
 }
@@ -453,11 +453,11 @@ pub fn validate(rivens: &[OwnedRiven]) -> Result<(), String> {
     let cat = riven_catalog();
     let mut ids = BTreeSet::new();
     if rivens.len() > 10000 {
-        return Err("紫卡数量超限".into());
+        return Err(crate::i18n_error::code("RIVEN_COUNT_EXCEEDED"));
     }
     for r in rivens {
         if r.quantity == 0 || r.quantity > 1_000_000_000 {
-            return Err("紫卡库存数量缺失或无效，请重新读取库存".into());
+            return Err(crate::i18n_error::code("RIVEN_QUANTITY_INVALID"));
         }
         if r.id.is_empty()
             || r.id.len() > 600
@@ -474,7 +474,7 @@ pub fn validate(rivens: &[OwnedRiven]) -> Result<(), String> {
                 || p.attributes.len()!=r.attributes.len()
                 || p.attributes.iter().zip(&r.attributes).any(|(a,original)| a.slug!=original.slug || a.positive!=original.positive || invalid_attribute(a,r.rank)))
         {
-            return Err("紫卡库存字段无效或重复".into());
+            return Err(crate::i18n_error::code("RIVEN_INVENTORY_INVALID"));
         }
         if r.tradeable
             && (r.veiled
@@ -498,7 +498,7 @@ pub fn validate(rivens: &[OwnedRiven]) -> Result<(), String> {
                     .as_deref()
                     .is_some_and(|slug| cat.weapon_slugs.contains(slug)))
         {
-            return Err("紫卡交易资料不完整".into());
+            return Err(crate::i18n_error::code("RIVEN_TRADE_DATA_INCOMPLETE"));
         }
     }
     Ok(())
@@ -584,7 +584,7 @@ mod tests {
             if !count.is_null() { entry["ItemCount"] = count; }
             let rows = normalize(&serde_json::json!({"RawUpgrades":[entry]}));
             assert_eq!(rows.len(), 1);
-            assert!(validate(&rows).unwrap_err().contains("库存数量"));
+            assert_eq!(validate(&rows).unwrap_err(), "ERR::RIVEN_QUANTITY_INVALID");
         }
         for count in [1, 4, 1_000_000_000u64] {
             let rows = normalize(&serde_json::json!({"RawUpgrades":[{

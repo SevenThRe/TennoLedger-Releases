@@ -87,13 +87,15 @@ if(Test-Path -LiteralPath $output){throw "Preserve existing signed build: $outpu
 & node (Join-Path $PSScriptRoot 'set-version.mjs') $Version
 if($LASTEXITCODE -ne 0){throw 'Version synchronization failed'}
 if(-not $SkipPrepare){
- $prepare=@('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'prepare-build.ps1'),'-Python',$Python)
+ $prepare=@('-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $PSScriptRoot 'prepare-build.ps1'),'-Python',$Python,'-RebuildCollector')
  if($ResourceArchive){$prepare+=@('-ResourceArchive',(Resolve-Path -LiteralPath $ResourceArchive).Path)}
  & $psExe @prepare
  if($LASTEXITCODE -ne 0){throw 'Build preparation failed'}
 }else{
  & $Python (Join-Path $PSScriptRoot 'build_reference_pack.py')
  if($LASTEXITCODE -ne 0){throw 'Reference artwork pack build failed'}
+ & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'collector-rs/build-collector.ps1') -OutDir (Join-Path $root 'desktop/src-tauri/collector-bin/myframe-collector')
+ if($LASTEXITCODE -ne 0){throw 'Rust collector compilation or self-test failed'}
 }
 if(-not(Test-Path -LiteralPath (Join-Path $root 'desktop/node_modules'))){
  Push-Location (Join-Path $root 'desktop');try{& npm ci;if($LASTEXITCODE -ne 0){throw 'npm ci failed'}}finally{Pop-Location}

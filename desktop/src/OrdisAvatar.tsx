@@ -37,6 +37,8 @@ export type OrdisAvatarProps = {
   diveTiltOverride?: number | null;
   turnXOverride?: number | null;
   talking?: boolean;
+  voiceLevel?: number;
+  glitchVoice?: boolean;
   propKind?: OrdisPropKind;
   useRive?: boolean;
   spinNonce?: number;
@@ -242,14 +244,15 @@ function resolveCubePalette(
     reactionKind === 'plat_gain' ||
     reactionKind === 'endo_gain' ||
     reactionKind === 'kuva_gain' ||
-    mood === 'happy'
+    mood === 'happy' ||
+    mood === 'comfort'
   ) {
     return {
-      halo: reactionKind === 'kuva_gain' ? '#fb7185' : '#5ee6ff',
+      halo: reactionKind === 'kuva_gain' ? '#fb7185' : mood === 'comfort' ? '#34d399' : '#5ee6ff',
       haloOpacity: 0.4,
       coreInner: '#ffffff',
-      coreMid: '#9ff4ff',
-      coreOuter: '#14ccff',
+      coreMid: mood === 'comfort' ? '#a7f3d0' : '#9ff4ff',
+      coreOuter: mood === 'comfort' ? '#10b981' : '#14ccff',
       crackGlow: '#dcfbff',
       waveInner: '#7ceeff',
       waveOuter: '#f2d594',
@@ -259,6 +262,27 @@ function resolveCubePalette(
       isAmberDim: false,
       isForge: false,
       isArbiter: false,
+      isVoid: false,
+      isAlert: false,
+      isVoidJump: false,
+    };
+  }
+  if (mood === 'smug') {
+    return {
+      halo: '#f5de9e',
+      haloOpacity: 0.42,
+      coreInner: '#fffef5',
+      coreMid: '#fde68a',
+      coreOuter: '#d9a94e',
+      crackGlow: '#fef3c7',
+      waveInner: '#fde68a',
+      waveOuter: '#38bdf8',
+      plasmaTint: '#f5de9e',
+      cubeOpacity: 1,
+      isDanger: false,
+      isAmberDim: false,
+      isForge: false,
+      isArbiter: true,
       isVoid: false,
       isAlert: false,
       isVoidJump: false,
@@ -399,8 +423,11 @@ function resolveSentinelEyeMode(
   ) {
     return 'happy';
   }
-  if (reactionKind === 'ducat_spend') {
+  if (reactionKind === 'ducat_spend' || mood === 'smug') {
     return 'sparkle';
+  }
+  if (mood === 'comfort') {
+    return 'happy';
   }
   if (behavior === 'scan_beam') return 'scan';
   if ((mood === 'docked' || behavior === 'doze') && !reactionKind) return 'docked';
@@ -1344,6 +1371,7 @@ function SentinelDroneSvg({
   facing,
   behavior,
   dragInertia,
+  talking = false,
 }: {
   uid: string;
   size: number;
@@ -1355,6 +1383,7 @@ function SentinelDroneSvg({
   facing: OrdisFacing;
   behavior: OrdisBehavior;
   dragInertia: OrdisDragInertia;
+  talking?: boolean;
 }) {
   const eyeMode = resolveSentinelEyeMode(mood, reactionKind, behavior);
   const palette = resolveSentinelPalette(mood, eyeMode);
@@ -1438,14 +1467,16 @@ function SentinelDroneSvg({
 
       {/* Authentic 3D-rendered upper domed Orokin lid + T-finial + curled golden ω lip
           (with static cyan crescents cleanly removed from both circular dark sockets) */}
-      <image
-        href={sentinelLidUrl}
-        x="0"
-        y="0"
-        width="512"
-        height="512"
-        preserveAspectRatio="xMidYMid meet"
-      />
+      {sentinelLidUrl ? (
+        <image
+          href={sentinelLidUrl}
+          x="0"
+          y="0"
+          width="512"
+          height="512"
+          preserveAspectRatio="xMidYMid meet"
+        />
+      ) : null}
 
       {/* Left live optical eye strictly clipped inside the real dark circular lens socket */}
       <g
@@ -1640,14 +1671,16 @@ function SentinelDroneSvg({
             </g>
 
             {/* Authentic 3D-rendered lower split twin-pointed cloak body + dark collar + chest core */}
-            <image
-              href={sentinelBodyUrl}
-              x="0"
-              y="0"
-              width="512"
-              height="512"
-              preserveAspectRatio="xMidYMid meet"
-            />
+            {sentinelBodyUrl ? (
+              <image
+                href={sentinelBodyUrl}
+                x="0"
+                y="0"
+                width="512"
+                height="512"
+                preserveAspectRatio="xMidYMid meet"
+              />
+            ) : null}
 
             {/* Layer 2 — Live Chest Core Glow & Collar Cavity Light Spill */}
             <g className="ordisSentinelCoreLayer" opacity={coreIntensity}>
@@ -1693,7 +1726,7 @@ function SentinelDroneSvg({
                   rx="48"
                   ry="32"
                   fill={`url(#${uid}-chestLedBloom)`}
-                  opacity={eyeMode === 'docked' ? 0.28 : 0.56}
+                  opacity={eyeMode === 'docked' ? 0.28 : talking ? 0.94 : 0.56}
                 />
 
                 {/* Exact pixel-measured glowing chest LED blooms:
@@ -1985,14 +2018,16 @@ function CephalonCubeSvg({
       <g className="ordisCubeTiltGroup" style={tiltStyle} opacity={palette.cubeOpacity}>
         {/* Authentic DE Public Export standing crystalline blue diamond, beveled silver edges,
             hairline cracks, blazing white-cyan core & swirling horizontal plasma wings */}
-        <image
-          href={classicDiamondUrl}
-          x="0"
-          y="0"
-          width="100"
-          height="100"
-          preserveAspectRatio="xMidYMid meet"
-        />
+        {classicDiamondUrl ? (
+          <image
+            href={classicDiamondUrl}
+            x="0"
+            y="0"
+            width="100"
+            height="100"
+            preserveAspectRatio="xMidYMid meet"
+          />
+        ) : null}
 
         {/* Reduced-motion mode stops here: crystal-clear static official DE sprite, zero VFX loops */}
         {!reduced && (
@@ -2200,6 +2235,8 @@ export default function OrdisAvatar({
   diveTiltOverride = null,
   turnXOverride = null,
   talking = false,
+  voiceLevel,
+  glitchVoice,
   propKind = 0,
   useRive = false,
   spinNonce = 0,
@@ -2227,6 +2264,7 @@ export default function OrdisAvatar({
         facing={facing}
         behavior={effectiveBehavior}
         dragInertia={effectiveInertia}
+        talking={talking}
       />
     </span>
   );
@@ -2260,6 +2298,8 @@ export default function OrdisAvatar({
         diveTiltOverride={diveTiltOverride}
         turnXOverride={turnXOverride}
         talking={talking}
+        voiceLevel={voiceLevel}
+        glitchVoice={glitchVoice}
         propKind={propKind}
         fallback={sentinelSvg}
       />

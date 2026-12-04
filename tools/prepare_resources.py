@@ -6,6 +6,57 @@ ROOT = Path(__file__).resolve().parent.parent
 PREFIXES = ('desktop/public/', 'desktop/tests/fixtures/', 'desktop/src-tauri/icons/')
 EXTRA = {'desktop/src-tauri/notification-host/Microsoft.Toolkit.Uwp.Notifications.dll',
          'desktop/src-tauri/notification-host/TOOLKIT-LICENSE.md', 'desktop/src-tauri/helper-bin/LICENSE.txt'}
+OBSOLETE_RESOURCES = frozenset({
+    'desktop/src-tauri/icons/icon.ico',
+    'desktop/src-tauri/icons/notification.png',
+    'desktop/public/reference/shell/AlecaFrame.png',
+    'desktop/public/reference/shell/AlecaFrame.svg',
+    'desktop/public/reference/shell/svg/discord.svg',
+    'desktop/public/reference/analytics.png',
+    'desktop/public/reference/arcane.webp',
+    'desktop/public/reference/attributions.txt',
+    'desktop/public/reference/axi-intact.png',
+    'desktop/public/reference/background1.jpg',
+    'desktop/public/reference/coins.png',
+    'desktop/public/reference/ui/AlecaFrame.png',
+    'desktop/public/reference/ui/CopyScaleSettings.png',
+    'desktop/public/reference/ui/action.png',
+    'desktop/public/reference/ui/arrow-small.png',
+    'desktop/public/reference/ui/arrow.png',
+    'desktop/public/reference/ui/ban.png',
+    'desktop/public/reference/ui/crownDark.png',
+    'desktop/public/reference/ui/custom.png',
+    'desktop/public/reference/ui/email.png',
+    'desktop/public/reference/ui/error.png',
+    'desktop/public/reference/ui/forbidden.png',
+    'desktop/public/reference/ui/group.png',
+    'desktop/public/reference/ui/help.png',
+    'desktop/public/reference/ui/info.png',
+    'desktop/public/reference/ui/kick.png',
+    'desktop/public/reference/ui/maximize.png',
+    'desktop/public/reference/ui/menu.png',
+    'desktop/public/reference/ui/mod_riven_ale.png',
+    'desktop/public/reference/ui/normal.png',
+    'desktop/public/reference/ui/number-1.png',
+    'desktop/public/reference/ui/number-3.png',
+    'desktop/public/reference/ui/patreon.png',
+    'desktop/public/reference/ui/patreon2.png',
+    'desktop/public/reference/ui/plusNegated.png',
+    'desktop/public/reference/ui/recent.png',
+    'desktop/public/reference/ui/share.png',
+    'desktop/public/reference/ui/starEmpty-Hover.png',
+    'desktop/public/reference/ui/steam.png',
+    'desktop/public/reference/ui/subscribeDetailsBanner.png',
+    'desktop/public/reference/ui/tennofinder.png',
+    'desktop/public/reference/ui/tennofinderCircle.png',
+    'desktop/public/reference/ui/user.png',
+})
+# Reserved Warframe game/market UI icons under desktop/public/reference/ui/ intentionally kept
+# for potential future features even though they currently have zero code references (do NOT purge):
+#   LegendaryIcon.png, PathosClamp.webp, Sortie_b.webp, arcane.webp, ducanator.png,
+#   duviriCircuit.png, duviriLoneStory.png, fusionCore.png, mod_riven.png, rivenmarket.png,
+#   tenno.webp, wfMarketIcon.png
+OBSOLETE_RESOURCES_FOLDED = frozenset(path.casefold() for path in OBSOLETE_RESOURCES)
 
 def digest(path):
     with path.open('rb') as stream: return hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -63,6 +114,8 @@ def prepare(archive, expected):
             if not target.resolve().is_relative_to(root_resolved): raise ValueError('Resource escaped project')
             if row.is_dir():
                 continue
+            if row.filename.casefold() in OBSOLETE_RESOURCES_FOLDED:
+                continue
             target.parent.mkdir(parents=True,exist_ok=True)
             temporary=None
             try:
@@ -76,6 +129,10 @@ def prepare(archive, expected):
                 if temporary is not None:
                     temporary.unlink(missing_ok=True)
             extracted+=1
+    for rel in OBSOLETE_RESOURCES:
+        stale = ROOT.joinpath(*PurePosixPath(rel).parts)
+        if stale.is_file() and not stale.is_symlink():
+            stale.unlink(missing_ok=True)
     return extracted
 
 def main():

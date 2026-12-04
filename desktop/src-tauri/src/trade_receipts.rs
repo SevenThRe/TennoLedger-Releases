@@ -1,6 +1,7 @@
 use crate::AppState;
 use rusqlite::OptionalExtension;
 use serde::Serialize;
+use tauri::Manager;
 #[derive(Serialize)]
 pub struct Receipt {
     pub acquired: bool,
@@ -18,11 +19,11 @@ fn key(event: &str, order: &str, account: &str, platform: &str) -> Result<(), St
             .any(|s| s.chars().any(char::is_control))
         || !matches!(platform, "pc" | "ps4" | "xbox" | "switch" | "mobile")
     {
-        return Err("成交回执标识无效".into());
+        return Err(crate::i18n_error::code("TRADE_RECEIPT_ID_INVALID"));
     }
     Ok(())
 }
-fn initialize(db: &rusqlite::Connection) -> Result<(), String> {
+pub(crate) fn initialize(db: &rusqlite::Connection) -> Result<(), String> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS trade_completion_receipts(scope TEXT NOT NULL,event TEXT NOT NULL,order_id TEXT NOT NULL,account TEXT NOT NULL,platform TEXT NOT NULL,status TEXT NOT NULL,error TEXT,updated_at TEXT NOT NULL,PRIMARY KEY(scope,event,order_id,account,platform));").map_err(|e|e.to_string())
 }
 fn reserve(
@@ -34,7 +35,6 @@ fn reserve(
     platform: &str,
 ) -> Result<Receipt, String> {
     key(event, order, account, platform)?;
-    initialize(db)?;
     let added=db.execute("INSERT OR IGNORE INTO trade_completion_receipts(scope,event,order_id,account,platform,status,updated_at)VALUES(?1,?2,?3,?4,?5,'inflight',?6)",rusqlite::params![scope,event,order,account,platform,chrono::Utc::now().to_rfc3339()]).map_err(|e|e.to_string())?;
     let status:String=db.query_row("SELECT status FROM trade_completion_receipts WHERE scope=?1 AND event=?2 AND order_id=?3 AND account=?4 AND platform=?5",rusqlite::params![scope,event,order,account,platform],|r|r.get(0)).map_err(|e|e.to_string())?;
     Ok(Receipt {
@@ -51,51 +51,60 @@ fn status(
     platform: &str,
 ) -> Result<Option<String>, String> {
     key(event, order, account, platform)?;
-    initialize(db)?;
     db.query_row("SELECT status FROM trade_completion_receipts WHERE scope=?1 AND event=?2 AND order_id=?3 AND account=?4 AND platform=?5",rusqlite::params![scope,event,order,account,platform],|r|r.get(0)).optional().map_err(|e|e.to_string())
 }
 #[tauri::command]
-pub fn trade_completion_status(
+pub async fn trade_completion_status(
     event_id: String,
     order_id: String,
     market_account: String,
     platform: String,
     expected_scope: String,
-    state: tauri::State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<Option<String>, String> {
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
-    db.require_expected_scope(Some(&expected_scope))?;
-    status(
-        &db.db,
-        &expected_scope,
-        &event_id,
-        &order_id,
-        &market_account,
-        &platform,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        status(
+            &db.db,
+            &expected_scope,
+            &event_id,
+            &order_id,
+            &market_account,
+            &platform,
+        )
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("TRADE_RECEIPT_TASK_FAILED"))?
 }
 #[tauri::command]
-pub fn trade_completion_intent(
+pub async fn trade_completion_intent(
     event_id: String,
     order_id: String,
     market_account: String,
     platform: String,
     expected_scope: String,
-    state: tauri::State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<Receipt, String> {
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
-    db.require_expected_scope(Some(&expected_scope))?;
-    reserve(
-        &db.db,
-        &expected_scope,
-        &event_id,
-        &order_id,
-        &market_account,
-        &platform,
-    )
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        reserve(
+            &db.db,
+            &expected_scope,
+            &event_id,
+            &order_id,
+            &market_account,
+            &platform,
+        )
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("TRADE_RECEIPT_TASK_FAILED"))?
 }
 #[tauri::command]
-pub fn trade_completion_result(
+pub async fn trade_completion_result(
     event_id: String,
     order_id: String,
     market_account: String,
@@ -103,21 +112,25 @@ pub fn trade_completion_result(
     expected_scope: String,
     outcome: String,
     error: Option<String>,
-    state: tauri::State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<(), String> {
     key(&event_id, &order_id, &market_account, &platform)?;
     if !matches!(outcome.as_str(), "accepted" | "uncertain") {
-        return Err("成交回执状态无效".into());
+        return Err(crate::i18n_error::code("TRADE_RECEIPT_STATUS_INVALID"));
     }
-    let db = state.0.lock().map_err(|_| "数据库锁错误")?;
-    db.require_expected_scope(Some(&expected_scope))?;
-    initialize(&db.db)?;
-    let previous:Option<String>=db.db.query_row("SELECT status FROM trade_completion_receipts WHERE scope=?1 AND event=?2 AND order_id=?3 AND account=?4 AND platform=?5",rusqlite::params![expected_scope,event_id,order_id,market_account,platform],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
-    if previous.as_deref() != Some("inflight") {
-        return Err("成交操作没有有效执行意图，或已完成".into());
-    }
-    db.db.execute("UPDATE trade_completion_receipts SET status=?6,error=?7,updated_at=?8 WHERE scope=?1 AND event=?2 AND order_id=?3 AND account=?4 AND platform=?5",rusqlite::params![expected_scope,event_id,order_id,market_account,platform,outcome,error.map(|s|s.chars().filter(|c|!c.is_control()).take(500).collect::<String>()),chrono::Utc::now().to_rfc3339()]).map_err(|e|e.to_string())?;
-    Ok(())
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let db = state.0.lock().map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+        db.require_expected_scope(Some(&expected_scope))?;
+        let previous:Option<String>=db.db.query_row("SELECT status FROM trade_completion_receipts WHERE scope=?1 AND event=?2 AND order_id=?3 AND account=?4 AND platform=?5",rusqlite::params![expected_scope,event_id,order_id,market_account,platform],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
+        if previous.as_deref() != Some("inflight") {
+            return Err(crate::i18n_error::code("TRADE_RECEIPT_INTENT_MISSING"));
+        }
+        db.db.execute("UPDATE trade_completion_receipts SET status=?6,error=?7,updated_at=?8 WHERE scope=?1 AND event=?2 AND order_id=?3 AND account=?4 AND platform=?5",rusqlite::params![expected_scope,event_id,order_id,market_account,platform,outcome,error.map(|s|s.chars().filter(|c|!c.is_control()).take(500).collect::<String>()),chrono::Utc::now().to_rfc3339()]).map_err(|e|e.to_string())?;
+        Ok(())
+    })
+    .await
+    .map_err(|_| crate::i18n_error::code("TRADE_RECEIPT_TASK_FAILED"))?
 }
 #[cfg(test)]
 mod tests {
@@ -125,6 +138,7 @@ mod tests {
     #[test]
     fn an_intent_is_reserved_once_and_each_scope_is_separate() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
+        initialize(&db).unwrap();
         assert!(status(&db, "a", "game-1", "order", "account", "pc")
             .unwrap()
             .is_none());
@@ -163,6 +177,7 @@ mod tests {
         ));
         {
             let db = rusqlite::Connection::open(&path).unwrap();
+            initialize(&db).unwrap();
             assert!(
                 reserve(&db, "scope", "game-1", "order", "account", "pc")
                     .unwrap()
@@ -170,6 +185,7 @@ mod tests {
             );
         }
         let db = rusqlite::Connection::open(&path).unwrap();
+        initialize(&db).unwrap();
         let restored = reserve(&db, "scope", "game-1", "order", "account", "pc").unwrap();
         assert!(!restored.acquired);
         assert_eq!(restored.status, "inflight");

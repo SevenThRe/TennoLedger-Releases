@@ -7,6 +7,7 @@ import {freshAccount} from './dataFreshness';
 import {playerPopoverPosition,type PlayerPopoverPosition} from './playerPopover';
 import './playerCard.css';
 import {memo,useEffect,useMemo,useState,useRef} from 'react';
+import {listen} from '@tauri-apps/api/event';
 import {invoke} from '@tauri-apps/api/core';
 import {useTranslation} from 'react-i18next';
 import {native} from './api';
@@ -61,7 +62,13 @@ useEffect(()=>{
   syncPulseTimer.current=setTimeout(()=>{syncPulseTimer.current=null;syncPulsingRef.current=false;setSyncPulsing(false);},900);
  };
  window.addEventListener('tennoledger-ordis-borrow-currency',onBorrow);
- return()=>window.removeEventListener('tennoledger-ordis-borrow-currency',onBorrow);
+ let disposed=false;
+ const offNative=native?listen('ordis-borrow-currency',()=>{if(!disposed)onBorrow();}):null;
+ return()=>{
+  disposed=true;
+  window.removeEventListener('tennoledger-ordis-borrow-currency',onBorrow);
+  void offNative?.then(fn=>fn()).catch(()=>{});
+ };
 },[reduced]);
 useEffect(()=>()=>clearSyncPulseTimers(),[]);
 const paused=native&&!status.enabled&&status.code!=='preview';

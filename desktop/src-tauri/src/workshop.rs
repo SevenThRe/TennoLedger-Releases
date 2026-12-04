@@ -40,10 +40,10 @@ struct Context<'a> {
     nodes: usize,
 }
 fn add(a: u64, b: u64) -> Result<u64, String> {
-    a.checked_add(b).ok_or("制造需求溢出".into())
+    a.checked_add(b).ok_or_else(|| crate::i18n_error::code("WORKSHOP_DEMAND_OVERFLOW"))
 }
 fn mul(a: u64, b: u64) -> Result<u64, String> {
-    a.checked_mul(b).ok_or("制造需求溢出".into())
+    a.checked_mul(b).ok_or_else(|| crate::i18n_error::code("WORKSHOP_DEMAND_OVERFLOW"))
 }
 fn is_market_resource_blueprint_recipe(recipe: &crate::collection::Recipe) -> bool {
     recipe
@@ -62,7 +62,7 @@ impl Context<'_> {
     ) -> Result<(Node, u64), String> {
         self.nodes += 1;
         if self.nodes > 10000 || path.len() > 32 || path.iter().any(|s| s == id) {
-            return Err("配方循环或超过树大小限制".into());
+            return Err(crate::i18n_error::code("WORKSHOP_RECIPE_CYCLE"));
         }
         let owned = if root {
             Some(0)
@@ -113,7 +113,7 @@ impl Context<'_> {
             return Ok((node, 0));
         };
         if recipe.output == 0 {
-            return Err("配方产量为零".into());
+            return Err(crate::i18n_error::code("WORKSHOP_RECIPE_ZERO_YIELD"));
         }
         let batches = amount.div_ceil(recipe.output);
         let duration = mul(recipe.seconds, batches)?;
@@ -137,7 +137,7 @@ impl Context<'_> {
                 });
             let entry = &mut parts[index].1;
             if entry.1 != p.reusable {
-                return Err("同一物料可复用属性冲突".into());
+                return Err(crate::i18n_error::code("WORKSHOP_REUSABLE_CONFLICT"));
             }
             entry.0 = if p.reusable {
                 entry.0.max(n)
@@ -176,10 +176,10 @@ impl Context<'_> {
 }
 pub fn build(c: &Catalog, s: &Snapshot, id: &str, quantity: u64) -> Result<TreePlan, String> {
     if quantity == 0 || quantity > 1000 {
-        return Err("制造数量必须为 1–1000".into());
+        return Err(crate::i18n_error::code("FOUNDRY_BATCH_INVALID"));
     }
     if !c.items.iter().any(|i| i.id == id && i.recipe.is_some()) {
-        return Err("没有制造配方".into());
+        return Err(crate::i18n_error::code("FOUNDRY_NO_RECIPE"));
     }
     let mut ctx = Context {
         items: c.items.iter().map(|i| (i.id.as_str(), i)).collect(),

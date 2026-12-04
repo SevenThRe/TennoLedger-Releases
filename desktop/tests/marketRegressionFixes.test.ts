@@ -116,6 +116,7 @@ test('InventorySale supports non-PC platforms, scoped requests, 250ms order-even
   './saleFilter':{buildListedBySlug:()=>new Map(),countOverlisted:()=>0,resolveListedForItem:()=>null},
   './ThemeSelect':{default:()=>null,__esModule:true},
   './InventorySaleTooltip':{default:()=>null,SALE_TOOLTIP_CLOSE_GRACE_MS:160,__esModule:true},
+  './resourceDemand':{isInventoryAvailable:(s:{complete?:boolean;missingOwnedGroups?:readonly string[]|null}|null|undefined)=>Boolean(s?.complete)},
   './marketEvents':{subscribeMarketOrdersChanged:()=>()=>{}},
   './staticDataCache':{fetchJsonCached:async()=>({})},
   './MotionProvider':{TabPill:()=>null},

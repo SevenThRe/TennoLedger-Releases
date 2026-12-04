@@ -28,7 +28,7 @@ pub struct Changes {
 }
 pub const HARROW_CHASSIS:&str="/Lotus/Types/Recipes/WarframeRecipes/PriestChassisBlueprint";
 fn rank_total(ranks:&BTreeMap<u32,u64>,arcane:bool)->Result<u64,String>{
- let mut total=0u64;for (&rank,&quantity) in ranks{if rank>100{return Err("增量等级无效".into());}let factor=if arcane{(u64::from(rank)+1)*(u64::from(rank)+2)/2}else{1};total=total.checked_add(quantity.checked_mul(factor).ok_or("增量数量溢出")?).ok_or("增量数量溢出")?;}Ok(total)
+ let mut total=0u64;for (&rank,&quantity) in ranks{if rank>100{return Err(crate::i18n_error::code("INV_CHANGE_RANK_INVALID"));}let factor=if arcane{(u64::from(rank)+1)*(u64::from(rank)+2)/2}else{1};total=total.checked_add(quantity.checked_mul(factor).ok_or_else(|| crate::i18n_error::code("INV_CHANGE_OVERFLOW"))?).ok_or_else(|| crate::i18n_error::code("INV_CHANGE_OVERFLOW"))?;}Ok(total)
 }
 impl Changes {
  fn rank_gains(&self,snapshot:&Snapshot,id:&str,added:u64,arcane:bool)->Result<Option<BTreeMap<u32,u64>>,String>{
@@ -43,7 +43,7 @@ impl Changes {
  }
  pub fn record(&mut self,snapshot:&Snapshot,catalog:&Catalog)->Result<(),String>{
   if !snapshot.inventory_available()||snapshot.account_scope.is_none(){return Ok(());}
-  let at=chrono::DateTime::parse_from_rfc3339(&snapshot.captured_at).map_err(|_|"增量快照时间无效")?;
+  let at=chrono::DateTime::parse_from_rfc3339(&snapshot.captured_at).map_err(|_|crate::i18n_error::code("INV_CHANGE_TIME_INVALID"))?;
   if self.captured_at.as_ref().and_then(|s|chrono::DateTime::parse_from_rfc3339(s).ok()).is_some_and(|old|at<=old){return Ok(());}
   let categories:BTreeMap<_,_>=catalog.items.iter().map(|i|(i.id.as_str(),i.category.as_str())).collect();
   let mut counts=snapshot.counts.clone();let mut unknown=BTreeSet::new();
@@ -64,16 +64,28 @@ impl Changes {
    let gains=if upgraded{self.rank_gains(snapshot,id,added,arcane)?}else{None};
    let existed=self.pending.contains_key(id);
    let row=self.pending.entry(id.clone()).or_insert_with(||Change{quantity:0,first_seen:snapshot.captured_at.clone(),last_seen:snapshot.captured_at.clone(),arcane_copies:arcane,rank_quantities:gains.clone()});
-   if existed {row.rank_quantities=match (&row.rank_quantities,gains){(Some(old),Some(new))=>{let mut all=old.clone();for(rank,count)in new{let entry=all.entry(rank).or_default();*entry=entry.checked_add(count).ok_or("增量等级数量溢出")?;}Some(all)},_=>None};}
-   row.quantity=row.quantity.checked_add(added).ok_or("增量数量溢出")?;row.last_seen=snapshot.captured_at.clone();
+   if existed {row.rank_quantities=match (&row.rank_quantities,gains){(Some(old),Some(new))=>{let mut all=old.clone();for(rank,count)in new{let entry=all.entry(rank).or_default();*entry=entry.checked_add(count).ok_or_else(|| crate::i18n_error::code("INV_CHANGE_OVERFLOW"))?;}Some(all)},_=>None};}
+   row.quantity=row.quantity.checked_add(added).ok_or_else(|| crate::i18n_error::code("INV_CHANGE_OVERFLOW"))?;
+   let prior_first=chrono::DateTime::parse_from_rfc3339(&row.first_seen).ok();
+   let prior_last=chrono::DateTime::parse_from_rfc3339(&row.last_seen).ok();
+   let min_allowed=match (prior_first,prior_last){
+    (Some(f),Some(l))=>Some(if f>=l{(f,&row.first_seen)}else{(l,&row.last_seen)}),
+    (Some(f),None)=>Some((f,&row.first_seen)),
+    (None,Some(l))=>Some((l,&row.last_seen)),
+    (None,None)=>None,
+   };
+   row.last_seen=match min_allowed{
+    Some((floor,floor_str)) if at<floor=>floor_str.clone(),
+    _=>snapshot.captured_at.clone(),
+   };
   }}
-  self.baseline=Some(counts);self.baseline_ranks=snapshot.upgrade_counts_by_rank.clone();self.unknown=unknown;self.captured_at=Some(snapshot.captured_at.clone());self.revision=self.revision.checked_add(1).ok_or("增量版本溢出")?;Ok(())
+  self.baseline=Some(counts);self.baseline_ranks=snapshot.upgrade_counts_by_rank.clone();self.unknown=unknown;self.captured_at=Some(snapshot.captured_at.clone());self.revision=self.revision.checked_add(1).ok_or_else(|| crate::i18n_error::code("INV_CHANGE_REV_OVERFLOW"))?;Ok(())
  }
- pub fn acknowledge(&mut self,revision:u64)->Result<(),String>{if revision!=self.revision{return Err("有新的物品记录，请刷新后再标记已读".into());}self.pending.clear();self.revision=self.revision.checked_add(1).ok_or("增量版本溢出")?;Ok(())}
+ pub fn acknowledge(&mut self,revision:u64)->Result<(),String>{if revision!=self.revision{return Err(crate::i18n_error::code("INV_CHANGE_STALE_REVISION"));}self.pending.clear();self.revision=self.revision.checked_add(1).ok_or_else(|| crate::i18n_error::code("INV_CHANGE_REV_OVERFLOW"))?;Ok(())}
  pub fn reset_baseline(&mut self){self.baseline=None;self.baseline_ranks=None;self.captured_at=None;self.unknown.clear();}
- pub fn validate(&self)->Result<(),String>{if self.captured_at.as_ref().is_some_and(|s|chrono::DateTime::parse_from_rfc3339(s).is_err())||self.baseline.as_ref().is_some_and(|b|b.keys().any(|id|!id.starts_with("/Lotus/")||id.len()>512))||self.unknown.iter().any(|id|!id.starts_with("/Lotus/")||id.len()>512)||self.pending.len()>100_000||self.baseline.as_ref().is_some_and(|b|b.len()>100_000)||self.pending.iter().any(|(id,c)|!id.starts_with("/Lotus/")||id.len()>512||c.quantity==0||chrono::DateTime::parse_from_rfc3339(&c.first_seen).is_err()||chrono::DateTime::parse_from_rfc3339(&c.last_seen).is_err()){return Err("库存增量记录无效".into());}
-  if let Some(baseline)=&self.baseline_ranks{if baseline.len()>100000||baseline.iter().any(|(id,ranks)|!id.starts_with("/Lotus/")||id.len()>512||ranks.as_ref().is_some_and(|r|r.len()>101||r.iter().any(|(rank,count)|*rank>100||*count>1_000_000_000))){return Err("库存增量等级基线无效".into());}}
-  for row in self.pending.values(){if chrono::DateTime::parse_from_rfc3339(&row.first_seen).map_err(|_|"增量日期无效")?>chrono::DateTime::parse_from_rfc3339(&row.last_seen).map_err(|_|"增量日期无效")?{return Err("增量日期顺序无效".into());}if let Some(ranks)=&row.rank_quantities{if ranks.is_empty()||ranks.len()>101||ranks.values().any(|n|*n==0)||rank_total(ranks,row.arcane_copies)?!=row.quantity{return Err("库存增量等级份数不一致".into());}}}Ok(())}
+ pub fn validate(&self)->Result<(),String>{if self.captured_at.as_ref().is_some_and(|s|chrono::DateTime::parse_from_rfc3339(s).is_err())||self.baseline.as_ref().is_some_and(|b|b.keys().any(|id|!id.starts_with("/Lotus/")||id.len()>512))||self.unknown.iter().any(|id|!id.starts_with("/Lotus/")||id.len()>512)||self.pending.len()>100_000||self.baseline.as_ref().is_some_and(|b|b.len()>100_000)||self.pending.iter().any(|(id,c)|!id.starts_with("/Lotus/")||id.len()>512||c.quantity==0||chrono::DateTime::parse_from_rfc3339(&c.first_seen).is_err()||chrono::DateTime::parse_from_rfc3339(&c.last_seen).is_err()){return Err(crate::i18n_error::code("INV_CHANGE_INVALID"));}
+  if let Some(baseline)=&self.baseline_ranks{if baseline.len()>100000||baseline.iter().any(|(id,ranks)|!id.starts_with("/Lotus/")||id.len()>512||ranks.as_ref().is_some_and(|r|r.len()>101||r.iter().any(|(rank,count)|*rank>100||*count>1_000_000_000))){return Err(crate::i18n_error::code("INV_CHANGE_BASELINE_INVALID"));}}
+  for row in self.pending.values(){if chrono::DateTime::parse_from_rfc3339(&row.first_seen).map_err(|_|crate::i18n_error::code("INV_CHANGE_TIME_INVALID"))?>chrono::DateTime::parse_from_rfc3339(&row.last_seen).map_err(|_|crate::i18n_error::code("INV_CHANGE_TIME_INVALID"))?{return Err(crate::i18n_error::code("INV_CHANGE_DATE_ORDER_INVALID"));}if let Some(ranks)=&row.rank_quantities{if ranks.is_empty()||ranks.len()>101||ranks.values().any(|n|*n==0)||rank_total(ranks,row.arcane_copies)?!=row.quantity{return Err(crate::i18n_error::code("INV_CHANGE_RANK_MISMATCH"));}}}Ok(())}
 }
 #[cfg(test)]mod tests{
  use super::*;
@@ -89,6 +101,41 @@ impl Changes {
   s.captured_at=shot(2,1).captured_at;s.upgrade_counts_by_rank=Some(BTreeMap::from([(arcane.into(),Some(BTreeMap::from([(1,1)]))),(mod_id.into(),Some(BTreeMap::from([(0,1)])))]));c.record(&s,&catalog).unwrap();assert!(!c.pending.contains_key(arcane));assert_eq!(c.pending[mod_id].quantity,1);c.acknowledge(c.revision).unwrap();
   s.captured_at=shot(3,1).captured_at;s.upgrade_counts_by_rank.as_mut().unwrap().insert(mod_id.into(),Some(BTreeMap::from([(5,1)])));c.record(&s,&catalog).unwrap();assert!(c.pending.is_empty());
   s.captured_at=shot(4,1).captured_at;s.upgrade_counts_by_rank.as_mut().unwrap().insert(arcane.into(),None);c.record(&s,&catalog).unwrap();s.captured_at=shot(5,1).captured_at;s.upgrade_counts_by_rank.as_mut().unwrap().insert(arcane.into(),Some(BTreeMap::from([(5,1)])));c.record(&s,&catalog).unwrap();assert!(c.pending.is_empty(),"unknown rank data cannot establish gains");
+ }
+ #[test]fn reset_baseline_clamps_pending_last_seen_and_preserves_monotonic_dates(){
+  let item="/Lotus/Weapons/Syndicates/PerrinSequence/Pistols/PSDualCestra";
+  let mut c=Changes::default();
+  c.record(&shot(10,1),&cat()).unwrap();
+  c.record(&shot(12,3),&cat()).unwrap();
+  assert_eq!(c.pending[item].quantity,2);
+  assert_eq!(c.pending[item].first_seen,"2026-10-12T00:00:00Z");
+  assert_eq!(c.pending[item].last_seen,"2026-10-12T00:00:00Z");
+  // Advance last_seen to day 15 so first_seen < prior last_seen.
+  c.record(&shot(15,4),&cat()).unwrap();
+  assert_eq!(c.pending[item].quantity,3);
+  assert_eq!(c.pending[item].first_seen,"2026-10-12T00:00:00Z");
+  assert_eq!(c.pending[item].last_seen,"2026-10-15T00:00:00Z");
+
+  // Re-baseline and replay older timestamps before first_seen (day 8 -> day 9)
+  // and between first_seen and prior last_seen (day 13).
+  c.reset_baseline();
+  c.record(&shot(8,1),&cat()).unwrap();
+  c.record(&shot(9,2),&cat()).unwrap();
+  assert_eq!(c.pending[item].quantity,4);
+  assert_eq!(c.pending[item].first_seen,"2026-10-12T00:00:00Z");
+  assert_eq!(c.pending[item].last_seen,"2026-10-15T00:00:00Z");
+  c.validate().unwrap();
+
+  c.record(&shot(13,3),&cat()).unwrap();
+  assert_eq!(c.pending[item].quantity,5);
+  assert_eq!(c.pending[item].last_seen,"2026-10-15T00:00:00Z");
+  c.validate().unwrap();
+
+  // Advancing past prior last_seen updates normally.
+  c.record(&shot(16,4),&cat()).unwrap();
+  assert_eq!(c.pending[item].quantity,6);
+  assert_eq!(c.pending[item].last_seen,"2026-10-16T00:00:00Z");
+  c.validate().unwrap();
  }
 
 }

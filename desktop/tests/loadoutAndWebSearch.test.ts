@@ -28,6 +28,7 @@ import {
   serializeWebSearchConfig,
 } from '../src/assistant/webSearchModel.ts';
 import { classifyAssistantError } from '../src/assistant/errorModel.ts';
+import { executeWebSearch, fetchWebPageExcerpt } from '../src/assistant/webSearchRuntime.ts';
 import { extractAssistantCardsFromToolResults } from '../src/assistantConfigModel.ts';
 import { buildFollowUpChips } from '../src/assistant/suggestionsModel.ts';
 
@@ -358,18 +359,29 @@ test('webSearchModel builds layered requests, parses payloads, and classifies pr
     maxResults: 4,
   });
   assert.equal(builtin.length, 4);
-  assert.equal(builtin[0].id, 'huiji_wiki');
-  assert.equal(builtin[1].id, 'official_wiki');
-  assert.equal(builtin[2].id, 'reddit_warframe');
-  assert.equal(builtin[3].id, 'bilibili_public');
-  assert.equal(builtin[3].region, 'domestic');
-  assert.ok(builtin[3].url.startsWith('https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword='));
+  assert.deepEqual(
+    builtin.map(r => r.id),
+    ['reddit_warframe', 'bilibili_public', 'huiji_wiki', 'official_wiki'],
+  );
+  assert.equal(builtin[1].region, 'domestic');
+  assert.ok(builtin[1].url.startsWith('https://api.bilibili.com/x/web-interface/search/type?search_type=video&keyword='));
+
+  const bilibiliFocused = buildBuiltinPublicSearchRequests({
+    query: '托里德 配卡',
+    siteFocus: 'bilibili',
+    maxResults: 4,
+  });
+  assert.equal(bilibiliFocused[0].id, 'bilibili_public');
 
   const wikiOnly = buildBuiltinPublicSearchRequests({
     query: 'Torid',
     siteFocus: 'wiki',
     maxResults: 4,
   });
+  assert.deepEqual(
+    wikiOnly.map(r => r.id),
+    ['huiji_wiki', 'official_wiki'],
+  );
   assert.equal(wikiOnly.some(r => r.id === 'bilibili_public'), false);
 
   const overframeFallback = buildBuiltinPublicSearchRequests({
@@ -478,6 +490,20 @@ test('bilibili_public parser strips keyword tags and constructs video URLs', () 
   assert.equal(items[0].url, 'https://www.bilibili.com/video/BV1Ab4y1c7De');
   assert.equal(items[0].source, 'bilibili.com');
   assert.equal(items[0].publishedAt, '2024-03-09');
+
+  // Non-zero Bilibili risk-control codes (-412 / -352) must yield empty results
+  assert.deepEqual(
+    parseSearchSourcePayload('bilibili_public', {
+      code: -412,
+      message: '由于触发哔哩哔哩安全风控策略，该次访问请求被拒绝。',
+      data: { result: [{ bvid: 'BV1Ab4y1c7De', title: 'Should be ignored' }] },
+    }),
+    [],
+  );
+  assert.deepEqual(
+    parseSearchSourcePayload('bilibili_public', { code: -352, message: '风控校验失败' }),
+    [],
+  );
 });
 
 test('isAllowedExcerptUrl enforces Warframe allowlist and blocks untrusted hosts', () => {
@@ -786,4 +812,83 @@ test('resolveBuildLoadout calculates 80/40 capacity for Kuva/Tenet/Coda/Paracesi
     catalog: rank40Catalog,
   });
   assert.equal(toridNoCat.capacityBase, 30);
+});
+
+test('native web_search and fetchWebPageExcerpt pass requestId and invoke assistant_http_cancel on abort', async () => {
+  // 1. executeWebSearch native cancellation
+  const searchRequestIds: string[] = [];
+  const searchCancelledIds: string[] = [];
+  const searchCtrl = new AbortController();
+
+  const searchPromise = executeWebSearch({
+    query: 'Torid incarnon build',
+    siteFocus: 'builds',
+    configOverride: { ...defaultWebSearchConfig(), enabled: true },
+    abortSignal: searchCtrl.signal,
+    nativeTransport: {
+      forceNative: true,
+      invokeImpl: async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+        if (cmd === 'assistant_http_request') {
+          const rid = typeof args?.requestId === 'string' ? args.requestId : '';
+          assert.ok(rid.startsWith('ws-req-'), `Expected ws-req-* requestId, got ${rid}`);
+          searchRequestIds.push(rid);
+          return await new Promise<T>(() => {
+            // Hang until aborted
+          });
+        }
+        if (cmd === 'assistant_http_cancel') {
+          searchCancelledIds.push(String(args?.requestId ?? ''));
+          return true as T;
+        }
+        throw new Error(`Unexpected command: ${cmd}`);
+      },
+    },
+  });
+
+  await new Promise(r => setTimeout(r, 15));
+  searchCtrl.abort();
+  const searchRes = await searchPromise;
+  assert.equal(searchRes.ok, false);
+  assert.ok(searchRequestIds.length > 0, 'Should issue native assistant_http_request calls');
+  assert.deepEqual(
+    [...searchCancelledIds].sort(),
+    [...searchRequestIds].sort(),
+    'Every in-flight native web search request must be cancelled via assistant_http_cancel',
+  );
+
+  // 2. fetchWebPageExcerpt native cancellation
+  const excerptRequestIds: string[] = [];
+  const excerptCancelledIds: string[] = [];
+  const excerptCtrl = new AbortController();
+
+  const excerptPromise = fetchWebPageExcerpt(
+    'https://wiki.warframe.com/w/Torid',
+    6_000,
+    excerptCtrl.signal,
+    {
+      forceNative: true,
+      invokeImpl: async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+        if (cmd === 'assistant_http_request') {
+          const rid = typeof args?.requestId === 'string' ? args.requestId : '';
+          assert.ok(rid.startsWith('ws-req-'));
+          excerptRequestIds.push(rid);
+          return await new Promise<T>(() => {
+            // Hang until aborted
+          });
+        }
+        if (cmd === 'assistant_http_cancel') {
+          excerptCancelledIds.push(String(args?.requestId ?? ''));
+          return true as T;
+        }
+        throw new Error(`Unexpected command: ${cmd}`);
+      },
+    },
+  );
+
+  await new Promise(r => setTimeout(r, 15));
+  excerptCtrl.abort();
+  const excerptRes = await excerptPromise;
+  assert.equal(excerptRes, null);
+  assert.equal(excerptRequestIds.length, 1);
+  assert.deepEqual(excerptCancelledIds, excerptRequestIds);
 });

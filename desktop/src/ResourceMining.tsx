@@ -26,6 +26,7 @@ import {
  type ZoneMiningPlan,
 } from './miningPlannerModel';
 import {useEscapeHandler} from './escapeStack';
+import {useFocusTrap} from './useFocusTrap';
 import './resourceMining.css';
 
 type Props={
@@ -123,6 +124,7 @@ export default function ResourceMining({catalog,items,snapshot,en,busy,canFavori
 
  const openerRef=useRef<HTMLButtonElement|null>(null);
  const closeBtnRef=useRef<HTMLButtonElement|null>(null);
+ const modalDialogRef=useRef<HTMLDivElement|null>(null);
 
  useEffect(()=>{
   const loaded=parseMiningPrefs(localStorage.getItem(storageKey));
@@ -173,6 +175,7 @@ export default function ResourceMining({catalog,items,snapshot,en,busy,canFavori
  };
 
  useEscapeHandler(Boolean(openedMineralId),closeModal);
+ useFocusTrap(Boolean(openedMineralId),modalDialogRef,{autoFocus:true,restoreFocus:true});
 
  useEffect(()=>{
   if(!openedMineralId)return;
@@ -622,6 +625,8 @@ export default function ResourceMining({catalog,items,snapshot,en,busy,canFavori
    {openedMineral&&portalTarget&&createPortal(
     <div className="miningDetailShade" onClick={e=>{if(e.target===e.currentTarget)closeModal();}}>
      <div
+      ref={modalDialogRef}
+      tabIndex={-1}
       className="miningDetailDialog"
       role="dialog"
       aria-modal="true"

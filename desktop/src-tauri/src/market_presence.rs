@@ -299,7 +299,7 @@ impl Protocol {
             return None;
         }
         if route == "@wfm|cmd/auth/signIn:error" {
-            self.view.error = Some("市场状态认证失败，请重新登录".into());
+            self.view.error = Some(crate::i18n_error::code("PRESENCE_AUTH_FAILED"));
             self.view.authenticated = false;
             return None;
         }
@@ -343,7 +343,7 @@ impl Protocol {
             if self.pending_id.as_deref() == value["id"].as_str() {
                 self.pending_id = None;
                 self.view.pending = false;
-                self.view.error = Some("市场未接受此次状态变更".into());
+                self.view.error = Some(crate::i18n_error::code("PRESENCE_STATUS_REJECTED"));
             }
             return None;
         }
@@ -431,11 +431,11 @@ fn apply_auto_command(
 }
 fn connect(credential: PresenceCredential) -> Result<Active, String> {
     if !crate::market::presence_epoch_current(credential.epoch) {
-        return Err("市场会话已变化".into());
+        return Err(crate::i18n_error::code("PRESENCE_SESSION_CHANGED"));
     }
     let stream = crate::presence_transport::open()?;
     if let Ok(mut control) = TCP.get_or_init(|| Mutex::new(None)).lock() {
-        *control = Some(stream.try_clone().map_err(|_| "状态连接初始化失败")?);
+        *control = Some(stream.try_clone().map_err(|_| crate::i18n_error::code("PRESENCE_CONNECT_INIT_FAILED"))?);
     }
     let request = crate::presence_transport::request()?;
     let config = WebSocketConfig::default()
@@ -450,7 +450,7 @@ fn connect(credential: PresenceCredential) -> Result<Active, String> {
         .and_then(|h| h.to_str().ok())
         != Some("wfm")
     {
-        return Err("状态服务未确认 wfm 子协议".into());
+        return Err(crate::i18n_error::code("PRESENCE_SUBPROTOCOL_MISSING"));
     }
     match socket.get_mut() {
         MaybeTlsStream::Plain(t) => {
@@ -462,7 +462,7 @@ fn connect(credential: PresenceCredential) -> Result<Active, String> {
         _ => {}
     }
     if !crate::market::presence_epoch_current(credential.epoch) {
-        return Err("市场会话已变化".into());
+        return Err(crate::i18n_error::code("PRESENCE_SESSION_CHANGED"));
     }
     let auth_id = format!("auth-{}", credential.epoch);
     socket
@@ -471,7 +471,7 @@ fn connect(credential: PresenceCredential) -> Result<Active, String> {
                 .to_string()
                 .into(),
         ))
-        .map_err(|_| "状态认证请求发送失败")?;
+        .map_err(|_| crate::i18n_error::code("PRESENCE_AUTH_SEND_FAILED"))?;
     Ok(Active {
         socket,
         epoch: credential.epoch,
@@ -654,7 +654,7 @@ fn actor() -> &'static Actor {
                                     }
                                     Err(_) => {
                                         a.protocol.view.error =
-                                            Some("状态发送结果未知，请重连核对服务端状态".into());
+                                            Some(crate::i18n_error::code("PRESENCE_SEND_UNKNOWN"));
                                         close_transport();
                                         a.protocol.view.connected = false;
                                         a.protocol.view.ready = false;
@@ -701,7 +701,7 @@ fn actor() -> &'static Actor {
                                 }
                                 Err(_) => {
                                     a.protocol.view.error =
-                                        Some("Auto 状态发送结果未知，请重连核对".into());
+                                        Some(crate::i18n_error::code("PRESENCE_AUTO_SEND_UNKNOWN"));
                                     close_transport();
                                     a.protocol.view.connected = false;
                                     a.protocol.view.ready = false;
@@ -771,7 +771,7 @@ fn actor() -> &'static Actor {
                     a.protocol.view.pending = false;
                     a.protocol.pending_id = None;
                     a.pending_at = None;
-                    a.protocol.view.error = Some("状态回执超时，请重连核对；未自动重试".into());
+                    a.protocol.view.error = Some(crate::i18n_error::code("PRESENCE_ACK_TIMEOUT"));
                     publish(&output, a.protocol.view.clone());
                 }
                 if disconnected {
@@ -779,14 +779,11 @@ fn actor() -> &'static Actor {
                     let view = PresenceView {
                         account_id: a.protocol.view.account_id.clone(),
                         platform: a.protocol.view.platform.clone(),
-                        error: Some(
-                            if auth_failed {
-                                "状态认证失败，请重新登录"
-                            } else {
-                                "状态连接已断开，正在等待重连"
-                            }
-                            .into(),
-                        ),
+                        error: Some(if auth_failed {
+                            crate::i18n_error::code("PRESENCE_AUTH_FAILED")
+                        } else {
+                            crate::i18n_error::code("PRESENCE_DISCONNECTED")
+                        }),
                         auto_mode: !auth_failed && auto_epoch == Some(disconnected_epoch),
                         ..Default::default()
                     };
@@ -829,24 +826,24 @@ pub async fn market_presence(
             "connect" | "reconnect" => worker
                 .tx
                 .try_send(Command::Connect(credential, action == "reconnect"))
-                .map_err(|_| "状态任务忙，请稍后重试")?,
+                .map_err(|_| crate::i18n_error::code("PRESENCE_WORKER_BUSY"))?,
             "set" => {
                 let status = status
                     .filter(|s| matches!(s.as_str(), "online" | "ingame" | "invisible"))
-                    .ok_or("状态值无效")?;
+                    .ok_or_else(|| crate::i18n_error::code("PRESENCE_STATUS_INVALID"))?;
                 worker
                     .tx
                     .try_send(Command::Set {
                         epoch: credential.epoch,
                         status,
                     })
-                    .map_err(|_| "状态任务忙，请稍后重试")?;
+                    .map_err(|_| crate::i18n_error::code("PRESENCE_WORKER_BUSY"))?;
             }
             "auto" => {
                 let enabled = match status.as_deref() {
                     Some("true") => true,
                     Some("false") => false,
-                    _ => return Err("Auto 模式值无效".into()),
+                    _ => return Err(crate::i18n_error::code("PRESENCE_AUTO_MODE_INVALID")),
                 };
                 worker
                     .tx
@@ -854,12 +851,12 @@ pub async fn market_presence(
                         epoch: credential.epoch,
                         enabled,
                     })
-                    .map_err(|_| "状态任务忙，请稍后重试")?;
+                    .map_err(|_| crate::i18n_error::code("PRESENCE_WORKER_BUSY"))?;
             }
             "state" => {}
-            _ => return Err("未知状态操作".into()),
+            _ => return Err(crate::i18n_error::code("PRESENCE_ACTION_UNKNOWN")),
         }
-        let view = worker.view.lock().map_err(|_| "状态锁错误")?.clone();
+        let view = worker.view.lock().map_err(|_| crate::i18n_error::code("PRESENCE_LOCK_FAILED"))?.clone();
         if !view.account_id.is_empty()
             && (view.account_id != expected_account || view.platform != expected_platform)
         {
@@ -868,7 +865,7 @@ pub async fn market_presence(
         Ok(view)
     })
     .await
-    .map_err(|_| "状态任务失败".to_string())?
+    .map_err(|_| crate::i18n_error::code("PRESENCE_TASK_FAILED"))?
 }
 
 #[cfg(test)]

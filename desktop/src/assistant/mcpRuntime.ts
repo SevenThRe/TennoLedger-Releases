@@ -187,17 +187,30 @@ export async function discoverExternalMcpServerTools(
         }))
     : [];
 
-  const updatedServer: ExternalMcpServerConfig = {
+  const discoveredAtMs = Date.now();
+  let updatedServer: ExternalMcpServerConfig = {
     ...server,
     url: urlCheck.normalizedUrl,
     discoveredTools,
-    lastDiscoveredAtMs: Date.now(),
+    lastDiscoveredAtMs: discoveredAtMs,
   };
 
   if (options?.persist !== false) {
-    const nextList = [...currentList];
-    nextList[idx] = updatedServer;
-    saveExternalMcpServers(nextList);
+    // Merge into the latest stored list
+    const latestList = loadExternalMcpServers();
+    const latestIdx = latestList.findIndex(s => s.id === serverId);
+    const latest = latestIdx >= 0 ? latestList[latestIdx] : undefined;
+    if (latest && latest.url === server.url) {
+      updatedServer = {
+        ...latest,
+        url: urlCheck.normalizedUrl,
+        discoveredTools,
+        lastDiscoveredAtMs: discoveredAtMs,
+      };
+      const nextList = [...latestList];
+      nextList[latestIdx] = updatedServer;
+      saveExternalMcpServers(nextList);
+    }
   }
 
   return { server: updatedServer, discovery };

@@ -249,7 +249,7 @@ export async function updateOrdisGoalStatus(options: {
       updatedAtMs: Date.now(),
     };
     writeLocalGoals(options.accountScope, existing);
-    updated = true;
+    if (!isNative) updated = true;
   }
 
   if (updated) {
@@ -282,7 +282,7 @@ export async function deleteOrdisGoal(options: {
   const filtered = existing.filter(g => g.id !== id);
   if (filtered.length !== existing.length) {
     writeLocalGoals(options.accountScope, filtered);
-    deleted = true;
+    if (!isNative) deleted = true;
   }
 
   if (deleted) {
@@ -369,8 +369,9 @@ export async function evaluateAndNotifyActiveGoals(options: {
     const progressChanged = nextProgress !== goal.progressSummary;
     const statusChanged = nextStatus !== goal.status;
 
+    let persisted = true;
     if (evaluation.shouldNotify || progressChanged || statusChanged) {
-      await updateOrdisGoalStatus({
+      persisted = await updateOrdisGoalStatus({
         accountScope: options.accountScope,
         id: goal.id,
         status: nextStatus,
@@ -381,7 +382,7 @@ export async function evaluateAndNotifyActiveGoals(options: {
       }).catch(() => false);
     }
 
-    if (evaluation.shouldNotify) {
+    if (evaluation.shouldNotify && persisted) {
       triggered.push({
         goal: {
           ...goal,

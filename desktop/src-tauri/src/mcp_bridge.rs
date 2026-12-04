@@ -5,20 +5,24 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::Manager;
 
 pub const DEFAULT_MCP_PORT: u16 = 17891;
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 const MCP_SERVER_NAME: &str = "tennoledger-ordis";
 const MCP_ENDPOINT_PATH: &str = "/mcp";
+const MAX_HTTP_REQUEST_LINE_BYTES: usize = 4096;
 const MAX_HTTP_HEADER_BYTES: usize = 16 * 1024;
+const MAX_CHUNK_LINE_BYTES: usize = 1024;
 const MAX_HTTP_BODY_BYTES: usize = 512 * 1024;
 const MAX_CLIENT_RESPONSE_BYTES: usize = 512 * 1024;
 const MAX_SERVER_URL_BYTES: usize = 4096;
 const MAX_MANIFEST_TOOLS: usize = 128;
 const MAX_ACTIVE_CONNECTIONS: usize = 16;
 const HTTP_IO_TIMEOUT: Duration = Duration::from_secs(10);
+const RESPONSE_DRAIN_WINDOW: Duration = Duration::from_millis(80);
+const REJECT_WRITE_TIMEOUT: Duration = Duration::from_millis(200);
 const CLIENT_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const CLIENT_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -47,10 +51,7 @@ enum McpBackend {
 }
 
 impl McpBackend {
-    fn resolve_scope(&self, requested: Option<&str>) -> Option<String> {
-        if let Some(raw) = requested.map(str::trim).filter(|s| !s.is_empty()) {
-            return Some(raw.to_string());
-        }
+    fn active_scope(&self) -> Option<String> {
         match self {
             McpBackend::App(app) => crate::active_account_scope(app),
             #[cfg(test)]
@@ -169,8 +170,7 @@ fn builtin_mcp_tools() -> Vec<serde_json::Value> {
                 "properties": {
                     "query": { "type": "string", "description": "Search query text" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
-                    "includeExpired": { "type": "boolean" },
-                    "scope": { "type": "string" }
+                    "includeExpired": { "type": "boolean" }
                 },
                 "required": ["query"]
             },
@@ -183,8 +183,7 @@ fn builtin_mcp_tools() -> Vec<serde_json::Value> {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Search query text" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 },
-                    "scope": { "type": "string" }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 50 }
                 },
                 "required": ["query"]
             },
@@ -199,8 +198,7 @@ fn builtin_mcp_tools() -> Vec<serde_json::Value> {
                     "query": { "type": "string" },
                     "kind": { "type": "string" },
                     "sinceMs": { "type": "integer" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
-                    "scope": { "type": "string" }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 }
                 }
             },
             "annotations": ro_annotations
@@ -215,8 +213,7 @@ fn builtin_mcp_tools() -> Vec<serde_json::Value> {
                         "type": "string",
                         "enum": ["all", "active", "paused", "completed", "archived"]
                     },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 60 },
-                    "scope": { "type": "string" }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 60 }
                 }
             },
             "annotations": ro_annotations
@@ -226,9 +223,7 @@ fn builtin_mcp_tools() -> Vec<serde_json::Value> {
             "description": "Get Ordis current emotional state, mood, affinity, and streak stats.",
             "inputSchema": {
                 "type": "object",
-                "properties": {
-                    "scope": { "type": "string" }
-                }
+                "properties": {}
             },
             "annotations": ro_annotations
         }),
@@ -392,7 +387,7 @@ fn execute_builtin_tool(
             let query = arg_str("query").unwrap_or("");
             let limit = arg_u32("limit", 12, 50);
             let include_expired = arg_bool("includeExpired", false);
-            let scope = backend.resolve_scope(arg_str("scope"));
+            let scope = backend.active_scope();
             Some(backend.with_session_store(|store| {
                 let hits = store.memory_search_hybrid(
                     scope.as_deref(),
@@ -413,7 +408,7 @@ fn execute_builtin_tool(
         "ordis_search_past_sessions" => {
             let query = arg_str("query").unwrap_or("");
             let limit = arg_u32("limit", 10, 50);
-            let scope = backend.resolve_scope(arg_str("scope"));
+            let scope = backend.active_scope();
             Some(backend.with_session_store(|store| {
                 let hits = store.session_search_hybrid(
                     scope.as_deref(),
@@ -434,7 +429,7 @@ fn execute_builtin_tool(
             let kind = arg_str("kind");
             let since_ms = arg_i64("sinceMs");
             let limit = arg_u32("limit", 20, 100);
-            let scope = backend.resolve_scope(arg_str("scope"));
+            let scope = backend.active_scope();
             Some(backend.with_session_store(|store| {
                 if let Some(q) = query {
                     let hits = store.episode_search(scope.as_deref(), q, limit)?;
@@ -456,7 +451,7 @@ fn execute_builtin_tool(
         "ordis_list_goals" => {
             let status = arg_str("status");
             let limit = arg_u32("limit", 20, 60);
-            let scope = backend.resolve_scope(arg_str("scope"));
+            let scope = backend.active_scope();
             Some(backend.with_session_store(|store| {
                 let goals = store.goal_list(scope.as_deref(), status, limit)?;
                 Ok(serde_json::json!({
@@ -467,7 +462,7 @@ fn execute_builtin_tool(
             }))
         }
         "ordis_get_emotion_state" => {
-            let scope = backend.resolve_scope(arg_str("scope"));
+            let scope = backend.active_scope();
             Some(backend.with_session_store(|store| {
                 let state = store.emotion_get(scope.as_deref())?;
                 Ok(serde_json::json!({
@@ -586,7 +581,7 @@ fn handle_jsonrpc_body(backend: &McpBackend, body: &[u8]) -> serde_json::Value {
     }
 }
 
-fn write_http_response(
+fn send_http_response(
     stream: &mut TcpStream,
     status_line: &str,
     extra_headers: &[(&str, &str)],
@@ -604,52 +599,85 @@ fn write_http_response(
     let _ = stream.write_all(body);
     let _ = stream.flush();
     let _ = stream.shutdown(std::net::Shutdown::Write);
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(80)));
+}
+
+fn write_http_response(
+    stream: &mut TcpStream,
+    status_line: &str,
+    extra_headers: &[(&str, &str)],
+    body: &[u8],
+) {
+    send_http_response(stream, status_line, extra_headers, body);
+    let deadline = Instant::now() + RESPONSE_DRAIN_WINDOW;
     let mut drain_buf = [0u8; 4096];
-    let mut drained = 0usize;
-    while drained < 1024 * 1024 {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
+            break;
+        }
         match stream.read(&mut drain_buf) {
             Ok(0) | Err(_) => break,
-            Ok(n) => drained += n,
+            Ok(_) => {}
         }
     }
 }
 
-enum BodyReadError {
+#[derive(Debug, PartialEq, Eq)]
+enum ReadError {
     TooLarge,
     Malformed,
 }
 
-fn read_chunked_body<R: BufRead>(
-    reader: &mut R,
-    max_bytes: usize,
-) -> Result<Vec<u8>, BodyReadError> {
+/// Reads one `\n`-terminated line of at most `limit` bytes; `Ok(None)` on clean EOF.
+fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> Result<Option<String>, ReadError> {
+    let mut buf = Vec::new();
+    let n = reader
+        .by_ref()
+        .take(limit as u64 + 1)
+        .read_until(b'\n', &mut buf)
+        .map_err(|_| ReadError::Malformed)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if n > limit {
+        return Err(ReadError::TooLarge);
+    }
+    if buf.last() != Some(&b'\n') {
+        return Err(ReadError::Malformed);
+    }
+    String::from_utf8(buf).map(Some).map_err(|_| ReadError::Malformed)
+}
+
+fn read_chunked_body<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Vec<u8>, ReadError> {
     let mut out = Vec::new();
-    let mut line = String::new();
     loop {
-        line.clear();
-        let n = reader.read_line(&mut line).map_err(|_| BodyReadError::Malformed)?;
-        if n == 0 {
-            return Err(BodyReadError::Malformed);
-        }
+        let line = read_bounded_line(reader, MAX_CHUNK_LINE_BYTES)
+            .map_err(|_| ReadError::Malformed)?
+            .ok_or(ReadError::Malformed)?;
         let size_token = line.split(';').next().unwrap_or("").trim();
+        if size_token.is_empty() || !size_token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ReadError::Malformed);
+        }
         let chunk_size =
-            usize::from_str_radix(size_token, 16).map_err(|_| BodyReadError::Malformed)?;
+            usize::from_str_radix(size_token, 16).map_err(|_| ReadError::Malformed)?;
         if chunk_size == 0 {
             break;
         }
         if out.len().saturating_add(chunk_size) > max_bytes {
-            return Err(BodyReadError::TooLarge);
+            return Err(ReadError::TooLarge);
         }
         let start = out.len();
         out.resize(start + chunk_size, 0);
         reader
             .read_exact(&mut out[start..])
-            .map_err(|_| BodyReadError::Malformed)?;
+            .map_err(|_| ReadError::Malformed)?;
         let mut crlf = [0u8; 2];
         reader
             .read_exact(&mut crlf)
-            .map_err(|_| BodyReadError::Malformed)?;
+            .map_err(|_| ReadError::Malformed)?;
+        if &crlf != b"\r\n" {
+            return Err(ReadError::Malformed);
+        }
     }
     Ok(out)
 }
@@ -663,15 +691,18 @@ fn handle_http_connection(mut stream: TcpStream, expected_auth_key: &str, backen
     };
     let mut reader = BufReader::new(read_stream);
 
-    let mut request_line = String::new();
-    match reader.read_line(&mut request_line) {
-        Ok(0) | Err(_) => return,
-        Ok(n) if n > 4096 => {
+    let request_line = match read_bounded_line(&mut reader, MAX_HTTP_REQUEST_LINE_BYTES) {
+        Ok(Some(line)) => line,
+        Ok(None) => return,
+        Err(ReadError::TooLarge) => {
             write_http_response(&mut stream, "414 URI Too Long", &[], br#"{"error":"URI too long"}"#);
             return;
         }
-        Ok(_) => {}
-    }
+        Err(ReadError::Malformed) => {
+            write_http_response(&mut stream, "400 Bad Request", &[], br#"{"error":"Bad Request"}"#);
+            return;
+        }
+    };
 
     let parts: Vec<&str> = request_line.split_whitespace().collect();
     if parts.len() < 2 {
@@ -689,56 +720,58 @@ fn handle_http_connection(mut stream: TcpStream, expected_auth_key: &str, backen
     let mut expect_continue = false;
 
     loop {
-        let mut line = String::new();
-        match reader.read_line(&mut line) {
-            Ok(0) => break,
-            Ok(n) => {
-                header_bytes = header_bytes.saturating_add(n);
-                if header_bytes > MAX_HTTP_HEADER_BYTES {
-                    write_http_response(
-                        &mut stream,
-                        "431 Request Header Fields Too Large",
-                        &[],
-                        br#"{"error":"Headers too large"}"#,
-                    );
-                    return;
-                }
-                if line == "\r\n" || line == "\n" {
-                    break;
-                }
-                if let Some((name, val)) = line.split_once(':') {
-                    let name_lower = name.trim().to_ascii_lowercase();
-                    let val_trimmed = val.trim();
-                    match name_lower.as_str() {
-                        "authorization" => authorization = Some(val_trimmed.to_string()),
-                        "content-length" => {
-                            if let Ok(len) = val_trimmed.parse::<usize>() {
-                                content_length = Some(len);
-                            } else {
-                                write_http_response(
-                                    &mut stream,
-                                    "400 Bad Request",
-                                    &[],
-                                    br#"{"error":"Invalid Content-Length"}"#,
-                                );
-                                return;
-                            }
-                        }
-                        "transfer-encoding" => {
-                            if val_trimmed.to_ascii_lowercase().contains("chunked") {
-                                is_chunked = true;
-                            }
-                        }
-                        "expect" => {
-                            if val_trimmed.eq_ignore_ascii_case("100-continue") {
-                                expect_continue = true;
-                            }
-                        }
-                        _ => {}
+        let remaining = MAX_HTTP_HEADER_BYTES.saturating_sub(header_bytes);
+        let line = match read_bounded_line(&mut reader, remaining) {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(ReadError::TooLarge) => {
+                write_http_response(
+                    &mut stream,
+                    "431 Request Header Fields Too Large",
+                    &[],
+                    br#"{"error":"Headers too large"}"#,
+                );
+                return;
+            }
+            Err(ReadError::Malformed) => {
+                write_http_response(&mut stream, "400 Bad Request", &[], br#"{"error":"Bad Request"}"#);
+                return;
+            }
+        };
+        header_bytes += line.len();
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((name, val)) = line.split_once(':') {
+            let name_lower = name.trim().to_ascii_lowercase();
+            let val_trimmed = val.trim();
+            match name_lower.as_str() {
+                "authorization" => authorization = Some(val_trimmed.to_string()),
+                "content-length" => {
+                    if let Ok(len) = val_trimmed.parse::<usize>() {
+                        content_length = Some(len);
+                    } else {
+                        write_http_response(
+                            &mut stream,
+                            "400 Bad Request",
+                            &[],
+                            br#"{"error":"Invalid Content-Length"}"#,
+                        );
+                        return;
                     }
                 }
+                "transfer-encoding" => {
+                    if val_trimmed.to_ascii_lowercase().contains("chunked") {
+                        is_chunked = true;
+                    }
+                }
+                "expect" => {
+                    if val_trimmed.eq_ignore_ascii_case("100-continue") {
+                        expect_continue = true;
+                    }
+                }
+                _ => {}
             }
-            Err(_) => return,
         }
     }
 
@@ -792,7 +825,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_auth_key: &str, backen
     let body = if is_chunked {
         match read_chunked_body(&mut reader, MAX_HTTP_BODY_BYTES) {
             Ok(bytes) => bytes,
-            Err(BodyReadError::TooLarge) => {
+            Err(ReadError::TooLarge) => {
                 write_http_response(
                     &mut stream,
                     "413 Payload Too Large",
@@ -801,7 +834,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_auth_key: &str, backen
                 );
                 return;
             }
-            Err(BodyReadError::Malformed) => {
+            Err(ReadError::Malformed) => {
                 write_http_response(
                     &mut stream,
                     "400 Bad Request",
@@ -824,27 +857,7 @@ fn handle_http_connection(mut stream: TcpStream, expected_auth_key: &str, backen
         }
         buf
     } else {
-        let mut buf = Vec::new();
-        let mut limited = reader.take((MAX_HTTP_BODY_BYTES + 1) as u64);
-        if limited.read_to_end(&mut buf).is_err() {
-            write_http_response(
-                &mut stream,
-                "400 Bad Request",
-                &[],
-                br#"{"error":"Failed to read request body"}"#,
-            );
-            return;
-        }
-        if buf.len() > MAX_HTTP_BODY_BYTES {
-            write_http_response(
-                &mut stream,
-                "413 Payload Too Large",
-                &[],
-                br#"{"error":"Payload Too Large"}"#,
-            );
-            return;
-        }
-        buf
+        Vec::new()
     };
 
     let response_json = handle_jsonrpc_body(backend, &body);
@@ -916,7 +929,8 @@ fn start_server_with_backend(
                 if prev >= MAX_ACTIVE_CONNECTIONS {
                     thread_active.fetch_sub(1, Ordering::AcqRel);
                     let mut s = stream;
-                    write_http_response(
+                    let _ = s.set_write_timeout(Some(REJECT_WRITE_TIMEOUT));
+                    send_http_response(
                         &mut s,
                         "503 Service Unavailable",
                         &[],
@@ -1289,15 +1303,14 @@ async fn send_mcp_jsonrpc(
     Ok((result, next_session_id))
 }
 
-async fn discover_tools_with_client(
+async fn initialize_mcp_session(
     client: &reqwest::Client,
-    server_url: &str,
+    url: &reqwest::Url,
     bearer_key: Option<&str>,
-) -> Result<serde_json::Value, String> {
-    let url = validate_mcp_server_url(server_url)?;
-    let (init_result, session_id) = send_mcp_jsonrpc(
+) -> Result<(serde_json::Value, Option<String>), String> {
+    send_mcp_jsonrpc(
         client,
-        &url,
+        url,
         bearer_key,
         None,
         1,
@@ -1311,7 +1324,16 @@ async fn discover_tools_with_client(
             }
         }),
     )
-    .await?;
+    .await
+}
+
+async fn discover_tools_with_client(
+    client: &reqwest::Client,
+    server_url: &str,
+    bearer_key: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let url = validate_mcp_server_url(server_url)?;
+    let (init_result, session_id) = initialize_mcp_session(client, &url, bearer_key).await?;
 
     let server_name = init_result
         .get("serverInfo")
@@ -1384,12 +1406,13 @@ async fn call_tool_with_client(
         return Err(crate::i18n_error::code("MCP_CLIENT_PROTOCOL_INVALID"));
     }
 
+    let (_, session_id) = initialize_mcp_session(client, &url, bearer_key).await?;
     let (result, _) = send_mcp_jsonrpc(
         client,
         &url,
         bearer_key,
-        None,
-        1,
+        session_id.as_deref(),
+        2,
         "tools/call",
         serde_json::json!({
             "name": trimmed_tool,
@@ -1558,6 +1581,183 @@ mod tests {
     #[test]
     fn production_http_client_builds_cleanly() {
         assert!(build_mcp_http_client().is_ok());
+    }
+
+    #[test]
+    fn bounded_line_reader_rejects_oversized_lines_without_buffering_them() {
+        let mut ok = std::io::Cursor::new(b"POST /mcp HTTP/1.1\r\n".to_vec());
+        assert_eq!(
+            read_bounded_line(&mut ok, 64).unwrap().as_deref(),
+            Some("POST /mcp HTTP/1.1\r\n")
+        );
+        assert_eq!(read_bounded_line(&mut ok, 64), Ok(None));
+
+        let mut endless = std::io::Cursor::new(vec![b'a'; 64 * 1024]);
+        assert_eq!(read_bounded_line(&mut endless, 100), Err(ReadError::TooLarge));
+        assert_eq!(endless.position(), 101);
+
+        let mut exact = std::io::Cursor::new(b"abc\n".to_vec());
+        assert_eq!(read_bounded_line(&mut exact, 4).unwrap().as_deref(), Some("abc\n"));
+        let mut over = std::io::Cursor::new(b"abcd\n".to_vec());
+        assert_eq!(read_bounded_line(&mut over, 4), Err(ReadError::TooLarge));
+
+        let mut truncated = std::io::Cursor::new(b"Host: x".to_vec());
+        assert_eq!(read_bounded_line(&mut truncated, 64), Err(ReadError::Malformed));
+    }
+
+    #[test]
+    fn chunked_body_validates_sizes_and_crlf() {
+        let read = |raw: &[u8], max: usize| read_chunked_body(&mut std::io::Cursor::new(raw.to_vec()), max);
+        assert_eq!(read(b"5\r\nhello\r\n6;ext=1\r\n world\r\n0\r\n\r\n", 64).unwrap(), b"hello world");
+        assert_eq!(read(b"5\r\nhelloXX0\r\n\r\n", 64), Err(ReadError::Malformed));
+        assert_eq!(read(b"+5\r\nhello\r\n0\r\n\r\n", 64), Err(ReadError::Malformed));
+        assert_eq!(read(b"5\r\nhel", 64), Err(ReadError::Malformed));
+        assert_eq!(read(b"10\r\n", 8), Err(ReadError::TooLarge));
+        let mut long_size_line = vec![b'0'; MAX_CHUNK_LINE_BYTES * 4];
+        long_size_line.extend_from_slice(b"5\r\nhello\r\n0\r\n\r\n");
+        assert_eq!(read(&long_size_line, 64), Err(ReadError::Malformed));
+    }
+
+    fn goal_input(id: &str) -> OrdisGoalUpsertInput {
+        OrdisGoalUpsertInput {
+            id: id.into(),
+            title: format!("Goal {id}"),
+            goal_type: "farm_target".into(),
+            target_json: "{}".into(),
+            status: "active".into(),
+            progress_summary: String::new(),
+            last_checked_ms: 1_700_000_000_000,
+            last_notified_ms: 0,
+            created_at_ms: 1_700_000_000_000,
+            updated_at_ms: 1_700_000_000_000,
+        }
+    }
+
+    #[test]
+    fn builtin_tools_ignore_caller_supplied_scope() {
+        let store = Arc::new(
+            AssistantSessionStore::open(std::path::Path::new(":memory:"))
+                .expect("in-memory sqlite failed"),
+        );
+        store.goal_upsert(Some("acc-b"), &goal_input("goal-b")).unwrap();
+
+        let backend_b = McpBackend::Direct {
+            store: Arc::clone(&store),
+            default_scope: Some("acc-b".into()),
+        };
+        let own = execute_builtin_tool(&backend_b, "ordis_list_goals", &serde_json::json!({}))
+            .unwrap()
+            .unwrap();
+        assert_eq!(own["count"], 1);
+
+        let backend_a = McpBackend::Direct {
+            store,
+            default_scope: Some("acc-a".into()),
+        };
+        let cross = execute_builtin_tool(
+            &backend_a,
+            "ordis_list_goals",
+            &serde_json::json!({ "scope": "acc-b" }),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cross["scope"], "acc-a");
+        assert_eq!(cross["count"], 0);
+
+        for tool in builtin_mcp_tools() {
+            assert!(
+                tool["inputSchema"]["properties"].get("scope").is_none(),
+                "tool {} still advertises scope",
+                tool["name"]
+            );
+        }
+    }
+
+    fn spawn_session_mock_server(
+        connections: usize,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, Option<String>)>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("mock bind failed");
+        let url = format!("http://127.0.0.1:{}/mcp", listener.local_addr().unwrap().port());
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..connections {
+                let (mut stream, _) = listener.accept().expect("mock accept failed");
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let _ = read_bounded_line(&mut reader, 4096);
+                let mut session = None;
+                let mut len = 0usize;
+                while let Ok(Some(line)) = read_bounded_line(&mut reader, 4096) {
+                    if line == "\r\n" {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':') {
+                        match k.trim().to_ascii_lowercase().as_str() {
+                            "content-length" => len = v.trim().parse().unwrap_or(0),
+                            "mcp-session-id" => session = Some(v.trim().to_string()),
+                            _ => {}
+                        }
+                    }
+                }
+                let mut body = vec![0u8; len];
+                reader.read_exact(&mut body).expect("mock body read failed");
+                let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let method = req["method"].as_str().unwrap_or("").to_string();
+                let (status, headers, result): (&str, Vec<(&str, &str)>, serde_json::Value) =
+                    match method.as_str() {
+                        "initialize" => (
+                            "200 OK",
+                            vec![("Mcp-Session-Id", "sess-42")],
+                            serde_json::json!({
+                                "protocolVersion": MCP_PROTOCOL_VERSION,
+                                "serverInfo": { "name": "mock" }
+                            }),
+                        ),
+                        "tools/call" if session.as_deref() == Some("sess-42") => (
+                            "200 OK",
+                            Vec::new(),
+                            serde_json::json!({
+                                "content": [{ "type": "text", "text": "pong" }],
+                                "isError": false
+                            }),
+                        ),
+                        _ => ("400 Bad Request", Vec::new(), serde_json::json!({})),
+                    };
+                let payload = serde_json::to_vec(&jsonrpc_ok(req["id"].clone(), result)).unwrap();
+                write_http_response(&mut stream, status, &headers, &payload);
+                seen.push((method, session));
+            }
+            seen
+        });
+        (url, handle)
+    }
+
+    #[test]
+    fn call_tool_initializes_and_forwards_session_id() {
+        let (url, server) = spawn_session_mock_server(2);
+        let result = tauri::async_runtime::block_on(async {
+            let client = build_loopback_test_client();
+            call_tool_with_client(&client, &url, "remote_tool", serde_json::json!({}), None).await
+        })
+        .expect("call_tool failed");
+        assert_eq!(result["content"], "pong");
+        assert_eq!(result["isError"], false);
+        assert_eq!(
+            server.join().unwrap(),
+            vec![
+                ("initialize".to_string(), None),
+                ("tools/call".to_string(), Some("sess-42".to_string())),
+            ]
+        );
+    }
+
+    fn raw_http_exchange(port: u16, request: &[u8]) -> (String, Duration) {
+        let started = Instant::now();
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("raw connect failed");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        stream.write_all(request).expect("raw write failed");
+        let mut response = Vec::new();
+        let _ = stream.read_to_end(&mut response);
+        (String::from_utf8_lossy(&response).into_owned(), started.elapsed())
     }
 
     #[test]
@@ -1763,6 +1963,20 @@ mod tests {
                 .await
                 .expect("413 request failed");
             assert_eq!(too_large.status().as_u16(), 413);
+
+            // 4b. Oversized header line and POST without body framing
+            let mut huge_header = b"POST /mcp HTTP/1.1\r\nX-Fill: ".to_vec();
+            huge_header.extend(std::iter::repeat(b'a').take(MAX_HTTP_HEADER_BYTES + 1024));
+            let (resp, _) = raw_http_exchange(status.port, &huge_header);
+            assert!(resp.starts_with("HTTP/1.1 431"), "unexpected response: {resp}");
+
+            let unframed = format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {auth_key}\r\n\r\n"
+            );
+            let (resp, elapsed) = raw_http_exchange(status.port, unframed.as_bytes());
+            assert!(resp.starts_with("HTTP/1.1 200"), "unexpected response: {resp}");
+            assert!(resp.contains("-32700"), "expected parse error: {resp}");
+            assert!(elapsed < Duration::from_secs(3), "unframed POST took {elapsed:?}");
 
             // 5. 200 on initialize, ping, and notifications/initialized directly
             let init_resp = client

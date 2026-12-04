@@ -579,6 +579,8 @@ export default function AssistantDrawer({
   const voiceSpeaking = useOrdisVoiceSpeaking();
   const [voiceCaptureState, setVoiceCaptureState] = useState<'idle' | 'listening' | 'transcribing'>('idle');
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const speakingMsgIdRef = useRef<string | null>(null);
+  speakingMsgIdRef.current = speakingMsgId;
   const voiceCaptureRef = useRef<OrdisVoiceCaptureHandle | null>(null);
   const [emotionState, setEmotionState] = useState<OrdisEmotionState>(() => defaultOrdisEmotionState());
   const [directorMood, setDirectorMood] = useState<OrdisMood | null>(null);
@@ -745,7 +747,9 @@ export default function AssistantDrawer({
 
   useEffect(() => {
     if (!open) {
-      stopOrdisSpeech();
+      if (speakingMsgIdRef.current !== null) {
+        stopOrdisSpeech({ broadcast: false });
+      }
       setSpeakingMsgId(null);
       setScopeInspectorOpen(false);
     }
@@ -3442,11 +3446,14 @@ export default function AssistantDrawer({
                         setSpeakingMsgId(null);
                       }
                       if (generating || abortRef.current) {
+                        steerPromptRef.current = null;
                         abortRef.current?.abort();
                       }
                     }
                     setVoiceCaptureState('listening');
-                    voiceCaptureRef.current = startOrdisVoiceCapture(
+                    let handle: OrdisVoiceCaptureHandle | null = null;
+                    let endedSync = false;
+                    handle = startOrdisVoiceCapture(
                       voicePrefsRef.current,
                       en ? 'en' : 'zh',
                       {
@@ -3462,11 +3469,20 @@ export default function AssistantDrawer({
                         },
                         onError: msg => setActionNotice(msg),
                         onEnd: () => {
+                          if (handle === null) {
+                            endedSync = true;
+                            setVoiceCaptureState('idle');
+                            return;
+                          }
+                          if (voiceCaptureRef.current !== handle) return;
                           voiceCaptureRef.current = null;
                           setVoiceCaptureState('idle');
                         },
                       },
                     );
+                    if (!endedSync) {
+                      voiceCaptureRef.current = handle;
+                    }
                   }}
                 >
                   {voiceCaptureState === 'listening' ? <MicOff size={13} /> : <Mic size={13} />}

@@ -5,17 +5,44 @@
 //!   communications capture streams) so Ordis can auto-mute during squad comms.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 const DUCK_ATTENUATION: f32 = 0.35;
 const MIN_DUCKED_VOLUME: f32 = 0.05;
 
-static IS_DUCKED: AtomicBool = AtomicBool::new(false);
-static SAVED_VOLUMES: OnceLock<Mutex<HashMap<u32, f32>>> = OnceLock::new();
+#[derive(Default)]
+struct DuckState {
+    ducked: bool,
+    saved: HashMap<u32, f32>,
+}
 
-fn saved_volumes() -> &'static Mutex<HashMap<u32, f32>> {
-    SAVED_VOLUMES.get_or_init(|| Mutex::new(HashMap::new()))
+impl DuckState {
+    /// Volume to apply to one Warframe session, or None to leave it alone.
+    fn session_target(&mut self, pid: u32, duck: bool, current: f32) -> Option<f32> {
+        if duck {
+            let orig = *self.saved.entry(pid).or_insert(current);
+            Some(compute_ducked_volume(orig))
+        } else {
+            self.saved.get(&pid).map(|v| v.clamp(0.0, 1.0))
+        }
+    }
+
+    fn finish(&mut self, duck: bool, touched: bool) {
+        if duck {
+            if touched {
+                self.ducked = true;
+            }
+        } else {
+            self.saved.clear();
+            self.ducked = false;
+        }
+    }
+}
+
+static DUCK_STATE: OnceLock<Mutex<DuckState>> = OnceLock::new();
+
+fn duck_state() -> &'static Mutex<DuckState> {
+    DUCK_STATE.get_or_init(|| Mutex::new(DuckState::default()))
 }
 
 /// Pure helper computing attenuated session volume while preserving audibility.
@@ -138,21 +165,16 @@ mod win_wasapi {
     }
 
     pub fn duck_warframe(duck: bool) -> Result<bool, String> {
-        let _com = ComGuard::enter();
-        let procs = process_map();
-        let wf_pids = warframe_pids(&procs);
-
-        if !duck && !IS_DUCKED.load(Ordering::SeqCst) {
+        let mut state = duck_state().lock().unwrap_or_else(|e| e.into_inner());
+        if !duck && !state.ducked {
             return Ok(false);
         }
 
+        let _com = ComGuard::enter();
+        let wf_pids = warframe_pids(&process_map());
         if wf_pids.is_empty() {
             if !duck {
-                saved_volumes()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clear();
-                IS_DUCKED.store(false, Ordering::SeqCst);
+                state.finish(false, false);
             }
             return Ok(false);
         }
@@ -170,7 +192,6 @@ mod win_wasapi {
             let session_enum = manager.GetSessionEnumerator().map_err(|e| e.to_string())?;
             let count = session_enum.GetCount().map_err(|e| e.to_string())?;
 
-            let mut saved = saved_volumes().lock().unwrap_or_else(|e| e.into_inner());
             let mut touched = false;
 
             for i in 0..count {
@@ -189,26 +210,18 @@ mod win_wasapi {
                 let Ok(vol) = ctrl.cast::<ISimpleAudioVolume>() else {
                     continue;
                 };
-                if duck {
-                    let current = vol.GetMasterVolume().unwrap_or(1.0);
-                    let orig = *saved.entry(pid).or_insert(current);
-                    let target = compute_ducked_volume(orig);
+                let current = if duck {
+                    vol.GetMasterVolume().unwrap_or(1.0)
+                } else {
+                    1.0
+                };
+                if let Some(target) = state.session_target(pid, duck, current) {
                     let _ = vol.SetMasterVolume(target, std::ptr::null());
-                    touched = true;
-                } else if let Some(orig) = saved.remove(&pid) {
-                    let _ = vol.SetMasterVolume(orig.clamp(0.0, 1.0), std::ptr::null());
                     touched = true;
                 }
             }
 
-            if duck {
-                if touched {
-                    IS_DUCKED.store(true, Ordering::SeqCst);
-                }
-            } else {
-                saved.clear();
-                IS_DUCKED.store(false, Ordering::SeqCst);
-            }
+            state.finish(duck, touched);
             Ok(touched)
         }
     }
@@ -308,9 +321,7 @@ mod win_wasapi {
 }
 
 pub fn restore_on_exit() {
-    if IS_DUCKED.load(Ordering::SeqCst) {
-        let _ = win_wasapi::duck_warframe(false);
-    }
+    let _ = win_wasapi::duck_warframe(false);
 }
 
 #[tauri::command]
@@ -339,6 +350,29 @@ mod tests {
         assert!((compute_ducked_volume(0.02) - 0.02).abs() < 1e-5);
         assert_eq!(compute_ducked_volume(0.0), 0.0);
         assert_eq!(compute_ducked_volume(f32::NAN), 0.0);
+    }
+
+    #[test]
+    fn restore_applies_to_every_session_of_same_pid() {
+        let mut state = DuckState::default();
+        assert_eq!(state.session_target(7, true, 0.8), Some(compute_ducked_volume(0.8)));
+        assert_eq!(state.session_target(7, true, 0.28), Some(compute_ducked_volume(0.8)));
+        state.finish(true, true);
+        assert!(state.ducked);
+
+        assert_eq!(state.session_target(7, false, 1.0), Some(0.8));
+        assert_eq!(state.session_target(7, false, 1.0), Some(0.8));
+        assert_eq!(state.session_target(9, false, 1.0), None);
+        state.finish(false, true);
+        assert!(!state.ducked);
+        assert!(state.saved.is_empty());
+    }
+
+    #[test]
+    fn duck_without_sessions_does_not_mark_ducked() {
+        let mut state = DuckState::default();
+        state.finish(true, false);
+        assert!(!state.ducked);
     }
 
     #[test]

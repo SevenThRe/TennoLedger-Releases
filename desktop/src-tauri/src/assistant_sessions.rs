@@ -42,6 +42,7 @@ const DEFAULT_PRUNE_KEEP: usize = 60;
 
 pub struct AssistantSessionStore {
     db: Mutex<Connection>,
+    migrated_scopes: Mutex<HashSet<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -374,26 +375,31 @@ fn migrate_legacy_scope(conn: &Connection, safe_scope: &str) -> Result<(), Strin
     let Some(legacy_scope) = legacy_truncated_scope(safe_scope) else {
         return Ok(());
     };
-    conn.execute(
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
+    tx.execute(
         "UPDATE assistant_sessions SET account_scope = ?1 WHERE account_scope = ?2",
         params![safe_scope, legacy_scope],
     )
     .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_MIGRATION_FAILED", e))?;
-    conn.execute(
+    tx.execute(
         "UPDATE ordis_sessions_fts SET account_scope = ?1 WHERE account_scope = ?2",
         params![safe_scope, legacy_scope],
     )
     .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_MIGRATION_FAILED", e))?;
-    conn.execute(
+    tx.execute(
         "UPDATE assistant_loadouts SET account_scope = ?1 WHERE account_scope = ?2",
         params![safe_scope, legacy_scope],
     )
     .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_MIGRATION_FAILED", e))?;
-    conn.execute(
+    tx.execute(
         "UPDATE ordis_session_vectors SET account_scope = ?1 WHERE account_scope = ?2",
         params![safe_scope, legacy_scope],
     )
     .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_MIGRATION_FAILED", e))?;
+    tx.commit()
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
     Ok(())
 }
 
@@ -856,6 +862,30 @@ fn backfill_local_vectors(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+fn load_session_contents<'a>(
+    conn: &Connection,
+    session_ids: impl IntoIterator<Item = &'a str>,
+) -> Result<HashMap<String, Vec<String>>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT content FROM assistant_messages
+             WHERE session_id = ?1
+             ORDER BY seq ASC, created_at_ms ASC",
+        )
+        .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+    let mut out = HashMap::new();
+    for id in session_ids {
+        let msgs: Vec<String> = stmt
+            .query_map(params![id], |r| r.get::<_, String>(0))
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?
+            .filter_map(Result::ok)
+            .filter(|c| !c.trim().is_empty())
+            .collect();
+        out.insert(id.to_string(), msgs);
+    }
+    Ok(out)
+}
+
 fn sync_session_fts(conn: &Connection, session_id: &str) -> Result<(), String> {
     conn.execute(
         "DELETE FROM ordis_sessions_fts WHERE session_id = ?1",
@@ -1153,7 +1183,24 @@ impl AssistantSessionStore {
         backfill_local_vectors(&conn)?;
         Ok(Self {
             db: Mutex::new(conn),
+            migrated_scopes: Mutex::new(HashSet::new()),
         })
+    }
+
+    fn ensure_scope_migrated(&self, conn: &Connection, safe_scope: &str) -> Result<(), String> {
+        if legacy_truncated_scope(safe_scope).is_none() {
+            return Ok(());
+        }
+        let mut migrated = self
+            .migrated_scopes
+            .lock()
+            .map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        if migrated.contains(safe_scope) {
+            return Ok(());
+        }
+        migrate_legacy_scope(conn, safe_scope)?;
+        migrated.insert(safe_scope.to_string());
+        Ok(())
     }
 
     pub fn list(
@@ -1166,7 +1213,7 @@ impl AssistantSessionStore {
         let safe_limit = limit.clamp(1, 200) as i64;
         let normalized_query = query.map(str::trim).filter(|q| !q.is_empty());
         let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
-        migrate_legacy_scope(&conn, &safe_scope)?;
+        self.ensure_scope_migrated(&conn, &safe_scope)?;
 
         let mut out = Vec::new();
         if let Some(q) = normalized_query {
@@ -1249,7 +1296,7 @@ impl AssistantSessionStore {
         }
         let safe_scope = sanitize_scope(scope);
         let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
-        migrate_legacy_scope(&conn, &safe_scope)?;
+        self.ensure_scope_migrated(&conn, &safe_scope)?;
         let session_row: Option<(String, String, String, i64, Option<String>, i64, i64, i64)> = conn
             .query_row(
                 "SELECT id, account_scope, title, pinned, rolling_summary, summary_upto_seq, created_at_ms, updated_at_ms
@@ -1362,10 +1409,10 @@ impl AssistantSessionStore {
         }
 
         let mut conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        self.ensure_scope_migrated(&conn, &safe_scope)?;
         let tx = conn
             .transaction()
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
-        migrate_legacy_scope(&tx, &safe_scope)?;
 
         // Prevent cross-scope hijack if session ID already exists under another account scope.
         let existing_scope: Option<String> = tx
@@ -1492,7 +1539,7 @@ impl AssistantSessionStore {
         }
         let safe_scope = sanitize_scope(scope);
         let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
-        migrate_legacy_scope(&conn, &safe_scope)?;
+        self.ensure_scope_migrated(&conn, &safe_scope)?;
         let changed = conn
             .execute(
                 "UPDATE assistant_messages
@@ -1516,17 +1563,22 @@ impl AssistantSessionStore {
         let safe_scope = sanitize_scope(scope);
         let safe_title = sanitize_title(title);
         let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
-        migrate_legacy_scope(&conn, &safe_scope)?;
-        let changed = conn
+        self.ensure_scope_migrated(&conn, &safe_scope)?;
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
+        let changed = tx
             .execute(
                 "UPDATE assistant_sessions SET title = ?1 WHERE id = ?2 AND account_scope = ?3",
                 params![safe_title, session_id.trim(), safe_scope],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
         if changed > 0 {
-            sync_session_fts(&conn, session_id.trim())?;
-            sync_session_local_vector(&conn, session_id.trim())?;
+            sync_session_fts(&tx, session_id.trim())?;
+            sync_session_local_vector(&tx, session_id.trim())?;
         }
+        tx.commit()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
         Ok(changed > 0)
     }
 
@@ -1541,7 +1593,7 @@ impl AssistantSessionStore {
         }
         let safe_scope = sanitize_scope(scope);
         let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
-        migrate_legacy_scope(&conn, &safe_scope)?;
+        self.ensure_scope_migrated(&conn, &safe_scope)?;
         let changed = conn
             .execute(
                 "UPDATE assistant_sessions SET pinned = ?1 WHERE id = ?2 AND account_scope = ?3",
@@ -1557,25 +1609,30 @@ impl AssistantSessionStore {
         }
         let safe_scope = sanitize_scope(scope);
         let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
-        migrate_legacy_scope(&conn, &safe_scope)?;
-        let changed = conn
+        self.ensure_scope_migrated(&conn, &safe_scope)?;
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
+        let changed = tx
             .execute(
                 "DELETE FROM assistant_sessions WHERE id = ?1 AND account_scope = ?2",
                 params![session_id.trim(), safe_scope],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
         if changed > 0 {
-            conn.execute(
-                "DELETE FROM ordis_sessions_fts WHERE session_id = ?1",
-                params![session_id.trim()],
+            tx.execute(
+                "DELETE FROM ordis_sessions_fts WHERE session_id = ?1 AND account_scope = ?2",
+                params![session_id.trim(), safe_scope],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
-            conn.execute(
-                "DELETE FROM ordis_session_vectors WHERE session_id = ?1",
-                params![session_id.trim()],
+            tx.execute(
+                "DELETE FROM ordis_session_vectors WHERE session_id = ?1 AND account_scope = ?2",
+                params![session_id.trim(), safe_scope],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
         }
+        tx.commit()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
         Ok(changed > 0)
     }
 
@@ -1589,44 +1646,50 @@ impl AssistantSessionStore {
             return Err(crate::i18n_error::code("ASSISTANT_SESSION_ID_INVALID"));
         }
         let safe_scope = sanitize_scope(scope);
+        let sid = session_id.trim();
         let mut conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        self.ensure_scope_migrated(&conn, &safe_scope)?;
         let tx = conn
             .transaction()
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
-        migrate_legacy_scope(&tx, &safe_scope)?;
+        let owner: Option<String> = tx
+            .query_row(
+                "SELECT account_scope FROM assistant_sessions WHERE id = ?1",
+                params![sid],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
+        if owner.as_deref() != Some(safe_scope.as_str()) {
+            return Ok(0);
+        }
         let removed = tx
             .execute(
-                "DELETE FROM assistant_messages
-                 WHERE session_id = ?1
-                   AND seq >= ?2
-                   AND EXISTS (
-                       SELECT 1 FROM assistant_sessions s
-                       WHERE s.id = ?1 AND s.account_scope = ?3
-                   )",
-                params![session_id.trim(), from_seq, safe_scope],
+                "DELETE FROM assistant_messages WHERE session_id = ?1 AND seq >= ?2",
+                params![sid, from_seq],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
         let remaining: i64 = tx
             .query_row(
                 "SELECT COUNT(*) FROM assistant_messages WHERE session_id = ?1",
-                params![session_id.trim()],
+                params![sid],
                 |row| row.get(0),
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
         if remaining == 0 {
             tx.execute(
                 "DELETE FROM assistant_sessions WHERE id = ?1 AND account_scope = ?2",
-                params![session_id.trim(), safe_scope],
+                params![sid, safe_scope],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
             tx.execute(
-                "DELETE FROM ordis_sessions_fts WHERE session_id = ?1",
-                params![session_id.trim()],
+                "DELETE FROM ordis_sessions_fts WHERE session_id = ?1 AND account_scope = ?2",
+                params![sid, safe_scope],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
             tx.execute(
-                "DELETE FROM ordis_session_vectors WHERE session_id = ?1",
-                params![session_id.trim()],
+                "DELETE FROM ordis_session_vectors WHERE session_id = ?1 AND account_scope = ?2",
+                params![sid, safe_scope],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
         } else {
@@ -1634,11 +1697,11 @@ impl AssistantSessionStore {
                 "UPDATE assistant_sessions
                  SET rolling_summary = NULL, summary_upto_seq = 0
                  WHERE id = ?1 AND account_scope = ?2 AND summary_upto_seq >= ?3",
-                params![session_id.trim(), safe_scope, from_seq],
+                params![sid, safe_scope, from_seq],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
-            sync_session_fts(&tx, session_id.trim())?;
-            sync_session_local_vector(&tx, session_id.trim())?;
+            sync_session_fts(&tx, sid)?;
+            sync_session_local_vector(&tx, sid)?;
         }
         tx.commit()
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
@@ -1652,7 +1715,7 @@ impl AssistantSessionStore {
         let safe_scope = sanitize_scope(scope);
         let safe_limit = limit.clamp(1, 200) as i64;
         let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
-        migrate_legacy_scope(&conn, &safe_scope)?;
+        self.ensure_scope_migrated(&conn, &safe_scope)?;
         let mut stmt = conn
             .prepare(
                 "SELECT id, account_scope, equipment_id, title, source_label, source_url, loadout_json, created_at_ms, updated_at_ms
@@ -1701,7 +1764,7 @@ impl AssistantSessionStore {
         let safe_scope = sanitize_scope(scope);
         let safe_title = sanitize_title(&input.title);
         let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
-        migrate_legacy_scope(&conn, &safe_scope)?;
+        self.ensure_scope_migrated(&conn, &safe_scope)?;
 
         let existing_scope: Option<String> = conn
             .query_row(
@@ -1750,7 +1813,7 @@ impl AssistantSessionStore {
         }
         let safe_scope = sanitize_scope(scope);
         let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
-        migrate_legacy_scope(&conn, &safe_scope)?;
+        self.ensure_scope_migrated(&conn, &safe_scope)?;
         let changed = conn
             .execute(
                 "DELETE FROM assistant_loadouts WHERE id = ?1 AND account_scope = ?2",
@@ -1895,7 +1958,10 @@ impl AssistantSessionStore {
         let last_used = input.last_used_at_ms.unwrap_or(input.updated_at_ms);
 
         let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
-        let existing_scope: Option<String> = conn
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
+        let existing_scope: Option<String> = tx
             .query_row(
                 "SELECT account_scope FROM ordis_memories WHERE id = ?1",
                 params![input.id.trim()],
@@ -1909,7 +1975,7 @@ impl AssistantSessionStore {
             }
         }
 
-        conn.execute(
+        tx.execute(
             "INSERT INTO ordis_memories (
                  id, account_scope, category, content, importance, pinned, source,
                  topic_key, confidence, seen_count,
@@ -1954,7 +2020,7 @@ impl AssistantSessionStore {
         )
         .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
 
-        conn.execute(
+        tx.execute(
             "DELETE FROM ordis_memories
              WHERE account_scope = ?1
                AND pinned = 0
@@ -1968,22 +2034,24 @@ impl AssistantSessionStore {
         )
         .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
 
-        sync_memory_fts(&conn, input.id.trim())?;
-        sync_memory_local_vector(&conn, input.id.trim())?;
-        conn.execute(
+        sync_memory_fts(&tx, input.id.trim())?;
+        sync_memory_local_vector(&tx, input.id.trim())?;
+        tx.execute(
             "DELETE FROM ordis_memories_fts
              WHERE account_scope = ?1
                AND memory_id NOT IN (SELECT id FROM ordis_memories WHERE account_scope = ?1)",
             params![safe_scope],
         )
         .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
-        conn.execute(
+        tx.execute(
             "DELETE FROM ordis_memory_vectors
              WHERE account_scope = ?1
                AND memory_id NOT IN (SELECT id FROM ordis_memories WHERE account_scope = ?1)",
             params![safe_scope],
         )
         .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        tx.commit()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
         Ok(())
     }
 
@@ -1993,46 +2061,56 @@ impl AssistantSessionStore {
         }
         let safe_scope = sanitize_scope(scope);
         let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
-        let changed = conn
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
+        let changed = tx
             .execute(
                 "DELETE FROM ordis_memories WHERE id = ?1 AND account_scope = ?2",
                 params![id.trim(), safe_scope],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
         if changed > 0 {
-            conn.execute(
-                "DELETE FROM ordis_memories_fts WHERE memory_id = ?1",
-                params![id.trim()],
+            tx.execute(
+                "DELETE FROM ordis_memories_fts WHERE memory_id = ?1 AND account_scope = ?2",
+                params![id.trim(), safe_scope],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
-            conn.execute(
-                "DELETE FROM ordis_memory_vectors WHERE memory_id = ?1",
-                params![id.trim()],
+            tx.execute(
+                "DELETE FROM ordis_memory_vectors WHERE memory_id = ?1 AND account_scope = ?2",
+                params![id.trim(), safe_scope],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
         }
+        tx.commit()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
         Ok(changed > 0)
     }
 
     pub fn memory_clear(&self, scope: Option<&str>) -> Result<usize, String> {
         let safe_scope = sanitize_scope(scope);
         let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
-        let deleted = conn
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
+        let deleted = tx
             .execute(
                 "DELETE FROM ordis_memories WHERE account_scope = ?1",
                 params![safe_scope],
             )
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
-        conn.execute(
+        tx.execute(
             "DELETE FROM ordis_memories_fts WHERE account_scope = ?1",
             params![safe_scope],
         )
         .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
-        conn.execute(
+        tx.execute(
             "DELETE FROM ordis_memory_vectors WHERE account_scope = ?1",
             params![safe_scope],
         )
         .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
+        tx.commit()
+            .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
         Ok(deleted)
     }
 
@@ -2504,9 +2582,16 @@ impl AssistantSessionStore {
         let safe_limit = limit.clamp(1, 100) as usize;
         let trimmed_query = query.trim();
         let now_ms = current_unix_ms();
+        let q_lower = trimmed_query.to_lowercase();
+        let q_tokens = query_tokens_lower(trimmed_query);
+        let local_q_vec = if trimmed_query.is_empty() {
+            Vec::new()
+        } else {
+            embed_local_text(trimmed_query)
+        };
 
         let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
-        migrate_legacy_scope(&conn, &safe_scope)?;
+        self.ensure_scope_migrated(&conn, &safe_scope)?;
 
         struct SessionRow {
             id: String,
@@ -2555,29 +2640,7 @@ impl AssistantSessionStore {
             .filter(|v| !v.is_empty() && v.len() <= MAX_VECTOR_DIM && v.iter().all(|x| x.is_finite()) && l2_norm(v) > 1e-12)
             .is_some();
 
-        let q_lower = trimmed_query.to_lowercase();
-        let q_tokens = query_tokens_lower(trimmed_query);
-        let local_q_vec = if trimmed_query.is_empty() {
-            Vec::new()
-        } else {
-            embed_local_text(trimmed_query)
-        };
-
-        let pick_snippet = |session: &SessionRow| -> Result<String, String> {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT content FROM assistant_messages
-                     WHERE session_id = ?1
-                     ORDER BY seq ASC, created_at_ms ASC",
-                )
-                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?;
-            let msgs: Vec<String> = stmt
-                .query_map(params![&session.id], |r| r.get::<_, String>(0))
-                .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_READ_FAILED", e))?
-                .filter_map(Result::ok)
-                .filter(|c| !c.trim().is_empty())
-                .collect();
-
+        let pick_snippet = |session: &SessionRow, msgs: &[String]| -> Result<String, String> {
             if msgs.is_empty() {
                 if let Some(ref summary) = session.rolling_summary {
                     if !summary.trim().is_empty() {
@@ -2594,7 +2657,7 @@ impl AssistantSessionStore {
 
             let mut best_msg: Option<&str> = None;
             let mut best_score = 0.0_f64;
-            for msg in &msgs {
+            for msg in msgs {
                 let lex = lexical_token_overlap_score(&msg.to_lowercase(), &q_lower, &q_tokens);
                 if lex > best_score {
                     best_score = lex;
@@ -2608,7 +2671,7 @@ impl AssistantSessionStore {
             if !local_q_vec.is_empty() {
                 let mut best_sem_msg: Option<&str> = None;
                 let mut best_sem_score = -1.0_f32;
-                for msg in &msgs {
+                for msg in msgs {
                     let sim = cosine_similarity(&local_q_vec, &embed_local_text(msg));
                     if sim > best_sem_score {
                         best_sem_score = sim;
@@ -2624,9 +2687,12 @@ impl AssistantSessionStore {
         };
 
         if trimmed_query.is_empty() && !has_valid_ext_vec {
+            let picked: Vec<&SessionRow> = sessions.iter().take(safe_limit).collect();
+            let contents = load_session_contents(&conn, picked.iter().map(|s| s.id.as_str()))?;
+            drop(conn);
             let mut out = Vec::new();
-            for s in sessions.iter().take(safe_limit) {
-                let snippet = pick_snippet(s)?;
+            for s in picked {
+                let snippet = pick_snippet(s, contents.get(&s.id).map(Vec::as_slice).unwrap_or(&[]))?;
                 let score = (if s.pinned { 0.30 } else { 0.0 }) + recency_boost(s.updated_at_ms, now_ms, 0.50);
                 out.push(OrdisSessionSearchHit {
                     session_id: s.id.clone(),
@@ -2753,6 +2819,7 @@ impl AssistantSessionStore {
             }
             active_query_vec = Some(local_q_vec.clone());
         }
+        drop(conn);
 
         let mut vector_scores: HashMap<String, f64> = HashMap::new();
         let mut vec_ranked_pairs: Vec<(String, f64)> = Vec::new();
@@ -2804,9 +2871,13 @@ impl AssistantSessionStore {
         });
         ranked.truncate(safe_limit);
 
+        let contents = {
+            let conn = self.db.lock().map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+            load_session_contents(&conn, ranked.iter().map(|r| r.0.id.as_str()))?
+        };
         let mut out = Vec::with_capacity(ranked.len());
         for (s, hybrid_score, vec_score, match_source) in ranked {
-            let snippet = pick_snippet(s)?;
+            let snippet = pick_snippet(s, contents.get(&s.id).map(Vec::as_slice).unwrap_or(&[]))?;
             out.push(OrdisSessionSearchHit {
                 session_id: s.id.clone(),
                 title: s.title.clone(),
@@ -4595,6 +4666,75 @@ mod tests {
         assert_eq!(store.truncate_from(Some("acc-a"), "sess-ghost", 1).unwrap(), 2);
         assert!(store.load(Some("acc-a"), "sess-ghost").unwrap().is_none());
         assert!(store.list(Some("acc-a"), 20, None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn truncate_from_cross_account_keeps_owner_fts_and_vectors() {
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+        let sess = SessionUpsertInput {
+            id: "sess-empty-a".into(),
+            title: "acc-a empty session".into(),
+            pinned: Some(false),
+            rolling_summary: None,
+            summary_upto_seq: Some(0),
+            created_at_ms: 1_000,
+            updated_at_ms: 1_000,
+        };
+        store.upsert_turn(Some("acc-a"), &sess, &[]).unwrap();
+
+        let index_counts = |store: &AssistantSessionStore| -> (i64, i64) {
+            let conn = store.db.lock().unwrap();
+            let fts: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM ordis_sessions_fts WHERE session_id = 'sess-empty-a' AND account_scope = 'acc-a'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let vec: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM ordis_session_vectors WHERE session_id = 'sess-empty-a' AND account_scope = 'acc-a'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            (fts, vec)
+        };
+        let before = index_counts(&store);
+        assert_eq!(before, (1, 1));
+
+        assert_eq!(store.truncate_from(Some("acc-b"), "sess-empty-a", 0).unwrap(), 0);
+        assert_eq!(index_counts(&store), before);
+        assert_eq!(store.list(Some("acc-a"), 20, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn legacy_scope_migration_runs_once_per_scope() {
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+        let full_scope = format!("acct-v1-{}", "a1b2c3d4".repeat(8));
+        let legacy_scope = full_scope[..64].to_string();
+        let insert_legacy = |id: &str| {
+            let conn = store.db.lock().unwrap();
+            conn.execute(
+                "INSERT INTO assistant_sessions (id, account_scope, title, pinned, rolling_summary, summary_upto_seq, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, 'legacy', 0, NULL, 0, 1000, 1000)",
+                params![id, legacy_scope],
+            )
+            .unwrap();
+        };
+
+        insert_legacy("sess-legacy-1");
+        assert_eq!(store.list(Some(&full_scope), 20, None).unwrap().len(), 1);
+        assert!(store.migrated_scopes.lock().unwrap().contains(&full_scope));
+
+        insert_legacy("sess-legacy-2");
+        let changes_before = store.db.lock().unwrap().total_changes();
+        assert_eq!(store.list(Some(&full_scope), 20, None).unwrap().len(), 1);
+        assert!(store.load(Some(&full_scope), "sess-legacy-2").unwrap().is_none());
+        assert_eq!(store.db.lock().unwrap().total_changes(), changes_before);
+        assert!(!store.migrated_scopes.lock().unwrap().contains("acc-short"));
+        store.list(Some("acc-short"), 20, None).unwrap();
+        assert!(!store.migrated_scopes.lock().unwrap().contains("acc-short"));
     }
 
     #[test]

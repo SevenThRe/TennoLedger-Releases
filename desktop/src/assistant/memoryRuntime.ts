@@ -84,6 +84,8 @@ const MAX_LOCAL_EPISODES = 500;
 const DEFAULT_MAX_AUTO_PRUNE_CAP = 80;
 const MAX_RECENT_QUERIES = 24;
 
+const emotionEventQueues = new Map<string, Promise<void>>();
+
 export type OrdisMemorySearchHit = {
   record: OrdisMemoryEntry;
   hybridScore: number;
@@ -421,6 +423,7 @@ async function migrateLegacyMetaToSqliteOnce(
     clearLegacyMemoryMetaMap(accountScope);
     return;
   }
+  let failed = false;
   for (const raw of rawRows) {
     const id = typeof raw.id === 'string' ? raw.id : '';
     const meta = id ? legacyMetaMap[id] : undefined;
@@ -460,8 +463,12 @@ async function migrateLegacyMetaToSqliteOnce(
         },
       });
     } catch {
-      // keep going; individual row failure should not abort migration
+      failed = true;
     }
+  }
+  if (failed) {
+    migratedMetaScopesInSession.delete(migKey);
+    return;
   }
   clearLegacyMemoryMetaMap(accountScope);
 }
@@ -653,6 +660,7 @@ export async function supersedeOrdisMemory(options: {
 }): Promise<boolean> {
   const nowMs = options.nowMs ?? Date.now();
   let updated = false;
+  let nativeAnswered = false;
   if (native) {
     try {
       updated = await invoke<boolean>('assistant_memory_supersede', {
@@ -661,6 +669,7 @@ export async function supersedeOrdisMemory(options: {
         newId: options.newId,
         nowMs,
       });
+      nativeAnswered = true;
     } catch {
       // fall through to local mirror
     }
@@ -676,7 +685,7 @@ export async function supersedeOrdisMemory(options: {
       updatedAtMs: nowMs,
     };
     writeLocalMemories(options.accountScope, existing);
-    updated = true;
+    if (!nativeAnswered) updated = true;
   }
   if (updated) {
     broadcastWindow(ORDIS_MEMORY_UPDATED_EVENT, { accountScope: options.accountScope ?? 'default' });
@@ -957,7 +966,7 @@ export async function deleteOrdisMemory(options: {
   const existing = readLocalMemories(options.accountScope);
   const filtered = existing.filter(e => e.id !== options.id);
   if (filtered.length !== existing.length) {
-    deleted = true;
+    if (!native) deleted = true;
     writeLocalMemories(options.accountScope, filtered);
   }
   const metaMap = readMemoryMetaMap(options.accountScope);
@@ -1037,9 +1046,11 @@ async function applyRuntimeMemoryOps(options: {
   addedCount: number;
   updatedCount: number;
   supersededCount: number;
+  touchedIds: string[];
 }> {
   const { accountScope, ops, existingById, defaultSource, embeddingConfig, nowMs } = options;
   const applied: MemoryConsolidationOp[] = [];
+  const touchedIds: string[] = [];
   let addedCount = 0;
   let updatedCount = 0;
   let supersededCount = 0;
@@ -1098,6 +1109,7 @@ async function applyRuntimeMemoryOps(options: {
           existingById.delete(prev.id);
           existingById.set(saved.id, saved);
           applied.push(op);
+          touchedIds.push(saved.id);
           supersededCount += 1;
           void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig);
         }
@@ -1122,6 +1134,7 @@ async function applyRuntimeMemoryOps(options: {
       if (saved) {
         existingById.set(saved.id, saved);
         applied.push(op);
+        touchedIds.push(saved.id);
         updatedCount += 1;
         void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig);
       }
@@ -1146,13 +1159,14 @@ async function applyRuntimeMemoryOps(options: {
       if (saved) {
         existingById.set(saved.id, saved);
         applied.push(op);
+        touchedIds.push(saved.id);
         addedCount += 1;
         void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig);
       }
     }
   }
 
-  return { applied, addedCount, updatedCount, supersededCount };
+  return { applied, addedCount, updatedCount, supersededCount, touchedIds };
 }
 
 export async function runPostTurnMemoryConsolidation(options: {
@@ -1213,7 +1227,7 @@ export async function runPostTurnMemoryConsolidation(options: {
           embeddingConfig: options.embeddingConfig,
           nowMs,
         })
-      : { applied: [], addedCount: 0, updatedCount: 0, supersededCount: 0 };
+      : { applied: [], addedCount: 0, updatedCount: 0, supersededCount: 0, touchedIds: [] };
 
   const applied = [...detResult.applied, ...extraResult.applied];
 
@@ -1257,15 +1271,16 @@ function readLocalEpisodes(accountScope?: string | null): OrdisEpisodeEntry[] {
 function writeLocalEpisodes(
   accountScope: string | null | undefined,
   episodes: readonly OrdisEpisodeEntry[],
-): void {
-  if (typeof localStorage === 'undefined') return;
+): boolean {
+  if (typeof localStorage === 'undefined') return false;
   try {
     const trimmed = [...episodes]
       .sort((a, b) => b.occurredAtMs - a.occurredAtMs)
       .slice(0, MAX_LOCAL_EPISODES);
     localStorage.setItem(scopeKey(EPISODE_STORAGE_PREFIX, accountScope), JSON.stringify(trimmed));
+    return true;
   } catch {
-    // ignore storage errors
+    return false;
   }
 }
 
@@ -1360,8 +1375,11 @@ export async function recordOrdisEpisode(options: {
   }
 
   const prev = readLocalEpisodes(options.accountScope);
-  writeLocalEpisodes(options.accountScope, [entry, ...prev.filter(e => e.id !== entry.id)]);
-  return savedNative || true;
+  const wroteLocal = writeLocalEpisodes(options.accountScope, [
+    entry,
+    ...prev.filter(e => e.id !== entry.id),
+  ]);
+  return savedNative || wroteLocal;
 }
 
 export async function listOrdisEpisodes(options: {
@@ -1506,9 +1524,12 @@ export async function runOrdisSleepTimeReflection(options: {
   embeddingConfig?: OrdisEmbeddingRuntimeConfig;
   llmReflector?: (prompt: { system: string; prompt: string }) => Promise<string>;
   maxAutoEntries?: number;
+  forceManual?: boolean;
   nowMs?: number;
 }): Promise<OrdisSleepReflectionResult> {
   const nowMs = options.nowMs ?? Date.now();
+  const learnEnabled =
+    options.forceManual === true || getOrdisAutoLearnEnabled(options.accountScope);
   const [existingMemories, episodes] = await Promise.all([
     listOrdisMemories({
       accountScope: options.accountScope,
@@ -1532,24 +1553,28 @@ export async function runOrdisSleepTimeReflection(options: {
   });
 
   const existingById = new Map(existingMemories.map(m => [m.id, m]));
-  const detApplied = await applyRuntimeMemoryOps({
-    accountScope: options.accountScope,
-    ops: plan.ops,
-    existingById,
-    defaultSource: 'sleep_reflection',
-    embeddingConfig: options.embeddingConfig,
-    nowMs,
-  });
+  const emptyApplied = {
+    applied: [] as MemoryConsolidationOp[],
+    addedCount: 0,
+    updatedCount: 0,
+    supersededCount: 0,
+    touchedIds: [] as string[],
+  };
+  const detApplied = learnEnabled
+    ? await applyRuntimeMemoryOps({
+        accountScope: options.accountScope,
+        ops: plan.ops,
+        existingById,
+        defaultSource: 'sleep_reflection',
+        embeddingConfig: options.embeddingConfig,
+        nowMs,
+      })
+    : emptyApplied;
 
-  let llmApplied: {
-    applied: MemoryConsolidationOp[];
-    addedCount: number;
-    updatedCount: number;
-    supersededCount: number;
-  } = { applied: [], addedCount: 0, updatedCount: 0, supersededCount: 0 };
+  let llmApplied = emptyApplied;
   let shipLog = plan.shipLog;
 
-  if (options.llmReflector) {
+  if (learnEnabled && options.llmReflector) {
     try {
       const promptInput = buildSleepTimeReflectionPrompt({
         existingMemories: [...existingById.values()],
@@ -1595,12 +1620,18 @@ export async function runOrdisSleepTimeReflection(options: {
   }
 
   const prunedIds: string[] = [];
-  for (const id of plan.prunedIds) {
-    const ok = await deleteOrdisMemory({
-      accountScope: options.accountScope,
-      id,
-    }).catch(() => false);
-    if (ok) prunedIds.push(id);
+  if (learnEnabled) {
+    const touched = new Set([...detApplied.touchedIds, ...llmApplied.touchedIds]);
+    const cap = Math.max(10, options.maxAutoEntries ?? DEFAULT_MAX_AUTO_PRUNE_CAP);
+    const pruneCandidates = pruneStaleAutoMemories([...existingById.values()], cap, nowMs)
+      .prunedIds.filter(id => !touched.has(id));
+    for (const id of pruneCandidates) {
+      const ok = await deleteOrdisMemory({
+        accountScope: options.accountScope,
+        id,
+      }).catch(() => false);
+      if (ok) prunedIds.push(id);
+    }
   }
 
   saveLastOrbiterShipLog(options.accountScope, shipLog);
@@ -1728,9 +1759,22 @@ export async function recordOrdisEmotionEvent(
   accountScope: string | null | undefined,
   event: OrdisEmotionEvent,
 ): Promise<OrdisEmotionState> {
-  const current = await loadOrdisEmotionState(accountScope);
-  const next = applyEmotionEvent(current, event, Date.now());
-  return saveOrdisEmotionState(accountScope, next);
+  const key = (accountScope ?? '').trim() || 'default';
+  const prev = emotionEventQueues.get(key) ?? Promise.resolve();
+  const run = prev.then(async () => {
+    const current = await loadOrdisEmotionState(accountScope);
+    const next = applyEmotionEvent(current, event, Date.now());
+    return saveOrdisEmotionState(accountScope, next);
+  });
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  emotionEventQueues.set(key, tail);
+  void tail.then(() => {
+    if (emotionEventQueues.get(key) === tail) emotionEventQueues.delete(key);
+  });
+  return run;
 }
 
 export function subscribeOrdisMemoryAndEmotion(options: {

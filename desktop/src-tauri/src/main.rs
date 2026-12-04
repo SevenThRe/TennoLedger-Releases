@@ -5,6 +5,7 @@ mod world;
 mod i18n_error;
 mod world_notify;
 #[cfg(windows)] mod toolkit_toast;
+#[cfg(windows)] mod win_job;
 mod collection;
 mod favorites;
 mod asset_history;

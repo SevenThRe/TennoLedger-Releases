@@ -179,6 +179,38 @@ type QueuedAlertItem = {
 const pendingAlertQueue: QueuedAlertItem[] = [];
 let alertDrainRunning = false;
 
+// 当前占用播放的 streamer
+let busyStreamSeq = 0;
+let speechIdleWaiters: Array<() => void> = [];
+const deferredStreamCancels = new Set<() => void>();
+
+function isSpeechPlaybackBusy(): boolean {
+  return busyStreamSeq !== 0 && busyStreamSeq === activeSpeakSeq;
+}
+
+function notifySpeechIdleWaiters(): void {
+  if (speechIdleWaiters.length === 0) return;
+  queueMicrotask(() => {
+    const waiters = speechIdleWaiters;
+    speechIdleWaiters = [];
+    for (const wake of waiters) wake();
+  });
+}
+
+function releaseSpeechPlayback(seq: number): void {
+  if (busyStreamSeq !== seq) return;
+  busyStreamSeq = 0;
+  notifySpeechIdleWaiters();
+}
+
+function runWhenSpeechIdle(start: () => void): void {
+  if (isSpeechPlaybackBusy()) {
+    speechIdleWaiters.push(() => runWhenSpeechIdle(start));
+    return;
+  }
+  start();
+}
+
 export function clearOrdisTtsCache(): void {
   ttsAudioCache.clear();
 }
@@ -569,6 +601,8 @@ export function stopOrdisSpeech(options?: { broadcast?: boolean; clearAlerts?: b
       const item = pendingAlertQueue.shift();
       item?.resolve();
     }
+    for (const cancel of Array.from(deferredStreamCancels)) cancel();
+    deferredStreamCancels.clear();
   }
 
   for (const cancel of Array.from(activeFetchCancels)) {
@@ -607,6 +641,7 @@ export function stopOrdisSpeech(options?: { broadcast?: boolean; clearAlerts?: b
   if (options?.broadcast !== false) {
     broadcastStopAllSpeech();
   }
+  notifySpeechIdleWaiters();
 }
 
 async function fetchBinaryViaProxy(params: {
@@ -1462,12 +1497,70 @@ export function createOrdisSpeechStreamer(options: {
   onSegmentPlayStart?: (seg: OrdisSegmentPlayEvent) => void;
   onError?: (err: Error) => void;
 }): OrdisSpeechStreamer {
+  if (options.bargeIn === false && isSpeechPlaybackBusy()) {
+    return createDeferredSpeechStreamer(options);
+  }
+  return createActiveSpeechStreamer(options);
+}
+
+type OrdisSpeechStreamerOptions = Parameters<typeof createOrdisSpeechStreamer>[0];
+
+// 不打断时排队到当前播放结束后再开始
+function createDeferredSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisSpeechStreamer {
+  let inner: OrdisSpeechStreamer | null = null;
+  let buffered = '';
+  let mood = options.mood;
+  let finishedInput = false;
+  let cancelled = false;
+  const cancel = () => {
+    if (cancelled) return;
+    cancelled = true;
+    buffered = '';
+    deferredStreamCancels.delete(cancel);
+    inner?.cancel();
+  };
+  deferredStreamCancels.add(cancel);
+  let markReady: () => void = () => {};
+  const ready = new Promise<void>(resolve => {
+    markReady = resolve;
+  });
+  runWhenSpeechIdle(() => {
+    deferredStreamCancels.delete(cancel);
+    if (!cancelled) {
+      inner = createActiveSpeechStreamer({ ...options, mood });
+      if (buffered) inner.push(buffered);
+      buffered = '';
+    }
+    markReady();
+  });
+  return {
+    push(delta: string): void {
+      if (cancelled || finishedInput || !delta) return;
+      if (inner) inner.push(delta);
+      else buffered += delta;
+    },
+    setMood(nextMood: OrdisMood): void {
+      mood = nextMood;
+      inner?.setMood?.(nextMood);
+    },
+    async finish(): Promise<void> {
+      finishedInput = true;
+      await ready;
+      if (cancelled || !inner) return;
+      await inner.finish();
+    },
+    cancel,
+  };
+}
+
+function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisSpeechStreamer {
   const { prefs, lang = 'zh' } = options;
   let activeMood: OrdisMood | undefined = options.mood;
   if (options.bargeIn !== false) {
     stopOrdisSpeech();
   }
   const seq = ++activeSpeakSeq;
+  busyStreamSeq = seq;
 
   let textBuffer = '';
   let finishedInput = false;
@@ -1538,6 +1631,7 @@ export function createOrdisSpeechStreamer(options: {
         void applyAudioDucking(false);
         publishSpeakingTransition(false, false);
       }
+      releaseSpeechPlayback(seq);
       const waiters = finishResolvers;
       finishResolvers = [];
       for (const w of waiters) {
@@ -1817,7 +1911,7 @@ export async function speakFastReflexAck(
   lang: 'zh' | 'en' = 'zh',
 ): Promise<void> {
   if (!prefs.ttsEnabled || prefs.fastReflexEnabled === false) return;
-  if (currentTelemetry.speaking) return;
+  if (currentTelemetry.speaking || isSpeechPlaybackBusy()) return;
   const phrase = lang === 'en' ? FAST_REFLEX_ACK_EN : FAST_REFLEX_ACK_ZH;
   try {
     await speakOrdisText(phrase, prefs, lang, { mood: 'curious', bargeIn: false });
@@ -1883,6 +1977,23 @@ export function startOrdisWakeWordListener(options: {
     }
   };
 
+  const cleanupAll = () => {
+    stopped = true;
+    if (restartTimer !== null) {
+      clearTimeout(restartTimer);
+      restartTimer = null;
+    }
+    if (vcPollTimer !== null) {
+      clearInterval(vcPollTimer);
+      vcPollTimer = null;
+    }
+    stopRecognitionInstance();
+    if (aecStream) {
+      for (const track of aecStream.getTracks()) track.stop();
+      aecStream = null;
+    }
+  };
+
   const scheduleRestart = (delayMs = 450) => {
     if (stopped || paused || vcPaused) return;
     if (restartTimer !== null) clearTimeout(restartTimer);
@@ -1932,8 +2043,7 @@ export function startOrdisWakeWordListener(options: {
       if (stopped) return;
       const code = ev.error || 'unknown';
       if (code === 'not-allowed' || code === 'service-not-allowed') {
-        stopped = true;
-        stopRecognitionInstance();
+        cleanupAll();
         options.onError?.(
           options.lang === 'en'
             ? 'Microphone permission denied for wake-phrase listening.'
@@ -2017,20 +2127,7 @@ export function startOrdisWakeWordListener(options: {
   return {
     stop: () => {
       if (stopped) return;
-      stopped = true;
-      if (restartTimer !== null) {
-        clearTimeout(restartTimer);
-        restartTimer = null;
-      }
-      if (vcPollTimer !== null) {
-        clearInterval(vcPollTimer);
-        vcPollTimer = null;
-      }
-      stopRecognitionInstance();
-      if (aecStream) {
-        for (const track of aecStream.getTracks()) track.stop();
-        aecStream = null;
-      }
+      cleanupAll();
     },
     pause: () => {
       paused = true;
@@ -2088,7 +2185,7 @@ export function enqueueOrdisVoiceAlert(
 
   if (priority === 'high') {
     stopOrdisSpeech({ clearAlerts: false });
-    return speakOrdisText(rawText, prefs, lang, { mood: options?.mood, bargeIn: true });
+    return speakOrdisText(rawText, prefs, lang, { mood: options?.mood, bargeIn: false });
   }
 
   return new Promise<void>((resolve, reject) => {
@@ -2593,6 +2690,12 @@ export function startOrdisVoiceCapture(
         }
       }
 
+      if (aborted || stopped || !captureCtx) {
+        cleanupRecording();
+        endOnce();
+        return;
+      }
+
       if (!workletAttached) {
         // Fallback when AudioWorklet is unavailable in older/restricted WebViews.
         fallbackProcessor = captureCtx.createScriptProcessor(4096, 1, 1);
@@ -2610,7 +2713,7 @@ export function startOrdisVoiceCapture(
       }, MAX_VOICE_CAPTURE_MS);
     } catch (err) {
       cleanupRecording();
-      if (!aborted) {
+      if (!aborted && !stopped) {
         callbacks.onError(
           uiLang === 'en'
             ? `Failed to start microphone: ${err instanceof Error ? err.message : String(err)}`

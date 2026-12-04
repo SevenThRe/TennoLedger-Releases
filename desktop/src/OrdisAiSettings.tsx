@@ -332,6 +332,7 @@ export default function OrdisAiSettings() {
 
   const mountedRef = useRef(true);
   const memoryReqSeqRef = useRef(0);
+  const emotionReqSeqRef = useRef(0);
   const habitReqSeqRef = useRef(0);
   const habitSourcesRef = useRef<{
     scope: string;
@@ -491,6 +492,7 @@ export default function OrdisAiSettings() {
 
   const reloadMemoryAndEmotion = useCallback(async () => {
     const reqSeq = ++memoryReqSeqRef.current;
+    const emoSeq = ++emotionReqSeqRef.current;
     const targetScope = accountScope;
     try {
       const [memList, emo] = await Promise.all([
@@ -501,9 +503,10 @@ export default function OrdisAiSettings() {
         }).catch(() => [] as OrdisMemoryEntry[]),
         loadOrdisEmotionState(targetScope).catch(() => defaultOrdisEmotionState()),
       ]);
-      if (!mountedRef.current || memoryReqSeqRef.current !== reqSeq) return;
+      if (!mountedRef.current) return;
+      if (emotionReqSeqRef.current === emoSeq) setEmotionState(emo);
+      if (memoryReqSeqRef.current !== reqSeq) return;
       setMemories(memList);
-      setEmotionState(emo);
       setLastShipLog(getLastOrbiterShipLog(targetScope));
     } catch {
       // Never leave unhandled rejection on reload
@@ -535,14 +538,15 @@ export default function OrdisAiSettings() {
       onEmotionChange: next => {
         if (!mountedRef.current) return;
         if (next) {
+          ++emotionReqSeqRef.current;
           setEmotionState(next);
           return;
         }
-        const reqSeq = ++memoryReqSeqRef.current;
+        const reqSeq = ++emotionReqSeqRef.current;
         const targetScope = accountScope;
         void loadOrdisEmotionState(targetScope)
           .then(emo => {
-            if (mountedRef.current && memoryReqSeqRef.current === reqSeq) {
+            if (mountedRef.current && emotionReqSeqRef.current === reqSeq) {
               setEmotionState(emo);
             }
           })
@@ -700,11 +704,9 @@ export default function OrdisAiSettings() {
     setDiscoveringServerId(id);
     setMcpNotice(null);
     try {
-      const { server, discovery } = await discoverExternalMcpServerTools(id, {
-        servers: mcpServers,
-      });
+      const { server, discovery } = await discoverExternalMcpServerTools(id);
       if (!mountedRef.current) return;
-      setMcpServers(prev => prev.map(s => (s.id === id ? server : s)));
+      setMcpServers(loadExternalMcpServers());
       const readCount = server.discoveredTools.filter(
         t => classifyExternalMcpSafetyTier(t, server.allowDirectRead) === 'read',
       ).length;
@@ -902,6 +904,7 @@ export default function OrdisAiSettings() {
         accountScope,
         lang,
         habitProfile,
+        forceManual: true,
         embeddingConfig:
           activeProfile.embeddingMode === 'api_hybrid'
             ? {

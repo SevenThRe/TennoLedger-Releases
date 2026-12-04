@@ -625,6 +625,8 @@ type BubbleState = {
 };
 
 type DeferredProactiveNotice = {
+  priority: ProactivePriority;
+  expiresAtMs: number;
   kind: BubbleKind;
   quip: OrdisQuip;
   durationMs: number;
@@ -633,6 +635,20 @@ type DeferredProactiveNotice = {
   copyLabel?: string;
   speakText?: string;
 };
+
+const DEFERRED_WHISPER_TTL_MS = 5 * 60_000;
+const DEFERRED_NOTICE_TTL_MS = 20 * 60_000;
+
+function deferredNoticeExpiresAt(kind: BubbleKind, nowMs: number): number {
+  return nowMs + (kind === 'whisper' ? DEFERRED_WHISPER_TTL_MS : DEFERRED_NOTICE_TTL_MS);
+}
+
+function pruneExpiredDeferredNotices(
+  queue: DeferredProactiveNotice[],
+  nowMs: number,
+): DeferredProactiveNotice[] {
+  return queue.filter(n => n.expiresAtMs > nowMs);
+}
 
 type TriggeredEventDetail = {
   count?: number;
@@ -1555,6 +1571,7 @@ export default function OrdisCompanion({
       copyText?: string;
       copyLabel?: string;
       speakText?: string;
+      expiresAtMs?: number;
     }): 'shown' | 'audio_only' | 'deferred' | 'suppressed' => {
       const decision = evaluateInterruptibility({
         desktop: desktopInterruptibilityRef.current,
@@ -1574,6 +1591,8 @@ export default function OrdisCompanion({
         deferredProactiveQueueRef.current = [
           ...deferredProactiveQueueRef.current.slice(-4),
           {
+            priority: params.priority,
+            expiresAtMs: params.expiresAtMs ?? deferredNoticeExpiresAt(params.kind, Date.now()),
             kind: params.kind,
             quip: params.quip,
             durationMs: params.durationMs,
@@ -2848,6 +2867,10 @@ export default function OrdisCompanion({
         missionPhase: missionPhaseRef.current,
         nowMs,
       });
+      deferredProactiveQueueRef.current = pruneExpiredDeferredNotices(
+        deferredProactiveQueueRef.current,
+        nowMs,
+      );
       if (
         deferredProactiveQueueRef.current.length > 0 &&
         missionPhaseRef.current === 'orbiter' &&
@@ -2858,7 +2881,7 @@ export default function OrdisCompanion({
         const nextNotice = deferredProactiveQueueRef.current.shift();
         if (nextNotice) {
           const outcomeStatus = deliverProactiveNotice({
-            priority: 'normal',
+            priority: nextNotice.priority,
             kind: nextNotice.kind,
             quip: nextNotice.quip,
             durationMs: nextNotice.durationMs,
@@ -2866,6 +2889,7 @@ export default function OrdisCompanion({
             copyText: nextNotice.copyText,
             copyLabel: nextNotice.copyLabel,
             speakText: nextNotice.speakText,
+            expiresAtMs: nextNotice.expiresAtMs,
           });
           if (outcomeStatus === 'shown' || outcomeStatus === 'audio_only') {
             lastAnyProactiveMsRef.current = nowMs;
@@ -2943,11 +2967,18 @@ export default function OrdisCompanion({
         'mission',
         `Mission phase: ${parsed.phase}${parsed.missionTag ? ` (${parsed.missionTag})` : ''}`,
       );
-      if (parsed.phase === 'orbiter' && prevPhase !== 'orbiter' && deferredProactiveQueueRef.current.length > 0) {
-        const nextNotice = deferredProactiveQueueRef.current.shift();
+      if (parsed.phase === 'orbiter' && prevPhase !== 'orbiter') {
+        deferredProactiveQueueRef.current = pruneExpiredDeferredNotices(
+          deferredProactiveQueueRef.current,
+          Date.now(),
+        );
+        const nextNotice =
+          !quickAskOpenRef.current && !drawerOpenRef.current
+            ? deferredProactiveQueueRef.current.shift()
+            : undefined;
         if (nextNotice) {
-          deliverProactiveNotice({
-            priority: 'normal',
+          const outcomeStatus = deliverProactiveNotice({
+            priority: nextNotice.priority,
             kind: nextNotice.kind,
             quip: nextNotice.quip,
             durationMs: nextNotice.durationMs,
@@ -2955,7 +2986,11 @@ export default function OrdisCompanion({
             copyText: nextNotice.copyText,
             copyLabel: nextNotice.copyLabel,
             speakText: nextNotice.speakText,
+            expiresAtMs: nextNotice.expiresAtMs,
           });
+          if (outcomeStatus === 'suppressed') {
+            deferredProactiveQueueRef.current = [nextNotice, ...deferredProactiveQueueRef.current];
+          }
         }
       }
     });
@@ -3115,6 +3150,8 @@ export default function OrdisCompanion({
         deferredProactiveQueueRef.current = [
           ...deferredProactiveQueueRef.current.slice(-4),
           {
+            priority: 'high',
+            expiresAtMs: deferredNoticeExpiresAt('goal', nowMs),
             kind: 'goal',
             quip: { text: detail },
             durationMs: 10_000,
@@ -6330,11 +6367,12 @@ export default function OrdisCompanion({
       return;
     }
     const listener = startOrdisWakeWordListener({
-      prefs: voicePrefs,
+      prefs: { ...voicePrefsRef.current, bargeInEnabled: false },
       lang: en ? 'en' : 'zh',
       onWakeTriggered: strippedPrompt => {
         wakeIfDozing();
         if (voicePrefsRef.current.bargeInEnabled !== false) {
+          stopOrdisSpeech();
           const busyNow = chatMessagesRef.current.some(
             m => m.status === 'thinking' || m.status === 'streaming',
           );
@@ -6362,7 +6400,16 @@ export default function OrdisCompanion({
         wakeWordRef.current = null;
       }
     };
-  }, [hidden, en, voicePrefs, wakeIfDozing]);
+  }, [
+    hidden,
+    en,
+    voicePrefs.sttEnabled,
+    voicePrefs.wakeWordEnabled,
+    voicePrefs.sttLang,
+    voicePrefs.sttInputDeviceId,
+    voicePrefs.muteOnVoiceChat,
+    wakeIfDozing,
+  ]);
 
   // Global non-activating Push-to-Talk (`Alt+V` from `ordis_float.rs`):
   // Starts/stops voice capture seamlessly without stealing foreground focus from Warframe.

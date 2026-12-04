@@ -6,17 +6,19 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
 const DEFAULT_VOICE_PORT: u16 = 8789;
 const MAX_SAPI_TEXT_CHARS: usize = 2000;
 const STDERR_RING_LIMIT: usize = 40;
+const MAX_SAPI_LINE_BYTES: usize = 32 * 1024 * 1024;
+const SAPI_RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 
 static TOKEN_SEQ: AtomicU64 = AtomicU64::new(1);
 static HTTP_CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
@@ -161,34 +163,24 @@ fn resolve_sidecar_launch(exe: &Path, resource_dir: Option<&Path>) -> Option<Sid
     None
 }
 
-fn build_status(rt: &mut SidecarRuntime) -> SidecarStatus {
-    let mut running = false;
-    let mut pid = None;
-    if let Some(child) = rt.child.as_mut() {
-        match child.try_wait() {
-            Ok(None) => {
-                running = true;
-                pid = Some(child.id());
-            }
-            Ok(Some(code)) => {
-                rt.last_error = Some(format!("sidecar exited with status {code}"));
-                rt.child = None;
-            }
-            Err(err) => {
-                rt.last_error = Some(err.to_string());
-                rt.child = None;
-            }
-        }
-    }
-    let port = rt.port;
+fn reap_managed_child(rt: &mut SidecarRuntime) -> Option<u32> {
+    let child = rt.child.as_mut()?;
+    let exit_error = match child.try_wait() {
+        Ok(None) => return Some(child.id()),
+        Ok(Some(code)) => format!("sidecar exited with status {code}"),
+        Err(err) => err.to_string(),
+    };
+    rt.last_error = Some(exit_error);
+    rt.child = None;
+    rt.token = None;
+    None
+}
+
+fn compose_status(pid: Option<u32>, port: u16, healthy: bool, rt: &SidecarRuntime) -> SidecarStatus {
     let url = sidecar_base_url(port);
-    let healthy = probe_health(port);
-    if !running && healthy {
-        // Externally launched local service is already serving on the port.
-        running = true;
-    }
     SidecarStatus {
-        running,
+        // A healthy port without a managed child is an externally launched service.
+        running: pid.is_some() || healthy,
         healthy,
         url: url.clone(),
         base_url: url,
@@ -197,6 +189,24 @@ fn build_status(rt: &mut SidecarRuntime) -> SidecarStatus {
         auth_enabled: rt.token.is_some(),
         error: if healthy { None } else { rt.last_error.clone() },
     }
+}
+
+fn current_status() -> SidecarStatus {
+    let (pid, port) = {
+        let mut rt = sidecar_runtime().lock().unwrap_or_else(|e| e.into_inner());
+        (reap_managed_child(&mut rt), rt.port)
+    };
+    let healthy = probe_health(port);
+    let rt = sidecar_runtime().lock().unwrap_or_else(|e| e.into_inner());
+    compose_status(pid, port, healthy, &rt)
+}
+
+fn reset_for_restart(rt: &mut SidecarRuntime, port: u16) -> Option<Child> {
+    rt.token = None;
+    rt.port = port;
+    rt.last_error = None;
+    rt.stderr_tail.clear();
+    rt.child.take()
 }
 
 #[tauri::command]
@@ -223,10 +233,7 @@ pub fn shutdown() {
 
 #[tauri::command]
 pub async fn ordis_voice_sidecar_status() -> Result<SidecarStatus, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let mut rt = sidecar_runtime().lock().unwrap_or_else(|e| e.into_inner());
-        Ok(build_status(&mut rt))
-    })
+    tauri::async_runtime::spawn_blocking(|| Ok(current_status()))
     .await
     .map_err(|e| e.to_string())?
 }
@@ -242,27 +249,25 @@ pub async fn ordis_voice_sidecar_start(
     }
     tauri::async_runtime::spawn_blocking(move || {
         // Return immediately if already running and healthy on the requested port.
-        {
+        let same_port = sidecar_runtime().lock().unwrap_or_else(|e| e.into_inner()).port == bind_port;
+        if same_port {
+            let st = current_status();
+            if st.running && st.healthy && st.port == bind_port {
+                return Ok(st);
+            }
+        }
+        let prev = {
             let mut rt = sidecar_runtime().lock().unwrap_or_else(|e| e.into_inner());
-            if rt.port == bind_port {
-                let st = build_status(&mut rt);
-                if st.running && st.healthy {
-                    return Ok(st);
-                }
-            }
-            if let Some(mut prev) = rt.child.take() {
-                let _ = prev.kill();
-                let _ = prev.wait();
-            }
-            rt.port = bind_port;
-            rt.last_error = None;
-            rt.stderr_tail.clear();
+            reset_for_restart(&mut rt, bind_port)
+        };
+        if let Some(mut prev) = prev {
+            let _ = prev.kill();
+            let _ = prev.wait();
         }
 
         // If an external instance is already healthy on this loopback port, attach without spawning a duplicate.
         if probe_health(bind_port) {
-            let mut rt = sidecar_runtime().lock().unwrap_or_else(|e| e.into_inner());
-            return Ok(build_status(&mut rt));
+            return Ok(current_status());
         }
 
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -318,6 +323,8 @@ pub async fn ordis_voice_sidecar_start(
             rt.last_error = Some(msg.clone());
             msg
         })?;
+        #[cfg(windows)]
+        kill_on_close_job::assign(&child);
 
         if let Some(stderr) = child.stderr.take() {
             let _ = std::thread::Builder::new()
@@ -375,6 +382,7 @@ pub async fn ordis_voice_sidecar_start(
                             format!("sidecar exited early ({exit}): {tail}")
                         });
                         rt.child = None;
+                        rt.token = None;
                         break;
                     }
                 }
@@ -382,8 +390,7 @@ pub async fn ordis_voice_sidecar_start(
             std::thread::sleep(Duration::from_millis(200));
         }
 
-        let mut rt = sidecar_runtime().lock().unwrap_or_else(|e| e.into_inner());
-        Ok(build_status(&mut rt))
+        Ok(current_status())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -393,9 +400,8 @@ pub async fn ordis_voice_sidecar_start(
 pub async fn ordis_voice_sidecar_stop() -> Result<SidecarStatus, String> {
     tauri::async_runtime::spawn_blocking(|| {
         shutdown();
-        let mut rt = sidecar_runtime().lock().unwrap_or_else(|e| e.into_inner());
-        rt.last_error = None;
-        Ok(build_status(&mut rt))
+        sidecar_runtime().lock().unwrap_or_else(|e| e.into_inner()).last_error = None;
+        Ok(current_status())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -457,18 +463,131 @@ struct SapiWorkerResponse {
 }
 
 #[cfg(windows)]
+mod kill_on_close_job {
+    use std::process::Child;
+    use std::sync::OnceLock;
+
+    // Never dropped: the OS closes it when the app exits, which kills every assigned child.
+    static JOB: OnceLock<Option<crate::win_job::Job>> = OnceLock::new();
+
+    pub(super) fn assign(child: &Child) -> bool {
+        JOB.get_or_init(|| crate::win_job::Job::new().ok())
+            .as_ref()
+            .is_some_and(|job| job.attach(child).is_ok())
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum WorkerReadError {
+    Timeout,
+    Closed,
+    Failed(String),
+}
+
+impl WorkerReadError {
+    fn detail(&self) -> String {
+        match self {
+            Self::Timeout => "worker response timed out".into(),
+            Self::Closed => "worker closed stdout unexpectedly".into(),
+            Self::Failed(msg) => msg.clone(),
+        }
+    }
+}
+
+type WorkerLines = mpsc::Receiver<Result<Vec<u8>, String>>;
+
+fn read_bounded_line<R: BufRead>(reader: &mut R, max: usize) -> std::io::Result<Option<Vec<u8>>> {
+    let mut buf = Vec::new();
+    let read = reader
+        .by_ref()
+        .take(max as u64 + 1)
+        .read_until(b'\n', &mut buf)?;
+    if read == 0 {
+        return Ok(None);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    }
+    if buf.len() > max {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "worker line too long",
+        ));
+    }
+    Ok(Some(buf))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn spawn_line_reader<R: Read + Send + 'static>(source: R, max: usize) -> std::io::Result<WorkerLines> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("ordis-sapi-stdout".into())
+        .spawn(move || {
+            let mut reader = BufReader::new(source);
+            loop {
+                match read_bounded_line(&mut reader, max) {
+                    Ok(Some(line)) => {
+                        if tx.send(Ok(line)).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => break,
+                    Err(err) => {
+                        let _ = tx.send(Err(err.to_string()));
+                        break;
+                    }
+                }
+            }
+        })?;
+    Ok(rx)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn recv_worker_line(lines: &WorkerLines, timeout: Duration) -> Result<Vec<u8>, WorkerReadError> {
+    match lines.recv_timeout(timeout) {
+        Ok(Ok(line)) => Ok(line),
+        Ok(Err(err)) => Err(WorkerReadError::Failed(format!("worker stdout read failed: {err}"))),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(WorkerReadError::Timeout),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(WorkerReadError::Closed),
+    }
+}
+
+#[cfg(windows)]
+type SharedChild = std::sync::Arc<Mutex<Child>>;
+
+// Kill handle for the live worker, reachable without taking the SAPI_WORKER lock.
+#[cfg(windows)]
+static SAPI_CHILD: Mutex<Option<SharedChild>> = Mutex::new(None);
+#[cfg(windows)]
+static SAPI_EPOCH: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(windows)]
+fn kill_shared_child(child: &SharedChild) {
+    let mut child = child.lock().unwrap_or_else(|e| e.into_inner());
+    if child.kill().is_ok() {
+        let _ = child.wait();
+    }
+}
+
+#[cfg(windows)]
 struct PersistentSapiWorker {
-    child: Child,
+    child: SharedChild,
     stdin: Option<std::process::ChildStdin>,
-    stdout: BufReader<std::process::ChildStdout>,
+    lines: WorkerLines,
 }
 
 #[cfg(windows)]
 impl Drop for PersistentSapiWorker {
     fn drop(&mut self) {
         let _ = self.stdin.take();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        kill_shared_child(&self.child);
+        let mut registered = SAPI_CHILD.lock().unwrap_or_else(|e| e.into_inner());
+        if registered
+            .as_ref()
+            .is_some_and(|c| std::sync::Arc::ptr_eq(c, &self.child))
+        {
+            *registered = None;
+        }
     }
 }
 
@@ -560,27 +679,41 @@ try {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("spawn failed: {e}"))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "worker stdin unavailable".to_string())?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "worker stdout unavailable".to_string())?;
+        kill_on_close_job::assign(&child);
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("worker stdio unavailable".into());
+        };
+        let lines = match spawn_line_reader(stdout, MAX_SAPI_LINE_BYTES) {
+            Ok(lines) => lines,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("worker reader spawn failed: {e}"));
+            }
+        };
 
+        let child = std::sync::Arc::new(Mutex::new(child));
+        *SAPI_CHILD.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::clone(&child));
         Ok(Self {
             child,
             stdin: Some(stdin),
-            stdout: BufReader::new(stdout),
+            lines,
         })
     }
 
-    fn is_alive(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+    fn is_alive(&self) -> bool {
+        let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(child.try_wait(), Ok(None))
     }
 
-    fn synthesize(&mut self, text: &str, sapi_rate: i32, prefer_zh: bool) -> Result<Vec<u8>, String> {
+    fn synthesize(
+        &mut self,
+        text: &str,
+        sapi_rate: i32,
+        prefer_zh: bool,
+    ) -> Result<Vec<u8>, WorkerReadError> {
         use std::io::Write;
 
         let payload = serde_json::to_string(&SapiWorkerRequest {
@@ -588,62 +721,69 @@ try {
             rate: sapi_rate,
             prefer_zh,
         })
-        .map_err(|e| format!("request serialize failed: {e}"))?;
+        .map_err(|e| WorkerReadError::Failed(format!("request serialize failed: {e}")))?;
 
         let stdin = self
             .stdin
             .as_mut()
-            .ok_or_else(|| "worker stdin closed".to_string())?;
+            .ok_or_else(|| WorkerReadError::Failed("worker stdin closed".into()))?;
         stdin
             .write_all(payload.as_bytes())
             .and_then(|_| stdin.write_all(b"\n"))
             .and_then(|_| stdin.flush())
-            .map_err(|e| format!("worker stdin write failed: {e}"))?;
+            .map_err(|e| WorkerReadError::Failed(format!("worker stdin write failed: {e}")))?;
 
-        let mut line = String::new();
-        let read = self
-            .stdout
-            .read_line(&mut line)
-            .map_err(|e| format!("worker stdout read failed: {e}"))?;
-        if read == 0 {
-            return Err("worker closed stdout unexpectedly".into());
-        }
-
-        let resp: SapiWorkerResponse = serde_json::from_str(line.trim())
-            .map_err(|e| format!("worker response parse failed: {e}"))?;
+        let line = recv_worker_line(&self.lines, SAPI_RESPONSE_TIMEOUT)?;
+        let resp: SapiWorkerResponse = serde_json::from_str(String::from_utf8_lossy(&line).trim())
+            .map_err(|e| WorkerReadError::Failed(format!("worker response parse failed: {e}")))?;
         if !resp.ok {
             let detail = resp
                 .error
                 .unwrap_or_else(|| "unknown synthesis error".into());
-            return Err(detail.chars().take(240).collect());
+            return Err(WorkerReadError::Failed(detail.chars().take(240).collect()));
         }
         let b64 = resp
             .audio_base64
-            .ok_or_else(|| "worker response missing audioBase64".to_string())?;
+            .ok_or_else(|| WorkerReadError::Failed("worker response missing audioBase64".into()))?;
         base64::engine::general_purpose::STANDARD
             .decode(b64.trim())
-            .map_err(|e| format!("worker base64 decode failed: {e}"))
+            .map_err(|e| WorkerReadError::Failed(format!("worker base64 decode failed: {e}")))
     }
 }
 
 pub fn shutdown_sapi_worker() {
     #[cfg(windows)]
     {
+        SAPI_EPOCH.fetch_add(1, Ordering::SeqCst);
+        let child = SAPI_CHILD.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(child) = child {
+            kill_shared_child(&child);
+        }
         if let Some(lock) = SAPI_WORKER.get() {
-            let mut slot = lock.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = slot.take();
+            let worker = match lock.try_lock() {
+                Ok(mut slot) => slot.take(),
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner().take(),
+                Err(std::sync::TryLockError::WouldBlock) => None,
+            };
+            drop(worker);
         }
     }
 }
 
 #[cfg(windows)]
 fn synthesize_sapi_wav_bytes(text: &str, sapi_rate: i32) -> Result<Vec<u8>, String> {
+    let epoch = SAPI_EPOCH.load(Ordering::SeqCst);
     let prefer_zh = contains_cjk(text);
     let mut slot = sapi_worker_slot().lock().unwrap_or_else(|e| e.into_inner());
     let mut last_err = String::new();
 
     for attempt in 0..2 {
-        let needs_spawn = match slot.as_mut() {
+        if SAPI_EPOCH.load(Ordering::SeqCst) != epoch {
+            *slot = None;
+            last_err = "worker shut down".into();
+            break;
+        }
+        let needs_spawn = match slot.as_ref() {
             Some(worker) => !worker.is_alive(),
             None => true,
         };
@@ -674,8 +814,11 @@ fn synthesize_sapi_wav_bytes(text: &str, sapi_rate: i32) -> Result<Vec<u8>, Stri
                 return Ok(wav);
             }
             Err(err) => {
-                last_err = err;
+                last_err = err.detail();
                 *slot = None;
+                if err == WorkerReadError::Timeout {
+                    break;
+                }
             }
         }
     }
@@ -781,6 +924,69 @@ mod tests {
         assert_eq!(err_resp.error.as_deref(), Some("voice unavailable"));
     }
 
+    #[test]
+    fn bounded_line_reader_rejects_oversize_lines() {
+        let mut ok = std::io::Cursor::new(b"abcd\nefgh".to_vec());
+        assert_eq!(read_bounded_line(&mut ok, 4).unwrap(), Some(b"abcd".to_vec()));
+        assert_eq!(read_bounded_line(&mut ok, 4).unwrap(), Some(b"efgh".to_vec()));
+        assert_eq!(read_bounded_line(&mut ok, 4).unwrap(), None);
+
+        let mut oversize = std::io::Cursor::new(b"abcdef\n".to_vec());
+        let err = read_bounded_line(&mut oversize, 4).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn line_reader_thread_forwards_lines_then_reports_close_or_overflow() {
+        let lines = spawn_line_reader(std::io::Cursor::new(b"{\"ok\":true}\n".to_vec()), 64).unwrap();
+        let timeout = Duration::from_secs(5);
+        assert_eq!(recv_worker_line(&lines, timeout).unwrap(), b"{\"ok\":true}".to_vec());
+        assert_eq!(recv_worker_line(&lines, timeout), Err(WorkerReadError::Closed));
+
+        let lines = spawn_line_reader(std::io::Cursor::new(vec![b'x'; 100]), 64).unwrap();
+        assert!(matches!(
+            recv_worker_line(&lines, timeout),
+            Err(WorkerReadError::Failed(_))
+        ));
+    }
+
+    #[test]
+    fn worker_line_wait_times_out_when_worker_is_silent() {
+        let (_tx, rx) = mpsc::channel::<Result<Vec<u8>, String>>();
+        let started = Instant::now();
+        assert_eq!(
+            recv_worker_line(&rx, Duration::from_millis(50)),
+            Err(WorkerReadError::Timeout)
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(WorkerReadError::Timeout.detail(), "worker response timed out");
+    }
+
+    #[test]
+    fn restart_reset_clears_stale_token_and_status_reflects_it() {
+        let mut rt = SidecarRuntime {
+            token: Some("stale".into()),
+            last_error: Some("old".into()),
+            ..SidecarRuntime::default()
+        };
+        rt.stderr_tail.push_back("line".into());
+        assert!(reset_for_restart(&mut rt, 9001).is_none());
+        assert!(rt.token.is_none());
+        assert!(rt.last_error.is_none());
+        assert!(rt.stderr_tail.is_empty());
+        assert_eq!(rt.port, 9001);
+
+        let external = compose_status(None, 9001, true, &rt);
+        assert!(external.running);
+        assert!(!external.auth_enabled);
+        assert!(external.pid.is_none());
+
+        rt.last_error = Some("down".into());
+        let down = compose_status(None, 9001, false, &rt);
+        assert!(!down.running);
+        assert_eq!(down.error.as_deref(), Some("down"));
+    }
+
     #[cfg(windows)]
     #[test]
     fn persistent_sapi_worker_synthesizes_two_sentences_and_shuts_down() {
@@ -811,6 +1017,15 @@ mod tests {
         assert!(parse_wav_sample_rate(&wav1).is_some_and(|sr| sr >= 8000));
         assert!(parse_wav_sample_rate(&wav2).is_some_and(|sr| sr >= 8000));
 
+        let busy = sapi_worker_slot().lock().unwrap();
+        let child = SAPI_CHILD.lock().unwrap().clone().expect("worker registered");
+        let kill_start = Instant::now();
         shutdown_sapi_worker();
+        assert!(kill_start.elapsed() < Duration::from_secs(5));
+        assert!(matches!(child.lock().unwrap().try_wait(), Ok(Some(_))));
+        drop(busy);
+
+        shutdown_sapi_worker();
+        assert!(SAPI_CHILD.lock().unwrap().is_none());
     }
 }

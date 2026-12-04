@@ -2013,6 +2013,7 @@ export async function runAssistantTurnStream(
     let stepStartedText = false;
     let hadWriteToolInAttempt = false;
     const preAttemptToolRunCount = toolRuns.length;
+    const preAttemptStepTraceCount = stepTraces.length;
     const { providerOptions: streamProviderOptions, anthropicThinkingEnabled } =
       buildStreamProviderOptions({
         config,
@@ -2210,6 +2211,17 @@ export async function runAssistantTurnStream(
         fullReasoning.length === 0 &&
         noNewWrite &&
         !abortSignal?.aborted;
+      const resetAttemptState = () => {
+        toolRuns.length = preAttemptToolRunCount;
+        stepTraces.length = preAttemptStepTraceCount;
+        llmStepCount = 0;
+        rawFullText = '';
+        fullText = '';
+        fullReasoning = '';
+        inlineTagCueFired = false;
+        autoGlitchSpanFired = false;
+        detectedMood = 'idle';
+      };
 
       // Prefer immediate live fallback routing on 429/503/quota errors when fallbackModelId is configured.
       if (
@@ -2224,12 +2236,7 @@ export async function runAssistantTurnStream(
         model =
           fallbackModelOverride ??
           createLanguageModel({ ...config, model: nextFallbackId }, resolvedApiKey, streamFetch);
-        rawFullText = '';
-        fullText = '';
-        fullReasoning = '';
-        inlineTagCueFired = false;
-        autoGlitchSpanFired = false;
-        detectedMood = 'idle';
+        resetAttemptState();
         continue;
       }
 
@@ -2239,12 +2246,7 @@ export async function runAssistantTurnStream(
         isTransientStreamError(err);
       if (canRetry) {
         transientRetried = true;
-        rawFullText = '';
-        fullText = '';
-        fullReasoning = '';
-        inlineTagCueFired = false;
-        autoGlitchSpanFired = false;
-        detectedMood = 'idle';
+        resetAttemptState();
         await waitWithAbort(TRANSIENT_RETRY_DELAY_MS, abortSignal);
         continue;
       }

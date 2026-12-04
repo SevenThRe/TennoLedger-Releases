@@ -1529,7 +1529,35 @@ export function guardExternalConsolidationOps(
       ...e,
       topicKey: e.topicKey ?? inferTopicKeyFromContent(e.content, e.category),
     }));
-  const guarded: MemoryConsolidationOp[] = [];
+  const guarded: (MemoryConsolidationOp | null)[] = [];
+  // Temp id of a queued ADD -> its index in guarded
+  const pendingAddIndex = new Map<string, number>();
+  const emit = (next: MemoryConsolidationOp): void => {
+    const addIdx = next.targetId !== undefined ? pendingAddIndex.get(next.targetId) : undefined;
+    if (addIdx === undefined) {
+      guarded.push(next);
+      return;
+    }
+    const queued = guarded[addIdx];
+    if (!queued) return;
+    if (next.action === 'DELETE') {
+      guarded[addIdx] = null;
+      pendingAddIndex.delete(next.targetId!);
+      return;
+    }
+    guarded[addIdx] = {
+      action: 'ADD',
+      category: next.category,
+      content: next.content,
+      ...(next.topicKey ?? queued.topicKey ? { topicKey: next.topicKey ?? queued.topicKey } : {}),
+      importance: next.importance ?? queued.importance,
+      confidence: next.confidence ?? queued.confidence,
+      ...(next.memoryType ?? queued.memoryType
+        ? { memoryType: next.memoryType ?? queued.memoryType }
+        : {}),
+      reason: queued.reason,
+    };
+  };
 
   for (const op of rawOps) {
     if (!op || op.action === 'NOOP') continue;
@@ -1540,7 +1568,7 @@ export function guardExternalConsolidationOps(
       if (idx < 0) continue;
       const target = working[idx];
       if (isProtectedFromAutoConsolidation(target)) continue;
-      guarded.push({
+      emit({
         action: 'DELETE',
         targetId: target.id,
         category: target.category,
@@ -1572,7 +1600,7 @@ export function guardExternalConsolidationOps(
           if (isProtectedFromAutoConsolidation(conflict)) continue;
           const sameText = normalizedKeyText(conflict.content) === normalizedKeyText(content);
           if (sameText) continue;
-          guarded.push({
+          emit({
             action: 'UPDATE',
             targetId: conflict.id,
             category,
@@ -1596,7 +1624,7 @@ export function guardExternalConsolidationOps(
       const shouldSupersede = Boolean(
         !sameText && effectiveTopic && isExclusiveTopicKey(effectiveTopic),
       );
-      guarded.push({
+      emit({
         action: 'UPDATE',
         targetId: target.id,
         category,
@@ -1630,7 +1658,7 @@ export function guardExternalConsolidationOps(
           if (sameText) continue;
           const nextImp = Math.max(sameTopic.importance, importance);
           const nextConf = normalizeMemoryConfidence(Math.max(confidence, 0.8));
-          guarded.push({
+          emit({
             action: 'UPDATE',
             targetId: sameTopic.id,
             category,
@@ -1683,7 +1711,7 @@ export function guardExternalConsolidationOps(
         const nextConf = normalizeMemoryConfidence(
           Math.min(0.98, Math.max(normalizeMemoryConfidence(duplicate.confidence, 0.7), confidence) + 0.05),
         );
-        guarded.push({
+        emit({
           action: 'UPDATE',
           targetId: duplicate.id,
           category: duplicate.category,
@@ -1710,8 +1738,10 @@ export function guardExternalConsolidationOps(
         ...(memoryType ? { memoryType } : {}),
         reason: op.reason ?? 'guarded_add',
       });
+      const tempId = createMemoryEntryId(nowMs, `grd${guarded.length}`);
+      pendingAddIndex.set(tempId, guarded.length - 1);
       working.push({
-        id: createMemoryEntryId(nowMs, `grd${guarded.length}`),
+        id: tempId,
         category,
         content,
         importance,
@@ -1728,7 +1758,7 @@ export function guardExternalConsolidationOps(
     }
   }
 
-  return guarded;
+  return guarded.filter((op): op is MemoryConsolidationOp => op !== null);
 }
 
 export function applyMemoryConsolidationOps(

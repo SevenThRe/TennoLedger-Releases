@@ -25,7 +25,7 @@ test('computeCardGridColumns reduces columns cleanly across 1440, 1080, 900, 680
   const expected: Record<CardGridKind, Record<number, number>> = {
     foundry: { 1440: 4, 1080: 3, 900: 2, 680: 2, 340: 1 },
     inventory: { 1440: 5, 1080: 3, 900: 3, 680: 2, 340: 1 },
-    inventoryCompact: { 1440: 6, 1080: 4, 900: 4, 680: 3, 340: 1 },
+    inventoryCompact: { 1440: 1, 1080: 1, 900: 1, 680: 1, 340: 1 },
     arcaneCollection: { 1440: 5, 1080: 3, 900: 3, 680: 2, 340: 1 },
     relic: { 1440: 3, 1080: 2, 900: 2, 680: 1, 340: 1 },
   };
@@ -58,6 +58,9 @@ test('computeCardGridColumns handles invalid widths and custom gaps safely', () 
   assert.equal(computeCardGridColumns(732, 'relic', 12), 2);
   assert.equal(computeCardGridColumns(731, 'relic', 12), 1);
   assert.equal(computeCardGridColumns(700, 'foundry', 20), 2);
+  assert.equal(computeCardGridColumns(2560, 'inventoryCompact', 12), 1);
+  assert.equal(computeCardGridColumns(1920, 'inventoryCompact', 0), 1);
+  assert.equal(computeCardGridColumns(0, 'inventoryCompact'), 1);
 });
 
 test('relic.css fixes .relicGrid flex column container and RelicPlanner uses computeCardGridColumns', () => {
@@ -146,5 +149,60 @@ test('Collection re-attaches ResizeObserver and scroll listener after initialLoa
   assert.match(
     tsx,
     /const anchor=layoutRef\.current;[\s\S]*?\[page,category,initialLoading\]/,
+  );
+});
+
+test('inventory.css configures single-column compact list layout with container queries and zero legacy conflicts', () => {
+  const css = stripCssComments(readSrc('inventory.css'));
+
+  assert.doesNotMatch(css, /\.inventoryCompact\s+\.inventoryInfo\b/);
+  assert.doesNotMatch(css, /\.inventoryCompact\s+\.inventoryNumbers\s*\{[^}]*flex-direction\s*:\s*column/i);
+
+  assert.match(
+    css,
+    /\.inventoryGrid\.inventoryCompact\s*\{[^}]*grid-template-columns\s*:\s*minmax\(0,\s*1fr\)[^}]*gap\s*:\s*6px[^}]*container-type\s*:\s*inline-size/i,
+  );
+  assert.match(
+    css,
+    /\.inventoryGrid\.inventoryCompact\s+\.inventoryCard[^\{]*\{[^}]*container-type\s*:\s*inline-size[^}]*grid-template-columns\s*:\s*44px\s+minmax\(180px,\s*1fr\)\s+minmax\(220px,\s*280px\)/i,
+  );
+  assert.match(
+    css,
+    /\.inventoryGrid\.inventoryCompact\s+\.inventoryCard\.hasSaleSafety[^\{]*\{[^}]*grid-template-columns\s*:\s*44px\s+minmax\(160px,\s*1fr\)\s+minmax\(220px,\s*270px\)\s+minmax\(200px,\s*240px\)/i,
+  );
+  assert.match(
+    css,
+    /\.inventoryGrid\.inventoryCompact\s+\.inventoryIdentity\s*\{[^}]*min-width\s*:\s*0/i,
+  );
+  assert.match(
+    css,
+    /\.inventoryGrid\.inventoryCompact\s+\.inventorySaleSafety\s*\{[^}]*grid-column\s*:\s*3[^}]*grid-row\s*:\s*1/i,
+  );
+  assert.match(
+    css,
+    /\.inventoryGrid\.inventoryCompact\s+\.inventoryCard\.hasSaleSafety\s+\.inventoryCardFooter[^\{]*\{[^}]*grid-column\s*:\s*4[^}]*grid-row\s*:\s*1/i,
+  );
+
+  const c859 = css.match(/@container\s+inventory-compact\s*\(\s*max-width\s*:\s*859px\s*\)\s*\{([\s\S]*?)\}\s*(?:\n|$)/);
+  assert.ok(c859, '@container inventory-compact (max-width: 859px) block must exist');
+  assert.match(c859[1], /grid-template-columns\s*:\s*44px\s+minmax\(0,\s*1fr\)\s+minmax\(190px,\s*240px\)/i);
+  assert.match(c859[1], /grid-column\s*:\s*1\s*\/\s*-1\s*;\s*grid-row\s*:\s*2/i);
+  assert.match(c859[1], /grid-column\s*:\s*3\s*;\s*grid-row\s*:\s*1/i);
+
+  const c560 = css.match(/@container\s+inventory-compact\s*\(\s*max-width\s*:\s*560px\s*\)\s*\{([\s\S]*?)\}\s*(?:\n|$)/);
+  assert.ok(c560, '@container inventory-compact (max-width: 560px) block must exist');
+  assert.match(c560[1], /grid-template-columns\s*:\s*44px\s+minmax\(0,\s*1fr\)/i);
+  assert.match(c560[1], /grid-column\s*:\s*1\s*\/\s*-1\s*;\s*grid-row\s*:\s*auto/i);
+});
+
+test('Collection locks compact list view to 1 column and re-measures rowVirtualizer on view switch', () => {
+  const tsx = readSrc('Collection.tsx');
+  assert.match(tsx, /const\s+isCompactList\s*=\s*page==='inventory'&&!arcaneCollection&&inventoryView\.view==='compact'/);
+  assert.match(tsx, /estimateSize:\(\)=>page==='inventory'\?\(isCompactList\?76:214\):234/);
+  assert.match(tsx, /gap:isCompactList\?6:12/);
+  assert.match(tsx, /isCompactList\?82:226/);
+  assert.match(
+    tsx,
+    /useEffect\(\(\)=>\{[\s\S]*?rowVirtualizer\.measure\(\);[\s\S]*?\},\[page,category,arcaneCollection,inventoryView\.view,gridCols\]\)/,
   );
 });

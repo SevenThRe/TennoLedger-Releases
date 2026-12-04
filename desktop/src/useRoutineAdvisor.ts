@@ -13,6 +13,7 @@ import {
   ROUTINE_PREFS_STORAGE_KEY,
   buildTodayRecommendation,
   defaultRoutineAdvisorPreferences,
+  evaluateRoutineUnlocks,
   importPreferencesFromSubscriptions,
   parseRoutineAdvisorPreferences,
   utcDayKey,
@@ -30,6 +31,7 @@ const ROUTINE_SESSION_STORAGE_KEY = 'tennoledger.routineSessionActivity.v1';
 const EMPTY_RECOMMENDATION: TodayRecommendation = {
   headlineZh: '',
   headlineEn: '',
+  unlocks: evaluateRoutineUnlocks(null),
   cryotic: {
     known: false,
     owned: 0,

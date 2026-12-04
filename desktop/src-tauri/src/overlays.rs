@@ -181,14 +181,74 @@ struct Content {
     created: Instant,
     preview: bool,
 }
+const RELIC_MANUAL_DISMISS_COOLDOWN: Duration = Duration::from_secs(30);
 #[derive(Default)]
-struct RelicSelection { scope:String, session:String, era:String, dismissed:bool }
+struct RelicSelection {
+    scope: String,
+    session: String,
+    era: String,
+    dismissed: bool,
+    manual_dismiss_until: Option<Instant>,
+    dismissed_scope: String,
+    dismissed_era: String,
+}
 impl RelicSelection {
-    fn accept(&mut self,scope:&str,session:&str,era:&str)->bool{
-        if self.scope!=scope||self.session!=session||self.era!=era{
-            *self=Self{scope:scope.into(),session:session.into(),era:era.into(),dismissed:false};
+    fn accept(&mut self, scope: &str, session: &str, era: &str) -> bool {
+        self.accept_at(scope, session, era, Instant::now())
+    }
+    fn accept_at(&mut self, scope: &str, session: &str, era: &str, now: Instant) -> bool {
+        if let Some(until) = self.manual_dismiss_until {
+            if now < until
+                && self.dismissed_scope == scope
+                && (self.dismissed_era.is_empty() || self.dismissed_era == era)
+            {
+                return false;
+            }
+            self.manual_dismiss_until = None;
+            self.dismissed_scope.clear();
+            self.dismissed_era.clear();
+        }
+        if self.scope != scope || self.session != session || self.era != era {
+            self.scope = scope.into();
+            self.session = session.into();
+            self.era = era.into();
+            self.dismissed = false;
         }
         !self.dismissed
+    }
+    fn dismiss_at(&mut self, scope: Option<&str>, era: Option<&str>, now: Instant) {
+        self.dismissed = true;
+        let (resolved_scope, resolved_era) = match scope.filter(|s| !s.is_empty()) {
+            Some(s) => {
+                let e = era
+                    .filter(|e| !e.is_empty())
+                    .or_else(|| {
+                        (self.scope == s && !self.era.is_empty()).then_some(self.era.as_str())
+                    })
+                    .unwrap_or("");
+                (s, e)
+            }
+            None if !self.scope.is_empty() => (self.scope.as_str(), self.era.as_str()),
+            None => return,
+        };
+        self.dismissed_scope = resolved_scope.to_owned();
+        self.dismissed_era = resolved_era.to_owned();
+        self.manual_dismiss_until = Some(now + RELIC_MANUAL_DISMISS_COOLDOWN);
+    }
+    fn end_session_at(&mut self, scope: &str, session: &str, now: Instant) -> bool {
+        if self.scope != scope || self.session != session {
+            return false;
+        }
+        self.scope.clear();
+        self.session.clear();
+        self.era.clear();
+        self.dismissed = false;
+        if self.manual_dismiss_until.is_some_and(|until| now >= until) {
+            self.manual_dismiss_until = None;
+            self.dismissed_scope.clear();
+            self.dismissed_era.clear();
+        }
+        true
     }
 }
 pub struct Service {
@@ -329,8 +389,38 @@ impl Service {
         let _ = app.emit_to(format!("overlay-{kind}"), "overlay-content-updated", ());
         Ok(())
     }
-    pub fn dismiss(&self, app: &tauri::AppHandle, kind: &str) {
-        if kind=="relic-recommendations"{if let Ok(mut selection)=self.relic_selection.lock(){selection.dismissed=true;}}
+    fn clear_dismissed_state_at(&self, kind: &str, now: Instant) {
+        let (is_preview, relic_ctx) = self
+            .content
+            .lock()
+            .ok()
+            .and_then(|contents| {
+                contents.get(kind).map(|c| {
+                    if c.preview {
+                        (true, None)
+                    } else if kind == "relic-recommendations" {
+                        (
+                            false,
+                            Some((
+                                c.scope.clone(),
+                                c.payload["era"].as_str().unwrap_or("").to_owned(),
+                            )),
+                        )
+                    } else {
+                        (false, None)
+                    }
+                })
+            })
+            .unwrap_or((false, None));
+        if kind == "relic-recommendations" && !is_preview {
+            if let Ok(mut selection) = self.relic_selection.lock() {
+                let (scope, era) = match relic_ctx.as_ref() {
+                    Some((s, e)) => (Some(s.as_str()), Some(e.as_str())),
+                    None => (None, None),
+                };
+                selection.dismiss_at(scope, era, now);
+            }
+        }
         if let Ok(mut contents) = self.content.lock() {
             contents.remove(kind);
         }
@@ -340,21 +430,51 @@ impl Service {
         if let Ok(mut positions) = self.programmatic_positions.lock() {
             positions.remove(kind);
         }
-        if let Some(window) = app.get_webview_window(&format!("overlay-{kind}")) {
-            if window.label() == "overlay-trade-finished" && window.is_visible().unwrap_or(false) {
-                let _ = window.emit("trade-auto-cancel", ());
-            }
-            let _ = window.hide();
+        if let Ok(mut deadlines) = self.relic_deadlines.lock() {
+            deadlines.remove(kind);
         }
     }
-    pub fn end_relic_selection(&self,app:&tauri::AppHandle,scope:&str,session:&str){
-        let Ok(mut selection)=self.relic_selection.lock()else{return;};
-        if selection.scope!=scope||selection.session!=session{return;}
-        *selection=RelicSelection::default();
-        if let Ok(mut contents)=self.content.lock(){contents.remove("relic-recommendations");}
-        if let Ok(mut layouts)=self.applied_layouts.lock(){layouts.remove("relic-recommendations");}
-        drop(selection);
-        if let Some(window)=app.get_webview_window("overlay-relic-recommendations"){let _=window.hide();}
+    pub fn dismiss(&self, app: &tauri::AppHandle, kind: &str) {
+        self.clear_dismissed_state_at(kind, Instant::now());
+        let label = format!("overlay-{kind}");
+        let app_handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = app_handle.get_webview_window(&label) {
+                if window.label() == "overlay-trade-finished"
+                    && window.is_visible().unwrap_or(false)
+                {
+                    let _ = window.emit("trade-auto-cancel", ());
+                }
+                let _ = window.hide();
+            }
+        });
+    }
+    pub fn end_relic_selection(&self, app: &tauri::AppHandle, scope: &str, session: &str) {
+        let ended = match self.relic_selection.lock() {
+            Ok(mut selection) => selection.end_session_at(scope, session, Instant::now()),
+            Err(_) => return,
+        };
+        if !ended {
+            return;
+        }
+        if let Ok(mut contents) = self.content.lock() {
+            contents.remove("relic-recommendations");
+        }
+        if let Ok(mut layouts) = self.applied_layouts.lock() {
+            layouts.remove("relic-recommendations");
+        }
+        if let Ok(mut positions) = self.programmatic_positions.lock() {
+            positions.remove("relic-recommendations");
+        }
+        if let Ok(mut deadlines) = self.relic_deadlines.lock() {
+            deadlines.remove("relic-recommendations");
+        }
+        let app_handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = app_handle.get_webview_window("overlay-relic-recommendations") {
+                let _ = window.hide();
+            }
+        });
     }
     pub fn start(self: &Arc<Self>, app: tauri::AppHandle) {
         let service = Arc::clone(self);
@@ -504,23 +624,17 @@ impl Service {
                             {
                                 Ok(window) => {
                                     apply_no_activate(&window);
+                                    apply_exclude_from_capture(&window);
                                     let weak = Arc::downgrade(&service_main);
                                     let event_kind = kind.to_string();
                                     let tracked_window = window.clone();
                                     window.on_window_event(move |event| match event {
                                         tauri::WindowEvent::CloseRequested { .. } => {
                                             if let Some(service) = weak.upgrade() {
-                                                if event_kind=="relic-recommendations"{if let Ok(mut selection)=service.relic_selection.lock(){selection.dismissed=true;}}
-                                                service
-                                                    .content
-                                                    .lock()
-                                                    .unwrap_or_else(|e| e.into_inner())
-                                                    .remove(&event_kind);
-                                                service
-                                                    .applied_layouts
-                                                    .lock()
-                                                    .unwrap_or_else(|e| e.into_inner())
-                                                    .remove(&event_kind);
+                                                service.clear_dismissed_state_at(
+                                                    &event_kind,
+                                                    Instant::now(),
+                                                );
                                             }
                                         }
                                         tauri::WindowEvent::Moved(pos) => {
@@ -692,6 +806,7 @@ impl Service {
                             }
                             if !was_visible {
                                 apply_no_activate(&w);
+                                apply_exclude_from_capture(&w);
                                 if let Err(error) = show_without_activating(&w) {
                                     service_main
                                         .errors
@@ -743,6 +858,24 @@ fn apply_no_activate(window: &tauri::WebviewWindow) {
 
 #[cfg(not(windows))]
 fn apply_no_activate(_window: &tauri::WebviewWindow) {}
+
+#[cfg(windows)]
+fn apply_exclude_from_capture(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WINDOW_DISPLAY_AFFINITY,
+    };
+    const WDA_EXCLUDEFROMCAPTURE: WINDOW_DISPLAY_AFFINITY = WINDOW_DISPLAY_AFFINITY(0x0000_0011);
+    let Ok(raw_hwnd) = window.hwnd() else {
+        return;
+    };
+    unsafe {
+        let _ = SetWindowDisplayAffinity(HWND(raw_hwnd.0), WDA_EXCLUDEFROMCAPTURE);
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_exclude_from_capture(_window: &tauri::WebviewWindow) {}
 
 #[cfg(windows)]
 fn show_without_activating(window: &tauri::WebviewWindow) -> Result<(), String> {
@@ -1054,5 +1187,94 @@ mod tests {
         assert_eq!(updated & WS_EX_NOACTIVATE_BITS, WS_EX_NOACTIVATE_BITS);
         assert_eq!(updated & base, base);
         assert_eq!(with_no_activate_ex_style(updated), updated);
+    }
+    #[test]
+    fn manual_dismiss_blocks_reopen_across_end_session_during_cooldown() {
+        let t0 = Instant::now();
+        let mut s = RelicSelection::default();
+        assert!(s.accept_at("a", "visit1", "Meso", t0));
+        s.dismiss_at(Some("a"), Some("Meso"), t0 + Duration::from_secs(2));
+        assert!(s.end_session_at("a", "visit1", t0 + Duration::from_secs(3)));
+        assert!(!s.accept_at("a", "visit2", "Meso", t0 + Duration::from_secs(4)));
+        assert!(!s.accept_at("a", "visit3", "Meso", t0 + Duration::from_secs(31)));
+        assert!(s.accept_at("a", "visit3", "Meso", t0 + Duration::from_secs(32)));
+    }
+    #[test]
+    fn manual_dismiss_cooldown_clears_on_era_or_scope_change() {
+        let t0 = Instant::now();
+        let mut s = RelicSelection::default();
+        assert!(s.accept_at("a", "visit1", "Meso", t0));
+        s.dismiss_at(Some("a"), Some("Meso"), t0 + Duration::from_secs(1));
+        assert!(s.end_session_at("a", "visit1", t0 + Duration::from_secs(2)));
+        assert!(s.accept_at("a", "visit2", "Axi", t0 + Duration::from_secs(3)));
+        s.dismiss_at(Some("a"), Some("Axi"), t0 + Duration::from_secs(4));
+        assert!(s.end_session_at("a", "visit2", t0 + Duration::from_secs(5)));
+        assert!(s.accept_at("b", "visit3", "Axi", t0 + Duration::from_secs(6)));
+    }
+    #[test]
+    fn clear_dismissed_state_anchors_cooldown_from_content_and_clears_deadlines() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);")
+            .unwrap();
+        let service = Service::new(&db).unwrap();
+        let t0 = Instant::now();
+        service.content.lock().unwrap().insert(
+            "relic-recommendations".into(),
+            Content {
+                payload: json!({"era": "Meso", "selectionSession": "visit1"}),
+                scope: "a".into(),
+                created: t0,
+                preview: false,
+            },
+        );
+        service.applied_layouts.lock().unwrap().insert(
+            "relic-recommendations".into(),
+            AppliedLayout {
+                bounds: None,
+                scale: 100,
+                custom_offset: None,
+            },
+        );
+        service
+            .programmatic_positions
+            .lock()
+            .unwrap()
+            .insert("relic-recommendations".into(), (10, 20));
+        service.relic_deadlines.lock().unwrap().insert(
+            "relic-recommendations".into(),
+            ("a".into(), "visit1".into(), t0),
+        );
+
+        service.clear_dismissed_state_at("relic-recommendations", t0);
+
+        assert!(!service.content.lock().unwrap().contains_key("relic-recommendations"));
+        assert!(!service.applied_layouts.lock().unwrap().contains_key("relic-recommendations"));
+        assert!(!service
+            .programmatic_positions
+            .lock()
+            .unwrap()
+            .contains_key("relic-recommendations"));
+        assert!(!service.relic_deadlines.lock().unwrap().contains_key("relic-recommendations"));
+
+        let mut selection = service.relic_selection.lock().unwrap();
+        assert!(!selection.accept_at("a", "visit2", "Meso", t0 + Duration::from_secs(5)));
+        assert!(selection.accept_at("a", "visit2", "Axi", t0 + Duration::from_secs(5)));
+        drop(selection);
+
+        service.content.lock().unwrap().insert(
+            "relic-recommendations".into(),
+            Content {
+                payload: json!({"era": "Axi"}),
+                scope: "a".into(),
+                created: t0 + Duration::from_secs(6),
+                preview: true,
+            },
+        );
+        service.clear_dismissed_state_at("relic-recommendations", t0 + Duration::from_secs(6));
+        assert!(service
+            .relic_selection
+            .lock()
+            .unwrap()
+            .accept_at("a", "visit3", "Axi", t0 + Duration::from_secs(7)));
     }
 }

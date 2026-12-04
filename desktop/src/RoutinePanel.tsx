@@ -360,7 +360,8 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
     };
   }, [recommendation.tasks]);
 
-  const { cryotic, fissures } = recommendation;
+  const { cryotic, fissures, unlocks } = recommendation;
+  const steelPathLocked = unlocks.steelPathUnlocked === false;
   const topFissure = fissures.items[0] ?? null;
   const focusActions = recommendation.quickActions.slice(0, 3);
   const visibleFissures = fissuresExpanded ? fissures.items : fissures.items.slice(0, 3);
@@ -813,7 +814,11 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
                         />
                       </label>
                       <label className="routineSwitchItem">
-                        <span>{L('推荐钢铁裂缝', 'Steel Path Fissures')}</span>
+                        <span>
+                          {steelPathLocked
+                            ? L('推荐钢铁裂缝（当前账号未解锁）', 'Steel Path Fissures (locked)')
+                            : L('推荐钢铁裂缝', 'Steel Path Fissures')}
+                        </span>
                         <input
                           type="checkbox"
                           role="switch"
@@ -1023,7 +1028,9 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
                 )
               : !prefs.includeNormal && !prefs.includeSteelPath && !prefs.includeVoidStorm
                 ? L('你已关闭所有裂缝难度/风暴范围，请在「偏好」至少开启一项。', 'All fissure difficulty scopes are disabled in preferences.')
-                : L('当前没有符合偏好条件的活跃裂缝。', 'No active fissures match your current preferences.')}
+                : !prefs.includeNormal && !prefs.includeVoidStorm && steelPathLocked
+                  ? L('当前账号尚未解锁钢铁之路，已自动跳过钢铁裂缝。请在「偏好」开启普通裂缝。', 'Steel Path is not unlocked on this account yet. Enable Normal Fissures in Prefs.')
+                  : L('当前没有符合偏好条件的活跃裂缝。', 'No active fissures match your current preferences.')}
           </div>
         )}
       </section>

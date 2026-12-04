@@ -77,6 +77,10 @@ import {
   type AssistantSurface,
   type OrdisGlitchIntensity,
 } from './assistant/promptModel.ts';
+import {
+  resolveStyleProfile,
+  type PersonaStyleProfile,
+} from './assistant/styleProfileModel.ts';
 import { buildFollowUpChips, type FollowUpChip } from './assistant/suggestionsModel.ts';
 import {
   COHESIVE_TOOL_SCHEMAS,
@@ -2319,11 +2323,13 @@ export type RunAssistantTurnParams = {
   inlineApiKey?: string;
   lang: WikiLanguage;
   persona?: AssistantPersona;
+  styleProfile?: PersonaStyleProfile;
   surface?: AssistantSurface;
   glitchIntensity?: OrdisGlitchIntensity;
   ambient?: AssistantAmbientContext;
   memoryBlock?: string;
   emotionBlock?: string;
+  styleBlock?: string;
   contextLength?: number;
   registry?: CapabilityRegistry;
   externalMcpServers?: readonly ExternalMcpServerConfig[];
@@ -2354,11 +2360,13 @@ export async function runAssistantTurnStream(
     inlineApiKey = '',
     lang,
     persona = 'ordis',
+    styleProfile,
     surface = 'drawer',
     glitchIntensity = 'classic',
     ambient,
     memoryBlock,
     emotionBlock,
+    styleBlock,
     contextLength,
     registry = DEFAULT_CAPABILITY_REGISTRY,
     externalMcpServers,
@@ -2509,14 +2517,17 @@ export async function runAssistantTurnStream(
     },
   });
 
+  const effectiveStyleProfile = resolveStyleProfile(styleProfile ?? persona);
   const promptSections = buildPromptSections({
     lang,
     persona,
+    styleProfile: effectiveStyleProfile,
     surface,
     glitchIntensity,
     ambient,
     memoryBlock,
     emotionBlock,
+    styleBlock,
     enableOrdisPerform,
     registry: effectiveRegistry,
   });
@@ -2669,7 +2680,7 @@ export async function runAssistantTurnStream(
             !inlineTagCueFired &&
             !toolResultCueDispatched &&
             !autoGlitchSpanFired &&
-            persona === 'ordis' &&
+            effectiveStyleProfile.allowAutoGlitchCue &&
             glitchIntensity !== 'off' &&
             !toolRuns.some(r => r.tool === 'ordis_perform') &&
             ORDIS_GLITCH_SPAN_RE.test(filtered.visibleText)
@@ -2768,19 +2779,28 @@ export async function runAssistantTurnStream(
         !toolRuns.slice(preAttemptToolRunCount).some(isRecordedRunMutating);
       const safeToReattempt =
         !emittedTextDelta &&
-        fullReasoning.length === 0 &&
         noNewWrite &&
         !abortSignal?.aborted;
       const resetAttemptState = () => {
+        const hadReasoning = fullReasoning.length > 0;
+        const hadNewToolRuns = toolRuns.length > preAttemptToolRunCount;
         toolRuns.length = preAttemptToolRunCount;
         stepTraces.length = preAttemptStepTraceCount;
         llmStepCount = 0;
         rawFullText = '';
         fullText = '';
         fullReasoning = '';
+        dispatchedCueCount = 0;
         inlineTagCueFired = false;
         autoGlitchSpanFired = false;
         detectedMood = 'idle';
+        toolResultCueDispatched = false;
+        if (hadReasoning) {
+          onReasoningDelta?.('', '');
+        }
+        if (hadNewToolRuns) {
+          onCardsUpdate?.(extractAssistantCardsFromToolResults(toolRuns));
+        }
       };
 
       // Prefer immediate live fallback routing on 429/503/quota errors when fallbackModelId is configured.

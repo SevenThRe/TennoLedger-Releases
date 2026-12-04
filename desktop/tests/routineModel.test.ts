@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   CRYOTIC_ITEM_ID,
+  WARFRAME_QUEST_KEYS,
   buildTodayRecommendation,
   computeCryoticNeed,
   defaultRoutineAdvisorPreferences,
+  evaluateCircuitTrackProgress,
   evaluateRoutineTasks,
+  evaluateRoutineUnlocks,
   importPreferencesFromSubscriptions,
+  isStandingPoolActionable,
   parseRoutineAdvisorPreferences,
   recommendFissures,
   type RoutineCatalogItem,
@@ -494,4 +498,295 @@ test('evaluateRoutineTasks localizes bosses, adds Simaris daily, fixes Calendar/
     en: false,
   });
   assert.equal(staleTasks.find(t => t.id === 'daily:sortie')?.status, 'unknown');
+});
+
+test('MR 11 early-game account gates uncompleted quest tasks, Simaris daily, zero-vendor exchanges, and Steel Path fissures', () => {
+  const world: WorldStatus = {
+    ...emptyWorld(),
+    fissures: [
+      makeFissure({ id: 'axi-sp', missionType: 'Extermination', tier: 'Axi', steelPath: true, node: 'Oxomoco' }),
+      makeFissure({ id: 'lith-n', missionType: 'Extermination', tier: 'Lith', steelPath: false, node: 'E Prime' }),
+    ],
+  };
+  const inventory = {
+    capturedAt: '2026-12-02T09:00:00.000Z',
+    masteryRank: 11,
+    counts: { [CRYOTIC_ITEM_ID]: 50000 },
+    ranks: {},
+    standing: {
+      capturedAt: '2026-12-02T09:00:00.000Z',
+      affiliations: [],
+      dailyRemaining: { DailyAffiliation: 12000 },
+    },
+    activity: {
+      capturedAt: '2026-12-02T09:00:00.000Z',
+      questsKnown: true,
+      completedQuests: [
+        WARFRAME_QUEST_KEYS.theSecondDream,
+        WARFRAME_QUEST_KEYS.stolenDreams,
+      ],
+      steelPathUnlocked: false,
+      dailyFocusRemaining: 305000,
+      simarisDailyAvailable: { scansRequired: 3, rewardStanding: 7500 },
+    },
+  };
+
+  const unlocks = evaluateRoutineUnlocks(inventory);
+  assert.equal(unlocks.questsKnown, true);
+  assert.equal(unlocks.steelPathUnlocked, false);
+  assert.equal(unlocks.tasks.simaris, false);
+  assert.equal(unlocks.tasks.sortie, false);
+  assert.equal(unlocks.tasks.steelIncursions, false);
+  assert.equal(unlocks.tasks.focus, true);
+  assert.equal(unlocks.tasks.maroo, true);
+  assert.equal(unlocks.tasks.netracells, false);
+  assert.equal(unlocks.tasks.archon, false);
+  assert.equal(unlocks.tasks.circuit, false);
+  assert.equal(unlocks.tasks.calendar, false);
+  assert.equal(unlocks.tasks.vendors, false);
+  assert.deepEqual(unlocks.vendors, []);
+
+  const rec = buildTodayRecommendation({
+    inventory,
+    catalog: SAMPLE_CATALOG,
+    world,
+    prefs: defaultRoutineAdvisorPreferences(),
+    now: NOW,
+    en: false,
+  });
+
+  const ids = rec.tasks.map(t => t.id);
+  assert.deepEqual(ids, ['daily:standing', 'daily:focus', 'weekly:maroo']);
+  assert.equal(rec.unfinishedDailyCount, 2);
+  assert.equal(rec.unfinishedWeeklyCount, 1);
+  assert.ok(rec.fissures.items.length > 0);
+  assert.ok(rec.fissures.items.every(i => !i.event.steelPath));
+  assert.equal(rec.fissures.items[0]?.event.id, 'lith-n');
+  assert.doesNotMatch(rec.headlineZh, /西玛里斯|衰退室|突击|钢铁/);
+  assert.ok(rec.quickActions.every(a => a.id !== 'daily:simaris' && a.id !== 'weekly:netracells' && a.id !== 'fissure:axi-sp'));
+
+  // Subscriptions mode also skips Steel Path fissures when Steel Path is locked
+  const subWorld: WorldStatus = {
+    ...world,
+    subscriptions: {
+      ...defaultSubscriptions(),
+      fissureEnabled: true,
+      fissureRules: [
+        { id: 'sp-only', type: 'all', mode: 'Extermination', location: 'all', steelPath: 'steelPath' },
+      ],
+    },
+  };
+  const subFissures = recommendFissures({
+    world: subWorld,
+    prefs: { ...defaultRoutineAdvisorPreferences(), fissureSource: 'subscriptions' },
+    cryotic: rec.cryotic,
+    now: NOW,
+    en: false,
+    steelPathUnlocked: false,
+  });
+  assert.equal(subFissures.items.length, 0);
+});
+
+test('mid-game account unlocks completed quest routines and scopes weekly vendors to unlocked merchants only', () => {
+  const world: WorldStatus = {
+    ...emptyWorld(),
+    fissures: [
+      makeFissure({ id: 'axi-sp', missionType: 'Capture', tier: 'Axi', steelPath: true, node: 'Hepit' }),
+      makeFissure({ id: 'meso-n', missionType: 'Capture', tier: 'Meso', steelPath: false, node: 'Ukko' }),
+    ],
+  };
+  const inventory = {
+    capturedAt: '2026-12-02T09:00:00.000Z',
+    masteryRank: 16,
+    counts: { [CRYOTIC_ITEM_ID]: 50000 },
+    ranks: {},
+    activity: {
+      capturedAt: '2026-12-02T09:00:00.000Z',
+      questsKnown: true,
+      completedQuests: [
+        WARFRAME_QUEST_KEYS.theNewStrange,
+        WARFRAME_QUEST_KEYS.stolenDreams,
+        WARFRAME_QUEST_KEYS.theSecondDream,
+        WARFRAME_QUEST_KEYS.theWarWithin,
+        WARFRAME_QUEST_KEYS.chainsOfHarrow,
+        WARFRAME_QUEST_KEYS.angelsOfTheZariman,
+        WARFRAME_QUEST_KEYS.theDuviriParadox,
+      ],
+      steelPathUnlocked: false,
+      dailyFocusRemaining: 100000,
+      simarisDailyAvailable: { scansRequired: 3, rewardStanding: 7500 },
+      recentVendorPurchases: [
+        { vendorType: '/Lotus/Types/StoreItems/TeshinHardMode', itemId: 'UmbraForma', numPurchased: 1 },
+        { vendorType: '/Lotus/Types/StoreItems/IronWakePalladino', itemId: 'RivenMod', numPurchased: 1 },
+      ],
+    },
+  };
+
+  const rec = buildTodayRecommendation({
+    inventory,
+    catalog: SAMPLE_CATALOG,
+    world,
+    prefs: defaultRoutineAdvisorPreferences(),
+    now: NOW,
+    en: false,
+  });
+
+  const ids = new Set(rec.tasks.map(t => t.id));
+  assert.equal(ids.has('daily:sortie'), true);
+  assert.equal(ids.has('daily:standing'), true);
+  assert.equal(ids.has('daily:focus'), true);
+  assert.equal(ids.has('daily:simaris'), true);
+  assert.equal(ids.has('daily:steel-incursions'), false);
+  assert.equal(ids.has('weekly:circuit'), true);
+  assert.equal(ids.has('weekly:maroo'), true);
+  assert.equal(ids.has('weekly:vendors'), true);
+  assert.equal(ids.has('weekly:netracells'), false);
+  assert.equal(ids.has('weekly:archon'), false);
+  assert.equal(ids.has('weekly:calendar'), false);
+
+  assert.deepEqual(rec.unlocks.vendors, ['palladino', 'yonta']);
+  const vendorsTask = rec.tasks.find(t => t.id === 'weekly:vendors')!;
+  assert.equal(vendorsTask.current, 1);
+  assert.equal(vendorsTask.target, 2);
+  assert.match(vendorsTask.summaryZh, /钢铁守望/);
+  assert.doesNotMatch(vendorsTask.summaryZh, /Teshin|鸟三/);
+  assert.equal(vendorsTask.todoTemplate.notes, '钢铁守望 · Yonta');
+  assert.ok(rec.fissures.items.every(i => !i.event.steelPath));
+
+  // Without purchases, default vendor summary lists only unlocked vendors
+  const noPurchaseTasks = evaluateRoutineTasks({
+    inventory: {
+      ...inventory,
+      activity: { ...inventory.activity, recentVendorPurchases: [] },
+    },
+    world,
+    now: NOW,
+    en: false,
+  });
+  const idleVendors = noPurchaseTasks.find(t => t.id === 'weekly:vendors')!;
+  assert.equal(idleVendors.summaryZh, '钢铁守望裂罅/赤毒 · Yonta 赤毒');
+  assert.equal(idleVendors.summaryEn, 'Iron Wake Riven/Kuva · Yonta Kuva');
+});
+
+test('veteran account, Steel Path progress overrides, and legacy snapshots without QuestKeys behave correctly', () => {
+  const world: WorldStatus = {
+    ...emptyWorld(),
+    fissures: [
+      makeFissure({ id: 'axi-sp', missionType: 'Extermination', tier: 'Axi', steelPath: true, node: 'Oxomoco' }),
+      makeFissure({ id: 'lith-n', missionType: 'Extermination', tier: 'Lith', steelPath: false, node: 'E Prime' }),
+    ],
+  };
+
+  const veteranInventory = {
+    capturedAt: '2026-12-02T09:00:00.000Z',
+    masteryRank: 30,
+    counts: { [CRYOTIC_ITEM_ID]: 50000 },
+    ranks: {},
+    activity: {
+      capturedAt: '2026-12-02T09:00:00.000Z',
+      questsKnown: true,
+      completedQuests: Object.values(WARFRAME_QUEST_KEYS),
+      steelPathUnlocked: true,
+      simarisDailyAvailable: { scansRequired: 4, rewardStanding: 10000 },
+    },
+  };
+  const vetRec = buildTodayRecommendation({
+    inventory: veteranInventory,
+    catalog: SAMPLE_CATALOG,
+    world,
+    prefs: defaultRoutineAdvisorPreferences(),
+    now: NOW,
+    en: false,
+  });
+  const vetIds = new Set(vetRec.tasks.map(t => t.id));
+  for (const id of [
+    'daily:sortie',
+    'daily:standing',
+    'daily:steel-incursions',
+    'daily:focus',
+    'daily:simaris',
+    'weekly:netracells',
+    'weekly:archon',
+    'weekly:circuit',
+    'weekly:maroo',
+    'weekly:calendar',
+    'weekly:vendors',
+  ]) {
+    assert.equal(vetIds.has(id), true, `expected ${id} unlocked for veteran`);
+  }
+  assert.deepEqual(vetRec.unlocks.vendors, ['teshin', 'bird3', 'palladino', 'yonta']);
+  assert.equal(vetRec.fissures.items[0]?.event.id, 'axi-sp');
+
+  // starSteel progress overrides steelPathUnlocked=false
+  const starSteelOverride = evaluateRoutineUnlocks({
+    counts: {},
+    masteryAccount: { starSteel: { current: 12, max: 230 } },
+    activity: { capturedAt: '2026-12-02T09:00:00.000Z', steelPathUnlocked: false },
+  });
+  assert.equal(starSteelOverride.steelPathUnlocked, true);
+  assert.equal(starSteelOverride.tasks.steelIncursions, true);
+  assert.ok(starSteelOverride.vendors.includes('teshin'));
+
+  // Legacy snapshot without QuestKeys or steelPathUnlocked stays backwards compatible
+  const legacyUnlocks = evaluateRoutineUnlocks({
+    counts: {},
+    activity: { capturedAt: '2026-12-02T09:00:00.000Z' },
+  });
+  assert.equal(legacyUnlocks.questsKnown, false);
+  assert.equal(legacyUnlocks.steelPathUnlocked, null);
+  assert.equal(legacyUnlocks.tasks.simaris, true);
+  assert.equal(legacyUnlocks.tasks.netracells, true);
+  assert.equal(legacyUnlocks.tasks.steelIncursions, true);
+  assert.deepEqual(legacyUnlocks.vendors, ['teshin', 'bird3', 'palladino', 'yonta']);
+});
+
+test('daily:standing gates locked/unjoined pools and weekly:circuit scopes completion when Steel Path is locked', () => {
+  const standing = {
+    capturedAt: '2026-12-02T09:00:00.000Z',
+    affiliations: [{ tag: 'CetusSyndicate', rank: 3, standing: 75000 }],
+    dailyRemaining: {
+      DailyAffiliationCetus: 0,
+      DailyAffiliationCavia: 21000,
+      DailyAffiliationSolaris: 21000,
+      DailyAffiliationPvp: 21000,
+      DailyAffiliationVentkids: 21000,
+    },
+  };
+  const inventory = {
+    capturedAt: '2026-12-02T09:00:00.000Z',
+    masteryRank: 11,
+    counts: {},
+    standing,
+    activity: {
+      capturedAt: '2026-12-02T09:00:00.000Z',
+      questsKnown: true,
+      completedQuests: [WARFRAME_QUEST_KEYS.theDuviriParadox],
+      steelPathUnlocked: false,
+      endlessXp: [
+        {
+          category: 'EXC_NORMAL',
+          earn: 5000,
+          claim: 5000,
+          expiry: '2026-12-07T00:00:00.000Z',
+          tierCount: 10,
+          completedTiers: 10,
+        },
+      ],
+    },
+  };
+
+  assert.equal(isStandingPoolActionable('DailyAffiliationCetus', ['CetusSyndicate'], inventory, standing), true);
+  assert.equal(isStandingPoolActionable('DailyAffiliationCavia', ['EntratiLabSyndicate'], inventory, standing), false);
+  assert.equal(isStandingPoolActionable('DailyAffiliationSolaris', ['SolarisSyndicate'], inventory, standing), false);
+
+  const unlocks = evaluateRoutineUnlocks(inventory);
+  const circuitProgress = evaluateCircuitTrackProgress(inventory.activity, unlocks, NOW);
+  assert.equal(circuitProgress.steelPathUnlocked, false);
+  assert.equal(circuitProgress.normal.completed, true);
+
+  const tasks = evaluateRoutineTasks({ inventory, world: emptyWorld(), now: NOW, en: false });
+  assert.equal(tasks.find(t => t.id === 'daily:standing')?.status, 'done');
+  const circuitTask = tasks.find(t => t.id === 'weekly:circuit');
+  assert.equal(circuitTask?.status, 'done');
+  assert.equal(circuitTask?.summaryZh, '本周普通回廊（10/10）已完成');
 });

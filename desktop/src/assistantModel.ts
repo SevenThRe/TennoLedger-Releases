@@ -120,8 +120,12 @@ import {
 import {
   buildTodayRecommendation,
   defaultRoutineAdvisorPreferences,
+  evaluateCircuitTrackProgress,
+  evaluateRoutineUnlocks,
+  isStandingPoolActionable,
   type ActivityProgressSnapshot,
   type RoutineAdvisorPreferences,
+  type RoutineInventoryInput,
 } from './routineModel.ts';
 import {
   applyTodoScheduledResets,
@@ -522,6 +526,9 @@ export type DailyVoidTraderSummary = {
 export type DailyCircuitSummary = {
   expiry: string;
   remaining: string;
+  normalTrackCompleted: boolean;
+  steelPathUnlocked: boolean;
+  steelPathTrackCompleted: boolean;
   normalWarframes: {
     name: string;
     zh?: string;
@@ -2186,6 +2193,25 @@ export function getDailySnapshot(
     };
   }
 
+  const routineInventoryInput: RoutineInventoryInput | null = ctx.inventory
+    ? {
+        complete: ctx.inventory.complete,
+        masteryRank: ctx.inventory.masteryRank ?? null,
+        masteryAccount: ctx.inventory.masteryAccount ?? null,
+        counts: ctx.inventory.counts ?? {},
+        ranks: ctx.inventory.ranks,
+        pendingRecipes: ctx.inventory.pending ?? null,
+        standing: ctx.standing ?? null,
+        activity: ctx.inventory.activity ?? null,
+      }
+    : null;
+  const routineUnlocks = evaluateRoutineUnlocks(routineInventoryInput);
+  const circuitProgress = evaluateCircuitTrackProgress(
+    ctx.inventory?.activity ?? null,
+    routineUnlocks,
+    now,
+  );
+
   // 7. Weekly Circuit
   const activeCircuit = (world?.circuit ?? []).find(schedule => {
     const actMs = parseMongoMs(schedule.Activation);
@@ -2250,6 +2276,9 @@ export function getDailySnapshot(
     circuit = {
       expiry: expIso,
       remaining: countdown(expIso, now, en),
+      normalTrackCompleted: circuitProgress.normal.completed,
+      steelPathUnlocked: circuitProgress.steelPathUnlocked,
+      steelPathTrackCompleted: circuitProgress.steelPath.completed,
       normalWarframes,
       steelPathIncarnons,
     };
@@ -2277,6 +2306,10 @@ export function getDailySnapshot(
 
     for (const [dailyKey, metas] of metasByKey.entries()) {
       seenKeys.add(dailyKey);
+      const tags = metas.map(m => m.tag);
+      if (!isStandingPoolActionable(dailyKey, tags, routineInventoryInput, standingSnapshot)) {
+        continue;
+      }
       const rem = dailyRemaining(standingSnapshot, dailyKey, now);
       if (rem === null || rem <= 0) continue;
       const isSharedPledge = metas.length > 1 && metas.every(m => m.group === 'pledge');
@@ -2291,7 +2324,7 @@ export function getDailySnapshot(
           : en
             ? primary.name
             : cleanZh(primary.zh) ?? primary.name,
-        tags: metas.map(m => m.tag),
+        tags,
         remaining: rem,
         rank: aff?.rank ?? null,
       });
@@ -2299,6 +2332,9 @@ export function getDailySnapshot(
 
     for (const key of Object.keys(standingSnapshot.dailyRemaining)) {
       if (seenKeys.has(key)) continue;
+      if (!isStandingPoolActionable(key, [], routineInventoryInput, standingSnapshot)) {
+        continue;
+      }
       const rem = dailyRemaining(standingSnapshot, key, now);
       if (rem === null || rem <= 0) continue;
       remainingPools.push({
@@ -2413,17 +2449,35 @@ export function getDailySnapshot(
     });
   }
 
-  if (circuit) {
+  if (circuit && circuitProgress.duviriUnlocked) {
     const incompleteWf = circuit.normalWarframes.filter(w => !w.complete);
     const unownedIncarnons = circuit.steelPathIncarnons.filter(i => !i.owned && !i.installed);
-    if (incompleteWf.length > 0 || unownedIncarnons.length > 0) {
+    const needNormal = !circuitProgress.normal.completed && incompleteWf.length > 0;
+    const needSteel =
+      circuitProgress.steelPathUnlocked &&
+      !circuitProgress.steelPath.completed &&
+      unownedIncarnons.length > 0;
+    if (needNormal || needSteel) {
+      const detailParts: string[] = [];
+      if (needNormal) {
+        detailParts.push(
+          en
+            ? `Normal Circuit: ${incompleteWf.length} uncompleted Warframe(s) (pick 1 track/week)`
+            : `普通回廊可选 ${incompleteWf.length} 个未精通战甲（本周限选 1 条）`,
+        );
+      }
+      if (needSteel) {
+        detailParts.push(
+          en
+            ? `Steel Path Circuit: ${unownedIncarnons.length} unowned Incarnon(s)`
+            : `钢铁回廊可选 ${unownedIncarnons.length} 个未拥有灵化`,
+        );
+      }
       suggestedPriorities.push({
         kind: 'circuit',
         urgency: 'medium',
         title: en ? `Weekly Circuit ends in ${circuit.remaining}` : `本周回廊剩余 ${circuit.remaining}`,
-        detail: en
-          ? `${incompleteWf.length} uncompleted Warframe(s), ${unownedIncarnons.length} unowned Incarnon(s)`
-          : `未完成战甲 ${incompleteWf.length} 个 · 未拥有灵化 ${unownedIncarnons.length} 个`,
+        detail: detailParts.join(' · '),
       });
     }
   }
@@ -2445,17 +2499,7 @@ export function getDailySnapshot(
   }
 
   const routineRec = buildTodayRecommendation({
-    inventory: ctx.inventory
-      ? {
-          complete: ctx.inventory.complete,
-          masteryRank: ctx.inventory.masteryRank ?? null,
-          counts: ctx.inventory.counts ?? {},
-          ranks: ctx.inventory.ranks,
-          pendingRecipes: ctx.inventory.pending ?? null,
-          standing: ctx.standing ?? null,
-          activity: ctx.inventory.activity ?? null,
-        }
-      : null,
+    inventory: routineInventoryInput,
     catalog: ctx.catalog,
     world,
     syndicates: ctx.syndicates,

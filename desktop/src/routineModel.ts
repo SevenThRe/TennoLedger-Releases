@@ -58,7 +58,27 @@ export type ActivityProgressSnapshot = {
   completedSeasonChallenges?: string[];
   simarisDailyAvailable?: SimarisDailyTask | null;
   recentVendorPurchases?: VendorPurchaseRecord[];
+  questsKnown?: boolean;
+  completedQuests?: string[];
+  steelPathUnlocked?: boolean | null;
 };
+
+export const WARFRAME_QUEST_KEYS = {
+  theNewStrange: '/Lotus/Types/Keys/DragonQuest/DragonQuestKeyChain',
+  stolenDreams: '/Lotus/Types/Keys/SpyQuestKeyChain/SpyQuestKeyChain',
+  theSecondDream: '/Lotus/Types/Keys/OrokinMoonQuest/OrokinMoonQuestKeyChain',
+  theWarWithin: '/Lotus/Types/Keys/WarWithinQuest/WarWithinQuestKeyChain',
+  chainsOfHarrow: '/Lotus/Types/Keys/PriestFrameQuest/PriestQuestKeyChain',
+  veilbreaker: '/Lotus/Types/Keys/KahlQuest/KahlQuestKeyChain',
+  angelsOfTheZariman: '/Lotus/Types/Keys/ZarimanQuest/ZarimanQuestKeyChain',
+  theDuviriParadox: '/Lotus/Types/Keys/DuviriQuest/DuviriQuestKeyChain',
+  whispersInTheWalls: '/Lotus/Types/Keys/EntratiLab/EntratiQuestKeyChain',
+  theHex: '/Lotus/Types/Keys/1999Quest/1999QuestKeyChain',
+  voxSolaris: '/Lotus/Types/Keys/SolarisQuest/SolarisQuestKeyChain',
+  heartOfDeimos: '/Lotus/Types/Keys/InfestedMicroplanetQuest/InfestedMicroplanetQuestKeyChain',
+} as const;
+
+export type WeeklyVendorId = 'teshin' | 'bird3' | 'palladino' | 'yonta';
 
 export type SessionActivityCompletions = {
   dayKey: string;
@@ -117,15 +137,94 @@ const STANDING_KEY_LABELS: Readonly<Record<string, { zh: string; en: string }>> 
   DailyAffiliationZariman: { zh: '坚守者', en: 'The Holdfasts' },
   DailyAffiliationCavia: { zh: '科维兽', en: 'Cavia' },
   DailyAffiliationHex: { zh: '六人组', en: 'The Hex' },
+  DailyAffiliationLibrary: { zh: '中枢西玛里斯', en: 'Cephalon Simaris' },
   DailyAffiliationSimaris: { zh: '中枢西玛里斯', en: 'Cephalon Simaris' },
   DailyAffiliationKahl: { zh: '卡尔驻军', en: "Kahl's Garrison" },
 };
 
-const WEEKLY_VENDOR_MATCHERS: readonly { id: string; pattern: RegExp; zh: string; en: string }[] = [
-  { id: 'teshin', pattern: /teshin|steelpath|hardmode/i, zh: 'Teshin', en: 'Teshin' },
-  { id: 'bird3', pattern: /bird3|entratilab|cavia|sanctum/i, zh: '鸟三', en: 'Bird 3' },
-  { id: 'palladino', pattern: /palladino|ironwake|redveil/i, zh: '钢铁守望', en: 'Iron Wake' },
-  { id: 'yonta', pattern: /yonta|zariman|archimedean/i, zh: 'Yonta', en: 'Yonta' },
+const EXCLUDED_STANDING_DAILY_KEYS = new Set<string>([
+  'DailyAffiliationPvp',
+  'DailyAffiliationVentkids',
+]);
+
+const STANDING_DAILY_KEY_QUESTS: Readonly<Record<string, readonly string[]>> = {
+  DailyAffiliationCavia: [WARFRAME_QUEST_KEYS.whispersInTheWalls],
+  DailyAffiliationHex: [WARFRAME_QUEST_KEYS.theHex],
+  DailyAffiliationZariman: [WARFRAME_QUEST_KEYS.angelsOfTheZariman],
+  DailyAffiliationKahl: [WARFRAME_QUEST_KEYS.veilbreaker],
+  DailyAffiliationQuills: [WARFRAME_QUEST_KEYS.theWarWithin],
+  DailyAffiliationEntrati: [WARFRAME_QUEST_KEYS.heartOfDeimos],
+  DailyAffiliationNecraloid: [WARFRAME_QUEST_KEYS.heartOfDeimos, WARFRAME_QUEST_KEYS.theWarWithin],
+  DailyAffiliationSolaris: [WARFRAME_QUEST_KEYS.voxSolaris],
+  DailyAffiliationVox: [WARFRAME_QUEST_KEYS.voxSolaris, WARFRAME_QUEST_KEYS.theWarWithin],
+  DailyAffiliationLibrary: [WARFRAME_QUEST_KEYS.theNewStrange],
+  DailyAffiliationSimaris: [WARFRAME_QUEST_KEYS.theNewStrange],
+};
+
+const DEFAULT_STANDING_KEY_TAGS: Readonly<Record<string, readonly string[]>> = {
+  DailyAffiliation: [
+    'SteelMeridianSyndicate',
+    'ArbitersSyndicate',
+    'CephalonSudaSyndicate',
+    'PerrinSyndicate',
+    'RedVeilSyndicate',
+    'NewLokaSyndicate',
+  ],
+  DailyAffiliationCetus: ['CetusSyndicate'],
+  DailyAffiliationOstron: ['CetusSyndicate'],
+  DailyAffiliationQuills: ['QuillsSyndicate'],
+  DailyAffiliationSolaris: ['SolarisSyndicate'],
+  DailyAffiliationVox: ['VoxSyndicate'],
+  DailyAffiliationEntrati: ['EntratiSyndicate'],
+  DailyAffiliationNecraloid: ['NecraloidSyndicate'],
+  DailyAffiliationZariman: ['ZarimanSyndicate'],
+  DailyAffiliationCavia: ['EntratiLabSyndicate'],
+  DailyAffiliationHex: ['HexSyndicate'],
+  DailyAffiliationLibrary: ['LibrarySyndicate'],
+  DailyAffiliationSimaris: ['LibrarySyndicate'],
+  DailyAffiliationKahl: ['KahlSyndicate'],
+};
+
+const WEEKLY_VENDOR_MATCHERS: readonly {
+  id: WeeklyVendorId;
+  pattern: RegExp;
+  zh: string;
+  en: string;
+  summaryZh: string;
+  summaryEn: string;
+}[] = [
+  {
+    id: 'teshin',
+    pattern: /teshin|steelpath|hardmode/i,
+    zh: 'Teshin',
+    en: 'Teshin',
+    summaryZh: 'Teshin 钢铁周常',
+    summaryEn: 'Teshin weekly',
+  },
+  {
+    id: 'bird3',
+    pattern: /bird3|entratilab|cavia|sanctum/i,
+    zh: '鸟三',
+    en: 'Bird 3',
+    summaryZh: '鸟三源力石',
+    summaryEn: 'Bird 3 Shard',
+  },
+  {
+    id: 'palladino',
+    pattern: /palladino|ironwake|redveil/i,
+    zh: '钢铁守望',
+    en: 'Iron Wake',
+    summaryZh: '钢铁守望裂罅/赤毒',
+    summaryEn: 'Iron Wake Riven/Kuva',
+  },
+  {
+    id: 'yonta',
+    pattern: /yonta|zariman|archimedean/i,
+    zh: 'Yonta',
+    en: 'Yonta',
+    summaryZh: 'Yonta 赤毒',
+    summaryEn: 'Yonta Kuva',
+  },
 ];
 
 function localizeNodeName(
@@ -164,12 +263,164 @@ export type RoutineInventoryInput = {
   capturedAt?: string;
   complete?: boolean;
   masteryRank?: number | null;
+  masteryAccount?: {
+    starSteel?: { current: number; max: number } | null;
+    steelJunctions?: { current: number; max: number } | null;
+  } | null;
   counts: Readonly<Record<string, number>>;
   ranks?: Readonly<Record<string, number>>;
   pendingRecipes?: Readonly<Record<string, number>> | null;
   standing?: StandingSnapshot | null;
   activity?: ActivityProgressSnapshot | null;
 };
+
+export type RoutineUnlockState = {
+  questsKnown: boolean;
+  steelPathUnlocked: boolean | null;
+  tasks: {
+    sortie: boolean;
+    focus: boolean;
+    simaris: boolean;
+    steelIncursions: boolean;
+    netracells: boolean;
+    archon: boolean;
+    circuit: boolean;
+    maroo: boolean;
+    calendar: boolean;
+    vendors: boolean;
+  };
+  vendors: readonly WeeklyVendorId[];
+};
+
+export function evaluateRoutineUnlocks(
+  inventory: RoutineInventoryInput | null | undefined,
+): RoutineUnlockState {
+  const activity = inventory?.activity ?? null;
+  const questsKnown = activity?.questsKnown === true;
+  const completed = new Set(activity?.completedQuests ?? []);
+  const hasQuest = (key: string) => !questsKnown || completed.has(key);
+
+  const hasHardDaily = (activity?.periodicCompletions ?? []).some(p =>
+    p.tag.startsWith('HardDaily'),
+  );
+  const hasSteelStarProgress =
+    (inventory?.masteryAccount?.starSteel?.current ?? 0) > 0 ||
+    (inventory?.masteryAccount?.steelJunctions?.current ?? 0) > 0;
+  const steelPathUnlocked: boolean | null =
+    activity?.steelPathUnlocked === true || hasSteelStarProgress || hasHardDaily
+      ? true
+      : activity?.steelPathUnlocked === false
+        ? false
+        : null;
+
+  const steelPathAllowed = steelPathUnlocked !== false;
+  const vendors: WeeklyVendorId[] = [];
+  if (steelPathAllowed) vendors.push('teshin');
+  if (hasQuest(WARFRAME_QUEST_KEYS.whispersInTheWalls)) vendors.push('bird3');
+  if (hasQuest(WARFRAME_QUEST_KEYS.chainsOfHarrow)) vendors.push('palladino');
+  if (hasQuest(WARFRAME_QUEST_KEYS.angelsOfTheZariman)) vendors.push('yonta');
+
+  return {
+    questsKnown,
+    steelPathUnlocked,
+    tasks: {
+      sortie: hasQuest(WARFRAME_QUEST_KEYS.theWarWithin),
+      focus: hasQuest(WARFRAME_QUEST_KEYS.theSecondDream),
+      simaris: hasQuest(WARFRAME_QUEST_KEYS.theNewStrange),
+      steelIncursions: steelPathAllowed,
+      netracells: hasQuest(WARFRAME_QUEST_KEYS.whispersInTheWalls),
+      archon: hasQuest(WARFRAME_QUEST_KEYS.veilbreaker),
+      circuit: hasQuest(WARFRAME_QUEST_KEYS.theDuviriParadox),
+      maroo: hasQuest(WARFRAME_QUEST_KEYS.stolenDreams),
+      calendar: hasQuest(WARFRAME_QUEST_KEYS.theHex),
+      vendors: vendors.length > 0,
+    },
+    vendors,
+  };
+}
+
+export function isStandingPoolActionable(
+  dailyKey: string,
+  tags: readonly string[],
+  inventory: RoutineInventoryInput | null | undefined,
+  standing: StandingSnapshot | null | undefined,
+): boolean {
+  if (EXCLUDED_STANDING_DAILY_KEYS.has(dailyKey)) return false;
+
+  if (inventory?.activity?.questsKnown === true) {
+    const requiredQuests = STANDING_DAILY_KEY_QUESTS[dailyKey];
+    if (requiredQuests && requiredQuests.length > 0) {
+      const completed = new Set(inventory.activity.completedQuests ?? []);
+      if (!requiredQuests.every(questKey => completed.has(questKey))) return false;
+    }
+  }
+
+  const effectiveStanding = standing ?? inventory?.standing ?? null;
+  if (effectiveStanding?.affiliations && effectiveStanding.affiliations.length > 0) {
+    const effectiveTags = tags.length > 0 ? tags : (DEFAULT_STANDING_KEY_TAGS[dailyKey] ?? []);
+    if (effectiveTags.length > 0) {
+      const joinedTags = new Set(effectiveStanding.affiliations.map(aff => aff.tag));
+      if (!effectiveTags.some(tag => joinedTags.has(tag))) return false;
+    }
+  }
+
+  return true;
+}
+
+export type CircuitTrackState = {
+  known: boolean;
+  completed: boolean;
+  completedTiers: number;
+  tierCount: number;
+};
+
+export type CircuitTrackProgress = {
+  duviriUnlocked: boolean;
+  steelPathUnlocked: boolean;
+  normal: CircuitTrackState;
+  steelPath: CircuitTrackState;
+};
+
+export function evaluateCircuitTrackProgress(
+  activity: ActivityProgressSnapshot | null | undefined,
+  unlocks: RoutineUnlockState,
+  now: number,
+): CircuitTrackProgress {
+  const activityCurrentWeekly = Boolean(activity && isInCurrentUtcWeek(activity.capturedAt, now));
+  const activeEntries = (activity?.endlessXp ?? []).filter(entry => {
+    if (entry.expiry) {
+      const expMs = Date.parse(entry.expiry);
+      if (Number.isFinite(expMs)) return expMs > now;
+    }
+    return activityCurrentWeekly;
+  });
+
+  const buildTrack = (category: 'EXC_NORMAL' | 'EXC_HARD'): CircuitTrackState => {
+    const matched = activeEntries.filter(entry => entry.category === category);
+    if (matched.length === 0) {
+      return { known: false, completed: false, completedTiers: 0, tierCount: 10 };
+    }
+    let best = matched[0];
+    for (let i = 1; i < matched.length; i += 1) {
+      if (matched[i].completedTiers > best.completedTiers) best = matched[i];
+    }
+    const tierCount = Math.max(1, best.tierCount > 0 ? best.tierCount : 10);
+    const completedTiers = Math.max(0, best.completedTiers);
+    return {
+      known: true,
+      completed: completedTiers >= tierCount,
+      completedTiers,
+      tierCount,
+    };
+  };
+
+  return {
+    duviriUnlocked: unlocks.tasks.circuit,
+    steelPathUnlocked: unlocks.steelPathUnlocked !== false,
+    normal: buildTrack('EXC_NORMAL'),
+    steelPath: buildTrack('EXC_HARD'),
+  };
+}
 
 export type CryoticNeedItem = {
   id: string;
@@ -478,8 +729,11 @@ export function recommendFissures(options: {
   now: number;
   en: boolean;
   limit?: number;
+  steelPathUnlocked?: boolean | null;
 }): FissureRecommendationResult {
-  const { world, prefs, cryotic, worldNodes, now, en, limit = 6 } = options;
+  const { world, prefs, cryotic, worldNodes, now, en, limit = 6, steelPathUnlocked } = options;
+  const steelPathAllowed = steelPathUnlocked !== false;
+  const effectiveIncludeSteelPath = prefs.includeSteelPath && steelPathAllowed;
   const activeFissures = (world?.fissures ?? []).filter(e => active(e, now));
   const subs = world?.subscriptions;
   const hasDefinedRules = Boolean(subs && (subs.fissureAll || subs.fissureRules.length > 0));
@@ -496,16 +750,17 @@ export function recommendFissures(options: {
     cryotic.insufficient;
 
   let candidates = activeFissures.filter(e => {
+    if (e.steelPath && !steelPathAllowed) return false;
     if (prefs.fissureSource === 'subscriptions') {
       if (!hasDefinedRules) return false;
       return matchesSub(e);
     }
     if (e.voidStorm) {
       if (!prefs.includeVoidStorm) return false;
-      if (e.steelPath && !prefs.includeSteelPath) return false;
+      if (e.steelPath && !effectiveIncludeSteelPath) return false;
       return true;
     }
-    if (e.steelPath && !prefs.includeSteelPath) return false;
+    if (e.steelPath && !effectiveIncludeSteelPath) return false;
     if (!e.steelPath && !prefs.includeNormal) return false;
     return true;
   });
@@ -737,6 +992,7 @@ export function evaluateRoutineTasks(options: {
   const archonKey = world?.archonHunt?.id || `archon-${weekKey}`;
 
   const activity = inventory?.activity ?? null;
+  const unlocks = evaluateRoutineUnlocks(inventory);
   const activityCurrentDaily = Boolean(activity && isInCurrentUtcDay(activity.capturedAt, now));
   const activityCurrentWeekly = Boolean(activity && isInCurrentUtcWeek(activity.capturedAt, now));
   const sessionToday = Boolean(sessionActivity && sessionActivity.dayKey === dayKey);
@@ -745,7 +1001,7 @@ export function evaluateRoutineTasks(options: {
   const manualDone = (id: string, key: string) => manualChecks[id] === key;
 
   // 1. Daily Sortie
-  {
+  if (unlocks.tasks.sortie) {
     const id = 'daily:sortie';
     const sortie = world?.sortie ?? null;
     const sortieNodes = sortie?.missions.map(m => m.node) ?? [];
@@ -857,6 +1113,8 @@ export function evaluateRoutineTasks(options: {
       const seen = new Set<string>();
       for (const [key, metas] of metasByKey.entries()) {
         seen.add(key);
+        const tags = metas.map(m => m.tag);
+        if (!isStandingPoolActionable(key, tags, inventory, standing)) continue;
         const rem = dailyRemaining(standing, key, now);
         if (rem === null) continue;
         totalPools += 1;
@@ -876,7 +1134,8 @@ export function evaluateRoutineTasks(options: {
         }
       }
       for (const key of Object.keys(standing.dailyRemaining)) {
-        if (seen.has(key) || key === 'DailyAffiliationPvp' || key === 'DailyAffiliationVentkids') continue;
+        if (seen.has(key)) continue;
+        if (!isStandingPoolActionable(key, [], inventory, standing)) continue;
         const rem = dailyRemaining(standing, key, now);
         if (rem === null) continue;
         totalPools += 1;
@@ -961,7 +1220,7 @@ export function evaluateRoutineTasks(options: {
   }
 
   // 3. Steel Path Daily Incursions (5/day)
-  {
+  if (unlocks.tasks.steelIncursions) {
     const id = 'daily:steel-incursions';
     const tagUnion = new Set<string>();
     let source: RoutineEvidenceSource = 'none';
@@ -1026,7 +1285,7 @@ export function evaluateRoutineTasks(options: {
   }
 
   // 4. Daily Focus Cap
-  {
+  if (unlocks.tasks.focus) {
     const id = 'daily:focus';
     const mr = inventory?.masteryRank ?? 0;
     const dailyCap = 250_000 + Math.max(0, mr) * 5_000;
@@ -1081,7 +1340,7 @@ export function evaluateRoutineTasks(options: {
   }
 
   // 4b. Simaris Daily Synthesis (when available in fresh snapshot)
-  if (activityCurrentDaily && activity?.simarisDailyAvailable) {
+  if (unlocks.tasks.simaris && activityCurrentDaily && activity?.simarisDailyAvailable) {
     const id = 'daily:simaris';
     const simaris = activity.simarisDailyAvailable;
     const done = manualDone(id, dayKey);
@@ -1124,7 +1383,7 @@ export function evaluateRoutineTasks(options: {
   }
 
   // 5. Weekly Netracells / Search Pulses (5/week shared with Deep & Temporal Archimedea)
-  {
+  if (unlocks.tasks.netracells) {
     const id = 'weekly:netracells';
     let used = 0;
     let source: RoutineEvidenceSource = 'none';
@@ -1216,7 +1475,7 @@ export function evaluateRoutineTasks(options: {
   }
 
   // 6. Weekly Archon Hunt
-  {
+  if (unlocks.tasks.archon) {
     const id = 'weekly:archon';
     const archon = world?.archonHunt ?? null;
     const archonNodes = archon?.missions.map(m => m.node) ?? [];
@@ -1279,45 +1538,97 @@ export function evaluateRoutineTasks(options: {
   }
 
   // 7. Weekly Circuit (Duviri Endless XP)
-  {
+  if (unlocks.tasks.circuit) {
     const id = 'weekly:circuit';
-    const entries = activityCurrentWeekly ? (activity?.endlessXp ?? []) : [];
-    const activeEntries = entries.filter(e => !e.expiry || Date.parse(e.expiry) > now);
-    const maxTier = activeEntries.reduce((m, e) => Math.max(m, e.tierCount || 10), 10);
-    const bestCompleted = activeEntries.reduce((m, e) => Math.max(m, e.completedTiers), 0);
-    let source: RoutineEvidenceSource = activityCurrentWeekly ? 'inventory' : 'none';
-    let current = bestCompleted;
-    if (current < maxTier && manualDone(id, weekKey)) {
-      current = maxTier;
-      source = 'manual';
-    }
-    const status: RoutineStatus =
-      current >= maxTier
+    const progress = evaluateCircuitTrackProgress(activity, unlocks, now);
+    let source: RoutineEvidenceSource;
+    let current: number;
+    let target: number;
+    let status: RoutineStatus;
+    let summaryZh: string;
+    let summaryEn: string;
+    let trackSummary: string;
+
+    if (!progress.steelPathUnlocked) {
+      target = progress.normal.tierCount;
+      current = Math.min(progress.normal.completedTiers, target);
+      source = activityCurrentWeekly || progress.normal.known ? 'inventory' : 'none';
+      if (current < target && manualDone(id, weekKey)) {
+        current = target;
+        source = 'manual';
+      }
+      status =
+        current >= target
+          ? 'done'
+          : current > 0
+            ? 'in_progress'
+            : source === 'none'
+              ? 'unknown'
+              : 'todo';
+      trackSummary = progress.normal.known
+        ? `${en ? 'Normal' : '普通'} ${progress.normal.completedTiers}/${target}`
+        : '';
+      summaryZh =
+        status === 'done'
+          ? `本周普通回廊（${current}/${target}）已完成`
+          : trackSummary || (status === 'unknown' ? '每周普通回廊战甲轮换' : '本周尚未开始（0 / 10 级）');
+      summaryEn =
+        status === 'done'
+          ? `Weekly Normal Circuit (${current}/${target}) completed`
+          : trackSummary || (status === 'unknown' ? 'Weekly Normal Circuit rotation' : 'Not started this week (0 / 10)');
+    } else {
+      const activeTracks: { labelZh: string; labelEn: string; state: CircuitTrackState }[] = [];
+      if (progress.normal.known) {
+        activeTracks.push({ labelZh: '普通', labelEn: 'Normal', state: progress.normal });
+      }
+      if (progress.steelPath.known) {
+        activeTracks.push({ labelZh: '钢铁', labelEn: 'Steel Path', state: progress.steelPath });
+      }
+      target =
+        activeTracks.length > 0
+          ? activeTracks.reduce((sum, track) => sum + track.state.tierCount, 0)
+          : 10;
+      current = activeTracks.reduce(
+        (sum, track) => sum + Math.min(track.state.completedTiers, track.state.tierCount),
+        0,
+      );
+      source = activityCurrentWeekly || activeTracks.length > 0 ? 'inventory' : 'none';
+      let done = activeTracks.length > 0 && activeTracks.every(track => track.state.completed);
+      if (!done && manualDone(id, weekKey)) {
+        current = target;
+        done = true;
+        source = 'manual';
+      }
+      status = done
         ? 'done'
         : current > 0
           ? 'in_progress'
           : source === 'none'
             ? 'unknown'
             : 'todo';
-    const trackSummary = activeEntries
-      .map(e => `${e.category === 'EXC_HARD' ? (en ? 'Steel Path' : '钢铁') : (en ? 'Normal' : '普通')} ${e.completedTiers}/${e.tierCount}`)
-      .join(' · ');
+      trackSummary = activeTracks
+        .map(track => `${en ? track.labelEn : track.labelZh} ${track.state.completedTiers}/${track.state.tierCount}`)
+        .join(' · ');
+      summaryZh =
+        status === 'done'
+          ? '本周回廊奖励等级已完成'
+          : trackSummary || (status === 'unknown' ? '每周战甲 / 灵化之源轮换' : '本周尚未开始（0 / 10 级）');
+      summaryEn =
+        status === 'done'
+          ? 'Weekly Circuit reward track completed'
+          : trackSummary || (status === 'unknown' ? 'Weekly Warframe / Incarnon rotation' : 'Not started this week (0 / 10)');
+    }
+
     tasks.push({
       id,
       period: 'weekly',
       titleZh: '双衍王境无尽回廊',
       titleEn: 'Duviri Circuit',
-      summaryZh:
-        status === 'done'
-          ? '本周回廊奖励等级已完成'
-          : trackSummary || (status === 'unknown' ? '每周战甲 / 灵化之源轮换' : '本周尚未开始（0 / 10 级）'),
-      summaryEn:
-        status === 'done'
-          ? 'Weekly Circuit reward track completed'
-          : trackSummary || (status === 'unknown' ? 'Weekly Warframe / Incarnon rotation' : 'Not started this week (0 / 10)'),
+      summaryZh,
+      summaryEn,
       status,
       current,
-      target: maxTier,
+      target,
       source,
       resetAt: weeklyResetIso,
       resetKey: weekKey,
@@ -1328,7 +1639,7 @@ export function evaluateRoutineTasks(options: {
         notes: trackSummary || undefined,
         category: 'daily',
         current,
-        target: maxTier,
+        target,
         completed: status === 'done',
         resetPolicy: 'weekly',
         notifyEnabled: false,
@@ -1339,7 +1650,7 @@ export function evaluateRoutineTasks(options: {
   }
 
   // 8. Weekly Maroo's Ayatan Treasure Hunt
-  {
+  if (unlocks.tasks.maroo) {
     const id = 'weekly:maroo';
     let done = false;
     let source: RoutineEvidenceSource = 'none';
@@ -1384,7 +1695,7 @@ export function evaluateRoutineTasks(options: {
   }
 
   // 9. Weekly 1999 Calendar
-  {
+  if (unlocks.tasks.calendar) {
     const id = 'weekly:calendar';
     let source: RoutineEvidenceSource = 'none';
     let done = false;
@@ -1517,22 +1828,25 @@ export function evaluateRoutineTasks(options: {
   }
 
   // 11. Weekly Vendor Exchanges (Teshin / Bird 3 / Iron Wake / Yonta)
-  {
+  if (unlocks.tasks.vendors) {
     const id = 'weekly:vendors';
+    const unlockedVendorSet = new Set<WeeklyVendorId>(unlocks.vendors);
+    const activeMatchers = WEEKLY_VENDOR_MATCHERS.filter(m => unlockedVendorSet.has(m.id));
+    const totalVendors = activeMatchers.length;
     const purchases = activityCurrentWeekly ? (activity?.recentVendorPurchases ?? []) : [];
     const activePurchases = purchases.filter(p => !p.expiry || Date.parse(p.expiry) > now);
-    const matchedVendorIds = new Set<string>();
+    const matchedVendorIds = new Set<WeeklyVendorId>();
     for (const p of activePurchases) {
       const key = `${p.vendorType} ${p.itemId}`;
-      for (const matcher of WEEKLY_VENDOR_MATCHERS) {
+      for (const matcher of activeMatchers) {
         if (matcher.pattern.test(key)) {
           matchedVendorIds.add(matcher.id);
         }
       }
     }
-    const matchedVendorNames = WEEKLY_VENDOR_MATCHERS.filter(m => matchedVendorIds.has(m.id)).map(m =>
-      en ? m.en : m.zh,
-    );
+    const matchedVendorNames = activeMatchers
+      .filter(m => matchedVendorIds.has(m.id))
+      .map(m => (en ? m.en : m.zh));
     const activeVendorCount = matchedVendorIds.size;
     let source: RoutineEvidenceSource = activityCurrentWeekly ? 'inventory' : 'none';
     const done = manualDone(id, weekKey);
@@ -1544,6 +1858,9 @@ export function evaluateRoutineTasks(options: {
         : source === 'none'
           ? 'unknown'
           : 'todo';
+    const defaultSummaryZh = activeMatchers.map(m => m.summaryZh).join(' · ');
+    const defaultSummaryEn = activeMatchers.map(m => m.summaryEn).join(' · ');
+    const vendorNamesNote = activeMatchers.map(m => (en ? m.en : m.zh)).join(' · ');
     tasks.push({
       id,
       period: 'weekly',
@@ -1552,16 +1869,16 @@ export function evaluateRoutineTasks(options: {
       summaryZh: done
         ? '本周限购兑换已确认完成'
         : activeVendorCount > 0
-          ? `本周已兑换：${matchedVendorNames.join('、')}（${activeVendorCount} / ${WEEKLY_VENDOR_MATCHERS.length}）`
-          : 'Teshin 钢铁周常 · 鸟三源力石 · 钢铁守望裂罅/赤毒 · Yonta 赤毒',
+          ? `本周已兑换：${matchedVendorNames.join('、')}（${activeVendorCount} / ${totalVendors}）`
+          : defaultSummaryZh,
       summaryEn: done
         ? 'Weekly vendor exchanges marked done'
         : activeVendorCount > 0
-          ? `Purchased: ${matchedVendorNames.join(', ')} (${activeVendorCount} / ${WEEKLY_VENDOR_MATCHERS.length})`
-          : 'Teshin weekly · Bird 3 Shard · Iron Wake Riven/Kuva · Yonta Kuva',
+          ? `Purchased: ${matchedVendorNames.join(', ')} (${activeVendorCount} / ${totalVendors})`
+          : defaultSummaryEn,
       status,
-      current: done ? WEEKLY_VENDOR_MATCHERS.length : activeVendorCount,
-      target: activeVendorCount > 0 || done ? WEEKLY_VENDOR_MATCHERS.length : 1,
+      current: done ? totalVendors : activeVendorCount,
+      target: activeVendorCount > 0 || done ? totalVendors : 1,
       source,
       resetAt: weeklyResetIso,
       resetKey: weekKey,
@@ -1569,9 +1886,7 @@ export function evaluateRoutineTasks(options: {
       priority: 72,
       todoTemplate: {
         title: en ? 'Weekly Vendor Exchanges' : '周常限购兑换',
-        notes: en
-          ? 'Teshin · Bird 3 · Iron Wake · Yonta'
-          : 'Teshin · 鸟三 · 钢铁守望 · Yonta',
+        notes: vendorNamesNote,
         category: 'daily',
         current: done ? 1 : 0,
         target: 1,
@@ -1602,6 +1917,7 @@ export type TodayQuickAction = {
 export type TodayRecommendation = {
   headlineZh: string;
   headlineEn: string;
+  unlocks: RoutineUnlockState;
   cryotic: CryoticNeedSummary;
   fissures: FissureRecommendationResult;
   tasks: RoutineTask[];
@@ -1623,8 +1939,18 @@ export function buildTodayRecommendation(options: {
   en: boolean;
 }): TodayRecommendation {
   const { inventory, catalog, world, syndicates, worldNodes, prefs, sessionActivity, manualChecks, now, en } = options;
+  const unlocks = evaluateRoutineUnlocks(inventory);
   const cryotic = computeCryoticNeed(catalog, inventory);
-  const fissures = recommendFissures({ world, prefs, cryotic, worldNodes, now, en, limit: 6 });
+  const fissures = recommendFissures({
+    world,
+    prefs,
+    cryotic,
+    worldNodes,
+    now,
+    en,
+    limit: 6,
+    steelPathUnlocked: unlocks.steelPathUnlocked,
+  });
   const tasks = evaluateRoutineTasks({
     inventory,
     world,
@@ -1790,6 +2116,7 @@ export function buildTodayRecommendation(options: {
   return {
     headlineZh,
     headlineEn,
+    unlocks,
     cryotic,
     fissures,
     tasks,

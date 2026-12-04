@@ -132,40 +132,53 @@
 }
 
 .todoRoutineContent {
-  padding: 0 14px 7px;
+  padding: 4px 14px 10px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 7px;
 }
 
 .todoRoutineHeaderRow {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
+  min-height: 22px;
 }
 
-.todoRoutineOneLiner {
-  flex: 1;
+.todoRoutineCryoticPill {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--cmd-gold-border);
+  background: var(--cmd-gold-bg);
+  color: var(--cmd-gold-bright, #f0cf8c);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.todoRoutineHeaderHint {
   min-width: 0;
-  margin: 0;
-  font-size: 11.5px;
-  line-height: 1.35;
-  color: var(--cmd-text-secondary);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  font-size: 11px;
+  color: var(--cmd-text-muted);
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .todoPanel button.todoRoutineOpenBtn {
   flex: none;
+  margin-left: auto;
   height: 22px;
-  padding: 0 7px;
+  padding: 0 8px;
   border-radius: 6px;
   border: 1px solid var(--cmd-line);
   background: var(--cmd-surface-elevated, rgba(255, 255, 255, 0.05));
   color: var(--cmd-gold, #e6c27a);
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
@@ -177,64 +190,146 @@
   background: var(--cmd-gold-bg);
 }
 
-.todoRoutineChips {
+.todoRoutineList {
   display: flex;
-  flex-wrap: nowrap;
-  gap: 5px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.todoRoutineChips::-webkit-scrollbar {
-  display: none;
-}
-
-.todoPanel button.todoRoutineChip {
-  flex: none;
-  display: inline-flex;
+.todoRoutineRow {
+  display: flex;
   align-items: center;
-  gap: 4px;
-  height: 22px;
-  max-width: 220px;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid var(--cmd-line);
-  background: var(--cmd-surface-elevated, rgba(255, 255, 255, 0.05));
-  color: var(--cmd-text);
-  font-size: 11px;
-  cursor: pointer;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--cmd-line-subtle);
+  background: var(--cmd-surface-elevated, rgba(255, 255, 255, 0.04));
   transition:
     border-color var(--motion-t1-fast, 110ms) ease,
     background-color var(--motion-t1-fast, 110ms) ease;
 }
 
-.todoPanel button.todoRoutineChip:hover:not(:disabled) {
-  border-color: var(--cmd-gold-border);
-  background: var(--cmd-surface-hover, rgba(255, 255, 255, 0.08));
+.todoRoutineRow:hover {
+  border-color: var(--cmd-line);
 }
 
-.todoPanel button.todoRoutineChip.is-added {
-  opacity: 0.65;
+.todoRoutineRow.is-added {
+  border-color: color-mix(in srgb, var(--cmd-mint-border) 55%, var(--cmd-line-subtle));
+}
+
+.todoRoutineRowMain {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.todoRoutineRowTop {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.todoRoutineTag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  border: 1px solid var(--cmd-line);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--cmd-text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.todoRoutineTag.is-fissure {
+  border-color: var(--cmd-cyan-border, rgba(56, 217, 255, 0.38));
+  background: var(--cmd-cyan-bg, rgba(56, 217, 255, 0.12));
+  color: var(--cmd-cyan-soft, #9cecff);
+}
+
+.todoRoutineTag.is-daily {
   border-color: var(--cmd-mint-border);
+  background: var(--cmd-mint-bg);
+  color: var(--cmd-mint);
+}
+
+.todoRoutineTag.is-weekly,
+.todoRoutineTag.is-accent {
+  border-color: var(--cmd-gold-border);
+  background: var(--cmd-gold-bg);
+  color: var(--cmd-gold-bright, #f0cf8c);
+}
+
+.todoRoutineRowTitle {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--cmd-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.todoRoutineRowSub {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--cmd-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.todoPanel button.todoRoutineAddBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--cmd-line);
+  background: var(--cmd-surface-panel, rgba(255, 255, 255, 0.04));
+  color: var(--cmd-text);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color var(--motion-t1-fast, 110ms) ease,
+    background-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease;
+}
+
+.todoPanel button.todoRoutineAddBtn:hover:not(:disabled) {
+  border-color: var(--cmd-gold-border);
+  background: var(--cmd-gold-bg);
+  color: var(--cmd-gold-bright, #f0cf8c);
+}
+
+.todoPanel button.todoRoutineAddBtn.is-added {
+  border-color: var(--cmd-mint-border);
+  background: var(--cmd-mint-bg);
   color: var(--cmd-mint);
   cursor: default;
 }
 
-.todoRoutineChipBadge {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--cmd-gold, #e6c27a);
-  white-space: nowrap;
-}
-
-.todoPanel button.todoRoutineChip.is-added .todoRoutineChipBadge {
-  color: inherit;
-}
-
-.todoRoutineChipText {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.todoRoutineEmpty {
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px dashed var(--cmd-line-subtle);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--cmd-text-muted);
 }
 
 /* 2. Quick-Add & Preset Strip */

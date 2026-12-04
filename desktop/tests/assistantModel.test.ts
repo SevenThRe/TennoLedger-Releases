@@ -836,7 +836,10 @@ test('get_daily_snapshot aggregates world state, Duviri, arbitrations, fissures,
     syndicates,
     standing: {
       capturedAt: iso(-15),
-      affiliations: [{ tag: 'ZarimanSyndicate', rank: 5, standing: 132000 }],
+      affiliations: [
+        { tag: 'ZarimanSyndicate', rank: 5, standing: 132000 },
+        { tag: 'SteelMeridianSyndicate', rank: 3, standing: 50000 },
+      ],
       dailyRemaining: {
         DailyAffiliation: 18500,
         DailyAffiliationZariman: 25000,

@@ -402,6 +402,21 @@ fn safe_tag(raw: &str, max_len: usize) -> Option<String> {
     Some(trimmed.to_owned())
 }
 
+const NEW_STRANGE_QUEST_KEY: &str = "/Lotus/Types/Keys/DragonQuest/DragonQuestKeyChain";
+
+fn parse_simaris_daily_task(info: &Value) -> Option<crate::collection::SimarisDailyTask> {
+    let scans = info
+        .get("ScansRequired")
+        .and_then(numeric)
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|n| *n > 0)?;
+    let reward_standing = info.get("RewardStanding").and_then(numeric).unwrap_or(0);
+    Some(crate::collection::SimarisDailyTask {
+        scans_required: scans,
+        reward_standing,
+    })
+}
+
 fn parse_activity(value: &Value, captured_at: &str) -> Option<crate::collection::ActivityProgressSnapshot> {
     let daily_focus_remaining = value
         .get("DailyFocus")
@@ -533,14 +548,76 @@ fn parse_activity(value: &Value, captured_at: &str) -> Option<crate::collection:
         }
     }
 
-    let simaris_daily_available = value.get("LibraryAvailableDailyTaskInfo").and_then(|info| {
-        let scans = info.get("ScansRequired").and_then(numeric).and_then(|n| u32::try_from(n).ok())?;
-        let reward_standing = info.get("RewardStanding").and_then(numeric).unwrap_or(0);
-        Some(crate::collection::SimarisDailyTask {
-            scans_required: scans,
-            reward_standing,
+    let quest_rows = value.get("QuestKeys").and_then(Value::as_array);
+    let quests_known = quest_rows.is_some();
+    let mut completed_quest_set = std::collections::BTreeSet::new();
+    if let Some(rows) = quest_rows {
+        for row in rows.iter().take(512) {
+            if row.get("Completed").and_then(Value::as_bool) != Some(true) {
+                continue;
+            }
+            if let Some(key) = row
+                .get("ItemType")
+                .and_then(Value::as_str)
+                .and_then(|s| safe_tag(s, 256))
+            {
+                completed_quest_set.insert(key);
+            }
+        }
+    }
+    let completed_quests: Vec<String> = completed_quest_set.iter().cloned().collect();
+
+    let has_unlocked_steel_path_flag = value.get("HasUnlockedSteelPath").and_then(Value::as_bool);
+    let node_intros = value.get("NodeIntrosCompleted").and_then(Value::as_array);
+    let missions = value.get("Missions").and_then(Value::as_array);
+    let has_hard_daily_completion = periodic_completions
+        .iter()
+        .any(|p| p.tag.starts_with("HardDaily"))
+        || value
+            .get("PeriodicMissionCompletions")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter().take(256).any(|entry| {
+                    entry
+                        .get("tag")
+                        .and_then(Value::as_str)
+                        .is_some_and(|t| t.starts_with("HardDaily"))
+                })
+            });
+    let steel_path_unlocked = if has_unlocked_steel_path_flag == Some(true)
+        || node_intros.is_some_and(|arr| {
+            arr.iter()
+                .any(|v| v.as_str() == Some("TeshinHardModeUnlocked"))
         })
-    });
+        || missions.is_some_and(|arr| {
+            arr.iter()
+                .any(|row| row.get("Tier").and_then(numeric).is_some_and(|t| t > 0))
+        })
+        || has_hard_daily_completion
+    {
+        Some(true)
+    } else if has_unlocked_steel_path_flag == Some(false)
+        || node_intros.is_some()
+        || missions.is_some()
+    {
+        Some(false)
+    } else {
+        None
+    };
+
+    let new_strange_completed = completed_quest_set.contains(NEW_STRANGE_QUEST_KEY);
+    let simaris_daily_available = if quests_known && !new_strange_completed {
+        None
+    } else {
+        value
+            .get("LibraryAvailableDailyTaskInfo")
+            .and_then(parse_simaris_daily_task)
+            .or_else(|| {
+                value
+                    .get("LibraryActiveDailyTaskInfo")
+                    .and_then(parse_simaris_daily_task)
+            })
+    };
 
     let mut recent_vendor_purchases = Vec::new();
     if let Some(vendors) = value.get("RecentVendorPurchases").and_then(Value::as_array) {
@@ -591,6 +668,9 @@ fn parse_activity(value: &Value, captured_at: &str) -> Option<crate::collection:
         completed_season_challenges,
         simaris_daily_available,
         recent_vendor_purchases,
+        quests_known,
+        completed_quests,
+        steel_path_unlocked,
     })
 }
 
@@ -1542,5 +1622,153 @@ mod progenitor_bonus_tests {
         assert_eq!(act.completed_season_challenges, vec!["SeasonDailySwatter"]);
         let serialized = serde_json::to_string(&snap).unwrap();
         assert!(!serialized.contains("5f0000000000000000000099"));
+    }
+
+    #[test]
+    fn gates_simaris_daily_on_new_strange_and_supports_active_task_fallback() {
+        let catalog = crate::collection::Catalog { items: vec![] };
+        let base = || {
+            json!({
+                "LastInventorySync": {"$oid": "6b0c57f1ce6770e8fa0f6aa7"},
+                "MiscItems": [],
+                "XPInfo": [],
+                "Suits": [],
+                "LongGuns": [],
+                "Pistols": [],
+                "Melee": [],
+                "LibraryAvailableDailyTaskInfo": {
+                    "ScansRequired": 3,
+                    "RewardStanding": 7500
+                }
+            })
+        };
+
+        let mut locked = base();
+        locked["QuestKeys"] = json!([
+            {"ItemType": "/Lotus/Types/Keys/DragonQuest/DragonQuestKeyChain", "Completed": false},
+            {"ItemType": "/Lotus/Types/Keys/SpyQuestKeyChain/SpyQuestKeyChain", "Completed": true},
+            {"ItemType": "/Lotus/Types/Keys/SpyQuestKeyChain/SpyQuestKeyChain", "Completed": true}
+        ]);
+        let locked_snap = from_value(&locked, &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
+        let locked_act = locked_snap.activity.as_ref().unwrap();
+        assert!(locked_act.quests_known);
+        assert_eq!(
+            locked_act.completed_quests,
+            vec!["/Lotus/Types/Keys/SpyQuestKeyChain/SpyQuestKeyChain"]
+        );
+        assert_eq!(locked_act.simaris_daily_available, None);
+
+        let mut unlocked = base();
+        unlocked["QuestKeys"] = json!([
+            {"ItemType": "/Lotus/Types/Keys/WarWithinQuest/WarWithinQuestKeyChain", "Completed": true},
+            {"ItemType": "/Lotus/Types/Keys/DragonQuest/DragonQuestKeyChain", "Completed": true}
+        ]);
+        let unlocked_snap = from_value(&unlocked, &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
+        let unlocked_act = unlocked_snap.activity.as_ref().unwrap();
+        assert!(unlocked_act.quests_known);
+        assert_eq!(
+            unlocked_act.completed_quests,
+            vec![
+                "/Lotus/Types/Keys/DragonQuest/DragonQuestKeyChain",
+                "/Lotus/Types/Keys/WarWithinQuest/WarWithinQuestKeyChain"
+            ]
+        );
+        assert_eq!(
+            unlocked_act.simaris_daily_available,
+            Some(crate::collection::SimarisDailyTask {
+                scans_required: 3,
+                reward_standing: 7500,
+            })
+        );
+
+        let mut active_fallback = base();
+        active_fallback.as_object_mut().unwrap().remove("LibraryAvailableDailyTaskInfo");
+        active_fallback["LibraryActiveDailyTaskInfo"] = json!({
+            "ScansRequired": 2,
+            "RewardStanding": 5000
+        });
+        active_fallback["QuestKeys"] = json!([
+            {"ItemType": "/Lotus/Types/Keys/DragonQuest/DragonQuestKeyChain", "Completed": true}
+        ]);
+        let active_snap = from_value(&active_fallback, &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
+        assert_eq!(
+            active_snap.activity.as_ref().unwrap().simaris_daily_available,
+            Some(crate::collection::SimarisDailyTask {
+                scans_required: 2,
+                reward_standing: 5000,
+            })
+        );
+
+        let legacy = base();
+        let legacy_snap = from_value(&legacy, &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
+        let legacy_act = legacy_snap.activity.as_ref().unwrap();
+        assert!(!legacy_act.quests_known);
+        assert!(legacy_act.completed_quests.is_empty());
+        assert_eq!(
+            legacy_act.simaris_daily_available,
+            Some(crate::collection::SimarisDailyTask {
+                scans_required: 3,
+                reward_standing: 7500,
+            })
+        );
+        let serialized = serde_json::to_string(&legacy_snap).unwrap();
+        assert!(!serialized.contains("questsKnown"));
+        assert!(!serialized.contains("completedQuests"));
+        assert!(!serialized.contains("steelPathUnlocked"));
+    }
+
+    #[test]
+    fn detects_steel_path_unlocked_locked_and_unknown() {
+        let catalog = crate::collection::Catalog { items: vec![] };
+        let base = || {
+            json!({
+                "LastInventorySync": {"$oid": "6b0c57f1ce6770e8fa0f6aa7"},
+                "MiscItems": [],
+                "XPInfo": [],
+                "Suits": [],
+                "LongGuns": [],
+                "Pistols": [],
+                "Melee": []
+            })
+        };
+
+        let unknown = from_value(&base(), &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
+        assert_eq!(unknown.activity.as_ref().unwrap().steel_path_unlocked, None);
+
+        let mut locked_missions = base();
+        locked_missions["Missions"] = json!([
+            {"Tag": "SolNode1", "Completes": 1, "Tier": 0},
+            {"Tag": "SolNode2", "Completes": 3}
+        ]);
+        let out = from_value(&locked_missions, &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
+        assert_eq!(out.activity.as_ref().unwrap().steel_path_unlocked, Some(false));
+
+        let mut locked_intros = base();
+        locked_intros["NodeIntrosCompleted"] = json!(["MercuryJunction"]);
+        let out = from_value(&locked_intros, &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
+        assert_eq!(out.activity.as_ref().unwrap().steel_path_unlocked, Some(false));
+
+        let mut via_flag = base();
+        via_flag["HasUnlockedSteelPath"] = json!(true);
+        let out = from_value(&via_flag, &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
+        assert_eq!(out.activity.as_ref().unwrap().steel_path_unlocked, Some(true));
+
+        let mut via_intro = base();
+        via_intro["NodeIntrosCompleted"] = json!(["TeshinHardModeUnlocked"]);
+        let out = from_value(&via_intro, &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
+        assert_eq!(out.activity.as_ref().unwrap().steel_path_unlocked, Some(true));
+
+        let mut via_tier = base();
+        via_tier["Missions"] = json!([{"Tag": "SolNode1", "Completes": 1, "Tier": 1}]);
+        let out = from_value(&via_tier, &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
+        assert_eq!(out.activity.as_ref().unwrap().steel_path_unlocked, Some(true));
+
+        let mut via_hard_daily = base();
+        via_hard_daily["Missions"] = json!([]);
+        via_hard_daily["PeriodicMissionCompletions"] = json!([
+            {"tag": "HardDaily3", "date": {"$date": {"$numberLong": "1796144400000"}}}
+        ]);
+        let out = from_value(&via_hard_daily, &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
+        assert_eq!(out.activity.as_ref().unwrap().steel_path_unlocked, Some(true));
     }
 }

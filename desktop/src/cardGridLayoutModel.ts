@@ -10,7 +10,7 @@ export const DEFAULT_CARD_GRID_GAP = 12;
 export const CARD_GRID_MIN_WIDTHS: Readonly<Record<CardGridKind, number>> = {
   foundry: 312,
   inventory: 276,
-  inventoryCompact: 210,
+  inventoryCompact: Number.POSITIVE_INFINITY,
   arcaneCollection: 268,
   relic: 360,
 };
@@ -20,6 +20,9 @@ export function computeCardGridColumns(
   kind: CardGridKind,
   gap: number = DEFAULT_CARD_GRID_GAP,
 ): number {
+  if (kind === 'inventoryCompact') {
+    return 1;
+  }
   if (!Number.isFinite(containerWidth) || containerWidth <= 0) {
     return 1;
   }

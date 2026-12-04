@@ -423,70 +423,174 @@ html[data-custom-theme='true'] .todoHudRoot input.todoHudQuickInput {
 }
 
 .todoHudRoutineBody {
-  padding: 0 9px 7px;
+  padding: 6px 10px 9px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 
-.todoHudRoutineLine {
-  margin: 0;
-  font-size: 11px;
-  line-height: 1.38;
-  color: var(--cmd-text-secondary);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.todoHudRoutineChips {
+.todoHudRoutineList {
   display: flex;
-  flex-wrap: nowrap;
-  gap: 5px;
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.todoHudRoutineChips::-webkit-scrollbar {
-  display: none;
-}
-
-.todoHudRoot button.todoHudRoutineChip {
-  flex: none;
-  display: inline-flex;
+.todoHudRoutineRow {
+  display: flex;
   align-items: center;
-  gap: 3px;
-  height: 22px;
-  max-width: 174px;
-  margin: 0;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid var(--cmd-line);
-  background: rgba(255, 255, 255, 0.045);
-  color: var(--cmd-text);
-  font-size: 10.5px;
-  cursor: pointer;
-  box-shadow: none;
+  gap: 8px;
+  padding: 6px 7px 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--cmd-line-subtle);
+  background: rgba(255, 255, 255, 0.032);
   transition: border-color 110ms ease, background-color 110ms ease;
 }
 
-.todoHudRoot button.todoHudRoutineChip:hover:not(:disabled) {
-  border-color: var(--cmd-cyan-border);
-  background: var(--cmd-cyan-bg);
+.todoHudRoutineRow:hover {
+  border-color: var(--cmd-line);
+  background: rgba(255, 255, 255, 0.048);
 }
 
-.todoHudRoot button.todoHudRoutineChip.is-added {
-  opacity: 0.65;
+.todoHudRoutineRow.is-added {
+  border-color: color-mix(in srgb, var(--cmd-mint-border) 55%, var(--cmd-line-subtle));
+}
+
+.todoHudRoutineRowMain {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.todoHudRoutineRowTop {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.todoHudRoutineTag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--cmd-line);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--cmd-text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.todoHudRoutineTag.is-fissure {
+  border-color: var(--cmd-cyan-border);
+  background: var(--cmd-cyan-bg);
+  color: var(--cmd-cyan-soft);
+}
+
+.todoHudRoutineTag.is-daily {
   border-color: var(--cmd-mint-border);
+  background: var(--cmd-mint-bg);
+  color: var(--cmd-mint);
+}
+
+.todoHudRoutineTag.is-weekly,
+.todoHudRoutineTag.is-accent {
+  border-color: var(--cmd-gold-border);
+  background: var(--cmd-gold-bg);
+  color: var(--cmd-gold-bright);
+}
+
+.todoHudRoutineRowTitle {
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--cmd-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.todoHudRoutineRowSub {
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: var(--cmd-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.todoHudRoot button.todoHudRoutineAddBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--cmd-line);
+  background: rgba(255, 255, 255, 0.045);
+  color: var(--cmd-text);
+  cursor: pointer;
+  box-shadow: none;
+  transition: border-color 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+
+.todoHudRoot button.todoHudRoutineAddBtn:hover:not(:disabled) {
+  border-color: var(--cmd-cyan-border);
+  background: var(--cmd-cyan-bg);
+  color: var(--cmd-cyan-soft);
+}
+
+.todoHudRoot button.todoHudRoutineAddBtn.is-added {
+  border-color: var(--cmd-mint-border);
+  background: var(--cmd-mint-bg);
   color: var(--cmd-mint);
   cursor: default;
 }
 
-.todoHudRoutineChipText {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.todoHudRoot button.todoHudRoutineMoreBtn {
+  width: 100%;
+  height: 24px;
+  margin: 0;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  border: 1px dashed var(--cmd-line-subtle);
+  background: transparent;
+  color: var(--cmd-text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  cursor: pointer;
+  box-shadow: none;
+  transition: border-color 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+
+.todoHudRoot button.todoHudRoutineMoreBtn:hover {
+  border-color: var(--cmd-cyan-border);
+  background: rgba(56, 217, 255, 0.07);
+  color: var(--cmd-cyan-soft);
+}
+
+.todoHudRoutineEmpty {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px dashed var(--cmd-line-subtle);
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--cmd-text-muted);
+  text-align: center;
 }
 
 /* READY NOW Spotlight */

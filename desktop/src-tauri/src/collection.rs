@@ -128,6 +128,12 @@ pub struct ActivityProgressSnapshot {
     pub simaris_daily_available: Option<SimarisDailyTask>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recent_vendor_purchases: Vec<VendorPurchaseRecord>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quests_known: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed_quests: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steel_path_unlocked: Option<bool>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -333,6 +339,16 @@ fn validate_with_max_ranks(
             || standing.affiliations.len() > 256 || standing.daily_remaining.len() > 32
             || standing.affiliations.iter().any(|a| a.tag.is_empty() || a.tag.len() > 128 || !a.tag.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_') || a.rank.is_some_and(|r| !(-2..=10000).contains(&r)) || a.standing.is_some_and(|n| !(-1_000_000..=1_000_000_000).contains(&n)))
             || standing.daily_remaining.iter().any(|(k,n)| !k.starts_with("DailyAffiliation") || k.len()>64 || *n>1_000_000) { return Err(crate::i18n_error::code("COLLECTION_SYNDICATE_INVALID")); }
+    }
+    if let Some(activity) = &s.activity {
+        if chrono::DateTime::parse_from_rfc3339(&activity.captured_at).is_err()
+            || activity.completed_quests.len() > 512
+            || activity.completed_quests.iter().any(|q| {
+                q.trim().is_empty() || q.len() > 256 || q.chars().any(char::is_control)
+            })
+        {
+            return Err(crate::i18n_error::code("COLLECTION_MASTERY_INVALID"));
+        }
     }
     if let Some(vendors) = &s.vendors {
         if vendors.len()>3 || vendors.iter().any(|v| !matches!(v.id.as_str(),"tenet"|"coda"|"teshin") || chrono::DateTime::parse_from_rfc3339(&v.captured_at).is_err() || v.expiry.as_ref().is_some_and(|d|chrono::DateTime::parse_from_rfc3339(d).is_err()) || v.offers.len()>128 || v.offers.iter().any(|o| !o.item_id.starts_with("/Lotus/") || o.item_id.len()>512 || chrono::DateTime::parse_from_rfc3339(&o.expiry).is_err() || o.quantity>1_000_000 || o.prices.len()>8 || o.prices.iter().any(|p|!p.item_id.starts_with("/Lotus/")||p.item_id.len()>512||p.quantity>1_000_000) || o.bonus_percent.is_some_and(|p|!p.is_finite()|| !(0.0..=100.0).contains(&p)))) { return Err(crate::i18n_error::code("COLLECTION_VENDOR_INVALID")); }
@@ -776,5 +792,36 @@ mod tests {
             let expected = plan(&cat, &snap, &item.id, 1).unwrap().materials_ready;
             assert_eq!(readiness.get(&item.id).copied(), Some(expected));
         }
+    }
+    #[test]
+    fn activity_quest_and_steel_path_fields_validate_and_stay_optional() {
+        let legacy = parse(r#"{"schemaVersion":1,"capturedAt":"2026-10-23T00:00:00Z","source":"legacy","complete":true,"counts":{},"ranks":{},"activity":{"capturedAt":"2026-10-23T00:00:00Z"}}"#).unwrap();
+        let act = legacy.activity.as_ref().unwrap();
+        assert!(!act.quests_known);
+        assert!(act.completed_quests.is_empty());
+        assert_eq!(act.steel_path_unlocked, None);
+        let serialized = serde_json::to_string(&legacy).unwrap();
+        assert!(!serialized.contains("questsKnown"));
+        assert!(!serialized.contains("completedQuests"));
+        assert!(!serialized.contains("steelPathUnlocked"));
+
+        let mut s = legacy;
+        s.activity = Some(ActivityProgressSnapshot {
+            captured_at: "2026-10-23T00:00:00Z".into(),
+            quests_known: true,
+            completed_quests: vec!["/Lotus/Types/Keys/DragonQuest/DragonQuestKeyChain".into()],
+            steel_path_unlocked: Some(false),
+            ..Default::default()
+        });
+        assert!(validate(&s, &c()).is_ok());
+
+        s.activity.as_mut().unwrap().completed_quests = vec!["bad\nquest".into()];
+        assert!(validate(&s, &c()).is_err());
+
+        s.activity.as_mut().unwrap().completed_quests = vec!["x".repeat(257)];
+        assert!(validate(&s, &c()).is_err());
+
+        s.activity.as_mut().unwrap().completed_quests = (0..513).map(|i| format!("/Lotus/Quest/{i}")).collect();
+        assert!(validate(&s, &c()).is_err());
     }
 }

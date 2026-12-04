@@ -383,12 +383,12 @@ export function classifyAssistantError(
     return {
       category: 'rate_limited',
       statusCode: statusCode ?? 503,
-      titleZh: '上游模型正处于高峰拥堵（代理与网络已连通）',
-      titleEn: 'Upstream model overloaded (network & proxy connected)',
+      titleZh: '上游模型高峰拥堵（API 密钥与代理已连通）',
+      titleEn: 'Upstream model overloaded (API key & proxy connected)',
       detailZh:
-        '请求已通过本地网络与系统代理正常抵达服务商服务器，但当前模型官方算力拥堵（HTTP 503）。请稍后重试，或在设置中拉取并切换同厂商其他模型。',
+        'API 密钥鉴权与代理链路均正常连通，但当前模型官方算力临时拥堵（HTTP 503）。请稍后重试，或在设置中切换轻量模型（如 Flash）或配置备用模型。',
       detailEn:
-        'Your request reached the provider through your network/proxy, but this model is experiencing high demand (HTTP 503). Retry shortly or switch to another model from this provider.',
+        'Your API key and proxy connection succeeded, but this model is experiencing temporary high demand (HTTP 503). Retry shortly, switch to a lighter model (e.g. Flash), or configure a fallback model in Settings.',
       action: 'retry',
       rawMessage,
     };

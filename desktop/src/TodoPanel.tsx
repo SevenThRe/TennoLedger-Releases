@@ -58,12 +58,39 @@ import {
   type TodoTrigger,
 } from './todoModel';
 import { useEscapeHandler } from './escapeStack';
+import type { TodayQuickAction } from './routineModel';
 import { useRoutineAdvisor } from './useRoutineAdvisor';
 import ThemeSelect from './ThemeSelect';
 import type { UseTodosResult } from './useTodos';
 import './todoPanel.css';
 
 const TODO_ROUTINE_OPEN_STORAGE_KEY = 'tennoledger.todoRoutineOpen.v1';
+const MAX_PANEL_ROUTINE_PICKS = 3;
+
+type RoutinePickTag = {
+  zh: string;
+  en: string;
+  tone: 'is-fissure' | 'is-daily' | 'is-weekly' | 'is-accent';
+};
+
+function getRoutinePickTag(action: TodayQuickAction): RoutinePickTag {
+  if (action.kind === 'fissure') {
+    return { zh: '裂缝', en: 'Fissure', tone: 'is-fissure' };
+  }
+  if (action.kind === 'arbitration') {
+    return { zh: '仲裁', en: 'Arb', tone: 'is-accent' };
+  }
+  if (action.kind === 'reward') {
+    return { zh: '奖励', en: 'Reward', tone: 'is-accent' };
+  }
+  const isWeekly =
+    action.id.startsWith('weekly:') ||
+    action.todoTemplate.resetPolicy === 'weekly' ||
+    action.badgeEn === 'Weekly';
+  return isWeekly
+    ? { zh: '周常', en: 'Weekly', tone: 'is-weekly' }
+    : { zh: '日常', en: 'Daily', tone: 'is-daily' };
+}
 
 export type TodoFilter = 'all' | 'ready' | 'waiting' | 'completed';
 
@@ -1033,6 +1060,15 @@ export default function TodoPanel({
     () => new Set(todosState.todos.filter(t => !t.completed).map(t => t.title.trim().toLowerCase())),
     [todosState.todos],
   );
+  const visibleRoutineActions = useMemo(
+    () => recommendation.quickActions.slice(0, MAX_PANEL_ROUTINE_PICKS),
+    [recommendation.quickActions],
+  );
+  const hiddenRoutineCount = Math.max(0, recommendation.quickActions.length - visibleRoutineActions.length);
+  const routineAllCleared =
+    recommendation.tasks.length > 0 &&
+    recommendation.unfinishedDailyCount === 0 &&
+    recommendation.unfinishedWeeklyCount === 0;
 
   const titleInputRef = useRef<HTMLInputElement>(null);
 
@@ -1265,7 +1301,7 @@ export default function TodoPanel({
           onClick={toggleRoutineStrip}
         >
           <Sparkles size={13} className="todoRoutineSpark" />
-          <span className="todoRoutineTitle">{L('今日推荐与未做快选', "Today's Picks & Quick Add")}</span>
+          <span className="todoRoutineTitle">{L('今日推荐', "Today's Picks")}</span>
           <span className="todoRoutineCounts cmdTabular">
             {L(
               `日常 ${recommendation.unfinishedDailyCount} · 周常 ${recommendation.unfinishedWeeklyCount}`,
@@ -1282,54 +1318,102 @@ export default function TodoPanel({
               className="todoRoutineContent"
               {...popoverMotionProps(reduced, 'bottom')}
             >
-              <div className="todoRoutineHeaderRow">
-                <p
-                  className="todoRoutineOneLiner"
-                  title={en ? recommendation.headlineEn : recommendation.headlineZh}
-                >
-                  {en ? recommendation.headlineEn : recommendation.headlineZh}
-                </p>
-                {onNavigate && (
-                  <button
-                    type="button"
-                    className="todoRoutineOpenBtn"
-                    onClick={() => onNavigate('routine')}
-                  >
-                    {L('详情/偏好', 'Full Routine')}
-                  </button>
-                )}
-              </div>
-              {recommendation.quickActions.length > 0 && (
-                <div className="todoRoutineChips">
-                  {recommendation.quickActions.map(action => {
+              {(recommendation.cryotic.insufficient || onNavigate || visibleRoutineActions.length > 0) && (
+                <div className="todoRoutineHeaderRow">
+                  {recommendation.cryotic.insufficient ? (
+                    <span className="todoRoutineCryoticPill cmdTabular">
+                      {L(
+                        `缺 ${recommendation.cryotic.deficit.toLocaleString()} 永冻`,
+                        `Need ${recommendation.cryotic.deficit.toLocaleString()} Cryotic`,
+                      )}
+                    </span>
+                  ) : hiddenRoutineCount > 0 ? (
+                    <span className="todoRoutineHeaderHint cmdTabular">
+                      {L(
+                        `精选前 ${MAX_PANEL_ROUTINE_PICKS} 项 · 另有 ${hiddenRoutineCount} 项`,
+                        `Top ${MAX_PANEL_ROUTINE_PICKS} · +${hiddenRoutineCount} more`,
+                      )}
+                    </span>
+                  ) : visibleRoutineActions.length > 0 ? (
+                    <span className="todoRoutineHeaderHint">
+                      {L('快捷加入待办', 'Quick add to Todo')}
+                    </span>
+                  ) : null}
+                  {onNavigate && (
+                    <button
+                      type="button"
+                      className="todoRoutineOpenBtn"
+                      onClick={() => onNavigate('routine')}
+                    >
+                      {L('全部日常 →', 'Full Routine →')}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {visibleRoutineActions.length > 0 ? (
+                <div className="todoRoutineList">
+                  {visibleRoutineActions.map(action => {
                     const routineKey = action.todoTemplate.routineKey;
                     const added =
                       (routineKey ? existingRoutineKeys.has(routineKey) : false) ||
                       existingTodoTitles.has(action.todoTemplate.title.trim().toLowerCase());
+                    const tag = getRoutinePickTag(action);
+                    const title = en ? action.titleEn : action.titleZh;
+                    const subtitle = (en ? action.subtitleEn : action.subtitleZh).trim();
                     return (
-                      <button
+                      <div
                         key={action.id}
-                        type="button"
-                        className={'todoRoutineChip' + (added ? ' is-added' : '')}
-                        disabled={added}
-                        title={en ? action.subtitleEn : action.subtitleZh}
-                        onClick={() => {
-                          todosState.addTodo(action.todoTemplate);
-                          showSuccessToast(
-                            L(`已加入 Todo：${action.titleZh}`, `Added to Todo: ${action.titleEn}`),
-                          );
-                        }}
+                        className={'todoRoutineRow' + (added ? ' is-added' : '')}
                       >
-                        {added ? <Check size={11} /> : <Plus size={11} />}
-                        <span className="todoRoutineChipBadge">
-                          {en ? action.badgeEn : action.badgeZh}
-                        </span>
-                        <span className="todoRoutineChipText">
-                          {en ? action.titleEn : action.titleZh}
-                        </span>
-                      </button>
+                        <div className="todoRoutineRowMain">
+                          <div className="todoRoutineRowTop">
+                            <span className={`todoRoutineTag ${tag.tone}`}>
+                              {en ? tag.en : tag.zh}
+                            </span>
+                            <span className="todoRoutineRowTitle" title={title}>
+                              {title}
+                            </span>
+                          </div>
+                          {subtitle && (
+                            <span className="todoRoutineRowSub" title={subtitle}>
+                              {subtitle}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          className={'todoRoutineAddBtn' + (added ? ' is-added' : '')}
+                          disabled={added}
+                          title={added ? L('已在待办中', 'Already in Todo') : L('加入待办', 'Add to Todo')}
+                          onClick={() => {
+                            todosState.addTodo(action.todoTemplate);
+                            showSuccessToast(
+                              L(`已加入 Todo：${action.titleZh}`, `Added to Todo: ${action.titleEn}`),
+                            );
+                          }}
+                        >
+                          {added ? (
+                            <>
+                              <Check size={11} aria-hidden="true" />
+                              <span>{L('已加入', 'Added')}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Plus size={11} aria-hidden="true" />
+                              <span>{L('加入', 'Add')}</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
                     );
                   })}
+                </div>
+              ) : (
+                <div className="todoRoutineEmpty">
+                  {routineAllCleared
+                    ? L('今日日常与周常已清完', 'Daily & weekly routines cleared')
+                    : L('同步库存后生成今日推荐', "Sync inventory to generate today's picks")}
                 </div>
               )}
             </m.div>

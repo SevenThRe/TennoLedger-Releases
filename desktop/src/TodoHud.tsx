@@ -33,6 +33,7 @@ import { useTranslation } from 'react-i18next';
 import { useAccounts } from './AccountProvider';
 import { native } from './api';
 import { restoreMiniPosition } from './arbitrationWindowModel';
+import type { TodayQuickAction } from './routineModel';
 import type { EvaluatedTodo, TodoTrigger } from './todoModel';
 import { hideTodoHud, subscribeTodoHudState } from './todoRuntime';
 import { useRoutineAdvisor } from './useRoutineAdvisor';
@@ -41,7 +42,8 @@ import './todoHud.css';
 
 const HUD_WIDTH = 360;
 const HUD_COLLAPSED_HEIGHT = 44;
-const HUD_MAX_HEIGHT = 540;
+const HUD_MAX_HEIGHT = 560;
+const HUD_MAX_ROUTINE_PICKS = 3;
 const HUD_STATE_KEY = 'tennoledger.todo-hud.state.v1';
 const HUD_POS_KEY = 'tennoledger.todo-hud.position.v1';
 const OPACITY_STEPS = [0.92, 0.76, 0.6] as const;
@@ -133,24 +135,62 @@ function HudTriggerIcon({ trigger }: { trigger: TodoTrigger }) {
   }
 }
 
-function computeHudHeight(
+type HudRoutineTag = {
+  zh: string;
+  en: string;
+  tone: 'is-fissure' | 'is-daily' | 'is-weekly' | 'is-accent';
+};
+
+function getHudRoutineTag(action: TodayQuickAction): HudRoutineTag {
+  if (action.kind === 'fissure') {
+    return { zh: '裂缝', en: 'Fissure', tone: 'is-fissure' };
+  }
+  if (action.kind === 'arbitration') {
+    return { zh: '仲裁', en: 'Arb', tone: 'is-accent' };
+  }
+  if (action.kind === 'reward') {
+    return { zh: '奖励', en: 'Reward', tone: 'is-accent' };
+  }
+  const isWeekly =
+    action.id.startsWith('weekly:') ||
+    action.todoTemplate.resetPolicy === 'weekly' ||
+    action.badgeEn === 'Weekly';
+  return isWeekly
+    ? { zh: '周常', en: 'Weekly', tone: 'is-weekly' }
+    : { zh: '日常', en: 'Daily', tone: 'is-daily' };
+}
+
+export function computeHudHeight(
   collapsed: boolean,
   spotlightCount: number,
   drawerCount: number,
   waitingOpen: boolean,
   routineOpen: boolean,
+  visibleRoutineCount = 0,
+  hasRoutineOverflow = false,
 ): number {
   if (collapsed) return HUD_COLLAPSED_HEIGHT;
   const headerH = 42;
   const quickAddH = 42;
-  const routineH = routineOpen ? 94 : 32;
+  const pickCount = Math.max(0, Math.min(visibleRoutineCount, HUD_MAX_ROUTINE_PICKS));
+  const routineH = !routineOpen
+    ? 32
+    : pickCount === 0
+      ? 74
+      : 47 + pickCount * 46 + Math.max(0, pickCount - 1) * 6 + (hasRoutineOverflow ? 30 : 0);
   const footerHintH = 28;
   const spotlightH =
     spotlightCount > 0 ? 30 + Math.min(spotlightCount, 4) * 62 + 12 : 68;
   const drawerBarH = drawerCount > 0 ? 34 : 0;
   const drawerListH =
     drawerCount > 0 && waitingOpen ? Math.min(drawerCount, 5) * 38 + 14 : 0;
-  return Math.max(220, Math.min(HUD_MAX_HEIGHT, headerH + quickAddH + routineH + spotlightH + drawerBarH + drawerListH + footerHintH));
+  return Math.max(
+    220,
+    Math.min(
+      HUD_MAX_HEIGHT,
+      headerH + quickAddH + routineH + spotlightH + drawerBarH + drawerListH + footerHintH,
+    ),
+  );
 }
 
 export default function TodoHud() {
@@ -217,12 +257,24 @@ export default function TodoHud() {
     };
   }, [todosState.sortedForHud]);
 
+  const visibleRoutineActions = useMemo(
+    () => routineRec.quickActions.slice(0, HUD_MAX_ROUTINE_PICKS),
+    [routineRec.quickActions],
+  );
+  const hiddenRoutineCount = Math.max(0, routineRec.quickActions.length - visibleRoutineActions.length);
+  const routineAllCleared =
+    routineRec.tasks.length > 0 &&
+    routineRec.unfinishedDailyCount === 0 &&
+    routineRec.unfinishedWeeklyCount === 0;
+
   const desiredHeight = computeHudHeight(
     prefs.collapsed,
     spotlightItems.length,
     drawerItems.length,
     prefs.waitingOpen,
     prefs.routineOpen,
+    visibleRoutineActions.length,
+    hiddenRoutineCount > 0,
   );
 
   const existingRoutineKeys = useMemo(
@@ -597,35 +649,77 @@ export default function TodoHud() {
 
             {prefs.routineOpen && (
               <div className="todoHudRoutineBody">
-                <p
-                  className="todoHudRoutineLine"
-                  title={en ? routineRec.headlineEn : routineRec.headlineZh}
-                >
-                  {en ? routineRec.headlineEn : routineRec.headlineZh}
-                </p>
-                {routineRec.quickActions.length > 0 && (
-                  <div className="todoHudRoutineChips">
-                    {routineRec.quickActions.map(action => {
-                      const rk = action.todoTemplate.routineKey;
-                      const added =
-                        (rk ? existingRoutineKeys.has(rk) : false) ||
-                        existingTodoTitles.has(action.todoTemplate.title.trim().toLowerCase());
-                      return (
-                        <button
-                          key={action.id}
-                          type="button"
-                          className={'todoHudRoutineChip' + (added ? ' is-added' : '')}
-                          disabled={added}
-                          title={en ? action.subtitleEn : action.subtitleZh}
-                          onClick={() => todosState.addTodo(action.todoTemplate)}
-                        >
-                          {added ? <Check size={10} aria-hidden="true" /> : <Plus size={10} aria-hidden="true" />}
-                          <span className="todoHudRoutineChipText">
-                            {en ? action.titleEn : action.titleZh}
-                          </span>
-                        </button>
-                      );
-                    })}
+                {visibleRoutineActions.length > 0 ? (
+                  <>
+                    <div className="todoHudRoutineList">
+                      {visibleRoutineActions.map(action => {
+                        const rk = action.todoTemplate.routineKey;
+                        const added =
+                          (rk ? existingRoutineKeys.has(rk) : false) ||
+                          existingTodoTitles.has(action.todoTemplate.title.trim().toLowerCase());
+                        const tag = getHudRoutineTag(action);
+                        const title = en ? action.titleEn : action.titleZh;
+                        const subtitle = (en ? action.subtitleEn : action.subtitleZh).trim();
+                        return (
+                          <div
+                            key={action.id}
+                            className={'todoHudRoutineRow' + (added ? ' is-added' : '')}
+                          >
+                            <div className="todoHudRoutineRowMain">
+                              <div className="todoHudRoutineRowTop">
+                                <span className={`todoHudRoutineTag ${tag.tone}`}>
+                                  {en ? tag.en : tag.zh}
+                                </span>
+                                <span className="todoHudRoutineRowTitle" title={title}>
+                                  {title}
+                                </span>
+                              </div>
+                              {subtitle && (
+                                <span className="todoHudRoutineRowSub" title={subtitle}>
+                                  {subtitle}
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              className={'todoHudRoutineAddBtn' + (added ? ' is-added' : '')}
+                              disabled={added}
+                              aria-label={
+                                added
+                                  ? L(`已加入：${action.titleZh}`, `Added: ${action.titleEn}`)
+                                  : L(`加入待办：${action.titleZh}`, `Add to Todo: ${action.titleEn}`)
+                              }
+                              title={added ? L('已在待办中', 'Already in Todo') : L('加入待办', 'Add to Todo')}
+                              onClick={() => todosState.addTodo(action.todoTemplate)}
+                            >
+                              {added ? (
+                                <Check size={12} strokeWidth={2.5} aria-hidden="true" />
+                              ) : (
+                                <Plus size={12} strokeWidth={2.4} aria-hidden="true" />
+                              )}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {hiddenRoutineCount > 0 && (
+                      <button
+                        type="button"
+                        className="todoHudRoutineMoreBtn"
+                        onClick={() => void handleOpenRoutinePage()}
+                      >
+                        {L(
+                          `还有 ${hiddenRoutineCount} 项 · 打开日常页 →`,
+                          `+${hiddenRoutineCount} more · Open Routine →`,
+                        )}
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <div className="todoHudRoutineEmpty">
+                    {routineAllCleared
+                      ? L('今日日常与周常已清完', 'Daily & weekly routines cleared')
+                      : L('同步库存后生成今日推荐', "Sync inventory to generate today's picks")}
                   </div>
                 )}
               </div>

@@ -63,22 +63,38 @@ test('HTTP server registers rules across Discord/Telegram/Bark, dispatches match
   let now = 2_000_000_000;
   const dispatched = [];
   const evalToken = 'alert-evaluator-secret';
+  const clientToken = 'alert-client-secret';
 
   const ctx = await start({
     dbPath,
     evaluatorToken: evalToken,
+    clientToken,
     now: () => now,
     fetchImpl: async (url, init) => {
+      assert.equal(init.redirect, 'error');
       dispatched.push({ url, body: JSON.parse(init.body) });
       return { ok: true, status: 200 };
     },
   });
 
   try {
+    // 0. Unauthenticated rule CRUD and delivery logs must be rejected (401)
+    const unauthPost = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ownerId: 'tenno-1' }),
+    });
+    assert.equal(unauthPost.status, 401);
+    const unauthLogs = await fetch(`${ctx.baseUrl}/api/v1/deliveries`);
+    assert.equal(unauthLogs.status, 401);
+
     // 1. Price below alert via Discord
     const r1 = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${clientToken}`,
+      },
       body: JSON.stringify({
         ownerId: 'tenno-1',
         ruleType: 'price_below',
@@ -92,10 +108,23 @@ test('HTTP server registers rules across Discord/Telegram/Bark, dispatches match
     const created1 = (await r1.json()).rule;
     assert.equal(created1.target, undefined); // secret target never echoed back
 
+    // Cross-tenant delete attempt with wrong ownerId must fail (404)
+    const wrongOwnerDel = await fetch(
+      `${ctx.baseUrl}/api/v1/rules/${created1.id}?ownerId=attacker-2`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${clientToken}` },
+      },
+    );
+    assert.equal(wrongOwnerDel.status, 404);
+
     // 2. Steel Path Omnia Void Cascade fissure alert via Telegram
     const r2 = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${clientToken}`,
+      },
       body: JSON.stringify({
         ownerId: 'tenno-1',
         ruleType: 'fissure',
@@ -165,10 +194,75 @@ test('HTTP server registers rules across Discord/Telegram/Bark, dispatches match
     ).json();
     assert.equal(evalAgain.triggeredCount, 1);
 
-    const logRes = await (await fetch(`${ctx.baseUrl}/api/v1/deliveries`)).json();
+    const logRes = await (
+      await fetch(`${ctx.baseUrl}/api/v1/deliveries?ownerId=tenno-1`, {
+        headers: { Authorization: `Bearer ${clientToken}` },
+      })
+    ).json();
     assert.equal(logRes.deliveries.length, 3);
   } finally {
     await ctx.close();
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('SSRF defense rejects IPv6 bracketed loopback/private targets, CGNAT, and DNS rebinding to loopback', async () => {
+  const { isPublicHttpsUrl, isAuthorizedBearer } = await import('./model.mjs');
+  assert.equal(isAuthorizedBearer('Bearer anything', ''), false);
+  for (const bad of [
+    'https://[::1]/hook',
+    'https://[::ffff:127.0.0.1]/hook',
+    'https://[fc00::1]/hook',
+    'https://[fe80::1]/hook',
+    'https://0.0.0.0/hook',
+    'https://127.0.0.2/hook',
+    'https://100.64.0.1/hook',
+  ]) {
+    assert.equal(isPublicHttpsUrl(bad), false, `must reject SSRF URL: ${bad}`);
+  }
+
+  let fetched = false;
+  const ctx = await start({
+    evaluatorToken: 'eval-tok',
+    clientToken: 'cli-tok',
+    dnsLookup: async () => [{ address: '127.0.0.1', family: 4 }],
+    fetchImpl: async () => {
+      fetched = true;
+      return { ok: true, status: 200 };
+    },
+  });
+  try {
+    const createRes = await fetch(`${ctx.baseUrl}/api/v1/rules`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer cli-tok',
+      },
+      body: JSON.stringify({
+        ownerId: 'tenno-ssrf',
+        ruleType: 'price_below',
+        channel: 'bark',
+        target: { endpointUrl: 'https://rebinding.example.com/key123' },
+        condition: { itemSlug: 'arcane_energize', targetPlat: 500 },
+        cooldownSec: 60,
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const evalRes = await (
+      await fetch(`${ctx.baseUrl}/api/v1/evaluate`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer eval-tok',
+        },
+        body: JSON.stringify({
+          events: [{ kind: 'price_tick', itemSlug: 'arcane_energize', platinum: 300 }],
+        }),
+      })
+    ).json();
+    assert.equal(evalRes.deliveries[0].status, 'error');
+    assert.equal(fetched, false);
+  } finally {
+    await ctx.close();
   }
 });

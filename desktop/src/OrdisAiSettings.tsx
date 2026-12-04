@@ -3136,12 +3136,18 @@ export default function OrdisAiSettings() {
                 L('允许前景窗口（跳过 TennoLedger，抓取当前活动窗口）', 'Active Foreground Window (Skips TennoLedger)'),
               ],
             ]}
-            onChange={value =>
+            onChange={value => {
+              const nextConsent = value as AgenticVisionConsent;
               handleConfigChange({
                 ...activeProfile,
-                agenticVisionConsent: value as AgenticVisionConsent,
-              })
-            }
+                agenticVisionConsent: nextConsent,
+              });
+              if (native) {
+                const rustConsent =
+                  nextConsent === 'active_window' ? 'active_foreground' : nextConsent;
+                void invoke('set_vision_consent', { consent: rustConsent }).catch(() => {});
+              }
+            }}
           />
           <p className="ordisAiFieldHint" style={{ margin: '5px 0 0' }}>
             {L(

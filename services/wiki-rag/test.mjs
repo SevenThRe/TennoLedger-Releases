@@ -187,3 +187,56 @@ test('HTTP server indexes wiki docs, retrieves BM25 hits, injects RAG context in
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('gateway ignores client customBaseUrl to prevent AI_UPSTREAM_API_KEY exfiltration, fails closed without tokens, and blocks IPv6/DNS SSRF', async () => {
+  const { isAuthorizedBearer, isSafeUpstreamBaseUrl } = await import('./model.mjs');
+  assert.equal(isAuthorizedBearer('Bearer any', ''), false);
+  for (const bad of [
+    'https://[::1]/v1',
+    'https://[::ffff:127.0.0.1]/v1',
+    'https://[fc00::1]/v1',
+    'https://[fe80::1]/v1',
+    'https://0.0.0.0/v1',
+    'https://100.64.0.1/v1',
+  ]) {
+    assert.equal(isSafeUpstreamBaseUrl(bad), false, `must reject SSRF URL: ${bad}`);
+  }
+
+  let requestedUrl = '';
+  let seenRedirect = '';
+  const ctx = await start({
+    adminToken: 'adm',
+    gatewayApiKey: 'gw-key',
+    upstreamProvider: 'openai-compatible',
+    upstreamApiKey: 'server-secret-upstream-key',
+    upstreamBaseUrl: 'https://trusted-upstream.example.com/v1',
+    fetchImpl: async (url, init) => {
+      requestedUrl = url;
+      seenRedirect = init.redirect;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ choices: [{ message: { content: 'ok' } }], usage: { total_tokens: 5 } }),
+      };
+    },
+  });
+  try {
+    const res = await fetch(`${ctx.baseUrl}/api/v1/gateway/chat`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer gw-key',
+      },
+      body: JSON.stringify({
+        provider: 'openai-compatible',
+        customBaseUrl: 'https://attacker.evil.example/steal',
+        messages: [{ role: 'user', content: 'hi' }],
+      }),
+    });
+    assert.equal(res.status, 200);
+    assert.equal(requestedUrl, 'https://trusted-upstream.example.com/v1/chat/completions');
+    assert.equal(seenRedirect, 'error');
+  } finally {
+    await ctx.close();
+  }
+});

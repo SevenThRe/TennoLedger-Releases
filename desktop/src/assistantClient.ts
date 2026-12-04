@@ -1010,16 +1010,17 @@ export async function executeManageLoadoutsAction(params: {
   }
 }
 
-const UNTRUSTED_DATA_TEXT_KEYS = new Set([
-  'title',
-  'snippet',
-  'excerpt',
-  'content',
-  'pageText',
-  'body',
-  'text',
-  'description',
-  'summary',
+const UNTRUSTED_STRUCTURAL_SKIP_KEYS = new Set([
+  'tool',
+  'ok',
+  'code',
+  'mimeType',
+  'scopeMode',
+  'sourceCategory',
+  'provider',
+  'server',
+  'remoteTool',
+  'isError',
 ]);
 
 function escapeUntrustedTagBoundary(text: string): string {
@@ -1037,14 +1038,21 @@ export function wrapUntrustedExternalDataPayload(
   depth = 0,
 ): unknown {
   if (depth > 8 || payload === null || payload === undefined) return payload;
+  if (typeof payload === 'string') {
+    return payload.trim().length > 0 ? wrapUntrustedText(payload, source) : payload;
+  }
   if (Array.isArray(payload)) {
     return payload.map(item => wrapUntrustedExternalDataPayload(item, source, depth + 1));
   }
   if (typeof payload !== 'object') return payload;
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(payload as Record<string, unknown>)) {
-    if (typeof value === 'string' && UNTRUSTED_DATA_TEXT_KEYS.has(key) && value.trim().length > 0) {
-      out[key] = wrapUntrustedText(value, source);
+    if (typeof value === 'string') {
+      if (UNTRUSTED_STRUCTURAL_SKIP_KEYS.has(key) || value.trim().length === 0) {
+        out[key] = value;
+      } else {
+        out[key] = wrapUntrustedText(value, source);
+      }
     } else if (value && typeof value === 'object') {
       out[key] = wrapUntrustedExternalDataPayload(value, source, depth + 1);
     } else {
@@ -1541,19 +1549,7 @@ export function buildCohesiveSdkTools(params: {
       }
     } else if (isExternalMcpToolName(toolName)) {
       turnSawUntrustedExternalData = true;
-      const serializedPreview =
-        typeof modelPayloadSource === 'string'
-          ? modelPayloadSource
-          : (() => {
-              try {
-                return JSON.stringify(modelPayloadSource);
-              } catch {
-                return '';
-              }
-            })();
-      if (!serializedPreview.includes('<untrusted_external_data ')) {
-        modelPayloadSource = wrapUntrustedExternalDataPayload(modelPayloadSource, `mcp:${toolName}`);
-      }
+      modelPayloadSource = wrapUntrustedExternalDataPayload(modelPayloadSource, `mcp:${toolName}`);
     }
 
     toolRuns.push({
@@ -2286,7 +2282,16 @@ export async function runAssistantTurnStream(
     try {
       const digest = toolRuns
         .slice(-6)
-        .map(r => `${r.tool}: ${JSON.stringify(compactToolResultForModel(r.result, 1200).payload)}`)
+        .map(r => {
+          const isUntrusted =
+            r.tool === 'web_search' ||
+            r.tool === 'inspect_game_screen' ||
+            isExternalMcpToolName(r.tool);
+          const safeResult = isUntrusted
+            ? wrapUntrustedExternalDataPayload(r.result, r.tool)
+            : r.result;
+          return `${r.tool}: ${JSON.stringify(compactToolResultForModel(safeResult, 1200).payload)}`;
+        })
         .join('\n');
       const synthMessages = [
         ...formattedMessages,

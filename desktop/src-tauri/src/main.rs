@@ -934,6 +934,8 @@ fn main() {
             set_window_zoom,
             window_capture::capture_warframe_window_image,
             window_capture::capture_authorized_window_image,
+            window_capture::get_vision_consent,
+            window_capture::set_vision_consent,
             ordis_voice_sidecar::ordis_voice_sidecar_status,
             ordis_voice_sidecar::ordis_voice_sidecar_start,
             ordis_voice_sidecar::ordis_voice_sidecar_stop,

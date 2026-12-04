@@ -41,8 +41,15 @@ jobs:
           cache: "npm"
           cache-dependency-path: desktop/package-lock.json
 
+      - name: Prepare verified build resources
+        run: python tools/prepare_resources.py
+
       - name: Install desktop dependencies
         working-directory: desktop
+        run: npm ci
+
+      - name: Install mounted UI test dependencies (jsdom)
+        working-directory: desktop/tests/mounted
         run: npm ci
 
       - name: TypeScript typecheck
@@ -133,6 +140,16 @@ jobs:
             libssl-dev \
             pkg-config
 
+      - name: Set up Python
+        if: runner.os == 'Windows'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare verified build resources (Windows Tauri)
+        if: runner.os == 'Windows'
+        run: python tools/prepare_resources.py
+
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
@@ -141,8 +158,10 @@ jobs:
         with:
           workspaces: |
             desktop/src-tauri -> target
+            collector-rs -> target
 
-      - name: Run desktop/src-tauri cargo test
+      - name: Run desktop/src-tauri cargo test (Windows)
+        if: runner.os == 'Windows'
         working-directory: desktop/src-tauri
         run: cargo test --locked
 

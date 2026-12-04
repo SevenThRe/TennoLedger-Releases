@@ -26,7 +26,7 @@ export function parsePositiveInt(raw, fallback, { min = 1, max = Number.MAX_SAFE
 }
 
 export function isAuthorizedBearer(header, expectedToken) {
-  if (!expectedToken) return true;
+  if (!expectedToken) return false;
   if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
   const provided = header.slice(7).trim();
   if (!provided) return false;

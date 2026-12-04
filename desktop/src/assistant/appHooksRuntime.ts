@@ -579,10 +579,39 @@ export function createAppCapabilitiesHooks(options: {
       }
 
       if (isPlainRecord(patch.ordisVoice) && Object.keys(patch.ordisVoice).length > 0) {
+        const SAFE_DIRECT_ORDIS_VOICE_KEYS = new Set<string>([
+          'ttsEnabled',
+          'ttsAutoReadReplies',
+          'ttsRate',
+          'ttsPitch',
+          'ttsVolume',
+          'ttsCephalonFilter',
+          'duckGameAudio',
+          'muteOnVoiceChat',
+          'fastReflexEnabled',
+          'bargeInEnabled',
+          'ttsVoiceName',
+        ]);
+        const filteredVoicePatch: Record<string, unknown> = {};
+        const blockedVoiceKeys: string[] = [];
+        for (const [k, v] of Object.entries(patch.ordisVoice)) {
+          if (SAFE_DIRECT_ORDIS_VOICE_KEYS.has(k)) {
+            filteredVoicePatch[k] = v;
+          } else {
+            blockedVoiceKeys.push(k);
+          }
+        }
+        if (Object.keys(filteredVoicePatch).length === 0) {
+          return {
+            ok: false,
+            error: `Blocked restricted voice preference keys: ${blockedVoiceKeys.join(', ')}. Ask the Operator to change endpoint URLs, providers, or microphone capture settings manually in Voice Settings.`,
+            rejectedVoiceKeys: blockedVoiceKeys,
+          };
+        }
         const current = parseOrdisVoicePrefs(
           typeof localStorage !== 'undefined' ? localStorage.getItem(ORDIS_VOICE_PREFS_KEY) : null,
         );
-        const next = parseOrdisVoicePrefs(JSON.stringify({ ...current, ...patch.ordisVoice }));
+        const next = parseOrdisVoicePrefs(JSON.stringify({ ...current, ...filteredVoicePatch }));
         if (typeof localStorage !== 'undefined') {
           localStorage.setItem(ORDIS_VOICE_PREFS_KEY, serializeOrdisVoicePrefs(next));
         }
@@ -592,6 +621,9 @@ export function createAppCapabilitiesHooks(options: {
         }
         updatedKeys.push('ordisVoice');
         applied.ordisVoice = next;
+        if (blockedVoiceKeys.length > 0) {
+          applied.rejectedVoiceKeys = blockedVoiceKeys;
+        }
       }
 
       if (isPlainRecord(patch.ordisReactions) && Object.keys(patch.ordisReactions).length > 0) {

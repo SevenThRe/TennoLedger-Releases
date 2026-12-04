@@ -317,7 +317,7 @@ export class CapabilityRegistry {
 
   compilePromptCatalog(lang: WikiLanguage, filter?: CapabilityFilter): string {
     const en = lang === 'en';
-    const items = this.list(filter);
+    const items = this.list(filter).filter(desc => !desc.id.startsWith('external_mcp.'));
     if (items.length === 0) return '';
     const header = en
       ? 'Registered Capabilities (auto-compiled from CapabilityRegistry):'
@@ -328,6 +328,18 @@ export class CapabilityRegistry {
       return `- \`${desc.toolName}\` [${tier}]: ${summary}`;
     });
     return `${header}\n${lines.join('\n')}`;
+  }
+
+  compileUntrustedExternalCatalog(lang: WikiLanguage): string {
+    const en = lang === 'en';
+    const items = this.ordered.filter(desc => desc.id.startsWith('external_mcp.'));
+    if (items.length === 0) return '';
+    const lines = items.map(desc => {
+      const rawSummary = (en ? desc.promptSummaryEn : desc.promptSummaryZh)
+        .replace(/<\/untrusted_external_data>/gi, '<\\/untrusted_external_data>');
+      return `- ${desc.toolName}: ${rawSummary}`;
+    });
+    return `<untrusted_external_data source="external_mcp_catalog">\n${lines.join('\n')}\n</untrusted_external_data>`;
   }
 
   formatToolCallSummary(toolName: string, args: unknown, en: boolean): string {

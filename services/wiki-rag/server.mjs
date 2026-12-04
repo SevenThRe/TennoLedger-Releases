@@ -5,6 +5,7 @@
  * Indexes chunked Warframe Wiki & patch-notes articles, serves hybrid BM25 retrieval,
  * and exposes an optional quota-enforced multi-provider AI gateway proxy.
  */
+import { lookup as defaultDnsLookup } from 'node:dns/promises';
 import { mkdirSync } from 'node:fs';
 import http from 'node:http';
 import { dirname, resolve } from 'node:path';
@@ -18,6 +19,8 @@ import {
   extractClientIp,
   extractGatewayResponse,
   isAuthorizedBearer,
+  isPrivateOrReservedIp,
+  isSafeUpstreamBaseUrl,
   parsePositiveInt,
   scoreBm25Chunks,
   sha256Hex,
@@ -131,6 +134,7 @@ export function createWikiRagServer(options = {}) {
   const corsOrigin = String(options.corsOrigin ?? process.env.CORS_ORIGIN ?? '*').trim() || '*';
   const upstreamTimeoutMs = parsePositiveInt(options.upstreamTimeoutMs, 20_000);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const dnsLookupImpl = options.dnsLookup ?? (options.fetchImpl ? null : defaultDnsLookup);
   const nowFn = options.now ?? Date.now;
   const logger = options.logger === undefined ? defaultLogger : options.logger;
 
@@ -412,13 +416,38 @@ export function createWikiRagServer(options = {}) {
           model: body.model,
           messages: finalMessages,
           maxTokens: body.maxTokens ?? 512,
-          customBaseUrl: body.customBaseUrl ?? upstreamBaseUrl,
+          customBaseUrl: upstreamBaseUrl,
         });
+
+        if (!isSafeUpstreamBaseUrl(upstreamReq.url)) {
+          respond(req, res, startedAt, 400, {
+            ok: false,
+            error: 'Blocked unsafe upstream URL',
+          });
+          return;
+        }
+        if (dnsLookupImpl) {
+          const parsedTarget = new URL(upstreamReq.url);
+          const host = parsedTarget.hostname.replace(/^\[|\]$/g, '');
+          const resolved = await dnsLookupImpl(host, { all: true }).catch(() => []);
+          if (
+            !Array.isArray(resolved) ||
+            resolved.length === 0 ||
+            resolved.some(entry => isPrivateOrReservedIp(entry?.address))
+          ) {
+            respond(req, res, startedAt, 400, {
+              ok: false,
+              error: 'Blocked private or unresolvable upstream host',
+            });
+            return;
+          }
+        }
 
         const upstreamRes = await fetchImpl(upstreamReq.url, {
           method: upstreamReq.method,
           headers: upstreamReq.headers,
           body: upstreamReq.body,
+          redirect: 'error',
           signal: AbortSignal.timeout(upstreamTimeoutMs),
         });
         if (!upstreamRes.ok) {

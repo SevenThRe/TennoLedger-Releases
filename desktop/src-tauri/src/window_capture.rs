@@ -4,11 +4,15 @@
 
 use base64::Engine;
 use flate2::{write::ZlibEncoder, Compression};
+use rusqlite::OptionalExtension;
 use std::io::Write;
+use tauri::Manager;
 
 const MAX_CAPTURE_EDGE: u32 = 1280;
+const MAX_SOURCE_EDGE: i32 = 8192;
 const MIN_CLIENT_WIDTH: i32 = 320;
 const MIN_CLIENT_HEIGHT: i32 = 200;
+const VISION_CONSENT_SETTINGS_KEY: &str = "ordis_vision_consent";
 
 /// Compute aspect-ratio-preserving target dimensions bounded by `max_edge`.
 pub fn fit_dimensions(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
@@ -183,7 +187,7 @@ fn is_all_zero_rgb(bgra: &[u8]) -> bool {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CaptureScopeMode {
+pub enum CaptureScopeMode {
     WarframeOnly,
     ActiveForeground,
 }
@@ -205,6 +209,69 @@ impl CaptureScopeMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VisionConsentLevel {
+    #[default]
+    Off,
+    WarframeOnly,
+    ActiveForeground,
+}
+
+impl VisionConsentLevel {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" => Ok(Self::Off),
+            "warframe_only" => Ok(Self::WarframeOnly),
+            "active_foreground" | "active_window" => Ok(Self::ActiveForeground),
+            _ => Err(crate::i18n_error::code("WINDOW_CAPTURE_SCOPE_DENIED")),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::WarframeOnly => "warframe_only",
+            Self::ActiveForeground => "active_foreground",
+        }
+    }
+
+    pub fn allows(self, scope: CaptureScopeMode) -> bool {
+        match (self, scope) {
+            (Self::Off, _) => false,
+            (Self::WarframeOnly, CaptureScopeMode::WarframeOnly) => true,
+            (Self::WarframeOnly, CaptureScopeMode::ActiveForeground) => false,
+            (Self::ActiveForeground, _) => true,
+        }
+    }
+}
+
+pub fn read_persisted_vision_consent(db: &rusqlite::Connection) -> VisionConsentLevel {
+    let raw: Option<String> = db
+        .query_row(
+            "SELECT value FROM settings WHERE key=?1",
+            [VISION_CONSENT_SETTINGS_KEY],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    raw.as_deref()
+        .and_then(|s| VisionConsentLevel::parse(s).ok())
+        .unwrap_or(VisionConsentLevel::Off)
+}
+
+pub fn write_persisted_vision_consent(
+    db: &rusqlite::Connection,
+    level: VisionConsentLevel,
+) -> Result<(), String> {
+    db.execute(
+        "INSERT INTO settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        [VISION_CONSENT_SETTINGS_KEY, level.as_str()],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub fn classify_capture_source_category(exe_name: Option<&str>) -> &'static str {
     let Some(raw) = exe_name else {
         return "other";
@@ -214,11 +281,7 @@ pub fn classify_capture_source_category(exe_name: Option<&str>) -> &'static str 
     if stem.is_empty() {
         return "other";
     }
-    if stem == "warframe"
-        || stem == "warframe.x64"
-        || stem.starts_with("warframe.")
-        || stem.starts_with("warframe-")
-    {
+    if stem == "warframe" || stem == "warframe.x64" {
         return "warframe";
     }
     match stem {
@@ -314,18 +377,50 @@ fn capture_hwnd_client_bgra(
     use windows::Win32::Graphics::Gdi::{
         BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject,
         GetDC, GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-        DIB_RGB_COLORS, SRCCOPY,
+        DIB_RGB_COLORS, HBITMAP, HDC, SRCCOPY,
     };
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
 
     #[link(name = "user32")]
     extern "system" {
-        fn PrintWindow(hwnd: HWND, hdc_blt: windows::Win32::Graphics::Gdi::HDC, flags: u32)
-            -> BOOL;
+        fn PrintWindow(hwnd: HWND, hdc_blt: HDC, flags: u32) -> BOOL;
     }
 
-    if width <= 0 || height <= 0 {
+    struct ScreenDcGuard(HDC);
+    impl Drop for ScreenDcGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = ReleaseDC(None, self.0);
+            }
+        }
+    }
+
+    struct MemDcGuard(HDC);
+    impl Drop for MemDcGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DeleteDC(self.0);
+            }
+        }
+    }
+
+    struct BitmapGuard(HBITMAP);
+    impl Drop for BitmapGuard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DeleteObject(self.0.into());
+            }
+        }
+    }
+
+    if width <= 0 || height <= 0 || width > MAX_SOURCE_EDGE || height > MAX_SOURCE_EDGE {
         return Err(crate::i18n_error::code("WARFRAME_CAPTURE_FAILED"));
     }
+
+    let byte_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| crate::i18n_error::code("WARFRAME_CAPTURE_FAILED"))?;
 
     let mut origin = POINT { x: 0, y: 0 };
     unsafe {
@@ -334,24 +429,27 @@ fn capture_hwnd_client_bgra(
         }
     }
 
+    let mut buffer = vec![0u8; byte_len];
+
     unsafe {
         let screen_dc = GetDC(None);
         if screen_dc.is_invalid() {
             return Err(crate::i18n_error::code("WARFRAME_CAPTURE_FAILED"));
         }
+        let _screen_guard = ScreenDcGuard(screen_dc);
+
         let mem_dc = CreateCompatibleDC(Some(screen_dc));
         if mem_dc.is_invalid() {
-            let _ = ReleaseDC(None, screen_dc);
             return Err(crate::i18n_error::code("WARFRAME_CAPTURE_FAILED"));
         }
+        let _mem_guard = MemDcGuard(mem_dc);
+
         let bitmap = CreateCompatibleBitmap(screen_dc, width, height);
         if bitmap.is_invalid() {
-            let _ = DeleteDC(mem_dc);
-            let _ = ReleaseDC(None, screen_dc);
             return Err(crate::i18n_error::code("WARFRAME_CAPTURE_FAILED"));
         }
+        let _bitmap_guard = BitmapGuard(bitmap);
 
-        let old_obj = SelectObject(mem_dc, bitmap.into());
         let mut bi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
@@ -364,23 +462,19 @@ fn capture_hwnd_client_bgra(
             },
             ..Default::default()
         };
-        let mut buffer = vec![0u8; (width as usize) * (height as usize) * 4];
-
-        let blt_ok = BitBlt(
-            mem_dc,
-            0,
-            0,
-            width,
-            height,
-            Some(screen_dc),
-            origin.x,
-            origin.y,
-            SRCCOPY,
-        )
-        .is_ok();
 
         let mut extracted = false;
-        if blt_ok {
+
+        // Try PrintWindow first so overlapping windows never leak into the target capture.
+        const PW_CLIENTONLY: u32 = 0x0000_0001;
+        const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
+        let old_obj = SelectObject(mem_dc, bitmap.into());
+        if old_obj.is_invalid() {
+            return Err(crate::i18n_error::code("WARFRAME_CAPTURE_FAILED"));
+        }
+        let pw_ok = PrintWindow(hwnd, mem_dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT).as_bool();
+        let _ = SelectObject(mem_dc, old_obj);
+        if pw_ok {
             let lines = GetDIBits(
                 mem_dc,
                 bitmap,
@@ -395,29 +489,40 @@ fn capture_hwnd_client_bgra(
             }
         }
 
-        if !extracted {
-            const PW_CLIENTONLY: u32 = 0x0000_0001;
-            const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
-            if PrintWindow(hwnd, mem_dc, PW_CLIENTONLY | PW_RENDERFULLCONTENT).as_bool() {
-                let lines = GetDIBits(
+        // Only fall back to desktop BitBlt when the target window is strictly foreground before & after.
+        if !extracted && GetForegroundWindow() == hwnd {
+            let old_obj = SelectObject(mem_dc, bitmap.into());
+            if !old_obj.is_invalid() {
+                let blt_ok = BitBlt(
                     mem_dc,
-                    bitmap,
                     0,
-                    height as u32,
-                    Some(buffer.as_mut_ptr().cast()),
-                    &mut bi,
-                    DIB_RGB_COLORS,
-                );
-                if lines > 0 {
-                    extracted = true;
+                    0,
+                    width,
+                    height,
+                    Some(screen_dc),
+                    origin.x,
+                    origin.y,
+                    SRCCOPY,
+                )
+                .is_ok();
+                let still_fg = GetForegroundWindow() == hwnd;
+                let _ = SelectObject(mem_dc, old_obj);
+                if blt_ok && still_fg {
+                    let lines = GetDIBits(
+                        mem_dc,
+                        bitmap,
+                        0,
+                        height as u32,
+                        Some(buffer.as_mut_ptr().cast()),
+                        &mut bi,
+                        DIB_RGB_COLORS,
+                    );
+                    if lines > 0 && !is_all_zero_rgb(&buffer) {
+                        extracted = true;
+                    }
                 }
             }
         }
-
-        let _ = SelectObject(mem_dc, old_obj);
-        let _ = DeleteObject(bitmap.into());
-        let _ = DeleteDC(mem_dc);
-        let _ = ReleaseDC(None, screen_dc);
 
         if !extracted {
             return Err(crate::i18n_error::code("WARFRAME_CAPTURE_FAILED"));
@@ -527,12 +632,12 @@ fn capture_active_foreground_bgra() -> Result<(Vec<u8>, u32, u32, &'static str),
         return Err(crate::i18n_error::code("WINDOW_CAPTURE_TARGET_UNAVAILABLE"));
     }
 
-    let (bgra, src_w, src_h) = capture_hwnd_client_bgra(fg_hwnd, width, height)?;
     let source_category = if crate::helper_inventory::game_pid() == Some(fg_pid) {
         "warframe"
     } else {
         classify_capture_source_category(query_process_basename(fg_pid).as_deref())
     };
+    let (bgra, src_w, src_h) = capture_hwnd_client_bgra(fg_hwnd, width, height)?;
     Ok((bgra, src_w, src_h, source_category))
 }
 
@@ -568,12 +673,47 @@ pub async fn capture_warframe_window_image() -> Result<serde_json::Value, String
 }
 
 #[tauri::command]
+pub fn get_vision_consent(state: tauri::State<crate::AppState>) -> Result<String, String> {
+    let db = state
+        .0
+        .lock()
+        .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+    Ok(read_persisted_vision_consent(&db.db).as_str().to_string())
+}
+
+#[tauri::command]
+pub fn set_vision_consent(
+    consent: String,
+    state: tauri::State<crate::AppState>,
+) -> Result<String, String> {
+    let level = VisionConsentLevel::parse(&consent)?;
+    let db = state
+        .0
+        .lock()
+        .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+    write_persisted_vision_consent(&db.db, level)?;
+    Ok(level.as_str().to_string())
+}
+
+#[tauri::command]
 pub async fn capture_authorized_window_image(
+    app: tauri::AppHandle,
     scope_mode: String,
 ) -> Result<serde_json::Value, String> {
     let scope = CaptureScopeMode::parse(&scope_mode)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _perf = crate::diagnostics::perf_scope("capture_authorized_window_image");
+        let persisted = {
+            let state = app.state::<crate::AppState>();
+            let db = state
+                .0
+                .lock()
+                .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
+            read_persisted_vision_consent(&db.db)
+        };
+        if !persisted.allows(scope) {
+            return Err(crate::i18n_error::code("WINDOW_CAPTURE_SCOPE_DENIED"));
+        }
         let (bgra, src_w, src_h, source_category) = match scope {
             CaptureScopeMode::WarframeOnly => {
                 let (bgra, w, h) = capture_warframe_client_bgra()?;
@@ -662,6 +802,35 @@ mod tests {
         assert_eq!(classify_capture_source_category(Some("Code.exe")), "editor");
         assert_eq!(classify_capture_source_category(Some("Cursor.exe")), "editor");
         assert_eq!(classify_capture_source_category(Some("discord.exe")), "other");
+        assert_eq!(classify_capture_source_category(Some("warframe-wiki.exe")), "other");
         assert_eq!(classify_capture_source_category(None), "other");
+    }
+
+    #[test]
+    fn persisted_vision_consent_fails_closed_and_enforces_scope_hierarchy() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute(
+            "CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+            [],
+        )
+        .unwrap();
+
+        // Missing key fails closed to Off.
+        let initial = read_persisted_vision_consent(&conn);
+        assert_eq!(initial, VisionConsentLevel::Off);
+        assert!(!initial.allows(CaptureScopeMode::WarframeOnly));
+        assert!(!initial.allows(CaptureScopeMode::ActiveForeground));
+
+        write_persisted_vision_consent(&conn, VisionConsentLevel::WarframeOnly).unwrap();
+        let wf = read_persisted_vision_consent(&conn);
+        assert_eq!(wf, VisionConsentLevel::WarframeOnly);
+        assert!(wf.allows(CaptureScopeMode::WarframeOnly));
+        assert!(!wf.allows(CaptureScopeMode::ActiveForeground));
+
+        write_persisted_vision_consent(&conn, VisionConsentLevel::ActiveForeground).unwrap();
+        let active = read_persisted_vision_consent(&conn);
+        assert_eq!(active, VisionConsentLevel::ActiveForeground);
+        assert!(active.allows(CaptureScopeMode::WarframeOnly));
+        assert!(active.allows(CaptureScopeMode::ActiveForeground));
     }
 }

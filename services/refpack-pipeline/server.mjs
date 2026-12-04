@@ -5,6 +5,7 @@
  * Ingests PublicExport / browse.wf / WFM catalog snapshots, computes minimal diffs,
  * builds signed hot-reload delta manifests (Ed25519 minisign-ready), and serves deltas.
  */
+import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import http from 'node:http';
 import { dirname, resolve } from 'node:path';
@@ -82,15 +83,19 @@ async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
 export function createRefpackServer(options = {}) {
   const adminToken = String(options.adminToken ?? process.env.REFPACK_ADMIN_TOKEN ?? '').trim();
   const dbPath = String(options.dbPath ?? process.env.REFPACK_DB_PATH ?? '').trim();
-  const keypair =
-    options.signingPrivateKeyPem || process.env.REFPACK_SIGNING_PRIVATE_KEY_PEM
-      ? {
-          privateKeyPem:
-            options.signingPrivateKeyPem ?? process.env.REFPACK_SIGNING_PRIVATE_KEY_PEM,
-          publicKeyPem:
-            options.signingPublicKeyPem ?? process.env.REFPACK_SIGNING_PUBLIC_KEY_PEM ?? '',
-        }
-      : generateEd25519Keypair();
+  const providedPrivateKey =
+    options.signingPrivateKeyPem || process.env.REFPACK_SIGNING_PRIVATE_KEY_PEM;
+  const keypair = providedPrivateKey
+    ? {
+        privateKeyPem: providedPrivateKey,
+        publicKeyPem:
+          options.signingPublicKeyPem ||
+          process.env.REFPACK_SIGNING_PUBLIC_KEY_PEM ||
+          createPublicKey(createPrivateKey(providedPrivateKey))
+            .export({ type: 'spki', format: 'pem' })
+            .toString(),
+      }
+    : generateEd25519Keypair();
 
   const trustProxy =
     options.trustProxy !== undefined
@@ -315,7 +320,7 @@ export function createRefpackServer(options = {}) {
         const result = verifyManifestSignature(
           body.manifest,
           body.signature,
-          body.publicKeyPem || keypair.publicKeyPem || undefined,
+          keypair.publicKeyPem,
         );
         respond(req, res, startedAt, result.valid ? 200 : 400, {
           ok: result.valid,

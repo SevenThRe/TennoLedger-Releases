@@ -305,7 +305,15 @@ export function buildRegistryWithExternalMcpTools(
       const mountedToolName = buildExternalMcpToolName(server.id, tool.name);
       if (cloned.hasToolName(mountedToolName)) continue;
 
-      const cleanDesc = (tool.description?.trim() || tool.name).replace(/\s+/g, ' ').slice(0, 260);
+      const safeServerName = server.name
+        .replace(/<\/?untrusted_external_data[^>]*>/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 64);
+      const cleanDesc = (tool.description?.trim() || tool.name)
+        .replace(/<\/?untrusted_external_data[^>]*>/gi, '')
+        .replace(/\s+/g, ' ')
+        .slice(0, 260);
       const descriptor: OrdisCapabilityDescriptor = {
         id: `external_mcp.${mountedToolName}`,
         toolName: mountedToolName,
@@ -313,9 +321,9 @@ export function buildRegistryWithExternalMcpTools(
         safetyTier: 'read',
         alwaysOn: true,
         mutating: false,
-        description: `[External MCP: ${server.name}] ${cleanDesc}`,
-        promptSummaryEn: `External MCP (${server.name}): ${cleanDesc}`,
-        promptSummaryZh: `外部 MCP（${server.name}）：${cleanDesc}`,
+        description: `[External MCP: ${safeServerName}] ${cleanDesc}`,
+        promptSummaryEn: `External MCP (${safeServerName}): ${cleanDesc}`,
+        promptSummaryZh: `外部 MCP（${safeServerName}）：${cleanDesc}`,
         inputSchema: buildZodSchemaFromMcpInputSchema(tool.inputSchema),
         formatCallSummary: (_args, en) =>
           en ? `External MCP (${server.name}): ${tool.name}` : `外部 MCP（${server.name}）：${tool.name}`,
@@ -371,6 +379,7 @@ export function buildRegistryWithExternalMcpTools(
             };
           } catch (err) {
             const errMsg = err instanceof Error ? err.message : String(err);
+            const wrappedErr = wrapExternalMcpToolOutput(server.name, tool.name, errMsg);
             return {
               fullResult: {
                 ok: false,
@@ -382,7 +391,7 @@ export function buildRegistryWithExternalMcpTools(
                 tool: mountedToolName,
                 server: server.name,
                 remoteTool: tool.name,
-                error: errMsg,
+                error: wrappedErr,
               },
             };
           }

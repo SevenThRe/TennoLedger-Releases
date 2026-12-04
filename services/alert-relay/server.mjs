@@ -6,6 +6,7 @@
  * Discord, Telegram, Bark, and Web Push endpoints.
  */
 import { randomUUID } from 'node:crypto';
+import { lookup as defaultDnsLookup } from 'node:dns/promises';
 import { mkdirSync } from 'node:fs';
 import http from 'node:http';
 import { dirname, resolve } from 'node:path';
@@ -16,6 +17,8 @@ import {
   buildChannelDispatchRequest,
   extractClientIp,
   isAuthorizedBearer,
+  isPrivateOrReservedIp,
+  isPublicHttpsUrl,
   matchRuleAgainstEvent,
   parsePositiveInt,
   validateAlertRule,
@@ -88,6 +91,9 @@ export function createAlertRelayServer(options = {}) {
   const evaluatorToken = String(
     options.evaluatorToken ?? process.env.ALERT_EVALUATOR_TOKEN ?? '',
   ).trim();
+  const clientToken = String(
+    options.clientToken ?? process.env.ALERT_CLIENT_TOKEN ?? '',
+  ).trim();
   const dbPath = String(options.dbPath ?? process.env.ALERT_RELAY_DB_PATH ?? '').trim();
   const trustProxy =
     options.trustProxy !== undefined
@@ -105,6 +111,7 @@ export function createAlertRelayServer(options = {}) {
   const dispatchTimeoutMs = parsePositiveInt(options.dispatchTimeoutMs, 8_000);
   const corsOrigin = String(options.corsOrigin ?? process.env.CORS_ORIGIN ?? '*').trim() || '*';
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const dnsLookupImpl = options.dnsLookup ?? (options.fetchImpl ? null : defaultDnsLookup);
   const nowFn = options.now ?? Date.now;
   const logger = options.logger === undefined ? defaultLogger : options.logger;
 
@@ -124,6 +131,7 @@ export function createAlertRelayServer(options = {}) {
     'SELECT id, owner_id AS ownerId, label, rule_type AS ruleType, channel, target_json AS targetJson, condition_json AS conditionJson, cooldown_sec AS cooldownSec, last_triggered_at_ms AS lastTriggeredAtMs FROM alert_rules',
   );
   const deleteRuleStmt = db.prepare('DELETE FROM alert_rules WHERE id = ?');
+  const deleteOwnerRuleStmt = db.prepare('DELETE FROM alert_rules WHERE id = ? AND owner_id = ?');
   const markTriggeredStmt = db.prepare(
     'UPDATE alert_rules SET last_triggered_at_ms = ? WHERE id = ?',
   );
@@ -132,6 +140,14 @@ export function createAlertRelayServer(options = {}) {
   );
   const listDeliveriesStmt = db.prepare(
     'SELECT id, rule_id AS ruleId, channel, title, status, http_status AS httpStatus, delivered_at AS deliveredAt FROM delivery_log ORDER BY delivered_at DESC LIMIT ?',
+  );
+  const listOwnerDeliveriesStmt = db.prepare(
+    `SELECT d.id, d.rule_id AS ruleId, d.channel, d.title, d.status, d.http_status AS httpStatus, d.delivered_at AS deliveredAt
+     FROM delivery_log d
+     INNER JOIN alert_rules r ON r.id = d.rule_id
+     WHERE r.owner_id = ?
+     ORDER BY d.delivered_at DESC
+     LIMIT ?`,
   );
   const countRulesStmt = db.prepare('SELECT COUNT(*) AS count FROM alert_rules');
 
@@ -200,7 +216,14 @@ export function createAlertRelayServer(options = {}) {
         return;
       }
 
+      const isClientOrAdminAuthorized = header =>
+        isAuthorizedBearer(header, clientToken) || isAuthorizedBearer(header, evaluatorToken);
+
       if (req.method === 'POST' && url.pathname === '/api/v1/rules') {
+        if (!isClientOrAdminAuthorized(req.headers.authorization)) {
+          respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
+          return;
+        }
         const clean = validateAlertRule(await readJsonBody(req));
         const id = randomUUID();
         const createdAt = new Date(nowFn()).toISOString();
@@ -233,6 +256,10 @@ export function createAlertRelayServer(options = {}) {
       }
 
       if (req.method === 'GET' && url.pathname === '/api/v1/rules') {
+        if (!isClientOrAdminAuthorized(req.headers.authorization)) {
+          respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
+          return;
+        }
         const ownerId = (url.searchParams.get('ownerId') || '').trim();
         if (!ownerId) {
           respond(req, res, startedAt, 400, { ok: false, error: 'ownerId query param is required' });
@@ -258,7 +285,20 @@ export function createAlertRelayServer(options = {}) {
 
       const delMatch = url.pathname.match(/^\/api\/v1\/rules\/([a-f0-9-]{36})$/);
       if (req.method === 'DELETE' && delMatch) {
-        const info = deleteRuleStmt.run(delMatch[1]);
+        const isAdmin = isAuthorizedBearer(req.headers.authorization, evaluatorToken);
+        const isClient = isAuthorizedBearer(req.headers.authorization, clientToken);
+        if (!isAdmin && !isClient) {
+          respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
+          return;
+        }
+        const ownerId = (url.searchParams.get('ownerId') || '').trim();
+        if (!isAdmin && !ownerId) {
+          respond(req, res, startedAt, 400, { ok: false, error: 'ownerId query param is required' });
+          return;
+        }
+        const info = ownerId
+          ? deleteOwnerRuleStmt.run(delMatch[1], ownerId)
+          : deleteRuleStmt.run(delMatch[1]);
         if (info.changes === 0) {
           respond(req, res, startedAt, 404, { ok: false, error: 'Rule not found' });
           return;
@@ -303,10 +343,26 @@ export function createAlertRelayServer(options = {}) {
             let statusText = 'sent';
             let httpStatus = 200;
             try {
+              if (!isPublicHttpsUrl(dispatchReq.url)) {
+                throw new Error('Blocked unsafe outbound dispatch URL');
+              }
+              if (dnsLookupImpl) {
+                const parsedTarget = new URL(dispatchReq.url);
+                const host = parsedTarget.hostname.replace(/^\[|\]$/g, '');
+                const resolved = await dnsLookupImpl(host, { all: true }).catch(() => []);
+                if (
+                  !Array.isArray(resolved) ||
+                  resolved.length === 0 ||
+                  resolved.some(entry => isPrivateOrReservedIp(entry?.address))
+                ) {
+                  throw new Error('Blocked private or unresolvable dispatch host');
+                }
+              }
               const outRes = await fetchImpl(dispatchReq.url, {
                 method: dispatchReq.method,
                 headers: dispatchReq.headers,
                 body: dispatchReq.body,
+                redirect: 'error',
                 signal: AbortSignal.timeout(dispatchTimeoutMs),
               });
               httpStatus = outRes.status;
@@ -352,8 +408,21 @@ export function createAlertRelayServer(options = {}) {
       }
 
       if (req.method === 'GET' && url.pathname === '/api/v1/deliveries') {
+        const isAdmin = isAuthorizedBearer(req.headers.authorization, evaluatorToken);
+        const isClient = isAuthorizedBearer(req.headers.authorization, clientToken);
+        if (!isAdmin && !isClient) {
+          respond(req, res, startedAt, 401, { ok: false, error: 'Unauthorized' });
+          return;
+        }
         const limit = parsePositiveInt(url.searchParams.get('limit'), 30, { min: 1, max: 100 });
-        const rows = listDeliveriesStmt.all(limit);
+        const ownerId = (url.searchParams.get('ownerId') || '').trim();
+        if (!isAdmin && !ownerId) {
+          respond(req, res, startedAt, 400, { ok: false, error: 'ownerId query param is required' });
+          return;
+        }
+        const rows = ownerId
+          ? listOwnerDeliveriesStmt.all(ownerId, limit)
+          : listDeliveriesStmt.all(limit);
         respond(req, res, startedAt, 200, { ok: true, deliveries: rows });
         return;
       }

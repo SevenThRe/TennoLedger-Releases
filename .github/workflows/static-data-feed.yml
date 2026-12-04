@@ -10,10 +10,16 @@ on:
         description: "Feed mode: all, market, or refpack"
         required: false
         default: "all"
+        type: choice
+        options:
+          - all
+          - market
+          - refpack
       max_items:
         description: "Max WFM items to sample per run (respects rate limits)"
         required: false
         default: "120"
+        type: string
 
 concurrency:
   group: static-data-feed
@@ -52,12 +58,17 @@ jobs:
             --pattern "refpack-snapshot.json.gz" \
             --dir prev-feed || true
 
+      - name: Prepare verified catalog build resources
+        run: python3 tools/prepare_resources.py
+
       - name: Build zero-cost static snapshots & deltas
         env:
           DATA_FEED_SIGNING_KEY_PEM: ${{ secrets.DATA_FEED_SIGNING_KEY_PEM }}
+          INPUT_MODE: ${{ inputs.mode || 'all' }}
+          INPUT_MAX_ITEMS: ${{ inputs.max_items || '120' }}
         run: |
-          MODE="${{ inputs.mode || 'all' }}"
-          MAX_ITEMS="${{ inputs.max_items || '120' }}"
+          MODE="$INPUT_MODE"
+          MAX_ITEMS="$INPUT_MAX_ITEMS"
           PREV_HIST=""
           PREV_REF=""
           if [ -f prev-feed/market-history.json.gz ]; then PREV_HIST="--prev-history prev-feed/market-history.json.gz"; fi
@@ -84,10 +95,13 @@ jobs:
           gh release upload "$FEED_TAG" dist-feed/* --clobber
 
       - name: Mirror static feed to GitLab Generic Package Registry (optional China mirror)
-        if: ${{ secrets.GITLAB_TOKEN != '' }}
         env:
           GITLAB_TOKEN: ${{ secrets.GITLAB_TOKEN }}
         run: |
+          if [ -z "${GITLAB_TOKEN:-}" ]; then
+            echo "GITLAB_TOKEN is not configured; skipping optional GitLab mirror."
+            exit 0
+          fi
           ENCODED_PROJECT=$(node -e "console.log(encodeURIComponent(process.env.GITLAB_PROJECT))")
           for file in dist-feed/*; do
             base=$(basename "$file")

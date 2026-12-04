@@ -26,7 +26,7 @@ export function parsePositiveInt(raw, fallback, { min = 1, max = Number.MAX_SAFE
 }
 
 export function isAuthorizedBearer(header, expectedToken) {
-  if (!expectedToken) return true;
+  if (!expectedToken) return false;
   if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
   const provided = header.slice(7).trim();
   if (!provided) return false;
@@ -188,9 +188,9 @@ export function verifyManifestSignature(manifest, signatureEnvelope, expectedPub
   if (signatureEnvelope.algorithm !== 'ed25519-minisign-v1') {
     return { valid: false, reason: 'Unsupported signature algorithm' };
   }
-  const pubPem = expectedPublicKeyPem || signatureEnvelope.publicKeyPem;
+  const pubPem = typeof expectedPublicKeyPem === 'string' ? expectedPublicKeyPem.trim() : '';
   if (!pubPem) {
-    return { valid: false, reason: 'Public key unavailable' };
+    return { valid: false, reason: 'Pinned public key is required' };
   }
   try {
     const canonical = canonicalJson(manifest);

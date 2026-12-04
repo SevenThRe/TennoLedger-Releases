@@ -149,6 +149,22 @@ test('HTTP server ingests PublicExport snapshots, serves signed manifests, and c
     assert.equal(verifyRes.status, 200);
     assert.equal((await verifyRes.json()).valid, true);
 
+    // Forged manifest signed with an attacker keypair MUST be rejected even if attacker passes publicKeyPem
+    const { generateEd25519Keypair, signManifestPayload } = await import('./model.mjs');
+    const attackerKeys = generateEd25519Keypair();
+    const forgedSig = signManifestPayload(latest.manifest, attackerKeys.privateKeyPem);
+    const forgedVerify = await fetch(`${ctx.baseUrl}/api/v1/manifest/verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        manifest: latest.manifest,
+        signature: forgedSig,
+        publicKeyPem: attackerKeys.publicKeyPem,
+      }),
+    });
+    assert.equal(forgedVerify.status, 400);
+    assert.equal((await forgedVerify.json()).valid, false);
+
     // Multi-hop delta directly from 2026.10.01 -> 2026.10.30
     const delta = await (
       await fetch(`${ctx.baseUrl}/api/v1/delta?channel=stable&from=2026.10.01&to=2026.10.30`)

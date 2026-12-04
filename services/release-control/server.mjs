@@ -6,7 +6,7 @@
  * kill-switch halting, Ed25519-signed remote feature flags & endpoint overrides, and
  * privacy-scrubbed crash report ingestion.
  */
-import { randomUUID } from 'node:crypto';
+import { createPrivateKey, createPublicKey, randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import http from 'node:http';
 import { dirname, resolve } from 'node:path';
@@ -110,15 +110,19 @@ async function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
 export function createReleaseControlServer(options = {}) {
   const adminToken = String(options.adminToken ?? process.env.RELEASE_ADMIN_TOKEN ?? '').trim();
   const dbPath = String(options.dbPath ?? process.env.RELEASE_CONTROL_DB_PATH ?? '').trim();
-  const keypair =
-    options.signingPrivateKeyPem || process.env.CONTROL_SIGNING_PRIVATE_KEY_PEM
-      ? {
-          privateKeyPem:
-            options.signingPrivateKeyPem ?? process.env.CONTROL_SIGNING_PRIVATE_KEY_PEM,
-          publicKeyPem:
-            options.signingPublicKeyPem ?? process.env.CONTROL_SIGNING_PUBLIC_KEY_PEM ?? '',
-        }
-      : generateControlKeypair();
+  const providedPrivateKey =
+    options.signingPrivateKeyPem || process.env.CONTROL_SIGNING_PRIVATE_KEY_PEM;
+  const keypair = providedPrivateKey
+    ? {
+        privateKeyPem: providedPrivateKey,
+        publicKeyPem:
+          options.signingPublicKeyPem ||
+          process.env.CONTROL_SIGNING_PUBLIC_KEY_PEM ||
+          createPublicKey(createPrivateKey(providedPrivateKey))
+            .export({ type: 'spki', format: 'pem' })
+            .toString(),
+      }
+    : generateControlKeypair();
 
   const trustProxy =
     options.trustProxy !== undefined

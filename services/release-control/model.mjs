@@ -29,7 +29,7 @@ export function parsePositiveInt(raw, fallback, { min = 1, max = Number.MAX_SAFE
 }
 
 export function isAuthorizedBearer(header, expectedToken) {
-  if (!expectedToken) return true;
+  if (!expectedToken) return false;
   if (typeof header !== 'string' || !header.startsWith('Bearer ')) return false;
   const provided = header.slice(7).trim();
   if (!provided) return false;
@@ -127,7 +127,7 @@ export function signControlPayload(payload, privateKeyPem) {
 
 export function verifyControlPayload(payload, signature, expectedPublicKeyPem) {
   if (!payload || !signature || signature.algorithm !== 'ed25519-v1') return false;
-  const pubPem = expectedPublicKeyPem || signature.publicKeyPem;
+  const pubPem = typeof expectedPublicKeyPem === 'string' ? expectedPublicKeyPem.trim() : '';
   if (!pubPem) return false;
   try {
     return cryptoVerify(

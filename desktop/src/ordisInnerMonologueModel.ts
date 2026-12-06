@@ -363,8 +363,12 @@ export function buildProactiveThoughtPrompt(
       glitch === 'off'
         ? 'No glitch brackets.'
         : 'Optional tiny bracketed aside like [GLORIOUS!] only if natural.';
+    const foundryRule =
+      candidate.kind === 'foundry_ready'
+        ? ' For Foundry completions, match Ordis\'s authentic in-game Foundry transmission tone (e.g. "Ordis has completed a blueprint. Check the Foundry!") without clutter or dust jokes.'
+        : '';
     return {
-      system: `You are Cephalon Ordis inside TennoLedger. Output ONE crisp spoken line (max 105 chars) reacting to the live event. No markdown, no quotes, no filler. Current mood: ${mood}. ${glitchRule}`,
+      system: `You are Cephalon Ordis inside TennoLedger. Output ONE crisp spoken line (max 105 chars) reacting to the live event. No markdown, no quotes, no filler. Current mood: ${mood}. ${glitchRule}${foundryRule}`,
       prompt: [
         `Event (${candidate.kind}): ${title}`,
         `Details: ${detail}`,
@@ -377,8 +381,12 @@ export function buildProactiveThoughtPrompt(
     glitch === 'off'
       ? '不要使用【】故障插话。'
       : '若情绪起伏自然，可带一个极短的【故障反差】插话。';
+  const foundryRuleZh =
+    candidate.kind === 'foundry_ready'
+      ? '铸造厂完工播报请贴合游戏内 Ordis 原版播报口吻（如「中枢奥迪斯完成了……的蓝图。去铸造厂看看吧！」），不要使用「占炉子」「吃灰」等调侃。'
+      : '';
   return {
-    system: `你是 Warframe 中枢 Ordis。请针对下方实时事件输出唯一一句简短自然的中文主动台词（不超过 44 字）。不要 Markdown、不要引号、不要套话。当前心情：${mood}。${glitchRuleZh}`,
+    system: `你是 Warframe 中枢 Ordis。请针对下方实时事件输出唯一一句简短自然的中文主动台词（不超过 44 字）。不要 Markdown、不要引号、不要套话。当前心情：${mood}。${glitchRuleZh}${foundryRuleZh}`,
     prompt: [
       `事件（${candidate.kind}）：${title}`,
       `详情：${detail}`,
@@ -421,7 +429,11 @@ export function buildFallbackProactiveQuip(
         };
       case 'foundry_ready':
         return {
-          text: detail || `Foundry ready: ${title}.`,
+          text:
+            detail ||
+            (title
+              ? `Ordis has completed "${title}". Check the Foundry!`
+              : 'Ordis has completed a blueprint. Check the Foundry!'),
         };
       case 'returning_gap':
         return {
@@ -465,7 +477,11 @@ export function buildFallbackProactiveQuip(
       };
     case 'foundry_ready':
       return {
-        text: detail || `铸造厂完工：${title}。`,
+        text:
+          detail ||
+          (title
+            ? `中枢奥迪斯完成了「${title}」的蓝图。去铸造厂看看吧！`
+            : '中枢奥迪斯完成了一份蓝图。去铸造厂看看吧！'),
       };
     case 'returning_gap':
       return {

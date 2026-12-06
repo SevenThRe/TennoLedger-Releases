@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {allocateListings,defaultListingOptions,listingPrice,listingParts,listingOrdersFingerprint,InventoryListingRunner,type ListingCandidate,type ListingRow} from '../src/inventoryListingModel.ts';
+import {allocateListings,buildListingInventoryGuard,defaultListingOptions,listingPrice,listingParts,listingOrdersFingerprint,matchesListingInventoryGuard,InventoryListingRunner,type ListingCandidate,type ListingRow} from '../src/inventoryListingModel.ts';
 const now=1000000,options={...defaultListingOptions,keepNear:0,maxQuantity:9998},quote={at:now,prices:[9,10,11]};
 const part=(id:string):ListingCandidate=>({id,itemId:'wm-'+id,slug:id,name:id,kind:'part',parts:[{id,quantity:1}],favorite:false,reserveSet:false});
 const set:ListingCandidate={id:'set',itemId:'wm-set',slug:'set',name:'Set',kind:'set',parts:[{id:'a',quantity:2},{id:'b',quantity:1}],favorite:false,reserveSet:true};
@@ -50,6 +50,29 @@ test('depth-aware listing price respects supply walls while rejecting lowball ba
  // Upper-tail overpriced bots [4, 5, 29, 30] are trimmed to [4, 5].
  const bots={at:now,prices:[4,5,29,30],offers:[{price:4,quantity:1},{price:5,quantity:1},{price:29,quantity:10},{price:30,quantity:10}]};
  assert.equal(listingPrice(bots,{...options,offset:0},now).reference,4.5);
+
+ // Online fallback quotes still produce a price with a clear warning.
+ const onlineFallback=listingPrice({at:now,prices:[18,20,22],offers:[{price:18,quantity:1},{price:20,quantity:1},{price:22,quantity:1}],fallbackOnline:true},{...options,offset:0},now);
+ assert.equal(onlineFallback.price,20);
+ assert.ok(onlineFallback.warnings.some(w=>w.includes('在线卖家')));
+});
+
+test('allocateListings prioritizes higher-value candidates under maxOrders and targeted inventory guard tolerates unrelated syncs',()=>{
+ const highValueQuotes={
+  'wm-a':{at:now,prices:[5,6,7]},
+  'wm-b':{at:now,prices:[45,50,55]},
+  'wm-set':{at:now,prices:[20,22,25]},
+ };
+ const plan=allocateListings([part('a'),part('b')],{a:2,b:2},{a:0,b:0},{},highValueQuotes,{...options,maxOrders:1},now);
+ assert.equal(plan.rows.find(r=>r.candidate.id==='b')?.quantity,2);
+ assert.equal(plan.rows.find(r=>r.candidate.id==='a')?.quantity,0);
+
+ const activeRows=plan.rows.filter(r=>r.quantity>0);
+ const guard=buildListingInventoryGuard({accountScope:'acc-1',counts:{a:2,b:2,credits:100},pendingRecipes:{},favorites:[]},activeRows,{b:'parent-b'},true);
+ assert.equal(matchesListingInventoryGuard({complete:true,accountScope:'acc-1',counts:{a:0,b:3,credits:999},pendingRecipes:{other:1},favorites:['other']},guard),true);
+ assert.equal(matchesListingInventoryGuard({complete:true,accountScope:'acc-1',counts:{b:1},pendingRecipes:{},favorites:[]},guard),false);
+ assert.equal(matchesListingInventoryGuard({complete:true,accountScope:'acc-1',counts:{b:2},pendingRecipes:{b:1},favorites:[]},guard),false);
+ assert.equal(matchesListingInventoryGuard({complete:true,accountScope:'acc-1',counts:{b:2},pendingRecipes:{},favorites:['parent-b']},guard),false);
 });
 
 import {readFileSync} from 'node:fs';

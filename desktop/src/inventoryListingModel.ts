@@ -3,7 +3,8 @@ export type ListingCandidate={id:string;itemId:string;slug:string;name:string;ki
 export type ListingOptions={preferSets:boolean;keepNear:number;keepFavorites:boolean;mode:'median'|'lowest';offset:number;percent:boolean;minimum:number;maximum:number;deviationPlat:number;deviationPercent:number;maxOrders:number;maxQuantity:number};
 export const defaultListingOptions:ListingOptions={preferSets:true,keepNear:2,keepFavorites:true,mode:'median',offset:-1,percent:false,minimum:1,maximum:800000,deviationPlat:5,deviationPercent:20,maxOrders:20,maxQuantity:10};
 export type ListingOffer={price:number;quantity:number};
-export type ListingQuote={at:number;prices:number[];offers?:ListingOffer[]};
+export type ListingQuote={at:number;prices:number[];offers?:ListingOffer[];fallbackOnline?:boolean};
+export type ListingInventoryGuard={kind:'listing_parts_v1';accountScope:string;counts:Record<string,number>;pendingRecipes:Record<string,number>;favorites:string[];watchIds:string[];keepFavorites:boolean};
 export type ListingRow={candidate:ListingCandidate;available:number;quantity:number;price:number|null;reference:number|null;quoteAt:number;warnings:string[];reason:string;parts:ListingPart[]};
 export const validQuantity=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0&&n<=2147483647;
 export function validateListingOptions(o:ListingOptions){
@@ -46,6 +47,7 @@ export function listingPrice(quote:ListingQuote|undefined,o:ListingOptions,now:n
    :(effective[0].quantity>=SUPPLY_WALL_MIN_QUANTITY?effective[0].price:effective[1].price);
  const base=o.mode==='lowest'?effective[0].price:reference;
  const price=Math.max(o.minimum,Math.min(o.maximum,Math.round(o.percent?base*(1+o.offset/100):base+o.offset)));
+ if(quote.fallbackOnline)warnings.push('暂无游戏中卖家，已参考在线卖家报价 / No in-game sellers; referenced online sellers');
  if(rawOffers.length<3)warnings.push('报价少于 3 名卖家 / Fewer than 3 sellers');
  if(Math.abs(price-reference)>o.deviationPlat||Math.abs(price-reference)/reference*100>o.deviationPercent)warnings.push('售价偏离参考价 / Price deviates from reference');
  return {price,reference,warnings,reason:''};
@@ -65,10 +67,18 @@ export function allocateListings(candidates:readonly ListingCandidate[],stock:Re
  }
  const left:Record<string,number|null>={};
  for(const c of parsed)for(const p of c.parts){const owned=stock[p.id],r=keep[p.id],l=listed[p.id]??0;left[p.id]=validQuantity(owned)&&validQuantity(r)&&validQuantity(l)?Math.max(0,owned-r-l):null;}
+ const quoteByCandidateId=new Map(parsed.map(c=>[c.id,listingPrice(quotes[c.itemId],options,now)]));
  let accepted=0;
  const rows:ListingRow[]=[];
- for(const c of [...parsed].sort((a,b)=>(options.preferSets?Number(b.kind==='set')-Number(a.kind==='set'):Number(a.kind==='set')-Number(b.kind==='set'))||a.id.localeCompare(b.id))){
-  const q=listingPrice(quotes[c.itemId],options,now),available=c.parts.every(p=>left[p.id]!=null)?Math.min(...c.parts.map(p=>Math.floor(left[p.id]!/p.quantity))):0;
+ for(const c of [...parsed].sort((a,b)=>{
+  const kindOrder=options.preferSets?Number(b.kind==='set')-Number(a.kind==='set'):Number(a.kind==='set')-Number(b.kind==='set');
+  if(kindOrder!==0)return kindOrder;
+  const priceA=quoteByCandidateId.get(a.id)?.reference??-1;
+  const priceB=quoteByCandidateId.get(b.id)?.reference??-1;
+  if(priceB!==priceA)return priceB-priceA;
+  return a.id.localeCompare(b.id);
+ })){
+  const q=quoteByCandidateId.get(c.id)!,available=c.parts.every(p=>left[p.id]!=null)?Math.min(...c.parts.map(p=>Math.floor(left[p.id]!/p.quantity))):0;
   const edit=overrides[c.id];let quantity=Math.min(available,options.maxQuantity,c.maxAdditional??9998),price=q.price,reason=q.reason,warnings=[...q.warnings];
   if(c.parts.some(p=>left[p.id]==null))reason='库存或保留需求待核实 / Inventory or reserves unknown';
   else if(!available)reason=c.parts.some(p=>near.has(p.id))?'保留：接近完整套装 / Reserved for near-complete set':'已保留或已挂单 / Reserved or already listed';
@@ -87,6 +97,55 @@ export type ListingOrder={id:string;itemId:string;type:string;quantity:number;pl
 export function listingOrdersFingerprint(orders:readonly ListingOrder[]){
  const ids=new Set<string>();for(const o of orders)if(!o.id||ids.has(o.id)||!o.itemId||!['buy','sell'].includes(o.type)||!validQuantity(o.quantity)||o.quantity<1||!Number.isSafeInteger(o.platinum)||o.platinum<1)throw Error('订单数据无效 / Invalid orders');else ids.add(o.id);
  return JSON.stringify([...orders].sort((a,b)=>a.id.localeCompare(b.id)).map(o=>[o.id,o.itemId,o.type,o.quantity,o.platinum,o.visible!==false,o.rank??null,o.subtype??null,o.perTrade??1,o.charges??null,o.amberStars??null,o.cyanStars??null]));
+}
+export function buildListingInventoryGuard(
+ snapshot:{accountScope?:string|null;counts:Record<string,number>;pendingRecipes?:Record<string,number>|null;favorites?:string[]|null},
+ rows:readonly ListingRow[],
+ parentByCandidateId:Readonly<Record<string,string>>,
+ keepFavorites:boolean,
+):ListingInventoryGuard{
+ const partIds=new Set<string>();
+ const watchIds=new Set<string>();
+ for(const row of rows){
+  watchIds.add(row.candidate.id);
+  const parentId=parentByCandidateId[row.candidate.id];
+  if(parentId)watchIds.add(parentId);
+  for(const part of row.parts){
+   partIds.add(part.id);
+   watchIds.add(part.id);
+  }
+ }
+ const counts:Record<string,number>={};
+ const pendingRecipes:Record<string,number>={};
+ for(const id of [...partIds].sort()){
+  counts[id]=snapshot.counts[id]??0;
+  pendingRecipes[id]=snapshot.pendingRecipes?.[id]??0;
+ }
+ const watchedIds=[...watchIds].sort();
+ const favorites=[...new Set((snapshot.favorites??[]).filter(id=>watchIds.has(id)))].sort();
+ return {kind:'listing_parts_v1',accountScope:snapshot.accountScope??'',counts,pendingRecipes,favorites,watchIds:watchedIds,keepFavorites};
+}
+export function matchesListingInventoryGuard(
+ current:{complete?:boolean;accountScope?:string|null;counts:Record<string,number>;pendingRecipes?:Record<string,number>|null;favorites?:string[]|null}|null,
+ guard:ListingInventoryGuard,
+):boolean{
+ if(!current?.complete||!guard.accountScope||current.accountScope!==guard.accountScope||!current.pendingRecipes||!Array.isArray(current.favorites))return false;
+ for(const [id,expectedCount] of Object.entries(guard.counts)){
+  const liveCount=current.counts[id]??0;
+  if(!validQuantity(liveCount)||liveCount<expectedCount)return false;
+ }
+ for(const [id,expectedPending] of Object.entries(guard.pendingRecipes)){
+  const livePending=current.pendingRecipes[id]??0;
+  if(!validQuantity(livePending)||livePending>expectedPending)return false;
+ }
+ if(guard.keepFavorites){
+  const expectedFavs=new Set(guard.favorites);
+  const watched=new Set(guard.watchIds);
+  for(const fav of current.favorites){
+   if(watched.has(fav)&&!expectedFavs.has(fav))return false;
+  }
+ }
+ return true;
 }
 export type ListingResult={id:string;state:'pending'|'sending'|'success'|'failed'|'uncertain'|'cancelled';message:string};
 /** Used once. The journal is durably saved BEFORE every mutation. No write retries. */

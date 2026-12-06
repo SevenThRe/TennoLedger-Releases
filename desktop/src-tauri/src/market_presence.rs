@@ -328,6 +328,11 @@ impl Protocol {
                 .and_then(Value::as_str)
                 .filter(|s| matches!(*s, "online" | "ingame" | "invisible" | "offline"))
             else {
+                if ack {
+                    self.pending_id = None;
+                    self.view.pending = false;
+                    self.view.error = None;
+                }
                 return None;
             };
             self.view.status = Some(status.into());
@@ -373,7 +378,7 @@ enum Command {
     Connect(PresenceCredential, bool),
     Set { epoch: u64, status: String },
     Auto { epoch: u64, enabled: bool },
-    Stop,
+    Stop(Option<mpsc::SyncSender<()>>),
 }
 struct Actor {
     tx: mpsc::SyncSender<Command>,
@@ -398,10 +403,13 @@ pub fn invalidate() {
     }
 }
 pub fn shutdown() {
-    invalidate();
     if let Some(actor) = ACTOR.get() {
-        let _ = actor.tx.try_send(Command::Stop);
+        let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+        if actor.tx.try_send(Command::Stop(Some(done_tx))).is_ok() {
+            let _ = done_rx.recv_timeout(Duration::from_millis(600));
+        }
     }
+    invalidate();
 }
 fn publish(state: &Arc<Mutex<PresenceView>>, view: PresenceView) {
     if let Ok(mut target) = state.lock() {
@@ -493,6 +501,56 @@ fn connect(credential: PresenceCredential) -> Result<Active, String> {
 fn auto_status(running: Option<bool>) -> Option<&'static str> {
     running.map(|open| if open { "ingame" } else { "invisible" })
 }
+fn auto_retry_delay_secs(failures: u32) -> u64 {
+    (5u64 << failures.min(6)).min(300)
+}
+struct AutoGameDebouncer {
+    stable: Option<bool>,
+    pending: Option<(bool, Instant)>,
+    hold: Duration,
+}
+impl AutoGameDebouncer {
+    fn new(hold: Duration) -> Self {
+        Self {
+            stable: None,
+            pending: None,
+            hold,
+        }
+    }
+    fn reset(&mut self) {
+        self.stable = None;
+        self.pending = None;
+    }
+    fn observe(&mut self, running: Option<bool>, now: Instant) -> Option<bool> {
+        let current = running?;
+        match self.stable {
+            None => {
+                self.stable = Some(current);
+                self.pending = None;
+                Some(current)
+            }
+            Some(prev) if prev == current => {
+                self.pending = None;
+                Some(prev)
+            }
+            Some(prev) => match self.pending {
+                Some((cand, since)) if cand == current => {
+                    if now.duration_since(since) >= self.hold {
+                        self.stable = Some(current);
+                        self.pending = None;
+                        Some(current)
+                    } else {
+                        Some(prev)
+                    }
+                }
+                _ => {
+                    self.pending = Some((current, now));
+                    Some(prev)
+                }
+            },
+        }
+    }
+}
 fn game_running() -> Option<bool> {
     #[cfg(windows)]
     {
@@ -538,7 +596,20 @@ fn actor() -> &'static Actor {
             let mut backoff = 0u32;
             let mut auto_epoch: Option<u64> = None;
             let mut auto_checked = Instant::now() - Duration::from_secs(10);
+            let mut auto_failures = 0u32;
+            let mut auto_retry_after: Option<Instant> = None;
+            let mut last_auto_target: Option<&'static str> = None;
+            let mut auto_debouncer = AutoGameDebouncer::new(Duration::from_secs(10));
+            let mut last_disconnected_game: Option<bool> = game_running();
+            let mut disconnected_game_checked = Instant::now();
+            let mut last_loop_tick = Instant::now();
             loop {
+                let tick_gap = last_loop_tick.elapsed();
+                last_loop_tick = Instant::now();
+                if tick_gap > Duration::from_secs(15) && active.is_none() && desired.is_some() {
+                    backoff = 0;
+                    retry_at = Some(Instant::now());
+                }
                 let mut command = if active.is_some() {
                     rx.try_recv().ok()
                 } else {
@@ -553,29 +624,66 @@ fn actor() -> &'static Actor {
                         if !crate::market::presence_epoch_current(*epoch) {
                             desired = None;
                             retry_at = None;
-                        } else if retry_at.is_some_and(|at| Instant::now() >= at) {
-                            match crate::market::presence_credential(account, platform, false) {
-                                Ok(credential) => {
-                                    command = Some(Command::Connect(credential, false));
+                        } else {
+                            if auto_epoch == Some(*epoch)
+                                && disconnected_game_checked.elapsed() >= Duration::from_secs(3)
+                            {
+                                disconnected_game_checked = Instant::now();
+                                let now_running = game_running();
+                                if now_running != last_disconnected_game {
+                                    last_disconnected_game = now_running;
+                                    backoff = 0;
+                                    retry_at = Some(Instant::now());
                                 }
-                                Err(_) => {
-                                    desired = None;
-                                    retry_at = None;
+                            }
+                            if retry_at.is_some_and(|at| Instant::now() >= at) {
+                                match crate::market::presence_credential(account, platform, false) {
+                                    Ok(credential) => {
+                                        command = Some(Command::Connect(credential, false));
+                                    }
+                                    Err(_) => {
+                                        desired = None;
+                                        retry_at = None;
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                let mut send_disconnect_error: Option<String> = None;
                 if let Some(command) = command {
                     match command {
-                        Command::Stop => {
+                        Command::Stop(ack) => {
+                            if let Some(mut a) = active.take() {
+                                if a.protocol.view.authenticated
+                                    && a.protocol.view.ready
+                                    && (a.protocol.view.auto_mode
+                                        || matches!(
+                                            a.protocol.view.status.as_deref(),
+                                            Some("ingame" | "online")
+                                        ))
+                                {
+                                    let _ = a.socket.send(Message::Text(
+                                        json!({"route":"@wfm|cmd/status/set","id":"shutdown-invisible","payload":{"status":"invisible"}})
+                                            .to_string()
+                                            .into(),
+                                    ));
+                                }
+                                let _ = a.socket.send(Message::Close(None));
+                            }
                             close_transport();
+                            if let Some(done) = ack {
+                                let _ = done.send(());
+                            }
                             break;
                         }
                         Command::Connect(credential, force) => {
                             if !force && active.as_ref().is_some_and(|a| a.epoch == credential.epoch)
                             {
                                 continue;
+                            }
+                            if force {
+                                backoff = 0;
                             }
                             close_transport();
                             active = None;
@@ -584,6 +692,9 @@ fn actor() -> &'static Actor {
                             let connect_epoch = credential.epoch;
                             desired = Some((account.clone(), platform.clone(), connect_epoch));
                             retry_at = None;
+                            auto_failures = 0;
+                            auto_retry_after = None;
+                            auto_debouncer.reset();
                             match connect(credential) {
                                 Ok(mut next) => {
                                     next.protocol.view.auto_mode =
@@ -593,10 +704,10 @@ fn actor() -> &'static Actor {
                                 }
                                 Err(error) => {
                                     close_transport();
-                                    backoff = (backoff + 1).min(10);
+                                    backoff = (backoff + 1).min(8);
                                     retry_at = Some(
                                         Instant::now()
-                                            + Duration::from_secs((1u64 << backoff).min(600)),
+                                            + Duration::from_secs((1u64 << backoff).min(120)),
                                     );
                                     publish(
                                         &output,
@@ -612,6 +723,10 @@ fn actor() -> &'static Actor {
                             }
                         }
                         Command::Auto { epoch, enabled } => {
+                            auto_failures = 0;
+                            auto_retry_after = None;
+                            last_auto_target = None;
+                            auto_debouncer.reset();
                             apply_auto_command(
                                 epoch,
                                 enabled,
@@ -633,6 +748,9 @@ fn actor() -> &'static Actor {
                                     continue;
                                 }
                                 auto_epoch = None;
+                                auto_failures = 0;
+                                auto_retry_after = None;
+                                last_auto_target = None;
                                 a.protocol.view.auto_mode = false;
                                 if !a.protocol.view.ready
                                     || !a.protocol.view.authenticated
@@ -653,8 +771,9 @@ fn actor() -> &'static Actor {
                                         a.pending_at = Some(Instant::now());
                                     }
                                     Err(_) => {
-                                        a.protocol.view.error =
-                                            Some(crate::i18n_error::code("PRESENCE_SEND_UNKNOWN"));
+                                        let code = crate::i18n_error::code("PRESENCE_SEND_UNKNOWN");
+                                        a.protocol.view.error = Some(code.clone());
+                                        send_disconnect_error = Some(code);
                                         close_transport();
                                         a.protocol.view.connected = false;
                                         a.protocol.view.ready = false;
@@ -670,6 +789,9 @@ fn actor() -> &'static Actor {
                 };
                 if !crate::market::presence_epoch_current(a.epoch) {
                     auto_epoch = None;
+                    auto_failures = 0;
+                    auto_retry_after = None;
+                    last_auto_target = None;
                     close_transport();
                     active = None;
                     desired = None;
@@ -678,15 +800,26 @@ fn actor() -> &'static Actor {
                     continue;
                 }
                 a.protocol.view.auto_mode = auto_epoch == Some(a.epoch);
-                if a.protocol.view.auto_mode
+                if send_disconnect_error.is_none()
+                    && a.protocol.view.auto_mode
                     && a.protocol.view.ready
                     && a.protocol.view.authenticated
                     && !a.protocol.view.pending
                     && auto_checked.elapsed() >= Duration::from_secs(5)
                 {
-                    auto_checked = Instant::now();
-                    if let Some(target) = auto_status(game_running()) {
-                        if a.protocol.view.status.as_deref() != Some(target) {
+                    let now = Instant::now();
+                    auto_checked = now;
+                    let raw_running = game_running();
+                    last_disconnected_game = raw_running;
+                    let debounced = auto_debouncer.observe(raw_running, now);
+                    if let Some(target) = auto_status(debounced) {
+                        if last_auto_target != Some(target) {
+                            auto_failures = 0;
+                            auto_retry_after = None;
+                            last_auto_target = Some(target);
+                        }
+                        let backoff_active = auto_retry_after.is_some_and(|at| now < at);
+                        if a.protocol.view.status.as_deref() != Some(target) && !backoff_active {
                             sequence += 1;
                             let id = format!("auto-{}-{sequence}", a.epoch);
                             match a.socket.send(Message::Text(
@@ -697,11 +830,13 @@ fn actor() -> &'static Actor {
                                 Ok(()) => {
                                     a.protocol.pending_id = Some(id);
                                     a.protocol.view.pending = true;
-                                    a.pending_at = Some(Instant::now());
+                                    a.pending_at = Some(now);
                                 }
                                 Err(_) => {
-                                    a.protocol.view.error =
-                                        Some(crate::i18n_error::code("PRESENCE_AUTO_SEND_UNKNOWN"));
+                                    let code =
+                                        crate::i18n_error::code("PRESENCE_AUTO_SEND_UNKNOWN");
+                                    a.protocol.view.error = Some(code.clone());
+                                    send_disconnect_error = Some(code);
                                     close_transport();
                                     a.protocol.view.connected = false;
                                     a.protocol.view.ready = false;
@@ -711,67 +846,101 @@ fn actor() -> &'static Actor {
                         }
                     }
                 }
-                let mut disconnected = false;
+                let mut disconnected = send_disconnect_error.is_some();
                 let mut auth_failed = false;
-                match a.socket.read() {
-                    Ok(Message::Text(text)) => {
-                        a.received = Instant::now();
-                        if let Ok(value) = serde_json::from_str::<Value>(&text) {
-                            if let Some(incoming) = a.protocol.message(&value) {
-                                let _ = chat_tx
-                                    .try_send((a.protocol.view.account_id.clone(), incoming));
+                if !disconnected {
+                    match a.socket.read() {
+                        Ok(Message::Text(text)) => {
+                            a.received = Instant::now();
+                            if let Ok(value) = serde_json::from_str::<Value>(&text) {
+                                let was_auto_pending = a
+                                    .protocol
+                                    .pending_id
+                                    .as_deref()
+                                    .is_some_and(|id| id.starts_with("auto-"));
+                                if let Some(incoming) = a.protocol.message(&value) {
+                                    let _ = chat_tx
+                                        .try_send((a.protocol.view.account_id.clone(), incoming));
+                                }
+                                if value["route"] == "@wfm|cmd/auth/signIn:error" {
+                                    auth_failed = true;
+                                    disconnected = true;
+                                }
+                                if a.protocol.view.ready {
+                                    backoff = 0;
+                                }
+                                if !a.protocol.view.pending {
+                                    a.pending_at = None;
+                                    if was_auto_pending {
+                                        if a.protocol.view.error.is_some() {
+                                            auto_failures = (auto_failures + 1).min(6);
+                                            auto_retry_after = Some(
+                                                Instant::now()
+                                                    + Duration::from_secs(auto_retry_delay_secs(
+                                                        auto_failures,
+                                                    )),
+                                            );
+                                        } else {
+                                            auto_failures = 0;
+                                            auto_retry_after = None;
+                                        }
+                                    }
+                                }
+                                publish(&output, a.protocol.view.clone());
                             }
-                            if value["route"] == "@wfm|cmd/auth/signIn:error" {
-                                auth_failed = true;
-                                disconnected = true;
-                            }
-                            if a.protocol.view.ready {
-                                backoff = 0;
-                            }
-                            if !a.protocol.view.pending {
-                                a.pending_at = None;
-                            }
-                            publish(&output, a.protocol.view.clone());
+                        }
+                        Ok(Message::Ping(payload)) => {
+                            a.received = Instant::now();
+                            let _ = a.socket.send(Message::Pong(payload));
+                        }
+                        Ok(Message::Pong(_)) => {
+                            a.received = Instant::now();
+                        }
+                        Ok(Message::Close(_)) => {
+                            disconnected = true;
+                        }
+                        Ok(_) => {}
+                        Err(tungstenite::Error::Io(ref error))
+                            if matches!(
+                                error.kind(),
+                                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                            ) => {}
+                        Err(_) => {
+                            disconnected = true;
                         }
                     }
-                    Ok(Message::Ping(payload)) => {
-                        a.received = Instant::now();
-                        let _ = a.socket.send(Message::Pong(payload));
-                    }
-                    Ok(Message::Pong(_)) => {
-                        a.received = Instant::now();
-                    }
-                    Ok(Message::Close(_)) => {
-                        disconnected = true;
-                    }
-                    Ok(_) => {}
-                    Err(tungstenite::Error::Io(ref error))
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                        ) => {}
-                    Err(_) => {
-                        disconnected = true;
-                    }
                 }
-                if a.ping.elapsed() > Duration::from_secs(25) {
+                if !disconnected && a.ping.elapsed() > Duration::from_secs(25) {
                     a.ping = Instant::now();
                     if a.socket.send(Message::Ping(Vec::new().into())).is_err() {
                         disconnected = true;
                     }
                 }
-                if a.received.elapsed() > Duration::from_secs(90)
-                    || (!a.protocol.view.ready && a.started.elapsed() > Duration::from_secs(20))
+                if !disconnected
+                    && (a.received.elapsed() > Duration::from_secs(90)
+                        || (!a.protocol.view.ready && a.started.elapsed() > Duration::from_secs(20)))
                 {
                     disconnected = true;
                 }
                 if a.pending_at
                     .is_some_and(|at| at.elapsed() > Duration::from_secs(15))
                 {
+                    let was_auto_pending = a
+                        .protocol
+                        .pending_id
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("auto-"));
                     a.protocol.view.pending = false;
                     a.protocol.pending_id = None;
                     a.pending_at = None;
                     a.protocol.view.error = Some(crate::i18n_error::code("PRESENCE_ACK_TIMEOUT"));
+                    if was_auto_pending {
+                        auto_failures = (auto_failures + 1).min(6);
+                        auto_retry_after = Some(
+                            Instant::now()
+                                + Duration::from_secs(auto_retry_delay_secs(auto_failures)),
+                        );
+                    }
                     publish(&output, a.protocol.view.clone());
                 }
                 if disconnected {
@@ -782,7 +951,8 @@ fn actor() -> &'static Actor {
                         error: Some(if auth_failed {
                             crate::i18n_error::code("PRESENCE_AUTH_FAILED")
                         } else {
-                            crate::i18n_error::code("PRESENCE_DISCONNECTED")
+                            send_disconnect_error
+                                .unwrap_or_else(|| crate::i18n_error::code("PRESENCE_DISCONNECTED"))
                         }),
                         auto_mode: !auth_failed && auto_epoch == Some(disconnected_epoch),
                         ..Default::default()
@@ -794,9 +964,9 @@ fn actor() -> &'static Actor {
                         desired = None;
                         retry_at = None;
                     } else {
-                        backoff = (backoff + 1).min(10);
+                        backoff = (backoff + 1).min(8);
                         retry_at =
-                            Some(Instant::now() + Duration::from_secs((1u64 << backoff).min(600)));
+                            Some(Instant::now() + Duration::from_secs((1u64 << backoff).min(120)));
                     }
                     publish(&output, view);
                     if auth_failed {
@@ -1052,5 +1222,36 @@ mod tests {
         );
         assert_eq!(auto_epoch, None);
         assert!(!output.lock().unwrap().auto_mode);
+    }
+
+    #[test]
+    fn ack_without_payload_status_still_clears_pending() {
+        let mut p = state();
+        p.view.authenticated = true;
+        p.view.ready = true;
+        p.view.status = Some("ingame".into());
+        p.view.pending = true;
+        p.pending_id = Some("auto-1-1".into());
+        assert!(p
+            .message(&json!({"route":"@wfm|cmd/status/set:ok","id":"auto-1-1"}))
+            .is_none());
+        assert!(!p.view.pending);
+        assert!(p.pending_id.is_none());
+        assert_eq!(p.view.status.as_deref(), Some("ingame"));
+    }
+
+    #[test]
+    fn auto_game_debouncer_sets_initial_immediately_and_holds_transitions() {
+        let mut d = AutoGameDebouncer::new(Duration::from_secs(10));
+        let t0 = Instant::now();
+        assert_eq!(d.observe(Some(false), t0), Some(false));
+        assert_eq!(d.observe(Some(true), t0 + Duration::from_secs(5)), Some(false));
+        assert_eq!(d.observe(Some(true), t0 + Duration::from_secs(10)), Some(false));
+        assert_eq!(d.observe(Some(true), t0 + Duration::from_secs(15)), Some(true));
+        // Brief blip back to false does not flip if true resumes before hold elapses.
+        assert_eq!(d.observe(Some(false), t0 + Duration::from_secs(20)), Some(true));
+        assert_eq!(d.observe(Some(true), t0 + Duration::from_secs(25)), Some(true));
+        assert_eq!(auto_retry_delay_secs(1), 10);
+        assert_eq!(auto_retry_delay_secs(6), 300);
     }
 }

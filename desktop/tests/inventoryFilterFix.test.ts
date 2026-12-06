@@ -245,6 +245,7 @@ test('InventoryRelics resolves relic listed status via listedBySlug for orderPla
   './relicFavorites':{isRelicFavorite},
   './upgradeQuotes':{loadUpgradeBook:async()=>({orders:[]})},
   './marketModel':{marketOrderQuotes:()=>[]},
+  './MarketAccount':{useMarketSession:()=>({profile:{platform:'pc'}})},
   './api':{native:false},
   './inventoryTrade':{openInventoryTrade:()=>{}},
   './RelicOverview':{default:()=>null,__esModule:true},

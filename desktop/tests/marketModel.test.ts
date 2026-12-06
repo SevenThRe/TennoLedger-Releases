@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {marketGoodPrices,marketSuggestedPrice,marketTradeQuotes,loadOrderQuotes,marketCatalogResolver,marketOrderQuotes,marketDisplayName,orderOwned,orderLowest,orderQuoteKey,marketWhisper,orderUnitPrice,ordersValue} from '../src/marketModel.ts';
+import {marketGoodPrices,marketSuggestedPrice,marketTradeQuotes,loadOrderQuotes,marketCatalogResolver,marketOrderQuotes,marketDisplayName,orderComparisonPrice,orderOwned,orderLowest,orderQuoteKey,marketWhisper,orderUnitPrice,ordersValue} from '../src/marketModel.ts';
 
 test('market rankings resolve official catalog names by game identity and retain set semantics',()=>{
  const resolve=marketCatalogResolver([{id:'hammer',name:'Hammer Shot',zh:'重锤射击'},{id:'okina',name:'Okina Prime',zh:'翁 Prime'}]);
@@ -188,4 +188,21 @@ test('loadOrderQuotes runs with bounded concurrency (default 3) and publishes al
  assert.equal(maxActive,3);
  assert.equal(Object.keys(result).length,7);
  assert.equal(result[orderQuoteKey({itemId:'g'})],'g'.charCodeAt(0));
+});
+
+test('orderComparisonPrice excludes own orders, compares buys against buy bids, and rejects lowball bait',()=>{
+ const rows=[
+  {type:'sell',visible:true,quantity:1,platinum:1,user:{id:'bait',status:'ingame'}},
+  {type:'sell',visible:true,quantity:2,platinum:20,user:{id:'me',status:'ingame'}},
+  {type:'sell',visible:true,quantity:2,platinum:30,user:{id:'s1',status:'ingame'}},
+  {type:'sell',visible:true,quantity:2,platinum:32,user:{id:'s2',status:'ingame'}},
+  {type:'buy',visible:true,quantity:1,platinum:25,user:{id:'me',status:'ingame'}},
+  {type:'buy',visible:true,quantity:1,platinum:18,user:{id:'b1',status:'ingame'}},
+ ];
+ assert.equal(orderComparisonPrice(rows,{type:'sell'},'me'),30);
+ assert.equal(orderComparisonPrice(rows,{type:'buy'},'me'),18);
+ assert.equal(marketSuggestedPrice([
+  {type:'sell',visible:true,quantity:1,platinum:40,user:{status:'ingame',locale:'en'}},
+  {type:'buy',visible:true,quantity:1,platinum:22,user:{status:'ingame',locale:'en'}},
+ ],{},true,'buy'),22);
 });

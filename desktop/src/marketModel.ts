@@ -63,6 +63,25 @@ export function orderLowest(rows:Row[],target:Row|number=0):number|null{
  const best=marketOrderQuotes(rows,typeof target==='number'?{rank:target}:target).find(r=>r.type==='sell');
  return best?best.platinum/(best.perTrade??1):null;
 }
+export function orderComparisonPrice(rows:Row[],target:Row,excludeAccountId?:string|null):number|null{
+ const side=target?.type==='buy'?'buy':'sell';
+ const filtered=marketOrderQuotes(
+  rows.filter(r=>!excludeAccountId||r?.user?.id!==excludeAccountId),
+  target,
+ ).filter(r=>r.type===side);
+ if(!filtered.length)return null;
+ if(side==='buy'){
+  const ingame=filtered.filter(r=>r.user?.status==='ingame');
+  const pool=ingame.length?ingame:filtered;
+  return pool[0].platinum/(pool[0].perTrade??1);
+ }
+ const ingame=filtered.filter(r=>r.user?.status==='ingame');
+ const pool=ingame.length?ingame:filtered;
+ const offers=pool.slice(0,5).map(r=>({price:r.platinum/(r.perTrade??1),quantity:Math.max(1,Math.floor(r.quantity/(r.perTrade??1)))}));
+ const isBait=(p0:number,p1:number)=>(p0<=p1*0.65&&p1-p0>=4)||(p0<=p1*0.5&&p1-p0>=3);
+ const effective=offers.length>=3&&isBait(offers[0].price,offers[1].price)?offers.slice(1):offers;
+ return effective[0].price;
+}
 // AlecaFrame GetBuySellWindowData restricts trade-panel offers to this pool.
 // Keep this separate from the independent order valuation/price-service path.
 export function marketTradeQuotes(rows:Row[],target:Row,inGameOnly=true):Row[]{
@@ -72,7 +91,7 @@ export function marketRankTradeQuotes(rows:Row[],rank:number,inGameOnly=true):Ro
  if(!Number.isInteger(rank)||rank<0||rank>100)return [];
  return marketTradeQuotes(rows.filter(row=>Number.isInteger(row?.rank)&&row.rank===rank),{rank},inGameOnly);
 }
-export async function loadOrderQuotes(rows:Row[],slugFor:(order:Row)=>string|undefined,fetchBook:(slug:string)=>Promise<Row[]>,publish:(values:Record<string,number|null|'error'>)=>void,current:()=>boolean,concurrency=3){
+export async function loadOrderQuotes(rows:Row[],slugFor:(order:Row)=>string|undefined,fetchBook:(slug:string)=>Promise<Row[]>,publish:(values:Record<string,number|null|'error'>)=>void,current:()=>boolean,concurrency=3,excludeAccountId?:string|null){
  const groups=new Map<string,Map<string,Row>>(),missing:Record<string,'error'>={};
  for(const order of rows){const key=orderQuoteKey(order),slug=slugFor(order);if(!slug){missing[key]='error';continue;}if(!groups.has(slug))groups.set(slug,new Map());groups.get(slug)!.set(key,order);}
  if(!current())return;
@@ -87,7 +106,7 @@ export async function loadOrderQuotes(rows:Row[],slugFor:(order:Row)=>string|und
    if(i>=entries.length)return;
    const [slug,targets]=entries[i];
    let values:Record<string,number|null|'error'>;
-   try{const book=await fetchBook(slug);values=Object.fromEntries([...targets].map(([key,order])=>[key,orderLowest(book,order)]));}
+   try{const book=await fetchBook(slug);values=Object.fromEntries([...targets].map(([key,order])=>[key,excludeAccountId!==undefined||order?.type==='buy'?orderComparisonPrice(book,order,excludeAccountId):orderLowest(book,order)]));}
    catch{values=Object.fromEntries([...targets.keys()].map(key=>[key,'error' as const]));}
    if(!current())return;
    publish(values);
@@ -116,8 +135,8 @@ export function ordersValue(rows:Row[],type:string):number|null{
  return total;
 }
 
-export function marketSuggestedPrice(rows:Row[],target:Row,inGameOnly=true):number|''{
- const first=marketTradeQuotes(rows,target,inGameOnly).find(r=>r.type==='sell');
+export function marketSuggestedPrice(rows:Row[],target:Row,inGameOnly=true,side:'sell'|'buy'='sell'):number|''{
+ const first=marketTradeQuotes(rows,target,inGameOnly).find(r=>r.type===side);
  // The reference panel prefills the displayed order price (platinum), not its sort key.
  return first?Math.max(1,first.platinum):'';
 }

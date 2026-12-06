@@ -1069,6 +1069,13 @@
   color: #fecaca;
 }
 
+.ibAlertCard.is-success {
+  border-color: rgba(52, 211, 153, 0.42);
+  border-left: 3px solid #34d399;
+  background: color-mix(in srgb, #10b981 11%, var(--color-bg-2, #171e30));
+  color: #a7f3d0;
+}
+
 .ibAlertHead {
   display: flex;
   align-items: flex-start;

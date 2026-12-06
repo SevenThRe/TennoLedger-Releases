@@ -331,8 +331,8 @@ test('formatFoundryReadyBatchMessage formats single, 2-3 item, and 5 item comple
   const single = [mk('猛虎', 'Tigris', '/reference/artwork/tigris.png')];
   const singleZh = formatFoundryReadyBatchMessage(single, false);
   const singleEn = formatFoundryReadyBatchMessage(single, true);
-  assert.equal(singleZh, '「猛虎」已在铸造厂锻造完成，随时可以领取。');
-  assert.equal(singleEn, '"Tigris" has finished crafting in the Foundry and is ready to claim.');
+  assert.equal(singleZh, '中枢奥迪斯完成了「猛虎」的蓝图。去铸造厂看看吧！');
+  assert.equal(singleEn, 'Ordis has completed the "Tigris" blueprint. Check the Foundry!');
 
   const two = [
     mk('夜灵 Vazarin 晶体', 'Eidolon Vazarin Lens', GENERIC_BLUEPRINT_ARTWORK),
@@ -340,19 +340,22 @@ test('formatFoundryReadyBatchMessage formats single, 2-3 item, and 5 item comple
   ];
   const twoZh = formatFoundryReadyBatchMessage(two, false);
   const twoEn = formatFoundryReadyBatchMessage(two, true);
-  assert.equal(twoZh, '「夜灵 Vazarin 晶体」、「猛虎」已在铸造厂锻造完成，可以前往领取。');
+  assert.equal(twoZh, '中枢奥迪斯完成了「夜灵 Vazarin 晶体」、「猛虎」的蓝图。去铸造厂看看吧！');
   assert.equal(
     twoEn,
-    '"Eidolon Vazarin Lens" and "Tigris" have finished crafting in the Foundry and are ready to claim.',
+    'Ordis has completed the "Eidolon Vazarin Lens" and "Tigris" blueprints. Check the Foundry!',
   );
 
   const three = [...two, mk('死亡魔方', 'Dethcube')];
   const threeZh = formatFoundryReadyBatchMessage(three, false);
   const threeEn = formatFoundryReadyBatchMessage(three, true);
-  assert.equal(threeZh, '「夜灵 Vazarin 晶体」、「猛虎」、「死亡魔方」已在铸造厂锻造完成，可以前往领取。');
+  assert.equal(
+    threeZh,
+    '中枢奥迪斯完成了「夜灵 Vazarin 晶体」、「猛虎」、「死亡魔方」的蓝图。去铸造厂看看吧！',
+  );
   assert.equal(
     threeEn,
-    '"Eidolon Vazarin Lens", "Tigris", and "Dethcube" have finished crafting in the Foundry and are ready to claim.',
+    'Ordis has completed the "Eidolon Vazarin Lens", "Tigris", and "Dethcube" blueprints. Check the Foundry!',
   );
 
   const four = [...three, mk('蛟龙', 'Wyrm')];
@@ -360,11 +363,11 @@ test('formatFoundryReadyBatchMessage formats single, 2-3 item, and 5 item comple
   const fourEn = formatFoundryReadyBatchMessage(four, true);
   assert.equal(
     fourZh,
-    '「夜灵 Vazarin 晶体」、「猛虎」、「死亡魔方」等 4 件道具均已锻造完成，可以前往铸造厂领取。',
+    '中枢奥迪斯完成了「夜灵 Vazarin 晶体」、「猛虎」、「死亡魔方」等 4 份蓝图。去铸造厂看看吧！',
   );
   assert.equal(
     fourEn,
-    '"Eidolon Vazarin Lens", "Tigris", "Dethcube" and 1 more item have finished crafting in the Foundry and are ready to claim.',
+    'Ordis has completed "Eidolon Vazarin Lens", "Tigris", "Dethcube" and 1 more item. Check the Foundry!',
   );
 
   const five = [...four, mk('阴影', 'Shade')];
@@ -372,14 +375,14 @@ test('formatFoundryReadyBatchMessage formats single, 2-3 item, and 5 item comple
   const fiveEn = formatFoundryReadyBatchMessage(five, true);
   assert.equal(
     fiveZh,
-    '「夜灵 Vazarin 晶体」、「猛虎」、「死亡魔方」等 5 件道具均已锻造完成，可以前往铸造厂领取。',
+    '中枢奥迪斯完成了「夜灵 Vazarin 晶体」、「猛虎」、「死亡魔方」等 5 份蓝图。去铸造厂看看吧！',
   );
   assert.equal(
     fiveEn,
-    '"Eidolon Vazarin Lens", "Tigris", "Dethcube" and 2 more items have finished crafting in the Foundry and are ready to claim.',
+    'Ordis has completed "Eidolon Vazarin Lens", "Tigris", "Dethcube" and 2 more items. Check the Foundry!',
   );
 
-  const bannedRe = /占着炉子|占炉子|炉子吃灰|嫌挤|开仓库|crowd the bench|gathers dust/i;
+  const bannedRe = /占着炉子|占炉子|炉子吃灰|嫌挤|开仓库|蹲好了|crowd the bench|gathers dust/i;
   for (const text of [singleZh, singleEn, twoZh, twoEn, threeZh, threeEn, fourZh, fourEn, fiveZh, fiveEn]) {
     assert.doesNotMatch(text, bannedRe);
   }
@@ -456,11 +459,11 @@ test('reconcileFoundryCompletions resolves quest/key/gear items from resource-in
   )!;
   assert.equal(
     formatFoundryReadyMessage(beaconNotice, false),
-    '「焦灼信标」已在铸造厂锻造完成，随时可以领取。',
+    '中枢奥迪斯完成了「焦灼信标」的蓝图。去铸造厂看看吧！',
   );
   assert.equal(
     formatFoundryReadyMessage(beaconNotice, true),
-    '"Scorched Beacon" has finished crafting in the Foundry and is ready to claim.',
+    'Ordis has completed the "Scorched Beacon" blueprint. Check the Foundry!',
   );
 });
 
@@ -763,7 +766,8 @@ test('formatFoundryReadyMessage and formatFoundryReadyBatchMessage support daklo
   const single = mk('Wisp Prime', 'Wisp Prime');
   const two = [single, mk('福马', 'Forma')];
   const four = [...two, mk('猛虎', 'Tigris'), mk('蛟龙', 'Wyrm')];
-  const bannedRe = /占着炉子|占炉子|炉子吃灰|嫌挤|开仓库|crowd the bench|gathers dust/i;
+  const bannedRe = /占着炉子|占炉子|炉子吃灰|嫌挤|开仓库|蹲好了|crowd the bench|gathers dust/i;
+  const ordisLeakRe = /奥迪斯|中枢|指挥官|Ordis|Cephalon|Operator/i;
 
   for (const en of [false, true]) {
     assert.equal(formatFoundryReadyMessage(single, en), formatFoundryReadyMessage(single, en, 'sentinel'));
@@ -771,6 +775,38 @@ test('formatFoundryReadyMessage and formatFoundryReadyBatchMessage support daklo
     assert.equal(formatFoundryReadyBatchMessage(four, en), formatFoundryReadyBatchMessage(four, en, 'sentinel'));
 
     for (const batch of [[single], two, four]) {
+      const sentinelVariants = new Set<string>();
+      const cephalonVariants = new Set<string>();
+
+      for (const seed of [0, 1, 2, 3, -1, Number.NaN]) {
+        const sentinelMsg = formatFoundryReadyBatchMessage(batch, en, 'sentinel', seed);
+        const cephalonMsg = formatFoundryReadyBatchMessage(batch, en, 'cephalon', seed);
+        sentinelVariants.add(sentinelMsg);
+        cephalonVariants.add(cephalonMsg);
+
+        assert.notEqual(sentinelMsg, cephalonMsg);
+        assert.ok(sentinelMsg.includes('Wisp Prime'));
+        assert.ok(cephalonMsg.includes('Wisp Prime'));
+        if (batch.length > 1) {
+          assert.ok(sentinelMsg.includes(en ? 'Forma' : '福马'));
+          assert.ok(cephalonMsg.includes(en ? 'Forma' : '福马'));
+        }
+        assert.doesNotMatch(sentinelMsg, bannedRe);
+        assert.doesNotMatch(cephalonMsg, bannedRe);
+        assert.ok(cephalonMsg.includes(en ? 'Operator' : '指挥官'));
+      }
+
+      assert.equal(sentinelVariants.size, 4);
+      assert.equal(cephalonVariants.size, 3);
+      assert.equal(
+        formatFoundryReadyBatchMessage(batch, en, 'sentinel', Number.NaN),
+        formatFoundryReadyBatchMessage(batch, en, 'sentinel', 0),
+      );
+      assert.equal(
+        formatFoundryReadyBatchMessage(batch, en, 'cephalon', Number.NaN),
+        formatFoundryReadyBatchMessage(batch, en, 'cephalon', 0),
+      );
+
       const sentinelMsg = formatFoundryReadyBatchMessage(batch, en);
       const dakloMsg = formatFoundryReadyBatchMessage(batch, en, 'daklo');
       const cephalonMsg = formatFoundryReadyBatchMessage(batch, en, 'cephalon');
@@ -787,6 +823,8 @@ test('formatFoundryReadyMessage and formatFoundryReadyBatchMessage support daklo
       assert.doesNotMatch(dakloMsg, bannedRe);
       assert.doesNotMatch(cephalonMsg, bannedRe);
       assert.doesNotMatch(dafeiyuMsg, bannedRe);
+      assert.doesNotMatch(dakloMsg, ordisLeakRe);
+      assert.doesNotMatch(dafeiyuMsg, ordisLeakRe);
       if (en) {
         assert.ok(dakloMsg.includes('Tenno'));
         assert.ok(cephalonMsg.includes('Operator'));

@@ -1943,6 +1943,96 @@ fn listing_order_state(value:&Value)->Result<Value,String>{
     serde_json::to_value(state).map_err(|_|crate::i18n_error::code("MARKET_ORDERS_FORMAT_INVALID"))
 }
 
+fn listing_inventory_guard_matches(current: &Value, expected: &Value) -> bool {
+    if expected.get("kind").and_then(|v| v.as_str()) != Some("listing_parts_v1") {
+        return current == expected;
+    }
+    if current.get("complete").and_then(|v| v.as_bool()) != Some(true) {
+        return false;
+    }
+    let Some(expected_scope) = expected
+        .get("accountScope")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    if current.get("accountScope").and_then(|v| v.as_str()) != Some(expected_scope) {
+        return false;
+    }
+    let Some(expected_counts) = expected.get("counts").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    let Some(current_counts) = current.get("counts").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    for (part_id, expected_qty) in expected_counts {
+        let Some(expected_n) = expected_qty.as_u64() else {
+            return false;
+        };
+        let live_n = match current_counts.get(part_id) {
+            Some(v) => match v.as_u64() {
+                Some(n) => n,
+                None => return false,
+            },
+            None => 0,
+        };
+        if live_n < expected_n {
+            return false;
+        }
+    }
+    let Some(expected_pending) = expected.get("pendingRecipes").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    let Some(current_pending) = current.get("pendingRecipes").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    for (part_id, expected_qty) in expected_pending {
+        let Some(expected_n) = expected_qty.as_u64() else {
+            return false;
+        };
+        let live_n = match current_pending.get(part_id) {
+            Some(v) => match v.as_u64() {
+                Some(n) => n,
+                None => return false,
+            },
+            None => 0,
+        };
+        if live_n > expected_n {
+            return false;
+        }
+    }
+    if expected
+        .get("keepFavorites")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        let Some(current_favs) = current.get("favorites").and_then(|v| v.as_array()) else {
+            return false;
+        };
+        let Some(expected_favs) = expected.get("favorites").and_then(|v| v.as_array()) else {
+            return false;
+        };
+        let Some(watch_ids) = expected.get("watchIds").and_then(|v| v.as_array()) else {
+            return false;
+        };
+        let expected_set: std::collections::HashSet<&str> = expected_favs
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        let watch_set: std::collections::HashSet<&str> = watch_ids
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        for fav in current_favs.iter().filter_map(|v| v.as_str()) {
+            if watch_set.contains(fav) && !expected_set.contains(fav) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn release_write_fingerprint(write: bool, fingerprint: &str) {
     if write {
         if let Ok(mut g) = gate().lock() {
@@ -2095,7 +2185,7 @@ fn request_scoped(
                 .load_collection()?
                 .ok_or_else(|| crate::i18n_error::code("MARKET_INVENTORY_UNAVAILABLE"))?;
             let current = serde_json::to_value(current).map_err(|_| crate::i18n_error::code("MARKET_INVENTORY_UNAVAILABLE"))?;
-            if &current != expected_inventory {
+            if !listing_inventory_guard_matches(&current, expected_inventory) {
                 return Err(crate::i18n_error::code("MARKET_INVENTORY_CHANGED_PREVIEW"));
             }
             Ok(())
@@ -2337,6 +2427,65 @@ mod bulk_context_tests {
         assert!(listing_order_state(&json!([row.clone(),row])).is_err());
         assert!(listing_order_state(&json!({"sell":[]})).is_err());
         assert!(listing_order_state(&json!([{"id":"1","quantity":0}])).is_err());
+    }
+
+    #[test]
+    fn listing_inventory_guard_allows_unrelated_sync_changes_and_blocks_relevant_decreases() {
+        let guard = json!({
+            "kind": "listing_parts_v1",
+            "accountScope": "acc-1",
+            "counts": { "part_a": 3 },
+            "pendingRecipes": { "part_a": 0 },
+            "favorites": [],
+            "watchIds": ["set_a", "parent_a", "part_a"],
+            "keepFavorites": true
+        });
+        let base = json!({
+            "complete": true,
+            "accountScope": "acc-1",
+            "capturedAt": "2026-12-06T12:00:00Z",
+            "counts": { "part_a": 3, "unrelated": 10 },
+            "pendingRecipes": {},
+            "favorites": []
+        });
+        assert!(listing_inventory_guard_matches(&base, &guard));
+
+        let synced_unrelated = json!({
+            "complete": true,
+            "accountScope": "acc-1",
+            "capturedAt": "2026-12-06T12:01:00Z",
+            "counts": { "part_a": 4, "unrelated": 99 },
+            "pendingRecipes": { "other_bp": 1 },
+            "favorites": ["other_item"]
+        });
+        assert!(listing_inventory_guard_matches(&synced_unrelated, &guard));
+
+        let decreased = json!({
+            "complete": true,
+            "accountScope": "acc-1",
+            "counts": { "part_a": 2 },
+            "pendingRecipes": {},
+            "favorites": []
+        });
+        assert!(!listing_inventory_guard_matches(&decreased, &guard));
+
+        let newly_pending = json!({
+            "complete": true,
+            "accountScope": "acc-1",
+            "counts": { "part_a": 3 },
+            "pendingRecipes": { "part_a": 1 },
+            "favorites": []
+        });
+        assert!(!listing_inventory_guard_matches(&newly_pending, &guard));
+
+        let newly_favorited = json!({
+            "complete": true,
+            "accountScope": "acc-1",
+            "counts": { "part_a": 3 },
+            "pendingRecipes": {},
+            "favorites": ["parent_a"]
+        });
+        assert!(!listing_inventory_guard_matches(&newly_favorited, &guard));
     }
 
     #[test]

@@ -23,6 +23,7 @@ export default function MarketPresence({session}:{session:MarketSession}){
   pending.current=true;const run=generation.current;setError('');setIntent({status,at:Date.now(),remember});
   try{
    await request('set',status);
+   try{localStorage.setItem(marketAutoKey(account,platform),'false');}catch{}
   }catch(e){if(run===generation.current){setError(String(e));setIntent(null);}}finally{pending.current=false;}
  }
  async function connect(force=false){if(!native||!account||!session.connected)return;const run=generation.current;setConnecting(true);setError('');try{await request(force?'reconnect':'connect');}catch(e){if(run===generation.current)setError(String(e));}finally{if(run===generation.current)setConnecting(false);}}
@@ -38,8 +39,7 @@ export default function MarketPresence({session}:{session:MarketSession}){
  useEffect(()=>{
   if(!preferencesReady)return;
   if(!preferences.rememberMarketStatus){try{localStorage.removeItem(key);}catch{}restored.current=true;return;}
-  if(!view?.ready){restored.current=false;return;}
-  if(!view.authenticated||restored.current||!account)return;
+  if(!view?.ready||!view.authenticated||restored.current||!account)return;
   restored.current=true;let saved:MarketPresenceStatus|null=null;try{saved=readRememberedPresence(localStorage.getItem(key));}catch{}
   let savedAuto=false;try{savedAuto=restoreMarketAuto(marketPrefs,localStorage.getItem(marketAutoKey(account,platform)));}catch{}
   if(!view.autoMode&&!savedAuto&&saved&&saved!==view.status)void change(saved,false);
@@ -65,11 +65,34 @@ export function MarketAutoRuntime(){
   if(!native||!preferencesReady||!session.connected||!session.accountId||session.verified!==true)return;
   const account=session.accountId,platform=session.platform??'pc';let saved=false;
   try{saved=restoreMarketAuto(preferences,localStorage.getItem(marketAutoKey(account,platform)));}catch{}
-  if(!saved)return;let live=true,reading=false,applied=false;
+  if(!saved)return;let live=true,reading=false,applied=false,lastConnectAt=0;
   const request=(action:string,status:string|null=null)=>invoke('market_presence',{action,status,expectedAccount:account,expectedPlatform:platform});
-  void request('connect').catch(()=>{});
-  const poll=async()=>{if(!live||reading||applied)return;reading=true;try{const view=parseMarketPresence(await request('state'),account,platform);if(live&&view.ready&&view.authenticated){applied=true;let stillEnabled=false;try{stillEnabled=restoreMarketAuto(preferences,localStorage.getItem(marketAutoKey(account,platform)));}catch{}if(stillEnabled&&!view.autoMode)await request('auto','true');}}catch{}finally{reading=false;}};
-  void poll();const timer=setInterval(()=>void poll(),1000);return()=>{live=false;clearInterval(timer);};
+  const tryConnect=async()=>{lastConnectAt=Date.now();try{await request('connect');}catch{}};
+  let timer:ReturnType<typeof setInterval>|null=null;
+  const finish=()=>{applied=true;if(timer!==null){clearInterval(timer);timer=null;}};
+  void tryConnect();
+  const poll=async()=>{
+   if(!live||reading||applied)return;reading=true;
+   try{
+    const view=parseMarketPresence(await request('state'),account,platform);
+    if(!live||applied)return;
+    if(!view.connected&&!view.error&&Date.now()-lastConnectAt>=5000){
+     await tryConnect();
+     return;
+    }
+    if(view.ready&&view.authenticated){
+     let stillEnabled=false;
+     try{stillEnabled=restoreMarketAuto(preferences,localStorage.getItem(marketAutoKey(account,platform)));}catch{}
+     if(!stillEnabled||view.autoMode){
+      finish();
+      return;
+     }
+     await request('auto','true');
+     if(live)finish();
+    }
+   }catch{}finally{reading=false;}
+  };
+  void poll();timer=setInterval(()=>void poll(),1000);return()=>{live=false;if(timer!==null)clearInterval(timer);};
  },[session.connected,session.accountId,session.platform,session.sessionGeneration,session.verified,preferences.autoKeepEnabled,preferencesReady]);
  return null;
 }

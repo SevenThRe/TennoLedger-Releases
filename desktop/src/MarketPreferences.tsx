@@ -23,7 +23,7 @@ export default function MarketPreferences(){
  <p className="settingsHint">{L('AlecaFrame 报价让更新更快、更安全，并降低价格操纵影响。选择 warframe.market 可检查实时报价；没有匹配报价时保留原订单。','AlecaFrame prices make updates faster and safer, with better protection against price manipulation. Choose warframe.market to check live prices instead. Orders stay unchanged if no matching price is found.')}</p>
  <label className="settingRow"><span>{L('买入 / 卖出仅显示游戏中玩家','In-game traders only in Buy / Sell')}</span><input type="checkbox" role="switch" checked={p.marketInGameOnly} onChange={e=>update({marketInGameOnly:e.target.checked})}/></label>
  <p className="settingsHint">{L('关闭后同时显示在线与离线玩家','Turn off to also show Online and Offline traders')}</p>
- <label className="settingRow"><span>{L('重启后记住市场 Auto 状态',"Remember WFM 'Auto' status when AlecaFrame is restarted")}</span><input type="checkbox" role="switch" checked={p.autoKeepEnabled} onChange={e=>update({autoKeepEnabled:e.target.checked})}/></label>
+ <label className="settingRow"><span>{L('重启后记住市场 Auto 状态',"Remember WFM 'Auto' status when TennoLedger is restarted")}</span><input type="checkbox" role="switch" checked={p.autoKeepEnabled} onChange={e=>update({autoKeepEnabled:e.target.checked})}/></label>
  <label className="settingRow"><span>{L('切换 Auto 模式时不再询问是否记住',`Don't show "remember Auto status" window when changing 'Auto' mode`)}</span><input type="checkbox" role="switch" checked={p.skipWarningAutoKeep} onChange={e=>update({skipWarningAutoKeep:e.target.checked})}/></label>
  {(error||appError||actionError)&&<p role="alert">{error||appError||actionError}</p>}
  </section>;

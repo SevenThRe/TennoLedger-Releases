@@ -739,10 +739,19 @@ export function computeFoundryCardFan(count: number): FoundryCardFanPose[] {
   ];
 }
 
+function pickFoundryVariant<T>(variants: readonly T[], seed?: number): T {
+  if (seed === undefined || !Number.isFinite(seed)) {
+    return variants[0];
+  }
+  const idx = ((Math.trunc(seed) % variants.length) + variants.length) % variants.length;
+  return variants[idx];
+}
+
 export function formatFoundryReadyMessage(
   notice: OrdisFoundryReadyNotice,
   en: boolean,
   appearance?: OrdisAppearance,
+  seed = 0,
 ): string {
   const itemName = en ? notice.nameEn : notice.nameZh || notice.nameEn;
   const effective = appearance !== undefined ? parseCompanionAppearance(appearance) : 'sentinel';
@@ -752,27 +761,52 @@ export function formatFoundryReadyMessage(
       : `「${itemName}」已于铸造厂竣工，腾诺，烦请移步核验领取。`;
   }
   if (effective === 'cephalon') {
-    return en
-      ? `Operator, Orbiter Foundry telemetry confirms "${itemName}" is complete and ready to claim.`
-      : `指挥官，全息铸造队列回报：「${itemName}」已锻造完成，现可从铸造厂领取。`;
+    return pickFoundryVariant(
+      en
+        ? [
+            `Operator, Ordis has finished fabricating "${itemName}"—please claim it in the Foundry!`,
+            `Operator! "${itemName}" is ready and waiting in the Foundry!`,
+            `Operator, Ordis has completed the "${itemName}" blueprint—ready to claim now!`,
+          ]
+        : [
+            `指挥官，奥迪斯已为您完成「${itemName}」的制造——请前往铸造厂领取！`,
+            `指挥官！铸造厂里的「${itemName}」已经就绪，去铸造厂看看吧！`,
+            `指挥官，奥迪斯完成了一份「${itemName}」的蓝图，现已备妥待领！`,
+          ],
+      seed,
+    );
   }
   if (effective === 'dafeiyu') {
     return en
       ? `Ding! "${itemName}" is fresh out of the Foundry like steamed white rice—come claim it!`
       : `叮咚！「${itemName}」像热腾腾的白饭一样出锅啦，主人快来铸造厂端走吧～`;
   }
-  return en
-    ? `"${itemName}" has finished crafting in the Foundry and is ready to claim.`
-    : `「${itemName}」已在铸造厂锻造完成，随时可以领取。`;
+  return pickFoundryVariant(
+    en
+      ? [
+          `Ordis has completed the "${itemName}" blueprint. Check the Foundry!`,
+          `Operator, the Foundry has finished crafting "${itemName}". Check the Foundry!`,
+          `The Foundry has "${itemName}" ready for you, Operator!`,
+          `Foundry construction complete: "${itemName}" is ready to claim. Check the Foundry!`,
+        ]
+      : [
+          `中枢奥迪斯完成了「${itemName}」的蓝图。去铸造厂看看吧！`,
+          `指挥官，铸造厂已完成「${itemName}」的制造。去铸造厂看看吧！`,
+          `铸造厂为您准备好了「${itemName}」，指挥官。快去领取吧！`,
+          `中枢奥迪斯向您汇报：「${itemName}」已经造好了。去铸造厂看看吧！`,
+        ],
+    seed,
+  );
 }
 
 export function formatFoundryReadyBatchMessage(
   notices: readonly OrdisFoundryReadyNotice[],
   en: boolean,
   appearance?: OrdisAppearance,
+  seed = 0,
 ): string {
   if (notices.length === 0) return '';
-  if (notices.length === 1) return formatFoundryReadyMessage(notices[0], en, appearance);
+  if (notices.length === 1) return formatFoundryReadyMessage(notices[0], en, appearance, seed);
 
   const effective = appearance !== undefined ? parseCompanionAppearance(appearance) : 'sentinel';
   const labels = notices.map(n => (en ? n.nameEn : n.nameZh || n.nameEn));
@@ -783,12 +817,27 @@ export function formatFoundryReadyBatchMessage(
         return `${joined}均已在铸造厂竣工，腾诺，请按序清点领取。`;
       }
       if (effective === 'cephalon') {
-        return `指挥官，铸造厂队列回报：${joined}均已锻造完成，现可领取。`;
+        return pickFoundryVariant(
+          [
+            `指挥官，奥迪斯已为您完成${joined}的制造——请前往铸造厂领取！`,
+            `指挥官！铸造厂里的${joined}已经就绪，去铸造厂看看吧！`,
+            `指挥官，奥迪斯完成了${joined}的蓝图，现已备妥待领！`,
+          ],
+          seed,
+        );
       }
       if (effective === 'dafeiyu') {
         return `${joined}都热腾腾出锅啦！主人快来铸造厂开饭领取～`;
       }
-      return `${joined}已在铸造厂锻造完成，可以前往领取。`;
+      return pickFoundryVariant(
+        [
+          `中枢奥迪斯完成了${joined}的蓝图。去铸造厂看看吧！`,
+          `指挥官，铸造厂已完成${joined}的制造。去铸造厂看看吧！`,
+          `铸造厂为您准备好了${joined}，指挥官。快去领取吧！`,
+          `中枢奥迪斯向您汇报：${joined}都已经造好了。去铸造厂看看吧！`,
+        ],
+        seed,
+      );
     }
     const enList =
       labels.length === 2
@@ -798,12 +847,27 @@ export function formatFoundryReadyBatchMessage(
       return `${enList} have concluded fabrication in the Foundry, Tenno—ready for claim.`;
     }
     if (effective === 'cephalon') {
-      return `Operator, Foundry telemetry confirms ${enList} are complete and ready to claim.`;
+      return pickFoundryVariant(
+        [
+          `Operator, Ordis has finished fabricating ${enList}—please claim them in the Foundry!`,
+          `Operator! ${enList} are ready and waiting in the Foundry!`,
+          `Operator, Ordis has completed the ${enList} blueprints—ready to claim now!`,
+        ],
+        seed,
+      );
     }
     if (effective === 'dafeiyu') {
       return `Ding! ${enList} just came out of the Foundry piping hot—come claim them!`;
     }
-    return `${enList} have finished crafting in the Foundry and are ready to claim.`;
+    return pickFoundryVariant(
+      [
+        `Ordis has completed the ${enList} blueprints. Check the Foundry!`,
+        `Operator, the Foundry has finished crafting ${enList}. Check the Foundry!`,
+        `The Foundry has ${enList} ready for you, Operator!`,
+        `Foundry construction complete: ${enList} are ready to claim. Check the Foundry!`,
+      ],
+      seed,
+    );
   }
 
   if (!en) {
@@ -815,23 +879,54 @@ export function formatFoundryReadyBatchMessage(
       return `${head}等 ${notices.length} 件造物已于铸造厂竣工，腾诺，请移步清点领取。`;
     }
     if (effective === 'cephalon') {
-      return `指挥官，铸造厂队列回报：${head}等 ${notices.length} 件装备已锻造完成，现可领取。`;
+      return pickFoundryVariant(
+        [
+          `指挥官，奥迪斯已为您完成${head}等 ${notices.length} 份蓝图——请前往铸造厂领取！`,
+          `指挥官！铸造厂里的${head}等 ${notices.length} 件物品已经就绪，去铸造厂看看吧！`,
+          `指挥官，奥迪斯完成了${head}等 ${notices.length} 件物品的制造，现已备妥待领！`,
+        ],
+        seed,
+      );
     }
     if (effective === 'dafeiyu') {
       return `${head}等 ${notices.length} 件好东西都出锅啦！主人快来铸造厂收菜吧～`;
     }
-    return `${head}等 ${notices.length} 件道具均已锻造完成，可以前往铸造厂领取。`;
+    return pickFoundryVariant(
+      [
+        `中枢奥迪斯完成了${head}等 ${notices.length} 份蓝图。去铸造厂看看吧！`,
+        `指挥官，铸造厂已完成${head}等 ${notices.length} 件物品的制造。去铸造厂看看吧！`,
+        `铸造厂为您准备好了${head}等 ${notices.length} 件物品，指挥官。快去领取吧！`,
+        `中枢奥迪斯向您汇报：${head}等 ${notices.length} 份蓝图都已经造好了。去铸造厂看看吧！`,
+      ],
+      seed,
+    );
   }
+  const headEn = `"${labels[0]}", "${labels[1]}", "${labels[2]}"`;
   const rest = notices.length - 3;
   const moreLabel = `${rest} more ${rest === 1 ? 'item' : 'items'}`;
   if (effective === 'daklo') {
-    return `"${labels[0]}", "${labels[1]}", "${labels[2]}" and ${moreLabel} have concluded fabrication in the Foundry, Tenno—ready for claim.`;
+    return `${headEn} and ${moreLabel} have concluded fabrication in the Foundry, Tenno—ready for claim.`;
   }
   if (effective === 'cephalon') {
-    return `Operator, Foundry telemetry confirms "${labels[0]}", "${labels[1]}", "${labels[2]}" and ${moreLabel} are complete and ready to claim.`;
+    return pickFoundryVariant(
+      [
+        `Operator, Ordis has finished fabricating ${headEn} and ${moreLabel}—please claim them in the Foundry!`,
+        `Operator! ${headEn} and ${moreLabel} are ready and waiting in the Foundry!`,
+        `Operator, Ordis has completed ${headEn} and ${moreLabel}—ready to claim now!`,
+      ],
+      seed,
+    );
   }
   if (effective === 'dafeiyu') {
-    return `"${labels[0]}", "${labels[1]}", "${labels[2]}" and ${moreLabel} are piping hot out of the Foundry—come claim them!`;
+    return `${headEn} and ${moreLabel} are piping hot out of the Foundry—come claim them!`;
   }
-  return `"${labels[0]}", "${labels[1]}", "${labels[2]}" and ${moreLabel} have finished crafting in the Foundry and are ready to claim.`;
+  return pickFoundryVariant(
+    [
+      `Ordis has completed ${headEn} and ${moreLabel}. Check the Foundry!`,
+      `Operator, the Foundry has finished crafting ${headEn} and ${moreLabel}. Check the Foundry!`,
+      `The Foundry has ${headEn} and ${moreLabel} ready for you, Operator!`,
+      `Foundry construction complete: ${headEn} and ${moreLabel} are ready to claim. Check the Foundry!`,
+    ],
+    seed,
+  );
 }

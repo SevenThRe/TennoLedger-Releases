@@ -10,9 +10,42 @@ export type BulkPlan={id:string;context:BulkContext;createdAt:string;action:Bulk
 export const sameBulkContext=(a:BulkContext,b:BulkContext)=>!!a.accountId&&a.accountId===b.accountId&&a.platform===b.platform;
 export const bulkVariant=(o:BulkOrder)=>JSON.stringify([o.itemId,o.type,o.rank??null,o.subtype??'',o.charges??null,o.amberStars??null,o.cyanStars??null,Math.max(1,o.perTrade??1)]);
 export const bulkOrderFingerprint=(o:BulkOrder)=>JSON.stringify([o.id,bulkVariant(o),o.platinum,o.quantity,o.visible!==false]);
+const BULK_SUPPLY_WALL_MIN_QUANTITY=3;
+type BulkOffer={price:number;quantity:number};
+function trimUpperBulkOutliers(offers:BulkOffer[]):BulkOffer[]{
+ const out=[...offers];
+ if(out.length<=1)return out;
+ for(let i=2;i<out.length;i++){
+  const prev=out[i-1].price,curr=out[i].price;
+  if(curr>=prev*2&&curr-prev>=8){out.length=i;return out;}
+ }
+ if(out.length===2&&out[1].price>=out[0].price*2&&out[1].price-out[0].price>=8)out.length=1;
+ return out;
+}
+function isBulkLowballBait(p0:number,p1:number):boolean{
+ return (p0<=p1*0.65&&p1-p0>=4)||(p0<=p1*0.5&&p1-p0>=3);
+}
 export function matchingBulkPrice(order:BulkOrder,quotes:readonly BulkQuote[],ownIds:ReadonlySet<string>,accountId:string):number|null{
- const prices=quotes.filter(q=>q.user&&q.user.id!==accountId&&!ownIds.has(q.id)&&q.user.status==='ingame'&&q.user.locale==='en'&&q.visible!==false&&q.quantity>0&&bulkVariant(q)===bulkVariant(order)&&Number.isSafeInteger(q.platinum)&&q.platinum>0&&q.platinum<=800000).map(q=>q.platinum);
- return prices.length?(order.type==='sell'?Math.min(...prices):Math.max(...prices)):null;
+ const targetVariant=bulkVariant(order);
+ const eligible=quotes.filter(q=>q.user&&q.user.id&&q.user.id!==accountId&&!ownIds.has(q.id)&&q.user.status==='ingame'&&q.visible!==false&&Number.isSafeInteger(q.quantity)&&q.quantity>0&&bulkVariant(q)===targetVariant&&Number.isSafeInteger(q.platinum)&&q.platinum>0&&q.platinum<=800000);
+ if(!eligible.length)return null;
+ if(order.type==='buy'){
+  return Math.max(...eligible.map(q=>q.platinum));
+ }
+ const sellers=new Map<string,BulkOffer>();
+ for(const q of eligible){
+  const sellerId=q.user!.id!;
+  const current=sellers.get(sellerId);
+  if(!current||q.platinum<current.price)sellers.set(sellerId,{price:q.platinum,quantity:q.quantity});
+  else if(q.platinum===current.price)current.quantity+=q.quantity;
+ }
+ const sorted=[...sellers.values()].sort((a,b)=>a.price-b.price||b.quantity-a.quantity).slice(0,5);
+ if(!sorted.length)return null;
+ const top=trimUpperBulkOutliers(sorted);
+ const effective=top.length>=3&&isBulkLowballBait(top[0].price,top[1].price)?top.slice(1):top;
+ if(effective.length===1)return effective[0].price;
+ if(effective.length===2)return effective[0].quantity>=BULK_SUPPLY_WALL_MIN_QUANTITY?effective[0].price:Math.round((effective[0].price+effective[1].price)/2);
+ return effective[0].quantity>=BULK_SUPPLY_WALL_MIN_QUANTITY?effective[0].price:effective[1].price;
 }
 export function buildBulkPlan(action:BulkAction,selected:readonly BulkOrder[],all:readonly BulkOrder[],context:BulkContext,options:{id:string;createdAt:string;label:(o:BulkOrder)=>string;prices?:ReadonlyMap<string,number|null>;priceErrors?:ReadonlySet<string>;owned?:ReadonlyMap<string,number|null>;scope?:BulkScope}):BulkPlan{
  if(!context.accountId||!['pc','ps4','xbox','switch'].includes(context.platform))throw Error('请重新登录并读取当前市场账号');
@@ -22,7 +55,7 @@ export function buildBulkPlan(action:BulkAction,selected:readonly BulkOrder[],al
  if(action==='fix')for(const o of all)if(!ids.has(o.id)&&o.type==='sell')reserved.set(bulkVariant(o),(reserved.get(bulkVariant(o))??0)+o.quantity);
  const plannedPrices=new Set<string>();
  const items=chosen.map(original=>{
-  const order=structuredClone(original),item:BulkItem={order,label:options.label(order),action:null,body:{},reason:'',source:action==='prices'?'WFM · 游戏中 · 英文 · 相同规格':action==='fix'?'本次完整库存':'当前订单'};
+  const order=structuredClone(original),item:BulkItem={order,label:options.label(order),action:null,body:{},reason:'',source:action==='prices'?'WFM · 游戏中 · 相同规格（深度参考价）':action==='fix'?'本次完整库存':'当前订单'};
   if(!order.itemId||!['sell','buy'].includes(order.type)||!Number.isSafeInteger(order.quantity)||order.quantity<1){item.reason='订单数据不完整';return item;}
   if(action==='delete'){item.action='delete';return item;}
   if(action==='show'||action==='hide'){const visible=action==='show';if((order.visible!==false)===visible)item.reason='无需变更';else {item.action='update';item.body={visible};}return item;}

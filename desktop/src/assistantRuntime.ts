@@ -7,6 +7,7 @@ import {
 } from './assistantMarketRuntime.ts';
 import type { WfmSessionInfo } from './assistantMarketModel.ts';
 import { parseMarketPresence } from './marketPresenceModel.ts';
+import { marketAutoKey } from './marketPreferencesModel.ts';
 import type {
   AssistantCatalogItem,
   AssistantContext,
@@ -351,6 +352,9 @@ export function createTauriAssistantHooks(options: {
         status === 'auto'
           ? await callPresence('auto', 'true')
           : await callPresence('set', status);
+      try {
+        localStorage.setItem(marketAutoKey(account, platform), status === 'auto' ? 'true' : 'false');
+      } catch {}
 
       return {
         available: true,

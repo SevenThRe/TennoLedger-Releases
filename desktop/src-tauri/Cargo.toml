@@ -1,6 +1,6 @@
 [package]
 name = "myframe-desktop"
-version = "0.1.21"
+version = "0.1.22"
 license = "MIT"
 edition = "2021"
 default-run = "myframe-desktop"

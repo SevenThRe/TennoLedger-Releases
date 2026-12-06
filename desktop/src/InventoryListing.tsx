@@ -1,5 +1,5 @@
 import {createPortal} from 'react-dom';
-import {useEffect,useMemo,useRef,useState} from 'react';
+import {useContext,useEffect,useMemo,useRef,useState} from 'react';
 import {AnimatePresence,m} from 'motion/react';
 import {MotionNumber,modalBackdropProps,modalPanelProps,useMotion} from './MotionProvider';
 import {invoke} from '@tauri-apps/api/core';
@@ -8,8 +8,9 @@ import {useAccounts} from './AccountProvider';
 import {useMarketSession,type MarketSession} from './MarketAccount';
 import {useEscapeHandler} from './escapeStack';
 import {useFocusTrap} from './useFocusTrap';
-import {allocateListings,defaultListingOptions,InventoryListingRunner,listingOrdersFingerprint,validateListingOptions,type ListingOptions,type ListingQuote,type ListingResult,type ListingRow,type ListingOrder} from './inventoryListingModel';
+import {allocateListings,buildListingInventoryGuard,defaultListingOptions,InventoryListingRunner,listingOrdersFingerprint,listingPrice,matchesListingInventoryGuard,validateListingOptions,type ListingCandidate,type ListingOptions,type ListingQuote,type ListingResult,type ListingRow,type ListingOrder} from './inventoryListingModel';
 import {assertListingSession,assertListingSnapshot,decodeListingOrders,listingContext,listingRequest,loadListingInputs,loadListingQuote,type ListingCatalogItem,type ListingInputs} from './inventoryListingService';
+import {InventoryPriceContext} from './InventorySale';
 import type {LiveCollection} from './useCollectionSnapshot';
 import {notifyMarketOrdersChanged} from './marketEvents';
 import {craftingNames} from './itemNames';
@@ -21,6 +22,8 @@ const QUOTE_PREPARE_CONCURRENCY=3;
 const noopWait=async()=>{};
 
 type PreviewFilter='active'|'warn'|'skipped';
+type RowDraft={quantity?:string;price?:string};
+type JournalSummary={rowName?:string;quantity?:number;price?:number|null;itemNames?:Record<string,string>};
 
 function isDefaultConfig(o:ListingOptions,protect:boolean){
  return protect
@@ -38,44 +41,128 @@ function isDefaultConfig(o:ListingOptions,protect:boolean){
   &&o.maxQuantity===defaultListingOptions.maxQuantity;
 }
 
+function estimateCandidateValue(candidate:ListingCandidate,cachedPrices:Readonly<Record<string,number>>):number{
+ const direct=cachedPrices[candidate.id];
+ if(typeof direct==='number'&&Number.isFinite(direct)&&direct>0)return direct;
+ let sum=0;
+ for(const p of candidate.parts){
+  const unit=cachedPrices[p.id];
+  if(typeof unit==='number'&&Number.isFinite(unit)&&unit>0)sum+=unit*p.quantity;
+ }
+ return sum;
+}
+
+function parseJournalSummary(raw:string):JournalSummary|null{
+ if(!raw||raw==='Storage unavailable')return null;
+ try{
+  const parsed=JSON.parse(raw) as {rowName?:string;row?:{candidate?:{name?:string};quantity?:number;price?:number|null};itemNames?:Record<string,string>};
+  return {
+   rowName:parsed.rowName??parsed.row?.candidate?.name,
+   quantity:parsed.row?.quantity,
+   price:parsed.row?.price,
+   itemNames:parsed.itemNames,
+  };
+ }catch{
+  return null;
+ }
+}
+
+function validateOptionsMessage(o:ListingOptions,en:boolean):string{
+ try{
+  validateListingOptions(o);
+  return '';
+ }catch{
+  if(!Number.isSafeInteger(o.minimum)||o.minimum<1)return en?'Minimum price must be an integer >= 1':'最低售价需为 ≥ 1 的整数';
+  if(!Number.isSafeInteger(o.maximum)||o.maximum<1||o.maximum>800000)return en?'Maximum price must be between 1 and 800,000':'最高售价需在 1–800000 之间';
+  if(o.minimum>o.maximum)return en?'Minimum price cannot exceed maximum price':'最低售价不能高于最高售价';
+  if(!Number.isSafeInteger(o.maxOrders)||o.maxOrders<1||o.maxOrders>100)return en?'Order limit must be between 1 and 100':'最多订单数需在 1–100 之间';
+  if(!Number.isSafeInteger(o.maxQuantity)||o.maxQuantity<1||o.maxQuantity>9998)return en?'Max added quantity must be between 1 and 9,998':'每项最多追加数量需在 1–9998 之间';
+  return en?'Invalid configuration values':'配置数值无效';
+ }
+}
+
 export default function InventoryListing({items,filteredIds,en}:{items:ListingCatalogItem[];filteredIds?:string[];en:boolean}){
- const L=(zh:string,english:string)=>en?english:zh,session=useMarketSession(),accounts=useAccounts(),{reduced}=useMotion();
- const [open,setOpen]=useState(false),[options,setOptions]=useState<ListingOptions>({...defaultListingOptions}),[protect,setProtect]=useState(true),[scopeMode,setScopeMode]=useState('all'),[inputs,setInputs]=useState<ListingInputs|null>(null),[quotes,setQuotes]=useState<Record<string,ListingQuote>>({}),[previewAt,setPreviewAt]=useState(0),[actionableIds,setActionableIds]=useState<Set<string>>(()=>new Set()),[selection,setSelection]=useState<Set<string>|undefined>(),[overrides,setOverrides]=useState<Record<string,{quantity:number;price:number}>>({}),[busy,setBusy]=useState(false),[running,setRunning]=useState(false),[progress,setProgress]=useState(''),[progressRatio,setProgressRatio]=useState(0),[error,setError]=useState(''),[ack,setAck]=useState(false),[accountAck,setAccountAck]=useState(false),[results,setResults]=useState<ListingResult[]>([]),[journal,setJournal]=useState(''),[checkedOrders,setCheckedOrders]=useState<ListingOrder[]|null>(null),[presetName,setPresetName]=useState('Default'),[presets,setPresets]=useState<Record<string,{options:ListingOptions;protect:boolean}>>({}),[presetSaved,setPresetSaved]=useState(false),[rulesCollapsed,setRulesCollapsed]=useState(false),[rowFilter,setRowFilter]=useState<PreviewFilter>('active');
+ const L=(zh:string,english:string)=>en?english:zh,session=useMarketSession(),accounts=useAccounts(),{reduced}=useMotion(),cachedPrices=useContext(InventoryPriceContext);
+ const [open,setOpen]=useState(false),[options,setOptions]=useState<ListingOptions>({...defaultListingOptions}),[protect,setProtect]=useState(true),[scopeMode,setScopeMode]=useState('all'),[inputs,setInputs]=useState<ListingInputs|null>(null),[quotes,setQuotes]=useState<Record<string,ListingQuote>>({}),[previewAt,setPreviewAt]=useState(0),[actionableIds,setActionableIds]=useState<Set<string>>(()=>new Set()),[activeOrder,setActiveOrder]=useState<string[]>([]),[selection,setSelection]=useState<Set<string>|undefined>(),[overrides,setOverrides]=useState<Record<string,{quantity:number;price:number}>>({}),[drafts,setDrafts]=useState<Record<string,RowDraft>>({}),[postedByCandidate,setPostedByCandidate]=useState<Record<string,{quantity:number;price:number;parts:{id:string;quantity:number}[]}>>({}),[busy,setBusy]=useState(false),[running,setRunning]=useState(false),[progress,setProgress]=useState(''),[progressRatio,setProgressRatio]=useState(0),[error,setError]=useState(''),[notice,setNotice]=useState(''),[ack,setAck]=useState(false),[accountAck,setAccountAck]=useState(false),[results,setResults]=useState<ListingResult[]>([]),[journal,setJournal]=useState(''),[checkedOrders,setCheckedOrders]=useState<ListingOrder[]|null>(null),[presetName,setPresetName]=useState('Default'),[presets,setPresets]=useState<Record<string,{options:ListingOptions;protect:boolean}>>({}),[presetSaved,setPresetSaved]=useState(false),[rulesCollapsed,setRulesCollapsed]=useState(false),[rowFilter,setRowFilter]=useState<PreviewFilter>('active'),[nowTick,setNowTick]=useState(()=>Date.now());
  const latch=useRef(false),runner=useRef<InventoryListingRunner|null>(null),generation=useRef(0),alive=useRef(true),context=useRef({session,scope:accounts.scope}),dialogRef=useRef<HTMLElement|null>(null),tableRef=useRef<HTMLDivElement|null>(null),presetSavedTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
  context.current={session,scope:accounts.scope};
  const key='tennoledger.inventory-listing.v1.'+JSON.stringify([session.accountId,session.platform,accounts.scope]);
  const journalKey='tennoledger.inventory-listing.v1.'+JSON.stringify([session.accountId,session.platform])+'.journal';
- const invalidate=()=>{generation.current++;runner.current?.cancel();setInputs(null);setActionableIds(new Set());setResults([]);setAck(false);setAccountAck(false);setRulesCollapsed(false);setRowFilter('active');};
- useEffect(()=>{invalidate();setCheckedOrders(null);try{setJournal(localStorage.getItem(journalKey)??'');const stored=JSON.parse(localStorage.getItem(key+'.presets')??'{}');if(!stored||typeof stored!=='object'||Array.isArray(stored))throw Error('Invalid presets');setPresets(stored);}catch{setJournal('Storage unavailable');setError(L('无法读取上次任务记录','Cannot read previous task'));}},[key,session.sessionGeneration]);
+ const effectiveScopeMode=filteredIds?scopeMode:'all';
+ const invalidate=()=>{generation.current++;runner.current?.cancel();setInputs(null);setQuotes({});setPreviewAt(0);setActionableIds(new Set());setActiveOrder([]);setDrafts({});setOverrides({});setPostedByCandidate({});setSelection(undefined);setResults([]);setNotice('');setAck(false);setAccountAck(false);setRulesCollapsed(false);setRowFilter('active');};
+ useEffect(()=>{
+  if(!filteredIds&&scopeMode!=='all')setScopeMode('all');
+ },[filteredIds,scopeMode]);
+ useEffect(()=>{
+  invalidate();setCheckedOrders(null);setError('');
+  try{
+   setJournal(localStorage.getItem(journalKey)??'');
+  }catch{
+   setJournal('Storage unavailable');
+   setError(L('无法读取上次任务记录','Cannot read previous task'));
+  }
+  try{
+   const stored=JSON.parse(localStorage.getItem(key+'.presets')??'{}');
+   if(!stored||typeof stored!=='object'||Array.isArray(stored))setPresets({});
+   else setPresets(stored);
+  }catch{
+   setPresets({});
+  }
+ },[key,session.sessionGeneration]);
  useEffect(()=>{alive.current=true;return()=>{alive.current=false;generation.current++;runner.current?.cancel();if(presetSavedTimer.current)clearTimeout(presetSavedTimer.current);};},[]);
+ useEffect(()=>{
+  if(!open||!previewAt||running)return;
+  setNowTick(Date.now());
+  const timer=setInterval(()=>{if(alive.current)setNowTick(Date.now());},5000);
+  return()=>clearInterval(timer);
+ },[open,previewAt,running]);
 
  const itemById=useMemo(()=>new Map(items.map(i=>[i.id,i])),[items]);
  const fallbackDescribe=useMemo(()=>craftingNames(itemById,en),[itemById,en]);
  const filteredIdKey=filteredIds?filteredIds.join('\0'):'';
  const filteredIdSet=useMemo(()=>filteredIds?new Set(filteredIds):null,[filteredIdKey]);
 
- const candidates=useMemo(()=>inputs?.candidates.filter(c=>scopeMode==='all'||c.parts.every(p=>filteredIdSet?.has(p.id)))??[],[inputs,scopeMode,filteredIdSet]);
- const preview=useMemo(()=>{if(!inputs)return null;try{return allocateListings(inputs.candidates,inputs.stock,inputs.reserved,inputs.listed,quotes,options,previewAt||Date.now(),selection??new Set(candidates.map(c=>c.id)),overrides);}catch{return null;}},[inputs,candidates,quotes,options,previewAt,selection,overrides]);
+ const candidates=useMemo(()=>inputs?.candidates.filter(c=>effectiveScopeMode==='all'||c.parts.every(p=>filteredIdSet?.has(p.id)))??[],[inputs,effectiveScopeMode,filteredIdSet]);
+ const candidateIdSet=useMemo(()=>new Set(candidates.map(c=>c.id)),[candidates]);
+ const optionError=useMemo(()=>validateOptionsMessage(options,en),[options,en]);
+ const preview=useMemo(()=>{if(!inputs||optionError)return null;try{return allocateListings(inputs.candidates,inputs.stock,inputs.reserved,inputs.listed,quotes,options,previewAt||Date.now(),selection??candidateIdSet,overrides);}catch{return null;}},[inputs,optionError,candidateIdSet,quotes,options,previewAt,selection,overrides]);
 
  const changes=preview?.rows.filter(r=>r.quantity>0)??[],warningRows=changes.filter(r=>r.warnings.length>0),warnings=warningRows.length>0;
+ const oldestActiveQuoteAt=useMemo(()=>{
+  let oldest=Infinity;
+  for(const r of changes){
+   if(r.quoteAt>0&&r.quoteAt<oldest)oldest=r.quoteAt;
+  }
+  return Number.isFinite(oldest)?oldest:previewAt;
+ },[changes,previewAt]);
+ const quotesStale=Boolean(preview&&oldestActiveQuoteAt>0&&nowTick-oldestActiveQuoteAt>120000);
 
+ const activeOrderIndex=useMemo(()=>new Map(activeOrder.map((id,idx)=>[id,idx])),[activeOrder]);
  const activeRows=useMemo(()=>{
   if(!preview)return [];
   const rows=preview.rows.filter(r=>r.quantity>0||actionableIds.has(r.candidate.id));
-  return rows.sort((a,b)=>Number(b.quantity>0)-Number(a.quantity>0)||Number(b.available>0)-Number(a.available>0));
- },[preview,actionableIds]);
+  return rows.sort((a,b)=>{
+   const idxA=activeOrderIndex.get(a.candidate.id);
+   const idxB=activeOrderIndex.get(b.candidate.id);
+   if(idxA!==undefined&&idxB!==undefined)return idxA-idxB;
+   if(idxA!==undefined)return -1;
+   if(idxB!==undefined)return 1;
+   return Number(b.quantity>0)-Number(a.quantity>0)||Number(b.available>0)-Number(a.available>0);
+  });
+ },[preview,actionableIds,activeOrderIndex]);
 
  const skippedRows=useMemo(()=>{
   if(!preview||!inputs)return [];
   const activeSet=new Set(activeRows.map(r=>r.candidate.id));
   const rows=preview.rows.filter(r=>{
    if(activeSet.has(r.candidate.id))return false;
+   if(effectiveScopeMode==='filtered'&&!candidateIdSet.has(r.candidate.id))return false;
    const hasStock=r.parts.some(p=>(inputs.stock[p.id]??0)>0);
    const hasListed=r.parts.some(p=>(inputs.listed[p.id]??0)>0);
    return hasStock||hasListed||Boolean(r.candidate.blockedReason);
   });
   return rows.sort((a,b)=>Number(b.available>0)-Number(a.available>0)||Number(b.candidate.kind==='part')-Number(a.candidate.kind==='part'));
- },[preview,inputs,activeRows]);
+ },[preview,inputs,activeRows,effectiveScopeMode,candidateIdSet]);
 
  const effectiveFilter:PreviewFilter=rowFilter==='warn'&&warningRows.length===0?'active':rowFilter;
  const visibleRows=useMemo(()=>{
@@ -89,13 +176,31 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
   if(tableRef.current)tableRef.current.scrollTop=0;
  };
 
- const editOptions=(next:ListingOptions)=>{setOptions(next);invalidate();};
+ const editOptions=(next:ListingOptions)=>{
+  setOptions(next);
+  setAck(false);
+  setAccountAck(false);
+  setResults([]);
+  setDrafts({});
+  setError('');
+ };
 
- async function prepare(){if(latch.current)return;latch.current=true;setBusy(true);setError('');setInputs(null);setActionableIds(new Set());setResults([]);setAck(false);setAccountAck(false);setOverrides({});setSelection(undefined);setProgress('');setProgressRatio(0);const run=++generation.current,ctx={session:{...session},scope:accounts.scope};
+ async function prepare(){if(latch.current)return;latch.current=true;setBusy(true);setError('');setNotice('');setInputs(null);setQuotes({});setPreviewAt(0);setActionableIds(new Set());setActiveOrder([]);setPostedByCandidate({});setResults([]);setAck(false);setAccountAck(false);setOverrides({});setDrafts({});setSelection(undefined);setProgress('');setProgressRatio(0);const run=++generation.current,ctx={session:{...session},scope:accounts.scope};
   try{if(!native)throw Error('Desktop app required');validateListingOptions(options);assertListingSession(ctx.session);const data=await loadListingInputs(items,en,ctx.session,ctx.scope,protect);const loaded:Record<string,ListingQuote>={};
-   const eligible=data.candidates.filter(c=>(scopeMode==='all'||c.parts.every(p=>filteredIdSet?.has(p.id)))&&c.parts.every(p=>data.stock[p.id]!=null&&data.reserved[p.id]!=null&&data.stock[p.id]!-data.reserved[p.id]!-(data.listed[p.id]??0)>=p.quantity));
-   eligible.sort((a,b)=>(options.preferSets?Number(b.kind==='set')-Number(a.kind==='set'):Number(a.kind==='set')-Number(b.kind==='set'))||a.id.localeCompare(b.id));const limited=eligible.length>100;eligible.splice(100);if(limited)setError(L('本次仅核价前 100 项，其余项不会发布；可用当前部件筛选缩小范围','Only the first 100 candidates are quoted; remaining items will not post. Narrow the part filter if needed'));
-   let nextIndex=0,doneCount=0;
+   const eligible=data.candidates.filter(c=>(effectiveScopeMode==='all'||c.parts.every(p=>filteredIdSet?.has(p.id)))&&!c.blockedReason&&c.parts.every(p=>data.stock[p.id]!=null&&data.reserved[p.id]!=null&&data.stock[p.id]!-data.reserved[p.id]!-(data.listed[p.id]??0)>=p.quantity));
+   const estimatedValue=new Map(eligible.map(c=>[c.id,estimateCandidateValue(c,cachedPrices)]));
+   eligible.sort((a,b)=>{
+    const kindOrder=options.preferSets?Number(b.kind==='set')-Number(a.kind==='set'):Number(a.kind==='set')-Number(b.kind==='set');
+    if(kindOrder!==0)return kindOrder;
+    const valDiff=(estimatedValue.get(b.id)??0)-(estimatedValue.get(a.id)??0);
+    if(valDiff!==0)return valDiff;
+    return a.id.localeCompare(b.id);
+   });
+   const limited=eligible.length>100;
+   eligible.splice(100);
+   const notices:string[]=[...data.orderWarnings];
+   if(limited)notices.push(L('已按估价优先核价前 100 项，其余项不会发布；可用当前部件筛选缩小范围','Quoted the top 100 candidates by estimated value; remaining items will not post. Narrow the part filter if needed'));
+   let nextIndex=0,doneCount=0,failedQuotes=0,firstQuoteError='';
    const worker=async()=>{
     while(run===generation.current&&alive.current){
      const idx=nextIndex++;
@@ -104,7 +209,10 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
      try{
       const quote=await loadListingQuote(candidate,ctx.session);
       if(run===generation.current&&alive.current)loaded[candidate.itemId]=quote;
-     }catch{}
+     }catch(err){
+      failedQuotes++;
+      if(!firstQuoteError)firstQuoteError=err instanceof Error?err.message:String(err);
+     }
      if(run===generation.current&&alive.current){
       doneCount++;
       setProgress(`${doneCount} / ${eligible.length}`);
@@ -115,45 +223,105 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
    await Promise.all(Array.from({length:Math.min(QUOTE_PREPARE_CONCURRENCY,eligible.length)},worker));
    if(run!==generation.current||!alive.current)return;
    if(run!==generation.current||listingContext(ctx.session)!==listingContext(context.current.session)||ctx.scope!==context.current.scope)throw Error('Account changed');
+   if(failedQuotes>0)notices.push(L(`有 ${failedQuotes} 项报价拉取失败（已跳过）：${firstQuoteError}`,`${failedQuotes} quote lookups failed (skipped): ${firstQuoteError}`));
    const builtAt=Date.now();
-   const scopedCandidates=data.candidates.filter(c=>scopeMode==='all'||c.parts.every(p=>filteredIdSet?.has(p.id)));
+   const scopedCandidates=data.candidates.filter(c=>effectiveScopeMode==='all'||c.parts.every(p=>filteredIdSet?.has(p.id)));
    const initialPlan=allocateListings(data.candidates,data.stock,data.reserved,data.listed,loaded,options,builtAt,new Set(scopedCandidates.map(c=>c.id)),{});
-   const initialActive=new Set(initialPlan.rows.filter(r=>r.quantity>0).map(r=>r.candidate.id));
-   setInputs(data);setQuotes(loaded);setPreviewAt(builtAt);setActionableIds(initialActive);setProgress('');setProgressRatio(0);setRowFilter(initialActive.size>0?'active':'skipped');setRulesCollapsed(true);
+   const initialActiveRows=initialPlan.rows.filter(r=>r.quantity>0);
+   const initialActive=new Set(initialActiveRows.map(r=>r.candidate.id));
+   setInputs(data);setQuotes(loaded);setPreviewAt(builtAt);setNowTick(builtAt);setActionableIds(initialActive);setActiveOrder(initialActiveRows.map(r=>r.candidate.id));setNotice(notices.join(' · '));setProgress('');setProgressRatio(0);setRowFilter(initialActive.size>0?'active':'skipped');setRulesCollapsed(true);
    if(tableRef.current)tableRef.current.scrollTop=0;
   }catch(e){setError(String(e));}finally{latch.current=false;if(alive.current)setBusy(false);}
  }
 
- async function execute(){if(latch.current||!inputs||!preview||!changes.length||!accountAck||warnings&&!ack||journal)return;latch.current=true;setRunning(true);setError('');
+ async function execute(){if(latch.current||!inputs||!preview||!changes.length||(needsAccountConfirm&&!accountAck)||(warnings&&!ack)||journal)return;latch.current=true;setRunning(true);setError('');setResults([]);setPostedByCandidate({});
   const frozen=structuredClone(inputs),rows=structuredClone(changes),ctx=frozen.session;let expected=structuredClone(frozen.orders);const task=new InventoryListingRunner();runner.current=task;
   const activeQuotes:Record<string,ListingQuote>={...quotes};
-  const writeJournal=(row:ListingRow|null)=>{if(row){const value=JSON.stringify({at:new Date().toISOString(),account:ctx.accountId,platform:ctx.platform,scope:frozen.scope,row,orders:expected});localStorage.setItem(journalKey,value);setJournal(value);}else{localStorage.removeItem(journalKey);setJournal('');}};
+  const activeOverrides=structuredClone(overrides);
+  const inventoryGuard=buildListingInventoryGuard(frozen.snapshot,rows,frozen.parentByCandidateId,options.keepFavorites);
+  const writeJournal=(row:ListingRow|null)=>{if(row){const value=JSON.stringify({at:new Date().toISOString(),account:ctx.accountId,platform:ctx.platform,scope:frozen.scope,rowName:row.candidate.name,row,orders:expected,itemNames:frozen.marketNamesByItemId});localStorage.setItem(journalKey,value);setJournal(value);}else{localStorage.removeItem(journalKey);setJournal('');}};
   const read=async()=>decodeListingOrders((await listingRequest(ctx,'mine')).data);
+  const recordPosted=(row:ListingRow)=>{if(alive.current)setPostedByCandidate(prev=>({...prev,[row.candidate.id]:{quantity:row.quantity,price:row.price??0,parts:row.parts}}));};
   let firstValidation=true,anyMutated=false;
-  const validate=async(currentRow:ListingRow)=>{if(listingContext(ctx)!==listingContext(context.current.session)||frozen.scope!==context.current.scope)throw Error('账号已变化 / Account changed');const live=await invoke<MarketSession>('market_session');if(listingContext(live)!==listingContext(ctx))throw Error('会话已变化 / Session changed');const snap=await invoke<LiveCollection|null>('load_collection');assertListingSnapshot(snap,frozen.scope);if(JSON.stringify(snap)!==JSON.stringify(frozen.snapshot))throw Error('库存已变化，请重新预览 / Inventory changed');if(listingOrdersFingerprint(await read())!==listingOrdersFingerprint(expected))throw Error('订单已变化，请重新预览 / Orders changed');const now=Date.now();for(const r of firstValidation?rows:[currentRow]){const old=activeQuotes[r.candidate.itemId];if(old&&Number.isFinite(old.at)&&old.at<=now+5000&&now-old.at<=120000)continue;const q=await loadListingQuote(r.candidate,ctx);if(!old||!Number.isFinite(q.at)||Date.now()-q.at>120000||JSON.stringify(q.prices)!==JSON.stringify(old.prices)||JSON.stringify(q.offers??null)!==JSON.stringify(old.offers??null))throw Error('报价已变化或过期，请重新预览 / Quote changed or expired');activeQuotes[r.candidate.itemId]=q;}firstValidation=false;};
-  try{await task.run(rows,{wait:noopWait,validate,journal:writeJournal,publish:r=>{if(alive.current)setResults(r);},reconcile:async()=>{setCheckedOrders(await read());return null;},write:async(row)=>{
+  const validate=async(currentRow:ListingRow)=>{
+   if(listingContext(ctx)!==listingContext(context.current.session)||frozen.scope!==context.current.scope)throw Error('账号已变化 / Account changed');
+   const live=await invoke<MarketSession>('market_session');
+   if(listingContext(live)!==listingContext(ctx))throw Error('会话已变化 / Session changed');
+   const snap=await invoke<LiveCollection|null>('load_collection');
+   assertListingSnapshot(snap,frozen.scope);
+   if(!matchesListingInventoryGuard(snap,inventoryGuard))throw Error('待上架物品库存或保留状态已变化，请重新预览 / Listed item inventory changed');
+   if(listingOrdersFingerprint(await read())!==listingOrdersFingerprint(expected))throw Error('订单已变化，请重新预览 / Orders changed');
+   const now=Date.now();
+   for(const r of firstValidation?rows:[currentRow]){
+    const old=activeQuotes[r.candidate.itemId];
+    if(old&&Number.isFinite(old.at)&&old.at<=now+5000&&now-old.at<=120000)continue;
+    const q=await loadListingQuote(r.candidate,ctx);
+    const refreshed=listingPrice(q,options,Date.now());
+    if(!Number.isFinite(q.at)||Date.now()-q.at>120000||refreshed.reference===null)throw Error(L(`「${r.candidate.name}」报价已过期且当前无可用报价，请重新预览`,`Quote expired with no eligible offers for ${r.candidate.name}; rebuild preview`));
+    if(!activeOverrides[r.candidate.id]&&refreshed.price!==r.price)throw Error(L(`「${r.candidate.name}」参考定价已变化（${r.price}P → ${refreshed.price}P），请重新预览`,`Price changed for ${r.candidate.name} (${r.price}P → ${refreshed.price}P); rebuild preview`));
+    activeQuotes[r.candidate.itemId]=q;
+   }
+   firstValidation=false;
+  };
+  try{await task.run(rows,{wait:noopWait,validate,journal:writeJournal,publish:r=>{if(alive.current)setResults(r);},reconcile:async(row)=>{
+   const observed=await read();
+   setCheckedOrders(observed);
+   const existing=expected.filter(o=>o.type==='sell'&&o.itemId===row.candidate.itemId);
+   if(existing.length===1){
+    const wantQty=existing[0].quantity+row.quantity;
+    const matched=observed.find(o=>o.id===existing[0].id&&o.itemId===row.candidate.itemId&&o.type==='sell'&&o.quantity===wantQty&&o.platinum===row.price&&o.visible!==false);
+    if(matched){expected=observed;recordPosted(row);return {id:matched.id};}
+    return null;
+   }
+   const expectedIds=new Set(expected.map(o=>o.id));
+   const created=observed.filter(o=>!expectedIds.has(o.id)&&o.itemId===row.candidate.itemId&&o.type==='sell'&&o.quantity===row.quantity&&o.platinum===row.price&&o.visible!==false);
+   if(created.length===1){expected=observed;recordPosted(row);return {id:created[0].id};}
+   return null;
+  },write:async(row)=>{
    const existing=expected.filter(o=>o.type==='sell'&&o.itemId===row.candidate.itemId);
    if(existing.length>1||existing.some(o=>o.rank!=null||o.subtype!=null||(o.perTrade??1)!==1||o.charges!=null||o.amberStars!=null||o.cyanStars!=null))throw Error('已有订单规格不明确 / Ambiguous existing order');
    const quantity=(existing[0]?.quantity??0)+row.quantity;if(quantity>9998)throw Error('订单总数量超过上限 / Quantity exceeds limit');
-   const body=existing.length?{quantity,platinum:row.price}:{itemId:row.candidate.itemId,type:'sell',quantity,platinum:row.price,visible:true};
-   const response=await listingRequest(ctx,existing.length?'update':'create',existing[0]?.id??'',body,{inventory:frozen.snapshot,orders:expected});anyMutated=true;const value=response.data as {id?:string};if(!value?.id||existing[0]&&value.id!==existing[0].id)throw Error('订单回执无效 / Invalid receipt');
+   const wasHidden=existing[0]?.visible===false;
+   const body=existing.length?{quantity,platinum:row.price,...(wasHidden?{visible:true}:{})}:{itemId:row.candidate.itemId,type:'sell',quantity,platinum:row.price,visible:true};
+   const response=await listingRequest(ctx,existing.length?'update':'create',existing[0]?.id??'',body,{inventory:inventoryGuard,orders:expected});anyMutated=true;const value=response.data as {id?:string};if(!value?.id||existing[0]&&value.id!==existing[0].id)throw Error('订单回执无效 / Invalid receipt');
    const baseline=expected.filter(o=>o.id!==value.id);if(!existing.length&&baseline.length!==expected.length)throw Error('重复回执 / Duplicate receipt');
-   const next={...existing[0],id:value.id,itemId:row.candidate.itemId,type:'sell',quantity,platinum:row.price!,visible:existing[0]?.visible??true},observed=await read();
-   if(listingOrdersFingerprint(observed)!==listingOrdersFingerprint([...baseline,next]))throw Error('回执后订单核对不一致 / Post-write mismatch');expected=observed;return {id:value.id};
+   const observed=await read();
+   const confirmed=observed.find(o=>o.id===value.id&&o.itemId===row.candidate.itemId&&o.type==='sell'&&o.quantity===quantity&&o.platinum===row.price&&o.visible!==false);
+   if(!confirmed)throw Error('回执后订单核对不一致 / Post-write mismatch');
+   expected=observed;
+   recordPosted(row);
+   return {id:value.id};
   }});}catch(e){setError(String(e));}finally{if(anyMutated)void notifyMarketOrdersChanged({kind:'mutated',source:'inventory-listing'});latch.current=false;if(alive.current)setRunning(false);}
  }
 
- const close=()=>{if(!running&&!busy){setOpen(false);invalidate();}};
+ const close=()=>{if(!running&&!busy){setOpen(false);setScopeMode('all');invalidate();}};
  useEscapeHandler(open&&!running&&!busy,close);
  useFocusTrap(open,dialogRef,{autoFocus:false});
 
  const activeProfile=accounts.profiles.find(p=>p.accountScope===accounts.scope);
+ const accountMismatch=Boolean(activeProfile?.name&&session.ingameName&&activeProfile.name.trim().toLowerCase()!==session.ingameName.trim().toLowerCase());
+ const needsAccountConfirm=accountMismatch;
+ const postedByPart=useMemo(()=>{
+  const counts:Record<string,number>={};
+  for(const entry of Object.values(postedByCandidate)){
+   for(const p of entry.parts)counts[p.id]=(counts[p.id]??0)+p.quantity*entry.quantity;
+  }
+  return counts;
+ },[postedByCandidate]);
+ const postedCount=results.filter(r=>r.state==='success').length;
+ const failedCount=results.filter(r=>r.state==='failed').length;
+ const uncertainCount=results.filter(r=>r.state==='uncertain').length;
+ const cancelledCount=results.filter(r=>r.state==='cancelled').length;
+ const postedTotalPlat=useMemo(()=>Object.values(postedByCandidate).reduce((sum,e)=>sum+e.quantity*e.price,0),[postedByCandidate]);
+ const anyResultMutated=results.some(r=>r.state==='success'||r.state==='uncertain'||r.state==='sending');
+ const runFinished=!running&&results.length>0&&anyResultMutated;
  const scopeOptions:readonly (readonly string[])[]=filteredIds?[['all',L('全部 Prime 库存','All Prime inventory')],['filtered',L('当前部件筛选','Current part filter')]]:[['all',L('全部 Prime 库存','All Prime inventory')]];
  const presetNames=Object.keys(presets);
  const marketReady=Boolean(session.connected&&session.verified);
  const modifiedConfig=!isDefaultConfig(options,protect);
  const offsetPreview=`${options.offset>=0?'+':''}${options.offset}${options.percent?'%':'P'}`;
  const modeShort=options.mode==='median'?L('深度参考价','Depth reference'):L('有效最低价','Lowest ask');
+ const journalSummary=useMemo(()=>parseJournalSummary(journal),[journal]);
  const savePreset=()=>{
   try{
    validateListingOptions(options);
@@ -184,7 +352,7 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
   }
  };
 
- const canSubmit=!busy&&changes.length>0&&accountAck&&(!warnings||ack)&&!journal&&results.length===0;
+ const canSubmit=!busy&&!optionError&&changes.length>0&&(!needsAccountConfirm||accountAck)&&(!warnings||ack)&&!journal&&!anyResultMutated;
 
  return <>
   <button type="button" className="inventoryBatchTrigger" disabled={!native} onClick={()=>setOpen(true)}>
@@ -217,7 +385,7 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
          <div className="ibHeaderTitleGroup">
           <div className="ibHeaderTitleRow">
            <h2>{L('批量上架','Bulk listing')}</h2>
-           <span className="ibStepBadge">{preview?L('2 / 2 · 预览与确认','2 / 2 · Review & post'):L('1 / 2 · 规则配置','1 / 2 · Configure')}</span>
+           <span className="ibStepBadge">{runFinished?L(`已完成 · 已上架 ${postedCount} 单`,`Done · ${postedCount} posted`):running?L(`上架中 · ${postedCount} / ${results.length}`,`Posting · ${postedCount} / ${results.length}`):preview?L('2 / 2 · 预览与确认','2 / 2 · Review & post'):L('1 / 2 · 规则配置','1 / 2 · Configure')}</span>
           </div>
           <div className="ibIdentityBar">
            <span className="ibIdentityChip">
@@ -274,7 +442,7 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
            <ThemeSelect
             label={L('范围','Scope')}
             disabled={busy||running}
-            value={scopeMode}
+            value={effectiveScopeMode}
             onChange={v=>{setScopeMode(v);invalidate();}}
             options={scopeOptions}
            />
@@ -412,14 +580,14 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
             <label className="ibField">
              <span className="ibFieldLabel">{L('最低售价','Minimum price')}</span>
              <div className="ibNumBox">
-              <input type="number" min={0} value={options.minimum} onChange={e=>editOptions({...options,minimum:Number(e.target.value)})}/>
+              <input type="number" min={1} max={800000} value={options.minimum} onChange={e=>editOptions({...options,minimum:Number(e.target.value)})}/>
               <span className="ibUnit">P</span>
              </div>
             </label>
             <label className="ibField">
              <span className="ibFieldLabel">{L('最高售价','Maximum price')}</span>
              <div className="ibNumBox">
-              <input type="number" min={0} value={options.maximum} onChange={e=>editOptions({...options,maximum:Number(e.target.value)})}/>
+              <input type="number" min={1} max={800000} value={options.maximum} onChange={e=>editOptions({...options,maximum:Number(e.target.value)})}/>
               <span className="ibUnit">P</span>
              </div>
             </label>
@@ -462,14 +630,14 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
             <label className="ibField">
              <span className="ibFieldLabel">{L('最多订单数','Order limit')}</span>
              <div className="ibNumBox">
-              <input type="number" min={0} value={options.maxOrders} onChange={e=>editOptions({...options,maxOrders:Number(e.target.value)})}/>
+              <input type="number" min={1} max={100} value={options.maxOrders} onChange={e=>editOptions({...options,maxOrders:Number(e.target.value)})}/>
               <span className="ibUnit">{L('单','ord')}</span>
              </div>
             </label>
             <label className="ibField">
              <span className="ibFieldLabel">{L('每项最多追加数量','Max added qty')}</span>
              <div className="ibNumBox">
-              <input type="number" min={0} value={options.maxQuantity} onChange={e=>editOptions({...options,maxQuantity:Number(e.target.value)})}/>
+              <input type="number" min={1} max={9998} value={options.maxQuantity} onChange={e=>editOptions({...options,maxQuantity:Number(e.target.value)})}/>
               <span className="ibUnit">{L('件','qty')}</span>
              </div>
             </label>
@@ -482,11 +650,15 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
          </div>
         </fieldset>
 
-        {journal&&(
+        {!running&&journal&&(
          <div role="alert" className="ibAlertCard is-warn">
           <div className="ibAlertHead">
            <img src="/reference/ui/warning.png" alt="" className="ibWarnImg"/>
-           <strong>{L('上次请求结果待核对，已阻止再次上架','Previous request unresolved; posting blocked')}</strong>
+           <strong>
+            {journalSummary?.rowName
+             ?L(`上次请求「${journalSummary.rowName}」结果待核对，已阻止再次上架`,`Previous request for "${journalSummary.rowName}" is unresolved; posting blocked`)
+             :L('上次请求结果待核对，已阻止再次上架','Previous request unresolved; posting blocked')}
+           </strong>
           </div>
           <div className="ibAlertActions">
            <button type="button" className="ibSubtleBtn" disabled={busy||running} onClick={()=>void listingRequest(session,'mine').then(r=>setCheckedOrders(decodeListingOrders(r.data))).catch(e=>setError(String(e)))}>
@@ -502,7 +674,10 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
            <details open className="ibJournalOrders">
             <summary>{L('市场当前订单','Current market orders')} ({checkedOrders.length})</summary>
             <div className="ibJournalList">
-             {checkedOrders.map(o=><p key={o.id}><code>{o.id}</code><span>{o.itemId} · {o.type} · {o.quantity} × {o.platinum}P</span></p>)}
+             {checkedOrders.map(o=>{
+              const orderName=inputs?.marketNamesByItemId?.[o.itemId]??journalSummary?.itemNames?.[o.itemId]??o.itemId;
+              return <p key={o.id} title={o.id}><strong>{orderName}</strong><span>{o.type==='sell'?L('卖出','Sell'):L('买入','Buy')} · {o.quantity} × {o.platinum}P{o.visible===false?L('（隐藏）',' (hidden)'):''}</span></p>;
+             })}
             </div>
            </details>
           )}
@@ -525,7 +700,7 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
           ):preview?(
            <div className="ibMetaLine">
             <img src="/reference/ui/wfMarketIcon.png" alt="" className="ibMetaWmIcon"/>
-            <span>{L('同平台 · 游戏中 · 排除自己 · 每名卖家一条报价 · 2 分钟有效','Same platform · in-game · excludes self · one quote per seller · valid for 2 minutes')}</span>
+            <span>{L('同平台 · 优先游戏中（无则回退在线）· 排除自己 · 每名卖家一条报价 · 2 分钟有效','Same platform · in-game first (online fallback) · excludes self · one quote per seller · valid for 2 minutes')}</span>
            </div>
           ):(
            <div className="ibMetaLine">
@@ -534,17 +709,41 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
            </div>
           )}
          </div>
-         <button type="button" className="ibPreviewBtn" disabled={busy||running||!!journal} onClick={()=>void prepare()}>
+          <button type="button" className="ibPreviewBtn" disabled={busy||running||!!journal||!!optionError} onClick={()=>void prepare()}>
           {busy?<span className="ibSpinnerRing is-light" aria-hidden="true"/>:<img src={preview?'/reference/ui/repeat.png':'/reference/ui/search.png'} alt="" className="ibUiIcon is-sm"/>}
           <span>{busy?L('核价中 ','Loading ')+progress:preview?L('重新生成预览','Rebuild preview'):L('生成预览（不发布）','Build preview (no posting)')}</span>
          </button>
         </div>
 
-        {error&&(
+        {(error||optionError)&&(
          <div role="alert" className="ibAlertCard is-error">
           <div className="ibAlertHead">
            <img src="/reference/ui/warning.png" alt="" className="ibWarnImg"/>
-           <span>{error}</span>
+           <span>{error||optionError}</span>
+          </div>
+         </div>
+        )}
+
+        {runFinished&&(
+         <div role="status" className={'ibAlertCard '+(failedCount===0&&uncertainCount===0&&cancelledCount===0?'is-success':'is-warn')}>
+          <div className="ibAlertHead">
+           <img src={failedCount===0&&uncertainCount===0&&cancelledCount===0?'/reference/ui/tick.png':'/reference/ui/warning.png'} alt="" className="ibWarnImg"/>
+           <strong>
+            {failedCount===0&&uncertainCount===0&&cancelledCount===0
+             ?L(`已完成本次上架：成功发布 ${postedCount} 单（合计 ${postedTotalPlat} 白金），市场订单已同步更新`,`Batch complete: posted ${postedCount} orders (${postedTotalPlat}P total); market orders refreshed`)
+             :L(`本轮结束：成功 ${postedCount} 单 · 失败/待核对 ${failedCount+uncertainCount} 单 · 未发送 ${cancelledCount} 单`,`Batch ended: ${postedCount} posted · ${failedCount+uncertainCount} failed/uncertain · ${cancelledCount} skipped`)}
+           </strong>
+          </div>
+         </div>
+        )}
+
+        {(notice||(quotesStale&&!runFinished&&!running))&&(
+         <div role="status" className="ibAlertCard is-warn">
+          <div className="ibAlertHead">
+           <img src="/reference/ui/warning.png" alt="" className="ibWarnImg"/>
+           <span>
+            {[notice,quotesStale&&!runFinished&&!running?L('部分预览报价已超过 2 分钟；确认上架时会自动复核最新参考价，若价格有变动将提示重新预览','Some preview quotes are over 2 minutes old; confirmation will re-verify live reference prices automatically'):''].filter(Boolean).join(' · ')}
+           </span>
           </div>
          </div>
         )}
@@ -554,8 +753,8 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
           <div className="ibTableBar">
            <div className="ibFilterTabs" role="tablist" aria-label={L('预览筛选','Preview filter')}>
             <button type="button" role="tab" aria-selected={effectiveFilter==='active'} onClick={()=>switchTab('active')}>
-             <span>{L('待上架','To post')}</span>
-             <small>{changes.length}</small>
+             <span>{runFinished?L('本次已处理','Processed'):L('待上架','To post')}</span>
+             <small>{runFinished?postedCount:changes.length}</small>
             </button>
             {warningRows.length>0&&(
              <button type="button" role="tab" className="is-warn" aria-selected={effectiveFilter==='warn'} onClick={()=>switchTab('warn')}>
@@ -571,9 +770,11 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
             )}
            </div>
            <span className="ibTableMeta">
-            {effectiveFilter==='skipped'
-             ?L(`仅显示你当前拥有库存或已有挂单但按规则跳过的 ${skippedRows.length} 项`,`Showing ${skippedRows.length} owned or listed items skipped by rules`)
-             :L(`本次待上架 ${changes.length} 单 · 另有 ${skippedRows.length} 项库存已按规则保留`,`${changes.length} orders ready · ${skippedRows.length} owned items kept by rules`)}
+            {runFinished
+             ?L(`已成功上架 ${postedCount} / ${results.length} 单 · 另有 ${skippedRows.length} 项库存按规则保留`,`Posted ${postedCount} / ${results.length} orders · ${skippedRows.length} owned items kept`)
+             :effectiveFilter==='skipped'
+              ?L(`仅显示你当前拥有库存或已有挂单但按规则跳过的 ${skippedRows.length} 项`,`Showing ${skippedRows.length} owned or listed items skipped by rules`)
+              :L(`本次待上架 ${changes.length} 单 · 另有 ${skippedRows.length} 项库存已按规则保留`,`${changes.length} orders ready · ${skippedRows.length} owned items kept by rules`)}
            </span>
           </div>
 
@@ -602,8 +803,16 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
               {visibleRows.map(r=>{
                const existing=inputs!.orders.filter(o=>o.itemId===r.candidate.itemId&&o.type==='sell');
                const result=results.find(v=>v.id===r.candidate.id);
-               const isSelected=selection?selection.has(r.candidate.id):true;
+               const isSelected=selection?selection.has(r.candidate.id):candidateIdSet.has(r.candidate.id);
                const isActive=r.quantity>0;
+               const maxQty=Math.min(r.available,options.maxQuantity,r.candidate.maxAdditional??9998);
+               const hasQuote=r.reference!==null||r.price!==null;
+               const canEditRow=!running&&!anyResultMutated&&maxQty>0&&hasQuote&&!r.candidate.blockedReason;
+               const rowDraft=drafts[r.candidate.id];
+               const committedQty=overrides[r.candidate.id]?.quantity??(r.quantity>0?r.quantity:maxQty);
+               const committedPrice=overrides[r.candidate.id]?.price??r.price;
+               const qtyValue=rowDraft?.quantity!==undefined?rowDraft.quantity:(overrides[r.candidate.id]?.quantity??r.quantity);
+               const priceValue=rowDraft?.price!==undefined?rowDraft.price:(overrides[r.candidate.id]?.price??r.price??'');
                const parentId=inputs?.parentByCandidateId?.[r.candidate.id];
                const thumbItem=(parentId?itemById.get(parentId):undefined)??itemById.get(r.candidate.id)??itemById.get(r.parts[0]?.id??'');
                const displayTitle=r.candidate.name||(r.candidate.kind==='part'?(inputs?.partLabels?.[r.candidate.id]??fallbackDescribe(r.candidate.id)):r.candidate.slug);
@@ -614,12 +823,12 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
                    type="checkbox"
                    className="ibCheckbox"
                    aria-label={L('选择 ','Select ')+displayTitle}
-                   disabled={running||results.length>0}
+                   disabled={running||anyResultMutated}
                    checked={isSelected}
                    onChange={e=>{
                     const next=new Set(selection??candidates.map(c=>c.id));
                     if(e.target.checked)next.add(r.candidate.id);else next.delete(r.candidate.id);
-                    setSelection(next);setAck(false);setAccountAck(false);
+                    setSelection(next);setAck(false);setAccountAck(false);setResults([]);
                    }}
                   />
                  </td>
@@ -646,19 +855,37 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
                    </div>
                   </div>
                  </td>
-                 <td className="col-num">{r.available}</td>
+                 <td className="col-num">{Math.max(0,r.available-(postedByCandidate[r.candidate.id]?.quantity??0))}</td>
                  <td className="col-num is-muted">{r.parts.map(p=>`${preview.keep[p.id]??'?'}`).join(' / ')}</td>
-                 <td className="col-num is-muted">{r.parts.map(p=>inputs!.listed[p.id]??0).join(' / ')}</td>
+                 <td className="col-num is-muted">{r.parts.map(p=>(inputs!.listed[p.id]??0)+(postedByPart[p.id]??0)).join(' / ')}</td>
                  <td className="col-input">
                   <input
                    className="ibCellInput"
                    aria-label={L('追加数量 ','Added quantity ')+displayTitle}
                    type="number"
                    min={1}
-                   max={Math.min(r.available,options.maxQuantity)}
-                   disabled={running||results.length>0||!r.available}
-                   value={overrides[r.candidate.id]?.quantity??r.quantity}
-                   onChange={e=>{setOverrides({...overrides,[r.candidate.id]:{quantity:Number(e.target.value),price:r.price??1}});setAck(false);setAccountAck(false);}}
+                   max={Math.max(1,maxQty)}
+                   disabled={!canEditRow}
+                   value={qtyValue}
+                   onChange={e=>{
+                    const raw=e.target.value;
+                    setDrafts(prev=>({...prev,[r.candidate.id]:{...prev[r.candidate.id],quantity:raw}}));
+                    if(raw===''||committedPrice===null)return;
+                    const parsed=Number(raw);
+                    if(!Number.isFinite(parsed))return;
+                    setOverrides(prev=>({...prev,[r.candidate.id]:{quantity:parsed,price:prev[r.candidate.id]?.price??committedPrice}}));
+                    setAck(false);setAccountAck(false);setResults([]);
+                   }}
+                   onBlur={()=>{
+                    setDrafts(prev=>{
+                     if(!prev[r.candidate.id])return prev;
+                     const next={...prev};
+                     const entry={...next[r.candidate.id]};
+                     delete entry.quantity;
+                     if(entry.price===undefined)delete next[r.candidate.id];else next[r.candidate.id]=entry;
+                     return next;
+                    });
+                   }}
                   />
                  </td>
                  <td className="col-num">
@@ -670,26 +897,50 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
                    className="ibCellInput"
                    aria-label={L('单价 ','Price ')+displayTitle}
                    type="number"
-                   disabled={running||results.length>0}
+                   disabled={!canEditRow}
                    min={options.minimum}
                    max={options.maximum}
-                   value={overrides[r.candidate.id]?.price??r.price??''}
-                   onChange={e=>{setOverrides({...overrides,[r.candidate.id]:{quantity:r.quantity||1,price:Number(e.target.value)}});setAck(false);setAccountAck(false);}}
+                   value={priceValue}
+                   onChange={e=>{
+                    const raw=e.target.value;
+                    setDrafts(prev=>({...prev,[r.candidate.id]:{...prev[r.candidate.id],price:raw}}));
+                    if(raw==='')return;
+                    const parsed=Number(raw);
+                    if(!Number.isFinite(parsed))return;
+                    setOverrides(prev=>({...prev,[r.candidate.id]:{quantity:prev[r.candidate.id]?.quantity??Math.max(1,committedQty),price:parsed}}));
+                    setAck(false);setAccountAck(false);setResults([]);
+                   }}
+                   onBlur={()=>{
+                    setDrafts(prev=>{
+                     if(!prev[r.candidate.id])return prev;
+                     const next={...prev};
+                     const entry={...next[r.candidate.id]};
+                     delete entry.price;
+                     if(entry.quantity===undefined)delete next[r.candidate.id];else next[r.candidate.id]=entry;
+                     return next;
+                    });
+                   }}
                   />
                  </td>
                  <td className="col-action">
                   <div className="ibActionCell">
-                   {r.reason?(
+                   {result?(
+                    <span className={'ibResultBadge is-'+result.state}>
+                     {resultLabel(result.state)}
+                     {result.state!=='success'&&result.message?` · ${result.message}`:''}
+                    </span>
+                   ):r.reason?(
                     <span className="ibSkipReason">{r.reason}</span>
                    ):existing.length?(
                     <span className="ibActionPill is-update">
-                     {L(`更新：${existing[0].quantity}×${existing[0].platinum}P → ${existing[0].quantity+r.quantity}×${r.price}P（整单改价）`,`Update: ${existing[0].quantity}×${existing[0].platinum}P → ${existing[0].quantity+r.quantity}×${r.price}P (reprice)`)}
+                     {existing[0].visible===false
+                      ?L(`更新并公开：${existing[0].quantity}×${existing[0].platinum}P（原隐藏）→ ${existing[0].quantity+r.quantity}×${r.price}P（整单改价）`,`Update & show: ${existing[0].quantity}×${existing[0].platinum}P (hidden) → ${existing[0].quantity+r.quantity}×${r.price}P (reprice)`)
+                      :L(`更新：${existing[0].quantity}×${existing[0].platinum}P → ${existing[0].quantity+r.quantity}×${r.price}P（整单改价）`,`Update: ${existing[0].quantity}×${existing[0].platinum}P → ${existing[0].quantity+r.quantity}×${r.price}P (reprice)`)}
                     </span>
                    ):(
                     <span className="ibActionPill is-create">{L('新建卖单','Create sell order')}</span>
                    )}
-                   {r.warnings.map(w=><small className="inventoryBatchWarning" key={w}>{w}</small>)}
-                   {result&&<span className={'ibResultBadge is-'+result.state}>{resultLabel(result.state)}{result.message?` · ${result.message}`:''}</span>}
+                   {!result&&r.warnings.map(w=><small className="inventoryBatchWarning" key={w}>{w}</small>)}
                   </div>
                  </td>
                 </tr>
@@ -700,18 +951,22 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
            )}
           </div>
 
-          <div className="ibConfirmPanel">
-           <label className={'ibConfirmCard'+(accountAck?' is-checked':'')}>
-            <input type="checkbox" className="ibCheckbox" disabled={running} checked={accountAck} onChange={e=>setAccountAck(e.target.checked)}/>
-            <span>{L('确认库存账号与市场账号一致，并确认数量、保留项及整单改价','I confirm account identity, quantities, reserves and whole-order repricing')}</span>
-           </label>
-           {warnings&&(
-            <label className={'ibConfirmCard is-warn'+(ack?' is-checked':'')}>
-             <input type="checkbox" className="ibCheckbox" disabled={running} checked={ack} onChange={e=>setAck(e.target.checked)}/>
-             <span>{L('已逐项确认低样本和价格偏差警告','I reviewed low-sample and price-deviation warnings')}</span>
-            </label>
-           )}
-          </div>
+          {!runFinished&&!running&&(needsAccountConfirm||warnings)&&(
+           <div className="ibConfirmPanel">
+            {needsAccountConfirm&&(
+             <label className={'ibConfirmCard is-warn'+(accountAck?' is-checked':'')}>
+              <input type="checkbox" className="ibCheckbox" disabled={running} checked={accountAck} onChange={e=>setAccountAck(e.target.checked)}/>
+              <span>{L(`检测到库存账号（${activeProfile?.name}）与市场账号（${session.ingameName}）不一致，确认仍要继续上架`,`Inventory account (${activeProfile?.name}) differs from Market account (${session.ingameName}); confirm to proceed`)}</span>
+             </label>
+            )}
+            {warnings&&(
+             <label className={'ibConfirmCard is-warn'+(ack?' is-checked':'')}>
+              <input type="checkbox" className="ibCheckbox" disabled={running} checked={ack} onChange={e=>setAck(e.target.checked)}/>
+              <span>{L('已逐项确认低样本和价格偏差警告','I reviewed low-sample and price-deviation warnings')}</span>
+             </label>
+            )}
+           </div>
+          )}
          </div>
         )}
        </div>
@@ -720,34 +975,48 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
         <div className="ibFooterSummary">
          <div className="ibFooterStat">
           <span className="ibFooterStatValue">
-           <MotionNumber value={changes.length} format={{maximumFractionDigits:0}} locales={en?'en':'zh-CN'}/>
+           <MotionNumber value={runFinished?postedCount:changes.length} format={{maximumFractionDigits:0}} locales={en?'en':'zh-CN'}/>
           </span>
-          <span className="ibFooterStatLabel">{L('单','orders')}</span>
+          <span className="ibFooterStatLabel">{runFinished?L('单已上架','posted'):L('单','orders')}</span>
          </div>
          <span className="ibFooterDot" aria-hidden="true"/>
          <div className="ibFooterStat is-plat">
           <img src="/reference/ui/platinum.png" alt="" className="ibPlatIcon"/>
           <span className="ibFooterStatValue">
-           <MotionNumber value={preview?.total??0} format={{maximumFractionDigits:0}} locales={en?'en':'zh-CN'}/>
+           <MotionNumber value={runFinished?postedTotalPlat:(preview?.total??0)} format={{maximumFractionDigits:0}} locales={en?'en':'zh-CN'}/>
           </span>
           <span className="ibFooterStatLabel">{L('白金','P')}</span>
          </div>
-         <span className="ibFooterNote">{L('新增数量按标价合计（非预计收益）','Added quantity at asking prices (not expected earnings)')}</span>
+         <span className="ibFooterNote">{runFinished?L('本轮已提交标价合计','Total asking value posted'):L('新增数量按标价合计（非预计收益）','Added quantity at asking prices (not expected earnings)')}</span>
         </div>
         <div className="ibFooterActions">
-         <button type="button" className="ibCancelBtn" disabled={running||busy} onClick={close}>
-          {L('取消','Cancel')}
-         </button>
-         {running?(
-          <button type="button" className="ibStopBtn" onClick={()=>runner.current?.cancel()}>
-           <span className="ibStopSquare" aria-hidden="true"/>
-           <span>{L('停止剩余任务','Stop remaining')}</span>
-          </button>
+         {runFinished?(
+          <>
+           <button type="button" className="ibCancelBtn" disabled={busy||!!journal} onClick={()=>void prepare()}>
+            {L('重新核价下一批','Scan next batch')}
+           </button>
+           <button type="button" className="ibSubmitBtn" onClick={close}>
+            <img src="/reference/ui/tick.png" alt="" className="ibUiIcon is-sm"/>
+            <span>{L('完成','Done')}</span>
+           </button>
+          </>
          ):(
-          <button type="button" className="ibSubmitBtn" disabled={!canSubmit} onClick={()=>void execute()}>
-           <img src="/reference/ui/wfMarketIconBW.png" alt="" className="ibSubmitWmIcon"/>
-           <span>{L(`确认上架 ${changes.length} 单`,`Confirm ${changes.length} orders`)}</span>
-          </button>
+          <>
+           <button type="button" className="ibCancelBtn" disabled={running||busy} onClick={close}>
+            {L('取消','Cancel')}
+           </button>
+           {running?(
+            <button type="button" className="ibStopBtn" onClick={()=>runner.current?.cancel()}>
+             <span className="ibStopSquare" aria-hidden="true"/>
+             <span>{L('停止剩余任务','Stop remaining')}</span>
+            </button>
+           ):(
+            <button type="button" className="ibSubmitBtn" disabled={!canSubmit} onClick={()=>void execute()}>
+             <img src="/reference/ui/wfMarketIconBW.png" alt="" className="ibSubmitWmIcon"/>
+             <span>{L(`确认上架 ${changes.length} 单`,`Confirm ${changes.length} orders`)}</span>
+            </button>
+           )}
+          </>
          )}
         </div>
        </footer>

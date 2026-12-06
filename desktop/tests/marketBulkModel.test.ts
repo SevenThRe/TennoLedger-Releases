@@ -4,12 +4,42 @@ import {buildBulkPlan,canUseGroupVisibility,groupVisibilityResults,isGroupEndpoi
 const ctx:BulkContext={accountId:'me',platform:'pc'};
 const order=(id='1',quantity=3):BulkOrder=>({id,itemId:'item',type:'sell',platinum:30,quantity,visible:true,rank:0});
 const plan=(action:'prices'|'show'|'hide'|'fix'|'delete',rows:BulkOrder[],options:any={})=>buildBulkPlan(action,rows,rows,ctx,{id:'task',createdAt:'2026-10-25T00:00:00Z',label:o=>o.id,...options});
-test('bulk prices follow reference side, rank, locale, status and special variant; own quotes excluded',()=>{
- const own=order(),quote=(id:string,p:number,extra:any={}):BulkQuote=>({...own,id,platinum:p,user:{id,status:'ingame',locale:'en'},...extra});
- const rows=[quote('a',20),quote('b',10,{rank:5}),quote('c',5,{perTrade:2}),quote('own',1),quote('z',2,{user:{id:'me',status:'ingame',locale:'en'}}),quote('offline',1,{user:{id:'x',status:'offline',locale:'en'}}),quote('chinese',3,{user:{id:'x',status:'ingame',locale:'zh-hans'}})];
- assert.equal(matchingBulkPrice(own,rows,new Set(['own']),'me'),20);
+test('bulk prices match all ingame locales, respect supply walls and reject lowball bait; own quotes excluded',()=>{
+ const own=order(),quote=(id:string,p:number,extra:any={}):BulkQuote=>({...own,id,platinum:p,quantity:1,user:{id,status:'ingame',locale:'en'},...extra});
+ const rows=[
+  quote('a',20,{quantity:3}),
+  quote('b',10,{rank:5}),
+  quote('c',5,{perTrade:2}),
+  quote('own',1),
+  quote('z',2,{user:{id:'me',status:'ingame',locale:'en'}}),
+  quote('offline',1,{user:{id:'x',status:'offline',locale:'en'}}),
+  quote('chinese',18,{quantity:4,user:{id:'cn',status:'ingame',locale:'zh-hans'}}),
+ ];
+ assert.equal(matchingBulkPrice(own,rows,new Set(['own']),'me'),18);
  assert.equal(matchingBulkPrice({...own,type:'buy'},rows.map(q=>({...q,type:'buy'})),new Set(['own']),'me'),20);
  assert.equal(matchingBulkPrice({...own,rank:null},rows,new Set(['own']),'me'),null);
+
+ const baitRows=[
+  quote('bait',1,{quantity:999,user:{id:'bait',status:'ingame',locale:'en'}}),
+  quote('s1',35,{quantity:6,user:{id:'s1',status:'ingame',locale:'en'}}),
+  quote('s2',35,{quantity:3,user:{id:'s2',status:'ingame',locale:'zh-hans'}}),
+  quote('s3',40,{quantity:3,user:{id:'s3',status:'ingame',locale:'ru'}}),
+ ];
+ assert.equal(matchingBulkPrice(own,baitRows,new Set(),'me'),35);
+
+ const wallRows=[
+  quote('w1',30,{quantity:12,user:{id:'w1',status:'ingame',locale:'zh-hans'}}),
+  quote('w2',35,{quantity:6,user:{id:'w2',status:'ingame',locale:'en'}}),
+  quote('w3',35,{quantity:3,user:{id:'w3',status:'ingame',locale:'en'}}),
+ ];
+ assert.equal(matchingBulkPrice(own,wallRows,new Set(),'me'),30);
+
+ const flashRows=[
+  quote('f1',28,{quantity:1,user:{id:'f1',status:'ingame',locale:'en'}}),
+  quote('f2',35,{quantity:6,user:{id:'f2',status:'ingame',locale:'en'}}),
+  quote('f3',35,{quantity:3,user:{id:'f3',status:'ingame',locale:'en'}}),
+ ];
+ assert.equal(matchingBulkPrice(own,flashRows,new Set(),'me'),35);
 });
 test('price preview skips collisions and duplicate targets; visibility no-op remains read-only',()=>{
  const rows=[order('1'),{...order('2'),platinum:40}];

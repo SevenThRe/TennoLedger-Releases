@@ -21,6 +21,61 @@ export type ChangelogRelease={
 
 export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
  {
+  version:'0.1.22',
+  subtitle:{
+   zh:'批量上架与市场自动在线重构、遗物/交易价格统一取整与纪元 OCR 修复、多角色 Rive 伴侣及 Ordis 助手升级',
+   en:'Bulk listing & auto-presence overhaul, unified integer relic/trade pricing & era OCR fix, multi-character Rive companions & Ordis upgrades',
+  },
+  sections:[
+   {
+    id:'bulk-listing-market-presence',
+    title:{zh:'批量上架、市场改价与 WM 自动在线重构',en:'Bulk Listing, Market Repricing & WM Auto-Presence Overhaul'},
+    items:[
+     {
+      zh:'重构「库存 → 批量上架」交互与风控：行内修改单价/数量不再失焦跳行或回落 1P；支持高价值优先排序、单品级库存守卫、原隐藏卖单更新时自动公开并提示；库存账号与市场账号同名时免除重复勾选确认，隐藏内部订单 ID，并在提交完成后实时刷新每条挂单状态、提供「重新核价下一批」快捷操作。',
+      en:'Overhauled Inventory Bulk Listing with stable draft-backed inline editing (no blur/row jump or 1P fallback), value-first capping, per-item inventory guards, auto-unhiding of updated hidden sell orders, automatic same-account confirmation, clean status badges without raw ObjectIds, and live post-submit refresh with one-click next-batch re-quoting.',
+     },
+     {
+      zh:'全面修复 Warframe.Market 自动在线/离线状态：自动指令超时/拒绝改为指数退避不再高频重试，系统休眠唤醒与游戏启停后立即重连，退出客户端前优雅切换为隐身并关闭连接；手动或通过 Ordis 切换在线状态同步持久化，并加入游戏进程退出防抖避免短暂重启误切离线。',
+      en:'Fixed Warframe.Market Auto presence across reconnect, sleep/wake, and shutdown: exponential backoff on rejected/timed-out Auto commands, instant wake/game-change reconnect, graceful invisible+close on app exit, synced manual/Ordis status persistence, and 10s process-exit debounce.',
+     },
+     {
+      zh:'统一市场竞争参考价引擎：「市场 → 批量改价」在中文与英文模式下一致启用深度卖墙与防低价钓鱼单过滤；「我的订单」对比与改价排除自身挂单并区分买/卖双侧行情；遗物与未开紫卡交易抽屉默认预填实时建议价且支持强制刷新；套装页面正确同步当前市场平台。',
+      en:'Unified depth-aware competitive pricing across locales in Market Bulk, excluded own orders and separated buy/sell reference pricing in My Orders, auto-prefilled suggested prices with force-refresh in Relic/Veiled Riven trade drawers, and wired live account platform into Inventory Sets.',
+     },
+    ],
+   },
+   {
+    id:'relic-ocr-pricing-integer',
+    title:{zh:'遗物识别、价格校准与整数展示',en:'Relic Era OCR, Unified Pricing & Integer Display'},
+    items:[
+     {
+      zh:'修复星图选遗物残留上一局纪元的问题并适配 Legacy / Custom 菜单缩放的标题 OCR 裁剪（补齐繁体纪元别名），保证无尽裂缝波次间与星图选核桃的推荐准确度。',
+      en:'Fixed stale relic era carryover when picking relics from the Star Chart and added Legacy/Custom UI scale-aware title OCR cropping (including Traditional Chinese era aliases) while keeping endless fissure between-wave detection accurate.',
+     },
+     {
+      zh:'统一 Ordis 裂隙推荐与悬浮遗物价格板的白金估价口径，修复悬浮遗物价格板偶发无法被外部截图工具捕获的问题，并将遗物卡片、升级表、交易侧栏与套装页白金单价统一取整，消除非整数小数显示。',
+      en:'Aligned Ordis fissure recommendations with the relic overlay pricing model, fixed screenshot capture visibility for the relic overlay, and rounded platinum prices consistently across relic cards, upgrade tables, trade sidebars, and sets.',
+     },
+    ],
+   },
+   {
+    id:'companions-ordis-loadout',
+    title:{zh:'多角色 Rive 伴侣、Ordis 助手与配装/收集体验',en:'Multi-Character Rive Companions, Ordis Copilot & Loadout Builder'},
+    items:[
+     {
+      zh:'新增多角色 Rive 桌宠切换与注册表，支持 Ordis Sentinel、中枢达克洛（Cephalon Daklo）、经典中枢 Ordis 与大飞鱼女仆（Dafeiyu Maid），并优化原版口吻的铸造厂完工轮换播报。',
+      en:'Added multi-character Rive companion switching (Ordis Sentinel, Cephalon Daklo, Classic Cephalon Ordis, and Dafeiyu Maid) along with authentic rotating Foundry completion lines.',
+     },
+     {
+      zh:'新增配装构建器（Loadout Builder）、Ordis 风格学习本（Style Book）、AgentNative 隔离沙箱与执行回执，并补全资源索引、铸造部件获取指引与多项安全及界面稳定性修复。',
+      en:'Added the Loadout Builder, Ordis Style Book, AgentNative sandbox & action receipts, expanded resource/foundry acquisition indexing, and shipped broad security and UI stability fixes.',
+     },
+    ],
+   },
+  ],
+ },
+ {
   version:'0.1.20',
   subtitle:{
    zh:'Ordis Rive 修复与库存扫描校准、Gemini 错误诊断与重试修复、图鉴资源外置分包及 4 并发极速增量更新',

@@ -650,6 +650,7 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
   const pokeWindowRef = useRef<{ count: number; lastAt: number }>({ count: 0, lastAt: 0 });
   const prevTodoCompletedRef = useRef<number>(todoSummary.completedCount);
   const quipSeedRef = useRef(0);
+  const foundryQuipSeedRef = useRef(0);
   const prevCompletedRef = useRef(lastAssistantCompletedAt);
 
   const activeAlert = alertQueue[0] ?? null;
@@ -3939,7 +3940,12 @@ export function useOrdisAutonomousDirector(params: UseOrdisAutonomousDirectorPar
         startBehavior('spin_joy');
       }
       quipSeedRef.current += 1;
-      const text = formatFoundryReadyBatchMessage(list, enRef.current, ordisAppearanceRef.current);
+      const text = formatFoundryReadyBatchMessage(
+        list,
+        enRef.current,
+        ordisAppearanceRef.current,
+        foundryQuipSeedRef.current++,
+      );
       pushAmbientEvent(
         'foundry',
         `Foundry ready: ${primary.nameEn || primary.nameZh}${list.length > 1 ? ` (+${list.length - 1} more)` : ''}`,

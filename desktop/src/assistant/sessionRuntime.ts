@@ -673,14 +673,54 @@ export async function searchAssistantSessionsHybrid(
   });
 }
 
+export type TruncateAssistantSessionOptions = {
+  preserveForkSeq?: number;
+};
+
+export function pruneSessionBranchesFrom(
+  map: SessionBranchMap,
+  fromSeq: number,
+  options?: TruncateAssistantSessionOptions,
+): SessionBranchMap {
+  const preserveSeq =
+    typeof options?.preserveForkSeq === 'number' && Number.isFinite(options.preserveForkSeq)
+      ? options.preserveForkSeq
+      : null;
+  const next: SessionBranchMap = {};
+  for (const [rawKey, group] of Object.entries(map)) {
+    const seq = Number(rawKey);
+    if (!Number.isFinite(seq) || seq < 1) continue;
+    if (seq >= fromSeq && seq !== preserveSeq) continue;
+    next[seq] = group;
+  }
+  return next;
+}
+
+function pruneStoredSessionBranchesFrom(
+  scope: string | null | undefined,
+  sessionId: string,
+  fromSeq: number,
+  options?: TruncateAssistantSessionOptions,
+): void {
+  const existing = loadSessionBranches(scope, sessionId);
+  const existingCount = Object.keys(existing).length;
+  if (existingCount === 0) return;
+  const pruned = pruneSessionBranchesFrom(existing, fromSeq, options);
+  if (Object.keys(pruned).length !== existingCount) {
+    saveSessionBranches(scope, sessionId, pruned);
+  }
+}
+
 export async function truncateAssistantSessionFrom(
   scope: string | null | undefined,
   sessionId: string,
   fromSeq: number,
+  options?: TruncateAssistantSessionOptions,
 ): Promise<void> {
   const safeScope = sanitizeScope(scope);
   if (native) {
     await invoke('assistant_session_truncate_from', { scope: safeScope, sessionId, fromSeq });
+    pruneStoredSessionBranchesFrom(safeScope, sessionId, fromSeq, options);
     return;
   }
   const all = readBrowserSessions(safeScope);
@@ -693,4 +733,5 @@ export async function truncateAssistantSessionFrom(
     }
     writeBrowserSessions(safeScope, all);
   }
+  pruneStoredSessionBranchesFrom(safeScope, sessionId, fromSeq, options);
 }

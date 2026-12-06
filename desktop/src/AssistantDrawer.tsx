@@ -42,16 +42,27 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { invoke } from '@tauri-apps/api/core';
-import { emit, listen } from '@tauri-apps/api/event';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
+import {
+  forwardRef,
+  memo,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAccounts } from './AccountProvider';
 import { MOTION_DURATIONS, MOTION_EASE } from './motionModel';
 import { useMotion } from './MotionProvider';
+import { isRiveCompanionAppearance } from './companionPetRegistryModel';
 import { loadLedger, native, openReferenceUrl, type Ledger } from './api';
 import {
   fetchProviderModels,
-  runAssistantTurnStream,
   type AssistantImageAttachment,
   type AssistantToolActivity,
 } from './assistantClient';
@@ -60,6 +71,7 @@ import {
   ASSISTANT_CONFIG_STORAGE_KEY,
   ASSISTANT_CONFIG_UPDATED_EVENT,
   ASSISTANT_PROFILES_STORAGE_KEY,
+  filterStreamingVisibleCards,
   getActiveAssistantProfile,
   getAssistantPreset,
   isLikelyTextOnlyModel,
@@ -96,10 +108,15 @@ import {
   type LiveCollectionWithUpgrades,
 } from './assistantRuntime';
 import {
-  buildDeterministicRollingSummary,
   buildModelMessagesForTurn,
   type TurnWorkingMemory,
 } from './assistant/contextWindowModel';
+import {
+  buildCardActionReceipt,
+  mergeActionReceiptIntoMemory,
+  mergeSettledCardReceiptsIntoMemory,
+  type ActionReceipt,
+} from './assistant/actionReceiptModel';
 import { classifyAssistantError, isAbortError } from './assistant/errorModel';
 import type { AssistantAmbientContext } from './assistant/promptModel';
 import {
@@ -111,6 +128,7 @@ import {
   loadAssistantSession,
   loadSessionBranches,
   pinAssistantSession,
+  pruneSessionBranchesFrom,
   renameAssistantSession,
   saveAssistantTurn,
   saveSessionBranches,
@@ -153,6 +171,7 @@ import {
 } from './assistant/memoryRuntime';
 import {
   buildAmbientBalancesFromCollection,
+  createOrdisTurnStreamOrchestrator,
   executeUnifiedOrdisTurn,
   prepareOrdisMemoryAndEmotion,
 } from './assistant/useOrdisChatRuntime';
@@ -163,9 +182,13 @@ import {
   type OrdisEmotionState,
 } from './ordisEmotionModel';
 import {
+  inferStreamingOrdisMood,
   NATIVE_ORDIS_DIRECTOR_EVENT,
   ORDIS_DIRECTOR_EVENT,
   parseOrdisDirectorCue,
+  resolveAssistantAvatarPresentation,
+  type AssistantActivityPhase,
+  type OrdisDirectorMood,
 } from './ordisDirectorModel';
 import type { OrdisBehavior, OrdisMood } from './ordisModel';
 import type { OrdisPropKind } from './ordisRiveModel';
@@ -179,14 +202,12 @@ import {
 import { OrdisRegionSnipModal } from './OrdisRegionSnipModal';
 import type { ParalinguisticCue } from './ordisVoiceModel';
 import {
-  createOrdisSpeechStreamer,
-  speakFastReflexAck,
   speakOrdisText,
   startOrdisVoiceCapture,
   stopOrdisSpeech,
-  type OrdisSpeechStreamer,
   type OrdisVoiceCaptureHandle,
 } from './ordisVoiceRuntime';
+import type { OrdisVoicePrefs } from './ordisVoiceModel';
 import { broadcastOrdisLiveReaction, useOrdisLiveReaction } from './useOrdisReactionPrefs';
 import { openTodoHud } from './todoRuntime';
 import { useCollectionSnapshot } from './useCollectionSnapshot';
@@ -200,7 +221,7 @@ function VoiceReactiveOrdisAvatar(props: OrdisAvatarProps) {
   return (
     <OrdisAvatar
       {...props}
-      voiceLevel={telemetry.speaking ? telemetry.voiceLevel : 0}
+      voiceLevel={props.useRive ? undefined : telemetry.speaking ? telemetry.voiceLevel : 0}
       glitchVoice={telemetry.speaking && telemetry.glitchVoice}
     />
   );
@@ -213,121 +234,6 @@ type StreamingDraft = {
   tools: AssistantToolActivity[];
   cards: AssistantResultCard[];
 };
-
-type LocalActionReceipt = {
-  cardId: string;
-  kind: 'app_proposal' | 'market_plan';
-  title: string;
-  phase: 'completed' | 'cancelled';
-  succeededCount: number;
-  failedCount: number;
-  skippedCount: number;
-  summary: string;
-  atMs: number;
-};
-
-type ExtendedTurnWorkingMemory = TurnWorkingMemory & {
-  actionReceipts?: LocalActionReceipt[];
-};
-
-function buildCardActionReceipt(
-  card: AssistantResultCard,
-  en: boolean,
-  atMs = Date.now(),
-): LocalActionReceipt | null {
-  if (card.kind === 'market_plan') {
-    const phase = card.executionPhase;
-    if (phase !== 'completed' && phase !== 'cancelled') return null;
-    const ops = card.plan?.operations ?? [];
-    const recMap =
-      card.executionReceipts ??
-      (card.executionReceipt ? { [card.executionReceipt.opId]: card.executionReceipt } : {});
-    const values = Object.values(recMap);
-    const succeededCount = values.filter(r => r.status === 'succeeded').length;
-    const failedCount = values.filter(r => r.status === 'failed' || r.status === 'uncertain').length;
-    const skippedCount = Math.max(0, ops.length - succeededCount - failedCount);
-    const title = (en ? card.plan?.summaryEn : card.plan?.summaryZh)?.trim() || 'Market plan';
-    const notes: string[] = [];
-    for (const r of values) {
-      if (r.status === 'failed' || r.status === 'uncertain') {
-        const msg = (en ? r.messageEn : r.messageZh).trim();
-        if (msg && notes.length < 2) notes.push(msg);
-      }
-    }
-    const detail = notes.length > 0 ? ` (${notes.join('; ')})` : '';
-    const summary =
-      phase === 'cancelled'
-        ? `market_plan "${title}" cancelled (${ops.length} op(s))`
-        : `market_plan "${title}" completed: ${succeededCount} ok, ${failedCount} failed, ${skippedCount} skipped${detail}`;
-    return {
-      cardId: card.id,
-      kind: 'market_plan',
-      title,
-      phase,
-      succeededCount,
-      failedCount,
-      skippedCount,
-      summary,
-      atMs,
-    };
-  }
-  if (card.kind === 'app_action_proposal') {
-    const phase = card.executionPhase;
-    if (phase !== 'completed' && phase !== 'cancelled') return null;
-    const ops = card.plan.operations;
-    const recMap = card.executionReceipts ?? {};
-    const values = Object.values(recMap);
-    const succeededCount = values.filter(r => r.status === 'succeeded').length;
-    const failedCount = values.filter(r => r.status === 'failed' && !r.cancelled).length;
-    const skippedCount = Math.max(0, ops.length - succeededCount - failedCount);
-    const title = card.plan.title.trim() || 'Action proposal';
-    const notes: string[] = [];
-    for (const r of values) {
-      if (r.status === 'failed' && !r.cancelled) {
-        const msg = (en ? r.messageEn : r.messageZh).trim();
-        if (msg && notes.length < 2) notes.push(msg);
-      }
-    }
-    const detail = notes.length > 0 ? ` (${notes.join('; ')})` : '';
-    const summary =
-      phase === 'cancelled'
-        ? `app_proposal "${title}" cancelled (${ops.length} op(s))`
-        : `app_proposal "${title}" completed: ${succeededCount} ok, ${failedCount} failed, ${skippedCount} skipped${detail}`;
-    return {
-      cardId: card.id,
-      kind: 'app_proposal',
-      title,
-      phase,
-      succeededCount,
-      failedCount,
-      skippedCount,
-      summary,
-      atMs,
-    };
-  }
-  return null;
-}
-
-function mergeActionReceiptIntoMemory(
-  existing: TurnWorkingMemory | undefined,
-  receipt: LocalActionReceipt,
-): ExtendedTurnWorkingMemory {
-  const prev = (existing ?? {}) as ExtendedTurnWorkingMemory;
-  const prevList = Array.isArray(prev.actionReceipts) ? prev.actionReceipts : [];
-  const nextList = [...prevList.filter(r => r.cardId !== receipt.cardId), receipt].slice(-8);
-  const receiptTag = `[Action Receipt: ${receipt.summary}]`;
-  const prevSummary = (prev.plannerSummary ?? '').trim();
-  const nextSummary = prevSummary.includes(receiptTag)
-    ? prevSummary
-    : prevSummary
-      ? `${prevSummary} | ${receiptTag}`
-      : receiptTag;
-  return {
-    ...prev,
-    actionReceipts: nextList,
-    plannerSummary: nextSummary.slice(0, 800),
-  };
-}
 
 type AutocompleteOption = {
   id: string;
@@ -492,6 +398,1052 @@ function setBoundedDrawerModelsCache(key: string, models: AssistantRemoteModel[]
   drawerModelsCache.set(key, models);
 }
 
+type DrawerTurnRowProps = {
+  msg: StoredUiMessage;
+  en: boolean;
+  reduced: boolean;
+  generating: boolean;
+  showDeveloperTrace: boolean;
+  accountScope: string;
+  isLatestAssistant: boolean;
+  isSpeaking: boolean;
+  isCopied: boolean;
+  feedback?: 'up' | 'down';
+  branchGroup?: SessionBranchMap[number];
+  onSwitchBranch: (forkSeq: number, targetIndex: number) => void;
+  onEditAndResend: (msg: StoredUiMessage) => void;
+  onRegenerateLast: () => void;
+  onSpeakMessage: (msgId: string, content: string) => void;
+  onMessageFeedback: (msgId: string, kind: 'up' | 'down') => void;
+  onCopyMarkdown: (msgId: string, content: string) => void;
+  onOpenWiki: (url: string) => void;
+  onLinkBlocked: (url: string) => void;
+  onOpenSettings: () => void;
+  onStartNewSession: () => void;
+  onCopyErrorDetail: (detail: string) => void;
+  onCloseDrawer: () => void;
+  onOpenExternal: (url: string) => void;
+  onOpenTrade: (target: AssistantMarketTradeTarget) => void;
+  onQuickNavigate: (target: AssistantNavigateTarget) => void;
+  onFocusTodo: () => void;
+  onOpenHud: () => void;
+  onAddFavorites: (itemIds: string[]) => Promise<void> | void;
+  onSubmitOrQueuePrompt: (prompt: string) => void;
+  onUpdateMessageCard: (
+    messageId: string,
+    cardId: string,
+    patch: Partial<AssistantResultCard>,
+  ) => void;
+  onSendPrompt: (prompt: string) => void;
+};
+
+const DrawerTurnRow = memo(function DrawerTurnRow({
+  msg,
+  en,
+  reduced,
+  generating,
+  showDeveloperTrace,
+  accountScope,
+  isLatestAssistant,
+  isSpeaking,
+  isCopied,
+  feedback,
+  branchGroup,
+  onSwitchBranch,
+  onEditAndResend,
+  onRegenerateLast,
+  onSpeakMessage,
+  onMessageFeedback,
+  onCopyMarkdown,
+  onOpenWiki,
+  onLinkBlocked,
+  onOpenSettings,
+  onStartNewSession,
+  onCopyErrorDetail,
+  onCloseDrawer,
+  onOpenExternal,
+  onOpenTrade,
+  onQuickNavigate,
+  onFocusTodo,
+  onOpenHud,
+  onAddFavorites,
+  onSubmitOrQueuePrompt,
+  onUpdateMessageCard,
+  onSendPrompt,
+}: DrawerTurnRowProps) {
+  const L = (zh: string, english: string) => (en ? english : zh);
+  const handleCardStateChange = useCallback(
+    (cardId: string, patch: Partial<AssistantResultCard>) => {
+      onUpdateMessageCard(msg.id, cardId, patch);
+    },
+    [onUpdateMessageCard, msg.id],
+  );
+
+  if (msg.role === 'user') {
+    const hasMultipleBranches = Boolean(branchGroup && branchGroup.branches.length > 1);
+    const showTurnMeta = !generating && (hasMultipleBranches || Boolean(onEditAndResend));
+    return (
+      <div className="cmdUserTurn">
+        <div className="cmdUserPromptCard">
+          <span>{msg.content}</span>
+        </div>
+        {showTurnMeta && (
+          <div className={'cmdUserTurnMeta' + (hasMultipleBranches ? ' has-branches' : '')}>
+            {hasMultipleBranches && branchGroup && (
+              <span className="ordisBranchNav cmdTabular" aria-label={L('分支切换', 'Branch switcher')}>
+                <button
+                  type="button"
+                  className="ordisBranchBtn"
+                  disabled={branchGroup.activeIndex <= 0}
+                  aria-label={L('上一个分支', 'Previous branch')}
+                  onClick={() => onSwitchBranch(msg.seq, branchGroup.activeIndex - 1)}
+                >
+                  <ChevronLeft size={12} />
+                </button>
+                <span className="ordisBranchLabel">
+                  {branchGroup.activeIndex + 1}/{branchGroup.branches.length}
+                </span>
+                <button
+                  type="button"
+                  className="ordisBranchBtn"
+                  disabled={branchGroup.activeIndex >= branchGroup.branches.length - 1}
+                  aria-label={L('下一个分支', 'Next branch')}
+                  onClick={() => onSwitchBranch(msg.seq, branchGroup.activeIndex + 1)}
+                >
+                  <ChevronRight size={12} />
+                </button>
+              </span>
+            )}
+            <button
+              type="button"
+              className="cmdUserEditBtn"
+              title={L('编辑并重发（保留原分支）', 'Edit & resend (preserves branch)')}
+              aria-label={L('编辑并重发', 'Edit & resend')}
+              onClick={() => onEditAndResend(msg)}
+            >
+              <Pencil size={11} />
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <article className={'cmdAssistantTurn' + (msg.error ? ' is-error' : '')}>
+      <div className="cmdTurnMetaRow">
+        <ToolSummaryPill
+          tools={msg.tools}
+          elapsedMs={msg.elapsedMs}
+          telemetry={msg.telemetry}
+          showDeveloperTrace={showDeveloperTrace}
+          en={en}
+        />
+        <div className="cmdTurnMetaActions">
+          {msg.stopped && (
+            <span className="cmdPillMicro is-muted">
+              {L('已中止', 'Stopped')}
+            </span>
+          )}
+          {isLatestAssistant && !generating && (
+            <button
+              type="button"
+              className="cmdCopyTurnBtn"
+              title={L('重新生成', 'Regenerate')}
+              onClick={onRegenerateLast}
+            >
+              <RotateCcw size={11} />
+              <span>{L('重试', 'Retry')}</span>
+            </button>
+          )}
+          {!msg.error && msg.content.trim() && (
+            <button
+              type="button"
+              className="cmdCopyTurnBtn"
+              title={isSpeaking ? L('停止朗读', 'Stop speaking') : L('朗读回复', 'Speak reply')}
+              aria-label={isSpeaking ? L('停止朗读', 'Stop speaking') : L('朗读回复', 'Speak reply')}
+              onClick={() => onSpeakMessage(msg.id, msg.content)}
+            >
+              {isSpeaking ? <VolumeX size={12} /> : <Volume2 size={12} />}
+              <span>{isSpeaking ? L('停止', 'Stop') : L('朗读', 'Speak')}</span>
+            </button>
+          )}
+          {!msg.error && msg.content.trim() && (
+            <>
+              <button
+                type="button"
+                className={'cmdCopyTurnBtn' + (feedback === 'up' ? ' is-active' : '')}
+                disabled={Boolean(feedback)}
+                aria-pressed={feedback === 'up'}
+                title={L('赞（让 Ordis 更有干劲）', 'Helpful (boost Ordis mood)')}
+                aria-label={L('赞', 'Thumbs up')}
+                onClick={() => onMessageFeedback(msg.id, 'up')}
+              >
+                <ThumbsUp size={12} className={feedback === 'up' ? 'cmdMintIcon' : undefined} />
+              </button>
+              <button
+                type="button"
+                className={'cmdCopyTurnBtn' + (feedback === 'down' ? ' is-active' : '')}
+                disabled={Boolean(feedback)}
+                aria-pressed={feedback === 'down'}
+                title={L('踩（提醒 Ordis 调整）', 'Not helpful (Ordis will adjust)')}
+                aria-label={L('踩', 'Thumbs down')}
+                onClick={() => onMessageFeedback(msg.id, 'down')}
+              >
+                <ThumbsDown size={12} className={feedback === 'down' ? 'cmdCrimsonIcon' : undefined} />
+              </button>
+            </>
+          )}
+          {!msg.error && msg.content.trim() && (
+            <button
+              type="button"
+              className="cmdCopyTurnBtn"
+              title={L('复制 Markdown', 'Copy Markdown')}
+              aria-label={L('复制回复', 'Copy reply')}
+              onClick={() => onCopyMarkdown(msg.id, msg.content)}
+            >
+              {isCopied ? <Check size={12} className="cmdMintIcon" /> : <Copy size={12} />}
+              <span>{isCopied ? L('已复制', 'Copied') : L('复制', 'Copy')}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {msg.reasoning && <ReasoningAccordion reasoning={msg.reasoning} en={en} />}
+
+      {msg.error ? (
+        <>
+          {msg.errorInfo &&
+            msg.content.trim().length > 0 &&
+            msg.content.trim() !== msg.errorInfo.detailEn &&
+            msg.content.trim() !== msg.errorInfo.detailZh && (
+              <MarkdownMessage
+                content={msg.content}
+                onOpenWiki={onOpenWiki}
+                onLinkBlocked={onLinkBlocked}
+              />
+            )}
+          <div className="cmdErrorCard" role="alert">
+            <div className="cmdErrorCardHead">
+              <AlertCircle size={14} className="cmdCrimsonIcon" />
+              <strong>
+                {msg.errorInfo
+                  ? en
+                    ? msg.errorInfo.titleEn
+                    : msg.errorInfo.titleZh
+                  : L('AI 请求失败', 'AI request failed')}
+              </strong>
+            </div>
+            <p className="cmdErrorCardDesc">
+              {msg.errorInfo
+                ? en
+                  ? msg.errorInfo.detailEn
+                  : msg.errorInfo.detailZh
+                : msg.content}
+            </p>
+            {msg.errorInfo?.rawMessage &&
+              msg.errorInfo.rawMessage !==
+                (en ? msg.errorInfo.detailEn : msg.errorInfo.detailZh) && (
+                <div className="cmdErrorCardRaw">
+                  {msg.errorInfo.statusCode ? `HTTP ${msg.errorInfo.statusCode} · ` : ''}
+                  {msg.errorInfo.rawMessage.slice(0, 320)}
+                </div>
+              )}
+            <div className="cmdErrorCardActions">
+              {msg.errorInfo?.action === 'open_settings' && (
+                <button
+                  type="button"
+                  className="cmdGhostCardBtn is-cyan"
+                  onClick={onOpenSettings}
+                >
+                  <Settings2 size={12} />
+                  <span>{L('前往设置 → Ordis', 'Open Settings → Ordis')}</span>
+                </button>
+              )}
+              {msg.errorInfo?.action === 'new_session' && (
+                <button
+                  type="button"
+                  className="cmdGhostCardBtn is-gold"
+                  onClick={onStartNewSession}
+                >
+                  <SquarePen size={12} />
+                  <span>{L('开启新对话', 'New Conversation')}</span>
+                </button>
+              )}
+              {isLatestAssistant && !generating && (
+                <button
+                  type="button"
+                  className="cmdGhostCardBtn"
+                  onClick={onRegenerateLast}
+                >
+                  <RotateCcw size={12} />
+                  <span>{L('立即重试', 'Retry Now')}</span>
+                </button>
+              )}
+              {msg.errorInfo?.rawMessage && (
+                <button
+                  type="button"
+                  className="cmdGhostCardBtn"
+                  onClick={() => {
+                    const rawDetail = `${msg.errorInfo?.statusCode ? `HTTP ${msg.errorInfo.statusCode} · ` : ''}${msg.errorInfo?.rawMessage ?? ''}`;
+                    onCopyErrorDetail(rawDetail);
+                  }}
+                >
+                  <Copy size={12} />
+                  <span>{L('复制详情', 'Copy error')}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </>
+      ) : (
+        <MarkdownMessage
+          content={msg.content}
+          onOpenWiki={onOpenWiki}
+          onLinkBlocked={onLinkBlocked}
+        />
+      )}
+
+      {msg.cards && msg.cards.length > 0 && (
+        <div className="cmdBentoStackWrap">
+          {msg.cards.map((card, idx) => {
+            const animateCard = !reduced && idx < 4;
+            return (
+              <m.div
+                key={card.id}
+                className="cmdBentoItemMotion"
+                initial={animateCard ? { opacity: 0, y: 8 } : false}
+                animate={{ opacity: 1, y: 0 }}
+                transition={
+                  animateCard
+                    ? {
+                        duration: MOTION_DURATIONS.t2Enter,
+                        delay: idx * 0.03,
+                        ease: MOTION_EASE.outExpo,
+                      }
+                    : { duration: 0 }
+                }
+              >
+                <ResultCardRenderer
+                  card={card}
+                  en={en}
+                  accountScope={accountScope}
+                  onCloseDrawer={onCloseDrawer}
+                  onOpenWiki={onOpenWiki}
+                  onOpenExternal={onOpenExternal}
+                  onOpenTrade={onOpenTrade}
+                  onQuickNavigate={onQuickNavigate}
+                  onFocusTodo={onFocusTodo}
+                  onOpenHud={onOpenHud}
+                  onAddFavorites={onAddFavorites}
+                  onQuickPrompt={onSubmitOrQueuePrompt}
+                  onAskFollowUp={onSubmitOrQueuePrompt}
+                  onCardStateChange={handleCardStateChange}
+                />
+              </m.div>
+            );
+          })}
+        </div>
+      )}
+
+      {isLatestAssistant && !generating && msg.hitStepLimit && (
+        <div className="cmdStepLimitRow">
+          <button
+            type="button"
+            className="cmdStepLimitBtn"
+            onClick={() =>
+              onSendPrompt(
+                L(
+                  '请接着上一步继续完成剩余分析并给出最终结论。',
+                  'Please continue from the previous step and finish the remaining analysis.',
+                ),
+              )
+            }
+          >
+            <Play size={11} />
+            <span>
+              {L(
+                '已达单轮推理步数上限 · 点击继续完成',
+                'Step limit reached · Click to continue',
+              )}
+            </span>
+          </button>
+        </div>
+      )}
+
+      {isLatestAssistant && !generating && !msg.error && msg.followUps && msg.followUps.length > 0 && (
+        <div
+          className="cmdFollowUpRow"
+          role="group"
+          aria-label={L('快捷追问', 'Quick follow-ups')}
+        >
+          {msg.followUps.map(chip => (
+            <button
+              key={chip.id}
+              type="button"
+              className="cmdFollowUpChip"
+              onClick={() => onSendPrompt(chip.prompt)}
+            >
+              <Sparkles size={11} className="cmdAccentIcon" />
+              <span>{chip.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </article>
+  );
+});
+
+type ComposerBarHandle = {
+  setText: (next: string) => void;
+  clear: () => void;
+  focus: () => void;
+};
+
+type ComposerBarProps = {
+  open: boolean;
+  en: boolean;
+  keysLoaded: boolean;
+  aiReady: boolean;
+  generating: boolean;
+  capturingScreen: boolean;
+  showDeveloperTrace: boolean;
+  showVisionPrecheckWarning: boolean;
+  activeModelName: string;
+  aiDisabledCopy: {
+    placeholder: string;
+    inlineDesc: string;
+    ctaShort: string;
+  };
+  queuedFollowUp: string;
+  pendingImages: readonly AssistantImageAttachment[];
+  messages: readonly StoredUiMessage[];
+  rollingSummary: string | null;
+  summaryUptoSeq: number;
+  activeModelContextLength?: number;
+  catalog?: AssistantStaticData['catalog'];
+  favorites?: readonly string[];
+  voicePrefs: OrdisVoicePrefs;
+  voicePrefsRef: MutableRefObject<OrdisVoicePrefs>;
+  voiceSpeaking: boolean;
+  voiceCaptureState: 'idle' | 'listening' | 'transcribing';
+  voiceCaptureRef: MutableRefObject<OrdisVoiceCaptureHandle | null>;
+  onSetVoiceCaptureState: (next: 'idle' | 'listening' | 'transcribing') => void;
+  onBargeInStop: () => void;
+  onSetActionNotice: (notice: string) => void;
+  onOpenSettings: () => void;
+  onSteerWithQueued: () => void;
+  onCancelQueued: () => void;
+  onEnqueueFollowUp: (text: string) => void;
+  onSendPrompt: (
+    text: string,
+    options?: { voiceInitiated?: boolean; paralinguisticCue?: ParalinguisticCue | null },
+  ) => void;
+  onStop: () => void;
+  onAttachImages: (files: FileList | File[]) => void;
+  onCaptureWarframeScreen: () => void;
+  onRemoveImage: (id: string) => void;
+  onSnipImage: (img: AssistantImageAttachment) => void;
+  onStartNewSession: () => void;
+  onExportMarkdown: () => void;
+};
+
+const BUDGET_PREVIEW_DEBOUNCE_MS = 150;
+
+const ComposerBar = memo(
+  forwardRef<ComposerBarHandle, ComposerBarProps>(function ComposerBar(
+    {
+      open,
+      en,
+      keysLoaded,
+      aiReady,
+      generating,
+      capturingScreen,
+      showDeveloperTrace,
+      showVisionPrecheckWarning,
+      activeModelName,
+      aiDisabledCopy,
+      queuedFollowUp,
+      pendingImages,
+      messages,
+      rollingSummary,
+      summaryUptoSeq,
+      activeModelContextLength,
+      catalog,
+      favorites,
+      voicePrefs,
+      voicePrefsRef,
+      voiceSpeaking,
+      voiceCaptureState,
+      voiceCaptureRef,
+      onSetVoiceCaptureState,
+      onBargeInStop,
+      onSetActionNotice,
+      onOpenSettings,
+      onSteerWithQueued,
+      onCancelQueued,
+      onEnqueueFollowUp,
+      onSendPrompt,
+      onStop,
+      onAttachImages,
+      onCaptureWarframeScreen,
+      onRemoveImage,
+      onSnipImage,
+      onStartNewSession,
+      onExportMarkdown,
+    },
+    ref,
+  ) {
+    const L = (zh: string, english: string) => (en ? english : zh);
+    const [input, setInput] = useState('');
+    const [autocompleteIdx, setAutocompleteIdx] = useState(0);
+    const textareaRef = useRef<HTMLTextAreaElement>(null);
+    const fileInputRef = useRef<HTMLInputElement>(null);
+
+    const deferredInput = useDeferredValue(input);
+    const [debouncedBudgetInput, setDebouncedBudgetInput] = useState('');
+
+    useEffect(() => {
+      if (!deferredInput) {
+        setDebouncedBudgetInput('');
+        return;
+      }
+      const timer = setTimeout(() => {
+        setDebouncedBudgetInput(deferredInput);
+      }, BUDGET_PREVIEW_DEBOUNCE_MS);
+      return () => clearTimeout(timer);
+    }, [deferredInput]);
+
+    useImperativeHandle(
+      ref,
+      () => ({
+        setText: next => setInput(next),
+        clear: () => setInput(''),
+        focus: () => textareaRef.current?.focus(),
+      }),
+      [],
+    );
+
+    useEffect(() => {
+      if (open) {
+        const timer = setTimeout(() => textareaRef.current?.focus(), 40);
+        return () => clearTimeout(timer);
+      }
+    }, [open]);
+
+    useEffect(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.style.height = 'auto';
+      el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
+    }, [input, open]);
+
+    const contextBudgetPreview = useMemo(() => {
+      if (!showDeveloperTrace || (messages.length === 0 && debouncedBudgetInput.trim().length === 0)) {
+        return null;
+      }
+      const assembled = buildModelMessagesForTurn({
+        history: messages,
+        newUserPrompt: debouncedBudgetInput,
+        rollingSummary,
+        summaryUptoSeq,
+        contextLength: activeModelContextLength,
+      });
+      return {
+        estimatedTokens: assembled.estimatedTokens,
+        budgetTokens: assembled.budgetTokens,
+        droppedCount: assembled.droppedCount,
+        hasSummary: Boolean(rollingSummary && rollingSummary.trim()),
+      };
+    }, [
+      showDeveloperTrace,
+      messages,
+      debouncedBudgetInput,
+      rollingSummary,
+      summaryUptoSeq,
+      activeModelContextLength,
+    ]);
+
+    const autocompleteState = useMemo<{
+      trigger: 'slash' | 'entity' | null;
+      replaceStart: number;
+      options: AutocompleteOption[];
+    }>(() => {
+      const trimmed = deferredInput;
+      if (trimmed.startsWith('/') && !trimmed.includes('\n') && !trimmed.includes(' ')) {
+        const needle = trimmed.toLowerCase();
+        const matched = DRAWER_SLASH_COMMANDS.filter(c => c.cmd.startsWith(needle)).map<AutocompleteOption>(c => ({
+          id: c.cmd,
+          kind: 'slash',
+          label: c.cmd,
+          hint: en ? c.hintEn : c.hintZh,
+          insertText: en ? c.templateEn : c.templateZh,
+          immediateAction: c.immediateAction,
+        }));
+        return { trigger: matched.length > 0 ? 'slash' : null, replaceStart: 0, options: matched };
+      }
+      const atMatch = trimmed.match(/(?:^|\s)@([^\s@]{1,32})$/);
+      if (atMatch && catalog) {
+        const query = atMatch[1];
+        const replaceStart = trimmed.length - query.length - 1;
+        const favSet = new Set(favorites ?? []);
+        const hits = catalog
+          .filter(item => searchText(query, item.name, item.zh ?? ''))
+          .sort((a, b) => Number(favSet.has(b.id)) - Number(favSet.has(a.id)) || a.name.length - b.name.length)
+          .slice(0, 7)
+          .map<AutocompleteOption>(item => {
+            const display = en ? item.name : item.zh || item.name;
+            return {
+              id: item.id,
+              kind: 'entity',
+              label: display,
+              hint: `${item.category ?? 'Item'}${!en && item.zh && item.zh !== item.name ? ` · ${item.name}` : ''}`,
+              insertText: display,
+            };
+          });
+        return { trigger: hits.length > 0 ? 'entity' : null, replaceStart, options: hits };
+      }
+      return { trigger: null, replaceStart: 0, options: [] };
+    }, [deferredInput, en, catalog, favorites]);
+
+    useEffect(() => {
+      setAutocompleteIdx(0);
+    }, [autocompleteState.trigger, autocompleteState.options.length]);
+
+    useEscapeHandler(open && Boolean(autocompleteState.trigger && autocompleteState.options.length > 0), () => {
+      setInput(prev => (prev.endsWith(' ') ? prev : `${prev} `));
+      return true;
+    });
+
+    const applyAutocompleteOption = (opt: AutocompleteOption) => {
+      if (opt.immediateAction === 'new_session') {
+        setInput('');
+        onStartNewSession();
+        return;
+      }
+      if (opt.immediateAction === 'export_markdown') {
+        setInput('');
+        onExportMarkdown();
+        return;
+      }
+      if (opt.kind === 'slash') {
+        setInput(opt.insertText);
+      } else {
+        const prefix = input.slice(0, autocompleteState.replaceStart);
+        setInput(`${prefix}${opt.insertText} `);
+      }
+      setTimeout(() => textareaRef.current?.focus(), 20);
+    };
+
+    return (
+      <div className="cmdComposerDock">
+        {showVisionPrecheckWarning && (
+          <div className="ordisVisionWarnBanner" role="status">
+            <AlertTriangle size={13} className="cmdGoldIcon" />
+            <span>
+              {L(
+                `当前模型（${activeModelName}）可能不支持识图，建议切换多模态模型或直接粘贴文字配卡。`,
+                `Model "${activeModelName}" is likely text-only. Switch to a vision model or paste build text instead.`,
+              )}
+            </span>
+            <button
+              type="button"
+              className="cmdGhostCardBtn is-cyan"
+              onClick={onOpenSettings}
+            >
+              {L('切换模型', 'Switch')}
+            </button>
+          </div>
+        )}
+        {queuedFollowUp && (
+          <div
+            className="ordisQueuedFollowUpBar"
+            role="status"
+            aria-live="polite"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '6px 10px',
+              marginBottom: 6,
+              borderRadius: 10,
+              background: 'rgba(120, 190, 255, 0.1)',
+              border: '1px solid rgba(120, 190, 255, 0.25)',
+              fontSize: 12,
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                minWidth: 0,
+                flex: 1,
+              }}
+            >
+              <Clock size={12} className="cmdAccentIcon" />
+              <span style={{ whiteSpace: 'nowrap', opacity: 0.8 }}>
+                {L('排队追问：', 'Queued:')}
+              </span>
+              <span
+                style={{
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {queuedFollowUp}
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <button
+                type="button"
+                className="cmdGhostCardBtn is-accent"
+                onClick={onSteerWithQueued}
+              >
+                <Zap size={11} />
+                <span>{L('立即打断并改问', 'Interrupt & Ask Now')}</span>
+              </button>
+              <button
+                type="button"
+                className="cmdGhostCardBtn"
+                onClick={onCancelQueued}
+              >
+                <span>{L('取消排队', 'Cancel')}</span>
+              </button>
+            </div>
+          </div>
+        )}
+        {keysLoaded && !aiReady && messages.length > 0 && (
+          <div
+            role="status"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              padding: '8px 12px',
+              marginBottom: 8,
+              borderRadius: 10,
+              border: '1px solid rgba(251, 191, 36, 0.32)',
+              background: 'rgba(15, 23, 42, 0.72)',
+              fontSize: 12,
+              flexWrap: 'wrap',
+            }}
+          >
+            <span>{aiDisabledCopy.inlineDesc}</span>
+            <button
+              type="button"
+              className="cmdGhostCardBtn"
+              onClick={onOpenSettings}
+            >
+              <span>{aiDisabledCopy.ctaShort}</span>
+            </button>
+          </div>
+        )}
+        <div className="cmdComposerBox" style={{ position: 'relative' }}>
+          {autocompleteState.trigger && autocompleteState.options.length > 0 && (
+            <div
+              className="ordisMentionPopup"
+              role="listbox"
+              aria-label={
+                autocompleteState.trigger === 'slash'
+                  ? L('快捷指令', 'Slash commands')
+                  : L('快速引用物品', 'Mention catalog entity')
+              }
+            >
+              {autocompleteState.options.map((opt, idx) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === autocompleteIdx}
+                  className={'ordisMentionOption' + (idx === autocompleteIdx ? ' is-active' : '')}
+                  onMouseDown={e => {
+                    e.preventDefault();
+                    applyAutocompleteOption(opt);
+                  }}
+                >
+                  <strong>{opt.label}</strong>
+                  <span className="ordisMentionHint">{opt.hint}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {pendingImages.length > 0 && (
+            <div className="ordisComposerImages">
+              {pendingImages.map(img => (
+                <div key={img.id} className="ordisComposerImgChip">
+                  <img src={img.dataUrl} alt={img.name} className="ordisComposerImgThumb" />
+                  <button
+                    type="button"
+                    className="ordisComposerImgSnip"
+                    aria-label={L('框选裁剪截图区域', 'Crop image region')}
+                    title={L('框选裁剪关键区域', 'Crop region')}
+                    onClick={() => onSnipImage(img)}
+                  >
+                    <Scissors size={10} />
+                  </button>
+                  <button
+                    type="button"
+                    className="ordisComposerImgRemove"
+                    aria-label={L('移除截图', 'Remove image')}
+                    onClick={() => onRemoveImage(img.id)}
+                  >
+                    <X size={10} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            multiple
+            className="ordisHiddenFileInput"
+            onChange={e => {
+              if (e.target.files && e.target.files.length > 0) {
+                onAttachImages(e.target.files);
+                e.target.value = '';
+              }
+            }}
+          />
+
+          <textarea
+            ref={textareaRef}
+            className="cmdComposerTextarea"
+            rows={1}
+            disabled={keysLoaded && !aiReady}
+            placeholder={
+              keysLoaded && !aiReady
+                ? aiDisabledCopy.placeholder
+                : L(
+                    '问 Ordis 配卡、刷图、行情，或 Ctrl+V 直接粘贴配卡截图…',
+                    'Ask Ordis about builds, farming, market, or press Ctrl+V to paste a screenshot…',
+                  )
+            }
+            value={input}
+            onChange={e => setInput(e.target.value)}
+            onPaste={e => {
+              const items = e.clipboardData?.items;
+              if (!items) return;
+              const imgFiles: File[] = [];
+              for (let i = 0; i < items.length; i++) {
+                const it = items[i];
+                if (it.kind === 'file' && it.type.startsWith('image/')) {
+                  const f = it.getAsFile();
+                  if (f) imgFiles.push(f);
+                }
+              }
+              if (imgFiles.length > 0) {
+                e.preventDefault();
+                onAttachImages(imgFiles);
+              }
+            }}
+            onKeyDown={e => {
+              if (autocompleteState.trigger && autocompleteState.options.length > 0) {
+                if (e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  setAutocompleteIdx(prev => (prev + 1) % autocompleteState.options.length);
+                  return;
+                }
+                if (e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  setAutocompleteIdx(prev => (prev - 1 + autocompleteState.options.length) % autocompleteState.options.length);
+                  return;
+                }
+                if ((e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  const chosen = autocompleteState.options[autocompleteIdx] ?? autocompleteState.options[0];
+                  if (chosen) applyAutocompleteOption(chosen);
+                  return;
+                }
+              }
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                if (keysLoaded && !aiReady) return;
+                if (generating) {
+                  onEnqueueFollowUp(input);
+                } else {
+                  onSendPrompt(input);
+                }
+              }
+            }}
+          />
+
+          <div className="cmdComposerFooter">
+            <div className="cmdComposerMeta">
+              <button
+                type="button"
+                className="ordisAttachImgBtn"
+                disabled={(keysLoaded && !aiReady) || generating || pendingImages.length >= 2}
+                title={L('上传或 Ctrl+V 粘贴配卡截图', 'Attach or Ctrl+V paste build screenshot')}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <ImagePlus size={13} />
+                <span>{L('识图配卡', 'Image')}</span>
+              </button>
+              <button
+                type="button"
+                className="ordisAttachImgBtn"
+                disabled={(keysLoaded && !aiReady) || generating || capturingScreen || pendingImages.length >= 2}
+                title={L(
+                  '一键截取当前 Warframe 游戏窗口画面发送给 Ordis 识图',
+                  'Capture live Warframe game window for Ordis vision inspection',
+                )}
+                onClick={onCaptureWarframeScreen}
+              >
+                {capturingScreen ? <Loader2 size={13} className="cmdSpin" /> : <Camera size={13} />}
+                <span>{L('截屏识别', 'Capture')}</span>
+              </button>
+              {voicePrefs.sttEnabled && (
+                <button
+                  type="button"
+                  disabled={keysLoaded && !aiReady}
+                  className={
+                    'ordisAttachImgBtn' +
+                    (voiceCaptureState === 'listening'
+                      ? ' is-listening'
+                      : voiceCaptureState === 'transcribing'
+                        ? ' is-transcribing'
+                        : '')
+                  }
+                  title={
+                    voiceCaptureState === 'listening'
+                      ? L('点击停止语音输入并转写', 'Stop voice capture & transcribe')
+                      : generating || voiceSpeaking
+                        ? L('打断当前回复并立即语音输入', 'Interrupt and start voice input')
+                        : L('语音输入（转文字发送给 AI）', 'Voice input (STT to LLM)')
+                  }
+                  onClick={() => {
+                    if (voiceCaptureState === 'listening') {
+                      voiceCaptureRef.current?.stop();
+                      return;
+                    }
+                    if (voiceCaptureState === 'transcribing') {
+                      voiceCaptureRef.current?.abort();
+                      voiceCaptureRef.current = null;
+                      onSetVoiceCaptureState('idle');
+                      return;
+                    }
+                    if (voicePrefsRef.current.bargeInEnabled !== false) {
+                      onBargeInStop();
+                    }
+                    onSetVoiceCaptureState('listening');
+                    let handle: OrdisVoiceCaptureHandle | null = null;
+                    let endedSync = false;
+                    handle = startOrdisVoiceCapture(
+                      voicePrefsRef.current,
+                      en ? 'en' : 'zh',
+                      {
+                        onInterim: text => setInput(text),
+                        onTranscribing: () => onSetVoiceCaptureState('transcribing'),
+                        onResult: (finalText, meta) => {
+                          setInput(finalText);
+                          if (voicePrefsRef.current.sttAutoSend) {
+                            onSendPrompt(finalText, {
+                              voiceInitiated: true,
+                              paralinguisticCue: meta?.paralinguisticCue ?? null,
+                            });
+                          } else {
+                            textareaRef.current?.focus();
+                          }
+                        },
+                        onError: msg => onSetActionNotice(msg),
+                        onEnd: () => {
+                          if (handle === null) {
+                            endedSync = true;
+                            onSetVoiceCaptureState('idle');
+                            return;
+                          }
+                          if (voiceCaptureRef.current !== handle) return;
+                          voiceCaptureRef.current = null;
+                          onSetVoiceCaptureState('idle');
+                        },
+                      },
+                    );
+                    if (!endedSync) {
+                      voiceCaptureRef.current = handle;
+                    }
+                  }}
+                >
+                  {voiceCaptureState === 'listening' ? <MicOff size={13} /> : <Mic size={13} />}
+                  <span>
+                    {voiceCaptureState === 'listening'
+                      ? L('停止录音', 'Stop Mic')
+                      : voiceCaptureState === 'transcribing'
+                        ? L('转写中…', 'Transcribing…')
+                        : L('语音', 'Voice')}
+                  </span>
+                </button>
+              )}
+              {contextBudgetPreview && (
+                <span
+                  className="cmdContextBudgetPill cmdTabular"
+                  title={
+                    contextBudgetPreview.hasSummary
+                      ? L(
+                          `当前上下文估算约 ${contextBudgetPreview.estimatedTokens} / ${contextBudgetPreview.budgetTokens} tokens（已启用早期对话滚动摘要）`,
+                          `Estimated context ~${contextBudgetPreview.estimatedTokens} / ${contextBudgetPreview.budgetTokens} tokens (rolling summary active)`,
+                        )
+                      : L(
+                          `当前上下文估算约 ${contextBudgetPreview.estimatedTokens} / ${contextBudgetPreview.budgetTokens} tokens`,
+                          `Estimated context ~${contextBudgetPreview.estimatedTokens} / ${contextBudgetPreview.budgetTokens} tokens`,
+                        )
+                  }
+                >
+                  ~{formatCompactTokens(contextBudgetPreview.estimatedTokens)} /{' '}
+                  {formatCompactTokens(contextBudgetPreview.budgetTokens)} tok
+                </span>
+              )}
+            </div>
+
+            {generating ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {input.trim().length > 0 && (
+                  <button
+                    type="button"
+                    className="cmdGhostCardBtn is-accent"
+                    aria-label={L('排队追问', 'Queue follow-up')}
+                    title={L('加入排队（当前回答完成后自动发送）', 'Queue follow-up (auto-send after reply)')}
+                    onClick={() => onEnqueueFollowUp(input)}
+                  >
+                    <Clock size={12} />
+                    <span>{L('排队', 'Queue')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="cmdSendBtn is-stop"
+                  aria-label={L('停止生成', 'Stop generation')}
+                  title={L('停止生成（立即中断流式请求）', 'Stop generation')}
+                  onClick={onStop}
+                >
+                  <Square size={11} fill="currentColor" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="cmdSendBtn"
+                disabled={(keysLoaded && !aiReady) || (!input.trim() && pendingImages.length === 0)}
+                aria-label={L('发送', 'Send')}
+                title={L('发送 (Enter)', 'Send (Enter)')}
+                onClick={() => onSendPrompt(input)}
+              >
+                <ArrowUp size={16} strokeWidth={2.3} />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }),
+);
+
 export default function AssistantDrawer({
   open = true,
   activePage = 'foundry',
@@ -530,7 +1482,12 @@ export default function AssistantDrawer({
   onConsumeRequestedSession?: () => void;
   onClose?: () => void;
   onNavigate?: (target: AssistantNavigateTarget) => void;
-  onActivityChange?: (activity: { busy: boolean; lastCompletedAt: number }) => void;
+  onActivityChange?: (activity: {
+    busy: boolean;
+    phase: AssistantActivityPhase;
+    mood: OrdisDirectorMood | null;
+    lastCompletedAt: number;
+  }) => void;
 }) {
   const { i18n } = useTranslation();
   const { reduced } = useMotion();
@@ -557,6 +1514,7 @@ export default function AssistantDrawer({
   const [staticData, setStaticData] = useState<AssistantStaticData | null>(null);
   const [ledgerData, setLedgerData] = useState<Ledger | null>(null);
   const [loadingContext, setLoadingContext] = useState(false);
+  const loadingStaticRef = useRef(false);
   const [contextError, setContextError] = useState('');
 
   // Persistent multi-session state (left sidebar collapsed by default)
@@ -574,14 +1532,11 @@ export default function AssistantDrawer({
   const [scopeTotalMemories, setScopeTotalMemories] = useState(0);
   const [scopeHabitSignals, setScopeHabitSignals] = useState<LocalHabitSignal[]>([]);
   const [capturingScreen, setCapturingScreen] = useState(false);
-  const [autocompleteIdx, setAutocompleteIdx] = useState(0);
   const [starterSeed, setStarterSeed] = useState<number>(nextRandomSeed);
   const pendingForkSeqRef = useRef<number | null>(null);
   const sessionBranchesRef = useRef<SessionBranchMap>(sessionBranches);
   sessionBranchesRef.current = sessionBranches;
 
-  // Streaming & composer state
-  const [input, setInput] = useState('');
   const [pendingImages, setPendingImages] = useState<AssistantImageAttachment[]>([]);
   const [generating, setGenerating] = useState(false);
   const [streamingDraft, setStreamingDraft] = useState<StreamingDraft | null>(null);
@@ -613,12 +1568,12 @@ export default function AssistantDrawer({
     activeHandoffIdRef.current = null;
   }, []);
   const [emotionState, setEmotionState] = useState<OrdisEmotionState>(() => defaultOrdisEmotionState());
-  const [directorMood, setDirectorMood] = useState<OrdisMood | null>(null);
+  const [directorMood, setDirectorMood] = useState<OrdisDirectorMood | null>(null);
   const [directorBehavior, setDirectorBehavior] = useState<OrdisBehavior>('none');
   const [directorProp, setDirectorProp] = useState<OrdisPropKind>(0);
   const directorTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const seenDirectorCueIdsRef = useRef<Set<string>>(new Set());
-  const canUseWorkspaceRive = typeof WebGLRenderingContext !== 'undefined';
+  const canUseWorkspaceRive = typeof HTMLCanvasElement !== 'undefined';
 
   useEffect(() => {
     let alive = true;
@@ -689,10 +1644,22 @@ export default function AssistantDrawer({
         const beatDelay = offsetMs;
         const beatDuration = step.durationMs ?? 1500;
         const tid = setTimeout(() => {
+          const isWindowVisible = document.visibilityState === 'visible';
           if (step.mood !== undefined) setDirectorMood(step.mood);
           if (step.propKind !== undefined) setDirectorProp(step.propKind);
-          if (step.sound) void playOrdisSound(step.sound);
+          if (step.sound && isWindowVisible) void playOrdisSound(step.sound);
           if (step.action && step.action !== 'none' && step.action !== 'void_portal_blink') {
+            if (
+              !step.sound &&
+              (cue.source === 'tool' || cue.source === 'custom_pack') &&
+              isWindowVisible &&
+              (step.action === 'idle_glitch' ||
+                step.action === 'prop_juggle' ||
+                step.action === 'prop_dunk' ||
+                step.action === 'screen_bonk')
+            ) {
+              void playOrdisSound(step.action);
+            }
             setDirectorBehavior(step.action as OrdisBehavior);
           }
         }, beatDelay);
@@ -718,6 +1685,9 @@ export default function AssistantDrawer({
     return () => {
       disposed = true;
       clearTimers();
+      setDirectorMood(null);
+      setDirectorBehavior('none');
+      setDirectorProp(0);
       window.removeEventListener(ORDIS_DIRECTOR_EVENT, onBrowserCue);
       void offNative?.then(fn => fn()).catch(() => {});
     };
@@ -733,8 +1703,7 @@ export default function AssistantDrawer({
   const draftCardPatchesRef = useRef<Map<string, Partial<AssistantResultCard>>>(new Map());
   const loadedScopeRef = useRef<string | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const composerRef = useRef<ComposerBarHandle>(null);
   const pinnedToBottomRef = useRef(true);
   const consumedPromptIdRef = useRef<number>(0);
   const consumedRequestedSessionKeyRef = useRef<number>(0);
@@ -771,9 +1740,57 @@ export default function AssistantDrawer({
     setKeyChecked(true);
   }, []);
 
+  const drawerPhase: AssistantActivityPhase = !generating
+    ? 'idle'
+    : streamingDraft && streamingDraft.content.trim().length > 0
+      ? 'streaming'
+      : streamingDraft && streamingDraft.tools.some(t => t.status === 'running')
+        ? 'tooling'
+        : 'thinking';
+
+  const liveStreamInferredMood: OrdisDirectorMood | null = useMemo(
+    () =>
+      drawerPhase === 'streaming' && streamingDraft?.content
+        ? inferStreamingOrdisMood(streamingDraft.content)
+        : null,
+    [drawerPhase, streamingDraft?.content],
+  );
+
+  const drawerBaseMood: OrdisMood =
+    liveReaction && (liveReaction.kind === 'plat_gain' || liveReaction.kind === 'aya_exchange')
+      ? 'happy'
+      : mapEmotionMoodToAvatarMood(emotionState.mood);
+
+  const drawerAvatarState = useMemo(
+    () =>
+      resolveAssistantAvatarPresentation({
+        phase: drawerPhase,
+        directorMood,
+        inferredMood: liveStreamInferredMood,
+        baseMood: drawerBaseMood,
+        directorBehavior,
+        voiceSpeaking,
+        reduced,
+      }),
+    [
+      drawerPhase,
+      directorMood,
+      liveStreamInferredMood,
+      drawerBaseMood,
+      directorBehavior,
+      voiceSpeaking,
+      reduced,
+    ],
+  );
+
   useEffect(() => {
-    onActivityChange?.({ busy: generating, lastCompletedAt });
-  }, [generating, lastCompletedAt, onActivityChange]);
+    onActivityChange?.({
+      busy: generating,
+      phase: drawerPhase,
+      mood: directorMood ?? liveStreamInferredMood,
+      lastCompletedAt,
+    });
+  }, [generating, drawerPhase, directorMood, liveStreamInferredMood, lastCompletedAt, onActivityChange]);
 
   useEffect(() => {
     if (!open) {
@@ -902,7 +1919,8 @@ export default function AssistantDrawer({
       void refreshKeys(activeProfile.id);
     }
 
-    if (!staticData && !loadingContext) {
+    if (!staticData && !loadingStaticRef.current) {
+      loadingStaticRef.current = true;
       setLoadingContext(true);
       setContextError('');
       void loadAssistantStaticData()
@@ -913,6 +1931,7 @@ export default function AssistantDrawer({
           if (alive) setContextError(err instanceof Error ? err.message : String(err));
         })
         .finally(() => {
+          loadingStaticRef.current = false;
           if (alive) setLoadingContext(false);
         });
     }
@@ -920,7 +1939,7 @@ export default function AssistantDrawer({
     return () => {
       alive = false;
     };
-  }, [open, keyChecked, staticData, loadingContext, activeProfile.id, refreshKeys]);
+  }, [open, keyChecked, staticData, activeProfile.id, refreshKeys]);
 
   // Load trade ledger when opened or account switches.
   useEffect(() => {
@@ -1006,19 +2025,6 @@ export default function AssistantDrawer({
       abortRef.current?.abort();
     };
   }, []);
-
-  useEffect(() => {
-    if (open) {
-      setTimeout(() => textareaRef.current?.focus(), 40);
-    }
-  }, [open]);
-
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 132)}px`;
-  }, [input, open]);
 
   // Sticky auto-scroll: only pull to bottom if user has not scrolled upward.
   useEffect(() => {
@@ -1399,7 +2405,7 @@ export default function AssistantDrawer({
     (messageId: string, cardId: string, patch: Partial<AssistantResultCard>) => {
       let updatedCards: AssistantResultCard[] | null = null;
       let updatedMsg: StoredUiMessage | null = null;
-      let settledReceipt: LocalActionReceipt | null = null;
+      let settledReceipt: ActionReceipt | null = null;
       const patchPhase = (patch as { executionPhase?: string }).executionPhase;
       const shouldRecordReceipt = patchPhase === 'completed' || patchPhase === 'cancelled';
 
@@ -1759,7 +2765,7 @@ export default function AssistantDrawer({
         setActionNotice(
           L('已捕获当前前景窗口画面并附带到输入框，可直接提问或发送识别。', 'Captured active window into composer.'),
         );
-        setTimeout(() => textareaRef.current?.focus(), 30);
+        setTimeout(() => composerRef.current?.focus(), 30);
         return;
       }
 
@@ -1795,7 +2801,7 @@ export default function AssistantDrawer({
       setActionNotice(
         L('已捕获 Warframe 画面并附带到输入框，可直接提问或发送识别。', 'Captured Warframe screen into composer.'),
       );
-      setTimeout(() => textareaRef.current?.focus(), 30);
+      setTimeout(() => composerRef.current?.focus(), 30);
     } catch (err) {
       setActionNotice(
         err instanceof Error
@@ -1908,7 +2914,6 @@ export default function AssistantDrawer({
       const turnScope = accountScope;
 
       let controller: AbortController | null = null;
-      let flushTimer: ReturnType<typeof setTimeout> | null = null;
       let completedNormally = false;
 
       try {
@@ -1994,7 +2999,7 @@ export default function AssistantDrawer({
         pinnedToBottomRef.current = true;
         setShowScrollBottom(false);
         setMessages([...historyBase, userMsg]);
-        setInput('');
+        composerRef.current?.clear();
         setPendingImages([]);
         setGenerating(true);
         setActionNotice('');
@@ -2008,63 +3013,31 @@ export default function AssistantDrawer({
 
         controller = new AbortController();
         abortRef.current = controller;
-
-        const applyDraftCardPatches = (
-          cards: readonly AssistantResultCard[],
-        ): AssistantResultCard[] => {
-          const patches = draftCardPatchesRef.current;
-          if (patches.size === 0) return [...cards];
-          return cards.map(c => {
-            const patch = patches.get(c.id);
-            return patch ? ({ ...c, ...patch } as AssistantResultCard) : c;
-          });
-        };
-
-        // 50ms throttled streaming buffer to avoid re-parsing ReactMarkdown on every single token.
-        let bufferedText = '';
-        let bufferedReasoning = '';
-        const turnToolLog: AssistantToolActivity[] = [];
-        let liveCards: AssistantResultCard[] = [];
-        const speechState: { streamer: OrdisSpeechStreamer | null; started: boolean } = {
-          streamer: null,
-          started: false,
-        };
-        let fastReflexTimer: ReturnType<typeof setTimeout> | null = null;
-        let fastReflexFired = false;
-        let receivedFirstText = false;
-        const clearFastReflexTimer = () => {
-          if (fastReflexTimer !== null) {
-            clearTimeout(fastReflexTimer);
-            fastReflexTimer = null;
-          }
-        };
-        const cancelSpeechStreamer = () => {
-          clearFastReflexTimer();
-          if (speechState.streamer) {
-            speechState.streamer.cancel();
-            speechState.streamer = null;
-          }
-          setSpeakingMsgId(prev => (prev === draftId ? null : prev));
-        };
         const activeAbortSignal = controller.signal;
-        activeAbortSignal.addEventListener('abort', cancelSpeechStreamer, { once: true });
 
-        const flushDraft = () => {
-          flushTimer = null;
-          if (sessionEpochRef.current !== turnEpoch) return;
-          setStreamingDraft({
-            id: draftId,
-            content: bufferedText,
-            reasoning: bufferedReasoning,
-            tools: [...turnToolLog],
-            cards: applyDraftCardPatches(liveCards),
-          });
-        };
-
-        const scheduleFlush = () => {
-          if (flushTimer !== null) return;
-          flushTimer = setTimeout(flushDraft, 50);
-        };
+        const orchestrator = createOrdisTurnStreamOrchestrator({
+          lang: en ? 'en' : 'zh',
+          abortSignal: activeAbortSignal,
+          isCurrent: () => sessionEpochRef.current === turnEpoch,
+          getVoicePrefs: () => voicePrefsRef.current,
+          getDraftCardPatches: () => draftCardPatchesRef.current,
+          voiceInitiated: options?.voiceInitiated,
+          onFlush: snap => {
+            setStreamingDraft({
+              id: draftId,
+              content: snap.text,
+              reasoning: snap.reasoning,
+              tools: snap.tools,
+              cards: snap.cards,
+            });
+          },
+          onSpeechStart: () => {
+            setSpeakingMsgId(draftId);
+          },
+          onSpeechClear: () => {
+            setSpeakingMsgId(prev => (prev === draftId ? null : prev));
+          },
+        });
 
         try {
           const recentHistoryQueries = historyBase
@@ -2098,121 +3071,7 @@ export default function AssistantDrawer({
             ledger: ledgerData,
             hooks,
             abortSignal: controller.signal,
-            onTextDelta: (_delta, fullText) => {
-              receivedFirstText = true;
-              clearFastReflexTimer();
-              bufferedText = fullText;
-              scheduleFlush();
-            },
-            onRawTextDelta: (rawDelta, _rawFullText, detectedMood) => {
-              receivedFirstText = true;
-              clearFastReflexTimer();
-              if (
-                rawDelta &&
-                !activeAbortSignal.aborted &&
-                sessionEpochRef.current === turnEpoch
-              ) {
-                const vpLive = voicePrefsRef.current;
-                if (vpLive.ttsEnabled && vpLive.ttsAutoReadReplies) {
-                  if (!speechState.streamer) {
-                    speechState.streamer = createOrdisSpeechStreamer({
-                      prefs: vpLive,
-                      lang: en ? 'en' : 'zh',
-                      mood: detectedMood,
-                      onSegmentPlayStart: seg => {
-                        const cue = seg.glitch
-                          ? {
-                              id: `audio-glitch-${Date.now()}-${seg.index}`,
-                              source: 'glitch_span' as const,
-                              steps: [{ mood: 'glitch' as const, action: 'idle_glitch' as const, durationMs: 1100 }],
-                            }
-                          : seg.mood && seg.mood !== 'idle' && seg.mood !== 'docked'
-                            ? {
-                                id: `audio-mood-${Date.now()}-${seg.index}`,
-                                source: 'inline_tag' as const,
-                                steps: [{ mood: seg.mood, durationMs: 1400 }],
-                              }
-                            : null;
-                        if (!cue) return;
-                        try {
-                          window.dispatchEvent(new CustomEvent(ORDIS_DIRECTOR_EVENT, { detail: cue }));
-                        } catch {
-                          // ignore non-browser env
-                        }
-                        if (native) {
-                          void emit(NATIVE_ORDIS_DIRECTOR_EVENT, cue).catch(() => {});
-                        }
-                      },
-                    });
-                    speechState.started = true;
-                    setSpeakingMsgId(draftId);
-                  } else {
-                    speechState.streamer.setMood?.(detectedMood);
-                  }
-                  speechState.streamer.push(rawDelta);
-                }
-              }
-            },
-            onReasoningDelta: (_delta, fullReasoning) => {
-              bufferedReasoning = fullReasoning;
-              scheduleFlush();
-            },
-            onToolActivity: activity => {
-              if (activity.status === 'running') {
-                turnToolLog.push({ ...activity });
-                if (
-                  options?.voiceInitiated &&
-                  !receivedFirstText &&
-                  !fastReflexFired &&
-                  fastReflexTimer === null &&
-                  voicePrefsRef.current.ttsEnabled &&
-                  voicePrefsRef.current.fastReflexEnabled !== false
-                ) {
-                  fastReflexTimer = setTimeout(() => {
-                    fastReflexTimer = null;
-                    if (
-                      !receivedFirstText &&
-                      !fastReflexFired &&
-                      !activeAbortSignal.aborted &&
-                      sessionEpochRef.current === turnEpoch
-                    ) {
-                      fastReflexFired = true;
-                      void speakFastReflexAck(voicePrefsRef.current, en ? 'en' : 'zh');
-                    }
-                  }, 950);
-                }
-              } else {
-                const incomingCallId = (activity as { toolCallId?: string }).toolCallId;
-                let matchIndex = -1;
-                if (incomingCallId) {
-                  for (let i = turnToolLog.length - 1; i >= 0; i -= 1) {
-                    const itemCallId = (turnToolLog[i] as { toolCallId?: string }).toolCallId;
-                    if (itemCallId === incomingCallId && turnToolLog[i].status === 'running') {
-                      matchIndex = i;
-                      break;
-                    }
-                  }
-                }
-                if (matchIndex < 0) {
-                  for (let i = turnToolLog.length - 1; i >= 0; i -= 1) {
-                    if (turnToolLog[i].tool === activity.tool && turnToolLog[i].status === 'running') {
-                      matchIndex = i;
-                      break;
-                    }
-                  }
-                }
-                if (matchIndex >= 0) {
-                  turnToolLog[matchIndex] = { ...activity };
-                } else {
-                  turnToolLog.push({ ...activity });
-                }
-              }
-              flushDraft();
-            },
-            onCardsUpdate: nextCards => {
-              liveCards = nextCards;
-              flushDraft();
-            },
+            ...orchestrator.callbacks,
           });
 
           const response = unified.response;
@@ -2227,17 +3086,16 @@ export default function AssistantDrawer({
           setScopeMemories(unified.relevantMemories);
           setScopeHabitSignals(unified.habitProfile.signals);
 
-          if (flushTimer !== null) clearTimeout(flushTimer);
-          clearFastReflexTimer();
+          orchestrator.clearTimers();
+          const finalSnap = orchestrator.getSnapshot();
           const doneAt = Date.now();
-          const finalCards = applyDraftCardPatches(response.cards);
-          let finalMemory: TurnWorkingMemory | undefined = response.memory;
-          for (const fc of finalCards) {
-            const settledReceipt = buildCardActionReceipt(fc, en, doneAt);
-            if (settledReceipt) {
-              finalMemory = mergeActionReceiptIntoMemory(finalMemory, settledReceipt);
-            }
-          }
+          const finalCards = orchestrator.applyFinalCardPatches(response.cards);
+          const finalMemory: TurnWorkingMemory | undefined = mergeSettledCardReceiptsIntoMemory(
+            response.memory,
+            finalCards,
+            en,
+            doneAt,
+          );
           const assistantMsg: StoredUiMessage = {
             id: draftId,
             seq: nextSeq + 1,
@@ -2248,7 +3106,7 @@ export default function AssistantDrawer({
                 ? L('已为你检索并整理以下战术结果：', 'Here are the tactical results from local engines:')
                 : L('（模型未返回文本内容）', '(Model returned an empty response)')),
             ...(response.reasoning ? { reasoning: response.reasoning } : {}),
-            ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
+            ...(finalSnap.tools.length > 0 ? { tools: finalSnap.tools } : {}),
             ...(finalCards.length > 0 ? { cards: finalCards } : {}),
             ...(finalMemory ? { memory: finalMemory } : {}),
             ...(response.followUps.length > 0 ? { followUps: response.followUps } : {}),
@@ -2269,7 +3127,6 @@ export default function AssistantDrawer({
             setEmotionState(unified.emotionState);
             completedNormally = !controller.signal.aborted;
 
-            // Commit non-destructive branch snapshot if this turn forked from an edited/regenerated message.
             const forkSeq = pendingForkSeqRef.current;
             if (forkSeq !== null) {
               pendingForkSeqRef.current = null;
@@ -2297,9 +3154,9 @@ export default function AssistantDrawer({
             }
 
             const vp = voicePrefsRef.current;
-            if (speechState.streamer) {
-              const activeStreamer = speechState.streamer;
-              speechState.streamer = null;
+            const takenSpeech = orchestrator.takeActiveStreamer();
+            if (takenSpeech.streamer) {
+              const activeStreamer = takenSpeech.streamer;
               if (activeAbortSignal.aborted) {
                 activeStreamer.cancel();
                 setSpeakingMsgId(prev => (prev === assistantMsg.id ? null : prev));
@@ -2312,7 +3169,7 @@ export default function AssistantDrawer({
                   });
               }
             } else if (
-              !speechState.started &&
+              !takenSpeech.started &&
               vp.ttsEnabled &&
               vp.ttsAutoReadReplies &&
               !activeAbortSignal.aborted &&
@@ -2346,22 +3203,22 @@ export default function AssistantDrawer({
               .catch(() => {});
           }
         } catch (err) {
-          if (flushTimer !== null) clearTimeout(flushTimer);
-          cancelSpeechStreamer();
+          orchestrator.cancelSpeech();
+          const finalSnap = orchestrator.getSnapshot();
           const doneAt = Date.now();
           const stillCurrent = sessionEpochRef.current === turnEpoch;
 
           if (controller.signal.aborted || isAbortError(err)) {
-            const finalCards = applyDraftCardPatches(liveCards);
+            const finalCards = finalSnap.cards;
             const partialMsg: StoredUiMessage = {
               id: draftId,
               seq: nextSeq + 1,
               role: 'assistant',
               content:
-                bufferedText.trim() ||
+                finalSnap.text.trim() ||
                 L('已停止本次生成。', 'Generation stopped.'),
-              ...(bufferedReasoning.trim() ? { reasoning: bufferedReasoning.trim() } : {}),
-              ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
+              ...(finalSnap.reasoning.trim() ? { reasoning: finalSnap.reasoning.trim() } : {}),
+              ...(finalSnap.tools.length > 0 ? { tools: finalSnap.tools } : {}),
               ...(finalCards.length > 0 ? { cards: finalCards } : {}),
               stopped: true,
               createdAtMs: doneAt,
@@ -2393,13 +3250,17 @@ export default function AssistantDrawer({
                 .catch(() => {});
             }
           } else if (stillCurrent) {
-            const finalCards = applyDraftCardPatches(liveCards);
+            const finalCards = finalSnap.cards;
             draftCardPatchesRef.current.clear();
             const classified = classifyAssistantError(err, {
               isLocalEndpoint,
             });
-            const partialText = bufferedText.trim();
-            const partialReasoning = bufferedReasoning.trim();
+            const partialText = finalSnap.text.trim();
+            const partialReasoning = finalSnap.reasoning.trim();
+            const errCards = finalCards.filter(c => {
+              if ('executionPhase' in c && c.executionPhase) return true;
+              return partialText.length > 0 && c.kind !== 'daily_priority' && !(c.kind === 'todo_action' && c.action === 'list');
+            });
             const errDetail = en ? classified.detailEn : classified.detailZh;
             const errMsg: StoredUiMessage = {
               id: draftId,
@@ -2407,15 +3268,15 @@ export default function AssistantDrawer({
               role: 'assistant',
               content: partialText || errDetail,
               ...(partialReasoning ? { reasoning: partialReasoning } : {}),
-              ...(finalCards.length > 0 ? { cards: finalCards } : {}),
+              ...(errCards.length > 0 ? { cards: errCards } : {}),
               error: true,
               errorInfo: classified,
-              ...(turnToolLog.length > 0 ? { tools: [...turnToolLog] } : {}),
+              ...(finalSnap.tools.length > 0 ? { tools: finalSnap.tools } : {}),
               createdAtMs: doneAt,
             };
             setMessages(prev => [...prev, errMsg]);
             setStreamingDraft(null);
-            if (finalCards.length > 0 || turnToolLog.length > 0 || partialText.length > 0) {
+            if (errCards.length > 0 || finalSnap.tools.length > 0 || partialText.length > 0) {
               void saveAssistantTurn(
                 turnScope,
                 {
@@ -2436,9 +3297,10 @@ export default function AssistantDrawer({
                 .catch(() => {});
             }
           }
+        } finally {
+          orchestrator.dispose();
         }
       } finally {
-        if (flushTimer !== null) clearTimeout(flushTimer);
         const isCurrentEpoch = sessionEpochRef.current === turnEpoch;
         if (isCurrentEpoch) {
           sendingRef.current = false;
@@ -2502,7 +3364,7 @@ export default function AssistantDrawer({
       const clean = rawText.trim();
       if (!clean) return;
       updateQueuedFollowUp(clean);
-      setInput('');
+      composerRef.current?.clear();
     },
     [updateQueuedFollowUp],
   );
@@ -2700,11 +3562,11 @@ export default function AssistantDrawer({
         ...(queuedPrompt.images?.length ? { images: queuedPrompt.images } : {}),
       });
     } else {
-      setInput(queuedPrompt.prompt);
+      composerRef.current?.setText(queuedPrompt.prompt);
       if (queuedPrompt.images?.length) {
         setPendingImages(queuedPrompt.images.slice(0, 2));
       }
-      setTimeout(() => textareaRef.current?.focus(), 60);
+      setTimeout(() => composerRef.current?.focus(), 60);
     }
   }, [open, keyChecked, queuedPrompt, onConsumeQueuedPrompt, validation.ok, generating, sendPrompt]);
 
@@ -2721,7 +3583,12 @@ export default function AssistantDrawer({
     const epoch = sessionEpochRef.current;
 
     // Preserve previous branch non-destructively before truncating for regenerate.
-    const preserved = snapshotBranchBeforeFork(sessionBranchesRef.current, messages, targetUserMsg.seq);
+    const preserved = pruneSessionBranchesFrom(
+      snapshotBranchBeforeFork(sessionBranchesRef.current, messages, targetUserMsg.seq),
+      targetUserMsg.seq,
+      { preserveForkSeq: targetUserMsg.seq },
+    );
+    sessionBranchesRef.current = preserved;
     setSessionBranches(preserved);
     if (sessionId) saveSessionBranches(accountScope, sessionId, preserved);
     pendingForkSeqRef.current = targetUserMsg.seq;
@@ -2729,9 +3596,9 @@ export default function AssistantDrawer({
     sendingRef.current = true;
     try {
       if (sessionId) {
-        await truncateAssistantSessionFrom(accountScope, sessionId, targetUserMsg.seq).catch(
-          () => {},
-        );
+        await truncateAssistantSessionFrom(accountScope, sessionId, targetUserMsg.seq, {
+          preserveForkSeq: targetUserMsg.seq,
+        }).catch(() => {});
       }
       if (sessionEpochRef.current !== epoch) return;
       if (shouldResetSummary) {
@@ -2764,7 +3631,12 @@ export default function AssistantDrawer({
     const epoch = sessionEpochRef.current;
 
     // Preserve previous branch non-destructively instead of deleting history!
-    const preserved = snapshotBranchBeforeFork(sessionBranchesRef.current, messages, msg.seq);
+    const preserved = pruneSessionBranchesFrom(
+      snapshotBranchBeforeFork(sessionBranchesRef.current, messages, msg.seq),
+      msg.seq,
+      { preserveForkSeq: msg.seq },
+    );
+    sessionBranchesRef.current = preserved;
     setSessionBranches(preserved);
     if (sessionId) saveSessionBranches(accountScope, sessionId, preserved);
     pendingForkSeqRef.current = msg.seq;
@@ -2772,7 +3644,9 @@ export default function AssistantDrawer({
     sendingRef.current = true;
     try {
       if (sessionId) {
-        await truncateAssistantSessionFrom(accountScope, sessionId, msg.seq).catch(() => {});
+        await truncateAssistantSessionFrom(accountScope, sessionId, msg.seq, {
+          preserveForkSeq: msg.seq,
+        }).catch(() => {});
         void refreshSessionList(epoch);
       }
       if (sessionEpochRef.current !== epoch) return;
@@ -2781,11 +3655,11 @@ export default function AssistantDrawer({
         setSummaryUptoSeq(0);
       }
       setMessages(truncated);
-      setInput(stripAttachedImageBadge(msg.content));
+      composerRef.current?.setText(stripAttachedImageBadge(msg.content));
       if (prevImages?.length) {
         setPendingImages(prevImages.slice(0, 2));
       }
-      setTimeout(() => textareaRef.current?.focus(), 30);
+      setTimeout(() => composerRef.current?.focus(), 30);
     } finally {
       if (sessionEpochRef.current === epoch) {
         sendingRef.current = false;
@@ -2796,13 +3670,19 @@ export default function AssistantDrawer({
   async function handleSwitchBranch(forkSeq: number, targetIndex: number) {
     if (generating || sendingRef.current) return;
     const switched = selectBranchAtFork(sessionBranchesRef.current, messagesRef.current, forkSeq, targetIndex);
-    setSessionBranches(switched.map);
+    const prunedBranches = pruneSessionBranchesFrom(switched.map, forkSeq, {
+      preserveForkSeq: forkSeq,
+    });
+    sessionBranchesRef.current = prunedBranches;
+    setSessionBranches(prunedBranches);
     setMessages(switched.messages);
     pendingForkSeqRef.current = null;
     if (sessionId) {
-      saveSessionBranches(accountScope, sessionId, switched.map);
+      saveSessionBranches(accountScope, sessionId, prunedBranches);
       try {
-        await truncateAssistantSessionFrom(accountScope, sessionId, forkSeq);
+        await truncateAssistantSessionFrom(accountScope, sessionId, forkSeq, {
+          preserveForkSeq: forkSeq,
+        });
         const tailToPersist = switched.messages.filter(m => m.seq >= forkSeq);
         if (tailToPersist.length > 0) {
           await saveAssistantTurn(
@@ -2869,10 +3749,11 @@ export default function AssistantDrawer({
         )
       : L('引擎待命', 'Engine standby');
 
-  const contextBudgetPreview = useMemo(() => {
+  const scopeBudgetPreview = useMemo(() => {
+    if (!scopeInspectorOpen) return null;
     const assembled = buildModelMessagesForTurn({
       history: messages,
-      newUserPrompt: input,
+      newUserPrompt: '',
       rollingSummary,
       summaryUptoSeq,
       contextLength: activeModelContextLength,
@@ -2883,7 +3764,7 @@ export default function AssistantDrawer({
       droppedCount: assembled.droppedCount,
       hasSummary: Boolean(rollingSummary && rollingSummary.trim()),
     };
-  }, [messages, input, rollingSummary, summaryUptoSeq, activeModelContextLength]);
+  }, [scopeInspectorOpen, messages, rollingSummary, summaryUptoSeq, activeModelContextLength]);
 
   const showVisionPrecheckWarning = useMemo(
     () => pendingImages.length > 0 && isLikelyTextOnlyModel(activeProfile.model),
@@ -2897,76 +3778,140 @@ export default function AssistantDrawer({
     return null;
   }, [messages]);
 
-  const autocompleteState = useMemo<{
-    trigger: 'slash' | 'entity' | null;
-    replaceStart: number;
-    options: AutocompleteOption[];
-  }>(() => {
-    const trimmed = input;
-    if (trimmed.startsWith('/') && !trimmed.includes('\n') && !trimmed.includes(' ')) {
-      const needle = trimmed.toLowerCase();
-      const matched = DRAWER_SLASH_COMMANDS.filter(c => c.cmd.startsWith(needle)).map<AutocompleteOption>(c => ({
-        id: c.cmd,
-        kind: 'slash',
-        label: c.cmd,
-        hint: en ? c.hintEn : c.hintZh,
-        insertText: en ? c.templateEn : c.templateZh,
-        immediateAction: c.immediateAction,
-      }));
-      return { trigger: matched.length > 0 ? 'slash' : null, replaceStart: 0, options: matched };
-    }
-    const atMatch = trimmed.match(/(?:^|\s)@([^\s@]{1,32})$/);
-    if (atMatch && staticData?.catalog) {
-      const query = atMatch[1];
-      const replaceStart = trimmed.length - query.length - 1;
-      const favSet = new Set(snapshot?.favorites ?? []);
-      const hits = staticData.catalog
-        .filter(item => searchText(query, item.name, item.zh ?? ''))
-        .sort((a, b) => Number(favSet.has(b.id)) - Number(favSet.has(a.id)) || a.name.length - b.name.length)
-        .slice(0, 7)
-        .map<AutocompleteOption>(item => {
-          const display = en ? item.name : item.zh || item.name;
-          return {
-            id: item.id,
-            kind: 'entity',
-            label: display,
-            hint: `${item.category ?? 'Item'}${!en && item.zh && item.zh !== item.name ? ` · ${item.name}` : ''}`,
-            insertText: display,
-          };
+  const voiceSpeakingRef = useRef(voiceSpeaking);
+  voiceSpeakingRef.current = voiceSpeaking;
+  const generatingRef = useRef(generating);
+  generatingRef.current = generating;
+
+  const handleStartNewSessionRef = useRef(handleStartNewSession);
+  handleStartNewSessionRef.current = handleStartNewSession;
+  const handleExportMarkdownRef = useRef(handleExportMarkdown);
+  handleExportMarkdownRef.current = handleExportMarkdown;
+  const handleStopRef = useRef(handleStop);
+  handleStopRef.current = handleStop;
+  const handleRegenerateLastRef = useRef(handleRegenerateLast);
+  handleRegenerateLastRef.current = handleRegenerateLast;
+  const handleEditAndResendRef = useRef(handleEditAndResend);
+  handleEditAndResendRef.current = handleEditAndResend;
+  const handleSwitchBranchRef = useRef(handleSwitchBranch);
+  handleSwitchBranchRef.current = handleSwitchBranch;
+  const copyMessageMarkdownRef = useRef(copyMessageMarkdown);
+  copyMessageMarkdownRef.current = copyMessageMarkdown;
+
+  const stableStartNewSession = useCallback(() => {
+    handleStartNewSessionRef.current();
+  }, []);
+  const stableExportMarkdown = useCallback(() => {
+    void handleExportMarkdownRef.current();
+  }, []);
+  const stableStop = useCallback(() => {
+    handleStopRef.current();
+  }, []);
+  const stableRegenerateLast = useCallback(() => {
+    void handleRegenerateLastRef.current();
+  }, []);
+  const stableEditAndResend = useCallback((msg: StoredUiMessage) => {
+    void handleEditAndResendRef.current(msg);
+  }, []);
+  const stableSwitchBranch = useCallback((forkSeq: number, targetIndex: number) => {
+    void handleSwitchBranchRef.current(forkSeq, targetIndex);
+  }, []);
+  const stableCopyMarkdown = useCallback((id: string, text: string) => {
+    void copyMessageMarkdownRef.current(id, text);
+  }, []);
+  const stableSendPrompt = useCallback(
+    (
+      text: string,
+      options?: { voiceInitiated?: boolean; paralinguisticCue?: ParalinguisticCue | null },
+    ) => {
+      void sendPromptRef.current(text, options);
+    },
+    [],
+  );
+  const stableCloseDrawer = useCallback(() => {
+    onClose?.();
+  }, [onClose]);
+  const stableOpenWiki = useCallback(
+    (url: string) => {
+      void handleOpenWiki(url);
+    },
+    [handleOpenWiki],
+  );
+  const stableOpenTrade = useCallback(
+    (target: AssistantMarketTradeTarget) => {
+      void handleOpenTrade(target);
+    },
+    [handleOpenTrade],
+  );
+  const stableQuickNavigate = useCallback(
+    (target: AssistantNavigateTarget) => {
+      void handleQuickNavigate(target);
+    },
+    [handleQuickNavigate],
+  );
+  const stableOpenHud = useCallback(() => {
+    void handleOpenHudFromCard();
+  }, [handleOpenHudFromCard]);
+  const stableLinkBlocked = useCallback(
+    (url: string) => {
+      setActionNotice(en ? `Copied external link: ${url}` : `已复制外部链接：${url}`);
+    },
+    [en],
+  );
+  const stableSpeakMessage = useCallback(
+    (msgId: string, content: string) => {
+      if (voiceSpeakingRef.current && speakingMsgIdRef.current === msgId) {
+        stopOrdisSpeech();
+        setSpeakingMsgId(null);
+        return;
+      }
+      setSpeakingMsgId(msgId);
+      void speakOrdisText(content, voicePrefsRef.current, en ? 'en' : 'zh')
+        .catch(err => {
+          setActionNotice(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          setSpeakingMsgId(prev => (prev === msgId ? null : prev));
         });
-      return { trigger: hits.length > 0 ? 'entity' : null, replaceStart, options: hits };
+    },
+    [en],
+  );
+  const stableCopyErrorDetail = useCallback(
+    (rawDetail: string) => {
+      void navigator.clipboard
+        ?.writeText(rawDetail)
+        .then(() => {
+          setActionNotice(en ? 'Copied error details' : '已复制完整错误信息');
+        })
+        .catch(() => {});
+    },
+    [en],
+  );
+  const stableCancelQueued = useCallback(() => {
+    updateQueuedFollowUp('');
+  }, [updateQueuedFollowUp]);
+  const stableAttachImages = useCallback(
+    (files: FileList | File[]) => {
+      void handleAttachImages(files);
+    },
+    [handleAttachImages],
+  );
+  const stableCaptureWarframeScreen = useCallback(() => {
+    void handleCaptureWarframeScreen();
+  }, [handleCaptureWarframeScreen]);
+  const stableRemoveImage = useCallback((id: string) => {
+    setPendingImages(prev => prev.filter(item => item.id !== id));
+  }, []);
+  const stableBargeInStop = useCallback(() => {
+    if (voiceSpeakingRef.current) {
+      stopOrdisSpeech();
+      setSpeakingMsgId(null);
     }
-    return { trigger: null, replaceStart: 0, options: [] };
-  }, [input, en, staticData?.catalog, snapshot?.favorites]);
-
-  useEffect(() => {
-    setAutocompleteIdx(0);
-  }, [autocompleteState.trigger, autocompleteState.options.length]);
-
-  useEscapeHandler(open && Boolean(autocompleteState.trigger && autocompleteState.options.length > 0), () => {
-    setInput(prev => (prev.endsWith(' ') ? prev : `${prev} `));
-    return true;
-  });
-
-  const applyAutocompleteOption = (opt: AutocompleteOption) => {
-    if (opt.immediateAction === 'new_session') {
-      setInput('');
-      handleStartNewSession();
-      return;
+    if (generatingRef.current || abortRef.current) {
+      steerPromptRef.current = null;
+      abortRef.current?.abort();
     }
-    if (opt.immediateAction === 'export_markdown') {
-      setInput('');
-      void handleExportMarkdown();
-      return;
-    }
-    if (opt.kind === 'slash') {
-      setInput(opt.insertText);
-    } else {
-      const prefix = input.slice(0, autocompleteState.replaceStart);
-      setInput(`${prefix}${opt.insertText} `);
-    }
-    setTimeout(() => textareaRef.current?.focus(), 20);
-  };
+  }, []);
 
   const copilotPane = open ? (
     <div className="cmdCopilotPane">
@@ -3014,7 +3959,7 @@ export default function AssistantDrawer({
                     appearance={ordisAppearance}
                     reactionKind={null}
                     talking={false}
-                    useRive={canUseWorkspaceRive && ordisAppearance === 'sentinel'}
+                    useRive={canUseWorkspaceRive && isRiveCompanionAppearance(ordisAppearance)}
                     reduced={reduced}
                   />
                 </div>
@@ -3039,17 +3984,15 @@ export default function AssistantDrawer({
                   <div className="cmdBriefHeroHalo" aria-hidden="true">
                     <VoiceReactiveOrdisAvatar
                       size={44}
-                      mood={
-                        generating
-                          ? 'thinking'
-                          : directorMood ?? mapEmotionMoodToAvatarMood(emotionState.mood)
-                      }
+                      mood={drawerAvatarState.mood}
                       appearance={ordisAppearance}
                       reactionKind={liveReaction?.kind ?? null}
-                      behavior={directorBehavior}
+                      behavior={drawerAvatarState.behavior}
                       propKind={directorProp}
-                      talking={generating || voiceSpeaking}
-                      useRive={canUseWorkspaceRive && ordisAppearance === 'sentinel'}
+                      valence={emotionState.valence}
+                      energy={emotionState.energy}
+                      talking={drawerAvatarState.talking}
+                      useRive={canUseWorkspaceRive && isRiveCompanionAppearance(ordisAppearance)}
                       reduced={reduced}
                     />
                   </div>
@@ -3095,381 +4038,43 @@ export default function AssistantDrawer({
           </div>
         ) : (
           <div className="cmdTurnList">
-            {messages.map(msg => {
-              if (msg.role === 'user') {
-                const branchGroup = sessionBranches[msg.seq];
-                const hasMultipleBranches = Boolean(branchGroup && branchGroup.branches.length > 1);
-                return (
-                  <div key={msg.id} className="cmdUserTurn">
-                    <div className="cmdUserPromptCard">
-                      <span>{msg.content}</span>
-                      {hasMultipleBranches && branchGroup && !generating && (
-                        <span className="ordisBranchNav cmdTabular" aria-label={L('分支切换', 'Branch switcher')}>
-                          <button
-                            type="button"
-                            className="ordisBranchBtn"
-                            disabled={branchGroup.activeIndex <= 0}
-                            aria-label={L('上一个分支', 'Previous branch')}
-                            onClick={() => void handleSwitchBranch(msg.seq, branchGroup.activeIndex - 1)}
-                          >
-                            <ChevronLeft size={11} />
-                          </button>
-                          <span>
-                            {branchGroup.activeIndex + 1}/{branchGroup.branches.length}
-                          </span>
-                          <button
-                            type="button"
-                            className="ordisBranchBtn"
-                            disabled={branchGroup.activeIndex >= branchGroup.branches.length - 1}
-                            aria-label={L('下一个分支', 'Next branch')}
-                            onClick={() => void handleSwitchBranch(msg.seq, branchGroup.activeIndex + 1)}
-                          >
-                            <ChevronRight size={11} />
-                          </button>
-                        </span>
-                      )}
-                      {!generating && (
-                        <button
-                          type="button"
-                          className="cmdUserEditBtn"
-                          title={L('编辑并重发（保留原分支）', 'Edit & resend (preserves branch)')}
-                          aria-label={L('编辑并重发', 'Edit & resend')}
-                          onClick={() => void handleEditAndResend(msg)}
-                        >
-                          <Pencil size={11} />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              }
-
-              const isLatestAssistant = msg.id === lastAssistantId;
-
-              return (
-                <article
-                  key={msg.id}
-                  className={'cmdAssistantTurn' + (msg.error ? ' is-error' : '')}
-                >
-                  <div className="cmdTurnMetaRow">
-                    <ToolSummaryPill
-                      tools={msg.tools}
-                      elapsedMs={msg.elapsedMs}
-                      telemetry={msg.telemetry}
-                      showDeveloperTrace={configStore.showDeveloperTrace}
-                      en={en}
-                    />
-                    <div className="cmdTurnMetaActions">
-                      {msg.stopped && (
-                        <span className="cmdPillMicro is-muted">
-                          {L('已中止', 'Stopped')}
-                        </span>
-                      )}
-                      {isLatestAssistant && !generating && (
-                        <button
-                          type="button"
-                          className="cmdCopyTurnBtn"
-                          title={L('重新生成', 'Regenerate')}
-                          onClick={() => void handleRegenerateLast()}
-                        >
-                          <RotateCcw size={11} />
-                          <span>{L('重试', 'Retry')}</span>
-                        </button>
-                      )}
-                      {!msg.error && msg.content.trim() && (
-                        <button
-                          type="button"
-                          className="cmdCopyTurnBtn"
-                          title={
-                            voiceSpeaking && speakingMsgId === msg.id
-                              ? L('停止朗读', 'Stop speaking')
-                              : L('朗读回复', 'Speak reply')
-                          }
-                          aria-label={
-                            voiceSpeaking && speakingMsgId === msg.id
-                              ? L('停止朗读', 'Stop speaking')
-                              : L('朗读回复', 'Speak reply')
-                          }
-                          onClick={() => {
-                            if (voiceSpeaking && speakingMsgId === msg.id) {
-                              stopOrdisSpeech();
-                              setSpeakingMsgId(null);
-                              return;
-                            }
-                            setSpeakingMsgId(msg.id);
-                            void speakOrdisText(msg.content, voicePrefs, en ? 'en' : 'zh')
-                              .catch(err => {
-                                setActionNotice(err instanceof Error ? err.message : String(err));
-                              })
-                              .finally(() => {
-                                setSpeakingMsgId(prev => (prev === msg.id ? null : prev));
-                              });
-                          }}
-                        >
-                          {voiceSpeaking && speakingMsgId === msg.id ? (
-                            <VolumeX size={12} />
-                          ) : (
-                            <Volume2 size={12} />
-                          )}
-                          <span>
-                            {voiceSpeaking && speakingMsgId === msg.id
-                              ? L('停止', 'Stop')
-                              : L('朗读', 'Speak')}
-                          </span>
-                        </button>
-                      )}
-                      {!msg.error && msg.content.trim() && (
-                        <>
-                          <button
-                            type="button"
-                            className={
-                              'cmdCopyTurnBtn' +
-                              (messageFeedback[msg.id] === 'up' ? ' is-active' : '')
-                            }
-                            disabled={Boolean(messageFeedback[msg.id])}
-                            aria-pressed={messageFeedback[msg.id] === 'up'}
-                            title={L('赞（让 Ordis 更有干劲）', 'Helpful (boost Ordis mood)')}
-                            aria-label={L('赞', 'Thumbs up')}
-                            onClick={() => handleMessageFeedback(msg.id, 'up')}
-                          >
-                            <ThumbsUp
-                              size={12}
-                              className={messageFeedback[msg.id] === 'up' ? 'cmdMintIcon' : undefined}
-                            />
-                          </button>
-                          <button
-                            type="button"
-                            className={
-                              'cmdCopyTurnBtn' +
-                              (messageFeedback[msg.id] === 'down' ? ' is-active' : '')
-                            }
-                            disabled={Boolean(messageFeedback[msg.id])}
-                            aria-pressed={messageFeedback[msg.id] === 'down'}
-                            title={L('踩（提醒 Ordis 调整）', 'Not helpful (Ordis will adjust)')}
-                            aria-label={L('踩', 'Thumbs down')}
-                            onClick={() => handleMessageFeedback(msg.id, 'down')}
-                          >
-                            <ThumbsDown
-                              size={12}
-                              className={messageFeedback[msg.id] === 'down' ? 'cmdCrimsonIcon' : undefined}
-                            />
-                          </button>
-                        </>
-                      )}
-                      {!msg.error && msg.content.trim() && (
-                        <button
-                          type="button"
-                          className="cmdCopyTurnBtn"
-                          title={L('复制 Markdown', 'Copy Markdown')}
-                          aria-label={L('复制回复', 'Copy reply')}
-                          onClick={() => void copyMessageMarkdown(msg.id, msg.content)}
-                        >
-                          {copiedId === msg.id ? (
-                            <Check size={12} className="cmdMintIcon" />
-                          ) : (
-                            <Copy size={12} />
-                          )}
-                          <span>{copiedId === msg.id ? L('已复制', 'Copied') : L('复制', 'Copy')}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {msg.reasoning && (
-                    <ReasoningAccordion reasoning={msg.reasoning} en={en} />
-                  )}
-
-                  {msg.error ? (
-                    <>
-                      {msg.errorInfo &&
-                        msg.content.trim().length > 0 &&
-                        msg.content.trim() !== msg.errorInfo.detailEn &&
-                        msg.content.trim() !== msg.errorInfo.detailZh && (
-                          <MarkdownMessage
-                            content={msg.content}
-                            onOpenWiki={url => void handleOpenWiki(url)}
-                            onLinkBlocked={url =>
-                              setActionNotice(L(`已复制外部链接：${url}`, `Copied external link: ${url}`))
-                            }
-                          />
-                        )}
-                      <div className="cmdErrorCard" role="alert">
-                        <div className="cmdErrorCardHead">
-                          <AlertCircle size={14} className="cmdCrimsonIcon" />
-                          <strong>
-                            {msg.errorInfo
-                              ? en
-                                ? msg.errorInfo.titleEn
-                                : msg.errorInfo.titleZh
-                              : L('AI 请求失败', 'AI request failed')}
-                          </strong>
-                        </div>
-                        <p className="cmdErrorCardDesc">
-                          {msg.errorInfo
-                            ? en
-                              ? msg.errorInfo.detailEn
-                              : msg.errorInfo.detailZh
-                            : msg.content}
-                        </p>
-                        {msg.errorInfo?.rawMessage &&
-                          msg.errorInfo.rawMessage !==
-                            (en ? msg.errorInfo.detailEn : msg.errorInfo.detailZh) && (
-                            <div className="cmdErrorCardRaw">
-                              {msg.errorInfo.statusCode
-                                ? `HTTP ${msg.errorInfo.statusCode} · `
-                                : ''}
-                              {msg.errorInfo.rawMessage.slice(0, 320)}
-                            </div>
-                          )}
-                        <div className="cmdErrorCardActions">
-                          {msg.errorInfo?.action === 'open_settings' && (
-                            <button
-                              type="button"
-                              className="cmdGhostCardBtn is-cyan"
-                              onClick={openOrdisSettings}
-                            >
-                              <Settings2 size={12} />
-                              <span>{L('前往设置 → Ordis', 'Open Settings → Ordis')}</span>
-                            </button>
-                          )}
-                          {msg.errorInfo?.action === 'new_session' && (
-                            <button
-                              type="button"
-                              className="cmdGhostCardBtn is-gold"
-                              onClick={handleStartNewSession}
-                            >
-                              <SquarePen size={12} />
-                              <span>{L('开启新对话', 'New Conversation')}</span>
-                            </button>
-                          )}
-                          {isLatestAssistant && !generating && (
-                            <button
-                              type="button"
-                              className="cmdGhostCardBtn"
-                              onClick={() => void handleRegenerateLast()}
-                            >
-                              <RotateCcw size={12} />
-                              <span>{L('立即重试', 'Retry Now')}</span>
-                            </button>
-                          )}
-                          {msg.errorInfo?.rawMessage && (
-                            <button
-                              type="button"
-                              className="cmdGhostCardBtn"
-                              onClick={() => {
-                                const rawDetail = `${msg.errorInfo?.statusCode ? `HTTP ${msg.errorInfo.statusCode} · ` : ''}${msg.errorInfo?.rawMessage ?? ''}`;
-                                void navigator.clipboard
-                                  ?.writeText(rawDetail)
-                                  .then(() => {
-                                    setActionNotice(L('已复制完整错误信息', 'Copied error details'));
-                                  })
-                                  .catch(() => {});
-                              }}
-                            >
-                              <Copy size={12} />
-                              <span>{L('复制详情', 'Copy error')}</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </>
-                  ) : (
-                    <MarkdownMessage
-                      content={msg.content}
-                      onOpenWiki={url => void handleOpenWiki(url)}
-                      onLinkBlocked={url =>
-                        setActionNotice(L(`已复制外部链接：${url}`, `Copied external link: ${url}`))
-                      }
-                    />
-                  )}
-
-                  {msg.cards && msg.cards.length > 0 && (
-                    <div className="cmdBentoStackWrap">
-                      {msg.cards.map((card, idx) => {
-                        const animateCard = !reduced && idx < 4;
-                        return (
-                          <m.div
-                            key={card.id}
-                            className="cmdBentoItemMotion"
-                            initial={animateCard ? { opacity: 0, y: 8 } : false}
-                            animate={{ opacity: 1, y: 0 }}
-                            transition={
-                              animateCard
-                                ? {
-                                    duration: MOTION_DURATIONS.t2Enter,
-                                    delay: idx * 0.03,
-                                    ease: MOTION_EASE.outExpo,
-                                  }
-                                : { duration: 0 }
-                            }
-                          >
-                            <ResultCardRenderer
-                              card={card}
-                              en={en}
-                              accountScope={accountScope}
-                              onCloseDrawer={onClose ?? (() => {})}
-                              onOpenWiki={url => void handleOpenWiki(url)}
-                              onOpenExternal={handleOpenExternal}
-                              onOpenTrade={target => void handleOpenTrade(target)}
-                              onQuickNavigate={target => void handleQuickNavigate(target)}
-                              onFocusTodo={focusTodoInPanel}
-                              onOpenHud={() => void handleOpenHudFromCard()}
-                              onAddFavorites={handleAddFavoritesFromCard}
-                              onQuickPrompt={p => handleSubmitOrQueuePrompt(p)}
-                              onAskFollowUp={p => handleSubmitOrQueuePrompt(p)}
-                              onCardStateChange={(cardId, patch) =>
-                                handleUpdateMessageCard(msg.id, cardId, patch)
-                              }
-                            />
-                          </m.div>
-                        );
-                      })}
-                    </div>
-                  )}
-
-                  {isLatestAssistant && !generating && msg.hitStepLimit && (
-                    <div className="cmdStepLimitRow">
-                      <button
-                        type="button"
-                        className="cmdStepLimitBtn"
-                        onClick={() =>
-                          void sendPrompt(
-                            L(
-                              '请接着上一步继续完成剩余分析并给出最终结论。',
-                              'Please continue from the previous step and finish the remaining analysis.',
-                            ),
-                          )
-                        }
-                      >
-                        <Play size={11} />
-                        <span>
-                          {L(
-                            '已达单轮推理步数上限 · 点击继续完成',
-                            'Step limit reached · Click to continue',
-                          )}
-                        </span>
-                      </button>
-                    </div>
-                  )}
-
-                  {isLatestAssistant && !generating && msg.followUps && msg.followUps.length > 0 && (
-                    <div className="cmdFollowUpRow">
-                      {msg.followUps.map(chip => (
-                        <button
-                          key={chip.id}
-                          type="button"
-                          className="cmdFollowUpChip"
-                          onClick={() => void sendPrompt(chip.prompt)}
-                        >
-                          <Sparkles size={11} className="cmdAccentIcon" />
-                          <span>{chip.label}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </article>
-              );
-            })}
+            {messages.map(msg => (
+              <DrawerTurnRow
+                key={msg.id}
+                msg={msg}
+                en={en}
+                reduced={reduced}
+                generating={generating}
+                showDeveloperTrace={configStore.showDeveloperTrace}
+                accountScope={accountScope}
+                isLatestAssistant={msg.id === lastAssistantId}
+                isSpeaking={voiceSpeaking && speakingMsgId === msg.id}
+                isCopied={copiedId === msg.id}
+                feedback={messageFeedback[msg.id]}
+                branchGroup={msg.role === 'user' ? sessionBranches[msg.seq] : undefined}
+                onSwitchBranch={stableSwitchBranch}
+                onEditAndResend={stableEditAndResend}
+                onRegenerateLast={stableRegenerateLast}
+                onSpeakMessage={stableSpeakMessage}
+                onMessageFeedback={handleMessageFeedback}
+                onCopyMarkdown={stableCopyMarkdown}
+                onOpenWiki={stableOpenWiki}
+                onLinkBlocked={stableLinkBlocked}
+                onOpenSettings={openOrdisSettings}
+                onStartNewSession={stableStartNewSession}
+                onCopyErrorDetail={stableCopyErrorDetail}
+                onCloseDrawer={stableCloseDrawer}
+                onOpenExternal={handleOpenExternal}
+                onOpenTrade={stableOpenTrade}
+                onQuickNavigate={stableQuickNavigate}
+                onFocusTodo={focusTodoInPanel}
+                onOpenHud={stableOpenHud}
+                onAddFavorites={handleAddFavoritesFromCard}
+                onSubmitOrQueuePrompt={handleSubmitOrQueuePrompt}
+                onUpdateMessageCard={handleUpdateMessageCard}
+                onSendPrompt={stableSendPrompt}
+              />
+            ))}
 
             {generating && streamingDraft && (
               <article className="cmdAssistantTurn is-streaming">
@@ -3500,29 +4105,33 @@ export default function AssistantDrawer({
                   </div>
                 )}
 
-                {streamingDraft.cards.length > 0 && (
-                  <div className="cmdBentoStackWrap">
-                    {streamingDraft.cards.map(card => (
-                      <div key={card.id} className="cmdBentoItemMotion">
-                        <ResultCardRenderer
-                          card={card}
-                          en={en}
-                          accountScope={accountScope}
-                          onCloseDrawer={onClose ?? (() => {})}
-                          onOpenWiki={url => void handleOpenWiki(url)}
-                          onOpenExternal={handleOpenExternal}
-                          onOpenTrade={target => void handleOpenTrade(target)}
-                          onQuickNavigate={target => void handleQuickNavigate(target)}
-                          onFocusTodo={focusTodoInPanel}
-                          onOpenHud={() => void handleOpenHudFromCard()}
-                          onAddFavorites={handleAddFavoritesFromCard}
-                          onAskFollowUp={p => handleSubmitOrQueuePrompt(p)}
-                          onCardStateChange={handleUpdateStreamingCard}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                )}
+                {(() => {
+                  const visibleStreamingCards = filterStreamingVisibleCards(streamingDraft.cards);
+                  if (visibleStreamingCards.length === 0) return null;
+                  return (
+                    <div className="cmdBentoStackWrap">
+                      {visibleStreamingCards.map(card => (
+                        <div key={card.id} className="cmdBentoItemMotion">
+                          <ResultCardRenderer
+                            card={card}
+                            en={en}
+                            accountScope={accountScope}
+                            onCloseDrawer={onClose ?? (() => {})}
+                            onOpenWiki={url => void handleOpenWiki(url)}
+                            onOpenExternal={handleOpenExternal}
+                            onOpenTrade={target => void handleOpenTrade(target)}
+                            onQuickNavigate={target => void handleQuickNavigate(target)}
+                            onFocusTodo={focusTodoInPanel}
+                            onOpenHud={() => void handleOpenHudFromCard()}
+                            onAddFavorites={handleAddFavoritesFromCard}
+                            onAskFollowUp={p => handleSubmitOrQueuePrompt(p)}
+                            onCardStateChange={handleUpdateStreamingCard}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
               </article>
             )}
           </div>
@@ -3541,420 +4150,47 @@ export default function AssistantDrawer({
         </button>
       )}
 
-      {/* Floating Glass Pill Composer */}
-      <div className="cmdComposerDock">
-        {showVisionPrecheckWarning && (
-          <div className="ordisVisionWarnBanner" role="status">
-            <AlertTriangle size={13} className="cmdGoldIcon" />
-            <span>
-              {L(
-                `当前模型（${activeProfile.model.trim()}）可能不支持识图，建议切换多模态模型或直接粘贴文字配卡。`,
-                `Model "${activeProfile.model.trim()}" is likely text-only. Switch to a vision model or paste build text instead.`,
-              )}
-            </span>
-            <button
-              type="button"
-              className="cmdGhostCardBtn is-cyan"
-              onClick={openOrdisSettings}
-            >
-              {L('切换模型', 'Switch')}
-            </button>
-          </div>
-        )}
-        {queuedFollowUp && (
-          <div
-            className="ordisQueuedFollowUpBar"
-            role="status"
-            aria-live="polite"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-              padding: '6px 10px',
-              marginBottom: 6,
-              borderRadius: 10,
-              background: 'rgba(120, 190, 255, 0.1)',
-              border: '1px solid rgba(120, 190, 255, 0.25)',
-              fontSize: 12,
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                minWidth: 0,
-                flex: 1,
-              }}
-            >
-              <Clock size={12} className="cmdAccentIcon" />
-              <span style={{ whiteSpace: 'nowrap', opacity: 0.8 }}>
-                {L('排队追问：', 'Queued:')}
-              </span>
-              <span
-                style={{
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {queuedFollowUp}
-              </span>
-            </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-              <button
-                type="button"
-                className="cmdGhostCardBtn is-accent"
-                onClick={handleSteerWithQueued}
-              >
-                <Zap size={11} />
-                <span>{L('立即打断并改问', 'Interrupt & Ask Now')}</span>
-              </button>
-              <button
-                type="button"
-                className="cmdGhostCardBtn"
-                onClick={() => updateQueuedFollowUp('')}
-              >
-                <span>{L('取消排队', 'Cancel')}</span>
-              </button>
-            </div>
-          </div>
-        )}
-        {keysLoaded && !aiReady && messages.length > 0 && (
-          <div
-            role="status"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-              padding: '8px 12px',
-              marginBottom: 8,
-              borderRadius: 10,
-              border: '1px solid rgba(251, 191, 36, 0.32)',
-              background: 'rgba(15, 23, 42, 0.72)',
-              fontSize: 12,
-              flexWrap: 'wrap',
-            }}
-          >
-            <span>{aiDisabledCopy.inlineDesc}</span>
-            <button
-              type="button"
-              className="cmdGhostCardBtn"
-              onClick={openOrdisSettings}
-            >
-              <span>{aiDisabledCopy.ctaShort}</span>
-            </button>
-          </div>
-        )}
-        <div className="cmdComposerBox" style={{ position: 'relative' }}>
-          {autocompleteState.trigger && autocompleteState.options.length > 0 && (
-            <div
-              className="ordisMentionPopup"
-              role="listbox"
-              aria-label={
-                autocompleteState.trigger === 'slash'
-                  ? L('快捷指令', 'Slash commands')
-                  : L('快速引用物品', 'Mention catalog entity')
-              }
-            >
-              {autocompleteState.options.map((opt, idx) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  role="option"
-                  aria-selected={idx === autocompleteIdx}
-                  className={'ordisMentionOption' + (idx === autocompleteIdx ? ' is-active' : '')}
-                  onMouseDown={e => {
-                    e.preventDefault();
-                    applyAutocompleteOption(opt);
-                  }}
-                >
-                  <strong>{opt.label}</strong>
-                  <span className="ordisMentionHint">{opt.hint}</span>
-                </button>
-              ))}
-            </div>
-          )}
-          {pendingImages.length > 0 && (
-            <div className="ordisComposerImages">
-              {pendingImages.map(img => (
-                <div key={img.id} className="ordisComposerImgChip">
-                  <img src={img.dataUrl} alt={img.name} className="ordisComposerImgThumb" />
-                  <button
-                    type="button"
-                    className="ordisComposerImgSnip"
-                    aria-label={L('框选裁剪截图区域', 'Crop image region')}
-                    title={L('框选裁剪关键区域', 'Crop region')}
-                    onClick={() => setSnipSourceImage(img)}
-                  >
-                    <Scissors size={10} />
-                  </button>
-                  <button
-                    type="button"
-                    className="ordisComposerImgRemove"
-                    aria-label={L('移除截图', 'Remove image')}
-                    onClick={() =>
-                      setPendingImages(prev => prev.filter(item => item.id !== img.id))
-                    }
-                  >
-                    <X size={10} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/png,image/jpeg,image/webp"
-            multiple
-            className="ordisHiddenFileInput"
-            onChange={e => {
-              if (e.target.files && e.target.files.length > 0) {
-                void handleAttachImages(e.target.files);
-                e.target.value = '';
-              }
-            }}
-          />
-
-          <textarea
-            ref={textareaRef}
-            className="cmdComposerTextarea"
-            rows={1}
-            disabled={keysLoaded && !aiReady}
-            placeholder={
-              keysLoaded && !aiReady
-                ? aiDisabledCopy.placeholder
-                : L(
-                    '问 Ordis 配卡、刷图、行情，或 Ctrl+V 直接粘贴配卡截图…',
-                    'Ask Ordis about builds, farming, market, or press Ctrl+V to paste a screenshot…',
-                  )
-            }
-            value={input}
-            onChange={e => setInput(e.target.value)}
-            onPaste={e => {
-              const items = e.clipboardData?.items;
-              if (!items) return;
-              const imgFiles: File[] = [];
-              for (let i = 0; i < items.length; i++) {
-                const it = items[i];
-                if (it.kind === 'file' && it.type.startsWith('image/')) {
-                  const f = it.getAsFile();
-                  if (f) imgFiles.push(f);
-                }
-              }
-              if (imgFiles.length > 0) {
-                e.preventDefault();
-                void handleAttachImages(imgFiles);
-              }
-            }}
-            onKeyDown={e => {
-              if (autocompleteState.trigger && autocompleteState.options.length > 0) {
-                if (e.key === 'ArrowDown') {
-                  e.preventDefault();
-                  setAutocompleteIdx(prev => (prev + 1) % autocompleteState.options.length);
-                  return;
-                }
-                if (e.key === 'ArrowUp') {
-                  e.preventDefault();
-                  setAutocompleteIdx(prev => (prev - 1 + autocompleteState.options.length) % autocompleteState.options.length);
-                  return;
-                }
-                if ((e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  const chosen = autocompleteState.options[autocompleteIdx] ?? autocompleteState.options[0];
-                  if (chosen) applyAutocompleteOption(chosen);
-                  return;
-                }
-              }
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                if (keysLoaded && !aiReady) return;
-                if (generating) {
-                  handleEnqueueFollowUp(input);
-                } else {
-                  void sendPrompt(input);
-                }
-              }
-            }}
-          />
-
-          <div className="cmdComposerFooter">
-            <div className="cmdComposerMeta">
-              <button
-                type="button"
-                className="ordisAttachImgBtn"
-                disabled={(keysLoaded && !aiReady) || generating || pendingImages.length >= 2}
-                title={L('上传或 Ctrl+V 粘贴配卡截图', 'Attach or Ctrl+V paste build screenshot')}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <ImagePlus size={13} />
-                <span>{L('识图配卡', 'Image')}</span>
-              </button>
-              <button
-                type="button"
-                className="ordisAttachImgBtn"
-                disabled={(keysLoaded && !aiReady) || generating || capturingScreen || pendingImages.length >= 2}
-                title={L(
-                  '一键截取当前 Warframe 游戏窗口画面发送给 Ordis 识图',
-                  'Capture live Warframe game window for Ordis vision inspection',
-                )}
-                onClick={() => void handleCaptureWarframeScreen()}
-              >
-                {capturingScreen ? <Loader2 size={13} className="cmdSpin" /> : <Camera size={13} />}
-                <span>{L('截屏识别', 'Capture')}</span>
-              </button>
-              {voicePrefs.sttEnabled && (
-                <button
-                  type="button"
-                  disabled={keysLoaded && !aiReady}
-                  className={
-                    'ordisAttachImgBtn' +
-                    (voiceCaptureState === 'listening'
-                      ? ' is-listening'
-                      : voiceCaptureState === 'transcribing'
-                        ? ' is-transcribing'
-                        : '')
-                  }
-                  title={
-                    voiceCaptureState === 'listening'
-                      ? L('点击停止语音输入并转写', 'Stop voice capture & transcribe')
-                      : generating || voiceSpeaking
-                        ? L('打断当前回复并立即语音输入', 'Interrupt and start voice input')
-                        : L('语音输入（转文字发送给 AI）', 'Voice input (STT to LLM)')
-                  }
-                  onClick={() => {
-                    if (voiceCaptureState === 'listening') {
-                      voiceCaptureRef.current?.stop();
-                      return;
-                    }
-                    if (voiceCaptureState === 'transcribing') {
-                      voiceCaptureRef.current?.abort();
-                      voiceCaptureRef.current = null;
-                      setVoiceCaptureState('idle');
-                      return;
-                    }
-                    if (voicePrefsRef.current.bargeInEnabled !== false) {
-                      if (voiceSpeaking) {
-                        stopOrdisSpeech();
-                        setSpeakingMsgId(null);
-                      }
-                      if (generating || abortRef.current) {
-                        steerPromptRef.current = null;
-                        abortRef.current?.abort();
-                      }
-                    }
-                    setVoiceCaptureState('listening');
-                    let handle: OrdisVoiceCaptureHandle | null = null;
-                    let endedSync = false;
-                    handle = startOrdisVoiceCapture(
-                      voicePrefsRef.current,
-                      en ? 'en' : 'zh',
-                      {
-                        onInterim: text => setInput(text),
-                        onTranscribing: () => setVoiceCaptureState('transcribing'),
-                        onResult: (finalText, meta) => {
-                          setInput(finalText);
-                          if (voicePrefsRef.current.sttAutoSend) {
-                            void sendPromptRef.current(finalText, {
-                              voiceInitiated: true,
-                              paralinguisticCue: meta?.paralinguisticCue ?? null,
-                            });
-                          } else {
-                            textareaRef.current?.focus();
-                          }
-                        },
-                        onError: msg => setActionNotice(msg),
-                        onEnd: () => {
-                          if (handle === null) {
-                            endedSync = true;
-                            setVoiceCaptureState('idle');
-                            return;
-                          }
-                          if (voiceCaptureRef.current !== handle) return;
-                          voiceCaptureRef.current = null;
-                          setVoiceCaptureState('idle');
-                        },
-                      },
-                    );
-                    if (!endedSync) {
-                      voiceCaptureRef.current = handle;
-                    }
-                  }}
-                >
-                  {voiceCaptureState === 'listening' ? <MicOff size={13} /> : <Mic size={13} />}
-                  <span>
-                    {voiceCaptureState === 'listening'
-                      ? L('停止录音', 'Stop Mic')
-                      : voiceCaptureState === 'transcribing'
-                        ? L('转写中…', 'Transcribing…')
-                        : L('语音', 'Voice')}
-                  </span>
-                </button>
-              )}
-              {configStore.showDeveloperTrace && (messages.length > 0 || input.trim().length > 0) && (
-                <span
-                  className="cmdContextBudgetPill cmdTabular"
-                  title={
-                    contextBudgetPreview.hasSummary
-                      ? L(
-                          `当前上下文估算约 ${contextBudgetPreview.estimatedTokens} / ${contextBudgetPreview.budgetTokens} tokens（已启用早期对话滚动摘要）`,
-                          `Estimated context ~${contextBudgetPreview.estimatedTokens} / ${contextBudgetPreview.budgetTokens} tokens (rolling summary active)`,
-                        )
-                      : L(
-                          `当前上下文估算约 ${contextBudgetPreview.estimatedTokens} / ${contextBudgetPreview.budgetTokens} tokens`,
-                          `Estimated context ~${contextBudgetPreview.estimatedTokens} / ${contextBudgetPreview.budgetTokens} tokens`,
-                        )
-                  }
-                >
-                  ~{formatCompactTokens(contextBudgetPreview.estimatedTokens)} /{' '}
-                  {formatCompactTokens(contextBudgetPreview.budgetTokens)} tok
-                </span>
-              )}
-            </div>
-
-            {generating ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                {input.trim().length > 0 && (
-                  <button
-                    type="button"
-                    className="cmdGhostCardBtn is-accent"
-                    aria-label={L('排队追问', 'Queue follow-up')}
-                    title={L('加入排队（当前回答完成后自动发送）', 'Queue follow-up (auto-send after reply)')}
-                    onClick={() => handleEnqueueFollowUp(input)}
-                  >
-                    <Clock size={12} />
-                    <span>{L('排队', 'Queue')}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="cmdSendBtn is-stop"
-                  aria-label={L('停止生成', 'Stop generation')}
-                  title={L('停止生成（立即中断流式请求）', 'Stop generation')}
-                  onClick={handleStop}
-                >
-                  <Square size={11} fill="currentColor" />
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="cmdSendBtn"
-                disabled={(keysLoaded && !aiReady) || (!input.trim() && pendingImages.length === 0)}
-                aria-label={L('发送', 'Send')}
-                title={L('发送 (Enter)', 'Send (Enter)')}
-                onClick={() => void sendPrompt(input)}
-              >
-                <ArrowUp size={16} strokeWidth={2.3} />
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
+      <ComposerBar
+        ref={composerRef}
+        open={open}
+        en={en}
+        keysLoaded={keysLoaded}
+        aiReady={aiReady}
+        generating={generating}
+        capturingScreen={capturingScreen}
+        showDeveloperTrace={configStore.showDeveloperTrace}
+        showVisionPrecheckWarning={showVisionPrecheckWarning}
+        activeModelName={activeProfile.model.trim()}
+        aiDisabledCopy={aiDisabledCopy}
+        queuedFollowUp={queuedFollowUp}
+        pendingImages={pendingImages}
+        messages={messages}
+        rollingSummary={rollingSummary}
+        summaryUptoSeq={summaryUptoSeq}
+        activeModelContextLength={activeModelContextLength}
+        catalog={staticData?.catalog}
+        favorites={snapshot?.favorites}
+        voicePrefs={voicePrefs}
+        voicePrefsRef={voicePrefsRef}
+        voiceSpeaking={voiceSpeaking}
+        voiceCaptureState={voiceCaptureState}
+        voiceCaptureRef={voiceCaptureRef}
+        onSetVoiceCaptureState={setVoiceCaptureState}
+        onBargeInStop={stableBargeInStop}
+        onSetActionNotice={setActionNotice}
+        onOpenSettings={openOrdisSettings}
+        onSteerWithQueued={handleSteerWithQueued}
+        onCancelQueued={stableCancelQueued}
+        onEnqueueFollowUp={handleEnqueueFollowUp}
+        onSendPrompt={stableSendPrompt}
+        onStop={stableStop}
+        onAttachImages={stableAttachImages}
+        onCaptureWarframeScreen={stableCaptureWarframeScreen}
+        onRemoveImage={stableRemoveImage}
+        onSnipImage={setSnipSourceImage}
+        onStartNewSession={stableStartNewSession}
+        onExportMarkdown={stableExportMarkdown}
+      />
     </div>
   ) : null;
 
@@ -3995,22 +4231,15 @@ export default function AssistantDrawer({
           )}
 
           <div className="cmdBrand" title={engineTelemetryTooltip}>
-            <span className={'cmdEmblem' + (generating ? ' is-speaking' : '')} aria-hidden="true">
+            <span className={'cmdEmblem' + (drawerAvatarState.talking ? ' is-speaking' : '')} aria-hidden="true">
               <VoiceReactiveOrdisAvatar
                 size={24}
-                mood={
-                  generating
-                    ? 'thinking'
-                    : directorMood ??
-                      (liveReaction &&
-                      (liveReaction.kind === 'plat_gain' || liveReaction.kind === 'aya_exchange')
-                        ? 'happy'
-                        : mapEmotionMoodToAvatarMood(emotionState.mood))
-                }
+                mood={drawerAvatarState.mood}
                 appearance={ordisAppearance}
                 reactionKind={liveReaction?.kind ?? null}
-                behavior={directorBehavior}
-                talking={generating || voiceSpeaking}
+                behavior={drawerAvatarState.behavior}
+                propKind={directorProp}
+                talking={drawerAvatarState.talking}
                 reduced={reduced}
               />
             </span>
@@ -4104,10 +4333,12 @@ export default function AssistantDrawer({
                     <span className={`cmdPillMicro ${snapshot ? 'is-mint' : 'is-warn'}`}>
                       {snapshot ? L('库存已同步', 'Inventory Synced') : L('未同步库存', 'Unsynced')}
                     </span>
-                    <span className="cmdPillMicro is-gold cmdTabular">
-                      ~{formatCompactTokens(contextBudgetPreview.estimatedTokens)}/{formatCompactTokens(contextBudgetPreview.budgetTokens)} tok
-                    </span>
-                    {contextBudgetPreview.hasSummary && (
+                    {scopeBudgetPreview && (
+                      <span className="cmdPillMicro is-gold cmdTabular">
+                        ~{formatCompactTokens(scopeBudgetPreview.estimatedTokens)}/{formatCompactTokens(scopeBudgetPreview.budgetTokens)} tok
+                      </span>
+                    )}
+                    {scopeBudgetPreview?.hasSummary && (
                       <span className="cmdPillMicro is-mint">{L('滚动摘要激活', 'Rolling Summary')}</span>
                     )}
                   </div>

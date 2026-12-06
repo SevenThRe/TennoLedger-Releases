@@ -72,6 +72,8 @@ export const VOID_TRACES_ITEM_ID = '/Lotus/Types/Items/MiscItems/VoidTearDrop';
 export const STELA_ITEM_ID = stelaId;
 
 export const DEFAULT_SANDBOX_CPU_TIMEOUT_MS = 2000;
+export const DEFAULT_SANDBOX_RPC_TIMEOUT_MS = 10_000;
+export const DEFAULT_SANDBOX_MAX_WALL_MS = 30_000;
 export const MAX_SANDBOX_MARKET_SLUGS = 15;
 export const MAX_SANDBOX_WIDGETS = 3;
 export const MAX_SANDBOX_STAGED_ACTIONS = 20;
@@ -1541,7 +1543,6 @@ export function createSameSourceSandboxApi(
         : {}),
       html,
       ...(typeof spec.css === 'string' ? { css: spec.css } : {}),
-      ...(typeof spec.script === 'string' ? { script: spec.script } : {}),
       ...(spec.initialData !== undefined ? { initialData: deepCloneValue(spec.initialData) } : {}),
       ...(typeof spec.preferredHeight === 'number' && Number.isFinite(spec.preferredHeight)
         ? { preferredHeight: Math.max(120, Math.min(1200, Math.round(spec.preferredHeight))) }

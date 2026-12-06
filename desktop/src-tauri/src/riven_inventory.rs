@@ -416,18 +416,42 @@ fn decode_base(
             }
         }
     }
-    names.sort_by(|a, b| b.0.cmp(&a.0));
-    let name = if names.len() == 2 {
-        format!("{}{}", names[0].1, names[1].2)
-    } else {
-        format!("{}-{}{}", names[0].1, names[1].1, names[2].2)
-    };
-    let mut chars = name.chars();
-    r.name = chars.next().unwrap().to_uppercase().collect::<String>() + chars.as_str();
+    r.name = format_riven_name(&mut names);
     if r.weapon_slug.is_none() {
         return Err(crate::i18n_error::code("RIVEN_WEAPON_UNMAPPED"));
     }
     Ok(())
+}
+fn format_riven_name(names: &mut [(i64, &str, &str)]) -> String {
+    names.sort_by(|a, b| b.0.cmp(&a.0));
+    let raw = match names {
+        [] => String::new(),
+        [a] => {
+            let prefix = a.1.trim();
+            if !prefix.is_empty() {
+                prefix.to_string()
+            } else {
+                a.2.trim().to_string()
+            }
+        }
+        [a, b] => format!("{}{}", a.1.trim(), b.2.trim()),
+        [a, b, c, ..] => {
+            let first = a.1.trim();
+            let tail = format!("{}{}", b.1.trim(), c.2.trim());
+            if first.is_empty() {
+                tail
+            } else if tail.is_empty() {
+                first.to_string()
+            } else {
+                format!("{first}-{tail}")
+            }
+        }
+    };
+    let mut chars = raw.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
 }
 fn roll_quality(random: i64, positive: bool) -> f64 {
     let fraction = (random as f64 / 1_073_741_820.0).clamp(0.0, 1.0);
@@ -640,6 +664,118 @@ mod tests {
         let mut bad = r.clone();
         bad[0].attributes[0].slug = "unknown_attribute".into();
         assert!(validate(&bad).is_err());
+    }
+
+    #[test]
+    fn riven_name_guards_empty_tags_and_short_stat_lists() {
+        assert_eq!(format_riven_name(&mut []), "");
+        assert_eq!(format_riven_name(&mut [(10, "crita", "cron")]), "Crita");
+        assert_eq!(format_riven_name(&mut [(10, "", "cron")]), "Cron");
+        assert_eq!(format_riven_name(&mut [(10, "", "")]), "");
+        assert_eq!(format_riven_name(&mut [(20, "", ""), (10, "", "")]), "");
+        assert_eq!(
+            format_riven_name(&mut [(30, "", ""), (20, "", ""), (10, "", "")]),
+            ""
+        );
+        assert_eq!(
+            format_riven_name(&mut [(10, "visi", "tis"), (20, "crita", "cron")]),
+            "Critatis"
+        );
+        assert_eq!(
+            format_riven_name(&mut [
+                (30, "crita", "cron"),
+                (20, "visi", "ata"),
+                (10, "sati", "tis")
+            ]),
+            "Crita-visitis"
+        );
+
+        let synthetic_cat = RivenCatalog {
+            types: HashMap::new(),
+            weapons: vec![WeaponEntry {
+                id: Some("/Lotus/Weapons/TestGun".into()),
+                name: Some("TestGun".into()),
+                category: Some("Rifle".into()),
+                slug: Some("test_gun".into()),
+                omega_att: Some(1.0),
+            }],
+            weapons_by_id: HashMap::from([("/Lotus/Weapons/TestGun".into(), 0)]),
+            weapon_slugs: HashSet::from(["test_gun".into()]),
+            attribute_slugs: HashSet::from(["critical_chance".into(), "critical_damage".into()]),
+            multipliers: HashMap::from([
+                ((1, 0), MultiplierEntry { good: 1.0, bad: 0.0 }),
+                ((2, 0), MultiplierEntry { good: 0.99, bad: 0.0 }),
+            ]),
+            weapons_by_variant_key: HashMap::new(),
+        };
+        let empty_tag_type = serde_json::json!({
+            "rivenStats": {
+                "StatA": {
+                    "baseValue": 1.0,
+                    "localizationString": "+|val|% Crit",
+                    "slug": "critical_chance",
+                    "name": "Critical Chance",
+                    "prefixTag": "",
+                    "suffixTag": ""
+                },
+                "StatB": {
+                    "baseValue": 1.0,
+                    "localizationString": "+|val|% Crit Damage",
+                    "slug": "critical_damage",
+                    "name": "Critical Damage"
+                }
+            }
+        });
+        let make_riven = || OwnedRiven {
+            id: "r1".into(),
+            quantity: 1,
+            veiled: false,
+            tradeable: false,
+            blocked_reason: None,
+            category: Some("rifle".into()),
+            weapon_name: None,
+            weapon_slug: None,
+            name: String::new(),
+            rank: 0,
+            max_rank: 8,
+            mastery_level: 10,
+            rerolls: 0,
+            polarity: "madurai".into(),
+            attributes: vec![],
+            weapon_previews: vec![],
+            challenge: None,
+        };
+
+        let fp_one_stat = serde_json::json!({
+            "compat": "/Lotus/Weapons/TestGun",
+            "lvlReq": 10,
+            "lvl": 0,
+            "rerolls": 0,
+            "pol": "AP_ATTACK",
+            "buffs": [{"Tag": "StatA", "Value": 536870910}],
+            "curses": []
+        });
+        let mut r1 = make_riven();
+        decode_base(&fp_one_stat, None, &empty_tag_type, &synthetic_cat, &mut r1).unwrap();
+        assert_eq!(r1.name, "");
+        assert_eq!(r1.attributes.len(), 1);
+
+        let fp_two_empty = serde_json::json!({
+            "compat": "/Lotus/Weapons/TestGun",
+            "lvlReq": 10,
+            "lvl": 0,
+            "rerolls": 0,
+            "pol": "AP_ATTACK",
+            "buffs": [
+                {"Tag": "StatA", "Value": 536870910},
+                {"Tag": "StatB", "Value": 100}
+            ],
+            "curses": []
+        });
+        let mut r2 = make_riven();
+        decode_base(&fp_two_empty, None, &empty_tag_type, &synthetic_cat, &mut r2).unwrap();
+        assert_eq!(r2.name, "");
+        assert_eq!(r2.attributes.len(), 2);
     }
 
     #[test]

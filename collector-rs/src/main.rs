@@ -2,7 +2,10 @@
 //! Direct Rust-native replacement for `collector/auto.py`.
 
 use myframe_collector::aliases::Aliases;
-use myframe_collector::capture::{CaptureRoi, ScreenCapturer};
+use myframe_collector::capture::{
+    mask_screen_rects, visible_topmost_window_rects_for_pid, CaptureRoi, GameClientBounds,
+    ScreenCapturer,
+};
 use myframe_collector::image_ops::{is_dark_frame, RgbImage};
 use myframe_collector::ocr::{OcrConfig, OcrEngine};
 use myframe_collector::protocol::{
@@ -10,10 +13,10 @@ use myframe_collector::protocol::{
 };
 use myframe_collector::riven_capture::{capture_events, CaptureCatalog};
 use myframe_collector::scheduler::{
-    crop_riven_region_rect, inventory_observations, relic_selection_era, reward_cards,
-    reward_scale_settings, reward_screen_visible, selection_title_crop_rect, Confirmation,
-    ControlOutcome, OcrLine, OcrScheduler, RelicSelectionSession, ScheduledAction, SelectionEvent,
-    Signals,
+    crop_riven_region_rect, inventory_observations, relic_selection_era_with_scale, reward_cards,
+    reward_scale_settings, reward_screen_visible, selection_title_crop_rect_for_scale,
+    Confirmation, ControlOutcome, OcrLine, OcrScheduler, RelicSelectionSession, ScheduledAction,
+    SelectionEvent, Signals,
 };
 use myframe_collector::trade_chat::candidates;
 use serde_json::{Map, Value};
@@ -232,6 +235,26 @@ fn emit_trade_candidates(
     }
 }
 
+fn mask_own_overlays(
+    img: &mut RgbImage,
+    bounds: &GameClientBounds,
+    roi: Option<CaptureRoi>,
+    parent_pid: Option<u32>,
+) {
+    let Some(pid) = parent_pid else {
+        return;
+    };
+    let rects = visible_topmost_window_rects_for_pid(pid);
+    if rects.is_empty() {
+        return;
+    }
+    let (rx, ry) = match roi {
+        Some(r) => (r.x.min(bounds.width.saturating_sub(1)) as i32, r.y.min(bounds.height.saturating_sub(1)) as i32),
+        None => (0, 0),
+    };
+    let _ = mask_screen_rects(img, bounds.screen_x + rx, bounds.screen_y + ry, &rects);
+}
+
 fn emit_relic_event(
     capture: &mut CaptureRecord<fn(&str, Map<String, Value>)>,
     reward_session: Option<&str>,
@@ -346,11 +369,18 @@ fn run() -> Result<(), String> {
         }
 
         for line in tail.poll() {
-            if scheduler.on_log_line(&line, now, &mut signals)
-                == Some(ControlOutcome::RelicRewardsEnded)
-            {
-                let mut cap = CaptureRecord::start_stdout();
-                emit_rewards_ended(&mut cap, "game-log");
+            match scheduler.on_log_line(&line, now, &mut signals) {
+                Some(ControlOutcome::RelicRewardsEnded) => {
+                    let mut cap = CaptureRecord::start_stdout();
+                    emit_rewards_ended(&mut cap, "game-log");
+                }
+                Some(ControlOutcome::RelicSelectionEnded) => {
+                    if let Some(ended) = selection_session.close() {
+                        let mut cap = CaptureRecord::start_stdout();
+                        emit_selection_event(&mut cap, ended, "ocr");
+                    }
+                }
+                None => {}
             }
         }
 
@@ -412,7 +442,8 @@ fn run() -> Result<(), String> {
                         Some(&settings),
                     );
                 }
-                let era = relic_selection_era(&lines, image.width, image.height);
+                let era =
+                    relic_selection_era_with_scale(&lines, image.width, image.height, Some(&settings));
                 if let Some(sel) = selection_session.observe(era.as_deref(), now_secs()) {
                     emit_selection_event(&mut capture, sel, "synthetic-ocr");
                 }
@@ -427,7 +458,10 @@ fn run() -> Result<(), String> {
                     true,
                 );
                 emit_trade_candidates(&mut capture, &lines);
-                if !cards.is_empty() && relic_selection_era(&lines, image.width, image.height).is_none() {
+                if !cards.is_empty()
+                    && relic_selection_era_with_scale(&lines, image.width, image.height, Some(&settings))
+                        .is_none()
+                {
                     let sess = format!(
                         "{}-{}",
                         std::process::id(),
@@ -457,15 +491,22 @@ fn run() -> Result<(), String> {
             let step_result: Result<(), String> = (|| -> Result<(), String> {
                 match act {
                     ScheduledAction::Reward => {
-                        let image = capturer.capture_game_roi(&bounds, None)?;
+                        let mut image = capturer.capture_game_roi(&bounds, None)?;
                         if is_dark_frame(&image, 18.0) {
                             scheduler.record_reward_result(false, now_secs(), true);
                             return Ok(());
                         }
+                        mask_own_overlays(&mut image, &bounds, None, args.parent_pid);
                         let (lines, cards, _) =
                             engine.recognize_reward_frame(&image, &aliases, &settings)?;
                         let matched = !cards.is_empty()
-                            && relic_selection_era(&lines, image.width, image.height).is_none();
+                            && relic_selection_era_with_scale(
+                                &lines,
+                                image.width,
+                                image.height,
+                                Some(&settings),
+                            )
+                            .is_none();
                         if matched {
                             emit_relic_event(
                                 &mut capture,
@@ -479,14 +520,19 @@ fn run() -> Result<(), String> {
                     }
                     ScheduledAction::Selection => {
                         // Capture STRICTLY the small top-left selection title ROI (never full 4K!).
-                        let (x0, y0, x1, y1) = selection_title_crop_rect(bounds.width, bounds.height);
+                        let (x0, y0, x1, y1) = selection_title_crop_rect_for_scale(
+                            bounds.width,
+                            bounds.height,
+                            &settings,
+                        );
                         let roi = CaptureRoi {
                             x: x0,
                             y: y0,
                             w: x1.saturating_sub(x0).max(1),
                             h: y1.saturating_sub(y0).max(1),
                         };
-                        let crop = capturer.capture_game_roi(&bounds, Some(roi))?;
+                        let mut crop = capturer.capture_game_roi(&bounds, Some(roi))?;
+                        mask_own_overlays(&mut crop, &bounds, Some(roi), args.parent_pid);
                         let lines = engine.selection_title_ocr_precrop(&crop, x0, y0)?;
                         let reward_visible =
                             reward_screen_visible(&lines, bounds.height) && !signals.requiem;
@@ -494,15 +540,17 @@ fn run() -> Result<(), String> {
                             if scheduler.reward_session.is_none() {
                                 scheduler.open_reward(now_secs(), true);
                             }
-                            let full_img = capturer.capture_game_roi(&bounds, None)?;
+                            let mut full_img = capturer.capture_game_roi(&bounds, None)?;
                             if !is_dark_frame(&full_img, 18.0) {
+                                mask_own_overlays(&mut full_img, &bounds, None, args.parent_pid);
                                 let (reward_lines, cards, _) =
                                     engine.recognize_reward_frame(&full_img, &aliases, &settings)?;
                                 let matched = !cards.is_empty()
-                                    && relic_selection_era(
+                                    && relic_selection_era_with_scale(
                                         &reward_lines,
                                         full_img.width,
                                         full_img.height,
+                                        Some(&settings),
                                     )
                                     .is_none();
                                 if matched {
@@ -517,7 +565,12 @@ fn run() -> Result<(), String> {
                                 }
                             }
                         }
-                        let detected_era = relic_selection_era(&lines, bounds.width, bounds.height);
+                        let detected_era = relic_selection_era_with_scale(
+                            &lines,
+                            bounds.width,
+                            bounds.height,
+                            Some(&settings),
+                        );
                         let effective_era = if reward_visible {
                             detected_era
                         } else {
@@ -547,7 +600,8 @@ fn run() -> Result<(), String> {
                             w: x1.saturating_sub(x0).max(1),
                             h: y1.saturating_sub(y0).max(1),
                         };
-                        let crop = capturer.capture_game_roi(&bounds, Some(roi))?;
+                        let mut crop = capturer.capture_game_roi(&bounds, Some(roi))?;
+                        mask_own_overlays(&mut crop, &bounds, Some(roi), args.parent_pid);
                         let mut lines = engine.selection_title_ocr_precrop(&crop, x0, y0)?;
                         let mut found = emit_riven_events(
                             &mut capture,
@@ -565,7 +619,8 @@ fn run() -> Result<(), String> {
                                 Some("chat" | "chat-riven" | "reroll" | "riven-reroll" | "comparison")
                             )
                         {
-                            let full_img = capturer.capture_game_roi(&bounds, None)?;
+                            let mut full_img = capturer.capture_game_roi(&bounds, None)?;
+                            mask_own_overlays(&mut full_img, &bounds, None, args.parent_pid);
                             lines = engine.full_ocr(&full_img)?;
                             found = emit_riven_events(
                                 &mut capture,
@@ -582,7 +637,8 @@ fn run() -> Result<(), String> {
                         emit_trade_candidates(&mut capture, &lines);
                     }
                     ScheduledAction::Inventory => {
-                        let image = capturer.capture_game_roi(&bounds, None)?;
+                        let mut image = capturer.capture_game_roi(&bounds, None)?;
+                        mask_own_overlays(&mut image, &bounds, None, args.parent_pid);
                         let lines = engine.full_ocr(&image)?;
                         let observations =
                             inventory_observations(&lines, &aliases, image.width, image.height);

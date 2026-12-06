@@ -1,17 +1,3 @@
-import {
-  AlertTriangle,
-  ArrowRight,
-  Check,
-  CheckCircle2,
-  Eye,
-  EyeOff,
-  Loader2,
-  LogIn,
-  MessageSquare,
-  ShieldAlert,
-  Store,
-  XCircle,
-} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { native } from './api';
 import type { AssistantMarketPlanCard } from './assistantConfigModel';
@@ -199,7 +185,7 @@ export default function MarketPlanCard({
         <div className="cmdBentoRow">
           <div className="cmdBentoMain">
             <div className="cmdBentoTitleLine">
-              <Store size={14} className="cmdGoldIcon" />
+              <img className="cmdAssetIcon" src="/reference/ui/wfMarketIcon.png" alt="" />
               <strong>
                 {L('需要登录 Warframe.market 账号', 'Warframe.market Sign-In Required')}
               </strong>
@@ -218,7 +204,7 @@ export default function MarketPlanCard({
               className="cmdMarketPrimaryBtn"
               onClick={handleOpenMarketSignIn}
             >
-              <LogIn size={12} />
+              <img className="cmdAssetIcon is-xs" src="/reference/ui/wfMarketIcon.png" alt="" />
               <span>{L('前往市场登录', 'Go to Market Sign-In')}</span>
             </button>
           </div>
@@ -383,7 +369,7 @@ export default function MarketPlanCard({
     >
       <div className="cmdMarketPlanHeader">
         <div className="cmdBentoTitleLine">
-          <Store size={14} className="cmdGoldIcon" />
+          <img className="cmdAssetIcon" src="/reference/ui/wfMarketIcon.png" alt="" />
           <strong>{en ? plan.summaryEn : plan.summaryZh}</strong>
         </div>
         <div className="cmdPillRow">
@@ -473,11 +459,13 @@ export default function MarketPlanCard({
                   {receipt && (
                     <span className={`cmdMarketReceipt is-${receipt.status}`}>
                       {receipt.status === 'running' && (
-                        <Loader2 size={12} className="cmdSpin" />
+                        <img className="cmdAssetIcon is-xs cmdSpin" src="/reference/ui/repeat.png" alt="" />
                       )}
-                      {receipt.status === 'succeeded' && <CheckCircle2 size={12} />}
+                      {receipt.status === 'succeeded' && (
+                        <img className="cmdAssetIcon is-xs" src="/reference/ui/tick.png" alt="" />
+                      )}
                       {(receipt.status === 'failed' || receipt.status === 'uncertain') && (
-                        <XCircle size={12} />
+                        <img className="cmdAssetIcon is-xs" src="/reference/ui/close.png" alt="" />
                       )}
                       <span>{en ? receipt.messageEn : receipt.messageZh}</span>
                     </span>
@@ -490,7 +478,7 @@ export default function MarketPlanCard({
                       {op.kind === 'update' && op.previousPlatinum != null && (
                         <>
                           <span className="cmdMarketBefore">{op.previousPlatinum}p</span>
-                          <ArrowRight size={11} className="cmdMutedIcon" />
+                          <span className="cmdMarketArrow" aria-hidden="true">→</span>
                         </>
                       )}
                       <label className="cmdMarketInlineField">
@@ -529,7 +517,7 @@ export default function MarketPlanCard({
                       {op.kind === 'update' && op.previousQuantity != null && (
                         <>
                           <span className="cmdMarketBefore">×{op.previousQuantity}</span>
-                          <ArrowRight size={11} className="cmdMutedIcon" />
+                          <span className="cmdMarketArrow" aria-hidden="true">→</span>
                         </>
                       )}
                       {op.kind === 'close' && (
@@ -583,7 +571,11 @@ export default function MarketPlanCard({
                       title={L('切换订单在市场上的显示/隐藏状态', 'Toggle order visibility')}
                       onClick={() => updateOverride(op.opId, { visible: !effectiveVisible })}
                     >
-                      {effectiveVisible ? <Eye size={11} /> : <EyeOff size={11} />}
+                      <img
+                        className={'cmdAssetIcon is-xs' + (effectiveVisible ? '' : ' is-muted')}
+                        src={effectiveVisible ? '/reference/ui/wfMarketIcon.png' : '/reference/ui/wfMarketIconBW.png'}
+                        alt=""
+                      />
                       <span>{effectiveVisible ? L('显示', 'Visible') : L('隐藏', 'Hidden')}</span>
                     </button>
                   )}
@@ -598,6 +590,7 @@ export default function MarketPlanCard({
                   <div className="cmdMarketRefRow cmdTabular">
                     {op.marketLowestSell != null && (
                       <span className="cmdMarketRefChip is-gold">
+                        <img className="cmdAssetIcon is-xs" src="/reference/ui/platinum.png" alt="" />
                         {L(`当前最低 ${op.marketLowestSell}p`, `Lowest ${op.marketLowestSell}p`)}
                       </span>
                     )}
@@ -619,11 +612,7 @@ export default function MarketPlanCard({
                         className={`cmdMarketWarnBanner is-${warn.severity}`}
                         role="alert"
                       >
-                        {warn.severity === 'danger' ? (
-                          <ShieldAlert size={13} />
-                        ) : (
-                          <AlertTriangle size={13} />
-                        )}
+                        <img className="cmdAssetIcon is-xs" src="/reference/ui/warning.png" alt="" />
                         <span>{en ? warn.messageEn : warn.messageZh}</span>
                       </div>
                     ))}
@@ -639,7 +628,7 @@ export default function MarketPlanCard({
         <div className="cmdMarketRejectedBox">
           {plan.rejected.map(item => (
             <div key={`rej-${item.index}`} className="cmdMarketWarnBanner is-warn">
-              <AlertTriangle size={12} />
+              <img className="cmdAssetIcon is-xs" src="/reference/ui/warning.png" alt="" />
               <span>{en ? item.messageEn : item.messageZh}</span>
             </div>
           ))}
@@ -648,14 +637,14 @@ export default function MarketPlanCard({
 
       {globalError && (
         <div className="cmdMarketWarnBanner is-danger" role="alert">
-          <ShieldAlert size={13} />
+          <img className="cmdAssetIcon is-xs" src="/reference/ui/warning.png" alt="" />
           <span>{globalError}</span>
         </div>
       )}
 
       {phase === 'idle' && failedCount > 0 && (
         <div className="cmdMarketWarnBanner is-warn" role="status">
-          <AlertTriangle size={13} />
+          <img className="cmdAssetIcon is-xs" src="/reference/ui/warning.png" alt="" />
           <span>
             {L(
               `部分操作失败：${succeededCount} 项已生效，${failedCount} 项失败 — 可修改或勾选剩余项后重试提交`,
@@ -674,7 +663,7 @@ export default function MarketPlanCard({
               disabled={!native || selectedCount === 0}
               onClick={() => void handleConfirmExecute()}
             >
-              <Check size={13} />
+              <img className="cmdAssetIcon is-xs" src="/reference/ui/wfMarketIcon.png" alt="" />
               <span className="cmdTabular">
                 {L(
                   `确认提交至 Warframe.market (${selectedCount})`,
@@ -697,7 +686,7 @@ export default function MarketPlanCard({
 
         {phase === 'executing' && (
           <div className="cmdMarketPhaseStatus is-running">
-            <Loader2 size={13} className="cmdSpin" />
+            <img className="cmdAssetIcon is-xs cmdSpin" src="/reference/ui/repeat.png" alt="" />
             <span>
               {L('正在安全提交至 Warframe.market…', 'Submitting safely to Warframe.market…')}
             </span>
@@ -706,7 +695,7 @@ export default function MarketPlanCard({
 
         {phase === 'completed' && (
           <div className="cmdMarketPhaseStatus is-done cmdTabular">
-            <CheckCircle2 size={13} className="cmdMintIcon" />
+            <img className="cmdAssetIcon is-xs" src="/reference/ui/tick.png" alt="" />
             <span>
               {failedCount > 0
                 ? L(
@@ -738,7 +727,7 @@ export default function MarketPlanCard({
             className="cmdGhostCardBtn"
             onClick={() => onAskFollowUp(buildFollowUpPrompt())}
           >
-            <MessageSquare size={12} />
+            <img className="cmdAssetIcon is-xs" src="/reference/ui/notification.png" alt="" />
             <span>{L('让 Ordis 跟进结果', 'Ask Ordis to follow up')}</span>
           </button>
         )}

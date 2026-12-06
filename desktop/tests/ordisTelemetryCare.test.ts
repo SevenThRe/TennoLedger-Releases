@@ -88,4 +88,31 @@ test('wfm-message world notices, arbitration completion, riven open, and rare/Ha
   });
   assert.equal(rare?.kind, 'rare_drop');
   assert.match(rare?.text ?? '', /PrimeTorid/);
+
+  // Void relics (e.g. T1VoidProjectionGyrePrimeDBronze) must never trigger rare_drop banter
+  const relicDrop = evaluateInventoryDropHighlight({
+    prevDiscreteCounts: { '/Lotus/Types/Game/Projections/T1VoidProjectionGyrePrimeDBronze': 2 },
+    nextDiscreteCounts: { '/Lotus/Types/Game/Projections/T1VoidProjectionGyrePrimeDBronze': 3 },
+    en: false,
+  });
+  assert.equal(relicDrop, null);
+
+  // Localized item label resolver formats real drops in Chinese and skips unmapped raw Lotus IDs
+  const localized = evaluateInventoryDropHighlight({
+    prevDiscreteCounts: {
+      '/Lotus/Types/Recipes/WarframeRecipes/GyrePrimeChassisComponent': 0,
+      '/Lotus/Types/Items/MiscItems/UnmappedPrimeThing': 0,
+    },
+    nextDiscreteCounts: {
+      '/Lotus/Types/Recipes/WarframeRecipes/GyrePrimeChassisComponent': 1,
+      '/Lotus/Types/Items/MiscItems/UnmappedPrimeThing': 1,
+    },
+    en: false,
+    seed: 0,
+    resolveItemLabel: id =>
+      id.endsWith('GyrePrimeChassisComponent') ? 'Gyre Prime 机体' : null,
+  });
+  assert.equal(localized?.kind, 'rare_drop');
+  assert.match(localized?.text ?? '', /Gyre Prime 机体/);
+  assert.doesNotMatch(localized?.text ?? '', /UnmappedPrimeThing/);
 });

@@ -79,6 +79,46 @@ function ownedDucatAdjustedScore(price: number, ducats: number | null): number {
   return price + bonus;
 }
 
+export type LiveRewardQuoteLike =
+  | number
+  | null
+  | undefined
+  | { price: number | null | undefined; fetchedAt?: string | null };
+
+export function formatRelicRewardPrice(price: number): string {
+  const rounded = Math.round(price * 100) / 100;
+  return `${rounded}p`;
+}
+
+export function mergeRelicRewardPrices(
+  referencePrices: Readonly<Record<string, number | null | undefined>>,
+  liveQuotes: Readonly<Record<string, LiveRewardQuoteLike>>,
+  referenceFetchedAt?: Readonly<Record<string, string | null | undefined>>,
+): Record<string, number | null> {
+  const merged: Record<string, number | null> = {};
+  const ids = new Set([...Object.keys(referencePrices), ...Object.keys(liveQuotes)]);
+  for (const id of ids) {
+    const refPrice = finitePositiveNumber(referencePrices[id]);
+    const rawLive = liveQuotes[id];
+    const hasLiveObj = Boolean(rawLive && typeof rawLive === 'object');
+    const livePrice = hasLiveObj
+      ? finitePositiveNumber((rawLive as { price: number | null | undefined }).price)
+      : finitePositiveNumber(rawLive as number | null | undefined);
+    const refMs = Date.parse(referenceFetchedAt?.[id] ?? '');
+    const liveMs = hasLiveObj
+      ? Date.parse((rawLive as { fetchedAt?: string | null }).fetchedAt ?? '')
+      : NaN;
+    if (Number.isFinite(refMs) && Number.isFinite(liveMs)) {
+      merged[id] = refMs > liveMs ? refPrice : livePrice;
+    } else if (livePrice !== null) {
+      merged[id] = livePrice;
+    } else {
+      merged[id] = refPrice ?? null;
+    }
+  }
+  return merged;
+}
+
 function finitePositiveNumber(value: number | null | undefined): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 }
@@ -404,7 +444,7 @@ function buildReasonTags(
   }
 
   if (item.effectivePrice !== null) {
-    const priceLabel = `${Math.round(item.effectivePrice)}p`;
+    const priceLabel = formatRelicRewardPrice(item.effectivePrice);
     zh.push(priceLabel);
     en.push(priceLabel);
   } else if (item.effectiveDucats !== null) {

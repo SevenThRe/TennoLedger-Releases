@@ -732,7 +732,7 @@ impl Collector {
     fn start_internal(&self, app:&tauri::AppHandle, is_auto_restart: bool)->Result<(),String> {
         let expected_gen=self.begin_start_with_mode(is_auto_restart);
         let catalog_path=app.path().app_data_dir().map_err(|e|{self.fail(expected_gen,"worker-start-failed");e.to_string()})?.join("collector-catalog.json");
-        write_if_size_differs(&catalog_path,include_bytes!("../../public/catalog.json")).map_err(|e|{self.fail(expected_gen,"worker-start-failed");e.to_string()})?;
+        write_if_size_differs(&catalog_path,crate::collection::catalog_cache::BUNDLED_CATALOG_JSON.as_bytes()).map_err(|e|{self.fail(expected_gen,"worker-start-failed");e.to_string()})?;
         let riven_catalog_path=catalog_path.with_file_name("riven-capture-catalog.json");write_if_size_differs(&riven_catalog_path,include_bytes!("../../public/riven-capture-catalog.json")).map_err(|e|{self.fail(expected_gen,"worker-start-failed");e.to_string()})?;
         let exe=std::env::current_exe().map_err(|e|{self.fail(expected_gen,"worker-start-failed");e.to_string()})?;
         let resource_dir=app.path().resource_dir().ok();

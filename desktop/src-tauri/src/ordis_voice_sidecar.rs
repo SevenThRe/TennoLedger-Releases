@@ -5,13 +5,13 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
@@ -160,6 +160,7 @@ fn is_ipv6_ula(ip: IpAddr) -> bool {
     }
 }
 
+#[cfg(test)]
 fn validate_voice_pack_ips(ips: &[IpAddr]) -> Result<(), String> {
     if ips.is_empty() {
         return Err(crate::i18n_error::with_detail(
@@ -190,6 +191,129 @@ fn validate_voice_pack_ips(ips: &[IpAddr]) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_and_filter_voice_pack_addrs(addrs: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, String> {
+    if addrs.is_empty() {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "host resolved to no addresses",
+        ));
+    }
+    let has_tun_fake_v4 = addrs.iter().any(|addr| is_tun_fake_ipv4(addr.ip()));
+    let mut filtered = Vec::with_capacity(addrs.len());
+    for addr in addrs {
+        if has_tun_fake_v4 && is_ipv6_ula(addr.ip()) {
+            continue;
+        }
+        if is_disallowed_remote_ip(addr.ip()) {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                "blocked private or reserved host IP",
+            ));
+        }
+        filtered.push(addr);
+    }
+    if filtered.is_empty() {
+        return Err(crate::i18n_error::with_detail(
+            "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+            "host resolved to no allowed addresses",
+        ));
+    }
+    Ok(filtered)
+}
+
+#[derive(Debug)]
+struct VoicePackDnsError(String);
+
+impl std::fmt::Display for VoicePackDnsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for VoicePackDnsError {}
+
+type VoicePackDnsLookupFn = dyn Fn(&str) -> std::io::Result<Vec<SocketAddr>> + Send + Sync;
+
+struct PinnedVoicePackDnsResolver {
+    lookup: Arc<VoicePackDnsLookupFn>,
+    exempt_proxy_hosts: Arc<HashSet<String>>,
+}
+
+impl PinnedVoicePackDnsResolver {
+    fn system(exempt_proxy_hosts: HashSet<String>) -> Self {
+        Self {
+            lookup: Arc::new(|host| {
+                (host, 0u16)
+                    .to_socket_addrs()
+                    .map(|iter| iter.collect::<Vec<_>>())
+            }),
+            exempt_proxy_hosts: Arc::new(exempt_proxy_hosts),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_lookup<F>(f: F, exempt_proxy_hosts: HashSet<String>) -> Self
+    where
+        F: Fn(&str) -> std::io::Result<Vec<SocketAddr>> + Send + Sync + 'static,
+    {
+        Self {
+            lookup: Arc::new(f),
+            exempt_proxy_hosts: Arc::new(exempt_proxy_hosts),
+        }
+    }
+}
+
+impl reqwest::dns::Resolve for PinnedVoicePackDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        let normalized = host
+            .trim_matches(['[', ']'])
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let is_exempt_proxy = self.exempt_proxy_hosts.contains(&normalized);
+        let lookup = Arc::clone(&self.lookup);
+        Box::pin(async move {
+            if !is_exempt_proxy && !is_allowed_voice_pack_host(&normalized) {
+                return Err(Box::new(VoicePackDnsError(crate::i18n_error::with_detail(
+                    "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                    "download URL host is not allowlisted",
+                ))) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let lookup_host = host.clone();
+            let resolved = tauri::async_runtime::spawn_blocking(move || lookup(&lookup_host))
+                .await
+                .map_err(|_| {
+                    Box::new(VoicePackDnsError(crate::i18n_error::with_detail(
+                        "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                        "dns task aborted",
+                    ))) as Box<dyn std::error::Error + Send + Sync>
+                })?
+                .map_err(|e| {
+                    Box::new(VoicePackDnsError(crate::i18n_error::with_detail(
+                        "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                        format!("dns failed: {e}"),
+                    ))) as Box<dyn std::error::Error + Send + Sync>
+                })?;
+            let validated = if is_exempt_proxy {
+                if resolved.is_empty() {
+                    return Err(Box::new(VoicePackDnsError(crate::i18n_error::with_detail(
+                        "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                        "proxy host resolved to no addresses",
+                    ))) as Box<dyn std::error::Error + Send + Sync>);
+                }
+                resolved
+            } else {
+                validate_and_filter_voice_pack_addrs(resolved).map_err(|msg| {
+                    Box::new(VoicePackDnsError(msg)) as Box<dyn std::error::Error + Send + Sync>
+                })?
+            };
+            let addrs: reqwest::dns::Addrs = Box::new(validated.into_iter());
+            Ok(addrs)
+        })
+    }
+}
+
+#[cfg(test)]
 fn validate_voice_pack_url_with_lookup<F>(url: &reqwest::Url, lookup: F) -> Result<(), String>
 where
     F: FnOnce(&str, u16) -> std::io::Result<Vec<IpAddr>>,
@@ -200,10 +324,7 @@ where
             "download URL host is not allowlisted",
         ));
     }
-    let host = url
-        .host_str()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
     let trimmed = host.trim_matches(['[', ']']).trim_end_matches('.');
     let ips = lookup(trimmed, 443).map_err(|e| {
         crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", format!("dns failed: {e}"))
@@ -211,6 +332,7 @@ where
     validate_voice_pack_ips(&ips)
 }
 
+#[cfg(test)]
 fn validate_voice_pack_redirect_with<F>(
     previous_hops: usize,
     next_url: &reqwest::Url,
@@ -228,12 +350,69 @@ where
     validate_voice_pack_url_with_lookup(next_url, lookup)
 }
 
-fn validate_voice_pack_url_dns(url: &reqwest::Url) -> Result<(), String> {
-    validate_voice_pack_url_with_lookup(url, |host, port| {
-        (host, port)
-            .to_socket_addrs()
-            .map(|iter| iter.map(|addr| addr.ip()).collect())
-    })
+fn build_voice_pack_download_client_from_plan(
+    plan: &crate::assistant_proxy::ResolvedProxyPlan,
+) -> Result<reqwest::blocking::Client, String> {
+    let exempt_proxy_hosts = crate::assistant_proxy::collect_plan_proxy_hosts(plan);
+    let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() < MAX_VOICE_PACK_REDIRECTS
+            && is_allowed_voice_pack_url(attempt.url())
+        {
+            attempt.follow()
+        } else {
+            attempt.error("blocked redirect target")
+        }
+    });
+    let mut builder = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(120))
+        .redirect(redirect_policy)
+        .dns_resolver(Arc::new(PinnedVoicePackDnsResolver::system(
+            exempt_proxy_hosts,
+        )))
+        .user_agent("TennoLedgerDesktop/0.1 (Voice Pack Installer)");
+
+    let make_no_proxy = || {
+        let raw = plan
+            .no_proxy
+            .clone()
+            .unwrap_or_else(|| crate::assistant_proxy::build_windows_no_proxy_string(None, None));
+        reqwest::NoProxy::from_string(&raw)
+    };
+    let mut applied_proxy = false;
+    if let Some(ref http_url) = plan.http {
+        let proxy = reqwest::Proxy::http(http_url).map_err(|e| {
+            crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
+        })?;
+        builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
+        applied_proxy = true;
+    }
+    if let Some(ref https_url) = plan.https {
+        let proxy = reqwest::Proxy::https(https_url).map_err(|e| {
+            crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
+        })?;
+        builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
+        applied_proxy = true;
+    }
+    if let Some(ref all_url) = plan.all {
+        let proxy = reqwest::Proxy::all(all_url).map_err(|e| {
+            crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
+        })?;
+        builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
+        applied_proxy = true;
+    }
+    if !applied_proxy {
+        builder = builder.proxy(reqwest::Proxy::custom(|_| None::<reqwest::Url>));
+    }
+
+    builder
+        .build()
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e))
+}
+
+fn build_voice_pack_download_client() -> Result<reqwest::blocking::Client, String> {
+    let (_sig, plan) = crate::assistant_proxy::resolve_system_auto_proxy_plan();
+    build_voice_pack_download_client_from_plan(&plan)
 }
 
 fn verify_voice_pack_sha256(actual_hex: &str, expected_hex: &str) -> Result<(), String> {
@@ -373,6 +552,16 @@ pub fn inspect_voice_pack_status_in_dir(
     }
 }
 
+fn is_allowed_voice_pack_host(host: &str) -> bool {
+    if host.is_empty() || host.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    ALLOWED_VOICE_PACK_HOSTS.contains(&host)
+        || host.ends_with(".hf.co")
+        || host.ends_with(".huggingface.co")
+        || host.ends_with(".githubusercontent.com")
+}
+
 pub fn is_allowed_voice_pack_url(url: &reqwest::Url) -> bool {
     if url.scheme() != "https"
         || url.port().is_some()
@@ -384,13 +573,7 @@ pub fn is_allowed_voice_pack_url(url: &reqwest::Url) -> bool {
     }
     let host_raw = url.host_str().unwrap_or("").to_ascii_lowercase();
     let host = host_raw.trim_matches(['[', ']']).trim_end_matches('.');
-    if host.is_empty() || host.parse::<IpAddr>().is_ok() {
-        return false;
-    }
-    ALLOWED_VOICE_PACK_HOSTS.contains(&host)
-        || host.ends_with(".hf.co")
-        || host.ends_with(".huggingface.co")
-        || host.ends_with(".githubusercontent.com")
+    is_allowed_voice_pack_host(host)
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -434,10 +617,12 @@ fn health_client() -> Result<&'static reqwest::blocking::Client, String> {
     if let Some(client) = HTTP_CLIENT.get() {
         return Ok(client);
     }
+    // Loopback-only health probes always bypass system/env proxies directly.
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_millis(1500))
         .connect_timeout(Duration::from_millis(800))
         .redirect(reqwest::redirect::Policy::none())
+        .proxy(reqwest::Proxy::custom(|_| None::<reqwest::Url>))
         .build()
         .map_err(|e| e.to_string())?;
     let _ = HTTP_CLIENT.set(client);
@@ -846,34 +1031,13 @@ pub async fn ordis_voice_pack_download(
             let parsed_url = reqwest::Url::parse(source.url).map_err(|e| {
                 crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
             })?;
-            validate_voice_pack_url_dns(&parsed_url)?;
-
-            let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
-                if validate_voice_pack_redirect_with(
-                    attempt.previous().len(),
-                    attempt.url(),
-                    |host, port| {
-                        (host, port)
-                            .to_socket_addrs()
-                            .map(|iter| iter.map(|addr| addr.ip()).collect())
-                    },
-                )
-                .is_ok()
-                {
-                    attempt.follow()
-                } else {
-                    attempt.error("blocked redirect target")
-                }
-            });
-            let client = reqwest::blocking::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(120))
-                .redirect(redirect_policy)
-                .user_agent("TennoLedgerDesktop/0.1 (Voice Pack Installer)")
-                .build()
-                .map_err(|e| {
-                    crate::i18n_error::with_detail("ORDIS_VOICE_PACK_DOWNLOAD_FAILED", e)
-                })?;
+            if !is_allowed_voice_pack_url(&parsed_url) {
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_VOICE_PACK_DOWNLOAD_FAILED",
+                    "download URL host is not allowlisted",
+                ));
+            }
+            let client = build_voice_pack_download_client()?;
 
             let pack_root = voice_packs_root(&dir);
             let sherpa_dir = pack_root.join("sherpa-onnx");
@@ -1752,5 +1916,79 @@ mod tests {
 
         shutdown_sapi_worker();
         assert!(SAPI_CHILD.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn pinned_voice_pack_dns_resolver_blocks_rebound_and_unlisted_hosts() {
+        use reqwest::dns::Resolve as _;
+        use std::str::FromStr as _;
+        use std::sync::atomic::AtomicUsize;
+
+        let rt = tauri::async_runtime::handle();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_clone = Arc::clone(&calls);
+        let public_addr: SocketAddr = "185.199.108.133:0".parse().unwrap();
+        let resolver = PinnedVoicePackDnsResolver::with_lookup(
+            move |_| {
+                calls_clone.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![public_addr])
+            },
+            HashSet::new(),
+        );
+        let host = reqwest::dns::Name::from_str("release-assets.githubusercontent.com").unwrap();
+        let resolved: Vec<SocketAddr> = rt.block_on(resolver.resolve(host)).unwrap().collect();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(resolved, vec![public_addr]);
+
+        let unlisted = reqwest::dns::Name::from_str("evil.example.com").unwrap();
+        assert!(rt.block_on(resolver.resolve(unlisted)).is_err());
+
+        let rebind_resolver = PinnedVoicePackDnsResolver::with_lookup(
+            |_| {
+                Ok(vec![
+                    "185.199.108.133:0".parse().unwrap(),
+                    "127.0.0.1:0".parse().unwrap(),
+                ])
+            },
+            HashSet::new(),
+        );
+        let allowlisted = reqwest::dns::Name::from_str("hf-mirror.com").unwrap();
+        assert!(rt.block_on(rebind_resolver.resolve(allowlisted)).is_err());
+
+        let fake_v4: SocketAddr = "198.18.0.12:0".parse().unwrap();
+        let ula_v6: SocketAddr = "[fd00::12]:0".parse().unwrap();
+        let tun_resolver = PinnedVoicePackDnsResolver::with_lookup(
+            move |_| Ok(vec![fake_v4, ula_v6]),
+            HashSet::new(),
+        );
+        let hf_host = reqwest::dns::Name::from_str("huggingface.co").unwrap();
+        let tun_addrs: Vec<SocketAddr> = rt.block_on(tun_resolver.resolve(hf_host)).unwrap().collect();
+        assert_eq!(tun_addrs, vec![fake_v4]);
+
+        let mut proxy_hosts = HashSet::new();
+        proxy_hosts.insert("corp-proxy.internal".to_string());
+        let proxy_addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let proxy_resolver = PinnedVoicePackDnsResolver::with_lookup(
+            move |_| Ok(vec![proxy_addr]),
+            proxy_hosts,
+        );
+        let proxy_host = reqwest::dns::Name::from_str("corp-proxy.internal").unwrap();
+        let proxy_addrs: Vec<SocketAddr> =
+            rt.block_on(proxy_resolver.resolve(proxy_host)).unwrap().collect();
+        assert_eq!(proxy_addrs, vec![proxy_addr]);
+
+        let direct_plan = crate::assistant_proxy::ResolvedProxyPlan::default();
+        assert!(build_voice_pack_download_client_from_plan(&direct_plan).is_ok());
+
+        let proxy_plan = crate::assistant_proxy::ResolvedProxyPlan {
+            http: None,
+            https: Some("http://127.0.0.1:7890".to_string()),
+            all: None,
+            no_proxy: Some(crate::assistant_proxy::build_windows_no_proxy_string(
+                None, None,
+            )),
+        };
+        assert!(build_voice_pack_download_client_from_plan(&proxy_plan).is_ok());
+        assert!(health_client().is_ok());
     }
 }

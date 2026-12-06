@@ -120,35 +120,54 @@ export const toolForgeSchema = z.object({
   enabled: z.boolean().optional(),
 });
 
-export const semanticUiSchema = z.object({
-  action: z.enum(['inspect', 'click', 'fill', 'select', 'toggle', 'navigate']),
-  targetUid: z
-    .string()
-    .max(120)
-    .optional()
-    .describe('Exact uid from semantic_ui(action:"inspect")'),
-  labelMatch: z
-    .string()
-    .max(120)
-    .optional()
-    .describe('Visible button/tab/input label substring when targetUid is omitted'),
-  value: z
-    .union([z.string(), z.boolean(), z.number()])
-    .optional()
-    .describe('Target scalar value for fill, select, or toggle actions (string, boolean, or number)'),
-  route: z
-    .object({
-      page: z.string().min(1).max(48),
-      view: z.string().max(48).optional(),
-    })
-    .optional(),
-  expectedStateRev: z
-    .number()
-    .int()
-    .min(0)
-    .optional()
-    .describe('State revision from inspect; prevents overwriting concurrent human UI edits'),
-});
+export const semanticUiSchema = z
+  .object({
+    action: z.enum(['inspect', 'click', 'fill', 'select', 'toggle', 'navigate']),
+    targetUid: z
+      .string()
+      .max(120)
+      .optional()
+      .describe('Exact uid from semantic_ui(action:"inspect")'),
+    labelMatch: z
+      .string()
+      .max(120)
+      .optional()
+      .describe('Visible button/tab/input label substring when targetUid is omitted'),
+    value: z
+      .union([z.string(), z.boolean(), z.number()])
+      .optional()
+      .describe('Target scalar value for fill, select, or toggle actions (string, boolean, or number)'),
+    route: z
+      .object({
+        page: z.string().min(1).max(48),
+        view: z.string().max(48).optional(),
+      })
+      .optional(),
+    expectedStateRev: z
+      .number()
+      .int()
+      .min(0)
+      .optional()
+      .describe(
+        'State revision from semantic_ui(action:"inspect"); required for click, fill, select, and toggle actions',
+      ),
+  })
+  .superRefine((data, ctx) => {
+    if (
+      data.action !== 'inspect' &&
+      data.action !== 'navigate' &&
+      (typeof data.expectedStateRev !== 'number' ||
+        !Number.isInteger(data.expectedStateRev) ||
+        data.expectedStateRev < 0)
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['expectedStateRev'],
+        message:
+          'missing_expected_state_rev: expectedStateRev from semantic_ui(action:"inspect") is required for element-mutating actions.',
+      });
+    }
+  });
 
 export const delegateSubtaskSchema = z.object({
   objective: z
@@ -419,6 +438,7 @@ export const AGENT_NATIVE_CAPABILITY_DESCRIPTORS: readonly OrdisCapabilityDescri
             code: parsed.code,
             args: parsed.args,
             timeoutCpuMs: parsed.timeoutCpuMs,
+            ...(ctx.abortSignal ? { abortSignal: ctx.abortSignal } : {}),
           })
         : await runFallbackPureSandbox(ctx, parsed.code, parsed.args ?? {});
 

@@ -9,7 +9,7 @@
  */
 import type { OrdisSoundKind } from './ordisAudio.ts';
 import { pickBorrowedCurrencyProp } from './ordisAutonomyModel.ts';
-import type { OrdisFacing } from './ordisModel.ts';
+import type { OrdisBehavior, OrdisFacing, OrdisMood } from './ordisModel.ts';
 import type { EconomySnapshotInput } from './ordisReactionModel.ts';
 import type { OrdisPropKind } from './ordisRiveModel.ts';
 
@@ -37,6 +37,9 @@ export const ORDIS_DIRECTOR_ACTIONS = [
   'prop_juggle',
   'prop_dunk',
   'screen_bonk',
+  'relic_crack',
+  'scanner_sweep',
+  'shawzin_jam',
   'scan_beam',
   'alert_pulse',
   'void_portal_blink',
@@ -61,6 +64,9 @@ export const ORDIS_DIRECTOR_SOUNDS = [
   'prop_juggle',
   'prop_dunk',
   'screen_bonk',
+  'relic_crack',
+  'scanner_sweep',
+  'shawzin_jam',
   'scan_complete',
   'defeat_smug',
   'defeat_comfort',
@@ -75,6 +81,9 @@ export const ORDIS_SEMANTIC_EMOTIONS = [
   'curious',
   'glitch',
   'showoff',
+  'relic_crack',
+  'scanner_sweep',
+  'shawzin_jam',
 ] as const;
 
 export type OrdisSemanticEmotion = (typeof ORDIS_SEMANTIC_EMOTIONS)[number];
@@ -118,6 +127,16 @@ const ACTION_ALIASES: Readonly<Record<string, OrdisDirectorAction>> = {
   propdunk: 'prop_dunk',
   bonk: 'screen_bonk',
   screenbonk: 'screen_bonk',
+  relic: 'relic_crack',
+  reliccrack: 'relic_crack',
+  crackrelic: 'relic_crack',
+  scanner: 'scanner_sweep',
+  scannersweep: 'scanner_sweep',
+  sweep: 'scanner_sweep',
+  shawzin: 'shawzin_jam',
+  shawzinjam: 'shawzin_jam',
+  jam: 'shawzin_jam',
+  music: 'shawzin_jam',
   scan: 'scan_beam',
   alert: 'alert_pulse',
   void: 'void_portal_blink',
@@ -207,6 +226,12 @@ export function defaultDurationForStep(step: OrdisDirectorStep): number {
       return 2420;
     case 'screen_bonk':
       return 2100;
+    case 'relic_crack':
+      return 2520;
+    case 'scanner_sweep':
+      return 2320;
+    case 'shawzin_jam':
+      return 2620;
     case 'idle_glitch':
       return 1350;
     case 'void_portal_blink':
@@ -389,6 +414,24 @@ export function compileSemanticEmotionCue(
         source: 'inline_tag',
         steps: [{ action: 'idle_glitch', durationMs: 1320 }],
       };
+    case 'relic_crack':
+      return {
+        id,
+        source: 'inline_tag',
+        steps: [{ mood: 'happy', action: 'relic_crack', durationMs: 2520 }],
+      };
+    case 'scanner_sweep':
+      return {
+        id,
+        source: 'inline_tag',
+        steps: [{ mood: 'curious', action: 'scanner_sweep', durationMs: 2320 }],
+      };
+    case 'shawzin_jam':
+      return {
+        id,
+        source: 'inline_tag',
+        steps: [{ mood: 'happy', action: 'shawzin_jam', durationMs: 2620 }],
+      };
   }
 }
 
@@ -454,10 +497,19 @@ export function extractAllOrdisDirectorTags(
     const textOffset = cleanAccum.replace(/^\s+/, '').length;
 
     if (prefix === 'em') {
-      const key = body.toLowerCase();
-      if (EMOTION_SET.has(key) && steps.length < MAX_STEPS) {
+      const rawKey = body.toLowerCase().replace(/[\s-]+/g, '_');
+      const resolvedKey: OrdisSemanticEmotion | null = EMOTION_SET.has(rawKey)
+        ? (rawKey as OrdisSemanticEmotion)
+        : rawKey === 'relic' || rawKey === 'reliccrack'
+          ? 'relic_crack'
+          : rawKey === 'scanner' || rawKey === 'scannersweep'
+            ? 'scanner_sweep'
+            : rawKey === 'shawzin' || rawKey === 'shawzinjam'
+              ? 'shawzin_jam'
+              : null;
+      if (resolvedKey && steps.length < MAX_STEPS) {
         const cue = compileSemanticEmotionCue(
-          key as OrdisSemanticEmotion,
+          resolvedKey,
           options?.snapshot,
           baseSeed + tagOrdinal,
         );
@@ -663,7 +715,7 @@ export function deriveDirectorCueFromToolResult(
 }
 
 const EXPLICIT_PERFORM_INTENT_RE =
-  /(表演|杂耍|投篮|扣篮|篮筐|撞屏|撞击屏幕|撞玻璃|虫洞|虚空跃迁|转圈|转个圈|抽风|短路|眨眼|歪头|卖萌|整活|做个动作|编排动作|自定义动作|演一下|炫技|安慰我|嘲讽我|开心点|\bjuggle\b|\bdunk\b|\bbonk\b|\bwormhole\b|\bperform\b|\bchoreograph\b|\bemote\b|\bdo a trick\b|\bspin\s+around\b)/i;
+  /(表演|杂耍|投篮|扣篮|篮筐|撞屏|撞击屏幕|撞玻璃|开核桃|全息扫描|战术扫描|三线琴|弹琴|奏乐|虫洞|虚空跃迁|转圈|转个圈|抽风|短路|眨眼|歪头|卖萌|整活|做个动作|编排动作|自定义动作|演一下|炫技|安慰我|嘲讽我|开心点|\bjuggle\b|\bdunk\b|\bbonk\b|\brelic\s+crack\b|\bscanner\s+sweep\b|\bshawzin\b|\bwormhole\b|\bperform\b|\bchoreograph\b|\bemote\b|\bdo a trick\b|\bspin\s+around\b)/i;
 
 /**
  * Layer 3 On-Demand Progressive Disclosure Gate:
@@ -702,4 +754,90 @@ export function parseOrdisDirectorCue(payload: unknown): OrdisDirectorCue | null
       ? rec.caption.trim().slice(0, 120)
       : undefined;
   return { id, source, steps, ...(caption ? { caption } : {}) };
+}
+
+export type AssistantActivityPhase = 'idle' | 'thinking' | 'tooling' | 'streaming';
+
+const STREAM_MOOD_GLITCH_RE =
+  /【[^】]{2,36}】|——[^——\n]{2,24}——|\[[A-Z][A-Z0-9\s!?.,'"-]{2,36}\]/;
+const STREAM_MOOD_COMFORT_RE =
+  /抱歉|不好意思|对不起|别灰心|别难过|没事的|安慰|可惜|运气差|没出|暂不可用|拥堵|失败|无法|sorry|apologize|unlucky|don't worry|unfortunately/i;
+const STREAM_MOOD_HAPPY_RE =
+  /太好了|恭喜|大赚|血赚|已订阅|已添加|已完成|已保存|已更新|搞定|成功|极品|好消息|兴奋|期待|太棒|congrats|awesome|completed|subscribed|saved|added|great news|profit/i;
+const STREAM_MOOD_SMUG_RE =
+  /轻轻松松|小菜一碟|区区|当然|交给我|哈哈|嘿嘿|得意|游刃有余|easy|effortless|of course|leave it to me|piece of cake/i;
+const STREAM_MOOD_CURIOUS_RE =
+  /需要.{0,12}吗|要不要|请问|哪一个|哪种|哪个|想要.{0,12}吗|which one|would you like|do you want/i;
+
+export function inferStreamingOrdisMood(text: string): OrdisDirectorMood | null {
+  const trimmed = (text ?? '').trim();
+  if (trimmed.length < 4) return null;
+  const recent = trimmed.slice(-180);
+  if (STREAM_MOOD_GLITCH_RE.test(recent)) return 'glitch';
+  if (STREAM_MOOD_COMFORT_RE.test(recent)) return 'comfort';
+  if (STREAM_MOOD_SMUG_RE.test(recent)) return 'smug';
+  if (STREAM_MOOD_HAPPY_RE.test(recent)) return 'happy';
+  if (STREAM_MOOD_CURIOUS_RE.test(recent)) return 'curious';
+  return null;
+}
+
+export function resolveAssistantAvatarPresentation(params: {
+  phase: AssistantActivityPhase;
+  directorMood: OrdisDirectorMood | null;
+  inferredMood: OrdisDirectorMood | null;
+  baseMood: OrdisMood;
+  directorBehavior: OrdisBehavior;
+  voiceSpeaking: boolean;
+  reduced: boolean;
+}): {
+  mood: OrdisMood;
+  talking: boolean;
+  behavior: OrdisBehavior;
+} {
+  const {
+    phase,
+    directorMood,
+    inferredMood,
+    baseMood,
+    directorBehavior,
+    voiceSpeaking,
+    reduced,
+  } = params;
+
+  if (phase === 'thinking') {
+    return {
+      mood: 'thinking',
+      talking: !reduced && voiceSpeaking,
+      behavior: directorBehavior,
+    };
+  }
+
+  if (phase === 'tooling') {
+    return {
+      mood: 'thinking',
+      talking: !reduced && voiceSpeaking,
+      behavior:
+        directorBehavior !== 'none'
+          ? directorBehavior
+          : reduced
+            ? 'none'
+            : 'scan_beam',
+    };
+  }
+
+  if (phase === 'streaming') {
+    const fallbackSpeakingMood: OrdisMood =
+      baseMood === 'thinking' || baseMood === 'docked' ? 'idle' : baseMood;
+    return {
+      mood: directorMood ?? inferredMood ?? fallbackSpeakingMood,
+      talking: !reduced,
+      behavior: directorBehavior,
+    };
+  }
+
+  return {
+    mood: directorMood ?? baseMood,
+    talking: !reduced && voiceSpeaking,
+    behavior: directorBehavior,
+  };
 }

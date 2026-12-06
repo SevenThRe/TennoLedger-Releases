@@ -30,6 +30,7 @@ import {matchesFissureMode,fissureModes,fissureModeLabel,type FissureMode} from 
 import ThemeSelect from './ThemeSelect';
 import {useEscapeHandler} from './escapeStack';
 import TradeSidebar from './TradeSidebar';
+import {inventoryTradeEvent,inventoryTradeTarget} from './inventoryTrade';
 import BaroPanel from './BaroPanel';
 import ResurgencePanel from './ResurgencePanel';
 import CircuitPanel from './CircuitPanel';
@@ -66,11 +67,23 @@ export function WorldRailSidebar({onNavigate}:{onNavigate?:(page:string)=>void})
   const onStorage=(e:StorageEvent)=>{
    if(e.key===WORLD_RAIL_COLLAPSED_KEY||e.key===null)setCollapsed(readRailCollapsed());
   };
+  const onTrade=(e:Event)=>{
+   if(!inventoryTradeTarget((e as CustomEvent).detail))return;
+   e.preventDefault();
+   setCollapsed(prev=>{
+    if(!prev)return prev;
+    try{localStorage.setItem(WORLD_RAIL_COLLAPSED_KEY,'false');}catch{}
+    window.dispatchEvent(new CustomEvent(WORLD_RAIL_COLLAPSE_EVENT,{detail:{collapsed:false}}));
+    return false;
+   });
+  };
   window.addEventListener(WORLD_RAIL_COLLAPSE_EVENT,onSync);
   window.addEventListener('storage',onStorage);
+  window.addEventListener(inventoryTradeEvent,onTrade);
   return()=>{
    window.removeEventListener(WORLD_RAIL_COLLAPSE_EVENT,onSync);
    window.removeEventListener('storage',onStorage);
+   window.removeEventListener(inventoryTradeEvent,onTrade);
   };
  },[]);
  return <section className={'unifiedWorldRail'+(collapsed?' is-collapsed':'')} aria-label={L('事件侧栏','Events sidebar')}>

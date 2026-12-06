@@ -45,8 +45,33 @@ export type FilterInventoryOptions<T extends { id: string }> = {
   displayName: (item: T) => string;
 };
 
+const RESOURCE_NAME_COLLATOR = new Intl.Collator(undefined, { numeric: true });
+
 export function isNonMasteryGoal(item: { maxRank?: number } | undefined): boolean {
   return !((item?.maxRank ?? 0) > 0);
+}
+
+export function collectRecipeIngredientIds(
+  recipes: Readonly<Record<string, { parts: readonly { itemId: string }[] }>> | null | undefined,
+): Set<string> {
+  const ids = new Set<string>();
+  if (!recipes) return ids;
+  for (const recipe of Object.values(recipes)) {
+    for (const part of recipe.parts) {
+      ids.add(part.itemId);
+    }
+  }
+  return ids;
+}
+
+export function cleanResourceDescription(raw: string | null | undefined): string {
+  if (!raw) return '';
+  return raw
+    .replace(/<LINE_SEPARATOR>/gi, '\n\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 export function resourceProgress(
@@ -132,11 +157,16 @@ export function filterAndSortInventoryResources<T extends { id: string }>(
     return true;
   });
 
+  const names = new Map<T, string>();
+  for (const item of filtered) {
+    names.set(item, options.displayName(item));
+  }
+
   return filtered.sort((a, b) => {
     const ra = reqs?.[a.id];
     const rb = reqs?.[b.id];
     const nameCmp =
-      options.displayName(a).localeCompare(options.displayName(b)) ||
+      RESOURCE_NAME_COLLATOR.compare(names.get(a)!, names.get(b)!) ||
       a.id.localeCompare(b.id);
 
     if (options.order === 'shortage') {

@@ -5,6 +5,8 @@ import {
   createSameSourceSandboxApi,
   deepCloneValue,
   DEFAULT_SANDBOX_CPU_TIMEOUT_MS,
+  DEFAULT_SANDBOX_MAX_WALL_MS,
+  DEFAULT_SANDBOX_RPC_TIMEOUT_MS,
   extractSandboxErrorDetail,
   inspectSandboxCodeSafety,
   MAX_SANDBOX_MARKET_SLUGS,
@@ -68,6 +70,11 @@ const CALLABLE_BLOCKED_GLOBALS = [
   'URL',
   'webkitURL',
   'BroadcastChannel',
+  'MessageChannel',
+  'setTimeout',
+  'setInterval',
+  'clearTimeout',
+  'clearInterval',
   'postMessage',
   'close',
   'eval',
@@ -109,6 +116,11 @@ const SHADOWED_GLOBALS = [
   'webkitURL',
   'navigator',
   'BroadcastChannel',
+  'MessageChannel',
+  'setTimeout',
+  'setInterval',
+  'clearTimeout',
+  'clearInterval',
   'caches',
   'indexedDB',
   'performance',
@@ -182,6 +194,16 @@ const capturedPerformanceNow: (() => number) | null =
     ? performance.now.bind(performance)
     : null;
 
+const capturedSetTimeout: typeof setTimeout =
+  typeof globalThis.setTimeout === 'function'
+    ? globalThis.setTimeout.bind(globalThis)
+    : setTimeout;
+
+const capturedClearTimeout: typeof clearTimeout =
+  typeof globalThis.clearTimeout === 'function'
+    ? globalThis.clearTimeout.bind(globalThis)
+    : clearTimeout;
+
 let baseAsyncHeaderOffset = 3;
 
 function calibrateHeaderLineOffset(): void {
@@ -218,10 +240,16 @@ function nowMs(): number {
 }
 
 export class SandboxTimeoutError extends Error {
-  constructor(limitMs: number) {
-    super(`Sandbox CPU execution exceeded ${limitMs}ms budget`);
+  constructor(limitMs: number, message?: string) {
+    super(message ?? `Sandbox CPU execution exceeded ${limitMs}ms budget`);
     this.name = 'SandboxTimeoutError';
   }
+}
+
+function createSandboxAbortError(): Error {
+  const err = new Error('Sandbox execution aborted');
+  err.name = 'AbortError';
+  return err;
 }
 
 export class SandboxSecurityViolationError extends Error {
@@ -546,10 +574,24 @@ export async function evaluateSandboxLocally(params: {
   args?: Record<string, unknown>;
   ctx: AssistantContext;
   timeoutCpuMs?: number;
+  rpcTimeoutMs?: number;
+  maxWallTimeoutMs?: number;
+  abortSignal?: AbortSignal;
   maxMarketSlugs?: number;
-  batchMarketQuotes?: (slugs: string[]) => Promise<Record<string, unknown>>;
+  batchMarketQuotes?: (slugs: string[], signal?: AbortSignal) => Promise<Record<string, unknown>>;
 }): Promise<SandboxExecutionResult> {
   const code = typeof params.code === 'string' ? params.code : '';
+  if (params.abortSignal?.aborted) {
+    const abortErr = createSandboxAbortError();
+    return {
+      ok: false,
+      error: {
+        name: abortErr.name,
+        message: abortErr.message,
+      },
+      trace: createInitialAuditTrace(code),
+    };
+  }
   const safety = inspectSandboxCodeSafety(code);
   if (!safety.ok) {
     const err = new SandboxSecurityViolationError(safety.violations);
@@ -594,26 +636,129 @@ export async function evaluateSandboxLocally(params: {
     typeof params.timeoutCpuMs === 'number' && Number.isFinite(params.timeoutCpuMs) && params.timeoutCpuMs > 0
       ? params.timeoutCpuMs
       : DEFAULT_SANDBOX_CPU_TIMEOUT_MS;
+  const rpcTimeoutMs =
+    typeof params.rpcTimeoutMs === 'number' && Number.isFinite(params.rpcTimeoutMs) && params.rpcTimeoutMs > 0
+      ? params.rpcTimeoutMs
+      : DEFAULT_SANDBOX_RPC_TIMEOUT_MS;
+  const maxWallTimeoutMs =
+    typeof params.maxWallTimeoutMs === 'number' &&
+    Number.isFinite(params.maxWallTimeoutMs) &&
+    params.maxWallTimeoutMs > 0
+      ? params.maxWallTimeoutMs
+      : Math.max(DEFAULT_SANDBOX_MAX_WALL_MS, timeoutCpuMs + rpcTimeoutMs);
   const maxMarketSlugs = params.maxMarketSlugs ?? MAX_SANDBOX_MARKET_SLUGS;
 
   const startWallMs = nowMs();
   let totalRpcWaitMs = 0;
-  let activeRpcStartMs: number | null = null;
+  let inFlightRpcCount = 0;
+  let rpcPauseStartedAtMs: number | null = null;
+  let rpcSeq = 0;
   let settled = false;
 
   const currentCpuMs = (): number => {
     const now = nowMs();
-    const inFlightRpc = activeRpcStartMs !== null ? Math.max(0, now - activeRpcStartMs) : 0;
-    return Math.max(0, now - startWallMs - totalRpcWaitMs - inFlightRpc);
+    const currentPause =
+      rpcPauseStartedAtMs !== null ? Math.max(0, now - rpcPauseStartedAtMs) : 0;
+    return Math.max(0, now - startWallMs - totalRpcWaitMs - currentPause);
   };
 
   let cpuTimer: ReturnType<typeof setTimeout> | null = null;
+  let rpcLeaseTimer: ReturnType<typeof setTimeout> | null = null;
+  let wallCeilingTimer: ReturnType<typeof setTimeout> | null = null;
   let rejectByTimeout: ((err: Error) => void) | null = null;
+  const activeRpcControllers = new Set<AbortController>();
+  const activeRpcDeadlines = new Map<string, number>();
+
+  const clearAllTimers = () => {
+    if (cpuTimer !== null) {
+      capturedClearTimeout(cpuTimer);
+      cpuTimer = null;
+    }
+    if (rpcLeaseTimer !== null) {
+      capturedClearTimeout(rpcLeaseTimer);
+      rpcLeaseTimer = null;
+    }
+    if (wallCeilingTimer !== null) {
+      capturedClearTimeout(wallCeilingTimer);
+      wallCeilingTimer = null;
+    }
+  };
+
+  const abortActiveRpcs = () => {
+    for (const ctrl of activeRpcControllers) {
+      ctrl.abort();
+    }
+    activeRpcControllers.clear();
+  };
+
+  const onAbortSignal = () => {
+    if (settled) return;
+    abortActiveRpcs();
+    rejectByTimeout?.(createSandboxAbortError());
+  };
+  params.abortSignal?.addEventListener('abort', onAbortSignal, { once: true });
+
+  const cleanupExecutionResources = () => {
+    settled = true;
+    clearAllTimers();
+    abortActiveRpcs();
+    activeRpcDeadlines.clear();
+    params.abortSignal?.removeEventListener('abort', onAbortSignal);
+  };
+
+  const armWallCeilingTimer = () => {
+    if (settled || wallCeilingTimer !== null) return;
+    wallCeilingTimer = capturedSetTimeout(() => {
+      wallCeilingTimer = null;
+      if (settled) return;
+      abortActiveRpcs();
+      rejectByTimeout?.(
+        new SandboxTimeoutError(
+          maxWallTimeoutMs,
+          `Sandbox total execution exceeded ${maxWallTimeoutMs}ms wall-clock ceiling`,
+        ),
+      );
+    }, Math.max(1, Math.ceil(maxWallTimeoutMs)));
+  };
+
+  const armRpcLeaseTimer = () => {
+    if (rpcLeaseTimer !== null) {
+      capturedClearTimeout(rpcLeaseTimer);
+      rpcLeaseTimer = null;
+    }
+    if (settled || activeRpcDeadlines.size === 0) return;
+    let earliestDeadline = Number.POSITIVE_INFINITY;
+    for (const deadline of activeRpcDeadlines.values()) {
+      if (deadline < earliestDeadline) earliestDeadline = deadline;
+    }
+    const remaining = earliestDeadline - nowMs();
+    if (remaining <= 0) {
+      abortActiveRpcs();
+      rejectByTimeout?.(
+        new SandboxTimeoutError(
+          rpcTimeoutMs,
+          `Sandbox RPC exceeded ${rpcTimeoutMs}ms wall-clock lease`,
+        ),
+      );
+      return;
+    }
+    rpcLeaseTimer = capturedSetTimeout(() => {
+      rpcLeaseTimer = null;
+      if (settled || activeRpcDeadlines.size === 0) return;
+      abortActiveRpcs();
+      rejectByTimeout?.(
+        new SandboxTimeoutError(
+          rpcTimeoutMs,
+          `Sandbox RPC exceeded ${rpcTimeoutMs}ms wall-clock lease`,
+        ),
+      );
+    }, Math.max(1, Math.ceil(remaining)));
+  };
 
   const scheduleCpuTimer = () => {
-    if (settled || activeRpcStartMs !== null) return;
+    if (settled || inFlightRpcCount > 0) return;
     if (cpuTimer !== null) {
-      clearTimeout(cpuTimer);
+      capturedClearTimeout(cpuTimer);
       cpuTimer = null;
     }
     const remaining = timeoutCpuMs - currentCpuMs();
@@ -621,39 +766,63 @@ export async function evaluateSandboxLocally(params: {
       rejectByTimeout?.(new SandboxTimeoutError(timeoutCpuMs));
       return;
     }
-    cpuTimer = setTimeout(() => {
+    cpuTimer = capturedSetTimeout(() => {
       cpuTimer = null;
-      if (!settled && activeRpcStartMs === null && currentCpuMs() >= timeoutCpuMs - 1) {
+      if (!settled && inFlightRpcCount === 0 && currentCpuMs() >= timeoutCpuMs - 1) {
         rejectByTimeout?.(new SandboxTimeoutError(timeoutCpuMs));
-      } else if (!settled) {
+      } else if (!settled && inFlightRpcCount === 0) {
         scheduleCpuTimer();
       }
     }, Math.max(1, Math.ceil(remaining)));
   };
 
-  const pauseCpuTimerForRpc = () => {
-    if (cpuTimer !== null) {
-      clearTimeout(cpuTimer);
-      cpuTimer = null;
+  const pauseCpuTimerForRpc = (callId: string) => {
+    inFlightRpcCount += 1;
+    activeRpcDeadlines.set(callId, nowMs() + rpcTimeoutMs);
+    if (inFlightRpcCount === 1) {
+      rpcPauseStartedAtMs = nowMs();
+      if (cpuTimer !== null) {
+        capturedClearTimeout(cpuTimer);
+        cpuTimer = null;
+      }
     }
-    activeRpcStartMs = nowMs();
+    armRpcLeaseTimer();
   };
 
-  const resumeCpuTimerAfterRpc = () => {
-    if (activeRpcStartMs !== null) {
-      totalRpcWaitMs += Math.max(0, nowMs() - activeRpcStartMs);
-      activeRpcStartMs = null;
+  const resumeCpuTimerAfterRpc = (callId: string) => {
+    activeRpcDeadlines.delete(callId);
+    if (inFlightRpcCount > 0) {
+      inFlightRpcCount -= 1;
     }
-    scheduleCpuTimer();
+    if (inFlightRpcCount === 0) {
+      if (rpcPauseStartedAtMs !== null) {
+        totalRpcWaitMs += Math.max(0, nowMs() - rpcPauseStartedAtMs);
+        rpcPauseStartedAtMs = null;
+      }
+      if (rpcLeaseTimer !== null) {
+        capturedClearTimeout(rpcLeaseTimer);
+        rpcLeaseTimer = null;
+      }
+      scheduleCpuTimer();
+    } else {
+      armRpcLeaseTimer();
+    }
   };
 
   const wrappedBatchQuotes = params.batchMarketQuotes
     ? async (slugs: string[]): Promise<Record<string, unknown>> => {
-        pauseCpuTimerForRpc();
+        if (params.abortSignal?.aborted) {
+          throw createSandboxAbortError();
+        }
+        const callId = `local-rpc-${++rpcSeq}`;
+        const rpcCtrl = new AbortController();
+        activeRpcControllers.add(rpcCtrl);
+        pauseCpuTimerForRpc(callId);
         try {
-          return await params.batchMarketQuotes!(slugs);
+          return await params.batchMarketQuotes!(slugs, rpcCtrl.signal);
         } finally {
-          resumeCpuTimerAfterRpc();
+          activeRpcControllers.delete(rpcCtrl);
+          resumeCpuTimerAfterRpc(callId);
         }
       }
     : undefined;
@@ -690,6 +859,7 @@ export async function evaluateSandboxLocally(params: {
   if (nodeVm) {
     let vmRun: { promise: Promise<unknown>; lineOffset: number };
     try {
+      armWallCeilingTimer();
       scheduleCpuTimer();
       vmRun = compileAndInvokeInNodeVm({
         vmMod: nodeVm,
@@ -700,11 +870,7 @@ export async function evaluateSandboxLocally(params: {
         timeoutCpuMs,
       });
     } catch (compileErr) {
-      settled = true;
-      if (cpuTimer !== null) {
-        clearTimeout(cpuTimer);
-        cpuTimer = null;
-      }
+      cleanupExecutionResources();
       const totalMs = Math.max(0, nowMs() - startWallMs);
       return {
         ok: false,
@@ -720,7 +886,7 @@ export async function evaluateSandboxLocally(params: {
     try {
       const rawValue = await Promise.race([vmRun.promise, timeoutPromise]);
       const totalMs = Math.max(0, nowMs() - startWallMs);
-      const cpuMs = Math.max(0, totalMs - totalRpcWaitMs);
+      const cpuMs = currentCpuMs();
       if (cpuMs > timeoutCpuMs) {
         throw new SandboxTimeoutError(timeoutCpuMs);
       }
@@ -735,7 +901,7 @@ export async function evaluateSandboxLocally(params: {
       };
     } catch (runErr) {
       const totalMs = Math.max(0, nowMs() - startWallMs);
-      const cpuMs = Math.max(0, totalMs - totalRpcWaitMs);
+      const cpuMs = currentCpuMs();
       return {
         ok: false,
         error: extractSandboxErrorDetail(runErr, vmRun.lineOffset),
@@ -746,11 +912,7 @@ export async function evaluateSandboxLocally(params: {
         }),
       };
     } finally {
-      settled = true;
-      if (cpuTimer !== null) {
-        clearTimeout(cpuTimer);
-        cpuTimer = null;
-      }
+      cleanupExecutionResources();
     }
   }
 
@@ -758,6 +920,7 @@ export async function evaluateSandboxLocally(params: {
   try {
     compiled = compileUserSandboxFunction(code);
   } catch (compileErr) {
+    cleanupExecutionResources();
     const totalMs = Math.max(0, nowMs() - startWallMs);
     return {
       ok: false,
@@ -770,6 +933,7 @@ export async function evaluateSandboxLocally(params: {
     };
   }
 
+  armWallCeilingTimer();
   scheduleCpuTimer();
 
   try {
@@ -787,7 +951,7 @@ export async function evaluateSandboxLocally(params: {
     }
 
     const totalMs = Math.max(0, nowMs() - startWallMs);
-    const cpuMs = Math.max(0, totalMs - totalRpcWaitMs);
+    const cpuMs = currentCpuMs();
     if (cpuMs > timeoutCpuMs) {
       throw new SandboxTimeoutError(timeoutCpuMs);
     }
@@ -803,7 +967,7 @@ export async function evaluateSandboxLocally(params: {
     };
   } catch (runErr) {
     const totalMs = Math.max(0, nowMs() - startWallMs);
-    const cpuMs = Math.max(0, totalMs - totalRpcWaitMs);
+    const cpuMs = currentCpuMs();
     return {
       ok: false,
       error: extractSandboxErrorDetail(runErr, compiled.lineOffset),
@@ -814,11 +978,7 @@ export async function evaluateSandboxLocally(params: {
       }),
     };
   } finally {
-    settled = true;
-    if (cpuTimer !== null) {
-      clearTimeout(cpuTimer);
-      cpuTimer = null;
-    }
+    cleanupExecutionResources();
   }
 }
 

@@ -34,6 +34,7 @@ export type OrdisFloatWindowFrameInput = {
   monitors: readonly ScreenMonitorWorkArea[];
   petSize?: number;
   showHoverChip: boolean;
+  showTodoPeek?: boolean;
   hasBubble: boolean;
   hasQuickReply?: boolean;
   hasChatHistory?: boolean;
@@ -78,6 +79,8 @@ export type OrdisFloatWindowFrame = {
 
 const COMPACT_PAD = 24;
 const HOVER_SIDE_EXT = 280;
+const TODO_PEEK_SIDE_EXT = 296;
+const TODO_PEEK_VERT_EXT = 176;
 const BUBBLE_SIDE_EXT = Math.max(280, HOVER_SIDE_EXT);
 const BUBBLE_VERT_EXT = 210;
 const QUICK_REPLY_SIDE_EXT = 320;
@@ -257,6 +260,13 @@ export function computeOrdisFloatWindowFrame(
     if (input.showHoverChip) {
       if (isOnRightHalf) padLeft = Math.max(padLeft, HOVER_SIDE_EXT);
       else padRight = Math.max(padRight, HOVER_SIDE_EXT);
+    }
+
+    if (input.showTodoPeek) {
+      if (isOnRightHalf) padLeft = Math.max(padLeft, TODO_PEEK_SIDE_EXT);
+      else padRight = Math.max(padRight, TODO_PEEK_SIDE_EXT);
+      if (bubbleBelow) padBottom = Math.max(padBottom, TODO_PEEK_VERT_EXT);
+      else padTop = Math.max(padTop, TODO_PEEK_VERT_EXT);
     }
 
     if (input.hasBubble || input.hasReaction) {
@@ -469,4 +479,133 @@ export function doesViewportMatchFloatFrame(
   const physW = Math.round(innerWidth * dpr);
   const physH = Math.round(innerHeight * dpr);
   return Math.abs(physW - frame.windowPhysW) <= tol && Math.abs(physH - frame.windowPhysH) <= tol;
+}
+
+export type OrdisHitRect = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+
+export type OrdisHitRegion =
+  | { kind: 'rect'; x: number; y: number; width: number; height: number }
+  | { kind: 'ellipse'; cx: number; cy: number; rx: number; ry: number };
+
+export function computePetEllipseHitRegion(
+  rect: OrdisHitRect,
+  radiusRatio = 0.43,
+): OrdisHitRegion | null {
+  if (
+    !Number.isFinite(rect.left) ||
+    !Number.isFinite(rect.top) ||
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height) ||
+    rect.width <= 0 ||
+    rect.height <= 0
+  ) {
+    return null;
+  }
+  const ratio = clampNum(radiusRatio, 0.25, 0.5);
+  return {
+    kind: 'ellipse',
+    cx: Number((rect.left + rect.width / 2).toFixed(1)),
+    cy: Number((rect.top + rect.height / 2).toFixed(1)),
+    rx: Number(Math.max(18, rect.width * ratio).toFixed(1)),
+    ry: Number(Math.max(18, rect.height * ratio).toFixed(1)),
+  };
+}
+
+export function computePaddedHitRect(rect: OrdisHitRect, pad = 3): OrdisHitRegion | null {
+  if (
+    !Number.isFinite(rect.left) ||
+    !Number.isFinite(rect.top) ||
+    !Number.isFinite(rect.width) ||
+    !Number.isFinite(rect.height) ||
+    rect.width <= 0 ||
+    rect.height <= 0
+  ) {
+    return null;
+  }
+  const p = Math.max(0, pad);
+  return {
+    kind: 'rect',
+    x: Number((rect.left - p).toFixed(1)),
+    y: Number((rect.top - p).toFixed(1)),
+    width: Number((rect.width + p * 2).toFixed(1)),
+    height: Number((rect.height + p * 2).toFixed(1)),
+  };
+}
+
+export function computeHoverBridgeHitRect(
+  petRect: OrdisHitRect,
+  chipRect: OrdisHitRect,
+): OrdisHitRegion | null {
+  if (petRect.width <= 0 || petRect.height <= 0 || chipRect.width <= 0 || chipRect.height <= 0) {
+    return null;
+  }
+  const petRight = petRect.left + petRect.width;
+  const chipRight = chipRect.left + chipRect.width;
+  let gapLeft: number;
+  let gapRight: number;
+  if (chipRight <= petRect.left) {
+    gapLeft = chipRight - 4;
+    gapRight = petRect.left + 8;
+  } else if (chipRect.left >= petRight) {
+    gapLeft = petRight - 8;
+    gapRight = chipRect.left + 4;
+  } else {
+    return null;
+  }
+  const top = Math.min(chipRect.top, petRect.top + petRect.height * 0.2);
+  const bottom = Math.max(chipRect.top + chipRect.height, petRect.top + petRect.height * 0.8);
+  const width = gapRight - gapLeft;
+  const height = bottom - top;
+  if (width <= 0 || height <= 0) return null;
+  return {
+    kind: 'rect',
+    x: Number(gapLeft.toFixed(1)),
+    y: Number(top.toFixed(1)),
+    width: Number(width.toFixed(1)),
+    height: Number(height.toFixed(1)),
+  };
+}
+
+export function isPointInOrdisHitRegions(
+  x: number,
+  y: number,
+  regions: readonly OrdisHitRegion[],
+  captureAll = false,
+): boolean {
+  if (captureAll) return true;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+  for (const r of regions) {
+    if (r.kind === 'rect') {
+      if (x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height) {
+        return true;
+      }
+    } else if (r.rx > 0 && r.ry > 0) {
+      const dx = (x - r.cx) / r.rx;
+      const dy = (y - r.cy) / r.ry;
+      if (dx * dx + dy * dy <= 1) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function ordisHitRegionsSignature(
+  regions: readonly OrdisHitRegion[],
+  captureAll: boolean,
+  scaleFactor: number,
+): string {
+  const s = Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor.toFixed(3) : '1.000';
+  if (captureAll) return `all|${s}`;
+  const parts = regions.map(r =>
+    r.kind === 'rect'
+      ? `r:${Math.round(r.x)},${Math.round(r.y)},${Math.round(r.width)},${Math.round(r.height)}`
+      : `e:${Math.round(r.cx)},${Math.round(r.cy)},${Math.round(r.rx)},${Math.round(r.ry)}`,
+  );
+  return `hit|${s}|${parts.join(';')}`;
 }

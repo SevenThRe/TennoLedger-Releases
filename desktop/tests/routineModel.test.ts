@@ -790,3 +790,382 @@ test('daily:standing gates locked/unjoined pools and weekly:circuit scopes compl
   assert.equal(circuitTask?.status, 'done');
   assert.equal(circuitTask?.summaryZh, '本周普通回廊（10/10）已完成');
 });
+
+test('daily:sortie auto-detects CompletedSorties and LastSortieReward WorldState IDs, rejects rollover mismatches, and preserves EE.log partial stages', () => {
+  const sortieId = '692db09000000000000000a1';
+  const prevSortieId = '692c5f100000000000000099';
+  const world: WorldStatus = {
+    ...emptyWorld(),
+    sortie: {
+      id: sortieId,
+      activation: '2026-12-01T17:00:00.000Z',
+      expiry: '2026-12-02T17:00:00.000Z',
+      boss: 'SORTIE_BOSS_VOR',
+      missions: [
+        { node: 'SolNode49', missionType: 'MT_TERRITORY' },
+        { node: 'SolNode104', missionType: 'MT_INTEL' },
+        { node: 'SolNode53', missionType: 'MT_ASSASSINATION' },
+      ],
+    },
+  };
+
+  // 1. CompletedSorties 24-hex WorldState ID match (case-insensitive) -> 3/3 done
+  const byCompletedId = evaluateRoutineTasks({
+    inventory: {
+      capturedAt: '2026-12-01T18:30:00.000Z',
+      counts: {},
+      activity: {
+        capturedAt: '2026-12-01T18:30:00.000Z',
+        completedSorties: [prevSortieId, sortieId.toUpperCase()],
+      },
+    },
+    world,
+    now: NOW,
+    en: false,
+  }).find(t => t.id === 'daily:sortie')!;
+  assert.equal(byCompletedId.current, 3);
+  assert.equal(byCompletedId.status, 'done');
+  assert.equal(byCompletedId.source, 'inventory');
+
+  // 2. LastSortieReward SortieId match -> 3/3 done
+  const byRewardId = evaluateRoutineTasks({
+    inventory: {
+      capturedAt: '2026-12-02T08:00:00.000Z',
+      counts: {},
+      activity: {
+        capturedAt: '2026-12-02T08:00:00.000Z',
+        completedSorties: [],
+        lastSortieRewardId: sortieId,
+        lastSortieRewardAt: '2026-12-01T17:00:00.000Z',
+      },
+    },
+    world,
+    now: NOW,
+    en: false,
+  }).find(t => t.id === 'daily:sortie')!;
+  assert.equal(byRewardId.current, 3);
+  assert.equal(byRewardId.status, 'done');
+  assert.equal(byRewardId.source, 'inventory');
+
+  // 3. Rollover mismatch rejection: inventory captured right after 17:00 UTC reset still holds previous Sortie reward ID
+  const afterRolloverNow = Date.parse('2026-12-02T18:00:00.000Z');
+  const nextSortieWorld: WorldStatus = {
+    ...emptyWorld(),
+    sortie: {
+      id: '692f021000000000000000b2',
+      activation: '2026-12-02T17:00:00.000Z',
+      expiry: '2026-12-03T17:00:00.000Z',
+      boss: 'SORTIE_BOSS_JACKAL',
+      missions: [
+        { node: 'SolNode1', missionType: 'MT_EXTERMINATE' },
+        { node: 'SolNode2', missionType: 'MT_MOBILE_DEFENSE' },
+        { node: 'SolNode3', missionType: 'MT_ASSASSINATION' },
+      ],
+    },
+  };
+  const rolloverMismatch = evaluateRoutineTasks({
+    inventory: {
+      capturedAt: '2026-12-02T17:45:00.000Z',
+      counts: {},
+      activity: {
+        capturedAt: '2026-12-02T17:45:00.000Z',
+        completedSorties: [sortieId],
+        lastSortieRewardId: sortieId,
+        lastSortieRewardAt: '2026-12-02T16:20:00.000Z',
+      },
+    },
+    world: nextSortieWorld,
+    now: afterRolloverNow,
+    en: false,
+  }).find(t => t.id === 'daily:sortie')!;
+  assert.equal(rolloverMismatch.current, 0);
+  assert.equal(rolloverMismatch.status, 'todo');
+
+  // 4. EE.log partial stage progression (1/3 -> 2/3) overrides 0/3 synced inventory
+  const partialStages = evaluateRoutineTasks({
+    inventory: {
+      capturedAt: '2026-12-02T08:00:00.000Z',
+      counts: {},
+      activity: {
+        capturedAt: '2026-12-02T08:00:00.000Z',
+        completedSorties: [prevSortieId],
+      },
+    },
+    world,
+    sessionActivity: {
+      dayKey: '2026-12-02',
+      sortieKey: sortieId,
+      sortieStages: [1, 2],
+      hardDailyTags: [],
+      updatedAt: '2026-12-02T09:15:00.000Z',
+    },
+    now: NOW,
+    en: false,
+  }).find(t => t.id === 'daily:sortie')!;
+  assert.equal(partialStages.current, 2);
+  assert.equal(partialStages.status, 'in_progress');
+  assert.equal(partialStages.source, 'session_log');
+});
+
+test('weekly:archon auto-detects CompletedLiteSorties, LastLiteSortieReward, PeriodicMissionCompletions, and EE.log archonStages while rejecting stale weeks', () => {
+  const archonId = '692baec000000000000000c1';
+  const lastWeekArchonId = '6922744000000000000000c0';
+  const world: WorldStatus = {
+    ...emptyWorld(),
+    archonHunt: {
+      id: archonId,
+      activation: '2026-11-30T00:00:00.000Z',
+      expiry: '2026-12-07T00:00:00.000Z',
+      boss: 'SORTIE_BOSS_AMAR',
+      missions: [
+        { node: 'SolNode11', missionType: 'MT_EXTERMINATE' },
+        { node: 'SolNode12', missionType: 'MT_DEFENSE' },
+        { node: 'SolNode13', missionType: 'MT_ASSASSINATION' },
+      ],
+    },
+  };
+
+  // 1. CompletedLiteSorties WorldState ID match -> 3/3 done
+  const byLiteSortieId = evaluateRoutineTasks({
+    inventory: {
+      capturedAt: '2026-12-02T08:00:00.000Z',
+      counts: {},
+      activity: {
+        capturedAt: '2026-12-02T08:00:00.000Z',
+        completedLiteSorties: [lastWeekArchonId, archonId.toUpperCase()],
+      },
+    },
+    world,
+    now: NOW,
+    en: false,
+  }).find(t => t.id === 'weekly:archon')!;
+  assert.equal(byLiteSortieId.current, 3);
+  assert.equal(byLiteSortieId.status, 'done');
+  assert.equal(byLiteSortieId.source, 'inventory');
+
+  // 2. LastLiteSortieReward ID match -> 3/3 done
+  const byLiteRewardId = evaluateRoutineTasks({
+    inventory: {
+      capturedAt: '2026-12-02T08:00:00.000Z',
+      counts: {},
+      activity: {
+        capturedAt: '2026-12-02T08:00:00.000Z',
+        completedLiteSorties: [],
+        lastLiteSortieRewardId: archonId,
+      },
+    },
+    world,
+    now: NOW,
+    en: false,
+  }).find(t => t.id === 'weekly:archon')!;
+  assert.equal(byLiteRewardId.current, 3);
+  assert.equal(byLiteRewardId.status, 'done');
+  assert.equal(byLiteRewardId.source, 'inventory');
+
+  // 3. PeriodicMissionCompletions LiteSortie stage & reward tags
+  const byPeriodicStage = evaluateRoutineTasks({
+    inventory: {
+      capturedAt: '2026-12-02T08:00:00.000Z',
+      counts: {},
+      activity: {
+        capturedAt: '2026-12-02T08:00:00.000Z',
+        periodicCompletions: [{ tag: 'LiteSortieMission2', completedAt: '2026-12-01T14:00:00.000Z' }],
+      },
+    },
+    world,
+    now: NOW,
+    en: false,
+  }).find(t => t.id === 'weekly:archon')!;
+  assert.equal(byPeriodicStage.current, 2);
+  assert.equal(byPeriodicStage.status, 'in_progress');
+
+  // 4. Stale-week rejection: last week's LiteSortie ID & reward ID stay 0/3 todo; snapshot from previous week becomes unknown
+  const staleRewardThisWeekSync = evaluateRoutineTasks({
+    inventory: {
+      capturedAt: '2026-12-02T08:00:00.000Z',
+      counts: {},
+      activity: {
+        capturedAt: '2026-12-02T08:00:00.000Z',
+        completedLiteSorties: [lastWeekArchonId],
+        lastLiteSortieRewardId: lastWeekArchonId,
+        lastLiteSortieRewardAt: '2026-11-28T12:00:00.000Z',
+      },
+    },
+    world,
+    now: NOW,
+    en: false,
+  }).find(t => t.id === 'weekly:archon')!;
+  assert.equal(staleRewardThisWeekSync.current, 0);
+  assert.equal(staleRewardThisWeekSync.status, 'todo');
+
+  const stalePrevWeekSnapshot = evaluateRoutineTasks({
+    inventory: {
+      capturedAt: '2026-11-28T12:00:00.000Z',
+      counts: {},
+      activity: {
+        capturedAt: '2026-11-28T12:00:00.000Z',
+        completedLiteSorties: [lastWeekArchonId],
+      },
+    },
+    world,
+    now: NOW,
+    en: false,
+  }).find(t => t.id === 'weekly:archon')!;
+  assert.equal(stalePrevWeekSnapshot.status, 'unknown');
+
+  // 5. EE.log sessionActivity archonStages partial (1/3, 2/3) & full (3/3) progression + stale archonKey rejection
+  const archonPartial = evaluateRoutineTasks({
+    inventory: null,
+    world,
+    sessionActivity: {
+      dayKey: '2026-12-02',
+      weekKey: '2026-11-30',
+      sortieStages: [],
+      archonKey: archonId,
+      archonStages: [1, 2],
+      hardDailyTags: [],
+      updatedAt: '2026-12-02T09:20:00.000Z',
+    },
+    now: NOW,
+    en: false,
+  }).find(t => t.id === 'weekly:archon')!;
+  assert.equal(archonPartial.current, 2);
+  assert.equal(archonPartial.status, 'in_progress');
+  assert.equal(archonPartial.source, 'session_log');
+
+  const archonSessionDone = evaluateRoutineTasks({
+    inventory: null,
+    world,
+    sessionActivity: {
+      dayKey: '2026-12-02',
+      weekKey: '2026-11-30',
+      sortieStages: [],
+      archonKey: archonId,
+      archonStages: [1, 2, 3],
+      hardDailyTags: [],
+      updatedAt: '2026-12-02T09:40:00.000Z',
+    },
+    now: NOW,
+    en: false,
+  }).find(t => t.id === 'weekly:archon')!;
+  assert.equal(archonSessionDone.current, 3);
+  assert.equal(archonSessionDone.status, 'done');
+  assert.equal(archonSessionDone.source, 'session_log');
+
+  const archonSessionStaleKey = evaluateRoutineTasks({
+    inventory: null,
+    world,
+    sessionActivity: {
+      dayKey: '2026-12-02',
+      weekKey: '2026-11-30',
+      sortieStages: [],
+      archonKey: lastWeekArchonId,
+      archonStages: [1, 2, 3],
+      hardDailyTags: [],
+      updatedAt: '2026-12-02T09:40:00.000Z',
+    },
+    now: NOW,
+    en: false,
+  }).find(t => t.id === 'weekly:archon')!;
+  assert.equal(archonSessionStaleKey.current, 0);
+  assert.equal(archonSessionStaleKey.status, 'unknown');
+});
+
+test('daily Sortie, daily Nightwave, repeated Nightmare act IDs, Netracell week boundary, and SP Circuit guardrails never falsely mark weeklies done', () => {
+  // 1. Completing a Daily Sortie on a shared node must not advance Weekly Archon Hunt
+  const worldSharedNode: WorldStatus = {
+    ...emptyWorld(),
+    sortie: {
+      id: 'sortie-shared',
+      activation: '2026-12-01T17:00:00.000Z',
+      expiry: '2026-12-02T17:00:00.000Z',
+      boss: 'SORTIE_BOSS_VOR',
+      missions: [{ node: 'SolNode49', missionType: 'MT_EXTERMINATE' }],
+    },
+    archonHunt: {
+      id: '692baec000000000000000c9',
+      activation: '2026-11-30T00:00:00.000Z',
+      expiry: '2026-12-07T00:00:00.000Z',
+      boss: 'SORTIE_BOSS_AMAR',
+      missions: [
+        { node: 'SolNode49', missionType: 'MT_EXTERMINATE' },
+        { node: 'SolNode50', missionType: 'MT_DEFENSE' },
+        { node: 'SolNode51', missionType: 'MT_ASSASSINATION' },
+      ],
+    },
+    nightwave: {
+      season: 15,
+      activation: '2026-10-01T00:00:00.000Z',
+      expiry: '2027-01-01T00:00:00.000Z',
+      activeChallenges: [
+        {
+          id: 'nw-this-week-nightmare-id',
+          challenge: '/Lotus/Types/Challenges/Seasons/Weekly/SeasonWeeklyCompleteNightmareMissions',
+          activation: '2026-11-30T00:00:00.000Z',
+          expiry: '2026-12-07T00:00:00.000Z',
+          daily: false,
+        },
+        {
+          id: 'nw-daily-unmarked-path',
+          challenge: '/Lotus/Types/Challenges/Seasons/Daily/DailyCompleteMission',
+          activation: '2026-12-01T00:00:00.000Z',
+          expiry: '2026-12-04T00:00:00.000Z',
+          daily: false,
+        },
+      ],
+    },
+  };
+
+  const mondayWeekEnd = '2026-12-07T00:00:00.000Z';
+  const tasks = evaluateRoutineTasks({
+    inventory: {
+      capturedAt: '2026-12-02T09:00:00.000Z',
+      counts: {},
+      activity: {
+        capturedAt: '2026-12-02T09:00:00.000Z',
+        steelPathUnlocked: true,
+        completedSorties: ['SolNode49'],
+        completedLiteSorties: [],
+        completedSeasonChallenges: [
+          '/Lotus/Types/Challenges/Seasons/Weekly/SeasonWeeklyCompleteNightmareMissions',
+          '/Lotus/Types/Challenges/Seasons/Daily/DailyCompleteMission',
+        ],
+        // Earlier week's instance ID for the same Nightmare weekly template must not mark this week done
+        completedSeasonChallengeIds: ['nw-prev-week-nightmare-id'],
+        entratiVaultCount: 3,
+        entratiVaultResetAt: mondayWeekEnd,
+        endlessXp: [
+          {
+            category: 'EXC_NORMAL',
+            earn: 5000,
+            claim: 5000,
+            expiry: mondayWeekEnd,
+            tierCount: 10,
+            completedTiers: 10,
+          },
+        ],
+      },
+    },
+    world: worldSharedNode,
+    now: NOW,
+    en: false,
+  });
+
+  const archon = tasks.find(t => t.id === 'weekly:archon')!;
+  assert.equal(archon.current, 0);
+  assert.equal(archon.status, 'todo');
+
+  const nw = tasks.find(t => t.id === 'weekly:nightwave')!;
+  assert.equal(nw.target, 1);
+  assert.equal(nw.current, 0);
+  assert.equal(nw.status, 'todo');
+
+  const netra = tasks.find(t => t.id === 'weekly:netracells')!;
+  assert.equal(netra.current, 3);
+  assert.equal(netra.status, 'in_progress');
+
+  const circuit = tasks.find(t => t.id === 'weekly:circuit')!;
+  assert.equal(circuit.status, 'in_progress');
+  assert.equal(circuit.current, 10);
+  assert.equal(circuit.target, 20);
+});

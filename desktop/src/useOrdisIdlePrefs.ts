@@ -141,8 +141,7 @@ export function useOrdisIdlePrefs() {
   return { prefs, update, reset };
 }
 
-export function useOrdisNotificationTakeover(): boolean {
-  const { prefs } = useOrdisIdlePrefs();
+export function useOrdisCompanionHidden(): boolean {
   const [companionHidden, setCompanionHidden] = useState<boolean>(readOrdisCompanionHidden);
 
   useEffect(() => {
@@ -173,13 +172,27 @@ export function useOrdisNotificationTakeover(): boolean {
           reloadHidden();
         })
       : null;
+    const offFloatState = native
+      ? listen<{ hidden?: boolean }>('ordis-float-state', event => {
+          if (disposed || typeof event.payload?.hidden !== 'boolean') return;
+          setCompanionHidden(event.payload.hidden);
+        })
+      : null;
     return () => {
       disposed = true;
       window.removeEventListener(ORDIS_STATE_SYNC_EVENT, onStateSync);
       window.removeEventListener('storage', onStorage);
       void offNative?.then(fn => fn()).catch(() => {});
+      void offFloatState?.then(fn => fn()).catch(() => {});
     };
   }, []);
+
+  return companionHidden;
+}
+
+export function useOrdisNotificationTakeover(): boolean {
+  const { prefs } = useOrdisIdlePrefs();
+  const companionHidden = useOrdisCompanionHidden();
 
   return isOrdisNotificationTakeoverActive(prefs, companionHidden);
 }

@@ -4,17 +4,38 @@ import type {MarketRankingRow} from './marketRankingModel';
 import {useMarketPrices} from './useMarketPrices';
 import {useWorld,worldQA} from './WorldProvider';
 import {
+ BOUNTY_EQUIPMENT_CATEGORIES,
+ BOUNTY_ITEM_ID_ALIASES,
+ EMPTY_BOUNTY_RECIPE_GRAPH,
+ GENERIC_BLUEPRINT_ARTWORK,
+ buildBountyRecipeGraph,
+ createBountySubscription,
+ decodeBountyShareCode,
  defaultBountyPreferences,
  findActiveBountyMatches,
+ mergeBountySubscriptions,
+ nextBountyBoundaryMs,
+ resolveJobMissionType,
+ toggleBountyChallengeExclusion,
  toggleBountySubscriptionList,
+ upsertBountySubscription,
  type BountyCatalog,
+ type BountyJob,
  type BountyPreferences,
+ type BountyRecipeGraph,
+ type BountySubscriptionDraft,
  type BountySubscriptionTarget,
+ type CatalogGraphItem,
 } from './bountyModel';
 import {playNotificationChime,unlockNotificationAudio} from './notificationSound';
 
+export type BountyCatalogMeta={
+ icons:Record<string,string>;
+ recipeGraph:BountyRecipeGraph;
+};
+
 let catalogRequest:Promise<BountyCatalog|null>|undefined;
-let itemIconsRequest:Promise<Record<string,string>>|undefined;
+let catalogMetaRequest:Promise<BountyCatalogMeta>|undefined;
 let previewMarketRowsRequest:Promise<MarketRankingRow[]>|undefined;
 
 const QA_BOUNTY_PREVIEW_QUOTES:Record<string,{unitPrice:number|null;sampleCount:number|null;noOrders?:boolean}>={
@@ -37,31 +58,130 @@ const QA_BOUNTY_PREVIEW_QUOTES:Record<string,{unitPrice:number|null;sampleCount:
  stretch:{unitPrice:null,sampleCount:null,noOrders:true},
 };
 
-interface CatalogPartRef{
- itemId?:string;
+interface CatalogIconItem extends CatalogGraphItem{
+ image?:string;
 }
 
-interface CatalogIconItem{
- id?:string;
- image?:string;
- displayParts?:CatalogPartRef[];
- recipe?:{parts?:CatalogPartRef[]};
+export function loadBountyCatalog():Promise<BountyCatalog|null>{
+ if(!catalogRequest){
+  const req=fetch('/bounty-catalog.json')
+   .then(response=>{
+    if(!response.ok)throw Error('赏金目录加载失败');
+    return response.json() as Promise<BountyCatalog>;
+   })
+   .catch(()=>{
+    if(catalogRequest===req)catalogRequest=undefined;
+    return null;
+   });
+  catalogRequest=req;
+ }
+ return catalogRequest;
+}
+
+export function loadBountyCatalogMeta():Promise<BountyCatalogMeta>{
+ if(!catalogMetaRequest){
+  const req=Promise.all([
+   fetch('/catalog.json').then(response=>{
+    if(!response.ok)throw Error('catalog');
+    return response.json() as Promise<{items?:CatalogIconItem[]}>;
+   }),
+   fetch('/resource-index.json')
+    .then(response=>response.ok?(response.json() as Promise<{items?:CatalogIconItem[]}>):{items:[]})
+    .catch(()=>({items:[] as CatalogIconItem[]})),
+  ])
+   .then(([catalogData,resourceData])=>{
+    const items=catalogData.items??[];
+    const resourceItems=resourceData.items??[];
+    const map:Record<string,string>={};
+    const setPreferred=(id:string|undefined,img:string|undefined,overwriteGeneric=true)=>{
+     if(!id||!img)return;
+     const prev=map[id];
+     if(!prev||(overwriteGeneric&&prev===GENERIC_BLUEPRINT_ARTWORK&&img!==GENERIC_BLUEPRINT_ARTWORK)){
+      map[id]=img;
+     }
+    };
+
+    for(const item of items){
+     setPreferred(item.id,item.image);
+    }
+    for(const item of resourceItems){
+     setPreferred(item.id,item.image);
+    }
+    for(const item of items){
+     if(!item.id||!item.image||item.image===GENERIC_BLUEPRINT_ARTWORK)continue;
+     if(!item.category||!BOUNTY_EQUIPMENT_CATEGORIES.has(item.category))continue;
+     for(const part of item.displayParts??[]){
+      if(part.itemId&&/Blueprint$|\/Recipes\/|\/WeaponParts\/|\/Mechs\//i.test(part.itemId)){
+       setPreferred(part.itemId,item.image,true);
+      }
+     }
+     for(const part of item.recipe?.parts??[]){
+      if(part.itemId&&/Blueprint$|\/Recipes\/|\/WeaponParts\/|\/Mechs\//i.test(part.itemId)){
+       setPreferred(part.itemId,item.image,true);
+      }
+     }
+    }
+    for(const item of items){
+     if(!item.id||!item.image)continue;
+     for(const part of item.displayParts??[]){
+      setPreferred(part.itemId,item.image,false);
+     }
+     for(const part of item.recipe?.parts??[]){
+      setPreferred(part.itemId,item.image,false);
+     }
+    }
+    for(const [aliasId,canonicalId] of Object.entries(BOUNTY_ITEM_ID_ALIASES)){
+     if(!map[aliasId]&&map[canonicalId]){
+      map[aliasId]=map[canonicalId];
+     }
+    }
+
+    return {
+     icons:map,
+     recipeGraph:buildBountyRecipeGraph(items),
+    };
+   })
+   .catch(()=>{
+    if(catalogMetaRequest===req)catalogMetaRequest=undefined;
+    return {icons:{} as Record<string,string>,recipeGraph:EMPTY_BOUNTY_RECIPE_GRAPH};
+   });
+  catalogMetaRequest=req;
+ }
+ return catalogMetaRequest;
+}
+
+export function loadBountyItemIcons():Promise<Record<string,string>>{
+ return loadBountyCatalogMeta().then(meta=>meta.icons);
+}
+
+export function loadPreviewMarketRows():Promise<MarketRankingRow[]>{
+ if(!previewMarketRowsRequest){
+  const req=fetch('/wm-prices.json')
+   .then(response=>{
+    if(!response.ok)throw Error(String(response.status));
+    return response.json() as Promise<{rows?:MarketRankingRow[]}>;
+   })
+   .then(data=>Array.isArray(data.rows)?data.rows:[])
+   .catch(()=>{
+    if(previewMarketRowsRequest===req)previewMarketRowsRequest=undefined;
+    return [] as MarketRankingRow[];
+   });
+  previewMarketRowsRequest=req;
+ }
+ return previewMarketRowsRequest;
+}
+
+export function clearBountyStaticCaches():void{
+ catalogRequest=undefined;
+ catalogMetaRequest=undefined;
+ previewMarketRowsRequest=undefined;
 }
 
 export function useBountyCatalog(){
  const [catalog,setCatalog]=useState<BountyCatalog|null>(null);
  useEffect(()=>{
   let live=true;
-  catalogRequest??=fetch('/bounty-catalog.json')
-   .then(response=>{
-    if(!response.ok)throw Error('赏金目录加载失败');
-    return response.json() as Promise<BountyCatalog>;
-   })
-   .catch(()=>{
-    catalogRequest=undefined;
-    return null;
-   });
-  void catalogRequest.then(value=>{
+  void loadBountyCatalog().then(value=>{
    if(live&&value)setCatalog(value);
   });
   return()=>{live=false;};
@@ -69,36 +189,23 @@ export function useBountyCatalog(){
  return catalog;
 }
 
-export function useBountyItemIcons():Readonly<Record<string,string>>{
- const [icons,setIcons]=useState<Readonly<Record<string,string>>>({});
+export function useBountyCatalogMeta():BountyCatalogMeta{
+ const [meta,setMeta]=useState<BountyCatalogMeta>({
+  icons:{},
+  recipeGraph:EMPTY_BOUNTY_RECIPE_GRAPH,
+ });
  useEffect(()=>{
   let live=true;
-  itemIconsRequest??=fetch('/catalog.json')
-   .then(response=>{
-    if(!response.ok)throw Error('catalog');
-    return response.json() as Promise<{items?:CatalogIconItem[]}>;
-   })
-   .then(data=>{
-    const map:Record<string,string>={};
-    for(const item of data.items??[]){
-     if(!item.id||!item.image)continue;
-     map[item.id]=item.image;
-     for(const part of item.displayParts??[]){
-      if(part.itemId&&!map[part.itemId])map[part.itemId]=item.image;
-     }
-     for(const part of item.recipe?.parts??[]){
-      if(part.itemId&&!map[part.itemId])map[part.itemId]=item.image;
-     }
-    }
-    return map;
-   })
-   .catch(()=>({}));
-  void itemIconsRequest.then(value=>{
-   if(live)setIcons(value);
+  void loadBountyCatalogMeta().then(value=>{
+   if(live)setMeta(value);
   });
   return()=>{live=false;};
  },[]);
- return icons;
+ return meta;
+}
+
+export function useBountyItemIcons():Readonly<Record<string,string>>{
+ return useBountyCatalogMeta().icons;
 }
 
 export function useBountyPriceRows():{
@@ -115,18 +222,7 @@ export function useBountyPriceRows():{
   if(native)return;
   let live=true;
   setPreviewLoading(true);
-  previewMarketRowsRequest??=fetch('/wm-prices.json')
-   .then(response=>{
-    if(!response.ok)throw Error(String(response.status));
-    return response.json() as Promise<{rows?:MarketRankingRow[]}>;
-   })
-   .then(data=>Array.isArray(data.rows)?data.rows:[])
-   .catch(()=>{
-    previewMarketRowsRequest=undefined;
-    return [] as MarketRankingRow[];
-   });
-
-  void previewMarketRowsRequest.then(rawRows=>{
+  void loadPreviewMarketRows().then(rawRows=>{
    if(!live)return;
    const qaQuotes=worldQA&&new URLSearchParams(location.search).get('bountyPricePreview')==='1';
    const nowIso=new Date().toISOString();
@@ -142,7 +238,6 @@ export function useBountyPriceRows():{
       lastError:null,
      };
     }
-    // Strip stale bundled quotes in preview so only verified tradability metadata stays active.
     return {
      ...row,
      unitPrice:null,
@@ -178,23 +273,53 @@ export function useBountyPriceRows():{
 export function useBounties(){
  const world=useWorld();
  const catalog=useBountyCatalog();
- const itemIcons=useBountyItemIcons();
- const [now,setNow]=useState(()=>Date.now());
+ const {icons:itemIcons,recipeGraph}=useBountyCatalogMeta();
+ const [boundaryNow,setBoundaryNow]=useState(()=>Date.now());
  const [error,setError]=useState('');
 
- useEffect(()=>{
-  const timer=setInterval(()=>setNow(Date.now()),1000);
-  return()=>clearInterval(timer);
- },[]);
-
  const bounties=world.status.bounties??[];
+ const activeNow=useMemo(()=>{
+  const current=Date.now();
+  return current>boundaryNow?current:boundaryNow;
+ },[bounties,boundaryNow]);
+
+ useEffect(()=>{
+  const nextBoundary=nextBountyBoundaryMs(bounties,activeNow);
+  if(nextBoundary===null)return;
+  const syncIfCrossed=()=>{
+   const nowMs=Date.now();
+   if(nowMs>=nextBoundary)setBoundaryNow(nowMs);
+  };
+  const remaining=nextBoundary-Date.now()+50;
+  const maxDelay=2_147_483_000;
+  const delay=Math.min(Math.max(50,remaining),maxDelay);
+  const timer=setTimeout(()=>{
+   if(remaining>maxDelay)setBoundaryNow(Date.now());
+   else syncIfCrossed();
+  },delay);
+  const onVisible=()=>{
+   if(typeof document!=='undefined'&&document.visibilityState==='visible'){
+    syncIfCrossed();
+   }
+  };
+  if(typeof document!=='undefined'){
+   document.addEventListener('visibilitychange',onVisible);
+  }
+  return()=>{
+   clearTimeout(timer);
+   if(typeof document!=='undefined'){
+    document.removeEventListener('visibilitychange',onVisible);
+   }
+  };
+ },[bounties,activeNow]);
+
  const preferences=useMemo(
   ()=>({...defaultBountyPreferences(),...world.status.subscriptions.bountyPreferences}),
   [world.status.subscriptions.bountyPreferences],
  );
  const activeMatches=useMemo(
-  ()=>findActiveBountyMatches(bounties,preferences,now),
-  [bounties,preferences,now],
+  ()=>findActiveBountyMatches(bounties,preferences,activeNow),
+  [bounties,preferences,activeNow],
  );
  const canEdit=world.loaded&&!world.busy&&(native||worldQA);
 
@@ -223,6 +348,68 @@ export function useBounties(){
  async function toggleSubscription(target:BountySubscriptionTarget){
   const next=toggleBountySubscriptionList(preferences.subscriptions,target);
   return save({subscriptions:next.subscriptions});
+ }
+
+ async function upsertSubscription(draft:BountySubscriptionDraft){
+  const next=upsertBountySubscription(preferences.subscriptions,draft);
+  return save({subscriptions:next});
+ }
+
+ async function addSubscriptions(
+  targets:readonly BountySubscriptionTarget[],
+ ):Promise<{ok:boolean;addedCount:number;skippedCount:number}>{
+  if(targets.length===0){
+   return {ok:true,addedCount:0,skippedCount:0};
+  }
+  const nowIso=new Date().toISOString();
+  const incoming=targets.map(target=>createBountySubscription(target,nowIso));
+  const merged=mergeBountySubscriptions(preferences.subscriptions,incoming);
+  if(merged.addedCount===0){
+   return {ok:true,addedCount:0,skippedCount:merged.skippedCount};
+  }
+  const ok=await save({subscriptions:merged.subscriptions});
+  return {
+   ok,
+   addedCount:ok?merged.addedCount:0,
+   skippedCount:merged.skippedCount,
+  };
+ }
+
+ async function importShareCode(raw:string):Promise<{ok:boolean;addedCount:number;skippedCount:number}>{
+  const decoded=decodeBountyShareCode(raw);
+  if(!decoded||decoded.length===0){
+   return {ok:false,addedCount:0,skippedCount:0};
+  }
+  const merged=mergeBountySubscriptions(preferences.subscriptions,decoded);
+  if(merged.addedCount===0){
+   return {ok:true,addedCount:0,skippedCount:merged.skippedCount};
+  }
+  const ok=await save({subscriptions:merged.subscriptions});
+  return {
+   ok,
+   addedCount:ok?merged.addedCount:0,
+   skippedCount:merged.skippedCount,
+  };
+ }
+
+ async function toggleChallengeExclusion(
+  job:Pick<BountyJob,'syndicate'|'tierKey'|'missionType'|'challengeId'|'challengeZh'|'challengeEn'|'nodeId'>,
+ ):Promise<{ok:boolean;excluded:boolean;challengeTitleZh:string;challengeTitleEn:string}>{
+  const res=toggleBountyChallengeExclusion(
+   preferences.subscriptions,
+   {...job,missionType:resolveJobMissionType(job)},
+   catalog,
+  );
+  if(!res.challengeIds.length){
+   return {ok:false,excluded:false,challengeTitleZh:'',challengeTitleEn:''};
+  }
+  const ok=await save({subscriptions:res.subscriptions});
+  return {
+   ok,
+   excluded:res.excluded,
+   challengeTitleZh:res.challengeTitleZh,
+   challengeTitleEn:res.challengeTitleEn,
+  };
  }
 
  async function toggleSubscriptionEnabled(id:string){
@@ -261,6 +448,7 @@ export function useBounties(){
   bounties,
   catalog,
   itemIcons,
+  recipeGraph,
   preferences,
   activeMatches,
   loaded:world.loaded,
@@ -268,11 +456,15 @@ export function useBounties(){
   testing:world.testing,
   canEdit,
   error,
-  now,
+  now:activeNow,
   save,
   toggleEnabled,
   toggleSound,
   toggleSubscription,
+  upsertSubscription,
+  addSubscriptions,
+  importShareCode,
+  toggleChallengeExclusion,
   toggleSubscriptionEnabled,
   removeSubscription,
   testBountyAlert,

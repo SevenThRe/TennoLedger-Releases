@@ -36,7 +36,15 @@ static PTT_SHORTCUT_LABEL: std::sync::OnceLock<std::sync::Mutex<String>> =
 static NOTIFICATION_TAKEOVER_ENABLED: AtomicBool = AtomicBool::new(true);
 static HOOK_INITIALIZED: AtomicBool = AtomicBool::new(false);
 static HOOK_SHUTDOWN: AtomicBool = AtomicBool::new(false);
-static HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static KEY_HOOK_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static OBSERVER_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static KEY_EVENTS_WAKE_PENDING: AtomicBool = AtomicBool::new(false);
+static KEY_EVENTS_OVERFLOWED: AtomicBool = AtomicBool::new(false);
+static KEY_EVENTS_PENDING_PTT_RELEASE: AtomicBool = AtomicBool::new(false);
+static CAPTURE_ALL_ACTIVE: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static HOOK_THREADS: std::sync::OnceLock<std::sync::Mutex<HookThreadHandles>> =
+    std::sync::OnceLock::new();
 static WINDOW_OP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 static BOUNDS_SEQ: AtomicU64 = AtomicU64::new(0);
 static PERCHED_TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -44,6 +52,276 @@ static PERCHED_REL_WIN_X: AtomicI32 = AtomicI32::new(0);
 static PERCHED_REL_WIN_Y: AtomicI32 = AtomicI32::new(-96);
 static PERCHED_PET_WIDTH: AtomicI32 = AtomicI32::new(116);
 static PERCHED_LAST_EMIT_MS: AtomicU64 = AtomicU64::new(0);
+static ORDIS_FLOAT_HWND: AtomicIsize = AtomicIsize::new(0);
+static CURRENT_IGNORE_CURSOR: AtomicBool = AtomicBool::new(false);
+static IGNORE_CURSOR_INITIALIZED: AtomicBool = AtomicBool::new(false);
+static HIT_TEST_GEN: AtomicU64 = AtomicU64::new(1);
+static HIT_TEST_STATE: std::sync::OnceLock<std::sync::Mutex<HitTestState>> =
+    std::sync::OnceLock::new();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HitTestSnapshot {
+    cursor_x: i32,
+    cursor_y: i32,
+    win_left: i32,
+    win_top: i32,
+    win_right: i32,
+    win_bottom: i32,
+    gen: u64,
+}
+
+#[derive(Default, Debug)]
+struct HitTestDirtyCache {
+    last: Option<HitTestSnapshot>,
+}
+
+impl HitTestDirtyCache {
+    fn is_dirty(&self, next: HitTestSnapshot) -> bool {
+        self.last != Some(next)
+    }
+
+    fn record(&mut self, snapshot: HitTestSnapshot) {
+        self.last = Some(snapshot);
+    }
+}
+
+fn bump_hit_test_gen(counter: &AtomicU64) -> u64 {
+    counter.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+#[cfg(windows)]
+thread_local! {
+    static LAST_HIT_TEST_SNAPSHOT: std::cell::RefCell<HitTestDirtyCache> =
+        std::cell::RefCell::new(HitTestDirtyCache::default());
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum OrdisHitRegion {
+    Rect {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+    },
+    Ellipse {
+        cx: f64,
+        cy: f64,
+        rx: f64,
+        ry: f64,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct HitTestState {
+    capture_all: bool,
+    scale_factor: f64,
+    regions: Vec<OrdisHitRegion>,
+}
+
+impl Default for HitTestState {
+    fn default() -> Self {
+        Self {
+            capture_all: false,
+            scale_factor: 1.0,
+            regions: Vec::new(),
+        }
+    }
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct HookThreadHandles {
+    key_hook: Option<std::thread::JoinHandle<()>>,
+    observer: Option<std::thread::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+fn hook_threads_store() -> &'static std::sync::Mutex<HookThreadHandles> {
+    HOOK_THREADS.get_or_init(|| std::sync::Mutex::new(HookThreadHandles::default()))
+}
+
+fn should_poll_click_through(float_hwnd: isize, capture_all: bool) -> bool {
+    float_hwnd != 0 && !capture_all
+}
+
+fn should_poll_click_through_now() -> bool {
+    should_poll_click_through(
+        ORDIS_FLOAT_HWND.load(Ordering::SeqCst),
+        CAPTURE_ALL_ACTIVE.load(Ordering::SeqCst),
+    )
+}
+
+#[cfg(windows)]
+fn notify_click_through_timer_sync() {
+    let tid = OBSERVER_THREAD_ID.load(Ordering::SeqCst);
+    if tid != 0 {
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                tid,
+                WM_ORDIS_CLICK_THROUGH_TIMER_SYNC,
+                windows::Win32::Foundation::WPARAM(0),
+                windows::Win32::Foundation::LPARAM(0),
+            );
+        }
+    }
+}
+
+pub fn clear_float_hwnd() {
+    ORDIS_FLOAT_HWND.store(0, Ordering::SeqCst);
+    IGNORE_CURSOR_INITIALIZED.store(false, Ordering::SeqCst);
+    #[cfg(windows)]
+    notify_click_through_timer_sync();
+}
+
+fn hit_test_store() -> &'static std::sync::Mutex<HitTestState> {
+    HIT_TEST_STATE.get_or_init(|| std::sync::Mutex::new(HitTestState::default()))
+}
+
+fn point_in_hit_regions(local_x: f64, local_y: f64, state: &HitTestState) -> bool {
+    if state.capture_all {
+        return true;
+    }
+    if !local_x.is_finite() || !local_y.is_finite() {
+        return false;
+    }
+    for region in &state.regions {
+        match *region {
+            OrdisHitRegion::Rect {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                if width > 0.0
+                    && height > 0.0
+                    && local_x >= x
+                    && local_x <= x + width
+                    && local_y >= y
+                    && local_y <= y + height
+                {
+                    return true;
+                }
+            }
+            OrdisHitRegion::Ellipse { cx, cy, rx, ry } => {
+                if rx > 0.0 && ry > 0.0 {
+                    let dx = (local_x - cx) / rx;
+                    let dy = (local_y - cy) / ry;
+                    if dx * dx + dy * dy <= 1.0 {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn should_ignore_cursor_at(
+    cursor_x: i32,
+    cursor_y: i32,
+    win_left: i32,
+    win_top: i32,
+    win_right: i32,
+    win_bottom: i32,
+    state: &HitTestState,
+) -> bool {
+    if state.capture_all {
+        return false;
+    }
+    if cursor_x < win_left || cursor_x >= win_right || cursor_y < win_top || cursor_y >= win_bottom
+    {
+        return true;
+    }
+    let scale = if state.scale_factor.is_finite() && state.scale_factor > 0.0 {
+        state.scale_factor
+    } else {
+        1.0
+    };
+    let local_x = f64::from(cursor_x - win_left) / scale;
+    let local_y = f64::from(cursor_y - win_top) / scale;
+    !point_in_hit_regions(local_x, local_y, state)
+}
+
+fn apply_ordis_click_through(app: &tauri::AppHandle, should_ignore: bool) {
+    if HOOK_SHUTDOWN.load(Ordering::SeqCst) {
+        return;
+    }
+    let was_init = IGNORE_CURSOR_INITIALIZED.swap(true, Ordering::SeqCst);
+    let prev = CURRENT_IGNORE_CURSOR.swap(should_ignore, Ordering::SeqCst);
+    if was_init && prev == should_ignore {
+        return;
+    }
+    let emit_leave = was_init && !prev && should_ignore;
+    let app_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if HOOK_SHUTDOWN.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Some(window) = app_main.get_webview_window(ORDIS_WINDOW_LABEL) {
+            let _ = window.set_ignore_cursor_events(should_ignore);
+        }
+        if emit_leave {
+            let _ = app_main.emit_to(ORDIS_WINDOW_LABEL, "ordis-float-pointer-leave", ());
+        }
+    });
+}
+
+#[cfg(windows)]
+fn sync_ordis_click_through(app: &tauri::AppHandle) {
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect, IsWindowVisible};
+
+    let hwnd_val = ORDIS_FLOAT_HWND.load(Ordering::Relaxed);
+    if hwnd_val == 0 {
+        return;
+    }
+    let hwnd = HWND(hwnd_val as *mut std::ffi::c_void);
+    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        return;
+    }
+    let mut rect = RECT::default();
+    let mut pt = POINT::default();
+    unsafe {
+        if GetWindowRect(hwnd, &mut rect).is_err() || GetCursorPos(&mut pt).is_err() {
+            return;
+        }
+    }
+    let snapshot = HitTestSnapshot {
+        cursor_x: pt.x,
+        cursor_y: pt.y,
+        win_left: rect.left,
+        win_top: rect.top,
+        win_right: rect.right,
+        win_bottom: rect.bottom,
+        gen: HIT_TEST_GEN.load(Ordering::Acquire),
+    };
+    let dirty = LAST_HIT_TEST_SNAPSHOT.with(|cache| cache.borrow().is_dirty(snapshot));
+    if !dirty {
+        return;
+    }
+    let should_ignore = {
+        let guard = hit_test_store().lock().unwrap_or_else(|e| e.into_inner());
+        if guard.capture_all {
+            false
+        } else {
+            should_ignore_cursor_at(
+                pt.x,
+                pt.y,
+                rect.left,
+                rect.top,
+                rect.right,
+                rect.bottom,
+                &guard,
+            )
+        }
+    };
+    LAST_HIT_TEST_SNAPSHOT.with(|cache| cache.borrow_mut().record(snapshot));
+    apply_ordis_click_through(app, should_ignore);
+}
+
+#[cfg(not(windows))]
+fn sync_ordis_click_through(_app: &tauri::AppHandle) {}
 
 pub fn compute_perched_window_origin(
     target_left: i32,
@@ -381,6 +659,223 @@ impl ComboCooldown {
             true
         } else {
             false
+        }
+    }
+}
+
+fn is_alt_vk(vk: u16) -> bool {
+    matches!(vk, 0x12 | 0xA4 | 0xA5)
+}
+
+fn is_ctrl_vk(vk: u16) -> bool {
+    matches!(vk, 0x11 | 0xA2 | 0xA3)
+}
+
+fn is_shift_vk(vk: u16) -> bool {
+    matches!(vk, 0x10 | 0xA0 | 0xA1)
+}
+
+fn is_ptt_release_vk(binding: PttBinding, vk: u16) -> bool {
+    binding.enabled
+        && binding.vk != 0
+        && (vk == binding.vk
+            || (binding.alt && is_alt_vk(vk))
+            || (binding.ctrl && is_ctrl_vk(vk))
+            || (binding.shift && is_shift_vk(vk)))
+}
+
+fn is_relevant_key_event(
+    mode: u8,
+    ptt_binding: PttBinding,
+    vk: u16,
+    is_down: bool,
+    is_up: bool,
+) -> bool {
+    if ptt_binding.enabled
+        && ptt_binding.vk != 0
+        && ((is_down && vk == ptt_binding.vk) || (is_up && is_ptt_release_vk(ptt_binding, vk)))
+    {
+        return true;
+    }
+    match mode {
+        SHORTCUT_DOUBLE_SHIFT => {
+            if is_shift_vk(vk) {
+                is_down || is_up
+            } else {
+                is_down
+            }
+        }
+        SHORTCUT_ALT_SPACE | SHORTCUT_CTRL_SHIFT_SPACE => is_down && vk == 0x20,
+        _ => false,
+    }
+}
+
+fn enqueue_key_event_to_channel(
+    tx: &std::sync::mpsc::SyncSender<KeyHookEvent>,
+    evt: KeyHookEvent,
+    ptt_binding: PttBinding,
+    overflow_flag: &AtomicBool,
+    pending_ptt_release_flag: &AtomicBool,
+) -> bool {
+    match tx.try_send(evt) {
+        Ok(()) => true,
+        Err(std::sync::mpsc::TrySendError::Full(dropped)) => {
+            if dropped.is_up && is_ptt_release_vk(ptt_binding, dropped.vk) {
+                pending_ptt_release_flag.store(true, Ordering::SeqCst);
+            }
+            overflow_flag.store(true, Ordering::SeqCst);
+            true
+        }
+        Err(std::sync::mpsc::TrySendError::Disconnected(_)) => false,
+    }
+}
+
+fn should_dispatch_quick_ask_shortcut(shutdown: bool, float_hwnd: isize) -> bool {
+    !shutdown && float_hwnd != 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct KeyHookEvent {
+    vk: u16,
+    now_ms: u32,
+    is_down: bool,
+    is_up: bool,
+    alt_down: bool,
+    ctrl_down: bool,
+    shift_down: bool,
+    win_down: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct KeyHookActions {
+    ptt_state: Option<bool>,
+    trigger_quick_ask: bool,
+}
+
+#[derive(Default, Debug)]
+struct KeyHookEventProcessor {
+    double_shift: DoubleShiftDetector,
+    combo_cooldown: ComboCooldown,
+    ptt: PttDetector,
+}
+
+impl KeyHookEventProcessor {
+    fn process_event(
+        &mut self,
+        mode: u8,
+        ptt_binding: PttBinding,
+        evt: KeyHookEvent,
+    ) -> KeyHookActions {
+        let ptt_state = self.ptt.on_key_event(
+            ptt_binding,
+            evt.vk,
+            evt.is_down,
+            evt.is_up,
+            evt.alt_down,
+            evt.ctrl_down,
+            evt.shift_down,
+            evt.win_down,
+        );
+
+        let mut trigger_quick_ask = false;
+        if mode != SHORTCUT_OFF {
+            if mode == SHORTCUT_DOUBLE_SHIFT {
+                if is_shift_vk(evt.vk) {
+                    if evt.is_down {
+                        self.double_shift.on_shift_down(evt.now_ms);
+                    } else if evt.is_up && self.double_shift.on_shift_up(evt.now_ms) {
+                        trigger_quick_ask = true;
+                    }
+                } else if evt.is_down {
+                    self.double_shift.on_other_key_down();
+                }
+            } else if evt.is_down && evt.vk == 0x20 {
+                let matched = match mode {
+                    SHORTCUT_ALT_SPACE => {
+                        evt.alt_down && !evt.ctrl_down && !evt.shift_down && !evt.win_down
+                    }
+                    SHORTCUT_CTRL_SHIFT_SPACE => {
+                        evt.ctrl_down && evt.shift_down && !evt.alt_down && !evt.win_down
+                    }
+                    _ => false,
+                };
+                if matched && self.combo_cooldown.try_fire(evt.now_ms) {
+                    trigger_quick_ask = true;
+                }
+            } else if evt.is_down {
+                self.double_shift.reset();
+            }
+        } else {
+            self.double_shift.reset();
+        }
+
+        KeyHookActions {
+            ptt_state,
+            trigger_quick_ask,
+        }
+    }
+
+    fn reconcile_after_overflow<F>(
+        &mut self,
+        ptt_binding: PttBinding,
+        pending_ptt_release: bool,
+        is_key_down: F,
+    ) -> Option<bool>
+    where
+        F: Fn(u16) -> bool,
+    {
+        self.double_shift.reset();
+        if !self.ptt.active {
+            return None;
+        }
+        let alt_down = is_key_down(0x12) || is_key_down(0xA4) || is_key_down(0xA5);
+        let ctrl_down = is_key_down(0x11) || is_key_down(0xA2) || is_key_down(0xA3);
+        let shift_down = is_key_down(0x10) || is_key_down(0xA0) || is_key_down(0xA1);
+        let live_ptt_held = ptt_binding.enabled
+            && ptt_binding.vk != 0
+            && is_key_down(ptt_binding.vk)
+            && (!ptt_binding.alt || alt_down)
+            && (!ptt_binding.ctrl || ctrl_down)
+            && (!ptt_binding.shift || shift_down);
+        if pending_ptt_release || !live_ptt_held {
+            self.ptt.active = false;
+            return Some(false);
+        }
+        None
+    }
+}
+
+fn drain_and_reconcile_key_events<F, EmitPtt, EmitQuickAsk>(
+    key_rx: &std::sync::mpsc::Receiver<KeyHookEvent>,
+    processor: &mut KeyHookEventProcessor,
+    mode: u8,
+    ptt_binding: PttBinding,
+    overflow_flag: &AtomicBool,
+    pending_ptt_release_flag: &AtomicBool,
+    is_key_down: F,
+    mut on_ptt_state: EmitPtt,
+    mut on_quick_ask: EmitQuickAsk,
+) where
+    F: Fn(u16) -> bool,
+    EmitPtt: FnMut(bool),
+    EmitQuickAsk: FnMut(),
+{
+    while let Ok(evt) = key_rx.try_recv() {
+        let actions = processor.process_event(mode, ptt_binding, evt);
+        if let Some(active) = actions.ptt_state {
+            on_ptt_state(active);
+        }
+        if actions.trigger_quick_ask {
+            on_quick_ask();
+        }
+    }
+    let pending_ptt_release = pending_ptt_release_flag.swap(false, Ordering::SeqCst);
+    let overflowed = overflow_flag.swap(false, Ordering::SeqCst);
+    if pending_ptt_release || overflowed {
+        if let Some(active) =
+            processor.reconcile_after_overflow(ptt_binding, pending_ptt_release, is_key_down)
+        {
+            on_ptt_state(active);
         }
     }
 }
@@ -1101,6 +1596,13 @@ pub fn show_window(app: &tauri::AppHandle) -> Result<(), String> {
         }
         w.show().map_err(|e| e.to_string())?;
         let _ = w.set_always_on_top(true);
+        #[cfg(windows)]
+        if let Ok(hwnd) = w.hwnd() {
+            ORDIS_FLOAT_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+            notify_click_through_timer_sync();
+        }
+        IGNORE_CURSOR_INITIALIZED.store(false, Ordering::SeqCst);
+        sync_ordis_click_through(app);
         emit_state(app, false);
         return Ok(());
     }
@@ -1129,12 +1631,20 @@ pub fn show_window(app: &tauri::AppHandle) -> Result<(), String> {
 
     let _ = apply_bounds_atomic(&window, init_x, init_y, init_phys, init_phys);
     window.show().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if let Ok(hwnd) = window.hwnd() {
+        ORDIS_FLOAT_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
+        notify_click_through_timer_sync();
+    }
+    IGNORE_CURSOR_INITIALIZED.store(false, Ordering::SeqCst);
+    sync_ordis_click_through(app);
     emit_state(app, false);
     Ok(())
 }
 
 pub fn hide_window(app: &tauri::AppHandle) -> Result<(), String> {
     let _guard = WINDOW_OP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_float_hwnd();
     if let Some(w) = app.get_webview_window(ORDIS_WINDOW_LABEL) {
         w.hide().map_err(|e| e.to_string())?;
     }
@@ -1250,6 +1760,31 @@ pub fn ordis_float_cursor_pos() -> Result<(i32, i32), String> {
 }
 
 #[tauri::command]
+pub fn ordis_float_set_hit_regions(
+    regions: Vec<OrdisHitRegion>,
+    capture_all: bool,
+    scale_factor: Option<f64>,
+    app: tauri::AppHandle,
+) -> Result<(), String> {
+    {
+        let mut guard = hit_test_store().lock().unwrap_or_else(|e| e.into_inner());
+        guard.capture_all = capture_all;
+        if let Some(s) = scale_factor {
+            if s.is_finite() && s > 0.0 {
+                guard.scale_factor = s;
+            }
+        }
+        guard.regions = regions.into_iter().take(24).collect();
+    }
+    bump_hit_test_gen(&HIT_TEST_GEN);
+    CAPTURE_ALL_ACTIVE.store(capture_all, Ordering::SeqCst);
+    sync_ordis_click_through(&app);
+    #[cfg(windows)]
+    notify_click_through_timer_sync();
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn ordis_float_focus(app: tauri::AppHandle) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(window) = app.get_webview_window(ORDIS_WINDOW_LABEL) {
@@ -1349,6 +1884,9 @@ pub fn ordis_float_set_ptt_shortcut(shortcut: String) -> Result<String, String> 
     let (binding, label) = parse_ptt_shortcut(&shortcut)?;
     PTT_SHORTCUT_PACKED.store(binding.pack(), Ordering::SeqCst);
     *ptt_label_store().lock().unwrap_or_else(|e| e.into_inner()) = label.clone();
+    KEY_EVENTS_OVERFLOWED.store(true, Ordering::SeqCst);
+    #[cfg(windows)]
+    wake_observer_for_key_events();
     Ok(label)
 }
 
@@ -1365,19 +1903,32 @@ pub fn ordis_float_get_shortcuts() -> serde_json::Value {
     })
 }
 
-/// Starts a lightweight Windows low-level keyboard hook thread to detect the global
-/// Ordis Quick-Ask shortcut (default: Alt+Space; Double Shift preserved as user option)
-/// and the non-activating Push-to-Talk (PTT) hotkey (default: Alt+V).
+/// Starts the isolated low-level keyboard hook thread and the observer/click-through
+/// thread for global Quick-Ask, Push-to-Talk, perched-window tracking, and hit-testing.
 pub fn initialize(app: &tauri::AppHandle) {
     #[cfg(windows)]
     {
+        let mut handles = hook_threads_store()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if HOOK_INITIALIZED.swap(true, Ordering::SeqCst) {
             return;
         }
-        let handle = app.clone();
-        let _ = std::thread::Builder::new()
-            .name("ordis-quick-ask-hotkey".into())
-            .spawn(move || run_windows_quick_ask_hook(handle));
+        HOOK_SHUTDOWN.store(false, Ordering::SeqCst);
+        KEY_EVENTS_WAKE_PENDING.store(false, Ordering::SeqCst);
+        KEY_EVENTS_OVERFLOWED.store(false, Ordering::SeqCst);
+        KEY_EVENTS_PENDING_PTT_RELEASE.store(false, Ordering::SeqCst);
+
+        let (key_tx, key_rx) = std::sync::mpsc::sync_channel::<KeyHookEvent>(KEY_EVENT_CHANNEL_CAPACITY);
+        let observer_app = app.clone();
+        handles.observer = std::thread::Builder::new()
+            .name("ordis-float-observer".into())
+            .spawn(move || run_windows_observer_thread(observer_app, key_rx))
+            .ok();
+        handles.key_hook = std::thread::Builder::new()
+            .name("ordis-key-hook".into())
+            .spawn(move || run_windows_key_hook_thread(key_tx))
+            .ok();
     }
     #[cfg(not(windows))]
     {
@@ -1385,32 +1936,64 @@ pub fn initialize(app: &tauri::AppHandle) {
     }
 }
 
-pub fn shutdown() {
-    #[cfg(windows)]
-    {
-        HOOK_SHUTDOWN.store(true, Ordering::SeqCst);
-        let tid = HOOK_THREAD_ID.swap(0, Ordering::SeqCst);
-        if tid != 0 {
-            unsafe {
-                let _ = ::windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
-                    tid,
-                    ::windows::Win32::UI::WindowsAndMessaging::WM_QUIT,
-                    ::windows::Win32::Foundation::WPARAM(0),
-                    ::windows::Win32::Foundation::LPARAM(0),
-                );
-            }
+#[cfg(windows)]
+fn post_wm_quit(tid: u32) {
+    if tid != 0 {
+        unsafe {
+            let _ = ::windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
+                tid,
+                ::windows::Win32::UI::WindowsAndMessaging::WM_QUIT,
+                ::windows::Win32::Foundation::WPARAM(0),
+                ::windows::Win32::Foundation::LPARAM(0),
+            );
         }
     }
 }
 
+pub fn shutdown() {
+    #[cfg(windows)]
+    {
+        let (key_handle, observer_handle) = {
+            let mut handles = hook_threads_store()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            HOOK_SHUTDOWN.store(true, Ordering::SeqCst);
+            (handles.key_hook.take(), handles.observer.take())
+        };
+
+        post_wm_quit(KEY_HOOK_THREAD_ID.swap(0, Ordering::SeqCst));
+        post_wm_quit(OBSERVER_THREAD_ID.swap(0, Ordering::SeqCst));
+
+        let current_id = std::thread::current().id();
+        if let Some(handle) = key_handle {
+            if handle.thread().id() != current_id {
+                let _ = handle.join();
+            }
+        }
+        if let Some(handle) = observer_handle {
+            if handle.thread().id() != current_id {
+                let _ = handle.join();
+            }
+        }
+
+        KEY_HOOK_THREAD_ID.store(0, Ordering::SeqCst);
+        OBSERVER_THREAD_ID.store(0, Ordering::SeqCst);
+        KEY_EVENTS_WAKE_PENDING.store(false, Ordering::SeqCst);
+        KEY_EVENTS_OVERFLOWED.store(false, Ordering::SeqCst);
+        KEY_EVENTS_PENDING_PTT_RELEASE.store(false, Ordering::SeqCst);
+        HOOK_INITIALIZED.store(false, Ordering::SeqCst);
+    }
+}
+
+const KEY_EVENT_CHANNEL_CAPACITY: usize = 64;
 #[cfg(windows)]
-const WM_ORDIS_QUICK_ASK_TRIGGER: u32 = 0x8001; // WM_APP + 1
+const WM_ORDIS_PERCH_SYNC: u32 = 0x8004;
 #[cfg(windows)]
-const WM_ORDIS_PTT_STATE: u32 = 0x8003; // WM_APP + 3
+const WM_ORDIS_PERCH_DETACHED: u32 = 0x8005;
 #[cfg(windows)]
-const WM_ORDIS_PERCH_SYNC: u32 = 0x8004; // WM_APP + 4
+const WM_ORDIS_CLICK_THROUGH_TIMER_SYNC: u32 = 0x8006;
 #[cfg(windows)]
-const WM_ORDIS_PERCH_DETACHED: u32 = 0x8005; // WM_APP + 5
+const WM_ORDIS_KEY_EVENTS_READY: u32 = 0x8007;
 
 #[cfg(windows)]
 mod win_event_ffi {
@@ -1473,7 +2056,7 @@ unsafe extern "system" fn perched_win_event_proc(
         return;
     }
 
-    let tid = HOOK_THREAD_ID.load(Ordering::Relaxed);
+    let tid = OBSERVER_THREAD_ID.load(Ordering::Relaxed);
     if event == win_event_ffi::EVENT_SYSTEM_MINIMIZESTART
         || event == win_event_ffi::EVENT_OBJECT_DESTROY
         || event == win_event_ffi::EVENT_OBJECT_HIDE
@@ -1522,8 +2105,6 @@ unsafe extern "system" fn perched_win_event_proc(
     let prev_emit = PERCHED_LAST_EMIT_MS.load(Ordering::Relaxed);
     if now_u64.wrapping_sub(prev_emit) >= 16 && tid != 0 {
         PERCHED_LAST_EMIT_MS.store(now_u64, Ordering::Relaxed);
-        // Pack the tracked window's true top-left (rect.left, rect.top) so the frontend applies
-        // pet offset + frame padding once through WINDOW_OP_LOCK / BOUNDS_SEQ / multi-monitor clamp.
         let packed_xy = ((i64::from(rect.left) & 0xFFFF_FFFF) | (i64::from(rect.top) << 32)) as isize;
         let _ = PostThreadMessageW(
             tid,
@@ -1536,12 +2117,38 @@ unsafe extern "system" fn perched_win_event_proc(
 
 #[cfg(windows)]
 std::thread_local! {
-    static DOUBLE_SHIFT_STATE: std::cell::RefCell<DoubleShiftDetector> =
-        std::cell::RefCell::new(DoubleShiftDetector::default());
-    static LAST_COMBO_FIRE_MS: std::cell::RefCell<ComboCooldown> =
-        std::cell::RefCell::new(ComboCooldown::default());
-    static PTT_STATE: std::cell::RefCell<PttDetector> =
-        std::cell::RefCell::new(PttDetector::default());
+    static KEY_EVENT_TX: std::cell::RefCell<Option<std::sync::mpsc::SyncSender<KeyHookEvent>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(windows)]
+struct KeyEventTxGuard;
+
+#[cfg(windows)]
+impl Drop for KeyEventTxGuard {
+    fn drop(&mut self) {
+        KEY_EVENT_TX.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+    }
+}
+
+#[cfg(windows)]
+fn wake_observer_for_key_events() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
+
+    if !KEY_EVENTS_WAKE_PENDING.swap(true, Ordering::SeqCst) {
+        let obs_tid = OBSERVER_THREAD_ID.load(Ordering::SeqCst);
+        if obs_tid == 0
+            || unsafe {
+                PostThreadMessageW(obs_tid, WM_ORDIS_KEY_EVENTS_READY, WPARAM(0), LPARAM(0))
+            }
+            .is_err()
+        {
+            KEY_EVENTS_WAKE_PENDING.store(false, Ordering::SeqCst);
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -1552,11 +2159,11 @@ unsafe extern "system" fn low_level_keyboard_proc(
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, VK_CONTROL, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU,
-        VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_SPACE,
+        VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, PostThreadMessageW, KBDLLHOOKSTRUCT, LLKHF_INJECTED, WM_KEYDOWN,
-        WM_KEYUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+        CallNextHookEx, KBDLLHOOKSTRUCT, LLKHF_INJECTED, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
+        WM_SYSKEYUP,
     };
 
     if code >= 0 && lparam.0 != 0 {
@@ -1567,95 +2174,48 @@ unsafe extern "system" fn low_level_keyboard_proc(
             let injected = (kb.flags.0 & LLKHF_INJECTED.0) != 0;
             if !injected {
                 let msg = wparam.0 as u32;
-                let vk = kb.vkCode as u16;
-                let now_ms = kb.time;
                 let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
                 let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+                let vk = kb.vkCode as u16;
+                if (is_down || is_up)
+                    && is_relevant_key_event(mode, ptt_binding, vk, is_down, is_up)
+                {
+                    let alt_down = GetAsyncKeyState(i32::from(VK_MENU.0)) < 0
+                        || GetAsyncKeyState(i32::from(VK_LMENU.0)) < 0
+                        || GetAsyncKeyState(i32::from(VK_RMENU.0)) < 0;
+                    let ctrl_down = GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0
+                        || GetAsyncKeyState(i32::from(VK_LCONTROL.0)) < 0
+                        || GetAsyncKeyState(i32::from(VK_RCONTROL.0)) < 0;
+                    let shift_down = GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0
+                        || GetAsyncKeyState(i32::from(VK_LSHIFT.0)) < 0
+                        || GetAsyncKeyState(i32::from(VK_RSHIFT.0)) < 0;
+                    let win_down = GetAsyncKeyState(i32::from(VK_LWIN.0)) < 0
+                        || GetAsyncKeyState(i32::from(VK_RWIN.0)) < 0;
 
-                let alt_down = GetAsyncKeyState(i32::from(VK_MENU.0)) < 0
-                    || GetAsyncKeyState(i32::from(VK_LMENU.0)) < 0
-                    || GetAsyncKeyState(i32::from(VK_RMENU.0)) < 0;
-                let ctrl_down = GetAsyncKeyState(i32::from(VK_CONTROL.0)) < 0
-                    || GetAsyncKeyState(i32::from(VK_LCONTROL.0)) < 0
-                    || GetAsyncKeyState(i32::from(VK_RCONTROL.0)) < 0;
-                let shift_down = GetAsyncKeyState(i32::from(VK_SHIFT.0)) < 0
-                    || GetAsyncKeyState(i32::from(VK_LSHIFT.0)) < 0
-                    || GetAsyncKeyState(i32::from(VK_RSHIFT.0)) < 0;
-                let win_down = GetAsyncKeyState(i32::from(VK_LWIN.0)) < 0
-                    || GetAsyncKeyState(i32::from(VK_RWIN.0)) < 0;
-
-                // Non-activating Push-to-Talk transition check (active even while Warframe has focus)
-                if let Some(active) = PTT_STATE.with(|cell| {
-                    cell.borrow_mut().on_key_event(
-                        ptt_binding,
+                    let evt = KeyHookEvent {
                         vk,
+                        now_ms: kb.time,
                         is_down,
                         is_up,
                         alt_down,
                         ctrl_down,
                         shift_down,
                         win_down,
-                    )
-                }) {
-                    let tid = HOOK_THREAD_ID.load(Ordering::Relaxed);
-                    if tid != 0 {
-                        let _ = PostThreadMessageW(
-                            tid,
-                            WM_ORDIS_PTT_STATE,
-                            windows::Win32::Foundation::WPARAM(usize::from(active)),
-                            windows::Win32::Foundation::LPARAM(0),
-                        );
-                    }
-                }
+                    };
 
-                if mode != SHORTCUT_OFF {
-                    let mut should_fire = false;
-                    if mode == SHORTCUT_DOUBLE_SHIFT {
-                        let is_shift =
-                            vk == VK_LSHIFT.0 || vk == VK_RSHIFT.0 || vk == VK_SHIFT.0;
-                        DOUBLE_SHIFT_STATE.with(|cell| {
-                            let mut det = cell.borrow_mut();
-                            if is_shift {
-                                if is_down {
-                                    det.on_shift_down(now_ms);
-                                } else if is_up && det.on_shift_up(now_ms) {
-                                    should_fire = true;
-                                }
-                            } else if is_down {
-                                det.on_other_key_down();
-                            }
-                        });
-                    } else if is_down && vk == VK_SPACE.0 {
-                        let matched = match mode {
-                            SHORTCUT_ALT_SPACE => {
-                                alt_down && !ctrl_down && !shift_down && !win_down
-                            }
-                            SHORTCUT_CTRL_SHIFT_SPACE => {
-                                ctrl_down && shift_down && !alt_down && !win_down
-                            }
-                            _ => false,
-                        };
-                        if matched {
-                            let fired = LAST_COMBO_FIRE_MS
-                                .with(|cell| cell.borrow_mut().try_fire(now_ms));
-                            if fired {
-                                should_fire = true;
-                            }
-                        }
-                    } else if is_down {
-                        DOUBLE_SHIFT_STATE.with(|cell| cell.borrow_mut().reset());
-                    }
-
-                    if should_fire {
-                        let tid = HOOK_THREAD_ID.load(Ordering::Relaxed);
-                        if tid != 0 {
-                            let _ = PostThreadMessageW(
-                                tid,
-                                WM_ORDIS_QUICK_ASK_TRIGGER,
-                                windows::Win32::Foundation::WPARAM(0),
-                                windows::Win32::Foundation::LPARAM(0),
-                            );
-                        }
+                    let should_wake = KEY_EVENT_TX.with(|cell| {
+                        cell.borrow().as_ref().is_some_and(|tx| {
+                            enqueue_key_event_to_channel(
+                                tx,
+                                evt,
+                                ptt_binding,
+                                &KEY_EVENTS_OVERFLOWED,
+                                &KEY_EVENTS_PENDING_PTT_RELEASE,
+                            )
+                        })
+                    });
+                    if should_wake {
+                        wake_observer_for_key_events();
                     }
                 }
             }
@@ -1666,7 +2226,7 @@ unsafe extern "system" fn low_level_keyboard_proc(
 }
 
 #[cfg(windows)]
-fn run_windows_quick_ask_hook(app: tauri::AppHandle) {
+fn run_windows_key_hook_thread(tx: std::sync::mpsc::SyncSender<KeyHookEvent>) {
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetMessageW, PeekMessageW, SetWindowsHookExW, UnhookWindowsHookEx, MSG, PM_NOREMOVE,
@@ -1679,17 +2239,142 @@ fn run_windows_quick_ask_hook(app: tauri::AppHandle) {
     }
 
     let tid = unsafe { GetCurrentThreadId() };
-    HOOK_THREAD_ID.store(tid, Ordering::SeqCst);
+    KEY_HOOK_THREAD_ID.store(tid, Ordering::SeqCst);
     if HOOK_SHUTDOWN.load(Ordering::SeqCst) {
-        HOOK_THREAD_ID.store(0, Ordering::SeqCst);
+        KEY_HOOK_THREAD_ID.store(0, Ordering::SeqCst);
         return;
     }
 
+    KEY_EVENT_TX.with(|cell| {
+        *cell.borrow_mut() = Some(tx);
+    });
+    let _tx_guard = KeyEventTxGuard;
+
     let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_keyboard_proc), None, 0) };
     let Ok(hook_handle) = hook else {
-        HOOK_THREAD_ID.store(0, Ordering::SeqCst);
+        KEY_HOOK_THREAD_ID.store(0, Ordering::SeqCst);
         return;
     };
+
+    if !HOOK_SHUTDOWN.load(Ordering::SeqCst) {
+        loop {
+            let status = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+            if status.0 <= 0 {
+                break;
+            }
+        }
+    }
+
+    unsafe {
+        let _ = UnhookWindowsHookEx(hook_handle);
+    }
+    KEY_HOOK_THREAD_ID.store(0, Ordering::SeqCst);
+}
+
+#[cfg(windows)]
+fn reconcile_click_through_timer(hit_timer: &mut usize) {
+    use windows::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+
+    let desired = should_poll_click_through_now();
+    if desired && *hit_timer == 0 {
+        *hit_timer = unsafe { SetTimer(None, 0, 20, None) };
+    } else if !desired && *hit_timer != 0 {
+        unsafe {
+            let _ = KillTimer(None, *hit_timer);
+        }
+        *hit_timer = 0;
+    }
+}
+
+#[cfg(windows)]
+fn dispatch_quick_ask_shortcut(app: &tauri::AppHandle) {
+    if !should_dispatch_quick_ask_shortcut(
+        HOOK_SHUTDOWN.load(Ordering::SeqCst),
+        ORDIS_FLOAT_HWND.load(Ordering::SeqCst),
+    ) {
+        return;
+    }
+    if crate::world_notify::notification_game_foreground() {
+        return;
+    }
+    let app_main = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !should_dispatch_quick_ask_shortcut(
+            HOOK_SHUTDOWN.load(Ordering::SeqCst),
+            ORDIS_FLOAT_HWND.load(Ordering::SeqCst),
+        ) {
+            return;
+        }
+        if let Some(window) = app_main.get_webview_window(ORDIS_WINDOW_LABEL) {
+            if window.is_visible().unwrap_or(false) {
+                let _ = app_main.emit_to(
+                    ORDIS_WINDOW_LABEL,
+                    "ordis-float-quick-ask",
+                    serde_json::json!({ "source": "shortcut" }),
+                );
+                let _ = window.set_focus();
+            }
+        }
+    });
+}
+
+#[cfg(windows)]
+fn drain_key_events(
+    app: &tauri::AppHandle,
+    key_rx: &std::sync::mpsc::Receiver<KeyHookEvent>,
+    processor: &mut KeyHookEventProcessor,
+) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+
+    KEY_EVENTS_WAKE_PENDING.store(false, Ordering::SeqCst);
+    let mode = QUICK_ASK_SHORTCUT.load(Ordering::Relaxed);
+    let ptt_binding = PttBinding::unpack(PTT_SHORTCUT_PACKED.load(Ordering::Relaxed));
+    drain_and_reconcile_key_events(
+        key_rx,
+        processor,
+        mode,
+        ptt_binding,
+        &KEY_EVENTS_OVERFLOWED,
+        &KEY_EVENTS_PENDING_PTT_RELEASE,
+        |vk| unsafe { GetAsyncKeyState(i32::from(vk)) < 0 },
+        |active| {
+            let shortcut = ptt_label_store()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let _ = app.emit(
+                "ordis-ptt-state",
+                serde_json::json!({
+                    "active": active,
+                    "shortcut": shortcut,
+                }),
+            );
+        },
+        || dispatch_quick_ask_shortcut(app),
+    );
+}
+
+#[cfg(windows)]
+fn run_windows_observer_thread(
+    app: tauri::AppHandle,
+    key_rx: std::sync::mpsc::Receiver<KeyHookEvent>,
+) {
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetMessageW, KillTimer, PeekMessageW, MSG, PM_NOREMOVE, WM_TIMER,
+    };
+
+    let mut msg = MSG::default();
+    unsafe {
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+    }
+
+    let tid = unsafe { GetCurrentThreadId() };
+    OBSERVER_THREAD_ID.store(tid, Ordering::SeqCst);
+    if HOOK_SHUTDOWN.load(Ordering::SeqCst) {
+        OBSERVER_THREAD_ID.store(0, Ordering::SeqCst);
+        return;
+    }
 
     let win_event_flags =
         win_event_ffi::WINEVENT_OUTOFCONTEXT | win_event_ffi::WINEVENT_SKIPOWNPROCESS;
@@ -1716,26 +2401,26 @@ fn run_windows_quick_ask_hook(app: tauri::AppHandle) {
         )
     };
 
+    let mut processor = KeyHookEventProcessor::default();
+    let mut hit_timer: usize = 0;
+    reconcile_click_through_timer(&mut hit_timer);
+    drain_key_events(&app, &key_rx, &mut processor);
+
     if !HOOK_SHUTDOWN.load(Ordering::SeqCst) {
         loop {
             let status = unsafe { GetMessageW(&mut msg, None, 0, 0) };
             if status.0 <= 0 {
                 break;
             }
-            if msg.message == WM_ORDIS_PTT_STATE {
-                // Emit globally without activating or focusing any window so Warframe keeps focus.
-                let active = msg.wParam.0 != 0;
-                let shortcut = ptt_label_store()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clone();
-                let _ = app.emit(
-                    "ordis-ptt-state",
-                    serde_json::json!({
-                        "active": active,
-                        "shortcut": shortcut,
-                    }),
-                );
+            if msg.message == WM_ORDIS_CLICK_THROUGH_TIMER_SYNC {
+                reconcile_click_through_timer(&mut hit_timer);
+            } else if msg.message == WM_TIMER {
+                reconcile_click_through_timer(&mut hit_timer);
+                if hit_timer != 0 {
+                    sync_ordis_click_through(&app);
+                }
+            } else if msg.message == WM_ORDIS_KEY_EVENTS_READY {
+                drain_key_events(&app, &key_rx, &mut processor);
             } else if msg.message == WM_ORDIS_PERCH_SYNC {
                 let tracked_hwnd = msg.wParam.0 as isize;
                 let packed = msg.lParam.0 as i64;
@@ -1763,34 +2448,22 @@ fn run_windows_quick_ask_hook(app: tauri::AppHandle) {
                         "detached": true,
                     }),
                 );
-            } else if msg.message == WM_ORDIS_QUICK_ASK_TRIGGER {
-                if crate::world_notify::notification_game_foreground() {
-                    continue;
-                }
-                if let Some(window) = app.get_webview_window(ORDIS_WINDOW_LABEL) {
-                    if window.is_visible().unwrap_or(false) {
-                        let _ = app.emit_to(
-                            ORDIS_WINDOW_LABEL,
-                            "ordis-float-quick-ask",
-                            serde_json::json!({ "source": "shortcut" }),
-                        );
-                        let _ = window.set_focus();
-                    }
-                }
             }
         }
     }
 
     unsafe {
+        if hit_timer != 0 {
+            let _ = KillTimer(None, hit_timer);
+        }
         if !sys_event_hook.is_null() {
             let _ = win_event_ffi::UnhookWinEvent(sys_event_hook);
         }
         if !obj_event_hook.is_null() {
             let _ = win_event_ffi::UnhookWinEvent(obj_event_hook);
         }
-        let _ = UnhookWindowsHookEx(hook_handle);
     }
-    HOOK_THREAD_ID.store(0, Ordering::SeqCst);
+    OBSERVER_THREAD_ID.store(0, Ordering::SeqCst);
 }
 
 #[cfg(test)]
@@ -2171,5 +2844,568 @@ mod tests {
         assert_eq!(classify_desktop_window_category(Some("Discord.exe")), "chat");
         assert_eq!(classify_desktop_window_category(Some("custom-app.exe")), "other");
         assert_eq!(classify_desktop_window_category(None), "other");
+    }
+
+    #[test]
+    fn hit_regions_click_through_transparent_margin_and_square_corners() {
+        let state = HitTestState {
+            capture_all: false,
+            scale_factor: 1.5,
+            regions: vec![
+                OrdisHitRegion::Ellipse {
+                    cx: 81.0,
+                    cy: 81.0,
+                    rx: 44.0,
+                    ry: 44.0,
+                },
+                OrdisHitRegion::Rect {
+                    x: 140.0,
+                    y: 60.0,
+                    width: 180.0,
+                    height: 36.0,
+                },
+            ],
+        };
+
+        let win_left = 1000;
+        let win_top = 500;
+        let win_right = 1000 + 500;
+        let win_bottom = 500 + 260;
+
+        // Center of Ordis at logical (81, 81) -> physical (1000 + 121, 500 + 121): interactive
+        assert!(!should_ignore_cursor_at(
+            1121, 621, win_left, win_top, win_right, win_bottom, &state
+        ));
+        // Transparent margin at logical (10, 81) -> physical (1015, 621): click-through
+        assert!(should_ignore_cursor_at(
+            1015, 621, win_left, win_top, win_right, win_bottom, &state
+        ));
+        // Square corner of pet box at logical (40, 40) -> physical (1060, 560): click-through
+        assert!(should_ignore_cursor_at(
+            1060, 560, win_left, win_top, win_right, win_bottom, &state
+        ));
+        // Inside popup rect at logical (200, 78) -> physical (1300, 617): interactive
+        assert!(!should_ignore_cursor_at(
+            1300, 617, win_left, win_top, win_right, win_bottom, &state
+        ));
+        // Transparent space above popup at logical (200, 16) -> physical (1300, 524): click-through
+        assert!(should_ignore_cursor_at(
+            1300, 524, win_left, win_top, win_right, win_bottom, &state
+        ));
+        // Outside window bounds: click-through
+        assert!(should_ignore_cursor_at(
+            900, 621, win_left, win_top, win_right, win_bottom, &state
+        ));
+
+        let drag_state = HitTestState {
+            capture_all: true,
+            ..state
+        };
+        assert!(!should_ignore_cursor_at(
+            900, 621, win_left, win_top, win_right, win_bottom, &drag_state
+        ));
+    }
+
+    #[test]
+    fn key_hook_channel_and_processor_handle_shortcuts_ptt_and_backpressure() {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<KeyHookEvent>(2);
+        let ptt_binding = PttBinding::unpack(DEFAULT_PTT_PACKED);
+
+        let evt_alt_space = KeyHookEvent {
+            vk: 0x20,
+            now_ms: 1000,
+            is_down: true,
+            is_up: false,
+            alt_down: true,
+            ctrl_down: false,
+            shift_down: false,
+            win_down: false,
+        };
+        let evt_ptt_down = KeyHookEvent {
+            vk: u16::from(b'V'),
+            now_ms: 1100,
+            is_down: true,
+            is_up: false,
+            alt_down: true,
+            ctrl_down: false,
+            shift_down: false,
+            win_down: false,
+        };
+        let evt_overflow = KeyHookEvent {
+            vk: u16::from(b'A'),
+            now_ms: 1200,
+            is_down: true,
+            is_up: false,
+            alt_down: false,
+            ctrl_down: false,
+            shift_down: false,
+            win_down: false,
+        };
+
+        assert!(tx.try_send(evt_alt_space).is_ok());
+        assert!(tx.try_send(evt_ptt_down).is_ok());
+        assert!(matches!(
+            tx.try_send(evt_overflow),
+            Err(std::sync::mpsc::TrySendError::Full(_))
+        ));
+
+        let mut proc = KeyHookEventProcessor::default();
+        let a1 = proc.process_event(SHORTCUT_ALT_SPACE, ptt_binding, rx.try_recv().unwrap());
+        assert!(a1.trigger_quick_ask);
+        assert_eq!(a1.ptt_state, None);
+
+        let a2 = proc.process_event(SHORTCUT_ALT_SPACE, ptt_binding, rx.try_recv().unwrap());
+        assert!(!a2.trigger_quick_ask);
+        assert_eq!(a2.ptt_state, Some(true));
+
+        let a3 = proc.process_event(
+            SHORTCUT_ALT_SPACE,
+            ptt_binding,
+            KeyHookEvent {
+                vk: u16::from(b'V'),
+                now_ms: 1400,
+                is_down: false,
+                is_up: true,
+                alt_down: true,
+                ctrl_down: false,
+                shift_down: false,
+                win_down: false,
+            },
+        );
+        assert_eq!(a3.ptt_state, Some(false));
+
+        let shift_down = |t| KeyHookEvent {
+            vk: 0xA0,
+            now_ms: t,
+            is_down: true,
+            is_up: false,
+            alt_down: false,
+            ctrl_down: false,
+            shift_down: true,
+            win_down: false,
+        };
+        let shift_up = |t| KeyHookEvent {
+            vk: 0xA0,
+            now_ms: t,
+            is_down: false,
+            is_up: true,
+            alt_down: false,
+            ctrl_down: false,
+            shift_down: false,
+            win_down: false,
+        };
+        assert!(
+            !proc
+                .process_event(SHORTCUT_DOUBLE_SHIFT, ptt_binding, shift_down(u32::MAX - 80))
+                .trigger_quick_ask
+        );
+        assert!(
+            !proc
+                .process_event(SHORTCUT_DOUBLE_SHIFT, ptt_binding, shift_up(u32::MAX - 20))
+                .trigger_quick_ask
+        );
+        assert!(
+            !proc
+                .process_event(SHORTCUT_DOUBLE_SHIFT, ptt_binding, shift_down(30))
+                .trigger_quick_ask
+        );
+        assert!(
+            proc.process_event(SHORTCUT_DOUBLE_SHIFT, ptt_binding, shift_up(80))
+                .trigger_quick_ask
+        );
+    }
+
+    #[test]
+    fn click_through_timer_gating_and_clear_float_hwnd_pause_polling() {
+        static TEST_HWND_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = TEST_HWND_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_hwnd = ORDIS_FLOAT_HWND.load(Ordering::Acquire);
+        let prev_capture = CAPTURE_ALL_ACTIVE.load(Ordering::Acquire);
+
+        assert!(!should_poll_click_through(0, false));
+        assert!(!should_poll_click_through(0, true));
+        assert!(should_poll_click_through(12345, false));
+        assert!(!should_poll_click_through(12345, true));
+
+        ORDIS_FLOAT_HWND.store(4242, Ordering::SeqCst);
+        CAPTURE_ALL_ACTIVE.store(false, Ordering::SeqCst);
+        assert!(should_poll_click_through_now());
+
+        CAPTURE_ALL_ACTIVE.store(true, Ordering::SeqCst);
+        assert!(!should_poll_click_through_now());
+
+        CAPTURE_ALL_ACTIVE.store(false, Ordering::SeqCst);
+        clear_float_hwnd();
+        assert_eq!(ORDIS_FLOAT_HWND.load(Ordering::Acquire), 0);
+        assert!(!should_poll_click_through_now());
+
+        ORDIS_FLOAT_HWND.store(prev_hwnd, Ordering::SeqCst);
+        CAPTURE_ALL_ACTIVE.store(prev_capture, Ordering::SeqCst);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn key_hook_thread_exits_and_joins_deterministically_on_shutdown() {
+        static TEST_THREAD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _lock = TEST_THREAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        shutdown();
+        HOOK_SHUTDOWN.store(false, Ordering::SeqCst);
+        let (tx, _rx) = std::sync::mpsc::sync_channel::<KeyHookEvent>(KEY_EVENT_CHANNEL_CAPACITY);
+        let handle = std::thread::Builder::new()
+            .name("ordis-key-hook-test".into())
+            .spawn(move || run_windows_key_hook_thread(tx))
+            .unwrap();
+        {
+            let mut handles = hook_threads_store()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            handles.key_hook = Some(handle);
+        }
+
+        let start = std::time::Instant::now();
+        while KEY_HOOK_THREAD_ID.load(Ordering::Acquire) == 0
+            && start.elapsed() < std::time::Duration::from_secs(2)
+        {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        let quit_start = std::time::Instant::now();
+        shutdown();
+        assert!(quit_start.elapsed() < std::time::Duration::from_secs(3));
+        assert_eq!(KEY_HOOK_THREAD_ID.load(Ordering::Acquire), 0);
+        assert!(!HOOK_INITIALIZED.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn hit_test_dirty_cache_skips_unchanged_snapshots_and_invalidates_on_coord_or_gen_change() {
+        let gen_counter = AtomicU64::new(1);
+        let mut cache = HitTestDirtyCache::default();
+        let base = HitTestSnapshot {
+            cursor_x: 1120,
+            cursor_y: 620,
+            win_left: 1000,
+            win_top: 500,
+            win_right: 1500,
+            win_bottom: 760,
+            gen: gen_counter.load(Ordering::Acquire),
+        };
+
+        assert!(cache.is_dirty(base));
+        cache.record(base);
+        assert!(!cache.is_dirty(base));
+
+        assert!(cache.is_dirty(HitTestSnapshot {
+            cursor_x: 1121,
+            ..base
+        }));
+        assert!(cache.is_dirty(HitTestSnapshot {
+            win_top: 502,
+            ..base
+        }));
+
+        let next_gen = bump_hit_test_gen(&gen_counter);
+        assert_eq!(next_gen, 2);
+        let updated = HitTestSnapshot {
+            gen: next_gen,
+            ..base
+        };
+        assert!(cache.is_dirty(updated));
+        cache.record(updated);
+        assert!(!cache.is_dirty(updated));
+    }
+
+    #[test]
+    fn bounded_channel_saturation_never_drops_ptt_release_or_sticks_double_shift() {
+        let ptt_binding = PttBinding::unpack(DEFAULT_PTT_PACKED);
+
+        assert!(!is_relevant_key_event(
+            SHORTCUT_ALT_SPACE,
+            ptt_binding,
+            u16::from(b'A'),
+            true,
+            false
+        ));
+        assert!(!is_relevant_key_event(
+            SHORTCUT_ALT_SPACE,
+            ptt_binding,
+            u16::from(b'A'),
+            false,
+            true
+        ));
+        assert!(is_relevant_key_event(
+            SHORTCUT_ALT_SPACE,
+            ptt_binding,
+            0x20,
+            true,
+            false
+        ));
+        assert!(is_relevant_key_event(
+            SHORTCUT_ALT_SPACE,
+            ptt_binding,
+            u16::from(b'V'),
+            true,
+            false
+        ));
+        assert!(is_relevant_key_event(
+            SHORTCUT_ALT_SPACE,
+            ptt_binding,
+            u16::from(b'V'),
+            false,
+            true
+        ));
+        assert!(is_relevant_key_event(
+            SHORTCUT_ALT_SPACE,
+            ptt_binding,
+            0xA4,
+            false,
+            true
+        ));
+        assert!(is_relevant_key_event(
+            SHORTCUT_DOUBLE_SHIFT,
+            ptt_binding,
+            0xA0,
+            false,
+            true
+        ));
+
+        let (tx, rx) = std::sync::mpsc::sync_channel::<KeyHookEvent>(2);
+        let overflow = AtomicBool::new(false);
+        let pending_ptt_release = AtomicBool::new(false);
+        let mut proc = KeyHookEventProcessor::default();
+        let mut ptt_events = Vec::new();
+        let mut quick_asks = 0usize;
+
+        let ptt_down = KeyHookEvent {
+            vk: u16::from(b'V'),
+            now_ms: 1000,
+            is_down: true,
+            is_up: false,
+            alt_down: true,
+            ctrl_down: false,
+            shift_down: false,
+            win_down: false,
+        };
+        let shift_down = KeyHookEvent {
+            vk: 0xA0,
+            now_ms: 1050,
+            is_down: true,
+            is_up: false,
+            alt_down: false,
+            ctrl_down: false,
+            shift_down: true,
+            win_down: false,
+        };
+        assert!(enqueue_key_event_to_channel(
+            &tx,
+            ptt_down,
+            ptt_binding,
+            &overflow,
+            &pending_ptt_release
+        ));
+        assert!(enqueue_key_event_to_channel(
+            &tx,
+            shift_down,
+            ptt_binding,
+            &overflow,
+            &pending_ptt_release
+        ));
+        drain_and_reconcile_key_events(
+            &rx,
+            &mut proc,
+            SHORTCUT_DOUBLE_SHIFT,
+            ptt_binding,
+            &overflow,
+            &pending_ptt_release,
+            |_| true,
+            |active| ptt_events.push(active),
+            || quick_asks += 1,
+        );
+        assert_eq!(ptt_events, vec![true]);
+        assert!(proc.ptt.active);
+        assert!(proc.double_shift.shift_down_at.is_some());
+
+        let filler = KeyHookEvent {
+            vk: u16::from(b'X'),
+            now_ms: 1080,
+            is_down: true,
+            is_up: false,
+            alt_down: true,
+            ctrl_down: false,
+            shift_down: false,
+            win_down: false,
+        };
+        assert!(enqueue_key_event_to_channel(
+            &tx,
+            filler,
+            ptt_binding,
+            &overflow,
+            &pending_ptt_release
+        ));
+        assert!(enqueue_key_event_to_channel(
+            &tx,
+            filler,
+            ptt_binding,
+            &overflow,
+            &pending_ptt_release
+        ));
+
+        let ptt_up = KeyHookEvent {
+            vk: u16::from(b'V'),
+            now_ms: 1120,
+            is_down: false,
+            is_up: true,
+            alt_down: true,
+            ctrl_down: false,
+            shift_down: false,
+            win_down: false,
+        };
+        let shift_up = KeyHookEvent {
+            vk: 0xA0,
+            now_ms: 1130,
+            is_down: false,
+            is_up: true,
+            alt_down: false,
+            ctrl_down: false,
+            shift_down: false,
+            win_down: false,
+        };
+        assert!(enqueue_key_event_to_channel(
+            &tx,
+            ptt_up,
+            ptt_binding,
+            &overflow,
+            &pending_ptt_release
+        ));
+        assert!(enqueue_key_event_to_channel(
+            &tx,
+            shift_up,
+            ptt_binding,
+            &overflow,
+            &pending_ptt_release
+        ));
+        assert!(overflow.load(Ordering::SeqCst));
+        assert!(pending_ptt_release.load(Ordering::SeqCst));
+
+        drain_and_reconcile_key_events(
+            &rx,
+            &mut proc,
+            SHORTCUT_DOUBLE_SHIFT,
+            ptt_binding,
+            &overflow,
+            &pending_ptt_release,
+            |_| false,
+            |active| ptt_events.push(active),
+            || quick_asks += 1,
+        );
+        assert_eq!(ptt_events, vec![true, false]);
+        assert!(!proc.ptt.active);
+        assert_eq!(proc.double_shift.shift_down_at, None);
+        assert!(!overflow.load(Ordering::SeqCst));
+        assert!(!pending_ptt_release.load(Ordering::SeqCst));
+
+        // Subsequent clean double-Shift tap recovers immediately after overflow reset.
+        for (t, is_down) in [(2000, true), (2050, false), (2120, true), (2170, false)] {
+            let evt = KeyHookEvent {
+                vk: 0xA0,
+                now_ms: t,
+                is_down,
+                is_up: !is_down,
+                alt_down: false,
+                ctrl_down: false,
+                shift_down: is_down,
+                win_down: false,
+            };
+            assert!(enqueue_key_event_to_channel(
+                &tx,
+                evt,
+                ptt_binding,
+                &overflow,
+                &pending_ptt_release
+            ));
+            drain_and_reconcile_key_events(
+                &rx,
+                &mut proc,
+                SHORTCUT_DOUBLE_SHIFT,
+                ptt_binding,
+                &overflow,
+                &pending_ptt_release,
+                |_| false,
+                |active| ptt_events.push(active),
+                || quick_asks += 1,
+            );
+        }
+        assert_eq!(quick_asks, 1);
+
+        // Dropped Alt modifier release under saturation also reconciles PTT off even if V is still held.
+        assert!(enqueue_key_event_to_channel(
+            &tx,
+            ptt_down,
+            ptt_binding,
+            &overflow,
+            &pending_ptt_release
+        ));
+        assert!(enqueue_key_event_to_channel(
+            &tx,
+            filler,
+            ptt_binding,
+            &overflow,
+            &pending_ptt_release
+        ));
+        let alt_up = KeyHookEvent {
+            vk: 0xA4,
+            now_ms: 2500,
+            is_down: false,
+            is_up: true,
+            alt_down: false,
+            ctrl_down: false,
+            shift_down: false,
+            win_down: false,
+        };
+        assert!(enqueue_key_event_to_channel(
+            &tx,
+            alt_up,
+            ptt_binding,
+            &overflow,
+            &pending_ptt_release
+        ));
+        drain_and_reconcile_key_events(
+            &rx,
+            &mut proc,
+            SHORTCUT_ALT_SPACE,
+            ptt_binding,
+            &overflow,
+            &pending_ptt_release,
+            |vk| vk == u16::from(b'V'),
+            |active| ptt_events.push(active),
+            || quick_asks += 1,
+        );
+        assert_eq!(ptt_events, vec![true, false, true, false]);
+        assert!(!proc.ptt.active);
+
+        // Live key state check reconciles stuck PTT off on overflow even without pending_ptt_release.
+        proc.ptt.active = true;
+        overflow.store(true, Ordering::SeqCst);
+        drain_and_reconcile_key_events(
+            &rx,
+            &mut proc,
+            SHORTCUT_ALT_SPACE,
+            ptt_binding,
+            &overflow,
+            &pending_ptt_release,
+            |_| false,
+            |active| ptt_events.push(active),
+            || quick_asks += 1,
+        );
+        assert_eq!(ptt_events, vec![true, false, true, false, false]);
+        assert!(!proc.ptt.active);
+    }
+
+    #[test]
+    fn quick_ask_dispatch_gate_blocks_during_shutdown_or_hidden_float() {
+        assert!(!should_dispatch_quick_ask_shortcut(true, 12345));
+        assert!(!should_dispatch_quick_ask_shortcut(true, 0));
+        assert!(!should_dispatch_quick_ask_shortcut(false, 0));
+        assert!(should_dispatch_quick_ask_shortcut(false, 12345));
     }
 }

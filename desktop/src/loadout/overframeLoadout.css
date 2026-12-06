@@ -1,0 +1,2794 @@
+/* Overframe-style Mod Loadout Builder — theme-adaptive, container-query responsive & tiered motion */
+
+.plannerPageHost {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  width: 100%;
+}
+
+.plannerPageHost > .plannerTabs {
+  flex-shrink: 0;
+}
+
+.mlbAssetIcon {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.mlbAssetIcon.is-xs {
+  width: 12px;
+  height: 12px;
+}
+
+.mlbWorkspace,
+.mlbPortalRoot {
+  --mlb-bg-1: var(--color-bg-1, #101520);
+  --mlb-bg-2: var(--color-bg-2, #151b28);
+  --mlb-bg-3: var(--color-bg-3, #1c2436);
+  --mlb-card: var(--color-card, #182030);
+  --mlb-card-hover: var(--color-card-hover, #232c42);
+  --mlb-card-active: var(--color-card-active, #2b3550);
+  --mlb-text: var(--color-text, #eef2f9);
+  --mlb-text-bg: var(--color-text-bg, #f4f7fc);
+  --mlb-muted: var(--theme-muted, var(--color-navigation-hover, #9aa4b6));
+  --mlb-border: var(--theme-border, var(--ui-line, rgba(255, 255, 255, 0.11)));
+  --mlb-border-strong: var(--ui-line-strong, rgba(255, 255, 255, 0.24));
+  --mlb-accent: var(--color-tab-active, #5923cb);
+  --mlb-accent-soft: var(--color-tab-lighter, #b59dff);
+  --mlb-mint: color-mix(in srgb, var(--color-buy-active, #11a64f) 56%, #6ee7b7);
+  --mlb-gold: color-mix(in srgb, var(--color-tab-lighter, #e6c27a) 28%, #e6c27a);
+  --mlb-danger: color-mix(in srgb, var(--color-sell-active, #af2d2d) 58%, #f87171);
+
+  --mlb-rarity-common: #c88a5a;
+  --mlb-rarity-uncommon: #9fb8d4;
+  --mlb-rarity-rare: #e6be6c;
+  --mlb-rarity-primed: #e2e8f8;
+  --mlb-rarity-galvanized: #7dd3fc;
+  --mlb-rarity-umbral: #d9b55c;
+  --mlb-rarity-archon: #f59e0b;
+  --mlb-rarity-riven: #c084fc;
+
+  color: var(--mlb-text);
+  font-size: 13px;
+  box-sizing: border-box;
+}
+
+.mlbWorkspace *,
+.mlbPortalRoot * {
+  box-sizing: border-box;
+}
+
+html[data-custom-theme='true'] .mlbWorkspace svg,
+html[data-custom-theme='true'] .mlbPortalRoot svg {
+  color: inherit;
+}
+
+.mlbLoading {
+  padding: 36px 16px;
+  text-align: center;
+  color: var(--mlb-muted);
+  font-size: 13px;
+}
+
+.mlbWorkspace {
+  width: 100%;
+  max-width: none;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 2px 0 8px;
+  overflow: hidden;
+  container: mlb-root / inline-size;
+}
+
+/* Top Builder Command Header */
+.mlbWorkspace > .mlbHeader,
+.mlbHeader {
+  position: static;
+  width: 100%;
+  height: auto;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-2) 96%, transparent);
+  z-index: var(--z-sticky, 20);
+}
+
+.mlbHeaderRow {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mlbHeaderRow.is-toolbar {
+  padding-top: 8px;
+  border-top: 1px solid var(--mlb-border);
+}
+
+.mlbHeaderGroup {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.mlbHeaderGroup.is-grow {
+  flex: 1 1 320px;
+}
+
+.mlbEquipTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  max-width: 240px;
+  padding: 3px 9px 3px 4px;
+  border-radius: 8px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-3) 86%, transparent);
+  color: var(--mlb-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbEquipTrigger:hover {
+  background: var(--mlb-card-hover);
+  border-color: var(--mlb-border-strong);
+}
+
+.mlbEquipTriggerArt {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  object-fit: contain;
+  background: var(--mlb-bg-1);
+  border: 1px solid var(--mlb-border);
+  flex-shrink: 0;
+}
+
+.mlbEquipTriggerName {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mlbTitleWrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 160px;
+  min-width: 140px;
+  max-width: 340px;
+}
+
+.mlbTitleInput {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-1) 82%, transparent);
+  color: var(--mlb-text);
+  font-size: 13.5px;
+  font-weight: 700;
+  transition: border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbTitleInput:hover {
+  border-color: var(--mlb-border-strong);
+}
+
+.mlbTitleInput:focus {
+  outline: none;
+  border-color: var(--mlb-accent-soft);
+}
+
+.mlbDirtyPill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  color: var(--mlb-gold);
+  background: color-mix(in srgb, var(--mlb-gold) 15%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mlb-gold) 44%, transparent);
+}
+
+/* Shared Buttons & Controls */
+.mlbBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-3) 84%, transparent);
+  color: var(--mlb-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbBtn:hover:not(:disabled) {
+  background: var(--mlb-card-hover);
+  border-color: var(--mlb-border-strong);
+}
+
+.mlbBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.mlbBtn.is-compact {
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+.mlbBtn.is-full {
+  width: 100%;
+}
+
+.mlbBtn.is-primary {
+  border-color: color-mix(in srgb, var(--mlb-mint) 52%, transparent);
+  background: color-mix(in srgb, var(--mlb-mint) 16%, transparent);
+  color: var(--mlb-mint);
+}
+
+.mlbBtn.is-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mlb-mint) 24%, transparent);
+}
+
+.mlbBtn.is-gold {
+  border-color: color-mix(in srgb, var(--mlb-gold) 55%, transparent);
+  background: color-mix(in srgb, var(--mlb-gold) 16%, transparent);
+  color: var(--mlb-gold);
+}
+
+.mlbBtn.is-gold:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mlb-gold) 24%, transparent);
+}
+
+.mlbBtn.is-accent {
+  border-color: color-mix(in srgb, var(--mlb-accent-soft) 50%, transparent);
+  background: color-mix(in srgb, var(--mlb-accent) 22%, transparent);
+  color: var(--mlb-text);
+}
+
+.mlbBtn.is-accent:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mlb-accent) 32%, transparent);
+}
+
+.mlbBtn.is-danger {
+  border-color: color-mix(in srgb, var(--mlb-danger) 55%, transparent);
+  background: color-mix(in srgb, var(--mlb-danger) 16%, transparent);
+  color: var(--mlb-danger);
+}
+
+.mlbBtn.is-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mlb-danger) 24%, transparent);
+}
+
+.mlbBtn.is-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--mlb-muted);
+}
+
+.mlbBtn.is-ghost:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mlb-card-hover) 60%, transparent);
+  color: var(--mlb-text);
+}
+
+.mlbIconBtn {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--mlb-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbIconBtn:hover {
+  background: color-mix(in srgb, var(--mlb-card-hover) 72%, transparent);
+  color: var(--mlb-text);
+}
+
+.mlbIconBtn.is-danger:hover {
+  background: color-mix(in srgb, var(--mlb-danger) 16%, transparent);
+  color: var(--mlb-danger);
+}
+
+.mlbCountBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--mlb-text) 12%, transparent);
+  color: var(--mlb-text);
+}
+
+/* Reactor / Catalyst Switch Pill */
+.mlbTogglePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-1) 75%, transparent);
+  color: var(--mlb-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbTogglePill.is-active {
+  border-color: color-mix(in srgb, var(--mlb-gold) 58%, transparent);
+  background: color-mix(in srgb, var(--mlb-gold) 14%, transparent);
+  color: var(--mlb-gold);
+}
+
+.mlbToggleTrack {
+  position: relative;
+  width: 26px;
+  height: 14px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--mlb-text) 20%, transparent);
+  transition: background-color var(--motion-t1-base, 150ms) ease;
+}
+
+.mlbTogglePill.is-active .mlbToggleTrack {
+  background: color-mix(in srgb, var(--mlb-gold) 78%, transparent);
+}
+
+.mlbToggleThumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  transform: translateX(0);
+  transition: transform var(--motion-t1-base, 150ms) var(--ease-out-expo, ease);
+}
+
+.mlbTogglePill.is-active .mlbToggleThumb {
+  transform: translateX(12px);
+}
+
+/* Segmented Mode Switcher */
+.mlbModeGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 9px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-1) 82%, transparent);
+  flex-shrink: 0;
+}
+
+.mlbModeBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--mlb-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbModeBtn:hover {
+  color: var(--mlb-text);
+}
+
+.mlbModeBtn.is-active {
+  color: var(--mlb-text-bg);
+}
+
+.mlbModeHint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--mlb-gold);
+  background: color-mix(in srgb, var(--mlb-gold) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mlb-gold) 44%, transparent);
+}
+
+.mlbTelemetryPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-3) 82%, transparent);
+  color: var(--mlb-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbTelemetryPill:hover {
+  background: var(--mlb-card-hover);
+  border-color: var(--mlb-border-strong);
+}
+
+.mlbTelemetryPill.is-open {
+  border-color: color-mix(in srgb, var(--mlb-accent-soft) 55%, transparent);
+  background: color-mix(in srgb, var(--mlb-accent) 22%, transparent);
+}
+
+.mlbTelemetryPill.is-ready {
+  border-color: color-mix(in srgb, var(--mlb-mint) 48%, transparent);
+  color: var(--mlb-mint);
+}
+
+.mlbTelemetryPill.is-warn {
+  border-color: color-mix(in srgb, var(--mlb-gold) 50%, transparent);
+}
+
+/* Main Split Workspace */
+.mlbBody {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 268px minmax(0, 1fr) 312px;
+  gap: 12px;
+  align-items: stretch;
+  overflow: hidden;
+}
+
+.mlbBody.is-dock-collapsed {
+  grid-template-columns: 268px minmax(0, 1fr);
+}
+
+/* Left Stats Sidebar */
+.mlbStatsPanel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-2) 95%, transparent);
+}
+
+.mlbStatsMobileBar {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--mlb-border);
+  background: transparent;
+  border-left: 0;
+  border-right: 0;
+  border-top: 0;
+  color: var(--mlb-text);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  width: 100%;
+  text-align: left;
+}
+
+.mlbStatsScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.mlbEquipHero {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--mlb-border);
+}
+
+.mlbEquipHeroArt {
+  width: 56px;
+  height: 56px;
+  border-radius: 10px;
+  object-fit: contain;
+  padding: 3px;
+  background: color-mix(in srgb, var(--mlb-bg-1) 86%, transparent);
+  border: 1px solid var(--mlb-border);
+  flex-shrink: 0;
+}
+
+.mlbEquipHeroMeta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mlbEquipHeroMeta h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mlbEquipSub {
+  font-size: 11px;
+  color: var(--mlb-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mlbTemplateBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--mlb-accent-soft);
+  background: color-mix(in srgb, var(--mlb-accent) 20%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mlb-accent-soft) 32%, transparent);
+}
+
+.mlbShardsRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.mlbShardPip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  background: color-mix(in srgb, var(--mlb-card) 92%, transparent);
+  border: 1px solid var(--mlb-border);
+}
+
+.mlbShardDiamond {
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  border-radius: 1px;
+  flex-shrink: 0;
+}
+
+/* Weapon DPS Hero Banner */
+.mlbDpsBanner {
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--mlb-mint) 36%, var(--mlb-border));
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--mlb-mint) 12%, var(--mlb-card)),
+    color-mix(in srgb, var(--mlb-bg-1) 86%, transparent)
+  );
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.mlbDpsGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mlbDpsMetric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mlbDpsMetric span {
+  font-size: 10.5px;
+  color: var(--mlb-muted);
+  white-space: nowrap;
+}
+
+.mlbDpsMetric strong {
+  font-size: 16px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--mlb-mint);
+}
+
+.mlbDpsMetric.is-gold strong {
+  color: var(--mlb-gold);
+}
+
+.mlbDpsMetric.is-warn strong {
+  color: var(--mlb-danger);
+}
+
+.mlbDpsMetric.is-neutral strong {
+  color: var(--mlb-text);
+}
+
+.mlbDpsSubRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--mlb-border);
+  font-size: 11px;
+  color: var(--mlb-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.mlbDpsSubRow strong {
+  color: var(--mlb-gold);
+}
+
+/* Stat Sections & Tabular Rows */
+.mlbStatSection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mlbStatSectionHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--mlb-muted);
+}
+
+.mlbStatTable {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.mlbStatRow {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--mlb-card) 68%, transparent);
+}
+
+.mlbStatRow:nth-child(even) {
+  background: color-mix(in srgb, var(--mlb-bg-1) 46%, transparent);
+}
+
+.mlbStatRowMain {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mlbStatLabel {
+  font-size: 11.5px;
+  color: var(--mlb-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mlbStatValues {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mlbStatBase {
+  font-size: 10.5px;
+  color: var(--mlb-muted);
+  opacity: 0.8;
+}
+
+.mlbStatFinal {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--mlb-text);
+}
+
+.mlbStatDelta {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+
+.mlbStatDelta.is-pos {
+  color: var(--mlb-mint);
+  background: color-mix(in srgb, var(--mlb-mint) 14%, transparent);
+}
+
+.mlbStatDelta.is-neg {
+  color: var(--mlb-danger);
+  background: color-mix(in srgb, var(--mlb-danger) 14%, transparent);
+}
+
+.mlbStatDelta.is-cap {
+  color: var(--mlb-gold);
+  background: color-mix(in srgb, var(--mlb-gold) 14%, transparent);
+}
+
+.mlbStatBar {
+  position: relative;
+  height: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--mlb-text) 12%, transparent);
+  overflow: hidden;
+}
+
+.mlbStatBarFill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  border-radius: 999px;
+  background: var(--mlb-accent-soft);
+  transition: transform 240ms var(--ease-out-expo, ease);
+}
+
+.mlbStatBarFill.is-pos {
+  background: var(--mlb-mint);
+}
+
+.mlbStatBarFill.is-neg {
+  background: var(--mlb-danger);
+}
+
+.mlbStatBarMark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--mlb-text) 55%, transparent);
+  pointer-events: none;
+}
+
+/* Crit Tier & Element Chips */
+.mlbCritBadge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.mlbCritBadge.is-normal {
+  background: color-mix(in srgb, var(--mlb-text) 12%, transparent);
+  color: var(--mlb-text);
+}
+
+.mlbCritBadge.is-yellow {
+  background: rgba(250, 204, 21, 0.2);
+  color: #fde047;
+}
+
+.mlbCritBadge.is-orange {
+  background: rgba(251, 146, 60, 0.22);
+  color: #fdba74;
+}
+
+.mlbCritBadge.is-red,
+.mlbCritBadge.is-red_plus {
+  background: rgba(248, 113, 113, 0.24);
+  color: #fca5a5;
+}
+
+.mlbElementsRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.mlbElementChip {
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-card) 92%, transparent);
+  color: var(--mlb-text);
+}
+
+.mlbElementChip.is-heat { color: #fb923c; border-color: rgba(251, 146, 60, 0.4); }
+.mlbElementChip.is-cold { color: #7dd3fc; border-color: rgba(125, 211, 252, 0.4); }
+.mlbElementChip.is-electricity { color: #c4b5fd; border-color: rgba(196, 181, 253, 0.4); }
+.mlbElementChip.is-toxin { color: #4ade80; border-color: rgba(74, 222, 128, 0.4); }
+.mlbElementChip.is-viral { color: #f472b6; border-color: rgba(244, 114, 182, 0.42); }
+.mlbElementChip.is-corrosive { color: #a3e635; border-color: rgba(163, 230, 53, 0.42); }
+.mlbElementChip.is-radiation { color: #facc15; border-color: rgba(250, 204, 21, 0.42); }
+.mlbElementChip.is-magnetic { color: #93c5fd; border-color: rgba(147, 197, 253, 0.42); }
+.mlbElementChip.is-blast { color: #fca5a5; border-color: rgba(252, 165, 165, 0.4); }
+.mlbElementChip.is-gas { color: #5eead4; border-color: rgba(94, 234, 212, 0.4); }
+.mlbElementChip.is-slash { color: #fda4af; border-color: rgba(253, 164, 175, 0.36); }
+.mlbElementChip.is-void { color: #5eead4; border-color: rgba(94, 234, 212, 0.45); }
+
+/* Set Bonuses & Fallback */
+.mlbSetList {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mlbSetRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--mlb-card) 82%, transparent);
+  border: 1px solid var(--mlb-border);
+  font-size: 11.5px;
+}
+
+.mlbSetPips {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.mlbSetPip {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--mlb-text) 18%, transparent);
+}
+
+.mlbSetPip.is-filled {
+  background: var(--mlb-gold);
+}
+
+.mlbStatsFallback {
+  padding: 10px;
+  border-radius: 9px;
+  border: 1px dashed var(--mlb-border-strong);
+  background: color-mix(in srgb, var(--mlb-bg-1) 55%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--mlb-muted);
+  line-height: 1.45;
+}
+
+/* Center Column: Mod Canvas + Bottom Mod Tray */
+.mlbCenterCol {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  gap: 12px;
+  padding-right: 2px;
+}
+
+.mlbCanvas {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-2) 96%, transparent);
+}
+
+/* Signature Overframe Capacity Bar */
+.mlbCapacityBar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-1) 74%, transparent);
+}
+
+.mlbCapacityHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mlbCapacityNumbers {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mlbCapacityLabel {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--mlb-muted);
+}
+
+.mlbCapacityValue {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--mlb-text);
+}
+
+.mlbCapacityRemain {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.mlbCapacityRemain.is-normal {
+  color: var(--mlb-mint);
+  background: color-mix(in srgb, var(--mlb-mint) 15%, transparent);
+}
+
+.mlbCapacityRemain.is-warning {
+  color: var(--mlb-gold);
+  background: color-mix(in srgb, var(--mlb-gold) 16%, transparent);
+}
+
+.mlbCapacityRemain.is-overflow {
+  color: var(--mlb-danger);
+  background: color-mix(in srgb, var(--mlb-danger) 18%, transparent);
+}
+
+.mlbCapacityMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mlbCapacityFormula {
+  font-size: 11px;
+  color: var(--mlb-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.mlbFormaChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--mlb-gold);
+  background: color-mix(in srgb, var(--mlb-gold) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mlb-gold) 38%, transparent);
+}
+
+.mlbCapacityTrack {
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--mlb-text) 10%, transparent);
+  border: 1px solid var(--mlb-border);
+}
+
+.mlbCapacityFill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  border-radius: 999px;
+  background: var(--mlb-mint);
+  transition:
+    transform 260ms var(--ease-out-expo, ease),
+    background-color var(--motion-t1-base, 150ms) ease;
+}
+
+.mlbCapacityFill.is-warning {
+  background: var(--mlb-gold);
+}
+
+.mlbCapacityFill.is-overflow {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--mlb-danger),
+    var(--mlb-danger) 8px,
+    color-mix(in srgb, var(--mlb-danger) 68%, #000) 8px,
+    color-mix(in srgb, var(--mlb-danger) 68%, #000) 16px
+  );
+}
+
+/* Conflict & Status Banners */
+.mlbConflictBanner {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--mlb-danger) 50%, transparent);
+  background: color-mix(in srgb, var(--mlb-danger) 12%, var(--mlb-bg-1));
+  color: var(--mlb-danger);
+  font-size: 11.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mlbConflictBanner ul {
+  margin: 0;
+  padding-left: 16px;
+}
+
+.mlbNoticeBanner {
+  padding: 7px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  background: color-mix(in srgb, var(--mlb-mint) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--mlb-mint) 36%, transparent);
+  color: var(--mlb-mint);
+}
+
+/* Mod Grid Geometry */
+.mlbTopRow {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mlbTopRow .mlbSlotDragRoot {
+  width: clamp(162px, 24%, 212px);
+}
+
+.mlbMainGrid {
+  display: grid;
+  gap: 10px;
+}
+
+.mlbMainGrid.is-cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.mlbMainGrid.is-cols-5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+/* Outer @dnd-kit Drag Root — never add hover transforms here */
+.mlbSlotDragRoot {
+  position: relative;
+  min-width: 0;
+  touch-action: none;
+}
+
+.mlbSlotDragRoot.is-dragging {
+  opacity: 0.32;
+  z-index: 4;
+}
+
+/* Inner Overframe Mod Card */
+.mlbSlotCard {
+  position: relative;
+  height: 136px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid rgba(190, 206, 232, 0.26);
+  background: #101521;
+  padding: 8px 8px 6px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  user-select: none;
+  transition:
+    transform var(--motion-t1-base, 150ms) var(--ease-out-expo, ease),
+    border-color var(--motion-t1-fast, 110ms) ease,
+    box-shadow var(--motion-t1-fast, 110ms) ease,
+    opacity var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbSlotCard::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 3;
+  background: transparent;
+  pointer-events: none;
+}
+
+.mlbSlotDragRoot:not(.is-dragging) .mlbSlotCard:hover {
+  transform: translateY(var(--motion-t2-lift, -2px));
+  border-color: color-mix(in srgb, var(--mlb-gold) 78%, transparent);
+}
+
+/* Rarity Framing */
+.mlbSlotCard.is-rarity-common { border-color: rgba(200, 138, 90, 0.54); }
+.mlbSlotCard.is-rarity-common::before { background: var(--mlb-rarity-common); }
+
+.mlbSlotCard.is-rarity-uncommon { border-color: rgba(159, 184, 212, 0.56); }
+.mlbSlotCard.is-rarity-uncommon::before { background: var(--mlb-rarity-uncommon); }
+
+.mlbSlotCard.is-rarity-rare { border-color: rgba(230, 190, 108, 0.68); }
+.mlbSlotCard.is-rarity-rare::before { background: var(--mlb-rarity-rare); }
+
+.mlbSlotCard.is-rarity-primed { border-color: rgba(226, 232, 248, 0.68); }
+.mlbSlotCard.is-rarity-primed::before {
+  background: linear-gradient(90deg, #cbd5e1, #ffffff, #cbd5e1);
+}
+
+.mlbSlotCard.is-rarity-galvanized { border-color: rgba(125, 211, 252, 0.66); }
+.mlbSlotCard.is-rarity-galvanized::before {
+  background: linear-gradient(90deg, #38bdf8, #e0f2fe, #38bdf8);
+}
+
+.mlbSlotCard.is-rarity-umbral { border-color: rgba(217, 181, 92, 0.72); }
+.mlbSlotCard.is-rarity-umbral::before {
+  background: linear-gradient(90deg, #926d27, #f5d689, #926d27);
+}
+
+.mlbSlotCard.is-rarity-archon { border-color: rgba(245, 158, 11, 0.72); }
+.mlbSlotCard.is-rarity-archon::before {
+  background: linear-gradient(90deg, #ef4444, #f59e0b, #fde047);
+}
+
+.mlbSlotCard.is-rarity-riven { border-color: rgba(192, 132, 252, 0.76); }
+.mlbSlotCard.is-rarity-riven::before {
+  background: linear-gradient(90deg, #9333ea, #d8b4fe, #a855f7);
+}
+
+/* Interactive & Mode States */
+.mlbSlotCard.is-empty {
+  border-style: dashed;
+  border-color: var(--mlb-border-strong);
+  background: color-mix(in srgb, var(--mlb-bg-1) 66%, transparent);
+}
+
+.mlbSlotCard.is-targeted {
+  border-style: solid;
+  border-color: var(--mlb-accent-soft);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mlb-accent-soft) 34%, transparent);
+}
+
+.mlbSlotCard.is-forma-mode {
+  border-color: color-mix(in srgb, var(--mlb-gold) 70%, transparent);
+}
+
+.mlbSlotCard.is-swap-source {
+  border-style: solid;
+  border-color: var(--mlb-gold);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mlb-gold) 44%, transparent);
+}
+
+.mlbSlotCard.is-swap-target:hover {
+  border-color: var(--mlb-mint);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mlb-mint) 34%, transparent);
+}
+
+.mlbSlotCard.is-drop-valid {
+  border-style: solid;
+  border-color: var(--mlb-mint);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mlb-mint) 38%, transparent);
+}
+
+.mlbSlotCard.is-drop-invalid {
+  opacity: 0.42;
+  border-color: var(--mlb-danger);
+}
+
+/* Artwork & Guaranteed Dark Bottom Scrim */
+.mlbSlotArt {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 68%;
+  object-fit: cover;
+  object-position: center 16%;
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+.mlbSlotScrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(9, 13, 21, 0.22) 0%,
+    rgba(9, 13, 21, 0.66) 50%,
+    rgba(9, 13, 21, 0.95) 72%,
+    rgba(9, 13, 21, 0.99) 100%
+  );
+  pointer-events: none;
+}
+
+.mlbSlotHitArea {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.mlbSlotHitArea:focus-visible {
+  outline: 2px solid var(--mlb-gold);
+  outline-offset: -2px;
+}
+
+.mlbSlotTop,
+.mlbSlotMid,
+.mlbSlotFoot,
+.mlbEmptySlotBody {
+  position: relative;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.mlbSlotTop button,
+.mlbSlotFoot button {
+  pointer-events: auto;
+}
+
+.mlbSlotTop {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mlbPolBtn {
+  width: 24px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(10, 14, 22, 0.84);
+  color: #edf2fa;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition:
+    border-color var(--motion-t1-fast, 110ms) ease,
+    background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbPolBtn:hover,
+.mlbSlotCard.is-forma-mode .mlbPolBtn {
+  border-color: var(--mlb-gold);
+  background: rgba(24, 20, 12, 0.92);
+}
+
+.mlbPolEmpty {
+  font-size: 11px;
+  opacity: 0.56;
+}
+
+.mlbDrainPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  background: rgba(10, 14, 22, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f4f7fc;
+}
+
+.mlbDrainPill.is-match {
+  color: #4ade80;
+  border-color: rgba(74, 222, 128, 0.42);
+}
+
+.mlbDrainPill.is-mismatch {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.44);
+}
+
+.mlbRemoveBtn {
+  margin-left: auto;
+  width: 21px;
+  height: 21px;
+  border-radius: 5px;
+  border: 0;
+  padding: 0;
+  background: rgba(10, 14, 22, 0.8);
+  color: rgba(240, 244, 252, 0.78);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--motion-t1-fast, 110ms) ease,
+    color var(--motion-t1-fast, 110ms) ease,
+    background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbSlotCard:hover .mlbRemoveBtn,
+.mlbSlotCard:focus-within .mlbRemoveBtn {
+  opacity: 1;
+}
+
+.mlbRemoveBtn:hover {
+  color: #fca5a5;
+  background: rgba(127, 29, 29, 0.82);
+}
+
+.mlbEmptySlotBody {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: var(--mlb-muted);
+  text-align: center;
+}
+
+.mlbEmptySlotKind {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.mlbEmptySlotHint {
+  font-size: 10px;
+  opacity: 0.72;
+}
+
+.mlbSlotMid {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mlbSlotName {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: #f4f7fc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mlbSlotPreview {
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: rgba(226, 234, 248, 0.78);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mlbSlotFoot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.mlbSlotControls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.mlbRankStepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 3px;
+  border-radius: 5px;
+  background: rgba(8, 12, 20, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 10px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #f0f4fc;
+}
+
+.mlbRankStepper button {
+  width: 15px;
+  height: 15px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.mlbRankStepper button:disabled {
+  opacity: 0.34;
+  cursor: default;
+}
+
+.mlbOwnPill {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.mlbOwnPill.is-owned_ready {
+  background: rgba(34, 197, 94, 0.24);
+  color: #6ee7b7;
+}
+
+.mlbOwnPill.is-owned_underleveled {
+  background: rgba(234, 179, 8, 0.26);
+  color: #fde047;
+}
+
+.mlbOwnPill.is-missing_tradable {
+  background: rgba(239, 68, 68, 0.26);
+  color: #fca5a5;
+}
+
+.mlbOwnPill.is-missing_untradable {
+  background: rgba(148, 163, 184, 0.24);
+  color: #cbd5e1;
+}
+
+/* Interactive Rank Pips Along Bottom Edge */
+.mlbRankPips {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 7px;
+}
+
+.mlbRankPipBtn {
+  width: 6px;
+  height: 5px;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: rgba(255, 255, 255, 0.2);
+  cursor: pointer;
+  transition: background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbRankPipBtn:hover {
+  background: rgba(255, 255, 255, 0.52);
+}
+
+.mlbRankPipBtn.is-filled {
+  background: #7dd3fc;
+}
+
+.mlbSlotCard.is-rarity-rare .mlbRankPipBtn.is-filled,
+.mlbSlotCard.is-rarity-umbral .mlbRankPipBtn.is-filled,
+.mlbSlotCard.is-rarity-archon .mlbRankPipBtn.is-filled {
+  background: #f5d06c;
+}
+
+.mlbSlotCard.is-rarity-riven .mlbRankPipBtn.is-filled {
+  background: #d8b4fe;
+}
+
+/* Inline Polarity Popover */
+.mlbPolPopover {
+  position: absolute;
+  top: 34px;
+  left: 6px;
+  z-index: var(--z-popover, 320);
+  width: 196px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--mlb-border-strong);
+  background: var(--mlb-bg-2);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mlbPolPopoverTitle {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--mlb-muted);
+}
+
+.mlbPolPopoverGrid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.mlbPolOption {
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-card) 88%, transparent);
+  color: var(--mlb-text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition:
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbPolOption:hover {
+  background: var(--mlb-card-hover);
+  border-color: var(--mlb-gold);
+}
+
+.mlbPolOption.is-active {
+  border-color: var(--mlb-gold);
+  background: color-mix(in srgb, var(--mlb-gold) 20%, transparent);
+  color: var(--mlb-gold);
+}
+
+/* Arcanes Row */
+.mlbArcaneRow {
+  display: flex;
+  justify-content: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+.mlbArcaneRow .mlbSlotDragRoot {
+  width: clamp(220px, 42%, 284px);
+}
+
+.mlbArcaneCard {
+  position: relative;
+  height: 82px;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--mlb-border-strong);
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--mlb-card) 94%, transparent),
+    color-mix(in srgb, var(--mlb-bg-1) 96%, transparent)
+  );
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  user-select: none;
+  transition:
+    transform var(--motion-t1-base, 150ms) var(--ease-out-expo, ease),
+    border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbSlotDragRoot:not(.is-dragging) .mlbArcaneCard:hover {
+  transform: translateY(var(--motion-t2-lift, -2px));
+  border-color: color-mix(in srgb, var(--mlb-gold) 74%, transparent);
+}
+
+.mlbArcaneCard.is-empty {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--mlb-bg-1) 66%, transparent);
+}
+
+.mlbArcaneCard.is-targeted {
+  border-style: solid;
+  border-color: var(--mlb-accent-soft);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mlb-accent-soft) 34%, transparent);
+}
+
+.mlbArcaneCard.is-drop-valid {
+  border-style: solid;
+  border-color: var(--mlb-mint);
+}
+
+.mlbArcaneHex {
+  position: relative;
+  z-index: 2;
+  width: 50px;
+  height: 50px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--mlb-bg-1) 90%, transparent);
+  clip-path: polygon(25% 4%, 75% 4%, 100% 50%, 75% 96%, 25% 96%, 0% 50%);
+  pointer-events: none;
+}
+
+.mlbArcaneHex img {
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+}
+
+.mlbArcaneBody {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  pointer-events: none;
+}
+
+.mlbArcaneBody button {
+  pointer-events: auto;
+}
+
+.mlbArcaneHead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mlbArcaneName {
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--mlb-text);
+}
+
+.mlbArcaneFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mlbArcanePips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mlbArcanePip {
+  width: 7px;
+  height: 7px;
+  padding: 0;
+  border: 0;
+  transform: rotate(45deg);
+  background: color-mix(in srgb, var(--mlb-text) 20%, transparent);
+  cursor: pointer;
+}
+
+.mlbArcanePip.is-filled {
+  background: var(--mlb-gold);
+}
+
+/* Rich Hover Tooltip */
+.mlbModTooltip {
+  position: fixed;
+  z-index: var(--z-popover, 320);
+  width: 268px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--mlb-border-strong);
+  background: color-mix(in srgb, var(--mlb-bg-2) 98%, transparent);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.mlbModTooltipHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mlbModTooltipHead strong {
+  font-size: 13px;
+}
+
+.mlbModTooltipStats {
+  margin: 0;
+  padding-left: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--mlb-text);
+}
+
+.mlbModTooltipMeta {
+  padding-top: 5px;
+  border-top: 1px solid var(--mlb-border);
+  font-size: 11px;
+  color: var(--mlb-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Drag Overlay Ghost */
+.mlbDragOverlay {
+  width: 184px;
+  pointer-events: none;
+  transform: scale(1.03);
+  filter: drop-shadow(0 16px 28px rgba(0, 0, 0, 0.54));
+}
+
+/* Bottom Interactive Mod & Arcane Library Tray */
+.mlbTray {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-2) 95%, transparent);
+  flex: 1 0 360px;
+  min-height: 360px;
+}
+
+.mlbTrayTargetBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--mlb-accent-soft) 45%, transparent);
+  background: color-mix(in srgb, var(--mlb-accent) 18%, transparent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.mlbTrayToolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mlbTraySearch {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 200px;
+  min-width: 170px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-1) 86%, transparent);
+  color: var(--mlb-muted);
+}
+
+.mlbTraySearch:focus-within {
+  border-color: var(--mlb-accent-soft);
+}
+
+.mlbTraySearch input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--mlb-text);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.mlbTrayTabs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+
+.mlbTrayTab {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-1) 66%, transparent);
+  color: var(--mlb-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbTrayTab:hover {
+  color: var(--mlb-text);
+  border-color: var(--mlb-border-strong);
+}
+
+.mlbTrayTab.is-active {
+  border-color: transparent;
+  background: transparent;
+  color: var(--mlb-text-bg);
+}
+
+.mlbTraySubRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mlbTrayPolStrip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.mlbTrayPolBtn {
+  min-width: 26px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-1) 70%, transparent);
+  color: var(--mlb-muted);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mlbTrayPolBtn:hover {
+  color: var(--mlb-text);
+  border-color: var(--mlb-border-strong);
+}
+
+.mlbTrayPolBtn.is-active {
+  color: var(--mlb-gold);
+  border-color: color-mix(in srgb, var(--mlb-gold) 58%, transparent);
+  background: color-mix(in srgb, var(--mlb-gold) 16%, transparent);
+}
+
+.mlbTrayRightMeta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.mlbTrayCount {
+  font-size: 11px;
+  color: var(--mlb-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.mlbTraySort {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-1) 86%, transparent);
+  color: var(--mlb-text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.mlbTrayScroll {
+  flex: 1;
+  min-height: 220px;
+  max-height: 440px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.mlbTrayGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(172px, 1fr));
+  gap: 8px;
+}
+
+.mlbTrayCardDragRoot {
+  position: relative;
+  min-width: 0;
+  touch-action: none;
+}
+
+.mlbTrayCardDragRoot.is-dragging {
+  opacity: 0.35;
+}
+
+.mlbTrayCard {
+  position: relative;
+  width: 100%;
+  height: 92px;
+  padding: 7px 8px;
+  border-radius: 9px;
+  overflow: hidden;
+  border: 1px solid var(--mlb-border-strong);
+  background: #101521;
+  color: #f4f7fc;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    transform var(--motion-t1-base, 150ms) var(--ease-out-expo, ease),
+    border-color var(--motion-t1-fast, 110ms) ease,
+    opacity var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbTrayCard::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  z-index: 3;
+  background: var(--mlb-rarity-common);
+}
+
+.mlbTrayCard.is-rarity-uncommon::before { background: var(--mlb-rarity-uncommon); }
+.mlbTrayCard.is-rarity-rare::before { background: var(--mlb-rarity-rare); }
+.mlbTrayCard.is-rarity-primed::before { background: var(--mlb-rarity-primed); }
+.mlbTrayCard.is-rarity-galvanized::before { background: var(--mlb-rarity-galvanized); }
+.mlbTrayCard.is-rarity-umbral::before { background: var(--mlb-rarity-umbral); }
+.mlbTrayCard.is-rarity-archon::before { background: var(--mlb-rarity-archon); }
+.mlbTrayCard.is-rarity-riven::before { background: var(--mlb-rarity-riven); }
+
+.mlbTrayCardDragRoot:not(.is-dragging) .mlbTrayCard:hover:not(:disabled) {
+  transform: translateY(var(--motion-t2-lift, -2px));
+  border-color: color-mix(in srgb, var(--mlb-gold) 74%, transparent);
+}
+
+.mlbTrayCard.is-owned {
+  border-color: color-mix(in srgb, var(--mlb-mint) 44%, rgba(255, 255, 255, 0.2));
+}
+
+.mlbTrayCard.is-equipped,
+.mlbTrayCard.is-conflict {
+  opacity: 0.48;
+  border-style: dashed;
+  cursor: not-allowed;
+}
+
+.mlbTrayCardArt {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 66%;
+  object-fit: cover;
+  object-position: center 16%;
+  opacity: 0.62;
+  pointer-events: none;
+}
+
+.mlbTrayCardScrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(9, 13, 21, 0.22) 0%,
+    rgba(9, 13, 21, 0.72) 52%,
+    rgba(9, 13, 21, 0.96) 78%
+  );
+  pointer-events: none;
+}
+
+.mlbTrayCardTop,
+.mlbTrayCardBot {
+  position: relative;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.mlbTrayCardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+}
+
+.mlbTrayDrain {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(10, 14, 22, 0.85);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.mlbTrayOwnBadge {
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  background: rgba(10, 14, 22, 0.82);
+  color: #cbd5e1;
+}
+
+.mlbTrayOwnBadge.is-owned {
+  background: rgba(34, 197, 94, 0.24);
+  color: #6ee7b7;
+}
+
+.mlbTrayOwnBadge.is-equipped {
+  background: rgba(148, 163, 184, 0.26);
+  color: #e2e8f0;
+}
+
+.mlbTrayOwnBadge.is-conflict {
+  background: rgba(245, 158, 11, 0.26);
+  color: #fcd34d;
+}
+
+.mlbTrayCardBot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mlbTrayName {
+  font-size: 12px;
+  font-weight: 700;
+  color: #f4f7fc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mlbTrayPreview {
+  font-size: 10px;
+  color: rgba(226, 234, 248, 0.76);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mlbTrayEmpty {
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--mlb-muted);
+  font-size: 12.5px;
+}
+
+.mlbTrayMoreBtn {
+  display: block;
+  margin: 10px auto 2px;
+}
+
+/* TennoLedger Inventory & Acquire Right Dock */
+.mlbInventoryDock {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-bg-2) 95%, transparent);
+}
+
+.mlbDockHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--mlb-border);
+  flex-shrink: 0;
+}
+
+.mlbDockHead h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.mlbDockScroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mlbKpiGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.mlbKpiCard {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-card) 86%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mlbKpiCard span {
+  font-size: 11px;
+  color: var(--mlb-muted);
+  white-space: nowrap;
+}
+
+.mlbKpiCard strong {
+  font-size: 18px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.mlbKpiCard.is-mint strong { color: var(--mlb-mint); }
+.mlbKpiCard.is-gold strong { color: var(--mlb-gold); }
+.mlbKpiCard.is-danger strong { color: var(--mlb-danger); }
+.mlbKpiCard.is-muted strong { color: var(--mlb-muted); }
+
+.mlbCostCard {
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-card) 84%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mlbCostRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mlbCostRow span {
+  color: var(--mlb-muted);
+  white-space: nowrap;
+}
+
+.mlbCostRow strong {
+  color: var(--mlb-text);
+  white-space: nowrap;
+}
+
+.mlbPlatBadge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.mlbPlatBadge.is-ok {
+  color: var(--mlb-mint);
+  background: color-mix(in srgb, var(--mlb-mint) 15%, transparent);
+}
+
+.mlbPlatBadge.is-short {
+  color: var(--mlb-danger);
+  background: color-mix(in srgb, var(--mlb-danger) 16%, transparent);
+}
+
+.mlbActionStack {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.mlbFarmBox {
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-card) 82%, transparent);
+  font-size: 12px;
+}
+
+.mlbFarmBox strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.mlbFarmBox ul {
+  margin: 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.mlbFarmBox li small {
+  display: block;
+  font-size: 11px;
+  color: var(--mlb-muted);
+}
+
+.mlbPurchaseWrap {
+  margin-top: 2px;
+}
+
+/* Slide-Over Drawers (Saved Builds Left & Inventory Right on <1380px) */
+.mlbDrawerBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-drawer, 420);
+  background: rgba(5, 8, 14, 0.62);
+  backdrop-filter: blur(var(--motion-t2-blur, 4px));
+  display: flex;
+}
+
+.mlbDrawerBackdrop.is-right {
+  justify-content: flex-end;
+}
+
+.mlbDrawer {
+  width: min(356px, 92vw);
+  height: 100%;
+  background: var(--mlb-bg-2);
+  border-right: 1px solid var(--mlb-border-strong);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.56);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.mlbDrawer.is-right {
+  width: min(376px, 94vw);
+  border-right: 0;
+  border-left: 1px solid var(--mlb-border-strong);
+}
+
+.mlbSavedToolbar {
+  flex-shrink: 0;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--mlb-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mlbSavedToolbar .mlbTraySearch,
+.mlbModalBox .mlbTraySearch {
+  flex: 0 0 auto;
+  height: 34px;
+  min-height: 34px;
+}
+
+.mlbSavedActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mlbSavedList {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mlbSavedCard {
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-card) 86%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  transition:
+    border-color var(--motion-t1-fast, 110ms) ease,
+    background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbSavedCard:hover {
+  background: var(--mlb-card-hover);
+}
+
+.mlbSavedCard.is-active {
+  border-color: color-mix(in srgb, var(--mlb-gold) 66%, transparent);
+  background: color-mix(in srgb, var(--mlb-gold) 10%, var(--mlb-card));
+}
+
+.mlbSavedCardMain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mlbSavedSelectBtn {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mlbSavedSelectBtn strong {
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mlbSavedMeta {
+  font-size: 11px;
+  color: var(--mlb-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mlbSavedRowBtns {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.mlbConfirmBanner {
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--mlb-gold) 48%, transparent);
+  background: color-mix(in srgb, var(--mlb-gold) 12%, var(--mlb-bg-1));
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+}
+
+.mlbDeleteConfirm {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--mlb-border);
+  font-size: 11.5px;
+  color: var(--mlb-danger);
+}
+
+.mlbEmptyState {
+  padding: 20px 10px;
+  text-align: center;
+  color: var(--mlb-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+/* Portaled Modals (Equipment Picker & Import) */
+.mlbModalBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal, 500);
+  background: rgba(5, 8, 14, 0.7);
+  backdrop-filter: blur(var(--motion-t2-blur, 4px));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.mlbModalBox {
+  width: min(760px, 100%);
+  max-height: 84vh;
+  border-radius: 14px;
+  border: 1px solid var(--mlb-border-strong);
+  background: var(--mlb-bg-2);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.56);
+}
+
+.mlbModalBox.is-compact {
+  width: min(520px, 100%);
+}
+
+.mlbModalHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mlbModalHead h3 {
+  margin: 0;
+  font-size: 14.5px;
+  font-weight: 700;
+}
+
+.mlbFilterChips {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mlbFilterChip {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--mlb-border);
+  background: transparent;
+  color: var(--mlb-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mlbFilterChip:hover {
+  color: var(--mlb-text);
+  border-color: var(--mlb-border-strong);
+}
+
+.mlbFilterChip.is-active {
+  color: var(--mlb-gold);
+  border-color: color-mix(in srgb, var(--mlb-gold) 64%, transparent);
+  background: color-mix(in srgb, var(--mlb-gold) 16%, transparent);
+}
+
+.mlbEquipGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+  gap: 8px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.mlbEquipCard {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--mlb-border);
+  background: color-mix(in srgb, var(--mlb-card) 86%, transparent);
+  color: var(--mlb-text);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--motion-t1-fast, 110ms) ease,
+    background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.mlbEquipCard:hover {
+  border-color: color-mix(in srgb, var(--mlb-gold) 65%, transparent);
+  background: var(--mlb-card-hover);
+}
+
+.mlbEquipCard img {
+  width: 36px;
+  height: 36px;
+  border-radius: 7px;
+  object-fit: contain;
+  background: var(--mlb-bg-1);
+  flex-shrink: 0;
+}
+
+.mlbEquipCard div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mlbEquipCard strong {
+  font-size: 12.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mlbEquipCard small {
+  font-size: 10.5px;
+  color: var(--mlb-muted);
+}
+
+.mlbImportTextarea {
+  width: 100%;
+  min-height: 104px;
+  resize: vertical;
+  padding: 9px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--mlb-border);
+  background: var(--mlb-bg-1);
+  color: var(--mlb-text);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.mlbImportHint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--mlb-muted);
+}
+
+.mlbModalFoot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Container-Query Responsive Breakpoints */
+@container mlb-root (max-width: 1379px) {
+  .mlbBody,
+  .mlbBody.is-dock-collapsed {
+    grid-template-columns: 248px minmax(0, 1fr);
+  }
+
+  .mlbInventoryDock {
+    display: none;
+  }
+}
+
+@container mlb-root (max-width: 979px) {
+  .mlbBody,
+  .mlbBody.is-dock-collapsed {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
+  }
+
+  .mlbStatsPanel {
+    overflow: visible;
+    flex-shrink: 0;
+  }
+
+  .mlbStatsMobileBar {
+    display: flex;
+  }
+
+  .mlbStatsPanel.is-collapsed .mlbStatsScroll {
+    display: none;
+  }
+
+  .mlbCenterCol {
+    overflow: visible;
+    padding-right: 0;
+  }
+
+  .mlbTray {
+    flex: 0 0 auto;
+    min-height: 320px;
+  }
+}
+
+@container mlb-root (max-width: 720px) {
+  .mlbMainGrid.is-cols-4,
+  .mlbMainGrid.is-cols-5 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .mlbTopRow .mlbSlotDragRoot {
+    width: calc(50% - 5px);
+  }
+
+  .mlbArcaneRow .mlbSlotDragRoot {
+    width: 100%;
+  }
+}
+
+/* Custom Theme Cascade Safeguards */
+html[data-custom-theme='true'] .mlbWorkspace :is(input, select, textarea),
+html[data-custom-theme='true'] .mlbPortalRoot :is(input, select, textarea) {
+  background-color: var(--mlb-bg-1);
+  color: var(--mlb-text);
+  border-color: var(--mlb-border);
+}
+
+html[data-custom-theme='true'] .mlbWorkspace .mlbTraySearch input,
+html[data-custom-theme='true'] .mlbPortalRoot .mlbTraySearch input {
+  background-color: transparent;
+  border-color: transparent;
+}
+
+html[data-custom-theme='true'][data-theme-scheme='light'] .mlbCapacityTrack {
+  background: color-mix(in srgb, var(--mlb-text) 14%, transparent);
+}
+
+/* Three-Tier Reduced Motion Overrides */
+:root[data-motion-tier='reduced'] .mlbSlotDragRoot:not(.is-dragging) .mlbSlotCard:hover,
+:root[data-reduced-motion='true'] .mlbSlotDragRoot:not(.is-dragging) .mlbSlotCard:hover,
+:root[data-motion-tier='reduced'] .mlbSlotDragRoot:not(.is-dragging) .mlbArcaneCard:hover,
+:root[data-reduced-motion='true'] .mlbSlotDragRoot:not(.is-dragging) .mlbArcaneCard:hover,
+:root[data-motion-tier='reduced'] .mlbTrayCardDragRoot:not(.is-dragging) .mlbTrayCard:hover:not(:disabled),
+:root[data-reduced-motion='true'] .mlbTrayCardDragRoot:not(.is-dragging) .mlbTrayCard:hover:not(:disabled) {
+  transform: none;
+}
+
+:root[data-motion-tier='reduced'] .mlbCapacityFill,
+:root[data-reduced-motion='true'] .mlbCapacityFill,
+:root[data-motion-tier='reduced'] .mlbStatBarFill,
+:root[data-reduced-motion='true'] .mlbStatBarFill {
+  transition: transform var(--motion-t1-base, 100ms) ease-out, background-color var(--motion-t1-fast, 80ms) ease;
+}
+
+:root[data-motion-tier='reduced'] .mlbDrawerBackdrop,
+:root[data-reduced-motion='true'] .mlbDrawerBackdrop,
+:root[data-motion-tier='reduced'] .mlbModalBackdrop,
+:root[data-reduced-motion='true'] .mlbModalBackdrop {
+  backdrop-filter: none;
+}
+
+:root[data-motion-tier='reduced'] .mlbDragOverlay,
+:root[data-reduced-motion='true'] .mlbDragOverlay {
+  transform: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion-tier='full']) .mlbSlotDragRoot:not(.is-dragging) .mlbSlotCard:hover,
+  :root:not([data-motion-tier='full']) .mlbSlotDragRoot:not(.is-dragging) .mlbArcaneCard:hover,
+  :root:not([data-motion-tier='full']) .mlbTrayCardDragRoot:not(.is-dragging) .mlbTrayCard:hover:not(:disabled) {
+    transform: none;
+  }
+
+  :root:not([data-motion-tier='full']) .mlbCapacityFill,
+  :root:not([data-motion-tier='full']) .mlbStatBarFill {
+    transition: transform var(--motion-t1-base, 100ms) ease-out, background-color var(--motion-t1-fast, 80ms) ease;
+  }
+
+  :root:not([data-motion-tier='full']) .mlbDrawerBackdrop,
+  :root:not([data-motion-tier='full']) .mlbModalBackdrop {
+    backdrop-filter: none;
+  }
+
+  :root:not([data-motion-tier='full']) .mlbDragOverlay {
+    transform: none;
+  }
+}

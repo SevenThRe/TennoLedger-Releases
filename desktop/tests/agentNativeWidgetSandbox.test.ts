@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
@@ -12,15 +13,23 @@ import {
   assertOpaqueWidgetSandboxAttr,
   buildWidgetSrcDoc,
   clampWidgetHeight,
+  createWidgetBridgeToken,
+  createWidgetHostActionGate,
   createWidgetInstanceNonce,
   isOpaqueWidgetSandboxAttr,
   parseAndValidateWidgetHostMessage,
   parseToolVerificationReportJson,
+  resolveDirectStagedAction,
   resolveWidgetHostScriptUrl,
   sanitizeWidgetThemeVars,
   summarizeVerificationStages,
+  validateWidgetHostMessageEvent,
+  WIDGET_ACTIVATION_WINDOW_MS,
+  WIDGET_BRIDGE_TOKEN_ATTR,
   WIDGET_CSP_CONTENT,
+  WIDGET_HOST_BRIDGE_SCRIPT,
   WIDGET_HOST_SCRIPT_PATH,
+  WIDGET_HOST_SCRIPT_SHA256,
   WIDGET_IFRAME_SANDBOX_ATTR,
   WIDGET_INIT_META_NAME,
   WIDGET_MAX_HEIGHT_PX,
@@ -70,11 +79,11 @@ test('WIDGET_IFRAME_SANDBOX_ATTR enforces strict opaque null-origin and forbids 
   }
 });
 
-test('buildWidgetSrcDoc injects strict self-script CSP with zero inline script tags and strips guest meta/script breakouts', () => {
-  const nonce = createWidgetInstanceNonce();
+test('buildWidgetSrcDoc injects opaque null-origin SHA-256 CSP with a single hashed host script and strips guest meta/script breakouts', () => {
+  const bridgeToken = createWidgetBridgeToken();
   const maliciousSpec: WidgetSandboxSpec = {
     ...SAMPLE_SPEC,
-    html: '<meta http-equiv="Content-Security-Policy" content="default-src *"><meta name="tenno-widget-init" content="{}"><base href="https://evil.example/"><script>alert(1)</script><div>Safe Body</div>',
+    html: '<meta http-equiv="Content-Security-Policy" content="default-src *"><meta name="tenno-widget-init" content="{}"><base href="https://evil.example/"><script>alert(1)</script><div data-tenno-bridge-token="spoofed">Safe Body</div>',
     css: 'body { color: var(--text); } </style><script>fetch("https://evil.example")</script>',
     script: 'const x = "</script><script>evil()</script>";',
     initialData: { payload: '</script><img src="https://evil.example/leak">' },
@@ -87,11 +96,17 @@ test('buildWidgetSrcDoc injects strict self-script CSP with zero inline script t
   assert.equal(resolveWidgetHostScriptUrl('javascript:alert(1)'), WIDGET_HOST_SCRIPT_PATH);
   assert.equal(resolveWidgetHostScriptUrl(undefined), WIDGET_HOST_SCRIPT_PATH);
 
+  const diskHostScript = loadWidgetHostScriptSource().replace(/\r\n/g, '\n');
+  assert.equal(
+    WIDGET_HOST_BRIDGE_SCRIPT,
+    diskHostScript,
+    'Embedded WIDGET_HOST_BRIDGE_SCRIPT must stay byte-identical to desktop/public/ordis-widget-host.js',
+  );
+
   const srcDoc = buildWidgetSrcDoc({
     spec: maliciousSpec,
     lang: 'zh',
-    instanceNonce: nonce,
-    hostOrigin: 'http://tauri.localhost',
+    bridgeToken,
   });
 
   assert.ok(
@@ -101,7 +116,8 @@ test('buildWidgetSrcDoc injects strict self-script CSP with zero inline script t
   );
   assert.ok(WIDGET_CSP_CONTENT.includes("default-src 'none'"));
   assert.equal(WIDGET_CSP_CONTENT.includes('connect-src'), false);
-  assert.ok(WIDGET_CSP_CONTENT.includes("script-src 'self'"));
+  assert.ok(WIDGET_CSP_CONTENT.includes(`script-src '${WIDGET_HOST_SCRIPT_SHA256}'`));
+  assert.equal(WIDGET_CSP_CONTENT.includes("script-src 'self'"), false);
   assert.equal(WIDGET_CSP_CONTENT.includes("script-src 'unsafe-inline'"), false);
   assert.equal(WIDGET_CSP_CONTENT.includes("'unsafe-eval'"), false);
   assert.ok(WIDGET_CSP_CONTENT.includes("style-src 'unsafe-inline'"));
@@ -115,15 +131,33 @@ test('buildWidgetSrcDoc injects strict self-script CSP with zero inline script t
   assert.equal(srcDoc.includes('</script><img'), false);
   assert.equal(srcDoc.includes('</style><script>'), false);
   assert.equal(srcDoc.includes('alert(1)'), false);
+  assert.equal(srcDoc.includes('spoofed'), false);
+
+  assert.ok(
+    srcDoc.includes(`<body ${WIDGET_BRIDGE_TOKEN_ATTR}="${bridgeToken}">`),
+    'Bridge token must be passed via body data-tenno-bridge-token attribute',
+  );
+  const metaMatch = srcDoc.match(
+    new RegExp(`<meta\\s+name="${WIDGET_INIT_META_NAME}"\\s+content="([^"]*)"\\s*>`),
+  );
+  assert.ok(metaMatch);
+  assert.equal(
+    decodeHtmlAttr(metaMatch[1]).includes(bridgeToken),
+    false,
+    'Bridge token should be passed on <body> rather than duplicated inside init meta',
+  );
 
   const htmlWithoutStyleBlocks = srcDoc.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
   const scriptTags = [...htmlWithoutStyleBlocks.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)];
-  assert.equal(scriptTags.length, 1, 'Expected exactly one external host script tag');
-  assert.ok(
-    scriptTags[0][1].includes('src="http://tauri.localhost/ordis-widget-host.js"'),
-    `Unexpected script tag attributes: ${scriptTags[0][1]}`,
+  assert.equal(scriptTags.length, 1, 'Expected exactly one hashed inline host bridge script tag');
+  assert.equal(scriptTags[0][1].trim(), '', 'Host script tag must not carry external src or extra attrs');
+  const recomputedDigest =
+    'sha256-' + crypto.createHash('sha256').update(scriptTags[0][2], 'utf8').digest('base64');
+  assert.equal(
+    recomputedDigest,
+    WIDGET_HOST_SCRIPT_SHA256,
+    'Inline host bridge script SHA-256 must match WIDGET_CSP_CONTENT hash exactly',
   );
-  assert.equal(scriptTags[0][2].trim(), '', 'Host script tag must have zero inline script body');
 });
 
 test('buildWidgetSrcDoc injects TennoLedger theme CSS variables and sanitizes malicious CSS overrides', () => {
@@ -194,7 +228,7 @@ function loadWidgetHostScriptSource(): string {
   return fs.readFileSync(hostPath, 'utf8');
 }
 
-test('external ordis-widget-host.js reads init meta, emits ready + clamped resize + RPC messages, and handles declarative interactions', () => {
+test('hashed ordis-widget-host.js reads body bridgeToken & init meta, emits ready + clamped resize + RPC messages, and handles declarative interactions', () => {
   const nonce = createWidgetInstanceNonce();
   const srcDoc = buildWidgetSrcDoc({
     spec: {
@@ -202,8 +236,7 @@ test('external ordis-widget-host.js reads init meta, emits ready + clamped resiz
       script: undefined,
     },
     lang: 'zh',
-    instanceNonce: nonce,
-    hostOrigin: 'http://127.0.0.1:4318',
+    bridgeToken: nonce,
   });
 
   const metaMatch = srcDoc.match(
@@ -211,6 +244,11 @@ test('external ordis-widget-host.js reads init meta, emits ready + clamped resiz
   );
   assert.ok(metaMatch, 'Expected tenno-widget-init meta tag in srcDoc');
   const initMetaContent = decodeHtmlAttr(metaMatch[1]);
+  const bodyTokenMatch = srcDoc.match(
+    new RegExp(`<body\\s+${WIDGET_BRIDGE_TOKEN_ATTR}="([^"]*)"`),
+  );
+  assert.ok(bodyTokenMatch, 'Expected data-tenno-bridge-token attribute on <body>');
+  assert.equal(decodeHtmlAttr(bodyTokenMatch[1]), nonce);
 
   const posted: Array<{ message: unknown; targetOrigin: string }> = [];
   let resizeCallback: (() => void) | null = null;
@@ -380,7 +418,7 @@ test('external ordis-widget-host.js reads init meta, emits ready + clamped resiz
     [formInput, formSubmitBtn],
   );
 
-  const rootBody = makeEl('body', {}, '', [
+  const rootBody = makeEl('body', { [WIDGET_BRIDGE_TOKEN_ATTR]: nonce }, '', [
     tabBtnA,
     tabBtnB,
     panelA,
@@ -734,8 +772,16 @@ test('WidgetSandboxCard, ToolForgeVerificationCard, and ResultCardRenderer enfor
   const rendererSrc = fs.readFileSync(path.join(uiDir, 'ResultCardRenderer.tsx'), 'utf8');
 
   assert.ok(widgetCardSrc.includes('assertOpaqueWidgetSandboxAttr(WIDGET_IFRAME_SANDBOX_ATTR)'));
-  assert.ok(widgetCardSrc.includes('event.source !== frameWindow'));
-  assert.ok(widgetCardSrc.includes('parseAndValidateWidgetHostMessage(event.data, instanceNonce)'));
+  assert.ok(widgetCardSrc.includes('validateWidgetHostMessageEvent'));
+  assert.ok(widgetCardSrc.includes('createWidgetHostActionGate'));
+  assert.ok(widgetCardSrc.includes('createWidgetBridgeToken'));
+  assert.ok(widgetCardSrc.includes('userActivation'));
+  assert.ok(widgetCardSrc.includes('?.isActive'));
+  assert.equal(
+    widgetCardSrc.includes('spec.script'),
+    false,
+    'WidgetSandboxCard must not expose dead spec.script UI fallback',
+  );
 
   // Host-side confirmation banner gates stage_action and ask_ordis outside the iframe
   assert.ok(widgetCardSrc.includes('data-widget-confirm-banner={pendingRpc.kind}'));
@@ -755,6 +801,9 @@ test('WidgetSandboxCard, ToolForgeVerificationCard, and ResultCardRenderer enfor
     false,
     'handleMessage must never auto-invoke onStageAction without host user confirmation',
   );
+
+  assert.ok(rendererSrc.includes('resolveDirectStagedAction'));
+  assert.ok(rendererSrc.includes('onExecuteStagedAction'));
 
   assert.ok(forgeCardSrc.includes('Approve & Persist Verified Tool'));
   assert.ok(forgeCardSrc.includes('onApproveTaintedSave'));
@@ -782,4 +831,259 @@ test('WidgetSandboxCard, ToolForgeVerificationCard, and ResultCardRenderer enfor
   assert.ok(forgeBlock.includes('reverifyCustomTool'));
   assert.ok(forgeBlock.includes('reverifyStandingWatcher'));
   assert.ok(forgeBlock.includes('onCardStateChange?.(card.id,'));
+});
+
+test('validateWidgetHostMessageEvent and createWidgetHostActionGate reject spoofed source, wrong token, missing activation, and automated bursts', () => {
+  const token = createWidgetBridgeToken();
+  const wrongToken = createWidgetBridgeToken();
+  const frameWindow = { id: 'widget-frame-1' };
+  const otherWindow = { id: 'other-frame' };
+  const gate = createWidgetHostActionGate({
+    activationWindowMs: WIDGET_ACTIVATION_WINDOW_MS,
+    gatedWindowMs: 4_000,
+    gatedMaxBurst: 3,
+    confirmWindowMs: 5_000,
+    confirmMaxBurst: 2,
+  });
+
+  const makeMsg = (type: string, payload: Record<string, unknown>, bridgeToken = token) => ({
+    channel: WIDGET_RPC_CHANNEL,
+    bridgeToken,
+    type,
+    payload,
+  });
+
+  assert.deepEqual(
+    validateWidgetHostMessageEvent({
+      eventSource: otherWindow,
+      expectedSource: frameWindow,
+      rawEventData: makeMsg('navigate', { page: 'market' }),
+      expectedBridgeToken: token,
+      gate,
+      nowMs: 1_000,
+      navigatorUserActivationActive: true,
+    }),
+    { ok: false, reason: 'source_mismatch' },
+  );
+
+  assert.deepEqual(
+    validateWidgetHostMessageEvent({
+      eventSource: frameWindow,
+      expectedSource: frameWindow,
+      rawEventData: makeMsg('navigate', { page: 'market' }, wrongToken),
+      expectedBridgeToken: token,
+      gate,
+      nowMs: 1_000,
+      navigatorUserActivationActive: true,
+    }),
+    { ok: false, reason: 'nonce_mismatch' },
+  );
+
+  assert.deepEqual(
+    validateWidgetHostMessageEvent({
+      eventSource: frameWindow,
+      expectedSource: frameWindow,
+      rawEventData: makeMsg('ready', {}),
+      expectedBridgeToken: token,
+      gate,
+      nowMs: 1_000,
+      navigatorUserActivationActive: false,
+    }),
+    { ok: true, message: { type: 'ready' } },
+  );
+
+  for (const gated of [
+    makeMsg('navigate', { page: 'market' }),
+    makeMsg('open_item', { itemIdOrQuery: 'Torid' }),
+    makeMsg('copy_text', { text: '/w Tenno hi' }),
+  ]) {
+    assert.deepEqual(
+      validateWidgetHostMessageEvent({
+        eventSource: frameWindow,
+        expectedSource: frameWindow,
+        rawEventData: gated,
+        expectedBridgeToken: token,
+        gate,
+        nowMs: 1_000,
+        navigatorUserActivationActive: false,
+      }),
+      { ok: false, reason: 'missing_user_activation' },
+    );
+  }
+
+  gate.recordActivation(2_000);
+  assert.equal(
+    validateWidgetHostMessageEvent({
+      eventSource: frameWindow,
+      expectedSource: frameWindow,
+      rawEventData: makeMsg('navigate', { page: 'market' }),
+      expectedBridgeToken: token,
+      gate,
+      nowMs: 2_100,
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validateWidgetHostMessageEvent({
+      eventSource: frameWindow,
+      expectedSource: frameWindow,
+      rawEventData: makeMsg('open_item', { itemIdOrQuery: 'Torid' }),
+      expectedBridgeToken: token,
+      gate,
+      nowMs: 2_200,
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validateWidgetHostMessageEvent({
+      eventSource: frameWindow,
+      expectedSource: frameWindow,
+      rawEventData: makeMsg('copy_text', { text: '125p' }),
+      expectedBridgeToken: token,
+      gate,
+      nowMs: 2_300,
+    }).ok,
+    true,
+  );
+  assert.deepEqual(
+    validateWidgetHostMessageEvent({
+      eventSource: frameWindow,
+      expectedSource: frameWindow,
+      rawEventData: makeMsg('copy_text', { text: 'burst-4' }),
+      expectedBridgeToken: token,
+      gate,
+      nowMs: 2_400,
+    }),
+    { ok: false, reason: 'rate_limited' },
+  );
+
+  assert.deepEqual(
+    validateWidgetHostMessageEvent({
+      eventSource: frameWindow,
+      expectedSource: frameWindow,
+      rawEventData: makeMsg('navigate', { page: 'foundry' }),
+      expectedBridgeToken: token,
+      gate,
+      nowMs: 2_000 + WIDGET_ACTIVATION_WINDOW_MS + 100,
+    }),
+    { ok: false, reason: 'missing_user_activation' },
+  );
+
+  const stagePayload = {
+    actionId: 'navigate',
+    labelZh: '跳转',
+    labelEn: 'Navigate',
+    riskTier: 'local_reversible',
+    payload: { page: 'market' },
+  };
+  assert.equal(
+    validateWidgetHostMessageEvent({
+      eventSource: frameWindow,
+      expectedSource: frameWindow,
+      rawEventData: makeMsg('stage_action', stagePayload),
+      expectedBridgeToken: token,
+      gate,
+      nowMs: 10_000,
+    }).ok,
+    true,
+  );
+  assert.equal(
+    validateWidgetHostMessageEvent({
+      eventSource: frameWindow,
+      expectedSource: frameWindow,
+      rawEventData: makeMsg('ask_ordis', { prompt: 'Summarize spread' }),
+      expectedBridgeToken: token,
+      gate,
+      nowMs: 10_100,
+    }).ok,
+    true,
+  );
+  assert.deepEqual(
+    validateWidgetHostMessageEvent({
+      eventSource: frameWindow,
+      expectedSource: frameWindow,
+      rawEventData: makeMsg('ask_ordis', { prompt: 'Automated spam 3' }),
+      expectedBridgeToken: token,
+      gate,
+      nowMs: 10_200,
+    }),
+    { ok: false, reason: 'rate_limited' },
+  );
+});
+
+test('resolveDirectStagedAction routes typed staged actions directly instead of LLM prompt round-tripping', () => {
+  assert.deepEqual(
+    resolveDirectStagedAction({
+      actionId: 'navigate',
+      labelZh: '前往市场',
+      labelEn: 'Open Market',
+      riskTier: 'local_reversible',
+      payload: { page: 'market', view: 'orders' },
+    }),
+    { kind: 'navigate', page: 'market', view: 'orders' },
+  );
+
+  assert.deepEqual(
+    resolveDirectStagedAction({
+      actionId: 'open_item',
+      labelZh: '查看物品',
+      labelEn: 'Open Item',
+      riskTier: 'local_reversible',
+      payload: { itemId: '/Lotus/Weapons/Torid', query: 'Torid' },
+    }),
+    { kind: 'open_item', itemId: '/Lotus/Weapons/Torid', query: 'Torid' },
+  );
+
+  assert.deepEqual(
+    resolveDirectStagedAction({
+      actionId: 'add_favorites',
+      labelZh: '加入收藏',
+      labelEn: 'Favorite',
+      riskTier: 'local_reversible',
+      payload: { itemIds: ['/Lotus/Powersuits/Wisp/WispPrime'] },
+    }),
+    { kind: 'add_favorites', itemIds: ['/Lotus/Powersuits/Wisp/WispPrime'] },
+  );
+
+  assert.deepEqual(
+    resolveDirectStagedAction({
+      actionId: 'semantic_ui',
+      labelZh: '点击筛选',
+      labelEn: 'Click Filter',
+      riskTier: 'local_reversible',
+      payload: { action: 'click', targetUid: 'btn-filter' },
+      expectedStateRev: 7,
+    }),
+    {
+      kind: 'semantic_ui',
+      request: { action: 'click', targetUid: 'btn-filter', expectedStateRev: 7 },
+    },
+  );
+
+  assert.deepEqual(
+    resolveDirectStagedAction({
+      actionId: 'stage-loadout-delete',
+      labelZh: '删除配装',
+      labelEn: 'Delete Loadout',
+      riskTier: 'local_reversible',
+      payload: { kind: 'delete_loadout', targetId: 'loadout-1' },
+    }),
+    {
+      kind: 'app_proposal',
+      opKind: 'delete_loadout',
+      targetId: 'loadout-1',
+      payload: { kind: 'delete_loadout', targetId: 'loadout-1' },
+    },
+  );
+
+  assert.deepEqual(
+    resolveDirectStagedAction({
+      actionId: 'custom-unmapped',
+      labelZh: '自定义动作',
+      labelEn: 'Custom Action',
+      riskTier: 'local_reversible',
+      payload: { arbitrary: 1 },
+    }),
+    { kind: 'fallback_prompt' },
+  );
 });

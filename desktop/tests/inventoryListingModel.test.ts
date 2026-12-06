@@ -31,3 +31,73 @@ test('existing order quantity cap limits additions before confirmation',()=>{
  const c={...part('a'),maxAdditional:2};const p=allocateListings([c],{a:100},{a:0},{},quotes,options,now);assert.equal(p.rows[0].quantity,2);
  const edited=allocateListings([c],{a:100},{a:0},{},quotes,options,now,undefined,{a:{quantity:3,price:10}});assert.equal(edited.rows[0].quantity,0);
 });
+
+test('depth-aware listing price respects supply walls while rejecting lowball bait and upper bots',()=>{
+ // Exact Shade Prime Carapace scenario: 30p x12 wall ahead of 35/35/40/45.
+ const wall={at:now,prices:[30,35,35,40,45],offers:[{price:30,quantity:12},{price:35,quantity:6},{price:35,quantity:3},{price:40,quantity:3},{price:45,quantity:1}]};
+ assert.equal(listingPrice(wall,{...options,offset:0},now).reference,30);
+ assert.equal(listingPrice(wall,{...options,offset:-1},now).price,29);
+
+ // Single 1-unit flash undercut at 28p ahead of 35p stays anchored at 35p.
+ const flash={at:now,prices:[28,35,35,40,45],offers:[{price:28,quantity:1},{price:35,quantity:6},{price:35,quantity:3},{price:40,quantity:3},{price:45,quantity:1}]};
+ assert.equal(listingPrice(flash,{...options,offset:0},now).reference,35);
+
+ // Huge-quantity single-seller lowball bait (1p x999) is ignored even in lowest mode.
+ const bait={at:now,prices:[1,35,35,40,45],offers:[{price:1,quantity:999},{price:35,quantity:6},{price:35,quantity:3},{price:40,quantity:3},{price:45,quantity:1}]};
+ assert.equal(listingPrice(bait,{...options,offset:0},now).reference,35);
+ assert.equal(listingPrice(bait,{...options,mode:'lowest',offset:0},now).price,35);
+
+ // Upper-tail overpriced bots [4, 5, 29, 30] are trimmed to [4, 5].
+ const bots={at:now,prices:[4,5,29,30],offers:[{price:4,quantity:1},{price:5,quantity:1},{price:29,quantity:10},{price:30,quantity:10}]};
+ assert.equal(listingPrice(bots,{...options,offset:0},now).reference,4.5);
+});
+
+import {readFileSync} from 'node:fs';
+import {craftingNames,qualifyPartWithParent} from '../src/itemNames.ts';
+
+test('qualifyPartWithParent never returns blank names and qualifies bare parts like Handle/Blueprint',()=>{
+ const items=new Map([
+  ['/Lotus/Weapons/SilvaAegisPrime',{id:'/Lotus/Weapons/SilvaAegisPrime',name:'Silva & Aegis Prime',zh:'席瓦 & 神盾 Prime'}],
+  ['/Lotus/Parts/SilvaHandle',{id:'/Lotus/Parts/SilvaHandle',name:'Hilt',zh:'握柄'}],
+  ['/Lotus/Powersuits/FrostPrime',{id:'/Lotus/Powersuits/FrostPrime',name:'Frost Prime',zh:'Frost Prime'}],
+  ['/Lotus/Parts/FrostBp',{id:'/Lotus/Parts/FrostBp',name:'Blueprint',zh:''}],
+  ['/Lotus/Powersuits/CitrinePrime',{id:'/Lotus/Powersuits/CitrinePrime',name:'Citrine Prime',zh:'Citrine Prime'}],
+  ['/Lotus/Parts/CitrineChassis',{id:'/Lotus/Parts/CitrineChassis',name:'Citrine Prime Chassis Blueprint',zh:'Citrine Prime 机体 蓝图'}],
+ ]);
+ const describeZh=craftingNames(items,false);
+ const describeEn=craftingNames(items,true);
+
+ assert.equal(
+  qualifyPartWithParent('/Lotus/Parts/SilvaHandle',items.get('/Lotus/Parts/SilvaHandle'),items.get('/Lotus/Weapons/SilvaAegisPrime'),describeZh,undefined,false),
+  '席瓦 & 神盾 Prime 握柄',
+ );
+ assert.equal(
+  qualifyPartWithParent('/Lotus/Parts/FrostBp',items.get('/Lotus/Parts/FrostBp'),items.get('/Lotus/Powersuits/FrostPrime'),describeZh,undefined,false),
+  'Frost Prime 蓝图',
+ );
+ assert.equal(
+  qualifyPartWithParent('/Lotus/Parts/FrostBp',items.get('/Lotus/Parts/FrostBp'),items.get('/Lotus/Powersuits/FrostPrime'),describeEn,undefined,true),
+  'Frost Prime Blueprint',
+ );
+ assert.equal(
+  qualifyPartWithParent('/Lotus/Parts/CitrineChassis',items.get('/Lotus/Parts/CitrineChassis'),items.get('/Lotus/Powersuits/CitrinePrime'),describeZh,undefined,false),
+  'Citrine Prime 机体 蓝图',
+ );
+ assert.equal(
+  qualifyPartWithParent('/Lotus/Parts/SilvaHandle',items.get('/Lotus/Parts/SilvaHandle'),items.get('/Lotus/Weapons/SilvaAegisPrime'),describeZh,'席瓦 & 神盾 Prime 握柄',false),
+  '席瓦 & 神盾 Prime 握柄',
+ );
+});
+
+test('InventoryListing and CircuitPanel avoid generic lucide SVGs and render item artwork',()=>{
+ const listingSrc=readFileSync(new URL('../src/InventoryListing.tsx',import.meta.url),'utf8');
+ assert.doesNotMatch(listingSrc,/from\s+['"]lucide-react['"]/);
+ assert.match(listingSrc,/wfMarketIcon\.png/);
+ assert.match(listingSrc,/<Artwork\b/);
+ assert.match(listingSrc,/actionableIds/);
+ assert.match(listingSrc,/previewAt/);
+
+ const circuitSrc=readFileSync(new URL('../src/CircuitPanel.tsx',import.meta.url),'utf8');
+ assert.doesNotMatch(circuitSrc,/from\s+['"]lucide-react['"]/);
+ assert.match(circuitSrc,/<Artwork\b/);
+});

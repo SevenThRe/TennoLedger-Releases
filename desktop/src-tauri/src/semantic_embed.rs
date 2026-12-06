@@ -1,9 +1,10 @@
+use serde::de::{self, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
+use std::io::{BufReader, Read, Seek, SeekFrom, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -61,9 +62,50 @@ pub struct MultilingualModelStatus {
     pub error: Option<String>,
 }
 
+enum EmbeddingStorage {
+    F16(Vec<u16>),
+    BF16(Vec<u16>),
+    F32(Vec<f32>),
+}
+
+impl EmbeddingStorage {
+    fn accumulate_row(&self, row_idx: usize, sum: &mut [f64; LOCAL_EMBED_DIM]) {
+        let offset = row_idx * LOCAL_EMBED_DIM;
+        match self {
+            Self::F16(data) => {
+                let row = &data[offset..offset + LOCAL_EMBED_DIM];
+                for (acc, &bits) in sum.iter_mut().zip(row.iter()) {
+                    *acc += f64::from(f16_to_f32(bits));
+                }
+            }
+            Self::BF16(data) => {
+                let row = &data[offset..offset + LOCAL_EMBED_DIM];
+                for (acc, &bits) in sum.iter_mut().zip(row.iter()) {
+                    *acc += f64::from(bf16_to_f32(bits));
+                }
+            }
+            Self::F32(data) => {
+                let row = &data[offset..offset + LOCAL_EMBED_DIM];
+                for (acc, &v) in sum.iter_mut().zip(row.iter()) {
+                    *acc += f64::from(v);
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn to_f32_vec(&self) -> Vec<f32> {
+        match self {
+            Self::F16(data) => data.iter().map(|&bits| f16_to_f32(bits)).collect(),
+            Self::BF16(data) => data.iter().map(|&bits| bf16_to_f32(bits)).collect(),
+            Self::F32(data) => data.clone(),
+        }
+    }
+}
+
 struct LoadedMultilingualModel {
     vocab_rows: usize,
-    embeddings: Vec<f32>,
+    embeddings: EmbeddingStorage,
     encoder: HfSubwordEncoder,
 }
 
@@ -87,13 +129,23 @@ enum HfSubwordEncoder {
     },
 }
 
+const MODEL_PRESENCE_UNKNOWN: u8 = 0;
+const MODEL_PRESENCE_ABSENT: u8 = 1;
+const MODEL_PRESENCE_COOLDOWN: u8 = 2;
+const MODEL_PRESENCE_LOADED: u8 = 3;
+const AUTOLOAD_RETRY_COOLDOWN_SECS: u64 = 30;
+
 static MODEL_STORAGE_ROOT: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
 static LOADED_MODEL: OnceLock<RwLock<Option<Arc<LoadedMultilingualModel>>>> = OnceLock::new();
 static LAST_ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-static AUTOLOAD_ATTEMPTED: AtomicBool = AtomicBool::new(false);
+static MODEL_PRESENCE: AtomicU8 = AtomicU8::new(MODEL_PRESENCE_UNKNOWN);
+static LAST_ERR_EPOCH_SECS: AtomicU64 = AtomicU64::new(0);
+static LOAD_MUTEX: Mutex<()> = Mutex::new(());
 static DOWNLOADING: AtomicBool = AtomicBool::new(false);
 static PROGRESS_PCT: AtomicU8 = AtomicU8::new(0);
 static DOWNLOADED_BYTES: AtomicU64 = AtomicU64::new(0);
+#[cfg(test)]
+static PRESENCE_STAT_CALLS: AtomicU64 = AtomicU64::new(0);
 
 fn storage_root_cell() -> &'static RwLock<Option<PathBuf>> {
     MODEL_STORAGE_ROOT.get_or_init(|| RwLock::new(None))
@@ -130,7 +182,12 @@ pub fn init_model_storage(app_data_dir: &Path) {
             .unwrap_or_else(|e| e.into_inner());
         *guard = Some(dir);
     }
-    ensure_autoloaded(None);
+    *loaded_model_cell()
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = None;
+    LAST_ERR_EPOCH_SECS.store(0, Ordering::Release);
+    MODEL_PRESENCE.store(MODEL_PRESENCE_UNKNOWN, Ordering::Release);
+    ensure_autoloaded_with(None, true);
 }
 
 fn resolve_model_dir(explicit_app_data: Option<&Path>) -> Option<PathBuf> {
@@ -157,6 +214,8 @@ fn is_symlink_path(path: &Path) -> bool {
 }
 
 fn installed_files_size(model_dir: &Path) -> Option<u64> {
+    #[cfg(test)]
+    PRESENCE_STAT_CALLS.fetch_add(1, Ordering::Relaxed);
     if is_symlink_path(model_dir) {
         return None;
     }
@@ -173,50 +232,80 @@ fn installed_files_size(model_dir: &Path) -> Option<u64> {
     st_meta.len().checked_add(tok_meta.len())
 }
 
-fn ensure_autoloaded(explicit_app_data: Option<&Path>) {
+fn current_epoch_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn ensure_autoloaded_with(explicit_app_data: Option<&Path>, recheck_if_absent: bool) {
     if DOWNLOADING.load(Ordering::Acquire) {
         return;
     }
-    if loaded_model_cell()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .is_some()
-    {
+    let presence = MODEL_PRESENCE.load(Ordering::Acquire);
+    if presence == MODEL_PRESENCE_LOADED {
         return;
     }
+    if presence == MODEL_PRESENCE_ABSENT && !recheck_if_absent {
+        return;
+    }
+    let now_secs = current_epoch_secs();
+    if presence == MODEL_PRESENCE_COOLDOWN && !recheck_if_absent {
+        let last_err = LAST_ERR_EPOCH_SECS.load(Ordering::Acquire);
+        if last_err == 0 || now_secs.saturating_sub(last_err) < AUTOLOAD_RETRY_COOLDOWN_SECS {
+            return;
+        }
+    }
+
+    let _load_guard = LOAD_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    if DOWNLOADING.load(Ordering::Acquire) {
+        return;
+    }
+    let presence = MODEL_PRESENCE.load(Ordering::Acquire);
+    if presence == MODEL_PRESENCE_LOADED {
+        return;
+    }
+    if presence == MODEL_PRESENCE_ABSENT && !recheck_if_absent {
+        return;
+    }
+    let now_secs = current_epoch_secs();
+    if presence == MODEL_PRESENCE_COOLDOWN {
+        let last_err = LAST_ERR_EPOCH_SECS.load(Ordering::Acquire);
+        if !recheck_if_absent
+            && (last_err == 0 || now_secs.saturating_sub(last_err) < AUTOLOAD_RETRY_COOLDOWN_SECS)
+        {
+            return;
+        }
+    }
+
     let Some(model_dir) = resolve_model_dir(explicit_app_data) else {
         return;
     };
     if installed_files_size(&model_dir).is_none() {
+        MODEL_PRESENCE.store(MODEL_PRESENCE_ABSENT, Ordering::Release);
         return;
     }
-    static LAST_ERR_EPOCH_SECS: std::sync::atomic::AtomicU64 =
-        std::sync::atomic::AtomicU64::new(0);
-    let now_secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    if AUTOLOAD_ATTEMPTED.load(Ordering::Acquire) {
-        let last_err = LAST_ERR_EPOCH_SECS.load(Ordering::Acquire);
-        if last_err == 0 || now_secs.saturating_sub(last_err) < 30 {
-            return;
-        }
-    }
-    AUTOLOAD_ATTEMPTED.store(true, Ordering::Release);
     match load_model_from_dir(&model_dir) {
         Ok(loaded) => {
             *loaded_model_cell()
                 .write()
                 .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(loaded));
             LAST_ERR_EPOCH_SECS.store(0, Ordering::Release);
+            MODEL_PRESENCE.store(MODEL_PRESENCE_LOADED, Ordering::Release);
             PROGRESS_PCT.store(100, Ordering::Release);
             set_last_error(None);
         }
         Err(err) => {
             LAST_ERR_EPOCH_SECS.store(now_secs.max(1), Ordering::Release);
+            MODEL_PRESENCE.store(MODEL_PRESENCE_COOLDOWN, Ordering::Release);
             set_last_error(Some(err));
         }
     }
+}
+
+fn ensure_autoloaded(explicit_app_data: Option<&Path>) {
+    ensure_autoloaded_with(explicit_app_data, explicit_app_data.is_some());
 }
 
 pub fn active_embed_model_id() -> &'static str {
@@ -226,11 +315,17 @@ pub fn active_embed_model_id() -> &'static str {
             return MULTILINGUAL_MODEL_ID;
         }
     }
+    match MODEL_PRESENCE.load(Ordering::Acquire) {
+        MODEL_PRESENCE_ABSENT => return LOCAL_EMBED_MODEL_ID,
+        MODEL_PRESENCE_LOADED => return MULTILINGUAL_MODEL_ID,
+        _ => {}
+    }
     ensure_autoloaded(None);
-    if loaded_model_cell()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .is_some()
+    if MODEL_PRESENCE.load(Ordering::Acquire) == MODEL_PRESENCE_LOADED
+        && loaded_model_cell()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     {
         MULTILINGUAL_MODEL_ID
     } else {
@@ -247,24 +342,11 @@ fn load_model_from_dir(model_dir: &Path) -> Result<LoadedMultilingualModel, Stri
     }
     let st_path = model_dir.join(MODEL_SAFETENSORS_FILE);
     let tok_path = model_dir.join(MODEL_TOKENIZER_FILE);
-    if is_symlink_path(&st_path) || is_symlink_path(&tok_path) {
-        return Err(crate::i18n_error::with_detail(
-            "ORDIS_MODEL_IO_FAILED",
-            "model files must not be symlinks",
-        ));
-    }
-    let st_meta = std::fs::metadata(&st_path)
-        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
-    let tok_meta = std::fs::metadata(&tok_path)
-        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
-    if st_meta.len().saturating_add(tok_meta.len()) > MAX_MODEL_DOWNLOAD_BYTES {
-        return Err(crate::i18n_error::code("ORDIS_MODEL_TOO_LARGE"));
-    }
-    let tok_bytes = std::fs::read(&tok_path)
-        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
-    let st_bytes = std::fs::read(&st_path)
-        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
-    LoadedMultilingualModel::from_bytes(&st_bytes, &tok_bytes)
+    LoadedMultilingualModel::from_paths(&st_path, &tok_path)
+}
+
+pub fn bf16_to_f32(bits: u16) -> f32 {
+    f32::from_bits(u32::from(bits) << 16)
 }
 
 pub fn f16_to_f32(bits: u16) -> f32 {
@@ -285,15 +367,15 @@ pub fn f16_to_f32(bits: u16) -> f32 {
     f32::from_bits(sign | f32_exp | (mant << 13))
 }
 
-fn parse_safetensors_tensor_meta(val: &Value) -> Option<(String, usize, usize, usize)> {
+fn parse_safetensors_tensor_meta(val: &Value) -> Option<(String, usize, u64, u64)> {
     let obj = val.as_object()?;
     let dtype = obj.get("dtype")?.as_str()?.trim().to_ascii_uppercase();
     let shape = obj.get("shape")?.as_array()?;
     if shape.len() != 2 {
         return None;
     }
-    let rows = shape[0].as_u64()? as usize;
-    let cols = shape[1].as_u64()? as usize;
+    let rows = usize::try_from(shape[0].as_u64()?).ok()?;
+    let cols = usize::try_from(shape[1].as_u64()?).ok()?;
     if rows == 0 || cols != LOCAL_EMBED_DIM {
         return None;
     }
@@ -301,43 +383,50 @@ fn parse_safetensors_tensor_meta(val: &Value) -> Option<(String, usize, usize, u
     if offsets.len() != 2 {
         return None;
     }
-    let start = offsets[0].as_u64()? as usize;
-    let end = offsets[1].as_u64()? as usize;
+    let start = offsets[0].as_u64()?;
+    let end = offsets[1].as_u64()?;
     if start > end {
         return None;
     }
     Some((dtype, rows, start, end))
 }
 
-pub fn parse_safetensors_embeddings(bytes: &[u8]) -> Result<(usize, Vec<f32>), String> {
-    if bytes.len() < 8 {
+fn parse_safetensors_embeddings_reader<R: Read + Seek>(
+    reader: &mut R,
+    total_len: u64,
+) -> Result<(usize, EmbeddingStorage), String> {
+    if total_len < 8 {
         return Err(crate::i18n_error::with_detail(
             "ORDIS_MODEL_CORRUPTED",
             "safetensors truncated header",
         ));
     }
-    let header_len_u64 = u64::from_le_bytes([
-        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-    ]);
+    let mut len_buf = [0u8; 8];
+    reader.read_exact(&mut len_buf).map_err(|_| {
+        crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "safetensors truncated header")
+    })?;
+    let header_len_u64 = u64::from_le_bytes(len_buf);
     if header_len_u64 == 0 || header_len_u64 > MAX_SAFETENSORS_HEADER_BYTES as u64 {
         return Err(crate::i18n_error::with_detail(
             "ORDIS_MODEL_CORRUPTED",
             "invalid safetensors header length",
         ));
     }
-    let header_len = header_len_u64 as usize;
-    let data_offset = 8usize.checked_add(header_len).ok_or_else(|| {
+    let data_offset_u64 = 8u64.checked_add(header_len_u64).ok_or_else(|| {
         crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "safetensors offset overflow")
     })?;
-    if data_offset > bytes.len() {
+    if data_offset_u64 > total_len {
         return Err(crate::i18n_error::with_detail(
             "ORDIS_MODEL_CORRUPTED",
             "safetensors header out of bounds",
         ));
     }
-    let header_map: serde_json::Map<String, Value> =
-        serde_json::from_slice(&bytes[8..data_offset])
-            .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", e))?;
+    let mut header_bytes = vec![0u8; header_len_u64 as usize];
+    reader
+        .read_exact(&mut header_bytes)
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", e))?;
+    let header_map: serde_json::Map<String, Value> = serde_json::from_slice(&header_bytes)
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", e))?;
 
     let selected = if let Some(meta) = header_map
         .get("embeddings")
@@ -361,116 +450,333 @@ pub fn parse_safetensors_embeddings(bytes: &[u8]) -> Result<(usize, Vec<f32>), S
     };
 
     let (dtype, vocab_rows, start, end) = selected;
-    let data_section = &bytes[data_offset..];
-    if end > data_section.len() {
+    let data_section_len = total_len - data_offset_u64;
+    if end > data_section_len {
         return Err(crate::i18n_error::with_detail(
             "ORDIS_MODEL_CORRUPTED",
             "tensor offsets exceed file length",
         ));
     }
-    let raw_slice = &data_section[start..end];
+    let raw_len = end - start;
     let total_elems = vocab_rows.checked_mul(LOCAL_EMBED_DIM).ok_or_else(|| {
         crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "embedding shape overflow")
     })?;
+    let seek_pos = data_offset_u64.checked_add(start).ok_or_else(|| {
+        crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "safetensors offset overflow")
+    })?;
+    reader
+        .seek(SeekFrom::Start(seek_pos))
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
 
-    let mut weights = Vec::with_capacity(total_elems);
+    const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+    let mut chunk_buf = vec![0u8; STREAM_CHUNK_BYTES];
+
     match dtype.as_str() {
         "F32" => {
-            let expected = total_elems.checked_mul(4).ok_or_else(|| {
+            let expected = (total_elems as u64).checked_mul(4).ok_or_else(|| {
                 crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "f32 byte count overflow")
             })?;
-            if raw_slice.len() != expected {
+            if raw_len != expected {
                 return Err(crate::i18n_error::with_detail(
                     "ORDIS_MODEL_CORRUPTED",
                     "f32 byte length mismatch",
                 ));
             }
-            for chunk in raw_slice.chunks_exact(4) {
-                let v = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                if !v.is_finite() {
-                    return Err(crate::i18n_error::with_detail(
-                        "ORDIS_MODEL_CORRUPTED",
-                        "non-finite f32 weight",
-                    ));
+            let mut weights = Vec::with_capacity(total_elems);
+            let mut remaining = raw_len;
+            while remaining > 0 {
+                let to_read = remaining.min(STREAM_CHUNK_BYTES as u64) as usize;
+                reader
+                    .read_exact(&mut chunk_buf[..to_read])
+                    .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", e))?;
+                for &chunk in chunk_buf[..to_read].as_chunks::<4>().0 {
+                    let v = f32::from_le_bytes(chunk);
+                    if !v.is_finite() {
+                        return Err(crate::i18n_error::with_detail(
+                            "ORDIS_MODEL_CORRUPTED",
+                            "non-finite f32 weight",
+                        ));
+                    }
+                    weights.push(v);
                 }
-                weights.push(v);
+                remaining -= to_read as u64;
             }
+            Ok((vocab_rows, EmbeddingStorage::F32(weights)))
         }
         "F16" => {
-            let expected = total_elems.checked_mul(2).ok_or_else(|| {
+            let expected = (total_elems as u64).checked_mul(2).ok_or_else(|| {
                 crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "f16 byte count overflow")
             })?;
-            if raw_slice.len() != expected {
+            if raw_len != expected {
                 return Err(crate::i18n_error::with_detail(
                     "ORDIS_MODEL_CORRUPTED",
                     "f16 byte length mismatch",
                 ));
             }
-            for chunk in raw_slice.chunks_exact(2) {
-                let v = f16_to_f32(u16::from_le_bytes([chunk[0], chunk[1]]));
-                if !v.is_finite() {
-                    return Err(crate::i18n_error::with_detail(
-                        "ORDIS_MODEL_CORRUPTED",
-                        "non-finite f16 weight",
-                    ));
+            let mut weights = Vec::with_capacity(total_elems);
+            let mut remaining = raw_len;
+            while remaining > 0 {
+                let to_read = remaining.min(STREAM_CHUNK_BYTES as u64) as usize;
+                reader
+                    .read_exact(&mut chunk_buf[..to_read])
+                    .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", e))?;
+                for &chunk in chunk_buf[..to_read].as_chunks::<2>().0 {
+                    let bits = u16::from_le_bytes(chunk);
+                    if !f16_to_f32(bits).is_finite() {
+                        return Err(crate::i18n_error::with_detail(
+                            "ORDIS_MODEL_CORRUPTED",
+                            "non-finite f16 weight",
+                        ));
+                    }
+                    weights.push(bits);
                 }
-                weights.push(v);
+                remaining -= to_read as u64;
             }
+            Ok((vocab_rows, EmbeddingStorage::F16(weights)))
         }
         "BF16" => {
-            let expected = total_elems.checked_mul(2).ok_or_else(|| {
+            let expected = (total_elems as u64).checked_mul(2).ok_or_else(|| {
                 crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "bf16 byte count overflow")
             })?;
-            if raw_slice.len() != expected {
+            if raw_len != expected {
                 return Err(crate::i18n_error::with_detail(
                     "ORDIS_MODEL_CORRUPTED",
                     "bf16 byte length mismatch",
                 ));
             }
-            for chunk in raw_slice.chunks_exact(2) {
-                let bits = u32::from(u16::from_le_bytes([chunk[0], chunk[1]])) << 16;
-                let v = f32::from_bits(bits);
-                if !v.is_finite() {
-                    return Err(crate::i18n_error::with_detail(
-                        "ORDIS_MODEL_CORRUPTED",
-                        "non-finite bf16 weight",
-                    ));
+            let mut weights = Vec::with_capacity(total_elems);
+            let mut remaining = raw_len;
+            while remaining > 0 {
+                let to_read = remaining.min(STREAM_CHUNK_BYTES as u64) as usize;
+                reader
+                    .read_exact(&mut chunk_buf[..to_read])
+                    .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", e))?;
+                for &chunk in chunk_buf[..to_read].as_chunks::<2>().0 {
+                    let bits = u16::from_le_bytes(chunk);
+                    if !bf16_to_f32(bits).is_finite() {
+                        return Err(crate::i18n_error::with_detail(
+                            "ORDIS_MODEL_CORRUPTED",
+                            "non-finite bf16 weight",
+                        ));
+                    }
+                    weights.push(bits);
                 }
-                weights.push(v);
+                remaining -= to_read as u64;
             }
+            Ok((vocab_rows, EmbeddingStorage::BF16(weights)))
         }
-        _ => {
-            return Err(crate::i18n_error::with_detail(
-                "ORDIS_MODEL_CORRUPTED",
-                "unsupported safetensors dtype",
-            ));
-        }
+        _ => Err(crate::i18n_error::with_detail(
+            "ORDIS_MODEL_CORRUPTED",
+            "unsupported safetensors dtype",
+        )),
     }
-
-    Ok((vocab_rows, weights))
 }
 
-fn detect_lowercase_normalizer(val: Option<&Value>) -> bool {
-    let Some(v) = val else {
-        return false;
-    };
-    let Some(obj) = v.as_object() else {
-        return false;
-    };
-    if obj
-        .get("type")
-        .and_then(Value::as_str)
-        .is_some_and(|t| t.eq_ignore_ascii_case("Lowercase"))
-    {
-        return true;
+#[cfg(test)]
+pub fn parse_safetensors_embeddings(bytes: &[u8]) -> Result<(usize, Vec<f32>), String> {
+    let mut cursor = std::io::Cursor::new(bytes);
+    let (vocab_rows, storage) =
+        parse_safetensors_embeddings_reader(&mut cursor, bytes.len() as u64)?;
+    Ok((vocab_rows, storage.to_f32_vec()))
+}
+
+struct BoundedRead<R> {
+    inner: R,
+    read: u64,
+    limit: u64,
+    exceeded: bool,
+}
+
+impl<R: Read> Read for BoundedRead<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let remaining = self.limit.saturating_sub(self.read);
+        let max_take = remaining.saturating_add(1).min(buf.len() as u64) as usize;
+        let n = self.inner.read(&mut buf[..max_take])?;
+        self.read = self.read.saturating_add(n as u64);
+        if self.read > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid tokenizer json size",
+            ));
+        }
+        Ok(n)
     }
-    if obj.get("lowercase").and_then(Value::as_bool) == Some(true) {
-        return true;
+}
+
+#[derive(Deserialize)]
+struct RawTokenizerFile {
+    #[serde(default)]
+    normalizer: Option<RawNormalizer>,
+    #[serde(default)]
+    added_tokens: Option<Vec<RawAddedToken>>,
+    #[serde(default)]
+    model: Option<RawTokenizerModel>,
+}
+
+#[derive(Deserialize)]
+struct RawNormalizer {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    lowercase: Option<bool>,
+    #[serde(default)]
+    normalizers: Option<Vec<Option<RawNormalizer>>>,
+}
+
+impl RawNormalizer {
+    fn is_lowercase(&self) -> bool {
+        if self
+            .kind
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case("Lowercase"))
+        {
+            return true;
+        }
+        if self.lowercase == Some(true) {
+            return true;
+        }
+        if let Some(children) = self.normalizers.as_deref() {
+            return children.iter().flatten().any(RawNormalizer::is_lowercase);
+        }
+        false
     }
-    if let Some(arr) = obj.get("normalizers").and_then(Value::as_array) {
-        return arr.iter().any(|child| detect_lowercase_normalizer(Some(child)));
+}
+
+#[derive(Deserialize)]
+struct RawAddedToken {
+    #[serde(default)]
+    id: Option<u64>,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    special: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawUnkToken {
+    Text(String),
+    Object {
+        #[serde(default)]
+        content: Option<String>,
+    },
+}
+
+impl RawUnkToken {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Text(s) => s.as_str(),
+            Self::Object { content } => content.as_deref().unwrap_or(""),
+        }
     }
-    false
+}
+
+struct RawUnigramPair(Option<(Box<str>, f32)>);
+
+impl<'de> Deserialize<'de> for RawUnigramPair {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PairVisitor;
+
+        impl<'de> Visitor<'de> for PairVisitor {
+            type Value = RawUnigramPair;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a unigram piece-score pair")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let piece: Option<String> = seq.next_element()?;
+                let score: Option<Option<f64>> = seq.next_element()?;
+                while seq.next_element::<de::IgnoredAny>()?.is_some() {}
+                let Some(piece) = piece else {
+                    return Ok(RawUnigramPair(None));
+                };
+                let Some(score_opt) = score else {
+                    return Ok(RawUnigramPair(None));
+                };
+                let score_f32 = score_opt.unwrap_or(-10.0) as f32;
+                let safe_score = if score_f32.is_finite() {
+                    score_f32
+                } else {
+                    -10.0
+                };
+                Ok(RawUnigramPair(Some((piece.into_boxed_str(), safe_score))))
+            }
+        }
+
+        deserializer.deserialize_any(PairVisitor)
+    }
+}
+
+enum RawTokenizerVocab {
+    Unigram {
+        raw_len: usize,
+        entries: Vec<(u32, Box<str>, f32)>,
+    },
+    SubwordMap {
+        raw_len: usize,
+        entries: Vec<(Box<str>, u32)>,
+    },
+}
+
+impl<'de> Deserialize<'de> for RawTokenizerVocab {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct VocabVisitor;
+
+        impl<'de> Visitor<'de> for VocabVisitor {
+            type Value = RawTokenizerVocab;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a unigram array or subword map vocab")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                let mut raw_len = 0usize;
+                while let Some(RawUnigramPair(pair)) = seq.next_element()? {
+                    let idx = raw_len;
+                    raw_len += 1;
+                    if idx <= u32::MAX as usize {
+                        if let Some((piece, score)) = pair {
+                            entries.push((idx as u32, piece, score));
+                        }
+                    }
+                }
+                Ok(RawTokenizerVocab::Unigram { raw_len, entries })
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::with_capacity(map.size_hint().unwrap_or(0));
+                let mut raw_len = 0usize;
+                while let Some((piece, id_val)) = map.next_entry::<String, Option<u64>>()? {
+                    raw_len += 1;
+                    if let Some(id_u64) = id_val {
+                        if id_u64 <= u32::MAX as u64 {
+                            entries.push((piece.into_boxed_str(), id_u64 as u32));
+                        }
+                    }
+                }
+                Ok(RawTokenizerVocab::SubwordMap { raw_len, entries })
+            }
+        }
+
+        deserializer.deserialize_any(VocabVisitor)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawTokenizerModel {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+    #[serde(default)]
+    unk_id: Option<u64>,
+    #[serde(default)]
+    unk_token: Option<RawUnkToken>,
+    #[serde(default)]
+    continuing_subword_prefix: Option<String>,
+    #[serde(default)]
+    vocab: Option<RawTokenizerVocab>,
 }
 
 fn is_standard_special_piece(piece: &str) -> bool {
@@ -489,171 +795,144 @@ fn is_standard_special_piece(piece: &str) -> bool {
     )
 }
 
-fn parse_hf_subword_encoder(bytes: &[u8]) -> Result<HfSubwordEncoder, String> {
-    if bytes.is_empty() || bytes.len() > MAX_TOKENIZER_JSON_BYTES {
-        return Err(crate::i18n_error::with_detail(
-            "ORDIS_MODEL_CORRUPTED",
-            "invalid tokenizer json size",
-        ));
-    }
-    let root: Value = serde_json::from_slice(bytes)
-        .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", e))?;
-    let obj = root.as_object().ok_or_else(|| {
-        crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "tokenizer root is not an object")
-    })?;
+fn parse_hf_subword_encoder_reader<R: Read>(reader: R) -> Result<HfSubwordEncoder, String> {
+    let mut bounded = BoundedRead {
+        inner: reader,
+        read: 0,
+        limit: MAX_TOKENIZER_JSON_BYTES as u64,
+        exceeded: false,
+    };
+    let root: RawTokenizerFile = match serde_json::from_reader(&mut bounded) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            if bounded.exceeded || bounded.read == 0 {
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_MODEL_CORRUPTED",
+                    "invalid tokenizer json size",
+                ));
+            }
+            return Err(crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", e));
+        }
+    };
 
-    let lowercase = detect_lowercase_normalizer(obj.get("normalizer"));
+    let lowercase = root
+        .normalizer
+        .as_ref()
+        .is_some_and(RawNormalizer::is_lowercase);
     let mut special_ids: HashSet<u32> = HashSet::new();
     let mut added_non_special: Vec<(String, u32)> = Vec::new();
 
-    if let Some(added) = obj.get("added_tokens").and_then(Value::as_array) {
+    if let Some(added) = root.added_tokens {
         for item in added {
-            let Some(item_obj) = item.as_object() else {
-                continue;
-            };
-            let Some(id_u64) = item_obj.get("id").and_then(Value::as_u64) else {
+            let Some(id_u64) = item.id else {
                 continue;
             };
             if id_u64 > u32::MAX as u64 {
                 continue;
             }
             let id = id_u64 as u32;
-            let content = item_obj
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let is_special = item_obj
-                .get("special")
-                .and_then(Value::as_bool)
-                .unwrap_or(false)
-                || is_standard_special_piece(content);
+            let content = item.content.unwrap_or_default();
+            let is_special = item.special.unwrap_or(false) || is_standard_special_piece(&content);
             if is_special {
                 special_ids.insert(id);
             } else if !content.is_empty() {
-                added_non_special.push((content.to_owned(), id));
+                added_non_special.push((content, id));
             }
         }
     }
 
-    let model = obj
-        .get("model")
-        .and_then(Value::as_object)
-        .ok_or_else(|| {
-            crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "missing tokenizer model")
-        })?;
-    let model_type = model
-        .get("type")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    let vocab_val = model.get("vocab").ok_or_else(|| {
+    let model = root.model.ok_or_else(|| {
+        crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "missing tokenizer model")
+    })?;
+    let model_type = model.kind.as_deref().unwrap_or("").trim();
+    let vocab = model.vocab.ok_or_else(|| {
         crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "missing tokenizer vocab")
     })?;
 
-    if model_type.eq_ignore_ascii_case("Unigram") || vocab_val.is_array() {
-        let arr = vocab_val.as_array().ok_or_else(|| {
-            crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "unigram vocab must be array")
-        })?;
-        if arr.is_empty() {
-            return Err(crate::i18n_error::with_detail(
-                "ORDIS_MODEL_CORRUPTED",
-                "empty unigram vocab",
-            ));
-        }
-        if let Some(unk_id) = model.get("unk_id").and_then(Value::as_u64) {
-            if unk_id <= u32::MAX as u64 {
-                special_ids.insert(unk_id as u32);
+    match vocab {
+        RawTokenizerVocab::Unigram { raw_len, entries } => {
+            if raw_len == 0 {
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_MODEL_CORRUPTED",
+                    "empty unigram vocab",
+                ));
             }
-        }
-        let mut pieces: HashMap<Box<str>, (u32, f32)> = HashMap::with_capacity(arr.len());
-        let mut max_piece_bytes = 1usize;
-        let mut min_log_prob = 0.0_f32;
-        let mut has_metaspace = false;
+            if let Some(unk_id) = model.unk_id {
+                if unk_id <= u32::MAX as u64 {
+                    special_ids.insert(unk_id as u32);
+                }
+            }
+            let mut pieces: HashMap<Box<str>, (u32, f32)> = HashMap::with_capacity(entries.len());
+            let mut max_piece_bytes = 1usize;
+            let mut min_log_prob = 0.0_f32;
+            let mut has_metaspace = false;
 
-        for (idx, entry) in arr.iter().enumerate() {
-            if idx > u32::MAX as usize {
-                break;
-            }
-            let id = idx as u32;
-            let Some(pair) = entry.as_array() else {
-                continue;
-            };
-            if pair.len() < 2 {
-                continue;
-            }
-            let Some(piece) = pair[0].as_str() else {
-                continue;
-            };
-            let score = pair[1].as_f64().unwrap_or(-10.0) as f32;
-            let safe_score = if score.is_finite() { score } else { -10.0 };
-            if is_standard_special_piece(piece) {
-                special_ids.insert(id);
-                continue;
-            }
-            if special_ids.contains(&id) || piece.is_empty() {
-                continue;
-            }
-            if piece.contains('\u{2581}') {
-                has_metaspace = true;
-            }
-            max_piece_bytes = max_piece_bytes.max(piece.len());
-            min_log_prob = min_log_prob.min(safe_score);
-            match pieces.get_mut(piece) {
-                Some(existing) => {
-                    if safe_score > existing.1 {
-                        *existing = (id, safe_score);
+            for (id, piece, safe_score) in entries {
+                if is_standard_special_piece(&piece) {
+                    special_ids.insert(id);
+                    continue;
+                }
+                if special_ids.contains(&id) || piece.is_empty() {
+                    continue;
+                }
+                if piece.contains('\u{2581}') {
+                    has_metaspace = true;
+                }
+                max_piece_bytes = max_piece_bytes.max(piece.len());
+                min_log_prob = min_log_prob.min(safe_score);
+                match pieces.get_mut(&piece) {
+                    Some(existing) => {
+                        if safe_score > existing.1 {
+                            *existing = (id, safe_score);
+                        }
+                    }
+                    None => {
+                        pieces.insert(piece, (id, safe_score));
                     }
                 }
-                None => {
-                    pieces.insert(piece.into(), (id, safe_score));
+            }
+            for (content, id) in added_non_special {
+                max_piece_bytes = max_piece_bytes.max(content.len());
+                if content.contains('\u{2581}') {
+                    has_metaspace = true;
                 }
+                pieces.entry(content.into()).or_insert((id, 0.0));
             }
-        }
-        for (content, id) in added_non_special {
-            max_piece_bytes = max_piece_bytes.max(content.len());
-            if content.contains('\u{2581}') {
-                has_metaspace = true;
+            if pieces.is_empty() {
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_MODEL_CORRUPTED",
+                    "no usable pieces in unigram vocab",
+                ));
             }
-            pieces.entry(content.into()).or_insert((id, 0.0));
-        }
-        if pieces.is_empty() {
-            return Err(crate::i18n_error::with_detail(
-                "ORDIS_MODEL_CORRUPTED",
-                "no usable pieces in unigram vocab",
-            ));
-        }
-        let unk_penalty = f64::from(min_log_prob) - 10.0;
-        Ok(HfSubwordEncoder::Unigram {
-            pieces,
-            special_ids,
-            max_piece_bytes,
-            unk_penalty,
-            has_metaspace,
-            lowercase,
-        })
-    } else if vocab_val.is_object() {
-        let map = vocab_val.as_object().ok_or_else(|| {
-            crate::i18n_error::with_detail("ORDIS_MODEL_CORRUPTED", "subword vocab must be object")
-        })?;
-        if map.is_empty() {
-            return Err(crate::i18n_error::with_detail(
-                "ORDIS_MODEL_CORRUPTED",
-                "empty subword vocab",
-            ));
-        }
-        let unk_piece = model
-            .get("unk_token")
-            .and_then(|v| {
-                v.as_str()
-                    .or_else(|| v.as_object().and_then(|o| o.get("content")).and_then(Value::as_str))
+            let unk_penalty = f64::from(min_log_prob) - 10.0;
+            Ok(HfSubwordEncoder::Unigram {
+                pieces,
+                special_ids,
+                max_piece_bytes,
+                unk_penalty,
+                has_metaspace,
+                lowercase,
             })
-            .unwrap_or("");
-
-        let continuing_prefix = model
-            .get("continuing_subword_prefix")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
+        }
+        RawTokenizerVocab::SubwordMap { raw_len, entries } => {
+            if model_type.eq_ignore_ascii_case("Unigram") {
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_MODEL_CORRUPTED",
+                    "unigram vocab must be array",
+                ));
+            }
+            if raw_len == 0 {
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_MODEL_CORRUPTED",
+                    "empty subword vocab",
+                ));
+            }
+            let unk_piece = model
+                .unk_token
+                .as_ref()
+                .map(RawUnkToken::as_str)
+                .unwrap_or("");
+            let continuing_prefix = model.continuing_subword_prefix.unwrap_or_else(|| {
                 if model_type.eq_ignore_ascii_case("WordPiece") {
                     "##".to_owned()
                 } else {
@@ -661,59 +940,50 @@ fn parse_hf_subword_encoder(bytes: &[u8]) -> Result<HfSubwordEncoder, String> {
                 }
             });
 
-        let mut pieces: HashMap<Box<str>, u32> = HashMap::with_capacity(map.len());
-        let mut max_piece_bytes = 1usize;
-        let mut has_metaspace = false;
-        let mut has_gpt_space = false;
+            let mut pieces: HashMap<Box<str>, u32> = HashMap::with_capacity(entries.len());
+            let mut max_piece_bytes = 1usize;
+            let mut has_metaspace = false;
+            let mut has_gpt_space = false;
 
-        for (piece, id_val) in map {
-            let Some(id_u64) = id_val.as_u64() else {
-                continue;
-            };
-            if id_u64 > u32::MAX as u64 {
-                continue;
+            for (piece, id) in entries {
+                if is_standard_special_piece(&piece)
+                    || (!unk_piece.is_empty() && piece.as_ref() == unk_piece)
+                {
+                    special_ids.insert(id);
+                    continue;
+                }
+                if special_ids.contains(&id) || piece.is_empty() {
+                    continue;
+                }
+                if piece.contains('\u{2581}') {
+                    has_metaspace = true;
+                }
+                if piece.contains('\u{0120}') {
+                    has_gpt_space = true;
+                }
+                max_piece_bytes = max_piece_bytes.max(piece.len());
+                pieces.insert(piece, id);
             }
-            let id = id_u64 as u32;
-            if is_standard_special_piece(piece) || (!unk_piece.is_empty() && piece == unk_piece) {
-                special_ids.insert(id);
-                continue;
+            for (content, id) in added_non_special {
+                max_piece_bytes = max_piece_bytes.max(content.len());
+                pieces.entry(content.into()).or_insert(id);
             }
-            if special_ids.contains(&id) || piece.is_empty() {
-                continue;
+            if pieces.is_empty() {
+                return Err(crate::i18n_error::with_detail(
+                    "ORDIS_MODEL_CORRUPTED",
+                    "no usable pieces in subword vocab",
+                ));
             }
-            if piece.contains('\u{2581}') {
-                has_metaspace = true;
-            }
-            if piece.contains('\u{0120}') {
-                has_gpt_space = true;
-            }
-            max_piece_bytes = max_piece_bytes.max(piece.len());
-            pieces.insert(piece.as_str().into(), id);
+            Ok(HfSubwordEncoder::GreedySubword {
+                pieces,
+                special_ids,
+                max_piece_bytes,
+                continuing_prefix,
+                has_metaspace,
+                has_gpt_space,
+                lowercase,
+            })
         }
-        for (content, id) in added_non_special {
-            max_piece_bytes = max_piece_bytes.max(content.len());
-            pieces.entry(content.into()).or_insert(id);
-        }
-        if pieces.is_empty() {
-            return Err(crate::i18n_error::with_detail(
-                "ORDIS_MODEL_CORRUPTED",
-                "no usable pieces in subword vocab",
-            ));
-        }
-        Ok(HfSubwordEncoder::GreedySubword {
-            pieces,
-            special_ids,
-            max_piece_bytes,
-            continuing_prefix,
-            has_metaspace,
-            has_gpt_space,
-            lowercase,
-        })
-    } else {
-        Err(crate::i18n_error::with_detail(
-            "ORDIS_MODEL_CORRUPTED",
-            "unsupported tokenizer vocab format",
-        ))
     }
 }
 
@@ -966,9 +1236,14 @@ impl HfSubwordEncoder {
 }
 
 impl LoadedMultilingualModel {
-    pub fn from_bytes(safetensors_bytes: &[u8], tokenizer_bytes: &[u8]) -> Result<Self, String> {
-        let (vocab_rows, embeddings) = parse_safetensors_embeddings(safetensors_bytes)?;
-        let encoder = parse_hf_subword_encoder(tokenizer_bytes)?;
+    fn from_readers<RS: Read + Seek, RT: Read>(
+        safetensors_reader: &mut RS,
+        safetensors_len: u64,
+        tokenizer_reader: RT,
+    ) -> Result<Self, String> {
+        let (vocab_rows, embeddings) =
+            parse_safetensors_embeddings_reader(safetensors_reader, safetensors_len)?;
+        let encoder = parse_hf_subword_encoder_reader(tokenizer_reader)?;
         if encoder.max_non_special_in_bounds(vocab_rows) == 0 {
             return Err(crate::i18n_error::with_detail(
                 "ORDIS_MODEL_CORRUPTED",
@@ -980,6 +1255,42 @@ impl LoadedMultilingualModel {
             embeddings,
             encoder,
         })
+    }
+
+    pub fn from_paths(st_path: &Path, tok_path: &Path) -> Result<Self, String> {
+        if is_symlink_path(st_path) || is_symlink_path(tok_path) {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_MODEL_IO_FAILED",
+                "model files must not be symlinks",
+            ));
+        }
+        let st_meta = std::fs::metadata(st_path)
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
+        let tok_meta = std::fs::metadata(tok_path)
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
+        if st_meta.len().saturating_add(tok_meta.len()) > MAX_MODEL_DOWNLOAD_BYTES {
+            return Err(crate::i18n_error::code("ORDIS_MODEL_TOO_LARGE"));
+        }
+        if tok_meta.len() == 0 || tok_meta.len() > MAX_TOKENIZER_JSON_BYTES as u64 {
+            return Err(crate::i18n_error::with_detail(
+                "ORDIS_MODEL_CORRUPTED",
+                "invalid tokenizer json size",
+            ));
+        }
+        let st_file = std::fs::File::open(st_path)
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
+        let tok_file = std::fs::File::open(tok_path)
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e))?;
+        let mut st_reader = BufReader::with_capacity(64 * 1024, st_file);
+        let tok_reader = BufReader::with_capacity(64 * 1024, tok_file);
+        Self::from_readers(&mut st_reader, st_meta.len(), tok_reader)
+    }
+
+    #[cfg(test)]
+    pub fn from_bytes(safetensors_bytes: &[u8], tokenizer_bytes: &[u8]) -> Result<Self, String> {
+        let mut st_cursor = std::io::Cursor::new(safetensors_bytes);
+        let tok_cursor = std::io::Cursor::new(tokenizer_bytes);
+        Self::from_readers(&mut st_cursor, safetensors_bytes.len() as u64, tok_cursor)
     }
 
     pub fn encode(&self, text: &str) -> Vec<f32> {
@@ -995,11 +1306,7 @@ impl LoadedMultilingualModel {
             if row_idx >= self.vocab_rows || self.encoder.is_special(id) {
                 continue;
             }
-            let offset = row_idx * LOCAL_EMBED_DIM;
-            let row = &self.embeddings[offset..offset + LOCAL_EMBED_DIM];
-            for (acc, &v) in sum.iter_mut().zip(row.iter()) {
-                *acc += f64::from(v);
-            }
+            self.embeddings.accumulate_row(row_idx, &mut sum);
             count += 1;
         }
         if count == 0 {
@@ -1819,13 +2126,18 @@ pub fn embed_local_text(text: &str) -> Vec<f32> {
     if let Some(model) = TEST_THREAD_MODEL.with(|cell| cell.borrow().clone()) {
         return model.encode(text);
     }
+    if MODEL_PRESENCE.load(Ordering::Acquire) == MODEL_PRESENCE_ABSENT {
+        return embed_hybrid_v2(text);
+    }
     ensure_autoloaded(None);
-    let loaded = loaded_model_cell()
-        .read()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    if let Some(model) = loaded {
-        return model.encode(text);
+    if MODEL_PRESENCE.load(Ordering::Acquire) == MODEL_PRESENCE_LOADED {
+        let loaded = loaded_model_cell()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(model) = loaded {
+            return model.encode(text);
+        }
     }
     embed_hybrid_v2(text)
 }
@@ -1944,6 +2256,7 @@ fn is_ipv6_ula(ip: IpAddr) -> bool {
     }
 }
 
+#[cfg(test)]
 fn validate_resolved_ips(ips: &[IpAddr]) -> Result<(), String> {
     if ips.is_empty() {
         return Err(crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
@@ -1963,6 +2276,122 @@ fn validate_resolved_ips(ips: &[IpAddr]) -> Result<(), String> {
         return Err(crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
     }
     Ok(())
+}
+
+fn validate_and_filter_resolved_addrs(addrs: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, String> {
+    if addrs.is_empty() {
+        return Err(crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
+    }
+    let has_tun_fake_v4 = addrs.iter().any(|addr| is_tun_fake_ipv4(addr.ip()));
+    let mut filtered = Vec::with_capacity(addrs.len());
+    for addr in addrs {
+        if has_tun_fake_v4 && is_ipv6_ula(addr.ip()) {
+            continue;
+        }
+        if is_disallowed_remote_ip(addr.ip()) {
+            return Err(crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
+        }
+        filtered.push(addr);
+    }
+    if filtered.is_empty() {
+        return Err(crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"));
+    }
+    Ok(filtered)
+}
+
+#[derive(Debug)]
+struct PinnedDnsError(String);
+
+impl std::fmt::Display for PinnedDnsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PinnedDnsError {}
+
+type ModelDnsLookupFn = dyn Fn(&str) -> std::io::Result<Vec<SocketAddr>> + Send + Sync;
+
+struct PinnedModelDnsResolver {
+    lookup: Arc<ModelDnsLookupFn>,
+    exempt_proxy_hosts: Arc<HashSet<String>>,
+}
+
+impl PinnedModelDnsResolver {
+    fn system(exempt_proxy_hosts: HashSet<String>) -> Self {
+        Self {
+            lookup: Arc::new(|host| {
+                (host, 0u16)
+                    .to_socket_addrs()
+                    .map(|iter| iter.collect::<Vec<_>>())
+            }),
+            exempt_proxy_hosts: Arc::new(exempt_proxy_hosts),
+        }
+    }
+
+    #[cfg(test)]
+    fn with_lookup<F>(f: F, exempt_proxy_hosts: HashSet<String>) -> Self
+    where
+        F: Fn(&str) -> std::io::Result<Vec<SocketAddr>> + Send + Sync + 'static,
+    {
+        Self {
+            lookup: Arc::new(f),
+            exempt_proxy_hosts: Arc::new(exempt_proxy_hosts),
+        }
+    }
+}
+
+impl reqwest::dns::Resolve for PinnedModelDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        let normalized = host
+            .trim_matches(['[', ']'])
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let is_exempt_proxy = self.exempt_proxy_hosts.contains(&normalized);
+        let lookup = Arc::clone(&self.lookup);
+        Box::pin(async move {
+            if !is_exempt_proxy
+                && (normalized.is_empty()
+                    || normalized == "localhost"
+                    || normalized.ends_with(".localhost")
+                    || normalized.ends_with(".local"))
+            {
+                return Err(Box::new(PinnedDnsError(crate::i18n_error::code(
+                    "ORDIS_MODEL_URL_INVALID",
+                ))) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let lookup_host = host.clone();
+            let resolved = tauri::async_runtime::spawn_blocking(move || lookup(&lookup_host))
+                .await
+                .map_err(|_| {
+                    Box::new(PinnedDnsError(crate::i18n_error::code(
+                        "ORDIS_MODEL_DOWNLOAD_FAILED",
+                    ))) as Box<dyn std::error::Error + Send + Sync>
+                })?
+                .map_err(|e| {
+                    Box::new(PinnedDnsError(crate::i18n_error::with_detail(
+                        "ORDIS_MODEL_DOWNLOAD_FAILED",
+                        e,
+                    ))) as Box<dyn std::error::Error + Send + Sync>
+                })?;
+            let validated = if is_exempt_proxy {
+                if resolved.is_empty() {
+                    return Err(Box::new(PinnedDnsError(crate::i18n_error::with_detail(
+                        "ORDIS_MODEL_DOWNLOAD_FAILED",
+                        "proxy host resolved to no addresses",
+                    ))) as Box<dyn std::error::Error + Send + Sync>);
+                }
+                resolved
+            } else {
+                validate_and_filter_resolved_addrs(resolved).map_err(|msg| {
+                    Box::new(PinnedDnsError(msg)) as Box<dyn std::error::Error + Send + Sync>
+                })?
+            };
+            let addrs: reqwest::dns::Addrs = Box::new(validated.into_iter());
+            Ok(addrs)
+        })
+    }
 }
 
 fn validate_download_url_syntax(
@@ -1995,6 +2424,7 @@ fn validate_download_url_syntax(
     Ok(trimmed_host.to_string())
 }
 
+#[cfg(test)]
 fn validate_download_url_with_lookup<F>(
     parsed: &reqwest::Url,
     allow_query: bool,
@@ -2012,14 +2442,7 @@ where
     validate_resolved_ips(&ips)
 }
 
-fn validate_download_url_dns(parsed: &reqwest::Url, allow_query: bool) -> Result<(), String> {
-    validate_download_url_with_lookup(parsed, allow_query, |host, port| {
-        (host, port)
-            .to_socket_addrs()
-            .map(|iter| iter.map(|addr| addr.ip()).collect())
-    })
-}
-
+#[cfg(test)]
 fn validate_redirect_hop_with<F>(
     previous_hops: usize,
     next_url: &reqwest::Url,
@@ -2034,28 +2457,63 @@ where
     validate_download_url_with_lookup(next_url, true, lookup)
 }
 
-fn validate_redirect_hop(previous_hops: usize, next_url: &reqwest::Url) -> Result<(), String> {
-    validate_redirect_hop_with(previous_hops, next_url, |host, port| {
-        (host, port)
-            .to_socket_addrs()
-            .map(|iter| iter.map(|addr| addr.ip()).collect())
-    })
-}
-
-fn build_model_download_client() -> Result<reqwest::blocking::Client, String> {
+fn build_model_download_client_from_plan(
+    plan: &crate::assistant_proxy::ResolvedProxyPlan,
+) -> Result<reqwest::blocking::Client, String> {
+    let exempt_proxy_hosts = crate::assistant_proxy::collect_plan_proxy_hosts(plan);
     let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
-        if validate_redirect_hop(attempt.previous().len(), attempt.url()).is_ok() {
+        if attempt.previous().len() < MAX_MODEL_DOWNLOAD_REDIRECTS
+            && validate_download_url_syntax(attempt.url(), true).is_ok()
+        {
             attempt.follow()
         } else {
             attempt.error("blocked redirect target")
         }
     });
-    reqwest::blocking::Client::builder()
+    let mut builder = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(600))
         .redirect(redirect_policy)
+        .dns_resolver(Arc::new(PinnedModelDnsResolver::system(exempt_proxy_hosts)));
+
+    let make_no_proxy = || {
+        let raw = plan
+            .no_proxy
+            .clone()
+            .unwrap_or_else(|| crate::assistant_proxy::build_windows_no_proxy_string(None, None));
+        reqwest::NoProxy::from_string(&raw)
+    };
+    let mut applied_proxy = false;
+    if let Some(ref http_url) = plan.http {
+        let proxy = reqwest::Proxy::http(http_url)
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_DOWNLOAD_FAILED", e))?;
+        builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
+        applied_proxy = true;
+    }
+    if let Some(ref https_url) = plan.https {
+        let proxy = reqwest::Proxy::https(https_url)
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_DOWNLOAD_FAILED", e))?;
+        builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
+        applied_proxy = true;
+    }
+    if let Some(ref all_url) = plan.all {
+        let proxy = reqwest::Proxy::all(all_url)
+            .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_DOWNLOAD_FAILED", e))?;
+        builder = builder.proxy(proxy.no_proxy(make_no_proxy()));
+        applied_proxy = true;
+    }
+    if !applied_proxy {
+        builder = builder.proxy(reqwest::Proxy::custom(|_| None::<reqwest::Url>));
+    }
+
+    builder
         .build()
         .map_err(|e| crate::i18n_error::with_detail("ORDIS_MODEL_DOWNLOAD_FAILED", e))
+}
+
+fn build_model_download_client() -> Result<reqwest::blocking::Client, String> {
+    let (_sig, plan) = crate::assistant_proxy::resolve_system_auto_proxy_plan();
+    build_model_download_client_from_plan(&plan)
 }
 
 fn verify_sha256_hex(actual_hex: &str, expected_hex: &str, artifact: &str) -> Result<(), String> {
@@ -2265,7 +2723,7 @@ fn stream_url_to_part(
     }
     let parsed_url =
         reqwest::Url::parse(url).map_err(|_| crate::i18n_error::code("ORDIS_MODEL_URL_INVALID"))?;
-    validate_download_url_dns(&parsed_url, false)?;
+    validate_download_url_syntax(&parsed_url, false)?;
 
     let mut resp = client
         .get(parsed_url)
@@ -2437,18 +2895,7 @@ fn download_and_activate_blocking(
         }
 
         PROGRESS_PCT.store(95, Ordering::Release);
-        let tok_bytes = std::fs::read(&tok_part).map_err(|e| {
-            let _ = std::fs::remove_file(&tok_part);
-            let _ = std::fs::remove_file(&st_part);
-            crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e)
-        })?;
-        let st_bytes = std::fs::read(&st_part).map_err(|e| {
-            let _ = std::fs::remove_file(&tok_part);
-            let _ = std::fs::remove_file(&st_part);
-            crate::i18n_error::with_detail("ORDIS_MODEL_IO_FAILED", e)
-        })?;
-
-        let loaded = match LoadedMultilingualModel::from_bytes(&st_bytes, &tok_bytes) {
+        let loaded = match LoadedMultilingualModel::from_paths(&st_part, &tok_part) {
             Ok(m) => m,
             Err(err) => {
                 let _ = std::fs::remove_file(&tok_part);
@@ -2462,7 +2909,8 @@ fn download_and_activate_blocking(
         *loaded_model_cell()
             .write()
             .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(loaded));
-        AUTOLOAD_ATTEMPTED.store(true, Ordering::Release);
+        LAST_ERR_EPOCH_SECS.store(0, Ordering::Release);
+        MODEL_PRESENCE.store(MODEL_PRESENCE_LOADED, Ordering::Release);
 
         PROGRESS_PCT.store(98, Ordering::Release);
         crate::assistant_sessions::reembed_all_local_records(app)?;
@@ -2489,10 +2937,11 @@ fn remove_model_blocking(app: &tauri::AppHandle) -> Result<MultilingualModelStat
         .map_err(|_| crate::i18n_error::code("APP_DATA_DIR_UNAVAILABLE"))?;
     let model_dir = model_dir_for_app_data(&app_data_dir);
 
+    MODEL_PRESENCE.store(MODEL_PRESENCE_ABSENT, Ordering::Release);
     *loaded_model_cell()
         .write()
         .unwrap_or_else(|e| e.into_inner()) = None;
-    AUTOLOAD_ATTEMPTED.store(false, Ordering::Release);
+    LAST_ERR_EPOCH_SECS.store(0, Ordering::Release);
     PROGRESS_PCT.store(0, Ordering::Release);
     DOWNLOADED_BYTES.store(0, Ordering::Release);
     set_last_error(None);
@@ -2963,6 +3412,9 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
             .take();
 
+        let prev_presence = MODEL_PRESENCE.load(Ordering::Acquire);
+        let prev_err_epoch = LAST_ERR_EPOCH_SECS.load(Ordering::Acquire);
+
         let temp_app_data = std::env::temp_dir().join(format!(
             "tl-autoload-test-{}-{}",
             std::process::id(),
@@ -2991,7 +3443,8 @@ mod tests {
         *storage_root_cell()
             .write()
             .unwrap_or_else(|e| e.into_inner()) = Some(model_dir.clone());
-        AUTOLOAD_ATTEMPTED.store(false, Ordering::Release);
+        LAST_ERR_EPOCH_SECS.store(0, Ordering::Release);
+        MODEL_PRESENCE.store(MODEL_PRESENCE_UNKNOWN, Ordering::Release);
         set_last_error(None);
 
         let status = current_multilingual_status(Some(&temp_app_data));
@@ -3013,6 +3466,260 @@ mod tests {
         *loaded_model_cell()
             .write()
             .unwrap_or_else(|e| e.into_inner()) = prev_loaded;
-        AUTOLOAD_ATTEMPTED.store(false, Ordering::Release);
+        LAST_ERR_EPOCH_SECS.store(prev_err_epoch, Ordering::Release);
+        MODEL_PRESENCE.store(prev_presence, Ordering::Release);
+    }
+
+    #[test]
+    fn streaming_compact_storage_matches_full_buffer_for_f16_bf16_and_f32() {
+        let mut r0 = [0.0_f32; LOCAL_EMBED_DIM];
+        let mut r1 = [0.0_f32; LOCAL_EMBED_DIM];
+        let mut r2 = [0.0_f32; LOCAL_EMBED_DIM];
+        r0[0] = 42.0;
+        for i in 0..LOCAL_EMBED_DIM {
+            r1[i] = ((i as f32) * 0.03125 - 2.0) * 0.25;
+            r2[i] = ((i as f32) * -0.015625 + 1.5) * 0.5;
+        }
+
+        let build_with_bf16_and_prefix = |dtype: &str, rows: &[[f32; LOCAL_EMBED_DIM]]| -> Vec<u8> {
+            let prefix_tensor = vec![0xAAu8; 32];
+            let mut raw_data = Vec::new();
+            for row in rows {
+                for &val in row {
+                    match dtype {
+                        "F32" => raw_data.extend_from_slice(&val.to_le_bytes()),
+                        "F16" => raw_data.extend_from_slice(&f32_to_f16_exact_simple(val).to_le_bytes()),
+                        "BF16" => {
+                            let bits = (val.to_bits() >> 16) as u16;
+                            raw_data.extend_from_slice(&bits.to_le_bytes());
+                        }
+                        _ => panic!("unsupported dtype"),
+                    }
+                }
+            }
+            let start = prefix_tensor.len();
+            let end = start + raw_data.len();
+            let header = serde_json::json!({
+                "__metadata__": { "format": "pt" },
+                "aux": {
+                    "dtype": "F32",
+                    "shape": [8],
+                    "data_offsets": [0, start],
+                },
+                "embeddings": {
+                    "dtype": dtype,
+                    "shape": [rows.len(), LOCAL_EMBED_DIM],
+                    "data_offsets": [start, end],
+                }
+            });
+            let header_bytes = serde_json::to_vec(&header).unwrap();
+            let mut out = Vec::with_capacity(8 + header_bytes.len() + end);
+            out.extend_from_slice(&(header_bytes.len() as u64).to_le_bytes());
+            out.extend_from_slice(&header_bytes);
+            out.extend_from_slice(&prefix_tensor);
+            out.extend_from_slice(&raw_data);
+            out
+        };
+
+        let tok_bytes = serde_json::to_vec(&serde_json::json!({
+            "added_tokens": [{ "id": 0, "content": "<unk>", "special": true }],
+            "normalizer": {
+                "type": "Sequence",
+                "normalizers": [{ "type": "Lowercase" }]
+            },
+            "model": {
+                "type": "Unigram",
+                "unk_id": 0,
+                "merges": ["ignored a", "ignored b"],
+                "vocab": [
+                    ["<unk>", 0.0],
+                    ["\u{2581}tenno", -0.5],
+                    ["\u{2581}ledger", -0.6]
+                ]
+            }
+        }))
+        .unwrap();
+
+        let temp_dir = std::env::temp_dir().join(format!(
+            "tl-stream-parity-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let tok_path = temp_dir.join(MODEL_TOKENIZER_FILE);
+        std::fs::write(&tok_path, &tok_bytes).unwrap();
+
+        for dtype in ["F16", "BF16", "F32"] {
+            let st_bytes = build_with_bf16_and_prefix(dtype, &[r0, r1, r2]);
+            let st_path = temp_dir.join(format!("model-{dtype}.safetensors"));
+            std::fs::write(&st_path, &st_bytes).unwrap();
+
+            let (full_rows, full_weights) = parse_safetensors_embeddings(&st_bytes).unwrap();
+            assert_eq!(full_rows, 3);
+            assert_eq!(full_weights.len(), 3 * LOCAL_EMBED_DIM);
+
+            let from_file = LoadedMultilingualModel::from_paths(&st_path, &tok_path).unwrap();
+            let from_mem = LoadedMultilingualModel::from_bytes(&st_bytes, &tok_bytes).unwrap();
+
+            match (&from_file.embeddings, dtype) {
+                (EmbeddingStorage::F16(v), "F16") => assert_eq!(v.len(), 3 * LOCAL_EMBED_DIM),
+                (EmbeddingStorage::BF16(v), "BF16") => assert_eq!(v.len(), 3 * LOCAL_EMBED_DIM),
+                (EmbeddingStorage::F32(v), "F32") => assert_eq!(v.len(), 3 * LOCAL_EMBED_DIM),
+                _ => panic!("storage variant mismatch for {dtype}"),
+            }
+
+            let enc_file = from_file.encode("Tenno Ledger");
+            let enc_mem = from_mem.encode("Tenno Ledger");
+            assert_eq!(enc_file, enc_mem);
+            assert_eq!(enc_file.len(), LOCAL_EMBED_DIM);
+
+            let mut expected = [0.0_f64; LOCAL_EMBED_DIM];
+            for col in 0..LOCAL_EMBED_DIM {
+                expected[col] = (f64::from(full_weights[LOCAL_EMBED_DIM + col])
+                    + f64::from(full_weights[2 * LOCAL_EMBED_DIM + col]))
+                    * 0.5;
+            }
+            let mut expected_f32: Vec<f32> = expected.iter().map(|&v| v as f32).collect();
+            normalize_slice(&mut expected_f32);
+            assert_eq!(enc_file, expected_f32);
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn absent_model_presence_cache_avoids_repeat_disk_stats() {
+        let _lock = TEST_AUTOLOAD_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_root = storage_root_cell()
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let prev_loaded = loaded_model_cell()
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let prev_presence = MODEL_PRESENCE.load(Ordering::Acquire);
+        let prev_err_epoch = LAST_ERR_EPOCH_SECS.load(Ordering::Acquire);
+
+        let empty_app_data = std::env::temp_dir().join(format!(
+            "tl-absent-cache-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&empty_app_data).unwrap();
+
+        PRESENCE_STAT_CALLS.store(0, Ordering::SeqCst);
+        init_model_storage(&empty_app_data);
+        assert_eq!(MODEL_PRESENCE.load(Ordering::Acquire), MODEL_PRESENCE_ABSENT);
+        let initial_stats = PRESENCE_STAT_CALLS.load(Ordering::SeqCst);
+        assert_eq!(initial_stats, 1);
+
+        for _ in 0..1000 {
+            assert_eq!(active_embed_model_id(), LOCAL_EMBED_MODEL_ID);
+            let vec = embed_local_text("relic platinum trade");
+            assert_eq!(vec.len(), LOCAL_EMBED_DIM);
+        }
+        assert_eq!(PRESENCE_STAT_CALLS.load(Ordering::SeqCst), initial_stats);
+
+        let _ = std::fs::remove_dir_all(&empty_app_data);
+        *storage_root_cell()
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = prev_root;
+        *loaded_model_cell()
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = prev_loaded;
+        LAST_ERR_EPOCH_SECS.store(prev_err_epoch, Ordering::Release);
+        MODEL_PRESENCE.store(prev_presence, Ordering::Release);
+    }
+
+    #[test]
+    fn pinned_model_dns_resolver_blocks_rebound_private_ips_and_allows_proxy_hosts() {
+        use reqwest::dns::Resolve as _;
+        use std::str::FromStr as _;
+        use std::sync::atomic::AtomicUsize;
+
+        let rt = tauri::async_runtime::handle();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_clone = Arc::clone(&calls);
+        let public_addr: SocketAddr = "93.184.216.34:0".parse().unwrap();
+        let resolver = PinnedModelDnsResolver::with_lookup(
+            move |_| {
+                calls_clone.fetch_add(1, Ordering::SeqCst);
+                Ok(vec![public_addr])
+            },
+            HashSet::new(),
+        );
+        let name = reqwest::dns::Name::from_str("huggingface.co").unwrap();
+        let resolved: Vec<SocketAddr> = rt.block_on(resolver.resolve(name)).unwrap().collect();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(resolved, vec![public_addr]);
+
+        let rebind_resolver = PinnedModelDnsResolver::with_lookup(
+            |_| {
+                Ok(vec![
+                    "93.184.216.34:0".parse().unwrap(),
+                    "127.0.0.1:0".parse().unwrap(),
+                ])
+            },
+            HashSet::new(),
+        );
+        let evil_name = reqwest::dns::Name::from_str("rebind.example.com").unwrap();
+        assert!(rt.block_on(rebind_resolver.resolve(evil_name)).is_err());
+
+        for bad_ip in [
+            "127.0.0.1:0",
+            "10.0.0.1:0",
+            "172.16.0.1:0",
+            "192.168.1.5:0",
+            "169.254.169.254:0",
+            "100.64.0.1:0",
+            "[::1]:0",
+            "[fc00::1]:0",
+            "[fe80::1]:0",
+            "[::ffff:127.0.0.1]:0",
+        ] {
+            let addr: SocketAddr = bad_ip.parse().unwrap();
+            let r = PinnedModelDnsResolver::with_lookup(move |_| Ok(vec![addr]), HashSet::new());
+            let host = reqwest::dns::Name::from_str("cdn.example.com").unwrap();
+            assert!(
+                rt.block_on(r.resolve(host)).is_err(),
+                "expected blocked addr {bad_ip}"
+            );
+        }
+
+        let localhost = reqwest::dns::Name::from_str("localhost").unwrap();
+        let local_r = PinnedModelDnsResolver::with_lookup(
+            |_| Ok(vec!["93.184.216.34:0".parse().unwrap()]),
+            HashSet::new(),
+        );
+        assert!(rt.block_on(local_r.resolve(localhost)).is_err());
+
+        let fake_v4: SocketAddr = "198.18.0.5:0".parse().unwrap();
+        let ula_v6: SocketAddr = "[fd00::5]:0".parse().unwrap();
+        let tun_r =
+            PinnedModelDnsResolver::with_lookup(move |_| Ok(vec![fake_v4, ula_v6]), HashSet::new());
+        let tun_host = reqwest::dns::Name::from_str("hf-mirror.com").unwrap();
+        let tun_addrs: Vec<SocketAddr> = rt.block_on(tun_r.resolve(tun_host)).unwrap().collect();
+        assert_eq!(tun_addrs, vec![fake_v4]);
+
+        let mut proxy_hosts = HashSet::new();
+        proxy_hosts.insert("proxy.local".to_string());
+        let proxy_addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let proxy_r =
+            PinnedModelDnsResolver::with_lookup(move |_| Ok(vec![proxy_addr]), proxy_hosts);
+        let proxy_name = reqwest::dns::Name::from_str("proxy.local").unwrap();
+        let proxy_addrs: Vec<SocketAddr> =
+            rt.block_on(proxy_r.resolve(proxy_name)).unwrap().collect();
+        assert_eq!(proxy_addrs, vec![proxy_addr]);
+
+        let proxy_plan = crate::assistant_proxy::ResolvedProxyPlan {
+            http: None,
+            https: Some("http://127.0.0.1:7890".to_string()),
+            all: None,
+            no_proxy: Some(crate::assistant_proxy::build_windows_no_proxy_string(
+                None, None,
+            )),
+        };
+        assert!(build_model_download_client_from_plan(&proxy_plan).is_ok());
     }
 }

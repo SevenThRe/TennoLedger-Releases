@@ -19,8 +19,16 @@ import {
   installMainWindowSemanticUiHost,
   requestMainWindowSemanticUiFromFloat,
   resetSemanticUiStateRevForTests,
+  type SemanticUiMutationObserverCtor,
+  type SemanticUiMutationRecordLike,
   type SemanticUiRpcTransport,
 } from '../src/assistant/agentNative/semanticUiRuntime.ts';
+import { createAgentNativeToolHandlers } from '../src/assistant/agentNative/agentNativeBridgeRuntime.ts';
+import {
+  AGENT_NATIVE_CAPABILITY_DESCRIPTORS,
+  semanticUiSchema,
+} from '../src/assistant/capabilities/agentNativeCapabilitiesModel.ts';
+import type { AssistantContext } from '../src/assistantModel.ts';
 import {
   ELASTIC_PAGINATION_HINT,
   buildSubtaskSystemPrompt,
@@ -351,6 +359,26 @@ test('semanticUiRuntime: snapshot masks secrets, skips hidden/Ordis inputs, and 
     'aria-label': 'OpenAI API Key',
     value: 'sk-live-super-secret-value',
   });
+  const heuristicTokenInput = new MockDomNode('input', {
+    id: 'custom-bearer-header',
+    type: 'text',
+    'aria-label': 'Bearer Token',
+    value: 'tok-live-secret-999',
+  });
+  const denylistSection = new MockDomNode('div', {
+    'data-ordis-denylist': 'true',
+  });
+  const proxyUserInput = new MockDomNode('input', {
+    id: 'proxy-cred-user',
+    type: 'text',
+    'aria-label': 'Proxy Username',
+    value: 'operator-proxy-cred',
+  });
+  const resetVaultBtn = new MockDomNode('button', {
+    id: 'reset-vault-btn',
+    textContent: '重置凭据库',
+  });
+  denylistSection.append(proxyUserInput, resetVaultBtn);
   const ordisOwnTextarea = new MockDomNode('textarea', {
     class: 'cmdComposerTextarea',
     placeholder: '问 Ordis…',
@@ -365,7 +393,16 @@ test('semanticUiRuntime: snapshot masks secrets, skips hidden/Ordis inputs, and 
     'aria-selected': 'true',
     textContent: '在售挂单',
   });
-  section.append(heading, searchInput, secretKeyInput, ordisOwnTextarea, hiddenBtn, tabRelics);
+  section.append(
+    heading,
+    searchInput,
+    secretKeyInput,
+    heuristicTokenInput,
+    denylistSection,
+    ordisOwnTextarea,
+    hiddenBtn,
+    tabRelics,
+  );
 
   const modal = new MockDomNode('div', {
     role: 'dialog',
@@ -418,10 +455,18 @@ test('semanticUiRuntime: snapshot masks secrets, skips hidden/Ordis inputs, and 
   const labels = snap.controls.map(c => c.label);
   assert.equal(labels.includes('问 Ordis…'), false);
   assert.equal(labels.includes('隐藏调试按钮'), false);
+  assert.equal(labels.includes('OpenAI API Key'), false);
+  assert.equal(labels.includes('Proxy Username'), false);
+  assert.equal(labels.includes('重置凭据库'), false);
 
-  const secretNode = snap.controls.find(c => c.label === 'OpenAI API Key');
-  assert.ok(secretNode);
-  assert.equal(secretNode!.value, REDACTED_UI_VALUE);
+  const serializedSnap = JSON.stringify(snap);
+  assert.equal(serializedSnap.includes('sk-live-super-secret-value'), false);
+  assert.equal(serializedSnap.includes('operator-proxy-cred'), false);
+  assert.equal(serializedSnap.includes('tok-live-secret-999'), false);
+
+  const heuristicNode = snap.controls.find(c => c.label === 'Bearer Token');
+  assert.ok(heuristicNode);
+  assert.equal(heuristicNode!.value, REDACTED_UI_VALUE);
 
   const searchNode = snap.controls.find(c => c.label === '搜索物品名称');
   assert.ok(searchNode);
@@ -784,4 +829,361 @@ test('modelElasticProfileModel: buildSubtaskSystemPrompt omits theatrical glitch
     assert.equal(prompt.includes('<glitch'), false);
     assert.equal(prompt.includes('sandbox_exec'), true);
   }
+});
+
+test('RFC-AI-3: float mode fails closed with main_window_ui_unavailable and 0 local DOM queries on RPC failure', async () => {
+  let localDomQueries = 0;
+  const trapDocument = new Proxy(
+    {},
+    {
+      get(_target, prop) {
+        localDomQueries += 1;
+        throw new Error(`Unexpected local DOM access in float mode: ${String(prop)}`);
+      },
+    },
+  );
+  const mockWindow = {
+    location: {
+      search: '?ordisFloat=1',
+      pathname: '/',
+      hash: '',
+    },
+  };
+
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+  Object.defineProperty(globalThis, 'window', {
+    value: mockWindow,
+    configurable: true,
+    writable: true,
+  });
+  Object.defineProperty(globalThis, 'document', {
+    value: trapDocument,
+    configurable: true,
+    writable: true,
+  });
+
+  try {
+    let rpcCalls = 0;
+    const handlers = createAgentNativeToolHandlers({
+      liveCtx: {} as AssistantContext,
+      accountScope: 'acct-float',
+      activeModelId: 'gpt-4.1',
+      en: true,
+      surface: 'floating',
+      sandboxExecutor: async () => {
+        throw new Error('not used');
+      },
+      requestMainWindowSemanticUi: (async () => {
+        rpcCalls += 1;
+        throw new Error('Main window RPC timed out');
+      }) as typeof requestMainWindowSemanticUiFromFloat,
+    });
+
+    const inspectOut = await handlers.executeSemanticUi({
+      rawArgs: { action: 'inspect' },
+    });
+    assert.equal(inspectOut.fullResult.ok, false);
+    assert.equal(localDomQueries, 0);
+    assert.equal(rpcCalls, 1);
+    const inspectPayload = inspectOut.modelPayloadSource as Record<string, unknown>;
+    assert.equal(inspectPayload.ok, false);
+    assert.equal(inspectPayload.code, 'main_window_ui_unavailable');
+
+    const actOut = await handlers.executeSemanticUi({
+      rawArgs: { action: 'click', targetUid: 'uid-btn-claim', expectedStateRev: 1 },
+    });
+    assert.equal(actOut.fullResult.ok, false);
+    assert.equal(localDomQueries, 0);
+    assert.equal(rpcCalls, 2);
+    const actPayload = actOut.modelPayloadSource as Record<string, unknown>;
+    assert.equal(actPayload.ok, false);
+    assert.equal(actPayload.code, 'main_window_ui_unavailable');
+  } finally {
+    if (prevWindow) {
+      Object.defineProperty(globalThis, 'window', prevWindow);
+    } else {
+      delete (globalThis as { window?: unknown }).window;
+    }
+    if (prevDocument) {
+      Object.defineProperty(globalThis, 'document', prevDocument);
+    } else {
+      delete (globalThis as { document?: unknown }).document;
+    }
+  }
+});
+
+test('RFC-AI-3: mandatory expectedStateRev on element mutations, navigate gameForeground deferral, and sandbox_exec abortSignal forwarding', async () => {
+  resetSemanticUiStateRevForTests(5);
+
+  // 1. Zod schema rejects missing expectedStateRev on click/fill/select/toggle while allowing inspect & top-level navigate
+  for (const action of ['click', 'fill', 'select', 'toggle'] as const) {
+    const parsed = semanticUiSchema.safeParse({
+      action,
+      targetUid: 'uid-target',
+      ...(action === 'fill' || action === 'select' ? { value: 'abc' } : {}),
+    });
+    assert.equal(parsed.success, false, `expected ${action} without expectedStateRev to fail`);
+    if (!parsed.success) {
+      assert.ok(
+        parsed.error.issues.some(issue => issue.message.includes('missing_expected_state_rev')),
+      );
+    }
+  }
+  assert.equal(semanticUiSchema.safeParse({ action: 'inspect' }).success, true);
+  assert.equal(
+    semanticUiSchema.safeParse({ action: 'navigate', route: { page: 'market' } }).success,
+    true,
+  );
+  assert.equal(
+    semanticUiSchema.safeParse({ action: 'click', targetUid: 'uid-target', expectedStateRev: 5 })
+      .success,
+    true,
+  );
+
+  // 2. validateUiActPreconditions & executeSemanticUiAction reject element mutations lacking expectedStateRev
+  const missingPre = validateUiActPreconditions({
+    request: { action: 'click' },
+    liveStateRev: 5,
+    liveAccountScope: 'acct-1',
+  });
+  assert.equal(missingPre.ok, false);
+  if (!missingPre.ok) {
+    assert.equal(missingPre.blockedReason, 'missing_expected_state_rev');
+  }
+
+  const root = new MockDomNode('div');
+  let clicks = 0;
+  const btn = new MockDomNode('button', { id: 'sync-btn', textContent: '同步数据' });
+  btn.addEventListener('click', () => {
+    clicks += 1;
+  });
+  root.append(btn);
+
+  const missingRevAct = await executeSemanticUiAction(
+    { action: 'click', targetUid: 'uid-sync-btn' },
+    { root: root.asParentNode(), accountScope: 'acct-1' },
+  );
+  assert.equal(missingRevAct.ok, false);
+  assert.equal(missingRevAct.blockedReason, 'missing_expected_state_rev');
+  assert.equal(clicks, 0);
+
+  // 3. navigate defers when gameForeground === true even when exclusiveFullscreen === false
+  let navCount = 0;
+  const navForegroundBlocked = await executeSemanticUiAction(
+    { action: 'navigate', route: { page: 'market' } },
+    {
+      root: root.asParentNode(),
+      accountScope: 'acct-1',
+      interruptibility: { gameForeground: true, exclusiveFullscreen: false },
+      navigate: () => {
+        navCount += 1;
+      },
+    },
+  );
+  assert.equal(navForegroundBlocked.ok, false);
+  assert.equal(navForegroundBlocked.blockedReason, 'game_fullscreen_focus_guard');
+  assert.equal(navCount, 0);
+
+  const navAllowed = await executeSemanticUiAction(
+    { action: 'navigate', route: { page: 'market' } },
+    {
+      root: root.asParentNode(),
+      accountScope: 'acct-1',
+      interruptibility: { gameForeground: false, exclusiveFullscreen: false },
+      navigate: () => {
+        navCount += 1;
+      },
+    },
+  );
+  assert.equal(navAllowed.ok, true);
+  assert.equal(navCount, 1);
+
+  // 4. Wave 1 P2 advisory: sandbox_exec forwards ctx.abortSignal into ctx.runtime.executeSandbox
+  const sandboxDescriptor = AGENT_NATIVE_CAPABILITY_DESCRIPTORS.find(
+    d => d.toolName === 'sandbox_exec',
+  )!;
+  const controller = new AbortController();
+  let receivedSignal: AbortSignal | undefined;
+  await sandboxDescriptor.execute!(
+    {
+      assistantCtx: {} as AssistantContext,
+      lang: 'en',
+      en: true,
+      abortSignal: controller.signal,
+      runtime: {
+        executeSandbox: async req => {
+          receivedSignal = req.abortSignal;
+          return {
+            ok: true,
+            value: { ok: true },
+            trace: {
+              executedCode: req.code,
+              cpuDurationMs: 1,
+              totalDurationMs: 1,
+              datasetsRead: [],
+              domainHelpersUsed: [],
+              rpcCalls: [],
+              logs: [],
+              emittedWidgets: [],
+              stagedActions: [],
+            },
+          };
+        },
+      },
+    },
+    { purpose: 'Verify abort forwarding', code: 'return { ok: true };' },
+  );
+  assert.equal(receivedSignal, controller.signal);
+});
+
+test('RFC-AI-3: DOM modal mount via MutationObserver and route change bump stateRev; password & data-ordis-denylist reject typing', async () => {
+  resetSemanticUiStateRevForTests(1);
+
+  const root = new MockDomNode('div');
+  const plainPassword = new MockDomNode('input', {
+    id: 'vault-pin',
+    type: 'password',
+    'aria-label': 'Vault Pin',
+    value: '4242',
+  });
+  const denylistWrapper = new MockDomNode('section', { 'data-ordis-denylist': 'true' });
+  const nestedProxyInput = new MockDomNode('input', {
+    id: 'proxy-host-auth',
+    type: 'text',
+    'aria-label': 'Proxy Credential',
+    value: 'user:pass',
+  });
+  let wipeClicks = 0;
+  const nestedResetBtn = new MockDomNode('button', {
+    id: 'wipe-data-btn',
+    textContent: 'Wipe Local Data',
+  });
+  nestedResetBtn.addEventListener('click', () => {
+    wipeClicks += 1;
+  });
+  denylistWrapper.append(nestedProxyInput, nestedResetBtn);
+
+  const safeBtn = new MockDomNode('button', { id: 'safe-action', textContent: 'Apply Filter' });
+  root.append(plainPassword, denylistWrapper, safeBtn);
+
+  const snap = captureSemanticUiSnapshot({ root: root.asParentNode(), accountScope: 'acct-sec' });
+  assert.equal(snap.controls.some(c => c.label === 'Vault Pin'), false);
+  assert.equal(snap.controls.some(c => c.label === 'Proxy Credential'), false);
+  assert.equal(snap.controls.some(c => c.label === 'Wipe Local Data'), false);
+  assert.equal(snap.controls.some(c => c.label === 'Apply Filter'), true);
+
+  const pwAct = await executeSemanticUiAction(
+    { action: 'fill', targetUid: 'uid-vault-pin', value: '0000', expectedStateRev: 1 },
+    { root: root.asParentNode(), accountScope: 'acct-sec' },
+  );
+  assert.equal(pwAct.ok, false);
+  assert.equal(pwAct.blockedReason, 'security_denylist');
+  assert.equal(plainPassword.value, '4242');
+
+  const denyFill = await executeSemanticUiAction(
+    { action: 'fill', labelMatch: 'Proxy Credential', value: 'evil', expectedStateRev: 1 },
+    { root: root.asParentNode(), accountScope: 'acct-sec' },
+  );
+  assert.equal(denyFill.ok, false);
+  assert.equal(denyFill.blockedReason, 'security_denylist');
+  assert.equal(nestedProxyInput.value, 'user:pass');
+
+  const denyClick = await executeSemanticUiAction(
+    { action: 'click', labelMatch: 'Wipe Local Data', expectedStateRev: 1 },
+    { root: root.asParentNode(), accountScope: 'acct-sec' },
+  );
+  assert.equal(denyClick.ok, false);
+  assert.equal(denyClick.blockedReason, 'security_denylist');
+  assert.equal(wipeClicks, 0);
+
+  // MutationObserver tracks modal mount and ignores data-ordis-uid / non-interactive noise
+  let observerCb: ((records: readonly SemanticUiMutationRecordLike[]) => void) | null = null;
+  let disconnected = false;
+  const FakeObserver: SemanticUiMutationObserverCtor = class {
+    constructor(cb: (records: readonly SemanticUiMutationRecordLike[]) => void) {
+      observerCb = cb;
+    }
+    observe() {}
+    disconnect() {
+      disconnected = true;
+    }
+    takeRecords() {
+      return [];
+    }
+  };
+
+  let currentPage = 'inventory';
+  const bus = new Map<string, Set<(payload: unknown) => void>>();
+  const mockTransport: SemanticUiRpcTransport = {
+    async emit(event, payload) {
+      for (const fn of [...(bus.get(event) ?? [])]) fn(payload);
+    },
+    async listen<T>(event: string, handler: (payload: T) => void) {
+      let set = bus.get(event);
+      if (!set) {
+        set = new Set();
+        bus.set(event, set);
+      }
+      const wrapped = (p: unknown) => handler(p as T);
+      set.add(wrapped);
+      return () => {
+        set?.delete(wrapped);
+      };
+    },
+  };
+
+  const cleanup = installMainWindowSemanticUiHost({
+    root: root.asParentNode(),
+    getAccountScope: () => 'acct-sec',
+    getActiveRoute: () => ({ page: currentPage }),
+    transport: mockTransport,
+    mutationThrottleMs: 120,
+    MutationObserverImpl: FakeObserver,
+  });
+
+  try {
+    assert.ok(observerCb);
+    const revBeforeNoise = getSemanticUiStateRev();
+    observerCb!([
+      { type: 'attributes', attributeName: 'data-ordis-uid', target: safeBtn },
+      { type: 'childList', addedNodes: [new MockDomNode('span', { textContent: 'tick' })] },
+    ]);
+    assert.equal(getSemanticUiStateRev(), revBeforeNoise);
+
+    // Mount a modal dialog -> stateRev bumps immediately and rejects prior expectedStateRev
+    const modal = new MockDomNode('div', { role: 'dialog', 'aria-label': 'Confirm Action' });
+    modal.append(new MockDomNode('button', { textContent: 'Confirm' }));
+    root.append(modal);
+    observerCb!([{ type: 'childList', addedNodes: [modal] }]);
+    assert.equal(getSemanticUiStateRev(), revBeforeNoise + 1);
+
+    const staleAfterModal = await executeSemanticUiAction(
+      { action: 'click', targetUid: 'uid-safe-action', expectedStateRev: revBeforeNoise },
+      { root: root.asParentNode(), accountScope: 'acct-sec' },
+    );
+    assert.equal(staleAfterModal.ok, false);
+    assert.equal(staleAfterModal.blockedReason, 'state_rev_conflict');
+
+    // Route change detected on RPC act bumps stateRev and rejects old rev
+    const revBeforeRoute = getSemanticUiStateRev();
+    currentPage = 'market';
+    const staleAfterRoute = await requestMainWindowSemanticUiFromFloat(
+      {
+        kind: 'act',
+        request: {
+          action: 'click',
+          targetUid: 'uid-safe-action',
+          expectedStateRev: revBeforeRoute,
+        },
+      },
+      { transport: mockTransport, timeoutMs: 1_000 },
+    );
+    assert.equal(staleAfterRoute.ok, false);
+    assert.equal(staleAfterRoute.blockedReason, 'state_rev_conflict');
+    assert.ok(getSemanticUiStateRev() > revBeforeRoute);
+  } finally {
+    cleanup();
+  }
+  assert.equal(disconnected, true);
 });

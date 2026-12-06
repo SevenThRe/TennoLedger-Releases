@@ -438,19 +438,38 @@ def recognize_reward_frame(engine, image, aliases, settings):
     return lines, cards, settings
 
 
-def selection_title_ocr(engine, image):
+def _effective_menu_scale(height, settings):
+    if not settings:
+        return 1.0
+    mode = settings.get('mode', 'full')
+    percent = settings.get('percent', 100)
+    if mode == 'custom':
+        return max(0.25, min(1.0, percent / 100.0))
+    if mode == 'legacy' and height > 1080:
+        return 0.74
+    return 1.0
+
+
+def _scale_hud_coord(norm, scale):
+    return max(0.0, min(1.0, 0.5 + scale * (norm - 0.5)))
+
+
+def selection_title_ocr(engine, image, menu_scale=None):
     """Read only the top-left relic selection title ROI inside the HUD viewport, mapping coords back."""
     import numpy as np
     left, top, vw, vh = hud_viewport(image.width, image.height)
-    crop_w = max(1, int(.25 * vw))
-    crop_h = max(1, int(.22 * vh))
-    crop = image.crop((left, top, min(image.width, left + crop_w), min(image.height, top + crop_h))).convert('RGB')
+    scale = _effective_menu_scale(image.height, menu_scale)
+    x0 = min(image.width - 1, left + int(_scale_hud_coord(0.0, scale) * vw))
+    y0 = min(image.height - 1, top + int(_scale_hud_coord(0.0, scale) * vh))
+    x1 = max(x0 + 1, min(image.width, left + max(1, int(_scale_hud_coord(.25, scale) * vw))))
+    y1 = max(y0 + 1, min(image.height, top + max(1, int(_scale_hud_coord(.22, scale) * vh))))
+    crop = image.crop((x0, y0, x1, y1)).convert('RGB')
     result, _ = engine(np.asarray(crop)[:, :, ::-1].copy())
     lines = lines_from_ocr(result)
-    if left or top:
+    if x0 or y0:
         for line in lines:
-            line['x'] += left
-            line['y'] += top
+            line['x'] += x0
+            line['y'] += y0
     return lines
 
 
@@ -669,17 +688,26 @@ def parent_alive(pid):
         kernel.CloseHandle(handle)
 
 
-def relic_selection_era(lines,width,height):
+def relic_selection_era(lines,width,height,menu_scale=None):
     """Only the explicit tier heading inside the selection title crop, never list entries."""
-    aliases={'Lith':('lith','古纪','古世纪','古世紀'),'Meso':('meso','前纪','前世纪','前世紀'),'Neo':('neo','中纪','中世纪','中世紀'),'Axi':('axi','后纪','后世纪','後世紀'),'Requiem':('requiem','安魂')}
+    aliases={'Lith':('lith','古纪','古紀','古世纪','古世紀'),'Meso':('meso','前纪','前紀','前世纪','前世紀'),'Neo':('neo','中纪','中紀','中世纪','中世紀'),'Axi':('axi','后纪','後紀','后世纪','後世紀'),'Requiem':('requiem','安魂')}
     left,top,vw,vh=hud_viewport(width,height)
+    scale=_effective_menu_scale(height,menu_scale)
+    min_x=max(0.0,_scale_hud_coord(0.0,scale)*vw-1.0)
+    min_y=max(0.0,_scale_hud_coord(0.0,scale)*vh-1.0)
+    max_x=_scale_hud_coord(.21,scale)*vw
+    max_y=_scale_hud_coord(.21,scale)*vh
     found=set()
     for row in lines:
         rel_x=row.get('x',-1)-left
         rel_y=row.get('y',-1)-top
-        if row.get('confidence',0)<.85 or rel_x<0 or rel_y<0 or rel_x+row['w']>vw*.21 or rel_y+row['h']>vh*.21:
+        if row.get('confidence',0)<.85 or rel_x<min_x or rel_y<min_y or rel_x+row['w']>max_x or rel_y+row['h']>max_y:
             continue
         value=row.get('text','').strip().casefold()
+        if (('裂缝' in value or '裂縫' in value or re.search(r'(?<![a-z])fissure(?![a-z])', value))
+                and '遗物' not in value and '遺物' not in value
+                and not re.search(r'(?<![a-z])relics?(?![a-z])', value)):
+            continue
         for era,words in aliases.items():
             if any(re.search(r'(?<![a-z])'+re.escape(word)+r'(?![a-z])',value) if word.isascii() else word in value for word in words):
                 found.add(era)
@@ -838,18 +866,19 @@ class OcrScheduler:
             return 'relic-rewards-ended'
         if kind == 'selection-open':
             era = _normalize_era(msg.get('era'))
-            if era is not None:
-                self.last_era = era
             after_reward = bool(msg.get('afterReward'))
+            if after_reward and era is not None:
+                self.last_era = era
             if now - self.last_console > 1.0:
                 self.selection_due = now + self.SELECTION_DELAY
-                self.pending_selection_era = era or (self.last_era if after_reward else None)
+                self.pending_selection_era = (era or self.last_era) if after_reward else None
                 self.pending_selection_after_reward = after_reward
             return None
         if kind == 'selection-close':
             self.selection_due = None
             self.pending_selection_era = None
             self.pending_selection_after_reward = False
+            self.selection_next = max(self.selection_next, now + 6.0)
             return 'relic-selection-ended'
         if kind == 'riven-open':
             mode = msg.get('mode')
@@ -900,12 +929,41 @@ class OcrScheduler:
             self.open_riven(now, 'reroll')
         if riven_screen_closed(line, self._riven_close_state):
             self.clear_riven()
+        selection_closed = False
+        if any(marker in line for marker in (
+            'MapRedux.lua: Confirm sector ',
+            'ThemedSquadOverlay.lua: Host loading',
+            'ThemedSquadOverlay.lua: Client loading',
+            'ThemedSquadOverlay.lua: Lobby::Host_StartMatch',
+        )):
+            self.selection_due = None
+            self.pending_selection_era = None
+            self.pending_selection_after_reward = False
+            self.selection_next = max(self.selection_next, now + 6.0)
+            selection_closed = True
+        if 'Chat [' not in line and any(marker in line for marker in (
+            'Level=/Lotus/Levels/Proc/PlayerShip/',
+            'EIDOLONMP: Going back to hub',
+            'MainMenu::LoginDone',
+            '/Lotus/Interface/Liset',
+            'LisetMain.lua',
+            'Returning to Liset',
+            'Returning to Orbiter',
+        )):
+            self.last_era = None
+            self.last_reward = -100.0
+            self.pending_selection_era = None
+            self.pending_selection_after_reward = False
+            signals.era = None
+            signals.requiem = False
         if '"activeMissionTag" : "' in line or 'activeMissionTag=' in line:
             signals.accept(line)
             self.last_era = None if signals.requiem else getattr(signals, 'era', None)
         elif signals.accept(line) and now - self.last_reward > 2.0:
             self.open_reward(now)
-        return 'relic-rewards-ended' if closed else None
+        if closed:
+            return 'relic-rewards-ended'
+        return 'relic-selection-ended' if selection_closed else None
 
     def open_reward(self, now, immediate=False):
         self.last_reward = now
@@ -1065,9 +1123,16 @@ def main():
                         with CaptureRecord() as capture:
                             capture.emit(kind, capturedAt=timestamp(), evidence='ocr', **fields)
         for line in tail.poll():
-            if scheduler.on_log_line(line, now, signals) == 'relic-rewards-ended':
+            log_event = scheduler.on_log_line(line, now, signals)
+            if log_event == 'relic-rewards-ended':
                 with CaptureRecord() as capture:
                     capture.emit('relic-rewards-ended', capturedAt=timestamp(), evidence='game-log')
+            elif log_event == 'relic-selection-ended':
+                ended = selection_session.close()
+                if ended:
+                    kind, fields = ended
+                    with CaptureRecord() as capture:
+                        capture.emit(kind, capturedAt=timestamp(), evidence='ocr', **fields)
         if not args.inventory_ocr and scheduler.reward_due is None:
             status('watching' if args.log.exists() else 'waiting-log')
         selection_active = selection_session.session_id is not None
@@ -1097,25 +1162,25 @@ def main():
                             status('watching' if args.log.exists() else 'waiting-log')
                             continue
                         lines, cards, _ = recognize_reward_frame(engine, image, aliases, settings)
-                        matched = bool(cards and relic_selection_era(lines, *image.size) is None)
+                        matched = bool(cards and relic_selection_era(lines, *image.size, menu_scale=settings) is None)
                         if matched:
                             capture.emit('relic', rewardSession=scheduler.reward_session, capturedAt=timestamp(), status='matched' if all(c.get('itemId') for c in cards) else 'partial', cards=cards)
                         if scheduler.record_reward_result(matched, time.monotonic(), dark=False):
                             capture.emit('relic-rewards-ended', capturedAt=timestamp(), evidence='ocr')
                     elif action == 'selection':
-                        lines = selection_title_ocr(engine, image)
+                        lines = selection_title_ocr(engine, image, menu_scale=settings)
                         reward_visible = reward_screen_visible(lines, image.height) and not signals.requiem
                         if reward_visible:
                             if scheduler.reward_session is None:
                                 scheduler.open_reward(time.monotonic(), immediate=True)
                             if not is_dark_frame(image):
                                 reward_lines, cards, _ = recognize_reward_frame(engine, image, aliases, settings)
-                                matched = bool(cards and relic_selection_era(reward_lines, *image.size) is None)
+                                matched = bool(cards and relic_selection_era(reward_lines, *image.size, menu_scale=settings) is None)
                                 if matched:
                                     capture.emit('relic', rewardSession=scheduler.reward_session, capturedAt=timestamp(), status='matched' if all(c.get('itemId') for c in cards) else 'partial', cards=cards)
                                 if scheduler.record_reward_result(matched, time.monotonic(), dark=False):
                                     capture.emit('relic-rewards-ended', capturedAt=timestamp(), evidence='ocr')
-                        detected_era = relic_selection_era(lines, *image.size)
+                        detected_era = relic_selection_era(lines, *image.size, menu_scale=settings)
                         effective_era = detected_era if reward_visible else scheduler.resolve_selection_era(detected_era)
                         selection = selection_session.observe(effective_era, time.monotonic())
                         if selection_session.session_id is not None:
@@ -1146,14 +1211,14 @@ def main():
                         if not title_visible and not cards:
                             lines = full_ocr(engine, image)
                             cards = reward_cards(lines, aliases, *image.size, menu_scale=settings)
-                        selection = selection_session.observe(relic_selection_era(lines, *image.size), time.monotonic())
+                        selection = selection_session.observe(relic_selection_era(lines, *image.size, menu_scale=settings), time.monotonic())
                         if selection:
                             kind, fields = selection
                             capture.emit(kind, capturedAt=timestamp(), evidence='synthetic-ocr', **fields)
                         emit_riven_events(capture, lines, image.size, None)
                         for candidate in candidates(' '.join(line['text'] for line in lines)):
                             capture.emit('trade-candidate', capturedAt=timestamp(), candidate=candidate)
-                        if cards and relic_selection_era(lines, *image.size) is None:
+                        if cards and relic_selection_era(lines, *image.size, menu_scale=settings) is None:
                             capture.emit('relic', rewardSession=f'{os.getpid()}-{time.monotonic_ns()}', capturedAt=timestamp(), status='matched' if all(c.get('itemId') for c in cards) else 'partial', cards=cards)
                     status('watching' if args.log.exists() else 'waiting-log')
                 except Exception:

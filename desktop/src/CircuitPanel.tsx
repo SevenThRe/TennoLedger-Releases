@@ -1,12 +1,350 @@
-import {circuitWarframeStatus,installedCircuitIncarnon} from './circuitStatus';
-import {useCollectionSnapshot,ownsCircuitReward} from './useCollectionSnapshot';
-import {useEffect,useState} from 'react';
+import {useCallback,useEffect,useLayoutEffect,useMemo,useRef,useState,type CSSProperties} from 'react';
+import {createPortal} from 'react-dom';
+import {AnimatePresence,m} from 'motion/react';
+import {
+ circuitIncarnonProgress,
+ circuitWarframeProgress,
+ resolveCircuitCatalogItem,
+ type CircuitCatalogItem,
+ type CircuitIncarnonProgress,
+ type CircuitPartState,
+ type CircuitWarframeProgress,
+} from './circuitStatus';
+import {useCollectionSnapshot} from './useCollectionSnapshot';
+import {buildFoundryCraftIndex} from './pendingFoundryModel';
+import {fetchJsonCached} from './staticDataCache';
+import {computeTooltipPosition} from './filterModel';
+import {popoverMotionProps,useMotion} from './MotionProvider';
+import Artwork from './Artwork';
 import type {CircuitSchedule} from './worldModel';
 import {countdown} from './worldModel';
+import './circuitPanel.css';
+
+type HoverEntry={
+ anchor:HTMLElement;
+ kind:'warframe'|'incarnon';
+ rawName:string;
+ displayName:string;
+ subtitle:string|null;
+ item?:CircuitCatalogItem;
+ warframe?:CircuitWarframeProgress;
+ incarnon?:CircuitIncarnonProgress;
+};
+
+function partStateLabel(state:CircuitPartState,builtCount:number,blueprintCount:number,remainingText:string|null,en:boolean):string{
+ switch(state){
+  case 'built':return en?`Built ×${builtCount}`:`已制成 ×${builtCount}`;
+  case 'claimable':return en?'Ready to claim':'待领取';
+  case 'crafting':return remainingText?(en?`Crafting · ${remainingText}`:`锻造中 · ${remainingText}`):(en?'Crafting':'锻造中');
+  case 'blueprint':return en?`Blueprint ×${blueprintCount}`:`蓝图 ×${blueprintCount}`;
+  case 'missing':return en?'Missing':'未拥有';
+ }
+}
+
+function warframeSummaryBadge(p:CircuitWarframeProgress,en:boolean):{label:string;tone:string}{
+ if(p.mastered&&p.subsumed)return {label:en?'Mastered · Subsumed':'已精通 · 已吞噬',tone:'complete'};
+ if(p.mastered)return {label:en?'Mastered':'已精通',tone:'complete'};
+ if(p.subsumed)return {label:en?'Subsumed':'已吞噬',tone:'complete'};
+ if(p.owned)return {label:en?'Owned':'已拥有',tone:'owned'};
+ if(p.craftPhase==='claimable')return {label:en?'Ready to claim':'待领取',tone:'claimable'};
+ if(p.craftPhase==='crafting'||p.craftPhase==='unknown'){
+  return {label:p.craftRemainingText?(en?`Crafting · ${p.craftRemainingText}`:`锻造中 · ${p.craftRemainingText}`):(en?'Crafting':'锻造中'),tone:'crafting'};
+ }
+ if(p.partCrafting)return {label:en?`Parts crafting (${p.ownedPartsCount}/${p.totalPartsCount})`:`部件锻造中 (${p.ownedPartsCount}/${p.totalPartsCount})`,tone:'crafting'};
+ if(p.totalPartsCount>0&&p.ownedPartsCount===p.totalPartsCount)return {label:en?`All parts ready (${p.totalPartsCount}/${p.totalPartsCount})`:`部件齐全 (${p.totalPartsCount}/${p.totalPartsCount})`,tone:'ready'};
+ if(p.ownedPartsCount>0)return {label:en?`Parts ${p.ownedPartsCount}/${p.totalPartsCount} · ${p.fillPercent}%`:`已有部件 ${p.ownedPartsCount}/${p.totalPartsCount} · ${p.fillPercent}%`,tone:'partial'};
+ return {label:en?'Not collected':'未收集',tone:'none'};
+}
+
+function incarnonSummaryBadge(p:CircuitIncarnonProgress,en:boolean):{label:string;tone:string}{
+ if(p.installed)return {label:en?'Incarnon installed':'已安装灵化',tone:'complete'};
+ if(p.adapterOwned)return {label:en?`Adapter owned ×${p.adapterCount}`:`拥有灵化之源 ×${p.adapterCount}`,tone:'owned'};
+ if(p.weaponCrafting)return {label:en?'Host weapon crafting':'适用武器锻造中',tone:'crafting'};
+ if(p.weaponOwned)return {label:en?'Host weapon owned':'已拥有适用武器',tone:'partial'};
+ return {label:en?'Not owned':'未拥有',tone:'none'};
+}
+
+function CircuitHoverTooltip({entry,hasSnapshot,en}:{entry:HoverEntry|null;hasSnapshot:boolean;en:boolean}){
+ const {reduced}=useMotion();
+ const tipRef=useRef<HTMLDivElement>(null);
+ const [pos,setPos]=useState<{left:number;top:number;placement:'top'|'bottom'}>({left:8,top:8,placement:'top'});
+
+ useLayoutEffect(()=>{
+  if(!entry||!entry.anchor.isConnected)return;
+  const rect=entry.anchor.getBoundingClientRect();
+  const el=tipRef.current;
+  const width=el?.offsetWidth||264;
+  const height=el?.offsetHeight||180;
+  setPos(computeTooltipPosition(
+   {left:rect.left,top:rect.top,width:rect.width,height:rect.height,bottom:rect.bottom},
+   {width,height},
+   {width:window.innerWidth,height:window.innerHeight},
+   10,
+   8,
+  ));
+ },[entry]);
+
+ if(typeof document==='undefined')return null;
+
+ return createPortal(
+  <AnimatePresence>
+   {entry&&entry.anchor.isConnected&&(()=>{
+    const badge=entry.kind==='warframe'&&entry.warframe
+     ?warframeSummaryBadge(entry.warframe,en)
+     :entry.incarnon
+      ?incarnonSummaryBadge(entry.incarnon,en)
+      :{label:en?'Unknown':'未知',tone:'none'};
+
+    return (
+     <m.div
+      key="circuit-hover-tooltip"
+      ref={tipRef}
+      className="circuitTooltip"
+      role="tooltip"
+      data-placement={pos.placement}
+      style={{left:pos.left,top:pos.top}}
+      {...popoverMotionProps(reduced,pos.placement)}
+     >
+      <div className="circuitTooltipHead">
+       <div className="circuitTooltipArt">
+        <Artwork item={entry.item}/>
+       </div>
+       <div className="circuitTooltipTitle">
+        <strong>{entry.displayName}</strong>
+        {entry.subtitle&&<small>{entry.subtitle}</small>}
+       </div>
+       <span className={'circuitTooltipPill is-'+badge.tone}>{badge.label}</span>
+      </div>
+
+      {!hasSnapshot?(
+       <p className="circuitTooltipHint">{en?'Sync game inventory to track owned parts and crafting status':'同步游戏库存后显示拥有与部件进度'}</p>
+      ):entry.kind==='warframe'&&entry.warframe?(
+       <div className="circuitTooltipBody">
+        {(entry.warframe.owned||entry.warframe.mastered||entry.warframe.subsumed)&&(
+         <div className="circuitTooltipFlags">
+          {entry.warframe.owned&&<span className="circuitFlag is-owned"><img src="/reference/ui/tick.png" alt="" className="circuitUiIcon"/>{en?`In Arsenal ×${entry.warframe.ownedCount}`:`仓库拥有 ×${entry.warframe.ownedCount}`}</span>}
+          {entry.warframe.mastered&&<span className="circuitFlag is-complete">{en?'Mastered':'已精通'}</span>}
+          {entry.warframe.subsumed&&<span className="circuitFlag is-helminth">{en?'Subsumed':'已吞噬'}</span>}
+         </div>
+        )}
+
+        {entry.warframe.craftPhase&&(
+         <div className={'circuitTooltipCraft is-'+entry.warframe.craftPhase}>
+          <img src={entry.warframe.craftPhase==='claimable'?'/reference/ui/tick.png':'/reference/ui/time.png'} alt="" className="circuitUiIcon is-md"/>
+          <span>
+           {entry.warframe.craftPhase==='claimable'
+            ?(en?'Warframe ready to claim in Foundry':'战甲已在铸造台制作完成，待领取')
+            :entry.warframe.craftRemainingText
+             ?(en?`Warframe crafting · ${entry.warframe.craftRemainingText} left`:`战甲本体锻造中 · 剩余 ${entry.warframe.craftRemainingText}`)
+             :(en?'Warframe crafting in Foundry':'战甲本体锻造中')}
+          </span>
+         </div>
+        )}
+
+        {entry.warframe.parts.length>0&&(
+         <div className="circuitTooltipSection">
+          <div className="circuitTooltipSectionHead">
+           <span>{en?'Components & blueprints':'部件与蓝图'}</span>
+           <b>{entry.warframe.ownedPartsCount} / {entry.warframe.totalPartsCount} ({Math.round(entry.warframe.ownedPartsCount/entry.warframe.totalPartsCount*100)}%)</b>
+          </div>
+          <div className="circuitPartRows">
+           {entry.warframe.parts.map(part=>(
+            <div key={part.id} className={'circuitPartRow is-'+part.state}>
+             <i className="circuitPartDot" aria-hidden="true"/>
+             <span className="circuitPartName">{en?part.name:part.zh}</span>
+             <span className="circuitPartState">{partStateLabel(part.state,part.builtCount,part.blueprintCount,part.remainingText,en)}</span>
+            </div>
+           ))}
+          </div>
+          <div className="circuitTooltipBar" aria-hidden="true">
+           <span className={'circuitTooltipBarFill is-'+entry.warframe.tone} style={{transform:`scaleX(${Math.max(0,Math.min(1,entry.warframe.fillPercent/100))})`}}/>
+          </div>
+         </div>
+        )}
+       </div>
+      ):entry.incarnon?(
+       <div className="circuitTooltipBody">
+        <div className="circuitTooltipSection">
+         <div className="circuitTooltipSectionHead">
+          <span>{en?'Incarnon Genesis':'灵化之源'}</span>
+          <b>
+           {entry.incarnon.installed
+            ?(en?'Installed':'已安装')
+            :entry.incarnon.adapterOwned
+             ?(en?`Owned ×${entry.incarnon.adapterCount}`:`库存 ×${entry.incarnon.adapterCount}`)
+             :(en?'Not owned':'未拥有')}
+          </b>
+         </div>
+         {entry.incarnon.variants.length>0&&(
+          <div className="circuitPartRows">
+           {entry.incarnon.variants.map(v=>{
+            const stateClass=v.installed?'built':v.craftPhase==='claimable'?'claimable':v.craftPhase?'crafting':v.owned?'blueprint':'missing';
+            const stateText=v.installed
+             ?(en?'Incarnon installed':'已安装灵化')
+             :v.craftPhase==='claimable'
+              ?(en?'Ready to claim':'待领取')
+              :v.craftPhase
+               ?(v.craftRemainingText?(en?`Crafting · ${v.craftRemainingText}`:`锻造中 · ${v.craftRemainingText}`):(en?'Crafting':'锻造中'))
+               :v.owned
+                ?(v.mastered?(en?'Owned · Mastered':'已拥有 · 已精通'):(en?'Owned':'已拥有'))
+                :v.mastered
+                 ?(en?'Mastered (sold)':'已精通（已售出）')
+                 :(en?'Not owned':'未拥有');
+            return (
+             <div key={v.id} className={'circuitPartRow is-'+stateClass}>
+              <i className="circuitPartDot" aria-hidden="true"/>
+              <span className="circuitPartName">{en?v.name:v.zh}</span>
+              <span className="circuitPartState">{stateText}</span>
+             </div>
+            );
+           })}
+          </div>
+         )}
+        </div>
+       </div>
+      ):null}
+     </m.div>
+    );
+   })()}
+  </AnimatePresence>,
+  document.body,
+ );
+}
+
 export default function CircuitPanel({schedules,now,en}:{schedules:CircuitSchedule[];now:number;en:boolean}){
  const snapshot=useCollectionSnapshot();
- const [items,setItems]=useState<{id:string;maxRank:number;name:string;zh:string;image:string}[]>([]);
- useEffect(()=>{fetch('/catalog.json').then(r=>r.json()).then(d=>setItems(d.items)).catch(()=>{});},[]);
+ const [items,setItems]=useState<CircuitCatalogItem[]>([]);
+ const [hover,setHover]=useState<HoverEntry|null>(null);
+
+ useEffect(()=>{
+  let active=true;
+  fetchJsonCached<{items:CircuitCatalogItem[]}>('/catalog.json')
+   .then(d=>{if(active&&Array.isArray(d?.items))setItems(d.items);})
+   .catch(()=>{});
+  return()=>{active=false;};
+ },[]);
+
+ const byId=useMemo(()=>new Map(items.map(i=>[i.id,i])),[items]);
+ const craftIndex=useMemo(()=>buildFoundryCraftIndex(items,snapshot,now),[items,snapshot,now]);
+
+ const clearHover=useCallback(()=>setHover(null),[]);
+ useEffect(()=>{
+  if(!hover)return;
+  const dismiss=()=>setHover(null);
+  window.addEventListener('scroll',dismiss,true);
+  window.addEventListener('resize',dismiss);
+  return()=>{
+   window.removeEventListener('scroll',dismiss,true);
+   window.removeEventListener('resize',dismiss);
+  };
+ },[hover]);
+
  const active=schedules.find(s=>Number(s.Activation?.$date?.$numberLong)<=now&&Number(s.Expiry?.$date?.$numberLong)>now);
- return <section className="circuitPanel"><header><b>{en?'The Circuit':'回廊轮换'}</b>{active&&<time>{countdown(new Date(Number(active.Expiry.$date.$numberLong)).toISOString(),now,en)}</time>}</header>{active?active.CategoryChoices.filter(c=>['EXC_NORMAL','EXC_HARD'].includes(c.Category)).map(c=><div key={c.Category}><h4>{c.Category==='EXC_HARD'?(en?'Steel Path · Incarnon':'钢铁之路 · 灵化武器'):(en?'Normal · Warframes':'普通 · 战甲')}</h4><div className="circuitChoices">{c.Choices.map(name=>{const i=items.find(i=>i.name.toLowerCase()===name.toLowerCase());const installed=c.Category==='EXC_HARD'&&installedCircuitIncarnon(snapshot?.incarnon,name,items);const owned=ownsCircuitReward(snapshot,name,i?.id,c.Category==='EXC_HARD')||installed;const status=circuitWarframeStatus(snapshot,c.Category==='EXC_NORMAL'?i:undefined);return <div key={name} className={owned||status.complete?'owned':''} title={name+(status.mastered?(en?' · Mastered':' · 已精通'):'')+(status.subsumed?(en?' · Subsumed':' · 已吞噬'):'')+(owned?(en?' · Owned':' · 已拥有'):'')+(installed?(en?' · Incarnon installed':' · 已安装灵化'):'')}><div className="circuitBadges">{status.mastered&&<img src="/reference/ui/mastered_laurel.png" alt={en?'Mastered':'已精通'}/ >}{status.subsumed&&<img src="/reference/ui/helminth.png" alt={en?'Subsumed':'已吞噬'}/>}</div>{owned&&!status.complete&&<b className="circuitOwned" title={installed?(en?'Incarnon installed':'已安装灵化'):(en?'Owned':'已拥有')} aria-label={installed?(en?'Incarnon installed':'已安装灵化'):(en?'Owned':'已拥有')}>✓</b>}{i?.image&&<img src={i.image} alt=""/>}<span>{!en&&i?.zh&&!i.zh.includes('�')?i.zh:name}</span></div>;})}</div></div>):<p>{en?'Current rotation unavailable':'当前轮换数据暂不可用'}</p>}</section>;
+
+ return (
+  <section className="circuitPanel">
+   <header>
+    <b>{en?'The Circuit':'回廊轮换'}</b>
+    {active&&<time>{countdown(new Date(Number(active.Expiry.$date.$numberLong)).toISOString(),now,en)}</time>}
+   </header>
+
+   {active?active.CategoryChoices.filter(c=>['EXC_NORMAL','EXC_HARD'].includes(c.Category)).map(c=>{
+    const isSteel=c.Category==='EXC_HARD';
+    return (
+     <div key={c.Category} className="circuitGroup">
+      <h4>{isSteel?(en?'Steel Path · Incarnon':'钢铁之路 · 灵化武器'):(en?'Normal · Warframes':'普通 · 战甲')}</h4>
+      <div className={'circuitChoices '+(isSteel?'is-steel':'is-normal')}>
+       {c.Choices.map(rawName=>{
+        const item=resolveCircuitCatalogItem(items,rawName,isSteel);
+        const displayName=!en&&item?.zh&&!item.zh.includes('\uFFFD')?item.zh:item?.name??rawName;
+        const subtitle=!en&&item?.name&&item.name!==displayName?item.name:null;
+
+        const wf=!isSteel?circuitWarframeProgress(snapshot,item,byId,craftIndex,now,en):undefined;
+        const inc=isSteel?circuitIncarnonProgress(snapshot,rawName,items,craftIndex,now,en):undefined;
+
+        const fillPercent=wf?wf.fillPercent:inc?.fillPercent??0;
+        const tone=wf?wf.tone:inc?.tone??'none';
+        const isOwned=wf?(wf.owned||wf.complete):Boolean(inc&&(inc.installed||inc.adapterOwned));
+        const fillStyle={'--circuit-fill':String(Math.max(0,Math.min(1,fillPercent/100)))} as CSSProperties;
+
+        const progressTag=wf&&!wf.complete&&!wf.owned&&!wf.craftPhase&&wf.totalPartsCount>0&&wf.ownedPartsCount>0
+         ?`${wf.ownedPartsCount}/${wf.totalPartsCount}`
+         :wf&&wf.craftPhase==='crafting'&&wf.craftPercent!==null
+          ?`${wf.craftPercent}%`
+          :null;
+
+        const openHover=(el:HTMLElement)=>setHover({
+         anchor:el,
+         kind:isSteel?'incarnon':'warframe',
+         rawName,
+         displayName,
+         subtitle,
+         item,
+         warframe:wf,
+         incarnon:inc,
+        });
+
+        const ariaParts=[displayName];
+        if(wf){
+         ariaParts.push(warframeSummaryBadge(wf,en).label);
+        }else if(inc){
+         ariaParts.push(incarnonSummaryBadge(inc,en).label);
+        }
+
+        return (
+         <div
+          key={rawName}
+          tabIndex={0}
+          className={'circuitCard tone-'+tone+(isOwned?' owned':'')+(fillPercent>0&&fillPercent<100?' is-partial-fill':'')}
+          style={fillStyle}
+          aria-label={ariaParts.join(' · ')}
+          onMouseEnter={e=>openHover(e.currentTarget)}
+          onMouseLeave={clearHover}
+          onFocus={e=>openHover(e.currentTarget)}
+          onBlur={clearHover}
+         >
+          {fillPercent>0&&<span className="circuitFill" aria-hidden="true"/>}
+
+          {progressTag&&<span className="circuitProgressPill">{progressTag}</span>}
+
+          <div className="circuitBadges">
+           {wf?.mastered&&<img src="/reference/ui/mastered_laurel.png" alt={en?'Mastered':'已精通'}/>}
+           {wf?.subsumed&&<img src="/reference/ui/helminth.png" alt={en?'Subsumed':'已吞噬'}/>}
+           {wf&&!wf.complete&&wf.owned&&(
+            <span className="circuitStatusBadge is-owned" aria-label={en?'Owned':'已拥有'}><img src="/reference/ui/tick.png" alt="" className="circuitUiIcon"/></span>
+           )}
+           {wf&&!wf.complete&&!wf.owned&&(wf.craftPhase==='claimable'||tone==='claimable')&&(
+            <span className="circuitStatusBadge is-claimable" aria-label={en?'Ready to claim':'待领取'}><img src="/reference/ui/tick.png" alt="" className="circuitUiIcon"/></span>
+           )}
+           {wf&&!wf.complete&&!wf.owned&&(wf.craftPhase==='crafting'||wf.craftPhase==='unknown'||(wf.partCrafting&&tone==='crafting'))&&(
+            <span className="circuitStatusBadge is-crafting" aria-label={en?'Crafting':'锻造中'}><img src="/reference/ui/wrench.png" alt="" className="circuitUiIcon"/></span>
+           )}
+           {inc?.installed&&(
+            <span className="circuitStatusBadge is-complete" aria-label={en?'Incarnon installed':'已安装灵化'}><img src="/reference/ui/tick.png" alt="" className="circuitUiIcon"/></span>
+           )}
+           {inc&&!inc.installed&&inc.adapterOwned&&(
+            <span className="circuitStatusBadge is-owned" aria-label={en?'Adapter owned':'拥有灵化之源'}>
+             {inc.adapterCount>1?`×${inc.adapterCount}`:<img src="/reference/ui/prime.png" alt="" className="circuitUiIcon"/>}
+            </span>
+           )}
+           {inc&&!inc.installed&&!inc.adapterOwned&&inc.weaponCrafting&&(
+            <span className="circuitStatusBadge is-crafting" aria-label={en?'Weapon crafting':'武器锻造中'}><img src="/reference/ui/wrench.png" alt="" className="circuitUiIcon"/></span>
+           )}
+          </div>
+
+          <div className="circuitThumb">
+           <Artwork item={item}/>
+          </div>
+          <span className="circuitLabel">{displayName}</span>
+         </div>
+        );
+       })}
+      </div>
+     </div>
+    );
+   }):<p className="circuitEmpty">{en?'Current rotation unavailable':'当前轮换数据暂不可用'}</p>}
+
+   <CircuitHoverTooltip entry={hover} hasSnapshot={snapshot!==null} en={en}/>
+  </section>
+ );
 }

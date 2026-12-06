@@ -373,3 +373,59 @@ test('runAssistantTurnStream suppresses Layer 1/2/glitch/fallback cues when a cu
     );
   });
 });
+
+test('built-in packs, JSON aliases, AI spec, and [em:...] inline tags support relic_crack, scanner_sweep, and shawzin_jam', () => {
+  const builtinIds = new Set(BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS.map(c => c.id));
+  assert.equal(builtinIds.has('void-relic-jackpot'), true);
+  assert.equal(builtinIds.has('owl-hunter-sweep'), true);
+  assert.equal(builtinIds.has('shawzin-chamber-jam'), true);
+
+  assert.equal(
+    matchChoreographyClipByText('来一段开核桃庆典', BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS)?.id,
+    'void-relic-jackpot',
+  );
+  assert.equal(
+    matchChoreographyClipByText('执行夜枭巡检', BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS)?.id,
+    'owl-hunter-sweep',
+  );
+  assert.equal(
+    matchChoreographyClipByText('弹一首三线琴', BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS)?.id,
+    'shawzin-chamber-jam',
+  );
+
+  const parsedAliases = parseChoreographyPackJson(
+    JSON.stringify({
+      name: 'Trio Suite',
+      steps: [
+        { action: 'relic', sound: 'relic_crack' },
+        { action: 'scanner', sound: 'scanner_sweep' },
+        { action: 'shawzin', sound: 'shawzin_jam' },
+      ],
+    }),
+  );
+  assert.equal(parsedAliases.ok, true);
+  if (parsedAliases.ok) {
+    assert.deepEqual(
+      parsedAliases.clips[0].steps.map(s => s.action),
+      ['relic_crack', 'scanner_sweep', 'shawzin_jam'],
+    );
+    assert.deepEqual(
+      parsedAliases.clips[0].steps.map(s => s.durationMs),
+      [2520, 2320, 2620],
+    );
+  }
+
+  for (const lang of ['zh', 'en'] as const) {
+    const spec = buildLocalAiChoreographySpec(lang);
+    assert.ok(spec.includes('relic_crack'));
+    assert.ok(spec.includes('scanner_sweep'));
+    assert.ok(spec.includes('shawzin_jam'));
+  }
+
+  for (const tag of ['relic_crack', 'scanner_sweep', 'shawzin_jam'] as const) {
+    const extracted = extractOrdisDirectorTags(`[em:${tag}] 演出就绪。`);
+    assert.equal(extracted.cleanText, '演出就绪。');
+    assert.equal(extracted.cue?.source, 'inline_tag');
+    assert.equal(extracted.cue?.steps[0]?.action, tag);
+  }
+});

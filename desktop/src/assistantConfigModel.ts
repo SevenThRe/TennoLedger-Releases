@@ -1777,12 +1777,128 @@ export function isChatCapableModelId(modelId: string): boolean {
   return !NON_CHAT_MODEL_RE.test(trimmed);
 }
 
+function extractSnapshotRecencyBonus(bareId: string): number {
+  const m = bareId.match(/(?:^|[-_.])(202[3-9])[-_]?(0[1-9]|1[0-2])(?:[-_]?(0[1-9]|[12]\d|3[01]))?(?:$|[-_.])/);
+  if (!m) return 0;
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  if (!Number.isFinite(year) || !Number.isFinite(month)) return 0;
+  return Math.max(0, Math.min(35, (year - 2023) * 5 + Math.floor(month / 3)));
+}
+
+function modelGenerationPriorityScore(bareId: string, protocol: AssistantProtocol): number {
+  let score = 0;
+
+  if (protocol === 'google' || bareId.startsWith('gemini-')) {
+    const verMatch = bareId.match(/^gemini-(\d+(?:\.\d+)?)/);
+    if (verMatch) {
+      const ver = Number(verMatch[1]);
+      if (Number.isFinite(ver)) {
+        score += Math.round(ver * 600);
+      }
+    } else if (bareId.startsWith('gemini-') && bareId.includes('latest')) {
+      score += 1400;
+    }
+
+    if (bareId.startsWith('gemini-')) {
+      if (bareId.includes('flash-lite')) score += 45;
+      else if (bareId.includes('flash')) score += 90;
+      else if (bareId.includes('pro')) score += 75;
+      else score += 85;
+      if (bareId.includes('latest')) score += 20;
+    }
+    return score;
+  }
+
+  const gptMatch = bareId.match(/^gpt-(\d+(?:\.\d+)?)(o)?(?:$|[-_.])/);
+  if (gptMatch) {
+    const ver = Number(gptMatch[1]);
+    if (Number.isFinite(ver)) {
+      const effectiveVer = gptMatch[2] === 'o' ? ver + 0.05 : ver;
+      score += Math.round(effectiveVer * 500);
+    }
+    if (bareId.includes('nano')) score -= 15;
+    return score;
+  }
+
+  const oSeriesMatch = bareId.match(/^o(\d+)(?:$|[-_.])/);
+  if (oSeriesMatch) {
+    const ver = Number(oSeriesMatch[1]);
+    if (Number.isFinite(ver)) {
+      score += 1800 + Math.round(ver * 100);
+    }
+    return score;
+  }
+
+  const claudeNewMatch = bareId.match(/^claude-(opus|sonnet|haiku)-(\d+)(?:[.-](\d{1,2})(?=$|[-_.]))?/);
+  const claudeOldMatch = bareId.match(/^claude-(\d+)(?:[.-](\d{1,2}))?-(opus|sonnet|haiku)/);
+  if (claudeNewMatch || claudeOldMatch) {
+    const tier = claudeNewMatch ? claudeNewMatch[1] : claudeOldMatch![3];
+    const major = Number(claudeNewMatch ? claudeNewMatch[2] : claudeOldMatch![1]);
+    const minor = Number((claudeNewMatch ? claudeNewMatch[3] : claudeOldMatch![2]) ?? '0');
+    if (Number.isFinite(major)) {
+      score += major * 500 + (Number.isFinite(minor) ? minor * 50 : 0);
+    }
+    if (tier === 'sonnet') score += 60;
+    else if (tier === 'opus') score += 50;
+    else if (tier === 'haiku') score += 20;
+    return score;
+  }
+
+  if (bareId.startsWith('deepseek-')) {
+    const dsVer = bareId.match(/^deepseek-[vr](\d+(?:\.\d+)?)/);
+    if (dsVer) {
+      const ver = Number(dsVer[1]);
+      if (Number.isFinite(ver)) score += 1000 + Math.round(ver * 300);
+    } else if (bareId === 'deepseek-chat') {
+      score += 1600;
+    } else if (bareId === 'deepseek-reasoner') {
+      score += 1590;
+    }
+    return score;
+  }
+
+  const qwenMatch = bareId.match(/^qwen-?(\d+(?:\.\d+)?)/);
+  if (qwenMatch) {
+    const ver = Number(qwenMatch[1]);
+    if (Number.isFinite(ver)) score += Math.round(ver * 400);
+    if (bareId.includes('max')) score += 50;
+    else if (bareId.includes('plus')) score += 40;
+    else if (bareId.includes('turbo') || bareId.includes('flash')) score += 30;
+    return score;
+  }
+
+  const glmMatch = bareId.match(/^glm-?(\d+(?:\.\d+)?)/);
+  if (glmMatch) {
+    const ver = Number(glmMatch[1]);
+    if (Number.isFinite(ver)) score += Math.round(ver * 400);
+    return score;
+  }
+
+  const kimiMatch = bareId.match(/^kimi-k(\d+(?:\.\d+)?)/);
+  if (kimiMatch) {
+    const ver = Number(kimiMatch[1]);
+    if (Number.isFinite(ver)) score += 1200 + Math.round(ver * 350);
+    return score;
+  }
+
+  const grokMatch = bareId.match(/^grok-?(\d+(?:\.\d+)?)/);
+  if (grokMatch) {
+    const ver = Number(grokMatch[1]);
+    if (Number.isFinite(ver)) score += Math.round(ver * 450);
+    return score;
+  }
+
+  return score;
+}
+
 function modelChatPriorityScore(
   model: Pick<AssistantRemoteModel, 'id' | 'availability'>,
   protocol: AssistantProtocol,
   suggestedIndexMap: ReadonlyMap<string, number>,
 ): number {
   const id = model.id.trim().toLowerCase();
+  const bareId = id.includes('/') ? id.slice(id.lastIndexOf('/') + 1) : id;
   let score = 0;
 
   if (model.availability === 'available') score += 10_000;
@@ -1801,26 +1917,14 @@ function modelChatPriorityScore(
   }
 
   if (DEPRIORITIZED_CHAT_MODEL_RE.test(id)) {
-    score -= 600;
+    score -= 1200;
   }
   if (/(?:^|[-_/.:])preview(?:$|[-_/.:])/i.test(id)) {
-    score -= 180;
+    score -= 25;
   }
 
-  if (protocol === 'google') {
-    if (id.includes('flash-lite')) score += 420;
-    else if (id.includes('flash')) score += 260;
-    else if (id.includes('pro')) score += 120;
-    if (id.includes('latest')) score += 80;
-    // Prefer newer stable Gemini generations over legacy 1.x/2.x series.
-    const verMatch = id.match(/^gemini-(\d+(?:\.\d+)?)/);
-    if (verMatch) {
-      const ver = Number(verMatch[1]);
-      if (Number.isFinite(ver)) {
-        score += Math.round(ver * 55);
-      }
-    }
-  }
+  score += modelGenerationPriorityScore(bareId, protocol);
+  score += extractSnapshotRecencyBonus(bareId);
 
   return score;
 }
@@ -2079,7 +2183,7 @@ export function resolveModelVendorSlug(
 function inferKnownContextLength(modelId: string): number | undefined {
   const lower = modelId.trim().toLowerCase();
   if (!lower) return undefined;
-  if (/gemini-(?:1\.5|2\.0|2\.5|3|flash|pro)/.test(lower)) return 1_048_576;
+  if (/gemini-(?:1\.5|2\.0|2\.5|3|4|flash|pro)/.test(lower)) return 1_048_576;
   if (/gpt-4\.1/.test(lower)) return 1_047_576;
   if (/claude-(?:3|4|sonnet|opus|haiku)/.test(lower)) return 200_000;
   if (/o[34]|gpt-5/.test(lower)) return 200_000;
@@ -2275,10 +2379,46 @@ export function filterProviderModels(
   });
 }
 
+export type ExtractAssistantCardsOptions = {
+  userPrompt?: string;
+};
+
+const DAILY_PRIORITY_PROMPT_RE =
+  /今天.*(?:刷|做|干|优先|安排|打)|今日(?:优先|简报|日程|目标|声望|计划)|每日(?:声望|任务|上限|必做|例行)|每周(?:回廊|例行|商店)|平原|夜灵|三傻|夜晚|白天|周期|仲裁|裂缝|裂隙|赏金|集团声望|回廊|灵化轮换|突击|警报|执刑官|虚空商人|巴罗|奸商|日常|例行|world\s*(?:status|cycle|brief)|daily\s*(?:brief|priorit|standing|routine|reset)|what\s+should\s+i\s+(?:do|farm|prioritize)|cetus|eidolon|vallis|cambion|arbitration|fissure|bounty|circuit|baro|syndicate\s+standing/i;
+
+const TODO_LIST_PROMPT_RE =
+  /待办|清单|提醒|打卡|任务列表|任务清单|置顶\s*hud|\bhud\b|\btodo\b|\btodos\b|checklist|reminder/i;
+
+export function isDailyPriorityRelevantPrompt(prompt: string): boolean {
+  const clean = prompt.trim();
+  if (!clean) return false;
+  return DAILY_PRIORITY_PROMPT_RE.test(clean);
+}
+
+export function isTodoListRelevantPrompt(prompt: string): boolean {
+  const clean = prompt.trim();
+  if (!clean) return false;
+  return TODO_LIST_PROMPT_RE.test(clean);
+}
+
+export function isStreamingVisibleCard(card: AssistantResultCard): boolean {
+  return card.kind === 'market_plan' || card.kind === 'app_action_proposal';
+}
+
+export function filterStreamingVisibleCards(
+  cards: readonly AssistantResultCard[],
+): AssistantResultCard[] {
+  return cards.filter(isStreamingVisibleCard);
+}
+
 export function extractAssistantCardsFromToolResults(
   toolRuns: readonly AssistantToolRunRecord[],
+  options?: ExtractAssistantCardsOptions,
 ): AssistantResultCard[] {
   const cards: AssistantResultCard[] = [];
+  const hasPromptScope = typeof options?.userPrompt === 'string';
+  const allowDailyPriorityCards = !hasPromptScope || isDailyPriorityRelevantPrompt(options!.userPrompt!);
+  const allowTodoListCards = !hasPromptScope || isTodoListRelevantPrompt(options!.userPrompt!);
   const seenWikiUrls = new Set<string>();
   const seenRouteKeys = new Set<string>();
   const seenPriorityKeys = new Set<string>();
@@ -2471,42 +2611,46 @@ export function extractAssistantCardsFromToolResults(
         const item = data.detail.found ? data.detail.item : undefined;
         if (item) pushInspectCard(item);
       } else if (data.dataset === 'world') {
-        for (const priority of data.snapshot.suggestedPriorities.slice(0, 4)) {
-          const key = `${priority.kind}:${priority.title}`;
-          if (seenPriorityKeys.has(key)) continue;
-          seenPriorityKeys.add(key);
-          cards.push({
-            kind: 'daily_priority',
-            id: `priority:${key}`,
-            priorityKind: priority.kind,
-            urgency: priority.urgency,
-            title: priority.title,
-            detail: priority.detail,
-          });
+        if (allowDailyPriorityCards) {
+          for (const priority of data.snapshot.suggestedPriorities.slice(0, 4)) {
+            const key = `${priority.kind}:${priority.title}`;
+            if (seenPriorityKeys.has(key)) continue;
+            seenPriorityKeys.add(key);
+            cards.push({
+              kind: 'daily_priority',
+              id: `priority:${key}`,
+              priorityKind: priority.kind,
+              urgency: priority.urgency,
+              title: priority.title,
+              detail: priority.detail,
+            });
+          }
         }
       } else if (data.dataset === 'relics' && data.mode === 'target_lookup') {
         pushRelicPlanCards(data.plan);
       } else if (data.dataset === 'todos' && data.result.totalCount > 0) {
-        const top = data.result.items[0];
-        cards.push({
-          kind: 'todo_action',
-          id: `todo:list:${data.result.totalCount}:${data.result.readyNowCount}`,
-          action: 'list',
-          saved: false,
-          title: `${data.result.readyNowCount}/${data.result.totalCount} Ready`,
-          detail: top ? `${top.todo.title} · ${top.evaluation.badgeZh}` : '',
-          ...(top
-            ? {
-                todoId: top.todo.id,
-                status: top.evaluation.status,
-                isTriggeredWindow: top.evaluation.isTriggeredWindow,
-                badgeZh: top.evaluation.badgeZh,
-                badgeEn: top.evaluation.badgeEn,
-              }
-            : {}),
-          readyNowCount: data.result.readyNowCount,
-          totalCount: data.result.totalCount,
-        });
+        if (allowTodoListCards) {
+          const top = data.result.items[0];
+          cards.push({
+            kind: 'todo_action',
+            id: `todo:list:${data.result.totalCount}:${data.result.readyNowCount}`,
+            action: 'list',
+            saved: false,
+            title: `${data.result.readyNowCount}/${data.result.totalCount} Ready`,
+            detail: top ? `${top.todo.title} · ${top.evaluation.badgeZh}` : '',
+            ...(top
+              ? {
+                  todoId: top.todo.id,
+                  status: top.evaluation.status,
+                  isTriggeredWindow: top.evaluation.isTriggeredWindow,
+                  badgeZh: top.evaluation.badgeZh,
+                  badgeEn: top.evaluation.badgeEn,
+                }
+              : {}),
+            readyNowCount: data.result.readyNowCount,
+            totalCount: data.result.totalCount,
+          });
+        }
       }
     } else if (run.result.tool === 'run_planner') {
       const planned = run.result.data;
@@ -2775,7 +2919,7 @@ export function extractAssistantCardsFromToolResults(
             readyNowCount: data.readyNowCount,
             totalCount: data.totalCount,
           });
-        } else if (data.action === 'list' && data.totalCount > 0) {
+        } else if (data.action === 'list' && data.totalCount > 0 && allowTodoListCards) {
           const top = data.items[0];
           cards.push({
             kind: 'todo_action',

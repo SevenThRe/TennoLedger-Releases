@@ -1,0 +1,5 @@
+name: ordis-cephalon
+main: OrdisCephalon
+logs:
+  file: build/rive.log
+  problems: build/problems.log

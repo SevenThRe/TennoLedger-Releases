@@ -7,6 +7,8 @@ import {
   ORDIS_IDLE_FREQUENCY_INTERVALS_MS,
   ORDIS_IDLE_PREFS_KEY,
   buildContextFarmNudges,
+  classifyPeriodicMissionTag,
+  classifySeasonChallenge,
   computeEdgeRoamTarget,
   computeVoidPortalTarget,
   createActivityCompletedScanEvent,
@@ -457,6 +459,19 @@ test('all idle chatter, lore, farm, arrival, and scan lines maintain authentic O
         en,
         seed: 1,
       }).event,
+      detectTelemetryScanEvent({
+        prev: base,
+        next: {
+          ...base,
+          capturedAt: '2026-12-02T10:05:00Z',
+          itemCount: 6,
+          discreteCounts: { '/Lotus/ItemA': 6 },
+        },
+        lastInventoryScanAtMs: 0,
+        nowMs,
+        en,
+        seed: 0,
+      }).event,
       createActivityCompletedScanEvent({ kind: 'sortie', stage: 2 }, en),
       createActivityCompletedScanEvent({ kind: 'sortie', stage: 3 }, en),
       createActivityCompletedScanEvent({ kind: 'hardDaily', tag: 'HardDaily1' }, en),
@@ -830,10 +845,24 @@ test('telemetry scan detection fires immediately for weekly/daily completions an
     lastInventoryScanAtMs: 1_000_000,
     nowMs: 1_000_000 + INVENTORY_SYNC_SCAN_COOLDOWN_MS,
     en: false,
+    seed: 0,
   });
   assert.equal(invOk.event?.reason, 'inventory_sync');
   assert.equal(invOk.didInventoryScan, true);
-  assert.ok(invOk.event?.text.includes('+5'));
+  assert.ok(invOk.event?.text.includes('收获满满'));
+  assert.doesNotMatch(invOk.event?.text ?? '', /\d/);
+
+  const invOkEn = detectTelemetryScanEvent({
+    prev: base,
+    next: invChanged,
+    lastInventoryScanAtMs: 1_000_000,
+    nowMs: 1_000_000 + INVENTORY_SYNC_SCAN_COOLDOWN_MS,
+    en: true,
+    seed: 0,
+  });
+  assert.equal(invOkEn.event?.reason, 'inventory_sync');
+  assert.match(invOkEn.event?.text ?? '', /haul|Pockets full/i);
+  assert.doesNotMatch(invOkEn.event?.text ?? '', /\d/);
 
   // Live game-activity-completed event formatting
   const stage2 = createActivityCompletedScanEvent({ kind: 'sortie', stage: 2 }, false);
@@ -880,20 +909,32 @@ test('inventory telemetry scan excludes bulk stackable resources (Alloy Plate, N
   assert.ok(afterLoot);
   assert.equal(afterLoot.itemCount, 17);
 
-  const lootScan = detectTelemetryScanEvent({
-    prev: before,
-    next: afterLoot,
-    lastInventoryScanAtMs: 1_000_000,
-    nowMs: 1_000_000 + INVENTORY_SYNC_SCAN_COOLDOWN_MS,
-    en: false,
-    seed: 0,
-  });
-  assert.equal(lootScan.event?.reason, 'inventory_sync');
-  assert.ok(lootScan.event?.text.includes('+3'));
-  assert.equal(lootScan.event?.text.includes('2100'), false);
-  assert.equal(lootScan.event?.text.includes('2103'), false);
+  for (let seed = 0; seed < 4; seed += 1) {
+    const lootScanZh = detectTelemetryScanEvent({
+      prev: before,
+      next: afterLoot,
+      lastInventoryScanAtMs: 1_000_000,
+      nowMs: 1_000_000 + INVENTORY_SYNC_SCAN_COOLDOWN_MS,
+      en: false,
+      seed,
+    });
+    assert.equal(lootScanZh.event?.reason, 'inventory_sync');
+    assert.match(lootScanZh.event?.text ?? '', /收获满满|满载而归|大丰收/);
+    assert.doesNotMatch(lootScanZh.event?.text ?? '', /\d|\+/);
 
-  // Mission with ONLY bulk resources (+1200 Alloy Plate + +900 Nano Spores, 0 new gear/mods) reports material types, never +2100 items
+    const lootScanEn = detectTelemetryScanEvent({
+      prev: before,
+      next: afterLoot,
+      lastInventoryScanAtMs: 1_000_000,
+      nowMs: 1_000_000 + INVENTORY_SYNC_SCAN_COOLDOWN_MS,
+      en: true,
+      seed,
+    });
+    assert.equal(lootScanEn.event?.reason, 'inventory_sync');
+    assert.match(lootScanEn.event?.text ?? '', /haul|Pockets full/i);
+    assert.doesNotMatch(lootScanEn.event?.text ?? '', /\d|\+/);
+  }
+
   const afterResourcesOnly = extractTelemetryBaseline('acc-1', {
     capturedAt: '2026-12-03T10:10:00Z',
     counts: {
@@ -913,8 +954,82 @@ test('inventory telemetry scan excludes bulk stackable resources (Alloy Plate, N
     seed: 0,
   });
   assert.equal(resourceOnlyScan.event?.reason, 'inventory_sync');
-  assert.ok(resourceOnlyScan.event?.text.includes('2 类材料'));
-  assert.equal(resourceOnlyScan.event?.text.includes('2100'), false);
+  assert.match(resourceOnlyScan.event?.text ?? '', /收获满满|满载而归|大丰收/);
+  assert.doesNotMatch(resourceOnlyScan.event?.text ?? '', /\d|类材料/);
+
+  // Pure item/resource removal syncs use neutral cargo-check copy and never claim a loot haul
+  const afterRemovalOnly = extractTelemetryBaseline('acc-1', {
+    capturedAt: '2026-12-03T10:15:00Z',
+    counts: {
+      '/Lotus/Types/Items/MiscItems/AlloyPlate': 95_000,
+      '/Lotus/Types/Items/MiscItems/Nanospores': 80_000,
+      '/Lotus/Types/Gameplay/Zariman/Resources/ZarimanMiscItemA': 25,
+      '/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod': 8,
+    },
+  });
+  for (let seed = 0; seed < 2; seed += 1) {
+    const removalZh = detectTelemetryScanEvent({
+      prev: before,
+      next: afterRemovalOnly,
+      lastInventoryScanAtMs: 1_000_000,
+      nowMs: 1_000_000 + INVENTORY_SYNC_SCAN_COOLDOWN_MS,
+      en: false,
+      seed,
+    });
+    assert.equal(removalZh.event?.reason, 'inventory_sync');
+    assert.match(removalZh.event?.text ?? '', /货舱刚对完账|例行清点完毕/);
+    assert.doesNotMatch(removalZh.event?.text ?? '', /收获满满|满载而归|大丰收|\d/);
+
+    const removalEn = detectTelemetryScanEvent({
+      prev: before,
+      next: afterRemovalOnly,
+      lastInventoryScanAtMs: 1_000_000,
+      nowMs: 1_000_000 + INVENTORY_SYNC_SCAN_COOLDOWN_MS,
+      en: true,
+      seed,
+    });
+    assert.equal(removalEn.event?.reason, 'inventory_sync');
+    assert.match(removalEn.event?.text ?? '', /Hold synced|Routine cargo check/);
+    assert.doesNotMatch(removalEn.event?.text ?? '', /haul|Pockets full|\d/i);
+  }
+
+  // Initial empty-to-full hydration never falsely triggers loot-haul copy
+  const emptyStart = extractTelemetryBaseline('acc-1', {
+    capturedAt: '2026-12-03T09:55:00Z',
+    counts: {},
+  });
+  const hydratedScan = detectTelemetryScanEvent({
+    prev: emptyStart,
+    next: before,
+    lastInventoryScanAtMs: 1_000_000,
+    nowMs: 1_000_000 + INVENTORY_SYNC_SCAN_COOLDOWN_MS,
+    en: false,
+    seed: 0,
+  });
+  assert.equal(hydratedScan.event?.reason, 'inventory_sync');
+  assert.doesNotMatch(hydratedScan.event?.text ?? '', /收获满满|满载而归|大丰收/);
+
+  // Identical counts with updated capturedAt produce no false scan
+  const unchanged = extractTelemetryBaseline('acc-1', {
+    capturedAt: '2026-12-03T10:20:00Z',
+    counts: {
+      '/Lotus/Types/Items/MiscItems/AlloyPlate': 100_000,
+      '/Lotus/Types/Items/MiscItems/Nanospores': 80_000,
+      '/Lotus/Types/Gameplay/Zariman/Resources/ZarimanMiscItemA': 25,
+      '/Lotus/Types/Recipes/WarframeRecipes/PriestChassisBlueprint': 4,
+      '/Lotus/Upgrades/Mods/Rifle/WeaponDamageAmountMod': 10,
+    },
+  });
+  assert.deepEqual(
+    detectTelemetryScanEvent({
+      prev: before,
+      next: unchanged,
+      lastInventoryScanAtMs: 1_000_000,
+      nowMs: 1_000_000 + INVENTORY_SYNC_SCAN_COOLDOWN_MS,
+      en: false,
+    }),
+    { event: null, didInventoryScan: false },
+  );
 });
 
 test('formatOrdisWorldNotice maps every WorldNotice kind to crisp tags, accents, and clickability', () => {
@@ -979,4 +1094,114 @@ test('all static idle chatter and portal arrival ZH lines stay crisp within brev
       `expected crisp ZH arrival line (<= 42 chars) for ${quip.id}, got ${full.length}: ${full}`,
     );
   }
+});
+
+test('dafeiyu idle chatter and portal arrival quips stay concise with zero Ordis leakage', () => {
+  const prefs = defaultOrdisIdlePrefs();
+  const ordisLeakRe = /\b(?:Ordis|Cephalon|Operator)\b|奥迪斯|中枢|指挥官/i;
+  for (const category of ['pun', 'weird', 'lore', 'farm'] as const) {
+    for (const en of [false, true]) {
+      for (let seed = 0; seed < 4; seed += 1) {
+        const item = pickOrdisIdleChatter({
+          prefs,
+          en,
+          seed,
+          forceCategory: category,
+          appearance: 'dafeiyu',
+        });
+        assert.ok(item);
+        assert.equal(item.glitchText, undefined);
+        assert.doesNotMatch(item.text, ordisLeakRe);
+        if (!en) {
+          assert.ok(item.text.length <= 52, `expected <= 52 ZH chars for ${item.id}, got ${item.text.length}`);
+        }
+      }
+    }
+  }
+  for (const en of [false, true]) {
+    for (let seed = 0; seed < 2; seed += 1) {
+      const arrival = pickVoidPortalArrivalQuip(en, seed, 'dafeiyu');
+      assert.equal(arrival.glitchText, undefined);
+      assert.doesNotMatch(arrival.text, ordisLeakRe);
+      if (!en) {
+        assert.ok(arrival.text.length <= 42);
+      }
+    }
+  }
+});
+
+test('daily Nightmare, HardDaily, and daily Nightwave completions never trigger false weekly_complete scans', () => {
+  assert.equal(classifyPeriodicMissionTag('NightmareNode1'), 'daily');
+  assert.equal(classifyPeriodicMissionTag('HardDaily7'), 'daily');
+  assert.equal(classifyPeriodicMissionTag('AlertMission3'), 'daily');
+  assert.equal(classifyPeriodicMissionTag('TreasureHuntB'), 'weekly');
+  assert.equal(classifyPeriodicMissionTag('HelpClem'), 'weekly');
+  assert.equal(classifyPeriodicMissionTag('SomeUnknownTag'), 'other');
+  assert.equal(classifySeasonChallenge('/Lotus/Types/Challenges/Seasons/Daily/DailyKill'), 'daily');
+  assert.equal(classifySeasonChallenge('SeasonDailySwatter'), 'daily');
+  assert.equal(
+    classifySeasonChallenge('/Lotus/Types/Challenges/Seasons/Weekly/SeasonWeeklyCompleteNightmareMissions'),
+    'weekly',
+  );
+
+  const nowMs = Date.parse('2026-12-03T12:00:00Z');
+  const prev = extractTelemetryBaseline('acc-daily-vs-weekly', {
+    capturedAt: '2026-12-03T11:50:00Z',
+    counts: { '/Lotus/ItemA': 5 },
+    activity: {
+      capturedAt: '2026-12-03T11:50:00Z',
+      periodicCompletions: [],
+      completedSeasonChallenges: [],
+      completedSeasonChallengeIds: [],
+    },
+  });
+  assert.ok(prev);
+
+  // Completing a daily Nightmare alert or HardDaily must never emit weekly_complete
+  const afterDailyNightmare = extractTelemetryBaseline('acc-daily-vs-weekly', {
+    capturedAt: '2026-12-03T11:55:00Z',
+    counts: { '/Lotus/ItemA': 5 },
+    activity: {
+      capturedAt: '2026-12-03T11:55:00Z',
+      periodicCompletions: [
+        { tag: 'NightmareNode7', completedAt: '2026-12-03T11:54:00Z' },
+        { tag: 'HardDaily3', completedAt: '2026-12-03T11:54:30Z' },
+      ],
+      completedSeasonChallenges: ['/Lotus/Types/Challenges/Seasons/Daily/DailyKill'],
+      completedSeasonChallengeIds: ['693c1f0000000000000000a1'],
+    },
+  });
+  assert.ok(afterDailyNightmare);
+  const nightmareRes = detectTelemetryScanEvent({
+    prev,
+    next: afterDailyNightmare,
+    lastInventoryScanAtMs: 0,
+    nowMs,
+    en: false,
+  });
+  assert.notEqual(nightmareRes.event?.reason, 'weekly_complete');
+  assert.equal(nightmareRes.event?.reason, 'daily_complete');
+
+  // Completing a genuinely weekly periodic task (TreasureHunt / HelpClem) does fire weekly_complete
+  const afterMaroo = extractTelemetryBaseline('acc-daily-vs-weekly', {
+    capturedAt: '2026-12-03T12:00:00Z',
+    counts: { '/Lotus/ItemA': 5 },
+    activity: {
+      capturedAt: '2026-12-03T12:00:00Z',
+      periodicCompletions: [
+        { tag: 'NightmareNode7', completedAt: '2026-12-03T11:54:00Z' },
+        { tag: 'TreasureHuntB', completedAt: '2026-12-03T11:59:00Z' },
+      ],
+      completedSeasonChallenges: ['/Lotus/Types/Challenges/Seasons/Daily/DailyKill'],
+      completedSeasonChallengeIds: ['693c1f0000000000000000a1'],
+    },
+  });
+  const marooRes = detectTelemetryScanEvent({
+    prev: afterDailyNightmare,
+    next: afterMaroo,
+    lastInventoryScanAtMs: 0,
+    nowMs,
+    en: false,
+  });
+  assert.equal(marooRes.event?.reason, 'weekly_complete');
 });

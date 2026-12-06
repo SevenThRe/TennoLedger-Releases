@@ -707,4 +707,17 @@ class AutoTests(unittest.TestCase):
                     missing.append((reward['id'], name))
         self.assertEqual(missing, [])
 
+    def test_selection_era_ignores_fissure_banner_and_closes_on_mission_confirm(self):
+        self.assertIsNone(relic_selection_era([line('E Gate (金星) - 古纪 裂缝', x=20, y=30, w=220, h=32)], 1920, 1080))
+        self.assertIsNone(relic_selection_era([line('Lith Fissure', x=20, y=30, w=160, h=32)], 1920, 1080))
+        self.assertEqual(relic_selection_era([line('古纪遗物', x=20, y=30, w=140, h=32)], 1920, 1080), 'Lith')
+        signals = Signals()
+        sched = OcrScheduler(now=10.0)
+        sched.on_control({'type': 'selection-open', 'era': 'Lith'}, 11.0, signals)
+        self.assertIsNotNone(sched.selection_due)
+        outcome = sched.on_log_line('60077.039 Script [Info]: MapRedux.lua: Confirm sector SolNode128_ActiveMission', 12.0, signals)
+        self.assertEqual(outcome, 'relic-selection-ended')
+        self.assertIsNone(sched.selection_due)
+        self.assertGreaterEqual(sched.selection_next, 18.0)
+
 if __name__=='__main__': unittest.main()

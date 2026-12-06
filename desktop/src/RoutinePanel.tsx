@@ -1,20 +1,13 @@
 import {
-  Bell,
   Check,
   ChevronDown,
-  Clock,
-  Flame,
-  ListChecks,
   MessageSquare,
   PictureInPicture2,
   Plus,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
-  Snowflake,
-  Sparkles,
   X,
-  Zap,
 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
@@ -352,10 +345,14 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
 
   const counts = useMemo(() => {
     const all = recommendation.tasks;
+    const daily = all.filter(t => t.period === 'daily');
+    const weekly = all.filter(t => t.period === 'weekly');
     return {
       unfinished: all.filter(t => t.status !== 'done').length,
-      dailyUnfinished: all.filter(t => t.period === 'daily' && t.status !== 'done').length,
-      weeklyUnfinished: all.filter(t => t.period === 'weekly' && t.status !== 'done').length,
+      dailyUnfinished: daily.filter(t => t.status !== 'done').length,
+      dailyTotal: daily.length,
+      weeklyUnfinished: weekly.filter(t => t.status !== 'done').length,
+      weeklyTotal: weekly.length,
       done: all.filter(t => t.status === 'done').length,
     };
   }, [recommendation.tasks]);
@@ -457,7 +454,7 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
             className="routineTaskTimer cmdTabular"
             title={L('独立重置倒计时', 'Custom reset timer')}
           >
-            <Clock size={11} aria-hidden="true" />
+            <img className="routineAssetIcon is-xs" src="/reference/ui/time.png" alt="" />
             {task.countdownText}
           </span>
         )}
@@ -579,7 +576,7 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
           </div>
           {cryotic.known && cryotic.insufficient && (
             <span className="routineStatPill is-gold" title={cryoticTooltip}>
-              <Snowflake size={12} aria-hidden="true" />
+              <img className="routineAssetIcon is-xs" src="/reference/ui/treasure.png" alt="" />
               <span>{L('缺永冻', 'Cryotic')}</span>
               <b className="cmdTabular">{cryotic.deficit.toLocaleString()}</b>
             </span>
@@ -628,7 +625,7 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
           />
         </div>
         <div className="routineFocusLabel">
-          <Sparkles size={12} aria-hidden="true" />
+          <img className="routineAssetIcon is-xs" src="/reference/ui/star2.png" alt="" />
           <span>{L('今日优先', "Today's Focus")}</span>
         </div>
         {focusActions.length > 0 ? (
@@ -916,7 +913,7 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
       <section className="routineSection">
         <div className="routineSectionHeader">
           <div className="routineSectionTitle">
-            <Flame size={15} className="routineSectionIcon" aria-hidden="true" />
+            <img className="routineAssetIcon is-md" src="/reference/ui/fissure.webp" alt="" />
             <h2>{L('推荐裂缝', 'Fissures')}</h2>
             {fissureStrategyLabel && (
               <span className="routineStrategyTag">{fissureStrategyLabel}</span>
@@ -985,7 +982,7 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
                           className="routineSubBell"
                           title={L('命中裂缝通知订阅规则', 'Matches a fissure alert rule')}
                         >
-                          <Bell size={11} aria-hidden="true" />
+                          <img className="routineAssetIcon is-xs" src="/reference/ui/notification.png" alt="" />
                         </span>
                       )}
                     </div>
@@ -1039,7 +1036,7 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
       <section className="routineSection">
         <div className="routineSectionHeader">
           <div className="routineSectionTitle">
-            <Zap size={15} className="routineSectionIcon" aria-hidden="true" />
+            <img className="routineAssetIcon is-md" src="/reference/ui/Sortie_b.webp" alt="" />
             <h2>{L('任务清单', 'Checklist')}</h2>
             {hasAnyUnsyncedUnfinished && (
               <span className="routineSyncHint">
@@ -1052,8 +1049,20 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
               {(
                 [
                   ['unfinished', L(`未做 ${counts.unfinished}`, `Left ${counts.unfinished}`)],
-                  ['daily', L(`每日 ${counts.dailyUnfinished}`, `Daily ${counts.dailyUnfinished}`)],
-                  ['weekly', L(`每周 ${counts.weeklyUnfinished}`, `Weekly ${counts.weeklyUnfinished}`)],
+                  [
+                    'daily',
+                    L(
+                      `每日 ${counts.dailyUnfinished}/${counts.dailyTotal}`,
+                      `Daily ${counts.dailyUnfinished}/${counts.dailyTotal}`,
+                    ),
+                  ],
+                  [
+                    'weekly',
+                    L(
+                      `每周 ${counts.weeklyUnfinished}/${counts.weeklyTotal}`,
+                      `Weekly ${counts.weeklyUnfinished}/${counts.weeklyTotal}`,
+                    ),
+                  ],
                   ['done', L(`已完成 ${counts.done}`, `Done ${counts.done}`)],
                 ] as const
               ).map(([key, label]) => (
@@ -1084,7 +1093,7 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
               disabled={counts.unfinished === 0}
               title={L('将已确认未做的任务一键加入目标清单', 'Add verified unfinished tasks to Todo')}
             >
-              <ListChecks size={13} aria-hidden="true" />
+              <img className="routineAssetIcon is-xs" src="/reference/ui/tick.png" alt="" />
               <span>{L('全部入清单', 'Add all')}</span>
             </button>
           </div>

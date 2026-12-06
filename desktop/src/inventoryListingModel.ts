@@ -2,7 +2,8 @@ export type ListingPart={id:string;quantity:number};
 export type ListingCandidate={id:string;itemId:string;slug:string;name:string;kind:'set'|'part';parts:ListingPart[];favorite:boolean;reserveSet:boolean;blockedReason?:string;maxAdditional?:number};
 export type ListingOptions={preferSets:boolean;keepNear:number;keepFavorites:boolean;mode:'median'|'lowest';offset:number;percent:boolean;minimum:number;maximum:number;deviationPlat:number;deviationPercent:number;maxOrders:number;maxQuantity:number};
 export const defaultListingOptions:ListingOptions={preferSets:true,keepNear:2,keepFavorites:true,mode:'median',offset:-1,percent:false,minimum:1,maximum:800000,deviationPlat:5,deviationPercent:20,maxOrders:20,maxQuantity:10};
-export type ListingQuote={at:number;prices:number[]};
+export type ListingOffer={price:number;quantity:number};
+export type ListingQuote={at:number;prices:number[];offers?:ListingOffer[]};
 export type ListingRow={candidate:ListingCandidate;available:number;quantity:number;price:number|null;reference:number|null;quoteAt:number;warnings:string[];reason:string;parts:ListingPart[]};
 export const validQuantity=(n:unknown):n is number=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0&&n<=2147483647;
 export function validateListingOptions(o:ListingOptions){
@@ -14,15 +15,38 @@ export function listingParts(parts:readonly ListingPart[]):ListingPart[]{
  for(const p of parts){const n=(counts.get(p.id)??0)+p.quantity;if(!p.id||!validQuantity(p.quantity)||!p.quantity||!validQuantity(n))throw Error('部件数量无效 / Invalid component quantity');counts.set(p.id,n);}
  return [...counts].sort(([a],[b])=>a.localeCompare(b)).map(([id,quantity])=>({id,quantity}));
 }
+const SUPPLY_WALL_MIN_QUANTITY=3;
+function trimUpperListingOutliers(offers:ListingOffer[]):ListingOffer[]{
+ const out=[...offers];
+ if(out.length<=1)return out;
+ for(let i=2;i<out.length;i++){
+  const prev=out[i-1].price,curr=out[i].price;
+  if(curr>=prev*2&&curr-prev>=8){out.length=i;return out;}
+ }
+ if(out.length===2&&out[1].price>=out[0].price*2&&out[1].price-out[0].price>=8)out.length=1;
+ return out;
+}
+function isSingleSellerLowballBait(p0:number,p1:number):boolean{
+ return (p0<=p1*0.65&&p1-p0>=4)||(p0<=p1*0.5&&p1-p0>=3);
+}
 export function listingPrice(quote:ListingQuote|undefined,o:ListingOptions,now:number){
  const warnings:string[]=[];
  if(!quote||!Number.isFinite(quote.at)||quote.at>now+5000||now-quote.at>120000)return {price:null,reference:null,warnings,reason:'报价缺失或超过 2 分钟 / Missing or stale quote'};
- const prices=quote.prices.filter(p=>Number.isSafeInteger(p)&&p>=1&&p<=800000).sort((a,b)=>a-b);
- if(!prices.length)return {price:null,reference:null,warnings,reason:'没有有效报价 / No eligible offers'};
- const mid=Math.floor(prices.length/2),reference=prices.length%2?prices[mid]:(prices[mid-1]+prices[mid])/2;
- const base=o.mode==='lowest'?prices[0]:reference;
+ const rawOffers:ListingOffer[]=Array.isArray(quote.offers)&&quote.offers.length
+  ?quote.offers.filter(row=>row&&Number.isSafeInteger(row.price)&&row.price>=1&&row.price<=800000&&Number.isSafeInteger(row.quantity)&&row.quantity>=1).map(row=>({price:row.price,quantity:row.quantity}))
+  :quote.prices.filter(p=>Number.isSafeInteger(p)&&p>=1&&p<=800000).map(price=>({price,quantity:1}));
+ rawOffers.sort((a,b)=>a.price-b.price||b.quantity-a.quantity);
+ if(!rawOffers.length)return {price:null,reference:null,warnings,reason:'没有有效报价 / No eligible offers'};
+ const top=trimUpperListingOutliers(rawOffers.slice(0,5));
+ const effective=top.length>=3&&isSingleSellerLowballBait(top[0].price,top[1].price)?top.slice(1):top;
+ const reference=effective.length===1
+  ?effective[0].price
+  :effective.length===2
+   ?(effective[0].quantity>=SUPPLY_WALL_MIN_QUANTITY?effective[0].price:(effective[0].price+effective[1].price)/2)
+   :(effective[0].quantity>=SUPPLY_WALL_MIN_QUANTITY?effective[0].price:effective[1].price);
+ const base=o.mode==='lowest'?effective[0].price:reference;
  const price=Math.max(o.minimum,Math.min(o.maximum,Math.round(o.percent?base*(1+o.offset/100):base+o.offset)));
- if(prices.length<3)warnings.push('报价少于 3 名卖家 / Fewer than 3 sellers');
+ if(rawOffers.length<3)warnings.push('报价少于 3 名卖家 / Fewer than 3 sellers');
  if(Math.abs(price-reference)>o.deviationPlat||Math.abs(price-reference)/reference*100>o.deviationPercent)warnings.push('售价偏离参考价 / Price deviates from reference');
  return {price,reference,warnings,reason:''};
 }

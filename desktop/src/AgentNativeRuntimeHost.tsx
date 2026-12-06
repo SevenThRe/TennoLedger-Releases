@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { native, type Ledger } from './api';
 import { showInfoToast } from './appToast';
@@ -14,6 +14,11 @@ import {
 import { bindLiveContextToDefaultSandboxExecutor } from './assistant/agentNative/agentNativeBridgeRuntime';
 import { installMainWindowSemanticUiHost } from './assistant/agentNative/semanticUiRuntime';
 import { createStandingWatcherLoop } from './assistant/agentNative/standingWatcherRuntime';
+import {
+  runStartupSdkCheckOnce,
+  subscribeCustomTools,
+} from './assistant/agentNative/toolForgeRuntime';
+import { useMarketPrices } from './useMarketPrices';
 import { useTodos } from './useTodos';
 import { useWorld } from './WorldProvider';
 import type { WikiLanguage } from './wiki';
@@ -40,6 +45,9 @@ export default function AgentNativeRuntimeHost({
   const lang: WikiLanguage = en ? 'en' : 'zh';
   const { status: worldStatus } = useWorld();
   const { todos } = useTodos();
+  const { snapshot: marketPriceSnapshot } = useMarketPrices();
+  const marketPriceRows = marketPriceSnapshot?.rows ?? null;
+  const [hydrationRevision, setHydrationRevision] = useState(0);
 
   const latestRef = useRef({
     accountScope,
@@ -47,6 +55,7 @@ export default function AgentNativeRuntimeHost({
     activeSubView,
     collection,
     worldStatus,
+    marketPriceRows,
     ledger,
     todos,
     lang,
@@ -60,6 +69,7 @@ export default function AgentNativeRuntimeHost({
     activeSubView,
     collection,
     worldStatus,
+    marketPriceRows,
     ledger,
     todos,
     lang,
@@ -69,6 +79,7 @@ export default function AgentNativeRuntimeHost({
   };
 
   const staticDataRef = useRef<AssistantStaticData | null>(null);
+  const sdkCheckedKeysRef = useRef<Set<string>>(new Set());
   const interruptibilityRef = useRef<
     { gameForeground?: boolean; exclusiveFullscreen?: boolean } | undefined
   >(undefined);
@@ -95,7 +106,20 @@ export default function AgentNativeRuntimeHost({
     };
   }, []);
 
-  // Hydrate default sandbox executor whenever live player context updates so 0-token Ctrl+K tools & Standing Watchers always read fresh state.
+  useEffect(() => {
+    const bump = () => setHydrationRevision(rev => rev + 1);
+    const offCustomTools = subscribeCustomTools({
+      accountScope,
+      onChange: bump,
+    });
+    const onMarketUpdated = () => bump();
+    window.addEventListener('market-prices-updated', onMarketUpdated);
+    return () => {
+      offCustomTools();
+      window.removeEventListener('market-prices-updated', onMarketUpdated);
+    };
+  }, [accountScope]);
+
   useEffect(() => {
     let cancelled = false;
     const hydrate = async () => {
@@ -109,7 +133,7 @@ export default function AgentNativeRuntimeHost({
         cur.collection ?? null,
         cur.worldStatus ?? null,
         cur.lang,
-        null,
+        cur.marketPriceRows,
         cur.todos,
         cur.ledger ?? null,
       );
@@ -117,13 +141,20 @@ export default function AgentNativeRuntimeHost({
         accountScope: cur.accountScope,
         onNavigate: cur.onNavigate,
       });
-      bindLiveContextToDefaultSandboxExecutor(liveCtx, hooks);
+      const sandboxExecutor = bindLiveContextToDefaultSandboxExecutor(liveCtx, hooks);
+      if (!cancelled) {
+        void runStartupSdkCheckOnce({
+          checkedKeys: sdkCheckedKeysRef.current,
+          accountScope: cur.accountScope,
+          sandboxExecutor,
+        });
+      }
     };
     void hydrate();
     return () => {
       cancelled = true;
     };
-  }, [accountScope, collection, worldStatus, ledger, todos, lang]);
+  }, [accountScope, collection, worldStatus, marketPriceRows, ledger, todos, lang, hydrationRevision]);
 
   // Install Main Window Semantic UI Host for `stateRev` tracking & OrdisFloatWindow cross-window UI RPC.
   useEffect(() => {
@@ -160,14 +191,17 @@ export default function AgentNativeRuntimeHost({
           summary,
           title,
           undefined,
-          followUp
-            ? {
-                action: {
-                  label: cur.en ? 'Ask Ordis' : '交给 Ordis 处理',
-                  onClick: () => cur.onOpenOrdisPrompt(followUp),
-                },
-              }
-            : undefined,
+          {
+            persistHistory: true,
+            ...(followUp
+              ? {
+                  action: {
+                    label: cur.en ? 'Ask Ordis' : '交给 Ordis 处理',
+                    onClick: () => cur.onOpenOrdisPrompt(followUp),
+                  },
+                }
+              : {}),
+          },
         );
       },
     });

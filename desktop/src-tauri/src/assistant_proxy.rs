@@ -4,13 +4,17 @@
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::future::Future;
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, ToSocketAddrs};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
 use tauri::ipc::Channel;
 use tauri::Manager;
 
@@ -34,7 +38,13 @@ const MAX_STREAM_BYTES: usize = 16 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS: u64 = 90_000;
 const MIN_TIMEOUT_MS: u64 = 5_000;
 const MAX_TIMEOUT_MS: u64 = 180_000;
+const POOL_IDLE_TIMEOUT_SECS: u64 = 20;
+const TCP_KEEPALIVE_SECS: u64 = 15;
+const LOOPBACK_PROXY_PROBE_TIMEOUT_MS: u64 = 80;
+const LOOPBACK_PROXY_PROBE_TTL: Duration = Duration::from_secs(3);
+const MAX_PROBE_CACHE_ENTRIES: usize = 32;
 const STREAM_CONNECT_TIMEOUT_SECS: u64 = 30;
+const MAX_STREAM_WALL_TIMEOUT: Duration = Duration::from_secs(600);
 const CANCEL_TOMBSTONE_TTL: Duration = Duration::from_secs(60);
 const MAX_CANCEL_TOMBSTONES: usize = 512;
 const MAX_CLIENT_CACHE_ENTRIES: usize = 8;
@@ -210,16 +220,441 @@ impl InflightRegistry {
     }
 }
 
+struct LoopbackProbeCache {
+    entries: Mutex<HashMap<String, (bool, Instant)>>,
+}
+
+impl Default for LoopbackProbeCache {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+impl LoopbackProbeCache {
+    fn get_or_probe_with<F>(&self, url: &str, now: Instant, ttl: Duration, probe: F) -> bool
+    where
+        F: FnOnce(&str) -> bool,
+    {
+        {
+            let guard = self
+                .entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(&(reachable, ts)) = guard.get(url) {
+                if now.saturating_duration_since(ts) < ttl {
+                    return reachable;
+                }
+            }
+        }
+        let reachable = probe(url);
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.retain(|_, (_, ts)| now.saturating_duration_since(*ts) < ttl);
+        if guard.len() >= MAX_PROBE_CACHE_ENTRIES && !guard.contains_key(url) {
+            if let Some(oldest_key) = guard
+                .iter()
+                .min_by_key(|(_, (_, ts))| *ts)
+                .map(|(k, _)| k.clone())
+            {
+                guard.remove(&oldest_key);
+            }
+        }
+        guard.insert(url.to_string(), (reachable, now));
+        reachable
+    }
+
+    fn probe_loopback(&self, url: &str, timeout: Duration) -> bool {
+        self.get_or_probe_with(url, Instant::now(), LOOPBACK_PROXY_PROBE_TTL, |target| {
+            is_loopback_proxy_url_reachable(target, timeout)
+        })
+    }
+}
+
+struct ClientBuildSlot {
+    done: Mutex<Option<Result<reqwest::Client, String>>>,
+    ready: Condvar,
+}
+
+impl ClientBuildSlot {
+    fn new() -> Self {
+        Self {
+            done: Mutex::new(None),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn wait(&self) -> Result<reqwest::Client, String> {
+        let mut guard = self
+            .done
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if let Some(ref res) = *guard {
+                return res.clone();
+            }
+            guard = self
+                .ready
+                .wait(guard)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    fn complete(&self, res: Result<reqwest::Client, String>) {
+        let mut guard = self
+            .done
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.is_none() {
+            *guard = Some(res);
+            self.ready.notify_all();
+        }
+    }
+}
+
+struct ProxyClientPool {
+    client_cache: Mutex<Vec<(String, reqwest::Client)>>,
+    in_flight_builds: Mutex<HashMap<String, Arc<ClientBuildSlot>>>,
+    probe_cache: LoopbackProbeCache,
+}
+
+impl ProxyClientPool {
+    fn new(initial: Option<(String, reqwest::Client)>) -> Self {
+        let mut cache = Vec::with_capacity(MAX_CLIENT_CACHE_ENTRIES);
+        if let Some(entry) = initial {
+            cache.push(entry);
+        }
+        Self {
+            client_cache: Mutex::new(cache),
+            in_flight_builds: Mutex::new(HashMap::new()),
+            probe_cache: LoopbackProbeCache::default(),
+        }
+    }
+
+    fn lookup_lru(&self, sig: &str) -> Option<reqwest::Client> {
+        let mut guard = self
+            .client_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let pos = guard.iter().position(|(key, _)| key == sig)?;
+        let entry = guard.remove(pos);
+        let client = entry.1.clone();
+        guard.push(entry);
+        Some(client)
+    }
+
+    fn insert_lru(&self, sig: String, client: reqwest::Client) -> reqwest::Client {
+        let mut guard = self
+            .client_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pos) = guard.iter().position(|(key, _)| key == &sig) {
+            let entry = guard.remove(pos);
+            let existing = entry.1.clone();
+            guard.push(entry);
+            return existing;
+        }
+        if guard.len() >= MAX_CLIENT_CACHE_ENTRIES {
+            guard.remove(0);
+        }
+        guard.push((sig, client.clone()));
+        client
+    }
+
+    fn get_or_build_with<B>(&self, sig: String, build: B) -> Result<reqwest::Client, String>
+    where
+        B: FnOnce() -> Result<reqwest::Client, String>,
+    {
+        if let Some(existing) = self.lookup_lru(&sig) {
+            return Ok(existing);
+        }
+
+        let slot = {
+            let mut inflight = self
+                .in_flight_builds
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(existing_slot) = inflight.get(&sig) {
+                let wait_slot = Arc::clone(existing_slot);
+                drop(inflight);
+                return wait_slot.wait();
+            }
+            if let Some(existing) = self.lookup_lru(&sig) {
+                return Ok(existing);
+            }
+            let new_slot = Arc::new(ClientBuildSlot::new());
+            inflight.insert(sig.clone(), Arc::clone(&new_slot));
+            new_slot
+        };
+
+        struct BuildSlotGuard<'a> {
+            pool: &'a ProxyClientPool,
+            sig: String,
+            slot: Arc<ClientBuildSlot>,
+            completed: bool,
+        }
+
+        impl Drop for BuildSlotGuard<'_> {
+            fn drop(&mut self) {
+                if !self.completed {
+                    let mut inflight = self
+                        .pool
+                        .in_flight_builds
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    inflight.remove(&self.sig);
+                    drop(inflight);
+                    self.slot.complete(Err(crate::i18n_error::code("AI_TASK_ABORTED")));
+                }
+            }
+        }
+
+        let mut guard = BuildSlotGuard {
+            pool: self,
+            sig: sig.clone(),
+            slot: Arc::clone(&slot),
+            completed: false,
+        };
+
+        let result = build().map(|client| self.insert_lru(sig, client));
+        {
+            let mut inflight = self
+                .in_flight_builds
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inflight.remove(&guard.sig);
+        }
+        guard.completed = true;
+        slot.complete(result.clone());
+        result
+    }
+
+    fn client_for_options(&self, options: &RequestNetworkOptions) -> Result<reqwest::Client, String> {
+        let (current_sig, plan) =
+            build_client_and_signature_for_options_with_cache(options, &self.probe_cache);
+        let allow_private_network = options.allow_private_network;
+        self.get_or_build_with(current_sig, move || {
+            build_assistant_http_client_from_plan(allow_private_network, &plan)
+        })
+    }
+}
+
 pub struct AssistantProxyState {
-    client_cache: Arc<Mutex<Vec<(String, reqwest::Client)>>>,
+    client_pool: Arc<ProxyClientPool>,
     inflight: Arc<Mutex<InflightRegistry>>,
 }
 
+struct TimerSlot {
+    fired: AtomicBool,
+    cancelled: AtomicBool,
+    waker: Mutex<Option<Waker>>,
+}
+
+#[derive(Default)]
+struct TimerWheelState {
+    next_id: u64,
+    heap: BinaryHeap<Reverse<(Instant, u64)>>,
+    entries: HashMap<u64, Arc<TimerSlot>>,
+}
+
+struct TimerWheel {
+    state: Mutex<TimerWheelState>,
+    condvar: Condvar,
+}
+
+impl TimerWheel {
+    fn global() -> &'static Arc<TimerWheel> {
+        static WHEEL: OnceLock<Arc<TimerWheel>> = OnceLock::new();
+        WHEEL.get_or_init(|| {
+            let wheel = Arc::new(TimerWheel {
+                state: Mutex::new(TimerWheelState::default()),
+                condvar: Condvar::new(),
+            });
+            let worker_wheel = Arc::clone(&wheel);
+            let _ = std::thread::Builder::new()
+                .name("tennoledger-async-timer".into())
+                .spawn(move || worker_wheel.run_loop());
+            wheel
+        })
+    }
+
+    fn run_loop(&self) {
+        let mut to_wake: Vec<Waker> = Vec::new();
+        loop {
+            to_wake.clear();
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            loop {
+                let now = Instant::now();
+                while let Some(&Reverse((deadline, id))) = guard.heap.peek() {
+                    if !guard.entries.contains_key(&id) {
+                        guard.heap.pop();
+                        continue;
+                    }
+                    if deadline <= now {
+                        guard.heap.pop();
+                        if let Some(slot) = guard.entries.remove(&id) {
+                            slot.fired.store(true, Ordering::Release);
+                            if !slot.cancelled.load(Ordering::Acquire) {
+                                if let Some(waker) = slot
+                                    .waker
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                    .take()
+                                {
+                                    to_wake.push(waker);
+                                }
+                            }
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if !to_wake.is_empty() {
+                    break;
+                }
+                match guard.heap.peek() {
+                    Some(&Reverse((next_deadline, _))) => {
+                        let wait = next_deadline.saturating_duration_since(Instant::now());
+                        if !wait.is_zero() {
+                            let (next_guard, _) = self
+                                .condvar
+                                .wait_timeout(guard, wait)
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            guard = next_guard;
+                        }
+                    }
+                    None => {
+                        guard = self
+                            .condvar
+                            .wait(guard)
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    }
+                }
+            }
+            drop(guard);
+            for waker in to_wake.drain(..) {
+                waker.wake();
+            }
+        }
+    }
+
+    fn register(&self, deadline: Instant, waker: Waker) -> (u64, Arc<TimerSlot>) {
+        let slot = Arc::new(TimerSlot {
+            fired: AtomicBool::new(false),
+            cancelled: AtomicBool::new(false),
+            waker: Mutex::new(Some(waker)),
+        });
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.next_id = guard.next_id.wrapping_add(1);
+        let id = guard.next_id;
+        let prev_earliest = guard.heap.peek().map(|Reverse((ts, _))| *ts);
+        guard.entries.insert(id, Arc::clone(&slot));
+        guard.heap.push(Reverse((deadline, id)));
+        if prev_earliest.is_none_or(|prev| deadline < prev) {
+            self.condvar.notify_one();
+        }
+        (id, slot)
+    }
+
+    fn cancel(&self, id: u64, slot: &TimerSlot) {
+        slot.cancelled.store(true, Ordering::Release);
+        *slot
+            .waker
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.entries.remove(&id);
+        if guard.heap.len() > 256 && guard.heap.len() > guard.entries.len().saturating_mul(2) + 64 {
+            let entries = &guard.entries;
+            let live: BinaryHeap<Reverse<(Instant, u64)>> = guard
+                .heap
+                .iter()
+                .copied()
+                .filter(|Reverse((_, entry_id))| entries.contains_key(entry_id))
+                .collect();
+            guard.heap = live;
+        }
+    }
+}
+
+struct TimeoutFuture<F> {
+    fut: Pin<Box<F>>,
+    deadline: Instant,
+    timer: Option<(u64, Arc<TimerSlot>)>,
+}
+
+impl<F> TimeoutFuture<F> {
+    fn cancel_timer(&mut self) {
+        if let Some((id, slot)) = self.timer.take() {
+            TimerWheel::global().cancel(id, &slot);
+        }
+    }
+}
+
+impl<F> Drop for TimeoutFuture<F> {
+    fn drop(&mut self) {
+        self.cancel_timer();
+    }
+}
+
+impl<F: Future> Future for TimeoutFuture<F> {
+    type Output = Result<F::Output, ()>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if let Poll::Ready(val) = self.fut.as_mut().poll(cx) {
+            self.cancel_timer();
+            return Poll::Ready(Ok(val));
+        }
+        if Instant::now() >= self.deadline {
+            self.cancel_timer();
+            return Poll::Ready(Err(()));
+        }
+        if let Some((_, ref slot)) = self.timer {
+            if slot.fired.load(Ordering::Acquire) {
+                self.cancel_timer();
+                return Poll::Ready(Err(()));
+            }
+            *slot
+                .waker
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(cx.waker().clone());
+            if slot.fired.load(Ordering::Acquire) {
+                self.cancel_timer();
+                return Poll::Ready(Err(()));
+            }
+        } else {
+            let registered = TimerWheel::global().register(self.deadline, cx.waker().clone());
+            self.timer = Some(registered);
+        }
+        Poll::Pending
+    }
+}
+
+fn async_timeout<F: Future>(duration: Duration, fut: F) -> TimeoutFuture<F> {
+    TimeoutFuture {
+        fut: Box::pin(fut),
+        deadline: Instant::now() + duration,
+        timer: None,
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct WindowsInternetProxySettings {
-    proxy_enable: bool,
-    proxy_server: Option<String>,
-    proxy_override: Option<String>,
+pub(crate) struct WindowsInternetProxySettings {
+    pub(crate) proxy_enable: bool,
+    pub(crate) proxy_server: Option<String>,
+    pub(crate) proxy_override: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -236,11 +671,11 @@ enum WindowsProxyServer {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct ResolvedProxyPlan {
-    http: Option<String>,
-    https: Option<String>,
-    all: Option<String>,
-    no_proxy: Option<String>,
+pub(crate) struct ResolvedProxyPlan {
+    pub(crate) http: Option<String>,
+    pub(crate) https: Option<String>,
+    pub(crate) all: Option<String>,
+    pub(crate) no_proxy: Option<String>,
 }
 
 #[cfg(windows)]
@@ -520,7 +955,7 @@ where
     hosts
 }
 
-fn collect_plan_proxy_hosts(plan: &ResolvedProxyPlan) -> HashSet<String> {
+pub(crate) fn collect_plan_proxy_hosts(plan: &ResolvedProxyPlan) -> HashSet<String> {
     let mut hosts = HashSet::new();
     for url in [&plan.http, &plan.https, &plan.all].into_iter().flatten() {
         if let Some(host) = extract_proxy_hostname(url) {
@@ -555,7 +990,7 @@ fn convert_windows_override_entry(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-fn build_windows_no_proxy_string(
+pub(crate) fn build_windows_no_proxy_string(
     proxy_override: Option<&str>,
     env_no_proxy: Option<&str>,
 ) -> String {
@@ -639,14 +1074,81 @@ where
     }
 }
 
-fn resolve_proxy_plan<F>(
+fn is_loopback_proxy_url_reachable(raw_url: &str, timeout: Duration) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw_url) else {
+        return false;
+    };
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let trimmed_host = host.trim_matches(|c| c == '[' || c == ']');
+    let is_loopback = trimmed_host.eq_ignore_ascii_case("localhost")
+        || trimmed_host
+            .parse::<IpAddr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false);
+    if !is_loopback {
+        return false;
+    }
+    let Some(port) = parsed.port_or_known_default() else {
+        return false;
+    };
+    let Ok(addrs) = (trimmed_host, port).to_socket_addrs() else {
+        return false;
+    };
+    for addr in addrs {
+        if addr.ip().is_loopback()
+            && std::net::TcpStream::connect_timeout(&addr, timeout).is_ok()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn filter_reachable_env_proxy_plan<P>(
+    env_plan: ResolvedProxyPlan,
+    is_reachable: &P,
+) -> ResolvedProxyPlan
+where
+    P: Fn(&str) -> bool,
+{
+    let mut cache: HashMap<String, bool> = HashMap::new();
+    let mut check = |candidate: Option<String>| -> Option<String> {
+        let url = candidate?;
+        let ok = *cache
+            .entry(url.clone())
+            .or_insert_with(|| is_reachable(&url));
+        if ok {
+            Some(url)
+        } else {
+            None
+        }
+    };
+    let http = check(env_plan.http);
+    let https = check(env_plan.https);
+    let all = check(env_plan.all);
+    if http.is_none() && https.is_none() && all.is_none() {
+        return ResolvedProxyPlan::default();
+    }
+    ResolvedProxyPlan {
+        http,
+        https,
+        all,
+        no_proxy: env_plan.no_proxy,
+    }
+}
+
+fn resolve_proxy_plan_with_probe<F, P>(
     options: &RequestNetworkOptions,
     win_settings: &WindowsInternetProxySettings,
     lookup_env: &F,
     use_windows_registry: bool,
+    is_env_proxy_reachable: &P,
 ) -> ResolvedProxyPlan
 where
     F: Fn(&str) -> Option<String>,
+    P: Fn(&str) -> bool,
 {
     match options.proxy_mode {
         ProxyMode::Direct => ResolvedProxyPlan::default(),
@@ -660,7 +1162,8 @@ where
         ProxyMode::Auto => {
             if use_windows_registry {
                 if !win_settings.proxy_enable {
-                    return ResolvedProxyPlan::default();
+                    let env_plan = resolve_env_proxy_plan(lookup_env);
+                    return filter_reachable_env_proxy_plan(env_plan, is_env_proxy_reachable);
                 }
                 let env_no_proxy =
                     lookup_first_non_empty_env(lookup_env, &["NO_PROXY", "no_proxy"]);
@@ -694,6 +1197,21 @@ where
     }
 }
 
+#[cfg(test)]
+fn resolve_proxy_plan<F>(
+    options: &RequestNetworkOptions,
+    win_settings: &WindowsInternetProxySettings,
+    lookup_env: &F,
+    use_windows_registry: bool,
+) -> ResolvedProxyPlan
+where
+    F: Fn(&str) -> Option<String>,
+{
+    resolve_proxy_plan_with_probe(options, win_settings, lookup_env, use_windows_registry, &|_| {
+        false
+    })
+}
+
 fn hash_signature_material(material: &str) -> String {
     let mut hasher = sha2::Sha256::new();
     hasher.update(material.as_bytes());
@@ -724,6 +1242,8 @@ fn build_assistant_http_client_from_plan(
             exempt_proxy_hosts,
             allow_private_network,
         )))
+        .pool_idle_timeout(Duration::from_secs(POOL_IDLE_TIMEOUT_SECS))
+        .tcp_keepalive(Duration::from_secs(TCP_KEEPALIVE_SECS))
         .connect_timeout(Duration::from_secs(STREAM_CONNECT_TIMEOUT_SECS))
         .read_timeout(Duration::from_millis(MAX_TIMEOUT_MS));
 
@@ -778,46 +1298,116 @@ where
     build_assistant_http_client_from_plan(options.allow_private_network, &plan)
 }
 
-fn build_client_and_signature_for_options(
+fn build_client_and_signature_for_options_with_cache(
     options: &RequestNetworkOptions,
+    probe_cache: &LoopbackProbeCache,
 ) -> (String, ResolvedProxyPlan) {
     let win_settings = read_windows_internet_proxy_settings();
-    let plan = resolve_proxy_plan(
+    let plan = resolve_proxy_plan_with_probe(
         options,
         &win_settings,
         &|name| std::env::var(name).ok(),
         cfg!(windows),
+        &|url| {
+            probe_cache.probe_loopback(url, Duration::from_millis(LOOPBACK_PROXY_PROBE_TIMEOUT_MS))
+        },
     );
     let sig = client_cache_signature(options, &plan);
     (sig, plan)
+}
+
+fn build_client_and_signature_for_options(
+    options: &RequestNetworkOptions,
+) -> (String, ResolvedProxyPlan) {
+    let probe_cache = LoopbackProbeCache::default();
+    build_client_and_signature_for_options_with_cache(options, &probe_cache)
+}
+
+pub(crate) fn resolve_system_auto_proxy_plan() -> (String, ResolvedProxyPlan) {
+    static SHARED_PROBE_CACHE: OnceLock<LoopbackProbeCache> = OnceLock::new();
+    let cache = SHARED_PROBE_CACHE.get_or_init(LoopbackProbeCache::default);
+    let options = RequestNetworkOptions::default();
+    build_client_and_signature_for_options_with_cache(&options, cache)
+}
+
+#[cfg(test)]
+pub(crate) fn resolve_system_auto_proxy_plan_with<F, P>(
+    win_settings: &WindowsInternetProxySettings,
+    lookup_env: &F,
+    use_windows_registry: bool,
+    is_env_proxy_reachable: &P,
+) -> ResolvedProxyPlan
+where
+    F: Fn(&str) -> Option<String>,
+    P: Fn(&str) -> bool,
+{
+    let options = RequestNetworkOptions::default();
+    resolve_proxy_plan_with_probe(
+        &options,
+        win_settings,
+        lookup_env,
+        use_windows_registry,
+        is_env_proxy_reachable,
+    )
+}
+
+struct StreamTerminalGuard<E: FnMut(AssistantStreamEvent) -> bool> {
+    emit: E,
+    terminal_sent: bool,
+}
+
+impl<E: FnMut(AssistantStreamEvent) -> bool> StreamTerminalGuard<E> {
+    fn new(emit: E) -> Self {
+        Self {
+            emit,
+            terminal_sent: false,
+        }
+    }
+
+    fn emit(&mut self, evt: AssistantStreamEvent) -> bool {
+        if matches!(
+            evt,
+            AssistantStreamEvent::End | AssistantStreamEvent::Error { .. }
+        ) {
+            self.terminal_sent = true;
+        }
+        let ok = (self.emit)(evt);
+        if !ok {
+            self.terminal_sent = true;
+        }
+        ok
+    }
+}
+
+impl<E: FnMut(AssistantStreamEvent) -> bool> Drop for StreamTerminalGuard<E> {
+    fn drop(&mut self) {
+        if !self.terminal_sent {
+            let _ = (self.emit)(AssistantStreamEvent::Error {
+                message: crate::i18n_error::code("AI_REQUEST_ABORTED"),
+            });
+        }
+    }
 }
 
 impl AssistantProxyState {
     pub fn new() -> Result<Self, String> {
         let default_options = RequestNetworkOptions::default();
         let (signature, plan) = build_client_and_signature_for_options(&default_options);
-        let client = build_assistant_http_client_from_plan(default_options.allow_private_network, &plan)?;
+        let client =
+            build_assistant_http_client_from_plan(default_options.allow_private_network, &plan)?;
         Ok(Self {
-            client_cache: Arc::new(Mutex::new(vec![(signature, client)])),
+            client_pool: Arc::new(ProxyClientPool::new(Some((signature, client)))),
             inflight: Arc::new(Mutex::new(InflightRegistry::default())),
         })
     }
 
-    fn client_for_options(&self, options: &RequestNetworkOptions) -> Result<reqwest::Client, String> {
-        let (current_sig, plan) = build_client_and_signature_for_options(options);
-        let mut guard = self
-            .client_cache
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((_, existing)) = guard.iter().find(|(sig, _)| sig == &current_sig) {
-            return Ok(existing.clone());
-        }
-        let rebuilt = build_assistant_http_client_from_plan(options.allow_private_network, &plan)?;
-        if guard.len() >= MAX_CLIENT_CACHE_ENTRIES {
-            guard.remove(0);
-        }
-        guard.push((current_sig, rebuilt.clone()));
-        Ok(rebuilt)
+    async fn client_for_options_with_pool(
+        pool: Arc<ProxyClientPool>,
+        options: RequestNetworkOptions,
+    ) -> Result<reqwest::Client, String> {
+        tauri::async_runtime::spawn_blocking(move || pool.client_for_options(&options))
+            .await
+            .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))?
     }
 
     pub fn cancel(&self, request_id: &str) -> bool {
@@ -847,17 +1437,21 @@ impl AssistantProxyState {
         Ok(reg.early_cancelled.remove(request_id).is_some())
     }
 
-    fn register_stream<F>(&self, request_id: String, spawn_task: F) -> Result<bool, String>
+    fn register_stream_with<C, F>(
+        &self,
+        request_id: String,
+        ctx: C,
+        spawn_task: F,
+    ) -> Result<Result<(), C>, String>
     where
-        F: FnOnce(InflightGuard) -> tauri::async_runtime::JoinHandle<()>,
+        F: FnOnce(InflightGuard, C) -> tauri::async_runtime::JoinHandle<()>,
     {
         let request_id = request_id.trim().to_string();
         let inflight = Arc::clone(&self.inflight);
         let generation = INFLIGHT_GEN.fetch_add(1, Ordering::Relaxed);
         let id_for_task = request_id.clone();
 
-        // Hold the registry lock across tombstone check + stale cancellation + spawn + insert
-        // so early cancels cannot be missed and a fast-completing task cannot race InflightGuard::drop.
+        // Hold the registry lock across tombstone check, stale abort, spawn, and insert.
         let mut reg = self
             .inflight
             .lock()
@@ -865,7 +1459,7 @@ impl AssistantProxyState {
         let now = std::time::Instant::now();
         reg.prune_tombstones(now);
         if reg.early_cancelled.remove(&request_id).is_some() {
-            return Ok(false);
+            return Ok(Err(ctx));
         }
         if let Some((_, old_handle)) = reg.active.remove(&request_id) {
             old_handle.abort();
@@ -875,11 +1469,132 @@ impl AssistantProxyState {
             request_id: id_for_task,
             generation,
         };
-        let handle = spawn_task(guard);
+        let handle = spawn_task(guard, ctx);
         reg.active.insert(request_id, (generation, handle));
-        Ok(true)
+        Ok(Ok(()))
     }
 
+    fn register_stream<F>(&self, request_id: String, spawn_task: F) -> Result<bool, String>
+    where
+        F: FnOnce(InflightGuard) -> tauri::async_runtime::JoinHandle<()>,
+    {
+        let res = self.register_stream_with(request_id, (), |guard, ()| spawn_task(guard))?;
+        Ok(res.is_ok())
+    }
+
+    fn start_stream_cancellable<F, E>(
+        &self,
+        request_id: String,
+        net_options: RequestNetworkOptions,
+        prepare: F,
+        emit: E,
+    ) -> Result<(), String>
+    where
+        F: FnOnce() -> Result<PreparedRequest, String> + Send + 'static,
+        E: FnMut(AssistantStreamEvent) -> bool + Send + 'static,
+    {
+        let pool = Arc::clone(&self.client_pool);
+        let registered = self.register_stream_with(request_id, emit, move |guard, emit_fn| {
+            tauri::async_runtime::spawn(async move {
+                let _guard = guard;
+                let mut terminal = StreamTerminalGuard::new(emit_fn);
+                let prepared = match tauri::async_runtime::spawn_blocking(prepare).await {
+                    Ok(Ok(prepared)) => prepared,
+                    Ok(Err(err)) => {
+                        terminal.emit(AssistantStreamEvent::Error { message: err });
+                        return;
+                    }
+                    Err(_) => {
+                        terminal.emit(AssistantStreamEvent::Error {
+                            message: crate::i18n_error::code("AI_TASK_ABORTED"),
+                        });
+                        return;
+                    }
+                };
+                let host = prepared.url.host_str().map(str::to_string);
+        let client = match Self::client_for_options_with_pool(
+            Arc::clone(&pool),
+            net_options,
+        )
+        .await
+        {
+            Ok(client) => client,
+            Err(err) => {
+                crate::diagnostics::assistant_http_failure(
+                    "http_stream",
+                    host.as_deref(),
+                    None,
+                    0,
+                    "proxy",
+                    Some(&redact_error_text(&err)),
+                );
+                terminal.emit(AssistantStreamEvent::Error { message: err });
+                return;
+            }
+        };
+                execute_prepared_stream(client, prepared, |evt| terminal.emit(evt)).await;
+            })
+        })?;
+        if let Err(mut emit_fn) = registered {
+            let _ = emit_fn(AssistantStreamEvent::Error {
+                message: crate::i18n_error::code("AI_REQUEST_ABORTED"),
+            });
+        }
+        Ok(())
+    }
+
+    async fn execute_request_cancellable<F>(
+        &self,
+        request_id: Option<String>,
+        net_options: RequestNetworkOptions,
+        prepare: F,
+    ) -> Result<AssistantHttpResponse, String>
+    where
+        F: FnOnce() -> Result<PreparedRequest, String> + Send + 'static,
+    {
+        let pool = Arc::clone(&self.client_pool);
+        let run = async move {
+            let prepared = tauri::async_runtime::spawn_blocking(prepare)
+                .await
+                .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))??;
+            let host = prepared.url.host_str().map(str::to_string);
+            let client = Self::client_for_options_with_pool(Arc::clone(&pool), net_options)
+                .await
+                .inspect_err(|err| {
+                    crate::diagnostics::assistant_http_failure(
+                        "http_request",
+                        host.as_deref(),
+                        None,
+                        0,
+                        "proxy",
+                        Some(&redact_error_text(err)),
+                    );
+                })?;
+            execute_prepared(&client, prepared).await
+        };
+
+        let Some(id) = request_id else {
+            return run.await;
+        };
+        let (tx, mut rx) =
+            tauri::async_runtime::channel::<Result<AssistantHttpResponse, String>>(1);
+        let started = self.register_stream(id, move |guard| {
+            tauri::async_runtime::spawn(async move {
+                let _guard = guard;
+                let res = run.await;
+                let _ = tx.send(res).await;
+            })
+        })?;
+        if !started {
+            return Err(crate::i18n_error::code("AI_REQUEST_ABORTED"));
+        }
+        match rx.recv().await {
+            Some(res) => res,
+            None => Err(crate::i18n_error::code("AI_REQUEST_ABORTED")),
+        }
+    }
+
+    #[cfg(test)]
     async fn execute_prepared_cancellable(
         &self,
         request_id: Option<String>,
@@ -1554,7 +2269,7 @@ fn validate_resolved_addrs_with(
         ));
     }
     let has_tun_fake_v4 = addrs.iter().any(|addr| is_tun_fake_ipv4(addr.ip()));
-    let filtered: Vec<std::net::SocketAddr> = if has_tun_fake_v4 {
+    let mut filtered: Vec<std::net::SocketAddr> = if has_tun_fake_v4 {
         addrs
             .into_iter()
             .filter(|addr| !is_ipv6_ula(addr.ip()))
@@ -1569,6 +2284,7 @@ fn validate_resolved_addrs_with(
         ));
     }
     validate_resolved_ips_with(host, filtered.iter().map(|addr| addr.ip()), allow_private_network)?;
+    filtered.sort_by_key(|addr| addr.is_ipv6());
     Ok(filtered)
 }
 
@@ -2381,6 +3097,26 @@ async fn execute_prepared(
 async fn execute_prepared_stream(
     client: reqwest::Client,
     prepared: PreparedRequest,
+    emit: impl FnMut(AssistantStreamEvent) -> bool,
+) {
+    let stage_timeout = Duration::from_millis(
+        prepared.explicit_timeout_ms.unwrap_or(prepared.timeout_ms),
+    );
+    execute_prepared_stream_with_timeouts(
+        client,
+        prepared,
+        stage_timeout,
+        MAX_STREAM_WALL_TIMEOUT,
+        emit,
+    )
+    .await;
+}
+
+async fn execute_prepared_stream_with_timeouts(
+    client: reqwest::Client,
+    prepared: PreparedRequest,
+    stage_timeout: Duration,
+    max_stream_wall: Duration,
     mut emit: impl FnMut(AssistantStreamEvent) -> bool,
 ) {
     let key_ref = prepared.key_for_redaction.as_deref();
@@ -2388,11 +3124,7 @@ async fn execute_prepared_stream(
     let host = prepared.url.host_str().map(str::to_string);
 
     let mut builder = client.request(prepared.method, prepared.url);
-    if let Some(explicit_ms) = prepared.explicit_timeout_ms {
-        builder = builder.timeout(Duration::from_millis(explicit_ms));
-    }
-    let started_at = std::time::Instant::now();
-    let max_stream_wall = Duration::from_secs(600);
+    let started_at = Instant::now();
     for (name, value) in &prepared.headers {
         builder = builder.header(name.as_str(), value.as_str());
     }
@@ -2400,9 +3132,10 @@ async fn execute_prepared_stream(
         builder = builder.body(body);
     }
 
-    let mut response = match builder.send().await {
-        Ok(resp) => resp,
-        Err(e) => {
+    let send_budget = stage_timeout.min(max_stream_wall);
+    let mut response = match async_timeout(send_budget, builder.send()).await {
+        Ok(Ok(resp)) => resp,
+        Ok(Err(e)) => {
             let elapsed_ms = started_at.elapsed().as_millis() as u64;
             let chain = sanitize_error_keys(&format_error_chain(&e), key_ref, extra_keys);
             let fault = classify_reqwest_fault(&e, &chain);
@@ -2420,6 +3153,21 @@ async fn execute_prepared_stream(
                 extra_keys,
             );
             let _ = emit(AssistantStreamEvent::Error { message: msg });
+            return;
+        }
+        Err(()) => {
+            let elapsed_ms = started_at.elapsed().as_millis() as u64;
+            crate::diagnostics::assistant_http_failure(
+                "http_stream",
+                host.as_deref(),
+                None,
+                elapsed_ms,
+                "timeout",
+                Some("stream response headers timeout"),
+            );
+            let _ = emit(AssistantStreamEvent::Error {
+                message: crate::i18n_error::code("AI_STREAM_TIMEOUT"),
+            });
             return;
         }
     };
@@ -2442,7 +3190,8 @@ async fn execute_prepared_stream(
 
     let mut total_bytes: usize = 0;
     loop {
-        if started_at.elapsed() > max_stream_wall {
+        let remaining_wall = max_stream_wall.saturating_sub(started_at.elapsed());
+        if remaining_wall.is_zero() {
             crate::diagnostics::assistant_http_failure(
                 "http_stream",
                 host.as_deref(),
@@ -2456,8 +3205,9 @@ async fn execute_prepared_stream(
             });
             return;
         }
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
+        let chunk_budget = stage_timeout.min(remaining_wall);
+        match async_timeout(chunk_budget, response.chunk()).await {
+            Ok(Ok(Some(chunk))) => {
                 total_bytes = total_bytes.saturating_add(chunk.len());
                 if total_bytes > MAX_STREAM_BYTES {
                     crate::diagnostics::assistant_http_failure(
@@ -2482,11 +3232,11 @@ async fn execute_prepared_stream(
                     }
                 }
             }
-            Ok(None) => {
+            Ok(Ok(None)) => {
                 let _ = emit(AssistantStreamEvent::End);
                 return;
             }
-            Err(e) => {
+            Ok(Err(e)) => {
                 let elapsed_ms = started_at.elapsed().as_millis() as u64;
                 let chain = sanitize_error_keys(&format_error_chain(&e), key_ref, extra_keys);
                 crate::diagnostics::assistant_http_failure(
@@ -2503,6 +3253,25 @@ async fn execute_prepared_stream(
                     extra_keys,
                 );
                 let _ = emit(AssistantStreamEvent::Error { message: msg });
+                return;
+            }
+            Err(()) => {
+                let detail = if remaining_wall <= stage_timeout {
+                    "stream wall timeout"
+                } else {
+                    "stream chunk idle timeout"
+                };
+                crate::diagnostics::assistant_http_failure(
+                    "http_stream",
+                    host.as_deref(),
+                    Some(status),
+                    started_at.elapsed().as_millis() as u64,
+                    "timeout",
+                    Some(detail),
+                );
+                let _ = emit(AssistantStreamEvent::Error {
+                    message: crate::i18n_error::code("AI_STREAM_TIMEOUT"),
+                });
                 return;
             }
         }
@@ -2616,26 +3385,12 @@ pub async fn assistant_http_request(
         err
     })?;
     let path = app_secret_path(&app)?;
-    let prepared = tauri::async_runtime::spawn_blocking(move || {
-        prepare_request(&request, |profile| {
-            load_profile_key_with_env_fallback(&path, profile)
-        })
-    })
-    .await
-    .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))??;
-    let client = state.client_for_options(&net_options).map_err(|err| {
-        crate::diagnostics::assistant_http_failure(
-            "http_request",
-            prepared.url.host_str(),
-            None,
-            0,
-            "proxy",
-            Some(&redact_error_text(&err)),
-        );
-        err
-    })?;
     state
-        .execute_prepared_cancellable(clean_request_id, client, prepared)
+        .execute_request_cancellable(clean_request_id, net_options, move || {
+            prepare_request(&request, |profile| {
+                load_profile_key_with_env_fallback(&path, profile)
+            })
+        })
         .await
 }
 
@@ -2651,6 +3406,9 @@ pub async fn assistant_http_stream(
         return Err(crate::i18n_error::code("AI_STREAM_REQUEST_ID_INVALID"));
     };
     if state.take_early_cancel(&request_id)? {
+        let _ = on_event.send(AssistantStreamEvent::Error {
+            message: crate::i18n_error::code("AI_REQUEST_ABORTED"),
+        });
         return Ok(());
     }
     let net_options = RequestNetworkOptions::from_request(&request).map_err(|err| {
@@ -2668,32 +3426,16 @@ pub async fn assistant_http_stream(
         err
     })?;
     let path = app_secret_path(&app)?;
-    let prepared = tauri::async_runtime::spawn_blocking(move || {
-        prepare_request(&request, |profile| {
-            load_profile_key_with_env_fallback(&path, profile)
-        })
-    })
-    .await
-    .map_err(|_| crate::i18n_error::code("AI_TASK_ABORTED"))??;
-
-    let client = state.client_for_options(&net_options).map_err(|err| {
-        crate::diagnostics::assistant_http_failure(
-            "http_stream",
-            prepared.url.host_str(),
-            None,
-            0,
-            "proxy",
-            Some(&redact_error_text(&err)),
-        );
-        err
-    })?;
-    let _ = state.register_stream(request_id, |guard| {
-        tauri::async_runtime::spawn(async move {
-            let _guard = guard;
-            execute_prepared_stream(client, prepared, |evt| on_event.send(evt).is_ok()).await;
-        })
-    })?;
-    Ok(())
+    state.start_stream_cancellable(
+        request_id,
+        net_options,
+        move || {
+            prepare_request(&request, |profile| {
+                load_profile_key_with_env_fallback(&path, profile)
+            })
+        },
+        move |evt| on_event.send(evt).is_ok(),
+    )
 }
 
 #[tauri::command]
@@ -4420,6 +5162,82 @@ mod tests {
     }
 
     #[test]
+    fn windows_auto_adopts_reachable_loopback_env_proxy_and_skips_unreachable() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let live_addr = listener.local_addr().unwrap();
+        let live_url = format!("http://{live_addr}");
+
+        let dead_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_addr = dead_listener.local_addr().unwrap();
+        drop(dead_listener);
+        let dead_url = format!("http://{dead_addr}");
+
+        assert!(is_loopback_proxy_url_reachable(
+            &live_url,
+            Duration::from_millis(80),
+        ));
+        assert!(!is_loopback_proxy_url_reachable(
+            &dead_url,
+            Duration::from_millis(80),
+        ));
+        assert!(!is_loopback_proxy_url_reachable(
+            "http://192.168.1.99:7897",
+            Duration::from_millis(80),
+        ));
+
+        let win_tun = WindowsInternetProxySettings {
+            proxy_enable: false,
+            proxy_server: Some(live_addr.to_string()),
+            proxy_override: Some("<local>".into()),
+        };
+        let live_env = |name: &str| -> Option<String> {
+            match name {
+                "HTTP_PROXY" | "HTTPS_PROXY" => Some(live_url.clone()),
+                "NO_PROXY" => Some("localhost,127.0.0.1".into()),
+                _ => None,
+            }
+        };
+        let plan = resolve_proxy_plan_with_probe(
+            &RequestNetworkOptions::default(),
+            &win_tun,
+            &live_env,
+            true,
+            &|url| is_loopback_proxy_url_reachable(url, Duration::from_millis(80)),
+        );
+        assert_eq!(plan.http.as_deref(), Some(live_url.as_str()));
+        assert_eq!(plan.https.as_deref(), Some(live_url.as_str()));
+        assert!(plan.no_proxy.as_deref().unwrap().contains("127.0.0.1"));
+
+        let dead_env = |name: &str| -> Option<String> {
+            match name {
+                "HTTP_PROXY" | "HTTPS_PROXY" => Some(dead_url.clone()),
+                _ => None,
+            }
+        };
+        let dead_plan = resolve_proxy_plan_with_probe(
+            &RequestNetworkOptions::default(),
+            &win_tun,
+            &dead_env,
+            true,
+            &|url| is_loopback_proxy_url_reachable(url, Duration::from_millis(80)),
+        );
+        assert_eq!(dead_plan, ResolvedProxyPlan::default());
+        drop(listener);
+    }
+
+    #[test]
+    fn validate_resolved_addrs_prefers_ipv4_ahead_of_tun_fake_ipv6() {
+        let fake_v6_bench: std::net::SocketAddr = "[2001:2::1e5]:0".parse().unwrap();
+        let fake_v4: std::net::SocketAddr = "198.18.1.209:0".parse().unwrap();
+        let ordered = validate_resolved_addrs(
+            "generativelanguage.googleapis.com",
+            vec![fake_v6_bench, fake_v4],
+        )
+        .unwrap();
+        assert_eq!(ordered, vec![fake_v4, fake_v6_bench]);
+    }
+
+    #[test]
     fn allow_private_network_opt_in_permits_lan_and_cgnat_while_blocking_metadata_and_unspecified() {
         use reqwest::dns::Resolve as _;
         use std::net::SocketAddr;
@@ -4516,5 +5334,309 @@ mod tests {
                 "DNS resolving to {forbidden_addr} must stay blocked"
             );
         }
+    }
+
+    #[test]
+    fn stream_per_stage_idle_timeout_allows_active_stream_past_stage_budget_and_fails_on_stall() {
+        let rt = tauri::async_runtime::handle();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        // Active stream sending 5 chunks spaced 90ms apart exceeds 220ms stage timeout cumulatively but succeeds.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut req_buf = [0u8; 512];
+            let _ = stream.read(&mut req_buf);
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            stream.write_all(header.as_bytes()).unwrap();
+            for i in 0..5 {
+                let piece = format!("data: chunk-{i}\n\n");
+                write!(stream, "{:x}\r\n{}\r\n", piece.len(), piece).unwrap();
+                stream.flush().unwrap();
+                std::thread::sleep(Duration::from_millis(90));
+            }
+            stream.write_all(b"0\r\n\r\n").unwrap();
+            stream.flush().unwrap();
+        });
+
+        let req = AssistantHttpRequest {
+            url: format!("http://{addr}/v1/stream"),
+            method: "POST".into(),
+            body: Some("{}".into()),
+            ..Default::default()
+        };
+        let prepared = prepare_request(&req, |_| Ok(None)).unwrap();
+        let events = rt.block_on(async {
+            let mut out = Vec::new();
+            execute_prepared_stream_with_timeouts(
+                client.clone(),
+                prepared,
+                Duration::from_millis(220),
+                Duration::from_secs(5),
+                |evt| {
+                    out.push(evt);
+                    true
+                },
+            )
+            .await;
+            out
+        });
+        server.join().unwrap();
+        assert!(matches!(
+            events.first(),
+            Some(AssistantStreamEvent::Headers { status: 200, .. })
+        ));
+        assert!(matches!(events.last(), Some(AssistantStreamEvent::End)));
+
+        // Stalled chunk stream fails with AI_STREAM_TIMEOUT after idle stage budget.
+        let stall_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stall_addr = stall_listener.local_addr().unwrap();
+        let stall_server = std::thread::spawn(move || {
+            let (mut stream, _) = stall_listener.accept().unwrap();
+            let mut req_buf = [0u8; 512];
+            let _ = stream.read(&mut req_buf);
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(header.as_bytes());
+            let _ = stream.write_all(b"a\r\ndata: hi\n\n\r\n");
+            let _ = stream.flush();
+            std::thread::sleep(Duration::from_millis(550));
+        });
+
+        let stall_req = AssistantHttpRequest {
+            url: format!("http://{stall_addr}/v1/stall"),
+            method: "POST".into(),
+            body: Some("{}".into()),
+            ..Default::default()
+        };
+        let stall_prepared = prepare_request(&stall_req, |_| Ok(None)).unwrap();
+        let stall_start = Instant::now();
+        let stall_events = rt.block_on(async {
+            let mut out = Vec::new();
+            execute_prepared_stream_with_timeouts(
+                client.clone(),
+                stall_prepared,
+                Duration::from_millis(180),
+                Duration::from_secs(5),
+                |evt| {
+                    out.push(evt);
+                    true
+                },
+            )
+            .await;
+            out
+        });
+        assert!(stall_start.elapsed() < Duration::from_millis(450));
+        assert!(matches!(
+            stall_events.last(),
+            Some(AssistantStreamEvent::Error { message }) if message == "ERR::AI_STREAM_TIMEOUT"
+        ));
+        stall_server.join().unwrap();
+
+        // Stalled TTFT before headers also fails with AI_STREAM_TIMEOUT.
+        let ttft_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ttft_addr = ttft_listener.local_addr().unwrap();
+        let ttft_server = std::thread::spawn(move || {
+            let (mut stream, _) = ttft_listener.accept().unwrap();
+            let mut req_buf = [0u8; 512];
+            let _ = stream.read(&mut req_buf);
+            std::thread::sleep(Duration::from_millis(500));
+        });
+
+        let ttft_req = AssistantHttpRequest {
+            url: format!("http://{ttft_addr}/v1/ttft"),
+            method: "POST".into(),
+            body: Some("{}".into()),
+            ..Default::default()
+        };
+        let ttft_prepared = prepare_request(&ttft_req, |_| Ok(None)).unwrap();
+        let ttft_events = rt.block_on(async {
+            let mut out = Vec::new();
+            execute_prepared_stream_with_timeouts(
+                client,
+                ttft_prepared,
+                Duration::from_millis(160),
+                Duration::from_secs(5),
+                |evt| {
+                    out.push(evt);
+                    true
+                },
+            )
+            .await;
+            out
+        });
+        assert!(matches!(
+            ttft_events.last(),
+            Some(AssistantStreamEvent::Error { message }) if message == "ERR::AI_STREAM_TIMEOUT"
+        ));
+        ttft_server.join().unwrap();
+    }
+
+    #[test]
+    fn stream_pre_start_and_mid_prepare_cancellation_always_emits_aborted_event() {
+        let state = Arc::new(AssistantProxyState::new().unwrap());
+        let rt = tauri::async_runtime::handle();
+
+        // Pre-start tombstone emits AI_REQUEST_ABORTED without invoking prepare.
+        assert!(!state.cancel("stream-early-emit-1"));
+        let prepare_called = Arc::new(AtomicBool::new(false));
+        let prepare_flag = Arc::clone(&prepare_called);
+        let events = Arc::new(Mutex::new(Vec::<AssistantStreamEvent>::new()));
+        let events_sink = Arc::clone(&events);
+        state
+            .start_stream_cancellable(
+                "stream-early-emit-1".into(),
+                RequestNetworkOptions::default(),
+                move || {
+                    prepare_flag.store(true, Ordering::SeqCst);
+                    Err("should not run".into())
+                },
+                move |evt| {
+                    events_sink.lock().unwrap().push(evt);
+                    true
+                },
+            )
+            .unwrap();
+        assert!(!prepare_called.load(Ordering::SeqCst));
+        let collected = events.lock().unwrap();
+        assert_eq!(collected.len(), 1);
+        assert!(matches!(
+            &collected[0],
+            AssistantStreamEvent::Error { message } if message == "ERR::AI_REQUEST_ABORTED"
+        ));
+        drop(collected);
+
+        // Mid-prepare cancellation aborts the registered task and emits AI_REQUEST_ABORTED.
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let (err_tx, err_rx) = std::sync::mpsc::channel::<String>();
+        rt.block_on(async {
+            state
+                .start_stream_cancellable(
+                    "stream-mid-prepare-1".into(),
+                    RequestNetworkOptions::default(),
+                    move || {
+                        let _ = entered_tx.send(());
+                        let _ = release_rx.recv_timeout(Duration::from_secs(2));
+                        Err("prepare should be aborted".into())
+                    },
+                    move |evt| {
+                        if let AssistantStreamEvent::Error { message } = evt {
+                            let _ = err_tx.send(message);
+                        }
+                        true
+                    },
+                )
+                .unwrap();
+            entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert!(state.cancel("stream-mid-prepare-1"));
+            let emitted = err_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(emitted, "ERR::AI_REQUEST_ABORTED");
+            let _ = release_tx.send(());
+        });
+    }
+
+    #[test]
+    fn proxy_client_pool_single_flight_parallel_misses_lru_and_probe_ttl() {
+        // Probe TTL cache avoids repeated probes within TTL and refreshes after expiry.
+        let probe_cache = LoopbackProbeCache::default();
+        let probe_calls = Arc::new(AtomicU64::new(0));
+        let base = Instant::now();
+        let ttl = Duration::from_secs(3);
+
+        let calls_ref = Arc::clone(&probe_calls);
+        assert!(probe_cache.get_or_probe_with("http://127.0.0.1:7897", base, ttl, |_| {
+            calls_ref.fetch_add(1, Ordering::SeqCst);
+            true
+        }));
+        let calls_ref = Arc::clone(&probe_calls);
+        assert!(probe_cache.get_or_probe_with(
+            "http://127.0.0.1:7897",
+            base + Duration::from_secs(1),
+            ttl,
+            |_| {
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                false
+            },
+        ));
+        assert_eq!(probe_calls.load(Ordering::SeqCst), 1);
+
+        let calls_ref = Arc::clone(&probe_calls);
+        assert!(!probe_cache.get_or_probe_with(
+            "http://127.0.0.1:7897",
+            base + Duration::from_secs(4),
+            ttl,
+            |_| {
+                calls_ref.fetch_add(1, Ordering::SeqCst);
+                false
+            },
+        ));
+        assert_eq!(probe_calls.load(Ordering::SeqCst), 2);
+
+        // Concurrent cache misses for distinct signatures do not hold client_cache mutex across build.
+        let pool = Arc::new(ProxyClientPool::new(None));
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let p1 = Arc::clone(&pool);
+        let b1 = Arc::clone(&barrier);
+        let t1 = std::thread::spawn(move || {
+            p1.get_or_build_with("sig-a".into(), move || {
+                b1.wait();
+                reqwest::Client::builder().no_proxy().build().map_err(|e| e.to_string())
+            })
+        });
+        let p2 = Arc::clone(&pool);
+        let b2 = Arc::clone(&barrier);
+        let t2 = std::thread::spawn(move || {
+            p2.get_or_build_with("sig-b".into(), move || {
+                b2.wait();
+                reqwest::Client::builder().no_proxy().build().map_err(|e| e.to_string())
+            })
+        });
+        assert!(t1.join().unwrap().is_ok());
+        assert!(t2.join().unwrap().is_ok());
+
+        // Single-flight deduplicates concurrent misses for the same signature.
+        let build_count = Arc::new(AtomicU64::new(0));
+        let start_barrier = Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let p = Arc::clone(&pool);
+            let sb = Arc::clone(&start_barrier);
+            let bc = Arc::clone(&build_count);
+            handles.push(std::thread::spawn(move || {
+                sb.wait();
+                p.get_or_build_with("sig-shared".into(), move || {
+                    bc.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(60));
+                    reqwest::Client::builder().no_proxy().build().map_err(|e| e.to_string())
+                })
+            }));
+        }
+        for h in handles {
+            assert!(h.join().unwrap().is_ok());
+        }
+        assert_eq!(build_count.load(Ordering::SeqCst), 1);
+
+        // LRU promotion preserves recently accessed entries on eviction.
+        let lru_pool = ProxyClientPool::new(None);
+        for i in 0..MAX_CLIENT_CACHE_ENTRIES {
+            lru_pool
+                .get_or_build_with(format!("lru-{i}"), || {
+                    reqwest::Client::builder().no_proxy().build().map_err(|e| e.to_string())
+                })
+                .unwrap();
+        }
+        assert!(lru_pool.lookup_lru("lru-0").is_some());
+        lru_pool
+            .get_or_build_with("lru-overflow".into(), || {
+                reqwest::Client::builder().no_proxy().build().map_err(|e| e.to_string())
+            })
+            .unwrap();
+        assert!(lru_pool.lookup_lru("lru-0").is_some());
+        assert!(lru_pool.lookup_lru("lru-1").is_none());
     }
 }

@@ -435,6 +435,11 @@
   margin-top: 6px;
   border-radius: 50%;
   background: var(--toast-accent);
+  transition: opacity var(--motion-t1-fast, 110ms) ease;
+}
+
+.notifCenterItem:not(.is-unread) .notifCenterDot {
+  opacity: 0.42;
 }
 
 .notifCenterContent {

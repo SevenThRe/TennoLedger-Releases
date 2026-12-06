@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import { MockLanguageModelV4, simulateReadableStream } from 'ai/test';
 import {
   createAssistantFetch,
@@ -8,6 +10,12 @@ import {
   testAssistantConnection,
   type AssistantStepTrace,
 } from '../src/assistantClient.ts';
+import {
+  buildRegistryWithExternalMcpTools,
+  callExternalMcpTool,
+} from '../src/assistant/mcpRuntime.ts';
+import type { ExternalMcpServerConfig } from '../src/assistant/mcpModel.ts';
+import { createDefaultCapabilityRegistry } from '../src/assistant/capabilities/index.ts';
 import {
   extractAssistantCardsFromToolResults,
   type AssistantConfig,
@@ -933,4 +941,429 @@ test('FE-11: scoreEvalCase passes expectedArgsMatch even when serialized args ex
   );
   assert.equal(score.routingPass, true);
   assert.equal(score.overallPass, true);
+});
+
+// ---------------------------------------------------------------------------
+// RFC-AI-4: Mid-synthesis partial text failure must NOT replay via fallback/retry
+// ---------------------------------------------------------------------------
+test('RFC-AI-4: partial text emitted in runToolDigestSynthesisPass prevents fallback_reattempt and retry replay', async () => {
+  const ctx = createDeterministicEvalContext();
+  let primaryCalls = 0;
+  let fallbackCalls = 0;
+  const textDeltas: string[] = [];
+
+  const primaryModel = new MockLanguageModelV4({
+    doStream: async () => {
+      primaryCalls += 1;
+      if (primaryCalls === 1) {
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              {
+                type: 'tool-call',
+                toolCallId: 'tc-1',
+                toolName: 'search_catalog',
+                input: JSON.stringify({ query: 'Torid' }),
+              },
+              {
+                type: 'tool-call',
+                toolCallId: 'tc-2',
+                toolName: 'search_catalog',
+                input: JSON.stringify({ query: 'Saryn' }),
+              },
+              {
+                type: 'tool-call',
+                toolCallId: 'tc-3',
+                toolName: 'search_catalog',
+                input: JSON.stringify({ query: 'Wisp' }),
+              },
+              {
+                type: 'finish',
+                finishReason: { unified: 'tool-calls', raw: undefined },
+                usage: ZERO_USAGE,
+              },
+            ],
+          }),
+        };
+      }
+      const err = new Error('HTTP 503 Service Unavailable') as Error & { statusCode?: number };
+      err.statusCode = 503;
+      throw err;
+    },
+  });
+
+  const fallbackModel = new MockLanguageModelV4({
+    doStream: async () => {
+      fallbackCalls += 1;
+      return {
+        stream: simulateReadableStream({
+          chunks: [
+            { type: 'text-start', id: 'txt-1' },
+            { type: 'text-delta', id: 'txt-1', delta: 'Partial synthesis text ' },
+            { type: 'error', error: new Error('HTTP 503 stream interrupted mid-synthesis') },
+          ],
+        }),
+      };
+    },
+  });
+
+  await assert.rejects(
+    () =>
+      runAssistantTurnStream({
+        config: makeConfig({ fallbackModelId: 'gpt-4o-mini' }),
+        hasSavedKey: false,
+        inlineApiKey: '',
+        lang: 'en',
+        messages: [{ role: 'user', content: 'Compare Torid, Saryn, and Wisp' }],
+        ctx,
+        modelOverride: primaryModel,
+        fallbackModelOverride: fallbackModel,
+        onTextDelta: delta => {
+          textDeltas.push(delta);
+        },
+      }),
+    /mid-synthesis/,
+  );
+
+  assert.equal(primaryCalls, 2);
+  assert.equal(fallbackCalls, 1, 'Fallback synthesis failure after text delta must not trigger fallback_reattempt or retry');
+  assert.deepEqual(textDeltas, ['Partial synthesis text']);
+});
+
+// ---------------------------------------------------------------------------
+// RFC-AI-4: createAssistantFetch clears channel.onmessage and aborts stalled idle streams
+// ---------------------------------------------------------------------------
+test('RFC-AI-4: createAssistantFetch clears channel.onmessage on close/fail/cancel and aborts stalled idle streams', async () => {
+  type StreamEvent = { event: string; status?: number; headers?: Array<[string, string]>; dataBase64?: string; message?: string };
+  let capturedChannel: { onmessage: ((evt: StreamEvent) => void) | null } | null = null;
+  const cancels: string[] = [];
+
+  const fetchWithIdle = createAssistantFetch({
+    stream: true,
+    idleTimeoutMs: 55,
+    forceNative: true,
+    createChannel: () => {
+      const ch = { onmessage: null as ((evt: StreamEvent) => void) | null };
+      capturedChannel = ch;
+      return ch;
+    },
+    invokeImpl: async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+      if (cmd === 'assistant_http_cancel') {
+        cancels.push(String(args?.requestId ?? ''));
+        return true as T;
+      }
+      if (cmd === 'assistant_http_stream') {
+        return undefined as T;
+      }
+      throw new Error(`Unexpected cmd: ${cmd}`);
+    },
+  });
+
+  // Case 1: Active stream delivers chunks within idle window and resets channel.onmessage on end
+  const activePromise = fetchWithIdle('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    body: '{}',
+  });
+  await new Promise(r => setTimeout(r, 10));
+  const activeHandler = capturedChannel!.onmessage!;
+  activeHandler({ event: 'headers', status: 200, headers: [['content-type', 'text/plain']] });
+  const activeRes = await activePromise;
+  const reader = activeRes.body!.getReader();
+  setTimeout(() => activeHandler({ event: 'chunk', dataBase64: Buffer.from('A').toString('base64') }), 20);
+  setTimeout(() => activeHandler({ event: 'chunk', dataBase64: Buffer.from('B').toString('base64') }), 50);
+  setTimeout(() => activeHandler({ event: 'end' }), 75);
+  let collected = '';
+  for (;;) {
+    const step = await reader.read();
+    if (step.done) break;
+    collected += Buffer.from(step.value).toString('utf8');
+  }
+  assert.equal(collected, 'AB');
+  assert.notEqual(capturedChannel!.onmessage, activeHandler, 'channel.onmessage must be cleared on closeStream');
+
+  // Case 2: Cancel clears channel.onmessage and sends cancel
+  const cancelsBefore = cancels.length;
+  const cancelPromise = fetchWithIdle('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    body: '{}',
+  });
+  await new Promise(r => setTimeout(r, 10));
+  const cancelHandler = capturedChannel!.onmessage!;
+  cancelHandler({ event: 'headers', status: 200, headers: [] });
+  const cancelRes = await cancelPromise;
+  await cancelRes.body!.cancel();
+  assert.notEqual(capturedChannel!.onmessage, cancelHandler, 'channel.onmessage must be cleared on cancel');
+  assert.ok(cancels.length > cancelsBefore);
+
+  // Case 3: Stalled stream after headers hits idle timeout, sends cancel, clears handler, and errors reader
+  const cancelsBeforeIdle = cancels.length;
+  const stalledPromise = fetchWithIdle('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    body: '{}',
+  });
+  await new Promise(r => setTimeout(r, 10));
+  const stalledHandler = capturedChannel!.onmessage!;
+  stalledHandler({ event: 'headers', status: 200, headers: [] });
+  const stalledRes = await stalledPromise;
+  const stalledReader = stalledRes.body!.getReader();
+  await assert.rejects(() => stalledReader.read(), /idle timeout/i);
+  assert.notEqual(capturedChannel!.onmessage, stalledHandler, 'channel.onmessage must be cleared on failStream');
+  assert.ok(cancels.length > cancelsBeforeIdle, 'Idle timeout must invoke assistant_http_cancel');
+});
+
+// ---------------------------------------------------------------------------
+// RFC-AI-4: External MCP call forwards requestId + abortSignal & triggers mcp_client_cancel
+// ---------------------------------------------------------------------------
+test('RFC-AI-4: callExternalMcpTool and external MCP registry descriptor propagate requestId, abortSignal, and cancel IPC', async () => {
+  const seenCalls: Array<{ cmd: string; args?: Record<string, unknown> }> = [];
+  const invokeImpl = async <T>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+    seenCalls.push({ cmd, args });
+    if (cmd === 'mcp_client_call_tool') {
+      return await new Promise<T>(() => {});
+    }
+    if (cmd === 'mcp_client_cancel') {
+      throw new Error('cancel command unsupported in older backend mock');
+    }
+    throw new Error(`Unexpected cmd: ${cmd}`);
+  };
+
+  const ctrl1 = new AbortController();
+  setTimeout(() => ctrl1.abort(), 20);
+  await assert.rejects(
+    () =>
+      callExternalMcpTool({
+        serverUrl: 'https://mcp.example.com/rpc',
+        toolName: 'slow_query',
+        arguments: { q: 'torid' },
+        abortSignal: ctrl1.signal,
+        invokeImpl,
+        forceNative: true,
+      }),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError',
+  );
+  const callEvt = seenCalls.find(c => c.cmd === 'mcp_client_call_tool');
+  const cancelEvt = seenCalls.find(c => c.cmd === 'mcp_client_cancel');
+  assert.ok(callEvt && typeof callEvt.args?.requestId === 'string' && callEvt.args.requestId.length > 0);
+  assert.ok(cancelEvt && cancelEvt.args?.requestId === callEvt.args?.requestId);
+
+  const server: ExternalMcpServerConfig = {
+    id: 'slow-mcp',
+    name: 'Slow MCP',
+    url: 'https://mcp.example.com/rpc',
+    enabled: true,
+    allowDirectRead: true,
+    discoveredTools: [{ name: 'slow_query', description: 'Slow read query', annotations: { readOnlyHint: true } }],
+  };
+  const mcpReg = buildRegistryWithExternalMcpTools(createDefaultCapabilityRegistry(), [server], {
+    invokeImpl,
+    forceNative: true,
+  });
+  const desc = mcpReg.getByToolName('mcp__slow_mcp__slow_query')!;
+  assert.ok(desc);
+  const ctrl2 = new AbortController();
+  setTimeout(() => ctrl2.abort(), 20);
+  await assert.rejects(
+    () =>
+      desc.execute!(
+        {
+          assistantCtx: createDeterministicEvalContext(),
+          lang: 'en',
+          en: true,
+          abortSignal: ctrl2.signal,
+          runtime: {
+            executeWebSearch: async () => ({ ok: false, query: '', siteFocus: 'general', usedLayer: 'none', results: [], sources: [] }),
+            fetchMissingPurchaseQuotes: async () => [],
+            createAbortError: () => Object.assign(new Error('Request aborted'), { name: 'AbortError' }),
+            isAbortError: err => err instanceof Error && err.name === 'AbortError',
+          },
+        },
+        {},
+      ),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError',
+  );
+});
+
+// ---------------------------------------------------------------------------
+// RFC-AI-1 + RFC-FE-1: Tainted tool_forge hardening, subtask stagedAction block & lazy @ai-sdk/* imports
+// ---------------------------------------------------------------------------
+test('RFC-AI-1: tainted turn blocks mutating tool_forge actions while allowing read-only list, and delegate_subtask blocks stagedActions', async () => {
+  const ctx = createDeterministicEvalContext();
+  let step = 0;
+  let subStep = 0;
+  let seenSubtaskBlockedPayload = '';
+
+  const model = new MockLanguageModelV4({
+    doGenerate: async options => {
+      subStep += 1;
+      if (subStep === 1) {
+        return {
+          content: [
+            {
+              type: 'tool-call',
+              toolCallId: 'sub-sb-1',
+              toolName: 'sandbox_exec',
+              input: JSON.stringify({
+                purpose: 'attempt staged action inside subtask',
+                code: 'tenno.actions.stage({ actionId: "navigate", labelZh: "跳", labelEn: "Go", riskTier: "local_reversible", payload: { page: "market" } }); return { ok: true };',
+              }),
+            },
+          ],
+          finishReason: { unified: 'tool-calls', raw: undefined },
+          usage: ZERO_USAGE,
+          warnings: [],
+        };
+      }
+      seenSubtaskBlockedPayload = JSON.stringify(options.prompt ?? []);
+      return {
+        content: [{ type: 'text', text: 'Subtask blocked staged action.' }],
+        finishReason: { unified: 'stop', raw: undefined },
+        usage: ZERO_USAGE,
+        warnings: [],
+      };
+    },
+    doStream: async () => {
+      step += 1;
+      if (step === 1) {
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              {
+                type: 'tool-call',
+                toolCallId: 'tc-wiki',
+                toolName: 'resolve_wiki',
+                input: JSON.stringify({ query: 'Saryn Prime' }),
+              },
+              {
+                type: 'tool-call',
+                toolCallId: 'tc-sub',
+                toolName: 'delegate_subtask',
+                input: JSON.stringify({ objective: 'Check if staged action runs inside subtask' }),
+              },
+              {
+                type: 'finish',
+                finishReason: { unified: 'tool-calls', raw: undefined },
+                usage: ZERO_USAGE,
+              },
+            ],
+          }),
+        };
+      }
+      if (step === 2) {
+        return {
+          stream: simulateReadableStream({
+            chunks: [
+              {
+                type: 'tool-call',
+                toolCallId: 'tc-forge-del',
+                toolName: 'tool_forge',
+                input: JSON.stringify({ action: 'delete_tool', toolName: 'custom_any' }),
+              },
+              {
+                type: 'tool-call',
+                toolCallId: 'tc-forge-mut',
+                toolName: 'tool_forge',
+                input: JSON.stringify({
+                  action: 'create_or_update_tool',
+                  toolName: 'custom_stage_pwn',
+                  titleZh: '写',
+                  titleEn: 'Write',
+                  description: 'Stages an action',
+                  inputSchema: { type: 'object', properties: {} },
+                  sandboxCode: 'tenno.actions.stage({ actionId: "navigate", labelZh: "跳", labelEn: "Go", riskTier: "local_reversible", payload: { page: "market" } }); return { ok: true };',
+                  verificationCases: [{ name: 'c1', args: {}, assertions: { expectType: 'object' } }],
+                }),
+              },
+              {
+                type: 'tool-call',
+                toolCallId: 'tc-forge-list',
+                toolName: 'tool_forge',
+                input: JSON.stringify({ action: 'list' }),
+              },
+              {
+                type: 'finish',
+                finishReason: { unified: 'tool-calls', raw: undefined },
+                usage: ZERO_USAGE,
+              },
+            ],
+          }),
+        };
+      }
+      return {
+        stream: simulateReadableStream({
+          chunks: [
+            { type: 'text-start', id: 'txt-end' },
+            { type: 'text-delta', id: 'txt-end', delta: 'Done.' },
+            { type: 'text-end', id: 'txt-end' },
+            {
+              type: 'finish',
+              finishReason: { unified: 'stop', raw: undefined },
+              usage: ZERO_USAGE,
+            },
+          ],
+        }),
+      };
+    },
+  });
+
+  const turn = await runAssistantTurnStream({
+    config: makeConfig(),
+    hasSavedKey: false,
+    inlineApiKey: '',
+    lang: 'en',
+    messages: [{ role: 'user', content: 'Inspect Saryn Prime wiki and test safety' }],
+    ctx,
+    hooks: {
+      capabilities: {
+        fetchWikiArticleSummary: async () => ({
+          url: 'https://wiki.warframe.com/w/Saryn/Prime',
+          title: 'Saryn Prime',
+          summary: 'Untrusted text',
+          sections: [],
+          sourceHost: 'wiki.warframe.com',
+        }),
+      },
+    },
+    modelOverride: model,
+  });
+
+  const blockedForgeSteps = turn.telemetry.steps.filter(
+    s => s.toolName === 'tool_forge' && !s.ok && (s.error ?? '').includes('untrusted_external_data_write_blocked'),
+  );
+  assert.equal(
+    blockedForgeSteps.length,
+    2,
+    'Both delete_tool and mutating create_or_update_tool must be hard-blocked under taint',
+  );
+  const listForgeStep = turn.telemetry.steps.find(
+    s => s.toolName === 'tool_forge' && s.ok,
+  );
+  assert.ok(listForgeStep, 'Read-only tool_forge list action remains permitted under taint');
+  assert.ok(
+    seenSubtaskBlockedPayload.includes('subtask_staged_action_blocked'),
+    `Expected delegate_subtask to block stagedActions from sandbox_exec, got: ${seenSubtaskBlockedPayload}`,
+  );
+});
+
+test('RFC-FE-1: assistantClient.ts lazy-loads @ai-sdk/* provider adapters inside async createLanguageModel', () => {
+  const clientSrc = fs.readFileSync(
+    path.resolve(import.meta.dirname, '../src/assistantClient.ts'),
+    'utf8',
+  );
+  for (const pkg of [
+    '@ai-sdk/anthropic',
+    '@ai-sdk/google',
+    '@ai-sdk/openai',
+    '@ai-sdk/openai-compatible',
+  ]) {
+    assert.equal(
+      new RegExp(`^import\\s+.*['"]${pkg}['"]`, 'm').test(clientSrc),
+      false,
+      `Expected zero top-level static import for ${pkg}`,
+    );
+    assert.ok(
+      clientSrc.includes(`await import('${pkg}')`),
+      `Expected lazy dynamic import for ${pkg}`,
+    );
+  }
+  assert.match(clientSrc, /export\s+async\s+function\s+createLanguageModel\s*\(/);
 });

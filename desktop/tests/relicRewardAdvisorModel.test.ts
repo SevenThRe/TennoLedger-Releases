@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   FORMA_BLUEPRINT_ID,
   buildIntactChanceMap,
   collectParentBlueprintIds,
+  formatRelicRewardPrice,
   inferRelicRewardRarity,
   isRelicRewardInFoundry,
+  mergeRelicRewardPrices,
   rankRelicRewardChoices,
   type RelicRewardCandidate,
 } from '../src/relicRewardAdvisorModel.ts';
@@ -405,4 +408,87 @@ test('all-owned ducat tie-break prefers 65/100 ducats over 15 ducats when prices
     makeCandidate(1, { label: 'Silver-65 7p', vaulted: false, price: 7, ducats: 65, intactChance: 11 }),
   ]);
   assert.equal(clearPriceWins.bestIndex, 0);
+});
+
+test('mergeRelicRewardPrices never clobbers live SQLite quotes with null and always picks the newer timestamp', () => {
+  const burstonId = '/Lotus/Types/Recipes/Weapons/WeaponParts/BurstonPrimeReceiver';
+  const formaId = FORMA_BLUEPRINT_ID;
+
+  // Snapshot missing/null must not overwrite a valid live rewardQuote result.
+  const nullSafe = mergeRelicRewardPrices(
+    { [burstonId]: null, [formaId]: null },
+    { [burstonId]: { price: 4, fetchedAt: '2026-12-06T14:05:00Z' } },
+  );
+  assert.equal(nullSafe[burstonId], 4);
+  assert.equal(nullSafe[formaId], null);
+
+  // Stale startup snapshot (2p) is superseded by newer SQLite rewardQuote (4p).
+  const liveNewer = mergeRelicRewardPrices(
+    { [burstonId]: 2 },
+    { [burstonId]: { price: 4, fetchedAt: '2026-12-06T14:08:00Z' } },
+    { [burstonId]: '2026-12-06T11:00:00Z' },
+  );
+  assert.equal(liveNewer[burstonId], 4);
+
+  // Fresh market-prices-updated snapshot (5p) supersedes an earlier live quote (4p).
+  const snapshotNewer = mergeRelicRewardPrices(
+    { [burstonId]: 5 },
+    { [burstonId]: { price: 4, fetchedAt: '2026-12-06T14:08:00Z' } },
+    { [burstonId]: '2026-12-06T14:09:00Z' },
+  );
+  assert.equal(snapshotNewer[burstonId], 5);
+
+  // Newer empty live quote (null with newer fetchedAt) clears a stale cached price.
+  const newerNullClearsStale = mergeRelicRewardPrices(
+    { [burstonId]: 2 },
+    { [burstonId]: { price: null, fetchedAt: '2026-12-06T14:10:00Z' } },
+    { [burstonId]: '2026-12-06T11:00:00Z' },
+  );
+  assert.equal(newerNullClearsStale[burstonId], null);
+
+  // Unfetched live quote (empty fetchedAt, null price) preserves a valid reference price.
+  const unfetchedLiveKeepsRef = mergeRelicRewardPrices(
+    { [burstonId]: 4 },
+    { [burstonId]: { price: null, fetchedAt: '' } },
+    { [burstonId]: '2026-12-06T14:08:00Z' },
+  );
+  assert.equal(unfetchedLiveKeepsRef[burstonId], 4);
+
+  // Fractional prices stay exact in Ordis advice text instead of rounding away from card display.
+  assert.equal(formatRelicRewardPrice(4), '4p');
+  assert.equal(formatRelicRewardPrice(4.5), '4.5p');
+  const fractionalAdvice = rankRelicRewardChoices([
+    makeCandidate(0, { label: 'Burston Prime Receiver', price: 3.5 }),
+  ]);
+  assert.match(fractionalAdvice.ordisLineZh, /3\.5p/);
+});
+
+test('Ordis relic advisor and GameOverlay share live SQLite quote resolution without polling 3893 rows in OrdisFloatWindow', () => {
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+  const floatWin = read('../src/OrdisFloatWindow.tsx');
+  const overlay = read('../src/GameOverlay.tsx');
+  const director = read('../src/ordis/useOrdisAutonomousDirector.ts');
+  const overlaysRs = read('../src-tauri/src/overlays.rs');
+  const collectorMainRs = read('../../collector-rs/src/main.rs');
+
+  assert.doesNotMatch(floatWin, /startMarketPrices/);
+  assert.match(overlay, /mergeRelicRewardPrices\(/);
+  assert.match(overlay, /rewardQuote\(/);
+  assert.match(director, /mergeRelicRewardPrices\(/);
+  assert.match(director, /rewardQuote\(/);
+  assert.match(director, /listen\('market-prices-updated'/);
+  assert.doesNotMatch(overlaysRs, /WDA_EXCLUDEFROMCAPTURE|SetWindowDisplayAffinity/);
+  assert.match(collectorMainRs, /mask_own_overlays\(/);
+});
+
+test('GameOverlay hides bottom Ordis advice strip when desktop pet is enabled and keeps card pick highlight', () => {
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
+  const overlay = read('../src/GameOverlay.tsx');
+  const idlePrefs = read('../src/useOrdisIdlePrefs.ts');
+
+  assert.match(overlay, /useOrdisCompanionHidden/);
+  assert.match(overlay, /advice\.best&&ordisCompanionHidden&&<div className="overlayOrdisStrip"/);
+  assert.match(overlay, /overlayOrdisPickBadge/);
+  assert.match(idlePrefs, /export function useOrdisCompanionHidden/);
+  assert.match(idlePrefs, /listen<\{ hidden\?: boolean \}>\('ordis-float-state'/);
 });

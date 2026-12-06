@@ -122,6 +122,16 @@ pub fn validate_and_extract_wiki_target(
                 .or_else(|| path.strip_prefix("/wiki/"))
                 .unwrap_or(path.trim_start_matches('/'));
             let decoded = percent_decode_utf8(slug);
+            if slug.eq_ignore_ascii_case("index.php")
+                || slug.eq_ignore_ascii_case("Special:Search")
+                || decoded == "特殊:搜索"
+            {
+                return parsed
+                    .query_pairs()
+                    .find(|(k, _)| k == "search")
+                    .map(|(_, v)| v.trim().to_string())
+                    .filter(|v| !v.is_empty());
+            }
             if decoded.is_empty() || decoded.eq_ignore_ascii_case("Main Page") {
                 None
             } else {
@@ -360,6 +370,14 @@ mod tests {
         .unwrap();
         assert_eq!(zh_host, "warframe.huijiwiki.com");
         assert_eq!(zh_title, "绝路 Prime");
+
+        let (_, search_host, search_title) = validate_and_extract_wiki_target(
+            "https://warframe.huijiwiki.com/index.php?title=%E7%89%B9%E6%AE%8A:%E6%90%9C%E7%B4%A2&profile=default&search=%E6%9A%97%E5%BD%B1%E8%81%9A%E7%B2%BE%E4%BC%9A%E7%A5%9E&fulltext=1",
+            None,
+        )
+        .unwrap();
+        assert_eq!(search_host, "warframe.huijiwiki.com");
+        assert_eq!(search_title, "暗影聚精会神");
 
         for blocked in [
             "http://wiki.warframe.com/w/Wisp",

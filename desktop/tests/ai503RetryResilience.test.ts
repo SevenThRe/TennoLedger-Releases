@@ -263,7 +263,7 @@ test('stream that emitted visible text delta does NOT reattempt or fallback on S
   assert.equal(fallbackCalls, 0);
 });
 
-test('stream that executed a mutating tool does NOT reattempt or fallback on Step 2 HTTP 503', async () => {
+test('stream that executed a mutating tool uses tool-disabled fallback synthesis without duplicating the write on Step 2 HTTP 503', async () => {
   let primaryCalls = 0;
   let fallbackCalls = 0;
   let saveCalls = 0;
@@ -287,14 +287,57 @@ test('stream that executed a mutating tool does NOT reattempt or fallback on Ste
   const fallback = new MockLanguageModelV4({
     doStream: async () => {
       fallbackCalls += 1;
-      return textReplyStream('Should never run');
+      return textReplyStream('Added Farm Aya to your todo list.');
+    },
+  });
+
+  const res = await runAssistantTurnStream({
+    config: makeConfig({ fallbackModelId: 'gemini-2.5-flash' }),
+    hasSavedKey: false,
+    inlineApiKey: '',
+    lang: 'en',
+    messages: [{ role: 'user', content: 'Add Farm Aya to todos' }],
+    ctx: createDeterministicEvalContext(),
+    hooks: {
+      saveTodos: async () => {
+        saveCalls += 1;
+      },
+    },
+    modelOverride: primary,
+    fallbackModelOverride: fallback,
+  });
+
+  assert.equal(saveCalls, 1);
+  assert.equal(primaryCalls, 2);
+  assert.equal(fallbackCalls, 1);
+  assert.equal(res.telemetry.fallbackModelUsed, 'gemini-2.5-flash');
+  assert.match(res.text, /Added Farm Aya/);
+});
+
+test('stream that executed a mutating tool without fallback model does NOT re-execute the write on Step 2 HTTP 503', async () => {
+  let primaryCalls = 0;
+  let saveCalls = 0;
+
+  const primary = new MockLanguageModelV4({
+    doStream: async () => {
+      primaryCalls += 1;
+      if (primaryCalls === 1) {
+        return thinkingReadOnlyToolsStream('Adding a todo first.', [
+          {
+            id: 'tc-write-nofb',
+            toolName: 'manage_todos',
+            input: { action: 'add', title: 'Farm Aya' },
+          },
+        ]);
+      }
+      throw httpError(503, 'HTTP 503: This model is currently experiencing high demand');
     },
   });
 
   await assert.rejects(
     () =>
       runAssistantTurnStream({
-        config: makeConfig({ fallbackModelId: 'gemini-2.5-flash' }),
+        config: makeConfig(),
         hasSavedKey: false,
         inlineApiKey: '',
         lang: 'en',
@@ -306,14 +349,12 @@ test('stream that executed a mutating tool does NOT reattempt or fallback on Ste
           },
         },
         modelOverride: primary,
-        fallbackModelOverride: fallback,
       }),
     /503|high demand/i,
   );
 
   assert.equal(saveCalls, 1);
   assert.equal(primaryCalls, 2);
-  assert.equal(fallbackCalls, 0);
 });
 
 test('transient 503 retry backoff respects abortSignal immediately', async () => {

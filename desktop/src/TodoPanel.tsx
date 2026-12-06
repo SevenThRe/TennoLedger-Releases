@@ -23,22 +23,14 @@ import {
   ChevronDown,
   ChevronRight,
   Clock,
-  Gift,
   GripVertical,
-  ListChecks,
   Minus,
-  Moon,
-  Orbit,
   Pencil,
   Plus,
   RotateCcw,
   SlidersHorizontal,
-  Sparkles,
-  Sun,
-  Target,
   Trash2,
   X,
-  Zap,
 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -311,26 +303,37 @@ function isUrgentWindow(expiresAt: string | null, nowMs: number): boolean {
   return diff > 0 && diff <= 10 * 60_000;
 }
 
-function TriggerIcon({ trigger, size = 12 }: { trigger: TodoTrigger; size?: number }) {
+function triggerAssetSrc(trigger: TodoTrigger): string {
   switch (trigger.kind) {
     case 'cycle':
-      return trigger.targetState === 'day' || trigger.targetState === 'warm' ? (
-        <Sun size={size} />
-      ) : (
-        <Moon size={size} />
-      );
+      if (trigger.cycleId === 'cetus') return '/reference/ui/earth.png';
+      if (trigger.cycleId === 'vallis') return '/reference/ui/venus.png';
+      if (trigger.cycleId === 'cambion') return '/reference/ui/deimos.png';
+      if (trigger.cycleId === 'zariman') return '/syndicates/ZarimanSyndicate.png';
+      return '/reference/ui/duviriExperience.png';
     case 'bounty_reward':
-      return <Target size={size} />;
+      return '/reference/bounties/bounty.png';
     case 'arbitration':
-      return <Zap size={size} />;
+      return '/reference/ui/Elitium.png';
     case 'fissure':
-      return <Orbit size={size} />;
+      return '/reference/ui/fissure.webp';
     case 'reward_mission':
-      return <Gift size={size} />;
+      return '/reference/ui/treasure.png';
     case 'always':
     default:
-      return <ListChecks size={size} />;
+      return '/reference/ui/Sortie_b.webp';
   }
+}
+
+function TriggerIcon({ trigger, size = 12 }: { trigger: TodoTrigger; size?: number }) {
+  return (
+    <img
+      className="todoAssetIcon"
+      src={triggerAssetSrc(trigger)}
+      alt=""
+      style={{ width: size, height: size }}
+    />
+  );
 }
 
 function TriggerFieldsEditor({
@@ -802,7 +805,7 @@ function TodoCardView({
               </span>
             ) : (
               <span className="todoTriggerPill is-anytime">
-                <ListChecks size={11} />
+                <img className="todoAssetIcon is-xs" src="/reference/ui/Sortie_b.webp" alt="" />
                 <span>{badgeText}</span>
               </span>
             )}
@@ -823,7 +826,7 @@ function TodoCardView({
 
             {todo.source === 'ai' && (
               <span className="todoAiTag" title={L('由 Ordis 创建', 'Created by Ordis')}>
-                <Sparkles size={10} />
+                <img className="todoAssetIcon is-xs" src="/reference/ui/prime.png" alt="" />
                 Ordis
               </span>
             )}
@@ -1300,7 +1303,7 @@ export default function TodoPanel({
           aria-expanded={routineStripOpen}
           onClick={toggleRoutineStrip}
         >
-          <Sparkles size={13} className="todoRoutineSpark" />
+          <img className="todoAssetIcon todoRoutineSpark" src="/reference/ui/star2.png" alt="" />
           <span className="todoRoutineTitle">{L('今日推荐', "Today's Picks")}</span>
           <span className="todoRoutineCounts cmdTabular">
             {L(
@@ -1469,23 +1472,23 @@ export default function TodoPanel({
 
         <div className="todoPresetStrip" aria-label={L('快捷触发预设', 'Quick trigger presets')}>
           <button type="button" className="todoPresetPill" onClick={() => applyQuickPreset('eidolon')}>
-            <Moon size={11} />
+            <img className="todoAssetIcon is-xs" src="/reference/ui/earth.png" alt="" />
             <span>{L('地球夜晚·三傻', 'Cetus Night')}</span>
           </button>
           <button type="button" className="todoPresetPill" onClick={() => applyQuickPreset('bounty')}>
-            <Target size={11} />
+            <img className="todoAssetIcon is-xs" src="/reference/bounties/bounty.png" alt="" />
             <span>{L('赏金奖励', 'Bounty Drop')}</span>
           </button>
           <button type="button" className="todoPresetPill" onClick={() => applyQuickPreset('arb')}>
-            <Zap size={11} />
+            <img className="todoAssetIcon is-xs" src="/reference/ui/Elitium.png" alt="" />
             <span>{L('S/A 仲裁', 'S/A Arb')}</span>
           </button>
           <button type="button" className="todoPresetPill" onClick={() => applyQuickPreset('fissure')}>
-            <Orbit size={11} />
+            <img className="todoAssetIcon is-xs" src="/reference/ui/fissure.webp" alt="" />
             <span>{L('虚空裂隙', 'Fissure')}</span>
           </button>
           <button type="button" className="todoPresetPill" onClick={() => applyQuickPreset('always')}>
-            <ListChecks size={11} />
+            <img className="todoAssetIcon is-xs" src="/reference/ui/Sortie_b.webp" alt="" />
             <span>{L('随时可做', 'Anytime')}</span>
           </button>
         </div>
@@ -1619,7 +1622,7 @@ export default function TodoPanel({
         {todosState.todos.length === 0 ? (
           <div className="todoEmptyState">
             <div className="todoEmptyIcon">
-              <ListChecks size={20} strokeWidth={1.7} />
+              <img className="todoAssetIcon is-lg" src="/reference/ui/Sortie_b.webp" alt="" />
             </div>
             <h4>{L('暂无目标清单', 'No goals yet')}</h4>
             <p>

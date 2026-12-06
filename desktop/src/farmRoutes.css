@@ -1,53 +1,1240 @@
-.farmRoutesHeader{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-.farmRoutesActions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.farmRoutesBtn{background:var(--color-bg-1);border:1px solid var(--ui-line-strong);color:var(--color-text);border-radius:7px;padding:6px 12px;font-size:12px;cursor:pointer}
-.farmRoutesBtn:hover:not(:disabled){background:var(--color-card-hover)}
-.farmRoutesBtn.primary{background:var(--color-card-active);border-color:var(--color-tab-lighter)}
-.farmRoutesBtn:disabled{opacity:.45;cursor:default}
-.farmRoutesGrid{display:grid;grid-template-columns:300px minmax(0,1fr);gap:14px;min-height:0;flex:1}
-.farmRoutesPanel{border:1px solid var(--ui-line);border-radius:10px;background:var(--color-bg-1);min-height:0;display:flex;flex-direction:column;overflow:hidden}
-.farmRoutesPanelHead{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 14px;border-bottom:1px solid var(--ui-line)}
-.farmRoutesPanelHead h3{margin:0;font-size:15px;font-weight:500}
-.farmRoutesPanelHead small{color:var(--color-navigation-hover);font-size:11px}
-.farmRoutesToggles{display:flex;flex-direction:column;gap:6px;padding:10px 14px;border-bottom:1px solid var(--ui-line);font-size:12px}
-.farmRoutesToggles label{display:flex;align-items:center;gap:8px;cursor:pointer}
-.farmRoutesGoalList{overflow:auto;min-height:0;flex:1;padding:10px;display:flex;flex-direction:column;gap:8px}
-.farmRoutesGoal{background:var(--color-card);border:1px solid var(--ui-line);border-radius:8px;padding:10px;display:flex;flex-direction:column;gap:6px}
-.farmRoutesGoal.selected{border-color:var(--color-tab-lighter);background:var(--color-card-active)}
-.farmRoutesGoal.paused{opacity:.6}
-.farmRoutesGoalTop{display:flex;align-items:center;gap:8px;min-width:0}
-.farmRoutesGoalBtn{flex:1;min-width:0;display:flex;align-items:center;gap:8px;background:none;border:0;color:inherit;padding:0;text-align:left;cursor:pointer}
-.farmRoutesGoalBtn img{width:32px;height:32px;object-fit:contain;flex:none}
-.farmRoutesGoalBtn span{display:flex;flex-direction:column;min-width:0}
-.farmRoutesGoalBtn strong{font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.farmRoutesGoalBtn small{font-size:11px;color:var(--color-navigation-hover)}
-.farmRoutesGoalControls{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px}
-.farmRoutesGoalControls input{width:70px;padding:3px 6px;border-radius:5px;border:1px solid var(--ui-line);background:var(--color-bg-1);color:var(--color-text);font-size:12px}
-.farmRoutesMain{display:flex;flex-direction:column;gap:10px;min-height:0;overflow:hidden}
-.farmRoutesStops{border:1px solid var(--ui-line);border-radius:10px;background:var(--color-bg-1);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
-.farmRoutesStopList{display:flex;flex-wrap:wrap;gap:8px;max-height:140px;overflow:auto}
-.farmRoutesStopChip{display:flex;align-items:center;gap:6px;padding:6px 8px;border:1px solid var(--ui-line);border-radius:7px;background:var(--color-card);font-size:12px}
-.farmRoutesStopChip b{color:var(--color-tab-lighter);font-variant-numeric:tabular-nums}
-.farmRoutesStopChip button{background:none;border:0;color:var(--color-navigation-hover);cursor:pointer;padding:0 3px;font-size:12px}
-.farmRoutesStopChip button:hover:not(:disabled){color:var(--color-text)}
-.farmRoutesList{overflow:auto;min-height:0;flex:1;display:flex;flex-direction:column;gap:10px;padding-right:4px}
-.farmRouteCard{border:1px solid var(--ui-line);border-radius:10px;background:var(--color-card);padding:12px;display:flex;flex-direction:column;gap:10px}
-.farmRouteHead{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-.farmRouteOverlap{display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:54px;padding:5px 8px;border-radius:8px;background:var(--color-card-active);border:1px solid var(--color-tab-lighter);font-weight:600;font-size:15px}
-.farmRouteOverlap small{font-size:10px;font-weight:400;color:var(--color-navigation-hover)}
-.farmRouteInfo{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
-.farmRouteInfo strong{font-size:14px;font-weight:500;overflow-wrap:anywhere}
-.farmRouteInfo small{font-size:11px;color:var(--color-navigation-hover)}
-.farmRouteRewards{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px}
-.farmRouteReward{border:1px solid var(--ui-line);border-radius:8px;background:var(--color-bg-1);padding:8px;display:flex;flex-direction:column;gap:5px;font-size:12px}
-.farmRouteRewardTop{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.farmRouteRewardId{display:flex;align-items:center;gap:6px;min-width:0}
-.farmRouteRewardId img{width:24px;height:24px;object-fit:contain;flex:none}
-.farmRouteRewardId strong{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.farmRouteRate{display:flex;justify-content:space-between;gap:8px;font-size:11px;color:var(--color-navigation-hover)}
-.farmRouteTag{display:inline-block;padding:1px 6px;border-radius:4px;border:1px solid var(--ui-line);background:var(--color-bg-2);font-size:10px;color:var(--color-navigation-hover)}
-.farmRoutesPickerList{display:flex;flex-direction:column;gap:6px;max-height:55vh;overflow:auto;margin-top:10px}
-.farmRoutesPickerRow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border:1px solid var(--ui-line);border-radius:7px;background:var(--color-card);color:var(--color-text);cursor:pointer;text-align:left}
-.farmRoutesPickerRow:hover{background:var(--color-card-hover);border-color:var(--color-tab-lighter)}
-.farmRoutesPickerRow img{width:28px;height:28px;object-fit:contain;flex:none}
-@container mod-planner (max-width:780px){.farmRoutesGrid{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}}
+.farmRoutesWorkspace {
+  gap: 12px;
+}
+
+.farmRoutesHero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 13px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  background:
+    radial-gradient(ellipse 65% 120% at 6% 0%, color-mix(in srgb, var(--color-tab-active, #5923cb) 15%, transparent), transparent 72%),
+    var(--color-bg-1, #101623);
+}
+
+.farmRoutesHeroIdentity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.farmRoutesHeroIcon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 34%, var(--ui-line, rgba(255, 255, 255, 0.12)));
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 20%, var(--color-bg-2, #171e30));
+}
+
+.farmRoutesHeroIcon img {
+  width: 22px;
+  height: 22px;
+  object-fit: contain;
+}
+
+.farmRoutesHeroCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.farmRoutesHeroTitleRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.farmRoutesWorkspace .farmRoutesHeroTitleRow h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.farmRoutesHeroCopy p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-navigation-hover, #aeb9ce);
+}
+
+.farmRoutesStatPill {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  background: var(--color-bg-2, #171e30);
+  color: var(--color-navigation-hover, #c2cde0);
+  font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.farmRoutesStatPill.is-accent {
+  border-color: color-mix(in srgb, var(--color-tab-lighter, #a68df2) 45%, transparent);
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 20%, var(--color-bg-2, #171e30));
+  color: var(--color-tab-lighter, #d2c5ff);
+}
+
+.farmRoutesActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.farmRoutesIcon {
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+  flex: none;
+}
+
+.farmRoutesBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-line-strong, rgba(255, 255, 255, 0.18));
+  background: var(--color-bg-1, #101623);
+  color: var(--color-text, #eef2ff);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--motion-t1-fast, 110ms) ease, border-color var(--motion-t1-fast, 110ms) ease, transform var(--motion-t1-fast, 110ms) ease;
+}
+
+.farmRoutesBtn:hover:not(:disabled) {
+  background: var(--color-card-hover, #272f47);
+  border-color: color-mix(in srgb, var(--color-tab-lighter, #a68df2) 50%, var(--ui-line-strong));
+}
+
+.farmRoutesBtn.primary {
+  background: var(--color-tab-active, #5923cb);
+  border-color: color-mix(in srgb, var(--color-tab-lighter, #a68df2) 55%, transparent);
+  color: var(--color-text-bg, #fff);
+  font-weight: 600;
+}
+
+.farmRoutesBtn.primary:hover:not(:disabled) {
+  background: var(--color-tab-hover, #6a44cf);
+}
+
+.farmRoutesBtn.primary img[src$="plus.png"] {
+  filter: brightness(0) invert(1);
+}
+
+.farmRoutesBtn.is-added {
+  background: color-mix(in srgb, var(--color-buy, #1c4d46) 76%, var(--color-bg-1, #101623));
+  border-color: color-mix(in srgb, var(--color-buy-active, #16a34a) 55%, transparent);
+  color: #bbf7d0;
+}
+
+.farmRoutesBtn:active:not(:disabled) {
+  transform: scale(var(--motion-press-scale, 0.975));
+}
+
+.farmRoutesBtn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.farmRoutesGhostBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  background: transparent;
+  color: var(--color-navigation-hover, #aeb9ce);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--motion-t1-fast, 110ms) ease, border-color var(--motion-t1-fast, 110ms) ease, color var(--motion-t1-fast, 110ms) ease;
+}
+
+.farmRoutesGhostBtn:hover:not(:disabled) {
+  background: var(--color-card-hover, #272f47);
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.2));
+  color: var(--color-text, #fff);
+}
+
+.farmRoutesBanner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  background: var(--color-bg-1, #101623);
+  font-size: 12px;
+  color: var(--color-navigation-hover, #cbd5e1);
+}
+
+.farmRoutesBanner > img {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+  flex: none;
+}
+
+.farmRoutesBanner > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.farmRoutesBanner.is-error {
+  border-color: rgba(248, 113, 113, 0.4);
+  border-left: 3px solid #f87171;
+  color: #fecaca;
+}
+
+.farmRoutesBanner.is-warn {
+  border-color: rgba(245, 158, 11, 0.4);
+  border-left: 3px solid #f59e0b;
+  color: #fde68a;
+}
+
+.farmRoutesBanner.is-accent {
+  border-color: color-mix(in srgb, var(--color-tab-lighter, #a68df2) 45%, transparent);
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 14%, var(--color-bg-1, #101623));
+  color: var(--color-text, #eef2ff);
+}
+
+.farmRoutesGrid{display:grid;grid-template-columns:320px minmax(0,1fr);gap:14px;min-height:0;flex:1}
+
+.farmRoutesPanel,
+aside.farmRoutesPanel {
+  position: static;
+  width: auto;
+  height: auto;
+  padding: 0;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  border-radius: 12px;
+  background: var(--color-bg-1, #101623);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.farmRoutesPanelHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.08));
+  background: color-mix(in srgb, var(--color-bg-2, #171e30) 70%, transparent);
+}
+
+.farmRoutesPanelHead h3 {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.farmRoutesPanelHead small {
+  display: block;
+  margin-top: 2px;
+  color: var(--color-navigation, #8c98b0);
+  font-size: 11.5px;
+}
+
+.farmRoutesCountBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 19px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--color-bg-3, #20283e);
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  color: var(--color-navigation-hover, #cbd5e1);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.farmRoutesToggles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.08));
+}
+
+.farmRoutesSwitchRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 6px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--color-text, #e8edf8);
+  cursor: pointer;
+  transition: background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.farmRoutesSwitchRow:hover {
+  background: color-mix(in srgb, var(--color-card-hover, #252e45) 55%, transparent);
+}
+
+.farmRoutesSwitchRow input[type='checkbox'][role='switch'] {
+  appearance: none;
+  position: relative;
+  width: 32px;
+  height: 18px;
+  min-width: 32px;
+  margin: 0;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-navigation, #8a97b3) 55%, transparent);
+  background: var(--color-bg-2, #171e30);
+  cursor: pointer;
+  flex: none;
+  transition: background-color var(--motion-t1-fast, 110ms) ease, border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.farmRoutesSwitchRow input[type='checkbox'][role='switch']::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--color-navigation-hover, #cbd5e1);
+  transform: translateY(-50%);
+  transition: transform var(--motion-t1-fast, 110ms) var(--ease-out-expo, ease), background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.farmRoutesSwitchRow input[type='checkbox'][role='switch']:checked {
+  background: var(--color-tab-active, #5923cb);
+  border-color: var(--color-tab-lighter, #a68df2);
+}
+
+.farmRoutesSwitchRow input[type='checkbox'][role='switch']:checked::before {
+  background: var(--color-text-bg, #fff);
+  transform: translate(14px, -50%);
+}
+
+.farmRoutesGoalList {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.farmRoutesEmptySide,
+.farmRoutesEmptyMain {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 28px 18px;
+  text-align: center;
+  border-radius: 10px;
+  border: 1px dashed var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: color-mix(in srgb, var(--color-bg-2, #171e30) 45%, transparent);
+}
+
+.farmRoutesEmptySide img,
+.farmRoutesEmptyMain img {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  opacity: 0.72;
+}
+
+.farmRoutesEmptySide strong,
+.farmRoutesEmptyMain strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-text, #eef2ff);
+}
+
+.farmRoutesEmptySide p,
+.farmRoutesEmptyMain p {
+  margin: 0;
+  max-width: 320px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-navigation, #8c98b0);
+}
+
+.farmRoutesGoal {
+  background: var(--color-bg-2, #171e30);
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color var(--motion-t1-fast, 110ms) ease, background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.farmRoutesGoal:hover {
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.2));
+}
+
+.farmRoutesGoal.selected {
+  border-color: var(--color-tab-lighter, #a68df2);
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 16%, var(--color-bg-2, #171e30));
+}
+
+.farmRoutesGoal.paused {
+  opacity: 0.56;
+}
+
+.farmRoutesGoalTop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.farmRoutesGoalBtn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  background: none;
+  border: 0;
+  color: inherit;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.farmRoutesGoalThumb {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  padding: 3px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
+  background: var(--color-bg-1, #101623);
+}
+
+.farmRoutesGoalThumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.farmRoutesGoalMeta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.farmRoutesGoalMeta strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text, #eef2ff);
+}
+
+.farmRoutesGoalMeta small {
+  font-size: 11px;
+  color: var(--color-navigation, #8c98b0);
+}
+
+.farmRoutesQtyPill {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-1, #101623);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-navigation-hover, #cbd5e1);
+}
+
+.farmRoutesQtyPill.is-done {
+  border-color: rgba(74, 222, 128, 0.36);
+  background: rgba(34, 197, 94, 0.12);
+  color: #86efac;
+}
+
+.farmRoutesQtyPill.is-missing {
+  border-color: rgba(245, 158, 11, 0.38);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fcd34d;
+}
+
+.farmRoutesGoalControls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--ui-line, rgba(255, 255, 255, 0.06));
+}
+
+.farmRoutesGoalEdit {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+}
+
+.farmRoutesQtyInput {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 6px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-1, #101623);
+  font-size: 11px;
+  color: var(--color-navigation, #8c98b0);
+}
+
+.farmRoutesQtyInput input {
+  width: 56px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text, #fff);
+  font: inherit;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.farmRoutesMiniBtn {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-1, #101623);
+  color: var(--color-navigation-hover, #cbd5e1);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.farmRoutesMiniBtn:hover {
+  background: var(--color-card-hover, #272f47);
+  color: var(--color-text, #fff);
+}
+
+.farmRoutesMiniIconBtn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: var(--color-bg-1, #101623);
+  cursor: pointer;
+}
+
+.farmRoutesMiniIconBtn img {
+  width: 11px;
+  height: 11px;
+  object-fit: contain;
+  opacity: 0.8;
+}
+
+.farmRoutesMiniIconBtn:hover {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+/* Main Route Area */
+.farmRoutesMain {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.farmRoutesStops {
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  border-radius: 12px;
+  background: var(--color-bg-1, #101623);
+  padding: 11px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  flex: none;
+}
+
+.farmRoutesStopsHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.farmRoutesStopsTitle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 13px;
+}
+
+.farmRoutesSectionImg {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+}
+
+.farmRoutesStopsTitle small {
+  color: var(--color-navigation-hover, #aeb9ce);
+  font-size: 11.5px;
+}
+
+.farmRoutesStopsEmpty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-navigation, #8c98b0);
+}
+
+.farmRoutesStopList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  max-height: 128px;
+  overflow: auto;
+}
+
+.farmRoutesStopChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.11));
+  background: var(--color-bg-2, #171e30);
+  font-size: 12px;
+}
+
+.farmRoutesStopOrder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 24%, var(--color-bg-1, #101623));
+  color: var(--color-tab-lighter, #c4b5fd);
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.farmRoutesStopIcon {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  flex: none;
+}
+
+.farmRoutesStopName {
+  color: var(--color-text, #eef2ff);
+  font-weight: 500;
+}
+
+.farmRoutesStopCount {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--color-bg-1, #101623);
+  color: var(--color-navigation-hover, #cbd5e1);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.farmRoutesStopOps {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 2px;
+}
+
+.farmRoutesStopOps button {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--color-navigation-hover, #aeb9ce);
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.farmRoutesStopOps button img {
+  width: 10px;
+  height: 10px;
+  object-fit: contain;
+}
+
+.farmRoutesStopOps button:hover:not(:disabled) {
+  background: var(--color-card-hover, #272f47);
+  color: var(--color-text, #fff);
+}
+
+.farmRoutesStopOps button:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+/* Toolbar */
+.farmRoutesToolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  flex: none;
+}
+
+.farmRoutesSearch {
+  flex: 1 1 200px;
+  min-width: 160px;
+  height: 34px;
+}
+
+.farmRoutesToolbar .themeSelectTrigger {
+  height: 34px;
+  min-width: 136px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--color-bg-1, #101623);
+  border-color: var(--ui-line, rgba(255, 255, 255, 0.12));
+  font-size: 12.5px;
+}
+
+.farmRoutesToolbarCount {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--color-navigation, #8c98b0);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.farmRoutesFilterBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 40%, transparent);
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 14%, var(--color-bg-1, #101623));
+  font-size: 12px;
+}
+
+.farmRoutesUncovered {
+  padding: 8px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  background: rgba(245, 158, 11, 0.08);
+  font-size: 12px;
+  color: #fde68a;
+}
+
+.farmRoutesUncovered summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.farmRoutesUncovered summary img {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+}
+
+.farmRoutesUncovered p {
+  margin: 6px 0 0;
+  font-size: 11.5px;
+  color: var(--color-navigation-hover, #cbd5e1);
+  line-height: 1.5;
+}
+
+/* Route Node Cards */
+.farmRoutesList {
+  overflow: auto;
+  min-height: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-right: 4px;
+}
+
+.farmRouteCard {
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
+  border-radius: 12px;
+  background: var(--color-bg-1, #101623);
+  padding: 13px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  transition: border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.farmRouteCard:hover {
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.2));
+}
+
+.farmRouteCard.is-saved {
+  border-color: color-mix(in srgb, var(--color-buy-active, #16a34a) 45%, var(--ui-line));
+}
+
+.farmRouteHead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.farmRouteOverlap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 52px;
+  height: 46px;
+  padding: 4px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-line-strong, rgba(255, 255, 255, 0.14));
+  background: var(--color-bg-2, #171e30);
+  font-variant-numeric: tabular-nums;
+}
+
+.farmRouteOverlap.is-high {
+  border-color: color-mix(in srgb, var(--color-tab-lighter, #a68df2) 55%, transparent);
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 24%, var(--color-bg-2, #171e30));
+}
+
+.farmRouteOverlap strong {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--color-text, #fff);
+}
+
+.farmRouteOverlap small {
+  font-size: 10px;
+  color: var(--color-navigation-hover, #aeb9ce);
+}
+
+.farmRouteInfo {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.farmRouteInfo > strong {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--color-text, #fff);
+  overflow-wrap: anywhere;
+}
+
+.farmRouteMetaRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.farmRouteSourceBadge,
+.farmRouteRotBadge,
+.farmRouteChanceBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
+  background: var(--color-bg-2, #171e30);
+  font-size: 11px;
+  color: var(--color-navigation-hover, #c2cde0);
+}
+
+.farmRouteSourceBadge img {
+  width: 12px;
+  height: 12px;
+  object-fit: contain;
+}
+
+.farmRouteRotBadge {
+  border-color: rgba(129, 140, 248, 0.34);
+  color: #c7d2fe;
+}
+
+.farmRouteChanceBadge b {
+  color: #6ee7b7;
+  font-variant-numeric: tabular-nums;
+}
+
+.farmRouteRewards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  gap: 8px;
+}
+
+.farmRouteReward {
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.08));
+  border-radius: 9px;
+  background: var(--color-bg-2, #171e30);
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.farmRouteRewardTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.farmRouteRewardId {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.farmRouteRewardThumb {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: none;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.08));
+  background: var(--color-bg-1, #101623);
+}
+
+.farmRouteRewardThumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.farmRouteRewardId strong {
+  font-weight: 600;
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text, #eef2ff);
+}
+
+.farmRouteNeedBadge {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.farmRouteRates {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.farmRouteRate {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--color-navigation-hover, #aeb9ce);
+  font-variant-numeric: tabular-nums;
+}
+
+.farmRouteRate b {
+  color: var(--color-text, #fff);
+  font-weight: 600;
+}
+
+.farmRouteLoops {
+  color: var(--color-navigation, #8c98b0);
+  white-space: nowrap;
+}
+
+.farmRouteTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  background: var(--color-bg-1, #101623);
+  font-size: 10.5px;
+  color: var(--color-navigation-hover, #aeb9ce);
+}
+
+.farmRouteTag img {
+  width: 11px;
+  height: 11px;
+  object-fit: contain;
+}
+
+.farmRouteTag.is-fav {
+  border-color: rgba(250, 204, 21, 0.35);
+  color: #fde68a;
+}
+
+/* Target Picker Modal */
+.farmPickerShade {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal, 500);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(5, 9, 18, 0.72);
+  backdrop-filter: blur(8px);
+  box-sizing: border-box;
+}
+
+:root[data-motion-tier='reduced'] .farmPickerShade {
+  backdrop-filter: none;
+  background: rgba(5, 9, 18, 0.8);
+}
+
+.farmPickerDialog {
+  width: min(640px, 100%);
+  max-height: min(680px, calc(100vh - 48px));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 14px;
+  border: 1px solid var(--ui-line-strong, rgba(255, 255, 255, 0.18));
+  background: var(--color-bg-1, #101623);
+  color: var(--color-text, #eef2ff);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.56);
+  outline: 0;
+}
+
+.farmPickerHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  background: var(--color-bg-2, #171e30);
+  border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
+}
+
+.farmPickerTitle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.farmPickerTitleIcon {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 22%, var(--color-bg-1, #101623));
+  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 34%, transparent);
+}
+
+.farmPickerTitleIcon img {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+}
+
+.farmPickerTitle h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.farmPickerTitle small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--color-navigation, #8c98b0);
+}
+
+.farmPickerClose {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.farmPickerClose img {
+  width: 13px;
+  height: 13px;
+  object-fit: contain;
+  opacity: 0.85;
+}
+
+.farmPickerClose:hover {
+  background: var(--color-card-hover, #272f47);
+}
+
+.farmPickerBody {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 18px;
+  overflow: hidden;
+}
+
+.farmPickerSearch {
+  height: 36px;
+}
+
+.farmRoutesPickerList {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.farmRoutesPickerRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
+  background: var(--color-bg-2, #171e30);
+  color: var(--color-text, #eef2ff);
+  cursor: pointer;
+  text-align: left;
+  transition: background-color var(--motion-t1-fast, 110ms) ease, border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.farmRoutesPickerRow:hover {
+  background: var(--color-card-hover, #272f47);
+  border-color: color-mix(in srgb, var(--color-tab-lighter, #a68df2) 50%, var(--ui-line-strong));
+}
+
+.farmRoutesPickerThumb {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--color-bg-1, #101623);
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.08));
+}
+
+.farmRoutesPickerThumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.farmRoutesPickerMeta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.farmRoutesPickerSources {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--color-navigation-hover, #aeb9ce);
+  font-variant-numeric: tabular-nums;
+}
+
+.farmPickerEmpty {
+  margin: 24px 0;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--color-navigation, #8c98b0);
+}
+
+.farmPickerFooter {
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px 18px;
+  background: var(--color-bg-2, #171e30);
+  border-top: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
+}
+
+@container mod-planner (max-width: 820px) {
+  .farmRoutesGrid{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr)}
+}

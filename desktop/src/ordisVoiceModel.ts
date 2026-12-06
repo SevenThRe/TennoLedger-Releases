@@ -8,6 +8,11 @@ import {
   isLoopbackBaseUrl,
   validateAssistantBaseUrl,
 } from './assistantConfigModel.ts';
+import {
+  DEFAULT_COMPANION_APPEARANCE,
+  parseCompanionAppearance,
+  type OrdisAppearance,
+} from './companionPetRegistryModel.ts';
 import { extractOrdisDirectorTags } from './ordisDirectorModel.ts';
 import type { OrdisMood } from './ordisModel.ts';
 
@@ -461,6 +466,102 @@ export type OrdisVoiceProsody = {
   preset: 'cloned_enhance' | 'raw_sculpt';
 };
 
+export type CompanionVoiceDspPreset = {
+  appearance: OrdisAppearance;
+  highpassHz: number;
+  presenceHz: number;
+  presenceQ: number;
+  presenceGainDb: number;
+  lowpassHz: number;
+  dryGain: number;
+  wetGain: number;
+  metallicDelaySec: number;
+  metallicFeedback: number;
+  ringModHz: number;
+  ringModDepth: number;
+  glitchDistortionDrive: number;
+  pitchScale: number;
+  rateScale: number;
+};
+
+const VOICE_DSP_PRESETS: Readonly<Record<OrdisAppearance, CompanionVoiceDspPreset>> = {
+  sentinel: {
+    appearance: 'sentinel',
+    highpassHz: 235,
+    presenceHz: 2100,
+    presenceQ: 1.45,
+    presenceGainDb: 3.6,
+    lowpassHz: 5300,
+    dryGain: 0.84,
+    wetGain: 0.16,
+    metallicDelaySec: 0.0135,
+    metallicFeedback: 0.16,
+    ringModHz: 68,
+    ringModDepth: 0.032,
+    glitchDistortionDrive: 1.3,
+    pitchScale: 1.0,
+    rateScale: 1.0,
+  },
+  daklo: {
+    appearance: 'daklo',
+    highpassHz: 165,
+    presenceHz: 1450,
+    presenceQ: 1.05,
+    presenceGainDb: 2.2,
+    lowpassHz: 4400,
+    dryGain: 0.9,
+    wetGain: 0.09,
+    metallicDelaySec: 0.0175,
+    metallicFeedback: 0.09,
+    ringModHz: 44,
+    ringModDepth: 0.012,
+    glitchDistortionDrive: 0.45,
+    pitchScale: 0.88,
+    rateScale: 0.93,
+  },
+  cephalon: {
+    appearance: 'cephalon',
+    highpassHz: 310,
+    presenceHz: 2550,
+    presenceQ: 2.2,
+    presenceGainDb: 4.8,
+    lowpassHz: 6200,
+    dryGain: 0.78,
+    wetGain: 0.23,
+    metallicDelaySec: 0.0105,
+    metallicFeedback: 0.22,
+    ringModHz: 92,
+    ringModDepth: 0.044,
+    glitchDistortionDrive: 1.55,
+    pitchScale: 1.08,
+    rateScale: 1.04,
+  },
+  dafeiyu: {
+    appearance: 'dafeiyu',
+    highpassHz: 260,
+    presenceHz: 2800,
+    presenceQ: 0.9,
+    presenceGainDb: 1.8,
+    lowpassHz: 7800,
+    dryGain: 0.96,
+    wetGain: 0.04,
+    metallicDelaySec: 0.015,
+    metallicFeedback: 0.04,
+    ringModHz: 0,
+    ringModDepth: 0,
+    glitchDistortionDrive: 0.15,
+    pitchScale: 1.18,
+    rateScale: 1.04,
+  },
+};
+
+export function resolveCompanionVoiceDspPreset(
+  appearance: OrdisAppearance = DEFAULT_COMPANION_APPEARANCE,
+): CompanionVoiceDspPreset {
+  const effective = parseCompanionAppearance(appearance);
+  return { ...VOICE_DSP_PRESETS[effective] };
+}
+
 export type OrdisVoiceMarkupResult = {
   markup: string;
   plainText: string;
@@ -491,57 +592,107 @@ function cleanSpeechMarkdownPreservingGlitch(raw: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
-export function resolveOrdisMoodProsody(mood: OrdisMood = 'idle'): OrdisVoiceProsody {
+function round2(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+
+export function resolveOrdisMoodProsody(
+  mood: OrdisMood = 'idle',
+  appearance?: OrdisAppearance,
+): OrdisVoiceProsody {
+  let base: OrdisVoiceProsody;
   switch (mood) {
     case 'glitch':
-      return {
+      base = {
         speed: 1.08,
         pitch: 0.92,
         glitchIntensity: 1.35,
         cephalonWet: 0.28,
         preset: 'raw_sculpt',
       };
+      break;
     case 'happy':
-      return {
+      base = {
         speed: 1.12,
         pitch: 1.08,
         glitchIntensity: 0,
         cephalonWet: 0.16,
         preset: 'cloned_enhance',
       };
+      break;
     case 'smug':
-      return {
+      base = {
         speed: 1.04,
         pitch: 1.02,
         glitchIntensity: 0.25,
         cephalonWet: 0.18,
         preset: 'cloned_enhance',
       };
+      break;
     case 'comfort':
-      return {
+      base = {
         speed: 0.94,
         pitch: 0.98,
         glitchIntensity: 0,
         cephalonWet: 0.12,
         preset: 'cloned_enhance',
       };
+      break;
     case 'curious':
-      return {
+      base = {
         speed: 1.06,
         pitch: 1.06,
         glitchIntensity: 0,
         cephalonWet: 0.16,
         preset: 'cloned_enhance',
       };
+      break;
     default:
-      return {
+      base = {
         speed: 1.0,
         pitch: 1.0,
         glitchIntensity: 0,
         cephalonWet: 0.16,
         preset: 'cloned_enhance',
       };
+      break;
   }
+
+  const effective = appearance !== undefined ? parseCompanionAppearance(appearance) : 'sentinel';
+  if (effective === 'sentinel') return base;
+
+  const dsp = VOICE_DSP_PRESETS[effective];
+  if (effective === 'daklo') {
+    return {
+      speed: round2(clamp(base.speed * dsp.rateScale, 0.72, 1.35)),
+      pitch: round2(clamp(base.pitch * dsp.pitchScale, 0.72, 1.35)),
+      glitchIntensity: mood === 'glitch' ? 0.35 : round2(base.glitchIntensity * 0.4),
+      cephalonWet: round2(clamp(base.cephalonWet * 0.58, 0.06, 0.22)),
+      preset: 'cloned_enhance',
+    };
+  }
+  if (effective === 'dafeiyu') {
+    return {
+      speed: round2(clamp(base.speed * dsp.rateScale, 0.8, 1.38)),
+      pitch: round2(clamp(base.pitch * dsp.pitchScale, 0.85, 1.38)),
+      glitchIntensity: mood === 'glitch' ? 0.12 : 0,
+      cephalonWet: round2(clamp(base.cephalonWet * 0.25, 0.02, 0.08)),
+      preset: 'cloned_enhance',
+    };
+  }
+
+  return {
+    speed: round2(clamp(base.speed * dsp.rateScale, 0.75, 1.45)),
+    pitch: round2(clamp(base.pitch * dsp.pitchScale, 0.75, 1.45)),
+    glitchIntensity:
+      mood === 'glitch'
+        ? 1.55
+        : mood === 'smug'
+          ? 0.38
+          : base.glitchIntensity,
+    cephalonWet: round2(clamp(base.cephalonWet * 1.35, 0.14, 0.42)),
+    preset: base.preset,
+  };
 }
 
 const INLINE_TAG_SPLIT_RE = /(\[\/(?:em|ordis)\]|\[(?:em|ordis):[^\]]{1,220}\])/gi;
@@ -573,6 +724,7 @@ function wrapBracketedGlitchAsides(
 export function convertOrdisTagsToVoiceMarkup(
   rawText: string,
   mood: OrdisMood = 'idle',
+  appearance?: OrdisAppearance,
 ): OrdisVoiceMarkupResult {
   const extracted = extractOrdisDirectorTags(rawText);
   const firstStepMood = extracted.cue?.steps[0]?.mood;
@@ -582,7 +734,7 @@ export function convertOrdisTagsToVoiceMarkup(
   const effectiveMood: OrdisMood = hasGlitchStep
     ? 'glitch'
     : (firstStepMood ?? mood);
-  const prosody = resolveOrdisMoodProsody(effectiveMood);
+  const prosody = resolveOrdisMoodProsody(effectiveMood, appearance);
 
   const plainText = prepareTextForOrdisSpeech(rawText);
   if (!plainText) {
@@ -604,7 +756,8 @@ export function convertOrdisTagsToVoiceMarkup(
       plainText,
       hasGlitch: true,
       effectiveMood: effectiveMood === 'idle' ? 'glitch' : effectiveMood,
-      prosody: effectiveMood === 'idle' ? resolveOrdisMoodProsody('glitch') : prosody,
+      prosody:
+        effectiveMood === 'idle' ? resolveOrdisMoodProsody('glitch', appearance) : prosody,
     };
   }
 
@@ -691,8 +844,9 @@ export type OrdisGlitchSpeechSegment = {
 export function splitGlitchSpeechSegments(
   rawText: string,
   mood: OrdisMood = 'idle',
+  appearance?: OrdisAppearance,
 ): OrdisGlitchSpeechSegment[] {
-  const converted = convertOrdisTagsToVoiceMarkup(rawText, mood);
+  const converted = convertOrdisTagsToVoiceMarkup(rawText, mood, appearance);
   if (!converted.markup) return [];
 
   const extracted = extractOrdisDirectorTags(rawText);
@@ -741,6 +895,38 @@ export const DEFAULT_ORDIS_WAKE_PHRASES: readonly string[] = [
   '嘿奥迪斯',
   '呼叫奥迪斯',
 ];
+
+export const DAKLO_WAKE_PHRASES: readonly string[] = [
+  'hey daklo',
+  'ok daklo',
+  'hi daklo',
+  '你好达克洛',
+  '嗨达克洛',
+  '嘿达克洛',
+  '呼叫达克洛',
+  ...DEFAULT_ORDIS_WAKE_PHRASES,
+];
+
+export const DAFEIYU_WAKE_PHRASES: readonly string[] = [
+  'hey dafeiyu',
+  'ok dafeiyu',
+  'hi dafeiyu',
+  '你好大肥鱼',
+  '嗨大肥鱼',
+  '嘿大肥鱼',
+  '呼叫大肥鱼',
+  '大肥鱼',
+  ...DEFAULT_ORDIS_WAKE_PHRASES,
+];
+
+export function resolveCompanionWakePhrases(
+  appearance: OrdisAppearance = DEFAULT_COMPANION_APPEARANCE,
+): readonly string[] {
+  const effective = parseCompanionAppearance(appearance);
+  if (effective === 'daklo') return DAKLO_WAKE_PHRASES;
+  if (effective === 'dafeiyu') return DAFEIYU_WAKE_PHRASES;
+  return DEFAULT_ORDIS_WAKE_PHRASES;
+}
 
 function escapeRegexLiteral(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -795,8 +981,17 @@ export function matchesOrdisWakePhrase(
     }
   }
 
-  if (phrases === DEFAULT_ORDIS_WAKE_PHRASES) {
-    const vocative = /^(?:ordis|奥迪斯)\s*[,，!！:：]+\s*(\S[\s\S]*)$/i.exec(cleaned);
+  if (
+    phrases === DEFAULT_ORDIS_WAKE_PHRASES ||
+    phrases === DAKLO_WAKE_PHRASES ||
+    phrases === DAFEIYU_WAKE_PHRASES
+  ) {
+    const vocative =
+      phrases === DAKLO_WAKE_PHRASES
+        ? /^(?:daklo|达克洛|ordis|奥迪斯)\s*[,，!！:：]+\s*(\S[\s\S]*)$/i.exec(cleaned)
+        : phrases === DAFEIYU_WAKE_PHRASES
+          ? /^(?:dafeiyu|大肥鱼|ordis|奥迪斯)\s*[,，!！:：]+\s*(\S[\s\S]*)$/i.exec(cleaned)
+          : /^(?:ordis|奥迪斯)\s*[,，!！:：]+\s*(\S[\s\S]*)$/i.exec(cleaned);
     if (vocative) {
       const rest = (vocative[1] ?? '').replace(/^[\s,，.。!！?？:：;；~—-]+/, '').trim();
       if (rest) {

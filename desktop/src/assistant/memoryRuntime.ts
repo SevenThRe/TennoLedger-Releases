@@ -104,7 +104,127 @@ const MAX_LOCAL_EPISODES = 500;
 const DEFAULT_MAX_AUTO_PRUNE_CAP = 80;
 const MAX_RECENT_QUERIES = 24;
 
-const emotionEventQueues = new Map<string, Promise<void>>();
+const memoryWriteQueues = new Map<string, Promise<void>>();
+let activeMemoryScopeEpoch = 1;
+let activeMemoryScope: string | null = null;
+
+export type MemoryRuntimeAdapter = {
+  forceNative?: boolean;
+  invokeImpl?: typeof invoke;
+  emitImpl?: typeof emit;
+};
+
+export type MemoryWriteGuardOptions = {
+  abortSignal?: AbortSignal;
+  scopeEpoch?: number;
+  getScopeEpoch?: () => number;
+  expectedAccountScope?: string | null;
+  getActiveAccountScope?: () => string | null | undefined;
+};
+
+export function normalizeMemoryScope(accountScope?: string | null): string {
+  return (accountScope ?? '').trim() || 'default';
+}
+
+export function getMemoryScopeEpoch(): number {
+  return activeMemoryScopeEpoch;
+}
+
+export function getActiveMemoryScope(): string | null {
+  return activeMemoryScope;
+}
+
+export function setActiveMemoryScope(accountScope?: string | null): number {
+  const normalized = normalizeMemoryScope(accountScope);
+  if (activeMemoryScope !== null && activeMemoryScope !== normalized) {
+    activeMemoryScopeEpoch += 1;
+  }
+  activeMemoryScope = normalized;
+  return activeMemoryScopeEpoch;
+}
+
+export function advanceMemoryScopeEpoch(nextAccountScope?: string | null): number {
+  if (nextAccountScope !== undefined) {
+    activeMemoryScope = normalizeMemoryScope(nextAccountScope);
+  }
+  activeMemoryScopeEpoch += 1;
+  return activeMemoryScopeEpoch;
+}
+
+export function isMemoryWriteStale(
+  accountScope: string | null | undefined,
+  guard?: MemoryWriteGuardOptions,
+): boolean {
+  if (!guard) return false;
+  if (guard.abortSignal?.aborted) return true;
+  if (typeof guard.scopeEpoch === 'number' && Number.isFinite(guard.scopeEpoch)) {
+    const liveEpoch = guard.getScopeEpoch ? guard.getScopeEpoch() : activeMemoryScopeEpoch;
+    if (liveEpoch !== guard.scopeEpoch) return true;
+  }
+  if (guard.expectedAccountScope !== undefined && guard.expectedAccountScope !== null) {
+    if (normalizeMemoryScope(guard.expectedAccountScope) !== normalizeMemoryScope(accountScope)) {
+      return true;
+    }
+  }
+  if (typeof guard.getActiveAccountScope === 'function') {
+    const liveScope = guard.getActiveAccountScope();
+    if (liveScope !== undefined && liveScope !== null) {
+      const targetScope = normalizeMemoryScope(guard.expectedAccountScope ?? accountScope);
+      if (normalizeMemoryScope(liveScope) !== targetScope) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function createMemoryWriteAbortError(): Error {
+  const err = new Error('Memory write aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function resolveMemoryAdapter(adapter?: MemoryRuntimeAdapter): {
+  isNative: boolean;
+  invokeFn: typeof invoke;
+  emitFn: typeof emit;
+} {
+  return {
+    isNative: adapter?.forceNative ?? native,
+    invokeFn: adapter?.invokeImpl ?? invoke,
+    emitFn: adapter?.emitImpl ?? emit,
+  };
+}
+
+function enqueueScopedWrite<T>(queueKey: string, task: () => Promise<T>): Promise<T> {
+  const prev = memoryWriteQueues.get(queueKey) ?? Promise.resolve();
+  const run = prev.then(task, task);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  memoryWriteQueues.set(queueKey, tail);
+  void tail.then(() => {
+    if (memoryWriteQueues.get(queueKey) === tail) {
+      memoryWriteQueues.delete(queueKey);
+    }
+  });
+  return run;
+}
+
+function enqueueMemoryWrite<T>(
+  accountScope: string | null | undefined,
+  task: () => Promise<T>,
+): Promise<T> {
+  return enqueueScopedWrite(`memory:${normalizeMemoryScope(accountScope)}`, task);
+}
+
+function enqueueEmotionWrite<T>(
+  accountScope: string | null | undefined,
+  task: () => Promise<T>,
+): Promise<T> {
+  return enqueueScopedWrite(`emotion:${normalizeMemoryScope(accountScope)}`, task);
+}
 
 export type OrdisMemorySearchHit = {
   record: OrdisMemoryEntry;
@@ -137,6 +257,41 @@ export type OrdisSleepReflectionResult = {
   updatedCount: number;
   supersededCount: number;
   prunedCount: number;
+  aborted?: boolean;
+};
+
+export type PostTurnMemoryConsolidationOptions = MemoryWriteGuardOptions & {
+  accountScope?: string | null;
+  userText: string;
+  assistantText: string;
+  lang: WikiLanguage;
+  extraOps?: readonly MemoryConsolidationOp[];
+  proposeExtraOps?: (
+    existingMemories: readonly OrdisMemoryEntry[],
+  ) => Promise<readonly MemoryConsolidationOp[]>;
+  embeddingConfig?: OrdisEmbeddingRuntimeConfig;
+  maxEntries?: number;
+  nowMs?: number;
+  adapter?: MemoryRuntimeAdapter;
+};
+
+export type PostTurnMemoryConsolidationResult = {
+  applied: MemoryConsolidationOp[];
+  prunedIds: string[];
+  aborted?: boolean;
+};
+
+export type OrdisSleepReflectionOptions = MemoryWriteGuardOptions & {
+  accountScope?: string | null;
+  lang: WikiLanguage;
+  proceduralSignals?: readonly ProceduralHabitSignal[];
+  habitProfile?: LocalHabitProfile | null;
+  embeddingConfig?: OrdisEmbeddingRuntimeConfig;
+  llmReflector?: (prompt: { system: string; prompt: string }) => Promise<string>;
+  maxAutoEntries?: number;
+  forceManual?: boolean;
+  nowMs?: number;
+  adapter?: MemoryRuntimeAdapter;
 };
 
 type StoredMemoryMeta = {
@@ -601,6 +756,7 @@ async function migrateLegacyMetaToSqliteOnce(
   accountScope: string | null | undefined,
   rawRows: readonly Record<string, unknown>[],
   legacyMetaMap: Record<string, StoredMemoryMeta>,
+  invokeFn: typeof invoke = invoke,
 ): Promise<void> {
   const migKey = scopeKey(MEMORY_META_MIGRATED_PREFIX, accountScope);
   if (migratedMetaScopesInSession.has(migKey)) return;
@@ -620,7 +776,7 @@ async function migrateLegacyMetaToSqliteOnce(
     const needsSeen = raw.seenCount === undefined && meta.seenCount !== undefined;
     if (!needsTopic && !needsConf && !needsSeen) continue;
     try {
-      await invoke('assistant_memory_upsert', {
+      await invokeFn('assistant_memory_upsert', {
         scope: accountScope ?? null,
         memory: {
           id,
@@ -665,15 +821,17 @@ export async function listOrdisMemories(options: {
   limit?: number;
   query?: string;
   includeExpired?: boolean;
+  adapter?: MemoryRuntimeAdapter;
 }): Promise<OrdisMemoryEntry[]> {
   const limit = Math.max(1, Math.min(200, options.limit ?? 100));
   const query = options.query?.trim() || undefined;
   const includeExpired = Boolean(options.includeExpired);
   const nowMs = Date.now();
+  const { isNative, invokeFn } = resolveMemoryAdapter(options.adapter);
 
-  if (native) {
+  if (isNative) {
     try {
-      const rows = await invoke<Record<string, unknown>[]>('assistant_memory_list', {
+      const rows = await invokeFn<Record<string, unknown>[]>('assistant_memory_list', {
         scope: options.accountScope ?? null,
         limit,
         query: query ?? null,
@@ -683,15 +841,16 @@ export async function listOrdisMemories(options: {
         ? {}
         : readMemoryMetaMap(options.accountScope);
       if (!query && !isLegacyMetaMigrated(options.accountScope)) {
-        void migrateLegacyMetaToSqliteOnce(options.accountScope, safeRows, legacyMetaMap).catch(() => {});
+        void migrateLegacyMetaToSqliteOnce(
+          options.accountScope,
+          safeRows,
+          legacyMetaMap,
+          invokeFn,
+        ).catch(() => {});
       }
       const normalized = safeRows
         .map(row => fromRustMemoryRecord(row, legacyMetaMap))
         .filter((x): x is OrdisMemoryEntry => x !== null);
-      if (!query && limit >= 100) {
-        writeLocalMemories(options.accountScope, normalized);
-        pruneOrphanedMemoryMeta(options.accountScope, normalized);
-      }
       return includeExpired
         ? normalized
         : normalized.filter(item => !isMemoryEntryExpired(item, nowMs));
@@ -717,7 +876,7 @@ export async function listOrdisMemories(options: {
   return items.slice(0, limit);
 }
 
-export async function upsertOrdisMemory(options: {
+export type UpsertOrdisMemoryOptions = MemoryWriteGuardOptions & {
   accountScope?: string | null;
   id?: string;
   category?: OrdisMemoryCategory | string;
@@ -737,14 +896,22 @@ export async function upsertOrdisMemory(options: {
   entitiesJson?: string;
   relationsJson?: string;
   embeddingConfig?: OrdisEmbeddingRuntimeConfig;
-}): Promise<OrdisMemoryEntry> {
+  adapter?: MemoryRuntimeAdapter;
+};
+
+async function upsertOrdisMemoryUnlocked(
+  options: UpsertOrdisMemoryOptions,
+): Promise<OrdisMemoryEntry> {
+  if (isMemoryWriteStale(options.accountScope, options)) {
+    throw createMemoryWriteAbortError();
+  }
   const nowMs = Date.now();
   const coreMarker = extractCoreMemorySlotMarker(options.content);
   const cleanContent = normalizeMemoryContent(coreMarker.content);
   if (!cleanContent) {
     throw new Error('Memory content cannot be empty');
   }
-  let existing = readLocalMemories(options.accountScope);
+  const { isNative, invokeFn } = resolveMemoryAdapter(options.adapter);
   const prelimCategory = normalizeMemoryCategory(options.category);
   const prelimTopicKey =
     coreMarker.topicKey ??
@@ -756,13 +923,21 @@ export async function upsertOrdisMemory(options: {
     isCoreMemoryTopicKey(prelimTopicKey) && prelimTopicKey
       ? prelimTopicKey.toLowerCase()
       : null;
-  if (native && normalizedPrelimCoreKey) {
-    existing = await listOrdisMemories({
-      accountScope: options.accountScope,
-      limit: 200,
-      includeExpired: true,
-    }).catch(() => existing);
+
+  let existing: OrdisMemoryEntry[] = [];
+  if (isNative) {
+    if (options.id || normalizedPrelimCoreKey) {
+      existing = await listOrdisMemories({
+        accountScope: options.accountScope,
+        limit: 200,
+        includeExpired: true,
+        adapter: options.adapter,
+      }).catch(() => [] as OrdisMemoryEntry[]);
+    }
+  } else {
+    existing = readLocalMemories(options.accountScope);
   }
+
   const existingCoreSlotItem =
     !options.id && normalizedPrelimCoreKey
       ? existing.find(
@@ -845,8 +1020,12 @@ export async function upsertOrdisMemory(options: {
     lastUsedAtMs: existingItem?.lastUsedAtMs ?? nowMs,
   };
 
-  if (native) {
-    await invoke('assistant_memory_upsert', {
+  if (isMemoryWriteStale(options.accountScope, options)) {
+    throw createMemoryWriteAbortError();
+  }
+
+  if (isNative) {
+    await invokeFn('assistant_memory_upsert', {
       scope: options.accountScope ?? null,
       memory: {
         id: entry.id,
@@ -882,46 +1061,67 @@ export async function upsertOrdisMemory(options: {
       delete metaMap[entry.id];
       writeMemoryMetaMap(options.accountScope, metaMap);
     }
+
+    const normalizedEntryCoreKey =
+      isCoreMemoryTopicKey(entry.topicKey) && entry.topicKey ? entry.topicKey.toLowerCase() : null;
+    const filteredExisting = existing.filter(
+      e =>
+        e.id !== entry.id &&
+        !(
+          normalizedEntryCoreKey &&
+          typeof e.topicKey === 'string' &&
+          e.topicKey.toLowerCase() === normalizedEntryCoreKey
+        ),
+    );
+    const next = sortMemories([entry, ...filteredExisting]);
+    const pinned = next.filter(e => e.pinned);
+    const unpinned = next.filter(e => !e.pinned).slice(0, MAX_LOCAL_MEMORIES);
+    const kept = sortMemories([...pinned, ...unpinned]);
+    writeLocalMemories(options.accountScope, kept);
+    pruneOrphanedMemoryMeta(options.accountScope, kept);
   }
 
-  const normalizedEntryCoreKey =
-    isCoreMemoryTopicKey(entry.topicKey) && entry.topicKey ? entry.topicKey.toLowerCase() : null;
-  const filteredExisting = existing.filter(
-    e =>
-      e.id !== entry.id &&
-      !(
-        normalizedEntryCoreKey &&
-        typeof e.topicKey === 'string' &&
-        e.topicKey.toLowerCase() === normalizedEntryCoreKey
-      ),
-  );
-  const next = sortMemories([entry, ...filteredExisting]);
-  const pinned = next.filter(e => e.pinned);
-  const unpinned = next.filter(e => !e.pinned).slice(0, MAX_LOCAL_MEMORIES);
-  const kept = sortMemories([...pinned, ...unpinned]);
-  writeLocalMemories(options.accountScope, kept);
-  pruneOrphanedMemoryMeta(options.accountScope, kept);
-
-  if (options.embeddingConfig?.config.embeddingMode === 'api_hybrid') {
+  if (
+    options.embeddingConfig?.config.embeddingMode === 'api_hybrid' &&
+    !isMemoryWriteStale(options.accountScope, options)
+  ) {
     await syncRemoteVectorIfEnabled(options.accountScope, entry, options.embeddingConfig);
   }
 
-  broadcastWindow(ORDIS_MEMORY_UPDATED_EVENT, { accountScope: options.accountScope ?? 'default' });
+  broadcastWindow(ORDIS_MEMORY_UPDATED_EVENT, {
+    accountScope: normalizeMemoryScope(options.accountScope),
+  });
   return entry;
 }
 
-export async function supersedeOrdisMemory(options: {
-  accountScope?: string | null;
-  oldId: string;
-  newId: string;
-  nowMs?: number;
-}): Promise<boolean> {
+export async function upsertOrdisMemory(
+  options: UpsertOrdisMemoryOptions,
+): Promise<OrdisMemoryEntry> {
+  if (isMemoryWriteStale(options.accountScope, options)) {
+    throw createMemoryWriteAbortError();
+  }
+  return enqueueMemoryWrite(options.accountScope, () => upsertOrdisMemoryUnlocked(options));
+}
+
+async function supersedeOrdisMemoryUnlocked(
+  options: MemoryWriteGuardOptions & {
+    accountScope?: string | null;
+    oldId: string;
+    newId: string;
+    nowMs?: number;
+    adapter?: MemoryRuntimeAdapter;
+  },
+): Promise<boolean> {
+  if (isMemoryWriteStale(options.accountScope, options)) {
+    return false;
+  }
   const nowMs = options.nowMs ?? Date.now();
+  const { isNative, invokeFn } = resolveMemoryAdapter(options.adapter);
   let updated = false;
   let nativeAnswered = false;
-  if (native) {
+  if (isNative) {
     try {
-      updated = await invoke<boolean>('assistant_memory_supersede', {
+      updated = await invokeFn<boolean>('assistant_memory_supersede', {
         scope: options.accountScope ?? null,
         oldId: options.oldId,
         newId: options.newId,
@@ -933,44 +1133,76 @@ export async function supersedeOrdisMemory(options: {
     }
   }
 
-  const existing = readLocalMemories(options.accountScope);
-  const idx = existing.findIndex(e => e.id === options.oldId);
-  if (idx >= 0) {
-    existing[idx] = {
-      ...existing[idx],
-      validUntilMs: nowMs,
-      supersededBy: options.newId,
-      updatedAtMs: nowMs,
-    };
-    writeLocalMemories(options.accountScope, existing);
-    if (!nativeAnswered) updated = true;
+  if (!nativeAnswered) {
+    const existing = readLocalMemories(options.accountScope);
+    const idx = existing.findIndex(e => e.id === options.oldId);
+    if (idx >= 0) {
+      existing[idx] = {
+        ...existing[idx],
+        validUntilMs: nowMs,
+        supersededBy: options.newId,
+        updatedAtMs: nowMs,
+      };
+      writeLocalMemories(options.accountScope, existing);
+      updated = true;
+    }
   }
   if (updated) {
-    broadcastWindow(ORDIS_MEMORY_UPDATED_EVENT, { accountScope: options.accountScope ?? 'default' });
+    broadcastWindow(ORDIS_MEMORY_UPDATED_EVENT, {
+      accountScope: normalizeMemoryScope(options.accountScope),
+    });
   }
   return updated;
 }
 
-export async function touchOrdisMemoriesUsed(options: {
-  accountScope?: string | null;
-  ids: readonly string[];
-  nowMs?: number;
-}): Promise<number> {
+export async function supersedeOrdisMemory(
+  options: MemoryWriteGuardOptions & {
+    accountScope?: string | null;
+    oldId: string;
+    newId: string;
+    nowMs?: number;
+    adapter?: MemoryRuntimeAdapter;
+  },
+): Promise<boolean> {
+  if (isMemoryWriteStale(options.accountScope, options)) {
+    return false;
+  }
+  return enqueueMemoryWrite(options.accountScope, () => supersedeOrdisMemoryUnlocked(options));
+}
+
+async function touchOrdisMemoriesUsedUnlocked(
+  options: MemoryWriteGuardOptions & {
+    accountScope?: string | null;
+    ids: readonly string[];
+    nowMs?: number;
+    adapter?: MemoryRuntimeAdapter;
+  },
+): Promise<number> {
+  if (isMemoryWriteStale(options.accountScope, options)) {
+    return 0;
+  }
   const cleanIds = [...new Set(options.ids.map(id => id.trim()).filter(Boolean))];
   if (cleanIds.length === 0) return 0;
   const nowMs = options.nowMs ?? Date.now();
+  const { isNative, invokeFn } = resolveMemoryAdapter(options.adapter);
 
   let touched = 0;
-  if (native) {
+  let nativeAnswered = false;
+  if (isNative) {
     try {
-      touched = await invoke<number>('assistant_memory_touch', {
+      touched = await invokeFn<number>('assistant_memory_touch', {
         scope: options.accountScope ?? null,
         ids: cleanIds,
         nowMs,
       });
+      nativeAnswered = true;
     } catch {
       // fall through to local mirror
     }
+  }
+
+  if (nativeAnswered) {
+    return touched;
   }
 
   const idSet = new Set(cleanIds);
@@ -990,6 +1222,20 @@ export async function touchOrdisMemoriesUsed(options: {
     writeLocalMemories(options.accountScope, existing);
   }
   return Math.max(touched, localTouched);
+}
+
+export async function touchOrdisMemoriesUsed(
+  options: MemoryWriteGuardOptions & {
+    accountScope?: string | null;
+    ids: readonly string[];
+    nowMs?: number;
+    adapter?: MemoryRuntimeAdapter;
+  },
+): Promise<number> {
+  if (isMemoryWriteStale(options.accountScope, options)) {
+    return 0;
+  }
+  return enqueueMemoryWrite(options.accountScope, () => touchOrdisMemoriesUsedUnlocked(options));
 }
 
 const VALID_MODEL_ID_RE = /^[A-Za-z0-9._:/-]{1,96}$/;
@@ -1237,69 +1483,131 @@ export async function searchOrdisMemoriesHybrid(options: {
   return hits;
 }
 
-export async function deleteOrdisMemory(options: {
-  accountScope?: string | null;
-  id: string;
-}): Promise<boolean> {
+async function deleteOrdisMemoryUnlocked(
+  options: MemoryWriteGuardOptions & {
+    accountScope?: string | null;
+    id: string;
+    adapter?: MemoryRuntimeAdapter;
+  },
+): Promise<boolean> {
+  if (isMemoryWriteStale(options.accountScope, options)) {
+    return false;
+  }
+  const { isNative, invokeFn } = resolveMemoryAdapter(options.adapter);
   let deleted = false;
-  if (native) {
-    deleted = await invoke<boolean>('assistant_memory_delete', {
+  if (isNative) {
+    deleted = await invokeFn<boolean>('assistant_memory_delete', {
       scope: options.accountScope ?? null,
       id: options.id,
     });
-  }
-  const existing = readLocalMemories(options.accountScope);
-  const filtered = existing.filter(e => e.id !== options.id);
-  if (filtered.length !== existing.length) {
-    if (!native) deleted = true;
-    writeLocalMemories(options.accountScope, filtered);
-  }
-  const metaMap = readMemoryMetaMap(options.accountScope);
-  if (options.id in metaMap) {
-    delete metaMap[options.id];
-    writeMemoryMetaMap(options.accountScope, metaMap);
+  } else {
+    const existing = readLocalMemories(options.accountScope);
+    const filtered = existing.filter(e => e.id !== options.id);
+    if (filtered.length !== existing.length) {
+      deleted = true;
+      writeLocalMemories(options.accountScope, filtered);
+    }
+    const metaMap = readMemoryMetaMap(options.accountScope);
+    if (options.id in metaMap) {
+      delete metaMap[options.id];
+      writeMemoryMetaMap(options.accountScope, metaMap);
+    }
   }
   getLocalVectorMap(options.accountScope).delete(options.id);
   if (deleted) {
-    broadcastWindow(ORDIS_MEMORY_UPDATED_EVENT, { accountScope: options.accountScope ?? 'default' });
+    broadcastWindow(ORDIS_MEMORY_UPDATED_EVENT, {
+      accountScope: normalizeMemoryScope(options.accountScope),
+    });
   }
   return deleted;
 }
 
-export async function clearOrdisMemories(options: {
-  accountScope?: string | null;
-}): Promise<number> {
+export async function deleteOrdisMemory(
+  options: MemoryWriteGuardOptions & {
+    accountScope?: string | null;
+    id: string;
+    adapter?: MemoryRuntimeAdapter;
+  },
+): Promise<boolean> {
+  if (isMemoryWriteStale(options.accountScope, options)) {
+    return false;
+  }
+  return enqueueMemoryWrite(options.accountScope, () => deleteOrdisMemoryUnlocked(options));
+}
+
+async function clearOrdisMemoriesUnlocked(
+  options: MemoryWriteGuardOptions & {
+    accountScope?: string | null;
+    adapter?: MemoryRuntimeAdapter;
+  },
+): Promise<number> {
+  if (isMemoryWriteStale(options.accountScope, options)) {
+    return 0;
+  }
+  const { isNative, invokeFn } = resolveMemoryAdapter(options.adapter);
   let count = 0;
-  if (native) {
-    count = await invoke<number>('assistant_memory_clear', {
+  if (isNative) {
+    count = await invokeFn<number>('assistant_memory_clear', {
       scope: options.accountScope ?? null,
     });
+  } else {
+    const existing = readLocalMemories(options.accountScope);
+    if (existing.length > 0) {
+      count = existing.length;
+      writeLocalMemories(options.accountScope, []);
+    }
+    writeMemoryMetaMap(options.accountScope, {});
   }
-  const existing = readLocalMemories(options.accountScope);
-  if (existing.length > 0) {
-    count = Math.max(count, existing.length);
-    writeLocalMemories(options.accountScope, []);
-  }
-  writeMemoryMetaMap(options.accountScope, {});
   getLocalVectorMap(options.accountScope).clear();
-  broadcastWindow(ORDIS_MEMORY_UPDATED_EVENT, { accountScope: options.accountScope ?? 'default' });
+  broadcastWindow(ORDIS_MEMORY_UPDATED_EVENT, {
+    accountScope: normalizeMemoryScope(options.accountScope),
+  });
   return count;
 }
 
-export async function clearAutoLearnedOrdisMemories(options: {
-  accountScope?: string | null;
-}): Promise<number> {
-  const all = await listOrdisMemories({ accountScope: options.accountScope, limit: 200 });
-  const targets = all.filter(entry => !entry.pinned && isAutoMemorySource(entry.source));
-  let deletedCount = 0;
-  for (const target of targets) {
-    const ok = await deleteOrdisMemory({
-      accountScope: options.accountScope,
-      id: target.id,
-    }).catch(() => false);
-    if (ok) deletedCount += 1;
+export async function clearOrdisMemories(
+  options: MemoryWriteGuardOptions & {
+    accountScope?: string | null;
+    adapter?: MemoryRuntimeAdapter;
+  },
+): Promise<number> {
+  if (isMemoryWriteStale(options.accountScope, options)) {
+    return 0;
   }
-  return deletedCount;
+  return enqueueMemoryWrite(options.accountScope, () => clearOrdisMemoriesUnlocked(options));
+}
+
+export async function clearAutoLearnedOrdisMemories(
+  options: MemoryWriteGuardOptions & {
+    accountScope?: string | null;
+    adapter?: MemoryRuntimeAdapter;
+  },
+): Promise<number> {
+  if (isMemoryWriteStale(options.accountScope, options)) {
+    return 0;
+  }
+  return enqueueMemoryWrite(options.accountScope, async () => {
+    if (isMemoryWriteStale(options.accountScope, options)) {
+      return 0;
+    }
+    const all = await listOrdisMemories({
+      accountScope: options.accountScope,
+      limit: 200,
+      adapter: options.adapter,
+    });
+    const targets = all.filter(entry => !entry.pinned && isAutoMemorySource(entry.source));
+    let deletedCount = 0;
+    for (const target of targets) {
+      if (isMemoryWriteStale(options.accountScope, options)) break;
+      const ok = await deleteOrdisMemoryUnlocked({
+        ...options,
+        accountScope: options.accountScope,
+        id: target.id,
+      }).catch(() => false);
+      if (ok) deletedCount += 1;
+    }
+    return deletedCount;
+  });
 }
 
 async function syncRemoteVectorIfEnabled(
@@ -1321,21 +1629,32 @@ async function syncRemoteVectorIfEnabled(
   }).catch(() => false);
 }
 
-async function applyRuntimeMemoryOps(options: {
-  accountScope?: string | null;
-  ops: readonly MemoryConsolidationOp[];
-  existingById: Map<string, OrdisMemoryEntry>;
-  defaultSource: string;
-  embeddingConfig?: OrdisEmbeddingRuntimeConfig;
-  nowMs: number;
-}): Promise<{
+async function applyRuntimeMemoryOpsUnlocked(
+  options: MemoryWriteGuardOptions & {
+    accountScope?: string | null;
+    ops: readonly MemoryConsolidationOp[];
+    existingById: Map<string, OrdisMemoryEntry>;
+    defaultSource: string;
+    embeddingConfig?: OrdisEmbeddingRuntimeConfig;
+    nowMs: number;
+    adapter?: MemoryRuntimeAdapter;
+  },
+): Promise<{
   applied: MemoryConsolidationOp[];
   addedCount: number;
   updatedCount: number;
   supersededCount: number;
   touchedIds: string[];
 }> {
-  const { accountScope, ops, existingById, defaultSource, embeddingConfig, nowMs } = options;
+  const { accountScope, ops, existingById, defaultSource, embeddingConfig, nowMs, adapter } =
+    options;
+  const guard: MemoryWriteGuardOptions = {
+    abortSignal: options.abortSignal,
+    scopeEpoch: options.scopeEpoch,
+    getScopeEpoch: options.getScopeEpoch,
+    expectedAccountScope: options.expectedAccountScope,
+    getActiveAccountScope: options.getActiveAccountScope,
+  };
   const applied: MemoryConsolidationOp[] = [];
   const touchedIds: string[] = [];
   let addedCount = 0;
@@ -1343,14 +1662,17 @@ async function applyRuntimeMemoryOps(options: {
   let supersededCount = 0;
 
   for (const op of ops) {
+    if (isMemoryWriteStale(accountScope, guard)) break;
     if (op.action === 'NOOP') continue;
     if (op.action === 'DELETE') {
       if (!op.targetId) continue;
       const target = existingById.get(op.targetId);
       if (!target || isProtectedFromAutoConsolidation(target)) continue;
-      const deleted = await deleteOrdisMemory({
+      const deleted = await deleteOrdisMemoryUnlocked({
+        ...guard,
         accountScope,
         id: op.targetId,
+        adapter,
       }).catch(() => false);
       if (deleted) {
         existingById.delete(op.targetId);
@@ -1372,7 +1694,8 @@ async function applyRuntimeMemoryOps(options: {
         op.reason === 'exclusive_topic_supersede';
 
       if (isExclusiveSupersede && clean.toLowerCase() !== prev.content.toLowerCase()) {
-        const saved = await upsertOrdisMemory({
+        const saved = await upsertOrdisMemoryUnlocked({
+          ...guard,
           accountScope,
           category: op.category ?? prev.category,
           content: clean,
@@ -1385,25 +1708,31 @@ async function applyRuntimeMemoryOps(options: {
             Math.min(0.98, normalizeMemoryConfidence(prev.confidence, 0.7) + 0.08),
           seenCount: normalizeMemorySeenCount((prev.seenCount ?? 1) + 1),
           memoryType: op.memoryType ?? prev.memoryType ?? 'semantic',
+          adapter,
         }).catch(() => null);
         if (saved) {
-          await supersedeOrdisMemory({
+          await supersedeOrdisMemoryUnlocked({
+            ...guard,
             accountScope,
             oldId: prev.id,
             newId: saved.id,
             nowMs,
+            adapter,
           }).catch(() => false);
           existingById.delete(prev.id);
           existingById.set(saved.id, saved);
           applied.push(op);
           touchedIds.push(saved.id);
           supersededCount += 1;
-          void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig);
+          if (!isMemoryWriteStale(accountScope, guard)) {
+            void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig);
+          }
         }
         continue;
       }
 
-      const saved = await upsertOrdisMemory({
+      const saved = await upsertOrdisMemoryUnlocked({
+        ...guard,
         accountScope,
         id: prev.id,
         category: op.category ?? prev.category,
@@ -1417,13 +1746,16 @@ async function applyRuntimeMemoryOps(options: {
           Math.min(0.98, normalizeMemoryConfidence(prev.confidence, 0.7) + 0.08),
         seenCount: normalizeMemorySeenCount((prev.seenCount ?? 1) + 1),
         memoryType: op.memoryType ?? prev.memoryType ?? 'semantic',
+        adapter,
       }).catch(() => null);
       if (saved) {
         existingById.set(saved.id, saved);
         applied.push(op);
         touchedIds.push(saved.id);
         updatedCount += 1;
-        void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig);
+        if (!isMemoryWriteStale(accountScope, guard)) {
+          void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig);
+        }
       }
       continue;
     }
@@ -1431,7 +1763,8 @@ async function applyRuntimeMemoryOps(options: {
     if (op.action === 'ADD') {
       const clean = normalizeMemoryContent(op.content);
       if (!clean || containsSensitiveSecret(clean)) continue;
-      const saved = await upsertOrdisMemory({
+      const saved = await upsertOrdisMemoryUnlocked({
+        ...guard,
         accountScope,
         category: op.category,
         content: clean,
@@ -1442,13 +1775,16 @@ async function applyRuntimeMemoryOps(options: {
         confidence: op.confidence ?? 0.78,
         seenCount: 1,
         memoryType: op.memoryType ?? 'semantic',
+        adapter,
       }).catch(() => null);
       if (saved) {
         existingById.set(saved.id, saved);
         applied.push(op);
         touchedIds.push(saved.id);
         addedCount += 1;
-        void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig);
+        if (!isMemoryWriteStale(accountScope, guard)) {
+          void syncRemoteVectorIfEnabled(accountScope, saved, embeddingConfig);
+        }
       }
     }
   }
@@ -1456,16 +1792,12 @@ async function applyRuntimeMemoryOps(options: {
   return { applied, addedCount, updatedCount, supersededCount, touchedIds };
 }
 
-export async function runPostTurnMemoryConsolidation(options: {
-  accountScope?: string | null;
-  userText: string;
-  assistantText: string;
-  lang: WikiLanguage;
-  extraOps?: readonly MemoryConsolidationOp[];
-  embeddingConfig?: OrdisEmbeddingRuntimeConfig;
-  maxEntries?: number;
-  nowMs?: number;
-}): Promise<{ applied: MemoryConsolidationOp[]; prunedIds: string[] }> {
+export async function runPostTurnMemoryConsolidation(
+  options: PostTurnMemoryConsolidationOptions,
+): Promise<PostTurnMemoryConsolidationResult> {
+  if (isMemoryWriteStale(options.accountScope, options)) {
+    return { applied: [], prunedIds: [], aborted: true };
+  }
   if (!getOrdisAutoLearnEnabled(options.accountScope)) {
     return { applied: [], prunedIds: [] };
   }
@@ -1476,62 +1808,127 @@ export async function runPostTurnMemoryConsolidation(options: {
     options.assistantText,
     options.lang,
   );
-  const rawExtraOps = Array.isArray(options.extraOps) ? options.extraOps : [];
+
+  let proposedOps: readonly MemoryConsolidationOp[] = [];
+  if (typeof options.proposeExtraOps === 'function') {
+    const previewExisting = await listOrdisMemories({
+      accountScope: options.accountScope,
+      limit: 200,
+      includeExpired: false,
+      adapter: options.adapter,
+    }).catch(() => [] as OrdisMemoryEntry[]);
+    if (isMemoryWriteStale(options.accountScope, options)) {
+      return { applied: [], prunedIds: [], aborted: true };
+    }
+    const rawProposed = await options.proposeExtraOps(previewExisting).catch(() => []);
+    if (Array.isArray(rawProposed)) {
+      proposedOps = rawProposed;
+    }
+    if (isMemoryWriteStale(options.accountScope, options)) {
+      return { applied: [], prunedIds: [], aborted: true };
+    }
+  }
+
+  const rawExtraOps = [
+    ...(Array.isArray(options.extraOps) ? options.extraOps : []),
+    ...proposedOps,
+  ];
   if (candidates.length === 0 && rawExtraOps.length === 0) {
     return { applied: [], prunedIds: [] };
   }
 
-  const existing = await listOrdisMemories({
-    accountScope: options.accountScope,
-    limit: 200,
-    includeExpired: false,
-  }).catch(() => [] as OrdisMemoryEntry[]);
-
-  const deterministicOps = consolidateMemoryCandidates(existing, candidates, nowMs);
-  const existingById = new Map(existing.map(item => [item.id, item]));
-
-  const detResult = await applyRuntimeMemoryOps({
-    accountScope: options.accountScope,
-    ops: deterministicOps,
-    existingById,
-    defaultSource: 'auto_extracted',
-    embeddingConfig: options.embeddingConfig,
-    nowMs,
-  });
-
-  const guardedExtraOps =
-    rawExtraOps.length > 0
-      ? guardExternalConsolidationOps([...existingById.values()], rawExtraOps, nowMs)
-      : [];
-
-  const extraResult =
-    guardedExtraOps.length > 0
-      ? await applyRuntimeMemoryOps({
-          accountScope: options.accountScope,
-          ops: guardedExtraOps,
-          existingById,
-          defaultSource: 'auto_extracted',
-          embeddingConfig: options.embeddingConfig,
-          nowMs,
-        })
-      : { applied: [], addedCount: 0, updatedCount: 0, supersededCount: 0, touchedIds: [] };
-
-  const applied = [...detResult.applied, ...extraResult.applied];
-
-  const cap = options.maxEntries ?? DEFAULT_MAX_AUTO_PRUNE_CAP;
-  const prunedIds: string[] = [];
-  if (applied.length > 0 && existingById.size > cap) {
-    const pruneResult = pruneStaleAutoMemories([...existingById.values()], cap, nowMs);
-    for (const id of pruneResult.prunedIds) {
-      const ok = await deleteOrdisMemory({
-        accountScope: options.accountScope,
-        id,
-      }).catch(() => false);
-      if (ok) prunedIds.push(id);
+  return enqueueMemoryWrite(options.accountScope, async () => {
+    if (isMemoryWriteStale(options.accountScope, options)) {
+      return { applied: [], prunedIds: [], aborted: true };
     }
-  }
+    if (!getOrdisAutoLearnEnabled(options.accountScope)) {
+      return { applied: [], prunedIds: [] };
+    }
 
-  return { applied, prunedIds };
+    const existing = await listOrdisMemories({
+      accountScope: options.accountScope,
+      limit: 200,
+      includeExpired: false,
+      adapter: options.adapter,
+    }).catch(() => [] as OrdisMemoryEntry[]);
+
+    if (isMemoryWriteStale(options.accountScope, options)) {
+      return { applied: [], prunedIds: [], aborted: true };
+    }
+
+    const deterministicOps = consolidateMemoryCandidates(existing, candidates, nowMs);
+    const existingById = new Map(existing.map(item => [item.id, item]));
+
+    const detResult = await applyRuntimeMemoryOpsUnlocked({
+      abortSignal: options.abortSignal,
+      scopeEpoch: options.scopeEpoch,
+      getScopeEpoch: options.getScopeEpoch,
+      expectedAccountScope: options.expectedAccountScope,
+      getActiveAccountScope: options.getActiveAccountScope,
+      accountScope: options.accountScope,
+      ops: deterministicOps,
+      existingById,
+      defaultSource: 'auto_extracted',
+      embeddingConfig: options.embeddingConfig,
+      nowMs,
+      adapter: options.adapter,
+    });
+
+    if (isMemoryWriteStale(options.accountScope, options)) {
+      return { applied: detResult.applied, prunedIds: [], aborted: true };
+    }
+
+    const guardedExtraOps =
+      rawExtraOps.length > 0
+        ? guardExternalConsolidationOps([...existingById.values()], rawExtraOps, nowMs)
+        : [];
+
+    const extraResult =
+      guardedExtraOps.length > 0
+        ? await applyRuntimeMemoryOpsUnlocked({
+            abortSignal: options.abortSignal,
+            scopeEpoch: options.scopeEpoch,
+            getScopeEpoch: options.getScopeEpoch,
+            expectedAccountScope: options.expectedAccountScope,
+            getActiveAccountScope: options.getActiveAccountScope,
+            accountScope: options.accountScope,
+            ops: guardedExtraOps,
+            existingById,
+            defaultSource: 'auto_extracted',
+            embeddingConfig: options.embeddingConfig,
+            nowMs,
+            adapter: options.adapter,
+          })
+        : { applied: [], addedCount: 0, updatedCount: 0, supersededCount: 0, touchedIds: [] };
+
+    const applied = [...detResult.applied, ...extraResult.applied];
+
+    const cap = options.maxEntries ?? DEFAULT_MAX_AUTO_PRUNE_CAP;
+    const prunedIds: string[] = [];
+    if (
+      !isMemoryWriteStale(options.accountScope, options) &&
+      applied.length > 0 &&
+      existingById.size > cap
+    ) {
+      const pruneResult = pruneStaleAutoMemories([...existingById.values()], cap, nowMs);
+      for (const id of pruneResult.prunedIds) {
+        if (isMemoryWriteStale(options.accountScope, options)) break;
+        const ok = await deleteOrdisMemoryUnlocked({
+          abortSignal: options.abortSignal,
+          scopeEpoch: options.scopeEpoch,
+          getScopeEpoch: options.getScopeEpoch,
+          expectedAccountScope: options.expectedAccountScope,
+          getActiveAccountScope: options.getActiveAccountScope,
+          accountScope: options.accountScope,
+          id,
+          adapter: options.adapter,
+        }).catch(() => false);
+        if (ok) prunedIds.push(id);
+      }
+    }
+
+    return { applied, prunedIds };
+  });
 }
 
 export function createEpisodeEntryId(nowMs = Date.now(), suffix?: string): string {
@@ -1805,142 +2202,232 @@ function saveLastOrbiterShipLog(
   }
 }
 
-export async function runOrdisSleepTimeReflection(options: {
-  accountScope?: string | null;
-  lang: WikiLanguage;
-  proceduralSignals?: readonly ProceduralHabitSignal[];
-  habitProfile?: LocalHabitProfile | null;
-  embeddingConfig?: OrdisEmbeddingRuntimeConfig;
-  llmReflector?: (prompt: { system: string; prompt: string }) => Promise<string>;
-  maxAutoEntries?: number;
-  forceManual?: boolean;
-  nowMs?: number;
-}): Promise<OrdisSleepReflectionResult> {
-  const nowMs = options.nowMs ?? Date.now();
-  const learnEnabled =
-    options.forceManual === true || getOrdisAutoLearnEnabled(options.accountScope);
-  const [existingMemories, episodes] = await Promise.all([
-    listOrdisMemories({
-      accountScope: options.accountScope,
-      limit: 200,
-      includeExpired: false,
-    }).catch(() => [] as OrdisMemoryEntry[]),
-    listOrdisEpisodes({
-      accountScope: options.accountScope,
-      limit: 60,
-    }).catch(() => [] as OrdisEpisodeEntry[]),
-  ]);
-
-  const plan = buildDeterministicSleepTimeReflection({
-    existingMemories,
-    episodes,
-    proceduralSignals: options.proceduralSignals,
-    habitProfile: options.habitProfile,
-    lang: options.lang,
-    maxAutoEntries: options.maxAutoEntries,
-    nowMs,
-  });
-
-  const existingById = new Map(existingMemories.map(m => [m.id, m]));
-  const emptyApplied = {
-    applied: [] as MemoryConsolidationOp[],
+function buildAbortedSleepReflectionResult(nowMs: number): OrdisSleepReflectionResult {
+  return {
+    applied: [],
+    prunedIds: [],
+    shipLog: {
+      headlineZh: '',
+      headlineEn: '',
+      bulletsZh: [],
+      bulletsEn: [],
+      greetingHintZh: '',
+      greetingHintEn: '',
+      sinceMs: nowMs,
+      generatedAtMs: nowMs,
+      episodeCount: 0,
+      activeGoalCount: 0,
+    },
+    stats: {
+      episodesAnalyzed: 0,
+      memoriesEvaluated: 0,
+      proceduralCandidates: 0,
+      proposedAdds: 0,
+      proposedUpdates: 0,
+      proposedPrunes: 0,
+    },
     addedCount: 0,
     updatedCount: 0,
     supersededCount: 0,
-    touchedIds: [] as string[],
+    prunedCount: 0,
+    aborted: true,
   };
-  const detApplied = learnEnabled
-    ? await applyRuntimeMemoryOps({
+}
+
+export async function runOrdisSleepTimeReflection(
+  options: OrdisSleepReflectionOptions,
+): Promise<OrdisSleepReflectionResult> {
+  const nowMs = options.nowMs ?? Date.now();
+  if (isMemoryWriteStale(options.accountScope, options)) {
+    return buildAbortedSleepReflectionResult(nowMs);
+  }
+
+  const initialLearnEnabled =
+    options.forceManual === true || getOrdisAutoLearnEnabled(options.accountScope);
+
+  let parsedLlm: ReturnType<typeof parseSleepTimeReflectionJson> | null = null;
+  if (initialLearnEnabled && options.llmReflector) {
+    const [previewMemories, previewEpisodes] = await Promise.all([
+      listOrdisMemories({
         accountScope: options.accountScope,
-        ops: plan.ops,
-        existingById,
-        defaultSource: 'sleep_reflection',
-        embeddingConfig: options.embeddingConfig,
-        nowMs,
-      })
-    : emptyApplied;
-
-  let llmApplied = emptyApplied;
-  let shipLog = plan.shipLog;
-
-  if (learnEnabled && options.llmReflector) {
+        limit: 200,
+        includeExpired: false,
+        adapter: options.adapter,
+      }).catch(() => [] as OrdisMemoryEntry[]),
+      listOrdisEpisodes({
+        accountScope: options.accountScope,
+        limit: 60,
+      }).catch(() => [] as OrdisEpisodeEntry[]),
+    ]);
+    if (isMemoryWriteStale(options.accountScope, options)) {
+      return buildAbortedSleepReflectionResult(nowMs);
+    }
     try {
       const promptInput = buildSleepTimeReflectionPrompt({
-        existingMemories: [...existingById.values()],
-        episodes,
+        existingMemories: previewMemories,
+        episodes: previewEpisodes,
         proceduralSignals:
           options.proceduralSignals ?? options.habitProfile?.proceduralSignals ?? [],
         lang: options.lang,
       });
       const rawText = await options.llmReflector(promptInput);
-      const parsed = parseSleepTimeReflectionJson(rawText);
+      if (isMemoryWriteStale(options.accountScope, options)) {
+        return buildAbortedSleepReflectionResult(nowMs);
+      }
+      parsedLlm = parseSleepTimeReflectionJson(rawText);
+    } catch {
+      if (isMemoryWriteStale(options.accountScope, options)) {
+        return buildAbortedSleepReflectionResult(nowMs);
+      }
+      parsedLlm = null;
+    }
+  }
+
+  return enqueueMemoryWrite(options.accountScope, async () => {
+    if (isMemoryWriteStale(options.accountScope, options)) {
+      return buildAbortedSleepReflectionResult(nowMs);
+    }
+
+    const learnEnabled =
+      options.forceManual === true || getOrdisAutoLearnEnabled(options.accountScope);
+    const [existingMemories, episodes] = await Promise.all([
+      listOrdisMemories({
+        accountScope: options.accountScope,
+        limit: 200,
+        includeExpired: false,
+        adapter: options.adapter,
+      }).catch(() => [] as OrdisMemoryEntry[]),
+      listOrdisEpisodes({
+        accountScope: options.accountScope,
+        limit: 60,
+      }).catch(() => [] as OrdisEpisodeEntry[]),
+    ]);
+
+    if (isMemoryWriteStale(options.accountScope, options)) {
+      return buildAbortedSleepReflectionResult(nowMs);
+    }
+
+    const plan = buildDeterministicSleepTimeReflection({
+      existingMemories,
+      episodes,
+      proceduralSignals: options.proceduralSignals,
+      habitProfile: options.habitProfile,
+      lang: options.lang,
+      maxAutoEntries: options.maxAutoEntries,
+      nowMs,
+    });
+
+    const existingById = new Map(existingMemories.map(m => [m.id, m]));
+    const emptyApplied = {
+      applied: [] as MemoryConsolidationOp[],
+      addedCount: 0,
+      updatedCount: 0,
+      supersededCount: 0,
+      touchedIds: [] as string[],
+    };
+    const detApplied = learnEnabled
+      ? await applyRuntimeMemoryOpsUnlocked({
+          abortSignal: options.abortSignal,
+          scopeEpoch: options.scopeEpoch,
+          getScopeEpoch: options.getScopeEpoch,
+          expectedAccountScope: options.expectedAccountScope,
+          getActiveAccountScope: options.getActiveAccountScope,
+          accountScope: options.accountScope,
+          ops: plan.ops,
+          existingById,
+          defaultSource: 'sleep_reflection',
+          embeddingConfig: options.embeddingConfig,
+          nowMs,
+          adapter: options.adapter,
+        })
+      : emptyApplied;
+
+    let llmApplied = emptyApplied;
+    let shipLog = plan.shipLog;
+
+    if (learnEnabled && parsedLlm && !isMemoryWriteStale(options.accountScope, options)) {
       const guardedLlmOps = guardExternalConsolidationOps(
         [...existingById.values()],
-        parsed.ops,
+        parsedLlm.ops,
         nowMs,
       );
       if (guardedLlmOps.length > 0) {
-        llmApplied = await applyRuntimeMemoryOps({
+        llmApplied = await applyRuntimeMemoryOpsUnlocked({
+          abortSignal: options.abortSignal,
+          scopeEpoch: options.scopeEpoch,
+          getScopeEpoch: options.getScopeEpoch,
+          expectedAccountScope: options.expectedAccountScope,
+          getActiveAccountScope: options.getActiveAccountScope,
           accountScope: options.accountScope,
           ops: guardedLlmOps,
           existingById,
           defaultSource: 'sleep_reflection',
           embeddingConfig: options.embeddingConfig,
           nowMs,
+          adapter: options.adapter,
         });
       }
-      if (parsed.shipLogSummary) {
+      if (parsedLlm.shipLogSummary) {
         shipLog = {
           ...shipLog,
           ...(options.lang === 'en'
             ? {
-                bulletsEn: [parsed.shipLogSummary, ...shipLog.bulletsEn].slice(0, 5),
-                greetingHintEn: `Welcome back to the Orbiter, Operator! ${parsed.shipLogSummary}`,
+                bulletsEn: [parsedLlm.shipLogSummary, ...shipLog.bulletsEn].slice(0, 5),
+                greetingHintEn: `Welcome back to the Orbiter, Operator! ${parsedLlm.shipLogSummary}`,
               }
             : {
-                bulletsZh: [parsed.shipLogSummary, ...shipLog.bulletsZh].slice(0, 5),
-                greetingHintZh: `欢迎回到轨道飞行器，指挥官！${parsed.shipLogSummary}`,
+                bulletsZh: [parsedLlm.shipLogSummary, ...shipLog.bulletsZh].slice(0, 5),
+                greetingHintZh: `欢迎回到轨道飞行器，指挥官！${parsedLlm.shipLogSummary}`,
               }),
         };
       }
-    } catch {
-      // Deterministic reflection already completed safely
     }
-  }
 
-  const prunedIds: string[] = [];
-  if (learnEnabled) {
-    const touched = new Set([...detApplied.touchedIds, ...llmApplied.touchedIds]);
-    const cap = Math.max(10, options.maxAutoEntries ?? DEFAULT_MAX_AUTO_PRUNE_CAP);
-    const pruneCandidates = pruneStaleAutoMemories([...existingById.values()], cap, nowMs)
-      .prunedIds.filter(id => !touched.has(id));
-    for (const id of pruneCandidates) {
-      const ok = await deleteOrdisMemory({
-        accountScope: options.accountScope,
-        id,
-      }).catch(() => false);
-      if (ok) prunedIds.push(id);
+    const prunedIds: string[] = [];
+    if (learnEnabled && !isMemoryWriteStale(options.accountScope, options)) {
+      const touched = new Set([...detApplied.touchedIds, ...llmApplied.touchedIds]);
+      const cap = Math.max(10, options.maxAutoEntries ?? DEFAULT_MAX_AUTO_PRUNE_CAP);
+      const pruneCandidates = pruneStaleAutoMemories([...existingById.values()], cap, nowMs)
+        .prunedIds.filter(id => !touched.has(id));
+      for (const id of pruneCandidates) {
+        if (isMemoryWriteStale(options.accountScope, options)) break;
+        const ok = await deleteOrdisMemoryUnlocked({
+          abortSignal: options.abortSignal,
+          scopeEpoch: options.scopeEpoch,
+          getScopeEpoch: options.getScopeEpoch,
+          expectedAccountScope: options.expectedAccountScope,
+          getActiveAccountScope: options.getActiveAccountScope,
+          accountScope: options.accountScope,
+          id,
+          adapter: options.adapter,
+        }).catch(() => false);
+        if (ok) prunedIds.push(id);
+      }
     }
-  }
 
-  saveLastOrbiterShipLog(options.accountScope, shipLog);
+    if (isMemoryWriteStale(options.accountScope, options)) {
+      return buildAbortedSleepReflectionResult(nowMs);
+    }
 
-  const applied = [...detApplied.applied, ...llmApplied.applied];
-  return {
-    applied,
-    prunedIds,
-    shipLog,
-    stats: {
-      ...plan.stats,
-      proposedAdds: detApplied.addedCount + llmApplied.addedCount,
-      proposedUpdates: detApplied.updatedCount + llmApplied.updatedCount,
-      proposedPrunes: prunedIds.length,
-    },
-    addedCount: detApplied.addedCount + llmApplied.addedCount,
-    updatedCount: detApplied.updatedCount + llmApplied.updatedCount,
-    supersededCount: detApplied.supersededCount + llmApplied.supersededCount,
-    prunedCount: prunedIds.length,
-  };
+    saveLastOrbiterShipLog(options.accountScope, shipLog);
+
+    const applied = [...detApplied.applied, ...llmApplied.applied];
+    return {
+      applied,
+      prunedIds,
+      shipLog,
+      stats: {
+        ...plan.stats,
+        proposedAdds: detApplied.addedCount + llmApplied.addedCount,
+        proposedUpdates: detApplied.updatedCount + llmApplied.updatedCount,
+        proposedPrunes: prunedIds.length,
+      },
+      addedCount: detApplied.addedCount + llmApplied.addedCount,
+      updatedCount: detApplied.updatedCount + llmApplied.updatedCount,
+      supersededCount: detApplied.supersededCount + llmApplied.supersededCount,
+      prunedCount: prunedIds.length,
+    };
+  });
 }
 
 function normalizeStoredEmotion(raw: Record<string, unknown> | null | undefined, nowMs: number): OrdisEmotionState {
@@ -2047,23 +2534,16 @@ export async function saveOrdisEmotionState(
 export async function recordOrdisEmotionEvent(
   accountScope: string | null | undefined,
   event: OrdisEmotionEvent,
+  guard?: MemoryWriteGuardOptions,
 ): Promise<OrdisEmotionState> {
-  const key = (accountScope ?? '').trim() || 'default';
-  const prev = emotionEventQueues.get(key) ?? Promise.resolve();
-  const run = prev.then(async () => {
+  return enqueueEmotionWrite(accountScope, async () => {
     const current = await loadOrdisEmotionState(accountScope);
+    if (isMemoryWriteStale(accountScope, guard)) {
+      return current;
+    }
     const next = applyEmotionEvent(current, event, Date.now());
     return saveOrdisEmotionState(accountScope, next);
   });
-  const tail = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  emotionEventQueues.set(key, tail);
-  void tail.then(() => {
-    if (emotionEventQueues.get(key) === tail) emotionEventQueues.delete(key);
-  });
-  return run;
 }
 
 export function subscribeOrdisMemoryAndEmotion(options: {

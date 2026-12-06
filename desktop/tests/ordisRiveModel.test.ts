@@ -7,9 +7,11 @@ import {
   ORDIS_RIVE_VIEW_MODEL,
   classifyOrdisBodyZone,
   computeOrdisSwoopFrame,
+  computeSwoopTrajectory,
   detectHeadPatStroke,
   resolveOrdisPhysiology,
   resolveOrdisRiveTargets,
+  resolveSwoopDurationMs,
 } from '../src/ordisRiveModel.ts';
 
 test('Rive ViewModel contract constants match OrdisSentinel / OrdisStateMachine / OrdisVM', () => {
@@ -150,7 +152,14 @@ test('resolveOrdisRiveTargets maps mood numbers, reaction overrides, behavior fl
     resolveOrdisRiveTargets({ mood: 'idle', facing: 'left', reactionKind: 'kuva_spend' }).moodNum,
     4,
   );
-  for (const gain of ['plat_gain', 'endo_gain', 'vitus_gain', 'kuva_gain'] as const) {
+  for (const gain of [
+    'plat_gain',
+    'endo_gain',
+    'vitus_gain',
+    'steel_essence_gain',
+    'aya_gain',
+    'kuva_gain',
+  ] as const) {
     assert.equal(
       resolveOrdisRiveTargets({ mood: 'idle', facing: 'left', reactionKind: gain }).moodNum,
       5,
@@ -302,13 +311,15 @@ test('resolveOrdisRiveTargets lets active glitch, reaction, or talking override 
   assert.equal(glitchWhileDozing.moodNum, 4);
 
   // Active reactions (both gain and spend) override doze
-  const gainWhileDozing = resolveOrdisRiveTargets({
-    mood: 'idle',
-    behavior: 'doze',
-    reactionKind: 'plat_gain',
-    facing: 'left',
-  });
-  assert.equal(gainWhileDozing.moodNum, 5);
+  for (const gainKind of ['plat_gain', 'steel_essence_gain', 'aya_gain'] as const) {
+    const gainWhileDozing = resolveOrdisRiveTargets({
+      mood: 'idle',
+      behavior: 'doze',
+      reactionKind: gainKind,
+      facing: 'left',
+    });
+    assert.equal(gainWhileDozing.moodNum, 5);
+  }
 
   const spendWhileDozing = resolveOrdisRiveTargets({
     mood: 'idle',
@@ -543,4 +554,197 @@ test('resolveOrdisPhysiology smoothly scales blink interval, hover speed/amplitu
   assert.equal(Number.isFinite(clamped.hoverSpeedScale), true);
   assert.equal(Number.isFinite(clamped.hoverAmpScale), true);
   assert.equal(Number.isFinite(clamped.wingPulseBoost), true);
+});
+
+test('resolveOrdisRiveTargets mutes ambient look and inertia under reducedMotion or quiet doze, animates look_around and patrol_hop, and normalizes -0', () => {
+  const heavyInertia = computeOrdisDragInertia(16, 12);
+
+  const reducedMuted = resolveOrdisRiveTargets({
+    mood: 'curious',
+    facing: 'right',
+    look: { dx: 3.5, dy: 2.4 },
+    dragInertia: heavyInertia,
+    flightVelocity: { vx: 9, vy: 8 },
+    reduced: true,
+  });
+  assert.equal(Object.is(reducedMuted.turnX, 0), true);
+  assert.equal(Object.is(reducedMuted.lookY, 0), true);
+  assert.equal(Object.is(reducedMuted.diveTilt, 0), true);
+
+  const quietDozeMuted = resolveOrdisRiveTargets({
+    mood: 'idle',
+    behavior: 'doze',
+    facing: 'left',
+    talking: false,
+    look: { dx: -3.5, dy: 2.0 },
+    dragInertia: heavyInertia,
+    flightVelocity: { vx: -8, vy: 7 },
+    reduced: false,
+  });
+  assert.equal(quietDozeMuted.moodNum, 7);
+  assert.equal(Object.is(quietDozeMuted.turnX, 0), true);
+  assert.equal(Object.is(quietDozeMuted.lookY, 0), true);
+  assert.equal(Object.is(quietDozeMuted.diveTilt, 0), true);
+
+  const lookAroundRight = resolveOrdisRiveTargets({
+    mood: 'idle',
+    behavior: 'look_around',
+    facing: 'right',
+    reduced: false,
+  });
+  assert.equal(lookAroundRight.moodNum, 1);
+  assert.ok(lookAroundRight.turnX > 0.25);
+  assert.ok(lookAroundRight.lookY < 0);
+
+  const lookAroundLeft = resolveOrdisRiveTargets({
+    mood: 'idle',
+    behavior: 'look_around',
+    facing: 'left',
+    reduced: false,
+  });
+  assert.equal(lookAroundLeft.moodNum, 1);
+  assert.ok(lookAroundLeft.turnX < -0.25);
+
+  const patrolHopRight = resolveOrdisRiveTargets({
+    mood: 'idle',
+    behavior: 'patrol_hop',
+    facing: 'right',
+    reduced: false,
+  });
+  assert.equal(patrolHopRight.moodNum, 1);
+  assert.ok(patrolHopRight.diveTilt > 0.15);
+
+  const patrolHopLeft = resolveOrdisRiveTargets({
+    mood: 'idle',
+    behavior: 'patrol_hop',
+    facing: 'left',
+    reduced: false,
+  });
+  assert.equal(patrolHopLeft.moodNum, 1);
+  assert.ok(patrolHopLeft.diveTilt < -0.15);
+
+  const nearNegZero = resolveOrdisRiveTargets({
+    mood: 'idle',
+    facing: 'left',
+    turnXOverride: -0.0001,
+    diveTiltOverride: -0.0001,
+    look: { dx: 0, dy: -0.0001 },
+  });
+  assert.equal(Object.is(nearNegZero.turnX, 0), true);
+  assert.equal(Object.is(nearNegZero.lookY, 0), true);
+  assert.equal(Object.is(nearNegZero.diveTilt, 0), true);
+});
+
+test('detectHeadPatStroke discards out-of-bounds pointer samples outside avatar frame', () => {
+  const outOfBoundsStroke = [
+    { normX: -0.4, normY: 0.16, atMs: 100 },
+    { normX: 1.4, normY: 0.16, atMs: 320 },
+    { normX: -0.35, normY: 0.15, atMs: 560 },
+    { normX: 1.35, normY: 0.15, atMs: 800 },
+  ];
+  assert.equal(detectHeadPatStroke(outOfBoundsStroke), false);
+
+  const aboveCrownFrame = [
+    { normX: 0.3, normY: -0.25, atMs: 100 },
+    { normX: 0.68, normY: -0.25, atMs: 320 },
+    { normX: 0.32, normY: -0.25, atMs: 560 },
+    { normX: 0.66, normY: -0.25, atMs: 800 },
+  ];
+  assert.equal(detectHeadPatStroke(aboveCrownFrame, 'daklo'), false);
+});
+
+test('per-pet appearance kinematics differentiate turnX, diveTilt, swoop trajectories, physiology, and new behavior moods', () => {
+  // 1. Same cursor look & flight velocity produce stronger owl head-turn and calmer body bank on Daklo vs Sentinel
+  const sentinelKin = resolveOrdisRiveTargets({
+    appearance: 'sentinel',
+    mood: 'idle',
+    facing: 'right',
+    behavior: 'look_around',
+    flightVelocity: { vx: 8, vy: 4 },
+  });
+  const dakloKin = resolveOrdisRiveTargets({
+    appearance: 'daklo',
+    mood: 'idle',
+    facing: 'right',
+    behavior: 'look_around',
+    flightVelocity: { vx: 8, vy: 4 },
+  });
+  const cephalonKin = resolveOrdisRiveTargets({
+    appearance: 'cephalon',
+    mood: 'idle',
+    facing: 'right',
+    behavior: 'look_around',
+    flightVelocity: { vx: 8, vy: 4 },
+  });
+  assert.ok(dakloKin.turnX > sentinelKin.turnX, 'Daklo owl head-turn should exceed Sentinel');
+  assert.ok(dakloKin.lookY < sentinelKin.lookY, 'Daklo owl gaze perk should lift more during look_around');
+  assert.ok(dakloKin.diveTilt < sentinelKin.diveTilt, 'Daklo regal bank should be gentler than Sentinel');
+  assert.ok(cephalonKin.diveTilt < dakloKin.diveTilt, 'Cephalon hologram bank should stay flattest');
+
+  // 2. New action behaviors map to appropriate underlying Rive mood postures in idle
+  assert.equal(
+    resolveOrdisRiveTargets({ mood: 'idle', facing: 'left', behavior: 'relic_crack' }).moodNum,
+    5,
+  );
+  assert.equal(
+    resolveOrdisRiveTargets({ mood: 'idle', facing: 'left', behavior: 'shawzin_jam' }).moodNum,
+    5,
+  );
+  assert.equal(
+    resolveOrdisRiveTargets({ mood: 'idle', facing: 'left', behavior: 'scanner_sweep' }).moodNum,
+    1,
+  );
+
+  // 3. Swoop duration & trajectory arc differentiate Daklo (stately high owl glide) vs Sentinel vs Cephalon (brisk flat zip)
+  assert.ok(resolveSwoopDurationMs('daklo') > resolveSwoopDurationMs('sentinel'));
+  assert.ok(resolveSwoopDurationMs('sentinel') > resolveSwoopDurationMs('cephalon'));
+
+  const start = { x: 120, y: 200 };
+  const target = { x: 520, y: 200 };
+  const trajSentinel = computeSwoopTrajectory({
+    start,
+    target,
+    arcDirX: 0,
+    arcDirY: -1,
+    appearance: 'sentinel',
+    sampleCount: 20,
+  });
+  const trajDaklo = computeSwoopTrajectory({
+    start,
+    target,
+    arcDirX: 0,
+    arcDirY: -1,
+    appearance: 'daklo',
+    sampleCount: 20,
+  });
+  const trajCephalon = computeSwoopTrajectory({
+    start,
+    target,
+    arcDirX: 0,
+    arcDirY: -1,
+    appearance: 'cephalon',
+    sampleCount: 20,
+  });
+  assert.ok(trajDaklo.arcLiftPx > trajSentinel.arcLiftPx);
+  assert.ok(trajSentinel.arcLiftPx > trajCephalon.arcLiftPx);
+  assert.equal(trajDaklo.frames.at(-1)?.x, target.x);
+  assert.equal(trajCephalon.frames.at(-1)?.x, target.x);
+
+  // 4. Physiology scales blink interval & hover calmness per pet
+  const physSentinel = resolveOrdisPhysiology(0, 0.5, 'sentinel');
+  const physDaklo = resolveOrdisPhysiology(0, 0.5, 'daklo');
+  const physDaFeiYu = resolveOrdisPhysiology(0, 0.5, 'dafeiyu');
+  assert.ok(physDaklo.blinkIntervalMs > physSentinel.blinkIntervalMs);
+  assert.ok(physDaklo.hoverSpeedScale < physSentinel.hoverSpeedScale);
+  assert.ok(physDaklo.hoverAmpScale < physSentinel.hoverAmpScale);
+  assert.ok(physDaFeiYu.hoverSpeedScale < physSentinel.hoverSpeedScale);
+  assert.ok(physDaFeiYu.hoverAmpScale < physSentinel.hoverAmpScale);
+
+  const dafeiyuKin = resolveOrdisRiveTargets({
+    appearance: 'dafeiyu',
+    mood: 'idle',
+    facing: 'right',
+    behavior: 'look_around',
+  });
+  assert.equal(dafeiyuKin.lookY, -0.1);
 });

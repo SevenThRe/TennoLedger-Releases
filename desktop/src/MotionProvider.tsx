@@ -153,4 +153,19 @@ export function modalPanelProps(reduced: boolean) {
   };
 }
 
+export function panelSwitchMotionProps(reduced: boolean) {
+  if (reduced) {
+    return {
+      initial: { opacity: 0 },
+      animate: { opacity: 1 },
+      transition: { duration: MOTION_DURATIONS.t1Fade, ease: 'easeOut' as const },
+    };
+  }
+  return {
+    initial: { opacity: 0, y: 6 },
+    animate: { opacity: 1, y: 0 },
+    transition: { duration: MOTION_DURATIONS.t2Page, ease: MOTION_EASE.outExpo },
+  };
+}
+
 export type { MotionTier };

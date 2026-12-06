@@ -14,7 +14,51 @@
 #[path="../store.rs"] mod store;
 #[path="../account_scope.rs"] mod account_scope;
 #[path="../account_signals.rs"] mod account_signals;
+#[path="../pre_build.rs"] mod pre_build;
 #[path="../app_preferences.rs"] mod app_preferences;
+#[path="../theme_presets.rs"] mod theme_presets;
+#[path="../trade_receipts.rs"] mod trade_receipts;
+
+mod todo_hud {
+    use std::path::Path;
+
+    pub fn sanitize_scope(scope: Option<&str>) -> String {
+        scope
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("default")
+            .to_string()
+    }
+
+    pub fn load_from_dir(_dir: &Path, _scope: Option<&str>) -> Result<String, String> {
+        Ok("[]".into())
+    }
+
+    pub fn save_to_dir(_dir: &Path, _scope: Option<&str>, _payload: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn validate_payload(payload: &str) -> Result<(), String> {
+        let parsed: serde_json::Value = serde_json::from_str(payload)
+            .map_err(|_| crate::i18n_error::code("TODO_JSON_INVALID"))?;
+        if !parsed.is_array() {
+            return Err(crate::i18n_error::code("TODO_JSON_NOT_ARRAY"));
+        }
+        Ok(())
+    }
+}
+
+mod assistant_sessions {
+    pub struct AssistantSessionStore;
+    impl AssistantSessionStore {
+        pub fn with_paused_connection<T>(
+            &self,
+            f: impl FnOnce() -> Result<T, String>,
+        ) -> Result<T, String> {
+            f()
+        }
+    }
+}
 
 pub struct AppState(pub std::sync::Mutex<store::Store>);
 mod helper_inventory {

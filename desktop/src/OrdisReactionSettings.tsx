@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { m } from 'motion/react';
 import { invoke } from '@tauri-apps/api/core';
-import { emit } from '@tauri-apps/api/event';
+import { emit, listen } from '@tauri-apps/api/event';
 import { useTranslation } from 'react-i18next';
-import { Hammer, LocateFixed, Loader2, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
+import { Hammer, LocateFixed, Loader2, Play, Plus, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
 import { native } from './api';
 import { fetchJsonCached } from './staticDataCache';
 import { searchText } from './searchText';
-import { generateOrdisQuipPack } from './assistantClient';
 import {
   ASSISTANT_CONFIG_STORAGE_KEY,
   ASSISTANT_CONFIG_UPDATED_EVENT,
@@ -18,7 +18,7 @@ import {
 import {
   listEnvAssistantKeyProfiles,
   listSavedAssistantKeyProfiles,
-} from './assistantRuntime';
+} from './assistantKeyProfiles';
 import { formatAssistantErrorMessage } from './assistant/errorModel';
 import { showErrorToast, showSuccessToast } from './appToast';
 import OrdisAiSettings from './OrdisAiSettings';
@@ -28,11 +28,14 @@ import OrdisAvatar from './OrdisAvatar';
 import {
   MAX_ORDIS_PET_SIZE,
   MIN_ORDIS_PET_SIZE,
+  ORDIS_APPEARANCE_EVENT,
+  ORDIS_BEHAVIOR_EVENT,
   ORDIS_PET_SIZE_PRESETS,
   ORDIS_STATE_SYNC_EVENT,
   ORDIS_STORAGE_KEY,
   defaultOrdisState,
   normalizeOrdisPetSize,
+  parseOrdisAppearance,
   parseOrdisState,
   serializeOrdisState,
   type OrdisAppearance,
@@ -52,6 +55,7 @@ import {
   type OrdisQuickAskShortcut,
 } from './ordisFloatModel';
 import { OrdisResourceIcon } from './OrdisReactionFx';
+import { panelSwitchMotionProps, TabPill, useMotion } from './MotionProvider';
 import ThemeSelect from './ThemeSelect';
 import {
   MAX_ORDIS_CHATTER_INTERVAL_MIN,
@@ -74,34 +78,17 @@ import {
   type OrdisFoundryReadyNotice,
 } from './ordisFoundryModel';
 import { useOrdisFoundryPrefs } from './useOrdisFoundryPrefs';
+import {
+  COMPANION_PET_LIST,
+  getCompanionShowcaseActions,
+  type CompanionShowcaseActionId,
+} from './companionPetRegistryModel';
 import { useOrdisAppearance } from './useOrdisAppearance';
 import { useOrdisSoundEnabled } from './ordisAudio';
 import { useOrdisQuipPack, useOrdisReactionPrefs } from './useOrdisReactionPrefs';
+import './ordisCompanion.css';
 
-type AppearanceOption = {
-  id: OrdisAppearance;
-  titleZh: string;
-  titleEn: string;
-  captionZh: string;
-  captionEn: string;
-};
-
-const APPEARANCE_OPTIONS: readonly AppearanceOption[] = [
-  {
-    id: 'sentinel',
-    titleZh: '守护形态（新纪之战）',
-    titleEn: 'Sentinel Body (New War)',
-    captionZh: '奥罗金守护形态 · 分层浮动顶盖与动态光学眼',
-    captionEn: 'Orokin sentinel body · articulated lid & live optics',
-  },
-  {
-    id: 'cephalon',
-    titleZh: '经典中枢（蓝色菱形）',
-    titleEn: 'Classic Cephalon (Diamond)',
-    captionZh: '原版碎裂冰蓝菱形全息 · 声波光环与裂隙光效',
-    captionEn: 'Fractured cyan diamond hologram · Cephalon wave rings',
-  },
-];
+const APPEARANCE_OPTIONS = COMPANION_PET_LIST;
 
 type ThresholdItem = {
   key: OrdisReactionThresholdKey;
@@ -160,6 +147,22 @@ const THRESHOLD_ITEMS: readonly ThresholdItem[] = [
     en: 'Vitus spend',
     unitZh: '精华',
     unitEn: 'Vitus',
+  },
+  {
+    key: 'steelEssenceGainMin',
+    kind: 'steel_essence_gain',
+    zh: '钢铁精华获取阈值',
+    en: 'Steel Essence gain',
+    unitZh: '精华',
+    unitEn: 'Essence',
+  },
+  {
+    key: 'ayaGainMin',
+    kind: 'aya_gain',
+    zh: '阿耶获取阈值',
+    en: 'Aya gain',
+    unitZh: '阿耶',
+    unitEn: 'Aya',
   },
   {
     key: 'kuvaGainMin',
@@ -275,6 +278,7 @@ export default function OrdisReactionSettings({
   const [ordisAppearance, setOrdisAppearance] = useOrdisAppearance();
   const [ordisSoundEnabled, setOrdisSoundEnabled] = useOrdisSoundEnabled();
   const [subTab, setSubTab] = useState<OrdisSettingsSubTab>(initialSubTab);
+  const { reduced } = useMotion();
 
   useEffect(() => {
     setSubTab(initialSubTab);
@@ -329,6 +333,17 @@ export default function OrdisReactionSettings({
       const detail = (e as CustomEvent<OrdisStoredState | undefined>).detail;
       setCompanionState(detail ?? readCompanionState());
     };
+    const onAppearanceSync = (e: Event) => {
+      const detail = (e as CustomEvent<{ appearance?: OrdisAppearance } | undefined>).detail;
+      if (detail?.appearance) {
+        const nextAppearance = parseOrdisAppearance(detail.appearance);
+        setCompanionState(prev =>
+          prev.appearance === nextAppearance ? prev : { ...prev, appearance: nextAppearance },
+        );
+      } else {
+        setCompanionState(readCompanionState());
+      }
+    };
     const onStorage = (e: StorageEvent) => {
       if (
         e.key === ASSISTANT_PROFILES_STORAGE_KEY ||
@@ -340,17 +355,52 @@ export default function OrdisReactionSettings({
       }
     };
     window.addEventListener(ORDIS_STATE_SYNC_EVENT, onStateSync);
+    window.addEventListener(ORDIS_APPEARANCE_EVENT, onAppearanceSync);
     window.addEventListener(ASSISTANT_CONFIG_UPDATED_EVENT, syncAssistantState);
     window.addEventListener('storage', onStorage);
     window.addEventListener('focus', syncAssistantState);
+    const offNativeState = native
+      ? listen<OrdisStoredState>('ordis-state-sync', event => {
+          if (!aliveRef.current || !event.payload) return;
+          const parsed = parseOrdisState(JSON.stringify(event.payload));
+          try {
+            const cur = readCompanionState();
+            if (serializeOrdisState(cur) !== serializeOrdisState(parsed)) {
+              localStorage.setItem(ORDIS_STORAGE_KEY, serializeOrdisState(parsed));
+            }
+          } catch {
+            // Ignore storage errors.
+          }
+          setCompanionState(parsed);
+        })
+      : null;
+    const offFloatState = native
+      ? listen<{ hidden?: boolean }>('ordis-float-state', event => {
+          if (!aliveRef.current || typeof event.payload?.hidden !== 'boolean') return;
+          const nextHidden = event.payload.hidden;
+          setCompanionState(prev => {
+            if (prev.hidden === nextHidden) return prev;
+            const next = { ...readCompanionState(), hidden: nextHidden };
+            try {
+              localStorage.setItem(ORDIS_STORAGE_KEY, serializeOrdisState(next));
+            } catch {
+              // Ignore storage errors.
+            }
+            return next;
+          });
+        })
+      : null;
     return () => {
       aliveRef.current = false;
       genAbortRef.current?.abort();
       genAbortRef.current = null;
       window.removeEventListener(ORDIS_STATE_SYNC_EVENT, onStateSync);
+      window.removeEventListener(ORDIS_APPEARANCE_EVENT, onAppearanceSync);
       window.removeEventListener(ASSISTANT_CONFIG_UPDATED_EVENT, syncAssistantState);
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('focus', syncAssistantState);
+      void offNativeState?.then(fn => fn()).catch(() => {});
+      void offFloatState?.then(fn => fn()).catch(() => {});
     };
   }, []);
 
@@ -419,6 +469,22 @@ export default function OrdisReactionSettings({
     );
   };
 
+  const handleShowcaseAction = (actionId: CompanionShowcaseActionId) => {
+    if (reduced) return;
+    if (companionState.hidden) {
+      handleToggleFloatingVisible(true);
+    }
+    const payload = { showcase: actionId };
+    try {
+      window.dispatchEvent(new CustomEvent(ORDIS_BEHAVIOR_EVENT, { detail: payload }));
+    } catch {
+      // Ignore non-browser environments.
+    }
+    if (native) {
+      void emit('ordis-behavior', payload).catch(() => {});
+    }
+  };
+
   const aiValidation = validateAssistantConfig(assistantConfig, hasSavedKey);
   const aiConfigured = aiValidation.ok;
   const cachedLineCount = countOrdisQuipPackLines(pack);
@@ -474,6 +540,8 @@ export default function OrdisReactionSettings({
     genAbortRef.current = controller;
     setGenerating(true);
     try {
+      const { generateOrdisQuipPack } = await import('./assistantClient');
+      if (!aliveRef.current || controller.signal.aborted) return;
       const freshPack = await generateOrdisQuipPack({
         config: currentProfile,
         profileId: currentProfile.id,
@@ -613,15 +681,27 @@ export default function OrdisReactionSettings({
             key={id}
             type="button"
             role="tab"
-            className="ordisSettingsSubTab"
+            className="ordisSettingsSubTab motionTabBtn"
             aria-selected={subTab === id}
             onClick={() => setSubTab(id)}
           >
-            <span>{label}</span>
+            {subTab === id && (
+              <TabPill
+                layoutId="ordis-settings-subtab-pill"
+                className="motionTabPill ordisSettingsSubTabPill"
+              />
+            )}
+            <span className="motionTabLabel">{label}</span>
           </button>
         ))}
       </div>
 
+      <m.div
+        key={subTab}
+        className="ordisSettingsSubPanel"
+        role="tabpanel"
+        {...panelSwitchMotionProps(reduced)}
+      >
       {subTab === 'companion' && (
         <>
           <section
@@ -785,6 +865,37 @@ export default function OrdisReactionSettings({
                     </button>
                   );
                 })}
+              </div>
+
+              <div
+                className="ordisShowcaseBar"
+                role="group"
+                aria-label={L('动作试演', 'Action Showcase')}
+              >
+                <span className="ordisShowcaseLabel">
+                  <Play size={11} aria-hidden="true" />
+                  <span>{L('动作试演', 'Showcase')}</span>
+                </span>
+                <div className="ordisShowcasePills">
+                  {getCompanionShowcaseActions(ordisAppearance).map(act => (
+                    <button
+                      key={act.id}
+                      type="button"
+                      disabled={reduced}
+                      className="ordisShowcasePill"
+                      title={
+                        reduced
+                          ? L('减少动效已开启，动作试演已停用', 'Disabled while Reduce Motion is active')
+                          : en
+                            ? act.titleEn
+                            : act.titleZh
+                      }
+                      onClick={() => handleShowcaseAction(act.id)}
+                    >
+                      {en ? act.shortEn : act.shortZh}
+                    </button>
+                  ))}
+                </div>
               </div>
             </div>
           </section>
@@ -1187,8 +1298,8 @@ export default function OrdisReactionSettings({
                 <span>{L('启用 Ordis 交易与资源动态反应', 'Enable Ordis trade & resource reactions')}</span>
                 <small>
                   {L(
-                    '感知白金交易、MOD 强化、洗紫卡、虚空商人消费与阿耶兑换并播报动效',
-                    'React with visuals and balance counters for Platinum trades, Endo, Kuva, Ducats, and Aya exchanges',
+                    '感知白金交易、钢铁精华与阿耶收获、MOD 强化、洗紫卡及虚空商人消费并播报加算动效',
+                    'React with addition counters and visuals for Platinum trades, Steel Essence, Aya, Endo, Kuva, and Ducats',
                   )}
                 </small>
               </div>
@@ -1350,6 +1461,7 @@ export default function OrdisReactionSettings({
           </details>
         </>
       )}
+      </m.div>
     </>
   );
 }

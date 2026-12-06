@@ -1,8 +1,11 @@
 {
   "name": "myframe-desktop",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "private": true,
   "type": "module",
+  "engines": {
+    "node": ">=22.6.0"
+  },
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 4318 --strictPort",
     "build": "tsc --noEmit && vite build",

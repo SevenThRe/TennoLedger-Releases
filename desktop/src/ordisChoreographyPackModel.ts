@@ -98,6 +98,46 @@ export const BUILTIN_ORDIS_CHOREOGRAPHY_CLIPS: readonly OrdisChoreographyClip[] 
     source: 'builtin',
     createdAtMs: 0,
   },
+  {
+    id: 'void-relic-jackpot',
+    name: '虚空开核桃庆典 / Void Relic Gold Drop',
+    description: '凝聚虚空反应物启封后纪遗物 → 金色稀有掉落破壳而出 → 欢呼转圈',
+    triggers: ['开核桃', '开遗物', '出金庆典', 'relic crack', 'gold drop'],
+    caption: '十份虚空反应物齐聚——金色稀有掉落析出！',
+    steps: [
+      { mood: 'curious', turnX: -0.35, lookY: -0.18, blink: true, durationMs: 420 },
+      { mood: 'happy', action: 'relic_crack', durationMs: 2520 },
+      { mood: 'happy', action: 'spin_joy', blink: true, durationMs: 1000 },
+    ],
+    source: 'builtin',
+    createdAtMs: 0,
+  },
+  {
+    id: 'owl-hunter-sweep',
+    name: '夜枭猎手巡检 / Tactical Scanner Sweep',
+    description: '展开全息锥形扫描阵列横掠左中右扇区 → 双重锁定确认 → 自信颔首',
+    triggers: ['全息扫描', '夜枭巡检', '战术扫描', 'scanner sweep', 'owl scan'],
+    caption: '全域光学探针巡检完毕，周边扇区轨迹已锁定。',
+    steps: [
+      { mood: 'curious', action: 'scanner_sweep', durationMs: 2320 },
+      { mood: 'smug', turnX: 0.36, lookY: -0.12, blink: true, durationMs: 950 },
+    ],
+    source: 'builtin',
+    createdAtMs: 0,
+  },
+  {
+    id: 'shawzin-chamber-jam',
+    name: '三线琴摸鱼小调 / Orokin Shawzin Jam',
+    description: '伴随五拍奥罗金五声音阶拨弦节拍律动摇摆 → 温柔致意收尾',
+    triggers: ['三线琴', '弹三线琴', '奏乐', 'shawzin', 'shawzin jam'],
+    caption: '拨一段奥罗金五声小调，愿弦音平复漫长航程。',
+    steps: [
+      { mood: 'happy', action: 'shawzin_jam', durationMs: 2620 },
+      { mood: 'comfort', turnX: -0.25, lookY: 0.18, blink: true, durationMs: 900 },
+    ],
+    source: 'builtin',
+    createdAtMs: 0,
+  },
 ];
 
 function sanitizeText(raw: unknown, maxLen: number): string {

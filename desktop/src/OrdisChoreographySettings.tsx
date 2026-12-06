@@ -10,7 +10,6 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { generateOrdisChoreographyClip } from './assistantClient';
 import {
   ASSISTANT_CONFIG_STORAGE_KEY,
   ASSISTANT_PROFILES_STORAGE_KEY,
@@ -21,7 +20,7 @@ import {
 import {
   listEnvAssistantKeyProfiles,
   listSavedAssistantKeyProfiles,
-} from './assistantRuntime';
+} from './assistantKeyProfiles';
 import { formatAssistantErrorMessage } from './assistant/errorModel';
 import { showErrorToast, showSuccessToast } from './appToast';
 import {
@@ -99,6 +98,7 @@ export default function OrdisChoreographySettings() {
         const first = check.errors[0];
         throw new Error(first ? (en ? first.messageEn : first.messageZh) : 'AI not configured');
       }
+      const { generateOrdisChoreographyClip } = await import('./assistantClient');
       const clip = await generateOrdisChoreographyClip({
         config: profile,
         profileId: profile.id,

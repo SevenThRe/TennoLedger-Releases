@@ -208,6 +208,14 @@ pub fn encode_unified(
 }
 
 pub fn restore_unified_extras(b: &Backup, app_data_dir: &Path) -> Result<(), String> {
+    restore_unified_extras_with_store(b, app_data_dir, None)
+}
+
+pub fn restore_unified_extras_with_store(
+    b: &Backup,
+    app_data_dir: &Path,
+    assistant_store: Option<&crate::assistant_sessions::AssistantSessionStore>,
+) -> Result<(), String> {
     std::fs::create_dir_all(app_data_dir).map_err(|e| e.to_string())?;
     if let Some(todos) = &b.todos {
         for (scope, list) in todos {
@@ -239,17 +247,32 @@ pub fn restore_unified_extras(b: &Backup, app_data_dir: &Path) -> Result<(), Str
             let _ = std::fs::remove_file(&tmp);
             return Err(crate::i18n_error::code("BACKUP_FORMAT_INVALID"));
         }
-        let target = app_data_dir.join("assistant-sessions.sqlite3");
-        if target.is_file() {
-            let _ = std::fs::copy(&target, app_data_dir.join("assistant-sessions.sqlite3.bak"));
-        }
-        // Remove stale WAL/SHM sidecar files before replacing the SQLite database file.
-        let _ = std::fs::remove_file(app_data_dir.join("assistant-sessions.sqlite3-wal"));
-        let _ = std::fs::remove_file(app_data_dir.join("assistant-sessions.sqlite3-shm"));
-        if let Err(err) = std::fs::rename(&tmp, &target) {
+        let replace_db = || -> Result<(), String> {
+            let target = app_data_dir.join("assistant-sessions.sqlite3");
+            if target.is_file() {
+                let _ = std::fs::copy(&target, app_data_dir.join("assistant-sessions.sqlite3.bak"));
+            }
+            for sidecar in [
+                app_data_dir.join("assistant-sessions.sqlite3-wal"),
+                app_data_dir.join("assistant-sessions.sqlite3-shm"),
+            ] {
+                if let Err(err) = std::fs::remove_file(&sidecar) {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        return Err(err.to_string());
+                    }
+                }
+            }
+            std::fs::rename(&tmp, &target).map_err(|e| e.to_string())
+        };
+        let res = if let Some(store) = assistant_store {
+            store.with_paused_connection(replace_db)
+        } else {
+            replace_db()
+        };
+        if res.is_err() {
             let _ = std::fs::remove_file(&tmp);
-            return Err(err.to_string());
         }
+        res?;
     }
     Ok(())
 }
@@ -418,6 +441,85 @@ pub fn write_bytes(path:&std::path::Path,input:&[u8])->Result<(),String>{
             .unwrap();
         assert_eq!(title, "Hello Ordis");
         drop(restored_conn);
+        let _ = std::fs::remove_dir_all(&src_dir);
+        let _ = std::fs::remove_dir_all(&dst_dir);
+    }
+
+    #[test]
+    fn unified_restore_pauses_and_reopens_live_assistant_session_store() {
+        let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
+        let src_dir = std::env::temp_dir().join(format!(
+            "tennoledger-live-restore-src-{}-{nanos}",
+            std::process::id()
+        ));
+        let dst_dir = std::env::temp_dir().join(format!(
+            "tennoledger-live-restore-dst-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&dst_dir).unwrap();
+
+        let src_store = crate::assistant_sessions::AssistantSessionStore::open_in_dir(&src_dir).unwrap();
+        src_store
+            .upsert_turn(
+                Some("default"),
+                &crate::assistant_sessions::SessionUpsertInput {
+                    id: "restored-sess".into(),
+                    title: "Restored From Backup".into(),
+                    pinned: Some(true),
+                    rolling_summary: None,
+                    summary_upto_seq: None,
+                    created_at_ms: 1000,
+                    updated_at_ms: 2000,
+                },
+                &[],
+            )
+            .unwrap();
+        drop(src_store);
+
+        let account = AccountBackup {
+            inventory_changes: None,
+            account_scope: crate::account_scope::LEGACY.into(),
+            data: domain::Dataset::default(),
+            collection: None,
+            arbitration_runs: vec![],
+            arbitration_node_notes: BTreeMap::new(),
+        };
+        let encoded = encode_unified(
+            domain::Dataset::default(),
+            None,
+            crate::account_scope::LEGACY.into(),
+            vec![account],
+            &src_dir,
+        )
+        .unwrap();
+        let decoded = decode(&encoded).unwrap();
+
+        let live_store = crate::assistant_sessions::AssistantSessionStore::open_in_dir(&dst_dir).unwrap();
+        live_store
+            .upsert_turn(
+                Some("default"),
+                &crate::assistant_sessions::SessionUpsertInput {
+                    id: "live-old".into(),
+                    title: "Live Pre-Restore".into(),
+                    pinned: None,
+                    rolling_summary: None,
+                    summary_upto_seq: None,
+                    created_at_ms: 500,
+                    updated_at_ms: 500,
+                },
+                &[],
+            )
+            .unwrap();
+
+        restore_unified_extras_with_store(&decoded, &dst_dir, Some(&live_store)).unwrap();
+
+        let sessions = live_store.list(Some("default"), 10, None).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].id, "restored-sess");
+        assert_eq!(sessions[0].title, "Restored From Backup");
+
+        drop(live_store);
         let _ = std::fs::remove_dir_all(&src_dir);
         let _ = std::fs::remove_dir_all(&dst_dir);
     }

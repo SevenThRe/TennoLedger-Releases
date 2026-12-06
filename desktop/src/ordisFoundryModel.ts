@@ -4,6 +4,10 @@
  * and supports master disable, category filtering, and explicit item whitelist.
  * Zero React/Tauri/DOM dependencies (ARCH001 pure model).
  */
+import {
+  parseCompanionAppearance,
+  type OrdisAppearance,
+} from './companionPetRegistryModel.ts';
 import { craftingNames } from './itemNames.ts';
 import type { PendingRecipeEntry, PendingRecipeMeta } from './pendingFoundryModel.ts';
 
@@ -38,6 +42,21 @@ export type FoundryOfficialNameEntry = {
   en: string;
   zh: string;
 };
+
+export type FoundryItemMeta = {
+  en?: string;
+  zh?: string;
+  image?: string;
+  imageUrl?: string;
+};
+
+export type FoundryExtraMeta =
+  | (NonNullable<PendingRecipeMeta> & {
+      items?: readonly FoundryCatalogItemLike[];
+      foundryItems?: Readonly<Record<string, FoundryItemMeta>>;
+    })
+  | null
+  | undefined;
 
 export type FoundryCatalogItemLike = {
   id: string;
@@ -303,6 +322,30 @@ function lookupOfficialName(
   return fallback;
 }
 
+function lookupFoundryItemMeta(
+  foundryItems: Readonly<Record<string, FoundryItemMeta>> | undefined,
+  outputId: string,
+  jobItemType: string,
+): FoundryItemMeta | undefined {
+  if (!foundryItems) return undefined;
+  const canonOut = canonicalLotusId(outputId);
+  const canonJob = canonicalLotusId(jobItemType);
+  const candidates = [
+    outputId,
+    canonOut,
+    jobItemType,
+    canonJob,
+    canonOut.replace(/Blueprint$/i, ''),
+    canonJob.replace(/Blueprint$/i, ''),
+  ];
+  for (const key of candidates) {
+    if (!key) continue;
+    const hit = foundryItems[key];
+    if (hit) return hit;
+  }
+  return undefined;
+}
+
 function fallbackDisplayName(itemId: string): string {
   const tail = itemId.split('/').pop() ?? itemId;
   const stripped = tail
@@ -325,7 +368,7 @@ export function reconcileFoundryCompletions(params: {
   scope: string;
   entries: readonly PendingRecipeEntry[] | null | undefined;
   catalog: readonly FoundryCatalogItemLike[];
-  extraMeta?: PendingRecipeMeta;
+  extraMeta?: FoundryExtraMeta;
   officialNames?: ReadonlyMap<string, FoundryOfficialNameEntry>;
   prefs: OrdisFoundryPreferences;
   nowMs: number;
@@ -403,6 +446,17 @@ export function reconcileFoundryCompletions(params: {
 
   const bpToOutput = buildBlueprintToOutputMap(catalog, extraMeta);
   const catalogById = new Map(catalog.map(item => [item.id, item]));
+  const extraItemsById = new Map<string, FoundryCatalogItemLike>();
+  if (Array.isArray(extraMeta?.items)) {
+    for (const item of extraMeta.items) {
+      if (!item?.id) continue;
+      extraItemsById.set(item.id, item);
+      const canon = canonicalLotusId(item.id);
+      if (canon !== item.id && !extraItemsById.has(canon)) {
+        extraItemsById.set(canon, item);
+      }
+    }
+  }
   const namingMap = new Map(
     catalog.map(item => [
       item.id,
@@ -428,6 +482,11 @@ export function reconcileFoundryCompletions(params: {
     const outputId = bpToOutput.get(job.itemType) ?? job.itemType;
     const catOutput = catalogById.get(outputId);
     const catItem = catOutput ?? catalogById.get(job.itemType);
+    const extraItem =
+      extraItemsById.get(outputId) ??
+      extraItemsById.get(canonicalLotusId(outputId)) ??
+      extraItemsById.get(job.itemType);
+    const foundryMeta = lookupFoundryItemMeta(extraMeta?.foundryItems, outputId, job.itemType);
     const official = lookupOfficialName(officialNames, outputId, job.itemType);
 
     let nameEn = '';
@@ -438,8 +497,12 @@ export function reconcileFoundryCompletions(params: {
       } else {
         nameEn = qEn;
       }
+    } else if (foundryMeta?.en && !isGenericBlueprintLabel(foundryMeta.en)) {
+      nameEn = foundryMeta.en;
     } else if (official?.en && !isGenericBlueprintLabel(official.en)) {
       nameEn = official.en;
+    } else if (extraItem?.name?.trim() && !isGenericBlueprintLabel(extraItem.name)) {
+      nameEn = extraItem.name.trim();
     } else if (catItem?.name?.trim() && !isGenericBlueprintLabel(catItem.name)) {
       nameEn = qualifyEn(catItem.id);
     } else {
@@ -447,9 +510,11 @@ export function reconcileFoundryCompletions(params: {
     }
 
     const qZh = catOutput ? qualifyZh(outputId) : '';
+    const bestOfficialZh =
+      (official?.zh && !isGenericBlueprintLabel(official.zh) ? official.zh : '') ||
+      (foundryMeta?.zh && !isGenericBlueprintLabel(foundryMeta.zh) ? foundryMeta.zh : '');
     const preferOfficialZh =
-      Boolean(official?.zh) &&
-      !isGenericBlueprintLabel(official?.zh) &&
+      Boolean(bestOfficialZh) &&
       (!catOutput ||
         isGenericBlueprintLabel(catOutput.name) ||
         isBareGenericPartLabel(qZh) ||
@@ -457,12 +522,14 @@ export function reconcileFoundryCompletions(params: {
         !catOutput.zh?.trim());
 
     let nameZh = '';
-    if (preferOfficialZh && official?.zh) {
-      nameZh = official.zh;
+    if (preferOfficialZh && bestOfficialZh) {
+      nameZh = bestOfficialZh;
     } else if (catOutput && qZh && !isGenericBlueprintLabel(qZh)) {
       nameZh = qZh;
-    } else if (official?.zh && !isGenericBlueprintLabel(official.zh)) {
-      nameZh = official.zh;
+    } else if (bestOfficialZh) {
+      nameZh = bestOfficialZh;
+    } else if (extraItem?.zh?.trim() && !isGenericBlueprintLabel(extraItem.zh)) {
+      nameZh = extraItem.zh.trim();
     } else if (catItem?.zh?.trim() && !isGenericBlueprintLabel(catItem.zh)) {
       nameZh = qualifyZh(catItem.id);
     } else {
@@ -473,12 +540,25 @@ export function reconcileFoundryCompletions(params: {
       itemId: outputId,
       itemType: job.itemType,
       name: nameEn,
-      catalogCategory: catItem?.category,
+      catalogCategory: catItem?.category ?? extraItem?.category,
     });
 
     if (!shouldNotifyFoundryItem(prefs, outputId, job.itemType, foundryCategory)) {
       continue;
     }
+
+    const catImg = catItem?.image?.trim() || '';
+    const resolvedImage =
+      (catImg && catImg !== GENERIC_BLUEPRINT_ARTWORK ? catImg : '') ||
+      foundryMeta?.image?.trim() ||
+      extraItem?.image?.trim() ||
+      catImg;
+    const resolvedImageUrl =
+      (catImg && catImg !== GENERIC_BLUEPRINT_ARTWORK ? catItem?.imageUrl?.trim() : '') ||
+      foundryMeta?.imageUrl?.trim() ||
+      extraItem?.imageUrl?.trim() ||
+      catItem?.imageUrl?.trim() ||
+      '';
 
     completedNotices.push({
       id: `foundry-${key}`,
@@ -487,9 +567,13 @@ export function reconcileFoundryCompletions(params: {
       nameEn,
       nameZh,
       foundryCategory,
-      ...(catItem?.category ? { catalogCategory: catItem.category } : {}),
-      ...(catItem?.image ? { image: catItem.image } : {}),
-      ...(catItem?.imageUrl ? { imageUrl: catItem.imageUrl } : {}),
+      ...(catItem?.category
+        ? { catalogCategory: catItem.category }
+        : extraItem?.category
+          ? { catalogCategory: extraItem.category }
+          : {}),
+      ...(resolvedImage ? { image: resolvedImage } : {}),
+      ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl } : {}),
       completedAtMs: job.completionMs,
     });
   }
@@ -505,6 +589,30 @@ export function reconcileFoundryCompletions(params: {
   };
 }
 
+export type FoundryPreviewSelection = {
+  items: OrdisFoundryReadyNotice[];
+  totalCount: number;
+  overflowCount: number;
+};
+
+export type FoundryCardFanPose = {
+  tx: number;
+  ty: number;
+  rotDeg: number;
+  scale: number;
+  zIndex: number;
+  hoverTx: number;
+  hoverTy: number;
+  hoverRotDeg: number;
+};
+
+function hasNonGenericFoundryArtwork(notice: OrdisFoundryReadyNotice): boolean {
+  const img = notice.image?.trim();
+  if (img && img !== GENERIC_BLUEPRINT_ARTWORK) return true;
+  const url = notice.imageUrl?.trim();
+  return Boolean(url && url !== GENERIC_BLUEPRINT_ARTWORK);
+}
+
 export function selectPrimaryFoundryNotice(
   notices: readonly OrdisFoundryReadyNotice[],
 ): OrdisFoundryReadyNotice {
@@ -516,41 +624,214 @@ export function selectPrimaryFoundryNotice(
   );
 }
 
+export function selectFoundryPreviewNotices(
+  notices: readonly OrdisFoundryReadyNotice[],
+  maxCount = 3,
+): FoundryPreviewSelection {
+  if (notices.length === 0) {
+    return { items: [], totalCount: 0, overflowCount: 0 };
+  }
+
+  const limit = Number.isFinite(maxCount) ? Math.min(3, Math.max(1, Math.floor(maxCount))) : 3;
+  const uniqueByKey = new Map<string, OrdisFoundryReadyNotice>();
+
+  for (let i = 0; i < notices.length; i += 1) {
+    const notice = notices[i];
+    const key = notice.itemId.trim() || notice.id || `notice-${i}`;
+    const existing = uniqueByKey.get(key);
+    if (!existing) {
+      uniqueByKey.set(key, notice);
+    } else if (!hasNonGenericFoundryArtwork(existing) && hasNonGenericFoundryArtwork(notice)) {
+      uniqueByKey.set(key, notice);
+    }
+  }
+
+  const withArtwork: OrdisFoundryReadyNotice[] = [];
+  const fallback: OrdisFoundryReadyNotice[] = [];
+  for (const notice of uniqueByKey.values()) {
+    if (hasNonGenericFoundryArtwork(notice)) {
+      withArtwork.push(notice);
+    } else {
+      fallback.push(notice);
+    }
+  }
+
+  const items = [...withArtwork, ...fallback].slice(0, limit);
+  return {
+    items,
+    totalCount: notices.length,
+    overflowCount: Math.max(0, notices.length - items.length),
+  };
+}
+
+export function computeFoundryCardFan(count: number): FoundryCardFanPose[] {
+  if (!Number.isFinite(count) || count <= 0) return [];
+  const clamped = Math.floor(count);
+  if (clamped === 1) {
+    return [
+      {
+        tx: 0,
+        ty: 0,
+        rotDeg: 0,
+        scale: 1,
+        zIndex: 1,
+        hoverTx: 0,
+        hoverTy: 0,
+        hoverRotDeg: 0,
+      },
+    ];
+  }
+  if (clamped === 2) {
+    return [
+      {
+        tx: -9,
+        ty: 2,
+        rotDeg: -10,
+        scale: 0.88,
+        zIndex: 1,
+        hoverTx: -12,
+        hoverTy: 2,
+        hoverRotDeg: -13,
+      },
+      {
+        tx: 8,
+        ty: -1,
+        rotDeg: 7,
+        scale: 0.94,
+        zIndex: 2,
+        hoverTx: 11,
+        hoverTy: -2,
+        hoverRotDeg: 10,
+      },
+    ];
+  }
+  return [
+    {
+      tx: 0,
+      ty: -2,
+      rotDeg: 0,
+      scale: 0.92,
+      zIndex: 3,
+      hoverTx: 0,
+      hoverTy: -4,
+      hoverRotDeg: 0,
+    },
+    {
+      tx: -14,
+      ty: 4,
+      rotDeg: -14,
+      scale: 0.82,
+      zIndex: 1,
+      hoverTx: -18,
+      hoverTy: 5,
+      hoverRotDeg: -18,
+    },
+    {
+      tx: 14,
+      ty: 4,
+      rotDeg: 14,
+      scale: 0.82,
+      zIndex: 2,
+      hoverTx: 18,
+      hoverTy: 5,
+      hoverRotDeg: 18,
+    },
+  ];
+}
+
 export function formatFoundryReadyMessage(
   notice: OrdisFoundryReadyNotice,
   en: boolean,
+  appearance?: OrdisAppearance,
 ): string {
   const itemName = en ? notice.nameEn : notice.nameZh || notice.nameEn;
+  const effective = appearance !== undefined ? parseCompanionAppearance(appearance) : 'sentinel';
+  if (effective === 'daklo') {
+    return en
+      ? `"${itemName}" has concluded fabrication in the Foundry, Tenno—ready for archival inspection and claim.`
+      : `「${itemName}」已于铸造厂竣工，腾诺，烦请移步核验领取。`;
+  }
+  if (effective === 'cephalon') {
+    return en
+      ? `Operator, Orbiter Foundry telemetry confirms "${itemName}" is complete and ready to claim.`
+      : `指挥官，全息铸造队列回报：「${itemName}」已锻造完成，现可从铸造厂领取。`;
+  }
+  if (effective === 'dafeiyu') {
+    return en
+      ? `Ding! "${itemName}" is fresh out of the Foundry like steamed white rice—come claim it!`
+      : `叮咚！「${itemName}」像热腾腾的白饭一样出锅啦，主人快来铸造厂端走吧～`;
+  }
   return en
-    ? `"${itemName}" has finished crafting in the Foundry—claim it before it gathers dust, Operator.`
-    : `「${itemName}」在铸造厂蹲好了，快领走，别让它占着炉子吃灰。`;
+    ? `"${itemName}" has finished crafting in the Foundry and is ready to claim.`
+    : `「${itemName}」已在铸造厂锻造完成，随时可以领取。`;
 }
 
 export function formatFoundryReadyBatchMessage(
   notices: readonly OrdisFoundryReadyNotice[],
   en: boolean,
+  appearance?: OrdisAppearance,
 ): string {
   if (notices.length === 0) return '';
-  if (notices.length === 1) return formatFoundryReadyMessage(notices[0], en);
+  if (notices.length === 1) return formatFoundryReadyMessage(notices[0], en, appearance);
 
+  const effective = appearance !== undefined ? parseCompanionAppearance(appearance) : 'sentinel';
   const labels = notices.map(n => (en ? n.nameEn : n.nameZh || n.nameEn));
   if (notices.length <= 3) {
     if (!en) {
-      return `${labels.map(l => `「${l}」`).join('、')}全造完了，再不领铸造厂都要嫌挤了。`;
+      const joined = labels.map(l => `「${l}」`).join('、');
+      if (effective === 'daklo') {
+        return `${joined}均已在铸造厂竣工，腾诺，请按序清点领取。`;
+      }
+      if (effective === 'cephalon') {
+        return `指挥官，铸造厂队列回报：${joined}均已锻造完成，现可领取。`;
+      }
+      if (effective === 'dafeiyu') {
+        return `${joined}都热腾腾出锅啦！主人快来铸造厂开饭领取～`;
+      }
+      return `${joined}已在铸造厂锻造完成，可以前往领取。`;
     }
     const enList =
       labels.length === 2
         ? `"${labels[0]}" and "${labels[1]}"`
         : `"${labels[0]}", "${labels[1]}", and "${labels[2]}"`;
-    return `${enList} have finished crafting in the Foundry—claim them before they crowd the bench, Operator.`;
+    if (effective === 'daklo') {
+      return `${enList} have concluded fabrication in the Foundry, Tenno—ready for claim.`;
+    }
+    if (effective === 'cephalon') {
+      return `Operator, Foundry telemetry confirms ${enList} are complete and ready to claim.`;
+    }
+    if (effective === 'dafeiyu') {
+      return `Ding! ${enList} just came out of the Foundry piping hot—come claim them!`;
+    }
+    return `${enList} have finished crafting in the Foundry and are ready to claim.`;
   }
 
   if (!en) {
-    return `${labels
+    const head = labels
       .slice(0, 3)
       .map(l => `「${l}」`)
-      .join('、')}等 ${notices.length} 件道具都造好了，您这是打算在铸造厂开仓库吗？`;
+      .join('、');
+    if (effective === 'daklo') {
+      return `${head}等 ${notices.length} 件造物已于铸造厂竣工，腾诺，请移步清点领取。`;
+    }
+    if (effective === 'cephalon') {
+      return `指挥官，铸造厂队列回报：${head}等 ${notices.length} 件装备已锻造完成，现可领取。`;
+    }
+    if (effective === 'dafeiyu') {
+      return `${head}等 ${notices.length} 件好东西都出锅啦！主人快来铸造厂收菜吧～`;
+    }
+    return `${head}等 ${notices.length} 件道具均已锻造完成，可以前往铸造厂领取。`;
   }
   const rest = notices.length - 3;
-  return `"${labels[0]}", "${labels[1]}", "${labels[2]}" and ${rest} more ${rest === 1 ? 'item' : 'items'} have finished crafting in the Foundry—are we opening a warehouse, Operator?`;
+  const moreLabel = `${rest} more ${rest === 1 ? 'item' : 'items'}`;
+  if (effective === 'daklo') {
+    return `"${labels[0]}", "${labels[1]}", "${labels[2]}" and ${moreLabel} have concluded fabrication in the Foundry, Tenno—ready for claim.`;
+  }
+  if (effective === 'cephalon') {
+    return `Operator, Foundry telemetry confirms "${labels[0]}", "${labels[1]}", "${labels[2]}" and ${moreLabel} are complete and ready to claim.`;
+  }
+  if (effective === 'dafeiyu') {
+    return `"${labels[0]}", "${labels[1]}", "${labels[2]}" and ${moreLabel} are piping hot out of the Foundry—come claim them!`;
+  }
+  return `"${labels[0]}", "${labels[1]}", "${labels[2]}" and ${moreLabel} have finished crafting in the Foundry and are ready to claim.`;
 }

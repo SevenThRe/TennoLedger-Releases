@@ -46,7 +46,11 @@ export type ActivityProgressSnapshot = {
   capturedAt: string;
   dailyFocusRemaining?: number | null;
   completedSorties?: string[];
+  lastSortieRewardId?: string | null;
   lastSortieRewardAt?: string | null;
+  completedLiteSorties?: string[];
+  lastLiteSortieRewardId?: string | null;
+  lastLiteSortieRewardAt?: string | null;
   periodicCompletions?: PeriodicCompletion[];
   entratiVaultCount?: number | null;
   entratiVaultResetAt?: string | null;
@@ -56,6 +60,7 @@ export type ActivityProgressSnapshot = {
   calendarCompletedDay?: number | null;
   calendarCompletedChallengeDay?: number | null;
   completedSeasonChallenges?: string[];
+  completedSeasonChallengeIds?: string[];
   simarisDailyAvailable?: SimarisDailyTask | null;
   recentVendorPurchases?: VendorPurchaseRecord[];
   questsKnown?: boolean;
@@ -82,8 +87,11 @@ export type WeeklyVendorId = 'teshin' | 'bird3' | 'palladino' | 'yonta';
 
 export type SessionActivityCompletions = {
   dayKey: string;
+  weekKey?: string | null;
   sortieKey?: string | null;
   sortieStages: number[];
+  archonKey?: string | null;
+  archonStages?: number[];
   hardDailyTags: string[];
   updatedAt: string | null;
 };
@@ -963,12 +971,53 @@ function isInCurrentUtcWeek(iso: string | null | undefined, now: number): boolea
   return ts >= start && ts < start + 7 * 86_400_000;
 }
 
+function isInCurrentUtcWeekInclusive(iso: string | null | undefined, now: number): boolean {
+  if (!iso) return false;
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return false;
+  const start = utcWeekStartMs(now);
+  return ts >= start && ts <= start + 7 * 86_400_000;
+}
+
 function isInWindow(iso: string | null | undefined, activation: string, expiry: string): boolean {
   if (!iso) return false;
   const ts = Date.parse(iso);
   const start = Date.parse(activation);
   const end = Date.parse(expiry);
   return Number.isFinite(ts) && Number.isFinite(start) && Number.isFinite(end) && ts >= start && ts <= end;
+}
+
+function normalizeActivityId(raw: string | null | undefined): string {
+  return (raw ?? '').trim().toLowerCase();
+}
+
+function activityIdsMatch(a: string | null | undefined, b: string | null | undefined): boolean {
+  const na = normalizeActivityId(a);
+  const nb = normalizeActivityId(b);
+  return na.length > 0 && na === nb;
+}
+
+function completedIdsContain(
+  list: readonly string[] | undefined,
+  targetId: string | null | undefined,
+): boolean {
+  const target = normalizeActivityId(targetId);
+  if (!target || !list || list.length === 0) return false;
+  return list.some(entry => normalizeActivityId(entry) === target);
+}
+
+function oidTimestampMs(raw: string | null | undefined): number | null {
+  const clean = (raw ?? '').trim();
+  if (!/^[0-9a-fA-F]{24}$/.test(clean)) return null;
+  const seconds = Number.parseInt(clean.slice(0, 8), 16);
+  if (!Number.isFinite(seconds) || seconds < 1_356_998_400 || seconds > 4_102_444_800) return null;
+  return seconds * 1000;
+}
+
+function isInSortieResetWindow(iso: string | null | undefined, sortieResetMs: number): boolean {
+  if (!iso || !Number.isFinite(sortieResetMs)) return false;
+  const ts = Date.parse(iso);
+  return Number.isFinite(ts) && ts >= sortieResetMs - 86_400_000 && ts <= sortieResetMs;
 }
 
 export function evaluateRoutineTasks(options: {
@@ -1007,22 +1056,70 @@ export function evaluateRoutineTasks(options: {
     const sortieNodes = sortie?.missions.map(m => m.node) ?? [];
     let stagesDone = 0;
     let source: RoutineEvidenceSource = 'none';
+    const sortieIdMatched = Boolean(
+      activity &&
+        sortie?.id &&
+        (completedIdsContain(activity.completedSorties, sortie.id) ||
+          activityIdsMatch(activity.lastSortieRewardId, sortie.id)),
+    );
     const sortieSnapshotFresh = Boolean(
       activity &&
-        (activityCurrentDaily || (sortie && isInWindow(activity.capturedAt, sortie.activation, sortie.expiry))),
+        (sortieIdMatched ||
+          activityCurrentDaily ||
+          (sortie
+            ? isInWindow(activity.capturedAt, sortie.activation, sortie.expiry)
+            : isInSortieResetWindow(activity.capturedAt, resets.sortie))),
     );
 
     if (sortieSnapshotFresh && activity) {
       source = 'inventory';
-      if (sortie && isInWindow(activity.lastSortieRewardAt, sortie.activation, sortie.expiry)) {
+      const rewardIdContradictsSortie = Boolean(
+        sortie?.id &&
+          activity.lastSortieRewardId &&
+          !activityIdsMatch(activity.lastSortieRewardId, sortie.id),
+      );
+      if (sortieIdMatched) {
         stagesDone = 3;
-      } else if (sortie && sortieNodes.length > 0) {
-        const completedSet = new Set(activity.completedSorties ?? []);
-        stagesDone = sortieNodes.filter(
-          n => completedSet.has(n) || completedSet.has(`${n}_${sortie.id}`),
-        ).length;
-        if (stagesDone === 0 && activity.lastSortieRewardAt && isInCurrentUtcDay(activity.lastSortieRewardAt, now)) {
-          stagesDone = 3;
+      } else {
+        for (const p of activity.periodicCompletions ?? []) {
+          const inCurrentSortie = sortie
+            ? isInWindow(p.completedAt, sortie.activation, sortie.expiry)
+            : isInSortieResetWindow(p.completedAt, resets.sortie);
+          if (!inCurrentSortie) continue;
+          const stageMatch = /^(?:Daily)?Sortie(?:Reward|Mission([123])|Stage([123]))?$/i.exec(p.tag);
+          if (stageMatch) {
+            const stageNum = Number(stageMatch[1] || stageMatch[2] || 3);
+            if (stageNum > stagesDone) stagesDone = Math.min(3, stageNum);
+          }
+        }
+        if (stagesDone < 3 && !rewardIdContradictsSortie) {
+          if (sortie && isInWindow(activity.lastSortieRewardAt, sortie.activation, sortie.expiry)) {
+            stagesDone = 3;
+          } else if (!sortie && isInSortieResetWindow(activity.lastSortieRewardAt, resets.sortie)) {
+            stagesDone = 3;
+          } else if (!sortie) {
+            const recentOidHit = (activity.completedSorties ?? []).some(entry => {
+              const ts = oidTimestampMs(entry);
+              return ts !== null && ts >= resets.sortie - 86_400_000 && ts <= resets.sortie;
+            });
+            if (recentOidHit) stagesDone = 3;
+          }
+        }
+        if (stagesDone < 3 && sortie && sortieNodes.length > 0) {
+          const completedSet = new Set(activity.completedSorties ?? []);
+          const nodeStages = sortieNodes.filter(
+            n => completedSet.has(n) || completedSet.has(`${n}_${sortie.id}`),
+          ).length;
+          if (nodeStages > stagesDone) stagesDone = nodeStages;
+          if (
+            stagesDone === 0 &&
+            !rewardIdContradictsSortie &&
+            !activity.lastSortieRewardId &&
+            activity.lastSortieRewardAt &&
+            isInCurrentUtcDay(activity.lastSortieRewardAt, now)
+          ) {
+            stagesDone = 3;
+          }
         }
       }
     }
@@ -1035,7 +1132,7 @@ export function evaluateRoutineTasks(options: {
       const maxStage = Math.max(...sessionActivity.sortieStages);
       if (maxStage > stagesDone) {
         stagesDone = Math.min(3, maxStage);
-        if (source === 'none') source = 'session_log';
+        source = 'session_log';
       }
     }
     if (stagesDone < 3 && manualDone(id, sortieKey)) {
@@ -1391,7 +1488,7 @@ export function evaluateRoutineTasks(options: {
     if (activityCurrentWeekly && activity) {
       source = 'inventory';
       const resetCurrent =
-        !activity.entratiVaultResetAt || isInCurrentUtcWeek(activity.entratiVaultResetAt, now);
+        !activity.entratiVaultResetAt || isInCurrentUtcWeekInclusive(activity.entratiVaultResetAt, now);
       const vaultUsed =
         resetCurrent && typeof activity.entratiVaultCount === 'number'
           ? Math.max(0, activity.entratiVaultCount)
@@ -1481,11 +1578,98 @@ export function evaluateRoutineTasks(options: {
     const archonNodes = archon?.missions.map(m => m.node) ?? [];
     let stages = 0;
     let source: RoutineEvidenceSource = 'none';
-    if (activityCurrentWeekly && activity) {
+    const archonIdMatched = Boolean(
+      activity &&
+        archon?.id &&
+        (completedIdsContain(activity.completedLiteSorties, archon.id) ||
+          activityIdsMatch(activity.lastLiteSortieRewardId, archon.id) ||
+          completedIdsContain(activity.completedSorties, archon.id)),
+    );
+    const archonSnapshotFresh = Boolean(
+      activity &&
+        (archonIdMatched ||
+          activityCurrentWeekly ||
+          (archon && isInWindow(activity.capturedAt, archon.activation, archon.expiry))),
+    );
+    if (archonSnapshotFresh && activity) {
       source = 'inventory';
-      if (archon && archonNodes.length > 0) {
-        const set = new Set(activity.completedSorties ?? []);
-        stages = archonNodes.filter(n => set.has(n) || set.has(`${n}_${archon.id}`)).length;
+      const rewardIdContradictsArchon = Boolean(
+        archon?.id &&
+          activity.lastLiteSortieRewardId &&
+          !activityIdsMatch(activity.lastLiteSortieRewardId, archon.id),
+      );
+      if (archonIdMatched) {
+        stages = 3;
+      } else {
+        for (const p of activity.periodicCompletions ?? []) {
+          const inCurrentArchon = archon
+            ? isInWindow(p.completedAt, archon.activation, archon.expiry)
+            : isInCurrentUtcWeek(p.completedAt, now);
+          if (!inCurrentArchon) continue;
+          const archonTagMatch = /^(?:LiteSortie|NarmerSortie|ArchonHunt)(?:Reward|(?:Mission|Stage)?([123]))?$/i.exec(
+            p.tag,
+          );
+          if (archonTagMatch) {
+            const stageNum = archonTagMatch[1] ? Number(archonTagMatch[1]) : 3;
+            if (stageNum > stages) stages = Math.min(3, stageNum);
+          }
+        }
+        if (stages < 3 && !rewardIdContradictsArchon) {
+          if (archon && isInWindow(activity.lastLiteSortieRewardAt, archon.activation, archon.expiry)) {
+            stages = 3;
+          } else if (!archon && isInCurrentUtcWeek(activity.lastLiteSortieRewardAt, now)) {
+            stages = 3;
+          } else if (!archon) {
+            const weekStart = utcWeekStartMs(now);
+            const weekEnd = weekStart + 7 * 86_400_000;
+            const recentOidHit = (activity.completedLiteSorties ?? []).some(entry => {
+              const ts = oidTimestampMs(entry);
+              return ts !== null && ts >= weekStart && ts < weekEnd;
+            });
+            if (recentOidHit) stages = 3;
+          }
+        }
+        if (stages < 3 && archon && archonNodes.length > 0) {
+          const liteSet = new Set(activity.completedLiteSorties ?? []);
+          const combinedSet = new Set([
+            ...(activity.completedLiteSorties ?? []),
+            ...(activity.completedSorties ?? []),
+          ]);
+          const nodeStages = archonNodes.filter(
+            n => liteSet.has(n) || combinedSet.has(`${n}_${archon.id}`),
+          ).length;
+          if (nodeStages > stages) stages = nodeStages;
+          if (
+            stages === 0 &&
+            !rewardIdContradictsArchon &&
+            !activity.lastLiteSortieRewardId &&
+            activity.lastLiteSortieRewardAt &&
+            isInCurrentUtcWeek(activity.lastLiteSortieRewardAt, now)
+          ) {
+            stages = 3;
+          }
+        }
+      }
+    }
+    const sessionThisWeek = Boolean(
+      sessionActivity &&
+        (sessionActivity.weekKey
+          ? sessionActivity.weekKey === weekKey
+          : sessionActivity.updatedAt
+            ? isInCurrentUtcWeek(sessionActivity.updatedAt, now)
+            : sessionToday),
+    );
+    const archonStageList = sessionActivity?.archonStages ?? [];
+    const sessionMatchesArchon = Boolean(
+      sessionActivity &&
+        archonStageList.length > 0 &&
+        (sessionActivity.archonKey ? sessionActivity.archonKey === archonKey : sessionThisWeek),
+    );
+    if (stages < 3 && sessionMatchesArchon) {
+      const maxStage = Math.max(...archonStageList);
+      if (maxStage > stages) {
+        stages = Math.min(3, maxStage);
+        source = 'session_log';
       }
     }
     if (stages < 3 && manualDone(id, archonKey)) {
@@ -1495,6 +1679,10 @@ export function evaluateRoutineTasks(options: {
     const status: RoutineStatus =
       stages >= 3 ? 'done' : stages > 0 ? 'in_progress' : source === 'none' ? 'unknown' : 'todo';
     const boss = formatBossLabel(archon?.boss, en);
+    const staleArchonHintZh =
+      activity && !archonSnapshotFresh ? '库存快照已过期，请同步本周数据' : '本周执刑官源力石奖励';
+    const staleArchonHintEn =
+      activity && !archonSnapshotFresh ? 'Inventory snapshot is stale — sync this week' : 'Weekly Archon Shard reward';
     tasks.push({
       id,
       period: 'weekly',
@@ -1504,13 +1692,13 @@ export function evaluateRoutineTasks(options: {
         status === 'done'
           ? '本周执刑官猎杀已完成'
           : status === 'unknown'
-            ? '本周执刑官源力石奖励'
+            ? staleArchonHintZh
             : `进度 ${stages} / 3 阶段`,
       summaryEn:
         status === 'done'
           ? 'Weekly Archon Hunt completed'
           : status === 'unknown'
-            ? 'Weekly Archon Shard reward'
+            ? staleArchonHintEn
             : `Progress ${stages} / 3 stages`,
       detailZh: boss ? `本周目标：${boss}` : undefined,
       detailEn: boss ? `Target: ${boss}` : undefined,
@@ -1581,19 +1769,18 @@ export function evaluateRoutineTasks(options: {
       if (progress.normal.known) {
         activeTracks.push({ labelZh: '普通', labelEn: 'Normal', state: progress.normal });
       }
-      if (progress.steelPath.known) {
-        activeTracks.push({ labelZh: '钢铁', labelEn: 'Steel Path', state: progress.steelPath });
-      }
-      target =
-        activeTracks.length > 0
-          ? activeTracks.reduce((sum, track) => sum + track.state.tierCount, 0)
-          : 10;
+      activeTracks.push({ labelZh: '钢铁', labelEn: 'Steel Path', state: progress.steelPath });
+      target = activeTracks.reduce((sum, track) => sum + track.state.tierCount, 0);
       current = activeTracks.reduce(
         (sum, track) => sum + Math.min(track.state.completedTiers, track.state.tierCount),
         0,
       );
-      source = activityCurrentWeekly || activeTracks.length > 0 ? 'inventory' : 'none';
-      let done = activeTracks.length > 0 && activeTracks.every(track => track.state.completed);
+      const anyTrackKnown = progress.normal.known || progress.steelPath.known;
+      source = activityCurrentWeekly || anyTrackKnown ? 'inventory' : 'none';
+      let done =
+        progress.steelPath.known &&
+        progress.steelPath.completed &&
+        (!progress.normal.known || progress.normal.completed);
       if (!done && manualDone(id, weekKey)) {
         current = target;
         done = true;
@@ -1764,67 +1951,80 @@ export function evaluateRoutineTasks(options: {
     const activeActs = world.nightwave.activeChallenges.filter(
       c => Date.parse(c.activation) <= now && Date.parse(c.expiry) > now,
     );
-    const weeklyActs = activeActs.filter(c => !c.daily);
-    const completedSet = new Set(activity?.completedSeasonChallenges ?? []);
-    let completedCount = 0;
-    let source: RoutineEvidenceSource = 'none';
-    if (activityCurrentWeekly && activity) {
-      source = 'inventory';
-      completedCount = weeklyActs.filter(c => {
-        const leaf = c.challenge.split('/').at(-1) ?? c.challenge;
-        return completedSet.has(c.challenge) || completedSet.has(leaf);
-      }).length;
-    }
-    const target = Math.max(1, weeklyActs.length);
-    if (completedCount < target && manualDone(id, weekKey)) {
-      completedCount = target;
-      source = 'manual';
-    }
-    const status: RoutineStatus =
-      completedCount >= target
-        ? 'done'
-        : completedCount > 0
-          ? 'in_progress'
-          : source === 'none'
-            ? 'unknown'
-            : 'todo';
-    tasks.push({
-      id,
-      period: 'weekly',
-      titleZh: '午夜电波周常行动',
-      titleEn: 'Nightwave Weekly Acts',
-      summaryZh:
-        status === 'done'
-          ? '本周电波行动已全部完成'
-          : status === 'unknown'
-            ? `本周共 ${target} 项电波行动（待同步本周数据）`
-            : `已完成 ${completedCount} / ${target} 项`,
-      summaryEn:
-        status === 'done'
-          ? 'All weekly Nightwave acts done'
-          : status === 'unknown'
-            ? `${target} active weekly acts (sync this week)`
-            : `${completedCount} / ${target} acts completed`,
-      status,
-      current: completedCount,
-      target,
-      source,
-      resetAt: weeklyResetIso,
-      resetKey: weekKey,
-      countdownText: countdown(weeklyResetIso, now, en),
-      priority: 68,
-      todoTemplate: {
-        title: en ? 'Nightwave Weekly Acts' : '午夜电波周常行动',
-        category: 'daily',
+    const weeklyActs = activeActs.filter(c => !c.daily && !/\/daily\//i.test(c.challenge));
+    if (weeklyActs.length > 0) {
+      const completedSet = new Set(activity?.completedSeasonChallenges ?? []);
+      const completedIdSet = new Set(
+        (activity?.completedSeasonChallengeIds ?? [])
+          .map(entry => normalizeActivityId(entry))
+          .filter(Boolean),
+      );
+      const useInstanceIds = completedIdSet.size > 0;
+      let completedCount = 0;
+      let source: RoutineEvidenceSource = 'none';
+      if (activityCurrentWeekly && activity) {
+        source = 'inventory';
+        completedCount = weeklyActs.filter(c => {
+          const normId = normalizeActivityId(c.id);
+          if (useInstanceIds) {
+            return Boolean(normId && completedIdSet.has(normId));
+          }
+          if (/\/daily\//i.test(c.challenge)) return false;
+          const leaf = c.challenge.split('/').at(-1) ?? c.challenge;
+          return completedSet.has(c.challenge) || completedSet.has(leaf);
+        }).length;
+      }
+      const target = weeklyActs.length;
+      if (completedCount < target && manualDone(id, weekKey)) {
+        completedCount = target;
+        source = 'manual';
+      }
+      const status: RoutineStatus =
+        completedCount >= target
+          ? 'done'
+          : completedCount > 0
+            ? 'in_progress'
+            : source === 'none'
+              ? 'unknown'
+              : 'todo';
+      tasks.push({
+        id,
+        period: 'weekly',
+        titleZh: '午夜电波周常行动',
+        titleEn: 'Nightwave Weekly Acts',
+        summaryZh:
+          status === 'done'
+            ? '本周电波行动已全部完成'
+            : status === 'unknown'
+              ? `本周共 ${target} 项电波行动（待同步本周数据）`
+              : `已完成 ${completedCount} / ${target} 项`,
+        summaryEn:
+          status === 'done'
+            ? 'All weekly Nightwave acts done'
+            : status === 'unknown'
+              ? `${target} active weekly acts (sync this week)`
+              : `${completedCount} / ${target} acts completed`,
+        status,
         current: completedCount,
         target,
-        completed: status === 'done',
-        resetPolicy: 'weekly',
-        notifyEnabled: false,
-        routineKey: id,
-        trigger: { kind: 'always' },
-      },
-    });
+        source,
+        resetAt: weeklyResetIso,
+        resetKey: weekKey,
+        countdownText: countdown(weeklyResetIso, now, en),
+        priority: 68,
+        todoTemplate: {
+          title: en ? 'Nightwave Weekly Acts' : '午夜电波周常行动',
+          category: 'daily',
+          current: completedCount,
+          target,
+          completed: status === 'done',
+          resetPolicy: 'weekly',
+          notifyEnabled: false,
+          routineKey: id,
+          trigger: { kind: 'always' },
+        },
+      });
+    }
   }
 
   // 11. Weekly Vendor Exchanges (Teshin / Bird 3 / Iron Wake / Yonta)

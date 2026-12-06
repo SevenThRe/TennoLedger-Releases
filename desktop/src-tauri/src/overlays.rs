@@ -182,21 +182,37 @@ struct Content {
     preview: bool,
 }
 const RELIC_MANUAL_DISMISS_COOLDOWN: Duration = Duration::from_secs(30);
+const RELIC_CLOSE_OCR_SUPPRESS: Duration = Duration::from_secs(6);
 #[derive(Default)]
 struct RelicSelection {
     scope: String,
     session: String,
     era: String,
+    evidence: String,
     dismissed: bool,
     manual_dismiss_until: Option<Instant>,
     dismissed_scope: String,
     dismissed_era: String,
+    ocr_suppress_until: Option<Instant>,
+    ocr_suppress_scope: String,
 }
 impl RelicSelection {
+    #[cfg(test)]
     fn accept(&mut self, scope: &str, session: &str, era: &str) -> bool {
         self.accept_at(scope, session, era, Instant::now())
     }
+    #[cfg(test)]
     fn accept_at(&mut self, scope: &str, session: &str, era: &str, now: Instant) -> bool {
+        self.accept_with_evidence_at(scope, session, era, "selection-title-ocr", now)
+    }
+    fn accept_with_evidence_at(
+        &mut self,
+        scope: &str,
+        session: &str,
+        era: &str,
+        evidence: &str,
+        now: Instant,
+    ) -> bool {
         if let Some(until) = self.manual_dismiss_until {
             if now < until
                 && self.dismissed_scope == scope
@@ -208,10 +224,23 @@ impl RelicSelection {
             self.dismissed_scope.clear();
             self.dismissed_era.clear();
         }
+        if evidence == "game-log" {
+            self.ocr_suppress_until = None;
+            self.ocr_suppress_scope.clear();
+        } else if let Some(until) = self.ocr_suppress_until {
+            if now < until
+                && (self.ocr_suppress_scope.is_empty() || self.ocr_suppress_scope == scope)
+            {
+                return false;
+            }
+            self.ocr_suppress_until = None;
+            self.ocr_suppress_scope.clear();
+        }
         if self.scope != scope || self.session != session || self.era != era {
             self.scope = scope.into();
             self.session = session.into();
             self.era = era.into();
+            self.evidence = evidence.into();
             self.dismissed = false;
         }
         !self.dismissed
@@ -235,13 +264,35 @@ impl RelicSelection {
         self.dismissed_era = resolved_era.to_owned();
         self.manual_dismiss_until = Some(now + RELIC_MANUAL_DISMISS_COOLDOWN);
     }
+    fn close_from_game_at(&mut self, scope: Option<&str>, now: Instant) {
+        let resolved_scope = scope
+            .filter(|s| !s.is_empty())
+            .or_else(|| (!self.scope.is_empty()).then_some(self.scope.as_str()))
+            .unwrap_or("")
+            .to_owned();
+        self.scope.clear();
+        self.session.clear();
+        self.era.clear();
+        self.evidence.clear();
+        self.dismissed = false;
+        self.ocr_suppress_scope = resolved_scope;
+        self.ocr_suppress_until = Some(now + RELIC_CLOSE_OCR_SUPPRESS);
+        if self.manual_dismiss_until.is_some_and(|until| now >= until) {
+            self.manual_dismiss_until = None;
+            self.dismissed_scope.clear();
+            self.dismissed_era.clear();
+        }
+    }
     fn end_session_at(&mut self, scope: &str, session: &str, now: Instant) -> bool {
-        if self.scope != scope || self.session != session {
+        if self.scope != scope
+            || (self.session != session && self.evidence != "selection-title-ocr")
+        {
             return false;
         }
         self.scope.clear();
         self.session.clear();
         self.era.clear();
+        self.evidence.clear();
         self.dismissed = false;
         if self.manual_dismiss_until.is_some_and(|until| now >= until) {
             self.manual_dismiss_until = None;
@@ -361,7 +412,8 @@ impl Service {
         if kind=="relic-recommendations"&&!preview{
             let session=payload["selectionSession"].as_str().ok_or_else(|| crate::i18n_error::code("OVERLAY_RELIC_SESSION_MISSING"))?;
             let era=payload["era"].as_str().ok_or_else(|| crate::i18n_error::code("OVERLAY_RELIC_SESSION_MISSING"))?;
-            if !self.relic_selection.lock().map_err(|_|crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?.accept(&scope,session,era){return Ok(());}
+            let evidence=payload["eraEvidence"].as_str().unwrap_or("");
+            if !self.relic_selection.lock().map_err(|_|crate::i18n_error::code("OVERLAY_LOCK_FAILED"))?.accept_with_evidence_at(&scope,session,era,evidence,Instant::now()){return Ok(());}
         }
         let mut created=Instant::now();
         if !preview && matches!(kind,"relic-rewards"|"relic-recommendations"){
@@ -388,6 +440,20 @@ impl Service {
         drop(contents);
         let _ = app.emit_to(format!("overlay-{kind}"), "overlay-content-updated", ());
         Ok(())
+    }
+    fn clear_overlay_state(&self, kind: &str) {
+        if let Ok(mut contents) = self.content.lock() {
+            contents.remove(kind);
+        }
+        if let Ok(mut layouts) = self.applied_layouts.lock() {
+            layouts.remove(kind);
+        }
+        if let Ok(mut positions) = self.programmatic_positions.lock() {
+            positions.remove(kind);
+        }
+        if let Ok(mut deadlines) = self.relic_deadlines.lock() {
+            deadlines.remove(kind);
+        }
     }
     fn clear_dismissed_state_at(&self, kind: &str, now: Instant) {
         let (is_preview, relic_ctx) = self
@@ -421,18 +487,35 @@ impl Service {
                 selection.dismiss_at(scope, era, now);
             }
         }
-        if let Ok(mut contents) = self.content.lock() {
-            contents.remove(kind);
+        self.clear_overlay_state(kind);
+    }
+    fn close_relic_selection_state_at(&self, now: Instant) {
+        let content_scope = self
+            .content
+            .lock()
+            .ok()
+            .and_then(|contents| {
+                contents
+                    .get("relic-recommendations")
+                    .filter(|c| !c.preview)
+                    .map(|c| c.scope.clone())
+            });
+        let is_preview = self
+            .content
+            .lock()
+            .ok()
+            .is_some_and(|contents| {
+                contents
+                    .get("relic-recommendations")
+                    .is_some_and(|c| c.preview)
+            });
+        if is_preview {
+            return;
         }
-        if let Ok(mut layouts) = self.applied_layouts.lock() {
-            layouts.remove(kind);
+        if let Ok(mut selection) = self.relic_selection.lock() {
+            selection.close_from_game_at(content_scope.as_deref(), now);
         }
-        if let Ok(mut positions) = self.programmatic_positions.lock() {
-            positions.remove(kind);
-        }
-        if let Ok(mut deadlines) = self.relic_deadlines.lock() {
-            deadlines.remove(kind);
-        }
+        self.clear_overlay_state("relic-recommendations");
     }
     pub fn dismiss(&self, app: &tauri::AppHandle, kind: &str) {
         self.clear_dismissed_state_at(kind, Instant::now());
@@ -445,7 +528,16 @@ impl Service {
                 {
                     let _ = window.emit("trade-auto-cancel", ());
                 }
-                let _ = window.hide();
+                hide_overlay_window(&window);
+            }
+        });
+    }
+    pub fn close_relic_selection(&self, app: &tauri::AppHandle) {
+        self.close_relic_selection_state_at(Instant::now());
+        let app_handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(window) = app_handle.get_webview_window("overlay-relic-recommendations") {
+                hide_overlay_window(&window);
             }
         });
     }
@@ -457,22 +549,11 @@ impl Service {
         if !ended {
             return;
         }
-        if let Ok(mut contents) = self.content.lock() {
-            contents.remove("relic-recommendations");
-        }
-        if let Ok(mut layouts) = self.applied_layouts.lock() {
-            layouts.remove("relic-recommendations");
-        }
-        if let Ok(mut positions) = self.programmatic_positions.lock() {
-            positions.remove("relic-recommendations");
-        }
-        if let Ok(mut deadlines) = self.relic_deadlines.lock() {
-            deadlines.remove("relic-recommendations");
-        }
+        self.clear_overlay_state("relic-recommendations");
         let app_handle = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(window) = app_handle.get_webview_window("overlay-relic-recommendations") {
-                let _ = window.hide();
+                hide_overlay_window(&window);
             }
         });
     }
@@ -593,7 +674,7 @@ impl Service {
                                 {
                                     let _ = w.emit("trade-auto-cancel", ());
                                 }
-                                let _ = w.hide();
+                                hide_overlay_window(&w);
                             }
                             continue;
                         }
@@ -620,11 +701,11 @@ impl Service {
                             .skip_taskbar(true)
                             .resizable(false)
                             .focused(false)
+                            .visible(false)
                             .build()
                             {
                                 Ok(window) => {
                                     apply_no_activate(&window);
-                                    apply_exclude_from_capture(&window);
                                     let weak = Arc::downgrade(&service_main);
                                     let event_kind = kind.to_string();
                                     let tracked_window = window.clone();
@@ -720,6 +801,7 @@ impl Service {
                                 (preferences.click_through || *kind=="game-notification")
                                     && !content.as_ref().is_some_and(|c| c.preview),
                             );
+                            apply_no_activate(&w);
                             let was_visible = w.is_visible().unwrap_or(false);
                             let custom_offset = preferences.positions.get(*kind).copied();
                             let last_layout = service_main
@@ -806,7 +888,6 @@ impl Service {
                             }
                             if !was_visible {
                                 apply_no_activate(&w);
-                                apply_exclude_from_capture(&w);
                                 if let Err(error) = show_without_activating(&w) {
                                     service_main
                                         .errors
@@ -860,24 +941,6 @@ fn apply_no_activate(window: &tauri::WebviewWindow) {
 fn apply_no_activate(_window: &tauri::WebviewWindow) {}
 
 #[cfg(windows)]
-fn apply_exclude_from_capture(window: &tauri::WebviewWindow) {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowDisplayAffinity, WINDOW_DISPLAY_AFFINITY,
-    };
-    const WDA_EXCLUDEFROMCAPTURE: WINDOW_DISPLAY_AFFINITY = WINDOW_DISPLAY_AFFINITY(0x0000_0011);
-    let Ok(raw_hwnd) = window.hwnd() else {
-        return;
-    };
-    unsafe {
-        let _ = SetWindowDisplayAffinity(HWND(raw_hwnd.0), WDA_EXCLUDEFROMCAPTURE);
-    }
-}
-
-#[cfg(not(windows))]
-fn apply_exclude_from_capture(_window: &tauri::WebviewWindow) {}
-
-#[cfg(windows)]
 fn show_without_activating(window: &tauri::WebviewWindow) -> Result<(), String> {
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
@@ -893,6 +956,23 @@ fn show_without_activating(window: &tauri::WebviewWindow) -> Result<(), String> 
 #[cfg(not(windows))]
 fn show_without_activating(window: &tauri::WebviewWindow) -> Result<(), String> {
     window.show().map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn hide_overlay_window(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    let _ = window.hide();
+    if let Ok(raw_hwnd) = window.hwnd() {
+        unsafe {
+            let _ = ShowWindow(HWND(raw_hwnd.0), SW_HIDE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn hide_overlay_window(window: &tauri::WebviewWindow) {
+    let _ = window.hide();
 }
 
 #[cfg(windows)]
@@ -1276,5 +1356,63 @@ mod tests {
             .lock()
             .unwrap()
             .accept_at("a", "visit3", "Axi", t0 + Duration::from_secs(7)));
+    }
+    #[test]
+    fn close_relic_selection_suppresses_ocr_briefly_but_allows_new_game_log_open() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE settings(key TEXT PRIMARY KEY,value TEXT);")
+            .unwrap();
+        let service = Service::new(&db).unwrap();
+        let t0 = Instant::now();
+        {
+            let mut selection = service.relic_selection.lock().unwrap();
+            assert!(selection.accept_with_evidence_at(
+                "a",
+                "log-1",
+                "Lith",
+                "game-log",
+                t0
+            ));
+        }
+        service.content.lock().unwrap().insert(
+            "relic-recommendations".into(),
+            Content {
+                payload: json!({"era": "Lith", "selectionSession": "log-1", "eraEvidence": "game-log"}),
+                scope: "a".into(),
+                created: t0,
+                preview: false,
+            },
+        );
+        service.close_relic_selection_state_at(t0 + Duration::from_secs(2));
+        assert!(!service.content.lock().unwrap().contains_key("relic-recommendations"));
+
+        let mut selection = service.relic_selection.lock().unwrap();
+        assert!(!selection.accept_with_evidence_at(
+            "a",
+            "ocr-2",
+            "Lith",
+            "selection-title-ocr",
+            t0 + Duration::from_secs(4)
+        ));
+        assert!(selection.accept_with_evidence_at(
+            "a",
+            "log-2",
+            "Lith",
+            "game-log",
+            t0 + Duration::from_secs(4)
+        ));
+        drop(selection);
+
+        service.content.lock().unwrap().insert(
+            "relic-recommendations".into(),
+            Content {
+                payload: json!({"era": "Lith"}),
+                scope: "a".into(),
+                created: t0 + Duration::from_secs(5),
+                preview: true,
+            },
+        );
+        service.close_relic_selection_state_at(t0 + Duration::from_secs(5));
+        assert!(service.content.lock().unwrap().contains_key("relic-recommendations"));
     }
 }

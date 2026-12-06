@@ -10,6 +10,7 @@ import {
   ORDIS_REACTION_KINDS,
   ORDIS_REACTION_THRESHOLD_BOUNDS,
   PLATINUM_TRADE_ITEM_ID,
+  STEEL_ESSENCE_ITEM_ID,
   TRADE_DEDUPE_TOLERANCE_PLAT,
   TRADE_DEDUPE_WINDOW_MS,
   VITUS_ITEM_ID,
@@ -24,6 +25,7 @@ import {
   parseOrdisReactionPreferences,
   pickEconomyReactionQuip,
   reconcileEconomySnapshot,
+  resolveReactionTier,
   serializeOrdisQuipPack,
   serializeOrdisReactionPreferences,
   splitOrdisGlitchLine,
@@ -37,6 +39,7 @@ function makeBaseline(overrides: Partial<EconomySnapshotBaseline> = {}): Economy
     platinum: 1000,
     endo: 50_000,
     vitus: 120,
+    steelEssence: 40,
     kuva: 30_000,
     ducats: 2000,
     aya: 20,
@@ -58,6 +61,8 @@ test('Ordis reaction preferences parse, clamp bounds, and round-trip cleanly', (
     endoSpendMin: Number.NaN,
     kuvaSpendMin: 50,
     ducatSpendMin: 999_999,
+    steelEssenceGainMin: 0,
+    ayaGainMin: 999_999,
     ayaSpendMin: 0,
   });
   assert.equal(clamped.enabled, false);
@@ -66,6 +71,8 @@ test('Ordis reaction preferences parse, clamp bounds, and round-trip cleanly', (
   assert.equal(clamped.endoSpendMin, defaults.endoSpendMin);
   assert.equal(clamped.kuvaSpendMin, ORDIS_REACTION_THRESHOLD_BOUNDS.kuvaSpendMin.min);
   assert.equal(clamped.ducatSpendMin, ORDIS_REACTION_THRESHOLD_BOUNDS.ducatSpendMin.max);
+  assert.equal(clamped.steelEssenceGainMin, ORDIS_REACTION_THRESHOLD_BOUNDS.steelEssenceGainMin.min);
+  assert.equal(clamped.ayaGainMin, ORDIS_REACTION_THRESHOLD_BOUNDS.ayaGainMin.max);
   assert.equal(clamped.ayaSpendMin, ORDIS_REACTION_THRESHOLD_BOUNDS.ayaSpendMin.min);
 
   const encoded = serializeOrdisReactionPreferences(clamped);
@@ -296,7 +303,7 @@ test('reconcileEconomySnapshot enforces reaction priority and accumulates Kuva/A
 });
 
 test('createPreviewReaction builds valid bounded reactions for all presets in zh and en', () => {
-  assert.equal(ORDIS_REACTION_KINDS.length, 10);
+  assert.equal(ORDIS_REACTION_KINDS.length, 12);
   const presets: OrdisPreviewPreset[] = [
     'plat_gain',
     'plat_gain_large',
@@ -305,6 +312,8 @@ test('createPreviewReaction builds valid bounded reactions for all presets in zh
     'endo_spend',
     'vitus_gain',
     'vitus_spend',
+    'steel_essence_gain',
+    'aya_gain',
     'kuva_gain',
     'kuva_spend',
     'aya_exchange',
@@ -319,6 +328,20 @@ test('createPreviewReaction builds valid bounded reactions for all presets in zh
       assert.ok(evt.durationMs > 0);
     }
   }
+
+  const steelPreview = createPreviewReaction('steel_essence_gain', false, 100_000, 1);
+  assert.equal(steelPreview.kind, 'steel_essence_gain');
+  assert.equal(steelPreview.oldValue, 134);
+  assert.equal(steelPreview.newValue, 142);
+  assert.equal(steelPreview.delta, 8);
+  assert.equal(steelPreview.tier, 'medium');
+
+  const ayaPreview = createPreviewReaction('aya_gain', true, 100_000, 1);
+  assert.equal(ayaPreview.kind, 'aya_gain');
+  assert.equal(ayaPreview.oldValue, 14);
+  assert.equal(ayaPreview.newValue, 17);
+  assert.equal(ayaPreview.delta, 3);
+  assert.equal(ayaPreview.tier, 'medium');
 });
 
 test('reconcileEconomySnapshot detects Endo gain, Kuva gain, and Vitus Essence (Elitium) gain/spend cleanly', () => {
@@ -646,6 +669,7 @@ test('extractEconomyBaseline treats absent Vitus/Kuva/Aya as 0 only when snapsho
     1000,
   );
   assert.equal(incomplete.vitus, null);
+  assert.equal(incomplete.steelEssence, null);
   assert.equal(incomplete.kuva, null);
   assert.equal(incomplete.aya, null);
 
@@ -659,6 +683,7 @@ test('extractEconomyBaseline treats absent Vitus/Kuva/Aya as 0 only when snapsho
     2000,
   );
   assert.equal(complete.vitus, 0);
+  assert.equal(complete.steelEssence, 0);
   assert.equal(complete.kuva, 0);
   assert.equal(complete.aya, 0);
 
@@ -771,6 +796,256 @@ test('all built-in ZH economy reaction quips remain concise without verbose fill
           full.length <= 52,
           `expected crisp ZH reaction quip (<= 52 chars) for ${kind}/${tier}/${quip.templateKey}, got ${full.length}: ${full}`,
         );
+      }
+    }
+  }
+});
+
+test('reconcileEconomySnapshot extracts Steel Essence and Aya gains, enforces thresholds/tiers, and prioritizes them above simultaneous Endo and Kuva gains', () => {
+  const prefs = defaultOrdisReactionPreferences();
+  assert.equal(prefs.steelEssenceGainMin, 1);
+  assert.equal(prefs.ayaGainMin, 1);
+  assert.equal(STEEL_ESSENCE_ITEM_ID, '/Lotus/Types/Items/MiscItems/SteelEssence');
+  assert.equal(AYA_ITEM_ID, '/Lotus/Types/Items/MiscItems/SchismKey');
+
+  assert.equal(resolveReactionTier('steel_essence_gain', 4), 'small');
+  assert.equal(resolveReactionTier('steel_essence_gain', 5), 'medium');
+  assert.equal(resolveReactionTier('steel_essence_gain', 20), 'large');
+  assert.equal(resolveReactionTier('aya_gain', 1), 'small');
+  assert.equal(resolveReactionTier('aya_gain', 2), 'medium');
+  assert.equal(resolveReactionTier('aya_gain', 5), 'large');
+
+  const prev = extractEconomyBaseline(
+    'acc-sp',
+    {
+      complete: true,
+      counts: {
+        [STEEL_ESSENCE_ITEM_ID]: 12,
+        [AYA_ITEM_ID]: 4,
+        [VITUS_ITEM_ID]: 30,
+        [KUVA_ITEM_ID]: 10_000,
+      },
+      playerProfile: { platinum: 500, endo: 40_000, ducats: 800 },
+    },
+    1_000,
+  );
+  assert.equal(prev.steelEssence, 12);
+  assert.equal(prev.aya, 4);
+
+  // Steel Path haul: +5 Steel Essence (12 -> 17) alongside +2,500 Endo and +2,000 Kuva triggers steel_essence_gain
+  const nextSteelAndEndo = extractEconomyBaseline(
+    'acc-sp',
+    {
+      complete: true,
+      counts: {
+        [STEEL_ESSENCE_ITEM_ID]: 17,
+        [AYA_ITEM_ID]: 4,
+        [VITUS_ITEM_ID]: 38,
+        [KUVA_ITEM_ID]: 12_000,
+      },
+      playerProfile: { platinum: 500, endo: 42_500, ducats: 800 },
+    },
+    10_000,
+  );
+  const steelRes = reconcileEconomySnapshot({
+    prevBaseline: prev,
+    nextBaseline: nextSteelAndEndo,
+    pendingDedupe: null,
+    activeCombo: null,
+    prefs,
+    nowMs: 10_000,
+    en: false,
+    seed: 0,
+  });
+  assert.equal(steelRes.reaction?.kind, 'steel_essence_gain');
+  assert.equal(steelRes.reaction?.oldValue, 12);
+  assert.equal(steelRes.reaction?.newValue, 17);
+  assert.equal(steelRes.reaction?.delta, 5);
+  assert.equal(steelRes.reaction?.tier, 'medium');
+
+  // Void Bounty haul: +2 Aya (4 -> 6) alongside +2,500 Endo and +600/+2,000 Kuva triggers aya_gain
+  const nextAyaAndEndo = extractEconomyBaseline(
+    'acc-sp',
+    {
+      complete: true,
+      counts: {
+        [STEEL_ESSENCE_ITEM_ID]: 12,
+        [AYA_ITEM_ID]: 6,
+        [VITUS_ITEM_ID]: 30,
+        [KUVA_ITEM_ID]: 10_600,
+      },
+      playerProfile: { platinum: 500, endo: 42_500, ducats: 800 },
+    },
+    20_000,
+  );
+  const ayaRes = reconcileEconomySnapshot({
+    prevBaseline: prev,
+    nextBaseline: nextAyaAndEndo,
+    pendingDedupe: null,
+    activeCombo: null,
+    prefs,
+    nowMs: 20_000,
+    en: true,
+    seed: 0,
+  });
+  assert.equal(ayaRes.reaction?.kind, 'aya_gain');
+  assert.equal(ayaRes.reaction?.oldValue, 4);
+  assert.equal(ayaRes.reaction?.newValue, 6);
+  assert.equal(ayaRes.reaction?.delta, 2);
+  assert.equal(ayaRes.reaction?.tier, 'medium');
+
+  // Simultaneous Steel Essence + Aya prioritizes steel_essence_gain
+  const bothGains = reconcileEconomySnapshot({
+    prevBaseline: prev,
+    nextBaseline: { ...nextSteelAndEndo, aya: 7 },
+    pendingDedupe: null,
+    activeCombo: null,
+    prefs,
+    nowMs: 30_000,
+    en: false,
+    seed: 1,
+  });
+  assert.equal(bothGains.reaction?.kind, 'steel_essence_gain');
+
+  // Raised custom thresholds suppress sub-threshold Steel Essence / Aya and fall through to endo_gain
+  const raisedPrefs = normalizeOrdisReactionPreferences({
+    steelEssenceGainMin: 10,
+    ayaGainMin: 5,
+  });
+  const suppressedFallback = reconcileEconomySnapshot({
+    prevBaseline: prev,
+    nextBaseline: nextAyaAndEndo,
+    pendingDedupe: null,
+    activeCombo: null,
+    prefs: raisedPrefs,
+    nowMs: 40_000,
+    en: false,
+    seed: 1,
+  });
+  assert.equal(suppressedFallback.reaction?.kind, 'endo_gain');
+  assert.equal(suppressedFallback.reaction?.delta, 2500);
+});
+
+test('daklo and cephalon character branches emit distinct economy quips while sentinel default stays unchanged', () => {
+  const tiers = ['small', 'medium', 'large'] as const;
+  for (const kind of ORDIS_REACTION_KINDS) {
+    for (const tier of tiers) {
+      for (const en of [false, true]) {
+        const omitted = pickEconomyReactionQuip(kind, tier, 150, en, { partner: 'TennoA', itemName: 'Wisp Prime', comboCount: 3 }, 0);
+        const explicitSentinel = pickEconomyReactionQuip(
+          kind,
+          tier,
+          150,
+          en,
+          { partner: 'TennoA', itemName: 'Wisp Prime', comboCount: 3 },
+          0,
+          { appearance: 'sentinel' },
+        );
+        const daklo = pickEconomyReactionQuip(
+          kind,
+          tier,
+          150,
+          en,
+          { partner: 'TennoA', itemName: 'Wisp Prime', comboCount: 3 },
+          0,
+          { appearance: 'daklo' },
+        );
+        const cephalon = pickEconomyReactionQuip(
+          kind,
+          tier,
+          150,
+          en,
+          { partner: 'TennoA', itemName: 'Wisp Prime', comboCount: 3 },
+          0,
+          { appearance: 'cephalon' },
+        );
+
+        assert.deepEqual(omitted, explicitSentinel);
+        assert.ok(daklo.text.trim().length > 0, `daklo ${kind}/${tier}/${en} should be non-empty`);
+        assert.ok(cephalon.text.trim().length > 0, `cephalon ${kind}/${tier}/${en} should be non-empty`);
+        assert.notEqual(daklo.text, omitted.text, `daklo ${kind}/${tier}/${en} should differ from sentinel`);
+        assert.notEqual(cephalon.text, omitted.text, `cephalon ${kind}/${tier}/${en} should differ from sentinel`);
+        assert.notEqual(daklo.text, cephalon.text, `daklo and cephalon ${kind}/${tier}/${en} should differ`);
+        assert.equal(daklo.glitchText, undefined, `daklo ${kind}/${tier}/${en} should stay composed without glitch brackets`);
+        assert.ok(daklo.templateKey?.startsWith('builtin:daklo:'));
+        assert.ok(cephalon.templateKey?.startsWith('builtin:cephalon:'));
+        assert.ok(omitted.templateKey?.startsWith('builtin:zh:') || omitted.templateKey?.startsWith('builtin:en:'));
+      }
+    }
+  }
+
+  const prefs = defaultOrdisReactionPreferences();
+  const base = makeBaseline({ platinum: 500 });
+  const tradeDefault = evaluateTradeFinishedReaction({
+    baseline: base,
+    trade: { direction: 'sale', platinum: 120, partner: 'Darvo', itemName: 'Frost Prime' },
+    prefs,
+    nowMs: 10_000,
+    en: false,
+    seed: 0,
+  });
+  const tradeDaklo = evaluateTradeFinishedReaction({
+    baseline: base,
+    trade: { direction: 'sale', platinum: 120, partner: 'Darvo', itemName: 'Frost Prime' },
+    prefs,
+    nowMs: 10_000,
+    en: false,
+    seed: 0,
+    appearance: 'daklo',
+  });
+  const tradeCephalon = evaluateTradeFinishedReaction({
+    baseline: base,
+    trade: { direction: 'sale', platinum: 120, partner: 'Darvo', itemName: 'Frost Prime' },
+    prefs,
+    nowMs: 10_000,
+    en: false,
+    seed: 0,
+    appearance: 'cephalon',
+  });
+  assert.notEqual(tradeDaklo.reaction?.quip.text, tradeDefault.reaction?.quip.text);
+  assert.notEqual(tradeCephalon.reaction?.quip.text, tradeDefault.reaction?.quip.text);
+
+  const previewDefault = createPreviewReaction('plat_gain_large', true, 50_000, 0);
+  const previewDaklo = createPreviewReaction('plat_gain_large', true, 50_000, 0, 'daklo');
+  const previewCephalon = createPreviewReaction('plat_gain_large', true, 50_000, 0, 'cephalon');
+  assert.notEqual(previewDaklo.quip.text, previewDefault.quip.text);
+  assert.notEqual(previewCephalon.quip.text, previewDefault.quip.text);
+  assert.ok(previewCephalon.quip.glitchText, 'large cephalon preview should preserve classic glitch spark');
+
+  const recDaklo = reconcileEconomySnapshot({
+    prevBaseline: base,
+    nextBaseline: makeBaseline({ platinum: 900 }),
+    pendingDedupe: null,
+    activeCombo: null,
+    prefs,
+    nowMs: 60_000,
+    en: true,
+    seed: 0,
+    appearance: 'daklo',
+  });
+  assert.ok(recDaklo.reaction?.quip.templateKey?.startsWith('builtin:daklo:'));
+
+  // DaFeiYu emits distinct economy quips across all 12 kinds and 3 tiers with zero Ordis leakage
+  const ordisLeakRe = /\b(?:Ordis|Cephalon|Operator)\b|奥迪斯|中枢|指挥官/i;
+  for (const kind of ORDIS_REACTION_KINDS) {
+    for (const tier of tiers) {
+      for (const en of [false, true]) {
+        const q = pickEconomyReactionQuip(
+          kind,
+          tier,
+          150,
+          en,
+          { partner: 'TennoA', itemName: 'Wisp Prime', comboCount: 3 },
+          0,
+          { appearance: 'dafeiyu' },
+        );
+        assert.ok(q.text.trim().length > 0);
+        assert.equal(q.glitchText, undefined);
+        assert.ok(q.templateKey?.startsWith('builtin:dafeiyu:'));
+        assert.doesNotMatch(q.text, ordisLeakRe);
+        if (!en) {
+          assert.ok(q.text.length <= 52, `dafeiyu ZH reaction ${kind}/${tier} exceeded 52 chars: ${q.text}`);
+        }
       }
     }
   }

@@ -6,6 +6,8 @@ import {
   createSameSourceSandboxApi,
   deepCloneValue,
   DEFAULT_SANDBOX_CPU_TIMEOUT_MS,
+  DEFAULT_SANDBOX_MAX_WALL_MS,
+  DEFAULT_SANDBOX_RPC_TIMEOUT_MS,
   inspectSandboxCodeSafety,
   MAX_SANDBOX_MARKET_SLUGS,
   SANDBOX_SDK_DTS_SPEC,
@@ -23,6 +25,8 @@ export {
   createEmptyResilienceContext,
   createSameSourceSandboxApi,
   DEFAULT_SANDBOX_CPU_TIMEOUT_MS,
+  DEFAULT_SANDBOX_MAX_WALL_MS,
+  DEFAULT_SANDBOX_RPC_TIMEOUT_MS,
   inspectSandboxCodeSafety,
   MAX_SANDBOX_MARKET_SLUGS,
   SANDBOX_SDK_DTS_SPEC,
@@ -43,8 +47,11 @@ export type ExecuteAgentSandboxParams = {
   args?: Record<string, unknown>;
   ctx: AssistantContext;
   timeoutCpuMs?: number;
+  rpcTimeoutMs?: number;
+  maxWallTimeoutMs?: number;
+  abortSignal?: AbortSignal;
   maxMarketSlugs?: number;
-  batchMarketQuotes?: (slugs: string[]) => Promise<Record<string, unknown>>;
+  batchMarketQuotes?: (slugs: string[], signal?: AbortSignal) => Promise<Record<string, unknown>>;
   preferInProcess?: boolean;
   workerFactory?: () => SandboxWorkerClientLike;
 };
@@ -82,6 +89,18 @@ async function executeInWorkerClient(
     params.timeoutCpuMs > 0
       ? params.timeoutCpuMs
       : DEFAULT_SANDBOX_CPU_TIMEOUT_MS;
+  const rpcTimeoutMs =
+    typeof params.rpcTimeoutMs === 'number' &&
+    Number.isFinite(params.rpcTimeoutMs) &&
+    params.rpcTimeoutMs > 0
+      ? params.rpcTimeoutMs
+      : DEFAULT_SANDBOX_RPC_TIMEOUT_MS;
+  const maxWallTimeoutMs =
+    typeof params.maxWallTimeoutMs === 'number' &&
+    Number.isFinite(params.maxWallTimeoutMs) &&
+    params.maxWallTimeoutMs > 0
+      ? params.maxWallTimeoutMs
+      : Math.max(DEFAULT_SANDBOX_MAX_WALL_MS, timeoutCpuMs + startupGraceMs + rpcTimeoutMs);
   const maxMarketSlugs = params.maxMarketSlugs ?? MAX_SANDBOX_MARKET_SLUGS;
 
   const startWallMs = nowMs();
@@ -89,8 +108,12 @@ async function executeInWorkerClient(
   let inFlightRpcCount = 0;
   let rpcPauseStartedAtMs: number | null = null;
   const hostRpcRecords: SandboxRpcCallRecord[] = [];
+  const activeRpcDeadlines = new Map<string, number>();
+  const activeRpcControllers = new Set<AbortController>();
   let finished = false;
   let watchdogTimer: ReturnType<typeof setTimeout> | null = null;
+  let rpcLeaseTimer: ReturnType<typeof setTimeout> | null = null;
+  let wallCeilingTimer: ReturnType<typeof setTimeout> | null = null;
 
   const currentCpuElapsedMs = (): number => {
     const now = nowMs();
@@ -100,6 +123,26 @@ async function executeInWorkerClient(
   };
 
   return new Promise<SandboxExecutionResult>(resolve => {
+    const buildTimeoutFailure = (name: string, message: string): SandboxExecutionResult => {
+      const totalMs = Math.max(0, nowMs() - startWallMs);
+      const currentPause =
+        rpcPauseStartedAtMs !== null ? Math.max(0, nowMs() - rpcPauseStartedAtMs) : 0;
+      const cpuMs = Math.max(0, totalMs - totalRpcWaitMs - currentPause);
+      const trace = createInitialAuditTrace(params.code);
+      trace.cpuDurationMs = Math.round(cpuMs * 100) / 100;
+      trace.totalDurationMs = Math.round(totalMs * 100) / 100;
+      trace.rpcCalls = deepCloneValue(hostRpcRecords);
+      return {
+        ok: false,
+        error: { name, message },
+        trace,
+      };
+    };
+
+    const onAbort = () => {
+      finish(buildTimeoutFailure('AbortError', 'Sandbox execution aborted'));
+    };
+
     const finish = (result: SandboxExecutionResult) => {
       if (finished) return;
       finished = true;
@@ -107,12 +150,69 @@ async function executeInWorkerClient(
         clearTimeout(watchdogTimer);
         watchdogTimer = null;
       }
+      if (rpcLeaseTimer !== null) {
+        clearTimeout(rpcLeaseTimer);
+        rpcLeaseTimer = null;
+      }
+      if (wallCeilingTimer !== null) {
+        clearTimeout(wallCeilingTimer);
+        wallCeilingTimer = null;
+      }
+      for (const ctrl of activeRpcControllers) {
+        ctrl.abort();
+      }
+      activeRpcControllers.clear();
+      activeRpcDeadlines.clear();
+      params.abortSignal?.removeEventListener('abort', onAbort);
       try {
         worker.terminate();
       } catch {
         // Ignore post-termination cleanup errors.
       }
       resolve(result);
+    };
+
+    const armRpcLeaseTimer = () => {
+      if (rpcLeaseTimer !== null) {
+        clearTimeout(rpcLeaseTimer);
+        rpcLeaseTimer = null;
+      }
+      if (finished || activeRpcDeadlines.size === 0) return;
+      let earliestDeadline = Number.POSITIVE_INFINITY;
+      for (const deadline of activeRpcDeadlines.values()) {
+        if (deadline < earliestDeadline) earliestDeadline = deadline;
+      }
+      const remaining = earliestDeadline - nowMs();
+      if (remaining <= 0) {
+        const timeoutErr = new SandboxTimeoutError(
+          rpcTimeoutMs,
+          `Sandbox RPC exceeded ${rpcTimeoutMs}ms wall-clock lease`,
+        );
+        finish(buildTimeoutFailure(timeoutErr.name, timeoutErr.message));
+        return;
+      }
+      rpcLeaseTimer = setTimeout(() => {
+        rpcLeaseTimer = null;
+        if (finished || activeRpcDeadlines.size === 0) return;
+        const timeoutErr = new SandboxTimeoutError(
+          rpcTimeoutMs,
+          `Sandbox RPC exceeded ${rpcTimeoutMs}ms wall-clock lease`,
+        );
+        finish(buildTimeoutFailure(timeoutErr.name, timeoutErr.message));
+      }, Math.max(1, Math.ceil(remaining)));
+    };
+
+    const armWallCeilingTimer = () => {
+      if (finished || wallCeilingTimer !== null) return;
+      wallCeilingTimer = setTimeout(() => {
+        wallCeilingTimer = null;
+        if (finished) return;
+        const timeoutErr = new SandboxTimeoutError(
+          maxWallTimeoutMs,
+          `Sandbox total execution exceeded ${maxWallTimeoutMs}ms wall-clock ceiling`,
+        );
+        finish(buildTimeoutFailure(timeoutErr.name, timeoutErr.message));
+      }, Math.max(1, Math.ceil(maxWallTimeoutMs)));
     };
 
     const armWatchdog = () => {
@@ -126,26 +226,14 @@ async function executeInWorkerClient(
       watchdogTimer = setTimeout(() => {
         watchdogTimer = null;
         if (finished || inFlightRpcCount > 0) return;
-        const totalMs = Math.max(0, nowMs() - startWallMs);
-        const cpuMs = Math.max(0, totalMs - totalRpcWaitMs);
         const timeoutErr = new SandboxTimeoutError(timeoutCpuMs);
-        const trace = createInitialAuditTrace(params.code);
-        trace.cpuDurationMs = Math.round(cpuMs * 100) / 100;
-        trace.totalDurationMs = Math.round(totalMs * 100) / 100;
-        trace.rpcCalls = deepCloneValue(hostRpcRecords);
-        finish({
-          ok: false,
-          error: {
-            name: timeoutErr.name,
-            message: timeoutErr.message,
-          },
-          trace,
-        });
+        finish(buildTimeoutFailure(timeoutErr.name, timeoutErr.message));
       }, Math.max(1, Math.ceil(remaining)));
     };
 
-    const pauseWatchdogForRpc = () => {
+    const pauseWatchdogForRpc = (callId: string) => {
       inFlightRpcCount += 1;
+      activeRpcDeadlines.set(callId, nowMs() + rpcTimeoutMs);
       if (inFlightRpcCount === 1) {
         rpcPauseStartedAtMs = nowMs();
         if (watchdogTimer !== null) {
@@ -153,18 +241,32 @@ async function executeInWorkerClient(
           watchdogTimer = null;
         }
       }
+      armRpcLeaseTimer();
     };
 
-    const resumeWatchdogAfterRpc = () => {
+    const resumeWatchdogAfterRpc = (callId: string) => {
+      activeRpcDeadlines.delete(callId);
       if (inFlightRpcCount > 0) {
         inFlightRpcCount -= 1;
       }
       if (inFlightRpcCount === 0 && rpcPauseStartedAtMs !== null) {
         totalRpcWaitMs += Math.max(0, nowMs() - rpcPauseStartedAtMs);
         rpcPauseStartedAtMs = null;
+        if (rpcLeaseTimer !== null) {
+          clearTimeout(rpcLeaseTimer);
+          rpcLeaseTimer = null;
+        }
         armWatchdog();
+      } else {
+        armRpcLeaseTimer();
       }
     };
+
+    if (params.abortSignal?.aborted) {
+      finish(buildTimeoutFailure('AbortError', 'Sandbox execution aborted'));
+      return;
+    }
+    params.abortSignal?.addEventListener('abort', onAbort, { once: true });
 
     worker.addEventListener('message', event => {
       const msg = event?.data;
@@ -176,14 +278,18 @@ async function executeInWorkerClient(
       }
 
       if (msg.kind === 'sandbox_rpc_request' && msg.method === 'market.batchQuotes') {
-        pauseWatchdogForRpc();
+        const rpcCtrl = new AbortController();
+        activeRpcControllers.add(rpcCtrl);
+        pauseWatchdogForRpc(msg.callId);
         const rpcStart = nowMs();
         const provider = params.batchMarketQuotes
-          ? params.batchMarketQuotes(msg.slugs)
+          ? params.batchMarketQuotes(msg.slugs, rpcCtrl.signal)
           : Promise.resolve(resolveFallbackMarketQuotes(params.ctx, msg.slugs));
 
         void provider
           .then(payload => {
+            activeRpcControllers.delete(rpcCtrl);
+            if (finished) return;
             const dur = Math.max(0, nowMs() - rpcStart);
             hostRpcRecords.push({
               method: 'market.batchQuotes',
@@ -191,7 +297,7 @@ async function executeInWorkerClient(
               ok: true,
               detail: `${msg.slugs.length} slug(s)`,
             });
-            resumeWatchdogAfterRpc();
+            resumeWatchdogAfterRpc(msg.callId);
             if (!finished) {
               worker.postMessage({
                 kind: 'sandbox_rpc_response',
@@ -203,6 +309,8 @@ async function executeInWorkerClient(
             }
           })
           .catch(err => {
+            activeRpcControllers.delete(rpcCtrl);
+            if (finished) return;
             const dur = Math.max(0, nowMs() - rpcStart);
             const message = err instanceof Error ? err.message : String(err);
             hostRpcRecords.push({
@@ -211,7 +319,7 @@ async function executeInWorkerClient(
               ok: false,
               detail: message,
             });
-            resumeWatchdogAfterRpc();
+            resumeWatchdogAfterRpc(msg.callId);
             if (!finished) {
               worker.postMessage({
                 kind: 'sandbox_rpc_response',
@@ -259,6 +367,7 @@ async function executeInWorkerClient(
       });
     });
 
+    armWallCeilingTimer();
     armWatchdog();
     worker.postMessage({
       kind: 'sandbox_run',
@@ -276,6 +385,16 @@ export async function executeAgentSandbox(
   params: ExecuteAgentSandboxParams,
 ): Promise<SandboxExecutionResult> {
   const code = typeof params.code === 'string' ? params.code : '';
+  if (params.abortSignal?.aborted) {
+    return {
+      ok: false,
+      error: {
+        name: 'AbortError',
+        message: 'Sandbox execution aborted',
+      },
+      trace: createInitialAuditTrace(code),
+    };
+  }
   const safety = inspectSandboxCodeSafety(code);
   if (!safety.ok) {
     const err = new SandboxSecurityViolationError(safety.violations);
@@ -345,6 +464,9 @@ export async function executeAgentSandbox(
     args: params.args,
     ctx: params.ctx,
     timeoutCpuMs: params.timeoutCpuMs,
+    rpcTimeoutMs: params.rpcTimeoutMs,
+    maxWallTimeoutMs: params.maxWallTimeoutMs,
+    abortSignal: params.abortSignal,
     maxMarketSlugs: params.maxMarketSlugs,
     batchMarketQuotes: params.batchMarketQuotes,
   });

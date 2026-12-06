@@ -27,6 +27,8 @@ import { buildLayeredSystemPrompt, buildPromptSections } from '../src/assistant/
 import {
   buildDynamicStarters,
   buildFollowUpChips,
+  extractInlineFollowUpTags,
+  splitStreamedFollowUpPrefix,
 } from '../src/assistant/suggestionsModel.ts';
 import {
   COHESIVE_TOOL_NAMES,
@@ -652,7 +654,7 @@ test('14th cohesive tool manage_loadouts validates schema, formats summary, and 
   });
   // Static prefix stays byte-identical across time, page, and balances for true Prompt Caching
   assert.equal(zhSections.staticPrefix, zhSectionsLater.staticPrefix);
-  assert.ok(zhSections.staticPrefix.includes('【'));
+  assert.ok(zhSections.staticPrefix.includes('——'));
   assert.ok(zhSections.dynamicContext.includes('Plat=1200'));
   assert.ok(zhSectionsLater.dynamicContext.includes('Plat=9999'));
 
@@ -1490,4 +1492,73 @@ test('Unit 1: query_account filters, lean balances, trimArrayDeep non-expansion,
   ]);
   assert.ok(mem?.plannerSummary?.includes('Foundry: 1 claimable'));
   assert.ok(mem?.plannerSummary?.includes('loadoutId=ld-42'));
+});
+
+test('inline [followups: ...] streaming parser strips tags cleanly and contextual buildFollowUpChips stays on-topic', () => {
+  // Partial tail during streaming must be held back so raw tag syntax never flashes.
+  const partial = splitStreamedFollowUpPrefix('目前最值钱的 4K 卡是 **盲怒**。\n[followups: 查我仓库');
+  assert.equal(partial.pendingTag, true);
+  assert.equal(partial.visibleText, '目前最值钱的 4K 卡是 **盲怒**。');
+
+  // Completed inline tag extracts chips and removes the tag from visible text.
+  const done = extractInlineFollowUpTags(
+    '目前最值钱的 4K 卡是 **盲怒** (25p) 和 **瞬时坚毅** (22p)。\n[followups: 查我仓库里有哪些4K卡 | 怎么刷4K卡最快 | 给盲怒查实时盘口]',
+  );
+  assert.equal(done.cleanText, '目前最值钱的 4K 卡是 **盲怒** (25p) 和 **瞬时坚毅** (22p)。');
+  assert.deepEqual(
+    done.chips.map(c => c.label),
+    ['查我仓库里有哪些4K卡', '怎么刷4K卡最快', '给盲怒查实时盘口'],
+  );
+
+  // Contextual fallback (no inline tag): 4K mod price query gets relevant chips, NEVER unrelated world/todo tasks.
+  const worldToolRuns = [
+    {
+      tool: 'query_data',
+      result: {
+        ok: true,
+        tool: 'query_data',
+        data: { dataset: 'world', snapshot: { suggestedPriorities: [] } },
+      },
+    },
+  ] as any;
+  const fallbackChips = buildFollowUpChips(worldToolRuns, [], false, {
+    userPrompt: '4K卡现在哪个最值钱?',
+    assistantText: '目前最值钱的 4K 卡是 **盲怒** (25p)、**瞬时坚毅** (22p) 和 **过度延展** (18p)。',
+  });
+  assert.ok(fallbackChips.length >= 2 && fallbackChips.length <= 3);
+  assert.ok(fallbackChips.every(c => c.id !== 'world-add-todo'));
+  assert.ok(fallbackChips.some(c => c.label.includes('盲怒')));
+
+  // Casual greeting produces no forced chips.
+  const greetingChips = buildFollowUpChips([], [], false, {
+    userPrompt: '你好',
+    assistantText: '指挥官你好！有什么我可以帮你的？',
+  });
+  assert.equal(greetingChips.length, 0);
+
+  // Errored prior turn MUST be completely dropped when the user asks a new unrelated question.
+  const newTopicAfterError = buildModelMessagesForTurn({
+    history: [
+      { role: 'user', content: '今天优先刷什么？帮我看看平原周期、仲裁、裂缝和每日声望' },
+      { role: 'assistant', content: '请求超时', error: true },
+    ],
+    newUserPrompt: '4K卡现在哪个最值钱?',
+    contextLength: 16_000,
+  });
+  assert.equal(newTopicAfterError.messages.length, 1);
+  assert.equal(newTopicAfterError.messages[0].content, '4K卡现在哪个最值钱?');
+  assert.ok(!newTopicAfterError.messages[0].content.includes('今天优先刷什么'));
+
+  // Explicit retry/continuation right after an error preserves the failed turn context.
+  const retryAfterError = buildModelMessagesForTurn({
+    history: [
+      { role: 'user', content: '今天优先刷什么？' },
+      { role: 'assistant', content: '请求超时', error: true },
+    ],
+    newUserPrompt: '再试一次',
+    contextLength: 16_000,
+  });
+  assert.equal(retryAfterError.messages.length, 1);
+  assert.ok(retryAfterError.messages[0].content.includes('今天优先刷什么'));
+  assert.ok(retryAfterError.messages[0].content.includes('再试一次'));
 });

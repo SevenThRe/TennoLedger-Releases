@@ -97,6 +97,7 @@ export type CapabilityRuntimeAdapters = {
     code: string;
     args?: Record<string, unknown>;
     timeoutCpuMs?: number;
+    abortSignal?: AbortSignal;
   }) => Promise<SandboxExecutionResult>;
   executeToolForge?: (params: {
     rawArgs: Record<string, unknown>;

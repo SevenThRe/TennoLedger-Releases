@@ -28,6 +28,51 @@ const MAX_PREVIEW_TABLES = 3;
 const MAX_SAMPLE_ROWS = 5;
 const MAX_HEADINGS = 20;
 const DEFAULT_RPC_TIMEOUT_MS = 4_000;
+const DEFAULT_MUTATION_THROTTLE_MS = 80;
+
+export const ORDIS_SEMANTIC_UI_ROUTE_CHANGE_EVENT = 'tennoledger-semantic-ui-route-change';
+
+const INTERACTIVE_MUTATION_ATTRS = [
+  'open',
+  'hidden',
+  'disabled',
+  'inert',
+  'aria-hidden',
+  'aria-selected',
+  'aria-checked',
+  'aria-disabled',
+  'aria-modal',
+  'role',
+  'data-active-page',
+];
+
+const STRUCTURAL_MUTATION_TAGS = new Set([
+  'button',
+  'input',
+  'select',
+  'textarea',
+  'a',
+  'dialog',
+  'form',
+  'table',
+]);
+
+const STRUCTURAL_MUTATION_ROLES = new Set([
+  'dialog',
+  'alertdialog',
+  'button',
+  'tab',
+  'tablist',
+  'checkbox',
+  'switch',
+  'slider',
+  'combobox',
+  'listbox',
+  'link',
+  'menuitem',
+  'option',
+  'card_action',
+]);
 
 const SKIPPED_SUBTREE_TAGS = new Set([
   'script',
@@ -120,6 +165,7 @@ let currentStateRev = 1;
 let uidSequence = 0;
 let actuationGuardDepth = 0;
 let rpcSequence = 0;
+const activeObserverDrainCallbacks = new Set<() => void>();
 
 export function getSemanticUiStateRev(): number {
   return currentStateRev;
@@ -128,6 +174,11 @@ export function getSemanticUiStateRev(): number {
 export function bumpSemanticUiStateRev(): number {
   currentStateRev += 1;
   return currentStateRev;
+}
+
+export function notifySemanticUiRouteChange(): number {
+  if (actuationGuardDepth > 0) return currentStateRev;
+  return bumpSemanticUiStateRev();
 }
 
 export function resetSemanticUiStateRevForTests(initialRev = 1): void {
@@ -141,6 +192,13 @@ async function withActuationGuard<T>(fn: () => Promise<T> | T): Promise<T> {
   try {
     return await fn();
   } finally {
+    for (const drain of activeObserverDrainCallbacks) {
+      try {
+        drain();
+      } catch {
+        // Ignore observer drain failures.
+      }
+    }
     actuationGuardDepth = Math.max(0, actuationGuardDepth - 1);
   }
 }
@@ -280,17 +338,43 @@ function isElementOrAncestorHidden(el: DomElementLike): boolean {
   return false;
 }
 
+function hasDenylistFlag(el: DomElementLike): boolean {
+  if (hasAttr(el, 'data-ordis-denylist')) {
+    const raw = getAttr(el, 'data-ordis-denylist');
+    if (raw === null) return false;
+    const normalized = raw.trim().toLowerCase();
+    return normalized !== 'false' && normalized !== '0';
+  }
+  const dsVal = el.dataset?.ordisDenylist;
+  if (typeof dsVal === 'string') {
+    const normalized = dsVal.trim().toLowerCase();
+    return normalized !== 'false' && normalized !== '0';
+  }
+  return false;
+}
+
 function isAncestorDenylisted(el: DomElementLike): boolean {
   let cur: DomElementLike | null | undefined = el;
   let guard = 0;
   while (cur && guard < 64) {
-    if ((getAttr(cur, 'data-ordis-denylist') ?? '').trim().toLowerCase() === 'true') {
+    if (hasDenylistFlag(cur)) {
       return true;
     }
     cur = cur.parentElement;
     guard += 1;
   }
   return false;
+}
+
+function isPasswordInput(el: DomElementLike): boolean {
+  if (getTag(el) !== 'input') return false;
+  const attrType = (getAttr(el, 'type') ?? '').trim().toLowerCase();
+  const propType = typeof el.type === 'string' ? el.type.trim().toLowerCase() : '';
+  return attrType === 'password' || propType === 'password';
+}
+
+function isExcludedFromSemanticUiSnapshot(el: DomElementLike): boolean {
+  return isPasswordInput(el) || isAncestorDenylisted(el);
 }
 
 function isOrdisOwnChatInput(el: DomElementLike): boolean {
@@ -546,7 +630,11 @@ function ensureElementUid(el: DomElementLike, usedUids: Set<string>): string {
 
 function buildTargetMeta(el: DomElementLike, label: string): SemanticUiTargetMeta {
   const tag = getTag(el);
-  const inputType = tag === 'input' ? (getAttr(el, 'type') ?? el.type ?? 'text') : null;
+  const inputType = isPasswordInput(el)
+    ? 'password'
+    : tag === 'input'
+      ? (getAttr(el, 'type') ?? el.type ?? 'text')
+      : null;
   return {
     inputType,
     label,
@@ -644,16 +732,34 @@ function extractTableCellText(
   cell: DomElementLike,
   maps: { byId: Map<string, DomElementLike>; labelByFor: Map<string, string> },
 ): string {
+  if (isAncestorDenylisted(cell)) {
+    return REDACTED_UI_VALUE;
+  }
+  const queue: DomElementLike[] = [];
   if (cell.children && cell.children.length > 0) {
     for (let i = 0; i < cell.children.length; i += 1) {
       const child = cell.children[i];
-      if (!child) continue;
-      const role = resolveControlRole(child);
-      if (role) {
-        const lbl = resolveElementLabel(child, maps);
-        if (isDenylistedUiTarget(buildTargetMeta(child, lbl))) {
-          return REDACTED_UI_VALUE;
-        }
+      if (child) queue.push(child);
+    }
+  }
+  let visited = 0;
+  while (queue.length > 0 && visited < 64) {
+    const node = queue.shift()!;
+    visited += 1;
+    if (isExcludedFromSemanticUiSnapshot(node)) {
+      return REDACTED_UI_VALUE;
+    }
+    const role = resolveControlRole(node);
+    if (role) {
+      const lbl = resolveElementLabel(node, maps);
+      if (isDenylistedUiTarget(buildTargetMeta(node, lbl))) {
+        return REDACTED_UI_VALUE;
+      }
+    }
+    if (node.children && node.children.length > 0) {
+      for (let i = 0; i < node.children.length; i += 1) {
+        const nextChild = node.children[i];
+        if (nextChild) queue.push(nextChild);
       }
     }
   }
@@ -783,6 +889,9 @@ export function captureSemanticUiSnapshot(options?: {
   let inferredSubView: string | undefined;
 
   for (const el of visibleElements) {
+    if (isExcludedFromSemanticUiSnapshot(el)) {
+      continue;
+    }
     const tag = getTag(el);
     const roleAttr = (getAttr(el, 'role') ?? '').trim().toLowerCase();
 
@@ -909,7 +1018,14 @@ function findTargetControl(
   for (const el of visible) {
     const role = resolveControlRole(el);
     if (!role) continue;
-    const uid = ensureElementUid(el, usedUids);
+    let uid: string;
+    if (isExcludedFromSemanticUiSnapshot(el)) {
+      const existingUid = getAttr(el, 'data-ordis-uid')?.trim();
+      const rawId = getAttr(el, 'id')?.trim();
+      uid = existingUid || (rawId ? `uid-${rawId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)}` : '');
+    } else {
+      uid = ensureElementUid(el, usedUids);
+    }
     const label = resolveElementLabel(el, maps);
     const meta = buildTargetMeta(el, label);
     candidates.push({ element: el, uid, role, label, meta });
@@ -939,6 +1055,9 @@ function computeActionFocusCharacteristics(
   el: DomElementLike | null,
   label: string,
 ): { stealsFocus: boolean; opensNativeDialog: boolean } {
+  if (action === 'navigate') {
+    return { stealsFocus: true, opensNativeDialog: false };
+  }
   if (action === 'fill' || action === 'select') {
     return { stealsFocus: true, opensNativeDialog: action === 'select' };
   }
@@ -1121,12 +1240,16 @@ export async function executeSemanticUiAction(
       };
     }
 
-    if (env.interruptibility?.exclusiveFullscreen) {
+    const navFocusMeta = computeActionFocusCharacteristics('navigate', null, targetPage);
+    if (
+      env.interruptibility?.exclusiveFullscreen ||
+      shouldDeferFocusStealingAction(env.interruptibility, navFocusMeta)
+    ) {
       return {
         ok: false,
         blockedReason: 'game_fullscreen_focus_guard',
-        summaryZh: '检测到 Warframe 处于独占全屏，已推迟可能抢占焦点的界面跳转。',
-        summaryEn: 'Warframe is in exclusive fullscreen; deferred focus-sensitive navigation.',
+        summaryZh: '检测到 Warframe 处于前台或独占全屏，已推迟可能抢占焦点的界面跳转。',
+        summaryEn: 'Warframe is active in foreground or exclusive fullscreen; deferred focus-sensitive navigation.',
       };
     }
 
@@ -1201,7 +1324,11 @@ export async function executeSemanticUiAction(
     };
   }
 
-  if (isDenylistedUiTarget(found.meta)) {
+  if (
+    isPasswordInput(found.element) ||
+    isAncestorDenylisted(found.element) ||
+    isDenylistedUiTarget(found.meta)
+  ) {
     return {
       ok: false,
       blockedReason: 'security_denylist',
@@ -1504,6 +1631,83 @@ export type SemanticUiRpcResponseWire =
       error: string;
     };
 
+export type SemanticUiMutationRecordLike = {
+  type: string;
+  target?: unknown;
+  attributeName?: string | null;
+  addedNodes?: ArrayLike<unknown>;
+  removedNodes?: ArrayLike<unknown>;
+};
+
+export type SemanticUiMutationObserverLike = {
+  observe: (target: unknown, options?: MutationObserverInit) => void;
+  disconnect: () => void;
+  takeRecords?: () => SemanticUiMutationRecordLike[];
+};
+
+export type SemanticUiMutationObserverCtor = new (
+  callback: (records: readonly SemanticUiMutationRecordLike[]) => void,
+) => SemanticUiMutationObserverLike;
+
+function nodeContainsInteractiveSubtree(rawNode: unknown): boolean {
+  if (!rawNode || typeof rawNode !== 'object') return false;
+  const start = rawNode as DomElementLike;
+  const queue: DomElementLike[] = [start];
+  let visited = 0;
+  while (queue.length > 0 && visited < 64) {
+    const node = queue.shift()!;
+    visited += 1;
+    const tag = getTag(node);
+    if (!tag || SKIPPED_SUBTREE_TAGS.has(tag)) continue;
+    if (isOrdisOwnChatInput(node)) continue;
+    if (STRUCTURAL_MUTATION_TAGS.has(tag)) return true;
+    const roleAttr = (getAttr(node, 'role') ?? '').trim().toLowerCase();
+    if (roleAttr && STRUCTURAL_MUTATION_ROLES.has(roleAttr)) return true;
+    if (hasAttr(node, 'data-active-page') || hasAttr(node, 'data-ordis-card-action')) {
+      return true;
+    }
+    if (node.children && node.children.length > 0) {
+      for (let i = 0; i < node.children.length; i += 1) {
+        const child = node.children[i];
+        if (child) queue.push(child);
+      }
+    }
+  }
+  return false;
+}
+
+function hasInteractiveMutationRecords(
+  records: readonly SemanticUiMutationRecordLike[],
+): boolean {
+  for (const record of records) {
+    if (!record) continue;
+    if (record.type === 'attributes') {
+      if (record.attributeName === 'data-ordis-uid') continue;
+      const target =
+        record.target && typeof record.target === 'object'
+          ? (record.target as DomElementLike)
+          : null;
+      if (target && isOrdisOwnChatInput(target)) continue;
+      return true;
+    }
+    if (record.type === 'childList') {
+      const added = record.addedNodes;
+      if (added) {
+        for (let i = 0; i < added.length; i += 1) {
+          if (nodeContainsInteractiveSubtree(added[i])) return true;
+        }
+      }
+      const removed = record.removedNodes;
+      if (removed) {
+        for (let i = 0; i < removed.length; i += 1) {
+          if (nodeContainsInteractiveSubtree(removed[i])) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 export type MainWindowSemanticUiHostOptions = {
   root?: ParentNode;
   getAccountScope?: () => string;
@@ -1513,6 +1717,8 @@ export type MainWindowSemanticUiHostOptions = {
     | { gameForeground?: boolean; exclusiveFullscreen?: boolean }
     | undefined;
   transport?: SemanticUiRpcTransport;
+  mutationThrottleMs?: number;
+  MutationObserverImpl?: SemanticUiMutationObserverCtor;
 };
 
 export function installMainWindowSemanticUiHost(
@@ -1522,6 +1728,57 @@ export function installMainWindowSemanticUiHost(
   const transport = resolveRpcTransport(options?.transport);
   let disposed = false;
   let unlistenRpc: (() => void) | null = null;
+
+  const readRouteKey = (): string | null => {
+    const route = options?.getActiveRoute?.();
+    if (!route) return null;
+    return `${route.page ?? ''}::${route.subView ?? ''}`;
+  };
+  let lastObservedRouteKey = readRouteKey();
+
+  const syncObservedRoute = (): boolean => {
+    if (disposed || actuationGuardDepth > 0) return false;
+    const nextKey = readRouteKey();
+    if (nextKey === null) return false;
+    if (lastObservedRouteKey !== null && nextKey !== lastObservedRouteKey) {
+      lastObservedRouteKey = nextKey;
+      bumpSemanticUiStateRev();
+      return true;
+    }
+    lastObservedRouteKey = nextKey;
+    return false;
+  };
+
+  const throttleMs = Math.max(
+    0,
+    Math.floor(options?.mutationThrottleMs ?? DEFAULT_MUTATION_THROTTLE_MS),
+  );
+  let lastMutationBumpAtMs = -Infinity;
+  let trailingMutationTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const scheduleThrottledRevBump = () => {
+    if (disposed || actuationGuardDepth > 0) return;
+    const now = Date.now();
+    const elapsed = now - lastMutationBumpAtMs;
+    if (throttleMs <= 0 || elapsed >= throttleMs) {
+      if (trailingMutationTimer !== null) {
+        clearTimeout(trailingMutationTimer);
+        trailingMutationTimer = null;
+      }
+      lastMutationBumpAtMs = now;
+      bumpSemanticUiStateRev();
+      return;
+    }
+    if (trailingMutationTimer === null) {
+      const waitMs = Math.max(1, throttleMs - elapsed);
+      trailingMutationTimer = setTimeout(() => {
+        trailingMutationTimer = null;
+        if (disposed || actuationGuardDepth > 0) return;
+        lastMutationBumpAtMs = Date.now();
+        bumpSemanticUiStateRev();
+      }, waitMs);
+    }
+  };
 
   const onPassiveMutationEvent = (ev: Event) => {
     if (actuationGuardDepth > 0) return;
@@ -1545,11 +1802,50 @@ export function installMainWindowSemanticUiHost(
       : null;
   const onRoutePop = () => {
     if (actuationGuardDepth > 0) return;
+    lastObservedRouteKey = readRouteKey();
     bumpSemanticUiStateRev();
   };
   if (winTarget) {
     winTarget.addEventListener('popstate', onRoutePop, { passive: true });
     winTarget.addEventListener('hashchange', onRoutePop, { passive: true });
+    winTarget.addEventListener(ORDIS_SEMANTIC_UI_ROUTE_CHANGE_EVENT, onRoutePop, {
+      passive: true,
+    });
+  }
+
+  const observeTarget = root?.body ?? root?.documentElement ?? root;
+  const ObserverCtor =
+    options?.MutationObserverImpl ??
+    (typeof MutationObserver === 'function'
+      ? (MutationObserver as unknown as SemanticUiMutationObserverCtor)
+      : null);
+  let mutationObserver: SemanticUiMutationObserverLike | null = null;
+  let observerDrainCallback: (() => void) | null = null;
+  if (ObserverCtor && observeTarget) {
+    try {
+      mutationObserver = new ObserverCtor(records => {
+        if (disposed || actuationGuardDepth > 0) return;
+        if (syncObservedRoute()) return;
+        if (hasInteractiveMutationRecords(records)) {
+          scheduleThrottledRevBump();
+        }
+      });
+      mutationObserver.observe(observeTarget, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: INTERACTIVE_MUTATION_ATTRS,
+      });
+      if (typeof mutationObserver.takeRecords === 'function') {
+        const obs = mutationObserver;
+        observerDrainCallback = () => {
+          obs.takeRecords?.();
+        };
+        activeObserverDrainCallbacks.add(observerDrainCallback);
+      }
+    } catch {
+      mutationObserver = null;
+    }
   }
 
   void transport
@@ -1559,6 +1855,7 @@ export function installMainWindowSemanticUiHost(
         if (disposed || !payload || typeof payload.requestId !== 'string') return;
         const requestId = payload.requestId;
         const scope = options?.getAccountScope?.() ?? 'default';
+        syncObservedRoute();
         const activeRoute = options?.getActiveRoute?.();
 
         if (payload.kind === 'snapshot') {
@@ -1601,6 +1898,7 @@ export function installMainWindowSemanticUiHost(
             interruptibility: options?.getInterruptibility?.(),
           })
             .then(result => {
+              lastObservedRouteKey = readRouteKey();
               const resp: SemanticUiRpcResponseWire = {
                 requestId,
                 ok: true,
@@ -1632,6 +1930,22 @@ export function installMainWindowSemanticUiHost(
 
   return () => {
     disposed = true;
+    if (trailingMutationTimer !== null) {
+      clearTimeout(trailingMutationTimer);
+      trailingMutationTimer = null;
+    }
+    if (observerDrainCallback) {
+      activeObserverDrainCallbacks.delete(observerDrainCallback);
+      observerDrainCallback = null;
+    }
+    if (mutationObserver) {
+      try {
+        mutationObserver.disconnect();
+      } catch {
+        // Ignore observer disconnect failures.
+      }
+      mutationObserver = null;
+    }
     if (unlistenRpc) {
       unlistenRpc();
       unlistenRpc = null;
@@ -1644,6 +1958,7 @@ export function installMainWindowSemanticUiHost(
     if (winTarget) {
       winTarget.removeEventListener('popstate', onRoutePop);
       winTarget.removeEventListener('hashchange', onRoutePop);
+      winTarget.removeEventListener(ORDIS_SEMANTIC_UI_ROUTE_CHANGE_EVENT, onRoutePop);
     }
   };
 }

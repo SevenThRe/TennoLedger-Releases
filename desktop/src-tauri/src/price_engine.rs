@@ -34,7 +34,9 @@ fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 fn stamp(t: i64) -> String {
-    chrono::DateTime::from_timestamp(t, 0).unwrap().to_rfc3339()
+    chrono::DateTime::from_timestamp(t, 0)
+        .unwrap_or(chrono::DateTime::UNIX_EPOCH)
+        .to_rfc3339()
 }
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -78,28 +80,131 @@ fn trim_upper_outliers_f64(values: &mut Vec<f64>) {
     }
 }
 
-fn trim_upper_outliers(values: &mut Vec<(f64, Value)>) {
+const SUPPLY_WALL_MIN_TRADES: u64 = 3;
+
+#[derive(Clone)]
+struct SellSample {
+    unit_price: f64,
+    trades: u64,
+    quantity: u64,
+    evidence: Value,
+}
+
+fn upsert_sell_sample(
+    book: &mut BTreeMap<String, SellSample>,
+    seller: &str,
+    unit: f64,
+    trades: u64,
+    quantity: u64,
+    evidence: Value,
+) {
+    match book.get_mut(seller) {
+        None => {
+            book.insert(
+                seller.into(),
+                SellSample {
+                    unit_price: unit,
+                    trades,
+                    quantity,
+                    evidence,
+                },
+            );
+        }
+        Some(entry) if unit + 1e-9 < entry.unit_price => {
+            *entry = SellSample {
+                unit_price: unit,
+                trades,
+                quantity,
+                evidence,
+            };
+        }
+        Some(entry) if (unit - entry.unit_price).abs() <= 1e-9 => {
+            entry.trades = entry.trades.saturating_add(trades);
+            entry.quantity = entry.quantity.saturating_add(quantity);
+            entry.evidence["trades"] = json!(entry.trades);
+            entry.evidence["quantity"] = json!(entry.quantity);
+        }
+        Some(_) => {}
+    }
+}
+
+fn trim_upper_outliers(values: &mut Vec<SellSample>) {
     let n = values.len();
     if n <= 1 {
         return;
     }
-    // Truncate an overpriced upper tail (e.g. 24/7 anchor bots on thin-liquidity parts:
-    // [4, 5, 29, 30] -> [4, 5]) once at least two distinct sellers form a lower cluster.
-    // Starting at index 2 preserves resistance against a single lowball bait order
-    // like [1, 10, 11, 12, 13].
     for i in 2..n {
-        let prev = values[i - 1].0;
-        let curr = values[i].0;
+        let prev = values[i - 1].unit_price;
+        let curr = values[i].unit_price;
         if curr >= prev * 2.0 && curr - prev >= 8.0 {
             values.truncate(i);
             return;
         }
     }
-    // With only two sellers separated by a wide cliff (e.g. [5, 29] or [8, 67]),
-    // averaging produces a phantom midpoint nobody listed; keep the lower ask.
-    if n == 2 && values[1].0 >= values[0].0 * 2.0 && values[1].0 - values[0].0 >= 8.0 {
+    if n == 2
+        && values[1].unit_price >= values[0].unit_price * 2.0
+        && values[1].unit_price - values[0].unit_price >= 8.0
+    {
         values.truncate(1);
     }
+}
+
+fn is_single_seller_lowball_bait(p0: f64, p1: f64) -> bool {
+    (p0 <= p1 * 0.65 && p1 - p0 >= 4.0) || (p0 <= p1 * 0.50 && p1 - p0 >= 3.0)
+}
+
+fn clearing_price_pairs(sorted: &[(f64, u64)]) -> Option<f64> {
+    clearing_price_pairs_with_anchor(sorted, None)
+}
+
+fn clearing_price_pairs_with_anchor(
+    sorted: &[(f64, u64)],
+    offline_anchor: Option<f64>,
+) -> Option<f64> {
+    let anchored_honest = offline_anchor
+        .is_some_and(|m| sorted.first().is_some_and(|s| s.0 >= m * 0.75));
+    let effective = if sorted.len() >= 3
+        && !anchored_honest
+        && is_single_seller_lowball_bait(sorted[0].0, sorted[1].0)
+    {
+        &sorted[1..]
+    } else {
+        sorted
+    };
+    match effective.len() {
+        0 => None,
+        1 => Some(effective[0].0),
+        2 => {
+            if effective[0].1 >= SUPPLY_WALL_MIN_TRADES {
+                Some(effective[0].0)
+            } else {
+                Some((effective[0].0 + effective[1].0) / 2.0)
+            }
+        }
+        _ => {
+            if effective[0].1 >= SUPPLY_WALL_MIN_TRADES {
+                Some(effective[0].0)
+            } else {
+                Some(effective[1].0)
+            }
+        }
+    }
+}
+
+fn offline_reference_median(offline_sell: &BTreeMap<String, f64>) -> Option<f64> {
+    if offline_sell.len() < 4 {
+        return None;
+    }
+    let sample_len = if offline_sell.len() >= 20 { 9 } else { 5 };
+    let mut prices: Vec<f64> = offline_sell.values().copied().collect();
+    prices.sort_by(f64::total_cmp);
+    prices.truncate(sample_len);
+    trim_upper_outliers_f64(&mut prices);
+    median_f64(&prices).filter(|m| *m > 0.)
+}
+
+fn offline_anchor_cap(offline_median: f64) -> f64 {
+    offline_median * 1.55 + 6.0
 }
 
 fn median_f64(sorted: &[f64]) -> Option<f64> {
@@ -121,17 +226,19 @@ fn round_price(price: f64) -> f64 {
 // Other variants stay in the existing interactive order composer, never pollute base valuations.
 pub fn calculate(data: &Value) -> Result<Value, String> {
     let orders = data.as_array().ok_or("Invalid WM orders array")?;
-    let mut sell: BTreeMap<String, (f64, Value)> = BTreeMap::new();
+    let mut ingame_sell: BTreeMap<String, SellSample> = BTreeMap::new();
+    let mut online_sell: BTreeMap<String, SellSample> = BTreeMap::new();
     let mut offline_sell: BTreeMap<String, f64> = BTreeMap::new();
     let mut buy: Vec<f64> = vec![];
     for o in orders {
         if o["visible"].as_bool() != Some(true) {
             continue;
         }
-        let status = o["user"]["status"].as_str();
-        let is_online = matches!(status, Some("online" | "ingame"));
-        let is_offline = status == Some("offline");
-        if !is_online && !is_offline {
+        let raw_status = o["user"]["status"].as_str();
+        let is_ingame = matches!(raw_status, Some("ingame" | "in_game"));
+        let is_online_web = raw_status == Some("online");
+        let is_offline = raw_status == Some("offline");
+        if !is_ingame && !is_online_web && !is_offline {
             continue;
         }
         if o.get("rank")
@@ -169,6 +276,7 @@ pub fn calculate(data: &Value) -> Result<Value, String> {
             continue;
         };
         let unit = p / pack as f64;
+        let trades = (qty / pack).max(1);
         let Some(seller) = o["user"]["id"].as_str().filter(|s| !s.is_empty()) else {
             continue;
         };
@@ -184,37 +292,82 @@ pub fn calculate(data: &Value) -> Result<Value, String> {
         if o["type"] == "buy" {
             buy.push(unit);
         } else if o["type"] == "sell" {
-            let evidence = json!({"sellerId":seller,"orderId":o["id"],"unitPrice":unit,"platinum":p,"perTrade":pack,"status":status});
-            let entry = sell
-                .entry(seller.into())
-                .or_insert((unit, evidence.clone()));
-            if unit < entry.0 {
-                *entry = (unit, evidence);
+            let norm_status = if is_ingame { "ingame" } else { "online" };
+            let evidence = json!({"sellerId":seller,"orderId":o["id"],"unitPrice":unit,"platinum":p,"perTrade":pack,"quantity":qty,"trades":trades,"status":norm_status});
+            if is_ingame {
+                upsert_sell_sample(&mut ingame_sell, seller, unit, trades, qty, evidence);
+            } else {
+                upsert_sell_sample(&mut online_sell, seller, unit, trades, qty, evidence);
             }
         }
     }
-    let mut values: Vec<_> = sell.into_values().collect();
-    values.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let merge_online_for_inflated_ingame = if ingame_sell.len() >= 2 && !online_sell.is_empty() {
+        let mut ig_prices: Vec<f64> = ingame_sell.values().map(|s| s.unit_price).collect();
+        ig_prices.sort_by(f64::total_cmp);
+        let mut on_prices: Vec<f64> = online_sell.values().map(|s| s.unit_price).collect();
+        on_prices.sort_by(f64::total_cmp);
+        let online_ref = if on_prices.len() >= 2 {
+            Some(on_prices[1])
+        } else {
+            offline_reference_median(&offline_sell).and_then(|off_med| {
+                let p0 = on_prices[0];
+                (p0 >= off_med * 0.75 && p0 <= offline_anchor_cap(off_med)).then_some(p0)
+            })
+        };
+        online_ref.is_some_and(|on_ref| {
+            ig_prices[1] >= on_ref * 1.8 && ig_prices[1] - on_ref >= 6.0
+        })
+    } else {
+        false
+    };
+    let mut active_sell = if ingame_sell.len() >= 2 && !merge_online_for_inflated_ingame {
+        for (seller, sample) in online_sell {
+            let entry = offline_sell.entry(seller).or_insert(sample.unit_price);
+            if sample.unit_price < *entry {
+                *entry = sample.unit_price;
+            }
+        }
+        ingame_sell
+    } else {
+        for (seller, sample) in online_sell {
+            upsert_sell_sample(
+                &mut ingame_sell,
+                &seller,
+                sample.unit_price,
+                sample.trades,
+                sample.quantity,
+                sample.evidence,
+            );
+        }
+        ingame_sell
+    };
+    let mut values: Vec<SellSample> = std::mem::take(&mut active_sell).into_values().collect();
+    values.sort_by(|a, b| {
+        a.unit_price
+            .total_cmp(&b.unit_price)
+            .then_with(|| b.trades.cmp(&a.trades))
+    });
     values.truncate(5);
     trim_upper_outliers(&mut values);
+    let mut verified_offline_anchor: Option<f64> = None;
     if !values.is_empty() && offline_sell.len() >= 4 {
-        let mut offline_prices: Vec<f64> = offline_sell.into_values().collect();
-        offline_prices.sort_by(f64::total_cmp);
-        offline_prices.truncate(5);
-        trim_upper_outliers_f64(&mut offline_prices);
-        if let Some(offline_median) = median_f64(&offline_prices).filter(|m| *m > 0.) {
-            let anchor_cap = (offline_median * 2.8).max(offline_median + 15.0);
-            let near_offline = values[0].0 <= (offline_median * 1.8).max(offline_median + 5.0);
-            if values.len() <= 2 || near_offline {
-                values.retain(|v| v.0 < anchor_cap);
+        let offline_total = offline_sell.len();
+        if let Some(offline_median) = offline_reference_median(&offline_sell) {
+            verified_offline_anchor = Some(offline_median);
+            let anchor_cap = offline_anchor_cap(offline_median);
+            let near_offline =
+                values[0].unit_price <= (offline_median * 1.6).max(offline_median + 5.0);
+            let deep_offline_wall = offline_total >= 10;
+            if values.len() <= 3 || near_offline || deep_offline_wall {
+                values.retain(|v| v.unit_price <= anchor_cap);
             }
         }
     }
     let count = values.len();
-    let unit_prices: Vec<f64> = values.iter().map(|v| v.0).collect();
-    let median = median_f64(&unit_prices);
+    let pairs: Vec<(f64, u64)> = values.iter().map(|v| (v.unit_price, v.trades)).collect();
+    let price = clearing_price_pairs_with_anchor(&pairs, verified_offline_anchor);
     Ok(
-        json!({"price":median.map(round_price),"minimumSell":values.first().map(|v|v.0),"maximumBuy":buy.into_iter().max_by(f64::total_cmp),"sampleCount":count,"samples":values.iter().map(|v|v.1.clone()).collect::<Vec<_>>(),"algorithm":ALGORITHM,"source":SOURCE}),
+        json!({"price":price.map(round_price),"minimumSell":values.first().map(|v|v.unit_price),"maximumBuy":buy.into_iter().max_by(f64::total_cmp),"sampleCount":count,"samples":values.iter().map(|v|v.evidence.clone()).collect::<Vec<_>>(),"algorithm":ALGORITHM,"source":SOURCE}),
     )
 }
 
@@ -222,23 +375,111 @@ pub fn calculate(data: &Value) -> Result<Value, String> {
 mod tests {
     use super::*;
     fn order(user: &str, p: f64) -> Value {
-        json!({"id":format!("{user}-{p}"),"type":"sell","visible":true,"quantity":10,"perTrade":1,"platinum":p,"user":{"id":user,"status":"ingame"}})
+        order_qty(user, p, 1)
+    }
+    fn order_qty(user: &str, p: f64, qty: u64) -> Value {
+        json!({"id":format!("{user}-{p}-{qty}"),"type":"sell","visible":true,"quantity":qty,"perTrade":1,"platinum":p,"user":{"id":user,"status":"ingame"}})
+    }
+    fn order_status(user: &str, p: f64, qty: u64, status: &str) -> Value {
+        json!({"id":format!("{user}-{p}-{qty}-{status}"),"type":"sell","visible":true,"quantity":qty,"perTrade":1,"platinum":p,"user":{"id":user,"status":status}})
     }
     #[test]
-    fn steflos_reference_is_median_not_minimum_and_normalizes_per_trade() {
+    fn steflos_reference_tracks_competitive_depth_and_normalizes_per_trade() {
         for pack in [1, 2] {
             let rows: Vec<Value> = [21., 21., 25., 25., 30.].iter().enumerate().map(|(i, price)| {
-                let mut row = order(&format!("steflos-seller-{i}"), price * pack as f64);
+                let mut row = order_qty(&format!("steflos-seller-{i}"), price * pack as f64, pack);
                 row["perTrade"] = json!(pack);
                 row
             }).collect();
             let quote = calculate(&json!(rows)).unwrap();
-            assert_eq!(quote["price"], 25.);
+            assert_eq!(quote["price"], 21.);
             assert_eq!(quote["minimumSell"], 21.);
             assert_eq!(quote["sampleCount"], 5);
             assert_eq!(quote["algorithm"], ALGORITHM);
             assert_eq!(quote["samples"][0]["perTrade"], pack);
         }
+        // Single 1-trade undercut does not pull the reference below the 2nd seller.
+        let single_flash = calculate(&json!([
+            order_qty("s0", 21., 1),
+            order_qty("s1", 25., 1),
+            order_qty("s2", 25., 1),
+            order_qty("s3", 28., 1),
+            order_qty("s4", 30., 1),
+        ]))
+        .unwrap();
+        assert_eq!(single_flash["price"], 25.);
+    }
+    #[test]
+    fn shade_prime_supply_wall_and_ingame_priority_prevent_unsellable_prices() {
+        // Exact user report: 1 seller listing 12 units at 30p ahead of 35/35/40/45.
+        let wall = calculate(&json!([
+            order_qty("wall", 30., 12),
+            order_qty("s1", 35., 6),
+            order_qty("s2", 35., 3),
+            order_qty("s3", 40., 3),
+            order_qty("s4", 45., 1),
+        ]))
+        .unwrap();
+        assert_eq!(wall["price"], 30.);
+        assert_eq!(wall["minimumSell"], 30.);
+        assert_eq!(wall["samples"][0]["quantity"], 12);
+        assert_eq!(wall["samples"][0]["trades"], 12);
+
+        // Same seller splitting 30p supply across multiple orders accumulates trades.
+        let split_wall = calculate(&json!([
+            order_qty("wall", 30., 2),
+            order_qty("wall", 30., 2),
+            order_qty("s1", 35., 6),
+            order_qty("s2", 35., 3),
+            order_qty("s3", 40., 3),
+        ]))
+        .unwrap();
+        assert_eq!(split_wall["price"], 30.);
+        assert_eq!(split_wall["samples"][0]["trades"], 4);
+
+        // Single 1-unit flash undercut at 28p ahead of 35p stays at 35p.
+        let flash = calculate(&json!([
+            order_qty("flash", 28., 1),
+            order_qty("s1", 35., 6),
+            order_qty("s2", 35., 3),
+            order_qty("s3", 40., 3),
+            order_qty("s4", 45., 1),
+        ]))
+        .unwrap();
+        assert_eq!(flash["price"], 35.);
+
+        // Huge-quantity single-seller lowball bait is still rejected before depth pricing.
+        let bait_wall = calculate(&json!([
+            order_qty("bait", 1., 999),
+            order_qty("s1", 35., 6),
+            order_qty("s2", 35., 3),
+            order_qty("s3", 40., 3),
+            order_qty("s4", 45., 1),
+        ]))
+        .unwrap();
+        assert_eq!(bait_wall["price"], 35.);
+        assert_eq!(bait_wall["minimumSell"], 1.);
+
+        // Website-only online undercuts do not drag down an active ingame market.
+        let web_undercut = calculate(&json!([
+            order_status("web", 7., 23, "online"),
+            order_status("ig1", 8., 20, "ingame"),
+            order_status("ig2", 8., 1, "ingame"),
+            order_status("ig3", 8., 3, "ingame"),
+        ]))
+        .unwrap();
+        assert_eq!(web_undercut["price"], 8.);
+        assert_eq!(web_undercut["sampleCount"], 3);
+
+        // When fewer than 2 ingame sellers exist, online sellers still provide fallback liquidity.
+        let web_fallback = calculate(&json!([
+            order_status("web1", 15., 2, "online"),
+            order_status("web2", 16., 1, "online"),
+            order_status("web3", 18., 1, "online"),
+        ]))
+        .unwrap();
+        assert_eq!(web_fallback["price"], 16.);
+        assert_eq!(web_fallback["sampleCount"], 3);
     }
     #[test]
     fn median_uses_five_distinct_online_sellers_and_preserves_evidence() {
@@ -262,7 +503,7 @@ mod tests {
     }
     #[test]
     fn fractions_rank_and_invalid_variants_do_not_mix() {
-        let mut a = order("a", 10.);
+        let mut a = order_qty("a", 10., 2);
         a["perTrade"] = json!(2);
         let b = order("b", 6.);
         let q = calculate(&json!([a, b])).unwrap();
@@ -319,6 +560,27 @@ mod tests {
         assert!(service.quote(slug, "pc").unwrap()["price"].is_null());
         assert!(service.request("../bad", "pc").is_err());
         assert!(service.request(slug, "bad").is_err());
+        drop(service);
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn stamp_handles_out_of_range_timestamps_without_panic() {
+        assert_eq!(stamp(0), "1970-01-01T00:00:00+00:00");
+        assert_eq!(stamp(i64::MAX), "1970-01-01T00:00:00+00:00");
+        assert_eq!(stamp(i64::MIN), "1970-01-01T00:00:00+00:00");
+        assert_eq!(stamp(1_700_000_000), "2023-11-14T22:13:20+00:00");
+    }
+    #[test]
+    fn stop_sets_shutdown_flag() {
+        let path = std::env::temp_dir().join(format!(
+            "tenno-price-stop-{}-{}.sqlite",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let service = PriceEngine::open(&path).unwrap();
+        assert!(!service.stop.load(Ordering::Acquire));
+        service.stop();
+        assert!(service.stop.load(Ordering::Acquire));
         drop(service);
         let _ = std::fs::remove_file(&path);
     }
@@ -501,7 +763,7 @@ mod tests {
             vaulted_orders.push(off);
         }
         let vaulted_quote = calculate(&json!(vaulted_orders)).unwrap();
-        assert_eq!(vaulted_quote["price"], 43.5);
+        assert_eq!(vaulted_quote["price"], 42.);
         assert_eq!(vaulted_quote["sampleCount"], 4);
     }
     #[test]
@@ -622,7 +884,7 @@ mod tests {
                 base_t + 2000,
             )
             .unwrap();
-        assert_eq!(service.quote(slug2, "pc").unwrap()["price"], 45.);
+        assert_eq!(service.quote(slug2, "pc").unwrap()["price"], 42.);
 
         drop(service);
         let _ = std::fs::remove_file(&path);
@@ -1230,6 +1492,171 @@ mod tests {
         drop(service);
         let _ = std::fs::remove_file(&path);
     }
+
+    #[test]
+    fn cold_bounty_mods_resist_multi_bot_gouging_and_preserve_online_fallback() {
+        let mut targeting_offpeak = vec![
+            order_status("bot1", 25., 1, "online"),
+            order_status("bot2", 30., 1, "ingame"),
+            order_status("bot3", 35., 1, "ingame"),
+        ];
+        for (idx, p) in [8., 8., 9., 9., 9., 9., 9., 10., 10., 10., 10., 10.]
+            .into_iter()
+            .enumerate()
+        {
+            targeting_offpeak.push(order_status(&format!("ts-off-{idx}"), p, 1, "offline"));
+        }
+        let q_offpeak = calculate(&json!(targeting_offpeak)).unwrap();
+        assert!(q_offpeak["price"].is_null());
+        assert_eq!(q_offpeak["sampleCount"], 0);
+
+        let mut targeting_with_real = vec![
+            order_status("real_wall", 13., 4, "in_game"),
+            order_status("web_high", 25., 1, "online"),
+            order_status("ig_high", 35., 1, "ingame"),
+        ];
+        for (idx, p) in [8., 8., 9., 9., 9., 9., 9., 10., 10., 10.]
+            .into_iter()
+            .enumerate()
+        {
+            targeting_with_real.push(order_status(&format!("tsr-off-{idx}"), p, 1, "offline"));
+        }
+        let q_real = calculate(&json!(targeting_with_real)).unwrap();
+        assert_eq!(q_real["price"], 13.);
+        assert_eq!(q_real["sampleCount"], 1);
+        assert_eq!(q_real["samples"][0]["status"], "ingame");
+
+        let mut online_rescue = vec![
+            order_status("ig_bot1", 49., 2, "ingame"),
+            order_status("ig_bot2", 50., 5, "ingame"),
+            order_status("ig_bot3", 50., 3, "ingame"),
+            order_status("web1", 9., 2, "online"),
+            order_status("web2", 10., 1, "online"),
+        ];
+        for (idx, p) in [8., 9., 9., 9., 10., 10.].into_iter().enumerate() {
+            online_rescue.push(order_status(&format!("or-off-{idx}"), p, 1, "offline"));
+        }
+        let q_rescue = calculate(&json!(online_rescue)).unwrap();
+        assert_eq!(q_rescue["price"], 9.5);
+        assert_eq!(q_rescue["sampleCount"], 2);
+
+        let mut single_online_rescue = vec![
+            order_status("ig_bot1", 35., 1, "ingame"),
+            order_status("ig_bot2", 50., 2, "ingame"),
+            order_status("web_honest", 10., 2, "online"),
+        ];
+        for (idx, p) in [8., 9., 9., 9., 10.].into_iter().enumerate() {
+            single_online_rescue.push(order_status(&format!("sor-off-{idx}"), p, 1, "offline"));
+        }
+        let q_single_rescue = calculate(&json!(single_online_rescue)).unwrap();
+        assert_eq!(q_single_rescue["price"], 10.);
+        assert_eq!(q_single_rescue["sampleCount"], 1);
+
+        let mut saxum_offpeak = vec![
+            order_status("punk", 70., 1, "ingame"),
+            order_status("squib", 70., 1, "ingame"),
+        ];
+        for (idx, p) in [
+            35., 35., 39., 40., 40., 40., 45., 45., 45., 49., 49., 50., 50., 50., 50., 50., 50.,
+            50., 50., 50.,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            saxum_offpeak.push(order_status(&format!("sx-off-{idx}"), p, 1, "offline"));
+        }
+        let q_saxum_offpeak = calculate(&json!(saxum_offpeak)).unwrap();
+        assert!(q_saxum_offpeak["price"].is_null());
+
+        let mut jugulus_live = vec![
+            order_status("movisu", 40., 1, "ingame"),
+            order_status("josuo", 50., 2, "ingame"),
+            order_status("obri", 84., 2, "ingame"),
+        ];
+        for (idx, p) in [
+            35., 40., 48., 48., 50., 50., 50., 50., 50., 50., 55., 59., 60., 60., 60., 65., 65.,
+            70., 70., 70.,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            jugulus_live.push(order_status(&format!("jg-off-{idx}"), p, 1, "offline"));
+        }
+        let q_jugulus = calculate(&json!(jugulus_live)).unwrap();
+        assert_eq!(q_jugulus["price"], 45.);
+        assert_eq!(q_jugulus["sampleCount"], 2);
+
+        let mut necramech_barrel = vec![
+            order_status("real5", 5., 1, "ingame"),
+            order_status("mid10", 10., 1, "ingame"),
+            order_status("bot15", 15., 1, "ingame"),
+            order_status("bot30", 30., 1, "ingame"),
+        ];
+        for (idx, p) in [5., 5., 5., 5., 5., 5.].into_iter().enumerate() {
+            necramech_barrel.push(order_status(&format!("nb-off-{idx}"), p, 1, "offline"));
+        }
+        let q_nb = calculate(&json!(necramech_barrel)).unwrap();
+        assert_eq!(q_nb["price"], 7.5);
+        assert_eq!(q_nb["sampleCount"], 2);
+    }
+
+    #[test]
+    fn cold_mod_bot_guard_migration_purges_poisoned_quotes_and_observations_once() {
+        let path = std::env::temp_dir().join(format!(
+            "tenno-price-cold-mod-mig-{}-{}.sqlite",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        let slug = "targeting_subsystem";
+        let t = now() - 120;
+        {
+            let service = PriceEngine::open(&path).unwrap();
+            service.request(slug, "pc").unwrap();
+            for step in 0..3 {
+                service
+                    .record(
+                        slug,
+                        "pc",
+                        Ok(calculate(&json!([order("bot1", 50.), order("bot2", 50.)])).unwrap()),
+                        t + step * 10,
+                    )
+                    .unwrap();
+            }
+            assert_eq!(service.quote(slug, "pc").unwrap()["price"], 50.);
+            let db = service.db.lock().unwrap();
+            db.execute(
+                "DELETE FROM price_meta WHERE key='cold_mod_bot_guard_rev'",
+                [],
+            )
+            .unwrap();
+        }
+        {
+            let service = PriceEngine::open(&path).unwrap();
+            let migrated = service.quote(slug, "pc").unwrap();
+            assert!(migrated["price"].is_null());
+            {
+                let db = service.db.lock().unwrap();
+                let obs_count: i64 = db
+                    .query_row("SELECT COUNT(*) FROM price_observations", [], |r| r.get(0))
+                    .unwrap();
+                assert_eq!(obs_count, 0);
+            }
+            service
+                .record(
+                    slug,
+                    "pc",
+                    Ok(calculate(&json!([order("s1", 10.), order("s2", 10.)])).unwrap()),
+                    now(),
+                )
+                .unwrap();
+            assert_eq!(service.quote(slug, "pc").unwrap()["price"], 10.);
+        }
+        {
+            let service = PriceEngine::open(&path).unwrap();
+            assert_eq!(service.quote(slug, "pc").unwrap()["price"], 10.);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 pub struct PriceEngine {
@@ -1463,6 +1890,54 @@ impl PriceEngine {
             tx.commit().map_err(err)?;
             seeded = true;
         }
+        let depth_rev: Option<String> = db
+            .query_row(
+                "SELECT value FROM price_meta WHERE key='depth_clearing_rev'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        if depth_rev.as_deref() != Some("v1") {
+            let tx = db.transaction().map_err(err)?;
+            tx.execute(
+                "UPDATE price_quotes SET next_due=0 WHERE quote IS NOT NULL",
+                [],
+            )
+            .map_err(err)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO price_meta VALUES('depth_clearing_rev','v1')",
+                [],
+            )
+            .map_err(err)?;
+            tx.commit().map_err(err)?;
+            seeded = true;
+        }
+        let cold_bot_rev: Option<String> = db
+            .query_row(
+                "SELECT value FROM price_meta WHERE key='cold_mod_bot_guard_rev'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        if cold_bot_rev.as_deref() != Some("v1") {
+            let tx = db.transaction().map_err(err)?;
+            tx.execute(
+                "UPDATE price_quotes SET fetched=NULL, quote=NULL, next_due=0 WHERE quote IS NOT NULL",
+                [],
+            )
+            .map_err(err)?;
+            tx.execute("DELETE FROM price_observations", [])
+                .map_err(err)?;
+            tx.execute(
+                "INSERT OR REPLACE INTO price_meta VALUES('cold_mod_bot_guard_rev','v1')",
+                [],
+            )
+            .map_err(err)?;
+            tx.commit().map_err(err)?;
+            seeded = true;
+        }
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(8))
             .connect_timeout(Duration::from_secs(3))
@@ -1607,12 +2082,16 @@ impl PriceEngine {
                 })
                 .unwrap_or_default();
             if !kept.is_empty() {
-                let mut prices: Vec<f64> = kept
+                let mut pairs: Vec<(f64, u64)> = kept
                     .iter()
-                    .filter_map(|s| s["unitPrice"].as_f64())
+                    .filter_map(|s| {
+                        let unit = s["unitPrice"].as_f64()?;
+                        let trades = s["trades"].as_u64().unwrap_or(1).max(1);
+                        Some((unit, trades))
+                    })
                     .collect();
-                prices.sort_by(f64::total_cmp);
-                if let Some(m) = median_f64(&prices) {
+                pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+                if let Some(m) = clearing_price_pairs(&pairs) {
                     q["price"] = json!(round_price(m));
                     q["sampleCount"] = json!(kept.len());
                     q["samples"] = json!(kept);
@@ -1813,10 +2292,13 @@ impl PriceEngine {
         let service = Arc::clone(self);
         std::thread::spawn(move || {
             for _ in 0..5 {
-                if service.stop.load(Ordering::Relaxed) {
+                if service.stop.load(Ordering::Acquire) {
                     return;
                 }
                 std::thread::sleep(Duration::from_secs(1));
+            }
+            if service.stop.load(Ordering::Acquire) {
+                return;
             }
             if let Ok(db) = service.db.lock() {
                 let _ = db.execute(
@@ -1902,7 +2384,7 @@ impl PriceEngine {
         Ok(())
     }
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::SeqCst);
     }
     pub fn snapshot(&self) -> Result<Value, String> {
         self.snapshot_for_platform("pc")

@@ -23,12 +23,13 @@ import RelicOverview from './RelicOverview';
 import './resourceSources.css';
 import {loadResourceSourceData} from './craftingSources';
 import {MINING_ALT_SOURCE_LABELS,MINING_VENDOR_LABELS,MINING_ZONE_LABELS,RAW_MINERAL_BY_ID} from './miningCatalogModel';
-import {resourceConsumers,resourceProgress,type ResourcePlanSummary} from './resourceUsageModel';
+import {cleanResourceDescription,collectRecipeIngredientIds,resourceConsumers,resourceProgress,type ResourcePlanSummary} from './resourceUsageModel';
 type ResourceDetailItem=DetailItem&{maxRank?:number;masteryReq?:number};
 type Props={item:DetailItem;items:ReadonlyMap<string,ResourceDetailItem>;catalog:DemandCatalog;snapshot:DemandSnapshot|null;en:boolean;requirement?:ResourceRequirement;remainingPlan?:ResourcePlanSummary;favoritePlan?:ResourcePlanSummary;defaultScope?:'remaining'|'favorites';favorites?:readonly string[];busy?:boolean;canFavorite?:boolean;onFavorite?:(id:string,enabled:boolean)=>void;craft?:boolean;onCraft?:()=>void;onGoal?:(id:string)=>void;onClose:()=>void};
 export default function ResourceSources({item:initialItem,items,catalog,snapshot,en,requirement,remainingPlan,favoritePlan,defaultScope,favorites,busy,canFavorite,onFavorite,craft,onCraft,onGoal,onClose}:Props){
  const [history,setHistory]=useState<DetailItem[]>([initialItem]);
- const hasScopeTabs=!!(remainingPlan&&favoritePlan);
+ const recipeIngredientIds=useMemo(()=>collectRecipeIngredientIds(catalog.recipes),[catalog.recipes]);
+ const rawHasScopeTabs=!!(remainingPlan&&favoritePlan);
  const resolvedDefault=defaultScope??(remainingPlan?'remaining':'favorites');
  const [scope,setScope]=useState<'remaining'|'favorites'>(resolvedDefault);
  const [consumerExpanded,setConsumerExpanded]=useState(false),[consumerSearch,setConsumerSearch]=useState('');
@@ -36,8 +37,10 @@ export default function ResourceSources({item:initialItem,items,catalog,snapshot
  useEffect(()=>{setScope(defaultScope??(remainingPlan?'remaining':'favorites'));},[initialItem.id,defaultScope,remainingPlan]);
  const item=history.at(-1)!,recipe=catalog.recipes[item.id];
  useEffect(()=>{setConsumerExpanded(false);setConsumerSearch('');},[item.id,scope]);
- const selectedPlan=hasScopeTabs?(scope==='remaining'?remainingPlan:favoritePlan):(remainingPlan??favoritePlan);
+ const selectedPlan=rawHasScopeTabs?(scope==='remaining'?remainingPlan:favoritePlan):(remainingPlan??favoritePlan);
  const currentRequirement=selectedPlan?(selectedPlan.inventoryKnown?selectedPlan.requirements[item.id]:undefined):(item.id===initialItem.id?requirement:undefined);
+ const hasBlueprintUse=recipeIngredientIds.has(item.id)||Boolean(currentRequirement);
+ const hasScopeTabs=rawHasScopeTabs&&hasBlueprintUse;
  const remainingCount=remainingPlan?.inventoryKnown?(remainingPlan.requirements[item.id]?.usedBy.length??0):0;
  const favoriteCount=favoritePlan?.inventoryKnown?(favoritePlan.requirements[item.id]?.usedBy.length??0):0;
  const L=(zh:string,eng:string)=>en?eng:zh,name=craftingNames(items,en),location=useDropLocation(en);
@@ -56,7 +59,8 @@ export default function ResourceSources({item:initialItem,items,catalog,snapshot
  useEffect(()=>{const target=end.current;if(!target||limit>=filtered.length)return;const observer=new IntersectionObserver(entries=>{if(entries.some(e=>e.isIntersecting))setLimit(n=>Math.min(n+40,filtered.length));},{root:scroll.current,rootMargin:'160px'});observer.observe(target);return()=>observer.disconnect();},[limit,filtered.length]);
  const rewardNames=useMemo(()=>new Map([...items.values()].map(i=>[i.name,en?i.name:i.zh||i.name])),[items,en]);
  const rewardText=(text:string)=>{const match=text.match(/^(\d[\d,.]*)\s*[xX×]\s*(.+)$/);return match?`${match[1]}× ${rewardNames.get(match[2])??match[2]}`:rewardNames.get(text)??text;};
- const description=(!en?catalog.descriptionsZh?.[item.id]:undefined)??item.detail?.description;
+ const rawDescription=(!en?catalog.descriptionsZh?.[item.id]?.trim():catalog.descriptions?.[item.id]?.trim())||item.detail?.description?.trim()||catalog.descriptionsZh?.[item.id]?.trim()||'';
+ const description=cleanResourceDescription(rawDescription);
  const count=(n:number|null|undefined)=>n==null?'—':n.toLocaleString();
  const favoriteSet=useMemo(()=>new Set(favorites??snapshot?.favorites??[]),[favorites,snapshot?.favorites]);
  const progress=useMemo(()=>selectedPlan?resourceProgress(selectedPlan,item.id):currentRequirement?resourceProgress({inventoryKnown,incomplete:false,requirements:{[item.id]:currentRequirement}},item.id):null,[selectedPlan,currentRequirement,item.id,inventoryKnown]);
@@ -82,16 +86,16 @@ export default function ResourceSources({item:initialItem,items,catalog,snapshot
      <div><span>{L('库存','In inventory')}</span><strong>{count(owned)}</strong></div>
      {prepared.queueCaptured&&prepared.ambiguous.length===0&&(prepared.outputs[item.id]??0)>0&&<div><span>{L('铸造厂','In Foundry')}</span><strong>{count(prepared.outputs[item.id])}</strong></div>}
      {(currentRequirement||selectedPlan)&&<>
-      <div><span>{hasScopeTabs?(scope==='remaining'?L('全毕业总需','All unlocks'):L('收藏总需','Favorites')):L('计划需求','Needed for plan')}</span><strong title={selectedPlan&&!selectedPlan.inventoryKnown?L('等待完整库存、队列与段位同步','Waiting for complete inventory, Foundry, and mastery sync'):undefined}>{currentRequirement?count(currentRequirement.needed):selectedPlan?.inventoryKnown?'0':'—'}</strong></div>
+      <div><span>{hasScopeTabs?(scope==='remaining'?L('全毕业总需','All unlocks'):L('收藏总需','Favorites')):hasBlueprintUse?L('计划需求','Needed for plan'):L('蓝图需求','Blueprint need')}</span><strong title={selectedPlan&&!selectedPlan.inventoryKnown?L('等待完整库存、队列与段位同步','Waiting for complete inventory, Foundry, and mastery sync'):undefined}>{currentRequirement?count(currentRequirement.needed):selectedPlan?.inventoryKnown||!hasBlueprintUse?'0':'—'}</strong></div>
       <div>
        <span>{currentRequirement?.crafts?L('待制造批次','Batches to craft'):currentRequirement&&currentRequirement.missing>0?L('还差','Missing'):L('状态','Status')}</span>
-       {currentRequirement?(currentRequirement.crafts>0?<strong>{inventoryKnown?count(currentRequirement.crafts):'—'}</strong>:currentRequirement.missing>0?<strong className="deficit">{inventoryKnown?count(currentRequirement.missing):'—'}</strong>:<strong className="ok">● {L('已齐备','Covered')}</strong>):selectedPlan?.inventoryKnown?<strong className="ok">● {L('无需保留','Not needed')}</strong>:<strong>—</strong>}
+       {currentRequirement?(currentRequirement.crafts>0?<strong>{inventoryKnown?count(currentRequirement.crafts):'—'}</strong>:currentRequirement.missing>0?<strong className="deficit">{inventoryKnown?count(currentRequirement.missing):'—'}</strong>:<strong className="ok">● {L('已齐备','Covered')}</strong>):!hasBlueprintUse?<strong className="muted">{L('无蓝图需求','No blueprint use')}</strong>:selectedPlan?.inventoryKnown?<strong className="ok">● {L('无需保留','Not needed')}</strong>:<strong>—</strong>}
       </div>
      </>}
     </div>
     {progress&&progress.known&&progress.needed>0&&<div className="resourceSourceProgressRow" title={`${count(progress.covered)} / ${count(progress.needed)}${progress.missing>0?` · ${L('还差','Missing')} ${count(progress.missing)}`:''}`}><div className="resourceSourceProgressTrack"><i className={progress.missing===0?'ok':undefined} style={{width:`${progress.percent}%`}}/></div><span>{progress.percent}% · {count(progress.covered)} / {count(progress.needed)}</span></div>}
    </section>
-   {description&&<p className="resourceSourceDescription">{description.replace(/<[^>]*>/g,'')}</p>}
+   {description&&<p className="resourceSourceDescription">{description}</p>}
    {currentRequirement&&currentRequirement.crafts>0&&(catalog.recipes[item.id]?.output??1)>1&&<p>{currentRequirement.crafts} × {catalog.recipes[item.id].output} = {currentRequirement.crafts*catalog.recipes[item.id].output} {L('产出','produced')}</p>}
    {onCraft&&<label className="resourceSourceCraft"><input type="checkbox" checked={!!craft} onChange={onCraft}/>{L('使用材料自行制造','Craft missing items from ingredients')}</label>}
    {!!consumers.length&&<section className="resourceSourceUsage">
@@ -123,9 +127,9 @@ export default function ResourceSources({item:initialItem,items,catalog,snapshot
     {currentRequirement?.reusable&&<p>{L('可重复使用的蓝图，仅保留一份','Reusable blueprint, one copy needed')}</p>}
    </section>}
    {(()=>{const mining=RAW_MINERAL_BY_ID.get(item.id);if(!mining)return null;const zone=MINING_ZONE_LABELS[mining.zone],vendor=MINING_VENDOR_LABELS[mining.vendor],veinColor=mining.vein==='gem'?'blue':zone.oreColor;return <section className="resourceMiningOrigin" aria-label={L('采矿来源','Mining origin')}><h4>{L('采矿点与精炼商人','Mining vein & vendor')}</h4><div className="resourceMiningBadges"><span>{en?zone.en:zone.zh}</span><span><i className={'veinDot '+veinColor}/>{mining.vein==='gem'?L('蓝色宝石脉','Blue gem vein'):veinColor==='yellow'?L('黄色矿脉','Yellow ore vein'):L('红色矿脉','Red ore vein')}</span>{mining.drillTier==='sunpoint'&&<span className="sunpoint">{L('需阳点等离子钻头','Sunpoint Plasma Drill')}</span>}<span>{L('商人','Vendor')}: {en?vendor.en:vendor.zh}</span>{mining.altSources.map(src=><span key={src}>{en?MINING_ALT_SOURCE_LABELS[src].en:MINING_ALT_SOURCE_LABELS[src].zh}</span>)}</div></section>;})()}
-   <h4>{L('已知掉落来源','Known drop sources')}</h4>{catalog.ids.includes(item.id)&&<WikiLinks name={item.name} zh={item.zh} en={en} itemId={item.id} category={item.category} officialWiki={officialWiki} parent={wikiParent}/>}
+   <h4>{L('已知掉落来源','Known drop sources')}</h4>{(catalog.ids.includes(item.id)||item.category==='resource')&&<WikiLinks name={item.name} zh={item.zh} en={en} itemId={item.id} category={item.category} officialWiki={officialWiki} parent={wikiParent}/>}
    {!data&&!error&&<p role="status">{L('正在读取来源…','Loading sources…')}</p>}{error&&<p role="alert">{L('部分来源未能读取，保留已知来源','Some sources could not be loaded; known sources are shown')} <button onClick={()=>setRetry(n=>n+1)}>{L('重试','Retry')}</button></p>}
-   {data&&<><SearchInput className="resourceSourceSearch" ariaLabel={L('搜索来源','Search sources')} clearLabel={L('清空来源搜索','Clear source search')} placeholder={L('搜索任务、敌人或遗物','Search missions, enemies, or relics')} value={search} onChange={setSearch}/><div className="resourceSourceRows">{filtered.slice(0,limit).map((row,index)=>row.relic?<button className={(row.owned??0)>0?'owned':''} key={row.relic.id} onClick={()=>setOpened(row.relic!)}><img src={relicImage(row.relic.era,'Intact')} alt=""/><span><strong>{row.location}</strong><small>{row.owned==null?L('库存未知','Ownership unavailable'):`${count(row.owned)} ${L('已拥有','owned')}`} · {row.relic.vaulted===null?L('入库状态未知','Vault status unknown'):row.relic.vaulted?L('已入库','Vaulted'):L('未入库','Available')}</small>{row.reward&&<small>{rewardText(row.reward)}</small>}</span><span>›</span></button>:<div key={`${row.location}-${index}`}><span className="resourceDropIdentity"><strong>{location(row.location)}</strong>{row.reward&&<small>{rewardText(row.reward)}</small>}{row.rotation&&!row.location.includes(`Rotation ${row.rotation}`)&&<small>{L('轮次','Rotation')} {row.rotation}</small>}</span><span>{row.chance==null?'—':`${+row.chance.toFixed(2)}%`}</span></div>)}{!filtered.length&&<p>{rows.length?L('没有匹配的来源','No sources match your search'):L('未列出掉落来源','No drop sources listed')}</p>}<div ref={end}/></div></>}
+   {data&&<>{rows.length>0&&<SearchInput className="resourceSourceSearch" ariaLabel={L('搜索来源','Search sources')} clearLabel={L('清空来源搜索','Clear source search')} placeholder={L('搜索任务、敌人或遗物','Search missions, enemies, or relics')} value={search} onChange={setSearch}/>}<div className="resourceSourceRows">{filtered.slice(0,limit).map((row,index)=>row.relic?<button className={(row.owned??0)>0?'owned':''} key={row.relic.id} onClick={()=>setOpened(row.relic!)}><img src={relicImage(row.relic.era,'Intact')} alt=""/><span><strong>{row.location}</strong><small>{row.owned==null?L('库存未知','Ownership unavailable'):`${count(row.owned)} ${L('已拥有','owned')}`} · {row.relic.vaulted===null?L('入库状态未知','Vault status unknown'):row.relic.vaulted?L('已入库','Vaulted'):L('未入库','Available')}</small>{row.reward&&<small>{rewardText(row.reward)}</small>}</span><span>›</span></button>:<div key={`${row.location}-${index}`}><span className="resourceDropIdentity"><strong>{location(row.location)}</strong>{row.reward&&<small>{rewardText(row.reward)}</small>}{row.rotation&&!row.location.includes(`Rotation ${row.rotation}`)&&<small>{L('轮次','Rotation')} {row.rotation}</small>}</span><span>{row.chance==null?'—':`${+row.chance.toFixed(2)}%`}</span></div>)}{!filtered.length&&<p>{rows.length?L('没有匹配的来源','No sources match your search'):description?L('此资源不通过常规掉落表产出，请参考上方说明或 Wiki 查看赏金、声望商人及模式获取途径','Not obtained from standard drop tables; see the description above or Wiki for bounties, vendors, or mode rewards'):L('未列出掉落来源','No drop sources listed')}</p>}<div ref={end}/></div></>}
   </div>
  </section>{opened&&<RelicOverview relic={opened} variants={data?.relics??[]} counts={snapshot?.counts??{}} complete={inventoryKnown} snapshot={snapshot} en={en} onClose={()=>setOpened(null)}/>}</div>,document.querySelector('.resourceWorkspace')??document.body);
 }

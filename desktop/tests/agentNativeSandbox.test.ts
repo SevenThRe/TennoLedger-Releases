@@ -16,6 +16,7 @@ import {
   executeAgentSandbox,
   type SandboxWorkerClientLike,
 } from '../src/assistant/agentNative/sandboxRuntime.ts';
+import { buildBatchMarketQuotesAdapter } from '../src/assistant/agentNative/agentNativeBridgeRuntime.ts';
 import {
   attachSandboxWorkerHost,
   evaluateSandboxLocally,
@@ -1407,4 +1408,287 @@ test('P0-1: Worker confinement and static analyzer block Worker, Blob, URL, navi
     hasBuffer: false,
     hasRequire: false,
   });
+});
+
+test('RFC-AI-1: sandbox neutralizes timer globals and MessageChannel in worker scope and local VM', async () => {
+  const ctx = buildRichTestContext();
+  const syntheticScope: Record<string, unknown> = {
+    setTimeout: () => 1,
+    setInterval: () => 2,
+    clearTimeout: () => {},
+    clearInterval: () => {},
+    MessageChannel: function FakeMessageChannel() {},
+  };
+  neutralizeWorkerScopeGlobals(syntheticScope);
+
+  for (const key of ['setTimeout', 'setInterval', 'clearTimeout', 'clearInterval', 'MessageChannel']) {
+    assert.throws(
+      () => (syntheticScope[key] as () => void)(),
+      /disabled inside Ordis Sandbox Worker/,
+      `Expected ${key} to throw after neutralizeWorkerScopeGlobals`,
+    );
+  }
+
+  const localRes = await executeAgentSandbox({
+    ctx,
+    code: `
+      return {
+        setTimeoutType: typeof setTimeout,
+        setIntervalType: typeof setInterval,
+        clearTimeoutType: typeof clearTimeout,
+        clearIntervalType: typeof clearInterval,
+        messageChannelType: typeof MessageChannel,
+      };
+    `,
+  });
+  assert.equal(localRes.ok, true, localRes.error?.message);
+  assert.deepEqual(localRes.value, {
+    setTimeoutType: 'undefined',
+    setIntervalType: 'undefined',
+    clearTimeoutType: 'undefined',
+    clearIntervalType: 'undefined',
+    messageChannelType: 'undefined',
+  });
+});
+
+test('RFC-AI-1: abortSignal, per-RPC lease, and total wall ceiling terminate hung sandbox Worker and market quotes RPC', async () => {
+  const ctx = buildRichTestContext();
+
+  // 1. AbortSignal immediately terminates a hung Worker
+  let abortTerminated = 0;
+  const abortCtrl = new AbortController();
+  const abortWorkerFactory = (): SandboxWorkerClientLike => ({
+    postMessage() {},
+    addEventListener() {},
+    removeEventListener() {},
+    terminate() {
+      abortTerminated += 1;
+    },
+  });
+  const abortStart = Date.now();
+  setTimeout(() => abortCtrl.abort(), 25);
+  const abortRes = await executeAgentSandbox({
+    ctx,
+    code: 'return { never: true };',
+    workerFactory: abortWorkerFactory,
+    abortSignal: abortCtrl.signal,
+    timeoutCpuMs: 5_000,
+    rpcTimeoutMs: 5_000,
+    maxWallTimeoutMs: 10_000,
+  });
+  assert.equal(abortRes.ok, false);
+  assert.equal(abortRes.error?.name, 'AbortError');
+  assert.equal(abortTerminated, 1);
+  assert.ok(Date.now() - abortStart < 500, 'Aborted sandbox must settle quickly');
+
+  // 2. Bounded per-RPC lease terminates Worker even when host RPC never resolves
+  let rpcTerminated = 0;
+  const rpcWorkerFactory = (): SandboxWorkerClientLike => {
+    let onMsg: ((ev: { data: SandboxWorkerToHostMessage }) => void) | null = null;
+    return {
+      addEventListener(type, listener) {
+        if (type === 'message') {
+          onMsg = listener as (ev: { data: SandboxWorkerToHostMessage }) => void;
+        }
+      },
+      removeEventListener() {},
+      postMessage(msg) {
+        if (msg.kind === 'sandbox_run') {
+          setTimeout(() => {
+            onMsg?.({
+              data: {
+                kind: 'sandbox_rpc_request',
+                runId: msg.runId,
+                callId: 'rpc-hang-1',
+                method: 'market.batchQuotes',
+                slugs: ['wisp_prime_set'],
+              },
+            });
+          }, 5);
+        }
+      },
+      terminate() {
+        rpcTerminated += 1;
+      },
+    };
+  };
+  let rpcCallSignalAborted = false;
+  const rpcStart = Date.now();
+  const rpcTimeoutRes = await executeAgentSandbox({
+    ctx,
+    code: 'return await tenno.market.batchQuotes(["wisp_prime_set"]);',
+    workerFactory: rpcWorkerFactory,
+    batchMarketQuotes: (_slugs, signal) =>
+      new Promise(() => {
+        signal?.addEventListener('abort', () => {
+          rpcCallSignalAborted = true;
+        });
+      }),
+    timeoutCpuMs: 500,
+    rpcTimeoutMs: 65,
+    maxWallTimeoutMs: 5_000,
+  });
+  assert.equal(rpcTimeoutRes.ok, false);
+  assert.equal(rpcTimeoutRes.error?.name, 'SandboxTimeoutError');
+  assert.match(rpcTimeoutRes.error?.message ?? '', /wall-clock lease/);
+  assert.equal(rpcTerminated, 1);
+  assert.equal(rpcCallSignalAborted, true);
+  assert.ok(Date.now() - rpcStart < 600, 'Per-RPC lease must terminate hung Worker promptly');
+
+  // 3. Total wall-clock ceiling terminates Worker looping short RPCs
+  let wallTerminated = 0;
+  const wallWorkerFactory = (): SandboxWorkerClientLike => {
+    let onMsg: ((ev: { data: SandboxWorkerToHostMessage }) => void) | null = null;
+    let rpcSeq = 0;
+    let activeRunId = '';
+    const fireRpc = () => {
+      rpcSeq += 1;
+      onMsg?.({
+        data: {
+          kind: 'sandbox_rpc_request',
+          runId: activeRunId,
+          callId: `rpc-loop-${rpcSeq}`,
+          method: 'market.batchQuotes',
+          slugs: ['wisp_prime_set'],
+        },
+      });
+    };
+    return {
+      addEventListener(type, listener) {
+        if (type === 'message') {
+          onMsg = listener as (ev: { data: SandboxWorkerToHostMessage }) => void;
+        }
+      },
+      removeEventListener() {},
+      postMessage(msg) {
+        if (msg.kind === 'sandbox_run') {
+          activeRunId = msg.runId;
+          setTimeout(fireRpc, 5);
+        } else if (msg.kind === 'sandbox_rpc_response' && wallTerminated === 0) {
+          setTimeout(fireRpc, 10);
+        }
+      },
+      terminate() {
+        wallTerminated += 1;
+      },
+    };
+  };
+  const wallRes = await executeAgentSandbox({
+    ctx,
+    code: 'return { loop: true };',
+    workerFactory: wallWorkerFactory,
+    batchMarketQuotes: async () => {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      return { wisp_prime_set: { sellMin: 55 } };
+    },
+    timeoutCpuMs: 500,
+    rpcTimeoutMs: 200,
+    maxWallTimeoutMs: 110,
+  });
+  assert.equal(wallRes.ok, false);
+  assert.equal(wallRes.error?.name, 'SandboxTimeoutError');
+  assert.match(wallRes.error?.message ?? '', /wall-clock ceiling/);
+  assert.equal(wallTerminated, 1);
+
+  // 4. buildBatchMarketQuotesAdapter aborts hung getBook via abortSignal and bounds it via rpcTimeoutMs
+  const adapterAbortCtrl = new AbortController();
+  const hungAdapter = buildBatchMarketQuotesAdapter(
+    ctx,
+    {
+      market: {
+        getSession: async () => ({
+          signedIn: true,
+          ingameName: 'Tenno',
+          platform: 'pc',
+          status: 'ingame',
+          crossplay: true,
+        }),
+        getBook: () => new Promise(() => {}),
+      },
+    },
+    { rpcTimeoutMs: 70 },
+  );
+  setTimeout(() => adapterAbortCtrl.abort(), 20);
+  await assert.rejects(
+    () => hungAdapter(['wisp_prime_set'], adapterAbortCtrl.signal),
+    (err: unknown) => err instanceof Error && err.name === 'AbortError',
+  );
+
+  const boundedStart = Date.now();
+  const boundedOut = await hungAdapter(['wisp_prime_set']);
+  assert.ok(Date.now() - boundedStart < 400, 'Hung getBook must settle within rpcTimeoutMs bound');
+  assert.equal((boundedOut.wisp_prime_set as { slug?: string }).slug, 'wisp_prime_set');
+  assert.equal((boundedOut.wisp_prime_set as { lowestIngameSell?: unknown }).lowestIngameSell, undefined);
+});
+
+test('RFC-AI-1: evaluateSandboxLocally keeps CPU paused and enforces bounded RPC lease across concurrent Promise.all RPCs', async () => {
+  const ctx = buildRichTestContext();
+
+  // Case 1: Two staggered concurrent RPCs (20ms and 180ms) with timeoutCpuMs: 100 must succeed without false CPU timeout
+  const staggeredRes = await evaluateSandboxLocally({
+    ctx,
+    code: `
+      const [fast, slow] = await Promise.all([
+        tenno.market.batchQuotes(['wisp_prime_set']),
+        tenno.market.batchQuotes(['saryn_prime_set']),
+      ]);
+      return { fast, slow };
+    `,
+    batchMarketQuotes: async slugs => {
+      const slug = slugs[0];
+      const delayMs = slug === 'wisp_prime_set' ? 20 : 180;
+      await new Promise(resolve => setTimeout(resolve, delayMs));
+      return { [slug]: { sellMin: slug === 'wisp_prime_set' ? 55 : 135 } };
+    },
+    timeoutCpuMs: 100,
+    rpcTimeoutMs: 600,
+    maxWallTimeoutMs: 2_000,
+  });
+  assert.equal(staggeredRes.ok, true, staggeredRes.error?.message);
+  assert.deepEqual(staggeredRes.value, {
+    fast: { wisp_prime_set: { sellMin: 55 } },
+    slow: { saryn_prime_set: { sellMin: 135 } },
+  });
+  assert.ok(
+    staggeredRes.trace.cpuDurationMs < 100,
+    `Expected cpuDurationMs < 100 after concurrent RPC wait exclusion, got ${staggeredRes.trace.cpuDurationMs}`,
+  );
+  assert.ok(
+    staggeredRes.trace.totalDurationMs >= 160,
+    `Expected totalDurationMs >= 160ms, got ${staggeredRes.trace.totalDurationMs}`,
+  );
+
+  // Case 2: One fast RPC (20ms) + one hung RPC with timeoutCpuMs > rpcTimeoutMs must still fire bounded rpcLeaseTimer
+  let hungAborted = false;
+  const leaseStart = Date.now();
+  const hungConcurrentRes = await evaluateSandboxLocally({
+    ctx,
+    code: `
+      return await Promise.all([
+        tenno.market.batchQuotes(['wisp_prime_set']),
+        tenno.market.batchQuotes(['saryn_prime_set']),
+      ]);
+    `,
+    batchMarketQuotes: (slugs, signal) => {
+      const slug = slugs[0];
+      if (slug === 'wisp_prime_set') {
+        return new Promise(resolve =>
+          setTimeout(() => resolve({ wisp_prime_set: { sellMin: 55 } }), 20),
+        );
+      }
+      return new Promise(() => {
+        signal?.addEventListener('abort', () => {
+          hungAborted = true;
+        });
+      });
+    },
+    timeoutCpuMs: 1_000,
+    rpcTimeoutMs: 90,
+    maxWallTimeoutMs: 2_000,
+  });
+  assert.equal(hungConcurrentRes.ok, false);
+  assert.equal(hungConcurrentRes.error?.name, 'SandboxTimeoutError');
+  assert.match(hungConcurrentRes.error?.message ?? '', /wall-clock lease/);
+  assert.equal(hungAborted, true, 'Remaining in-flight RPC must be aborted when lease expires');
+  assert.ok(Date.now() - leaseStart < 500, 'Bounded RPC lease must settle promptly even after sibling RPC completed');
 });

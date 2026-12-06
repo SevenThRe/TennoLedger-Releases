@@ -4,7 +4,6 @@
 //! HDR (`R16G16B16A16_FLOAT` / `R10G10B10A2_UNORM`) -> SDR sRGB tone-mapping.
 //! Fallback: GDI `BitBlt` capturing STRICTLY the requested ROI rectangle.
 
-#[cfg(not(windows))]
 use crate::image_ops::RgbImage;
 
 /// Client-relative capture ROI `(x, y, w, h)` in pixels.
@@ -14,6 +13,58 @@ pub struct CaptureRoi {
     pub y: u32,
     pub w: u32,
     pub h: u32,
+}
+
+/// Virtual-desktop screen rectangle `(left, top, right, bottom)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// Zero-fill pixels in `img` (captured at virtual-desktop origin `(roi_screen_x, roi_screen_y)`)
+/// that overlap any rectangle in `exclude_rects`.
+pub fn mask_screen_rects(
+    img: &mut RgbImage,
+    roi_screen_x: i32,
+    roi_screen_y: i32,
+    exclude_rects: &[ScreenRect],
+) -> usize {
+    if img.width == 0 || img.height == 0 || exclude_rects.is_empty() {
+        return 0;
+    }
+    let roi_left = roi_screen_x as i64;
+    let roi_top = roi_screen_y as i64;
+    let roi_right = roi_left + img.width as i64;
+    let roi_bottom = roi_top + img.height as i64;
+    let stride = (img.width as usize) * 3;
+    let mut masked_pixels = 0usize;
+
+    for rect in exclude_rects {
+        if rect.right <= rect.left || rect.bottom <= rect.top {
+            continue;
+        }
+        let x0 = (rect.left as i64).max(roi_left).min(roi_right);
+        let y0 = (rect.top as i64).max(roi_top).min(roi_bottom);
+        let x1 = (rect.right as i64).max(roi_left).min(roi_right);
+        let y1 = (rect.bottom as i64).max(roi_top).min(roi_bottom);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let local_x0 = (x0 - roi_left) as usize;
+        let local_y0 = (y0 - roi_top) as usize;
+        let local_x1 = (x1 - roi_left) as usize;
+        let local_y1 = (y1 - roi_top) as usize;
+        let row_bytes = (local_x1 - local_x0) * 3;
+        for y in local_y0..local_y1 {
+            let start = y * stride + local_x0 * 3;
+            img.data[start..start + row_bytes].fill(0);
+        }
+        masked_pixels += (local_x1 - local_x0) * (local_y1 - local_y0);
+    }
+    masked_pixels
 }
 
 /// Validated foreground Warframe window client geometry in virtual desktop coordinates.
@@ -28,12 +79,12 @@ pub struct GameClientBounds {
 
 #[cfg(windows)]
 mod win_impl {
-    use super::{CaptureRoi, GameClientBounds};
+    use super::{CaptureRoi, GameClientBounds, ScreenRect};
     use crate::image_ops::RgbImage;
     use std::path::Path;
     use std::sync::Once;
-    use windows::core::{Interface, PWSTR};
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, POINT, RECT};
+    use windows::core::{BOOL, Interface, PWSTR};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_UNKNOWN;
     use windows::Win32::Graphics::Direct3D11::{
         D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D, D3D11_BOX,
@@ -63,9 +114,66 @@ mod win_impl {
         SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClientRect, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-        SetProcessDPIAware,
+        EnumWindows, GetClientRect, GetForegroundWindow, GetWindowRect, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, SetProcessDPIAware,
     };
+
+    const OVERLAY_WINDOW_TITLE: &str = "TennoLedger · 游戏覆盖层";
+
+    /// Return virtual-desktop rects of visible, non-minimized TennoLedger overlay windows
+    /// owned by `target_pid`. Matches the exact overlay window title so transparent pet
+    /// bounding boxes (`ordis-float`) never black out underlying game cards.
+    pub fn visible_topmost_window_rects_for_pid(target_pid: u32) -> Vec<ScreenRect> {
+        if target_pid == 0 {
+            return Vec::new();
+        }
+        ensure_dpi_aware();
+        struct EnumCtx {
+            target_pid: u32,
+            rects: Vec<ScreenRect>,
+        }
+        unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            let ctx = &mut *(lparam.0 as *mut EnumCtx);
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != ctx.target_pid {
+                return BOOL(1);
+            }
+            let mut title_buf = [0u16; 128];
+            let len = GetWindowTextW(hwnd, &mut title_buf);
+            if len <= 0 {
+                return BOOL(1);
+            }
+            let title = String::from_utf16_lossy(&title_buf[..len as usize]);
+            if title != OVERLAY_WINDOW_TITLE {
+                return BOOL(1);
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_ok()
+                && rect.right > rect.left
+                && rect.bottom > rect.top
+            {
+                ctx.rects.push(ScreenRect {
+                    left: rect.left,
+                    top: rect.top,
+                    right: rect.right,
+                    bottom: rect.bottom,
+                });
+            }
+            BOOL(1)
+        }
+        let mut ctx = EnumCtx {
+            target_pid,
+            rects: Vec::new(),
+        };
+        unsafe {
+            let _ = EnumWindows(Some(enum_proc), LPARAM((&mut ctx as *mut EnumCtx) as isize));
+        }
+        ctx.rects
+    }
 
     fn ensure_dpi_aware() {
         static INIT: Once = Once::new();
@@ -864,7 +972,77 @@ mod win_impl {
 }
 
 #[cfg(windows)]
-pub use win_impl::{capture_gdi_roi, validate_foreground_warframe, ScreenCapturer};
+pub use win_impl::{
+    capture_gdi_roi, validate_foreground_warframe, visible_topmost_window_rects_for_pid,
+    ScreenCapturer,
+};
+
+#[cfg(not(windows))]
+pub fn visible_topmost_window_rects_for_pid(_target_pid: u32) -> Vec<ScreenRect> {
+    Vec::new()
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    #[test]
+    fn mask_screen_rects_zeros_only_overlapping_overlay_pixels() {
+        let mut img = RgbImage::from_rgb(10, 10, vec![200u8; 10 * 10 * 3]);
+        let rects = [
+            // Partially overlaps top-left corner of ROI at screen (100, 50)
+            ScreenRect {
+                left: 95,
+                top: 48,
+                right: 103,
+                bottom: 54,
+            },
+            // Completely outside ROI
+            ScreenRect {
+                left: 200,
+                top: 200,
+                right: 250,
+                bottom: 250,
+            },
+            // Degenerate rect
+            ScreenRect {
+                left: 105,
+                top: 55,
+                right: 105,
+                bottom: 58,
+            },
+        ];
+        let masked = mask_screen_rects(&mut img, 100, 50, &rects);
+        // Overlap is local x in [0, 3), y in [0, 4) => 3 * 4 = 12 pixels
+        assert_eq!(masked, 12);
+        for y in 0..10 {
+            for x in 0..10 {
+                let expected = if x < 3 && y < 4 { [0, 0, 0] } else { [200, 200, 200] };
+                assert_eq!(img.pixel(x, y), expected, "pixel ({x}, {y}) mismatch");
+            }
+        }
+    }
+
+    #[test]
+    fn mask_screen_rects_handles_bottom_overlay_without_touching_upper_reward_band() {
+        let mut img = RgbImage::from_rgb(100, 100, vec![180u8; 100 * 100 * 3]);
+        // Simulates relic-rewards overlay placed at y = 58%..82% below reward cards at y = 20%..46%.
+        let overlay = ScreenRect {
+            left: 10,
+            top: 58,
+            right: 90,
+            bottom: 82,
+        };
+        let masked = mask_screen_rects(&mut img, 0, 0, &[overlay]);
+        assert_eq!(masked, 80 * 24);
+        // Reward band y = 20..46 untouched
+        assert_eq!(img.pixel(50, 30), [180, 180, 180]);
+        // Overlay band masked to black
+        assert_eq!(img.pixel(50, 65), [0, 0, 0]);
+        // Below overlay untouched
+        assert_eq!(img.pixel(50, 90), [180, 180, 180]);
+    }
+}
 
 #[cfg(not(windows))]
 pub struct ScreenCapturer;

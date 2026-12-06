@@ -117,10 +117,12 @@ struct Parser {
     trade: Option<PendingTrade>,
     riven_hud: i32,
     riven_reroll: bool,
-    last_console: Option<chrono::DateTime<chrono::Utc>>,
-    last_relic: Option<chrono::DateTime<chrono::Utc>>,
-    recommendation: Option<(chrono::DateTime<chrono::Utc>, bool)>,
+    last_console: Option<(chrono::DateTime<chrono::Utc>, Option<i64>)>,
+    last_relic: Option<(chrono::DateTime<chrono::Utc>, Option<i64>)>,
+    recommendation: Option<(chrono::DateTime<chrono::Utc>, Option<i64>, bool)>,
     pending_sortie_stage: Option<u8>,
+    pending_archon_stage: Option<u8>,
+    pending_is_lite_sortie: bool,
     pending_hard_daily: Option<String>,
     local_player_name: Option<String>,
     last_defeat_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -130,6 +132,58 @@ struct Parser {
     pending_failure_reason: Option<String>,
     mission_tag: Option<String>,
     last_mission_phase: Option<(String, chrono::DateTime<chrono::Utc>)>,
+}
+fn is_lite_sortie_tag(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("litesortie") || lower.contains("narmersortie") || lower.contains("archonhunt")
+}
+fn parse_sortie_stage_token(raw: &str) -> Option<u8> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | ',' | '}'));
+    match trimmed {
+        "Mission1" | "Stage1" | "1" => Some(1),
+        "Mission2" | "Stage2" | "2" => Some(2),
+        "Mission3" | "Stage3" | "3" => Some(3),
+        _ => None,
+    }
+}
+fn parse_ee_log_timestamp_ms(line: &str) -> Option<i64> {
+    let token = line.split_ascii_whitespace().next()?;
+    if token.is_empty() || !token.chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    let secs = token.parse::<f64>().ok()?;
+    if !secs.is_finite() || secs < 0.0 || secs > 1e9 {
+        return None;
+    }
+    Some((secs * 1000.0).round() as i64)
+}
+fn elapsed_event_ms(
+    start_wall: chrono::DateTime<chrono::Utc>,
+    start_log_ms: Option<i64>,
+    now_wall: chrono::DateTime<chrono::Utc>,
+    now_log_ms: Option<i64>,
+) -> i64 {
+    if let (Some(start), Some(current)) = (start_log_ms, now_log_ms) {
+        if current >= start {
+            return current - start;
+        }
+    }
+    now_wall.signed_duration_since(start_wall).num_milliseconds()
+}
+fn is_relic_selection_exit_line(line: &str) -> bool {
+    if line.contains("Chat [") {
+        return false;
+    }
+    line.contains("MapRedux.lua: Confirm sector ")
+        || line.contains("ThemedSquadOverlay.lua: Host loading")
+        || line.contains("ThemedSquadOverlay.lua: Client loading")
+        || line.contains("ThemedSquadOverlay.lua: Lobby::Host_StartMatch")
+        || line.contains("Game [Info]: OnStateStarted, mission type=")
+        || line.contains("EndOfMatch.lua: Mission Succeeded")
+        || line.contains("EndOfMatch.lua: Mission Failed")
+        || line.contains("GiveMissionRewards.")
 }
 fn parse_logged_in_name(line: &str) -> Option<Option<String>> {
     let (prefix, message) = line.split_once(" Sys [Info]: ")?;
@@ -715,6 +769,12 @@ impl Parser {
             if let Some(tag) = parse_mission_tag(line) {
                 self.mission_tag = Some(tag);
             }
+            if is_lite_sortie_tag(line) {
+                self.pending_is_lite_sortie = true;
+                if let Some(stage) = self.pending_sortie_stage.take() {
+                    self.pending_archon_stage = Some(stage);
+                }
+            }
             self.requiem = line
                 .split("activeMissionTag=")
                 .nth(1)
@@ -735,23 +795,6 @@ impl Parser {
                 requiem: self.requiem,
             });
         }
-        if line.contains("ThemedSquadOverlay.lua: Host loading")
-            || line.contains("ThemedSquadOverlay.lua: Client loaded")
-        {
-            if let Some(tag) = parse_mission_tag(line) {
-                self.mission_tag = Some(tag);
-            }
-            self.pending_sortie_stage = None;
-            self.pending_hard_daily = None;
-            if line.contains("_HardDaily") {
-                let token = line
-                    .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '{' | '}' | '(' | ')'))
-                    .find(|part| part.contains("_HardDaily"))
-                    .map(|part| part.trim_matches(|c: char| !c.is_alphanumeric() && c != '_'))
-                    .filter(|part| !part.is_empty() && part.len() <= 64);
-                self.pending_hard_daily = Some(token.unwrap_or("HardDaily").to_owned());
-            }
-        }
         if !line.contains("Chat [") {
             if line.contains("ThemedSquadOverlay.lua: Host loading")
                 || line.contains("ThemedSquadOverlay.lua: Client loading")
@@ -759,56 +802,138 @@ impl Parser {
                 if let Some(tag) = parse_mission_tag(line) {
                     self.mission_tag = Some(tag);
                 }
+                self.pending_sortie_stage = None;
+                self.pending_archon_stage = None;
+                self.pending_is_lite_sortie = is_lite_sortie_tag(line);
+                self.pending_hard_daily = None;
+                if line.contains("_HardDaily") {
+                    let token = line
+                        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '{' | '}' | '(' | ')'))
+                        .find(|part| part.contains("_HardDaily"))
+                        .map(|part| part.trim_matches(|c: char| !c.is_alphanumeric() && c != '_'))
+                        .filter(|part| !part.is_empty() && part.len() <= 64);
+                    self.pending_hard_daily = Some(token.unwrap_or("HardDaily").to_owned());
+                }
                 self.push_mission_state(&mut out, "loading", now);
             } else if line.contains("ThemedSquadOverlay.lua: Client loaded")
                 || line.contains("Game [Info]: OnStateStarted, mission type=")
             {
+                if line.contains("ThemedSquadOverlay.lua: Client loaded") {
+                    if let Some(tag) = parse_mission_tag(line) {
+                        self.mission_tag = Some(tag);
+                    }
+                    if is_lite_sortie_tag(line) {
+                        self.pending_is_lite_sortie = true;
+                        if let Some(stage) = self.pending_sortie_stage.take() {
+                            self.pending_archon_stage = Some(stage);
+                        }
+                    }
+                    if line.contains("_HardDaily") && self.pending_hard_daily.is_none() {
+                        let token = line
+                            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '{' | '}' | '(' | ')'))
+                            .find(|part| part.contains("_HardDaily"))
+                            .map(|part| part.trim_matches(|c: char| !c.is_alphanumeric() && c != '_'))
+                            .filter(|part| !part.is_empty() && part.len() <= 64);
+                        self.pending_hard_daily = Some(token.unwrap_or("HardDaily").to_owned());
+                    }
+                }
                 self.push_mission_state(&mut out, "in_mission", now);
             } else if line.contains("EndOfMatch.lua: Mission Succeeded")
                 || line.contains("EndOfMatch.lua: Mission Failed")
                 || line.contains("GiveMissionRewards.")
                 || line.contains("ExtractionTimer.lua: EOM: All players extracting")
             {
+                if line.contains("EndOfMatch.lua: Mission Failed") {
+                    self.pending_sortie_stage = None;
+                    self.pending_archon_stage = None;
+                    self.pending_is_lite_sortie = false;
+                    self.pending_hard_daily = None;
+                }
                 self.push_mission_state(&mut out, "extraction", now);
             } else if is_orbiter_return_line(line) {
+                self.pending_sortie_stage = None;
+                self.pending_archon_stage = None;
+                self.pending_is_lite_sortie = false;
+                self.pending_hard_daily = None;
+                self.last_relic = None;
+                if self.era.take().is_some() || std::mem::take(&mut self.requiem) {
+                    out.push(Event::MissionEra {
+                        era: None,
+                        requiem: false,
+                    });
+                }
                 self.push_mission_state(&mut out, "orbiter", now);
             }
         }
-        if let Some(tag) = line.split("sortieTag=").nth(1) {
-            let trimmed = tag.trim();
-            self.pending_sortie_stage = match trimmed {
-                "Mission1" => Some(1),
-                "Mission2" => Some(2),
-                "Mission3" => Some(3),
-                _ => None,
-            };
-        }
-        if let Some(tag) = line.split("periodicMissionTag=").nth(1) {
-            let trimmed = tag.trim();
-            if trimmed.starts_with("HardDaily") && trimmed.len() <= 32 {
-                self.pending_hard_daily = Some(trimmed.to_owned());
+        if !line.contains("Chat [") {
+            if let Some(tag) = line.split("liteSortieTag=").nth(1) {
+                self.pending_is_lite_sortie = true;
+                self.pending_archon_stage = parse_sortie_stage_token(tag);
+                self.pending_sortie_stage = None;
+            } else if let Some(tag) = line.split("sortieTag=").nth(1) {
+                let stage = parse_sortie_stage_token(tag);
+                if self.pending_is_lite_sortie
+                    || self.mission_tag.as_deref().is_some_and(is_lite_sortie_tag)
+                {
+                    self.pending_is_lite_sortie = true;
+                    self.pending_archon_stage = stage;
+                    self.pending_sortie_stage = None;
+                } else {
+                    self.pending_sortie_stage = stage;
+                }
+            }
+            if let Some(tag) = line.split("periodicMissionTag=").nth(1) {
+                let trimmed = tag.trim();
+                if trimmed.starts_with("HardDaily") && trimmed.len() <= 32 {
+                    self.pending_hard_daily = Some(trimmed.to_owned());
+                } else if is_lite_sortie_tag(trimmed) && trimmed.len() <= 64 {
+                    self.pending_is_lite_sortie = true;
+                    if self.pending_archon_stage.is_none() {
+                        self.pending_archon_stage = match trimmed.chars().last() {
+                            Some('1') => Some(1),
+                            Some('2') => Some(2),
+                            Some('3') => Some(3),
+                            _ => None,
+                        };
+                    }
+                }
+            }
+            if line.contains("EndOfMatch.lua: Mission Succeeded")
+                || line.contains("GiveMissionRewards. success=true")
+            {
+                if let Some(stage) = self.pending_archon_stage.take() {
+                    self.pending_sortie_stage = None;
+                    out.push(Event::ActivityCompleted {
+                        kind: "archon".into(),
+                        stage: Some(stage),
+                        tag: None,
+                    });
+                } else if let Some(stage) = self.pending_sortie_stage.take() {
+                    let kind = if self.pending_is_lite_sortie
+                        || self.mission_tag.as_deref().is_some_and(is_lite_sortie_tag)
+                    {
+                        "archon"
+                    } else {
+                        "sortie"
+                    };
+                    out.push(Event::ActivityCompleted {
+                        kind: kind.into(),
+                        stage: Some(stage),
+                        tag: None,
+                    });
+                }
+                if let Some(tag) = self.pending_hard_daily.take() {
+                    out.push(Event::ActivityCompleted {
+                        kind: "hardDaily".into(),
+                        stage: None,
+                        tag: Some(tag),
+                    });
+                }
             }
         }
-        if line.contains("EndOfMatch.lua: Mission Succeeded")
-            || line.contains("GiveMissionRewards. success=true")
-        {
-            if let Some(stage) = self.pending_sortie_stage.take() {
-                out.push(Event::ActivityCompleted {
-                    kind: "sortie".into(),
-                    stage: Some(stage),
-                    tag: None,
-                });
-            }
-            if let Some(tag) = self.pending_hard_daily.take() {
-                out.push(Event::ActivityCompleted {
-                    kind: "hardDaily".into(),
-                    stage: None,
-                    tag: Some(tag),
-                });
-            }
-        }
+        let line_ts_ms = parse_ee_log_timestamp_ms(line);
         if line.contains("Got rewards") && !self.requiem {
-            self.last_relic = Some(now);
+            self.last_relic = Some((now, line_ts_ms));
             out.push(Event::Relic { offset });
         }
         if line.contains("ProjectionRewardChoice.lua: Reward choice force closed")
@@ -817,27 +942,32 @@ impl Parser {
             out.push(Event::RelicClosed);
         }
         if line.contains("UIConsoleTrigger::Open()") {
-            self.last_console = Some(now);
+            self.last_console = Some((now, line_ts_ms));
         }
         if line.contains("ThemedProjectionManager.lua: LoadingCompleteEnd")
-            && self
-                .last_console
-                .is_none_or(|at| now.signed_duration_since(at).num_milliseconds() > 1000)
+            && self.last_console.is_none_or(|(at, ts_ms)| {
+                elapsed_event_ms(at, ts_ms, now, line_ts_ms) > 1000
+            })
         {
-            let after_reward = self
-                .last_relic
-                .is_some_and(|at| now.signed_duration_since(at).num_seconds() < 23);
-            self.recommendation = Some((now, after_reward));
+            let after_reward = self.last_relic.is_some_and(|(at, ts_ms)| {
+                elapsed_event_ms(at, ts_ms, now, line_ts_ms) < 23_000
+            });
+            self.recommendation = Some((now, line_ts_ms, after_reward));
             out.push(Event::Recommendation {
                 offset,
                 after_reward,
             });
         }
-        if line.contains("InitMapping for all devices with bindings")
-            && self.recommendation.is_some_and(|(started, after_reward)| {
-                now.signed_duration_since(started).num_milliseconds()
-                    > if after_reward { 3500 } else { 500 }
-            })
+        if self.recommendation.is_some() && is_relic_selection_exit_line(line) {
+            self.recommendation = None;
+            out.push(Event::RecommendationClosed);
+        } else if line.contains("InitMapping for all devices with bindings")
+            && self
+                .recommendation
+                .is_some_and(|(started, started_ts_ms, after_reward)| {
+                    elapsed_event_ms(started, started_ts_ms, now, line_ts_ms)
+                        > if after_reward { 3500 } else { 500 }
+                })
         {
             self.recommendation = None;
             out.push(Event::RecommendationClosed);
@@ -1444,8 +1574,8 @@ fn whisper_payload(
     payload
 }
 
-fn should_show_recommendation_overlay(era: Option<&str>) -> bool {
-    matches!(era, Some("Lith" | "Meso" | "Neo" | "Axi"))
+fn should_show_recommendation_overlay(era: Option<&str>, after_reward: bool) -> bool {
+    after_reward && matches!(era, Some("Lith" | "Meso" | "Neo" | "Axi"))
 }
 
 fn dispatch_events(
@@ -1540,16 +1670,17 @@ fn dispatch_events(
                 offset,
                 after_reward,
             } => {
+                let effective_era = if after_reward { era } else { None };
                 if let Some(collector) = &collector {
                     collector.send_control(json!({
                         "type": "selection-open",
-                        "era": era,
+                        "era": effective_era,
                         "afterReward": after_reward,
                     }));
                 }
-                let payload = recommendation_payload(scope, stamp, offset, era, at);
+                let payload = recommendation_payload(scope, stamp, offset, effective_era, at);
                 let _ = app.emit("game-relic-selection", &payload);
-                if should_show_recommendation_overlay(era) {
+                if should_show_recommendation_overlay(effective_era, after_reward) {
                     if let Some(overlays) = app.try_state::<Arc<crate::overlays::Service>>() {
                         let _ = overlays.show(app, "relic-recommendations", payload, false);
                     }
@@ -1560,7 +1691,7 @@ fn dispatch_events(
                     collector.send_control(json!({"type": "selection-close"}));
                 }
                 if let Some(overlays) = app.try_state::<Arc<crate::overlays::Service>>() {
-                    overlays.dismiss(app, "relic-recommendations");
+                    overlays.close_relic_selection(app);
                 }
             }
             Event::Conversation {
@@ -1646,6 +1777,7 @@ fn dispatch_events(
                 mission_tag,
                 era,
             } => {
+                crate::ordis_subtitle_observer::update_mission_phase(app, &phase);
                 let _ = app.emit(
                     "game-mission-state",
                     mission_state_payload(
@@ -1799,6 +1931,9 @@ impl Watcher {
                         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
                         .map_or(0, |d| d.as_nanos());
                     if !batch.lines.is_empty() {
+                        for entry in &batch.lines {
+                            crate::ordis_subtitle_observer::notify_transmission_hint(&app, &entry.text);
+                        }
                         let at = chrono::Utc::now();
                         let events = feed_live_lines(&mut parser, &mut dedup, &batch.lines, at);
                         if !events.is_empty() {
@@ -1844,6 +1979,7 @@ impl Watcher {
                         }
                         let line = String::from_utf8_lossy(&pending).into_owned();
                         pending.clear();
+                        crate::ordis_subtitle_observer::notify_transmission_hint(&app, &line);
                         let at = chrono::Utc::now();
                         let events =
                             feed_disk_line(&mut parser, &mut dedup, &line, line_offset, at);
@@ -1863,6 +1999,9 @@ impl Watcher {
                     last_disk_poll = Some(Instant::now());
                 } else if let Some((scope, _)) = &binding {
                     if !batch.lines.is_empty() {
+                        for entry in &batch.lines {
+                            crate::ordis_subtitle_observer::notify_transmission_hint(&app, &entry.text);
+                        }
                         let stamp = creation
                             .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
                             .map_or(0, |d| d.as_nanos());
@@ -2403,11 +2542,62 @@ mod tests {
         assert_eq!(payload["era"], "Neo");
 
         for era in ["Lith", "Meso", "Neo", "Axi"] {
-            assert!(should_show_recommendation_overlay(Some(era)));
+            assert!(should_show_recommendation_overlay(Some(era), true));
+            assert!(!should_show_recommendation_overlay(Some(era), false));
         }
-        assert!(!should_show_recommendation_overlay(None));
-        assert!(!should_show_recommendation_overlay(Some("Requiem")));
-        assert!(!should_show_recommendation_overlay(Some("Unknown")));
+        assert!(!should_show_recommendation_overlay(None, true));
+        assert!(!should_show_recommendation_overlay(Some("Requiem"), true));
+        assert!(!should_show_recommendation_overlay(Some("Unknown"), true));
+    }
+
+    #[test]
+    fn orbiter_return_clears_stale_era_without_breaking_mid_mission_tab() {
+        let now = chrono::Utc::now();
+        let mut p = Parser::default();
+
+        let _ = p.line("    activeMissionTag=VoidT1", 1, now);
+        assert_eq!(p.era.as_deref(), Some("Lith"));
+
+        // Mid-mission Tab (Mission Progress) logs EndOfMatch but must NOT clear active mission era.
+        let _ = p.line(
+            "11190.682 Script [Info]: EndOfMatch.lua: Mission Succeeded",
+            2,
+            now + chrono::Duration::seconds(10),
+        );
+        assert_eq!(p.era.as_deref(), Some("Lith"));
+
+        let _ = p.line("Got rewards", 3, now + chrono::Duration::seconds(15));
+        assert!(p.last_relic.is_some());
+
+        // Returning to Orbiter clears stale era, requiem, and last_relic.
+        let orb = p.line(
+            "11800.000 Sys [Info]: Level=/Lotus/Levels/Proc/PlayerShip/PlayerShip",
+            4,
+            now + chrono::Duration::seconds(20),
+        );
+        assert!(p.era.is_none());
+        assert!(p.last_relic.is_none());
+        assert!(orb.iter().any(|ev| matches!(
+            ev,
+            Event::MissionEra {
+                era: None,
+                requiem: false
+            }
+        )));
+
+        let rec = p.line(
+            "11912.400 Script [Info]: ThemedProjectionManager.lua: LoadingCompleteEnd",
+            5,
+            now + chrono::Duration::seconds(25),
+        );
+        assert!(matches!(
+            rec.as_slice(),
+            [Event::Recommendation {
+                offset: 5,
+                after_reward: false
+            }]
+        ));
+        assert!(p.era.is_none());
     }
 
     #[test]
@@ -2480,6 +2670,29 @@ mod tests {
             ev,
             Event::ActivityCompleted { kind, stage: None, tag: Some(tag) } if kind == "hardDaily" && tag == "HardDaily7"
         )));
+
+        p.line(r#"3100.100 Script [Info]: ThemedSquadOverlay.lua: Host loading {"name":"SolNode64_LiteSortie"} with MissionInfo:"#, 8, now);
+        p.line("    sortieTag=Mission2", 9, now);
+        let ev3 = p.line("3200.000 Script [Info]: EndOfMatch.lua: Mission Succeeded", 10, now);
+        assert!(ev3.iter().any(|ev| matches!(
+            ev,
+            Event::ActivityCompleted { kind, stage: Some(2), tag: None } if kind == "archon"
+        )));
+
+        p.line(r#"3300.100 Script [Info]: ThemedSquadOverlay.lua: Client loading {"name":"SolNode53_Sortie"} with MissionInfo:"#, 11, now);
+        p.line("    sortieTag=Mission3", 12, now);
+        p.line(r#"3305.500 Script [Info]: ThemedSquadOverlay.lua: Client loaded {"name":"SolNode53_Sortie"}"#, 13, now);
+        let ev4 = p.line("3400.000 Script [Info]: EndOfMatch.lua: Mission Succeeded", 14, now);
+        assert!(ev4.iter().any(|ev| matches!(
+            ev,
+            Event::ActivityCompleted { kind, stage: Some(3), tag: None } if kind == "sortie"
+        )));
+
+        p.line(r#"3500.100 Script [Info]: ThemedSquadOverlay.lua: Host loading {"name":"SolNode1_LiteSortie"} with MissionInfo:"#, 15, now);
+        p.line("    liteSortieTag=Mission1", 16, now);
+        let _ = p.line("3550.000 Script [Info]: EndOfMatch.lua: Mission Failed", 17, now);
+        let ev5 = p.line("3600.000 Script [Info]: EndOfMatch.lua: Mission Succeeded", 18, now);
+        assert!(!ev5.iter().any(|ev| matches!(ev, Event::ActivityCompleted { .. })));
     }
 
     #[test]
@@ -2769,11 +2982,17 @@ mod tests {
         );
         assert!(matches!(
             ev_orb.as_slice(),
-            [Event::MissionState {
-                phase,
-                mission_tag: None,
-                era: None,
-            }] if phase == "orbiter"
+            [
+                Event::MissionEra {
+                    era: None,
+                    requiem: false,
+                },
+                Event::MissionState {
+                    phase,
+                    mission_tag: None,
+                    era: None,
+                },
+            ] if phase == "orbiter"
         ));
 
         // Same orbiter phase within 3s is debounced; after 3s emits again.
@@ -2954,5 +3173,44 @@ mod tests {
                 ..
             } if kind == "mission_failure_reason" && r == "defense_object_destroyed"
         )));
+    }
+
+    #[test]
+    fn recommendation_closes_on_buffered_init_mapping_and_mission_confirm() {
+        let mut p = Parser::default();
+        let same_wall = chrono::Utc::now();
+
+        let opened = p.line(
+            "60074.734 Script [Info]: ThemedProjectionManager.lua: LoadingCompleteEnd",
+            1,
+            same_wall,
+        );
+        assert!(matches!(opened.as_slice(), [Event::Recommendation { .. }]));
+
+        let closed_same_wall = p.line(
+            "60077.117 Input [Info]: InitMapping for all devices with bindings /Configs/EE.cfg/LotusWindows_KeyBindings and filter /Lotus/Types/Player/TennoShipInputFilter",
+            2,
+            same_wall,
+        );
+        assert!(matches!(
+            closed_same_wall.as_slice(),
+            [Event::RecommendationClosed]
+        ));
+
+        let opened2 = p.line(
+            "60100.000 Script [Info]: ThemedProjectionManager.lua: LoadingCompleteEnd",
+            3,
+            same_wall,
+        );
+        assert!(matches!(opened2.as_slice(), [Event::Recommendation { .. }]));
+
+        let confirmed = p.line(
+            "60100.200 Script [Info]: MapRedux.lua: Confirm sector SolNode128_ActiveMission",
+            4,
+            same_wall,
+        );
+        assert!(confirmed
+            .iter()
+            .any(|e| matches!(e, Event::RecommendationClosed)));
     }
 }

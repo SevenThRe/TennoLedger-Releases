@@ -31,6 +31,7 @@ import {
   clearAppToastHistory,
   createAppToastStore,
   dismissAppToast,
+  markAppToastHistoryItemRead,
   markAppToastHistoryRead,
   showErrorToast,
   showInfoToast,
@@ -38,6 +39,12 @@ import {
   showWarningToast,
   appToastStore,
 } from '../src/appToast.ts';
+import {
+  INBOX_RETENTION_MS,
+  mergeNotificationInbox,
+  shouldRetainInboxItem,
+  type PersistedInboxItem,
+} from '../src/notificationCenterModel.ts';
 
 function makeNotice(id: string, createdAt = '2026-10-23T10:00:00Z'): WorldNotice {
   return { id, title: `Title ${id}`, body: `Body ${id}`, createdAt, kind: 'alert' };
@@ -207,11 +214,12 @@ test('appToast store supports tone defaults, hover/focus pause-resume, manual di
   unsubscribe();
 });
 
-test('global convenience toast helpers emit success, info, warning, and error tones cleanly', () => {
+test('global convenience toast helpers emit tones cleanly and only retain warning/error or explicit persistHistory entries', () => {
   clearAppToasts();
   clearAppToastHistory();
   const s = showSuccessToast('Done', 'OK', 0);
   const i = showInfoToast('Heads up', undefined, 0);
+  const retainedInfo = showInfoToast('Watcher triggered', 'Ordis', 0, { persistHistory: true });
   const w = showWarningToast('Cached data', undefined, 0);
   const e = showErrorToast('Failed', 'Err', 0);
   assert.deepEqual(
@@ -219,11 +227,23 @@ test('global convenience toast helpers emit success, info, warning, and error to
     [
       [s.id, 'success', 'Done', 'OK'],
       [i.id, 'info', 'Heads up', undefined],
+      [retainedInfo.id, 'info', 'Watcher triggered', 'Ordis'],
       [w.id, 'warning', 'Cached data', undefined],
       [e.id, 'error', 'Failed', 'Err'],
     ],
   );
-  assert.equal(appToastStore.getUnreadCount(), 4);
+  // Transient success/info toasts do not pollute notification center history or unread badge.
+  assert.equal(appToastStore.getHistory().length, 3);
+  assert.equal(appToastStore.getUnreadCount(), 3);
+
+  // Manual dismiss marks the corresponding retained history item as read.
+  dismissAppToast(w.id);
+  assert.equal(appToastStore.getSnapshot().length, 4);
+  assert.equal(appToastStore.getUnreadCount(), 2);
+
+  markAppToastHistoryItemRead(e.id);
+  assert.equal(appToastStore.getUnreadCount(), 1);
+
   markAppToastHistoryRead();
   assert.equal(appToastStore.getUnreadCount(), 0);
   dismissAppToast(i.id);
@@ -232,6 +252,183 @@ test('global convenience toast helpers emit success, info, warning, and error to
   clearAppToastHistory();
   assert.equal(appToastStore.getSnapshot().length, 0);
   assert.equal(appToastStore.getHistory().length, 0);
+});
+
+test('appToast auto-marks foreground displayed toasts as read while keeping background-missed and evicted toasts unread', () => {
+  const clock = makeFakeClock();
+  let foreground = true;
+  const store = createAppToastStore({
+    maxItems: 2,
+    now: clock.now,
+    isForeground: () => foreground,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+
+  // Foreground toast finishes displaying -> automatically marked read.
+  const fgWarn = store.show({ tone: 'warning', message: 'Foreground warning', durationMs: 2000 });
+  assert.equal(store.getUnreadCount(), 1);
+  clock.advance(2000);
+  assert.equal(store.getSnapshot().length, 0);
+  assert.equal(store.getHistory().find((h) => h.id === fgWarn.id)?.read, true);
+  assert.equal(store.getUnreadCount(), 0);
+
+  // Background / unfocused toast finishes timer -> stays unread until user opens notification center.
+  foreground = false;
+  const bgErr = store.show({ tone: 'error', message: 'Missed background error', durationMs: 2000 });
+  clock.advance(2000);
+  assert.equal(store.getSnapshot().length, 0);
+  assert.equal(store.getHistory().find((h) => h.id === bgErr.id)?.read, false);
+  assert.equal(store.getUnreadCount(), 1);
+
+  // Explicit user dismiss marks read even when window foreground reports false.
+  const manualErr = store.show({ tone: 'error', message: 'User closed error', durationMs: 5000 });
+  assert.equal(store.getUnreadCount(), 2);
+  store.dismiss(manualErr.id, { reason: 'user' });
+  assert.equal(store.getHistory().find((h) => h.id === manualErr.id)?.read, true);
+  assert.equal(store.getUnreadCount(), 1);
+
+  // Eviction under maxItems keeps evicted entry unread.
+  foreground = true;
+  const ev1 = store.show({ tone: 'error', message: 'Err 1', durationMs: 5000 });
+  store.show({ tone: 'error', message: 'Err 2', durationMs: 5000 });
+  store.show({ tone: 'error', message: 'Err 3', durationMs: 5000 });
+  assert.equal(store.getHistory().find((h) => h.id === ev1.id)?.read, false);
+
+  store.clear();
+  store.clearHistory();
+});
+
+test('notificationCenterModel prunes expired and transient items and tracks read/cleared watermarks cleanly', () => {
+  const now = Date.parse('2026-12-05T12:00:00Z');
+  const sessionStartedAt = now - 10 * 60 * 1000;
+
+  const persisted: PersistedInboxItem[] = [
+    {
+      id: 'legacy-success',
+      tone: 'success',
+      message: '已保存',
+      count: 1,
+      createdAt: now - 60_000,
+      updatedAt: now - 60_000,
+      read: false,
+      source: 'app',
+    },
+    {
+      id: 'expired-error',
+      tone: 'error',
+      message: 'Old error',
+      count: 1,
+      createdAt: now - INBOX_RETENTION_MS - 1000,
+      updatedAt: now - INBOX_RETENTION_MS - 1000,
+      read: false,
+      source: 'app',
+    },
+    {
+      id: 'recent-unread-error',
+      tone: 'error',
+      message: 'Recent error',
+      count: 1,
+      createdAt: now - 30 * 60 * 1000,
+      updatedAt: now - 30 * 60 * 1000,
+      read: false,
+      source: 'app',
+    },
+    {
+      id: 'retained-watcher',
+      tone: 'info',
+      message: 'Watcher alert',
+      count: 1,
+      createdAt: now - 5 * 60 * 1000,
+      updatedAt: now - 5 * 60 * 1000,
+      read: false,
+      source: 'app',
+      retained: true,
+    },
+  ];
+
+  assert.equal(shouldRetainInboxItem(persisted[0], now), false);
+  assert.equal(shouldRetainInboxItem(persisted[1], now), false);
+  assert.equal(shouldRetainInboxItem(persisted[2], now), true);
+  assert.equal(shouldRetainInboxItem(persisted[3], now), true);
+
+  const worldNotices: WorldNotice[] = [
+    makeNotice('old-expired', new Date(now - INBOX_RETENTION_MS - 60_000).toISOString()),
+    makeNotice('prev-session', new Date(now - 2 * 60 * 60 * 1000).toISOString()),
+    {
+      ...makeNotice('ordis-shown', new Date(now - 2 * 60 * 1000).toISOString()),
+      systemState: 'ordis-takeover',
+    },
+    makeNotice('live-missed', new Date(now - 60 * 1000).toISOString()),
+  ];
+
+  const liveHistory = [
+    {
+      id: 'world:live-missed',
+      tone: 'info' as const,
+      title: 'Title live-missed',
+      message: 'Body live-missed',
+      count: 1,
+      createdAt: now - 60 * 1000,
+      updatedAt: now - 60 * 1000,
+      read: false,
+      source: 'world' as const,
+      meta: 'alert',
+    },
+  ];
+
+  const merged = mergeNotificationInbox({
+    persisted,
+    worldNotices,
+    liveHistory,
+    readIds: new Set(),
+    dismissedIds: new Set(),
+    readBefore: 0,
+    clearedBefore: 0,
+    sessionStartedAt,
+    now,
+    en: false,
+  });
+
+  const byId = new Map(merged.map((item) => [item.id, item]));
+  assert.equal(byId.has('legacy-success'), false, 'transient success toast should be dropped');
+  assert.equal(byId.has('expired-error'), false, 'expired error >24h should be pruned');
+  assert.equal(byId.has('world:old-expired'), false, 'expired world notice >24h should be pruned');
+
+  assert.equal(byId.get('recent-unread-error')?.read, false, 'persisted unread error within 24h stays unread');
+  assert.equal(byId.get('retained-watcher')?.read, false, 'explicitly retained watcher stays unread');
+  assert.equal(byId.get('world:prev-session')?.read, true, 'historical SQLite world notice from prior session is read');
+  assert.equal(byId.get('world:ordis-shown')?.read, true, 'Ordis-takeover world notice is already displayed -> read');
+  assert.equal(byId.get('world:live-missed')?.read, false, 'live missed world notice stays unread');
+
+  // Opening/clearing watermarks suppress read/cleared items without needing unbounded ID sets.
+  const afterRead = mergeNotificationInbox({
+    persisted: merged,
+    worldNotices,
+    liveHistory,
+    readIds: new Set(),
+    dismissedIds: new Set(),
+    readBefore: now,
+    clearedBefore: 0,
+    sessionStartedAt,
+    now,
+    en: false,
+  });
+  assert.equal(afterRead.every((item) => item.read), true);
+
+  const afterClear = mergeNotificationInbox({
+    persisted: [],
+    worldNotices,
+    liveHistory: [],
+    readIds: new Set(),
+    dismissedIds: new Set(),
+    readBefore: now,
+    clearedBefore: now,
+    sessionStartedAt,
+    now,
+    en: false,
+  });
+  assert.equal(afterClear.length, 0);
 });
 
 test('appToast store deduplicates repeated bursts, tracks history, and skips silentHistory entries', () => {

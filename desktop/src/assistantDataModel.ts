@@ -25,6 +25,7 @@ import {
   type PlanFarmingResult,
   type PlanRelicsResult,
 } from './assistantModel.ts';
+import { itemName } from './itemNames.ts';
 import { buildEndoRows } from './endoModel.ts';
 import {
   MINING_ALT_SOURCE_LABELS,
@@ -1308,7 +1309,7 @@ export function planAyaExchange(
       const anyR = ir ?? rr!;
       const cat = catalogById.get(rid);
       const zh = cleanZh(cat?.zh);
-      const displayName = en ? (cat?.name ?? anyR.name) : (zh ?? cat?.name ?? anyR.name);
+      const displayName = itemName({ name: cat?.name ?? anyR.name, zh: cat?.zh }, en);
 
       const intactChance = ir?.chance ?? 0;
       const radiantChance = rr?.chance ?? intactChance;
@@ -1702,7 +1703,7 @@ export function planMiningSummary(
   const nameOf = (id: string) => {
     const item = itemMap.get(id);
     if (!item) return id.split('/').at(-1) ?? id;
-    return en ? item.name : (item.zh ?? item.name);
+    return itemName(item, en);
   };
 
   const zones = OPEN_WORLD_ZONES.map(zoneKey => {
@@ -2358,7 +2359,7 @@ export function queryAssistantData(
         if (id === currencyIds.holokey) return en ? 'Corrupted Holokeys' : '堕落全息密钥';
         if (id === currencyIds.coda) return en ? 'Live Heartcells' : '活体心肌';
         const resolved = resolveVendorItemNames(id);
-        return en ? resolved.name : resolved.zh || resolved.name;
+        return itemName(resolved, en);
       };
 
       const week = steelWeek(now);

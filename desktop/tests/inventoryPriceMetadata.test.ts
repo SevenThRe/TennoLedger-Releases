@@ -14,7 +14,7 @@ vm.runInNewContext(ts.transpileModule(readFileSync(new URL('../src/InventoryCard
  if(name==='react')return React;if(name==='react/jsx-runtime')return jsx;if(name==='./InventorySale')return contexts;
  if(name==='./inventoryPriceMetadata')return {referencePriceTitle};if(name==='./inventoryMarketModel')return {inventoryDucatRatio:()=>null};
  if(name==='./Artwork')return {default:()=>null,__esModule:true};if(name==='./FoundryCraftIcon')return {default:()=>null,__esModule:true};if(name==='./UpgradePrices')return {default:()=>React.createElement('span',null,'rank-specific'),__esModule:true};
- if(name.endsWith('.css'))return {};if(name==='./inventoryTrade')return {};throw Error(name);
+ if(name.endsWith('.css'))return {};if(name==='./inventoryTrade')return {};if(name==='@tauri-apps/api/event')return {emit:async()=>{}};if(name==='./api')return {native:false};if(name==='./ordisModel')return {DEFAULT_ORDIS_SPEAK_DURATION_MS:3200,NATIVE_ORDIS_SPEAK_EVENT:'ordis-speak',ORDIS_SPEAK_EVENT:'tennoledger-ordis-speak',formatCopiedItemBubble:()=>''};throw Error(name);
 }});
 function render(meta:any,en:boolean,category='component',price:number|null=25){return renderToStaticMarkup(React.createElement(contexts.InventoryPriceContext.Provider,{value:{[id]:price}},React.createElement(contexts.InventoryPriceMetadataContext.Provider,{value:{[id]:meta}},React.createElement(exports.default,{item:{id,image:'',category},name:'Steflos Prime Barrel',count:1,en,onOpen:()=>{}}))));}
 test('actual InventoryCard renders reference label and real row timestamp in both languages',()=>{

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ORDIS_AUTONOMOUS_SHOW_KINDS,
   buildAutonomousShowPlan,
   evaluateLateNightOrSessionCare,
   evaluatePlayerDefeatReaction,
@@ -8,6 +9,7 @@ import {
   parsePlayerDefeatPayload,
   pickAutonomousIdleMood,
   pickAutonomousShow,
+  pickAutonomousShowKind,
 } from '../src/ordisAutonomyModel.ts';
 import { KUVA_ITEM_ID } from '../src/ordisReactionModel.ts';
 
@@ -240,4 +242,113 @@ test('autonomous show, defeat reactions, and care reminders stay strictly in aut
       assertClean(`care/session/${en ? 'en' : 'zh'}/${seed}`, session.quip);
     }
   }
+});
+
+test('buildAutonomousShowPlan and pickAutonomousShowKind support relic_crack, scanner_sweep, shawzin_jam and authentic Daklo owl-archivist persona', () => {
+  assert.equal(ORDIS_AUTONOMOUS_SHOW_KINDS.length, 7);
+  for (const kind of ['relic_crack', 'scanner_sweep', 'shawzin_jam'] as const) {
+    assert.ok(ORDIS_AUTONOMOUS_SHOW_KINDS.includes(kind));
+  }
+
+  const snapshot = {
+    playerProfile: { platinum: 180, ducats: 600, endo: 24000 },
+    counts: { [KUVA_ITEM_ID]: 7000 },
+  };
+
+  // Verify durations and bilingual Daklo vs Sentinel persona separation across all 7 show kinds
+  const expectedDurations: Record<string, number> = {
+    relic_crack: 3900,
+    scanner_sweep: 3700,
+    shawzin_jam: 4100,
+  };
+  for (const en of [false, true]) {
+    for (const behavior of ORDIS_AUTONOMOUS_SHOW_KINDS) {
+      for (const seed of [0, 1]) {
+        const sentinelPlan = buildAutonomousShowPlan({
+          behavior,
+          snapshot,
+          en,
+          seed,
+          appearance: 'sentinel',
+        });
+        const dakloPlan = buildAutonomousShowPlan({
+          behavior,
+          snapshot,
+          en,
+          seed,
+          appearance: 'daklo',
+        });
+        if (expectedDurations[behavior]) {
+          assert.equal(sentinelPlan.durationMs, expectedDurations[behavior]);
+          assert.equal(dakloPlan.durationMs, expectedDurations[behavior]);
+        }
+        assert.notEqual(
+          dakloPlan.quip.text,
+          sentinelPlan.quip.text,
+          `Daklo ${behavior} (${en ? 'en' : 'zh'}) quip must differ from Sentinel`,
+        );
+        assert.equal(
+          dakloPlan.quip.glitchText,
+          undefined,
+          `Daklo ${behavior} must never emit cracked-cube Ordis glitchText`,
+        );
+      }
+    }
+  }
+
+  // Weighted repertoire sampling reflects character preferences
+  const countByPet = (appearance: 'sentinel' | 'daklo' | 'cephalon') => {
+    const tally: Record<string, number> = {};
+    for (let i = 0; i < 200; i += 1) {
+      const picked = pickAutonomousShowKind(appearance, i, null, {
+        hasCurrencies: true,
+        roll: (i + 0.5) / 200,
+      });
+      tally[picked] = (tally[picked] ?? 0) + 1;
+    }
+    return tally;
+  };
+
+  const dakloTally = countByPet('daklo');
+  const cephalonTally = countByPet('cephalon');
+  assert.ok(
+    (dakloTally.scanner_sweep ?? 0) + (dakloTally.shawzin_jam ?? 0) + (dakloTally.relic_crack ?? 0) >
+      (dakloTally.idle_glitch ?? 0) * 6,
+    'Daklo should strongly favor archivist/conductor shows over idle_glitch',
+  );
+  assert.ok(
+    (cephalonTally.idle_glitch ?? 0) > (dakloTally.idle_glitch ?? 0),
+    'Cephalon hologram should glitch more frequently than Daklo',
+  );
+
+  // pickAutonomousShow forwards appearance to buildAutonomousShowPlan
+  const dakloShow = pickAutonomousShow({
+    snapshot,
+    en: false,
+    seed: 2,
+    roll: 0.1,
+    appearance: 'daklo',
+  });
+  assert.equal(dakloShow.quip.glitchText, undefined);
+
+  // DaFeiYu emits warm whale-maid quips across all 7 show kinds with zero Ordis/cephalon leakage
+  const ordisLeakRe = /\b(?:Ordis|Cephalon|Operator)\b|奥迪斯|中枢|指挥官/i;
+  for (const en of [false, true]) {
+    for (const behavior of ORDIS_AUTONOMOUS_SHOW_KINDS) {
+      for (const seed of [0, 1]) {
+        const dafeiyuPlan = buildAutonomousShowPlan({
+          behavior,
+          snapshot,
+          en,
+          seed,
+          appearance: 'dafeiyu',
+        });
+        assert.ok(dafeiyuPlan.quip.text.trim().length > 0);
+        assert.equal(dafeiyuPlan.quip.glitchText, undefined);
+        assert.doesNotMatch(dafeiyuPlan.quip.text, ordisLeakRe);
+      }
+    }
+  }
+  const dafeiyuTally = countByPet('dafeiyu' as 'sentinel' | 'daklo' | 'cephalon');
+  assert.ok((dafeiyuTally.idle_glitch ?? 0) + (dafeiyuTally.screen_bonk ?? 0) > (dakloTally.idle_glitch ?? 0) + (dakloTally.screen_bonk ?? 0));
 });

@@ -1,9 +1,20 @@
-import {useEffect,useMemo,useRef,useState} from 'react';
+import {useEffect,useMemo,useRef,useState,type CSSProperties} from 'react';
+import {createPortal} from 'react-dom';
 import {AnimatePresence,m} from 'motion/react';
 import {useTranslation} from 'react-i18next';
-import {TabPill,popoverMotionProps,useMotion} from './MotionProvider';
+import {itemName} from './itemNames';
+import {
+ TabPill,
+ modalBackdropProps,
+ modalPanelProps,
+ popoverMotionProps,
+ useMotion,
+} from './MotionProvider';
 import {MOTION_DURATIONS,MOTION_EASE} from './motionModel';
 import {native} from './api';
+import {showErrorToast,showInfoToast,showSuccessToast} from './appToast';
+import {useEscapeHandler} from './escapeStack';
+import {useFocusTrap} from './useFocusTrap';
 import {
  BellIcon,
  ClockIcon,
@@ -15,39 +26,72 @@ import {
 import ThemeSelect from './ThemeSelect';
 import {useCollectionSnapshot} from './useCollectionSnapshot';
 import {
+ BOUNTY_CHALLENGE_ICON_PATH,
+ BOUNTY_CONTRACT_ICON_PATH,
+ BOUNTY_FARMING_RECOMMENDATIONS,
  BOUNTY_SYNDICATE_ORDER,
+ CETUS_AYA_FARM_TIERS,
+ CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE,
+ CETUS_SEARCH_AND_RESCUE_JOB_TYPE,
+ EMPTY_BOUNTY_RECIPE_GRAPH,
+ bountyMissionLabel,
  bountyRotationProgress,
  bountyTierVisual,
  buildBountyPriceIndex,
  buildCatalogRewardRows,
+ buildPendingRecipePhaseMap,
  catalogDecksForRotation,
  cleanBountyTitle,
  cleanChallengeDesc,
  collectBountyWarmupSlugs,
+ decodeBountyShareCode,
+ describeBountySubscription,
+ effectiveSubscriptionChallenges,
+ effectiveSubscriptionJobTypes,
+ effectiveSubscriptionMissions,
+ effectiveSubscriptionTiers,
+ encodeBountyShareCode,
  extractHubFeaturedRewards,
  extractNarmerHighlights,
  filterCatalogRewardRows,
+ findActiveRecommendedJobs,
+ findBountyJobRecommendation,
  findMatchingSubscription,
+ findRecommendationSubscriptionState,
  formatBountyInlineChipName,
+ formatCompactOwnedCount,
  formatPlatinum,
  formatPlatinumNumber,
  groupRewardsByRarity,
  isBountyActive,
+ isJobChallengeExcluded,
+ listSyndicateChallengeGroups,
+ listSyndicateJobOptions,
+ listSyndicateMissionOptions,
+ listSyndicateTierOptions,
+ missionTypeIconPath,
  pickOverviewJobs,
  rarityLabel,
  rarityShortLabel,
  resolveBountyItemPrice,
  resolveBountyRewardIcon,
+ resolveBountyRewardOwnership,
+ resolveJobMissionType,
  sortCatalogRewardRows,
+ subscriptionCoversTier,
+ subscriptionIconVisual,
  syndicateIconPath,
  syndicateLabel,
  tierLabel,
+ tierVisualForKey,
+ type BountyChallengeMode,
  type BountyFeaturedReward,
  type BountyItemPrice,
  type BountyJob,
  type BountyRarity,
  type BountyRarityFilter,
  type BountyReward,
+ type BountyRewardOwnership,
  type BountyRotation,
  type BountySortMode,
  type BountySubscription,
@@ -56,10 +100,51 @@ import {
 } from './bountyModel';
 import {useBounties,useBountyPriceRows} from './useBounties';
 import {warmMarketPrices} from './useMarketPrices';
-import {countdown,missionZh,notificationStateHint,rewardOwned} from './worldModel';
+import {countdown,notificationStateHint} from './worldModel';
 import './bounties.css';
 
 type BountyView='active'|'subscriptions';
+
+const VALID_HUB_SET=new Set<string>(BOUNTY_SYNDICATE_ORDER);
+const BOUNTY_MODAL_THEME_VARS={
+ '--bounty-common':'#c8915a',
+ '--bounty-uncommon':'#b9cadf',
+ '--bounty-rare':'#e6c568',
+ '--bounty-accent':'var(--color-tab-lighter,#b69cff)',
+ '--bounty-muted':'var(--color-navigation-hover,#b6c4df)',
+} as CSSProperties;
+
+function BountyCycleStrip({
+ activeSyndicate,
+ initialNow,
+ title,
+ en,
+}:{
+ activeSyndicate:BountySyndicate|null;
+ initialNow:number;
+ title?:string;
+ en:boolean;
+}){
+ const [tickNow,setTickNow]=useState(initialNow);
+ useEffect(()=>{
+  setTickNow(Date.now());
+  const timer=setInterval(()=>setTickNow(Date.now()),1000);
+  return()=>clearInterval(timer);
+ },[activeSyndicate?.expiry]);
+ const cycleLive=activeSyndicate?isBountyActive(activeSyndicate.activation,activeSyndicate.expiry,tickNow):false;
+ const cycleProgress=activeSyndicate?bountyRotationProgress(activeSyndicate.activation,activeSyndicate.expiry,tickNow):0;
+ return (
+  <div className="bountyCycleStrip" title={title}>
+   <span className="bountyCycleTime">
+    <ClockIcon/>
+    <strong>{activeSyndicate?countdown(activeSyndicate.expiry,tickNow,en):'—'}</strong>
+   </span>
+   <span className="bountyMiniProgress" aria-hidden="true">
+    <span style={{width:`${cycleLive?cycleProgress:0}%`}}/>
+   </span>
+  </div>
+ );
+}
 
 function SpeakerIcon(){
  return (
@@ -71,61 +156,38 @@ function SpeakerIcon(){
  );
 }
 
-function MissionTypeIcon({type}:{type:string|null}){
- const key=(type??'').toLowerCase();
- if(key.includes('exterminat')){
-  return (
-   <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-    <path d="M3 13 13 3M10 3h3v3M3 3l10 10M3 10v3h3"/>
-   </svg>
-  );
- }
- if(key.includes('defense')||key.includes('defend')){
-  return (
-   <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M8 2 13 4v4c0 3-2 5-5 6-3-1-5-3-5-6V4l5-2Z"/>
-   </svg>
-  );
- }
- if(key.includes('alchemy')){
-  return (
-   <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M6 2h4M7 2v4l-3.5 6A1.5 1.5 0 0 0 4.8 14h6.4a1.5 1.5 0 0 0 1.3-2L9 6V2"/>
-   </svg>
-  );
- }
- if(key.includes('survival')||key.includes('disrupt')){
-  return (
-   <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M9 2 4 9h4l-1 5 5-7H8l1-5Z"/>
-   </svg>
-  );
- }
- if(key.includes('spy')||key.includes('capture')){
-  return (
-   <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-    <path d="M2 8s2.4-4 6-4 6 4 6 4-2.4 4-6 4-6-4-6-4Z"/>
-    <circle cx="8" cy="8" r="1.6"/>
-   </svg>
-  );
- }
- if(key.includes('assassinat')){
-  return (
-   <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
-    <circle cx="8" cy="8" r="5"/>
-    <path d="M8 1.5v3M8 11.5v3M1.5 8h3M11.5 8h3"/>
-   </svg>
-  );
- }
+function CopyShareIcon(){
  return (
-  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
-   <path d="M8 2 14 8 8 14 2 8 8 2Z"/>
+  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+   <rect x="9" y="9" width="11" height="11" rx="2"/>
+   <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
   </svg>
  );
 }
 
+function PlusIcon(){
+ return (
+  <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+   <path d="M8 3v10M3 8h10"/>
+  </svg>
+ );
+}
+
+function MissionTypeIcon({
+ type,
+ syndicate,
+ className='bountyMissionIcon',
+}:{
+ type:string|null|undefined;
+ syndicate?:string|null;
+ className?:string;
+}){
+ const src=missionTypeIconPath(type,syndicate)??BOUNTY_CONTRACT_ICON_PATH;
+ return <img className={className} src={src} alt="" aria-hidden="true"/>;
+}
+
 function formatRewardName(reward:Pick<BountyReward,'zh'|'en'|'quantity'|'category'>,en:boolean):string{
- const base=en?reward.en:reward.zh;
+ const base=itemName({name:reward.en,zh:reward.zh},en);
  if(reward.category==='endo'||reward.category==='credits'||reward.quantity<=1)return base;
  return `${base} ×${reward.quantity.toLocaleString()}`;
 }
@@ -228,17 +290,106 @@ function pickTierPreviewRewards(rewards:readonly BountyReward[]):BountyReward[]{
  return out;
 }
 
+function tierPipText(badge:string):string|null{
+ if(/^[1-6]$/.test(badge))return badge;
+ if(/^V([1-3])$/.test(badge))return badge.slice(1);
+ if(/^G([1-2])$/.test(badge))return badge.slice(1);
+ return null;
+}
+
 function TierMedal({
  job,
 }:{
  job:Pick<BountyJob,'tierKey'|'tierIndex'|'isSteelPath'|'isNarmer'|'isVault'>;
 }){
  const visual=bountyTierVisual(job);
+ const pip=tierPipText(visual.badge);
  return (
-  <span className={`bountyTierMedal ${visual.tone}`} aria-hidden="true">
-   {visual.icon?<img src={visual.icon} alt=""/>:<span>{visual.badge}</span>}
+  <span className={`bountyTierMedal ${visual.tone}${visual.fullColor?' fullColor':''}`} aria-hidden="true">
+   <img src={visual.icon} alt=""/>
+   {pip&&<small className="bountyTierRankPip">{pip}</small>}
   </span>
  );
+}
+
+function TierChipCrest({
+ tierKey,
+ tierIndex,
+}:{
+ tierKey:string;
+ tierIndex?:number;
+}){
+ const visual=tierVisualForKey(tierKey,tierIndex);
+ return (
+  <span className={`bountyTierChipCrest ${visual.tone}${visual.fullColor?' fullColor':''}`} aria-hidden="true">
+   <img src={visual.icon} alt=""/>
+  </span>
+ );
+}
+
+function SubscriptionRuleBadge({sub}:{sub:BountySubscription}){
+ const vis=subscriptionIconVisual(sub);
+ const showOverlay=vis.overlayIcon!==vis.syndicateIcon;
+ return (
+  <span className={`bountySubBadge ${vis.tone}`} aria-hidden="true">
+   <img className="bountySubSynImg" src={vis.syndicateIcon} alt=""/>
+   {showOverlay&&(
+    <span className={'bountySubCorner'+(vis.fullColor?' fullColor':'')}>
+     <img src={vis.overlayIcon} alt=""/>
+    </span>
+   )}
+  </span>
+ );
+}
+
+function ownershipStatusBadge(
+ ownership:BountyRewardOwnership,
+ en:boolean,
+):{label:string;tone:string}|null{
+ switch(ownership.status){
+  case 'mastered':
+   return {label:en?'Mastered':'已精通',tone:'mastered'};
+  case 'crafted-equipment':
+   return {
+    label:ownership.parentProgressText
+     ?(en?`Built ${ownership.parentProgressText}`:`已造 ${ownership.parentProgressText}`)
+     :(en?'Built':'已制造'),
+    tone:'crafted',
+   };
+  case 'crafted-part':
+   return {label:en?'Part Built':'部件已造',tone:'crafted'};
+  case 'crafting':
+   return {
+    label:ownership.craftPhase==='claimable'?(en?'Ready':'待领取'):(en?'Crafting':'锻造中'),
+    tone:'crafting',
+   };
+  case 'blueprint-only':
+   return {label:en?'BP Only':'未制造',tone:'blueprint'};
+  default:
+   return null;
+ }
+}
+
+function formatOwnershipTooltip(
+ ownership:BountyRewardOwnership,
+ en:boolean,
+):string[]{
+ const L=(zh:string,eng:string)=>en?eng:zh;
+ const lines:string[]=[];
+ if(ownership.ownedCount!==null){
+  lines.push(`${L('当前库存','Owned')} ${ownership.ownedCount.toLocaleString()}`);
+ }
+ if(ownership.craftedCount>0){
+  lines.push(`${L('已制成部件','Crafted parts')} ${ownership.craftedCount.toLocaleString()}`);
+ }
+ const parent=en?ownership.parentLabelEn:ownership.parentLabelZh;
+ const badge=ownershipStatusBadge(ownership,en);
+ if(badge){
+  lines.push(parent?`${parent} · ${badge.label}`:badge.label);
+ }else if(ownership.status==='missing'&&ownership.isBlueprint&&parent){
+  lines.push(`${parent} · ${L('尚未拥有','Not owned')}`);
+ }
+ return lines;
 }
 
 function RewardThumb({
@@ -246,26 +397,71 @@ function RewardThumb({
  itemIcons,
  size='md',
  title,
+ ownership,
+ en=false,
 }:{
  reward:Pick<BountyReward,'itemId'|'en'|'category'|'rarity'>;
  itemIcons:Readonly<Record<string,string>>;
  size?:'xs'|'sm'|'md';
  title?:string;
+ ownership?:BountyRewardOwnership;
+ en?:boolean;
 }){
  const icon=resolveBountyRewardIcon(reward,itemIcons);
+ const status=ownership?.status;
+ const statusClass=status&&status!=='unknown'&&status!=='missing'?` state-${status}`:'';
+ const showOverlays=size!=='xs'&&ownership&&status!=='unknown'&&status!=='missing';
+ let craftMarkTone:'mastered'|'crafted'|'crafting'|null=null;
+ let craftMarkIcon='';
+ if(showOverlays){
+  if(status==='mastered'){
+   craftMarkTone='mastered';
+   craftMarkIcon='/reference/ui/mastered_laurel.png';
+  }else if(status==='crafted-equipment'||status==='crafted-part'){
+   craftMarkTone='crafted';
+   craftMarkIcon='/reference/ui/build.png';
+  }else if(status==='crafting'){
+   craftMarkTone='crafting';
+   craftMarkIcon='/reference/ui/wrench.png';
+  }
+ }
+ const ownedQty=ownership?.ownedCount??0;
+ const craftedQty=ownership?.craftedCount??0;
+ const qtyCount=showOverlays
+  ?(ownedQty>0?ownedQty:(status==='crafted-part'&&craftedQty>0?craftedQty:0))
+  :0;
+ const qtyTone=status==='blueprint-only'
+  ?'blueprint'
+  :(ownedQty===0&&status==='crafted-part'?'crafted':'owned');
+ const craftMarkTitle=craftMarkTone?ownershipStatusBadge(ownership!,en)?.label:undefined;
  return (
-  <span className={`bountyLootThumb ${reward.rarity} ${size}`} title={title}>
-   <img
-    src={icon.src}
-    className={icon.isModCard?'modCard':undefined}
-    alt=""
-    loading="lazy"
-    onError={e=>{
-     if(e.currentTarget.dataset.fb)return;
-     e.currentTarget.dataset.fb='1';
-     e.currentTarget.src='/reference/ui/ingredient.png';
-    }}
-   />
+  <span className={`bountyLootThumb ${reward.rarity} ${size}${statusClass}${icon.isBlueprintArt?' blueprintArt':''}`} title={title}>
+   <span className="bountyLootThumbFrame">
+    <img
+     src={icon.src}
+     className={icon.isModCard?'modCard':undefined}
+     alt=""
+     loading="lazy"
+     onError={e=>{
+      if(e.currentTarget.dataset.fb)return;
+      e.currentTarget.dataset.fb='1';
+      e.currentTarget.src='/reference/ui/ingredient.png';
+     }}
+    />
+    {icon.overlaySrc&&(
+     <img className="bountyLensSchoolOverlay" src={icon.overlaySrc} alt="" aria-hidden="true"/>
+    )}
+   </span>
+   {craftMarkTone&&(
+    <span className={`bountyCraftMark ${craftMarkTone}`} title={craftMarkTitle} aria-hidden="true">
+     <img src={craftMarkIcon} alt=""/>
+    </span>
+   )}
+   {qtyCount>0&&(
+    <span className={`bountyOwnedQty ${qtyTone}`} aria-hidden="true">
+     {formatCompactOwnedCount(qtyCount)}
+    </span>
+   )}
   </span>
  );
 }
@@ -286,8 +482,15 @@ export default function Bounties({
  const b=useBounties();
  const bountyPrices=useBountyPriceRows();
  const snapshot=useCollectionSnapshot();
+ const recipeGraph=b.recipeGraph??EMPTY_BOUNTY_RECIPE_GRAPH;
+ const pendingPhases=useMemo(
+  ()=>buildPendingRecipePhaseMap(snapshot,b.now),
+  [snapshot,b.now],
+ );
  const scrollRef=useRef<HTMLDivElement>(null);
  const warmedAtRef=useRef<Map<string,number>>(new Map());
+ const ruleModalRef=useRef<HTMLDivElement>(null);
+ const importModalRef=useRef<HTMLDivElement>(null);
 
  const [selectedHub,setSelectedHub]=useState<string|null>(null);
  const [rotationView,setRotationView]=useState<'live'|BountyRotation>('live');
@@ -304,6 +507,26 @@ export default function Bounties({
  const [filterAvailability,setFilterAvailability]=useState<'all'|'active'|'waiting'>('all');
  const [filterTradableOnly,setFilterTradableOnly]=useState(false);
  const [explorerSort,setExplorerSort]=useState<BountySortMode>('default');
+
+ const [ruleModalOpen,setRuleModalOpen]=useState(false);
+ const [editingRuleId,setEditingRuleId]=useState<string|null>(null);
+ const [ruleHub,setRuleHub]=useState<string>('ZarimanSyndicate');
+ const [ruleRarity,setRuleRarity]=useState<BountyRarityFilter>('all');
+ const [ruleTiers,setRuleTiers]=useState<string[]>(['tier5']);
+ const [ruleJobTypes,setRuleJobTypes]=useState<string[]>([]);
+ const [ruleModes,setRuleModes]=useState<string[]>([]);
+ const [ruleChallengeMode,setRuleChallengeMode]=useState<BountyChallengeMode>('any');
+ const [ruleChallengeIds,setRuleChallengeIds]=useState<string[]>([]);
+ const [challengeFoldOpen,setChallengeFoldOpen]=useState(false);
+
+ const [importModalOpen,setImportModalOpen]=useState(false);
+ const [importText,setImportText]=useState('');
+
+ useEscapeHandler(controlsOpen,()=>setControlsOpen(false));
+ useEscapeHandler(ruleModalOpen,()=>setRuleModalOpen(false));
+ useEscapeHandler(importModalOpen,()=>setImportModalOpen(false));
+ useFocusTrap(ruleModalOpen,ruleModalRef);
+ useFocusTrap(importModalOpen,importModalRef);
 
  useEffect(()=>{
   scrollRef.current?.scrollTo(0,0);
@@ -435,14 +658,6 @@ export default function Bounties({
   return {tradable,priced};
  },[explorerSort,filteredExplorerRows,priceIndex]);
 
- const itemRotationsMap=useMemo(()=>{
-  const map=new Map<string,BountyRotation[]>();
-  for(const row of allCatalogRows){
-   map.set(`${row.syndicate}|${row.tierKey}|${row.rarity}|${row.itemId}`,row.rotations);
-  }
-  return map;
- },[allCatalogRows]);
-
  const displayedJobs=selectedDisplaySyn?.jobs??[];
  const isInspectingInactiveRotation=rotationView!=='live'&&rotationView!==activeSyndicate?.rotation;
 
@@ -515,9 +730,6 @@ export default function Bounties({
   [b.status.notifications],
  );
 
- const cycleLive=activeSyndicate?isBountyActive(activeSyndicate.activation,activeSyndicate.expiry,b.now):false;
- const cycleProgress=activeSyndicate?bountyRotationProgress(activeSyndicate.activation,activeSyndicate.expiry,b.now):0;
-
  const availableTiers=useMemo(()=>{
   const seen=new Map<string,{key:string;index:number}>();
   for(const row of allCatalogRows){
@@ -528,6 +740,176 @@ export default function Bounties({
   }
   return [...seen.values()].sort((a,c)=>a.index-c.index);
  },[allCatalogRows,filterSyndicate]);
+
+ const modalTierOptions=useMemo(
+  ()=>listSyndicateTierOptions(b.catalog,b.bounties,ruleHub),
+  [b.catalog,b.bounties,ruleHub],
+ );
+ const modalJobOptions=useMemo(
+  ()=>listSyndicateJobOptions(b.catalog,ruleHub,b.bounties),
+  [b.catalog,ruleHub,b.bounties],
+ );
+ const modalMissionOptions=useMemo(
+  ()=>listSyndicateMissionOptions(ruleHub,b.bounties),
+  [ruleHub,b.bounties],
+ );
+ const modalChallengeGroups=useMemo(
+  ()=>listSyndicateChallengeGroups(b.catalog,ruleHub,b.bounties),
+  [b.catalog,ruleHub,b.bounties],
+ );
+ const selectedModalChallengeGroupCount=useMemo(
+  ()=>modalChallengeGroups.filter(g=>g.challengeIds.some(id=>ruleChallengeIds.includes(id))).length,
+  [modalChallengeGroups,ruleChallengeIds],
+ );
+ const parsedImportRules=useMemo(
+  ()=>importText.trim()?decodeBountyShareCode(importText):null,
+  [importText],
+ );
+
+ function defaultTiersForHub(hubTag:string):string[]{
+  const opts=listSyndicateTierOptions(b.catalog,b.bounties,hubTag);
+  if(opts.some(o=>o.tierKey==='tier5'))return ['tier5'];
+  return opts.length>0?[opts[opts.length-1].tierKey]:['tier5'];
+ }
+
+ function openCreateRuleModal(){
+  const initialHub=selectedHub&&VALID_HUB_SET.has(selectedHub)?selectedHub:'ZarimanSyndicate';
+  setEditingRuleId(null);
+  setRuleHub(initialHub);
+  setRuleRarity('all');
+  setRuleTiers(defaultTiersForHub(initialHub));
+  setRuleJobTypes([]);
+  setRuleModes([]);
+  setRuleChallengeMode('any');
+  setRuleChallengeIds([]);
+  setChallengeFoldOpen(false);
+  setRuleModalOpen(true);
+ }
+
+ function openEditRuleModal(sub:BountySubscription){
+  const validHub=VALID_HUB_SET.has(sub.syndicate)?sub.syndicate:'ZarimanSyndicate';
+  const tiers=effectiveSubscriptionTiers(sub);
+  const jobTypes=effectiveSubscriptionJobTypes(sub);
+  const missions=effectiveSubscriptionMissions(sub);
+  const ch=effectiveSubscriptionChallenges(sub);
+  setEditingRuleId(sub.id);
+  setRuleHub(validHub);
+  setRuleRarity(sub.rarity);
+  setRuleTiers(tiers.includes('all')?[]:tiers);
+  setRuleJobTypes(jobTypes);
+  setRuleModes(missions);
+  setRuleChallengeMode(ch.mode);
+  setRuleChallengeIds(ch.ids);
+  setChallengeFoldOpen(false);
+  setRuleModalOpen(true);
+ }
+
+ function handleSelectRuleHub(nextHub:string){
+  setRuleHub(nextHub);
+  setRuleTiers(defaultTiersForHub(nextHub));
+  setRuleJobTypes([]);
+  setRuleModes([]);
+  setRuleChallengeMode('any');
+  setRuleChallengeIds([]);
+ }
+
+ function toggleRuleTier(tierKey:string){
+  setRuleTiers(prev=>prev.includes(tierKey)?prev.filter(k=>k!==tierKey):[...prev,tierKey]);
+ }
+
+ function toggleRuleJobType(jobType:string){
+  setRuleJobTypes(prev=>prev.includes(jobType)?prev.filter(j=>j!==jobType):[...prev,jobType]);
+ }
+
+ function fillCetusAyaPair(){
+  setRuleTiers([...CETUS_AYA_FARM_TIERS]);
+  setRuleJobTypes([
+   CETUS_SEARCH_AND_RESCUE_JOB_TYPE,
+   CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE,
+  ]);
+ }
+
+ function toggleRuleMode(mode:string){
+  setRuleModes(prev=>prev.includes(mode)?prev.filter(m=>m!==mode):[...prev,mode]);
+ }
+
+ function toggleRuleChallengeGroup(groupIds:readonly string[]){
+  const allSelected=groupIds.every(id=>ruleChallengeIds.includes(id));
+  const anySelected=groupIds.some(id=>ruleChallengeIds.includes(id));
+  const nextIds=anySelected||allSelected
+   ?ruleChallengeIds.filter(id=>!groupIds.includes(id))
+   :[...new Set([...ruleChallengeIds,...groupIds])];
+  setRuleChallengeIds(nextIds);
+  if(ruleChallengeMode==='any'&&nextIds.length>0){
+   setRuleChallengeMode('exclude');
+  }
+ }
+
+ async function handleSaveRule(){
+  const effectiveChMode:BountyChallengeMode=
+   (ruleChallengeMode==='exclude'||ruleChallengeMode==='include')&&ruleChallengeIds.length>0
+    ?ruleChallengeMode
+    :'any';
+  const ok=await b.upsertSubscription({
+   id:editingRuleId??undefined,
+   syndicate:ruleHub,
+   rarity:ruleRarity,
+   tierKey:ruleTiers.length===1?ruleTiers[0]:'all',
+   tierKeys:ruleTiers.length>0?ruleTiers:undefined,
+   jobTypes:ruleJobTypes.length>0?ruleJobTypes:undefined,
+   missionType:ruleModes.length===1?ruleModes[0]:null,
+   missionTypes:ruleModes.length>0?ruleModes:undefined,
+   challengeMode:effectiveChMode,
+   challengeIds:effectiveChMode==='any'?[]:ruleChallengeIds,
+  });
+  if(ok){
+   setRuleModalOpen(false);
+   showSuccessToast(editingRuleId?L('规则已更新','Rule updated'):L('规则已添加','Rule added'));
+  }
+ }
+
+ async function handleCopyShareCode(subs:readonly BountySubscription[],toastMsg:string){
+  if(!subs.length)return;
+  const code=encodeBountyShareCode(subs);
+  try{
+   if(!navigator.clipboard?.writeText)throw Error('Clipboard unavailable');
+   await navigator.clipboard.writeText(code);
+   showSuccessToast(toastMsg);
+  }catch{
+   showErrorToast(L('复制失败，请检查剪贴板权限','Copy failed, check clipboard access'));
+  }
+ }
+
+ function openImportShareModal(){
+  setImportText('');
+  setImportModalOpen(true);
+ }
+
+ async function handleConfirmImport(){
+  const res=await b.importShareCode(importText);
+  if(!res.ok){
+   showErrorToast(L('订阅口令无效','Invalid share code'));
+   return;
+  }
+  setImportModalOpen(false);
+  setImportText('');
+  if(res.addedCount>0){
+   showSuccessToast(L(`已合并导入 ${res.addedCount} 条规则`,`Imported ${res.addedCount} rule(s)`));
+  }else{
+   showInfoToast(L('所有规则均已存在','All rules already exist'));
+  }
+ }
+
+ async function handleToggleJobChallengeExclusion(job:BountyJob){
+  const res=await b.toggleChallengeExclusion(job);
+  if(!res.ok)return;
+  const label=en?res.challengeTitleEn:res.challengeTitleZh;
+  showSuccessToast(
+   res.excluded
+    ?L(`已排除挑战：${label}`,`Excluded challenge: ${label}`)
+    :L(`已恢复挑战：${label}`,`Restored challenge: ${label}`),
+  );
+ }
 
  function drillToHub(tag:string,tierKey=''){
   setSelectedHub(tag);
@@ -558,9 +940,7 @@ export default function Bounties({
 
  function tierHasAnyRule(job:BountyJob):boolean{
   return b.preferences.subscriptions.some(sub=>
-   sub.enabled
-   &&(sub.syndicate==='all'||sub.syndicate===job.syndicate)
-   &&(sub.tierKey==='all'||sub.tierKey===job.tierKey),
+   subscriptionCoversTier(sub,job.syndicate,job.tierKey),
   );
  }
 
@@ -594,33 +974,6 @@ export default function Bounties({
   setShowAllExplorer(false);
  }
 
- function describeSubscription(sub:BountySubscription):{title:string;path:string;rotHint:string}{
-  const synName=syndicateLabel(sub.syndicate,b.catalog,en);
-  const tierName=tierLabel(sub.tierKey,en);
-  const rarName=rarityLabel(sub.rarity,en);
-  const title=sub.itemId
-   ?(en?sub.itemNameEn||sub.itemNameZh||sub.itemId:sub.itemNameZh||sub.itemNameEn||sub.itemId)
-   :sub.rarity!=='all'
-    ?`${tierName} · ${rarName}`
-    :sub.tierKey!=='all'
-     ?tierName
-     :synName;
-  const parts=[synName,tierName,rarName];
-  if(sub.missionType)parts.push(en?sub.missionType:missionZh[sub.missionType]??sub.missionType);
-  if(sub.challengeId&&b.catalog?.challenges[sub.challengeId]){
-   const ch=b.catalog.challenges[sub.challengeId];
-   parts.push(en?ch.en:ch.zh);
-  }
-  let rotHint='';
-  if(sub.itemId&&sub.syndicate!=='all'&&sub.tierKey!=='all'&&sub.rarity!=='all'){
-   const rots=itemRotationsMap.get(`${sub.syndicate}|${sub.tierKey}|${sub.rarity}|${sub.itemId}`);
-   if(rots?.length){
-    rotHint=en?`Table ${rots.join(' / ')}`:`表 ${rots.join(' / ')}`;
-   }
-  }
-  return {title,path:parts.join(' · '),rotHint};
- }
-
  function subscriptionMatchCount(subId:string):number{
   return b.activeMatches.filter(m=>m.subscription.id===subId).length;
  }
@@ -638,15 +991,56 @@ export default function Bounties({
  const syncError=b.error||b.status.error||sourceBountyCycle?.error||'';
  const visibleExplorerRows=showAllExplorer?filteredExplorerRows:filteredExplorerRows.slice(0,120);
 
+ const selectedJobMission=selectedJob?resolveJobMissionType(selectedJob):null;
+
  const selectedTierTarget:BountySubscriptionTarget|null=selectedJob?{
   syndicate:selectedJob.syndicate,
   tierKey:selectedJob.tierKey,
   rarity:'all',
   itemId:null,
-  missionType:selectedJob.missionType,
-  challengeId:selectedJob.challengeId,
+  missionType:null,
+  challengeId:null,
  }:null;
  const selectedTierTracked=selectedTierTarget?isTracked(selectedTierTarget):undefined;
+
+ const selectedModeTarget:BountySubscriptionTarget|null=selectedJob&&selectedJobMission?{
+  syndicate:selectedJob.syndicate,
+  tierKey:selectedJob.tierKey,
+  rarity:'all',
+  itemId:null,
+  missionType:selectedJobMission,
+  challengeId:null,
+ }:null;
+ const selectedModeTracked=selectedModeTarget?isTracked(selectedModeTarget):undefined;
+
+ const selectedJobRecommendation=selectedJob?findBountyJobRecommendation(selectedJob):null;
+ const selectedJobTarget:BountySubscriptionTarget|null=
+  selectedJob&&!selectedJobMission&&selectedJob.jobType&&!selectedJob.id.startsWith('preview:')
+   ?{
+    syndicate:selectedJob.syndicate,
+    tierKey:selectedJob.tierKey,
+    rarity:'all',
+    itemId:null,
+    jobTypes:[selectedJob.jobType],
+   }
+   :null;
+ const selectedJobTracked=selectedJobTarget?isTracked(selectedJobTarget):undefined;
+
+ const selectedChallengeMeta=selectedJob?.challengeId
+  ?b.catalog?.challenges[selectedJob.challengeId]
+  :undefined;
+ const selectedChallengeTitle=selectedJob
+  ?(selectedChallengeMeta
+   ?(en?selectedChallengeMeta.en:selectedChallengeMeta.zh)
+   :(en?selectedJob.challengeEn:selectedJob.challengeZh))
+  :null;
+ const selectedChallengeDesc=selectedChallengeMeta
+  ?cleanChallengeDesc(en?selectedChallengeMeta.descEn:selectedChallengeMeta.descZh)
+  :'';
+ const selectedChallengeExcluded=selectedJob
+  ?isJobChallengeExcluded(b.preferences.subscriptions,{...selectedJob,missionType:selectedJobMission})
+  :false;
+
  const selectedJobGroups=useMemo(
   ()=>selectedJob?groupRewardsByRarity(selectedJob.rewards):null,
   [selectedJob],
@@ -680,7 +1074,7 @@ export default function Bounties({
  const availabilityFilterOptions=useMemo(
   ()=>[
    ['all',L('全部状态','All')] as const,
-   ['active',L('在池','Active')] as const,
+   ['active',L('当前','Current')] as const,
    ['waiting',L('待轮','Wait')] as const,
   ],
   [en],
@@ -697,26 +1091,31 @@ export default function Bounties({
  const showRotationControls=view==='active'&&(selectedHub===null||(catalogSyndicate?.rotatesRewards??false));
  const liveTableSyndicate=selectedHub?activeSyndicate:primaryRotatingSyn;
 
+ const challengeSummaryLabel=
+  ruleChallengeMode==='any'||selectedModalChallengeGroupCount===0
+   ?L('不限','Any')
+   :ruleChallengeMode==='exclude'
+    ?L(`排除 ${selectedModalChallengeGroupCount} 项`,`Exclude ${selectedModalChallengeGroupCount}`)
+    :L(`仅限 ${selectedModalChallengeGroupCount} 项`,`Only ${selectedModalChallengeGroupCount}`);
+
  return (
   <section className="bountyWorkspace" aria-label={L('赏金面板','Bounties panel')}>
    <header className="bountyTopBar">
     <div className="bountyTopLeft">
      <h1>{L('赏金','Bounties')}</h1>
      {view==='active'&&(
-      <div className="bountyCycleStrip" title={catalogSyndicate?(en?catalogSyndicate.hubEn:catalogSyndicate.hubZh):undefined}>
-       <span className="bountyCycleTime">
-        <ClockIcon/>
-        <strong>{activeSyndicate?countdown(activeSyndicate.expiry,b.now,en):'—'}</strong>
-       </span>
-       <span className="bountyMiniProgress" aria-hidden="true">
-        <span style={{width:`${cycleLive?cycleProgress:0}%`}}/>
-       </span>
-      </div>
+      <BountyCycleStrip
+       activeSyndicate={activeSyndicate}
+       initialNow={b.now}
+       title={catalogSyndicate?(en?catalogSyndicate.hubEn:catalogSyndicate.hubZh):undefined}
+       en={en}
+      />
      )}
      {b.activeMatches.length>0&&(
       <button
        type="button"
        className="bountyHitPill"
+       title={L('跳转查看当前追踪赏金','Jump to current tracked bounty')}
        onClick={()=>{
         const hit=b.activeMatches[0];
         setRotationView('live');
@@ -724,7 +1123,7 @@ export default function Bounties({
        }}
       >
        <span className="bountyDot hit"/>
-       {L(`命中 ${b.activeMatches.length}`,`${b.activeMatches.length} active`)}
+       {L(`当前 ${b.activeMatches.length}`,`${b.activeMatches.length} Current`)}
       </button>
      )}
      {syncError&&(
@@ -752,6 +1151,7 @@ export default function Bounties({
        role="tab"
        aria-selected={view==='subscriptions'}
        className={'motionTabBtn'+(view==='subscriptions'?' selected':'')}
+       title={b.activeMatches.length>0?L(`当前 ${b.activeMatches.length}`,`${b.activeMatches.length} Current`):undefined}
        onClick={()=>onView('subscriptions')}
       >
        {view==='subscriptions'&&<TabPill layoutId="bounty-view-tabs"/>}
@@ -791,7 +1191,7 @@ export default function Bounties({
         onChange={()=>void b.toggleEnabled()}
        />
       </label>
-      <label title={L('命中时播放提示音','Play sound on match')}>
+      <label title={L('刷出当前追踪项时播放提示音','Play sound when tracked bounty is current')}>
        <span>{L('提示音','Sound')}</span>
        <input
         type="checkbox"
@@ -873,7 +1273,7 @@ export default function Bounties({
            className="bountyNarmerTitle"
            onClick={()=>drillToHub(narmerHighlight.job.syndicate,narmerHighlight.job.tierKey)}
           >
-           <img src="/reference/ui/crown.png" alt=""/>
+           <img src="/reference/bounties/narmer.png" alt=""/>
            <strong>{L('合一众','Narmer')}</strong>
            <span className="bountyLvPill narmer">
             {narmerHighlight.job.minLevel>0?`LV ${narmerHighlight.job.minLevel}-${narmerHighlight.job.maxLevel}`:'LV 50-70'}
@@ -886,18 +1286,20 @@ export default function Bounties({
             const hit=isItemHit(entry.syndicate,entry.tierKey,entry.reward);
             const name=formatRewardName(entry.reward,en);
             const price=resolveBountyItemPrice(entry.reward,priceIndex);
+            const ownership=resolveBountyRewardOwnership(entry.reward,snapshot,recipeGraph,pendingPhases);
             const priceTag=price.state==='priced'&&price.totalPrice!==null?` · ${formatPlatinum(price.totalPrice)}`:'';
+            const chipTip=[`${name} · ${formatChance(entry.reward.chance)}${priceTag}`,...formatOwnershipTooltip(ownership,en)].join(' · ');
             return (
              <button
               key={entry.reward.itemId}
               type="button"
-              className={'bountyInlineLootChip'+(tracked?' tracked':'')+(hit?' hit':'')}
+              className={'bountyInlineLootChip'+(tracked?' tracked':'')+(hit?' hit':'')+(ownership.status!=='unknown'&&ownership.status!=='missing'?` state-${ownership.status}`:'')}
               disabled={!b.canEdit}
               aria-pressed={!!tracked}
-              title={`${name} · ${formatChance(entry.reward.chance)}${priceTag}`}
+              title={chipTip}
               onClick={()=>void b.toggleSubscription(target)}
              >
-              <RewardThumb reward={entry.reward} itemIcons={b.itemIcons} size="xs"/>
+              <RewardThumb reward={entry.reward} itemIcons={b.itemIcons} size="xs" ownership={ownership} en={en}/>
               <span className="bountyChipName">{name}</span>
               <BountyPriceBadge price={price} quantity={entry.reward.quantity} live={bountyPrices.live} en={en} compact/>
              </button>
@@ -912,6 +1314,9 @@ export default function Bounties({
           const hubName=en?syn.hubEn:syn.hubZh;
           const featured=extractHubFeaturedRewards(syn);
           const highlightJobs=pickOverviewJobs(syn);
+          const ayaFastJobs=syn.tag==='CetusSyndicate'
+           ?syn.jobs.filter(job=>findBountyJobRecommendation(job)!==null)
+           :[];
           const hubHits=b.activeMatches.filter(m=>m.syndicate.tag===syn.tag).length;
           return (
            <article key={syn.tag} className="bountyHubCard" data-hub={syn.tag}>
@@ -932,7 +1337,7 @@ export default function Bounties({
                </span>
               )}
               {hubHits>0&&(
-               <span className="bountyHitPill">
+               <span className="bountyHitPill" title={L(`当前 ${hubHits}`,`${hubHits} Current`)}>
                 <span className="bountyDot hit"/>
                 {hubHits}
                </span>
@@ -949,22 +1354,52 @@ export default function Bounties({
                 const tracked=isTracked(target);
                 const hit=isItemHit(entry.syndicate,entry.tierKey,entry.reward);
                 const chipLabel=formatInlineChipName(entry.reward,en);
-                const fullName=en?entry.reward.en:entry.reward.zh;
+                const fullName=itemName({name:entry.reward.en,zh:entry.reward.zh},en);
                 const price=resolveBountyItemPrice(entry.reward,priceIndex);
+                const ownership=resolveBountyRewardOwnership(entry.reward,snapshot,recipeGraph,pendingPhases);
                 const priceTag=price.state==='priced'&&price.totalPrice!==null?` · ${formatPlatinum(price.totalPrice)}`:'';
+                const chipTip=[`${tierLabel(entry.tierKey,en)} · ${rarityShortLabel(entry.reward.rarity,en)} · ${fullName} · ${formatChance(entry.reward.chance)}${priceTag}`,...formatOwnershipTooltip(ownership,en)].join(' · ');
                 return (
                  <button
                   key={`${entry.tierKey}-${entry.reward.itemId}`}
                   type="button"
-                  className={'bountyInlineLootChip'+(tracked?' tracked':'')+(hit?' hit':'')}
+                  className={'bountyInlineLootChip'+(tracked?' tracked':'')+(hit?' hit':'')+(ownership.status!=='unknown'&&ownership.status!=='missing'?` state-${ownership.status}`:'')}
                   disabled={!b.canEdit}
                   aria-pressed={!!tracked}
-                  title={`${tierLabel(entry.tierKey,en)} · ${rarityShortLabel(entry.reward.rarity,en)} · ${fullName} · ${formatChance(entry.reward.chance)}${priceTag}`}
+                  title={chipTip}
                   onClick={()=>void b.toggleSubscription(target)}
                  >
-                  <RewardThumb reward={entry.reward} itemIcons={b.itemIcons} size="xs"/>
+                  <RewardThumb reward={entry.reward} itemIcons={b.itemIcons} size="xs" ownership={ownership} en={en}/>
                   <span className="bountyChipName">{chipLabel}</span>
                   <BountyPriceBadge price={price} quantity={entry.reward.quantity} live={bountyPrices.live} en={en} compact/>
+                 </button>
+                );
+               })}
+              </div>
+             </div>
+            )}
+
+            {ayaFastJobs.length>0&&(
+             <div className="bountyAyaBanner">
+              <span className="bountyAyaBannerLabel">
+               <img src="/reference/ui/aya.webp" alt=""/>
+               <span>{L('阿耶速刷','Aya Fast')}</span>
+              </span>
+              <div className="bountyAyaBannerChips">
+               {ayaFastJobs.map(job=>{
+                const rec=findBountyJobRecommendation(job);
+                const jobTitle=rec
+                 ?(en?rec.titleEn:rec.titleZh)
+                 :cleanBountyTitle(en?job.titleEn:job.titleZh);
+                return (
+                 <button
+                  key={job.id}
+                  type="button"
+                  className="bountyAyaChip"
+                  title={rec?(en?rec.summaryEn:rec.summaryZh):undefined}
+                  onClick={()=>drillToHub(syn.tag,job.tierKey)}
+                 >
+                  <span>{tierLabel(job.tierKey,en)} · {jobTitle}</span>
                  </button>
                 );
                })}
@@ -975,13 +1410,16 @@ export default function Bounties({
             <div className="bountyMiniJobList">
              {highlightJobs.map(job=>{
               const tierText=tierLabel(job.tierKey,en);
+              const tierVis=bountyTierVisual(job);
               const titleText=cleanBountyTitle(en?job.titleEn:job.titleZh);
               const jobHit=b.activeMatches.some(m=>m.job.id===job.id);
+              const jobRec=findBountyJobRecommendation(job);
               const ch=job.challengeId?b.catalog?.challenges[job.challengeId]:undefined;
               const challengeTitle=ch?(en?ch.en:ch.zh):(en?job.challengeEn:job.challengeZh);
               const challengeDesc=ch?cleanChallengeDesc(en?ch.descEn:ch.descZh):'';
-              const missionText=job.missionType?(en?job.missionType:missionZh[job.missionType]??job.missionType):null;
-              const hasNarrative=(job.missionType||challengeTitle||challengeDesc)&&!['CetusSyndicate','SolarisSyndicate','EntratiSyndicate'].includes(syn.tag);
+              const jobMission=resolveJobMissionType(job);
+              const missionText=jobMission?bountyMissionLabel(jobMission,en):null;
+              const hasNarrative=(jobMission||challengeTitle||challengeDesc)&&!['CetusSyndicate','SolarisSyndicate','EntratiSyndicate'].includes(syn.tag);
               const lvText=job.minLevel>0?(job.minLevel===job.maxLevel?`LV ${job.minLevel}`:`LV ${job.minLevel}-${job.maxLevel}`):'';
               return (
                <button
@@ -991,9 +1429,10 @@ export default function Bounties({
                 onClick={()=>drillToHub(syn.tag,job.tierKey)}
                >
                 <div className="bountyMiniJobTop">
-                 <span className="bountyTierPill">
-                  <span className={'bountyDot '+(jobHit?'hit':'live')}/>
+                 <span className={`bountyTierPill ${tierVis.tone}`}>
+                  <img className={'bountyMiniTierIcon'+(tierVis.fullColor?' fullColor':'')} src={tierVis.icon} alt=""/>
                   {tierText}
+                  {jobHit&&<span className="bountyDot hit"/>}
                  </span>
                  {titleText!==tierText&&<strong className="bountyMiniJobTitle">{titleText}</strong>}
                  {lvText&&<span className={`bountyLvPill ${levelBadgeTone(job)}`}>{lvText}</span>}
@@ -1002,7 +1441,7 @@ export default function Bounties({
                  <div className="bountyMiniJobMeta">
                   {missionText&&(
                    <span className="bountyMissionBadge">
-                    <MissionTypeIcon type={job.missionType}/>
+                    <MissionTypeIcon type={jobMission} syndicate={syn.tag}/>
                     <span>{missionText}</span>
                    </span>
                   )}
@@ -1010,12 +1449,20 @@ export default function Bounties({
                   {job.allyZh&&<span className="bountyAllyTag">{en?job.allyEn:job.allyZh}</span>}
                  </div>
                 ):(
-                 job.standingTotal>0&&(
+                 (job.standingTotal>0||jobRec)&&(
                   <div className="bountyMiniJobMeta">
-                   <span className="bountyTierStanding">
-                    <img src="/reference/ui/standing.svg" alt=""/>
-                    {job.standingTotal.toLocaleString()}
-                   </span>
+                   {job.standingTotal>0&&(
+                    <span className="bountyTierStanding">
+                     <img src="/reference/ui/standing.svg" alt=""/>
+                     {job.standingTotal.toLocaleString()}
+                    </span>
+                   )}
+                   {jobRec&&(
+                    <span className="bountyAyaTag" title={en?jobRec.summaryEn:jobRec.summaryZh}>
+                     <img src="/reference/ui/aya.webp" alt=""/>
+                     <span>{L('阿耶推荐','Aya Pick')}</span>
+                    </span>
+                   )}
                   </div>
                  )
                 )}
@@ -1058,6 +1505,7 @@ export default function Bounties({
              role="tab"
              data-hub={tag}
              aria-selected={selectedHub===tag}
+             title={hits>0?L(`当前 ${hits}`,`${hits} Current`):undefined}
              className={'bountyMiniHubBtn'+(selectedHub===tag?' selected':'')+(hits>0?' hasHit':'')}
              onClick={()=>drillToHub(tag)}
             >
@@ -1115,6 +1563,7 @@ export default function Bounties({
             const showSubtitle=cleanedTitle!==tierName&&cleanedTitle!==job.tierLabelZh&&cleanedTitle!==job.tierLabelEn;
             const jobHit=b.activeMatches.some(m=>m.job.id===job.id);
             const hasTracked=tierHasAnyRule(job);
+            const jobRec=findBountyJobRecommendation(job);
             const previews=pickTierPreviewRewards(job.rewards);
             return (
              <button
@@ -1132,6 +1581,12 @@ export default function Bounties({
                 <strong>{tierName}</strong>
                 {job.minLevel>0&&(
                  <span className="bountyLevel">Lv {job.minLevel}{job.maxLevel!==job.minLevel?`-${job.maxLevel}`:''}</span>
+                )}
+                {jobRec&&(
+                 <span className="bountyAyaTag" title={en?jobRec.summaryEn:jobRec.summaryZh}>
+                  <img src="/reference/ui/aya.webp" alt=""/>
+                  <span>{L('阿耶','Aya')}</span>
+                 </span>
                 )}
                 {(jobHit||hasTracked)&&(
                  <span className={'bountyTierStateDot'+(jobHit?' hit':' tracked')} aria-hidden="true"/>
@@ -1169,40 +1624,107 @@ export default function Bounties({
            <header className="bountyDetailHeader">
             <div className="bountyDetailTitleWrap">
              <h2>{cleanBountyTitle(en?selectedJob.titleEn:selectedJob.titleZh)}</h2>
-             {(selectedJob.missionType||selectedJob.allyZh||selectedJob.challengeZh)&&(
+             {(selectedJobMission||selectedJob.allyZh||selectedChallengeTitle)&&(
               <div className="bountyDetailMeta">
-               {selectedJob.missionType&&(
+               {selectedJobMission&&(
                 <span className="bountyTagChip">
-                 <MissionTypeIcon type={selectedJob.missionType}/>
-                 {en?selectedJob.missionType:missionZh[selectedJob.missionType]??selectedJob.missionType}
+                 <MissionTypeIcon type={selectedJobMission} syndicate={selectedJob.syndicate}/>
+                 {bountyMissionLabel(selectedJobMission,en)}
                 </span>
                )}
                {selectedJob.allyZh&&(
                 <span className="bountyTagChip ally">{en?selectedJob.allyEn:selectedJob.allyZh}</span>
                )}
-               {selectedJob.challengeZh&&(
-                <span className="bountyTagChip challenge" title={en?selectedJob.challengeEn??'':selectedJob.challengeZh}>
-                 {en?selectedJob.challengeEn:selectedJob.challengeZh}
-                </span>
+               {selectedChallengeTitle&&(
+                selectedJob.challengeId?(
+                 <button
+                  type="button"
+                  className={'bountyTagChip challenge interactive'+(selectedChallengeExcluded?' excluded':'')}
+                  disabled={!b.canEdit}
+                  aria-pressed={selectedChallengeExcluded}
+                  title={[
+                   selectedChallengeDesc,
+                   selectedChallengeExcluded
+                    ?L('点击恢复此挑战','Click to allow this challenge')
+                    :L('点击排除此挑战','Click to exclude this challenge'),
+                  ].filter(Boolean).join(' · ')}
+                  onClick={()=>void handleToggleJobChallengeExclusion(selectedJob)}
+                 >
+                  <img className="bountyChallengeIcon" src={BOUNTY_CHALLENGE_ICON_PATH} alt="" aria-hidden="true"/>
+                  <span className="bountyChallengeText">{selectedChallengeTitle}</span>
+                  {selectedChallengeExcluded&&(
+                   <em className="bountyChallengeExclBadge">{L('已排除','Excluded')}</em>
+                  )}
+                 </button>
+                ):(
+                 <span className="bountyTagChip challenge" title={selectedChallengeDesc||selectedChallengeTitle}>
+                  <img className="bountyChallengeIcon" src={BOUNTY_CHALLENGE_ICON_PATH} alt="" aria-hidden="true"/>
+                  <span className="bountyChallengeText">{selectedChallengeTitle}</span>
+                 </span>
+                )
                )}
               </div>
              )}
             </div>
 
-            {selectedTierTarget&&(
-             <button
-              type="button"
-              className={'bountyTrackPill'+(selectedTierTracked?' active':'')}
-              disabled={!b.canEdit}
-              aria-pressed={!!selectedTierTracked}
-              title={L('追踪此档全部奖励','Track entire tier')}
-              onClick={()=>void b.toggleSubscription(selectedTierTarget)}
-             >
-              <BellIcon/>
-              {selectedTierTracked?L('已追踪','Tracked'):L('整档','Tier')}
-             </button>
-            )}
+            <div className="bountyDetailActions">
+             {selectedJobTarget&&(
+              <button
+               type="button"
+               className={'bountyTrackPill'+(selectedJobTracked?' active':'')}
+               disabled={!b.canEdit}
+               aria-pressed={!!selectedJobTracked}
+               title={L('追踪此档该赏金任务名称','Track this specific bounty task at this tier')}
+               onClick={()=>void b.toggleSubscription(selectedJobTarget)}
+              >
+               <img className="bountyTrackPillImg" src={selectedJobRecommendation?'/reference/ui/aya.webp':BOUNTY_CONTRACT_ICON_PATH} alt="" aria-hidden="true"/>
+               {selectedJobTracked?L('已追任务','Task tracked'):L('追此任务','Track task')}
+              </button>
+             )}
+             {selectedModeTarget&&selectedJobMission&&(
+              <button
+               type="button"
+               className={'bountyTrackPill'+(selectedModeTracked?' active':'')}
+               disabled={!b.canEdit}
+               aria-pressed={!!selectedModeTracked}
+               title={L('追踪此档该任务类型','Track this mission type at this tier')}
+               onClick={()=>void b.toggleSubscription(selectedModeTarget)}
+              >
+               <MissionTypeIcon type={selectedJobMission} syndicate={selectedJob.syndicate}/>
+               {selectedModeTracked?L('已追玩法','Mode tracked'):L('追此玩法','Track mode')}
+              </button>
+             )}
+             {selectedTierTarget&&(
+              <button
+               type="button"
+               className={'bountyTrackPill'+(selectedTierTracked?' active':'')}
+               disabled={!b.canEdit}
+               aria-pressed={!!selectedTierTracked}
+               title={L('追踪此档全部赏金','Track entire tier')}
+               onClick={()=>void b.toggleSubscription(selectedTierTarget)}
+              >
+               <BellIcon/>
+               {selectedTierTracked?L('已追踪','Tracked'):L('整档','Tier')}
+              </button>
+             )}
+            </div>
            </header>
+
+           {selectedJobRecommendation&&(
+            <div className="bountyDetailRecBar" role="note">
+             <img src="/reference/ui/aya.webp" alt=""/>
+             <div className="bountyDetailRecCopy">
+              <div className="bountyDetailRecHead">
+               <strong>{L('阿耶速刷推荐','Aya Fast Farm')}</strong>
+               <span className="bountyRecPlaystyle">{en?selectedJobRecommendation.playstyleEn:selectedJobRecommendation.playstyleZh}</span>
+               {!en&&selectedJobRecommendation.aliasZh&&(
+                <span className="bountyRecAlias">{selectedJobRecommendation.aliasZh}</span>
+               )}
+              </div>
+              <p>{en?selectedJobRecommendation.summaryEn:selectedJobRecommendation.summaryZh}</p>
+             </div>
+            </div>
+           )}
 
            {selectedJob.standingStages.length>0&&(
             <div className="bountyStageStrip">
@@ -1270,23 +1792,25 @@ export default function Bounties({
                  };
                  const itemTracked=isTracked(itemTarget);
                  const itemHit=selectedJobMatches.some(m=>m.matchedRewards.some(r=>r.itemId===reward.itemId&&r.rarity===rarity));
-                 const owned=reward.itemId.startsWith('/Lotus/')
-                  ?rewardOwned(snapshot?.counts,snapshot?.complete,reward.itemId)
-                  :null;
+                 const ownership=resolveBountyRewardOwnership(reward,snapshot,recipeGraph,pendingPhases);
+                 const ownBadge=ownershipStatusBadge(ownership,en);
                  const displayName=formatRewardName(reward,en);
                  const price=resolveBountyItemPrice(reward,priceIndex);
                  const barPct=Math.min(100,Math.max(5,reward.finalChance??reward.chance));
                  const chanceTitle=[
                   `${L('基础概率','Base')} ${formatChance(reward.chance)}`,
                   reward.finalChance!==null?`${L('终段概率','Final stage')} ${formatChance(reward.finalChance)}`:null,
-                  owned!==null?`${L('当前库存','Owned')} ${owned.toLocaleString()}`:null,
+                  ...formatOwnershipTooltip(ownership,en),
                  ].filter(Boolean).join(' · ');
+                 const tileStateClass=ownership.status!=='unknown'&&ownership.status!=='missing'
+                  ?` state-${ownership.status}`
+                  :'';
                  return (
                   <article
                    key={`${reward.itemId}-${reward.quantity}-${idx}`}
-                   className={'bountyLootTile'+(itemTracked?' tracked':'')+(itemHit?' hit':'')}
+                   className={'bountyLootTile'+(itemTracked?' tracked':'')+(itemHit?' hit':'')+tileStateClass}
                   >
-                   <RewardThumb reward={reward} itemIcons={b.itemIcons}/>
+                   <RewardThumb reward={reward} itemIcons={b.itemIcons} ownership={ownership} en={en}/>
                    <div className="bountyLootInfo">
                     <div className="bountyLootHead">
                      <span className="bountyLootName" title={displayName}>{displayName}</span>
@@ -1298,7 +1822,11 @@ export default function Bounties({
                     <span className="bountyLootMeta" title={chanceTitle}>
                      {formatChance(reward.chance)}
                      {reward.finalChance!==null&&` · ${L('终','F')} ${formatChance(reward.finalChance)}`}
-                     {owned!==null&&` · ${L('存','Own')} ${owned.toLocaleString()}`}
+                     {ownBadge?(
+                      <span className={`bountyOwnPill ${ownBadge.tone}`}>{ownBadge.label}</span>
+                     ):(
+                      ownership.ownedCount!==null&&ownership.ownedCount===0&&` · ${L('未拥有','0')}`
+                     )}
                     </span>
                    </div>
                    <button
@@ -1306,8 +1834,8 @@ export default function Bounties({
                     className={'bountyLootTrackBtn'+(itemTracked?' active':'')+(itemHit?' hit':'')}
                     disabled={!b.canEdit}
                     aria-pressed={!!itemTracked}
-                    aria-label={(itemTracked?L('取消追踪 ','Untrack '):L('追踪 ','Track '))+(en?reward.en:reward.zh)}
-                    title={itemHit?L('当前命中','Active'):itemTracked?L('取消追踪','Untrack'):L('追踪','Track')}
+                    aria-label={(itemTracked?L('取消追踪 ','Untrack '):L('追踪 ','Track '))+itemName({name:reward.en,zh:reward.zh},en)}
+                    title={itemHit?L('当前','Current'):itemTracked?L('取消追踪','Untrack'):L('追踪','Track')}
                     onClick={()=>void b.toggleSubscription(itemTarget)}
                    >
                     <BellIcon/>
@@ -1335,9 +1863,39 @@ export default function Bounties({
      <div className="bountyTrackerStack">
       <section className="bountyTrackedPanel">
        <div className="bountySectionHead">
-        <h2>{L('已追踪','Tracked')}</h2>
-        <span className="bountyCountPill">{b.preferences.subscriptions.length}</span>
+        <div className="bountySectionTitle">
+         <h2>{L('已追踪','Tracked')}</h2>
+         <span className="bountyCountPill">{b.preferences.subscriptions.length}</span>
+        </div>
+        <div className="bountyHeadActions">
+         <button
+          type="button"
+          className="bountyBtn sm"
+          disabled={!b.canEdit}
+          onClick={openImportShareModal}
+         >
+          {L('导入','Import')}
+         </button>
+         <button
+          type="button"
+          className="bountyBtn sm"
+          disabled={b.preferences.subscriptions.length===0}
+          onClick={()=>void handleCopyShareCode(b.preferences.subscriptions,L('订阅口令已复制','Share code copied'))}
+         >
+          {L('分享','Share')}
+         </button>
+         <button
+          type="button"
+          className="bountyBtn sm primary"
+          disabled={!b.canEdit}
+          onClick={openCreateRuleModal}
+         >
+          <PlusIcon/>
+          {L('添加规则','Add rule')}
+         </button>
+        </div>
        </div>
+
        {b.preferences.subscriptions.length===0?(
         <span className="bountyStatusBadge muted">
          <span className="bountyDot muted"/>
@@ -1346,14 +1904,33 @@ export default function Bounties({
        ):(
         <div className="bountySubGrid">
          {b.preferences.subscriptions.map(sub=>{
-          const info=describeSubscription(sub);
+          const info=describeBountySubscription(sub,b.catalog,en);
           const hits=subscriptionMatchCount(sub.id);
           const subPrice=sub.itemId
            ?resolveBountyItemPrice({itemId:sub.itemId,en:sub.itemNameEn,quantity:1},priceIndex)
            :null;
+          const isItemRule=Boolean(sub.itemId);
+          const statusLabel=!sub.enabled
+           ?L('暂停','Paused')
+           :hits>0
+            ?(hits>1?L(`当前 ${hits}`,`${hits} Current`):L('当前','Current'))
+            :L('待轮','Wait');
+          const bodyContent=(
+           <>
+            <div className="bountySubTop">
+             <strong>{info.title}</strong>
+             {subPrice&&<BountyPriceBadge price={subPrice} quantity={1} live={bountyPrices.live} en={en}/>}
+             <span className={'bountyStatusBadge'+(hits>0?' hit':!sub.enabled?' muted':' wait')}>
+              <span className={'bountyDot'+(hits>0?' hit':' muted')}/>
+              {statusLabel}
+             </span>
+            </div>
+            <small className="bountySubMeta">{info.subtitle}</small>
+           </>
+          );
           return (
            <article key={sub.id} className={'bountySubCard'+(hits>0?' hit':'')+(!sub.enabled?' paused':'')}>
-            {sub.itemId&&(
+            {sub.itemId?(
              <RewardThumb
               reward={{
                itemId:sub.itemId,
@@ -1364,19 +1941,36 @@ export default function Bounties({
               itemIcons={b.itemIcons}
               size="sm"
              />
+            ):(
+             <SubscriptionRuleBadge sub={sub}/>
             )}
-            <div className="bountySubBody">
-             <div className="bountySubTop">
-              <strong>{info.title}</strong>
-              {subPrice&&<BountyPriceBadge price={subPrice} quantity={1} live={bountyPrices.live} en={en}/>}
-              <span className={'bountyStatusBadge'+(hits>0?' hit':!sub.enabled?' muted':' wait')}>
-               <span className={'bountyDot'+(hits>0?' hit':' muted')}/>
-               {!sub.enabled?L('暂停','Paused'):hits>0?(hits>1?L(`命中 ${hits}`,`Active ${hits}`):L('命中','Active')):L('待轮','Wait')}
-              </span>
+
+            {isItemRule?(
+             <div className="bountySubBody" title={info.tooltip||undefined}>
+              {bodyContent}
              </div>
-             <small>{info.path}{info.rotHint?` · ${info.rotHint}`:''}</small>
-            </div>
+            ):(
+             <button
+              type="button"
+              className="bountySubBody editable"
+              disabled={!b.canEdit}
+              title={info.tooltip||L('点击编辑规则','Click to edit rule')}
+              onClick={()=>openEditRuleModal(sub)}
+             >
+              {bodyContent}
+             </button>
+            )}
+
             <div className="bountySubActions">
+             <button
+              type="button"
+              className="bountyIconBtn"
+              aria-label={L('复制口令 ','Copy code ')+info.title}
+              title={L('复制单条口令','Copy rule code')}
+              onClick={()=>void handleCopyShareCode([sub],L('单条订阅口令已复制','Rule code copied'))}
+             >
+              <CopyShareIcon/>
+             </button>
              <input
               type="checkbox"
               role="switch"
@@ -1401,6 +1995,136 @@ export default function Bounties({
          })}
         </div>
        )}
+      </section>
+
+      <section className="bountyRecPanel" aria-label={L('夜灵平野刷阿耶推荐','Plains of Eidolon Aya recommendations')}>
+       {(()=>{
+        const recStates=BOUNTY_FARMING_RECOMMENDATIONS.map(rec=>({
+         rec,
+         state:findRecommendationSubscriptionState(b.preferences.subscriptions,rec),
+         activeJobs:findActiveRecommendedJobs(b.bounties,rec,b.now),
+        }));
+        const missingTargets=recStates
+         .filter(item=>!item.state.exact&&!item.state.coveredBy)
+         .map(item=>item.rec.target);
+        const allAyaRecsTracked=missingTargets.length===0;
+        return (
+         <>
+          <div className="bountySectionHead">
+           <div className="bountySectionTitle">
+            <img className="bountyRecHeadIcon" src="/reference/ui/aya.webp" alt=""/>
+            <h2>{L('夜灵平野 · 阿耶速刷推荐','Plains of Eidolon · Aya Farm Picks')}</h2>
+            <span className="bountyCountPill">{L('5级 / 钢铁 · 33% / 终段 38.8%','T5 / SP · 33% / Final 38.8%')}</span>
+           </div>
+           <div className="bountyHeadActions">
+            <button
+             type="button"
+             className={'bountyBtn sm'+(allAyaRecsTracked?' active':' primary')}
+             disabled={!b.canEdit||allAyaRecsTracked}
+             onClick={()=>{
+              void b.addSubscriptions(missingTargets).then(res=>{
+               if(res.ok&&res.addedCount>0){
+                showSuccessToast(L(`已添加 ${res.addedCount} 条阿耶速刷订阅`,`Added ${res.addedCount} Aya farm rule(s)`));
+               }
+              });
+             }}
+            >
+             <BellIcon/>
+             {allAyaRecsTracked?L('已全追','All tracked'):L('一键全追','Track all')}
+            </button>
+           </div>
+          </div>
+
+          <div className="bountyRecGrid">
+           {recStates.map(({rec,state,activeJobs})=>{
+            const isActive=activeJobs.length>0;
+            const isTrackedRec=Boolean(state.exact||state.coveredBy);
+            return (
+             <article key={rec.id} className={'bountyRecCard'+(isActive?' active':'')+(isTrackedRec?' tracked':'')}>
+              <div className="bountyRecTop">
+               <img className="bountyRecIcon" src="/reference/ui/aya.webp" alt=""/>
+               <div className="bountyRecTitleWrap">
+                <div className="bountyRecTitleRow">
+                 <strong>{en?rec.titleEn:rec.titleZh}</strong>
+                 {!en&&rec.aliasZh&&<span className="bountyRecAlias">{rec.aliasZh}</span>}
+                 <span className="bountyRecPlaystyle">{en?rec.playstyleEn:rec.playstyleZh}</span>
+                </div>
+                <small className="bountyRecSub">
+                 {syndicateLabel(rec.syndicate,b.catalog,en)} · {en?rec.ayaRateLabelEn:rec.ayaRateLabelZh}
+                </small>
+               </div>
+               {isActive?(
+                <button
+                 type="button"
+                 className="bountyStatusBadge hit bountyRecLiveBtn"
+                 title={L('跳转到当前轮次查看奖励','Open active tier rewards')}
+                 onClick={()=>drillToHub(rec.syndicate,activeJobs[0].tierKey)}
+                >
+                 <span className="bountyDot hit"/>
+                 {`${L('当前','Current')} · ${activeJobs.map(j=>tierLabel(j.tierKey,en)).join('/')}`}
+                </button>
+               ):(
+                <span className="bountyStatusBadge wait">
+                 <span className="bountyDot muted"/>
+                 {L('待轮','Wait')}
+                </span>
+               )}
+              </div>
+
+              <p className="bountyRecDesc">{en?rec.summaryEn:rec.summaryZh}</p>
+
+              <div className="bountyRecFoot">
+               <span className="bountyRecScope">
+                {rec.tierKeys.map(t=>tierLabel(t,en)).join('/')}
+               </span>
+               {state.exact?(
+                <button
+                 type="button"
+                 className="bountyBtn sm active"
+                 disabled={!b.canEdit}
+                 aria-pressed={true}
+                 onClick={()=>void b.toggleSubscription(rec.target)}
+                >
+                 <BellIcon/>
+                 {L('已追踪','Tracked')}
+                </button>
+               ):state.coveredBy?(
+                <button
+                 type="button"
+                 className="bountyBtn sm active"
+                 disabled={!b.canEdit}
+                 title={L('已被现有规则覆盖，点击编辑该规则','Covered by an existing rule, click to edit')}
+                 onClick={()=>openEditRuleModal(state.coveredBy!)}
+                >
+                 <BellIcon/>
+                 {L('已覆盖','Covered')}
+                </button>
+               ):(
+                <button
+                 type="button"
+                 className="bountyBtn sm"
+                 disabled={!b.canEdit}
+                 aria-pressed={false}
+                 onClick={()=>{
+                  void b.toggleSubscription(rec.target).then(ok=>{
+                   if(ok){
+                    showSuccessToast(L(`已追踪：${rec.titleZh}`,`Tracked: ${rec.titleEn}`));
+                   }
+                  });
+                 }}
+                >
+                 <BellIcon/>
+                 {L('订阅提醒','Track')}
+                </button>
+               )}
+              </div>
+             </article>
+            );
+           })}
+          </div>
+         </>
+        );
+       })()}
       </section>
 
       <details className="bountyAccordion">
@@ -1535,13 +2259,19 @@ export default function Bounties({
          const saved=isTracked(target);
          const activeRot=b.bounties.find(s=>s.tag===row.syndicate)?.rotation??null;
          const rowPrice=resolveBountyItemPrice(row,priceIndex);
+         const ownership=resolveBountyRewardOwnership(row,snapshot,recipeGraph,pendingPhases);
+         const ownBadge=ownershipStatusBadge(ownership,en);
+         const rowStateClass=ownership.status!=='unknown'&&ownership.status!=='missing'
+          ?` state-${ownership.status}`
+          :'';
          return (
-          <article key={row.key} className={'bountyExplorerRow'+(row.activeNow?' active':'')+(saved?' tracked':'')}>
-           <RewardThumb reward={row} itemIcons={b.itemIcons} size="sm"/>
+          <article key={row.key} className={'bountyExplorerRow'+(row.activeNow?' active':'')+(saved?' tracked':'')+rowStateClass}>
+           <RewardThumb reward={row} itemIcons={b.itemIcons} size="sm" ownership={ownership} en={en}/>
            <div className="bountyExplorerBody">
             <div className="bountyExplorerTop">
              <strong>{formatRewardName(row,en)}</strong>
              <span className={`bountyRarityPill ${row.rarity}`}>{rarityShortLabel(row.rarity,en)}</span>
+             {ownBadge&&<span className={`bountyOwnPill ${ownBadge.tone}`}>{ownBadge.label}</span>}
              {row.rotations.length>0?(
               <div className="bountyRotTags">
                {row.rotations.map(rot=>(
@@ -1565,7 +2295,7 @@ export default function Bounties({
             <BountyPriceBadge price={rowPrice} quantity={row.quantity} live={bountyPrices.live} en={en}/>
             <span className={'bountyStatusBadge'+(row.activeNow?' live':' muted')}>
              <span className={'bountyDot'+(row.activeNow?' live':' muted')}/>
-             {row.activeNow?L('在池','Active'):L('待轮','Wait')}
+             {row.activeNow?L('当前','Current'):L('待轮','Wait')}
             </span>
             <button
              type="button"
@@ -1603,6 +2333,311 @@ export default function Bounties({
      </div>
     )}
    </div>
+
+   {typeof document!=='undefined'&&createPortal(
+    <>
+     <AnimatePresence>
+      {ruleModalOpen&&(
+       <m.div
+        key="bounty-rule-modal"
+        className="bountyModalBackdrop"
+        style={BOUNTY_MODAL_THEME_VARS}
+        {...modalBackdropProps(reduced)}
+        onMouseDown={e=>{if(e.target===e.currentTarget)setRuleModalOpen(false);}}
+       >
+      <m.div
+       ref={ruleModalRef}
+       role="dialog"
+       aria-modal="true"
+       aria-labelledby="bounty-rule-modal-title"
+       className="bountyModalPanel"
+       {...modalPanelProps(reduced)}
+      >
+       <header className="bountyModalHead">
+        <h3 id="bounty-rule-modal-title">
+         {editingRuleId?L('编辑规则','Edit rule'):L('添加规则','Add rule')}
+        </h3>
+        <button
+         type="button"
+         className="bountyIconBtn"
+         aria-label={L('关闭','Close')}
+         onClick={()=>setRuleModalOpen(false)}
+        >
+         <Cross2Icon/>
+        </button>
+       </header>
+
+       <div className="bountyModalField">
+        <div className="bountyModalFieldLabel">
+         <span>{L('平原','Hub')}</span>
+        </div>
+        <div className="bountyModalChips">
+         {BOUNTY_SYNDICATE_ORDER.map(tag=>(
+          <button
+           key={tag}
+           type="button"
+           className={'bountyModalChip'+(ruleHub===tag?' on':'')}
+           aria-pressed={ruleHub===tag}
+           onClick={()=>handleSelectRuleHub(tag)}
+          >
+           <img className="bountyModalHubIcon" src={syndicateIconPath(tag)} alt=""/>
+           <span>{syndicateLabel(tag,b.catalog,en)}</span>
+          </button>
+         ))}
+        </div>
+       </div>
+
+       <div className="bountyModalField">
+        <div className="bountyModalFieldLabel">
+         <span>{L('等级档位','Tiers')}</span>
+         <small>
+          {ruleTiers.length>0
+           ?L(`已选 ${ruleTiers.length} 档`,`${ruleTiers.length} selected`)
+           :L('全部等级','All tiers')}
+         </small>
+        </div>
+        <div className="bountyModalChips">
+         {modalTierOptions.map(opt=>{
+          const selected=ruleTiers.includes(opt.tierKey);
+          return (
+           <button
+            key={opt.tierKey}
+            type="button"
+            className={'bountyModalChip'+(selected?' on':'')}
+            aria-pressed={selected}
+            onClick={()=>toggleRuleTier(opt.tierKey)}
+           >
+            <TierChipCrest tierKey={opt.tierKey} tierIndex={opt.tierIndex}/>
+            <span>{tierLabel(opt.tierKey,en)}</span>
+           </button>
+          );
+         })}
+        </div>
+       </div>
+
+       {modalJobOptions.length>0&&(
+        <div className="bountyModalField">
+         <div className="bountyModalFieldLabel">
+          <span>{L('指定任务','Specific bounties')}</span>
+          <div className="bountyModalLabelActions">
+           {ruleHub==='CetusSyndicate'&&(
+            <button
+             type="button"
+             className="bountyModalQuickFill"
+             onClick={fillCetusAyaPair}
+            >
+             <img src="/reference/ui/aya.webp" alt=""/>
+             <span>{L('填入阿耶双图','Fill Aya pair')}</span>
+            </button>
+           )}
+           <small>
+            {ruleJobTypes.length>0
+             ?L(`已选 ${ruleJobTypes.length} 项`,`${ruleJobTypes.length} selected`)
+             :L('不选表示不限','Any if none selected')}
+           </small>
+          </div>
+         </div>
+         <div className="bountyModalChips bountyJobChips">
+          {modalJobOptions.map(opt=>{
+           const selected=ruleJobTypes.includes(opt.jobType);
+           const rec=opt.recommendation;
+           const tip=rec?(en?rec.summaryEn:rec.summaryZh):undefined;
+           return (
+            <button
+             key={opt.jobType}
+             type="button"
+             className={'bountyModalChip'+(selected?' on':'')+(rec?' rec':'')}
+             aria-pressed={selected}
+             title={tip}
+             onClick={()=>toggleRuleJobType(opt.jobType)}
+            >
+             {rec&&<img className="bountyModalChipIcon" src="/reference/ui/aya.webp" alt=""/>}
+             <span>{en?opt.en:opt.zh}</span>
+            </button>
+           );
+          })}
+         </div>
+        </div>
+       )}
+
+       {modalMissionOptions.length>0&&(
+        <div className="bountyModalField">
+         <div className="bountyModalFieldLabel">
+          <span>{L('任务类型','Mission type')}</span>
+          <small>
+           {ruleModes.length>0
+            ?L(`已选 ${ruleModes.length} 项`,`${ruleModes.length} selected`)
+            :L('不选表示不限','Any if none selected')}
+          </small>
+         </div>
+         <div className="bountyModalChips">
+          {modalMissionOptions.map(mode=>{
+           const selected=ruleModes.includes(mode);
+           return (
+            <button
+             key={mode}
+             type="button"
+             className={'bountyModalChip'+(selected?' on':'')}
+             aria-pressed={selected}
+             onClick={()=>toggleRuleMode(mode)}
+            >
+             <MissionTypeIcon type={mode} syndicate={ruleHub}/>
+             <span>{bountyMissionLabel(mode,en)}</span>
+            </button>
+           );
+          })}
+         </div>
+        </div>
+       )}
+
+       {modalChallengeGroups.length>0&&(
+        <details
+         className="bountyChallengeFold"
+         open={challengeFoldOpen}
+         onToggle={e=>setChallengeFoldOpen(e.currentTarget.open)}
+        >
+         <summary>
+          <span>{L('挑战过滤','Challenge filter')}</span>
+          <small>{challengeSummaryLabel}</small>
+         </summary>
+         <div className="bountyChallengeFoldBody">
+          <div className="bountySegGroup" role="group" aria-label={L('挑战过滤模式','Challenge filter mode')}>
+           <button
+            type="button"
+            className={ruleChallengeMode==='any'?'on':''}
+            aria-pressed={ruleChallengeMode==='any'}
+            onClick={()=>{setRuleChallengeMode('any');setRuleChallengeIds([]);}}
+           >
+            {L('不限','Any')}
+           </button>
+           <button
+            type="button"
+            className={ruleChallengeMode==='exclude'?'on':''}
+            aria-pressed={ruleChallengeMode==='exclude'}
+            onClick={()=>setRuleChallengeMode('exclude')}
+           >
+            {L('排除勾选','Exclude')}
+           </button>
+           <button
+            type="button"
+            className={ruleChallengeMode==='include'?'on':''}
+            aria-pressed={ruleChallengeMode==='include'}
+            onClick={()=>setRuleChallengeMode('include')}
+           >
+            {L('仅限勾选','Only')}
+           </button>
+          </div>
+
+          <div className="bountyModalChips bountyChallengeChips">
+           {modalChallengeGroups.map(group=>{
+            const selected=group.challengeIds.some(id=>ruleChallengeIds.includes(id));
+            const tip=en?group.descEn:group.descZh;
+            const cls=selected?(ruleChallengeMode==='include'?'on':'excl'):'';
+            return (
+             <button
+              key={group.groupKey}
+              type="button"
+              className={'bountyModalChip'+(cls?` ${cls}`:'')}
+              aria-pressed={selected}
+              title={tip||undefined}
+              onClick={()=>toggleRuleChallengeGroup(group.challengeIds)}
+             >
+              <span>{en?group.en:group.zh}</span>
+             </button>
+            );
+           })}
+          </div>
+         </div>
+        </details>
+       )}
+
+       <footer className="bountyModalFoot">
+        <button type="button" className="bountyBtn" onClick={()=>setRuleModalOpen(false)}>
+         {L('取消','Cancel')}
+        </button>
+        <button
+         type="button"
+         className="bountyBtn primary"
+         disabled={!b.canEdit}
+         onClick={()=>void handleSaveRule()}
+        >
+         {L('保存','Save')}
+        </button>
+       </footer>
+      </m.div>
+     </m.div>
+    )}
+   </AnimatePresence>
+
+     <AnimatePresence>
+      {importModalOpen&&(
+       <m.div
+        key="bounty-import-modal"
+        className="bountyModalBackdrop"
+        style={BOUNTY_MODAL_THEME_VARS}
+        {...modalBackdropProps(reduced)}
+        onMouseDown={e=>{if(e.target===e.currentTarget)setImportModalOpen(false);}}
+       >
+      <m.div
+       ref={importModalRef}
+       role="dialog"
+       aria-modal="true"
+       aria-labelledby="bounty-import-modal-title"
+       className="bountyModalPanel compact"
+       {...modalPanelProps(reduced)}
+      >
+       <header className="bountyModalHead">
+        <h3 id="bounty-import-modal-title">{L('导入订阅口令','Import share code')}</h3>
+        <button
+         type="button"
+         className="bountyIconBtn"
+         aria-label={L('关闭','Close')}
+         onClick={()=>setImportModalOpen(false)}
+        >
+         <Cross2Icon/>
+        </button>
+       </header>
+
+       <textarea
+        className="bountyShareTextarea"
+        rows={3}
+        aria-label={L('订阅口令','Share code')}
+        placeholder={L('粘贴包含 TLB1:... 的订阅口令','Paste text containing TLB1:...')}
+        value={importText}
+        onChange={e=>setImportText(e.target.value)}
+       />
+
+       <div
+        className={'bountyImportStatus'+(parsedImportRules?.length?' ok':importText.trim()?' err':'')}
+        role="status"
+       >
+        {!importText.trim()
+         ?L('粘贴好友分享的 TLB1:... 口令','Paste a friend’s TLB1:... share code')
+         :parsedImportRules&&parsedImportRules.length>0
+          ?L(`识别到 ${parsedImportRules.length} 条规则`,`Recognized ${parsedImportRules.length} rule(s)`)
+          :L('未识别到有效口令','Invalid or empty share code')}
+       </div>
+
+       <footer className="bountyModalFoot">
+        <button type="button" className="bountyBtn" onClick={()=>setImportModalOpen(false)}>
+         {L('取消','Cancel')}
+        </button>
+        <button
+         type="button"
+         className="bountyBtn primary"
+         disabled={!b.canEdit||!parsedImportRules||parsedImportRules.length===0}
+         onClick={()=>void handleConfirmImport()}
+        >
+         {L('合并导入','Import')}
+        </button>
+       </footer>
+      </m.div>
+     </m.div>
+      )}
+     </AnimatePresence>
+    </>,
+    document.body,
+   )}
   </section>
  );
 }

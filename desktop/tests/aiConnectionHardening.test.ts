@@ -545,7 +545,7 @@ test('P1-AI-2: custom relay switch preserves key requirements for remote HTTPS r
   assert.equal(lanPatch.requiresApiKey, false);
   assert.equal(lanPatch.allowPrivateNetwork, true);
 
-  const settingsSrc = readFileSync(new URL('../src/OrdisAiSettings.tsx', import.meta.url), 'utf8');
+  const settingsSrc = readFileSync(new URL('../src/settings/ai/AiProvidersSection.tsx', import.meta.url), 'utf8');
   const switchBlock = settingsSrc.slice(
     settingsSrc.indexOf('const handleSwitchToCustomRelay ='),
     settingsSrc.indexOf('const handleConfigChange ='),
@@ -603,8 +603,12 @@ test('P1-AI-3: thinking capability gating and token budget invariants prevent Ge
   assert.ok(flashProbe.maxOutputTokens >= 128);
 
   const proProbe = buildConnectivityProbeOptions('google', 'gemini-2.5-pro');
-  assert.equal(proProbe.providerOptions, undefined);
+  assert.equal(proProbe.providerOptions?.google?.thinkingConfig?.thinkingBudget, 128);
   assert.ok(proProbe.maxOutputTokens >= 128);
+
+  const g4Probe = buildConnectivityProbeOptions('google', 'gemini-4-hydrogen');
+  assert.equal(g4Probe.providerOptions?.google?.thinkingConfig?.thinkingBudget, 128);
+  assert.ok(g4Probe.maxOutputTokens >= 256);
 
   const g20Probe = buildConnectivityProbeOptions('google', 'gemini-2.0-flash');
   assert.equal(g20Probe.providerOptions, undefined);

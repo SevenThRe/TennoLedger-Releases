@@ -26,13 +26,15 @@ import {
   assertOpaqueWidgetSandboxAttr,
   buildWidgetSrcDoc,
   clampWidgetHeight,
-  createWidgetInstanceNonce,
+  createWidgetBridgeToken,
+  createWidgetHostActionGate,
   DEFAULT_WIDGET_THEME_VARS,
   formatDatasetBadgeList,
-  parseAndValidateWidgetHostMessage,
+  validateWidgetHostMessageEvent,
   WIDGET_DEFAULT_HEIGHT_PX,
   WIDGET_IFRAME_SANDBOX_ATTR,
   WIDGET_MAX_HEIGHT_PX,
+  type WidgetHostActionGate,
 } from '../agentNative/widgetSandboxModel.ts';
 import './ordisCards.css';
 import './ordisAgentNative.css';
@@ -122,8 +124,9 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
 
   const cardRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const actionGateRef = useRef<WidgetHostActionGate>(createWidgetHostActionGate());
 
-  const instanceNonce = useMemo(() => createWidgetInstanceNonce(), [spec.id]);
+  const bridgeToken = useMemo(() => createWidgetBridgeToken(), [spec.id]);
   const [hostThemeVars, setHostThemeVars] = useState<Record<string, string>>(
     () => ({ ...DEFAULT_WIDGET_THEME_VARS }),
   );
@@ -148,6 +151,7 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
     setAutoHeightPx(clampWidgetHeight(spec.preferredHeight ?? WIDGET_DEFAULT_HEIGHT_PX));
     setPendingRpc(null);
     setActionError(null);
+    actionGateRef.current.reset();
   }, [spec.id, spec.preferredHeight]);
 
   useEffect(() => {
@@ -176,20 +180,31 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
 
   const sandboxAttr = assertOpaqueWidgetSandboxAttr(WIDGET_IFRAME_SANDBOX_ATTR);
 
-  const hostOrigin =
-    typeof window !== 'undefined' && window.location ? window.location.origin : undefined;
-
   const srcDoc = useMemo(
     () =>
       buildWidgetSrcDoc({
         spec,
         themeVars: mergedThemeVars,
         lang: resolvedLang,
-        instanceNonce,
-        hostOrigin,
+        bridgeToken,
       }),
-    [spec, mergedThemeVars, resolvedLang, instanceNonce, hostOrigin],
+    [spec, mergedThemeVars, resolvedLang, bridgeToken],
   );
+
+  const recordIframeActivation = useCallback(() => {
+    actionGateRef.current.recordActivation();
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
+    const handleWindowBlur = () => {
+      if (iframeRef.current && document.activeElement === iframeRef.current) {
+        actionGateRef.current.recordActivation();
+      }
+    };
+    window.addEventListener('blur', handleWindowBlur);
+    return () => window.removeEventListener('blur', handleWindowBlur);
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return undefined;
@@ -198,8 +213,31 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
       if (!frameWindow || event.source !== frameWindow) {
         return;
       }
-      const validated = parseAndValidateWidgetHostMessage(event.data, instanceNonce);
+      const navUserActivation =
+        typeof navigator !== 'undefined'
+          ? (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation
+              ?.isActive === true
+          : false;
+      const validated = validateWidgetHostMessageEvent({
+        eventSource: event.source,
+        expectedSource: frameWindow,
+        rawEventData: event.data,
+        expectedBridgeToken: bridgeToken,
+        gate: actionGateRef.current,
+        navigatorUserActivationActive: navUserActivation,
+      });
       if (!validated.ok) {
+        if (validated.reason === 'missing_user_activation') {
+          setStatusNotice(
+            isEn
+              ? 'Blocked widget action without user activation'
+              : '已拦截未由用户触发的微应用操作',
+          );
+        } else if (validated.reason === 'rate_limited') {
+          setStatusNotice(
+            isEn ? 'Widget action rate-limited' : '微应用操作过于频繁，已限流',
+          );
+        }
         return;
       }
       const msg = validated.message;
@@ -254,7 +292,7 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
 
     window.addEventListener('message', handleMessage);
     return () => window.removeEventListener('message', handleMessage);
-  }, [instanceNonce, isEn, onNavigate, onOpenItemDetail]);
+  }, [bridgeToken, isEn, onNavigate, onOpenItemDetail]);
 
   const handleConfirmPendingRpc = useCallback(() => {
     if (!pendingRpc || rpcConfirmBusy) return;
@@ -331,9 +369,8 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
     if (auditTrace?.executedCode && auditTrace.executedCode.trim()) {
       return auditTrace.executedCode;
     }
-    if (spec.script && spec.script.trim()) return spec.script;
     return spec.html;
-  }, [auditTrace?.executedCode, spec.html, spec.script, spec.sourceCode]);
+  }, [auditTrace?.executedCode, spec.html, spec.sourceCode]);
 
   const handleCopyCode = useCallback(() => {
     if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
@@ -433,7 +470,12 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
           </div>
         </div>
 
-        <div className={`ordisWidgetFrameShell${expanded ? ' is-expanded' : ''}`}>
+        <div
+          className={`ordisWidgetFrameShell${expanded ? ' is-expanded' : ''}`}
+          onPointerDownCapture={recordIframeActivation}
+          onMouseDownCapture={recordIframeActivation}
+          onKeyDownCapture={recordIframeActivation}
+        >
           <iframe
             ref={iframeRef}
             className="ordisWidgetIframe"
@@ -441,6 +483,7 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
             referrerPolicy="no-referrer"
             srcDoc={srcDoc}
             title={displayTitle}
+            onFocus={recordIframeActivation}
             style={{ height: `${effectiveHeightPx}px` }}
           />
           <div className="ordisWidgetStatusBar">
@@ -597,7 +640,7 @@ export const WidgetSandboxCard = memo(function WidgetSandboxCard({
                   <span>
                     {spec.sourceCode
                       ? L('沙盒生成源码', 'Sandbox Source Code')
-                      : L('微应用内联脚本 / 模板', 'Widget Inline Script / Markup')}
+                      : L('微应用声明式模板', 'Widget Declarative Markup')}
                   </span>
                   <button
                     type="button"

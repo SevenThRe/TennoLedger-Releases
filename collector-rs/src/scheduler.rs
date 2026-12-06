@@ -229,17 +229,42 @@ pub fn hud_viewport(width: u32, height: u32) -> (u32, u32, u32, u32) {
     }
 }
 
+fn effective_menu_scale(height: u32, settings: &MenuScaleSettings) -> f64 {
+    if settings.mode == "custom" {
+        (settings.percent as f64 / 100.0).clamp(0.25, 1.0)
+    } else if settings.mode == "legacy" && height > 1080 {
+        0.74
+    } else {
+        1.0
+    }
+}
+
+fn scale_hud_coord(norm: f64, scale: f64) -> f64 {
+    (0.5 + scale * (norm - 0.5)).clamp(0.0, 1.0)
+}
+
 /// Return `(x0, y0, x1, y1)` crop rectangle for the selection title ROI inside the HUD viewport.
 pub fn selection_title_crop_rect(width: u32, height: u32) -> (u32, u32, u32, u32) {
+    selection_title_crop_rect_for_scale(width, height, &MenuScaleSettings::default())
+}
+
+/// Return `(x0, y0, x1, y1)` crop rectangle for the selection title ROI adjusted for Warframe menu scale.
+pub fn selection_title_crop_rect_for_scale(
+    width: u32,
+    height: u32,
+    settings: &MenuScaleSettings,
+) -> (u32, u32, u32, u32) {
     let (left, top, vw, vh) = hud_viewport(width, height);
-    let crop_w = ((0.25 * vw as f64) as u32).max(1);
-    let crop_h = ((0.22 * vh as f64) as u32).max(1);
-    (
-        left,
-        top,
-        width.min(left + crop_w),
-        height.min(top + crop_h),
-    )
+    let scale = effective_menu_scale(height, settings);
+    let nx0 = scale_hud_coord(0.0, scale);
+    let ny0 = scale_hud_coord(0.0, scale);
+    let nx1 = scale_hud_coord(0.25, scale);
+    let ny1 = scale_hud_coord(0.22, scale);
+    let x0 = (left + (nx0 * vw as f64) as u32).min(width.saturating_sub(1));
+    let y0 = (top + (ny0 * vh as f64) as u32).min(height.saturating_sub(1));
+    let x1 = width.min(left + ((nx1 * vw as f64) as u32).max(1)).max(x0 + 1);
+    let y1 = height.min(top + ((ny1 * vh as f64) as u32).max(1)).max(y0 + 1);
+    (x0, y0, x1, y1)
 }
 
 /// Return `(x0, y0, x1, y1)` crop rectangle for the bounded Riven ROI inside the HUD viewport.
@@ -338,27 +363,53 @@ fn contains_ascii_word(haystack: &str, word: &str) -> bool {
 }
 
 pub fn relic_selection_era(lines: &[OcrLine], width: u32, height: u32) -> Option<String> {
+    relic_selection_era_with_scale(lines, width, height, None)
+}
+
+pub fn relic_selection_era_with_scale(
+    lines: &[OcrLine],
+    width: u32,
+    height: u32,
+    settings: Option<&MenuScaleSettings>,
+) -> Option<String> {
     const ERA_ALIASES: &[(&str, &[&str])] = &[
-        ("Lith", &["lith", "古纪", "古世纪", "古世紀"]),
-        ("Meso", &["meso", "前纪", "前世纪", "前世紀"]),
-        ("Neo", &["neo", "中纪", "中世纪", "中世紀"]),
-        ("Axi", &["axi", "后纪", "后世纪", "後世紀"]),
+        ("Lith", &["lith", "古纪", "古紀", "古世纪", "古世紀"]),
+        ("Meso", &["meso", "前纪", "前紀", "前世纪", "前世紀"]),
+        ("Neo", &["neo", "中纪", "中紀", "中世纪", "中世紀"]),
+        ("Axi", &["axi", "后纪", "後紀", "后世纪", "後世紀"]),
         ("Requiem", &["requiem", "安魂"]),
     ];
     let (left, top, vw, vh) = hud_viewport(width, height);
+    let scale = settings
+        .map(|s| effective_menu_scale(height, s))
+        .unwrap_or(1.0);
+    let min_x = (scale_hud_coord(0.0, scale) * vw as f64 - 1.0).max(0.0);
+    let min_y = (scale_hud_coord(0.0, scale) * vh as f64 - 1.0).max(0.0);
+    let max_x = scale_hud_coord(0.21, scale) * vw as f64;
+    let max_y = scale_hud_coord(0.21, scale) * vh as f64;
     let mut found: BTreeSet<&str> = BTreeSet::new();
     for row in lines {
         let rel_x = row.x - left as f64;
         let rel_y = row.y - top as f64;
         if row.confidence < 0.85
-            || rel_x < 0.0
-            || rel_y < 0.0
-            || rel_x + row.w > vw as f64 * 0.21
-            || rel_y + row.h > vh as f64 * 0.21
+            || rel_x < min_x
+            || rel_y < min_y
+            || rel_x + row.w > max_x
+            || rel_y + row.h > max_y
         {
             continue;
         }
         let value = casefold(row.text.trim());
+        let is_fissure_banner = (value.contains("裂缝")
+            || value.contains("裂縫")
+            || contains_ascii_word(&value, "fissure"))
+            && !value.contains("遗物")
+            && !value.contains("遺物")
+            && !contains_ascii_word(&value, "relic")
+            && !contains_ascii_word(&value, "relics");
+        if is_fissure_banner {
+            continue;
+        }
         for &(era, words) in ERA_ALIASES {
             let matched = words.iter().any(|&w| {
                 if w.is_ascii() {
@@ -913,22 +964,22 @@ impl OcrScheduler {
             }
             "selection-open" => {
                 let era = normalize_era(obj.get("era").and_then(|v| v.as_str()));
-                if let Some(ref e) = era {
-                    self.last_era = Some(e.clone());
-                }
                 let after_reward = obj
                     .get("afterReward")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
+                if after_reward {
+                    if let Some(ref e) = era {
+                        self.last_era = Some(e.clone());
+                    }
+                }
                 if now - self.last_console > 1.0 {
                     self.selection_due = Some(now + Self::SELECTION_DELAY);
-                    self.pending_selection_era = era.or_else(|| {
-                        if after_reward {
-                            self.last_era.clone()
-                        } else {
-                            None
-                        }
-                    });
+                    self.pending_selection_era = if after_reward {
+                        era.or_else(|| self.last_era.clone())
+                    } else {
+                        None
+                    };
                     self.pending_selection_after_reward = after_reward;
                 }
                 None
@@ -937,6 +988,7 @@ impl OcrScheduler {
                 self.selection_due = None;
                 self.pending_selection_era = None;
                 self.pending_selection_after_reward = false;
+                self.selection_next = self.selection_next.max(now + 6.0);
                 Some(ControlOutcome::RelicSelectionEnded)
             }
             "riven-open" => {
@@ -1025,6 +1077,34 @@ impl OcrScheduler {
         if riven_screen_closed(line, &mut self.riven_close_state) {
             self.clear_riven();
         }
+        let mut selection_closed = false;
+        if line.contains("MapRedux.lua: Confirm sector ")
+            || line.contains("ThemedSquadOverlay.lua: Host loading")
+            || line.contains("ThemedSquadOverlay.lua: Client loading")
+            || line.contains("ThemedSquadOverlay.lua: Lobby::Host_StartMatch")
+        {
+            self.selection_due = None;
+            self.pending_selection_era = None;
+            self.pending_selection_after_reward = false;
+            self.selection_next = self.selection_next.max(now + 6.0);
+            selection_closed = true;
+        }
+        if !line.contains("Chat [")
+            && (line.contains("Level=/Lotus/Levels/Proc/PlayerShip/")
+                || line.contains("EIDOLONMP: Going back to hub")
+                || line.contains("MainMenu::LoginDone")
+                || line.contains("/Lotus/Interface/Liset")
+                || line.contains("LisetMain.lua")
+                || line.contains("Returning to Liset")
+                || line.contains("Returning to Orbiter"))
+        {
+            self.last_era = None;
+            self.last_reward = -100.0;
+            self.pending_selection_era = None;
+            self.pending_selection_after_reward = false;
+            signals.era = None;
+            signals.requiem = false;
+        }
         if line.contains("\"activeMissionTag\" : \"") || line.contains("activeMissionTag=") {
             signals.accept(line);
             self.last_era = if signals.requiem {
@@ -1037,6 +1117,8 @@ impl OcrScheduler {
         }
         if closed {
             Some(ControlOutcome::RelicRewardsEnded)
+        } else if selection_closed {
+            Some(ControlOutcome::RelicSelectionEnded)
         } else {
             None
         }

@@ -1,18 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   GENERIC_BLUEPRINT_ARTWORK,
   buildFoundryOfficialNameMap,
   classifyFoundryCategory,
+  computeFoundryCardFan,
   defaultOrdisFoundryPreferences,
   formatFoundryReadyBatchMessage,
   formatFoundryReadyMessage,
   parseOrdisFoundryPreferences,
   reconcileFoundryCompletions,
+  selectFoundryPreviewNotices,
   selectPrimaryFoundryNotice,
   serializeOrdisFoundryPreferences,
   shouldNotifyFoundryItem,
   type FoundryCatalogItemLike,
+  type FoundryExtraMeta,
+  type OrdisFoundryReadyNotice,
 } from '../src/ordisFoundryModel.ts';
 
 const SAMPLE_CATALOG: readonly FoundryCatalogItemLike[] = [
@@ -323,23 +329,199 @@ test('formatFoundryReadyBatchMessage formats single, 2-3 item, and 5 item comple
   });
 
   const single = [mk('猛虎', 'Tigris', '/reference/artwork/tigris.png')];
-  assert.match(formatFoundryReadyBatchMessage(single, false), /「猛虎」/);
-  assert.match(formatFoundryReadyBatchMessage(single, true), /"Tigris" has finished/);
+  const singleZh = formatFoundryReadyBatchMessage(single, false);
+  const singleEn = formatFoundryReadyBatchMessage(single, true);
+  assert.equal(singleZh, '「猛虎」已在铸造厂锻造完成，随时可以领取。');
+  assert.equal(singleEn, '"Tigris" has finished crafting in the Foundry and is ready to claim.');
 
   const two = [
     mk('夜灵 Vazarin 晶体', 'Eidolon Vazarin Lens', GENERIC_BLUEPRINT_ARTWORK),
     mk('猛虎', 'Tigris', '/reference/artwork/tigris.png'),
   ];
-  assert.match(formatFoundryReadyBatchMessage(two, false), /「夜灵 Vazarin 晶体」、「猛虎」/);
-  assert.match(formatFoundryReadyBatchMessage(two, true), /"Eidolon Vazarin Lens" and "Tigris" have finished/);
+  const twoZh = formatFoundryReadyBatchMessage(two, false);
+  const twoEn = formatFoundryReadyBatchMessage(two, true);
+  assert.equal(twoZh, '「夜灵 Vazarin 晶体」、「猛虎」已在铸造厂锻造完成，可以前往领取。');
+  assert.equal(
+    twoEn,
+    '"Eidolon Vazarin Lens" and "Tigris" have finished crafting in the Foundry and are ready to claim.',
+  );
 
   const three = [...two, mk('死亡魔方', 'Dethcube')];
-  assert.match(formatFoundryReadyBatchMessage(three, false), /「夜灵 Vazarin 晶体」、「猛虎」、「死亡魔方」/);
-  assert.match(formatFoundryReadyBatchMessage(three, true), /"Eidolon Vazarin Lens", "Tigris", and "Dethcube"/);
+  const threeZh = formatFoundryReadyBatchMessage(three, false);
+  const threeEn = formatFoundryReadyBatchMessage(three, true);
+  assert.equal(threeZh, '「夜灵 Vazarin 晶体」、「猛虎」、「死亡魔方」已在铸造厂锻造完成，可以前往领取。');
+  assert.equal(
+    threeEn,
+    '"Eidolon Vazarin Lens", "Tigris", and "Dethcube" have finished crafting in the Foundry and are ready to claim.',
+  );
 
-  const five = [...three, mk('蛟龙', 'Wyrm'), mk('阴影', 'Shade')];
-  assert.match(formatFoundryReadyBatchMessage(five, false), /「夜灵 Vazarin 晶体」、「猛虎」、「死亡魔方」等 5 件道具/);
-  assert.match(formatFoundryReadyBatchMessage(five, true), /"Eidolon Vazarin Lens", "Tigris", "Dethcube" and 2 more items/);
+  const four = [...three, mk('蛟龙', 'Wyrm')];
+  const fourZh = formatFoundryReadyBatchMessage(four, false);
+  const fourEn = formatFoundryReadyBatchMessage(four, true);
+  assert.equal(
+    fourZh,
+    '「夜灵 Vazarin 晶体」、「猛虎」、「死亡魔方」等 4 件道具均已锻造完成，可以前往铸造厂领取。',
+  );
+  assert.equal(
+    fourEn,
+    '"Eidolon Vazarin Lens", "Tigris", "Dethcube" and 1 more item have finished crafting in the Foundry and are ready to claim.',
+  );
+
+  const five = [...four, mk('阴影', 'Shade')];
+  const fiveZh = formatFoundryReadyBatchMessage(five, false);
+  const fiveEn = formatFoundryReadyBatchMessage(five, true);
+  assert.equal(
+    fiveZh,
+    '「夜灵 Vazarin 晶体」、「猛虎」、「死亡魔方」等 5 件道具均已锻造完成，可以前往铸造厂领取。',
+  );
+  assert.equal(
+    fiveEn,
+    '"Eidolon Vazarin Lens", "Tigris", "Dethcube" and 2 more items have finished crafting in the Foundry and are ready to claim.',
+  );
+
+  const bannedRe = /占着炉子|占炉子|炉子吃灰|嫌挤|开仓库|crowd the bench|gathers dust/i;
+  for (const text of [singleZh, singleEn, twoZh, twoEn, threeZh, threeEn, fourZh, fourEn, fiveZh, fiveEn]) {
+    assert.doesNotMatch(text, bannedRe);
+  }
+});
+
+test('reconcileFoundryCompletions resolves quest/key/gear items from resource-index foundryItems with on-disk artwork', () => {
+  const publicDir = path.resolve(import.meta.dirname, '..', 'public');
+  const resourceIndex = JSON.parse(
+    fs.readFileSync(path.join(publicDir, 'resource-index.json'), 'utf8'),
+  ) as NonNullable<FoundryExtraMeta>;
+
+  const t0 = Date.parse('2026-12-06T00:00:00Z');
+  const prefs = defaultOrdisFoundryPreferences();
+
+  const probeRecipes = [
+    {
+      itemType: '/Lotus/Types/Recipes/WarframeRecipes/ChromaBeaconABlueprint',
+      expectedZh: '焦灼信标',
+      expectedEn: 'Scorched Beacon',
+    },
+    {
+      itemType: '/Lotus/Types/Recipes/WarframeRecipes/ChromaBeaconBBlueprint',
+      expectedZh: 'CHROMA 印记',
+      expectedEn: 'Chroma Signal',
+    },
+    {
+      itemType: '/Lotus/Types/StoreItems/Consumables/CipherBlueprint',
+      expectedZh: '破解器',
+      expectedEn: 'Cipher',
+    },
+  ];
+
+  const entries = probeRecipes.map((r, idx) => ({
+    itemType: r.itemType,
+    completionAt: new Date(t0 + (idx + 1) * 60_000).toISOString(),
+  }));
+
+  const initial = reconcileFoundryCompletions({
+    prevState: null,
+    scope: 'acc-quest',
+    entries,
+    catalog: SAMPLE_CATALOG,
+    extraMeta: resourceIndex,
+    prefs,
+    nowMs: t0,
+  });
+  assert.equal(initial.completedNotices.length, 0);
+
+  const finished = reconcileFoundryCompletions({
+    prevState: initial.nextState,
+    scope: 'acc-quest',
+    entries,
+    catalog: SAMPLE_CATALOG,
+    extraMeta: resourceIndex,
+    prefs,
+    nowMs: t0 + 10 * 60_000,
+  });
+
+  assert.equal(finished.completedNotices.length, probeRecipes.length);
+  for (const probe of probeRecipes) {
+    const notice = finished.completedNotices.find(n => n.itemType === probe.itemType);
+    assert.ok(notice, `missing notice for ${probe.itemType}`);
+    assert.equal(notice.nameZh, probe.expectedZh);
+    assert.equal(notice.nameEn, probe.expectedEn);
+    assert.ok(notice.image, `missing artwork path for ${probe.itemType}`);
+    assert.notEqual(notice.image, GENERIC_BLUEPRINT_ARTWORK);
+    const artworkDiskPath = path.join(publicDir, notice.image.replace(/^\/+/, ''));
+    assert.ok(fs.existsSync(artworkDiskPath), `artwork missing on disk: ${artworkDiskPath}`);
+    assert.ok(fs.statSync(artworkDiskPath).size > 100);
+  }
+
+  const beaconNotice = finished.completedNotices.find(
+    n => n.itemType === '/Lotus/Types/Recipes/WarframeRecipes/ChromaBeaconABlueprint',
+  )!;
+  assert.equal(
+    formatFoundryReadyMessage(beaconNotice, false),
+    '「焦灼信标」已在铸造厂锻造完成，随时可以领取。',
+  );
+  assert.equal(
+    formatFoundryReadyMessage(beaconNotice, true),
+    '"Scorched Beacon" has finished crafting in the Foundry and is ready to claim.',
+  );
+});
+
+test('reconcileFoundryCompletions upgrades generic blueprint artwork using foundryItems metadata', () => {
+  const t0 = Date.parse('2026-12-06T01:00:00Z');
+  const prefs = defaultOrdisFoundryPreferences();
+  const catalogWithGenericImage: readonly FoundryCatalogItemLike[] = [
+    {
+      id: '/Lotus/Types/Recipes/WarframeRecipes/ChromaBeaconAComponent',
+      name: 'Blueprint',
+      zh: '',
+      category: 'misc',
+      image: GENERIC_BLUEPRINT_ARTWORK,
+    },
+  ];
+  const extraMeta: FoundryExtraMeta = {
+    pendingRecipeOutputs: {
+      '/Lotus/Types/Recipes/WarframeRecipes/ChromaBeaconABlueprint': {
+        itemId: '/Lotus/Types/Recipes/WarframeRecipes/ChromaBeaconAComponent',
+        output: 1,
+        reusable: false,
+      },
+    },
+    foundryItems: {
+      '/Lotus/Types/Recipes/WarframeRecipes/ChromaBeaconAComponent': {
+        en: 'Scorched Beacon',
+        zh: '焦灼信标',
+        image: '/reference/artwork/3e2ece21942e38b655d9502b.png',
+      },
+    },
+  };
+  const entries = [
+    {
+      itemType: '/Lotus/Types/Recipes/WarframeRecipes/ChromaBeaconABlueprint',
+      completionAt: new Date(t0 + 60_000).toISOString(),
+    },
+  ];
+
+  const initial = reconcileFoundryCompletions({
+    prevState: null,
+    scope: 'acc-upgrade-img',
+    entries,
+    catalog: catalogWithGenericImage,
+    extraMeta,
+    prefs,
+    nowMs: t0,
+  });
+  const finished = reconcileFoundryCompletions({
+    prevState: initial.nextState,
+    scope: 'acc-upgrade-img',
+    entries,
+    catalog: catalogWithGenericImage,
+    extraMeta,
+    prefs,
+    nowMs: t0 + 120_000,
+  });
+
+  assert.equal(finished.completedNotices.length, 1);
+  assert.equal(finished.completedNotices[0].nameZh, '焦灼信标');
+  assert.equal(finished.completedNotices[0].nameEn, 'Scorched Beacon');
+  assert.equal(finished.completedNotices[0].image, '/reference/artwork/3e2ece21942e38b655d9502b.png');
 });
 
 test('classifyFoundryCategory classifies Excalibur Umbra, Skiajati, Umbra Forma, and explicit categories accurately', () => {
@@ -409,4 +591,210 @@ test('classifyFoundryCategory classifies Excalibur Umbra, Skiajati, Umbra Forma,
     }),
     'companion',
   );
+});
+
+test('selectFoundryPreviewNotices handles 0, 1, 2, 3, and 5 items, deduplicates by itemId, prioritizes non-generic artwork, and computes overflowCount', () => {
+  const mkNotice = (
+    suffix: string,
+    opts: { itemId?: string; image?: string; imageUrl?: string } = {},
+  ): OrdisFoundryReadyNotice => ({
+    id: `foundry-${suffix}`,
+    itemId: opts.itemId ?? `/Lotus/Items/${suffix}`,
+    itemType: `/Lotus/Recipes/${suffix}Blueprint`,
+    nameEn: `Item ${suffix}`,
+    nameZh: `物品 ${suffix}`,
+    foundryCategory: 'weapon',
+    ...(opts.image !== undefined ? { image: opts.image } : {}),
+    ...(opts.imageUrl !== undefined ? { imageUrl: opts.imageUrl } : {}),
+    completedAtMs: 1_000,
+  });
+
+  // 0 items
+  assert.deepEqual(selectFoundryPreviewNotices([]), {
+    items: [],
+    totalCount: 0,
+    overflowCount: 0,
+  });
+
+  // 1 item
+  const one = [mkNotice('A', { image: '/reference/artwork/a.png' })];
+  const sel1 = selectFoundryPreviewNotices(one);
+  assert.equal(sel1.items.length, 1);
+  assert.equal(sel1.items[0].itemId, '/Lotus/Items/A');
+  assert.equal(sel1.totalCount, 1);
+  assert.equal(sel1.overflowCount, 0);
+
+  // 2 items
+  const two = [
+    mkNotice('A', { image: '/reference/artwork/a.png' }),
+    mkNotice('B', { image: '/reference/artwork/b.png' }),
+  ];
+  const sel2 = selectFoundryPreviewNotices(two);
+  assert.deepEqual(
+    sel2.items.map(n => n.itemId),
+    ['/Lotus/Items/A', '/Lotus/Items/B'],
+  );
+  assert.equal(sel2.totalCount, 2);
+  assert.equal(sel2.overflowCount, 0);
+
+  // 3 items
+  const three = [...two, mkNotice('C', { image: '/reference/artwork/c.png' })];
+  const sel3 = selectFoundryPreviewNotices(three);
+  assert.deepEqual(
+    sel3.items.map(n => n.itemId),
+    ['/Lotus/Items/A', '/Lotus/Items/B', '/Lotus/Items/C'],
+  );
+  assert.equal(sel3.totalCount, 3);
+  assert.equal(sel3.overflowCount, 0);
+
+  // 5 items: capped at 3 with overflowCount = 2
+  const five = [
+    ...three,
+    mkNotice('D', { image: '/reference/artwork/d.png' }),
+    mkNotice('E', { image: '/reference/artwork/e.png' }),
+  ];
+  const sel5 = selectFoundryPreviewNotices(five);
+  assert.deepEqual(
+    sel5.items.map(n => n.itemId),
+    ['/Lotus/Items/A', '/Lotus/Items/B', '/Lotus/Items/C'],
+  );
+  assert.equal(sel5.totalCount, 5);
+  assert.equal(sel5.overflowCount, 2);
+
+  // Non-generic artwork priority (including imageUrl) over GENERIC_BLUEPRINT_ARTWORK and missing artwork
+  const mixed = [
+    mkNotice('Gen1', { image: GENERIC_BLUEPRINT_ARTWORK }),
+    mkNotice('NoImg'),
+    mkNotice('Art1', { image: '/reference/artwork/art1.png' }),
+    mkNotice('ArtUrl', { image: GENERIC_BLUEPRINT_ARTWORK, imageUrl: 'https://cdn.example/art2.png' }),
+    mkNotice('Gen2', { image: GENERIC_BLUEPRINT_ARTWORK }),
+  ];
+  const selMixed = selectFoundryPreviewNotices(mixed);
+  assert.deepEqual(
+    selMixed.items.map(n => n.itemId),
+    ['/Lotus/Items/Art1', '/Lotus/Items/ArtUrl', '/Lotus/Items/Gen1'],
+  );
+  assert.equal(selMixed.totalCount, 5);
+  assert.equal(selMixed.overflowCount, 2);
+
+  // Deduplication by itemId upgrades generic artwork to non-generic and tracks totalCount/overflowCount
+  const withDupes = [
+    mkNotice('Forma1', { itemId: '/Lotus/Items/Forma', image: GENERIC_BLUEPRINT_ARTWORK }),
+    mkNotice('Forma2', { itemId: '/Lotus/Items/Forma', image: '/reference/artwork/forma.png' }),
+    mkNotice('Wisp', { itemId: '/Lotus/Items/Wisp', image: '/reference/artwork/wisp.png' }),
+    mkNotice('WispDup', { itemId: '/Lotus/Items/Wisp' }),
+  ];
+  const selDupes = selectFoundryPreviewNotices(withDupes);
+  assert.equal(selDupes.items.length, 2);
+  assert.equal(selDupes.items[0].itemId, '/Lotus/Items/Forma');
+  assert.equal(selDupes.items[0].image, '/reference/artwork/forma.png');
+  assert.equal(selDupes.items[1].itemId, '/Lotus/Items/Wisp');
+  assert.equal(selDupes.items[1].image, '/reference/artwork/wisp.png');
+  assert.equal(selDupes.totalCount, 4);
+  assert.equal(selDupes.overflowCount, 2);
+
+  // maxCount clamping: caps at 3 max and 1 min
+  assert.equal(selectFoundryPreviewNotices(five, 10).items.length, 3);
+  assert.equal(selectFoundryPreviewNotices(five, 2).items.length, 2);
+  assert.equal(selectFoundryPreviewNotices(five, 2).overflowCount, 3);
+  assert.equal(selectFoundryPreviewNotices(five, 0).items.length, 1);
+  assert.equal(selectFoundryPreviewNotices(five, Number.NaN).items.length, 3);
+});
+
+test('computeFoundryCardFan returns non-flat fanned transforms for 0, 1, 2, 3, and 5 cards', () => {
+  // 0 / negative / NaN -> empty
+  assert.deepEqual(computeFoundryCardFan(0), []);
+  assert.deepEqual(computeFoundryCardFan(-2), []);
+  assert.deepEqual(computeFoundryCardFan(Number.NaN), []);
+
+  // 1 card -> centered flat pose
+  const fan1 = computeFoundryCardFan(1);
+  assert.equal(fan1.length, 1);
+  assert.equal(fan1[0].tx, 0);
+  assert.equal(fan1[0].ty, 0);
+  assert.equal(fan1[0].rotDeg, 0);
+  assert.equal(fan1[0].scale, 1);
+  assert.equal(fan1[0].zIndex, 1);
+
+  // 2 cards -> opposing fan tilt & offset, non-flat, front card on top
+  const fan2 = computeFoundryCardFan(2);
+  assert.equal(fan2.length, 2);
+  assert.ok(fan2[0].tx < 0 && fan2[1].tx > 0);
+  assert.ok(fan2[0].rotDeg < 0 && fan2[1].rotDeg > 0);
+  assert.notEqual(fan2[0].ty, fan2[1].ty);
+  assert.ok(fan2[1].zIndex > fan2[0].zIndex);
+  assert.ok(fan2[0].hoverTx < fan2[0].tx && fan2[1].hoverTx > fan2[1].tx);
+  assert.ok(fan2[0].hoverRotDeg < fan2[0].rotDeg && fan2[1].hoverRotDeg > fan2[1].rotDeg);
+
+  // 3 cards -> center hero on top (zIndex 3), symmetric tilted left/right wings
+  const fan3 = computeFoundryCardFan(3);
+  assert.equal(fan3.length, 3);
+  const [center, left, right] = fan3;
+  assert.equal(center.tx, 0);
+  assert.equal(center.rotDeg, 0);
+  assert.equal(center.zIndex, 3);
+  assert.ok(center.zIndex > left.zIndex && center.zIndex > right.zIndex);
+  assert.ok(center.ty < left.ty && center.ty < right.ty);
+  assert.ok(left.tx < 0 && right.tx > 0);
+  assert.equal(Math.abs(left.tx), Math.abs(right.tx));
+  assert.ok(left.rotDeg < 0 && right.rotDeg > 0);
+  assert.equal(Math.abs(left.rotDeg), Math.abs(right.rotDeg));
+  assert.ok(left.hoverTx < left.tx && right.hoverTx > right.tx);
+  assert.ok(left.hoverRotDeg < left.rotDeg && right.hoverRotDeg > right.rotDeg);
+  assert.ok(center.hoverTy < center.ty);
+
+  // 5 cards -> clamped to 3-card fan poses
+  const fan5 = computeFoundryCardFan(5);
+  assert.equal(fan5.length, 3);
+  assert.deepEqual(fan5, fan3);
+});
+
+test('formatFoundryReadyMessage and formatFoundryReadyBatchMessage support daklo and cephalon while keeping sentinel unchanged', () => {
+  const mk = (nameZh: string, nameEn: string): OrdisFoundryReadyNotice => ({
+    id: `n-${nameEn}`,
+    itemId: `/Lotus/${nameEn}`,
+    itemType: `/Lotus/Bp/${nameEn}`,
+    nameEn,
+    nameZh,
+    foundryCategory: 'warframe',
+    completedAtMs: 1_000,
+  });
+
+  const single = mk('Wisp Prime', 'Wisp Prime');
+  const two = [single, mk('福马', 'Forma')];
+  const four = [...two, mk('猛虎', 'Tigris'), mk('蛟龙', 'Wyrm')];
+  const bannedRe = /占着炉子|占炉子|炉子吃灰|嫌挤|开仓库|crowd the bench|gathers dust/i;
+
+  for (const en of [false, true]) {
+    assert.equal(formatFoundryReadyMessage(single, en), formatFoundryReadyMessage(single, en, 'sentinel'));
+    assert.equal(formatFoundryReadyBatchMessage(two, en), formatFoundryReadyBatchMessage(two, en, 'sentinel'));
+    assert.equal(formatFoundryReadyBatchMessage(four, en), formatFoundryReadyBatchMessage(four, en, 'sentinel'));
+
+    for (const batch of [[single], two, four]) {
+      const sentinelMsg = formatFoundryReadyBatchMessage(batch, en);
+      const dakloMsg = formatFoundryReadyBatchMessage(batch, en, 'daklo');
+      const cephalonMsg = formatFoundryReadyBatchMessage(batch, en, 'cephalon');
+      const dafeiyuMsg = formatFoundryReadyBatchMessage(batch, en, 'dafeiyu');
+
+      assert.notEqual(dakloMsg, sentinelMsg);
+      assert.notEqual(cephalonMsg, sentinelMsg);
+      assert.notEqual(dafeiyuMsg, sentinelMsg);
+      assert.notEqual(dakloMsg, cephalonMsg);
+      assert.notEqual(dafeiyuMsg, dakloMsg);
+      assert.ok(dakloMsg.includes('Wisp Prime'));
+      assert.ok(cephalonMsg.includes('Wisp Prime'));
+      assert.ok(dafeiyuMsg.includes('Wisp Prime'));
+      assert.doesNotMatch(dakloMsg, bannedRe);
+      assert.doesNotMatch(cephalonMsg, bannedRe);
+      assert.doesNotMatch(dafeiyuMsg, bannedRe);
+      if (en) {
+        assert.ok(dakloMsg.includes('Tenno'));
+        assert.ok(cephalonMsg.includes('Operator'));
+      } else {
+        assert.ok(dakloMsg.includes('腾诺'));
+        assert.ok(cephalonMsg.includes('指挥官'));
+        assert.ok(dafeiyuMsg.includes('主人'));
+      }
+    }
+  }
 });

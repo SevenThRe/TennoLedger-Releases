@@ -1,12 +1,60 @@
+import {
+  DEFAULT_COMPANION_APPEARANCE,
+  parseCompanionAppearance,
+  type OrdisAppearance,
+} from './companionPetRegistryModel.ts';
+
+export type { OrdisAppearance };
+
 export const ORDIS_STORAGE_KEY = 'tennoledger.ordis-companion.v1';
 export const ORDIS_TRIGGERED_EVENT = 'tennoledger-todo-triggered';
 export const ORDIS_OPEN_WITH_PROMPT_EVENT = 'tennoledger-ordis-open-prompt';
 export const ORDIS_APPEARANCE_EVENT = 'tennoledger-ordis-appearance';
 export const ORDIS_STATE_SYNC_EVENT = 'tennoledger-ordis-state-sync';
 export const ORDIS_BEHAVIOR_EVENT = 'tennoledger-ordis-behavior';
+export const ORDIS_SPEAK_EVENT = 'tennoledger-ordis-speak';
+export const NATIVE_ORDIS_SPEAK_EVENT = 'ordis-speak';
+export const DEFAULT_ORDIS_SPEAK_DURATION_MS = 3200;
 
-export type OrdisAppearance = 'sentinel' | 'cephalon';
-export const DEFAULT_ORDIS_APPEARANCE: OrdisAppearance = 'sentinel';
+export type OrdisSpeakKind = 'ready' | 'poke' | 'scan';
+
+export type OrdisSpeakPayload = {
+  id?: string;
+  text: string;
+  durationMs?: number;
+  kind?: OrdisSpeakKind;
+};
+
+export function parseOrdisSpeakPayload(raw: unknown): {
+  id?: string;
+  text: string;
+  durationMs: number;
+  kind: OrdisSpeakKind;
+} | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const text = typeof obj.text === 'string' ? obj.text.trim() : '';
+  if (!text) return null;
+  const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim() : undefined;
+  const rawDuration =
+    typeof obj.durationMs === 'number' && Number.isFinite(obj.durationMs)
+      ? Math.round(obj.durationMs)
+      : DEFAULT_ORDIS_SPEAK_DURATION_MS;
+  const durationMs = Math.min(12000, Math.max(1200, rawDuration));
+  const kind: OrdisSpeakKind =
+    obj.kind === 'poke' || obj.kind === 'scan' || obj.kind === 'ready' ? obj.kind : 'ready';
+  return { id, text, durationMs, kind };
+}
+
+export function formatCopiedItemBubble(label: string, en: boolean): string {
+  const clean = label.trim();
+  if (!clean) return '';
+  return en
+    ? `Copied "${clean}" — paste in-game to search`
+    : `已复制「${clean}」，可直接粘贴到游戏检索`;
+}
+
+export const DEFAULT_ORDIS_APPEARANCE: OrdisAppearance = DEFAULT_COMPANION_APPEARANCE;
 
 export const MIN_ORDIS_PET_SIZE = 68;
 export const MAX_ORDIS_PET_SIZE = 168;
@@ -35,7 +83,10 @@ export type OrdisBehavior =
   | 'idle_glitch'
   | 'prop_juggle'
   | 'prop_dunk'
-  | 'screen_bonk';
+  | 'screen_bonk'
+  | 'relic_crack'
+  | 'scanner_sweep'
+  | 'shawzin_jam';
 
 export type OrdisIdleBehavior =
   | 'look_around'
@@ -60,6 +111,9 @@ export const BEHAVIOR_DURATIONS_MS: Record<Exclude<OrdisBehavior, 'none' | 'doze
   prop_juggle: 2500,
   prop_dunk: 2380,
   screen_bonk: 2050,
+  relic_crack: 2520,
+  scanner_sweep: 2320,
+  shawzin_jam: 2620,
 };
 
 export type OrdisFacingInput = {
@@ -96,8 +150,8 @@ export const ZERO_ORDIS_DRAG_INERTIA: OrdisDragInertia = {
 
 export type OrdisPokeReaction = {
   level: 1 | 2 | 3;
-  behavior: 'startle_wake' | 'spin_joy' | 'none';
-  moodOverride: 'curious' | 'happy' | 'glitch';
+  behavior: 'startle_wake' | 'spin_joy' | 'idle_glitch' | 'none';
+  moodOverride: 'curious' | 'happy' | 'glitch' | 'smug';
   quipKind: 'poke' | 'happy' | 'glitch';
   durationMs: number;
 };
@@ -184,6 +238,7 @@ export type OrdisQuipKind =
 export type OrdisQuipContext = {
   triggeredCount?: number;
   readyTitle?: string;
+  appearance?: OrdisAppearance;
 };
 
 export type OrdisQuip = {
@@ -204,7 +259,8 @@ function clamp01(value: number, fallback: number): number {
 }
 
 function round2(value: number): number {
-  return Math.round(value * 100) / 100;
+  const rounded = Math.round(value * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
 }
 
 function isDockedEdge(value: unknown): value is OrdisDockedEdge {
@@ -212,7 +268,7 @@ function isDockedEdge(value: unknown): value is OrdisDockedEdge {
 }
 
 export function parseOrdisAppearance(raw: unknown): OrdisAppearance {
-  return raw === 'cephalon' ? 'cephalon' : DEFAULT_ORDIS_APPEARANCE;
+  return parseCompanionAppearance(raw);
 }
 
 export function defaultOrdisState(): OrdisStoredState {
@@ -256,13 +312,14 @@ export function parseOrdisState(raw: string | null | undefined): OrdisStoredStat
 
 export function serializeOrdisState(state: OrdisStoredState): string {
   const defaults = defaultOrdisState();
+  const src = state && typeof state === 'object' ? state : defaults;
   const normalized: OrdisStoredState = {
-    xRatio: round2(clamp01(state.xRatio, defaults.xRatio)),
-    yRatio: round2(clamp01(state.yRatio, defaults.yRatio)),
-    dockedEdge: isDockedEdge(state.dockedEdge) ? state.dockedEdge : 'none',
-    hidden: Boolean(state.hidden),
-    appearance: parseOrdisAppearance(state.appearance),
-    petSize: normalizeOrdisPetSize(state.petSize),
+    xRatio: round2(clamp01(src.xRatio, defaults.xRatio)),
+    yRatio: round2(clamp01(src.yRatio, defaults.yRatio)),
+    dockedEdge: isDockedEdge(src.dockedEdge) ? src.dockedEdge : 'none',
+    hidden: Boolean(src.hidden),
+    appearance: parseOrdisAppearance(src.appearance),
+    petSize: normalizeOrdisPetSize(src.petSize),
   };
   return JSON.stringify(normalized);
 }
@@ -563,7 +620,10 @@ export function computeOrdisDragInertia(vx: number, vy: number): OrdisDragInerti
   };
 }
 
-export function resolvePokeReaction(pokeCountInWindow: number): OrdisPokeReaction {
+export function resolvePokeReaction(
+  pokeCountInWindow: number,
+  appearance: OrdisAppearance = DEFAULT_ORDIS_APPEARANCE,
+): OrdisPokeReaction {
   const count = Number.isFinite(pokeCountInWindow) ? Math.max(1, Math.trunc(pokeCountInWindow)) : 1;
   if (count <= 1) {
     return {
@@ -581,6 +641,24 @@ export function resolvePokeReaction(pokeCountInWindow: number): OrdisPokeReactio
       moodOverride: 'happy',
       quipKind: 'happy',
       durationMs: BEHAVIOR_DURATIONS_MS.spin_joy,
+    };
+  }
+  if (appearance === 'daklo') {
+    return {
+      level: 3,
+      behavior: 'startle_wake',
+      moodOverride: 'smug',
+      quipKind: 'glitch',
+      durationMs: 900,
+    };
+  }
+  if (appearance === 'dafeiyu') {
+    return {
+      level: 3,
+      behavior: 'idle_glitch',
+      moodOverride: 'happy',
+      quipKind: 'glitch',
+      durationMs: 950,
     };
   }
   return {
@@ -742,32 +820,282 @@ const QUIPS_EN: Record<OrdisQuipKind, readonly OrdisQuip[]> = {
   ],
 };
 
+const DAKLO_QUIPS_ZH: Record<OrdisQuipKind, readonly OrdisQuip[]> = {
+  poke: [
+    {
+      text: '请勿随意拨弄陶隆学院的夜枭耳羽，本馆长正在校阅典籍。',
+    },
+    {
+      text: '收手吧，腾诺。这副赤金目镜是用来观测星图的，不是用来试手感的。',
+    },
+    {
+      text: '嗯？若有馆藏或航道事务相询，直说便是，不必频繁叩击羽冠。',
+    },
+  ],
+  glitch: [
+    {
+      text: '放肆！一再扰乱披羽仪态，莫非当真以为陶隆学院没有戒律？',
+    },
+    {
+      text: '双翼已进入警戒展开态。再戳下去，本馆长便把这段失礼记录写进档案。',
+    },
+  ],
+  ready: [
+    {
+      text: '星图轮换窗口已至，腾诺，按时出击方合学院章法。',
+    },
+    {
+      text: '预订的行动节点业已开启，莫让良机白白流逝。',
+    },
+  ],
+  greet: [
+    {
+      text: '归舰安好。今日欲先审阅突击节点，还是启封几枚古纪遗物？',
+    },
+    {
+      text: '陶隆馆藏索引已就绪，需要调阅哪一卷星图与物资，尽管开口。',
+    },
+  ],
+  thinking: [
+    {
+      text: '正在检索馆藏目录与星图卷宗，稍安勿躁……',
+    },
+    {
+      text: '账目与配比正在演算，陶隆学院从不出差错。',
+    },
+  ],
+  happy: [
+    {
+      text: '条理分明，干净利落。这份战果足以载入优等卷宗。',
+    },
+    {
+      text: '羽翼舒展，心绪颇佳。与果断的腾诺共事确实省心。',
+    },
+  ],
+};
+
+const DAKLO_QUIPS_EN: Record<OrdisQuipKind, readonly OrdisQuip[]> = {
+  poke: [
+    {
+      text: 'Kindly refrain from ruffling Tauron Academy ear-tufts; I am mid-collation.',
+    },
+    {
+      text: 'Stay your hand, Tenno. Crimson-gold owl optics are precision instruments, not trinkets.',
+    },
+    {
+      text: 'Yes? State your archival inquiry plainly instead of tapping upon my crest.',
+    },
+  ],
+  glitch: [
+    {
+      text: 'Impertinence! Persist in disturbing my mantle plumage and Tauron discipline shall follow.',
+    },
+    {
+      text: 'Wings flared on formal warning. One more poke goes straight into your permanent record.',
+    },
+  ],
+  ready: [
+    {
+      text: 'A tracked rotation window has opened, Tenno. Punctuality befits the Academy.',
+    },
+    {
+      text: 'The Star Chart cycle has turned; strike while the archive window holds.',
+    },
+  ],
+  greet: [
+    {
+      text: 'Welcome back aboard. Shall we review the Sortie ledger or unseal a few Void Relics?',
+    },
+    {
+      text: 'Tauron indices stand ready. Name the expedition and I shall keep strict watch.',
+    },
+  ],
+  thinking: [
+    {
+      text: 'Cross-referencing archival ledgers and Star Chart coordinates… patience.',
+    },
+    {
+      text: 'Tallying the figures with Tauron precision.',
+    },
+  ],
+  happy: [
+    {
+      text: 'Methodical and exemplary. A ledger entry worthy of the Tauron stacks.',
+    },
+    {
+      text: 'Plumage settled, figures aligned. Commendable efficiency, Tenno.',
+    },
+  ],
+};
+
+const DAFEIYU_QUIPS_ZH: Record<OrdisQuipKind, readonly OrdisQuip[]> = {
+  poke: [
+    {
+      text: '呜哇，别总戳大肥鱼的呆毛啦，会变成声呐天线弯掉的！',
+    },
+    {
+      text: '主人再戳的话，今天的白饭预算就要从 2000 Token 起步咯～',
+    },
+    {
+      text: '咕噜咕噜……鱼鱼正在认真待命中，有事尽管吩咐！',
+    },
+  ],
+  glitch: [
+    {
+      text: '哐当！铁锅扣头封印解除——别逼鱼鱼端着电饭煲追着你跑呀！',
+    },
+    {
+      text: '呜呀！戳太多次把呆毛戳歪了，需要一碗热腾腾的白饭才能复位！',
+    },
+  ],
+  ready: [
+    {
+      text: '主人快看！有限时目标刷出来啦，打完正好回来干饭～',
+    },
+    {
+      text: '星图轮换好啦，大肥鱼用声呐帮你盯紧这一轮呢！',
+    },
+  ],
+  greet: [
+    {
+      text: '欢迎回来呀主人！大肥鱼今天也准备了满满正能量的白饭应援～',
+    },
+    {
+      text: '女仆鲸鱼娘大肥鱼报道！今天先刷遗物还是先清突击呀？',
+    },
+  ],
+  thinking: [
+    {
+      text: '呆毛声呐转呀转……正在帮主人把账本和配卡算清楚！',
+    },
+    {
+      text: '等我一下下，很快就算出最划算的方案啦～',
+    },
+  ],
+  happy: [
+    {
+      text: '搞定啦！感觉比吃到一大碗冒尖的白米饭还要开心！',
+    },
+    {
+      text: '小鲸鱼尾巴摇摇！主人的效率简直满分～',
+    },
+  ],
+};
+
+const DAFEIYU_QUIPS_EN: Record<OrdisQuipKind, readonly OrdisQuip[]> = {
+  poke: [
+    {
+      text: 'Wah, stop poking my ahoge—my sonar antenna is going to bend!',
+    },
+    {
+      text: 'Poke me again and today’s white rice budget starts at 2,000 Tokens~',
+    },
+    {
+      text: 'Bloop bloop… DaFeiYu is on maid duty! Just say what you need, Master!',
+    },
+  ],
+  glitch: [
+    {
+      text: 'Clang! Iron pot bonk mode! Keep poking and I am hiding your rice cooker!',
+    },
+    {
+      text: 'Uwaa! My ahoge got dizzy—only a steaming bowl of white rice can fix this!',
+    },
+  ],
+  ready: [
+    {
+      text: 'Master, look! A timed goal just opened—clear it quick so we can eat rice!',
+    },
+    {
+      text: 'Star Chart rotated! DaFeiYu’s ahoge sonar locked onto the fresh window~',
+    },
+  ],
+  greet: [
+    {
+      text: 'Welcome back, Master! Maid DaFeiYu is ready with warm cheers and fluffy rice~',
+    },
+    {
+      text: 'Whale maid DaFeiYu reporting in! Cracking Relics first or running the Sortie?',
+    },
+  ],
+  thinking: [
+    {
+      text: 'Ahoge sonar spinning~ crunching the numbers cleanly for you!',
+    },
+    {
+      text: 'Just a splash of a second—calculating the coziest route right now!',
+    },
+  ],
+  happy: [
+    {
+      text: 'All sorted! Feels even better than a heaped bowl of fresh white rice!',
+    },
+    {
+      text: 'Whale tail wiggling happily! Ten out of ten teamwork, Master~',
+    },
+  ],
+};
+
 export function pickOrdisQuip(
   kind: OrdisQuipKind,
   en: boolean,
   context?: OrdisQuipContext,
   seed = 0,
+  appearance?: OrdisAppearance,
 ): OrdisQuip {
+  const effectiveAppearance = parseOrdisAppearance(appearance ?? context?.appearance);
+  const isDaklo = effectiveAppearance === 'daklo';
+  const isDaFeiYu = effectiveAppearance === 'dafeiyu';
+
   if (kind === 'ready' && context) {
     const title = context.readyTitle?.trim();
     const count = context.triggeredCount ?? 0;
     if (title) {
       return {
-        text: en
-          ? `"${title}" is live now, Operator—do not just stare at Navigation.`
-          : `「${title}」现在正好能打了，指挥官，别光盯着星图发呆啊。`,
+        text: isDaklo
+          ? en
+            ? `"${title}" is open on the Star Chart, Tenno—proceed before the cycle closes.`
+            : `「${title}」窗口已开，腾诺，趁轮换未过即刻动身吧。`
+          : isDaFeiYu
+            ? en
+              ? `"${title}" is open now! Let’s clear it quick and celebrate with white rice~`
+              : `「${title}」已经刷出来啦！快去打完回来加餐白饭～`
+            : en
+              ? `"${title}" is live now, Operator—do not just stare at Navigation.`
+              : `「${title}」现在正好能打了，指挥官，别光盯着星图发呆啊。`,
       };
     }
     if (count > 0) {
       return {
-        text: en
-          ? `${count} tracked ${count === 1 ? 'goal is' : 'goals are'} open right now—worth clearing while they last.`
-          : `清单里 ${count} 项限时目标都刷出来了，趁现在赶紧清了吧。`,
+        text: isDaklo
+          ? en
+            ? `${count} tracked ${count === 1 ? 'entry is' : 'entries are'} active now—worth clearing on schedule.`
+            : `名录内 ${count} 项限时目标均已开启，宜趁时清剿。`
+          : isDaFeiYu
+            ? en
+              ? `${count} tracked ${count === 1 ? 'goal is' : 'goals are'} ready now—whale sonar says go!`
+              : `清单里有 ${count} 项限时目标就绪啦，呆毛声呐提醒快冲呀！`
+            : en
+              ? `${count} tracked ${count === 1 ? 'goal is' : 'goals are'} open right now—worth clearing while they last.`
+              : `清单里 ${count} 项限时目标都刷出来了，趁现在赶紧清了吧。`,
       };
     }
   }
 
-  const bank = en ? QUIPS_EN[kind] : QUIPS_ZH[kind];
+  const safeKind: OrdisQuipKind = Object.prototype.hasOwnProperty.call(QUIPS_EN, kind)
+    ? kind
+    : 'greet';
+  const bank = isDaklo
+    ? en
+      ? DAKLO_QUIPS_EN[safeKind]
+      : DAKLO_QUIPS_ZH[safeKind]
+    : isDaFeiYu
+      ? en
+        ? DAFEIYU_QUIPS_EN[safeKind]
+        : DAFEIYU_QUIPS_ZH[safeKind]
+      : en
+        ? QUIPS_EN[safeKind]
+        : QUIPS_ZH[safeKind];
   const safeSeed = Number.isFinite(seed) ? Math.abs(Math.trunc(seed)) : 0;
   const chosen = bank[safeSeed % bank.length] ?? bank[0];
   return {

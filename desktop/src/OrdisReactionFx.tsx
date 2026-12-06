@@ -18,6 +18,8 @@ export const WARFRAME_RESOURCE_ART: Readonly<Record<OrdisReactionKind, string>> 
   endo_spend: '/reference/ui/endo.png',
   vitus_gain: '/reference/ui/Elitium.png',
   vitus_spend: '/reference/ui/Elitium.png',
+  steel_essence_gain: '/reference/ui/SteelEssence.webp',
+  aya_gain: '/reference/ui/aya.webp',
   kuva_gain: '/reference/artwork/4c11902a407c76b43214dac3.png',
   kuva_spend: '/reference/artwork/4c11902a407c76b43214dac3.png',
   ducat_spend: '/reference/ui/ducats.png',
@@ -86,6 +88,10 @@ export function formatReactionDeltaPill(reaction: OrdisReactionEvent, en: boolea
       return en ? `+${grouped} Vitus` : `+${grouped} 生息精华`;
     case 'vitus_spend':
       return en ? `-${grouped} Vitus` : `-${grouped} 生息精华`;
+    case 'steel_essence_gain':
+      return en ? `+${grouped} Steel Essence` : `+${grouped} 钢铁精华`;
+    case 'aya_gain':
+      return en ? `+${grouped} Aya` : `+${grouped} 阿耶`;
     case 'kuva_gain':
       return en ? `+${grouped} Kuva` : `+${grouped} 赤毒`;
     case 'kuva_spend': {
@@ -117,6 +123,10 @@ export function reactionTagLabel(kind: OrdisReactionKind, en: boolean): string {
       return en ? '▲ ARBITRATION · VITUS ESSENCE' : '▲ 仲裁收获 · 生息精华';
     case 'vitus_spend':
       return en ? '✦ ARBITERS · VITUS HONORS' : '✦ 仲裁荣誉 · 精华兑换';
+    case 'steel_essence_gain':
+      return en ? '▲ STEEL PATH · ESSENCE GAIN' : '▲ 钢铁之路 · 精华入库';
+    case 'aya_gain':
+      return en ? '▲ VOID BOUNTY · AYA GAIN' : '▲ 虚空赏金 · 阿耶入库';
     case 'kuva_gain':
       return en ? '▲ KUVA SIPHON · RESERVE GAIN' : '▲ 赤毒入库 · 储备增长';
     case 'kuva_spend':
@@ -144,6 +154,10 @@ function formatFloatingStageDelta(reaction: OrdisReactionEvent, en: boolean): st
       return en ? `▲ +${grouped} Vitus` : `▲ +${grouped} 精华`;
     case 'vitus_spend':
       return en ? `✦ -${grouped} Vitus` : `✦ -${grouped} 精华`;
+    case 'steel_essence_gain':
+      return en ? `▲ +${grouped} SE` : `▲ +${grouped} 钢铁精华`;
+    case 'aya_gain':
+      return en ? `▲ +${grouped} Aya` : `▲ +${grouped} 阿耶`;
     case 'kuva_gain':
       return en ? `▲ +${grouped} Kuva` : `▲ +${grouped} 赤毒`;
     case 'kuva_spend':
@@ -155,34 +169,102 @@ function formatFloatingStageDelta(reaction: OrdisReactionEvent, en: boolean): st
   }
 }
 
-function useRollingBalance(reaction: OrdisReactionEvent | null, reduced: boolean): number | null {
-  const [displayValue, setDisplayValue] = useState<number | null>(() => {
-    if (!reaction) return null;
-    if (reduced || reaction.oldValue === null) return reaction.newValue;
-    return reaction.oldValue;
-  });
+type BalanceChoreographyPhase = 'idle' | 'pre' | 'rolling' | 'landed';
+
+type BalanceChoreographyState = {
+  reactionId: string | null;
+  displayValue: number | null;
+  phase: BalanceChoreographyPhase;
+};
+
+const ADDITION_ROLL_DELAY_MS = 240;
+const ADDITION_LAND_DELAY_MS = 580;
+
+function initialChoreographyFor(
+  reaction: OrdisReactionEvent | null,
+  reduced: boolean,
+): BalanceChoreographyState {
+  if (!reaction) {
+    return { reactionId: null, displayValue: null, phase: 'idle' };
+  }
+  if (reaction.newValue === null) {
+    return { reactionId: reaction.id, displayValue: reaction.oldValue, phase: 'idle' };
+  }
+  if (reduced || reaction.oldValue === null || reaction.oldValue === reaction.newValue) {
+    return { reactionId: reaction.id, displayValue: reaction.newValue, phase: 'idle' };
+  }
+  return {
+    reactionId: reaction.id,
+    displayValue: reaction.oldValue,
+    phase: reaction.delta > 0 ? 'pre' : 'rolling',
+  };
+}
+
+function useReactionBalanceChoreography(
+  reaction: OrdisReactionEvent | null,
+  reduced: boolean,
+): {
+  displayBalance: number | null;
+  phase: BalanceChoreographyPhase;
+  isAddition: boolean;
+} {
+  const [state, setState] = useState<BalanceChoreographyState>(() =>
+    initialChoreographyFor(reaction, reduced),
+  );
 
   useEffect(() => {
-    if (!reaction) {
-      setDisplayValue(null);
+    const start = initialChoreographyFor(reaction, reduced);
+    setState(start);
+    if (
+      !reaction ||
+      reduced ||
+      reaction.newValue === null ||
+      reaction.oldValue === null ||
+      reaction.oldValue === reaction.newValue
+    ) {
       return;
     }
-    if (reaction.newValue === null) {
-      setDisplayValue(reaction.oldValue);
-      return;
-    }
-    if (reduced || reaction.oldValue === null || reaction.oldValue === reaction.newValue) {
-      setDisplayValue(reaction.newValue);
-      return;
-    }
-    setDisplayValue(reaction.oldValue);
-    const timer = setTimeout(() => {
-      setDisplayValue(reaction.newValue);
-    }, 220);
-    return () => clearTimeout(timer);
-  }, [reaction?.id, reaction?.oldValue, reaction?.newValue, reduced]);
+    const isGain = reaction.delta > 0;
+    const rollTimer = setTimeout(() => {
+      setState({
+        reactionId: reaction.id,
+        displayValue: reaction.newValue,
+        phase: 'rolling',
+      });
+    }, ADDITION_ROLL_DELAY_MS);
+    const landTimer = isGain
+      ? setTimeout(() => {
+          setState({
+            reactionId: reaction.id,
+            displayValue: reaction.newValue,
+            phase: 'landed',
+          });
+        }, ADDITION_LAND_DELAY_MS)
+      : undefined;
+    return () => {
+      clearTimeout(rollTimer);
+      if (landTimer !== undefined) {
+        clearTimeout(landTimer);
+      }
+    };
+  }, [reaction?.id, reaction?.oldValue, reaction?.newValue, reaction?.delta, reduced]);
 
-  return displayValue;
+  const current =
+    state.reactionId === (reaction?.id ?? null) && !reduced
+      ? state
+      : initialChoreographyFor(reaction, reduced);
+  const isAddition = Boolean(
+    reaction &&
+      reaction.delta > 0 &&
+      reaction.oldValue !== null &&
+      reaction.newValue !== null &&
+      reaction.oldValue !== reaction.newValue,
+  );
+  return {
+    displayBalance: current.displayValue,
+    phase: reduced ? 'idle' : current.phase,
+    isAddition,
+  };
 }
 
 type SpriteParticleSpec = {
@@ -212,11 +294,14 @@ function buildSpriteParticles(reaction: OrdisReactionEvent): SpriteParticleSpec[
       reaction.kind === 'plat_gain' ||
       reaction.kind === 'endo_gain' ||
       reaction.kind === 'vitus_gain' ||
+      reaction.kind === 'steel_essence_gain' ||
+      reaction.kind === 'aya_gain' ||
       reaction.kind === 'kuva_gain'
     ) {
-      // ALL GAINS: 22–25px hero sprites converge INWARD from wide outer orbit (r = 82–96px) into Ordis's chest core
       const r = 82 + (i % 3) * 7;
-      const tangAngle = angle + (reaction.kind === 'kuva_gain' ? -0.52 : 0.52);
+      const tangAngle =
+        angle +
+        (reaction.kind === 'kuva_gain' || reaction.kind === 'steel_essence_gain' ? -0.52 : 0.52);
       const midX = Math.cos(tangAngle) * (r * 0.56);
       const midY = Math.sin(tangAngle) * (r * 0.56);
       const size = reaction.tier === 'large' && i % 3 === 0 ? 25 : 22;
@@ -467,6 +552,8 @@ export function OrdisReactionFx({
     reaction.kind === 'plat_gain' ||
     reaction.kind === 'endo_gain' ||
     reaction.kind === 'vitus_gain' ||
+    reaction.kind === 'steel_essence_gain' ||
+    reaction.kind === 'aya_gain' ||
     reaction.kind === 'kuva_gain';
   const relicCount =
     reaction.kind === 'aya_exchange' ? Math.max(1, Math.abs(Math.round(reaction.delta))) : 0;
@@ -549,20 +636,33 @@ export function OrdisReactionFx({
                   ? 'is-endo-flash'
                   : reaction.kind === 'vitus_gain'
                     ? 'is-vitus-halo'
-                    : 'is-kuva-cyan-flicker'
+                    : reaction.kind === 'steel_essence_gain'
+                      ? 'is-steel-essence-halo'
+                      : reaction.kind === 'aya_gain'
+                        ? 'is-aya-gain-halo'
+                        : 'is-kuva-cyan-flicker'
             }`}
             initial={{ opacity: 0, scale: 0.42, rotate: 0 }}
             animate={{ opacity: [0, 0.82, 0], scale: [0.42, 1.94, 2.3], rotate: 48 }}
             transition={{ delay: 0.4, duration: 0.88, ease: MOTION_EASE.outExpo }}
           />
-          {isLarge && reaction.kind === 'plat_gain' && (
-            <m.span
-              className="ordisFxRing is-plat-shock-b"
-              initial={{ opacity: 0, scale: 0.44, rotate: 0 }}
-              animate={{ opacity: [0, 0.72, 0], scale: [0.44, 2.18, 2.54], rotate: -45 }}
-              transition={{ delay: 0.48, duration: 0.96, ease: MOTION_EASE.outExpo }}
-            />
-          )}
+          {isLarge &&
+            (reaction.kind === 'plat_gain' ||
+              reaction.kind === 'steel_essence_gain' ||
+              reaction.kind === 'aya_gain') && (
+              <m.span
+                className={`ordisFxRing ${
+                  reaction.kind === 'steel_essence_gain'
+                    ? 'is-steel-essence-shock'
+                    : reaction.kind === 'aya_gain'
+                      ? 'is-aya-gain-shock'
+                      : 'is-plat-shock-b'
+                }`}
+                initial={{ opacity: 0, scale: 0.44, rotate: 0 }}
+                animate={{ opacity: [0, 0.72, 0], scale: [0.44, 2.18, 2.54], rotate: -45 }}
+                transition={{ delay: 0.48, duration: 0.96, ease: MOTION_EASE.outExpo }}
+              />
+            )}
         </>
       )}
 
@@ -842,6 +942,14 @@ function reactionPromptCta(
           ? 'Review my recent trade ledger P&L, net Platinum flow, and top earning items.'
           : '帮我复盘近期交易账本的白金收支净流，并列出最赚钱的交易物品',
       };
+    case 'steel_essence_gain':
+      return {
+        label: en ? 'Teshin Honors' : '钢铁荣誉建议',
+        prompt: en
+          ? "Review Teshin's Steel Path Honors rotation and recommend the best ways to spend my Steel Essence."
+          : '帮我分析钢铁之路大叔商店当期值得兑换的奖励，规划钢铁精华用途',
+      };
+    case 'aya_gain':
     case 'aya_exchange':
       return {
         label: en ? 'Optimize Aya Relics' : '测算重生收益',
@@ -878,7 +986,8 @@ export function OrdisReactionCapsule({
   onDismiss: () => void;
   onPauseChange: (paused: boolean) => void;
 }) {
-  const displayBalance = useRollingBalance(reaction, reduced);
+  const { displayBalance, phase, isAddition } = useReactionBalanceChoreography(reaction, reduced);
+  const platSuffix = reaction && (reaction.kind === 'plat_gain' || reaction.kind === 'plat_spend') ? 'p' : undefined;
 
   return (
     <AnimatePresence>
@@ -888,7 +997,8 @@ export function OrdisReactionCapsule({
           className={
             `ordisReactionCapsule is-${reaction.kind} is-tier-${reaction.tier}` +
             (alignRight ? ' is-align-right' : ' is-align-left') +
-            (below ? ' is-below' : '')
+            (below ? ' is-below' : '') +
+            (reduced ? ' is-reduced' : '')
           }
           role="status"
           aria-live="polite"
@@ -927,29 +1037,83 @@ export function OrdisReactionCapsule({
             </button>
           </div>
 
-          <div className="ordisReactionMetricRow">
+          <div
+            className={
+              'ordisReactionMetricRow' +
+              (isAddition ? ' is-addition' : '') +
+              (phase !== 'idle' ? ` is-phase-${phase}` : '')
+            }
+          >
+            {!reduced && isAddition && (
+              <m.span
+                className="ordisReactionAddSheen"
+                aria-hidden="true"
+                initial={{ opacity: 0, x: '90%' }}
+                animate={{ opacity: [0, 0.85, 0], x: ['90%', '-15%', '-95%'] }}
+                transition={{ delay: 0.16, duration: 0.56, ease: MOTION_EASE.outExpo }}
+              />
+            )}
+
             <span className="ordisReactionIconWrap">
               <OrdisResourceIcon kind={reaction.kind} size={18} />
             </span>
 
             {displayBalance !== null ? (
-              <span className="ordisReactionBalance">
-                <MotionNumber
-                  value={displayBalance}
-                  duration={420}
-                  suffix={reaction.kind === 'plat_gain' || reaction.kind === 'plat_spend' ? 'p' : undefined}
-                />
-              </span>
+              reduced || !isAddition ? (
+                <span className="ordisReactionBalance tabular-nums">
+                  <MotionNumber
+                    value={displayBalance}
+                    duration={420}
+                    suffix={platSuffix}
+                  />
+                </span>
+              ) : (
+                <m.span
+                  className={
+                    'ordisReactionBalance tabular-nums is-addition-counter' +
+                    (phase === 'rolling' ? ' is-rolling' : '') +
+                    (phase === 'landed' ? ' is-landed' : '')
+                  }
+                  initial={false}
+                  animate={phase === 'landed' ? { scale: [1, 1.075, 1] } : { scale: 1 }}
+                  transition={{ duration: 0.34, ease: MOTION_EASE.outExpo }}
+                >
+                  <MotionNumber
+                    value={displayBalance}
+                    duration={420}
+                    suffix={platSuffix}
+                  />
+                </m.span>
+              )
             ) : (
-              <span className="ordisReactionBalance is-delta-only">
+              <span className="ordisReactionBalance tabular-nums is-delta-only">
                 {formatSignedNumber(reaction.delta)}
-                {reaction.kind === 'plat_gain' || reaction.kind === 'plat_spend' ? 'p' : ''}
+                {platSuffix ?? ''}
               </span>
             )}
 
-            <span className={`ordisReactionDeltaPill is-${reaction.kind}`}>
-              {formatReactionDeltaPill(reaction, en)}
-            </span>
+            {reduced || !isAddition ? (
+              <span className={`ordisReactionDeltaPill tabular-nums is-${reaction.kind}`}>
+                {formatReactionDeltaPill(reaction, en)}
+              </span>
+            ) : (
+              <m.span
+                className={`ordisReactionDeltaPill tabular-nums is-${reaction.kind} is-addition-pill`}
+                initial={{ opacity: 0, x: 14, scale: 0.92 }}
+                animate={{
+                  opacity: [0, 1, 1, 0.96],
+                  x: [14, 0, -10, 0],
+                  scale: [0.92, 1.08, 0.96, 1],
+                }}
+                transition={{
+                  duration: 0.62,
+                  times: [0, 0.22, 0.44, 1],
+                  ease: MOTION_EASE.outExpo,
+                }}
+              >
+                {formatReactionDeltaPill(reaction, en)}
+              </m.span>
+            )}
           </div>
 
           <p className="ordisReactionQuip">
@@ -1006,7 +1170,7 @@ export function OrdisReactionInlineBanner({
   reduced: boolean;
   onDismiss: () => void;
 }) {
-  const displayBalance = useRollingBalance(reaction, reduced);
+  const { displayBalance } = useReactionBalanceChoreography(reaction, reduced);
 
   return (
     <AnimatePresence initial={false}>

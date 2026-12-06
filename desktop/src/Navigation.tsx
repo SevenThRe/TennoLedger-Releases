@@ -18,11 +18,12 @@ import {popoverMotionProps,TabPill,useMotion} from './MotionProvider';
 import './navigation.css';
 
 type Props={page:string;onNavigate:(page:string)=>void;arbitrationView?:ArbitrationView;onArbitrationView?:(view:ArbitrationView)=>void;activeDetail?:NavigationDetail;onNavigateDetail?:(detail:NavigationDetail)=>void;assistantOpen?:boolean;onToggleAssistant?:()=>void;todoTriggeredCount?:number;todoReadyCount?:number;ordisHidden?:boolean;onShowOrdis?:()=>void};
-const childIcons:Record<string,string>={personal:'analytics.png',market:'wfMarketIconBW.png',orders:'market.png',contracts:'icon-contract.png',inventory:'resourceInventory.svg',plan:'craftingPlan.svg',mining:'/reference/ui/farmRoutes.svg',shards:'archonShards.svg',mods:'modPlanner.svg',endo:'endo.png',unveiled:'eye.png',veiled:'eyeLine.png',finder:'search.png',sniper:'sniper.png'};
+const childIcons:Record<string,string>={personal:'analytics.png',market:'wfMarketIconBW.png',orders:'market.png',contracts:'icon-contract.png',inventory:'/reference/ui/misc.png',plan:'/reference/ui/build.png',mining:'/reference/ui/treasure.png',shards:'/reference/shards/red_mythic.webp',mods:'/reference/ui/mods.png',loadout:'/reference/ui/Modular.png',endo:'endo.png',unveiled:'eye.png',veiled:'eyeLine.png',finder:'search.png',sniper:'sniper.png'};
 function MaskIcon({file,size,arbitration=false,bounty=false,routine=false}:{file?:string;size?:string;arbitration?:boolean;bounty?:boolean;routine?:boolean}){
- if(arbitration)return <svg className="navIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7l9-5Zm0 4v12M7 9l5-3 5 3M7 15l5 3 5-3"/></svg>;
- if(bounty)return <svg className="navIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg>;
- if(routine)return <svg className="navIcon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 9.5V6.5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v3H4Z" fill="currentColor" stroke="none"/><rect x="3.5" y="4.5" width="17" height="16" rx="2.5"/><path d="M8 2.5v2.5M16 2.5v2.5M8.5 14.8l2.2 2.2 4.8-4.8"/></svg>;
+ if(arbitration)return <img className="navIcon navImgIcon" src="/reference/ui/Elitium.png" alt="" aria-hidden="true"/>;
+ if(bounty)return <img className="navIcon navImgIcon" src="/reference/bounties/bounty.png" alt="" aria-hidden="true"/>;
+ if(routine)return <img className="navIcon navImgIcon" src="/reference/ui/Sortie_b.webp" alt="" aria-hidden="true"/>;
+ if(file&&/\.(webp|png)$/i.test(file)&&file.startsWith('/reference/shards/'))return <img className="navIcon navImgIcon" src={file} alt="" aria-hidden="true"/>;
  const path=file?.startsWith('/')?file:`/reference/shell/${file}`;
  return <span aria-hidden="true" className="navIcon navMask" style={{maskImage:`url(${path})`,WebkitMaskImage:`url(${path})`,maskSize:size??'contain',WebkitMaskSize:size??'contain'} as CSSProperties}/>;
 }

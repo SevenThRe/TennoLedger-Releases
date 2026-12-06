@@ -11,7 +11,6 @@ use std::{
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-use tauri::{Emitter, Manager};
 
 const LIMIT: u64 = 16 * 1024 * 1024;
 static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -70,47 +69,6 @@ pub fn write_safety(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn inventory_sync_safety_get(
-    app: tauri::AppHandle,
-) -> Result<InventorySyncSafety, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<crate::AppState>();
-        let db = state
-            .0
-            .lock()
-            .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
-        let safety = read_safety(&db.db)?;
-        sync_cached_safety(safety);
-        Ok(safety)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-pub async fn inventory_sync_safety_set(
-    safety: InventorySyncSafety,
-    app: tauri::AppHandle,
-) -> Result<InventorySyncSafety, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        {
-            let state = app.state::<crate::AppState>();
-            let db = state
-                .0
-                .lock()
-                .map_err(|_| crate::i18n_error::code("DB_LOCK_FAILED"))?;
-            write_safety(&db.db, safety)?;
-        }
-        let _ = app.emit("inventory-sync-safety-updated", safety);
-        if let Some(collector) = app.try_state::<crate::collector::Collector>() {
-            collector.apply_safety_policy(&app, safety);
-        }
-        Ok(safety)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
 struct WorkDir(PathBuf, PathBuf);
 impl WorkDir {
     fn new() -> Result<Self, String> {

@@ -1,14 +1,6 @@
 import {
-  AlertTriangle,
   ArrowUpRight,
-  BookmarkCheck,
-  Check,
   Copy,
-  Layers,
-  ShoppingCart,
-  Sparkles,
-  Star,
-  Wrench,
 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import { useEffect, useMemo, useState } from 'react';
@@ -465,7 +457,7 @@ export default function BuildLoadoutCard({
             )}
             <div>
               <div className="cmdBentoTitleLine">
-                <Layers size={13} className="cmdGoldIcon" />
+                <img className="cmdAssetIcon" src="/reference/ui/Modular.png" alt="" />
                 <strong>{loadout.draft.title || equipDisplay}</strong>
               </div>
               <div className="ordisLoadoutSub cmdTabular">
@@ -587,7 +579,7 @@ export default function BuildLoadoutCard({
 
         {liveLoadout.summary.totalEndoNeeded > 0 && (
           <div className="ordisLoadoutNote cmdTabular">
-            <Sparkles size={12} className="cmdGoldIcon" />
+            <img className="cmdAssetIcon is-xs" src="/reference/ui/endo.png" alt="" />
             <span>
               {L(
                 `未满级 MOD 补齐需 ${liveLoadout.summary.totalEndoNeeded.toLocaleString()} Endo + ${liveLoadout.summary.totalCreditsNeeded.toLocaleString()} 星币`,
@@ -615,7 +607,7 @@ export default function BuildLoadoutCard({
             className="ordisLoadoutWarn"
             style={{ display: 'flex', alignItems: 'flex-start', gap: 6 }}
           >
-            <AlertTriangle size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+            <img className="cmdAssetIcon is-xs" src="/reference/ui/warning.png" alt="" style={{ marginTop: 1 }} />
             <span>{conflicts.join(' · ')}</span>
           </div>
         )}
@@ -633,7 +625,7 @@ export default function BuildLoadoutCard({
             disabled={adopting}
             onClick={() => void handleAdopt()}
           >
-            {adopted ? <BookmarkCheck size={12} /> : <Check size={12} />}
+            <img className="cmdAssetIcon is-xs" src="/reference/ui/tick.png" alt="" />
             <span>{adopted ? L('已采用保存', 'Adopted') : L('采用此配卡', 'Adopt Build')}</span>
           </button>
 
@@ -644,7 +636,7 @@ export default function BuildLoadoutCard({
               disabled={purchaseLoading}
               onClick={() => void handleStartLiveQuotes()}
             >
-              <ShoppingCart size={12} />
+              <img className="cmdAssetIcon is-xs" src="/reference/ui/wfMarketIcon.png" alt="" />
               <span>
                 {purchaseLoading
                   ? L('查询 WM 盘口…', 'Checking WFM…')
@@ -658,7 +650,7 @@ export default function BuildLoadoutCard({
             className="cmdGhostCardBtn"
             onClick={handleOpenInBuilder}
           >
-            <Wrench size={12} />
+            <img className="cmdAssetIcon is-xs" src="/reference/ui/wrench.png" alt="" />
             <span>{L('在装配台打开', 'Open Builder')}</span>
             <ArrowUpRight size={11} />
           </button>
@@ -668,7 +660,7 @@ export default function BuildLoadoutCard({
             className="cmdGhostCardBtn"
             onClick={() => void handleCopyShareCode()}
           >
-            {copiedCode ? <Check size={12} /> : <Copy size={12} />}
+            {copiedCode ? <img className="cmdAssetIcon is-xs" src="/reference/ui/tick.png" alt="" /> : <Copy size={12} />}
             <span>{copiedCode ? L('已复制分享码', 'Copied Code') : L('分享码', 'Share Code')}</span>
           </button>
 
@@ -679,7 +671,7 @@ export default function BuildLoadoutCard({
               disabled={addedUpgradeFavs}
               onClick={() => void handleAddUnderleveledToPlan()}
             >
-              <Star size={12} />
+              <img className="cmdAssetIcon is-xs" src="/reference/ui/star2.png" alt="" />
               <span>
                 {addedUpgradeFavs
                   ? L('已加入升级计划', 'Added to Plan')

@@ -1,3 +1,10 @@
+import {
+  DEFAULT_COMPANION_APPEARANCE,
+  getCompanionBehaviorProfile,
+  getCompanionPetSpec,
+  parseCompanionAppearance,
+  type OrdisAppearance,
+} from './companionPetRegistryModel.ts';
 import type {
   OrdisBehavior,
   OrdisDragInertia,
@@ -15,6 +22,7 @@ export type OrdisPropKind = 0 | 1 | 2 | 3;
 export type OrdisChatterBobStep = 0 | 1 | 2 | 3;
 
 export type OrdisRiveTargetParams = {
+  appearance?: OrdisAppearance;
   mood: OrdisMood | 'doze';
   facing: OrdisFacing;
   behavior?: OrdisBehavior;
@@ -62,6 +70,14 @@ export type OrdisSwoopFrame = {
   facing: OrdisFacing;
 };
 
+export type OrdisSwoopTrajectory = {
+  appearance: OrdisAppearance;
+  durationFrames: number;
+  durationMs: number;
+  arcLiftPx: number;
+  frames: OrdisSwoopFrame[];
+};
+
 const MOOD_TO_NUM: Readonly<Record<OrdisMood | 'doze', number>> = {
   idle: 0,
   curious: 1,
@@ -79,10 +95,12 @@ const GAIN_REACTIONS: ReadonlySet<OrdisReactionKind> = new Set<OrdisReactionKind
   'plat_gain',
   'endo_gain',
   'vitus_gain',
+  'steel_essence_gain',
+  'aya_gain',
   'kuva_gain',
 ]);
 
-const SWOOP_DURATION_FRAMES = 100; // 1600ms / 16ms
+const BASE_SWOOP_ARC_LIFT_PX = 54;
 
 function clamp(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -95,7 +113,8 @@ function finiteOrZero(value: number | null | undefined): number {
 }
 
 function round3(value: number): number {
-  return Math.round(value * 1000) / 1000;
+  const rounded = Math.round(value * 1000) / 1000;
+  return rounded === 0 ? 0 : rounded;
 }
 
 const CHATTER_BOB_POSES: readonly { lookY: number; tiltScale: number }[] = [
@@ -110,13 +129,26 @@ function resolveMoodNum(
   behavior: OrdisBehavior,
   reactionKind: OrdisReactionKind | null,
   activeTalking: boolean,
+  reducedMotion: boolean,
 ): number {
   if (mood === 'glitch' || reactionKind === 'kuva_spend') return 4;
   if (reactionKind && GAIN_REACTIONS.has(reactionKind)) return 5;
   if ((behavior === 'doze' || mood === 'doze') && reactionKind === null) {
     return activeTalking ? 0 : 7;
   }
-  return MOOD_TO_NUM[mood] ?? 0;
+  if (mood === 'idle' && reactionKind === null && !reducedMotion) {
+    if (
+      behavior === 'look_around' ||
+      behavior === 'patrol_hop' ||
+      behavior === 'scanner_sweep'
+    ) {
+      return 1;
+    }
+    if (behavior === 'relic_crack' || behavior === 'shawzin_jam') {
+      return 5;
+    }
+  }
+  return Object.prototype.hasOwnProperty.call(MOOD_TO_NUM, mood) ? MOOD_TO_NUM[mood] : 0;
 }
 
 function resolveDiveTilt(
@@ -124,6 +156,7 @@ function resolveDiveTilt(
   dragInertia: OrdisDragInertia | undefined,
   flightVelocity: { vx: number; vy: number } | null | undefined,
   diveTiltOverride: number | null | undefined,
+  bankSensitivity = 1,
 ): number {
   if (typeof diveTiltOverride === 'number' && Number.isFinite(diveTiltOverride)) {
     return round3(clamp(diveTiltOverride, -1, 1));
@@ -139,7 +172,7 @@ function resolveDiveTilt(
     if (speed > 0.05) {
       const bankSign = Math.abs(vx) >= 0.25 ? (vx > 0 ? 1 : -1) : facingSign;
       const baseBank = clamp(speed / 14, 0, 1) * bankSign;
-      return round3(clamp(baseBank + cloakBank * 0.22, -1, 1));
+      return round3(clamp((baseBank + cloakBank * 0.22) * bankSensitivity, -1, 1));
     }
   }
 
@@ -150,7 +183,7 @@ function resolveDiveTilt(
     const combined = clamp(Math.hypot(hx, vyMag * 0.85), 0, 1);
     if (combined > 0.005) {
       const bankSign = Math.abs(hx) >= 0.05 ? (hx > 0 ? 1 : -1) : facingSign;
-      return round3(combined * bankSign);
+      return round3(clamp(combined * bankSign * bankSensitivity, -1, 1));
     }
   }
 
@@ -158,50 +191,81 @@ function resolveDiveTilt(
 }
 
 export function resolveOrdisRiveTargets(params: OrdisRiveTargetParams): OrdisRiveTargets {
+  const appearance = parseCompanionAppearance(params.appearance ?? DEFAULT_COMPANION_APPEARANCE);
+  const profile = getCompanionBehaviorProfile(appearance);
   const behavior: OrdisBehavior = params.behavior ?? 'none';
   const reactionKind: OrdisReactionKind | null = params.reactionKind ?? null;
   const reducedMotion = Boolean(params.reduced);
+  const facingSign = params.facing === 'left' ? -1 : 1;
 
-  const baseTurnX = 0;
-  const lookDx = finiteOrZero(params.look?.dx);
-  const lidLagX = reducedMotion ? 0 : finiteOrZero(params.dragInertia?.lidLagX);
-  const cloakSwayDeg = reducedMotion ? 0 : finiteOrZero(params.dragInertia?.cloakSwayDeg);
+  const isChatterBob = behavior === 'chatter_bob' && !reducedMotion;
+  const activeTalking = (Boolean(params.talking) || isChatterBob) && !reducedMotion;
+  const moodNum = resolveMoodNum(
+    params.mood,
+    behavior,
+    reactionKind,
+    activeTalking,
+    reducedMotion,
+  );
+  const sleeping = moodNum === 7;
+  const motionMuted = reducedMotion || sleeping;
+
+  const baseTurnX = motionMuted
+    ? 0
+    : behavior === 'look_around'
+      ? facingSign * 0.52
+      : behavior === 'patrol_hop'
+        ? facingSign * 0.42
+        : 0;
+  const lookDx = motionMuted ? 0 : finiteOrZero(params.look?.dx);
+  const lidLagX = motionMuted ? 0 : finiteOrZero(params.dragInertia?.lidLagX);
+  const cloakSwayDeg = motionMuted ? 0 : finiteOrZero(params.dragInertia?.cloakSwayDeg);
   const dragTurnShift = -lidLagX * 0.016 - cloakSwayDeg * 0.008;
+  const scaledTurnX = (baseTurnX + lookDx * 0.14 + dragTurnShift) * profile.turnSensitivity;
   const turnX =
     typeof params.turnXOverride === 'number' && Number.isFinite(params.turnXOverride)
       ? round3(clamp(params.turnXOverride, -1, 1))
-      : round3(clamp(baseTurnX + lookDx * 0.14 + dragTurnShift, -1, 1));
+      : round3(clamp(scaledTurnX, -1, 1));
 
-  const isChatterBob = behavior === 'chatter_bob' && !reducedMotion;
   const bobStep =
     params.chatterBobStep === 1 || params.chatterBobStep === 2 || params.chatterBobStep === 3
       ? params.chatterBobStep
       : 0;
   const bobPose = CHATTER_BOB_POSES[bobStep] ?? CHATTER_BOB_POSES[0];
 
-  const lookDy = finiteOrZero(params.look?.dy);
-  const lidLagY = finiteOrZero(params.dragInertia?.lidLagY);
-  const lookY = round3(clamp(lookDy / 4.2 + lidLagY / 20 + (isChatterBob ? bobPose.lookY : 0), -1, 1));
+  const lookDy = motionMuted ? 0 : finiteOrZero(params.look?.dy);
+  const lidLagY = motionMuted ? 0 : finiteOrZero(params.dragInertia?.lidLagY);
+  const behaviorLookY = isChatterBob
+    ? bobPose.lookY
+    : !motionMuted && behavior === 'look_around'
+      ? profile.lookAroundYOffset
+      : !motionMuted && behavior === 'patrol_hop'
+        ? -0.06
+        : 0;
+  const lookY = round3(clamp(lookDy / 4.2 + lidLagY / 20 + behaviorLookY, -1, 1));
 
   const baseDiveTilt = resolveDiveTilt(
     params.facing,
-    params.dragInertia,
-    params.flightVelocity,
+    motionMuted ? undefined : params.dragInertia,
+    motionMuted ? null : params.flightVelocity,
     params.diveTiltOverride,
+    profile.bankSensitivity,
   );
-  const facingSign = params.facing === 'left' ? -1 : 1;
   const diveTilt =
     isChatterBob && baseDiveTilt === 0 && params.diveTiltOverride == null
-      ? round3(clamp(facingSign * bobPose.tiltScale, -1, 1))
-      : baseDiveTilt;
+      ? round3(clamp(facingSign * bobPose.tiltScale * profile.bankSensitivity, -1, 1))
+      : !motionMuted &&
+          behavior === 'patrol_hop' &&
+          baseDiveTilt === 0 &&
+          params.diveTiltOverride == null
+        ? round3(clamp(facingSign * 0.22 * profile.bankSensitivity, -1, 1))
+        : baseDiveTilt;
 
-  const activeTalking = (Boolean(params.talking) || isChatterBob) && !reducedMotion;
-  const moodNum = resolveMoodNum(params.mood, behavior, reactionKind, activeTalking);
   const rawProp = params.propKind;
   const propKind: OrdisPropKind =
     rawProp === 1 || rawProp === 2 || rawProp === 3 ? rawProp : 0;
 
-  const talking = activeTalking && moodNum !== 7;
+  const talking = activeTalking && !sleeping;
   const voiceLevel =
     talking && !reducedMotion
       ? round3(clamp(finiteOrZero(params.voiceLevel), 0, 1))
@@ -266,48 +330,50 @@ function sampleSwoop(
   dist: number,
   bankDir: number,
   restTurnX: number,
+  arcLiftScale: number,
+  bankSensitivity: number,
+  turnSensitivity: number,
 ): SwoopSample {
   const dx = targetX - startX;
   const dy = targetY - startY;
+  const coilPx = 7 * clamp(arcLiftScale, 0.35, 1.35);
+  const leadTurn = clamp(0.7 * turnSensitivity, 0, 1) * bankDir;
+  const tangentTurn = clamp(0.85 * turnSensitivity, 0, 1) * bankDir;
 
-  // Beat 1 (0.00 - 0.16): Anticipation Coil — pull back -7px & opposite arc, bank backward
   if (t <= 0.16) {
     const u = t / 0.16;
     const coil = Math.sin(Math.PI * u);
-    const x = startX - 7 * coil * ux - 7 * coil * ax;
-    const y = startY - 7 * coil * uy - 7 * coil * ay;
-    const diveTilt = -0.24 * bankDir * coil;
-    const turnX = restTurnX + (0.7 * bankDir - restTurnX) * smoothstep(u);
+    const x = startX - coilPx * coil * ux - coilPx * coil * ax;
+    const y = startY - coilPx * coil * uy - coilPx * coil * ay;
+    const diveTilt = -0.24 * bankSensitivity * bankDir * coil;
+    const turnX = restTurnX + (leadTurn - restTurnX) * smoothstep(u);
     return { x, y, diveTilt, turnX };
   }
 
-  // Beat 2 (0.16 - 0.76): High-Speed Swoop Arc — outExpo burst + 54px inward parabolic arc
   if (t <= 0.76) {
     const u = (t - 0.16) / 0.6;
     const progress = outExpoNorm(u);
-    const arc = 54 * 4 * u * (1 - u);
+    const arc = BASE_SWOOP_ARC_LIFT_PX * arcLiftScale * 4 * u * (1 - u);
     const x = startX + dx * progress + ax * arc;
     const y = startY + dy * progress + ay * arc;
-    const diveTilt = 0.92 * bankDir * Math.pow(Math.sin(Math.PI * u), 0.75);
-    const tangentTurn = 0.85 * bankDir;
+    const diveTilt = clamp(0.92 * bankSensitivity, 0, 1) * bankDir * Math.pow(Math.sin(Math.PI * u), 0.75);
     const turnBlend = u < 0.2 ? smoothstep(u / 0.2) : 1;
-    const turnX = 0.7 * bankDir + (tangentTurn - 0.7 * bankDir) * turnBlend;
+    const turnX = leadTurn + (tangentTurn - leadTurn) * turnBlend;
     return { x, y, diveTilt, turnX };
   }
 
-  // Beat 3 (0.76 - 0.92): Counter-Flare Braking — subtle overshoot + nose-up pitch reversal
   if (t <= 0.92) {
     const u = (t - 0.76) / 0.16;
     const flare = Math.sin(Math.PI * u);
-    const overshootPx = dist > 1 ? clamp(dist * 0.03, 4, 8) : 0;
+    const overshootPx =
+      (dist > 1 ? clamp(dist * 0.03, 4, 8) : 0) * clamp(arcLiftScale, 0.35, 1.25);
     const x = targetX + ux * overshootPx * flare;
     const y = targetY + uy * overshootPx * flare;
-    const diveTilt = -0.34 * bankDir * flare;
-    const turnX = 0.85 * bankDir + (restTurnX - 0.85 * bankDir) * smoothstep(u);
+    const diveTilt = -clamp(0.34 * bankSensitivity, 0, 1) * bankDir * flare;
+    const turnX = tangentTurn + (restTurnX - tangentTurn) * smoothstep(u);
     return { x, y, diveTilt, turnX };
   }
 
-  // Beat 4 (0.92 - 1.00): Damped Settle — crisp settle to target & resting 3/4 turnX
   const u = (t - 0.92) / 0.08;
   const settle = Math.sin(Math.PI * u) * (1 - u);
   const microPx = dist > 1 ? 1.5 * settle : 0;
@@ -319,13 +385,22 @@ function sampleSwoop(
   };
 }
 
+export function resolveSwoopDurationMs(
+  appearance: OrdisAppearance = DEFAULT_COMPANION_APPEARANCE,
+): number {
+  const frames = getCompanionBehaviorProfile(appearance).swoopDurationFrames;
+  return Math.max(400, Math.round(frames * 16));
+}
+
 export function computeOrdisSwoopFrame(
   progress01: number,
   start: OrdisSwoopPoint,
   target: OrdisSwoopPoint,
   arcDirX: number,
   arcDirY: number,
+  appearance: OrdisAppearance = DEFAULT_COMPANION_APPEARANCE,
 ): OrdisSwoopFrame {
+  const profile = getCompanionBehaviorProfile(appearance);
   const t = clamp(finiteOrZero(progress01), 0, 1);
   const startX = finiteOrZero(start.x);
   const startY = finiteOrZero(start.y);
@@ -372,6 +447,9 @@ export function computeOrdisSwoopFrame(
     dist,
     bankDir,
     restTurnX,
+    profile.swoopArcLiftScale,
+    profile.bankSensitivity,
+    profile.turnSensitivity,
   );
 
   let vx = 0;
@@ -380,7 +458,7 @@ export function computeOrdisSwoopFrame(
     const dt = 0.008;
     const prevT = Math.max(0, t - dt);
     const nextT = Math.min(1, t + dt);
-    const spanFrames = Math.max(1e-4, (nextT - prevT) * SWOOP_DURATION_FRAMES);
+    const spanFrames = Math.max(1e-4, (nextT - prevT) * profile.swoopDurationFrames);
     const prevSample = sampleSwoop(
       prevT,
       startX,
@@ -394,6 +472,9 @@ export function computeOrdisSwoopFrame(
       dist,
       bankDir,
       restTurnX,
+      profile.swoopArcLiftScale,
+      profile.bankSensitivity,
+      profile.turnSensitivity,
     );
     const nextSample = sampleSwoop(
       nextT,
@@ -408,6 +489,9 @@ export function computeOrdisSwoopFrame(
       dist,
       bankDir,
       restTurnX,
+      profile.swoopArcLiftScale,
+      profile.bankSensitivity,
+      profile.turnSensitivity,
     );
     vx = round3((nextSample.x - prevSample.x) / spanFrames);
     vy = round3((nextSample.y - prevSample.y) / spanFrames);
@@ -424,6 +508,42 @@ export function computeOrdisSwoopFrame(
     diveTilt: t >= 1 ? 0 : round3(clamp(cur.diveTilt, -1, 1)),
     turnX: t >= 1 ? restTurnX : round3(clamp(cur.turnX, -1, 1)),
     facing,
+  };
+}
+
+export function computeSwoopTrajectory(params: {
+  start: OrdisSwoopPoint;
+  target: OrdisSwoopPoint;
+  arcDirX: number;
+  arcDirY: number;
+  appearance?: OrdisAppearance;
+  sampleCount?: number;
+}): OrdisSwoopTrajectory {
+  const appearance = parseCompanionAppearance(params.appearance ?? DEFAULT_COMPANION_APPEARANCE);
+  const profile = getCompanionBehaviorProfile(appearance);
+  const steps = Math.max(
+    4,
+    Math.min(240, Math.round(params.sampleCount ?? profile.swoopDurationFrames)),
+  );
+  const frames: OrdisSwoopFrame[] = [];
+  for (let i = 0; i <= steps; i += 1) {
+    frames.push(
+      computeOrdisSwoopFrame(
+        i / steps,
+        params.start,
+        params.target,
+        params.arcDirX,
+        params.arcDirY,
+        appearance,
+      ),
+    );
+  }
+  return {
+    appearance,
+    durationFrames: profile.swoopDurationFrames,
+    durationMs: resolveSwoopDurationMs(appearance),
+    arcLiftPx: round3(BASE_SWOOP_ARC_LIFT_PX * profile.swoopArcLiftScale),
+    frames,
   };
 }
 
@@ -447,29 +567,49 @@ export type OrdisPhysiology = {
   wingPulseBoost: number;
 };
 
-/** Maps normalized 0..1 avatar coordinates to Ordis anatomical hit zones. */
-export function classifyOrdisBodyZone(normX: number, normY: number): OrdisBodyZone {
+/** Maps normalized 0..1 avatar coordinates to companion anatomical hit zones. */
+export function classifyOrdisBodyZone(
+  normX: number,
+  normY: number,
+  appearance: OrdisAppearance = DEFAULT_COMPANION_APPEARANCE,
+): OrdisBodyZone {
+  const zones = getCompanionPetSpec(appearance).hitZones;
   const x = clamp(finiteOrZero(normX), 0, 1);
   const y = clamp(finiteOrZero(normY), 0, 1);
-  if (y < 0.3 && x >= 0.25 && x <= 0.75) return 'crown_headpat';
-  if (y >= 0.3 && y <= 0.58 && x >= 0.34 && x <= 0.66) return 'optic_eye';
-  if (x < 0.34) return 'left_wing';
-  if (x > 0.66) return 'right_wing';
+  if (y < zones.crownMaxY && x >= zones.crownMinX && x <= zones.crownMaxX) {
+    return 'crown_headpat';
+  }
+  if (
+    y >= zones.opticMinY &&
+    y <= zones.opticMaxY &&
+    x >= zones.opticMinX &&
+    x <= zones.opticMaxX
+  ) {
+    return 'optic_eye';
+  }
+  if (x < zones.opticMinX) return 'left_wing';
+  if (x > zones.opticMaxX) return 'right_wing';
   return 'core';
 }
 
-/** Detects a gentle horizontal head-pat stroke across Ordis's crown within 1400ms. */
+/** Detects a gentle horizontal head-pat stroke across the companion's crown within 1400ms. */
 export function detectHeadPatStroke(
   samples: readonly OrdisPointerSample[],
+  appearance: OrdisAppearance = DEFAULT_COMPANION_APPEARANCE,
 ): boolean {
   if (samples.length < 4) return false;
+  const headPatMaxY = getCompanionPetSpec(appearance).hitZones.headPatMaxY;
 
   const valid: OrdisPointerSample[] = [];
   for (const s of samples) {
     if (
       Number.isFinite(s.normX) &&
       Number.isFinite(s.normY) &&
-      Number.isFinite(s.atMs)
+      Number.isFinite(s.atMs) &&
+      s.normX >= -0.08 &&
+      s.normX <= 1.08 &&
+      s.normY >= -0.08 &&
+      s.normY <= 1.08
     ) {
       valid.push({
         normX: clamp(s.normX, 0, 1),
@@ -485,7 +625,7 @@ export function detectHeadPatStroke(
   if (windowed.length < 4) return false;
 
   let startIdx = windowed.length;
-  while (startIdx > 0 && windowed[startIdx - 1].normY <= 0.42) {
+  while (startIdx > 0 && windowed[startIdx - 1].normY <= headPatMaxY) {
     startIdx -= 1;
   }
   const stroke = windowed.slice(startIdx);
@@ -537,17 +677,32 @@ export function detectHeadPatStroke(
   return reversals >= 2 && totalTravel >= 0.45;
 }
 
-/** Maps continuous valence (-1..1) and energy (0..1) to idle physiological cadence. */
+/** Maps continuous valence and energy to idle physiological cadence. */
 export function resolveOrdisPhysiology(
   valence: number,
   energy: number,
+  appearance: OrdisAppearance = DEFAULT_COMPANION_APPEARANCE,
 ): OrdisPhysiology {
+  const petId = parseCompanionAppearance(appearance);
+  const profile = getCompanionBehaviorProfile(petId);
   const v = clamp(finiteOrZero(valence), -1, 1);
   const e = clamp(finiteOrZero(energy), 0, 1);
 
-  const blinkIntervalMs = Math.round(clamp(5600 - e * 2800 + v * 250, 1800, 6800));
-  const hoverSpeedScale = round3(clamp(0.72 + e * 0.56 + v * 0.08, 0.6, 1.5));
-  const hoverAmpScale = round3(clamp(0.76 + e * 0.48 + v * 0.1, 0.6, 1.45));
+  const [minBlink, maxBlink] = profile.blinkIntervalMs;
+  const blinkSpan = Math.max(800, maxBlink - minBlink);
+  const blinkIntervalMs = Math.round(
+    clamp(
+      maxBlink - e * blinkSpan * 0.82 + v * (blinkSpan * 0.07),
+      Math.round(minBlink * 0.72),
+      Math.round(maxBlink * 1.08),
+    ),
+  );
+  const hoverSpeedScale = round3(
+    clamp((0.72 + e * 0.56 + v * 0.08) * profile.hoverSpeedFactor, 0.5, 1.6),
+  );
+  const hoverAmpScale = round3(
+    clamp((0.76 + e * 0.48 + v * 0.1) * profile.hoverAmpFactor, 0.5, 1.5),
+  );
   const wingPulseBoost = round3(
     clamp(e * 0.65 + Math.max(0, v) * 0.25 + Math.max(0, -v) * 0.1, 0, 1),
   );

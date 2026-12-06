@@ -1,9 +1,9 @@
 import type {ResourceDrop} from './resourceSourceModel';
 import {planResources,type ResourceRecipe} from './resourcePlan.ts';
 import {pendingCrafts,type PendingOutput} from './pendingCrafts.ts';
-export type DemandCatalog={descriptionsZh?:Record<string,string>;dropSources?:Record<string,ResourceDrop[]>;ids:string[];resourceIds?:string[];blueprintIds:string[];goalIds:string[];recipes:Record<string,ResourceRecipe>;pendingRecipeOutputs?:Record<string,PendingOutput>};
+export type DemandCatalog={descriptions?:Record<string,string>;descriptionsZh?:Record<string,string>;dropSources?:Record<string,ResourceDrop[]>;ids:string[];resourceIds?:string[];blueprintIds:string[];goalIds:string[];recipes:Record<string,ResourceRecipe>;pendingRecipeOutputs?:Record<string,PendingOutput>};
 export type DemandSnapshot={complete:boolean;missingOwnedGroups?:string[]|null;counts:Record<string,number>;masteryRank?:number|null;credits?:number|null;pendingRecipes?:Record<string,number>|null;favorites?:string[];ranks?:Record<string,number>;masteryAccount?:{ranksComplete?:boolean}|null};
-export const OPTIONAL_PROGRESSION_OWNED_GROUPS:ReadonlySet<string>=new Set(['Sentinels','SentinelWeapons','SpaceSuits','SpaceGuns','SpaceMelee','KubrowPets','MoaPets','Hoverboards','MechSuits','SpecialItems','OperatorAmps','CrewShipHarnesses','LevelKeys','FlavourItems','WeaponSkins']);
+export const OPTIONAL_PROGRESSION_OWNED_GROUPS:ReadonlySet<string>=new Set(['Sentinels','SentinelWeapons','SpaceSuits','SpaceGuns','SpaceMelee','KubrowPets','MoaPets','Hoverboards','MechSuits','SpecialItems','OperatorAmps','CrewShipHarnesses','FusionTreasures','LevelKeys','FlavourItems','WeaponSkins']);
 export function isInventoryAvailable(snapshot:{complete?:boolean;missingOwnedGroups?:readonly string[]|null}|null|undefined):boolean{
  if(!snapshot)return false;
  if(snapshot.complete===true)return true;

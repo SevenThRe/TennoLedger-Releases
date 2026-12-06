@@ -680,7 +680,9 @@ html[data-custom-theme='true'] .cmdSheet input.cmdModelSearchInput {
 
 .cmdUserTurn {
   display: flex;
-  justify-content: flex-end;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
 }
 
 .cmdUserPromptCard {
@@ -694,6 +696,27 @@ html[data-custom-theme='true'] .cmdSheet input.cmdModelSearchInput {
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.cmdUserTurnMeta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  min-height: 20px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.cmdUserTurnMeta.has-branches,
+.cmdUserTurn:hover .cmdUserTurnMeta,
+.cmdUserTurn:focus-within .cmdUserTurnMeta {
+  opacity: 0.86;
+}
+
+.cmdUserTurn:hover .cmdUserTurnMeta.has-branches,
+.cmdUserTurn:focus-within .cmdUserTurnMeta.has-branches {
+  opacity: 1;
 }
 
 .cmdAssistantTurn {
@@ -1902,6 +1925,35 @@ html[data-custom-theme='true'] .cmdSheet input.cmdModelSearchInput {
   flex-wrap: wrap;
 }
 
+.cmdAssetIcon {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.cmdAssetIcon.is-sm {
+  width: 14px;
+  height: 14px;
+}
+
+.cmdAssetIcon.is-xs {
+  width: 12px;
+  height: 12px;
+}
+
+.cmdAssetIcon.is-muted {
+  opacity: 0.65;
+}
+
+.cmdMarketArrow {
+  color: var(--cmd-text-muted);
+  font-size: 11px;
+  line-height: 1;
+}
+
 .cmdMarketCheckWrap {
   display: inline-flex;
   align-items: center;
@@ -1910,11 +1962,97 @@ html[data-custom-theme='true'] .cmdSheet input.cmdModelSearchInput {
 }
 
 .cmdMarketCheckWrap input[type='checkbox'] {
-  width: 14px;
-  height: 14px;
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
   margin: 0;
-  accent-color: var(--cmd-accent);
+  border-radius: 5px;
+  border: 1px solid var(--ui-line-strong, rgba(255, 255, 255, 0.24));
+  background: color-mix(in srgb, var(--color-bg-1, #0c101b) 78%, transparent);
+  display: grid;
+  place-items: center;
   cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.cmdMarketCheckWrap input[type='checkbox']:checked {
+  border-color: var(--color-tab-lighter, #9a7cff);
+  background: var(--color-tab-active, #5923cb);
+}
+
+.cmdMarketCheckWrap input[type='checkbox']:checked::after {
+  content: '';
+  width: 4px;
+  height: 8px;
+  border: solid #fff;
+  border-width: 0 1.8px 1.8px 0;
+  transform: rotate(45deg) translate(-0.5px, -0.5px);
+}
+
+.cmdMarketCheckWrap input[type='checkbox']:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cmdMarketPlanList {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.cmdMarketPlanItem {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--cmd-surface-input);
+  border: 1px solid var(--cmd-line-subtle);
+  cursor: pointer;
+}
+
+.cmdMarketPlanItem input[type='checkbox'] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  border-radius: 5px;
+  border: 1px solid var(--ui-line-strong, rgba(255, 255, 255, 0.24));
+  background: color-mix(in srgb, var(--color-bg-1, #0c101b) 78%, transparent);
+  display: grid;
+  place-items: center;
+  flex: none;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.cmdMarketPlanItem input[type='checkbox']:checked {
+  border-color: var(--color-tab-lighter, #9a7cff);
+  background: var(--color-tab-active, #5923cb);
+}
+
+.cmdMarketPlanItem input[type='checkbox']:checked::after {
+  content: '';
+  width: 4px;
+  height: 8px;
+  border: solid #fff;
+  border-width: 0 1.8px 1.8px 0;
+  transform: rotate(45deg) translate(-0.5px, -0.5px);
+}
+
+.cmdMarketPlanItem input[type='checkbox']:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cmdMarketPlanItemBody {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
 }
 
 .cmdMarketOpPill {
@@ -2432,23 +2570,26 @@ html[data-custom-theme='true'] .cmdSheet .cmdMarketInlineField.is-qty input[type
 }
 
 .cmdSheet button.cmdUserEditBtn {
-  opacity: 0;
   flex: none;
-  padding: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
   border: 0;
   border-radius: 5px;
   background: transparent;
   color: var(--cmd-text-muted);
   cursor: pointer;
-  transition: opacity 120ms ease, color 120ms ease;
-}
-
-.cmdUserTurn:hover button.cmdUserEditBtn,
-.cmdUserTurn:focus-within button.cmdUserEditBtn {
-  opacity: 1;
+  box-shadow: none;
+  transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
 }
 
 .cmdSheet button.cmdUserEditBtn:hover {
+  background: color-mix(in srgb, var(--cmd-accent-soft) 14%, transparent);
   color: var(--cmd-accent-soft);
 }
 

@@ -75,13 +75,40 @@ export default defineConfig(({ command }) => ({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/echarts') || id.includes('node_modules/zrender')) return 'charts';
-          if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/') || id.includes('node_modules/scheduler/')) return 'react';
-          if (id.includes('node_modules/i18next') || id.includes('node_modules/react-i18next')) return 'i18n';
-          if (id.includes('node_modules/framer-motion') || id.includes('node_modules/motion')) return 'motion';
-          if (id.includes('node_modules/@rive-app')) return 'rive';
-          if (id.includes('node_modules/pinyin-pro')) return 'pinyin';
-          if (id.includes('officialItemNamesData')) return 'official-names';
+          const norm = id.replace(/\\/g, '/');
+          if (norm.includes('node_modules/echarts') || norm.includes('node_modules/zrender')) return 'charts';
+          if (norm.includes('node_modules/react/') || norm.includes('node_modules/react-dom/') || norm.includes('node_modules/scheduler/')) return 'react';
+          if (norm.includes('node_modules/i18next') || norm.includes('node_modules/react-i18next')) return 'i18n';
+          if (norm.includes('node_modules/framer-motion') || norm.includes('node_modules/motion') || norm.includes('node_modules/@number-flow/') || norm.includes('node_modules/number-flow/')) return 'motion';
+          if (norm.includes('node_modules/@rive-app')) return 'rive';
+          if (norm.includes('node_modules/pinyin-pro')) return 'pinyin';
+          if (norm.includes('node_modules/zod/')) return 'zod';
+          if (norm.includes('node_modules/ai/')) return 'ai-core';
+          const aiSdkMatch = norm.match(/\/node_modules\/@ai-sdk\/([^/]+)\//);
+          if (aiSdkMatch) {
+            const pkg = aiSdkMatch[1];
+            if (pkg === 'provider' || pkg === 'provider-utils') return 'ai-provider';
+            return `ai-sdk-${pkg}`;
+          }
+          if (
+            norm.includes('node_modules/react-markdown/') ||
+            norm.includes('node_modules/remark-gfm/') ||
+            norm.includes('node_modules/unified/') ||
+            norm.includes('node_modules/micromark') ||
+            norm.includes('node_modules/mdast-util-') ||
+            norm.includes('node_modules/remark-') ||
+            norm.includes('node_modules/hast-') ||
+            norm.includes('node_modules/unist-') ||
+            norm.includes('node_modules/vfile')
+          ) {
+            return 'markdown';
+          }
+          if (norm.includes('node_modules/lucide-react/') || norm.includes('node_modules/@radix-ui/')) return 'icons';
+          if (norm.includes('node_modules/@tauri-apps/')) return 'tauri';
+          if (norm.includes('node_modules/@dnd-kit/')) return 'dnd-kit';
+          if (norm.includes('node_modules/@tanstack/react-virtual/') || norm.includes('node_modules/@tanstack/virtual-core/')) return 'virtual';
+          if (norm.includes('officialItemNamesData')) return 'official-names';
+          if (norm.includes('communityThemes.json')) return 'theme-presets';
           return undefined;
         },
       },

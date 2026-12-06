@@ -1,13 +1,7 @@
 import {
-  AlertTriangle,
-  Check,
-  CheckCircle2,
-  Coins,
   Copy,
   Pause,
   Play,
-  RefreshCw,
-  ShoppingCart,
   SkipForward,
 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
@@ -521,7 +515,7 @@ export default function MissingPurchaseCard({
       <div className="cmdBentoStack">
         <div className="cmdBentoRow">
           <div className="cmdBentoTitleLine">
-            <ShoppingCart size={14} className="cmdGoldIcon" />
+            <img className="cmdAssetIcon" src="/reference/ui/wfMarketIcon.png" alt="" />
             <strong>{title}</strong>
           </div>
           <div className="ordisRankSwitch" role="group" aria-label={L('采购等级', 'Purchase rank')}>
@@ -547,7 +541,7 @@ export default function MissingPurchaseCard({
         <div className="ordisPurchaseSummaryBar">
           <div className="cmdPillRow">
             <span className="cmdPillMicro is-gold cmdTabular">
-              <Coins size={11} />
+              <img className="cmdAssetIcon is-xs" src="/reference/ui/platinum.png" alt="" />
               {L(`待购 ${remainingItems.length} 项 · 约 `, `${remainingItems.length} left · ~`)}
               <MotionNumber value={totalCost} suffix="p" />
             </span>
@@ -649,7 +643,7 @@ export default function MissingPurchaseCard({
                     )}
                     {item.ownedNow ? (
                       <span className="cmdPillMicro is-mint">
-                        <CheckCircle2 size={11} />
+                        <img className="cmdAssetIcon is-xs" src="/reference/ui/tick.png" alt="" />
                         {L('已入库', 'Owned')}
                       </span>
                     ) : (
@@ -680,7 +674,7 @@ export default function MissingPurchaseCard({
                           `Trade event did not confirm rank >= R${item.requiredRank}; verify rank or sync inventory`,
                         )}
                       >
-                        <AlertTriangle size={10} />
+                        <img className="cmdAssetIcon is-xs" src="/reference/ui/warning.png" alt="" />
                         {L(`需核对 R${item.requiredRank}`, `Verify R${item.requiredRank}`)}
                       </span>
                     )}
@@ -703,7 +697,7 @@ export default function MissingPurchaseCard({
                               : undefined
                           }
                         >
-                          <AlertTriangle size={10} />
+                          <img className="cmdAssetIcon is-xs" src="/reference/ui/warning.png" alt="" />
                           {L('偏贵', 'High')}
                         </span>
                       )}
@@ -715,7 +709,7 @@ export default function MissingPurchaseCard({
                   <div className="ordisPurchaseRowBottom">
                     {isBusy ? (
                       <span className="ordisPurchaseMeta">
-                        <RefreshCw size={11} className="ordisSpinIcon" />
+                        <img className="cmdAssetIcon is-xs ordisSpinIcon" src="/reference/ui/repeat.png" alt="" />
                         {L('拉取实时盘口…', 'Fetching live sellers…')}
                       </span>
                     ) : offer ? (
@@ -730,7 +724,7 @@ export default function MissingPurchaseCard({
                             className="cmdGhostCardBtn is-gold"
                             onClick={() => void handleCopyWhisper(item)}
                           >
-                            {isCopied ? <Check size={11} /> : <Copy size={11} />}
+                            {isCopied ? <img className="cmdAssetIcon is-xs" src="/reference/ui/tick.png" alt="" /> : <Copy size={11} />}
                             <span>{isCopied ? L('已复制', 'Copied') : L('复制密语', 'Copy Whisper')}</span>
                           </button>
                           {item.offers.length > 1 && (

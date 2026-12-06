@@ -1,9 +1,20 @@
+import {itemName} from './itemNames.ts';
 import {searchText} from './searchText.ts';
 import type {MarketRankingRow} from './marketRankingModel.ts';
+import {normalizePendingEntries,type PendingSnapshotLike} from './pendingFoundryModel.ts';
+
+function firstNonEmpty(...values:(string|null|undefined)[]):string{
+ for(const value of values){
+  const trimmed=value?.trim();
+  if(trimmed&&!trimmed.includes('\uFFFD'))return trimmed;
+ }
+ return '';
+}
 
 export type BountyRarity='common'|'uncommon'|'rare';
 export type BountyRarityFilter='all'|BountyRarity;
 export type BountyRotation='A'|'B'|'C';
+export type BountyChallengeMode='any'|'exclude'|'include';
 
 export type BountyReward={
  itemId:string;
@@ -76,6 +87,11 @@ export type BountySubscription={
  itemNameEn:string|null;
  missionType:string|null;
  challengeId:string|null;
+ tierKeys?:string[];
+ jobTypes?:string[];
+ missionTypes?:string[];
+ challengeMode?:BountyChallengeMode;
+ challengeIds?:string[];
  createdAt:string;
 };
 
@@ -190,14 +206,140 @@ export interface BountyPriceIndex{
 
 export type BountySubscriptionTarget={
  syndicate:string;
- tierKey:string;
- rarity:BountyRarityFilter;
+ tierKey?:string;
+ rarity?:BountyRarityFilter;
  itemId?:string|null;
  itemNameZh?:string|null;
  itemNameEn?:string|null;
  missionType?:string|null;
  challengeId?:string|null;
+ tierKeys?:readonly string[];
+ jobTypes?:readonly string[];
+ missionTypes?:readonly string[];
+ challengeMode?:BountyChallengeMode;
+ challengeIds?:readonly string[];
 };
+
+export type BountySubscriptionDraft=BountySubscriptionTarget&{
+ id?:string;
+ enabled?:boolean;
+ createdAt?:string;
+};
+
+export type BountyTierOption={
+ tierKey:string;
+ tierIndex:number;
+ isSteelPath:boolean;
+ isNarmer:boolean;
+ isVault:boolean;
+};
+
+export type BountyChallengeGroup={
+ groupKey:string;
+ zh:string;
+ en:string;
+ descZh:string;
+ descEn:string;
+ challengeIds:string[];
+};
+
+export type BountySubscriptionSummary={
+ title:string;
+ subtitle:string;
+ tooltip:string;
+};
+
+export type BountyChallengeToggleResult={
+ subscriptions:BountySubscription[];
+ excluded:boolean;
+ challengeIds:string[];
+ challengeTitleZh:string;
+ challengeTitleEn:string;
+};
+
+export type BountySubscriptionMergeResult={
+ subscriptions:BountySubscription[];
+ addedCount:number;
+ skippedCount:number;
+};
+
+export type BountyFarmingRecommendation={
+ id:string;
+ goal:'aya';
+ syndicate:string;
+ jobType:string;
+ tierKeys:readonly string[];
+ titleZh:string;
+ aliasZh?:string;
+ titleEn:string;
+ playstyleZh:string;
+ playstyleEn:string;
+ summaryZh:string;
+ summaryEn:string;
+ ayaRateLabelZh:string;
+ ayaRateLabelEn:string;
+ target:BountySubscriptionTarget;
+};
+
+export type BountyJobOption={
+ jobType:string;
+ zh:string;
+ en:string;
+ isNarmer:boolean;
+ recommendation:BountyFarmingRecommendation|null;
+};
+
+export const CETUS_SEARCH_AND_RESCUE_JOB_TYPE='/Lotus/Types/Gameplay/Eidolon/Jobs/RescueBountyResc';
+export const CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE='/Lotus/Types/Gameplay/Eidolon/Jobs/ReclamationBountyCache';
+export const CETUS_AYA_FARM_TIERS=['tier5','steelPath'] as const;
+
+export const BOUNTY_FARMING_RECOMMENDATIONS:readonly BountyFarmingRecommendation[]=[
+ {
+  id:'cetus-aya-search-and-rescue',
+  goal:'aya',
+  syndicate:'CetusSyndicate',
+  jobType:CETUS_SEARCH_AND_RESCUE_JOB_TYPE,
+  tierKeys:CETUS_AYA_FARM_TIERS,
+  titleZh:'搜索并救援',
+  titleEn:'Search and Rescue',
+  playstyleZh:'单刷 / 组队',
+  playstyleEn:'Solo / Squad',
+  summaryZh:'强制罚站等待阶段最少，最终阶段为救援人质，配合 Volt/Nova 加速或 Archwing 几秒即可结束，单刷和组队都很丝滑。',
+  summaryEn:'Fewest forced wait stages; final hostage rescue finishes in seconds with Volt/Nova speed or Archwing — smooth solo and in squads.',
+  ayaRateLabelZh:'5级 / 钢铁 · 阿耶 33% / 终段 38.8%',
+  ayaRateLabelEn:'T5 / SP · Aya 33% / Final 38.8%',
+  target:{
+   syndicate:'CetusSyndicate',
+   tierKeys:CETUS_AYA_FARM_TIERS,
+   rarity:'all',
+   itemId:null,
+   jobTypes:[CETUS_SEARCH_AND_RESCUE_JOB_TYPE],
+  },
+ },
+ {
+  id:'cetus-aya-find-hidden-artifact',
+  goal:'aya',
+  syndicate:'CetusSyndicate',
+  jobType:CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE,
+  tierKeys:CETUS_AYA_FARM_TIERS,
+  titleZh:'找出遗失的器物',
+  aliasZh:'寻找隐藏的神器',
+  titleEn:'Find the Hidden Artifact',
+  playstyleZh:'极限车队',
+  playstyleEn:'Speedrun Squad',
+  summaryZh:'极限速刷车队首选，只要随出的阶段里没有「洞穴储藏箱」，全程无卡点，刷取阿耶效率极高。',
+  summaryEn:'Speedrun squad favorite — as long as no Cave Cache stage rolls, there are zero bottlenecks for top Aya farming speed.',
+  ayaRateLabelZh:'5级 / 钢铁 · 阿耶 33% / 终段 38.8%',
+  ayaRateLabelEn:'T5 / SP · Aya 33% / Final 38.8%',
+  target:{
+   syndicate:'CetusSyndicate',
+   tierKeys:CETUS_AYA_FARM_TIERS,
+   rarity:'all',
+   itemId:null,
+   jobTypes:[CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE],
+  },
+ },
+];
 
 export const BOUNTY_SYNDICATE_ORDER=[
  'CetusSyndicate',
@@ -286,6 +428,23 @@ export function bountyRotationProgress(activation:string,expiry:string,now=Date.
  return Math.max(0,Math.min(100,((now-start)/(end-start))*100));
 }
 
+export function nextBountyBoundaryMs(bounties:readonly BountySyndicate[],now=Date.now()):number|null{
+ let next=Infinity;
+ const consider=(iso:string)=>{
+  const ms=Date.parse(iso);
+  if(Number.isFinite(ms)&&ms>now&&ms<next)next=ms;
+ };
+ for(const syn of bounties){
+  consider(syn.activation);
+  consider(syn.expiry);
+  for(const job of syn.jobs){
+   consider(job.activation);
+   consider(job.expiry);
+  }
+ }
+ return Number.isFinite(next)?next:null;
+}
+
 export function groupRewardsByRarity(rewards:readonly BountyReward[]):Record<BountyRarity,BountyReward[]>{
  const groups:Record<BountyRarity,BountyReward[]>={common:[],uncommon:[],rare:[]};
  for(const reward of rewards){
@@ -294,12 +453,238 @@ export function groupRewardsByRarity(rewards:readonly BountyReward[]):Record<Bou
  return groups;
 }
 
+const VALID_TIER_KEYS=[
+ 'all',
+ 'tier1',
+ 'tier2',
+ 'tier3',
+ 'tier4',
+ 'tier5',
+ 'tier6',
+ 'steelPath',
+ 'narmer',
+ 'vault1',
+ 'vault2',
+ 'vault3',
+ 'ghoul1',
+ 'ghoul2',
+ 'plagueStar',
+ 'plagueStarSp',
+ 'lich',
+] as const;
+
+const VALID_TIER_SET=new Set<string>(VALID_TIER_KEYS);
+const VALID_RARITY_SET=new Set<string>(['all','common','uncommon','rare']);
+const TIER_SORT_WEIGHT=new Map<string,number>(VALID_TIER_KEYS.map((k,idx)=>[k,idx]));
+
+const MISSION_ZH_MAP:Readonly<Record<string,string>>={
+ Extermination:'歼灭',
+ Capture:'捕获',
+ Defense:'防御',
+ 'Mirror Defense':'镜像防御',
+ 'Mobile Defense':'移动防御',
+ Survival:'生存',
+ Excavation:'挖掘',
+ Interception:'拦截',
+ Spy:'间谍',
+ Rescue:'救援',
+ Sabotage:'破坏',
+ Assassination:'刺杀',
+ Disruption:'中断',
+ Alchemy:'炼金',
+ Skirmish:'前哨战',
+ Volatile:'易变',
+ Orphix:'奥影',
+ Assault:'强袭',
+ Hijack:'劫持',
+ Hive:'清巢',
+ 'Infested Salvage':'清巢回收',
+ Defection:'叛逃',
+ 'Void Flood':'虚空洪流',
+ 'Void Cascade':'虚空覆涌',
+ 'Void Armageddon':'虚空大决战',
+};
+
+const SYNDICATE_CANONICAL_MISSIONS:Readonly<Record<string,readonly string[]>>={
+ CetusSyndicate:[],
+ SolarisSyndicate:[],
+ EntratiSyndicate:[],
+ ZarimanSyndicate:['Extermination','Mobile Defense','Void Cascade','Void Flood','Void Armageddon'],
+ EntratiLabSyndicate:['Extermination','Alchemy','Mirror Defense','Survival','Disruption','Assassination'],
+ HexSyndicate:['Extermination','Survival','Defense','Capture','Assassination'],
+};
+
+const SYNDICATE_CHALLENGE_PREFIXES:Readonly<Record<string,readonly string[]>>={
+ CetusSyndicate:['/Lotus/Types/Challenges/Eidolon/'],
+ SolarisSyndicate:['/Lotus/Types/Challenges/Venus/','/Lotus/Types/Challenges/Solaris/'],
+ EntratiSyndicate:['/Lotus/Types/Challenges/Deimos/','/Lotus/Types/Challenges/InfestedMicroplanet/'],
+ ZarimanSyndicate:['/Lotus/Types/Challenges/Zariman/'],
+ EntratiLabSyndicate:['/Lotus/Types/Challenges/EntratiLab/'],
+ HexSyndicate:['/Lotus/Types/Challenges/Vania/'],
+};
+
+const SYNDICATE_DEFAULT_HIGH_TIERS:Readonly<Record<string,readonly string[]>>={
+ ZarimanSyndicate:['tier4','tier5'],
+ EntratiLabSyndicate:['tier4','tier5'],
+ HexSyndicate:['tier5','tier6'],
+};
+
+export function bountyMissionLabel(missionType:string,en=false):string{
+ const trimmed=missionType.trim();
+ if(en)return trimmed;
+ return MISSION_ZH_MAP[trimmed]??trimmed;
+}
+
+function dedupeTierKeys(keys:readonly string[]):string[]{
+ const filtered:string[]=[];
+ const seen=new Set<string>();
+ for(const raw of keys){
+  const key=raw.trim();
+  if(!key||!VALID_TIER_SET.has(key)||seen.has(key))continue;
+  if(key==='all')return ['all'];
+  seen.add(key);
+  filtered.push(key);
+ }
+ return filtered.sort((a,b)=>(TIER_SORT_WEIGHT.get(a)??99)-(TIER_SORT_WEIGHT.get(b)??99));
+}
+
+function dedupeMissionTypes(types:readonly string[]):string[]{
+ const out:string[]=[];
+ const seenLower=new Set<string>();
+ for(const raw of types){
+  const trimmed=raw.trim();
+  if(!trimmed)continue;
+  const lower=trimmed.toLowerCase();
+  if(seenLower.has(lower))continue;
+  seenLower.add(lower);
+  out.push(trimmed);
+ }
+ return out;
+}
+
+function dedupeJobTypes(types:readonly string[]):string[]{
+ const out:string[]=[];
+ const seen=new Set<string>();
+ for(const raw of types){
+  const trimmed=raw.trim();
+  if(!trimmed||seen.has(trimmed))continue;
+  seen.add(trimmed);
+  out.push(trimmed);
+ }
+ return out;
+}
+
+export function effectiveSubscriptionTiers(
+ sub:Pick<BountySubscription,'tierKey'|'tierKeys'>,
+):string[]{
+ if(sub.tierKeys&&sub.tierKeys.length>0){
+  const deduped=dedupeTierKeys(sub.tierKeys);
+  if(deduped.length>0)return deduped;
+ }
+ const fallback=sub.tierKey?.trim()||'all';
+ return [VALID_TIER_SET.has(fallback)?fallback:'all'];
+}
+
+export function effectiveSubscriptionJobTypes(
+ sub:Pick<BountySubscription,'jobTypes'>,
+):string[]{
+ if(sub.jobTypes&&sub.jobTypes.length>0){
+  return dedupeJobTypes(sub.jobTypes);
+ }
+ return [];
+}
+
+export function effectiveSubscriptionMissions(
+ sub:Pick<BountySubscription,'missionType'|'missionTypes'>,
+):string[]{
+ if(sub.missionTypes&&sub.missionTypes.length>0){
+  return dedupeMissionTypes(sub.missionTypes);
+ }
+ return sub.missionType?.trim()?[sub.missionType.trim()]:[];
+}
+
+export function effectiveSubscriptionChallenges(
+ sub:Pick<BountySubscription,'challengeId'|'challengeMode'|'challengeIds'>,
+):{mode:BountyChallengeMode;ids:string[]}{
+ const mode:BountyChallengeMode=sub.challengeMode??'any';
+ const ids=[...new Set((sub.challengeIds??[]).map(s=>s.trim()).filter(Boolean))];
+ if((mode==='exclude'||mode==='include')&&ids.length>0){
+  return {mode,ids};
+ }
+ if(mode==='any'&&ids.length===0&&sub.challengeId?.trim()){
+  return {mode:'include',ids:[sub.challengeId.trim()]};
+ }
+ return {mode:'any',ids:[]};
+}
+
+export function subscriptionCoversTier(
+ sub:Pick<BountySubscription,'enabled'|'syndicate'|'tierKey'|'tierKeys'>,
+ syndicate:string,
+ tierKey:string,
+):boolean{
+ if(!sub.enabled)return false;
+ if(sub.syndicate!=='all'&&sub.syndicate!==syndicate)return false;
+ const tiers=effectiveSubscriptionTiers(sub);
+ return tiers.includes('all')||tiers.includes(tierKey);
+}
+
+export function resolveJobMissionType(
+ job:{missionType:string|null;nodeId?:string|null},
+):string|null{
+ const trimmed=job.missionType?.trim()??'';
+ if(trimmed&&trimmed.toLowerCase()!=='unknown'){
+  return trimmed;
+ }
+ if(job.nodeId==='SolNode850')return 'Capture';
+ return null;
+}
+
+export function isJobChallengeExcluded(
+ subs:readonly BountySubscription[],
+ job:Pick<BountyJob,'syndicate'|'tierKey'|'missionType'|'challengeId'>&{nodeId?:string|null},
+):boolean{
+ if(!job.challengeId)return false;
+ return subs.some(sub=>{
+  if(!sub.enabled||sub.itemId||sub.rarity!=='all')return false;
+  if(!subscriptionCoversTier(sub,job.syndicate,job.tierKey))return false;
+  const missions=effectiveSubscriptionMissions(sub);
+  if(missions.length>0){
+   const jobMt=resolveJobMissionType(job)?.toLowerCase()??'';
+   if(!jobMt||!missions.some(m=>m.toLowerCase()===jobMt))return false;
+  }
+  return (sub.challengeMode??'any')==='exclude'&&(sub.challengeIds??[]).includes(job.challengeId!);
+ });
+}
+
 export function matchesBountySubscription(sub:BountySubscription,job:BountyJob):BountyReward[]|null{
  if(!sub.enabled)return null;
  if(sub.syndicate!=='all'&&sub.syndicate!==job.syndicate)return null;
- if(sub.tierKey!=='all'&&sub.tierKey!==job.tierKey)return null;
- if(sub.missionType&&sub.missionType!==job.missionType)return null;
- if(sub.challengeId&&sub.challengeId!==job.challengeId)return null;
+ if(sub.tierKeys&&sub.tierKeys.length>0){
+  if(!sub.tierKeys.includes('all')&&!sub.tierKeys.includes(job.tierKey))return null;
+ }else if(sub.tierKey!=='all'&&sub.tierKey!==job.tierKey){
+  return null;
+ }
+ if(sub.jobTypes&&sub.jobTypes.length>0){
+  const jobJt=job.jobType?.trim()??'';
+  if(!jobJt||!sub.jobTypes.some(jt=>jt.trim()===jobJt))return null;
+ }
+ if(sub.missionTypes&&sub.missionTypes.length>0){
+  const jobMt=resolveJobMissionType(job)?.toLowerCase()??'';
+  if(!jobMt)return null;
+  if(!sub.missionTypes.some(m=>m.trim().toLowerCase()===jobMt))return null;
+ }else if(sub.missionType&&sub.missionType.trim()){
+  const jobMt=resolveJobMissionType(job)?.toLowerCase()??'';
+  if(!jobMt||jobMt!==sub.missionType.trim().toLowerCase())return null;
+ }
+ const chMode:BountyChallengeMode=sub.challengeMode??'any';
+ const chIds=sub.challengeIds??[];
+ if(chMode==='exclude'&&chIds.length>0){
+  if(job.challengeId&&chIds.includes(job.challengeId))return null;
+ }else if(chMode==='include'&&chIds.length>0){
+  if(!job.challengeId||!chIds.includes(job.challengeId))return null;
+ }else if(chMode==='any'&&chIds.length===0&&sub.challengeId){
+  if(job.challengeId!==sub.challengeId)return null;
+ }
  if(!sub.itemId&&sub.rarity==='all')return [];
  const matched=job.rewards.filter(reward=>
   (sub.rarity==='all'||reward.rarity===sub.rarity)
@@ -329,41 +714,107 @@ export function findActiveBountyMatches(
 }
 
 export function normalizeTarget(target:BountySubscriptionTarget){
+ const tierKeys=target.tierKeys&&target.tierKeys.length>0
+  ?dedupeTierKeys(target.tierKeys)
+  :[];
+ const rawSingleTier=target.tierKey?.trim()||'all';
+ const singleTier=VALID_TIER_SET.has(rawSingleTier)?rawSingleTier:'all';
+ const tierKey=tierKeys.length===1
+  ?tierKeys[0]
+  :tierKeys.length>1
+   ?'all'
+   :singleTier;
+ const missionTypes=target.missionTypes&&target.missionTypes.length>0
+  ?dedupeMissionTypes(target.missionTypes)
+  :[];
+ const jobTypes=target.jobTypes&&target.jobTypes.length>0
+  ?dedupeJobTypes(target.jobTypes)
+  :[];
+ const missionType=missionTypes.length===1
+  ?missionTypes[0]
+  :missionTypes.length>1
+   ?null
+   :(target.missionType?.trim()||null);
+ const rawChallengeIds=target.challengeIds&&target.challengeIds.length>0
+  ?[...new Set(target.challengeIds.map(s=>s.trim()).filter(Boolean))]
+  :[];
+ const rawMode:BountyChallengeMode=target.challengeMode??'any';
+ const challengeMode:BountyChallengeMode=(rawMode==='exclude'||rawMode==='include')&&rawChallengeIds.length>0
+  ?rawMode
+  :'any';
+ const challengeIds=challengeMode==='any'?[]:rawChallengeIds;
+ const challengeId=challengeIds.length>0
+  ?null
+  :(target.challengeId?.trim()||null);
+ const rarity:BountyRarityFilter=target.rarity&&VALID_RARITY_SET.has(target.rarity)
+  ?target.rarity
+  :'all';
  return {
-  syndicate:target.syndicate||'all',
-  tierKey:target.tierKey||'all',
-  rarity:target.rarity||'all',
+  syndicate:target.syndicate?.trim()||'all',
+  tierKey,
+  rarity,
   itemId:target.itemId??null,
   itemNameZh:target.itemNameZh??null,
   itemNameEn:target.itemNameEn??null,
-  missionType:target.missionType??null,
-  challengeId:target.challengeId??null,
+  missionType,
+  challengeId,
+  tierKeys,
+  jobTypes,
+  missionTypes,
+  challengeMode,
+  challengeIds,
  };
+}
+
+export function canonicalSubscriptionSignature(
+ sub:Pick<BountySubscription,'syndicate'|'tierKey'|'rarity'|'itemId'|'missionType'|'challengeId'|'tierKeys'|'jobTypes'|'missionTypes'|'challengeMode'|'challengeIds'>,
+):string{
+ const tiers=effectiveSubscriptionTiers(sub);
+ const jobTypes=[...effectiveSubscriptionJobTypes(sub)].sort();
+ const missions=effectiveSubscriptionMissions(sub).map(m=>m.toLowerCase()).sort();
+ const ch=effectiveSubscriptionChallenges(sub);
+ const sortedChIds=[...ch.ids].sort();
+ return JSON.stringify([
+  sub.syndicate||'all',
+  tiers,
+  sub.rarity||'all',
+  sub.itemId??null,
+  jobTypes,
+  missions,
+  ch.mode,
+  sortedChIds,
+ ]);
 }
 
 export function findMatchingSubscription(
  subs:readonly BountySubscription[],
  target:BountySubscriptionTarget,
 ):BountySubscription|undefined{
- const norm=normalizeTarget(target);
- return subs.find(sub=>
-  sub.syndicate===norm.syndicate
-  &&sub.tierKey===norm.tierKey
-  &&sub.rarity===norm.rarity
-  &&(sub.itemId??null)===norm.itemId
-  &&(sub.missionType??null)===norm.missionType
-  &&(sub.challengeId??null)===norm.challengeId,
- );
+ const sig=canonicalSubscriptionSignature(normalizeTarget(target));
+ return subs.find(sub=>canonicalSubscriptionSignature(sub)===sig);
+}
+
+function makeSubscriptionId():string{
+ return typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function'
+  ?crypto.randomUUID()
+  :`bounty-sub-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
+}
+
+function validSubscriptionId(id:string|undefined):string{
+ if(id&&id.length<=64&&!id.includes(':')&&!/[\u0000-\u001f\u007f]/.test(id)){
+  return id;
+ }
+ return makeSubscriptionId();
 }
 
 export function createBountySubscription(
  target:BountySubscriptionTarget,
  createdAt=new Date().toISOString(),
- id=typeof crypto!=='undefined'&&typeof crypto.randomUUID==='function'?crypto.randomUUID():`bounty-sub-${Date.now()}-${Math.random().toString(36).slice(2,8)}`,
+ id=makeSubscriptionId(),
 ):BountySubscription{
  const norm=normalizeTarget(target);
- return {
-  id,
+ const sub:BountySubscription={
+  id:validSubscriptionId(id),
   enabled:true,
   syndicate:norm.syndicate,
   tierKey:norm.tierKey,
@@ -375,6 +826,14 @@ export function createBountySubscription(
   challengeId:norm.challengeId,
   createdAt,
  };
+ if(norm.tierKeys.length>0)sub.tierKeys=norm.tierKeys;
+ if(norm.jobTypes.length>0)sub.jobTypes=norm.jobTypes;
+ if(norm.missionTypes.length>0)sub.missionTypes=norm.missionTypes;
+ if(norm.challengeMode!=='any'&&norm.challengeIds.length>0){
+  sub.challengeMode=norm.challengeMode;
+  sub.challengeIds=norm.challengeIds;
+ }
+ return sub;
 }
 
 export function toggleBountySubscriptionList(
@@ -387,6 +846,31 @@ export function toggleBountySubscriptionList(
   return {subscriptions:subs.filter(sub=>sub.id!==existing.id),added:false};
  }
  return {subscriptions:[createBountySubscription(target,createdAt),...subs],added:true};
+}
+
+export function upsertBountySubscription(
+ subs:readonly BountySubscription[],
+ draft:BountySubscriptionDraft,
+ createdAt=new Date().toISOString(),
+):BountySubscription[]{
+ if(draft.id){
+  const existingIdx=subs.findIndex(s=>s.id===draft.id);
+  if(existingIdx>=0){
+   const prev=subs[existingIdx];
+   const updated=createBountySubscription(draft,draft.createdAt??prev.createdAt,prev.id);
+   updated.enabled=draft.enabled??prev.enabled;
+   return subs.map((s,idx)=>idx===existingIdx?updated:s);
+  }
+ }
+ const duplicate=findMatchingSubscription(subs,draft);
+ if(duplicate){
+  const updated=createBountySubscription(draft,duplicate.createdAt,duplicate.id);
+  updated.enabled=draft.enabled??true;
+  return subs.map(s=>s.id===duplicate.id?updated:s);
+ }
+ const created=createBountySubscription(draft,draft.createdAt??createdAt,draft.id);
+ if(draft.enabled!==undefined)created.enabled=draft.enabled;
+ return [created,...subs].slice(0,100);
 }
 
 export function buildCatalogRewardRows(
@@ -537,43 +1021,203 @@ export function catalogDecksForRotation(
 
 const VALID_BOUNTY_SYNDICATES=new Set<string>(BOUNTY_SYNDICATE_ORDER);
 
+export const BOUNTY_CONTRACT_ICON_PATH='/reference/bounties/bounty.png';
+export const BOUNTY_CHALLENGE_ICON_PATH='/reference/bounties/challenge.png';
+
 export function syndicateIconPath(tag:string):string{
  return VALID_BOUNTY_SYNDICATES.has(tag)?`/syndicates/${tag}.png`:'/reference/ui/world.png';
 }
 
-export type BountyTierTone='t1'|'t2'|'t3'|'t4'|'t5'|'sp'|'narmer'|'vault'|'lich'|'event';
+export type BountyTierTone='t1'|'t2'|'t3'|'t4'|'t5'|'t6'|'sp'|'narmer'|'vault'|'lich'|'event';
+
+export type BountyTierVisual={
+ badge:string;
+ tone:BountyTierTone;
+ icon:string;
+ fullColor?:boolean;
+};
+
+export function tierVisualForKey(tierKey:string,tierIndex?:number):BountyTierVisual{
+ if(tierKey==='steelPath'||tierKey==='plagueStarSp'){
+  return {badge:'SP',tone:'sp',icon:'/reference/bounties/steel-path.png'};
+ }
+ if(tierKey==='narmer'){
+  return {badge:'N',tone:'narmer',icon:'/reference/bounties/narmer.png',fullColor:true};
+ }
+ if(tierKey==='vault1'||tierKey==='vault2'||tierKey==='vault3'){
+  const vNum=/^vault([1-3])$/.exec(tierKey)?.[1]??'1';
+  return {badge:`V${vNum}`,tone:'vault',icon:`/reference/bounties/vault${vNum}.png`};
+ }
+ if(tierKey==='lich'){
+  return {badge:'C',tone:'lich',icon:'/reference/bounties/coda.png'};
+ }
+ if(tierKey==='ghoul1'||tierKey==='ghoul2'){
+  return {badge:tierKey==='ghoul2'?'G2':'G1',tone:'event',icon:'/reference/bounties/ghoul.png'};
+ }
+ if(tierKey==='plagueStar'){
+  return {badge:'PS',tone:'event',icon:'/reference/bounties/plague-star.png'};
+ }
+ if(tierKey==='all'){
+  return {badge:'*',tone:'t1',icon:BOUNTY_CONTRACT_ICON_PATH};
+ }
+ const explicitTier=/^tier([1-6])$/.exec(tierKey);
+ const rank=explicitTier
+  ?Number(explicitTier[1])
+  :Math.min(6,Math.max(1,tierIndex??1));
+ const tones=['t1','t2','t3','t4','t5','t6'] as const;
+ return {
+  badge:String(rank),
+  tone:tones[rank-1],
+  icon:`/reference/bounties/tier${rank}.png`,
+ };
+}
 
 export function bountyTierVisual(
  job:Pick<BountyJob,'tierKey'|'tierIndex'|'isSteelPath'|'isNarmer'|'isVault'>,
-):{badge:string;tone:BountyTierTone;icon?:string}{
+):BountyTierVisual{
  if(job.isSteelPath||job.tierKey==='steelPath'||job.tierKey==='plagueStarSp'){
-  return {badge:'SP',tone:'sp',icon:'/reference/ui/expert.png'};
+  return tierVisualForKey('steelPath',job.tierIndex);
  }
  if(job.isNarmer||job.tierKey==='narmer'){
-  return {badge:'N',tone:'narmer',icon:'/reference/ui/crown.png'};
+  return tierVisualForKey('narmer',job.tierIndex);
  }
  if(job.tierKey==='vault1'||job.tierKey==='vault2'||job.tierKey==='vault3'||job.isVault){
-  const suffix=/^\w*?(\d)$/.exec(job.tierKey)?.[1]??String(Math.max(1,job.tierIndex));
-  return {badge:`V${suffix}`,tone:'vault'};
+  const vNum=/^vault([1-3])$/.exec(job.tierKey)?.[1]
+   ??String(Math.min(3,Math.max(1,job.tierIndex)));
+  return tierVisualForKey(`vault${vNum}`,Number(vNum));
  }
- if(job.tierKey==='lich'){
-  return {badge:'C',tone:'lich',icon:'/reference/ui/warning.png'};
- }
- if(job.tierKey==='ghoul1'||job.tierKey==='ghoul2'||job.tierKey==='plagueStar'){
-  return {badge:'E',tone:'event'};
- }
- const tones=['t1','t2','t3','t4','t5'] as const;
- const clamped=Math.min(4,Math.max(0,job.tierIndex-1));
- return {badge:String(Math.max(1,job.tierIndex)),tone:tones[clamped]};
+ return tierVisualForKey(job.tierKey,job.tierIndex);
 }
+
+export function missionTypeIconPath(
+ missionType:string|null|undefined,
+ syndicateTag?:string|null,
+):string|null{
+ const key=(missionType??'').trim().toLowerCase();
+ if(!key||key==='unknown')return null;
+ if(key==='hell-scrub'||(syndicateTag==='HexSyndicate'&&key==='survival')){
+  return '/reference/bounties/mission-hell-scrub.png';
+ }
+ if(key==='legacyte harvest'||(syndicateTag==='HexSyndicate'&&key==='capture')){
+  return '/reference/bounties/mission-legacyte-harvest.png';
+ }
+ if(key.includes('exterminat'))return '/reference/bounties/mission-extermination.png';
+ if(key==='mirror defense'||key.includes('mirror'))return '/reference/bounties/mission-mirror-defense.png';
+ if(key==='mobile defense'||key.includes('mobile'))return '/reference/bounties/mission-mobile-defense.png';
+ if(key.includes('defense')||key.includes('defend'))return '/reference/bounties/mission-defense.png';
+ if(key.includes('survival'))return '/reference/bounties/mission-survival.png';
+ if(key.includes('capture'))return '/reference/bounties/mission-capture.png';
+ if(key.includes('assassinat'))return '/reference/bounties/mission-assassination.png';
+ if(key.includes('alchemy'))return '/reference/bounties/mission-alchemy.png';
+ if(key.includes('void cascade')||key.includes('cascade'))return '/reference/bounties/mission-void-cascade.png';
+ if(key.includes('void flood')||key.includes('flood'))return '/reference/bounties/mission-void-flood.png';
+ if(key.includes('void armageddon')||key.includes('armageddon'))return '/reference/bounties/mission-void-armageddon.png';
+ if(key.includes('disrupt'))return '/reference/bounties/mission-disruption.png';
+ if(key.includes('spy'))return '/reference/bounties/mission-spy.png';
+ return BOUNTY_CONTRACT_ICON_PATH;
+}
+
+export type BountySubscriptionIconVisual={
+ syndicateIcon:string;
+ overlayIcon:string;
+ tone:BountyTierTone;
+ badge:string;
+ fullColor?:boolean;
+};
+
+export function subscriptionIconVisual(sub:BountySubscription):BountySubscriptionIconVisual{
+ const syndicateIcon=VALID_BOUNTY_SYNDICATES.has(sub.syndicate)
+  ?`/syndicates/${sub.syndicate}.png`
+  :BOUNTY_CONTRACT_ICON_PATH;
+ const tiers=effectiveSubscriptionTiers(sub);
+ const missions=effectiveSubscriptionMissions(sub);
+ const ch=effectiveSubscriptionChallenges(sub);
+ const tierVis=tiers.length===1&&tiers[0]!=='all'
+  ?tierVisualForKey(tiers[0])
+  :tiers.length>1&&!tiers.includes('all')
+   ?tierVisualForKey(tiers[tiers.length-1])
+   :{badge:'*',tone:'t4' as BountyTierTone,icon:BOUNTY_CONTRACT_ICON_PATH};
+ const singleMissionIcon=missions.length===1
+  ?missionTypeIconPath(missions[0],sub.syndicate)
+  :null;
+ const isAyaRec=isCetusAyaRecommendedSubscription(sub);
+ const overlayIcon=isAyaRec
+  ?'/reference/ui/aya.webp'
+  :(singleMissionIcon
+   ??(tiers.includes('all')&&ch.mode!=='any'&&ch.ids.length>0
+    ?BOUNTY_CHALLENGE_ICON_PATH
+    :tierVis.icon));
+ return {
+  syndicateIcon,
+  overlayIcon,
+  tone:tierVis.tone,
+  badge:tierVis.badge,
+  ...(isAyaRec||overlayIcon==='/reference/bounties/narmer.png'?{fullColor:true}:{}),
+ };
+}
+
+export const GENERIC_BLUEPRINT_ARTWORK='/reference/artwork/7103cbbb3146baadbd3ca506.png';
+
+export const BOUNTY_ITEM_ID_ALIASES:Readonly<Record<string,string>>={
+ '/Lotus/Types/Items/Deimos/InfestedWyrmBlood':'/Lotus/Types/Game/FishBait/Infested/InfestedFishBaitA',
+};
+
+export const FOCUS_LENS_RANK1_ICON='/reference/bounties/focus-lens-1.png';
+export const FOCUS_LENS_RANK2_ICON='/reference/artwork/44b1eeb7a84496ff07ef96f1.png';
+export const FOCUS_LENS_RANK3_ICON='/reference/artwork/1f92856dc4bca43b575b5aeb.png';
+export const FOCUS_LENS_RANK4_ICON='/reference/artwork/ed551612d7d5700d1db83c2b.png';
+
+export const FOCUS_SCHOOL_ICONS:Readonly<Record<string,string>>={
+ Attack:'/reference/bounties/focus-school-madurai.png',
+ Defense:'/reference/bounties/focus-school-vazarin.png',
+ Tactic:'/reference/bounties/focus-school-naramon.png',
+ Power:'/reference/bounties/focus-school-zenurik.png',
+ Ward:'/reference/bounties/focus-school-unairu.png',
+};
+
+export type BountyRewardIcon={
+ src:string;
+ isModCard:boolean;
+ overlaySrc?:string;
+ isBlueprintArt?:boolean;
+};
 
 export function resolveBountyRewardIcon(
  reward:Pick<BountyReward,'itemId'|'en'|'category'>,
  catalogIcons:Readonly<Record<string,string>>,
-):{src:string;isModCard:boolean}{
- const direct=catalogIcons[reward.itemId];
- if(direct){
-  return {src:direct,isModCard:direct.startsWith('/reference/mod-cards/')};
+):BountyRewardIcon{
+ if(reward.itemId==='/Lotus/Types/Recipes/Lens/GenericLensOstronBlueprint'){
+  return {src:FOCUS_LENS_RANK3_ICON,isModCard:false,isBlueprintArt:true};
+ }
+ if(reward.itemId==='/Lotus/Types/Recipes/Lens/GenericLensLuaBlueprint'){
+  return {src:FOCUS_LENS_RANK4_ICON,isModCard:false,isBlueprintArt:true};
+ }
+ const focusMatch=/\/Upgrades\/Focus\/(Attack|Defense|Tactic|Power|Ward)Lens(Greater|Ostron|Lua)?$/.exec(reward.itemId);
+ if(focusMatch){
+  const school=focusMatch[1];
+  const tier=focusMatch[2]??'';
+  const src=tier==='Greater'
+   ?FOCUS_LENS_RANK2_ICON
+   :tier==='Ostron'
+    ?FOCUS_LENS_RANK3_ICON
+    :tier==='Lua'
+     ?FOCUS_LENS_RANK4_ICON
+     :FOCUS_LENS_RANK1_ICON;
+  return {
+   src,
+   isModCard:false,
+   overlaySrc:FOCUS_SCHOOL_ICONS[school],
+  };
+ }
+ const aliasId=BOUNTY_ITEM_ID_ALIASES[reward.itemId];
+ const directRaw=catalogIcons[reward.itemId]||(aliasId?catalogIcons[aliasId]:undefined);
+ if(directRaw&&directRaw!==GENERIC_BLUEPRINT_ARTWORK){
+  const isBlueprintArt=reward.category==='blueprint'||/Blueprint$/i.test(reward.itemId);
+  return {
+   src:directRaw,
+   isModCard:directRaw.startsWith('/reference/mod-cards/'),
+   ...(isBlueprintArt?{isBlueprintArt:true}:{}),
+  };
  }
  if(reward.category==='aya'||reward.itemId==='/Lotus/Types/Items/MiscItems/SchismKey'){
   return {src:'/reference/ui/aya.webp',isModCard:false};
@@ -593,19 +1237,337 @@ export function resolveBountyRewardIcon(
   if(lower.includes('requiem')||lower.includes('t5void'))return {src:'/reference/ui/fissure-tier-requiem.png',isModCard:false};
   return {src:'/reference/ui/fissure.webp',isModCard:false};
  }
+ if(reward.itemId==='@orofusex-b'||reward.itemId==='/Lotus/Types/Items/FusionTreasures/OroFusexOrnamentB'){
+  return {src:'/reference/artwork/93070015ad3656b38634e1ca.png',isModCard:false};
+ }
+ if(reward.itemId==='/Lotus/Types/Items/FusionTreasures/OroFusexOrnamentA'){
+  return {src:'/reference/artwork/fc04a4d23fdf2b59f1515da8.png',isModCard:false};
+ }
+ if(reward.itemId==='/Lotus/Types/Items/Deimos/InfestedWyrmBlood'){
+  return {src:'/reference/artwork/db7cddfac57f70d3e040882d.png',isModCard:false};
+ }
  if(reward.itemId.includes('/Upgrades/Focus/')){
-  if(reward.itemId.includes('AttackLens'))return {src:'/reference/polarities/madurai.png',isModCard:false};
-  if(reward.itemId.includes('DefenseLens'))return {src:'/reference/polarities/vazarin.png',isModCard:false};
-  if(reward.itemId.includes('TacticLens'))return {src:'/reference/polarities/naramon.png',isModCard:false};
-  return {src:'/reference/ui/mastery.png',isModCard:false};
+  return {src:FOCUS_LENS_RANK1_ICON,isModCard:false};
  }
  if(reward.itemId.includes('OroFusexOrnament')){
-  return {src:'/reference/ui/star2.png',isModCard:false};
+  return {src:'/reference/artwork/93070015ad3656b38634e1ca.png',isModCard:false};
  }
  if(reward.category==='mod')return {src:'/reference/ui/mods.png',isModCard:false};
- if(reward.category==='blueprint')return {src:'/reference/ui/build.png',isModCard:false};
+ if(reward.category==='blueprint')return {src:'/reference/ui/build.png',isModCard:false,isBlueprintArt:true};
  if(reward.category==='lore')return {src:'/reference/ui/book.png',isModCard:false};
  return {src:'/reference/ui/ingredient.png',isModCard:false};
+}
+
+export const BOUNTY_EQUIPMENT_CATEGORIES=new Set<string>([
+ 'warframe',
+ 'primary',
+ 'secondary',
+ 'melee',
+ 'archgun',
+ 'archmelee',
+ 'sentinel',
+ 'pet',
+ 'archwing',
+ 'necramech',
+ 'companion',
+ 'kdrive',
+ 'amp',
+]);
+
+export type CatalogGraphItem={
+ id?:string;
+ name?:string;
+ zh?:string;
+ category?:string;
+ maxRank?:number;
+ displayParts?:readonly {itemId?:string}[];
+ recipe?:{parts?:readonly {itemId?:string}[]}|null;
+};
+
+export type BountyRecipeEquipmentNode={
+ id:string;
+ zh:string;
+ en:string;
+ category:string;
+ maxRank:number;
+ blueprintId:string|null;
+};
+
+export type BountyRecipeDirectTarget={
+ id:string;
+ zh:string;
+ en:string;
+ category:string;
+};
+
+export type BountyRecipeGraph={
+ directCraftTarget:ReadonlyMap<string,BountyRecipeDirectTarget>;
+ parentEquipments:ReadonlyMap<string,readonly BountyRecipeEquipmentNode[]>;
+};
+
+export const EMPTY_BOUNTY_RECIPE_GRAPH:BountyRecipeGraph={
+ directCraftTarget:new Map(),
+ parentEquipments:new Map(),
+};
+
+export type BountyOwnershipStatus=
+ |'unknown'
+ |'missing'
+ |'owned'
+ |'blueprint-only'
+ |'crafting'
+ |'crafted-part'
+ |'crafted-equipment'
+ |'mastered';
+
+export type BountyRewardOwnership={
+ status:BountyOwnershipStatus;
+ isBlueprint:boolean;
+ ownedCount:number|null;
+ craftedCount:number;
+ craftPhase:'claimable'|'crafting'|null;
+ parentLabelZh:string|null;
+ parentLabelEn:string|null;
+ parentProgressText:string|null;
+};
+
+export type BountyOwnershipSnapshotLike={
+ complete?:boolean;
+ counts?:Record<string,number>|null;
+ ranks?:Record<string,number>|null;
+ helminth?:string[]|null;
+}|null|undefined;
+
+function isTrackableRecipePart(partId:string):boolean{
+ return /Blueprint$|\/Recipes\/|\/WeaponParts\/|\/Mechs\//i.test(partId);
+}
+
+export function buildBountyRecipeGraph(items:readonly CatalogGraphItem[]):BountyRecipeGraph{
+ const byId=new Map<string,CatalogGraphItem>();
+ for(const item of items){
+  if(item.id&&!byId.has(item.id)){
+   byId.set(item.id,item);
+  }
+ }
+
+ const bpCandidates=new Map<string,BountyRecipeDirectTarget[]>();
+ for(const item of items){
+  if(!item.id||!item.recipe?.parts?.length)continue;
+  for(const part of item.recipe.parts){
+   const pid=part.itemId;
+   if(!pid||!/Blueprint$/i.test(pid))continue;
+   const target:BountyRecipeDirectTarget={
+    id:item.id,
+    zh:firstNonEmpty(item.zh,item.name,item.id),
+    en:firstNonEmpty(item.name,item.zh,item.id),
+    category:item.category??'',
+   };
+   const list=bpCandidates.get(pid);
+   if(list)list.push(target);
+   else bpCandidates.set(pid,[target]);
+  }
+ }
+
+ const directCraftTarget=new Map<string,BountyRecipeDirectTarget>();
+ for(const [bpId,targets] of bpCandidates.entries()){
+  const unique=new Map(targets.map(t=>[t.id,t]));
+  if(unique.size===1){
+   directCraftTarget.set(bpId,unique.values().next().value!);
+  }else{
+   const eq=targets.find(t=>BOUNTY_EQUIPMENT_CATEGORIES.has(t.category));
+   if(eq)directCraftTarget.set(bpId,eq);
+  }
+ }
+
+ const parentMap=new Map<string,BountyRecipeEquipmentNode[]>();
+ const attachParent=(partId:string,node:BountyRecipeEquipmentNode)=>{
+  const list=parentMap.get(partId);
+  if(list){
+   if(!list.some(existing=>existing.id===node.id))list.push(node);
+  }else{
+   parentMap.set(partId,[node]);
+  }
+ };
+
+ for(const item of items){
+  if(!item.id||!item.category||!BOUNTY_EQUIPMENT_CATEGORIES.has(item.category))continue;
+  const directParts=[
+   ...(item.recipe?.parts??[]),
+   ...(item.displayParts??[]),
+  ];
+  if(directParts.length===0)continue;
+  const mainBlueprintId=
+   (item.recipe?.parts??[]).find(p=>p.itemId&&/Blueprint$/i.test(p.itemId))?.itemId
+   ??directParts.find(p=>p.itemId&&/Blueprint$/i.test(p.itemId))?.itemId
+   ??null;
+  const node:BountyRecipeEquipmentNode={
+   id:item.id,
+   zh:firstNonEmpty(item.zh,item.name,item.id),
+   en:firstNonEmpty(item.name,item.zh,item.id),
+   category:item.category,
+   maxRank:typeof item.maxRank==='number'&&item.maxRank>0?item.maxRank:30,
+   blueprintId:mainBlueprintId,
+  };
+  for(const part of directParts){
+   const pid=part.itemId;
+   if(!pid)continue;
+   if(!isTrackableRecipePart(pid))continue;
+   const partItem=byId.get(pid);
+   attachParent(pid,node);
+   for(const subPart of partItem?.recipe?.parts??[]){
+    const subId=subPart.itemId;
+    if(!subId)continue;
+    if(isTrackableRecipePart(subId)){
+     attachParent(subId,node);
+    }
+   }
+  }
+ }
+
+ return {directCraftTarget,parentEquipments:parentMap};
+}
+
+export function buildPendingRecipePhaseMap(
+ snapshot:PendingSnapshotLike,
+ nowMs=Date.now(),
+):ReadonlyMap<string,'claimable'|'crafting'>{
+ const map=new Map<string,'claimable'|'crafting'>();
+ const normalized=normalizePendingEntries(snapshot);
+ if(!normalized)return map;
+ for(const entry of normalized.entries){
+  if(!entry.itemType)continue;
+  const completionMs=entry.completionAt?Date.parse(entry.completionAt):NaN;
+  const phase=Number.isFinite(completionMs)&&completionMs<=nowMs?'claimable':'crafting';
+  const prev=map.get(entry.itemType);
+  if(!prev||phase==='claimable'){
+   map.set(entry.itemType,phase);
+  }
+ }
+ return map;
+}
+
+function readSnapshotCount(counts:Record<string,number>|null|undefined,complete:boolean|undefined,id:string):number|null{
+ if(!counts)return complete?0:null;
+ if(Object.hasOwn(counts,id))return counts[id];
+ const alias=BOUNTY_ITEM_ID_ALIASES[id];
+ if(alias&&Object.hasOwn(counts,alias))return counts[alias];
+ return complete?0:null;
+}
+
+export function resolveBountyRewardOwnership(
+ reward:Pick<BountyReward,'itemId'|'category'>,
+ snapshot:BountyOwnershipSnapshotLike,
+ recipeGraph:BountyRecipeGraph,
+ pendingPhases?:ReadonlyMap<string,'claimable'|'crafting'>,
+):BountyRewardOwnership{
+ const isBlueprint=reward.category==='blueprint'||/Blueprint$/i.test(reward.itemId);
+ if(!snapshot||!reward.itemId.startsWith('/Lotus/')){
+  return {
+   status:'unknown',
+   isBlueprint,
+   ownedCount:null,
+   craftedCount:0,
+   craftPhase:null,
+   parentLabelZh:null,
+   parentLabelEn:null,
+   parentProgressText:null,
+  };
+ }
+
+ const counts=snapshot.counts??undefined;
+ const ranks=snapshot.ranks??undefined;
+ const helminth=snapshot.helminth??undefined;
+ const ownedCount=readSnapshotCount(counts,snapshot.complete,reward.itemId);
+ const directTarget=recipeGraph.directCraftTarget.get(reward.itemId);
+ const directCraftedCount=directTarget?(counts&&Object.hasOwn(counts,directTarget.id)?counts[directTarget.id]:0):0;
+ const directPendingPhase=pendingPhases?.get(reward.itemId)??null;
+ const parents=recipeGraph.parentEquipments.get(reward.itemId)??[];
+
+ if(parents.length>0){
+  let masteredCount=0;
+  let builtCount=0;
+  let parentCraftingPhase:'claimable'|'crafting'|null=null;
+  for(const parent of parents){
+   const rank=ranks&&Object.hasOwn(ranks,parent.id)?ranks[parent.id]:-1;
+   const isMastered=rank>=parent.maxRank;
+   const isOwned=(counts&&Object.hasOwn(counts,parent.id)?counts[parent.id]:0)>0
+    ||(helminth?.includes(parent.id)??false);
+   if(isMastered)masteredCount++;
+   if(isMastered||isOwned)builtCount++;
+   const bpPhase=parent.blueprintId?pendingPhases?.get(parent.blueprintId):undefined;
+   if(bpPhase==='claimable'||(!parentCraftingPhase&&bpPhase==='crafting')){
+    parentCraftingPhase=bpPhase;
+   }
+  }
+  const allMastered=masteredCount===parents.length;
+  const allBuilt=builtCount===parents.length;
+  const effectiveCrafting=directPendingPhase??parentCraftingPhase;
+  const parentLabelZh=parents.map(p=>p.zh).join(' / ');
+  const parentLabelEn=parents.map(p=>p.en).join(' / ');
+  const parentProgressText=parents.length>1?`${builtCount}/${parents.length}`:null;
+
+  let status:BountyOwnershipStatus;
+  if(allMastered)status='mastered';
+  else if(allBuilt)status='crafted-equipment';
+  else if(directCraftedCount>0)status='crafted-part';
+  else if(effectiveCrafting)status='crafting';
+  else if((ownedCount??0)>0)status=isBlueprint?'blueprint-only':'owned';
+  else if(ownedCount===0)status='missing';
+  else status='unknown';
+
+  return {
+   status,
+   isBlueprint,
+   ownedCount,
+   craftedCount:directCraftedCount,
+   craftPhase:status==='crafting'?effectiveCrafting:null,
+   parentLabelZh,
+   parentLabelEn,
+   parentProgressText,
+  };
+ }
+
+ if(isBlueprint){
+  let status:BountyOwnershipStatus;
+  if(directPendingPhase)status='crafting';
+  else if(directCraftedCount>0)status='crafted-part';
+  else if((ownedCount??0)>0)status='blueprint-only';
+  else if(ownedCount===0)status='missing';
+  else status='unknown';
+
+  return {
+   status,
+   isBlueprint:true,
+   ownedCount,
+   craftedCount:directCraftedCount,
+   craftPhase:directPendingPhase,
+   parentLabelZh:directTarget?.zh??null,
+   parentLabelEn:directTarget?.en??null,
+   parentProgressText:null,
+  };
+ }
+
+ const status:BountyOwnershipStatus=(ownedCount??0)>0
+  ?'owned'
+  :ownedCount===0
+   ?'missing'
+   :'unknown';
+ return {
+  status,
+  isBlueprint:false,
+  ownedCount,
+  craftedCount:0,
+  craftPhase:null,
+  parentLabelZh:null,
+  parentLabelEn:null,
+  parentProgressText:null,
+ };
+}
+
+export function formatCompactOwnedCount(count:number):string{
+ if(count<1000)return `×${count}`;
+ if(count<10_000)return `×${(count/1000).toFixed(1).replace(/\.0$/,'')}k`;
+ return `×${Math.floor(count/1000)}k`;
 }
 
 export function cleanChallengeDesc(desc:string):string{
@@ -818,7 +1780,7 @@ export function formatBountyInlineChipName(
  reward:Pick<BountyReward,'zh'|'en'|'quantity'>,
  en=false,
 ):string{
- const raw=en?reward.en:reward.zh;
+ const raw=itemName({name:reward.en,zh:reward.zh},en);
  if((reward.zh.includes('债券')||reward.en.includes('Debt-Bond'))&&reward.quantity>1){
   return `${reward.quantity}× ${raw}`;
  }
@@ -884,11 +1846,835 @@ export function collectBountyWarmupSlugs(
  for(const reward of rewards){
   const row=lookupMarketRow(reward,priceIndex);
   if(!row||seen.has(row.slug))continue;
-  // Skip rows already carrying a fresh quote to avoid flooding the global wm_rate queue.
   if(!row.stale&&Boolean(row.priceFetchedAt))continue;
   seen.add(row.slug);
   out.push(row.slug);
   if(out.length>=limit)break;
  }
  return out;
+}
+
+export function listSyndicateTierOptions(
+ catalog:BountyCatalog|null,
+ bounties:readonly BountySyndicate[],
+ syndicateTag:string,
+):BountyTierOption[]{
+ const map=new Map<string,BountyTierOption>();
+ const addOption=(opt:BountyTierOption)=>{
+  if(!VALID_TIER_SET.has(opt.tierKey)||opt.tierKey==='all')return;
+  if(!map.has(opt.tierKey))map.set(opt.tierKey,opt);
+ };
+
+ if(catalog){
+  for(const deck of Object.values(catalog.decks)){
+   if(syndicateTag!=='all'&&!deck.applicableSyndicates.includes(syndicateTag))continue;
+   if(deck.isEvent)continue;
+   addOption({
+    tierKey:deck.tierKey,
+    tierIndex:deck.tierIndex,
+    isSteelPath:deck.isSteelPath,
+    isNarmer:deck.isNarmer,
+    isVault:deck.isVault,
+   });
+   if(deck.tierKey==='tier5'&&['CetusSyndicate','SolarisSyndicate','EntratiSyndicate'].includes(syndicateTag)){
+    addOption({
+     tierKey:'steelPath',
+     tierIndex:6,
+     isSteelPath:true,
+     isNarmer:false,
+     isVault:false,
+    });
+   }
+  }
+ }
+
+ for(const syn of bounties){
+  if(syndicateTag!=='all'&&syn.tag!==syndicateTag)continue;
+  for(const job of syn.jobs){
+   addOption({
+    tierKey:job.tierKey,
+    tierIndex:job.tierIndex,
+    isSteelPath:job.isSteelPath,
+    isNarmer:job.isNarmer,
+    isVault:job.isVault,
+   });
+  }
+ }
+
+ if(map.size===0){
+  const fallbackKeys=syndicateTag==='HexSyndicate'
+   ?['tier1','tier2','tier3','tier4','tier5','tier6','lich']
+   :['tier1','tier2','tier3','tier4','tier5'];
+  fallbackKeys.forEach((key,idx)=>{
+   addOption({
+    tierKey:key,
+    tierIndex:idx+1,
+    isSteelPath:key==='steelPath',
+    isNarmer:key==='narmer',
+    isVault:key.startsWith('vault'),
+   });
+  });
+ }
+
+ return [...map.values()].sort((a,b)=>{
+  if(a.tierIndex!==b.tierIndex)return a.tierIndex-b.tierIndex;
+  return (TIER_SORT_WEIGHT.get(a.tierKey)??99)-(TIER_SORT_WEIGHT.get(b.tierKey)??99);
+ });
+}
+
+export function listSyndicateMissionOptions(
+ syndicateTag:string,
+ bounties:readonly BountySyndicate[]=[],
+):string[]{
+ const seed:string[]=[];
+ if(syndicateTag==='all'){
+  for(const list of Object.values(SYNDICATE_CANONICAL_MISSIONS)){
+   seed.push(...list);
+  }
+ }else{
+  seed.push(...(SYNDICATE_CANONICAL_MISSIONS[syndicateTag]??[]));
+ }
+ for(const syn of bounties){
+  if(syndicateTag!=='all'&&syn.tag!==syndicateTag)continue;
+  for(const job of syn.jobs){
+   const resolved=resolveJobMissionType(job);
+   if(resolved)seed.push(resolved);
+  }
+ }
+ return dedupeMissionTypes(seed);
+}
+
+const SYNDICATE_JOB_PREFIXES:Readonly<Record<string,readonly string[]>>={
+ CetusSyndicate:['/Lotus/Types/Gameplay/Eidolon/Jobs/'],
+ SolarisSyndicate:['/Lotus/Types/Gameplay/Venus/Jobs/'],
+ EntratiSyndicate:['/Lotus/Types/Gameplay/InfestedMicroplanet/Jobs/'],
+};
+
+const RECOMMENDATION_BY_ID=new Map<string,BountyFarmingRecommendation>(
+ BOUNTY_FARMING_RECOMMENDATIONS.map(rec=>[`${rec.syndicate}|${rec.jobType}`,rec]),
+);
+
+const RECOMMENDATION_ORDER=new Map<string,number>(
+ BOUNTY_FARMING_RECOMMENDATIONS.map((rec,idx)=>[`${rec.syndicate}|${rec.jobType}`,idx]),
+);
+
+export function findBountyJobRecommendation(
+ job:Pick<BountyJob,'syndicate'|'tierKey'|'jobType'>,
+):BountyFarmingRecommendation|null{
+ const jobType=job.jobType?.trim();
+ if(!jobType)return null;
+ const rec=RECOMMENDATION_BY_ID.get(`${job.syndicate}|${jobType}`);
+ if(!rec)return null;
+ return rec.tierKeys.includes(job.tierKey)?rec:null;
+}
+
+export function findActiveRecommendedJobs(
+ bounties:readonly BountySyndicate[],
+ rec:BountyFarmingRecommendation,
+ now=Date.now(),
+):BountyJob[]{
+ const matches:BountyJob[]=[];
+ for(const syn of bounties){
+  if(syn.tag!==rec.syndicate)continue;
+  for(const job of syn.jobs){
+   if(!isBountyActive(job.activation,job.expiry,now))continue;
+   if(job.jobType===rec.jobType&&rec.tierKeys.includes(job.tierKey)){
+    matches.push(job);
+   }
+  }
+ }
+ return matches;
+}
+
+export function findRecommendationSubscriptionState(
+ subs:readonly BountySubscription[],
+ rec:BountyFarmingRecommendation,
+):{exact:BountySubscription|undefined;coveredBy:BountySubscription|undefined}{
+ const exact=findMatchingSubscription(subs,rec.target);
+ const coveredBy=subs.find(sub=>{
+  if(!sub.enabled||sub.itemId||sub.rarity!=='all')return false;
+  if(sub.syndicate!=='all'&&sub.syndicate!==rec.syndicate)return false;
+  const tiers=effectiveSubscriptionTiers(sub);
+  if(!tiers.includes('all')&&!rec.tierKeys.some(tk=>tiers.includes(tk)))return false;
+  const jobTypes=effectiveSubscriptionJobTypes(sub);
+  return jobTypes.includes(rec.jobType);
+ });
+ return {exact,coveredBy};
+}
+
+export function isCetusAyaRecommendedSubscription(sub:BountySubscription):boolean{
+ if(sub.syndicate!=='CetusSyndicate'||sub.itemId)return false;
+ const jobTypes=effectiveSubscriptionJobTypes(sub);
+ if(jobTypes.length===0)return false;
+ const ayaJobs=new Set<string>([
+  CETUS_SEARCH_AND_RESCUE_JOB_TYPE,
+  CETUS_FIND_HIDDEN_ARTIFACT_JOB_TYPE,
+ ]);
+ if(!jobTypes.every(jt=>ayaJobs.has(jt)))return false;
+ const tiers=effectiveSubscriptionTiers(sub);
+ return tiers.every(t=>t==='tier5'||t==='steelPath');
+}
+
+export function listSyndicateJobOptions(
+ catalog:BountyCatalog|null,
+ syndicateTag:string,
+ bounties:readonly BountySyndicate[]=[],
+):BountyJobOption[]{
+ const prefixes=SYNDICATE_JOB_PREFIXES[syndicateTag];
+ if(!prefixes?.length)return [];
+ const map=new Map<string,BountyJobOption>();
+ const register=(jobType:string,rawZh:string,rawEn:string)=>{
+  const trimmed=jobType.trim();
+  if(!trimmed||trimmed.startsWith('preview:'))return;
+  if(map.has(trimmed))return;
+  const rec=RECOMMENDATION_BY_ID.get(`${syndicateTag}|${trimmed}`)??null;
+  const leaf=trimmed.split('/').pop()??trimmed;
+  const zh=rec?rec.titleZh:cleanBountyTitle(firstNonEmpty(rawZh,rawEn,leaf));
+  const en=rec?rec.titleEn:cleanBountyTitle(firstNonEmpty(rawEn,rawZh,leaf));
+  map.set(trimmed,{
+   jobType:trimmed,
+   zh,
+   en,
+   isNarmer:trimmed.includes('/Narmer/'),
+   recommendation:rec,
+  });
+ };
+
+ if(catalog){
+  for(const [jobType,pair] of Object.entries(catalog.jobs)){
+   if(!prefixes.some(prefix=>jobType.startsWith(prefix)))continue;
+   register(jobType,pair.zh,pair.en);
+  }
+ }
+
+ for(const syn of bounties){
+  if(syn.tag!==syndicateTag)continue;
+  for(const job of syn.jobs){
+   if(!job.jobType||!prefixes.some(prefix=>job.jobType.startsWith(prefix)))continue;
+   register(job.jobType,job.titleZh,job.titleEn);
+  }
+ }
+
+ return [...map.values()].sort((a,b)=>{
+  const recA=RECOMMENDATION_ORDER.get(`${syndicateTag}|${a.jobType}`);
+  const recB=RECOMMENDATION_ORDER.get(`${syndicateTag}|${b.jobType}`);
+  if(recA!==undefined||recB!==undefined){
+   if(recA===undefined)return 1;
+   if(recB===undefined)return -1;
+   return recA-recB;
+  }
+  if(a.isNarmer!==b.isNarmer)return a.isNarmer?1:-1;
+  return a.zh.localeCompare(b.zh,'zh-CN');
+ });
+}
+
+function challengeVariantRank(id:string):number{
+ const leaf=id.split('/').pop()??id;
+ if(leaf.startsWith('Lich'))return 4;
+ if(/VeryHard(Challenge)?$/.test(leaf))return 3;
+ if(/Hard(Challenge)?$/.test(leaf))return 2;
+ if(/Easy(Challenge)?$/.test(leaf))return 1;
+ return 0;
+}
+
+function canonicalChallengeStem(id:string):string{
+ const leaf=id.split('/').pop()??id;
+ return leaf
+  .replace(/^Lich/,'')
+  .replace(/(Easy|Normal|Hard|VeryHard)(?=Challenge$|$)/,'');
+}
+
+export function listSyndicateChallengeGroups(
+ catalog:BountyCatalog|null,
+ syndicateTag:string,
+ bounties:readonly BountySyndicate[]=[],
+):BountyChallengeGroup[]{
+ const prefixes=syndicateTag==='all'?null:(SYNDICATE_CHALLENGE_PREFIXES[syndicateTag]??[]);
+ const rawEntries:Array<{id:string;zh:string;en:string;descZh:string;descEn:string}>=[];
+ const seenIds=new Set<string>();
+
+ if(catalog){
+  for(const [id,meta] of Object.entries(catalog.challenges)){
+   if(prefixes&&!prefixes.some(prefix=>id.startsWith(prefix)))continue;
+   seenIds.add(id);
+   const fallbackLeaf=id.split('/').pop()??id;
+   rawEntries.push({
+    id,
+    zh:firstNonEmpty(meta.zh,meta.en,fallbackLeaf),
+    en:firstNonEmpty(meta.en,meta.zh,fallbackLeaf),
+    descZh:meta.descZh,
+    descEn:meta.descEn,
+   });
+  }
+ }
+
+ for(const syn of bounties){
+  if(syndicateTag!=='all'&&syn.tag!==syndicateTag)continue;
+  for(const job of syn.jobs){
+   if(!job.challengeId||seenIds.has(job.challengeId))continue;
+   seenIds.add(job.challengeId);
+   const meta=catalog?.challenges[job.challengeId];
+   const fallbackLeaf=job.challengeId.split('/').pop()??job.challengeId;
+   rawEntries.push({
+    id:job.challengeId,
+    zh:firstNonEmpty(meta?.zh,job.challengeZh,meta?.en,job.challengeEn,fallbackLeaf),
+    en:firstNonEmpty(meta?.en,job.challengeEn,meta?.zh,job.challengeZh,fallbackLeaf),
+    descZh:meta?.descZh??'',
+    descEn:meta?.descEn??'',
+   });
+  }
+ }
+
+ const grouped=new Map<string,Array<{id:string;zh:string;en:string;descZh:string;descEn:string}>>();
+ for(const entry of rawEntries){
+  const nameKey=`${entry.zh}|${entry.en}`;
+  const list=grouped.get(nameKey);
+  if(list)list.push(entry);
+  else grouped.set(nameKey,[entry]);
+ }
+
+ const usedGroupKeys=new Set<string>();
+ const out:BountyChallengeGroup[]=[];
+ for(const entries of grouped.values()){
+  const ranked=[...entries].sort((a,b)=>{
+   const diff=challengeVariantRank(a.id)-challengeVariantRank(b.id);
+   return diff!==0?diff:a.id.localeCompare(b.id);
+  });
+  const primary=ranked[0];
+  let groupKey=canonicalChallengeStem(primary.id);
+  if(usedGroupKeys.has(groupKey)){
+   groupKey=`${groupKey}:${primary.zh}`;
+  }
+  usedGroupKeys.add(groupKey);
+  const descZh=ranked.map(e=>cleanChallengeDesc(e.descZh)).find(Boolean)??'';
+  const descEn=ranked.map(e=>cleanChallengeDesc(e.descEn)).find(Boolean)??'';
+  const challengeIds=entries.map(e=>e.id).sort();
+  out.push({
+   groupKey,
+   zh:primary.zh,
+   en:primary.en,
+   descZh,
+   descEn,
+   challengeIds,
+  });
+ }
+
+ return out.sort((a,b)=>a.zh.localeCompare(b.zh,'zh-CN'));
+}
+
+export function toggleBountyChallengeExclusion(
+ subs:readonly BountySubscription[],
+ job:Pick<BountyJob,'syndicate'|'tierKey'|'missionType'|'challengeId'|'challengeZh'|'challengeEn'>&{nodeId?:string|null},
+ catalog:BountyCatalog|null,
+ createdAt=new Date().toISOString(),
+):BountyChallengeToggleResult{
+ if(!job.challengeId){
+  return {
+   subscriptions:[...subs],
+   excluded:false,
+   challengeIds:[],
+   challengeTitleZh:'',
+   challengeTitleEn:'',
+  };
+ }
+
+ const groups=listSyndicateChallengeGroups(catalog,job.syndicate);
+ const matchedGroup=groups.find(g=>g.challengeIds.includes(job.challengeId!));
+ const groupIds=matchedGroup?matchedGroup.challengeIds:[job.challengeId];
+ const catEntry=catalog?.challenges[job.challengeId];
+ const fallbackLeaf=job.challengeId.split('/').pop()??job.challengeId;
+ const challengeTitleZh=firstNonEmpty(matchedGroup?.zh,catEntry?.zh,job.challengeZh,matchedGroup?.en,catEntry?.en,job.challengeEn,fallbackLeaf);
+ const challengeTitleEn=firstNonEmpty(matchedGroup?.en,catEntry?.en,job.challengeEn,matchedGroup?.zh,catEntry?.zh,job.challengeZh,fallbackLeaf);
+
+ const coversJob=(sub:BountySubscription):boolean=>{
+  if(!sub.enabled||sub.itemId||sub.rarity!=='all')return false;
+  if(!subscriptionCoversTier(sub,job.syndicate,job.tierKey))return false;
+  const missions=effectiveSubscriptionMissions(sub);
+  if(missions.length>0){
+   const jobMt=resolveJobMissionType(job)?.toLowerCase()??'';
+   if(!jobMt||!missions.some(m=>m.toLowerCase()===jobMt))return false;
+  }
+  return true;
+ };
+
+ const coveringIndices:number[]=[];
+ subs.forEach((sub,idx)=>{
+  if(coversJob(sub))coveringIndices.push(idx);
+ });
+
+ const groupIdSet=new Set(groupIds);
+ const excludingIndices=coveringIndices.filter(idx=>{
+  const sub=subs[idx];
+  return (sub.challengeMode??'any')==='exclude'&&(sub.challengeIds??[]).some(id=>groupIdSet.has(id));
+ });
+
+ if(excludingIndices.length>0){
+  const nextSubs=subs.map((sub,idx)=>{
+   if(!excludingIndices.includes(idx))return sub;
+   const remaining=(sub.challengeIds??[]).filter(id=>!groupIdSet.has(id));
+   const next={...sub};
+   if(remaining.length>0){
+    next.challengeMode='exclude';
+    next.challengeIds=remaining;
+   }else{
+    delete next.challengeMode;
+    delete next.challengeIds;
+    next.challengeId=null;
+   }
+   return next;
+  });
+  return {
+   subscriptions:nextSubs,
+   excluded:false,
+   challengeIds:groupIds,
+   challengeTitleZh,
+   challengeTitleEn,
+  };
+ }
+
+ const writableIdx=coveringIndices.find(idx=>subs[idx].syndicate===job.syndicate&&(subs[idx].challengeMode??'any')!=='include')
+  ??coveringIndices.find(idx=>(subs[idx].challengeMode??'any')!=='include');
+
+ if(writableIdx!==undefined){
+  const nextSubs=subs.map((sub,idx)=>{
+   if(idx!==writableIdx)return sub;
+   const prevIds=(sub.challengeMode??'any')==='exclude'?(sub.challengeIds??[]):[];
+   return {
+    ...sub,
+    challengeId:null,
+    challengeMode:'exclude' as const,
+    challengeIds:[...new Set([...prevIds,...groupIds])],
+   };
+  });
+  return {
+   subscriptions:nextSubs,
+   excluded:true,
+   challengeIds:groupIds,
+   challengeTitleZh,
+   challengeTitleEn,
+  };
+ }
+
+ const highTiers=SYNDICATE_DEFAULT_HIGH_TIERS[job.syndicate];
+ const initialTiers=highTiers&&highTiers.includes(job.tierKey)
+  ?[...highTiers]
+  :[job.tierKey];
+ const created=createBountySubscription({
+  syndicate:job.syndicate,
+  tierKeys:initialTiers,
+  rarity:'all',
+  challengeMode:'exclude',
+  challengeIds:groupIds,
+ },createdAt);
+ return {
+  subscriptions:[created,...subs].slice(0,100),
+  excluded:true,
+  challengeIds:groupIds,
+  challengeTitleZh,
+  challengeTitleEn,
+ };
+}
+
+function itemRotationsInCatalog(
+ catalog:BountyCatalog|null,
+ syndicate:string,
+ tiers:readonly string[],
+ rarity:BountyRarityFilter,
+ itemId:string,
+):BountyRotation[]{
+ if(!catalog||syndicate==='all')return [];
+ const syn=catalog.syndicates.find(s=>s.tag===syndicate);
+ if(!syn?.rotatesRewards)return [];
+ const rotSet=new Set<BountyRotation>();
+ const matchAllTiers=tiers.includes('all');
+ for(const deck of Object.values(catalog.decks)){
+  if(!deck.rotation||!deck.applicableSyndicates.includes(syndicate))continue;
+  const deckTierMatches=matchAllTiers
+   ||tiers.includes(deck.tierKey)
+   ||(deck.tierKey==='tier5'&&tiers.includes('steelPath')&&['CetusSyndicate','SolarisSyndicate','EntratiSyndicate'].includes(syndicate));
+  if(!deckTierMatches)continue;
+  const hasReward=deck.rewards.some(r=>r.itemId===itemId&&(rarity==='all'||r.rarity===rarity));
+  if(hasReward)rotSet.add(deck.rotation);
+ }
+ return [...rotSet].sort();
+}
+
+export function describeBountySubscription(
+ sub:BountySubscription,
+ catalog:BountyCatalog|null,
+ en=false,
+):BountySubscriptionSummary{
+ const synName=syndicateLabel(sub.syndicate,catalog,en);
+ const tiers=effectiveSubscriptionTiers(sub);
+ const tierText=tiers.includes('all')
+  ?tierLabel('all',en)
+  :tiers.map(t=>tierLabel(t,en)).join('/');
+ const missions=effectiveSubscriptionMissions(sub);
+ const missionText=missions.length>0
+  ?missions.map(m=>bountyMissionLabel(m,en)).join(en?', ':'、')
+  :'';
+ const jobTypes=effectiveSubscriptionJobTypes(sub);
+ const jobNames=jobTypes.map(jt=>{
+  const rec=RECOMMENDATION_BY_ID.get(`${sub.syndicate}|${jt}`)
+   ??BOUNTY_FARMING_RECOMMENDATIONS.find(r=>r.jobType===jt);
+  if(rec)return en?rec.titleEn:rec.titleZh;
+  const pair=catalog?.jobs[jt];
+  const fallback=jt.split('/').pop()??jt;
+  if(pair)return cleanBountyTitle(firstNonEmpty(en?pair.en:pair.zh,en?pair.zh:pair.en,fallback));
+  return fallback;
+ });
+ const jobText=jobNames.join(en?', ':'、');
+ const filterText=[jobText,missionText].filter(Boolean).join(' · ');
+
+ const ch=effectiveSubscriptionChallenges(sub);
+ const challengeNames:string[]=[];
+ const seenNames=new Set<string>();
+ for(const cid of ch.ids){
+  const pair=catalog?.challenges[cid];
+  const fallback=cid.split('/').pop()??cid;
+  const label=pair
+   ?firstNonEmpty(en?pair.en:pair.zh,en?pair.zh:pair.en,fallback)
+   :fallback;
+  if(!label||seenNames.has(label))continue;
+  seenNames.add(label);
+  challengeNames.push(label);
+ }
+
+ let challengeSuffix='';
+ let tooltip='';
+ if(ch.mode==='exclude'&&challengeNames.length>0){
+  challengeSuffix=en
+   ?`${challengeNames.length} excluded`
+   :`已排除 ${challengeNames.length} 项挑战`;
+  tooltip=en
+   ?`Excluded: ${challengeNames.join(', ')}`
+   :`排除挑战：${challengeNames.join('、')}`;
+ }else if(ch.mode==='include'&&challengeNames.length>0){
+  challengeSuffix=en
+   ?`Only ${challengeNames.length} challenge${challengeNames.length>1?'s':''}`
+   :`仅限 ${challengeNames.length} 项挑战`;
+  tooltip=en
+   ?`Allowed: ${challengeNames.join(', ')}`
+   :`仅限挑战：${challengeNames.join('、')}`;
+ }
+
+ if(sub.itemId){
+  const fallbackName=firstNonEmpty(sub.itemNameEn,sub.itemNameZh,sub.itemId);
+  const title=sub.itemNameEn||sub.itemNameZh
+   ?itemName({name:fallbackName,zh:sub.itemNameZh??undefined},en)
+   :sub.itemId;
+  const rots=itemRotationsInCatalog(catalog,sub.syndicate,tiers,sub.rarity,sub.itemId);
+  const rotText=rots.length>0?(en?`Table ${rots.join('/')}`:`表 ${rots.join('/')}`):'';
+  const subtitle=[
+   synName,
+   tierText,
+   sub.rarity!=='all'?rarityLabel(sub.rarity,en):'',
+   filterText,
+   rotText,
+   challengeSuffix,
+  ].filter(Boolean).join(' · ');
+  return {title,subtitle,tooltip};
+ }
+
+ if(sub.rarity!=='all'){
+  const title=[tierText,rarityLabel(sub.rarity,en),filterText].filter(Boolean).join(' · ');
+  const subtitle=[synName,challengeSuffix].filter(Boolean).join(' · ');
+  return {title,subtitle,tooltip};
+ }
+
+ const hubHasModes=(SYNDICATE_CANONICAL_MISSIONS[sub.syndicate]?.length??0)>0;
+ const ayaFastTag=isCetusAyaRecommendedSubscription(sub)
+  ?(en?'Aya Fast Farm':'阿耶速刷')
+  :'';
+ const title=filterText
+  ?(!tiers.includes('all')?`${tierText} · ${filterText}`:filterText)
+  :!tiers.includes('all')
+   ?(hubHasModes&&(tiers.length>1||Boolean(challengeSuffix))
+    ?`${tierText} · ${en?'All modes':'全部玩法'}`
+    :tierText)
+   :synName;
+ const subtitle=[synName,ayaFastTag,challengeSuffix].filter(Boolean).join(' · ');
+ return {title,subtitle,tooltip};
+}
+
+const SHARE_CODE_PREFIX='TLB1:';
+const B64URL_ALPHABET='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+const CHALLENGE_PATH_PREFIX='/Lotus/Types/Challenges/';
+const JOB_PATH_PREFIX='/Lotus/Types/Gameplay/';
+const LOTUS_PATH_PREFIX='/Lotus/';
+
+function encodeBase64UrlBytes(bytes:Uint8Array):string{
+ let out='';
+ let i=0;
+ for(;i+2<bytes.length;i+=3){
+  const n=(bytes[i]<<16)|(bytes[i+1]<<8)|bytes[i+2];
+  out+=B64URL_ALPHABET[(n>>18)&63]
+   +B64URL_ALPHABET[(n>>12)&63]
+   +B64URL_ALPHABET[(n>>6)&63]
+   +B64URL_ALPHABET[n&63];
+ }
+ const rem=bytes.length-i;
+ if(rem===1){
+  const n=bytes[i]<<16;
+  out+=B64URL_ALPHABET[(n>>18)&63]+B64URL_ALPHABET[(n>>12)&63];
+ }else if(rem===2){
+  const n=(bytes[i]<<16)|(bytes[i+1]<<8);
+  out+=B64URL_ALPHABET[(n>>18)&63]+B64URL_ALPHABET[(n>>12)&63]+B64URL_ALPHABET[(n>>6)&63];
+ }
+ return out;
+}
+
+function decodeBase64FlexibleBytes(encoded:string):Uint8Array|null{
+ const cleaned=encoded.replace(/=+$/,'');
+ if(!cleaned||cleaned.length%4===1)return null;
+ const vals:number[]=[];
+ for(let i=0;i<cleaned.length;i++){
+  const code=cleaned.charCodeAt(i);
+  let v=-1;
+  if(code>=65&&code<=90)v=code-65;
+  else if(code>=97&&code<=122)v=code-97+26;
+  else if(code>=48&&code<=57)v=code-48+52;
+  else if(code===45||code===43)v=62;
+  else if(code===95||code===47)v=63;
+  if(v<0)return null;
+  vals.push(v);
+ }
+ const outLen=Math.floor((vals.length*3)/4);
+ const out=new Uint8Array(outLen);
+ let outIdx=0;
+ for(let i=0;i<vals.length;i+=4){
+  const b0=vals[i];
+  const b1=vals[i+1];
+  out[outIdx++]=(b0<<2)|(b1>>4);
+  if(i+2<vals.length){
+   const b2=vals[i+2];
+   out[outIdx++]=((b1&15)<<4)|(b2>>2);
+   if(i+3<vals.length){
+    const b3=vals[i+3];
+    out[outIdx++]=((b2&3)<<6)|b3;
+   }
+  }
+ }
+ return out;
+}
+
+type PackedShareRule={
+ s:string;
+ t?:string[];
+ r?:BountyRarityFilter;
+ i?:string;
+ zh?:string;
+ en?:string;
+ j?:string[];
+ m?:string[];
+ cm?:'e'|'i';
+ c?:string[];
+ off?:1;
+};
+
+function isCleanBoundedStr(val:unknown,maxLen:number):val is string{
+ return typeof val==='string'&&val.length>0&&val.length<=maxLen&&!/[\u0000-\u001f\u007f]/.test(val);
+}
+
+export function encodeBountyShareCode(subs:readonly BountySubscription[]):string{
+ const packed:PackedShareRule[]=subs.slice(0,100).map(sub=>{
+  const tiers=effectiveSubscriptionTiers(sub);
+  const jobTypes=effectiveSubscriptionJobTypes(sub);
+  const missions=effectiveSubscriptionMissions(sub);
+  const ch=effectiveSubscriptionChallenges(sub);
+  const entry:PackedShareRule={s:sub.syndicate||'all'};
+  if(!(tiers.length===1&&tiers[0]==='all'))entry.t=tiers;
+  if(sub.rarity&&sub.rarity!=='all')entry.r=sub.rarity;
+  if(sub.itemId){
+   entry.i=sub.itemId.startsWith(LOTUS_PATH_PREFIX)
+    ?`~${sub.itemId.slice(LOTUS_PATH_PREFIX.length)}`
+    :sub.itemId;
+  }
+  if(sub.itemNameZh)entry.zh=sub.itemNameZh;
+  if(sub.itemNameEn)entry.en=sub.itemNameEn;
+  if(jobTypes.length>0){
+   entry.j=jobTypes.map(jt=>
+    jt.startsWith(JOB_PATH_PREFIX)
+     ?`~${jt.slice(JOB_PATH_PREFIX.length)}`
+     :jt,
+   );
+  }
+  if(missions.length>0)entry.m=missions;
+  if((ch.mode==='exclude'||ch.mode==='include')&&ch.ids.length>0){
+   entry.cm=ch.mode==='exclude'?'e':'i';
+   entry.c=ch.ids.map(id=>
+    id.startsWith(CHALLENGE_PATH_PREFIX)
+     ?`~${id.slice(CHALLENGE_PATH_PREFIX.length)}`
+     :id,
+   );
+  }
+  if(!sub.enabled)entry.off=1;
+  return entry;
+ });
+ const jsonBytes=new TextEncoder().encode(JSON.stringify(packed));
+ return `${SHARE_CODE_PREFIX}${encodeBase64UrlBytes(jsonBytes)}`;
+}
+
+function parsePackedRule(raw:unknown,createdAt:string):BountySubscription|null{
+ if(!raw||typeof raw!=='object'||Array.isArray(raw))return null;
+ const obj=raw as Record<string,unknown>;
+ const syn=typeof obj.s==='string'?obj.s.trim():'';
+ if(syn!=='all'&&!VALID_BOUNTY_SYNDICATES.has(syn))return null;
+
+ let tierKeys:string[]=[];
+ if(obj.t!==undefined){
+  if(!Array.isArray(obj.t)||obj.t.length>32)return null;
+  for(const t of obj.t){
+   if(typeof t!=='string'||!VALID_TIER_SET.has(t))return null;
+  }
+  tierKeys=dedupeTierKeys(obj.t as string[]);
+ }
+
+ let rarity:BountyRarityFilter='all';
+ if(obj.r!==undefined){
+  if(typeof obj.r!=='string'||!VALID_RARITY_SET.has(obj.r))return null;
+  rarity=obj.r as BountyRarityFilter;
+ }
+
+ let itemId:string|null=null;
+ if(obj.i!==undefined&&obj.i!==null){
+  if(typeof obj.i!=='string')return null;
+  const expanded=obj.i.startsWith('~')?`${LOTUS_PATH_PREFIX}${obj.i.slice(1)}`:obj.i;
+  if(!isCleanBoundedStr(expanded,512))return null;
+  itemId=expanded;
+ }
+
+ let itemNameZh:string|null=null;
+ if(obj.zh!==undefined&&obj.zh!==null){
+  if(!isCleanBoundedStr(obj.zh,256))return null;
+  itemNameZh=obj.zh;
+ }
+
+ let itemNameEn:string|null=null;
+ if(obj.en!==undefined&&obj.en!==null){
+  if(!isCleanBoundedStr(obj.en,256))return null;
+  itemNameEn=obj.en;
+ }
+
+ let jobTypes:string[]=[];
+ if(obj.j!==undefined){
+  if(!Array.isArray(obj.j)||obj.j.length>32)return null;
+  for(const rawJt of obj.j){
+   if(typeof rawJt!=='string')return null;
+   const expanded=rawJt.startsWith('~')?`${JOB_PATH_PREFIX}${rawJt.slice(1)}`:rawJt;
+   if(!isCleanBoundedStr(expanded.trim(),512))return null;
+   jobTypes.push(expanded.trim());
+  }
+  jobTypes=dedupeJobTypes(jobTypes);
+ }
+
+ let missionTypes:string[]=[];
+ if(obj.m!==undefined){
+  if(!Array.isArray(obj.m)||obj.m.length>32)return null;
+  for(const m of obj.m){
+   if(typeof m!=='string'||!isCleanBoundedStr(m.trim(),128))return null;
+  }
+  missionTypes=dedupeMissionTypes(obj.m as string[]);
+ }
+
+ let challengeMode:BountyChallengeMode='any';
+ if(obj.cm!==undefined&&obj.cm!==null){
+  if(obj.cm==='e'||obj.cm==='exclude')challengeMode='exclude';
+  else if(obj.cm==='i'||obj.cm==='include')challengeMode='include';
+  else if(obj.cm==='any')challengeMode='any';
+  else return null;
+ }
+
+ let challengeIds:string[]=[];
+ if(obj.c!==undefined){
+  if(!Array.isArray(obj.c)||obj.c.length>200)return null;
+  for(const rawCid of obj.c){
+   if(typeof rawCid!=='string')return null;
+   const expanded=rawCid.startsWith('~')?`${CHALLENGE_PATH_PREFIX}${rawCid.slice(1)}`:rawCid;
+   if(!isCleanBoundedStr(expanded,512))return null;
+   challengeIds.push(expanded);
+  }
+ }
+
+ if(obj.off!==undefined&&obj.off!==1&&obj.off!==0&&typeof obj.off!=='boolean'){
+  return null;
+ }
+
+ const created=createBountySubscription({
+  syndicate:syn,
+  tierKey:tierKeys.length===1?tierKeys[0]:'all',
+  tierKeys:tierKeys.length>1?tierKeys:undefined,
+  rarity,
+  itemId,
+  itemNameZh,
+  itemNameEn,
+  jobTypes:jobTypes.length>0?jobTypes:undefined,
+  missionType:missionTypes.length===1?missionTypes[0]:null,
+  missionTypes:missionTypes.length>1?missionTypes:undefined,
+  challengeMode,
+  challengeIds,
+ },createdAt);
+ if(obj.off===1||obj.off===true)created.enabled=false;
+ return created;
+}
+
+export function decodeBountyShareCode(raw:string,createdAt=new Date().toISOString()):BountySubscription[]|null{
+ if(typeof raw!=='string'||!raw.includes(SHARE_CODE_PREFIX))return null;
+ const regex=/TLB1:([A-Za-z0-9+/_-]+={0,2})/g;
+ let match:RegExpExecArray|null;
+ while((match=regex.exec(raw))!==null){
+  const bytes=decodeBase64FlexibleBytes(match[1]);
+  if(!bytes)continue;
+  let parsed:unknown;
+  try{
+   const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+   parsed=JSON.parse(text);
+  }catch{
+   continue;
+  }
+  if(!Array.isArray(parsed)||parsed.length>100)continue;
+  const subs:BountySubscription[]=[];
+  let valid=true;
+  for(const item of parsed){
+   const sub=parsePackedRule(item,createdAt);
+   if(!sub){
+    valid=false;
+    break;
+   }
+   subs.push(sub);
+  }
+  if(valid)return subs;
+ }
+ return null;
+}
+
+export function mergeBountySubscriptions(
+ existing:readonly BountySubscription[],
+ incoming:readonly BountySubscription[],
+):BountySubscriptionMergeResult{
+ const seenSignatures=new Set<string>(existing.map(canonicalSubscriptionSignature));
+ const usedIds=new Set<string>(existing.map(s=>s.id));
+ const added:BountySubscription[]=[];
+ let skippedCount=0;
+
+ for(const rule of incoming){
+  const sig=canonicalSubscriptionSignature(rule);
+  if(seenSignatures.has(sig)||existing.length+added.length>=100){
+   skippedCount++;
+   continue;
+  }
+  seenSignatures.add(sig);
+  let id=validSubscriptionId(rule.id);
+  while(usedIds.has(id)){
+   id=makeSubscriptionId();
+  }
+  usedIds.add(id);
+  added.push({...rule,id});
+ }
+
+ return {
+  subscriptions:[...added,...existing],
+  addedCount:added.length,
+  skippedCount,
+ };
 }

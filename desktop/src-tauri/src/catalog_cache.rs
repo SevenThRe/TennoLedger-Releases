@@ -61,7 +61,7 @@ pub fn set_override_dir(dir: PathBuf) {
     let _ = CUSTOM_OVERRIDE_DIR.set(dir);
 }
 
-const BUNDLED_CATALOG: &str = include_str!("../../public/catalog.json");
+pub(crate) const BUNDLED_CATALOG_JSON: &str = include_str!("../../public/catalog.json");
 const BUNDLED_MASTERY_SOURCES: &str = include_str!("../../public/mastery-account-sources.json");
 
 const DEFAULT_CACHE_PROFILE_ID: &str = if cfg!(feature = "pre-build") {
@@ -209,7 +209,7 @@ pub fn validate_mastery_sources(value: &Value) -> Result<(), String> {
 fn bundled_indexed_catalog() -> Result<IndexedCatalog, String> {
     BUNDLED_CATALOG_CACHE
         .get_or_init(|| {
-            serde_json::from_str::<Catalog>(BUNDLED_CATALOG)
+            serde_json::from_str::<Catalog>(BUNDLED_CATALOG_JSON)
                 .map(IndexedCatalog::new)
                 .map_err(|e| e.to_string())
         })

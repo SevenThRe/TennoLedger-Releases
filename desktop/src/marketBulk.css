@@ -1,4 +1,69 @@
-.marketBulkToolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:9px 0;font-size:12px}.marketBulkToolbar select,.marketBulkToolbar>button{font-size:12px;padding:5px 8px}.marketBulkShade{position:fixed;inset:0;z-index:1400;display:flex;align-items:center;justify-content:center;padding:20px;background:#050814b8}.marketBulkDialog{width:min(1060px,96vw);max-height:88vh;background:#151c2c;border:1px solid #48516a;border-radius:12px;display:flex;flex-direction:column;padding:18px;color:#dce5f8;box-shadow:0 20px 65px #0008}.marketBulkDialog header{display:flex;gap:14px;align-items:center;flex-wrap:wrap}.marketBulkDialog h2{margin:0;font-size:19px}.marketBulkDialog header>button{margin-left:auto}.marketBulkDialog p{font-size:12px;color:#b6c1d8}.marketBulkRows{overflow:auto;min-height:0}.marketBulkRows table{width:100%;border-collapse:collapse;font-size:12px}.marketBulkRows th,.marketBulkRows td{text-align:left;padding:10px;border-bottom:1px solid #333d54;vertical-align:top}.marketBulkRows td small{display:block;max-width:260px;word-break:break-word;color:#a2afca;font-size:10px;margin-top:4px}.marketBulkRows .succeeded{color:#9bdbb6}.marketBulkRows .uncertain,.marketBulkRows .failed,.marketBulkWarning{color:#f0b38d}.marketBulkSummary{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;padding:12px 0}.marketBulkDialog footer{display:flex;gap:8px;align-items:center;flex-wrap:wrap;border-top:1px solid #333d54;padding-top:12px;margin-top:10px}.marketBulkDialog footer>span{flex:1;min-width:180px;color:#a4b3ce;font-size:11px}.marketBulkDialog footer button{font-size:12px}
+.marketBulkToolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:9px 0;font-size:12px}
+.marketBulkToolbar select,.marketBulkToolbar>button{font-size:12px;padding:5px 10px}
+.marketBulkWmIcon{width:16px;height:16px;object-fit:contain;flex:none}
+.marketBulkHeadingTitle{display:inline-flex;align-items:center;gap:7px}
+.marketBulkOptionImg{width:16px;height:16px;object-fit:contain;flex:none}
+.marketBulkPrep{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;border:1px solid var(--ui-line);background:color-mix(in srgb,var(--color-bg-1) 82%,transparent);color:var(--color-text);font-size:11.5px}
+.marketBulkShade{position:fixed;inset:0;z-index:var(--z-modal,500);display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(4,7,18,.72);backdrop-filter:blur(6px)}
+.marketBulkDialog{width:min(1040px,95vw);max-height:88vh;background:var(--color-bg-2,#141a2b);border:1px solid var(--ui-line-strong);border-radius:16px;display:flex;flex-direction:column;gap:12px;padding:18px 20px;color:var(--color-text,#edf0fa);box-shadow:0 24px 64px rgba(0,0,0,.55)}
+.marketBulkDialogHeader{display:flex;flex-direction:row;align-items:center;gap:12px;flex-wrap:nowrap;flex:none}
+.marketBulkBrand{width:40px;height:40px;border-radius:11px;display:grid;place-items:center;flex:none;background:linear-gradient(135deg,color-mix(in srgb,var(--color-tab-active,#5923cb) 28%,var(--color-card)),color-mix(in srgb,var(--color-bg-1) 85%,transparent));border:1px solid color-mix(in srgb,var(--color-tab-lighter,#8c6cf7) 34%,var(--ui-line))}
+.marketBulkBrand img{width:22px;height:22px;object-fit:contain}
+.marketBulkTitleGroup{display:flex;flex-direction:column;gap:5px;min-width:0;flex:1}
+.marketBulkDialog h2{margin:0;font-size:17px;font-weight:600;line-height:1.25;color:var(--color-text)}
+.marketBulkMetaPills{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.marketBulkMetaPill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;border:1px solid var(--ui-line);background:color-mix(in srgb,var(--color-bg-1) 74%,transparent);color:var(--color-navigation-hover);font-size:11px;font-variant-numeric:tabular-nums}
+.marketBulkMetaPill img{width:13px;height:13px;object-fit:contain}
+.marketBulkMetaPill.is-account{color:var(--color-text)}
+.marketBulkMetaPill.is-accent{border-color:color-mix(in srgb,var(--color-tab-lighter,#8c6cf7) 45%,var(--ui-line));background:color-mix(in srgb,var(--color-tab-active,#5923cb) 22%,transparent);color:var(--color-text);font-weight:600}
+.marketBulkCloseBtn{width:32px;height:32px;min-width:32px;padding:0;margin:0 0 0 auto;border-radius:9px;border:1px solid var(--ui-line);background:color-mix(in srgb,var(--color-bg-1) 60%,transparent);color:var(--color-navigation-hover);font-size:18px;line-height:1;display:grid;place-items:center;cursor:pointer;flex:none;transition:background-color 120ms ease,color 120ms ease,border-color 120ms ease}
+.marketBulkCloseBtn:hover:not(:disabled){background:var(--color-card-hover);color:var(--color-text);border-color:var(--ui-line-strong)}
+.marketBulkSubtitle{margin:0;font-size:12px;color:var(--color-navigation-hover);line-height:1.45}
+.marketBulkWarningBanner{display:flex;align-items:center;gap:8px;padding:9px 12px;border-radius:10px;border:1px solid rgba(240,140,120,.38);background:rgba(220,74,74,.12);color:#ffb4aa;font-size:12px;font-weight:500}
+.marketBulkWarningBanner img{width:16px;height:16px;object-fit:contain;flex:none}
+.marketBulkRows{flex:1;overflow:auto;min-height:0;border:1px solid var(--ui-line);border-radius:12px;background:color-mix(in srgb,var(--color-bg-1) 66%,transparent);overscroll-behavior:contain}
+.marketBulkRows table{width:100%;border-collapse:collapse;font-size:12.5px}
+.marketBulkRows thead th{position:sticky;top:0;z-index:1;text-align:left;padding:9px 12px;background:var(--color-card);border-bottom:1px solid var(--ui-line);color:var(--color-navigation-hover);font-size:11px;font-weight:600;letter-spacing:.3px}
+.marketBulkRows tbody td{text-align:left;padding:10px 12px;border-bottom:1px solid color-mix(in srgb,var(--ui-line) 70%,transparent);vertical-align:middle}
+.marketBulkRows tbody tr:last-child td{border-bottom:0}
+.marketBulkRows tbody tr:hover td{background:color-mix(in srgb,var(--color-card-hover) 45%,transparent)}
+.marketBulkItemCell{display:flex;align-items:center;gap:10px;min-width:0}
+.marketBulkThumb{width:34px;height:34px;border-radius:8px;border:1px solid var(--ui-line);background:color-mix(in srgb,var(--color-bg-2) 84%,transparent);display:grid;place-items:center;flex:none;overflow:hidden;padding:3px}
+.marketBulkThumb img{width:100%;height:100%;object-fit:contain}
+.marketBulkItemInfo{display:flex;flex-direction:column;gap:3px;min-width:0}
+.marketBulkItemInfo strong{font-size:12.5px;font-weight:600;color:var(--color-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:300px}
+.marketBulkRows td small{display:flex;align-items:center;gap:6px;max-width:280px;word-break:break-word;color:var(--color-navigation-hover);font-size:10.5px;margin-top:2px}
+.marketBulkTypeTag{padding:1px 6px;border-radius:999px;font-size:10px;font-weight:600;flex:none}
+.marketBulkTypeTag.is-sell{background:rgba(217,178,108,.16);color:#f0cf8c;border:1px solid rgba(217,178,108,.32)}
+.marketBulkTypeTag.is-buy{background:rgba(92,196,178,.16);color:#8ce6d4;border:1px solid rgba(92,196,178,.32)}
+.marketBulkNumCell{font-variant-numeric:tabular-nums;white-space:nowrap}
+.marketBulkPtVal{display:inline-flex;align-items:center;gap:3px;font-weight:600;color:var(--color-text)}
+.marketBulkPtVal.is-planned{color:#b9a5ff}
+.marketBulkPtIcon{width:13px;height:13px;object-fit:contain}
+.marketBulkPlanRemove{color:#ff9e9e;font-weight:600}
+.marketBulkMuted{color:var(--color-navigation-hover)}
+.marketBulkStatusPill{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;border:1px solid var(--ui-line);background:color-mix(in srgb,var(--color-card) 80%,transparent);color:var(--color-navigation-hover)}
+.marketBulkStatusPill.is-pending{border-color:color-mix(in srgb,var(--color-tab-lighter,#8c6cf7) 36%,var(--ui-line));color:var(--color-text)}
+.marketBulkStatusPill.is-running{border-color:rgba(232,195,112,.45);background:rgba(232,195,112,.14);color:#f5d68a}
+.marketBulkStatusPill.is-succeeded{border-color:rgba(105,222,168,.42);background:rgba(105,222,168,.14);color:#8ce8bd}
+.marketBulkStatusPill.is-failed,.marketBulkStatusPill.is-uncertain{border-color:rgba(240,140,120,.45);background:rgba(220,74,74,.14);color:#ffb0a3}
+.marketBulkError{margin:0;padding:8px 11px;border-radius:9px;border:1px solid rgba(240,140,120,.4);background:rgba(220,74,74,.12);color:#ffb0a3;font-size:12px}
+.marketBulkSummary{display:flex;gap:8px;flex-wrap:wrap;font-size:11.5px}
+.marketBulkSummaryChip{padding:3px 9px;border-radius:999px;border:1px solid var(--ui-line);background:color-mix(in srgb,var(--color-bg-1) 70%,transparent);color:var(--color-text);font-variant-numeric:tabular-nums}
+.marketBulkSummaryChip.is-zero{opacity:.48}
+.marketBulkSummaryChip.is-succeeded:not(.is-zero){border-color:rgba(105,222,168,.42);color:#8ce8bd}
+.marketBulkSummaryChip.is-failed:not(.is-zero),.marketBulkSummaryChip.is-uncertain:not(.is-zero){border-color:rgba(240,140,120,.45);color:#ffb0a3}
+.marketBulkDialogFooter{display:flex;gap:12px;align-items:center;flex-wrap:wrap;border-top:1px solid var(--ui-line);padding-top:12px;flex:none}
+.marketBulkDialogFooter>span{flex:1;min-width:180px;color:var(--color-navigation-hover);font-size:11.5px;line-height:1.4}
+.marketBulkFooterActions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.marketBulkBtn{display:inline-flex;align-items:center;gap:6px;height:34px;padding:0 14px;border-radius:9px;border:1px solid var(--ui-line-strong);background:color-mix(in srgb,var(--color-card) 86%,transparent);color:var(--color-text);font-size:12.5px;font-weight:500;cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease}
+.marketBulkBtn:hover:not(:disabled){background:var(--color-card-hover)}
+.marketBulkBtn:disabled{opacity:.45;cursor:not-allowed}
+.marketBulkBtn.is-primary{background:var(--color-tab-active,#5923cb);border-color:color-mix(in srgb,var(--color-tab-lighter,#9a7cff) 55%,transparent);color:#fff}
+.marketBulkBtn.is-primary:hover:not(:disabled){background:var(--color-tab-hover,#6b36db)}
+.marketBulkBtn.is-danger{background:rgba(196,52,64,.82);border-color:rgba(240,120,130,.5);color:#fff}
+.marketBulkBtn.is-danger:hover:not(:disabled){background:rgba(216,64,78,.92)}
+.marketBulkBtnIcon{width:15px;height:15px;object-fit:contain}
 
 .tradeFinishPanel{font-size:12px;margin:8px 0}.tradeFinishPanel>button{padding:5px 9px;font-size:12px}.tradeFinishPanel>section{padding:12px;background:#161e30;border:1px solid #37435a;border-radius:8px;margin-top:8px}.tradeFinishPanel>section header{display:flex;align-items:center;justify-content:space-between;gap:8px}.tradeFinishPanel p{color:#aab8d0;font-size:11px}.tradeFinishCandidate{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid #333d54}.tradeFinishCandidate small{display:block;color:#a6b4ce;font-size:10px;margin-top:4px}.tradeFinishManual{display:flex;align-items:center;flex-wrap:wrap;gap:10px;border-top:1px solid #35415b;padding:12px 0;font-size:12px}.tradeFinishManual label{display:flex;align-items:center;gap:6px;flex-wrap:wrap}.tradeFinishManual input[type=number]{width:75px}.tradeFinishManual select{max-width:430px}
 

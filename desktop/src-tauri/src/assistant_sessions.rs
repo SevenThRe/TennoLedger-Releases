@@ -9,10 +9,14 @@ use crate::semantic_embed::{
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
-use std::sync::Mutex;
+use std::ops::{Deref, DerefMut};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
+
+#[path = "ordis_style_store.rs"]
+pub mod style_store;
 
 pub const ASSISTANT_SESSIONS_UPDATED_EVENT: &str = "assistant-sessions-updated";
 pub const ORDIS_MEMORIES_UPDATED_EVENT: &str = "ordis-memory-updated";
@@ -41,8 +45,41 @@ const MAX_TEXT_BYTES: usize = 256 * 1024;
 const MAX_JSON_BYTES: usize = 512 * 1024;
 const DEFAULT_PRUNE_KEEP: usize = 60;
 
+struct ManagedConnection(Mutex<Option<Connection>>);
+
+struct ManagedConnectionGuard<'a>(MutexGuard<'a, Option<Connection>>);
+
+impl Deref for ManagedConnectionGuard<'_> {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().expect("assistant session connection missing")
+    }
+}
+
+impl DerefMut for ManagedConnectionGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_mut().expect("assistant session connection missing")
+    }
+}
+
+impl ManagedConnection {
+    fn new(conn: Connection) -> Self {
+        Self(Mutex::new(Some(conn)))
+    }
+
+    fn lock(&self) -> Result<ManagedConnectionGuard<'_>, ()> {
+        let guard = self.0.lock().map_err(|_| ())?;
+        if guard.is_none() {
+            return Err(());
+        }
+        Ok(ManagedConnectionGuard(guard))
+    }
+}
+
 pub struct AssistantSessionStore {
-    db: Mutex<Connection>,
+    db_path: PathBuf,
+    db: ManagedConnection,
     migrated_scopes: Mutex<HashSet<String>>,
 }
 
@@ -739,7 +776,7 @@ fn infer_core_slot_from_content(content: &str) -> Option<String> {
     let rest = trimmed.strip_prefix('[')?;
     let end = rest.find(']')?;
     let marker = rest[..end].trim();
-    if marker.len() <= 5 || !marker[..5].eq_ignore_ascii_case("core:") {
+    if marker.len() <= 5 || !marker.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("core:")) {
         return None;
     }
     sanitize_topic_key(Some(marker)).filter(|tk| is_core_slot_topic_key(Some(tk.as_str())))
@@ -1215,7 +1252,7 @@ impl AssistantSessionStore {
         Self::open(&dir.join(DB_FILE_NAME))
     }
 
-    pub fn open(path: &Path) -> Result<Self, String> {
+    fn open_initialized_connection(path: &Path) -> Result<Connection, String> {
         let conn = Connection::open(path).map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_OPEN_FAILED", e))?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -1375,11 +1412,87 @@ impl AssistantSessionStore {
         ensure_memory_metadata_columns(&conn)?;
         ensure_episode_metadata_columns(&conn)?;
         init_fts5_tables(&conn)?;
+        style_store::init_style_tables(&conn)?;
         backfill_local_vectors(&conn)?;
+        Ok(conn)
+    }
+
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let conn = Self::open_initialized_connection(path)?;
         Ok(Self {
-            db: Mutex::new(conn),
+            db_path: path.to_path_buf(),
+            db: ManagedConnection::new(conn),
             migrated_scopes: Mutex::new(HashSet::new()),
         })
+    }
+
+    pub fn with_paused_connection<T>(
+        &self,
+        action: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut guard = self
+            .db
+            .0
+            .lock()
+            .map_err(|_| crate::i18n_error::code("ASSISTANT_DB_LOCK_FAILED"))?;
+        if self.db_path == Path::new(":memory:") {
+            return action();
+        }
+        if let Some(conn) = guard.take() {
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+            drop(conn);
+        }
+
+        struct ReopenGuard<'a> {
+            db_path: &'a Path,
+            slot: &'a mut Option<Connection>,
+            migrated_scopes: &'a Mutex<HashSet<String>>,
+            completed: bool,
+        }
+
+        impl ReopenGuard<'_> {
+            fn reopen(&mut self) -> Result<(), String> {
+                self.completed = true;
+                if self.slot.is_some() {
+                    return Ok(());
+                }
+                let conn = AssistantSessionStore::open_initialized_connection(self.db_path)?;
+                *self.slot = Some(conn);
+                if let Ok(mut scopes) = self.migrated_scopes.lock() {
+                    scopes.clear();
+                }
+                Ok(())
+            }
+        }
+
+        impl Drop for ReopenGuard<'_> {
+            fn drop(&mut self) {
+                if !self.completed && self.slot.is_none() {
+                    if let Ok(conn) = AssistantSessionStore::open_initialized_connection(self.db_path)
+                    {
+                        *self.slot = Some(conn);
+                        if let Ok(mut scopes) = self.migrated_scopes.lock() {
+                            scopes.clear();
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut reopen_guard = ReopenGuard {
+            db_path: &self.db_path,
+            slot: &mut *guard,
+            migrated_scopes: &self.migrated_scopes,
+            completed: false,
+        };
+        let action_result = action();
+        let reopen_result = reopen_guard.reopen();
+        match (action_result, reopen_result) {
+            (Ok(value), Ok(())) => Ok(value),
+            (Err(action_err), Ok(())) => Err(action_err),
+            (Ok(_), Err(reopen_err)) => Err(reopen_err),
+            (Err(action_err), Err(reopen_err)) => Err(format!("{action_err}; {reopen_err}")),
+        }
     }
 
     fn ensure_scope_migrated(&self, conn: &Connection, safe_scope: &str) -> Result<(), String> {
@@ -3948,9 +4061,11 @@ impl AssistantSessionStore {
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_WRITE_FAILED", e))?;
         }
 
+        let style_reembedded = style_store::reembed_style_quotes(&tx, active_model)?;
+
         tx.commit()
             .map_err(|e| crate::i18n_error::with_detail("ASSISTANT_DB_TX_FAILED", e))?;
-        Ok(memory_ids.len() + episodes.len() + session_ids.len())
+        Ok(memory_ids.len() + episodes.len() + session_ids.len() + style_reembedded)
     }
 }
 
@@ -6109,5 +6224,72 @@ mod tests {
         let acc2 = store.memory_list(Some("acc-2"), 50, None).unwrap();
         assert_eq!(acc2.len(), 1);
         assert_eq!(acc2[0].id, "mem-core-persona-acc2");
+    }
+
+    #[test]
+    fn infer_core_slot_handles_multibyte_utf8_bracket_tags_without_panic() {
+        assert_eq!(infer_core_slot_from_content("[偏好] 喜欢近战"), None);
+        assert_eq!(infer_core_slot_from_content("[核心偏好] 常用战甲"), None);
+        assert_eq!(infer_core_slot_from_content("[喜欢] 测试"), None);
+        assert_eq!(
+            infer_core_slot_from_content("[CORE:persona] 简洁回复"),
+            Some("core:persona".to_string())
+        );
+
+        let store = AssistantSessionStore::open(Path::new(":memory:")).unwrap();
+        store
+            .memory_upsert(
+                Some("acc-utf8"),
+                &OrdisMemoryUpsertInput {
+                    id: "mem-zh-tag".into(),
+                    category: "preference".into(),
+                    content: "[偏好] 喜欢近战".into(),
+                    created_at_ms: 1000,
+                    updated_at_ms: 1000,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let rows = store.memory_list(Some("acc-utf8"), 10, None).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].topic_key, None);
+        assert_eq!(rows[0].content, "[偏好] 喜欢近战");
+    }
+
+    #[test]
+    fn with_paused_connection_reopens_cleanly_on_ok_and_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "tennoledger-assistant-pause-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let store = AssistantSessionStore::open_in_dir(&dir).unwrap();
+        store
+            .upsert_turn(
+                Some("acc-pause"),
+                &SessionUpsertInput {
+                    id: "sess-1".into(),
+                    title: "Before Pause".into(),
+                    pinned: None,
+                    rolling_summary: None,
+                    summary_upto_seq: None,
+                    created_at_ms: 1000,
+                    updated_at_ms: 1000,
+                },
+                &[],
+            )
+            .unwrap();
+
+        let err = store
+            .with_paused_connection(|| Err::<(), String>("simulated restore error".into()))
+            .unwrap_err();
+        assert_eq!(err, "simulated restore error");
+
+        let sessions = store.list(Some("acc-pause"), 10, None).unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].title, "Before Pause");
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

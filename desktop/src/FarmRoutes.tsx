@@ -1,4 +1,7 @@
+import {createPortal} from 'react-dom';
 import {useEffect,useMemo,useRef,useState} from 'react';
+import {AnimatePresence,m} from 'motion/react';
+import {modalBackdropProps,modalPanelProps,useMotion} from './MotionProvider';
 import {useFocusTrap} from './useFocusTrap';
 import './farmRoutes.css';
 import {fetchJsonCached} from './staticDataCache';
@@ -6,7 +9,7 @@ import Artwork from './Artwork';
 import ThemeSelect from './ThemeSelect';
 import SearchInput from './SearchInput';
 import {useEscapeHandler} from './escapeStack';
-import {itemName} from './itemNames';
+import {craftingNames,itemName} from './itemNames';
 import {searchText} from './searchText';
 import {useDropLocation} from './useDropLocation';
 import type {DetailItem} from './ItemDetails';
@@ -54,6 +57,34 @@ const DEFAULT_PREFERENCES:SavedPreferences={
  ordering:'overlap',
  sourceKind:'',
 };
+
+const CATEGORY_LABELS:Record<string,{zh:string;en:string}>={
+ mod:{zh:'MOD',en:'MOD'},
+ warframe:{zh:'战甲',en:'Warframe'},
+ primary:{zh:'主武器',en:'Primary'},
+ secondary:{zh:'副武器',en:'Secondary'},
+ melee:{zh:'近战',en:'Melee'},
+ archwing:{zh:'Archwing',en:'Archwing'},
+ pet:{zh:'同伴',en:'Companion'},
+ sentinel:{zh:'守护',en:'Sentinel'},
+ component:{zh:'部件',en:'Component'},
+ resource:{zh:'资源',en:'Resource'},
+ arcane:{zh:'赋能',en:'Arcane'},
+ relic:{zh:'遗物',en:'Relic'},
+ misc:{zh:'杂项',en:'Misc'},
+};
+
+function categoryLabel(cat:string,en:boolean):string{
+ const hit=CATEGORY_LABELS[cat.toLowerCase()];
+ return hit?(en?hit.en:hit.zh):cat;
+}
+
+function sourceKindIcon(kind:FarmSourceKind):string{
+ if(kind==='relic')return '/reference/ui/fissure.webp';
+ if(kind==='region')return '/reference/ui/earth.png';
+ if(kind==='activity')return '/reference/ui/galaxy.png';
+ return '/reference/ui/treasure.png';
+}
 
 function loadPreferences(key:string):{value:SavedPreferences;error:boolean}{
  try{
@@ -114,6 +145,7 @@ export default function FarmRoutes({
  preferencesKey?:string;
 }){
  const L=(zh:string,english:string)=>en?english:zh;
+ const {reduced}=useMotion();
  const locationName=useDropLocation(en);
  const [initial]=useState(()=>loadPreferences(preferencesKey));
  const [includeFavorites,setIncludeFavorites]=useState(initial.value.includeFavorites);
@@ -184,6 +216,8 @@ export default function FarmRoutes({
   return merged;
  },[items,extra.resourceItems]);
 
+ const describeItem=useMemo(()=>craftingNames(allItems,en),[allItems,en]);
+
  const farmCatalog=useMemo(
   ()=>buildFarmCatalog({
    mods:catalog,
@@ -194,6 +228,8 @@ export default function FarmRoutes({
   }),
   [catalog,allItems,extra],
  );
+
+ const farmById=useMemo(()=>new Map(farmCatalog.map(c=>[c.id,c])),[farmCatalog]);
 
  const favoriteResourceMissing=useMemo(()=>{
   if(!includeFavorites||!extra.resourceCatalog||!snapshot?.favorites?.length)return undefined;
@@ -245,7 +281,13 @@ export default function FarmRoutes({
   [farmCatalog,inventoryInput,combinedGoals],
  );
 
- const displayName=(id:string)=>itemName(allItems.get(id),en)||farmCatalog.find(c=>c.id===id)?.name||id.split('/').at(-1)||id;
+ const displayName=(id:string)=>{
+  const described=describeItem(id);
+  if(described&&described!=='—')return described;
+  const fallback=farmById.get(id);
+  if(fallback)return itemName({name:fallback.name,zh:fallback.zh},en);
+  return id.split('/').at(-1)||id;
+ };
 
  const visibleRoutes=useMemo(
   ()=>filterAndSortFarmRoutes(plan.routes,{
@@ -268,9 +310,9 @@ export default function FarmRoutes({
  const pickerRows=useMemo(()=>{
   const q=pickerSearch.trim();
   return farmCatalog
-   .filter(item=>item.drops.length>0&&!manualGoalIds.has(item.id)&&(!q||searchText(q,item.name,item.zh??'',item.category)))
+   .filter(item=>item.drops.length>0&&!manualGoalIds.has(item.id)&&(!q||searchText(q,displayName(item.id),item.name,item.zh||'',categoryLabel(item.category,false),categoryLabel(item.category,true))))
    .slice(0,60);
- },[farmCatalog,manualGoalIds,pickerSearch]);
+ },[farmCatalog,manualGoalIds,pickerSearch,en,describeItem]);
 
  const addManualGoal=(id:string)=>{
   const existing=plan.targets.find(t=>t.id===id);
@@ -350,54 +392,102 @@ export default function FarmRoutes({
   return <Artwork item={item?.mod?.wikiaThumbnail?{...item,image:item.mod.wikiaThumbnail}:item}/>;
  };
 
+ const hasDoneManual=plan.targets.some(t=>!t.paused&&t.known&&t.missing===0&&manualGoalIds.has(t.id));
+
  return <section className="modPlannerWorkspace farmRoutesWorkspace">
-  <div className="farmRoutesHeader">
-   <div>
-    <h2>{L('刷取路线','Farm Routes')}</h2>
-    <small>{L('按掉落节点与轮次聚合多个目标，优先推荐高重叠度刷取点','Aggregate multiple goals by drop node & rotation, prioritizing high-overlap nodes')}</small>
+  <header className="farmRoutesHero">
+   <div className="farmRoutesHeroIdentity">
+    <div className="farmRoutesHeroIcon" aria-hidden="true">
+     <img src="/reference/ui/galaxy.png" alt=""/>
+    </div>
+    <div className="farmRoutesHeroCopy">
+     <div className="farmRoutesHeroTitleRow">
+      <h2>{L('刷取路线','Farm Routes')}</h2>
+      <span className="farmRoutesStatPill">{plan.activeTargetIds.length} {L('项待刷','active')}</span>
+      <span className="farmRoutesStatPill">{visibleRoutes.length} {L('个节点','nodes')}</span>
+      {stops.length>0&&<span className="farmRoutesStatPill is-accent">{stops.length} {L('站已规划','stops')}</span>}
+     </div>
+     <p>{L('按掉落节点与轮次聚合多个目标，优先推荐高重叠度刷取点','Aggregate multiple goals by drop node & rotation, prioritizing high-overlap nodes')}</p>
+    </div>
    </div>
    <div className="farmRoutesActions">
-    <button type="button" className="farmRoutesBtn primary" onClick={()=>setPickerOpen(true)}>+ {L('添加目标','Add target')}</button>
+    <button type="button" className="farmRoutesBtn primary" onClick={()=>setPickerOpen(true)}>
+     <img src="/reference/ui/plus.png" alt="" className="farmRoutesIcon"/>
+     <span>{L('添加目标','Add target')}</span>
+    </button>
    </div>
-  </div>
-  {storageError&&<p role="alert">{L('路线偏好无法保存到本地存储','Farm route preferences could not be saved')}</p>}
-  {loadWarning&&<p role="status">{loadWarning}</p>}
-  {notice&&<p role="status">{notice} <button type="button" className="farmRoutesBtn" onClick={()=>setNotice('')}>{L('关闭','Dismiss')}</button></p>}
-  {!plan.inventoryKnown&&<p role="status">{L('等待库存同步，当前按目标总量规划','Waiting for inventory sync; planning by target quantities')}</p>}
+  </header>
+
+  {storageError&&<div role="alert" className="farmRoutesBanner is-error"><img src="/reference/ui/warning.png" alt=""/><span>{L('路线偏好无法保存到本地存储','Farm route preferences could not be saved')}</span></div>}
+  {loadWarning&&<div role="status" className="farmRoutesBanner is-warn"><img src="/reference/ui/warning.png" alt=""/><span>{loadWarning}</span></div>}
+  {!plan.inventoryKnown&&<div role="status" className="farmRoutesBanner is-info"><img src="/reference/ui/time.png" alt=""/><span>{L('等待库存同步，当前按目标总量规划','Waiting for inventory sync; planning by target quantities')}</span></div>}
+  {notice&&<div role="status" className="farmRoutesBanner is-accent"><span>{notice}</span><button type="button" className="farmRoutesGhostBtn" onClick={()=>setNotice('')}>{L('关闭','Dismiss')}</button></div>}
+
   <div className="farmRoutesGrid">
    <aside className="farmRoutesPanel">
     <div className="farmRoutesPanelHead">
-     <div><h3>{L('刷取目标','Targets')} · {plan.targets.length}</h3><small>{plan.activeTargetIds.length} {L('项仍需刷取','active')}</small></div>
-     {plan.targets.some(t=>!t.paused&&t.known&&t.missing===0&&manualGoalIds.has(t.id))&&<button type="button" className="farmRoutesBtn" onClick={removeCompleted}>{L('清除已完成','Clear done')}</button>}
+     <div>
+      <h3>{L('刷取目标','Targets')} <span className="farmRoutesCountBadge">{plan.targets.length}</span></h3>
+      <small>{plan.activeTargetIds.length} {L('项仍需刷取','still needed')}</small>
+     </div>
+     {hasDoneManual&&<button type="button" className="farmRoutesGhostBtn" onClick={removeCompleted}>{L('清除已完成','Clear done')}</button>}
     </div>
+
     <div className="farmRoutesToggles">
-     <label><input type="checkbox" checked={includeFavorites} onChange={e=>setIncludeFavorites(e.target.checked)}/>{L('包含收藏物品与制造缺口','Include favorites & crafting shortages')}</label>
-     <label><input type="checkbox" checked={includeUnownedMods} onChange={e=>setIncludeUnownedMods(e.target.checked)}/>{L('包含未拥有 MOD','Include unowned MODs')}</label>
+     <label className="farmRoutesSwitchRow">
+      <span>{L('包含收藏物品与制造缺口','Include favorites & crafting shortages')}</span>
+      <input type="checkbox" role="switch" checked={includeFavorites} onChange={e=>setIncludeFavorites(e.target.checked)}/>
+     </label>
+     <label className="farmRoutesSwitchRow">
+      <span>{L('包含未拥有 MOD','Include unowned MODs')}</span>
+      <input type="checkbox" role="switch" checked={includeUnownedMods} onChange={e=>setIncludeUnownedMods(e.target.checked)}/>
+     </label>
     </div>
+
     <div className="farmRoutesGoalList">
-     {!plan.targets.length&&<p>{L('添加 MOD、资源或物品目标，或勾选上方自动包含收藏。','Add mods, resources, or items, or enable favorites above.')}</p>}
+     {!plan.targets.length&&(
+      <div className="farmRoutesEmptySide">
+       <img src="/reference/ui/star2.png" alt=""/>
+       <strong>{L('尚未设置刷取目标','No farm targets yet')}</strong>
+       <p>{L('点击右上角「添加目标」选择 MOD、资源或装备部件，或开启上方收藏同步。','Add mods, resources, or parts above, or enable favorites sync.')}</p>
+      </div>
+     )}
      {plan.targets.map(target=>{
       const isManual=manualGoalIds.has(target.id);
-      return <article key={target.id} className={'farmRoutesGoal'+(target.paused?' paused':'')+(focusedTarget===target.id?' selected':'')}>
+      const isFocused=focusedTarget===target.id;
+      const done=target.known&&target.missing===0;
+      const title=displayName(target.id);
+      return <article key={target.id} className={'farmRoutesGoal'+(target.paused?' paused':'')+(isFocused?' selected':'')+(done?' is-done':'')}>
        <div className="farmRoutesGoalTop">
-        <button type="button" className="farmRoutesGoalBtn" onClick={()=>setFocusedTarget(curr=>curr===target.id?'':target.id)} title={L('仅显示此目标的刷取点','Filter routes for this target')}>
-         {artFor(target.id)}
-         <span>
-          <strong>{displayName(target.id)}</strong>
-          <small>{target.paused?L('已暂停','Paused'):!target.known?L('库存待核实','Inventory unverified'):target.missing===0?L('已达成','Target reached'):`${L('还差','Missing')} ${target.missing.toLocaleString()}`}</small>
+        <button type="button" className="farmRoutesGoalBtn" onClick={()=>setFocusedTarget(curr=>curr===target.id?'':target.id)} title={L('点击筛选此目标的刷取点','Filter routes for this target')}>
+         <span className="farmRoutesGoalThumb">{artFor(target.id)}</span>
+         <span className="farmRoutesGoalMeta">
+          <strong>{title}</strong>
+          <small>{target.paused?L('已暂停','Paused'):!target.known?L('库存待核实','Inventory unverified'):done?L('已达成','Target reached'):`${L('还差','Need')} ${target.missing.toLocaleString()}`}</small>
          </span>
         </button>
-        <span className={'modPlanOwnership '+(target.known?(target.missing===0?'owned':'missing'):'')}>{target.known?`${target.owned?.toLocaleString()}/${target.quantity.toLocaleString()}`:`—/${target.quantity.toLocaleString()}`}</span>
+        <span className={'farmRoutesQtyPill '+(target.known?(done?'is-done':'is-missing'):'')}>
+         {target.known?`${target.owned?.toLocaleString()}/${target.quantity.toLocaleString()}`:`—/${target.quantity.toLocaleString()}`}
+        </span>
        </div>
-       <div className="farmRoutesGoalControls">
-        {target.fromFavorites&&<span className="farmRouteTag">{L('收藏','Favorite')}</span>}
-        {target.fromUnowned&&<span className="farmRouteTag">{L('未拥有','Unowned')}</span>}
-        {isManual&&<>
-         <label>{L('总量','Total')} <input type="number" min="1" max="1000000000" value={target.quantity} onChange={e=>updateGoalQuantity(target.id,e.target.value)}/></label>
-         <button type="button" className="farmRoutesBtn" onClick={()=>togglePauseGoal(target.id)}>{target.paused?L('恢复','Resume'):L('暂停','Pause')}</button>
-         <button type="button" className="farmRoutesBtn" aria-label={L('移除目标','Remove target')} onClick={()=>removeManualGoal(target.id)}>×</button>
-        </>}
-       </div>
+       {(target.fromFavorites||target.fromUnowned||isManual)&&(
+        <div className="farmRoutesGoalControls">
+         {target.fromFavorites&&<span className="farmRouteTag is-fav"><img src="/reference/ui/star2.png" alt=""/>{L('收藏','Favorite')}</span>}
+         {target.fromUnowned&&<span className="farmRouteTag">{L('未拥有','Unowned')}</span>}
+         {isManual&&(
+          <div className="farmRoutesGoalEdit">
+           <label className="farmRoutesQtyInput">
+            <span>{L('目标','Qty')}</span>
+            <input type="number" min="1" max="1000000000" value={target.quantity} onChange={e=>updateGoalQuantity(target.id,e.target.value)}/>
+           </label>
+           <button type="button" className="farmRoutesMiniBtn" onClick={()=>togglePauseGoal(target.id)}>{target.paused?L('恢复','Resume'):L('暂停','Pause')}</button>
+           <button type="button" className="farmRoutesMiniIconBtn" aria-label={L('移除目标','Remove target')} onClick={()=>removeManualGoal(target.id)}>
+            <img src="/reference/ui/close.png" alt=""/>
+           </button>
+          </div>
+         )}
+        </div>
+       )}
       </article>;
      })}
     </div>
@@ -405,26 +495,47 @@ export default function FarmRoutes({
 
    <div className="farmRoutesMain">
     <section className="farmRoutesStops">
-     <div className="farmRoutesHeader">
-      <div><strong>{L('我的路线站点','Your stops')}</strong> <span className="farmRouteTag">{stops.length} / 12</span> {stops.length>0&&<small> · {L(`覆盖 ${stopsCoverage} 个目标`,`Covers ${stopsCoverage} targets`)}</small>}</div>
+     <div className="farmRoutesStopsHead">
+      <div className="farmRoutesStopsTitle">
+       <img src="/reference/ui/galaxy.png" alt="" className="farmRoutesSectionImg"/>
+       <strong>{L('我的路线站点','Your stops')}</strong>
+       <span className="farmRoutesCountBadge">{stops.length} / 12</span>
+       {stops.length>0&&<small>{L(`共覆盖 ${stopsCoverage} 个目标`,`Covers ${stopsCoverage} targets`)}</small>}
+      </div>
       <div className="farmRoutesActions">
-       <button type="button" className="farmRoutesBtn primary" disabled={!plan.routes.length} onClick={applySuggestedStops}>{L('智能推荐路线','Suggest stops')}</button>
-       {stops.length>0&&<button type="button" className="farmRoutesBtn" onClick={()=>setStops([])}>{L('清空路线','Clear')}</button>}
+       <button type="button" className="farmRoutesBtn primary" disabled={!plan.routes.length} onClick={applySuggestedStops}>
+        <img src="/reference/ui/star2.png" alt="" className="farmRoutesIcon"/>
+        <span>{L('智能推荐路线','Suggest stops')}</span>
+       </button>
+       {stops.length>0&&<button type="button" className="farmRoutesGhostBtn" onClick={()=>setStops([])}>{L('清空路线','Clear')}</button>}
       </div>
      </div>
-     {!savedStops.length?<small>{L('从下方保存掉落节点，或点击「智能推荐路线」自动计算最少站点组合。','Save nodes below or click Suggest stops for minimal set cover.')}</small>:<div className="farmRoutesStopList">
-      {savedStops.map((stop,index)=><div key={stop.key} className="farmRoutesStopChip">
-       <b>{String(index+1).padStart(2,'0')}</b>
-       <span>{stop.route?locationName(stop.route.location):stop.key.split('|')[1]||stop.key}{stop.route?.rotation?` · ${L('轮次','Rot')} ${stop.route.rotation}`:''}{stop.route?` (${stop.route.targetCount})`:''}</span>
-       <button type="button" disabled={index===0} aria-label={L('上移','Move earlier')} onClick={()=>moveStop(stop.key,-1)}>↑</button>
-       <button type="button" disabled={index===savedStops.length-1} aria-label={L('下移','Move later')} onClick={()=>moveStop(stop.key,1)}>↓</button>
-       <button type="button" aria-label={L('移除站点','Remove stop')} onClick={()=>setStops(prev=>prev.filter(k=>k!==stop.key))}>×</button>
-      </div>)}
-     </div>}
+     {!savedStops.length?(
+      <p className="farmRoutesStopsEmpty">{L('点击下方节点卡片的「加入路线」，或点右上角「智能推荐路线」自动计算最少站点组合。','Save drop nodes below or click Suggest stops for minimal set cover.')}</p>
+     ):(
+      <div className="farmRoutesStopList">
+       {savedStops.map((stop,index)=><div key={stop.key} className="farmRoutesStopChip">
+        <span className="farmRoutesStopOrder">{String(index+1).padStart(2,'0')}</span>
+        {stop.route&&<img src={sourceKindIcon(stop.route.sourceKind)} alt="" className="farmRoutesStopIcon"/>}
+        <span className="farmRoutesStopName">
+         {stop.route?locationName(stop.route.location):stop.key.split('|')[1]||stop.key}
+         {stop.route?.rotation?` · ${L('轮次','Rot')} ${stop.route.rotation}`:''}
+        </span>
+        {stop.route&&<span className="farmRoutesStopCount">{stop.route.targetCount}</span>}
+        <div className="farmRoutesStopOps">
+         <button type="button" disabled={index===0} aria-label={L('上移','Move earlier')} onClick={()=>moveStop(stop.key,-1)}>▲</button>
+         <button type="button" disabled={index===savedStops.length-1} aria-label={L('下移','Move later')} onClick={()=>moveStop(stop.key,1)}>▼</button>
+         <button type="button" aria-label={L('移除站点','Remove stop')} onClick={()=>setStops(prev=>prev.filter(k=>k!==stop.key))}>
+          <img src="/reference/ui/close.png" alt=""/>
+         </button>
+        </div>
+       </div>)}
+      </div>
+     )}
     </section>
 
-    <div className="modPlanTools">
-     <SearchInput value={search} onChange={setSearch} placeholder={L('搜索节点、星球或目标物品','Search nodes, planets, or target items')} ariaLabel={L('搜索刷取路线','Search farm routes')} clearLabel={L('清空搜索','Clear search')}/>
+    <div className="farmRoutesToolbar">
+     <SearchInput className="farmRoutesSearch" value={search} onChange={setSearch} placeholder={L('搜索节点、星球或目标物品','Search nodes, planets, or target items')} ariaLabel={L('搜索刷取路线','Search farm routes')} clearLabel={L('清空搜索','Clear search')}/>
      <ThemeSelect
       label={L('来源筛选','Source filter')}
       value={sourceKind}
@@ -447,59 +558,143 @@ export default function FarmRoutes({
        ['name',L('节点名称','Location name')],
       ]}
      />
+     <span className="farmRoutesToolbarCount">
+      {loadingExtra?L('加载掉落表中…','Loading drops…'):`${visibleRoutes.length} ${L('个节点','nodes')}`}
+     </span>
     </div>
 
-    {focusedTarget&&<div className="farmRoutesHeader"><small>{L('当前仅显示目标：','Filtered for target: ')}<strong>{displayName(focusedTarget)}</strong></small><button type="button" className="farmRoutesBtn" onClick={()=>setFocusedTarget('')}>{L('显示全部目标','Show all targets')}</button></div>}
-    {plan.uncoveredTargetIds.length>0&&<details><summary>{L(`${plan.uncoveredTargetIds.length} 个目标在当前掉落表中暂无记录`,`${plan.uncoveredTargetIds.length} targets have no drop table records`)}</summary><small>{plan.uncoveredTargetIds.map(displayName).join(en?', ':'、')}</small></details>}
-    <small>{loadingExtra?L('正在加载完整掉落表…','Loading full drop tables…'):`${visibleRoutes.length} ${L('个可选刷取节点','matching drop nodes')}`}</small>
+    {focusedTarget&&(
+     <div className="farmRoutesFilterBar">
+      <span>{L('仅显示目标：','Filtered for: ')}<strong>{displayName(focusedTarget)}</strong></span>
+      <button type="button" className="farmRoutesGhostBtn" onClick={()=>setFocusedTarget('')}>{L('显示全部目标','Show all targets')}</button>
+     </div>
+    )}
+
+    {plan.uncoveredTargetIds.length>0&&(
+     <details className="farmRoutesUncovered">
+      <summary>
+       <img src="/reference/ui/warning.png" alt=""/>
+       <span>{L(`${plan.uncoveredTargetIds.length} 个目标在当前掉落表中暂无记录`,`${plan.uncoveredTargetIds.length} targets have no drop table records`)}</span>
+      </summary>
+      <p>{plan.uncoveredTargetIds.map(displayName).join(en?', ':'、')}</p>
+     </details>
+    )}
 
     <div className="farmRoutesList">
      {visibleRoutes.slice(0,limit).map(route=>{
       const saved=stops.includes(route.key);
-      return <article key={route.key} className="farmRouteCard">
+      return <article key={route.key} className={'farmRouteCard'+(saved?' is-saved':'')+(route.targetCount>=2?' is-overlap':'')}>
        <div className="farmRouteHead">
-        <span className="farmRouteOverlap">{route.targetCount}<small>{L('目标',route.targetCount===1?'target':'targets')}</small></span>
+        <div className={'farmRouteOverlap'+(route.targetCount>=2?' is-high':'')}>
+         <strong>{route.targetCount}</strong>
+         <small>{L('目标',route.targetCount===1?'target':'targets')}</small>
+        </div>
         <div className="farmRouteInfo">
          <strong>{locationName(route.location)}</strong>
-         <small>{route.rotation?`${L('轮次','Rotation')} ${route.rotation} · `:''}{sourceKindLabel(route.sourceKind)}{route.combinedChance!==null?` · ${L('单次命中任一目标','Any-target chance')} ${formatChance(route.combinedChance)}`:''}</small>
+         <div className="farmRouteMetaRow">
+          <span className={'farmRouteSourceBadge is-'+route.sourceKind}>
+           <img src={sourceKindIcon(route.sourceKind)} alt=""/>
+           <span>{sourceKindLabel(route.sourceKind)}</span>
+          </span>
+          {route.rotation&&<span className="farmRouteRotBadge">{L('轮次','Rot')} {route.rotation}</span>}
+          {route.combinedChance!==null&&(
+           <span className="farmRouteChanceBadge">
+            {L('任一命中','Any-target')} <b>{formatChance(route.combinedChance)}</b>
+           </span>
+          )}
+         </div>
         </div>
-        <button type="button" className={'farmRoutesBtn'+(saved?' primary':'')} onClick={()=>toggleStop(route)}>{saved?L('✓ 已加入路线','✓ Saved'):L('+ 加入路线','+ Save stop')}</button>
+        <button type="button" className={'farmRoutesBtn'+(saved?' is-added':' primary')} onClick={()=>toggleStop(route)}>
+         <img src={saved?'/reference/ui/tick.png':'/reference/ui/plus.png'} alt="" className="farmRoutesIcon"/>
+         <span>{saved?L('已加入路线','Saved'):L('加入路线','Save stop')}</span>
+        </button>
        </div>
+
        <div className="farmRouteRewards">
         {route.rewards.map(reward=><div key={reward.itemId} className="farmRouteReward">
          <div className="farmRouteRewardTop">
-          <div className="farmRouteRewardId">{artFor(reward.itemId)}<strong title={displayName(reward.itemId)}>{displayName(reward.itemId)}</strong></div>
-          <small>{L('缺','Need')} {reward.missing.toLocaleString()}</small>
+          <div className="farmRouteRewardId">
+           <span className="farmRouteRewardThumb">{artFor(reward.itemId)}</span>
+           <strong title={displayName(reward.itemId)}>{displayName(reward.itemId)}</strong>
+          </div>
+          <span className="farmRouteNeedBadge">{L('缺','Need')} {reward.missing.toLocaleString()}</span>
          </div>
-         {reward.rates.slice(0,3).map((rate,idx)=><div key={idx} className="farmRouteRate">
-          <span>{rate.relicName?`${L('经由','Via')} ${rate.relicName} · `:''}{rate.amount>1?`×${rate.amount.toLocaleString()} · `:''}{formatChance(rate.chance)}</span>
-          <span>{rate.expectedLoops!==null?`~${rate.expectedLoops.toLocaleString()} ${L('次',rate.expectedLoops===1?'loop':'loops')}${rate.relicName?L('/遗物','/relic'):''}`:'—'}</span>
-         </div>)}
+         <div className="farmRouteRates">
+          {reward.rates.slice(0,3).map((rate,idx)=><div key={idx} className="farmRouteRate">
+           <span>{rate.relicName?`${L('经由','Via')} ${rate.relicName} · `:''}{rate.amount>1?`×${rate.amount.toLocaleString()} · `:''}<b>{formatChance(rate.chance)}</b></span>
+           <span className="farmRouteLoops">{rate.expectedLoops!==null?`~${rate.expectedLoops.toLocaleString()} ${L('次',rate.expectedLoops===1?'loop':'loops')}${rate.relicName?L('/遗物','/relic'):''}`:'—'}</span>
+          </div>)}
+         </div>
         </div>)}
        </div>
       </article>;
      })}
-     {!visibleRoutes.length&&<p>{!plan.targets.length?L('请先添加刷取目标或启用「包含收藏物品」','Add targets or enable favorites to calculate farm routes.'):L('没有符合当前筛选条件的刷取节点','No drop nodes match the current filters.')}</p>}
+     {!visibleRoutes.length&&(
+      <div className="farmRoutesEmptyMain">
+       <img src="/reference/ui/galaxy.png" alt=""/>
+       <strong>{!plan.targets.length?L('请先添加刷取目标','Add farm targets first'):L('没有符合当前筛选条件的刷取节点','No drop nodes match your filters')}</strong>
+       <p>{!plan.targets.length?L('添加任意目标或在左侧开启「包含收藏物品与制造缺口」即可自动计算重叠节点。','Add targets or enable favorites on the left to compute optimal drop nodes.'):L('尝试清空搜索词或切换来源筛选。','Try clearing search or changing the source filter.')}</p>
+      </div>
+     )}
      {visibleRoutes.length>limit&&<button type="button" className="modPlanMore" onClick={()=>setLimit(n=>n+40)}>{L('显示更多节点','Show more nodes')}</button>}
     </div>
    </div>
   </div>
 
-  {pickerOpen&&<div className="modPlanShade" onMouseDown={e=>{if(e.target===e.currentTarget)setPickerOpen(false);}}>
-   <section ref={pickerDialogRef} tabIndex={-1} className="modPlanDetails" role="dialog" aria-modal="true" aria-label={L('添加刷取目标','Add farm target')}>
-    <header><h3>{L('添加刷取目标','Add farm target')}</h3><button type="button" onClick={()=>setPickerOpen(false)}>×</button></header>
-    <div>
-     <SearchInput autoFocus value={pickerSearch} onChange={setPickerSearch} placeholder={L('搜索 MOD、资源或物品名称','Search mods, resources, or items')} ariaLabel={L('搜索目标物品','Search target items')} clearLabel={L('清空搜索','Clear search')}/>
-     <div className="farmRoutesPickerList">
-      {pickerRows.map(item=><button key={item.id} type="button" className="farmRoutesPickerRow" onClick={()=>addManualGoal(item.id)}>
-       <span className="farmRouteRewardId">{artFor(item.id)}<span><strong>{displayName(item.id)}</strong> <small className="farmRouteTag">{item.category}</small></span></span>
-       <small>{item.drops.length} {L('个来源','sources')}</small>
-      </button>)}
-      {!pickerRows.length&&<p>{L('没有匹配的可刷取条目','No matching farmable items')}</p>}
-     </div>
-    </div>
-    <footer><button type="button" onClick={()=>setPickerOpen(false)}>{L('关闭','Close')}</button></footer>
-   </section>
-  </div>}
+  {typeof document!=='undefined'&&createPortal(
+   <AnimatePresence>
+    {pickerOpen&&(
+     <m.div
+      key="farm-routes-picker-modal"
+      className="farmPickerShade"
+      onMouseDown={e=>{if(e.target===e.currentTarget)setPickerOpen(false);}}
+      {...modalBackdropProps(reduced)}
+     >
+      <m.section
+       ref={pickerDialogRef}
+       tabIndex={-1}
+       className="farmPickerDialog"
+       role="dialog"
+       aria-modal="true"
+       aria-label={L('添加刷取目标','Add farm target')}
+       {...modalPanelProps(reduced)}
+      >
+       <header className="farmPickerHeader">
+        <div className="farmPickerTitle">
+         <span className="farmPickerTitleIcon" aria-hidden="true"><img src="/reference/ui/galaxy.png" alt=""/></span>
+         <div>
+          <h3>{L('添加刷取目标','Add farm target')}</h3>
+          <small>{L('选择要聚合规划掉落节点的 MOD、资源或部件','Select a MOD, resource, or part to aggregate drop nodes')}</small>
+         </div>
+        </div>
+        <button type="button" className="farmPickerClose" aria-label={L('关闭','Close')} onClick={()=>setPickerOpen(false)}>
+         <img src="/reference/ui/close.png" alt=""/>
+        </button>
+       </header>
+       <div className="farmPickerBody">
+        <SearchInput autoFocus className="farmPickerSearch" value={pickerSearch} onChange={setPickerSearch} placeholder={L('搜索 MOD、资源、部件或战甲名称','Search mods, resources, parts, or items')} ariaLabel={L('搜索目标物品','Search target items')} clearLabel={L('清空搜索','Clear search')}/>
+        <div className="farmRoutesPickerList">
+         {pickerRows.map(item=><button key={item.id} type="button" className="farmRoutesPickerRow" onClick={()=>addManualGoal(item.id)}>
+          <span className="farmRouteRewardId">
+           <span className="farmRoutesPickerThumb">{artFor(item.id)}</span>
+           <span className="farmRoutesPickerMeta">
+            <strong>{displayName(item.id)}</strong>
+            <span className="farmRouteTag">{categoryLabel(item.category,en)}</span>
+           </span>
+          </span>
+          <span className="farmRoutesPickerSources">{item.drops.length} {L('个来源','sources')}</span>
+         </button>)}
+         {!pickerRows.length&&<p className="farmPickerEmpty">{L('没有匹配的可刷取条目','No matching farmable items')}</p>}
+        </div>
+       </div>
+       <footer className="farmPickerFooter">
+        <button type="button" className="farmRoutesGhostBtn" onClick={()=>setPickerOpen(false)}>{L('关闭','Close')}</button>
+       </footer>
+      </m.section>
+     </m.div>
+    )}
+   </AnimatePresence>,
+   document.body,
+  )}
  </section>;
 }

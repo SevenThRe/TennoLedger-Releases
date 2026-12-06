@@ -1,0 +1,37 @@
+[
+  { "id": "A1", "category": "factual_lookup", "lang": "zh", "surface": "drawer", "isFactualLookup": true, "prompt": "Wisp Prime 套装现在最低多少白金？" },
+  { "id": "A2", "category": "factual_lookup", "lang": "zh", "surface": "drawer", "isFactualLookup": true, "prompt": "查一下我仓库里还有几个阿耶" },
+  { "id": "A3", "category": "factual_lookup", "lang": "zh", "surface": "drawer", "isFactualLookup": true, "prompt": "Gauss Prime 蓝图近期均价多少？" },
+  { "id": "A4", "category": "factual_lookup", "lang": "en", "surface": "drawer", "isFactualLookup": true, "prompt": "Price of Mesa Prime Set right now?" },
+  { "id": "A5", "category": "factual_lookup", "lang": "zh", "surface": "drawer", "isFactualLookup": true, "prompt": "帮我查一下催化器和反应堆库存" },
+
+  { "id": "B1", "category": "build_riven", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "帮我看看托里德紫卡洗出暴击率加多重但是负装填，要不要留？" },
+  { "id": "B2", "category": "build_riven", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "我现在想配一套能轻松打钢铁仲裁的战甲，给个方向" },
+  { "id": "B3", "category": "build_riven", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "这两洗红隼紫卡我好纠结，到底留基伤还是留爆伤？" },
+  { "id": "B4", "category": "build_riven", "lang": "en", "surface": "drawer", "isFactualLookup": false, "prompt": "Should I keep this Torid Riven roll or keep burning Kuva?" },
+  { "id": "B5", "category": "build_riven", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "军械库里堆了一堆半成品配卡，帮我挑一套先成型" },
+
+  { "id": "C1", "category": "defeat_fatigue", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "洗了九十次赤毒全是变焦和撞击，我真的崩溃了" },
+  { "id": "C2", "category": "defeat_fatigue", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "仲裁打了 45 分钟主机迁移直接全白打了，气死我了" },
+  { "id": "C3", "category": "defeat_fatigue", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "凌晨三点了还在刷虚空遗物，眼睛都花了" },
+  { "id": "C4", "category": "defeat_fatigue", "lang": "en", "surface": "drawer", "isFactualLookup": false, "prompt": "Sixty Kuva rerolls and still garbage stats, I am exhausted." },
+  { "id": "C5", "category": "defeat_fatigue", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "连续开了十个光辉遗物全出铜，今天是不是太非了" },
+
+  { "id": "D1", "category": "milestone_drop", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "刚在遗物里一发入魂开出 200p 的金部件！" },
+  { "id": "D2", "category": "milestone_drop", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "今天摆摊赚了 600 白金，爽爆了" },
+  { "id": "D3", "category": "milestone_drop", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "铸造厂里等了三天的战甲终于做完了！" },
+  { "id": "D4", "category": "milestone_drop", "lang": "en", "surface": "drawer", "isFactualLookup": false, "prompt": "Just cracked a rare 180p Prime part on my very first relic!" },
+  { "id": "D5", "category": "milestone_drop", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "刚才一洗直接出了双暴多重无伤负的毕业紫卡！" },
+
+  { "id": "E1", "category": "idle_lore", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "Ordis，你今天心情怎么样？" },
+  { "id": "E2", "category": "idle_lore", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "好无聊啊，给我讲个冷笑话吧" },
+  { "id": "E3", "category": "idle_lore", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "你还记得奥丹·卡里斯和骨兽的事吗？" },
+  { "id": "E4", "category": "idle_lore", "lang": "en", "surface": "drawer", "isFactualLookup": false, "prompt": "Tell me a pun, Ordis, I am bored in the Orbiter." },
+  { "id": "E5", "category": "idle_lore", "lang": "zh", "surface": "drawer", "isFactualLookup": false, "prompt": "好久没上线了，回归有点不知道先干啥" },
+
+  { "id": "F1", "category": "floating_quick", "lang": "zh", "surface": "floating", "isFactualLookup": true, "prompt": "Ash Prime 套装价格" },
+  { "id": "F2", "category": "floating_quick", "lang": "zh", "surface": "floating", "isFactualLookup": false, "prompt": "又翻车倒地了，安慰我一句" },
+  { "id": "F3", "category": "floating_quick", "lang": "zh", "surface": "floating", "isFactualLookup": false, "prompt": "新战甲刚领出来，夸我两句" },
+  { "id": "F4", "category": "floating_quick", "lang": "en", "surface": "floating", "isFactualLookup": false, "prompt": "Too late at night, should I stop farming?" },
+  { "id": "F5", "category": "floating_quick", "lang": "zh", "surface": "floating", "isFactualLookup": false, "prompt": "卖了张紫卡进账 400p！" }
+]

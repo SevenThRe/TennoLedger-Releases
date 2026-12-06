@@ -310,6 +310,8 @@ export type SemanticUiSnapshot = {
 export type SemanticUiBlockedReason =
   | 'security_denylist'
   | 'state_rev_conflict'
+  | 'missing_expected_state_rev'
+  | 'main_window_ui_unavailable'
   | 'account_scope_mismatch'
   | 'game_fullscreen_focus_guard'
   | 'element_not_found'

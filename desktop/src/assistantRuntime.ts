@@ -370,53 +370,16 @@ export function createTauriAssistantHooks(options: {
   };
 }
 
-export async function saveAssistantApiKey(key: string): Promise<void> {
-  if (!native) {
-    throw new Error('安全密钥存储仅在桌面客户端中可用（浏览器预览可直接临时填入当前会话使用）');
-  }
-  await invoke('assistant_save_api_key', { key });
-}
-
-export async function hasSavedAssistantApiKey(): Promise<boolean> {
-  if (!native) return false;
-  return invoke<boolean>('assistant_has_api_key');
-}
-
-export async function clearAssistantApiKey(): Promise<void> {
-  if (!native) return;
-  await invoke('assistant_clear_api_key');
-}
-
-export async function saveAssistantProfileKey(profileId: string, key: string): Promise<void> {
-  if (!native) {
-    throw new Error('安全密钥存储仅在桌面客户端中可用（浏览器预览可直接临时填入当前会话使用）');
-  }
-  await invoke('assistant_save_profile_key', { profileId, key });
-}
-
-export async function clearAssistantProfileKey(profileId: string): Promise<void> {
-  if (!native) return;
-  await invoke('assistant_clear_profile_key', { profileId });
-}
-
-export async function listSavedAssistantKeyProfiles(): Promise<string[]> {
-  if (!native) return [];
-  return invoke<string[]>('assistant_list_saved_key_profiles');
-}
-
-export async function listEnvAssistantKeyProfiles(): Promise<Record<string, string>> {
-  if (!native) return {};
-  try {
-    return await invoke<Record<string, string>>('assistant_list_env_key_profiles');
-  } catch {
-    return {};
-  }
-}
-
-export async function migrateLegacyAssistantKey(profileId: string): Promise<boolean> {
-  if (!native) return false;
-  return invoke<boolean>('assistant_migrate_legacy_key', { profileId });
-}
+export {
+  clearAssistantApiKey,
+  clearAssistantProfileKey,
+  hasSavedAssistantApiKey,
+  listEnvAssistantKeyProfiles,
+  listSavedAssistantKeyProfiles,
+  migrateLegacyAssistantKey,
+  saveAssistantApiKey,
+  saveAssistantProfileKey,
+} from './assistantKeyProfiles.ts';
 
 async function fetchJsonSafe<T>(url: string): Promise<T | null> {
   if (typeof fetch !== 'function') return null;
@@ -507,7 +470,6 @@ export function loadAssistantStaticData(): Promise<AssistantStaticData> {
       fetchJsonSafe<Sources>('/mastery-sources.json'),
       fetchJsonSafe<{ sets?: AssistantInventorySet[] }>('/inventory-sets.json'),
       fetchJsonSafe<Record<string, string>>('/inventory-tradables.json'),
-      fetchJsonSafe<PriceRowsFile>('/market-prices.json'),
       fetchJsonSafe<PriceRowsFile>('/wm-prices.json'),
       fetchJsonSafe<RivenCatalog>('/riven-catalog.json'),
       fetchJsonSafe<{ items?: VendorItem[] }>('/vendor-catalog.json'),
@@ -523,7 +485,6 @@ export function loadAssistantStaticData(): Promise<AssistantStaticData> {
           masterySourcesJson,
           inventorySetsJson,
           tradablesJson,
-          marketPricesJson,
           wmPricesJson,
           rivenCatalogJson,
           vendorCatalogJson,
@@ -608,7 +569,6 @@ export function loadAssistantStaticData(): Promise<AssistantStaticData> {
           }
 
           const marketPrices: Record<string, number> = {};
-          mergePriceRows(marketPrices, marketPricesJson?.rows);
           mergePriceRows(marketPrices, wmPricesJson?.rows);
 
           const inventorySets = Array.isArray(inventorySetsJson?.sets) ? inventorySetsJson.sets : [];
@@ -671,6 +631,11 @@ export function loadAssistantStaticData(): Promise<AssistantStaticData> {
       });
   }
   return pendingStaticData;
+}
+
+export function resetAssistantStaticDataCache(): void {
+  cachedStaticData = null;
+  pendingStaticData = null;
 }
 
 export function buildLiveAssistantContext(

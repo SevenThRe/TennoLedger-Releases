@@ -8,6 +8,7 @@ import {
   defaultAssistantConfig,
   extractAssistantCardsFromToolResults,
   filterProviderModels,
+  filterStreamingVisibleCards,
   formatCompactContextWindow,
   formatModelPricePair,
   getAssistantPreset,
@@ -886,4 +887,102 @@ test('resolveModelPickerMeta and parseProviderModelsResponse format 2x2 title, v
   assert.equal(formatCompactContextWindow(200_000), '200K');
   assert.equal(formatModelPricePair({ input: 0.3, output: 2.5 }), '$0.3/$2.50');
   assert.equal(formatModelPricePair({ input: 2, output: 10 }), '$2.00/$10.00');
+});
+
+test('extractAssistantCardsFromToolResults gates unrelated daily_priority and todo list cards and filterStreamingVisibleCards hides passive cards while waiting', () => {
+  const toolRuns: AssistantToolRunRecord[] = [
+    {
+      tool: 'query_data',
+      result: {
+        ok: true,
+        tool: 'query_data',
+        data: {
+          dataset: 'world',
+          snapshot: {
+            generatedAt: '2026-12-05T14:00:00.000Z',
+            nextDailyReset: '2026-12-06T00:00:00.000Z',
+            worldUpdatedAt: null,
+            worldStale: false,
+            cycles: [],
+            arbitration: { current: null, nextHighValue: null, upcoming: [] },
+            fissures: [],
+            rewardMissions: [],
+            bounties: [],
+            voidTrader: null,
+            circuit: null,
+            standing: { current: true, capturedAt: null, remainingPools: [] },
+            accountSummary: { favoritesCount: 0, pendingCraftsCount: 0, topFavorites: [] },
+            suggestedPriorities: [
+              {
+                kind: 'cycle',
+                urgency: 'medium',
+                title: '夜灵平野夜晚中（剩余 1h 50m）',
+                detail: '适合进行夜灵狩猎。',
+              },
+              {
+                kind: 'standing',
+                urgency: 'medium',
+                title: '7 个集团尚有每日声望额度',
+                detail: '坚守者 21,500',
+              },
+            ],
+          },
+        },
+      },
+    },
+    {
+      tool: 'query_data',
+      result: {
+        ok: true,
+        tool: 'query_data',
+        data: {
+          dataset: 'todos',
+          result: {
+            action: 'list',
+            saved: false,
+            totalCount: 2,
+            readyNowCount: 2,
+            triggeredNowCount: 2,
+            waitingCount: 0,
+            completedCount: 0,
+            items: [],
+          },
+        },
+      },
+    },
+  ];
+
+  // Unrelated market question MUST NOT emit daily_priority or read-only todo_action(list) cards.
+  const unrelatedCards = extractAssistantCardsFromToolResults(toolRuns, {
+    userPrompt: '4K卡现在哪个最值钱?',
+  });
+  assert.equal(unrelatedCards.length, 0);
+
+  // Explicit daily brief question keeps daily_priority cards (still suppresses unrelated todo list).
+  const dailyCards = extractAssistantCardsFromToolResults(toolRuns, {
+    userPrompt: '今天优先刷什么？帮我看看夜灵平野和每日声望',
+  });
+  assert.equal(dailyCards.filter(c => c.kind === 'daily_priority').length, 2);
+  assert.equal(dailyCards.filter(c => c.kind === 'todo_action').length, 0);
+
+  // Explicit todo question keeps todo_action(list) card.
+  const todoCards = extractAssistantCardsFromToolResults(toolRuns, {
+    userPrompt: '看看我待办清单里有哪些 ready 的',
+  });
+  assert.equal(todoCards.filter(c => c.kind === 'todo_action').length, 1);
+
+  // Mid-stream filter hides passive task cards while preserving interactive approval cards.
+  const allCards = extractAssistantCardsFromToolResults(toolRuns);
+  assert.equal(filterStreamingVisibleCards(allCards).length, 0);
+  const mixed = [
+    ...allCards,
+    {
+      kind: 'market_plan' as const,
+      id: 'plan-1',
+    },
+  ];
+  assert.deepEqual(
+    filterStreamingVisibleCards(mixed).map(c => c.kind),
+    ['market_plan'],
+  );
 });

@@ -1091,6 +1091,23 @@ fn capture_active_foreground_bgra() -> Result<(Vec<u8>, u32, u32, &'static str),
     Err(crate::i18n_error::code("WARFRAME_CAPTURE_UNSUPPORTED"))
 }
 
+pub(crate) fn is_vision_consent_enabled(app: &tauri::AppHandle) -> bool {
+    let state = app.state::<crate::AppState>();
+    let Ok(db) = state.0.lock() else {
+        return false;
+    };
+    read_persisted_vision_consent(&db.db) != VisionConsentLevel::Off
+}
+
+pub(crate) fn capture_warframe_client_bgra_authorized(
+    app: &tauri::AppHandle,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    if !is_vision_consent_enabled(app) {
+        return Err(crate::i18n_error::code("WINDOW_CAPTURE_SCOPE_DENIED"));
+    }
+    capture_warframe_client_bgra()
+}
+
 #[tauri::command]
 pub async fn capture_warframe_window_image(
     app: tauri::AppHandle,

@@ -6,12 +6,18 @@ import { useTranslation } from 'react-i18next';
 import {
   appToastStore,
   clearAppToastHistory,
+  isWindowForeground,
+  markAppToastHistoryItemsRead,
   markAppToastHistoryRead,
   removeAppToastHistoryItem,
-  type AppToastHistoryItem,
 } from './appToast';
 import { useWorld } from './WorldProvider';
-import { notificationStateHint } from './worldModel';
+import {
+  MAX_PERSISTED_ITEMS,
+  MAX_TRACKED_IDS,
+  mergeNotificationInbox,
+  type PersistedInboxItem,
+} from './notificationCenterModel';
 import { useEscapeHandler } from './escapeStack';
 import { popoverMotionProps, TabPill, useMotion } from './MotionProvider';
 import { useCopyFeedback } from './useCopyFeedback';
@@ -22,12 +28,9 @@ type FilterTab = 'all' | 'error' | 'world';
 const INBOX_STORAGE_KEY = 'tennoledger.notifications.inbox.v1';
 const INBOX_READ_KEY = 'tennoledger.notifications.readIds.v1';
 const INBOX_DISMISSED_KEY = 'tennoledger.notifications.dismissedIds.v1';
-const MAX_PERSISTED_ITEMS = 60;
-
-type PersistedInboxItem = AppToastHistoryItem & {
-  worldKind?: string;
-  hint?: string;
-};
+const INBOX_READ_BEFORE_KEY = 'tennoledger.notifications.readBefore.v1';
+const INBOX_CLEARED_BEFORE_KEY = 'tennoledger.notifications.clearedBefore.v1';
+const EXPIRY_TICK_MS = 5 * 60 * 1000;
 
 function readStoredList<T>(key: string): T[] {
   try {
@@ -48,14 +51,40 @@ function writeStoredList(key: string, items: readonly unknown[]): void {
   }
 }
 
+function readStoredTimestamp(key: string): number {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return 0;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeStoredTimestamp(key: string, value: number): void {
+  try {
+    localStorage.setItem(key, String(Math.max(0, Math.floor(value))));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
 function formatRelativeTime(ts: number, en: boolean): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  const now = Date.now();
+  const diffSec = Math.max(0, Math.floor((now - ts) / 1000));
   if (diffSec < 15) return en ? 'Just now' : '刚刚';
   if (diffSec < 60) return en ? `${diffSec}s ago` : `${diffSec} 秒前`;
   const diffMin = Math.floor(diffSec / 60);
   if (diffMin < 60) return en ? `${diffMin}m ago` : `${diffMin} 分钟前`;
   const date = new Date(ts);
-  return date.toLocaleTimeString(en ? 'en' : 'zh-CN', { hour: '2-digit', minute: '2-digit' });
+  const today = new Date(now);
+  const timeText = date.toLocaleTimeString(en ? 'en' : 'zh-CN', { hour: '2-digit', minute: '2-digit' });
+  const sameDay =
+    date.getFullYear() === today.getFullYear() &&
+    date.getMonth() === today.getMonth() &&
+    date.getDate() === today.getDate();
+  return sameDay ? timeText : en ? `Yesterday ${timeText}` : `昨天 ${timeText}`;
 }
 
 export default function NotificationCenter({
@@ -79,16 +108,21 @@ export default function NotificationCenter({
     onOpenChange?.(next);
   };
 
+  const sessionStartedAtRef = useRef(Date.now());
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const [windowForeground, setWindowForeground] = useState(() => isWindowForeground());
   const [tab, setTab] = useState<FilterTab>('all');
   const [persisted, setPersisted] = useState<PersistedInboxItem[]>(() =>
     readStoredList<PersistedInboxItem>(INBOX_STORAGE_KEY).slice(0, MAX_PERSISTED_ITEMS),
   );
   const [readIds, setReadIds] = useState<Set<string>>(
-    () => new Set(readStoredList<string>(INBOX_READ_KEY).slice(-200)),
+    () => new Set(readStoredList<string>(INBOX_READ_KEY).slice(-MAX_TRACKED_IDS)),
   );
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(
-    () => new Set(readStoredList<string>(INBOX_DISMISSED_KEY).slice(-200)),
+    () => new Set(readStoredList<string>(INBOX_DISMISSED_KEY).slice(-MAX_TRACKED_IDS)),
   );
+  const [readBefore, setReadBefore] = useState<number>(() => readStoredTimestamp(INBOX_READ_BEFORE_KEY));
+  const [clearedBefore, setClearedBefore] = useState<number>(() => readStoredTimestamp(INBOX_CLEARED_BEFORE_KEY));
 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLElement>(null);
@@ -100,55 +134,43 @@ export default function NotificationCenter({
     appToastStore.getHistory,
   );
 
-  // Merge live appToastStore history + world status notifications + persisted localStorage history.
-  const mergedHistory = useMemo<PersistedInboxItem[]>(() => {
-    const map = new Map<string, PersistedInboxItem>();
+  useEffect(() => {
+    const timer = setInterval(() => setNowTick(Date.now()), EXPIRY_TICK_MS);
+    return () => clearInterval(timer);
+  }, []);
 
-    for (const item of persisted) {
-      if (!dismissedIds.has(item.id)) {
-        map.set(item.id, { ...item, read: item.read || readIds.has(item.id) });
-      }
-    }
+  useEffect(() => {
+    if (!open) return;
+    setNowTick(Date.now());
+    const syncForeground = () => setWindowForeground(isWindowForeground());
+    syncForeground();
+    document.addEventListener('visibilitychange', syncForeground);
+    window.addEventListener('focus', syncForeground);
+    window.addEventListener('blur', syncForeground);
+    return () => {
+      document.removeEventListener('visibilitychange', syncForeground);
+      window.removeEventListener('focus', syncForeground);
+      window.removeEventListener('blur', syncForeground);
+    };
+  }, [open]);
 
-    for (const notice of world.status.notifications.slice(0, 50)) {
-      const id = `world:${notice.id}`;
-      if (dismissedIds.has(id)) continue;
-      const ts = Date.parse(notice.createdAt) || Date.now();
-      const existing = map.get(id);
-      const hint = notice.deliveryError || notificationStateHint(notice.systemState, en) || undefined;
-      map.set(id, {
-        id,
-        tone: notice.deliveryError ? 'warning' : 'info',
-        title: notice.title,
-        message: notice.body,
-        count: existing?.count ?? 1,
-        createdAt: existing?.createdAt ?? ts,
-        updatedAt: Math.max(existing?.updatedAt ?? 0, ts),
-        read: existing?.read ?? readIds.has(id),
-        source: 'world',
-        meta: notice.kind,
-        worldKind: notice.kind,
-        hint,
-      });
-    }
+  const mergedHistory = useMemo<PersistedInboxItem[]>(
+    () =>
+      mergeNotificationInbox({
+        persisted,
+        worldNotices: world.status.notifications,
+        liveHistory,
+        readIds,
+        dismissedIds,
+        readBefore,
+        clearedBefore,
+        sessionStartedAt: sessionStartedAtRef.current,
+        now: nowTick,
+        en,
+      }),
+    [persisted, world.status.notifications, liveHistory, readIds, dismissedIds, readBefore, clearedBefore, nowTick, en],
+  );
 
-    for (const item of liveHistory) {
-      if (dismissedIds.has(item.id)) continue;
-      const existing = map.get(item.id);
-      map.set(item.id, {
-        ...existing,
-        ...item,
-        worldKind: item.source === 'world' ? item.meta || existing?.worldKind : existing?.worldKind,
-        read: item.read || readIds.has(item.id),
-      });
-    }
-
-    return [...map.values()]
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, MAX_PERSISTED_ITEMS);
-  }, [persisted, world.status.notifications, liveHistory, readIds, dismissedIds, en]);
-
-  // Persist merged snapshot to localStorage whenever new entries arrive.
   useEffect(() => {
     writeStoredList(INBOX_STORAGE_KEY, mergedHistory);
   }, [mergedHistory]);
@@ -199,30 +221,81 @@ export default function NotificationCenter({
 
   const markReadByIds = (ids: readonly string[]) => {
     if (!ids.length) return;
+    markAppToastHistoryItemsRead(ids);
+    const idSet = new Set(ids);
     setReadIds((prev) => {
       const next = new Set(prev);
       for (const id of ids) next.add(id);
-      const bounded = [...next].slice(-200);
+      const bounded = [...next].slice(-MAX_TRACKED_IDS);
       writeStoredList(INBOX_READ_KEY, bounded);
       return new Set(bounded);
     });
-    setPersisted((prev) => prev.map((item) => (ids.includes(item.id) ? { ...item, read: true } : item)));
+    setPersisted((prev) => prev.map((item) => (idSet.has(item.id) ? { ...item, read: true } : item)));
   };
 
+  useEffect(() => {
+    if (!open || !windowForeground) return;
+    const unreadItems = mergedHistory.filter((item) => !item.read);
+    if (!unreadItems.length) return;
+    if (tab !== 'all') {
+      const hasOutsideTab = unreadItems.some((item) =>
+        tab === 'error' ? item.tone !== 'error' && item.tone !== 'warning' : item.source !== 'world',
+      );
+      if (hasOutsideTab) setTab('all');
+    }
+    const unreadIds = unreadItems.map((item) => item.id);
+    const maxUpdatedAt = unreadItems.reduce((max, item) => Math.max(max, item.updatedAt), 0);
+    markAppToastHistoryItemsRead(unreadIds);
+    setReadBefore((prev) => {
+      const next = Math.max(prev, maxUpdatedAt);
+      if (next !== prev) writeStoredTimestamp(INBOX_READ_BEFORE_KEY, next);
+      return next;
+    });
+    setReadIds((prev) => {
+      const next = new Set(prev);
+      for (const id of unreadIds) next.add(id);
+      const bounded = [...next].slice(-MAX_TRACKED_IDS);
+      writeStoredList(INBOX_READ_KEY, bounded);
+      return new Set(bounded);
+    });
+    setPersisted((prev) => {
+      const idSet = new Set(unreadIds);
+      return prev.map((item) => (idSet.has(item.id) ? { ...item, read: true } : item));
+    });
+  }, [open, windowForeground, mergedHistory, tab]);
+
   const handleMarkAllRead = () => {
+    const markedAt = Math.max(
+      Date.now(),
+      mergedHistory.reduce((max, item) => Math.max(max, item.updatedAt), 0),
+    );
     markAppToastHistoryRead();
+    setReadBefore((prev) => {
+      const next = Math.max(prev, markedAt);
+      writeStoredTimestamp(INBOX_READ_BEFORE_KEY, next);
+      return next;
+    });
     markReadByIds(mergedHistory.map((item) => item.id));
   };
 
   const handleClearAll = () => {
+    const clearedAt = Math.max(
+      Date.now(),
+      mergedHistory.reduce((max, item) => Math.max(max, item.updatedAt), 0),
+    );
     const allIds = mergedHistory.map((item) => item.id);
     clearAppToastHistory();
     setPersisted([]);
     writeStoredList(INBOX_STORAGE_KEY, []);
+    setClearedBefore((prev) => {
+      const next = Math.max(prev, clearedAt);
+      writeStoredTimestamp(INBOX_CLEARED_BEFORE_KEY, next);
+      return next;
+    });
     setDismissedIds((prev) => {
       const next = new Set(prev);
       for (const id of allIds) next.add(id);
-      const bounded = [...next].slice(-200);
+      const bounded = [...next].slice(-MAX_TRACKED_IDS);
       writeStoredList(INBOX_DISMISSED_KEY, bounded);
       return new Set(bounded);
     });
@@ -234,7 +307,7 @@ export default function NotificationCenter({
     setDismissedIds((prev) => {
       const next = new Set(prev);
       next.add(id);
-      const bounded = [...next].slice(-200);
+      const bounded = [...next].slice(-MAX_TRACKED_IDS);
       writeStoredList(INBOX_DISMISSED_KEY, bounded);
       return new Set(bounded);
     });

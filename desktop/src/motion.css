@@ -120,8 +120,8 @@
 
 .motionTabUnderline {
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 4px;
+  right: 4px;
   width: auto;
   bottom: -1px;
   height: 2px;
@@ -130,6 +130,46 @@
   pointer-events: none;
   background: var(--color-tab-lighter);
   box-shadow: 0 0 8px color-mix(in srgb, var(--color-tab-lighter) 45%, transparent);
+}
+
+/* Unified Tier-1 + Tier-2 compositor-only hover lift for workspace & settings cards */
+:where(
+  .resourceInventoryCard,
+  .syndicateCard,
+  .exchangeItem,
+  .worldMission,
+  .worldCycle,
+  .worldRewardCard,
+  .routineFissureCard,
+  .routineTaskCard,
+  .bountyCard,
+  .bountyHubCard,
+  .marketOrderCard,
+  .statsMetric,
+  .ordisChoreoCard,
+  .ordisStyleQuoteCard
+) {
+  transition:
+    transform var(--motion-t1-base, 150ms) var(--ease-out-expo, ease),
+    background-color var(--motion-t1-fast, 110ms) ease,
+    border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+:where(
+  .resourceInventoryCard,
+  .exchangeItem,
+  .worldMission,
+  .worldRewardCard,
+  .routineFissureCard,
+  .routineTaskCard,
+  .bountyCard,
+  .bountyHubCard,
+  .marketOrderCard,
+  .statsMetric,
+  .ordisChoreoCard,
+  .ordisStyleQuoteCard
+):not([data-dnd-dragging='true']):not(.is-dragging):hover {
+  transform: translateY(var(--motion-t2-lift, -2px));
 }
 
 .motionTierRail {

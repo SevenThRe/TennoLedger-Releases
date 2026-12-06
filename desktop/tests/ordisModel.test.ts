@@ -31,11 +31,13 @@ import {
   type OrdisQuipKind,
 } from '../src/ordisModel.ts';
 
-test('parseOrdisAppearance defaults to sentinel and preserves cephalon', () => {
+test('parseOrdisAppearance defaults to sentinel and preserves registered companion appearances', () => {
   assert.equal(DEFAULT_ORDIS_APPEARANCE, 'sentinel');
   assert.equal(ORDIS_APPEARANCE_EVENT, 'tennoledger-ordis-appearance');
   assert.equal(parseOrdisAppearance('sentinel'), 'sentinel');
+  assert.equal(parseOrdisAppearance('daklo'), 'daklo');
   assert.equal(parseOrdisAppearance('cephalon'), 'cephalon');
+  assert.equal(parseOrdisAppearance('dafeiyu'), 'dafeiyu');
   assert.equal(parseOrdisAppearance(undefined), 'sentinel');
   assert.equal(parseOrdisAppearance(null), 'sentinel');
   assert.equal(parseOrdisAppearance('cube'), 'sentinel');
@@ -400,7 +402,13 @@ test('pickOrdisQuip returns authentic non-empty ZH and EN lines for all kinds', 
 });
 
 test('Ordis components obey TennoLedger motion and UI hygiene rules', () => {
-  const companionSrc = readFileSync(new URL('../src/OrdisCompanion.tsx', import.meta.url), 'utf8');
+  const companionSrc = [
+    readFileSync(new URL('../src/OrdisCompanion.tsx', import.meta.url), 'utf8'),
+    readFileSync(new URL('../src/ordis/OrdisBubbleOverlay.tsx', import.meta.url), 'utf8'),
+    readFileSync(new URL('../src/ordis/OrdisQuickAskPanel.tsx', import.meta.url), 'utf8'),
+    readFileSync(new URL('../src/ordis/OrdisContextMenu.tsx', import.meta.url), 'utf8'),
+    readFileSync(new URL('../src/ordis/useOrdisQuickChat.ts', import.meta.url), 'utf8'),
+  ].join('\n');
   const avatarSrc = readFileSync(new URL('../src/OrdisAvatar.tsx', import.meta.url), 'utf8');
   const settingsSrc = readFileSync(new URL('../src/OrdisReactionSettings.tsx', import.meta.url), 'utf8');
 
@@ -412,9 +420,9 @@ test('Ordis components obey TennoLedger motion and UI hygiene rules', () => {
   assert.equal(/<select[\s>]/.test(companionSrc), false);
   assert.equal(/<select[\s>]/.test(avatarSrc), false);
   assert.equal(/<select[\s>]/.test(settingsSrc), false);
-  assert.match(avatarSrc, /\buseId\(/);
-  assert.match(avatarSrc, /SentinelDroneSvg/);
-  assert.match(avatarSrc, /CephalonCubeSvg/);
+  assert.doesNotMatch(avatarSrc, /<svg[\s>]/i);
+  assert.doesNotMatch(avatarSrc, /SentinelDroneSvg|CephalonCubeSvg/);
+  assert.match(avatarSrc, /ordisAvatarStaticImg/);
 });
 
 test('resolveOrdisFacing defaults inward by screen half, respects cursor ±28px hysteresis, and tracks drag velocity', () => {
@@ -564,7 +572,10 @@ test('resolvePokeReaction escalates cleanly across poke 1, 2, and 3+', () => {
 });
 
 test('OrdisCompanion idle scheduler prevents edge-roam stall, bounds doze naps, and avoids desktop drawer/dock freeze', () => {
-  const companionSrc = readFileSync(new URL('../src/OrdisCompanion.tsx', import.meta.url), 'utf8');
+  const companionSrc = [
+    readFileSync(new URL('../src/OrdisCompanion.tsx', import.meta.url), 'utf8'),
+    readFileSync(new URL('../src/ordis/useOrdisAutonomousDirector.ts', import.meta.url), 'utf8'),
+  ].join('\n');
 
   // Doze idle threshold is 3 minutes (180s) with bounded autonomous nap duration
   assert.match(companionSrc, /DOZE_IDLE_THRESHOLD_MS\s*=\s*180_000/);
@@ -586,4 +597,61 @@ test('OrdisCompanion idle scheduler prevents edge-roam stall, bounds doze naps, 
   assert.match(companionSrc, /seenDirectorCueIdsRef/);
   assert.match(companionSrc, /if\s*\(seen\.has\(cue\.id\)\)\s*return/);
   assert.match(companionSrc, /if\s*\(step\.sound\s*&&\s*isWindowVisible\s*&&\s*!drawerOpenRef\.current\)/);
+});
+
+test('parseOrdisState round-trips daklo appearance, normalizes -0 ratios, and pickOrdisQuip handles unknown runtime kinds', () => {
+  const serializedDaklo = serializeOrdisState({
+    xRatio: -0.001,
+    yRatio: 0.426,
+    dockedEdge: 'left',
+    hidden: false,
+    appearance: 'daklo',
+    petSize: 112,
+  });
+  assert.equal(serializedDaklo.includes('-0'), false);
+
+  const parsedDaklo = parseOrdisState(serializedDaklo);
+  assert.deepEqual(parsedDaklo, {
+    xRatio: 0,
+    yRatio: 0.43,
+    dockedEdge: 'left',
+    hidden: false,
+    appearance: 'daklo',
+    petSize: 112,
+  });
+  assert.equal(Object.is(parsedDaklo.xRatio, 0), true);
+
+  for (const en of [false, true]) {
+    const fallbackQuip = pickOrdisQuip('unknown_runtime_kind' as OrdisQuipKind, en, undefined, 0);
+    assert.ok(fallbackQuip.text.trim().length > 0);
+  }
+});
+
+test('dafeiyu appearance round-trips, escalates poke without Ordis glitch, and emits zero Ordis leakage across all quip kinds', () => {
+  const serialized = serializeOrdisState({
+    xRatio: 0.4,
+    yRatio: 0.5,
+    dockedEdge: 'none',
+    hidden: false,
+    appearance: 'dafeiyu',
+    petSize: 104,
+  });
+  assert.equal(parseOrdisState(serialized).appearance, 'dafeiyu');
+
+  const p3 = resolvePokeReaction(3, 'dafeiyu');
+  assert.equal(p3.behavior, 'idle_glitch');
+  assert.equal(p3.moodOverride, 'happy');
+
+  const ordisLeakRe = /\b(?:Ordis|Cephalon|Operator)\b|奥迪斯|中枢|指挥官/i;
+  const kinds: readonly OrdisQuipKind[] = ['poke', 'glitch', 'ready', 'greet', 'thinking', 'happy'];
+  for (const kind of kinds) {
+    for (const en of [false, true]) {
+      for (let seed = 0; seed < 3; seed += 1) {
+        const quip = pickOrdisQuip(kind, en, { readyTitle: 'Sortie', triggeredCount: 2 }, seed, 'dafeiyu');
+        assert.ok(quip.text.trim().length > 0);
+        assert.equal(quip.glitchText, undefined);
+        assert.doesNotMatch(quip.text, ordisLeakRe);
+      }
+    }
+  }
 });

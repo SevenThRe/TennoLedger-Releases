@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  cleanResourceDescription,
+  collectRecipeIngredientIds,
   filterAndSortInventoryResources,
   isNonMasteryGoal,
   resourceConsumers,
@@ -157,4 +159,19 @@ test('filterAndSortInventoryResources supports zero-owned missing resources and 
     order: 'quantity',
   });
   assert.deepEqual(byQty.map((r) => r.id), ['ferrite', 'cryo']);
+});
+
+test('collectRecipeIngredientIds and cleanResourceDescription normalize recipe sets and markup', () => {
+  assert.deepEqual([...collectRecipeIngredientIds(null)], []);
+  const ids = collectRecipeIngredientIds({
+    a: { parts: [{ itemId: 'p1' }, { itemId: 'p2' }] },
+    b: { parts: [{ itemId: 'p2' }, { itemId: 'p3' }] },
+  });
+  assert.deepEqual([...ids].sort(), ['p1', 'p2', 'p3']);
+
+  assert.equal(cleanResourceDescription(undefined), '');
+  assert.equal(
+    cleanResourceDescription('  First line.<LINE_SEPARATOR><b>Location:</b> Orb Vallis\r\n\r\n\r\nExtra  '),
+    'First line.\n\nLocation: Orb Vallis\n\nExtra',
+  );
 });

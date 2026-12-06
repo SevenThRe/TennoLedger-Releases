@@ -35,3 +35,24 @@ export function craftingNames(items:ReadonlyMap<string,NamedItem>,en=false,marke
   return owner===label||owner.endsWith(' '+label)?owner:owner+' '+label;
  };
 }
+export function qualifyPartWithParent(
+ partId:string,
+ item:Pick<NamedItem,'name'|'zh'>|undefined,
+ parent:Pick<NamedItem,'name'|'zh'>|undefined,
+ describePart:(id:string)=>string,
+ marketLabel:string|undefined,
+ en=false,
+):string{
+ const marketText=marketLabel?cleanItemLabel(marketLabel):'';
+ if(marketText&&!marketText.includes('\uFFFD'))return marketText;
+ const described=cleanItemLabel(describePart(partId));
+ const base=described&&described!=='—'?described:item?itemName(item,en):'';
+ if(!parent)return base||(partId.split('/').at(-1)??partId);
+ const owner=itemName(parent,en);
+ if(!base)return owner;
+ const lowerBase=base.toLowerCase();
+ const lowerOwner=owner.toLowerCase();
+ const ownerEn=cleanItemLabel(parent.name).toLowerCase();
+ if(lowerBase.includes(lowerOwner)||(ownerEn&&lowerBase.includes(ownerEn)))return base;
+ return cleanItemLabel(`${owner} ${base}`);
+}

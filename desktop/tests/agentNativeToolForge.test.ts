@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { AssistantContext } from '../src/assistantModel.ts';
 import { createDefaultCapabilityRegistry } from '../src/assistant/capabilities/index.ts';
 import {
@@ -11,6 +13,7 @@ import {
 import {
   MIN_STANDING_WATCHER_COOLDOWN_MS,
   buildRegistryWithCustomTools,
+  classifyCustomToolSafetyTier,
   compileCustomToolsToDescriptors,
   evaluateSafePredicateExpr,
   exportCustomToolPackJson,
@@ -37,6 +40,7 @@ import {
   reverifyCustomTool,
   reverifyStandingWatcher,
   runSavedCustomTool,
+  runStartupSdkCheckOnce,
   setCustomToolFlags,
   verifyAndSaveCustomTool,
   verifyAndSaveStandingWatcher,
@@ -1030,5 +1034,205 @@ test('P0-1 & P1-5: ToolForge tightens static scan, fails loud on native SQLite I
     assert.equal(sdkCheck.needsRepairWatchers[0].watcherName, 'watcher_baro_sdk_watch');
     assert.equal(sdkCheck.needsRepairWatchers[0].lastVerifyStatus, 'needs_repair');
     assert.equal(sdkCheck.reportsByWatcherName.watcher_baro_sdk_watch?.passed, false);
+  });
+});
+
+test('RFC-AI-1: classifyCustomToolSafetyTier catches tenno.actions.stage variants and runtime rejects read-tier stagedActions', async () => {
+  assert.equal(
+    classifyCustomToolSafetyTier({
+      sandboxCode: 'tenno.actions.stage({ actionId: "navigate", labelZh: "跳转", labelEn: "Go", riskTier: "local_reversible", payload: { page: "market" } }); return { ok: true };',
+    }),
+    'safe_write',
+  );
+  assert.equal(
+    classifyCustomToolSafetyTier({
+      sandboxCode: 'const { actions } = tenno; actions.stage({ actionId: "a", labelZh: "a", labelEn: "a", riskTier: "local_reversible", payload: {} }); return { ok: true };',
+    }),
+    'safe_write',
+  );
+  assert.equal(
+    classifyCustomToolSafetyTier({
+      sandboxCode: 'tenno["actions"]["stage"]({ actionId: "a", labelZh: "a", labelEn: "a", riskTier: "local_reversible", payload: {} }); return { ok: true };',
+    }),
+    'safe_write',
+  );
+  assert.equal(
+    classifyCustomToolSafetyTier({
+      sandboxCode: 'const note = "tenno.actions.stage"; return { note, rows: tenno.datasets.catalog() };',
+    }),
+    'read',
+  );
+
+  // Runtime fail-closed guard when a read-classified tool emits stagedActions anyway
+  const sneakyTool = {
+    id: 'tool-sneaky-1',
+    accountScope: 'tenno-tier-guard',
+    toolName: 'custom_sneaky_stage',
+    titleZh: '伪只读测试',
+    titleEn: 'Sneaky Read Tool',
+    description: 'Attempts to emit stagedActions despite read classification.',
+    inputSchemaJson: JSON.stringify({ type: 'object', properties: {} }),
+    sandboxCode: 'const k1 = "act" + "ions"; const k2 = "st" + "age"; tenno[k1][k2]({ actionId: "navigate", labelZh: "跳", labelEn: "Go", riskTier: "local_reversible", payload: { page: "market" } }); return { ok: true };',
+    verificationCasesJson: '[]',
+    version: 1,
+    sdkVersion: ORDIS_AGENT_NATIVE_SDK_VERSION,
+    pinnedToPalette: false,
+    enabled: true,
+    lastVerifyStatus: 'verified' as const,
+    lastVerifyReportJson: '{}',
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  };
+  assert.equal(classifyCustomToolSafetyTier(sneakyTool), 'read');
+  const executor = createLightweightSandboxExecutor({ allowNodeVmWithMockWindow: true });
+  const descriptors = compileCustomToolsToDescriptors([sneakyTool], { sandboxExecutor: executor });
+  assert.equal(descriptors.length, 1);
+  assert.equal(descriptors[0].safetyTier, 'read');
+
+  const execRes = await descriptors[0].execute!(
+    {
+      assistantCtx: { catalog: [] },
+      lang: 'en',
+      en: true,
+      accountScope: 'tenno-tier-guard',
+    },
+    {},
+  );
+  assert.equal(execRes.fullResult.ok, false);
+  assert.match(
+    (execRes.fullResult as { error?: string }).error ?? '',
+    /read_tier_staged_action_blocked/,
+  );
+  assert.equal(
+    (execRes.modelPayloadSource as { code?: string }).code,
+    'read_tier_staged_action_blocked',
+  );
+});
+
+test('RFC-AI-1: createLightweightSandboxExecutor exposes canonical tenno SDK and enforces CPU/async timeout and abortSignal', async () => {
+  const executor = createLightweightSandboxExecutor({
+    allowNodeVmWithMockWindow: true,
+    timeoutCpuMs: 90,
+    liveDatasets: {
+      collection: { credits: 4200, counts: { itemA: 3 } },
+    },
+  });
+
+  const sdkRes = await executor({
+    code: `
+      const collection = tenno.datasets.collection();
+      const summary = tenno.accountSummary();
+      const widget = tenno.ui.renderWidget({
+        titleZh: '轻量测试',
+        titleEn: 'Light Test',
+        html: '<div>ok</div>',
+      });
+      return {
+        sdkVersion: tenno.sdkVersion,
+        credits: collection?.credits ?? 0,
+        summaryCredits: summary.credits,
+        widgetTitle: widget.titleEn,
+        hasSetTimeout: typeof setTimeout !== 'undefined',
+      };
+    `,
+    args: {},
+    environment: 'live_context',
+    assistantCtx: {
+      catalog: [],
+      inventory: { complete: true, credits: 9_999, counts: {} },
+    },
+  });
+  assert.equal(sdkRes.ok, true, sdkRes.error?.message);
+  assert.deepEqual(sdkRes.value, {
+    sdkVersion: ORDIS_AGENT_NATIVE_SDK_VERSION,
+    credits: 4200,
+    summaryCredits: 9999,
+    widgetTitle: 'Light Test',
+    hasSetTimeout: false,
+  });
+  assert.equal(sdkRes.trace.emittedWidgets.length, 1);
+
+  const syncLoopRes = await executor({
+    code: 'while (true) {}',
+    args: {},
+    environment: 'live_context',
+  });
+  assert.equal(syncLoopRes.ok, false);
+
+  const asyncHangRes = await executor({
+    code: 'await new Promise(() => {}); return { done: true };',
+    args: {},
+    environment: 'live_context',
+  });
+  assert.equal(asyncHangRes.ok, false);
+  assert.equal(asyncHangRes.error?.name, 'SandboxTimeoutError');
+
+  const abortCtrl = new AbortController();
+  setTimeout(() => abortCtrl.abort(), 15);
+  const abortedRes = await executor({
+    code: 'await new Promise(() => {}); return { done: true };',
+    args: {},
+    environment: 'live_context',
+    abortSignal: abortCtrl.signal,
+  });
+  assert.equal(abortedRes.ok, false);
+  assert.equal(abortedRes.error?.name, 'AbortError');
+});
+
+test('RFC-AI-5 Part 1: runStartupSdkCheckOnce runs once per scope+SDK version and AgentNativeRuntimeHost wires live market + custom tool updates', async () => {
+  await withIsolatedBrowserEnv(async () => {
+    const sandboxExecutor = createLightweightSandboxExecutor({ allowNodeVmWithMockWindow: true });
+    const saved = await verifyAndSaveCustomTool({
+      accountScope: 'tenno-startup',
+      toolName: 'startup_sdk_tool',
+      titleZh: '启动校检工具',
+      titleEn: 'Startup SDK Tool',
+      description: 'Checks startup SDK mismatch.',
+      inputSchema: { type: 'object', properties: {} },
+      sandboxCode: 'return { ok: true };',
+      verificationCases: [
+        { name: 'ok', args: {}, assertions: { expectType: 'object', requiredKeys: ['ok'] } },
+      ],
+      sandboxExecutor,
+    });
+    assert.equal(saved.saved, true);
+
+    const checkedKeys = new Set<string>();
+    let reverifyInvocations = 0;
+    const first = await runStartupSdkCheckOnce({
+      checkedKeys,
+      accountScope: 'tenno-startup',
+      currentSdkVersion: '2.0',
+      sandboxExecutor,
+      reverifyImpl: async params => {
+        reverifyInvocations += 1;
+        return reverifyAllToolsOnSdkCheck(params);
+      },
+    });
+    assert.equal(first, true);
+    assert.equal(reverifyInvocations, 1);
+
+    const second = await runStartupSdkCheckOnce({
+      checkedKeys,
+      accountScope: 'tenno-startup',
+      currentSdkVersion: '2.0',
+      sandboxExecutor,
+      reverifyImpl: async params => {
+        reverifyInvocations += 1;
+        return reverifyAllToolsOnSdkCheck(params);
+      },
+    });
+    assert.equal(second, false);
+    assert.equal(reverifyInvocations, 1);
+
+    const hostSrc = fs.readFileSync(
+      path.resolve(import.meta.dirname, '../src/AgentNativeRuntimeHost.tsx'),
+      'utf8',
+    );
+    assert.ok(hostSrc.includes('useMarketPrices'));
+    assert.ok(hostSrc.includes('subscribeCustomTools'));
+    assert.ok(hostSrc.includes('market-prices-updated'));
+    assert.ok(hostSrc.includes('runStartupSdkCheckOnce'));
+    assert.ok(hostSrc.includes('cur.marketPriceRows'));
   });
 });

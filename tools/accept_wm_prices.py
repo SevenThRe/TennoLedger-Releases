@@ -26,9 +26,21 @@ def audit(db, catalog, now, min_successes=2):
         age=now-row['fetched'] if row.get('fetched') else None
         successes=[r for r in history.get(slug,[]) if r['error'] is None and r['algorithm']==ALGORITHM]
         gaps=[b['attempted']-a['attempted'] for a,b in zip(successes,successes[1:])]
-        samples=quote.get('samples') or []; units=sorted(s['unitPrice'] for s in samples)
-        median=(units[len(units)//2] if len(units)%2 else sum(units[len(units)//2-1:len(units)//2+1])/2) if units else None
-        evidence_ok=quote.get('algorithm')==ALGORITHM and quote.get('sampleCount')==len(samples) and len(samples)<=5 and len({s['sellerId'] for s in samples})==len(samples) and all(s['status'] in ('online','ingame') and abs(s['unitPrice']-s['platinum']/s['perTrade'])<1e-8 for s in samples) and (quote.get('price') is None if median is None else abs(quote.get('price',-1)-median)<=0.005001)
+        samples=quote.get('samples') or []
+        pairs=sorted(((s['unitPrice'],max(1,int(s.get('trades') or (int(s.get('quantity') or s.get('perTrade') or 1)//max(1,int(s.get('perTrade') or 1)))))) for s in samples),key=lambda x:(x[0],-x[1]))
+        if len(pairs)>=3 and ((pairs[0][0]<=pairs[1][0]*0.65 and pairs[1][0]-pairs[0][0]>=4.0) or (pairs[0][0]<=pairs[1][0]*0.50 and pairs[1][0]-pairs[0][0]>=3.0)):
+            effective=pairs[1:]
+        else:
+            effective=pairs
+        if not effective:
+            expected_price=None
+        elif len(effective)==1:
+            expected_price=effective[0][0]
+        elif len(effective)==2:
+            expected_price=effective[0][0] if effective[0][1]>=3 else (effective[0][0]+effective[1][0])/2
+        else:
+            expected_price=effective[0][0] if effective[0][1]>=3 else effective[1][0]
+        evidence_ok=quote.get('algorithm')==ALGORITHM and quote.get('sampleCount')==len(samples) and len(samples)<=5 and len({s['sellerId'] for s in samples})==len(samples) and all(s['status'] in ('online','ingame') and abs(s['unitPrice']-s['platinum']/s['perTrade'])<1e-8 for s in samples) and (quote.get('price') is None if expected_price is None else abs(quote.get('price',-1)-expected_price)<=0.005001)
         fresh=age is not None and 0<=age<=900 and not row.get('error')
         cycles=len(successes)>=min_successes and all(g<=900 for g in gaps)
         rows.append(dict(slug=slug,price=quote.get('price'),ageSeconds=age,error=row.get('error'),fresh=fresh,evidence=evidence_ok,successes=len(successes),maximumGapSeconds=max(gaps,default=None),cyclesPassed=cycles))

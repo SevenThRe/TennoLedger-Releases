@@ -1,0 +1,35 @@
+.ordisUiIcon {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  flex: none;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+}
+
+.ordisUiIcon.is-xs {
+  width: 10px;
+  height: 10px;
+}
+
+.ordisUiIcon.is-sm {
+  width: 12px;
+  height: 12px;
+}
+
+.ordisUiIcon.is-md {
+  width: 14px;
+  height: 14px;
+}
+
+.ordisMenuItem .ordisUiIcon,
+.ordisMenuActionHead .ordisUiIcon,
+.ordisChatHeaderBtn .ordisUiIcon,
+.ordisChatInlineBtn .ordisUiIcon,
+.ordisChatCopyBtn .ordisUiIcon,
+.ordisQuickFollowUpChip .ordisUiIcon,
+.ordisAiDisabledPrimaryBtn .ordisUiIcon,
+.ordisAiActionBtn .ordisUiIcon {
+  flex: none;
+}

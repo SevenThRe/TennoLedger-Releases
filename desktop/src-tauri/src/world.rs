@@ -540,7 +540,7 @@ impl WorldService {
                 now.timestamp_nanos_opt().unwrap_or(now.timestamp_micros())
             ),
             title: "赏金提醒测试 · 夜灵平野 2级赏金".into(),
-            body: "命中【银奖励】蓄力装填 · 表 A · 间谍捕手（Lv 10-30）".into(),
+            body: "当前【银奖励】蓄力装填 · 表 A · 间谍捕手（Lv 10-30）".into(),
             created_at: now.to_rfc3339(),
             kind: "bounty".into(),
             delivery_error: None,
@@ -614,8 +614,8 @@ impl WorldService {
                 prime_vault_traders = Some(raw["PrimeVaultTraders"].as_array().cloned().unwrap_or_default());
                 void_traders = Some(raw["VoidTraders"].as_array().cloned().unwrap_or_default());
                 circuit = Some(raw["EndlessXpSchedule"].as_array().cloned().unwrap_or_default());
-                sortie = parse_sortie_entry(&raw["Sorties"], "Variants");
-                archon_hunt = parse_sortie_entry(&raw["LiteSorties"], "Missions");
+                sortie = parse_sortie_entry(&raw["Sorties"], "Variants", now);
+                archon_hunt = parse_sortie_entry(&raw["LiteSorties"], "Missions", now);
                 conquests = Some(parse_conquest_entries(&raw["Conquests"]));
                 nightwave = parse_nightwave_info(&raw["SeasonInfo"]);
                 raw_world = Some(raw);
@@ -886,21 +886,31 @@ fn apply_official(
     }
 }
 
-fn world_date_iso(v: &Value) -> Option<String> {
-    let ms = v
-        .get("$date")
+fn world_date_ms(v: &Value) -> Option<i64> {
+    v.get("$date")
         .and_then(|d| {
             d.get("$numberLong")
                 .and_then(Value::as_str)
                 .and_then(|s| s.parse::<i64>().ok())
                 .or_else(|| d.as_i64())
         })
-        .or_else(|| v.as_i64())?;
+        .or_else(|| v.as_i64())
+}
+
+fn world_date_iso(v: &Value) -> Option<String> {
+    let ms = world_date_ms(v)?;
     DateTime::from_timestamp_millis(ms).map(|dt| dt.to_rfc3339())
 }
 
-fn parse_sortie_entry(entries: &Value, missions_key: &str) -> Option<SortieInfo> {
-    let row = entries.as_array()?.first()?;
+fn parse_sortie_entry(entries: &Value, missions_key: &str, now: i64) -> Option<SortieInfo> {
+    let arr = entries.as_array()?;
+    let now_ms = now.saturating_mul(1000);
+    let row = arr
+        .iter()
+        .find(|entry| {
+            world_date_ms(&entry["Expiry"]).is_some_and(|expiry_ms| expiry_ms > now_ms)
+        })
+        .or_else(|| arr.first())?;
     let id = row
         .get("_id")
         .and_then(|v| v.get("$oid").and_then(Value::as_str).or_else(|| v.as_str()))
@@ -982,7 +992,20 @@ fn parse_nightwave_info(raw: &Value) -> Option<NightwaveInfo> {
                     let challenge = c["Challenge"].as_str()?.to_owned();
                     let activation = world_date_iso(&c["Activation"])?;
                     let expiry = world_date_iso(&c["Expiry"])?;
-                    let daily = c["Daily"].as_bool().unwrap_or(false);
+                    let explicit_daily =
+                        c["Daily"].as_bool().unwrap_or(false) || c["Daily"].as_i64() == Some(1);
+                    let path_daily = challenge.to_ascii_lowercase().contains("/daily/");
+                    let duration_daily = match (
+                        DateTime::parse_from_rfc3339(&activation),
+                        DateTime::parse_from_rfc3339(&expiry),
+                    ) {
+                        (Ok(start), Ok(end)) => {
+                            let secs = (end - start).num_seconds();
+                            secs > 0 && secs <= 74 * 3600
+                        }
+                        _ => false,
+                    };
+                    let daily = explicit_daily || path_daily || duration_daily;
                     Some(NightwaveChallengeInfo {
                         id,
                         challenge,
@@ -1245,7 +1268,7 @@ fn reward_name(uid: &str) -> String {
             })
             .collect();
         let raw: Value =
-            serde_json::from_str(include_str!("../../public/catalog.json")).unwrap_or(Value::Null);
+            serde_json::from_str(crate::collection::catalog_cache::BUNDLED_CATALOG_JSON).unwrap_or(Value::Null);
         for item in raw["items"].as_array().into_iter().flatten() {
             if let (Some(id), Some(name)) = (
                 item["id"].as_str(),
@@ -2368,6 +2391,7 @@ mod tests {
             mission_type: None,
             challenge_id: None,
             created_at: iso(NOW - 5000),
+            ..Default::default()
         };
         {
             let service = WorldService::new(path.clone()).unwrap();
@@ -2744,6 +2768,120 @@ mod tests {
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
         }
+    }
+
+    #[test]
+    fn parse_sortie_entry_prefers_unexpired_entry_during_rollover() {
+        let entries = json!([
+            {
+                "_id": {"$oid": "expired-sortie"},
+                "Activation": {"$date": {"$numberLong": ((NOW - 86400) * 1000).to_string()}},
+                "Expiry": {"$date": {"$numberLong": ((NOW - 60) * 1000).to_string()}},
+                "Boss": "SORTIE_BOSS_OLD",
+                "Variants": [
+                    {"node": "SolNode1", "missionType": "MT_EXTERMINATION", "modifierType": "SORTIE_MODIFIER_FIRE"}
+                ]
+            },
+            {
+                "_id": {"$oid": "active-sortie"},
+                "Activation": {"$date": {"$numberLong": ((NOW - 60) * 1000).to_string()}},
+                "Expiry": {"$date": {"$numberLong": ((NOW + 86340) * 1000).to_string()}},
+                "Boss": "SORTIE_BOSS_NEW",
+                "Variants": [
+                    {"node": "SolNode2", "missionType": "MT_SURVIVAL", "modifierType": "SORTIE_MODIFIER_EXIMUS"}
+                ]
+            }
+        ]);
+        let selected = parse_sortie_entry(&entries, "Variants", NOW).unwrap();
+        assert_eq!(selected.id, "active-sortie");
+        assert_eq!(selected.boss, "SORTIE_BOSS_NEW");
+        assert_eq!(selected.missions.len(), 1);
+        assert_eq!(selected.missions[0].node, "SolNode2");
+
+        let archon_entries = json!([
+            {
+                "_id": {"$oid": "expired-archon"},
+                "Activation": {"$date": {"$numberLong": ((NOW - 604800) * 1000).to_string()}},
+                "Expiry": {"$date": {"$numberLong": (NOW * 1000).to_string()}},
+                "Boss": "SORTIE_BOSS_BOREAL",
+                "Missions": [{"node": "SolNode10", "missionType": "MT_DEFENSE"}]
+            },
+            {
+                "_id": {"$oid": "active-archon"},
+                "Activation": {"$date": {"$numberLong": (NOW * 1000).to_string()}},
+                "Expiry": {"$date": {"$numberLong": ((NOW + 604800) * 1000).to_string()}},
+                "Boss": "SORTIE_BOSS_AMAR",
+                "Missions": [{"node": "SolNode11", "missionType": "MT_ASSASSINATION"}]
+            }
+        ]);
+        let archon = parse_sortie_entry(&archon_entries, "Missions", NOW).unwrap();
+        assert_eq!(archon.id, "active-archon");
+        assert_eq!(archon.boss, "SORTIE_BOSS_AMAR");
+
+        let all_expired = json!([
+            {
+                "_id": {"$oid": "fallback-first"},
+                "Activation": {"$date": {"$numberLong": ((NOW - 7200) * 1000).to_string()}},
+                "Expiry": {"$date": {"$numberLong": ((NOW - 3600) * 1000).to_string()}},
+                "Boss": "SORTIE_BOSS_FALLBACK",
+                "Variants": []
+            }
+        ]);
+        let fallback = parse_sortie_entry(&all_expired, "Variants", NOW).unwrap();
+        assert_eq!(fallback.id, "fallback-first");
+        assert!(parse_sortie_entry(&json!([]), "Variants", NOW).is_none());
+    }
+
+    #[test]
+    fn parse_nightwave_info_classifies_daily_acts_via_flag_numeric_path_and_duration() {
+        let day_secs = 86_400_i64;
+        let raw = json!({
+            "Season": 15,
+            "Activation": {"$date": {"$numberLong": (NOW * 1000).to_string()}},
+            "Expiry": {"$date": {"$numberLong": ((NOW + 90 * day_secs) * 1000).to_string()}},
+            "ActiveChallenges": [
+                {
+                    "_id": {"$oid": "nw-bool-daily"},
+                    "Challenge": "/Lotus/Types/Challenges/Seasons/SeasonDailyA",
+                    "Activation": {"$date": {"$numberLong": (NOW * 1000).to_string()}},
+                    "Expiry": {"$date": {"$numberLong": ((NOW + 3 * day_secs) * 1000).to_string()}},
+                    "Daily": true
+                },
+                {
+                    "_id": {"$oid": "nw-num-daily"},
+                    "Challenge": "/Lotus/Types/Challenges/Seasons/SeasonActNum",
+                    "Activation": {"$date": {"$numberLong": (NOW * 1000).to_string()}},
+                    "Expiry": {"$date": {"$numberLong": ((NOW + 7 * day_secs) * 1000).to_string()}},
+                    "Daily": 1
+                },
+                {
+                    "_id": {"$oid": "nw-path-daily"},
+                    "Challenge": "/Lotus/Types/Challenges/Seasons/Daily/KillEnemies",
+                    "Activation": {"$date": {"$numberLong": (NOW * 1000).to_string()}},
+                    "Expiry": {"$date": {"$numberLong": ((NOW + 7 * day_secs) * 1000).to_string()}}
+                },
+                {
+                    "_id": {"$oid": "nw-duration-daily"},
+                    "Challenge": "/Lotus/Types/Challenges/Seasons/ShortWindowAct",
+                    "Activation": {"$date": {"$numberLong": (NOW * 1000).to_string()}},
+                    "Expiry": {"$date": {"$numberLong": ((NOW + 72 * 3600) * 1000).to_string()}}
+                },
+                {
+                    "_id": {"$oid": "nw-weekly-nightmare"},
+                    "Challenge": "/Lotus/Types/Challenges/Seasons/Weekly/SeasonWeeklyCompleteNightmareMissions",
+                    "Activation": {"$date": {"$numberLong": (NOW * 1000).to_string()}},
+                    "Expiry": {"$date": {"$numberLong": ((NOW + 7 * day_secs) * 1000).to_string()}}
+                }
+            ]
+        });
+
+        let info = parse_nightwave_info(&raw).unwrap();
+        assert_eq!(info.active_challenges.len(), 5);
+        assert!(info.active_challenges[0].daily);
+        assert!(info.active_challenges[1].daily);
+        assert!(info.active_challenges[2].daily);
+        assert!(info.active_challenges[3].daily);
+        assert!(!info.active_challenges[4].daily);
     }
 
 }

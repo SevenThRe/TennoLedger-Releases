@@ -79,7 +79,13 @@ test('english provider prefers validated officialWiki direct URL and rejects unt
  }
 });
 
-test('huiji query normalization strips middle dots and blueprint suffixes safely',()=>{
+test('huiji query normalization strips middle dots, CJK spaces, and blueprint suffixes safely',()=>{
+ assert.equal(normalizeHuijiQuery('Umbral Intensify','暗影 聚精会神'),'暗影聚精会神');
+ assert.equal(normalizeHuijiQuery('Amalgam Argonak Metal Auger','并合 氩格纳克 合金钻头'),'并合氩格纳克合金钻头');
+ assert.equal(normalizeHuijiQuery('Prisma Shade','棱晶 阴影'),'棱晶阴影');
+ assert.equal(normalizeHuijiQuery('Ekwana Jai Ii','伊克瓦纳 翟 II'),'伊克瓦纳翟 II');
+ assert.equal(normalizeHuijiQuery('Acceltra Prime','迅发电浆炮 Prime'),'迅发电浆炮 Prime');
+ assert.equal(normalizeHuijiQuery('Dex Sybaris','Dex 席芭莉丝'),'Dex 席芭莉丝');
  assert.equal(normalizeHuijiQuery('Kuva Bramma','赤毒·布拉玛'),'赤毒布拉玛');
  assert.equal(normalizeHuijiQuery('Braton Vandal','布莱顿·破坏者'),'布莱顿破坏者');
  assert.equal(normalizeHuijiQuery('Coda Bassocyst','终幕·低音爆囊'),'终幕低音爆囊');
@@ -92,6 +98,13 @@ test('huiji query normalization strips middle dots and blueprint suffixes safely
  assert.equal(normalizeHuijiQuery('Blueprint',''),'Blueprint');
  // Non-dot special punctuation stays intact
  assert.equal(normalizeHuijiQuery('A & B/#?',''),'A & B/#?');
+
+ const umbralUrl=wikiUrl('huiji','Umbral Intensify','暗影 聚精会神');
+ assert.equal(
+  umbralUrl,
+  'https://warframe.huijiwiki.com/index.php?title=%E7%89%B9%E6%AE%8A:%E6%90%9C%E7%B4%A2&profile=default&search=%E6%9A%97%E5%BD%B1%E8%81%9A%E7%B2%BE%E4%BC%9A%E7%A5%9E&fulltext=1',
+ );
+ assert.equal(isSupportedWikiUrl(umbralUrl),true);
 });
 
 test('runtime and per-call huijiMap overrides resolve direct URLs and reject foreign hosts',()=>{

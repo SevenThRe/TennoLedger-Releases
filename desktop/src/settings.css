@@ -3,8 +3,8 @@
 .settingsBackdrop .settingsPage{box-sizing:border-box;width:760px;height:640px;max-width:100%;max-height:100%;min-width:0;min-height:0;margin:0;padding:0;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--ui-line,#ffffff14);border-radius:16px;background:var(--color-bg-1,#101623);color:var(--color-text,#fff);outline:0}
 .settingsDialogHeader{box-sizing:border-box;height:52px;min-height:52px;padding:12px 20px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--ui-line,#ffffff14);background:var(--color-bg-1,#101623)}
 .settingsDialogHeader h2{margin:0;font-size:18px;font-weight:600;line-height:24px}.settingsDialogHeader button{display:grid;place-items:center;width:30px;height:30px;padding:7px;border:0;border-radius:7px;background:transparent;color:inherit}.settingsDialogHeader button:hover{background:var(--color-card-hover,#272f47)}.settingsDialogHeader img{width:15px;height:15px;object-fit:contain}
-.settingsPage .settingsTabs{display:flex;flex:none;gap:12px;margin:12px 20px 0;padding:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;min-height:40px;border-bottom:1px solid var(--ui-line,#ffffff14)}
-.settingsPage .settingsTabs button{position:relative;display:flex;align-items:center;gap:6px;margin:0;flex:none;white-space:nowrap;padding:9px 0 12px;border:0;border-radius:0;background:none;color:var(--color-navigation,#8a8c95);font-size:14px;line-height:20px;cursor:pointer;transition:color var(--motion-t1-fast,110ms) ease}.settingsPage .settingsTabs button[aria-selected=true]{font-weight:600;color:var(--color-text,#fff)}.settingsPage .settingsTabs button:hover{color:var(--color-navigation-hover,#ccccce)}.settingsPage .settingsTabs button:focus-visible{outline:2px solid var(--color-tab-hover,#5e44af);outline-offset:-2px}
+.settingsPage .settingsTabs{display:flex;flex:none;gap:4px;margin:10px 20px 0;padding:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;min-height:40px;border-bottom:1px solid var(--ui-line,#ffffff14)}
+.settingsPage .settingsTabs button{position:relative;display:flex;align-items:center;gap:6px;margin:0;flex:none;white-space:nowrap;padding:9px 10px 11px;border:0;border-radius:7px 7px 0 0;background:transparent;color:var(--color-navigation,#8a8c95);font-size:14px;line-height:20px;cursor:pointer;transition:color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease}.settingsPage .settingsTabs button[aria-selected=true]{font-weight:600;color:var(--color-text,#fff);background:transparent}.settingsPage .settingsTabs button:hover{color:var(--color-navigation-hover,#ccccce);background:color-mix(in srgb,var(--color-card-hover,#272f47) 42%,transparent)}.settingsPage .settingsTabs button[aria-selected=true]:hover{color:var(--color-text,#fff);background:color-mix(in srgb,var(--color-card-hover,#272f47) 26%,transparent)}.settingsPage .settingsTabs button:focus-visible{outline:2px solid var(--color-tab-hover,#5e44af);outline-offset:-2px}
 .settingsSubscriberIcon{width:18px;height:18px;object-fit:contain}
 .settingsPage .settingsBody{display:flex;flex-direction:column;min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;gap:12px;margin:12px 20px 20px;padding:2px 6px 8px 0;scrollbar-width:thin}
 .settingsPage .settingGroup{box-sizing:border-box;display:flex;flex-direction:column;flex-shrink:0;margin:0;padding:10px 14px;gap:0;background:var(--color-bg-2,#171e30);border:1px solid var(--ui-line,#ffffff14);border-radius:10px;overflow:hidden}
@@ -38,7 +38,8 @@
 .ordisSettingsSubNav{position:sticky;top:-2px;z-index:8;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;padding:5px;margin-bottom:2px;border-radius:11px;background:var(--color-bg-2,#171e30);border:1px solid var(--ui-line-strong,#ffffff24);box-shadow:0 -8px 0 8px var(--color-bg-1,#101623),0 8px 16px rgba(4,8,18,.4)}
 .settingsPage button.ordisSettingsSubTab{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 10px;margin:0;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--color-navigation-hover,#ccccce);font-size:12.5px;font-weight:500;white-space:nowrap;transition:color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease}
 .settingsPage button.ordisSettingsSubTab:hover{color:var(--color-text,#fff);background:color-mix(in srgb,var(--color-card-hover,#272f47) 65%,transparent)}
-.settingsPage button.ordisSettingsSubTab[aria-selected=true]{color:var(--color-text,#fff);font-weight:600;background:color-mix(in srgb,var(--color-tab,#432289) 38%,var(--color-bg-1,#101623));border-color:color-mix(in srgb,var(--color-tab-lighter,#a68df2) 52%,var(--ui-line-strong,#ffffff24))}
+.settingsPage button.ordisSettingsSubTab[aria-selected=true]{color:var(--color-text,#fff);font-weight:600;background:transparent;border-color:transparent}
+.ordisSettingsSubTabPill{background:color-mix(in srgb,var(--color-tab,#432289) 42%,var(--color-bg-1,#101623));border:1px solid color-mix(in srgb,var(--color-tab-lighter,#a68df2) 52%,var(--ui-line-strong,#ffffff24));box-shadow:0 2px 10px color-mix(in srgb,var(--color-bg-1,#101623) 45%,transparent)}
 .settingsPage button.ordisSettingsResetBtn{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;white-space:nowrap;height:30px;padding:0 10px;margin:0;border:1px solid var(--ui-line-strong,#ffffff24);border-radius:7px;background:var(--color-bg-1,#101623);color:var(--color-navigation-hover,#ccccce);font-size:12px;font-weight:500;line-height:1;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
 .settingsPage button.ordisSettingsResetBtn:hover:not(:disabled){background:var(--color-card-hover,#272f47);color:var(--color-text,#fff);border-color:rgba(56,217,255,.4)}
 .ordisSizeControl{display:flex;flex-direction:column;align-items:flex-end;gap:6px;min-width:262px;flex:none}
@@ -53,14 +54,14 @@
 .ordisAppearanceHeading{display:flex;flex-direction:column;gap:2px}
 .ordisAppearanceHeading>span{font-size:14.5px;font-weight:500;line-height:20px;color:var(--color-text,#fff)}
 .ordisAppearanceHeading>small{font-size:12px;line-height:18px;color:var(--color-navigation-hover,#ccccce)}
-.ordisAppearanceGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.settingsPage button.ordisAppearanceCard{display:flex;align-items:center;gap:12px;width:100%;margin:0;padding:10px 12px;border:1px solid var(--ui-line,#ffffff14);border-radius:10px;background:color-mix(in srgb,var(--color-bg-1,#101623) 82%,transparent);color:var(--color-text,#fff);text-align:left;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,box-shadow var(--motion-t1-fast,110ms) ease}
-.settingsPage button.ordisAppearanceCard:hover{background:color-mix(in srgb,var(--color-card-hover,#272f47) 78%,var(--color-bg-1,#101623));border-color:var(--ui-line-strong,#ffffff24)}
+.ordisAppearanceGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.settingsPage button.ordisAppearanceCard{display:flex;align-items:center;gap:10px;width:100%;height:100%;margin:0;padding:10px;border:1px solid var(--ui-line,#ffffff14);border-radius:10px;background:color-mix(in srgb,var(--color-bg-1,#101623) 82%,transparent);color:var(--color-text,#fff);text-align:left;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,transform var(--motion-t1-base,150ms) var(--ease-out-expo,ease)}
+.settingsPage button.ordisAppearanceCard:hover{background:color-mix(in srgb,var(--color-card-hover,#272f47) 78%,var(--color-bg-1,#101623));border-color:var(--ui-line-strong,#ffffff24);transform:translateY(var(--motion-t2-lift,-2px))}
 .settingsPage button.ordisAppearanceCard.is-active{border-color:color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 72%,var(--ui-line-strong,#ffffff24));background:color-mix(in srgb,var(--color-tab,#432289) 24%,var(--color-bg-1,#101623));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 32%,transparent)}
 .settingsPage button.ordisAppearanceCard:focus-visible{outline:2px solid var(--color-tab-hover,#5e44af);outline-offset:2px}
 html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard{background:color-mix(in srgb,var(--color-bg-1,#101623) 82%,transparent);border-color:var(--ui-line,#ffffff14);color:var(--color-text,#fff)}
 html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-active{border-color:color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 72%,var(--ui-line-strong,#ffffff24));background:color-mix(in srgb,var(--color-tab,#432289) 24%,var(--color-bg-1,#101623))}
-.ordisAppearancePreview{display:inline-flex;align-items:center;justify-content:center;width:54px;height:54px;flex:none;border-radius:10px;background:radial-gradient(circle,rgba(56,217,255,.12),rgba(8,14,26,.55) 75%);border:1px solid var(--ui-line,#ffffff14)}
+.ordisAppearancePreview{display:inline-flex;align-items:center;justify-content:center;width:50px;height:50px;flex:none;border-radius:10px;background:radial-gradient(circle,rgba(56,217,255,.12),rgba(8,14,26,.55) 75%);border:1px solid var(--ui-line,#ffffff14)}
 .ordisAppearanceCard.is-active .ordisAppearancePreview{border-color:color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 48%,transparent)}
 .ordisAppearanceMeta{display:flex;flex-direction:column;gap:3px;min-width:0}
 .ordisAppearanceTitle{font-size:13.5px;font-weight:600;line-height:18px;color:var(--color-text,#fff)}
@@ -87,7 +88,8 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .ordisSpin{animation:ordisPackSpin .9s linear infinite}
 .ordisAiPackFeedback{margin-top:0;color:#78c9ad!important}
 .ordisAiPackError{margin-top:0;color:#ffb8bb!important}
-@media(max-width:650px){.ordisThresholdGrid,.ordisAppearanceGrid{grid-template-columns:1fr}}
+@media(max-width:680px){.ordisAppearanceGrid{grid-template-columns:1fr}}
+@media(max-width:650px){.ordisThresholdGrid{grid-template-columns:1fr}}
 
 /* Unified Ordis AI Provider, Persona Preview & Web Search inside Global Settings */
 .ordisAiSettingsGroup{gap:10px!important}
@@ -165,9 +167,9 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 
 /* Persona Choice + Live Preview Card */
 .ordisPersonaChoiceRow{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.settingsPage button.ordisPersonaChoiceCard{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:9px 11px;margin:0;border-radius:9px;border:1px solid var(--ui-line,#ffffff14);background:color-mix(in srgb,var(--color-bg-1,#101623) 80%,transparent);color:var(--color-text,#fff);text-align:left;transition:border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease}
-.settingsPage button.ordisPersonaChoiceCard:hover{border-color:rgba(56,217,255,.4);background:color-mix(in srgb,var(--color-card-hover,#272f47) 72%,var(--color-bg-1,#101623))}
-.settingsPage button.ordisPersonaChoiceCard.is-active{border-color:rgba(56,217,255,.6);background:rgba(56,217,255,.11);box-shadow:inset 0 0 0 1px rgba(56,217,255,.2)}
+.settingsPage button.ordisPersonaChoiceCard{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:9px 11px;margin:0;border-radius:9px;border:1px solid var(--ui-line,#ffffff14);background:color-mix(in srgb,var(--color-bg-1,#101623) 80%,transparent);color:var(--color-text,#fff);text-align:left;transition:border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease,transform var(--motion-t1-base,150ms) var(--ease-out-expo,ease)}
+.settingsPage button.ordisPersonaChoiceCard:hover{border-color:color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 52%,var(--ui-line-strong,#ffffff24));background:color-mix(in srgb,var(--color-card-hover,#272f47) 72%,var(--color-bg-1,#101623));transform:translateY(var(--motion-t2-lift,-2px))}
+.settingsPage button.ordisPersonaChoiceCard.is-active{border-color:color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 68%,var(--ui-line-strong,#ffffff24));background:color-mix(in srgb,var(--color-tab,#432289) 24%,var(--color-bg-1,#101623));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 24%,transparent)}
 .ordisPersonaChoiceCard strong{font-size:13px;font-weight:600}
 .ordisPersonaChoiceCard small{font-size:11.5px;line-height:16px;color:var(--color-navigation-hover,#ccccce)}
 .ordisPersonaPreviewCard{display:flex;align-items:flex-start;gap:11px;padding:10px 12px;border-radius:10px;border:1px solid rgba(56,217,255,.24);background:linear-gradient(135deg,rgba(56,217,255,.07),color-mix(in srgb,var(--color-bg-1,#101623) 88%,transparent) 58%)}
@@ -261,3 +263,24 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .settingsPage button.settingsSearchResultItem:hover{background:var(--color-card-hover,#272f47);border-color:var(--ui-line-strong,#ffffff24)}
 .settingsSearchResultTab{flex:none;padding:2px 8px;border-radius:999px;border:1px solid var(--ui-line-strong,#ffffff24);background:var(--color-bg-1,#101623);color:var(--color-navigation-hover,#ccccce);font-size:11.5px}
 .settingsSearchEmpty{margin:24px 0;text-align:center;color:var(--color-navigation,#8a8c95);font-size:13px}
+.ordisSettingsSubPanel{display:flex;flex-direction:column;gap:12px;min-width:0}
+/* Ordis Style Book & Subtitle Observer Panel (22-slot theme token driven) */
+.ordisStyleBookPanel{margin-top:10px;padding:12px 14px;border-radius:10px;border:1px solid var(--ui-line,#ffffff14);background:color-mix(in srgb,var(--color-bg-1,#101623) 76%,transparent);display:flex;flex-direction:column;gap:10px}
+.ordisStyleBookHead{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.ordisStyleBookControls{display:flex;flex-direction:column;gap:8px}
+.ordisStyleBookActions{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.ordisStyleBookNotice{padding:7px 10px;border-radius:7px;font-size:12px;line-height:1.45;background:color-mix(in srgb,var(--color-tab,#432289) 18%,var(--color-bg-1,#101623));border:1px solid color-mix(in srgb,var(--color-tab-lighter,#a68df2) 42%,var(--ui-line,#ffffff18));color:var(--color-text,#fff)}
+.ordisStyleBookDrift{padding:8px 10px;border-radius:7px;font-size:12px;line-height:1.45;background:color-mix(in srgb,var(--color-bg-2,#171e30) 80%,transparent);border:1px solid var(--ui-line,#ffffff14);color:var(--color-text,#fff)}
+.ordisStyleBookBody{display:flex;flex-direction:column;gap:10px;padding-top:8px;border-top:1px solid var(--ui-line,#ffffff14)}
+.ordisStyleSourceTabs{display:inline-flex;align-items:center;flex-wrap:wrap;gap:4px;padding:3px;border-radius:9px;background:color-mix(in srgb,var(--color-bg-2,#171e30) 86%,transparent);border:1px solid var(--ui-line,#ffffff14);align-self:flex-start}
+.settingsPage button.ordisStyleSourceTab{position:relative;display:inline-flex;align-items:center;justify-content:center;height:28px;padding:0 10px;margin:0;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--color-navigation-hover,#ccccce);font-size:12px;white-space:nowrap;transition:color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease}
+.settingsPage button.ordisStyleSourceTab:hover{color:var(--color-text,#fff);background:color-mix(in srgb,var(--color-card-hover,#272f47) 55%,transparent)}
+.settingsPage button.ordisStyleSourceTab[aria-pressed=true]{color:var(--color-text,#fff);font-weight:600;background:transparent}
+.ordisStyleQuoteList{max-height:260px;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding:2px 2px 4px 0;scrollbar-width:thin}
+.ordisStyleQuoteCard{padding:8px 10px;border-radius:8px;border:1px solid var(--ui-line,#ffffff14);background:color-mix(in srgb,var(--color-card,#171e30) 78%,var(--color-bg-1,#101623));display:flex;flex-direction:column;gap:4px}
+.ordisStyleQuoteCard:hover{border-color:var(--ui-line-strong,#ffffff24);background:color-mix(in srgb,var(--color-card-hover,#272f47) 75%,var(--color-bg-1,#101623))}
+.ordisStyleQuoteCard.is-disabled{opacity:.52}
+.ordisStyleQuoteText{font-size:12.5px;line-height:1.45;color:var(--color-text,#fff)}
+.ordisStyleQuoteMeta{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:var(--color-navigation-hover,#ccccce)}
+.ordisStyleQuoteBtns{display:inline-flex;gap:6px;flex:none}
+.settingsPage button.ordisStyleMiniBtn{height:24px;padding:0 7px;font-size:11px}

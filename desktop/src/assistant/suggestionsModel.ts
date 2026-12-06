@@ -2,7 +2,11 @@
  * Context-aware dynamic Starter Cards and zero-latency deterministic Follow-up Chips.
  * Zero React/Tauri/DOM dependencies (ARCH001 pure model).
  */
-import type { AssistantResultCard, AssistantToolRunRecord } from '../assistantConfigModel.ts';
+import {
+  isDailyPriorityRelevantPrompt,
+  type AssistantResultCard,
+  type AssistantToolRunRecord,
+} from '../assistantConfigModel.ts';
 import type { WorldStatus } from '../worldModel.ts';
 import type { AssistantAmbientContext } from './promptModel.ts';
 
@@ -293,26 +297,200 @@ export function buildDynamicStarters(params: {
   return shuffleWithSeed(unique, seed).slice(0, limit);
 }
 
+export type BuildFollowUpChipsContext = {
+  userPrompt?: string;
+  assistantText?: string;
+  aiFollowUps?: readonly FollowUpChip[];
+};
+
+const INLINE_FOLLOWUPS_TAG_RE = /(?:\r?\n)?\s*[\[［]\s*followups?\s*[:：]\s*([^\]］\r\n]{2,320})\s*[\]］]/gi;
+const TRAILING_UNCLOSED_FOLLOWUPS_RE = /(?:\r?\n)?\s*[\[［]\s*followups?\s*[:：][^\r\n]*$/i;
+
+function sanitizeFollowUpItem(raw: string): string {
+  return raw
+    .replace(/^[\s\-*•·\d.)、]+/, '')
+    .replace(/^["'「『《【]+|["'」』》】]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function parseFollowUpItems(rawPayload: string, startIndex: number): FollowUpChip[] {
+  const parts = rawPayload
+    .split(/[|｜;\n]/)
+    .map(sanitizeFollowUpItem)
+    .filter(item => item.length >= 2 && item.length <= 44);
+  const out: FollowUpChip[] = [];
+  const seen = new Set<string>();
+  for (const text of parts) {
+    const norm = text.toLowerCase();
+    if (seen.has(norm)) continue;
+    seen.add(norm);
+    out.push({
+      id: `ai-fu-${startIndex + out.length}`,
+      label: text,
+      prompt: text,
+    });
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+export function extractInlineFollowUpTags(rawText: string): {
+  cleanText: string;
+  chips: FollowUpChip[];
+} {
+  if (!rawText) return { cleanText: '', chips: [] };
+  const chips: FollowUpChip[] = [];
+  const seen = new Set<string>();
+
+  const stripped = rawText
+    .replace(INLINE_FOLLOWUPS_TAG_RE, (_match, payload: string) => {
+      for (const chip of parseFollowUpItems(payload, chips.length)) {
+        const norm = chip.label.toLowerCase();
+        if (seen.has(norm) || chips.length >= 3) continue;
+        seen.add(norm);
+        chips.push({ ...chip, id: `ai-fu-${chips.length}` });
+      }
+      return '';
+    })
+    .replace(TRAILING_UNCLOSED_FOLLOWUPS_RE, '');
+
+  return {
+    cleanText: stripped.replace(/\s+$/, ''),
+    chips,
+  };
+}
+
+export function splitStreamedFollowUpPrefix(accumulatedText: string): {
+  visibleText: string;
+  chips: FollowUpChip[];
+  pendingTag: boolean;
+} {
+  if (!accumulatedText) {
+    return { visibleText: '', chips: [], pendingTag: false };
+  }
+  const lastAsciiOpen = accumulatedText.lastIndexOf('[');
+  const lastFullOpen = accumulatedText.lastIndexOf('［');
+  const lastOpen = Math.max(lastAsciiOpen, lastFullOpen);
+  if (lastOpen >= 0) {
+    const closeAscii = accumulatedText.indexOf(']', lastOpen);
+    const closeFull = accumulatedText.indexOf('］', lastOpen);
+    if (closeAscii === -1 && closeFull === -1) {
+      const tail = accumulatedText.slice(lastOpen);
+      const tailLower = tail.replace(/^［/, '[').toLowerCase();
+      if (tail.length < 340) {
+        const maybeFollowups =
+          '[followups:'.startsWith(tailLower) ||
+          '[followup:'.startsWith(tailLower) ||
+          /^\[followups?\s*[:：]/.test(tailLower);
+        if (maybeFollowups) {
+          const prefix = accumulatedText.slice(0, lastOpen);
+          const extracted = extractInlineFollowUpTags(prefix);
+          return {
+            visibleText: extracted.cleanText,
+            chips: extracted.chips,
+            pendingTag: true,
+          };
+        }
+      }
+    }
+  }
+  const extracted = extractInlineFollowUpTags(accumulatedText);
+  return {
+    visibleText: extracted.cleanText,
+    chips: extracted.chips,
+    pendingTag: false,
+  };
+}
+
+const CASUAL_GREETING_RE =
+  /^(?:你好|您好|嗨|哈喽|早安|晚安|谢谢|感谢|辛苦了|再见|拜拜|好的|收到|ok|okay|thanks|thank you|thx|hi|hello|hey|bye|gm|gn)[\s!！。.~～?？]*$/i;
+const BUILD_TOPIC_RE =
+  /配卡|配置|极化|赋能|流派|伤害|输出|配装|模组|build|loadout|forma|arcane|dps|modding|steel\s*path/i;
+const MARKET_VALUE_TOPIC_RE =
+  /4k|堕落|最值钱|值钱|值多少|价格|行情|盘口|卖单|买单|白金|赚白金|搬砖|套利|倒卖|挂单|出货|压价|wfm|warframe\.market|corrupted\s*mod|platinum|plat|price|worth|sell|profit|arbitrage|market/i;
+const RIVEN_TOPIC_RE = /紫卡|裂隙\s*mod|洗练|词条|赤毒|倾向性|无伤负|riven|kuva|disposition|roll/i;
+const FARM_TOPIC_RE =
+  /怎么刷|去哪刷|哪刷|掉落|掉率|刷取|路线|遗物|核桃|开核|材料|蓝图|部件|获取|矿石|宝石|farm|drop|relic|blueprint|material|obtain|where\s+to\s+get/i;
+const MASTERY_COMPARE_TOPIC_RE =
+  /精通|升段|段位|推荐.*(?:战甲|武器)|哪个.*(?:好用|厉害|强)|对比|排行|梯队|mastery|mr\s*\d|warframe|weapon|tier\s*list|compare|best\s+(?:frame|weapon|primary|secondary|melee)/i;
+
+function extractHighlightedEntity(assistantText: string): string | null {
+  const candidates: string[] = [];
+  const boldRe = /\*\*([^*\r\n]{2,26})\*\*/g;
+  let m: RegExpExecArray | null;
+  while ((m = boldRe.exec(assistantText)) !== null && candidates.length < 6) {
+    candidates.push(m[1].trim());
+  }
+  const quoteRe = /[「《]([^」》\r\n]{2,26})[」》]/g;
+  while ((m = quoteRe.exec(assistantText)) !== null && candidates.length < 10) {
+    candidates.push(m[1].trim());
+  }
+  const genericHeadingRe =
+    /^(?:结论|总结|建议|推荐|排行|排名|价格|行情|备注|注意|提示|步骤|说明|核心|优势|缺点|配卡|刷图|概况|第一|第二|第三|top\s*\d*|summary|conclusion|note|tip|rank|price|value|recommendation)s?[:：]?$/i;
+  for (const raw of candidates) {
+    const cleaned = raw
+      .replace(/^#?\d+[\s.、:：-]+/, '')
+      .replace(/\s*[（(][^）)]{0,24}[）)]\s*$/, '')
+      .replace(/[:：]+$/, '')
+      .trim();
+    if (cleaned.length < 2 || cleaned.length > 22) continue;
+    if (/^\d+(?:\.\d+)?\s*(?:p|plat|白金|%|个|张|次|小时|分钟|h|m)?$/i.test(cleaned)) continue;
+    if (genericHeadingRe.test(cleaned)) continue;
+    if (/[|/]/.test(cleaned)) continue;
+    return cleaned;
+  }
+  return null;
+}
+
 /**
- * Deterministically derives 2-3 high-value next-step chips from actual tool runs & cards
- * (zero extra LLM cost, zero latency, zero hallucination).
+ * Derives 2-3 high-relevance post-reply quick-reply chips from AI follow-ups,
+ * tool runs/cards, and the turn's question + answer context.
  */
 export function buildFollowUpChips(
   toolRuns: readonly AssistantToolRunRecord[],
   cards: readonly AssistantResultCard[],
   en: boolean,
+  context?: BuildFollowUpChipsContext,
 ): FollowUpChip[] {
   const L = (zh: string, english: string) => (en ? english : zh);
   const chips: FollowUpChip[] = [];
-  const seen = new Set<string>();
+  const seenIds = new Set<string>();
+  const seenLabels = new Set<string>();
 
   const pushChip = (id: string, label: string, prompt: string) => {
-    if (seen.has(id) || chips.length >= 3) return;
-    seen.add(id);
-    chips.push({ id, label, prompt });
+    const cleanLabel = label.trim();
+    const cleanPrompt = prompt.trim();
+    const normLabel = cleanLabel.toLowerCase();
+    if (
+      !cleanLabel ||
+      !cleanPrompt ||
+      seenIds.has(id) ||
+      seenLabels.has(normLabel) ||
+      chips.length >= 3
+    ) {
+      return;
+    }
+    seenIds.add(id);
+    seenLabels.add(normLabel);
+    chips.push({ id, label: cleanLabel, prompt: cleanPrompt });
   };
 
+  // 1. Prioritize inline model-authored follow-ups grounded in the exact Q&A.
+  if (context?.aiFollowUps && context.aiFollowUps.length > 0) {
+    for (const chip of context.aiFollowUps) {
+      pushChip(chip.id, chip.label, chip.prompt);
+    }
+  }
+
+  const userPrompt = context?.userPrompt?.trim() ?? '';
+  const assistantText = context?.assistantText?.trim() ?? '';
+  const hasPromptScope = typeof context?.userPrompt === 'string';
+  const allowDailyFollowUp = !hasPromptScope || isDailyPriorityRelevantPrompt(userPrompt);
+
+  // 2. Deterministic card & tool-backed next actions (strictly topic-relevant).
   for (const card of cards) {
+    if (chips.length >= 3) break;
     if (card.kind === 'aya_exchange' && card.topPicks.length > 0) {
       const top = card.topPicks[0];
       pushChip(
@@ -349,6 +527,15 @@ export function buildFollowUpChips(
           L(
             `帮我为「${display}」（slug: ${card.slug}）生成一张 ${card.suggestedCompetitiveSell}p 的 WM 卖单审核方案（数量 1）`,
             `Draft a Warframe.market sell order plan for "${display}" (slug: ${card.slug}) at ${card.suggestedCompetitiveSell}p (qty 1).`,
+          ),
+        );
+      } else {
+        pushChip(
+          `book-farm:${card.slug}`,
+          L(`「${display}」自己刷还是直接买？`, `Farm or buy "${display}"?`),
+          L(
+            `「${display}」现在是自己刷划算还是直接买划算？顺便告诉我最快获取途径`,
+            `Is it better to farm or buy "${display}" right now, and what is the fastest way to get it?`,
           ),
         );
       }
@@ -393,19 +580,34 @@ export function buildFollowUpChips(
           ),
         );
       }
-    } else if (card.kind === 'web_search' && card.results.length > 0) {
+    } else if (card.kind === 'riven_compare') {
+      const weapon = card.comparison.weapon;
       pushChip(
-        `ws-loadout:${card.id}`,
-        L('整理成可视化配卡卡片', 'Turn into visual loadout card'),
+        `riven-market:${card.id}`,
+        L(`查「${weapon}」同类紫卡行情`, `Check "${weapon}" Riven market`),
         L(
-          '如果上面检索结果包含完整 MOD 列表，请直接调用配卡工具整理成可视化配卡并比对我的库存；如果不完整请告诉我需要我贴哪些内容',
-          'If the search results above contain a complete Mod list, render a visual loadout card reconciled with my inventory; otherwise let me know what to paste.',
+          `帮我查一下「${weapon}」同类紫卡在 Warframe.market 上的实时拍卖参考价`,
+          `Check live Warframe.market Riven auction prices for "${weapon}" with similar stats.`,
         ),
       );
+    } else if (card.kind === 'web_search' && card.results.length > 0) {
+      const wantsBuild =
+        !hasPromptScope || BUILD_TOPIC_RE.test(`${userPrompt} ${card.query}`);
+      if (wantsBuild) {
+        pushChip(
+          `ws-loadout:${card.id}`,
+          L('整理成可视化配卡卡片', 'Turn into visual loadout card'),
+          L(
+            '如果上面检索结果包含完整 MOD 列表，请直接调用配卡工具整理成可视化配卡并比对我的库存；如果不完整请告诉我需要我贴哪些内容',
+            'If the search results above contain a complete Mod list, render a visual loadout card reconciled with my inventory; otherwise let me know what to paste.',
+          ),
+        );
+      }
     }
   }
 
   for (const run of toolRuns) {
+    if (chips.length >= 3) break;
     if (!run.result?.ok) continue;
     if (run.result.tool === 'market_read' && run.result.data.kind === 'my_orders') {
       const undercutCount = run.result.data.result.analysis?.undercutCount ?? 0;
@@ -420,14 +622,16 @@ export function buildFollowUpChips(
         );
       }
     } else if (run.result.tool === 'query_data' && run.result.data.dataset === 'world') {
-      pushChip(
-        'world-add-todo',
-        L('把今日高优目标写入待办', 'Add top priority to Todo'),
-        L(
-          '把刚才今日简报里最高优先级的一项目标添加到我的战术待办清单并配置合适提醒触发器',
-          'Add the highest-priority item from that daily brief to my Tactical TodoList with an appropriate trigger.',
-        ),
-      );
+      if (allowDailyFollowUp) {
+        pushChip(
+          'world-add-todo',
+          L('把今日高优目标写入待办', 'Add top priority to Todo'),
+          L(
+            '把刚才今日简报里最高优先级的一项目标添加到我的战术待办清单并配置合适提醒触发器',
+            'Add the highest-priority item from that daily brief to my Tactical TodoList with an appropriate trigger.',
+          ),
+        );
+      }
     } else if (run.result.tool === 'run_planner' && run.result.data.domain === 'mastery') {
       pushChip(
         'mastery-fav',
@@ -435,6 +639,191 @@ export function buildFollowUpChips(
         L(
           '把刚才推荐的前 3 个最值得优先制作的精通目标加入收藏，并规划它们的刷图路线',
           'Add the top 3 recommended Mastery targets to my favorites and plan their farming route.',
+        ),
+      );
+    }
+  }
+
+  // 3. Question & answer contextual quick-reply fallback when AI didn't emit inline follow-ups.
+  const hasSubstantiveQa =
+    assistantText.length >= 24 &&
+    userPrompt.length >= 2 &&
+    !CASUAL_GREETING_RE.test(userPrompt);
+
+  if (chips.length < 2 && hasSubstantiveQa) {
+    const combined = `${userPrompt}\n${assistantText.slice(0, 600)}`;
+    const entity = extractHighlightedEntity(assistantText);
+
+    if (MARKET_VALUE_TOPIC_RE.test(userPrompt) || (MARKET_VALUE_TOPIC_RE.test(combined) && /4k|堕落|白金|盘口|卖单|最值钱|行情/i.test(combined))) {
+      pushChip(
+        'qa-market-stock',
+        L('核对我仓库里有哪些高价库存', 'Check which of these I own'),
+        L(
+          '帮我核对一下我仓库里有哪些你刚才提到的高价值物品或多余重复卡，以及大概能卖多少白金',
+          'Check my inventory for the high-value items or spare duplicates you mentioned and estimate how much Platinum I can make.',
+        ),
+      );
+      if (entity) {
+        pushChip(
+          'qa-market-entity',
+          L(`查「${entity}」实时盘口与出货价`, `Live WFM book for "${entity}"`),
+          L(
+            `帮我查一下「${entity}」现在的 Warframe.market 实时盘口价，如果我仓库有的话顺便给个建议挂单价`,
+            `Check the live Warframe.market order book for "${entity}" and suggest a competitive sell price if I own spares.`,
+          ),
+        );
+      }
+      pushChip(
+        'qa-market-farm',
+        L('这些高价货怎么刷效率最高？', 'Fastest way to farm these?'),
+        L(
+          '刚才提到的这些高价值目标，单刷或组队怎么刷效率最高？推荐战甲配置和平均收益',
+          'What is the fastest way (solo or squad) to farm those high-value items, including recommended Warframe setup?',
+        ),
+      );
+    } else if (BUILD_TOPIC_RE.test(userPrompt)) {
+      pushChip(
+        'qa-build-stock',
+        L('核对我仓库里缺哪些卡', 'Check which mods I am missing'),
+        L(
+          '请按你刚才提到的配卡思路调用配卡核验工具，帮我比对仓库里缺哪些 MOD 或赋能',
+          'Reconcile the build you just discussed against my inventory and highlight any missing Mods or Arcanes.',
+        ),
+      );
+      pushChip(
+        'qa-build-budget',
+        L('有没有低配或平替 MOD？', 'Any budget substitute mods?'),
+        L(
+          '如果缺核心卡或极化次数有限，这套配卡有哪些好用的低配/平替 MOD？',
+          'If I am missing core mods or want fewer Forma, what are the best budget substitute mods for this build?',
+        ),
+      );
+      pushChip(
+        'qa-build-synergy',
+        L('搭配什么赋能、专精或同伴？', 'Best Arcanes, Focus & companion?'),
+        L(
+          '围绕你刚才说的这套配置，推荐搭配哪些赋能、专精学派和同伴协同？',
+          'What Arcanes, Focus school, and companion synergy pair best with the setup you just recommended?',
+        ),
+      );
+    } else if (RIVEN_TOPIC_RE.test(userPrompt)) {
+      pushChip(
+        'qa-riven-godroll',
+        L('毕业词条和无伤负是什么？', 'Ideal stats & harmless negatives?'),
+        L(
+          '针对刚才讨论的武器紫卡，最理想的正面词条组合和无伤负面分别是什么？',
+          'For the weapon Riven we just discussed, what are the ideal positive stats and harmless negatives?',
+        ),
+      );
+      pushChip(
+        'qa-riven-comps',
+        L('查同类紫卡实时拍卖价', 'Check live Riven auction comps'),
+        L(
+          '帮我查一下 Warframe.market 上同类紫卡的实时拍卖报价做参考',
+          'Check live Warframe.market Riven auctions for comparable rolls.',
+        ),
+      );
+      pushChip(
+        'qa-riven-roll',
+        L('值不值得继续投赤毒洗？', 'Worth rolling with more Kuva?'),
+        L(
+          '结合我目前的赤毒库存和武器热度，这张卡值不值得继续洗，还是直接自用/出手？',
+          'Given my Kuva stock and weapon meta, is it worth rolling further or better to keep/sell as-is?',
+        ),
+      );
+    } else if (FARM_TOPIC_RE.test(userPrompt)) {
+      pushChip(
+        'qa-farm-setup',
+        L('推荐这套刷图的战甲和配置', 'Best Warframe setup for this farm'),
+        L(
+          '刷刚才提到的目标推荐带什么战甲、光环和同伴能明显提速或提高掉落？',
+          'What Warframe, loot abilities, and companion setup speed up or boost drops for this farm?',
+        ),
+      );
+      pushChip(
+        'qa-farm-vs-buy',
+        L('直接买要花多少白金？', 'How much Plat to buy instead?'),
+        L(
+          '如果不想自己硬刷，刚才这些目标在 Warframe.market 直接买大概需要多少白金？',
+          'If I buy these directly on Warframe.market instead of farming, roughly how much Platinum would it cost?',
+        ),
+      );
+      pushChip(
+        'qa-farm-stock',
+        L('核对我仓库还差多少', 'Check how much I still need'),
+        L(
+          '帮我核对一下我仓库里目前已有多少，距离做完还差哪些部件或材料',
+          'Check my current inventory and tell me exactly which parts or materials I am still missing.',
+        ),
+      );
+    } else if (MASTERY_COMPARE_TOPIC_RE.test(userPrompt)) {
+      if (entity) {
+        pushChip(
+          'qa-compare-build',
+          L(`给「${entity}」出一套配卡`, `Build a loadout for "${entity}"`),
+          L(
+            `帮我给「${entity}」出一套实用的可视化配卡，并核对我仓库里缺哪些卡`,
+            `Recommend a practical visual build loadout for "${entity}" and check which mods I am missing.`,
+          ),
+        );
+        pushChip(
+          'qa-compare-get',
+          L(`查「${entity}」获取途径与库存`, `How to get "${entity}" & my stock`),
+          L(
+            `查一下我仓库里有没有「${entity}」的部件，以及最快怎么获取`,
+            `Check if I own parts for "${entity}" and show the fastest way to get it.`,
+          ),
+        );
+      } else {
+        pushChip(
+          'qa-compare-stock',
+          L('结合我的库存排个优先级', 'Rank these by my inventory'),
+          L(
+            '结合我仓库现有的部件、材料和段位，把刚才提到的选项排个最省时省力的优先级',
+            'Rank those options by what is fastest to craft or acquire given my current inventory.',
+          ),
+        );
+        pushChip(
+          'qa-compare-build',
+          L('给最推荐的那个出配卡', 'Show a build for the top pick'),
+          L(
+            '给刚才你最推荐的那个出一套实用配卡，并检查我仓库缺哪些 MOD',
+            'Build a practical loadout for your top pick and check which mods I am missing.',
+          ),
+        );
+      }
+    } else if (isDailyPriorityRelevantPrompt(userPrompt)) {
+      pushChip(
+        'qa-daily-order',
+        L('按剩余时间排个刷图顺序', 'Order these by remaining time'),
+        L(
+          '按截止时间和收益帮我把刚才这些目标排个先后执行顺序',
+          'Order those activities by expiry window and reward value into a quick session plan.',
+        ),
+      );
+      pushChip(
+        'qa-daily-todo',
+        L('把最优先的加入待办提醒', 'Add top pick to Todo'),
+        L(
+          '把刚才最优先的一项加入我的战术待办清单并设好提醒触发器',
+          'Add the top-priority item to my Tactical TodoList with an appropriate trigger.',
+        ),
+      );
+    } else if (entity) {
+      pushChip(
+        'qa-entity-stock',
+        L(`查「${entity}」我仓库库存与价格`, `Check my stock & price for "${entity}"`),
+        L(
+          `帮我查一下「${entity}」我仓库的拥有情况、获取方式和当前市场价`,
+          `Check my inventory, acquisition method, and live market price for "${entity}".`,
+        ),
+      );
+      pushChip(
+        'qa-entity-more',
+        L(`展开说说「${entity}」实用建议`, `Practical tips for "${entity}"`),
+        L(
+          `围绕「${entity}」再给我一些实战或配装/刷取上的关键注意点`,
+          `Give me key practical tips for using, modding, or farming "${entity}".`,
         ),
       );
     }

@@ -17,9 +17,11 @@ use myframe_collector::riven_capture::{
 };
 use myframe_collector::scheduler::{
     alternate_reward_scale, crop_riven_region_rect, hud_viewport, inventory_observations,
-    parse_menu_scale_value, relic_selection_era, reward_cards, reward_scale_bounds,
+    parse_menu_scale_value, relic_selection_era, relic_selection_era_with_scale, reward_cards,
+    reward_scale_bounds,
     reward_scale_settings, reward_screen_closed, reward_screen_visible, riven_screen_closed,
-    selection_title_crop_rect, Confirmation, ControlOutcome, InventoryObservation,
+    selection_title_crop_rect, selection_title_crop_rect_for_scale, Confirmation, ControlOutcome,
+    InventoryObservation,
     MenuScaleSettings, OcrLine, OcrScheduler, RelicSelectionSession, RivenCloseState,
     ScheduledAction, SelectionEvent, Signals, RIVEN_REROLL_MARKERS,
 };
@@ -1225,4 +1227,124 @@ fn test_riven_prime_only_weapons_word_boxes_bounds_and_public_export() {
         assert_eq!(torid["zh"], "托里德");
         assert!(torid.get("goodRolls").is_none());
     }
+}
+
+#[test]
+fn test_selection_era_ignores_fissure_banner_and_closes_on_mission_confirm() {
+    let banner = vec![OcrLine {
+        text: "E Gate (金星) - 古纪 裂缝".into(),
+        confidence: 0.98,
+        x: 20.0,
+        y: 30.0,
+        w: 220.0,
+        h: 32.0,
+    }];
+    assert_eq!(relic_selection_era(&banner, 1920, 1080), None);
+
+    let en_banner = vec![OcrLine {
+        text: "Lith Fissure".into(),
+        confidence: 0.98,
+        x: 20.0,
+        y: 30.0,
+        w: 160.0,
+        h: 32.0,
+    }];
+    assert_eq!(relic_selection_era(&en_banner, 1920, 1080), None);
+
+    let valid_heading = vec![OcrLine {
+        text: "古纪遗物".into(),
+        confidence: 0.98,
+        x: 20.0,
+        y: 30.0,
+        w: 140.0,
+        h: 32.0,
+    }];
+    assert_eq!(
+        relic_selection_era(&valid_heading, 1920, 1080).as_deref(),
+        Some("Lith")
+    );
+
+    let mut signals = Signals::default();
+    let mut sched = OcrScheduler::new(10.0);
+    sched.on_control(&serde_json::json!({"type": "selection-open", "era": "Lith"}), 11.0, &mut signals);
+    assert!(sched.selection_due.is_some());
+
+    let outcome = sched.on_log_line(
+        "60077.039 Script [Info]: MapRedux.lua: Confirm sector SolNode128_ActiveMission",
+        12.0,
+        &mut signals,
+    );
+    assert_eq!(outcome, Some(ControlOutcome::RelicSelectionEnded));
+    assert!(sched.selection_due.is_none());
+    assert!(sched.selection_next >= 18.0);
+}
+
+#[test]
+fn test_orbiter_return_clears_stale_era_and_legacy_custom_scales_detect_axi_title() {
+    let mut signals = Signals::default();
+    let mut sched = OcrScheduler::new(10.0);
+
+    sched.on_log_line("    activeMissionTag=VoidT1", 11.0, &mut signals);
+    assert_eq!(sched.last_era.as_deref(), Some("Lith"));
+    assert_eq!(signals.era.as_deref(), Some("Lith"));
+
+    // Mid-mission Tab (Mission Progress) must NOT clear active mission era.
+    sched.on_log_line(
+        "11190.682 Script [Info]: EndOfMatch.lua: Mission Succeeded",
+        100.0,
+        &mut signals,
+    );
+    assert_eq!(sched.last_era.as_deref(), Some("Lith"));
+    assert_eq!(signals.era.as_deref(), Some("Lith"));
+
+    // Returning to Orbiter clears stale era, signals, and last_reward.
+    sched.on_log_line(
+        "11800.000 Sys [Info]: Level=/Lotus/Levels/Proc/PlayerShip/PlayerShip",
+        150.0,
+        &mut signals,
+    );
+    assert!(sched.last_era.is_none());
+    assert!(signals.era.is_none());
+    assert!(!signals.requiem);
+
+    sched.on_control(
+        &serde_json::json!({"type": "selection-open", "era": "Lith", "afterReward": false}),
+        200.0,
+        &mut signals,
+    );
+    assert!(sched.last_era.is_none());
+    assert!(sched.pending_selection_era.is_none());
+    assert_eq!(sched.resolve_selection_era(None), None);
+    assert_eq!(sched.resolve_selection_era(Some("Axi".into())).as_deref(), Some("Axi"));
+
+    let legacy = MenuScaleSettings {
+        mode: "legacy".into(),
+        percent: 100,
+    };
+    let (x0, y0, x1, y1) = selection_title_crop_rect_for_scale(2560, 1440, &legacy);
+    assert!(x0 > 300 && y0 > 180 && x1 > 700 && y1 > 400);
+
+    let axi_legacy = vec![OcrLine {
+        text: "后世纪".into(),
+        confidence: 0.99,
+        x: 390.0,
+        y: 310.0,
+        w: 80.0,
+        h: 28.0,
+    }];
+    assert_eq!(relic_selection_era(&axi_legacy, 2560, 1440), None);
+    assert_eq!(
+        relic_selection_era_with_scale(&axi_legacy, 2560, 1440, Some(&legacy)).as_deref(),
+        Some("Axi")
+    );
+
+    // Custom > 100% must never shrink the selection ROI below full scale.
+    let custom_large = MenuScaleSettings {
+        mode: "custom".into(),
+        percent: 150,
+    };
+    assert_eq!(
+        selection_title_crop_rect_for_scale(1920, 1080, &custom_large),
+        selection_title_crop_rect(1920, 1080)
+    );
 }

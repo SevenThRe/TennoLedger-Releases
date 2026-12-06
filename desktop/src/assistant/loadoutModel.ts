@@ -152,6 +152,17 @@ export type WarframeAbilityStatsEstimate = {
   rawEfficiencyPct: number;
   archonShardBonuses: string[];
   estimatedEhp?: WarframeEhpResult;
+  baseStatsKnown?: boolean;
+  baseHealth?: number;
+  moddedHealth?: number;
+  baseShield?: number;
+  moddedShield?: number;
+  baseArmor?: number;
+  moddedArmor?: number;
+  baseEnergy?: number;
+  moddedEnergy?: number;
+  baseSprintSpeed?: number;
+  moddedSprintSpeed?: number;
 };
 
 export type WeaponDpsEstimate = {
@@ -173,6 +184,20 @@ export type WeaponDpsEstimate = {
   procsPerSecond?: number;
   vsArmoredDpsIndex?: number;
   conditionOverloadActive?: boolean;
+  baseStatsKnown?: boolean;
+  baseTotalDamage?: number;
+  moddedTotalDamage?: number;
+  baseCritChancePct?: number;
+  baseCritMultiplier?: number;
+  baseStatusChancePct?: number;
+  baseFireRate?: number;
+  moddedFireRate?: number;
+  baseMagazineSize?: number;
+  moddedMagazineSize?: number;
+  baseReloadTime?: number;
+  moddedReloadTime?: number;
+  baseRange?: number;
+  moddedRange?: number;
 };
 
 export type LoadoutStatSummary = WarframeAbilityStatsEstimate | WeaponDpsEstimate;
@@ -186,6 +211,7 @@ export type ResolvedBuildLoadout = {
     zh?: string;
     category: string;
     image?: string;
+    baseStats?: Readonly<Record<string, number>>;
   };
   inventoryKnown: boolean;
   capacityBase: number;
@@ -443,6 +469,16 @@ const MELEE_WEAPON_CLASS_COMPATS = new Set([
   'glaive',
 ]);
 
+const NON_EQUIPPABLE_MOD_ID_RE =
+  /\/Lotus\/Upgrades\/Focus\/|\/Lotus\/Upgrades\/Mods\/Randomized\/|InnateDamageRandomMod/i;
+
+export function isNonEquippableCatalogMod(modItem: Pick<LoadoutCatalogItem, 'id' | 'mod'>): boolean {
+  const id = modItem.id ?? '';
+  if (NON_EQUIPPABLE_MOD_ID_RE.test(id)) return true;
+  if (/SetMod$/i.test(id) && !modItem.mod?.rarity && !modItem.mod?.polarity) return true;
+  return false;
+}
+
 export function isModCompatibleWithEquipment(
   modItem: LoadoutCatalogItem,
   equipment: Pick<LoadoutCatalogItem, 'name' | 'zh' | 'category'>,
@@ -463,6 +499,13 @@ export function isModCompatibleWithEquipment(
   }
 
   if ((modItem.category ?? '').toLowerCase() !== 'mod') return false;
+  if (isNonEquippableCatalogMod(modItem)) return false;
+
+  const eqCat = (equipment.category ?? '').toLowerCase();
+  if (/\/Lotus\/Upgrades\/Mods\/Railjack\//i.test(modItem.id ?? '') && eqCat !== 'plexus') {
+    return false;
+  }
+
   const compat = (modItem.mod?.compatName ?? '').trim().toLowerCase();
   const baseDrain = modItem.mod?.baseDrain;
   const hasNegativeDrain = typeof baseDrain === 'number' && Number.isFinite(baseDrain) && baseDrain < 0;
@@ -471,15 +514,19 @@ export function isModCompatibleWithEquipment(
   if (slotKind === 'aura') return compat === 'aura';
   if (compat === 'aura') return false;
 
-  const eqCat = (equipment.category ?? '').toLowerCase();
-
   if (slotKind === 'stance') {
     if (eqCat !== 'melee' || !hasNegativeDrain) return false;
     if (compat === 'claws' && modPolarity === 'penjaga') return false;
     return compat === 'melee' || MELEE_WEAPON_CLASS_COMPATS.has(compat);
   }
 
-  if (!compat || compat === 'any') return true;
+  if (slotKind === 'posture') {
+    if (!hasNegativeDrain) return false;
+    return compat === 'claws' || compat === 'posture';
+  }
+
+  if (!compat) return false;
+  if (compat === 'any') return true;
 
   const eqNameLower = equipment.name.toLowerCase();
   const eqBaseLower = eqNameLower.replace(/\s+(prime|umbra)$/i, '').trim();
@@ -507,6 +554,7 @@ export function isModCompatibleWithEquipment(
     return ['companion', 'beast', 'kubrow', 'kavat', 'vulpaphyla', 'predasite', 'moa', 'hound', 'robotic'].includes(compat);
   }
   if (eqCat === 'sentinelweapon') {
+    if (hasNegativeDrain) return false;
     return ['claws', 'rifle', 'shotgun', 'pistol', 'melee', 'primary', 'companion'].includes(compat);
   }
   if (eqCat === 'archwing') return compat === 'archwing';
@@ -844,13 +892,34 @@ export function resolveProposalToDraft(
   };
 }
 
+export type LoadoutItemDetailEntry = {
+  description?: string;
+  passive?: string;
+  abilities?: readonly { name: string; description: string }[];
+  stats?: Readonly<Record<string, number>>;
+  drops?: readonly { location: string; chance?: number }[];
+};
+
+export function sanitizeModEffectText(raw: string | undefined): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const cleaned = raw
+    .replace(/<LINE_SEPARATOR>/gi, ' · ')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\\r\\n|\\n|\r\n|\n/g, ' · ')
+    .replace(/\s*·\s*(?:·\s*)+/g, ' · ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/^(?:\s*·\s*)+|(?:\s*·\s*)+$/g, '')
+    .trim();
+  return cleaned || undefined;
+}
+
 export function resolveBuildLoadout(params: {
   draft: LoadoutDraft;
   catalog: readonly LoadoutCatalogItem[];
   plannerMods?: readonly PlannerMod[];
   tradableSlugs?: Readonly<Record<string, string>>;
   marketPrices?: Readonly<Record<string, number>>;
-  itemDetails?: Readonly<Record<string, { drops?: readonly { location: string; chance?: number }[] }>>;
+  itemDetails?: Readonly<Record<string, LoadoutItemDetailEntry>>;
   inventory?: LoadoutInventoryInput;
   en?: boolean;
 }): ResolvedBuildLoadout {
@@ -1045,11 +1114,13 @@ export function resolveBuildLoadout(params: {
     }
 
     const levelEntry = pMod?.levels?.find(l => l.rank === clampedRank) ?? pMod?.levels?.at(-1);
-    const effectPreview =
+    const effectPreview = sanitizeModEffectText(
       (!en && levelEntry?.textZh) ||
-      levelEntry?.text ||
-      item.mod?.levelStats?.[clampedRank]?.stats?.join(' · ') ||
-      item.mod?.levelStats?.at(-1)?.stats?.join(' · ');
+        levelEntry?.text ||
+        item.mod?.levelStats?.[clampedRank]?.stats?.join(' · ') ||
+        item.mod?.levelStats?.at(-1)?.stats?.join(' · ') ||
+        (isArcane ? itemDetails[item.id]?.description : undefined),
+    );
 
     const firstSource = pMod?.sources?.[0];
     const detailDrop = itemDetails[item.id]?.drops?.[0];
@@ -1129,7 +1200,13 @@ export function resolveBuildLoadout(params: {
       ? inventory?.archonShardFrames?.find(f => f.itemId === draft.equipmentId)
       : undefined;
 
-  const statSummary = computeLoadoutStatSummary(resolvedSlots, templateId, archonShardFrame);
+  const equipmentBaseStats = itemDetails[eqItem?.id ?? draft.equipmentId]?.stats;
+  const statSummary = computeLoadoutStatSummary(
+    resolvedSlots,
+    templateId,
+    archonShardFrame,
+    equipmentBaseStats,
+  );
 
   return {
     draft,
@@ -1140,6 +1217,9 @@ export function resolveBuildLoadout(params: {
       ...(eqItem?.zh ? { zh: eqItem.zh } : {}),
       category: eqCat,
       image: eqItem?.image ?? eqItem?.imageUrl,
+      ...(equipmentBaseStats && Object.keys(equipmentBaseStats).length > 0
+        ? { baseStats: equipmentBaseStats }
+        : {}),
     },
     inventoryKnown,
     capacityBase,
@@ -1352,6 +1432,8 @@ type WarframeSurvivabilityDelta = {
   healthPct?: number;
   armorPct?: number;
   shieldsPct?: number;
+  energyPct?: number;
+  sprintPct?: number;
   adaptationPct?: number;
 };
 
@@ -1363,7 +1445,7 @@ const KNOWN_WARFRAME_SURVIVABILITY_MODS: Readonly<Record<string, WarframeSurviva
   'gladiator resolve': { healthPct: 40 },
   'steel fiber': { armorPct: 100 },
   'umbral fiber': { armorPct: 100 },
-  'armored agility': { armorPct: 40 },
+  'armored agility': { armorPct: 40, sprintPct: 15 },
   'gladiator aegis': { armorPct: 40 },
   'stand united': { armorPct: 25 },
   'carnis carapace': { armorPct: 55, healthPct: 20 },
@@ -1374,6 +1456,13 @@ const KNOWN_WARFRAME_SURVIVABILITY_MODS: Readonly<Record<string, WarframeSurviva
   'augur accord': { shieldsPct: 70 },
   "boreal's hatred": { shieldsPct: 65 },
   "nira's hatred": { healthPct: 35 },
+  flow: { energyPct: 100 },
+  'primed flow': { energyPct: 185 },
+  'archon flow': { energyPct: 185 },
+  'endurance drift': { energyPct: 15 },
+  rush: { sprintPct: 30 },
+  'sprint boost': { sprintPct: 15 },
+  'speed drift': { sprintPct: 12 },
   adaptation: { adaptationPct: 90 },
 };
 
@@ -1384,10 +1473,20 @@ const CONDITION_OVERLOAD_MOD_BASE_PCT: Readonly<Record<string, number>> = {
   'galvanized shot': 80,
 };
 
+const ENEMY_DEBUFF_CLAUSE_RE =
+  /\benem(?:y|ies)\b|\bfoes?\b|\btargets?\b|敌人|敌方|目标|失去.*(?:护甲|护盾|生命)|降低.*(?:护甲|护盾)/i;
+
 function parseWarframeSurvivabilityFromText(text: string): WarframeSurvivabilityDelta {
   const out: WarframeSurvivabilityDelta = {};
+  const clauses = text
+    .split(/[·\n;。]+/)
+    .map(c => c.trim())
+    .filter(c => c.length > 0 && !ENEMY_DEBUFF_CLAUSE_RE.test(c));
+  if (clauses.length === 0) return out;
+  const selfText = clauses.join(' · ');
+
   const addMatch = (re: RegExp, key: keyof WarframeSurvivabilityDelta) => {
-    const m = text.match(re);
+    const m = selfText.match(re);
     if (!m) return;
     const val = Number(m[1]);
     if (Number.isFinite(val)) out[key] = (out[key] ?? 0) + val;
@@ -1395,19 +1494,78 @@ function parseWarframeSurvivabilityFromText(text: string): WarframeSurvivability
   addMatch(/([+-]?\d+(?:\.\d+)?)%\s*(?:max\s*)?(?:health|生命值)/i, 'healthPct');
   addMatch(/([+-]?\d+(?:\.\d+)?)%\s*(?:armor|护甲)/i, 'armorPct');
   addMatch(/([+-]?\d+(?:\.\d+)?)%\s*(?:shield\s*capacity|护盾容量)/i, 'shieldsPct');
+  addMatch(/([+-]?\d+(?:\.\d+)?)%\s*(?:energy\s*max|max\s*energy|最大能量)/i, 'energyPct');
+  addMatch(/([+-]?\d+(?:\.\d+)?)%\s*(?:sprint\s*speed|冲刺速度)/i, 'sprintPct');
   return out;
+}
+
+type WeaponUtilityDelta = {
+  magPct?: number;
+  reloadPct?: number;
+  rangeFlat?: number;
+};
+
+const KNOWN_WEAPON_UTILITY_MODS: Readonly<Record<string, WeaponUtilityDelta>> = {
+  'magazine warp': { magPct: 30 },
+  'primed magazine warp': { magPct: 55 },
+  wildfire: { magPct: 20 },
+  'tainted mag': { magPct: 66, reloadPct: -33 },
+  'slip magazine': { magPct: 30 },
+  'primed slip magazine': { magPct: 55 },
+  'ice storm': { magPct: 40 },
+  'fast hands': { reloadPct: 30 },
+  'primed fast hands': { reloadPct: 55 },
+  'chilling reload': { reloadPct: 40 },
+  quickdraw: { reloadPct: 48 },
+  'primed quickdraw': { reloadPct: 88 },
+  reach: { rangeFlat: 1.5 },
+  'primed reach': { rangeFlat: 3.0 },
+  'spring-loaded blade': { rangeFlat: 2.0 },
+};
+
+function parseWeaponUtilityFromText(text: string): WeaponUtilityDelta {
+  const out: WeaponUtilityDelta = {};
+  const mag = text.match(/([+-]?\d+(?:\.\d+)?)%\s*(?:magazine\s*capacity|弹匣容量)/i);
+  if (mag && Number.isFinite(Number(mag[1]))) out.magPct = Number(mag[1]);
+  const rel = text.match(/([+-]?\d+(?:\.\d+)?)%\s*(?:reload\s*speed|装填速度)/i);
+  if (rel && Number.isFinite(Number(rel[1]))) out.reloadPct = Number(rel[1]);
+  const rng = text.match(/([+-]?\d+(?:\.\d+)?)\s*(?:m\s*)?(?:range|攻击范围)/i);
+  if (rng && !text.includes('%') && Number.isFinite(Number(rng[1]))) out.rangeFlat = Number(rng[1]);
+  return out;
+}
+
+function finitePositiveStat(
+  stats: Readonly<Record<string, number>> | undefined,
+  key: string,
+): number | undefined {
+  const v = stats?.[key];
+  return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : undefined;
+}
+
+function finiteNonNegativeStat(
+  stats: Readonly<Record<string, number>> | undefined,
+  key: string,
+): number | undefined {
+  const v = stats?.[key];
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
 }
 
 export function computeLoadoutStatSummary(
   slots: readonly ResolvedLoadoutSlot[],
   templateId: LoadoutTemplateId,
   archonShardFrame?: ShardFrame,
+  baseStats?: Readonly<Record<string, number>>,
 ): LoadoutStatSummary | undefined {
   const equipped = slots.filter(
     s => s.status !== 'empty' && s.status !== 'unresolved' && (s.itemId || s.riven),
   );
 
-  if (templateId === 'warframe') {
+  const isArchwingFrame =
+    templateId === 'arch' &&
+    finitePositiveStat(baseStats, 'health') !== undefined &&
+    finitePositiveStat(baseStats, 'totalDamage') === undefined;
+
+  if (templateId === 'warframe' || isArchwingFrame) {
     let strength = 100;
     let duration = 100;
     let range = 100;
@@ -1417,10 +1575,13 @@ export function computeLoadoutStatSummary(
     let healthPctBonus = 0;
     let armorPctBonus = 0;
     let shieldsPctBonus = 0;
+    let energyPctBonus = 0;
+    let sprintPctBonus = 0;
     let adaptationPct = 0;
     let flatHealthShard = 0;
     let flatArmorShard = 0;
     let flatShieldsShard = 0;
+    let flatEnergyShard = 0;
     let hasSurvivabilityMod = false;
 
     const umbralEquippedCount = equipped.filter(s => {
@@ -1451,7 +1612,15 @@ export function computeLoadoutStatSummary(
       } else {
         const known = KNOWN_WARFRAME_MOD_STATS[lowerName];
         if (known) {
-          if (known.strength) strength += known.strength * scale;
+          const umbralStrFactor =
+            lowerName === 'umbral intensify'
+              ? umbralEquippedCount >= 3
+                ? 77 / 44
+                : umbralEquippedCount === 2
+                  ? 55 / 44
+                  : 1
+              : 1;
+          if (known.strength) strength += known.strength * umbralStrFactor * scale;
           if (known.duration) duration += known.duration * scale;
           if (known.range) range += known.range * scale;
           if (known.efficiency) efficiency += known.efficiency * scale;
@@ -1462,16 +1631,28 @@ export function computeLoadoutStatSummary(
       const hasSurvText =
         survText.healthPct !== undefined ||
         survText.armorPct !== undefined ||
-        survText.shieldsPct !== undefined;
+        survText.shieldsPct !== undefined ||
+        survText.energyPct !== undefined ||
+        survText.sprintPct !== undefined;
       const knownSurv = KNOWN_WARFRAME_SURVIVABILITY_MODS[lowerName];
 
       if (hasSurvText) {
-        hasSurvivabilityMod = true;
+        if (
+          survText.healthPct !== undefined ||
+          survText.armorPct !== undefined ||
+          survText.shieldsPct !== undefined
+        ) {
+          hasSurvivabilityMod = true;
+        }
         healthPctBonus += survText.healthPct ?? 0;
         armorPctBonus += survText.armorPct ?? 0;
         shieldsPctBonus += survText.shieldsPct ?? 0;
+        energyPctBonus += survText.energyPct ?? 0;
+        sprintPctBonus += survText.sprintPct ?? 0;
       } else if (knownSurv) {
-        hasSurvivabilityMod = true;
+        if (knownSurv.healthPct || knownSurv.armorPct || knownSurv.shieldsPct) {
+          hasSurvivabilityMod = true;
+        }
         const umbralSetFactor =
           lowerName === 'umbral vitality' || lowerName === 'umbral fiber'
             ? umbralEquippedCount >= 3
@@ -1483,6 +1664,8 @@ export function computeLoadoutStatSummary(
         if (knownSurv.healthPct) healthPctBonus += knownSurv.healthPct * umbralSetFactor * scale;
         if (knownSurv.armorPct) armorPctBonus += knownSurv.armorPct * umbralSetFactor * scale;
         if (knownSurv.shieldsPct) shieldsPctBonus += knownSurv.shieldsPct * scale;
+        if (knownSurv.energyPct) energyPctBonus += knownSurv.energyPct * scale;
+        if (knownSurv.sprintPct) sprintPctBonus += knownSurv.sprintPct * scale;
       }
       if (knownSurv?.adaptationPct) {
         hasSurvivabilityMod = true;
@@ -1509,6 +1692,7 @@ export function computeLoadoutStatSummary(
           archonShardBonuses.push(`${prefix}+${bonus}% Cast`);
         } else if (eff.includes('energy')) {
           const bonus = desc.tau ? 75 : 50;
+          flatEnergyShard += bonus;
           archonShardBonuses.push(`${prefix}+${bonus} Energy`);
         } else if (eff.includes('health') && !eff.includes('orb')) {
           const bonus = desc.tau ? 225 : 150;
@@ -1528,15 +1712,39 @@ export function computeLoadoutStatSummary(
       }
     }
 
+    const realBaseHealth = finitePositiveStat(baseStats, 'health');
+    const realBaseShield = finiteNonNegativeStat(baseStats, 'shield');
+    const realBaseArmor = finiteNonNegativeStat(baseStats, 'armor');
+    const realBaseEnergy = finiteNonNegativeStat(baseStats, 'power');
+    const realBaseSprint = finitePositiveStat(baseStats, 'sprintSpeed');
+    const baseStatsKnown = realBaseHealth !== undefined;
+
+    const effBaseHealth = realBaseHealth ?? 370;
+    const effBaseArmor = realBaseArmor ?? 225;
+    const effBaseShield = realBaseShield ?? 370;
+
+    const moddedHealth = Math.max(1, Math.round(effBaseHealth * (1 + healthPctBonus / 100) + flatHealthShard));
+    const moddedArmor = Math.max(0, Math.round(effBaseArmor * (1 + armorPctBonus / 100) + flatArmorShard));
+    const moddedShield = Math.max(0, Math.round(effBaseShield * (1 + shieldsPctBonus / 100) + flatShieldsShard));
+    const moddedEnergy =
+      realBaseEnergy !== undefined
+        ? Math.max(0, Math.round(realBaseEnergy * (1 + energyPctBonus / 100) + flatEnergyShard))
+        : undefined;
+    const moddedSprintSpeed =
+      realBaseSprint !== undefined
+        ? Math.round(realBaseSprint * (1 + sprintPctBonus / 100) * 100) / 100
+        : undefined;
+
     const rawEfficiencyPct = Math.round(efficiency);
-    const estimatedEhp = hasSurvivabilityMod
-      ? computeWarframeEhp({
-          health: 370 * (1 + healthPctBonus / 100) + flatHealthShard,
-          armor: 225 * (1 + armorPctBonus / 100) + flatArmorShard,
-          shields: 370 * (1 + shieldsPctBonus / 100) + flatShieldsShard,
-          adaptationStacksPct: adaptationPct,
-        })
-      : undefined;
+    const estimatedEhp =
+      hasSurvivabilityMod || baseStatsKnown
+        ? computeWarframeEhp({
+            health: moddedHealth,
+            armor: moddedArmor,
+            shields: moddedShield,
+            adaptationStacksPct: adaptationPct,
+          })
+        : undefined;
 
     return {
       kind: 'warframe',
@@ -1547,6 +1755,23 @@ export function computeLoadoutStatSummary(
       rawEfficiencyPct,
       archonShardBonuses,
       ...(estimatedEhp ? { estimatedEhp } : {}),
+      ...(baseStatsKnown
+        ? {
+            baseStatsKnown: true,
+            baseHealth: Math.round(realBaseHealth),
+            moddedHealth,
+            baseShield: Math.round(effBaseShield),
+            moddedShield,
+            baseArmor: Math.round(effBaseArmor),
+            moddedArmor,
+            ...(realBaseEnergy !== undefined && moddedEnergy !== undefined
+              ? { baseEnergy: Math.round(realBaseEnergy), moddedEnergy }
+              : {}),
+            ...(realBaseSprint !== undefined && moddedSprintSpeed !== undefined
+              ? { baseSprintSpeed: Math.round(realBaseSprint * 100) / 100, moddedSprintSpeed }
+              : {}),
+          }
+        : {}),
     };
   }
 
@@ -1557,6 +1782,9 @@ export function computeLoadoutStatSummary(
     let critDamagePctBonus = 0;
     let statusChancePctBonus = 0;
     let fireRatePctBonus = 0;
+    let magPctBonus = 0;
+    let reloadPctBonus = 0;
+    let rangeFlatBonus = 0;
     let elementalPctTotal = 0;
     let coPerStatusPct = 0;
     let factionBonusPct = 0;
@@ -1585,6 +1813,9 @@ export function computeLoadoutStatSummary(
           else if (tag.includes('multishot')) multishotPct += val;
           else if (tag.includes('status_chance') || tag.includes('statuschance')) statusChancePctBonus += val;
           else if (tag.includes('fire_rate') || tag.includes('attackspeed') || tag.includes('attack_speed')) fireRatePctBonus += val;
+          else if (tag.includes('magazine')) magPctBonus += val;
+          else if (tag.includes('reload')) reloadPctBonus += val;
+          else if (tag.includes('range')) rangeFlatBonus += val;
           else if (tag.includes('toxin')) pushElement('toxin', val);
           else if (tag.includes('cold') || tag.includes('freeze')) pushElement('cold', val);
           else if (tag.includes('heat') || tag.includes('fire')) pushElement('heat', val);
@@ -1638,6 +1869,18 @@ export function computeLoadoutStatSummary(
         if (known.fireRatePct) fireRatePctBonus += known.fireRatePct * scale;
         if (known.elemental) pushElement(known.elemental.kind, known.elemental.pct * scale);
       }
+
+      const utilText = slot.effectPreview ? parseWeaponUtilityFromText(slot.effectPreview) : {};
+      const knownUtil = KNOWN_WEAPON_UTILITY_MODS[lowerName];
+      if (utilText.magPct !== undefined || utilText.reloadPct !== undefined || utilText.rangeFlat !== undefined) {
+        magPctBonus += utilText.magPct ?? 0;
+        reloadPctBonus += utilText.reloadPct ?? 0;
+        rangeFlatBonus += utilText.rangeFlat ?? 0;
+      } else if (knownUtil) {
+        if (knownUtil.magPct) magPctBonus += knownUtil.magPct * scale;
+        if (knownUtil.reloadPct) reloadPctBonus += knownUtil.reloadPct * scale;
+        if (knownUtil.rangeFlat) rangeFlatBonus += knownUtil.rangeFlat * scale;
+      }
     }
 
     const activeElements: string[] = [];
@@ -1665,11 +1908,26 @@ export function computeLoadoutStatSummary(
       }
     }
 
-    const baseCc = 25;
-    const baseCd = 2.0;
-    const baseSc = 20;
-    const baseDmg = 100;
-    const baseRoF = templateId === 'melee' ? 1.0 : 5.0;
+    const realDmg = finitePositiveStat(baseStats, 'totalDamage');
+    const realCc = finiteNonNegativeStat(baseStats, 'criticalChance');
+    const realCd = finitePositiveStat(baseStats, 'criticalMultiplier');
+    const realSc = finiteNonNegativeStat(baseStats, 'procChance');
+    const realRoF = finitePositiveStat(baseStats, 'fireRate');
+    const realMag = finitePositiveStat(baseStats, 'magazineSize');
+    const realReload = finitePositiveStat(baseStats, 'reloadTime');
+    const realRange = finitePositiveStat(baseStats, 'range');
+    const baseStatsKnown = realDmg !== undefined || realCc !== undefined;
+
+    const baseCc = realCc !== undefined ? Math.round(realCc * 1000) / 10 : 25;
+    const baseCd = realCd !== undefined ? Math.round(realCd * 100) / 100 : 2.0;
+    const baseSc = realSc !== undefined ? Math.round(realSc * 1000) / 10 : 20;
+    const baseDmg = realDmg !== undefined ? Math.round(realDmg * 10) / 10 : 100;
+    const baseRoF =
+      realRoF !== undefined
+        ? Math.round(realRoF * 100) / 100
+        : templateId === 'melee'
+          ? 1.0
+          : 5.0;
 
     const damageMult = Math.max(0.2, Math.round((1 + damagePct / 100) * 100) / 100);
     const multishotMult =
@@ -1681,7 +1939,19 @@ export function computeLoadoutStatSummary(
     const statusChancePct = Math.max(0, Math.round(baseSc * (1 + statusChancePctBonus / 100) * 10) / 10);
     const elementalMult = Math.max(1.0, Math.round((1 + elementalPctTotal / 100) * 100) / 100);
     const fireRateMult = Math.max(0.25, Math.round((1 + fireRatePctBonus / 100) * 100) / 100);
-    const effectiveFireRate = baseRoF * fireRateMult;
+    const effectiveFireRate = Math.round(baseRoF * fireRateMult * 100) / 100;
+    const moddedTotalDamage = Math.round(baseDmg * damageMult * multishotMult * elementalMult * 10) / 10;
+
+    const moddedMagazineSize =
+      realMag !== undefined ? Math.max(1, Math.round(realMag * (1 + magPctBonus / 100))) : undefined;
+    const moddedReloadTime =
+      realReload !== undefined
+        ? Math.round((realReload / Math.max(0.25, 1 + reloadPctBonus / 100)) * 100) / 100
+        : undefined;
+    const moddedRange =
+      realRange !== undefined
+        ? Math.round(Math.max(0.5, realRange + rangeFlatBonus) * 100) / 100
+        : undefined;
 
     const critProfile = computeCritTierProfile(critChancePct, critMultiplier);
     const avgCritMult = Math.round(critProfile.expectedMultiplier * 100) / 100;
@@ -1713,7 +1983,15 @@ export function computeLoadoutStatSummary(
     const burstDpsIndex = Math.round(
       baseDmg * damageMult * multishotMult * elementalMult * avgCritMult * effectiveFireRate,
     );
-    const sustainFactor = templateId === 'melee' ? 1.0 : 0.82;
+    const sustainFactor =
+      templateId === 'melee'
+        ? 1.0
+        : moddedMagazineSize !== undefined &&
+            moddedReloadTime !== undefined &&
+            effectiveFireRate > 0
+          ? (moddedMagazineSize / effectiveFireRate) /
+            (moddedMagazineSize / effectiveFireRate + moddedReloadTime)
+          : 0.82;
     const sustainedDpsIndex = Math.round(burstDpsIndex * sustainFactor);
     const vsArmoredDpsIndex = Math.round(
       baseDmg *
@@ -1744,6 +2022,27 @@ export function computeLoadoutStatSummary(
       procsPerSecond,
       vsArmoredDpsIndex,
       conditionOverloadActive,
+      ...(baseStatsKnown
+        ? {
+            baseStatsKnown: true,
+            baseTotalDamage: baseDmg,
+            moddedTotalDamage,
+            baseCritChancePct: baseCc,
+            baseCritMultiplier: baseCd,
+            baseStatusChancePct: baseSc,
+            baseFireRate: baseRoF,
+            moddedFireRate: effectiveFireRate,
+            ...(realMag !== undefined && moddedMagazineSize !== undefined
+              ? { baseMagazineSize: Math.round(realMag), moddedMagazineSize }
+              : {}),
+            ...(realReload !== undefined && moddedReloadTime !== undefined
+              ? { baseReloadTime: Math.round(realReload * 100) / 100, moddedReloadTime }
+              : {}),
+            ...(realRange !== undefined && moddedRange !== undefined
+              ? { baseRange: Math.round(realRange * 100) / 100, moddedRange }
+              : {}),
+          }
+        : {}),
     };
   }
 

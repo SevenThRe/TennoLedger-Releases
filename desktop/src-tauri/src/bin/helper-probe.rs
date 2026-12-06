@@ -9,6 +9,9 @@ mod acquisition;
 mod account_mastery;
 #[path = "../collection.rs"]
 mod collection;
+#[cfg(windows)]
+#[path = "../win_job.rs"]
+mod win_job;
 #[path = "../helper_inventory.rs"]
 mod helper_inventory;
 #[path = "../inventory_data.rs"]
@@ -252,6 +255,7 @@ mod tests {
         "CrewShipHarnesses",
         "Upgrades",
         "MiscItems",
+        "FusionTreasures",
         "RawUpgrades",
         "Recipes",
         "Consumables",

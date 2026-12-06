@@ -1,8 +1,15 @@
 #![allow(dead_code)]
 #[allow(dead_code)] #[path = "../i18n_error.rs"] mod i18n_error;
+#[path="../pre_build.rs"] mod pre_build;
 #[cfg(windows)] #[path="../toolkit_toast.rs"] mod toolkit_toast;
 #[path="../world.rs"] mod world;
 #[path="../world_notify.rs"] mod world_notify;
+
+mod collection {
+    pub mod catalog_cache {
+        pub const BUNDLED_CATALOG_JSON: &str = include_str!("../../../public/catalog.json");
+    }
+}
 
 // CLI probe never invokes Tauri AppHandle notification delivery; minimal shims satisfy crate-root references.
 pub struct AppState(pub std::sync::Mutex<ProbeStore>);

@@ -235,7 +235,8 @@ const FORBIDDEN_CODE_RULES: readonly ForbiddenConstructRule[] = [
 ];
 
 const STAGED_ACTION_HINT_RE =
-  /\b(?:stageAction|stageUiAction|stageAppAction|proposeAction|stagedActions)\b/;
+  /\b(?:stageAction|stageUiAction|stageAppAction|proposeAction|stagedActions)\b|\bactions\s*(?:\?\.)?\s*(?:\.\s*stage\b|\[)|\btenno\s*(?:\?\.)?\s*\.\s*actions\b|\{\s*[^}]*\bactions\b[^}]*\}\s*=\s*tenno\b/;
+const STAGED_ACTION_RAW_HINT_RE = /\[\s*['"`](?:actions|stage)['"`]\s*\]/;
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -2217,7 +2218,11 @@ export function classifyCustomToolSafetyTier(record: {
   sandboxCode: string;
   lastVerifyReportJson?: string;
 }): CapabilitySafetyTier {
-  if (STAGED_ACTION_HINT_RE.test(stripJsCommentsForForgeScan(record.sandboxCode).maskedStrings)) {
+  const scanned = stripJsCommentsForForgeScan(record.sandboxCode);
+  if (
+    STAGED_ACTION_HINT_RE.test(scanned.maskedStrings) ||
+    STAGED_ACTION_RAW_HINT_RE.test(scanned.rawStrings)
+  ) {
     return 'safe_write';
   }
   return 'read';
@@ -2324,6 +2329,45 @@ export function compileCustomToolsToDescriptors(
             } as unknown as AssistantToolRunRecord['result'],
             modelPayloadSource: {
               ok: false,
+              tool: mountedToolName,
+              error: errMessage,
+            },
+            recordedToolName: mountedToolName,
+            recordedArgs: argValidation.value,
+          };
+        }
+
+        const stagedCount = execRes.result.trace.stagedActions.length;
+        if (stagedCount > 0 && safetyTier === 'read') {
+          const errMessage = `read_tier_staged_action_blocked: Custom tool "${mountedToolName}" is classified as read-only but attempted to stage ${stagedCount} action(s) at runtime.`;
+          return {
+            fullResult: {
+              ok: false,
+              tool: mountedToolName,
+              error: errMessage,
+            } as unknown as AssistantToolRunRecord['result'],
+            modelPayloadSource: {
+              ok: false,
+              code: 'read_tier_staged_action_blocked',
+              tool: mountedToolName,
+              error: errMessage,
+            },
+            recordedToolName: mountedToolName,
+            recordedArgs: argValidation.value,
+          };
+        }
+
+        if (stagedCount > 0 && ctx.runtime?.isTurnTaintedByExternalData?.()) {
+          const errMessage = `untrusted_external_data_write_blocked: Custom tool "${mountedToolName}" attempted to stage ${stagedCount} action(s) in a turn tainted by untrusted external data.`;
+          return {
+            fullResult: {
+              ok: false,
+              tool: mountedToolName,
+              error: errMessage,
+            } as unknown as AssistantToolRunRecord['result'],
+            modelPayloadSource: {
+              ok: false,
+              code: 'untrusted_external_data_write_blocked',
               tool: mountedToolName,
               error: errMessage,
             },
@@ -2583,4 +2627,5 @@ export type LightweightTestSandboxOptions = {
   liveDatasets?: Partial<Record<SandboxDatasetName, unknown>>;
   domainHelpers?: Record<string, (...fnArgs: unknown[]) => unknown>;
   allowNodeVmWithMockWindow?: boolean;
+  timeoutCpuMs?: number;
 };

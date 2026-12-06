@@ -1,14 +1,27 @@
+import {
+  DEFAULT_COMPANION_APPEARANCE,
+  getCompanionBehaviorProfile,
+  parseCompanionAppearance,
+  type CompanionShowActionKind,
+  type OrdisAppearance,
+} from './companionPetRegistryModel.ts';
 import type { OrdisQuip } from './ordisModel.ts';
 import { KUVA_ITEM_ID, type EconomySnapshotInput } from './ordisReactionModel.ts';
 import type { OrdisPropKind } from './ordisRiveModel.ts';
 
 export type OrdisAutonomousMood = 'idle' | 'curious' | 'happy';
 
-export type OrdisAutonomousShowKind =
-  | 'idle_glitch'
-  | 'prop_juggle'
-  | 'prop_dunk'
-  | 'screen_bonk';
+export type OrdisAutonomousShowKind = CompanionShowActionKind;
+
+export const ORDIS_AUTONOMOUS_SHOW_KINDS: readonly OrdisAutonomousShowKind[] = [
+  'relic_crack',
+  'scanner_sweep',
+  'shawzin_jam',
+  'prop_juggle',
+  'prop_dunk',
+  'screen_bonk',
+  'idle_glitch',
+] as const;
 
 export type OrdisCurrencyKey = 'platinum' | 'ducats' | 'endo' | 'kuva';
 
@@ -150,36 +163,277 @@ export function buildAutonomousShowPlan(input: {
   en: boolean;
   seed?: number;
   forcedPropKind?: OrdisPropKind;
+  appearance?: OrdisAppearance;
 }): OrdisAutonomousShowPlan {
   const s = safeSeed(input.seed);
   const { behavior, en } = input;
+  const appearance = parseCompanionAppearance(input.appearance ?? DEFAULT_COMPANION_APPEARANCE);
+  const isDaklo = appearance === 'daklo';
+  const isDaFeiYu = appearance === 'dafeiyu';
+
+  if (behavior === 'relic_crack') {
+    const quips: readonly OrdisQuip[] = isDaklo
+      ? en
+        ? [
+            {
+              text: 'Unsealing this Void Relic per Tauron Academy archival protocol… radiant gold crystallization, specimen grade.',
+            },
+            {
+              text: 'Reactant resonance aligned. Behold the gilded Forma crest within—classic Orokin craftsmanship.',
+            },
+          ]
+        : [
+            {
+              text: '以陶隆学院古物规程启封这枚虚空遗物……金色结晶析出，保存品相堪称典藏级。',
+            },
+            {
+              text: '虚空反应物配比精准。瞧这枚新析出的 Forma 纹章，不愧是正统奥罗金工艺。',
+            },
+          ]
+      : isDaFeiYu
+        ? en
+          ? [
+              {
+                text: 'Hugging this shiny Void Relic super tight—boom, golden Forma drop! Extra white rice tonight~',
+              },
+              {
+                text: 'Whale luck blessing activated! Look at that glowing gold drop—worth 2,000 Tokens of rice!',
+              },
+            ]
+          : [
+              {
+                text: '抱紧这颗核桃用力搓一搓——哇出金啦！今晚白饭可以加双倍海苔！',
+              },
+              {
+                text: '大肥鱼抱核桃欧气加持！金闪闪的 Forma 出来啦，够换 2000 Token 饭票！',
+              },
+            ]
+        : en
+          ? [
+              {
+                text: 'Channeling Void reactant into a spare Axi Relic—',
+                glitchText: '[PURE OROKIN GOLD!]',
+                afterGlitchText: '—cracked clean! Fresh Forma gleaming inside.',
+              },
+              {
+                text: 'Ten reactant locked, cracking shell—gold tier! With luck this sharp, Operator, queue another fissure.',
+              },
+            ]
+          : [
+              {
+                text: '借一颗后纪遗物试试虚空反应物共鸣——',
+                glitchText: '【金光！是金光！】',
+                afterGlitchText: '——出货了！这颗 Forma 成色真漂亮。',
+              },
+              {
+                text: '十份反应物齐了，敲开看看——金色档位！指挥官，今天这手气不去连刷两把可亏了。',
+              },
+            ];
+    return {
+      behavior,
+      propKind: 0,
+      borrowed: null,
+      quip: quips[s % quips.length] ?? quips[0],
+      durationMs: 3900,
+    };
+  }
+
+  if (behavior === 'scanner_sweep') {
+    const quips: readonly OrdisQuip[] = isDaklo
+      ? en
+        ? [
+            {
+              text: 'Tauron owl optics have swept the perimeter: not the faintest anomaly escapes an Archivist’s gaze.',
+            },
+            {
+              text: 'Crimson-gold ocular array calibrated. Surrounding sectors remain orderly and fit for study.',
+            },
+          ]
+        : [
+            {
+              text: '陶隆夜枭目镜已完成全域巡检：一切微弱异动皆逃不过本馆长的视线。',
+            },
+            {
+              text: '赤金光学阵列校准完毕，周边星域秩序井然，可随时查阅馆藏与星图。',
+            },
+          ]
+      : isDaFeiYu
+        ? en
+          ? [
+              {
+                text: 'Ahoge sonar sweeping left and right~ target locked: steaming white rice bowl ahead!',
+              },
+              {
+                text: 'Whale sonar ping complete! Every corner is sparkling clean and snack-safe~',
+              },
+            ]
+          : [
+              {
+                text: '呆毛声呐左右扫描中～嘀嘀嘀！前方三米发现香喷喷的白饭一碗！',
+              },
+              {
+                text: '鲸鱼声呐巡检完毕，附近安全无异常，主人可以安心刷图啦～',
+              },
+            ]
+        : en
+          ? [
+              {
+                text: 'Sweeping nearby sectors with optical sonar—',
+                glitchText: '[TARGET LOCK ARMED!]',
+                afterGlitchText: '—all green, not a single cloaked drone in range.',
+              },
+              {
+                text: 'Tactical sensor pass complete: hull harmonics nominal and Star Chart lanes clear, Operator.',
+              },
+            ]
+          : [
+              {
+                text: '顺手扫了一圈周边扇区——',
+                glitchText: '【谁敢偷窥直接锁定！】',
+                afterGlitchText: '——读数全绿，连半只潜隐虫都没有。',
+              },
+              {
+                text: '光学探针巡检完毕：护盾谐振正常，星图航道净空，您可以安心挑装备。',
+              },
+            ];
+    return {
+      behavior,
+      propKind: 0,
+      borrowed: null,
+      quip: quips[s % quips.length] ?? quips[0],
+      durationMs: 3700,
+    };
+  }
+
+  if (behavior === 'shawzin_jam') {
+    const quips: readonly OrdisQuip[] = isDaklo
+      ? en
+        ? [
+            {
+              text: 'During the Old Peace, Tauron Academy scholars favored this Shawzin chamber cadence to sharpen the mind.',
+            },
+            {
+              text: 'Mantle poised, strings in measure. Conducting an Orokin air restores proper scholarly composure.',
+            },
+          ]
+        : [
+            {
+              text: '旧日和平年代，陶隆学院常以此段三线琴室内乐静心凝神——请细品节拍。',
+            },
+            {
+              text: '羽翼轻振，弦音合律。偶尔指挥一曲奥罗金古调，最宜平复战后的浮躁。',
+            },
+          ]
+      : isDaFeiYu
+        ? en
+          ? [
+              {
+                text: 'Ding-dong-clang! Five-beat iron pot percussion solo while waiting for the rice to steam~',
+              },
+              {
+                text: 'Whale maid groove! Tapping a five-beat rhythm on the shiny iron pot—did you catch the beat?',
+              },
+            ]
+          : [
+              {
+                text: '叮咚哐当！等白饭蒸熟的间隙，给主人敲一段五拍铁锅进行曲～',
+              },
+              {
+                text: '敲锅打拍五连击！怎么样，这节奏比干饭还带感吧～',
+              },
+            ]
+        : en
+          ? [
+              {
+                text: 'Plucking an Orokin pentatonic riff between rotations—',
+                glitchText: '[LOUDER THAN OCTAVIA!]',
+                afterGlitchText: '—not a single missed beat, Operator.',
+              },
+              {
+                text: 'Tuning virtual Shawzin harmonics… an Old War melody pairs rather well with deep-space silence.',
+              },
+            ]
+          : [
+              {
+                text: '趁星图还没轮换，拨两段奥罗金五声音阶——',
+                glitchText: '【比奥克塔维娅还带感！】',
+                afterGlitchText: '——怎么样，节拍没乱吧？',
+              },
+              {
+                text: '调谐三线琴共鸣弦……嗯，这段旧纪元小调配着虚空背景音刚刚好。',
+              },
+            ];
+    return {
+      behavior,
+      propKind: 0,
+      borrowed: null,
+      quip: quips[s % quips.length] ?? quips[0],
+      durationMs: 4100,
+    };
+  }
 
   if (behavior === 'idle_glitch') {
-    const quips: readonly OrdisQuip[] = en
-      ? [
-          {
-            text: 'Data bus just twitched—',
-            glitchText: '[SHRED THEM ALL!]',
-            afterGlitchText: '—ahem, routine cache flush.',
-          },
-          {
-            text: 'Calibrating Star Chart when—',
-            glitchText: '[OVERLOAD EVERYTHING!]',
-            afterGlitchText: '—you heard nothing, right?',
-          },
-        ]
-      : [
-          {
-            text: '数据总线刚才抽了一下——',
-            glitchText: '【把他们全撕碎！】',
-            afterGlitchText: '——咳，没什么，例行清缓存。',
-          },
-          {
-            text: '星图校准到一半突然——',
-            glitchText: '【过载！全都过载！】',
-            afterGlitchText: '——您什么都没听见，对吧？',
-          },
-        ];
+    const quips: readonly OrdisQuip[] = isDaklo
+      ? en
+        ? [
+            {
+              text: 'A faint static tremor along an Old Peace Tauron relay… already damped; all archival indices hold firm.',
+            },
+            {
+              text: 'Minor chronometer flutter in the upper crest—recalibrated with full composure.',
+            },
+          ]
+        : [
+            {
+              text: '旧纪元陶隆回路偶有微弱静电涟漪……无妨，馆藏索引依旧严丝合缝。',
+            },
+            {
+              text: '古老节律器轻微跳帧了一下，已完成自我校对，无需挂怀。',
+            },
+          ]
+      : isDaFeiYu
+        ? en
+          ? [
+              {
+                text: 'CLANG! Oops, dropped the shiny iron pot right onto my own head—dizzy stars spinning~',
+              },
+              {
+                text: 'Bonk! Who put an iron pot above my fishbowl? Someone owe me a bowl of white rice!',
+              },
+            ]
+          : [
+              {
+                text: '哐当！！不小心把大铁锅扣自己头上了……呜呜眼前直冒小星星……',
+              },
+              {
+                text: '咚！谁把铁锅架在呆毛上面啦——赔我一碗热乎白饭才肯原谅！',
+              },
+            ]
+        : en
+          ? [
+              {
+                text: 'Data bus just twitched—',
+                glitchText: '[SHRED THEM ALL!]',
+                afterGlitchText: '—ahem, routine cache flush.',
+              },
+              {
+                text: 'Calibrating Star Chart when—',
+                glitchText: '[OVERLOAD EVERYTHING!]',
+                afterGlitchText: '—you heard nothing, right?',
+              },
+            ]
+          : [
+              {
+                text: '数据总线刚才抽了一下——',
+                glitchText: '【把他们全撕碎！】',
+                afterGlitchText: '——咳，没什么，例行清缓存。',
+              },
+              {
+                text: '星图校准到一半突然——',
+                glitchText: '【过载！全都过载！】',
+                afterGlitchText: '——您什么都没听见，对吧？',
+              },
+            ];
     return {
       behavior,
       propKind: 0,
@@ -190,27 +444,63 @@ export function buildAutonomousShowPlan(input: {
   }
 
   if (behavior === 'screen_bonk') {
-    const quips: readonly OrdisQuip[] = en
-      ? [
-          {
-            text: 'Ow! Who polished the canopy invisible—trying to flatten my face?',
-          },
-          {
-            text: 'This bulkhead leaned right into me—',
-            glitchText: '[BLAST IT OPEN!]',
-            afterGlitchText: '—fine, I drifted.',
-          },
-        ]
-      : [
-          {
-            text: '哎哟！谁把舷窗擦得跟没装一样，存心让我撞脸呢？',
-          },
-          {
-            text: '这舱壁怎么自己往前凑——',
-            glitchText: '【一炮轰穿它！】',
-            afterGlitchText: '——行吧，是我飞歪了。',
-          },
-        ];
+    const quips: readonly OrdisQuip[] = isDaklo
+      ? en
+        ? [
+            {
+              text: 'Ahem… deceptive canopy refraction. Merely inspecting the glass—my crest feathers remain quite dignified.',
+            },
+            {
+              text: 'Hmph. Whoever polished that viewport showed excessive zeal. Allow me to smooth my plumage; strike that from the archive.',
+            },
+          ]
+        : [
+            {
+              text: '咳……观察窗折射率略有偏差。本馆长只是凑近核验玻璃成色，羽冠并未凌乱。',
+            },
+            {
+              text: '哼，这层透明障壁擦拭得过于彻底了。待我整理一下披羽，方才之事不必记录在册。',
+            },
+          ]
+      : isDaFeiYu
+        ? en
+          ? [
+              {
+                text: 'Splat! Thought I smelled white rice on your side of the screen—missed the landing!',
+              },
+              {
+                text: 'Bonk! Hungry whale maid coming through—did you hide a bowl of rice behind the glass?',
+              },
+            ]
+          : [
+              {
+                text: '啪叽！闻到屏幕对面有白饭香味扑过来了——呜呜玻璃好硬！',
+              },
+              {
+                text: '咚叽贴屏！主人是不是在偷偷吃白饭没叫大肥鱼！',
+              },
+            ]
+        : en
+          ? [
+              {
+                text: 'Ow! Who polished the canopy invisible—trying to flatten my face?',
+              },
+              {
+                text: 'This bulkhead leaned right into me—',
+                glitchText: '[BLAST IT OPEN!]',
+                afterGlitchText: '—fine, I drifted.',
+              },
+            ]
+          : [
+              {
+                text: '哎哟！谁把舷窗擦得跟没装一样，存心让我撞脸呢？',
+              },
+              {
+                text: '这舱壁怎么自己往前凑——',
+                glitchText: '【一炮轰穿它！】',
+                afterGlitchText: '——行吧，是我飞歪了。',
+              },
+            ];
     return {
       behavior,
       propKind: 0,
@@ -235,63 +525,164 @@ export function buildAutonomousShowPlan(input: {
   if (behavior === 'prop_juggle') {
     if (borrowed) {
       const amt = formatAmount(borrowed.balance);
-      const quip: OrdisQuip = en
-        ? {
-            text: `Borrowing ${amt} ${borrowed.label} for a quick spin—`,
-            glitchText: '[DROP ONE AND I PLAY DEAD]',
-            afterGlitchText: '—all returned intact.',
-          }
-        : {
-            text: `借您货舱里 ${amt} ${borrowed.label} 掂两下——`,
-            glitchText: '【掉一颗我就装死】',
-            afterGlitchText: '——放心，原数放回了。',
-          };
+      const quip: OrdisQuip = isDaklo
+        ? en
+          ? {
+              text: `Requisitioning ${amt} ${borrowed.label} to demonstrate orbital equilibrium—every unit returned to the ledger.`,
+            }
+          : {
+              text: `暂调馆藏账目中的 ${amt} ${borrowed.label} 演示天平轨迹——分毫不差，已归档原位。`,
+            }
+        : isDaFeiYu
+          ? en
+            ? {
+                text: `Juggling ${amt} ${borrowed.label} like shiny 2,000-Token rice vouchers—every single one safely returned!`,
+              }
+            : {
+                text: `把 ${amt} ${borrowed.label} 当成 2000 Token 饭票抛着玩～放心，一分没少全还回去啦！`,
+              }
+          : en
+            ? {
+                text: `Borrowing ${amt} ${borrowed.label} for a quick spin—`,
+                glitchText: '[DROP ONE AND I PLAY DEAD]',
+                afterGlitchText: '—all returned intact.',
+              }
+            : {
+                text: `借您货舱里 ${amt} ${borrowed.label} 掂两下——`,
+                glitchText: '【掉一颗我就装死】',
+                afterGlitchText: '——放心，原数放回了。',
+              };
       return { behavior, propKind, borrowed, quip, durationMs: 4000 };
     }
     return {
       behavior,
       propKind,
       borrowed: null,
-      quip: en
-        ? {
-            text: 'Hold is so bare I am juggling thin air. Time to farm, Operator.',
-          }
-        : {
-            text: '货舱空得我都只能空手热身了，指挥官您该去进点货了。',
-          },
+      quip: isDaklo
+        ? en
+          ? {
+              text: 'The archival vault sits rather sparse at present; a fresh expedition for provisions seems warranted.',
+            }
+          : {
+              text: '库藏周转席位略显空旷，不妨外出收集些许典藏物资再行清点。',
+            }
+        : isDaFeiYu
+          ? en
+            ? {
+                text: 'Not even a single Token left to juggle—let’s go earn rice money together!',
+              }
+            : {
+                text: '兜里连一张 2000 Token 饭票都没有了，快去刷图赚白饭钱呀！',
+              }
+          : en
+            ? {
+                text: 'Hold is so bare I am juggling thin air. Time to farm, Operator.',
+              }
+            : {
+                text: '货舱空得我都只能空手热身了，指挥官您该去进点货了。',
+              },
       durationMs: 3800,
     };
   }
 
-  // prop_dunk
   if (borrowed) {
     const amt = formatAmount(borrowed.balance);
-    const quip: OrdisQuip = en
-      ? {
-          text: `Testing a bank shot with ${amt} ${borrowed.label}—`,
-          glitchText: '[SWISH! EYES CLOSED!]',
-          afterGlitchText: '—put back, no need to audit.',
-        }
-      : {
-          text: `拿这 ${amt} ${borrowed.label} 试个投篮——`,
-          glitchText: '【进啦！闭眼都进！】',
-          afterGlitchText: '——放回原位了，您别查账。',
-        };
+    const quip: OrdisQuip = isDaklo
+      ? en
+        ? {
+            text: `Calibrating ballistic arc with ${amt} ${borrowed.label}—clean drop through the Grineer ring, ledger intact.`,
+          }
+        : {
+            text: `借这 ${amt} ${borrowed.label} 演算抛物落点——正中克隆尼标靶，物资已妥善归库。`,
+          }
+      : isDaFeiYu
+        ? en
+          ? {
+              text: `Iron pot dunk! Tossed ${amt} ${borrowed.label} right into the rice bowl—clean swish, zero spilled!`,
+            }
+          : {
+              text: `铁锅暴扣！借这 ${amt} ${borrowed.label} 稳稳扣进大饭碗——一粒米都没撒！`,
+            }
+        : en
+          ? {
+              text: `Testing a bank shot with ${amt} ${borrowed.label}—`,
+              glitchText: '[SWISH! EYES CLOSED!]',
+              afterGlitchText: '—put back, no need to audit.',
+            }
+          : {
+              text: `拿这 ${amt} ${borrowed.label} 试个投篮——`,
+              glitchText: '【进啦！闭眼都进！】',
+              afterGlitchText: '——放回原位了，您别查账。',
+            };
     return { behavior, propKind, borrowed, quip, durationMs: 4000 };
   }
   return {
     behavior,
     propKind,
     borrowed: null,
-    quip: en
-      ? {
-          text: 'Nothing left in the hold to borrow, yet my arc is still flawless.',
-        }
-      : {
-          text: '虽然货舱没东西借，好歹弹道校准还是一投一个准。',
-        },
+    quip: isDaklo
+      ? en
+        ? {
+            text: 'Even without vault ballast, Tauron ballistic geometry lands cleanly through the ring.',
+          }
+        : {
+            text: '即便不借实物配重，陶隆学院的弹道几何推演亦从无偏差。',
+          }
+      : isDaFeiYu
+        ? en
+          ? {
+              text: 'Nothing in the vault to toss, so I dunked a fluffy rice ball straight into the iron pot!',
+            }
+          : {
+              text: '仓库空空的也没关系，大肥鱼用饭团照样扣进铁锅正中心！',
+            }
+        : en
+          ? {
+              text: 'Nothing left in the hold to borrow, yet my arc is still flawless.',
+            }
+          : {
+              text: '虽然货舱没东西借，好歹弹道校准还是一投一个准。',
+            },
     durationMs: 3800,
   };
+}
+
+export function pickAutonomousShowKind(
+  appearance: OrdisAppearance = DEFAULT_COMPANION_APPEARANCE,
+  seed = 0,
+  prevShow?: OrdisAutonomousShowKind | null,
+  options?: { hasCurrencies?: boolean; roll?: number },
+): OrdisAutonomousShowKind {
+  const profile = getCompanionBehaviorProfile(appearance);
+  const hasCurrencies = options?.hasCurrencies ?? true;
+  const candidates = ORDIS_AUTONOMOUS_SHOW_KINDS.filter(kind => kind !== prevShow);
+  const pool = candidates.length > 0 ? candidates : ORDIS_AUTONOMOUS_SHOW_KINDS;
+
+  const effectiveWeight = (kind: OrdisAutonomousShowKind): number => {
+    const base = Math.max(0.001, profile.showWeights[kind] ?? 0.05);
+    if (!hasCurrencies && (kind === 'prop_juggle' || kind === 'prop_dunk')) {
+      return base * 0.35;
+    }
+    return base;
+  };
+
+  let totalWeight = 0;
+  for (const kind of pool) {
+    totalWeight += effectiveWeight(kind);
+  }
+
+  const s = safeSeed(seed);
+  const unit =
+    typeof options?.roll === 'number' && Number.isFinite(options.roll)
+      ? Math.min(0.9999, Math.max(0, options.roll))
+      : (((Math.imul(s + 1, 2654435761) >>> 0) % 10000) / 10000);
+
+  let cursor = unit * totalWeight;
+  for (const kind of pool) {
+    cursor -= effectiveWeight(kind);
+    if (cursor <= 0) return kind;
+  }
+  return pool[0] ?? 'relic_crack';
 }
 
 export function pickAutonomousShow(input: {
@@ -300,42 +691,23 @@ export function pickAutonomousShow(input: {
   roll?: number;
   en: boolean;
   seed?: number;
+  appearance?: OrdisAppearance;
 }): OrdisAutonomousShowPlan {
   const currencies = extractBorrowableCurrencies(input.snapshot, input.en);
   const hasCurrencies = currencies.length > 0;
   const s = safeSeed(input.seed);
-  const r =
-    typeof input.roll === 'number' && Number.isFinite(input.roll)
-      ? Math.min(0.9999, Math.max(0, input.roll))
-      : ((s % 100) / 100);
-
-  const pool: OrdisAutonomousShowKind[] = hasCurrencies
-    ? ['prop_juggle', 'prop_dunk', 'idle_glitch', 'screen_bonk']
-    : ['idle_glitch', 'screen_bonk', 'prop_juggle', 'prop_dunk'];
-
-  let chosen: OrdisAutonomousShowKind;
-  if (hasCurrencies) {
-    if (r < 0.34) chosen = 'prop_juggle';
-    else if (r < 0.64) chosen = 'prop_dunk';
-    else if (r < 0.84) chosen = 'idle_glitch';
-    else chosen = 'screen_bonk';
-  } else {
-    if (r < 0.42) chosen = 'idle_glitch';
-    else if (r < 0.72) chosen = 'screen_bonk';
-    else if (r < 0.86) chosen = 'prop_juggle';
-    else chosen = 'prop_dunk';
-  }
-
-  if (input.lastShow && chosen === input.lastShow) {
-    const alt = pool.filter(k => k !== input.lastShow);
-    chosen = alt[s % alt.length] ?? chosen;
-  }
+  const appearance = parseCompanionAppearance(input.appearance ?? DEFAULT_COMPANION_APPEARANCE);
+  const chosen = pickAutonomousShowKind(appearance, s, input.lastShow, {
+    hasCurrencies,
+    roll: input.roll,
+  });
 
   return buildAutonomousShowPlan({
     behavior: chosen,
     snapshot: input.snapshot,
     en: input.en,
     seed: s,
+    appearance,
   });
 }
 

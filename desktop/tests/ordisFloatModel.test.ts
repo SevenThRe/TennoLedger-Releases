@@ -3,13 +3,18 @@ import assert from 'node:assert/strict';
 import {
   areOrdisFloatBoundsEqual,
   clampDesktopPetPosition,
+  computeHoverBridgeHitRect,
   computeOrdisFloatWindowFrame,
+  computePaddedHitRect,
+  computePetEllipseHitRegion,
   defaultDesktopPetPosition,
   doesViewportMatchFloatFrame,
   isOrdisFloatFrameResizing,
+  isPointInOrdisHitRegions,
   ORDIS_CHAT_EXPANDED_H,
   ORDIS_CHAT_EXPANDED_W,
   ordisFloatBoundsSignature,
+  ordisHitRegionsSignature,
   parseDesktopPetPosition,
   parseQuickAskShortcut,
   serializeDesktopPetPosition,
@@ -406,4 +411,66 @@ test('float frame sync helpers classify resizes, pure moves, and DPI-scaled view
     false,
   );
   assert.equal(doesViewportMatchFloatFrame(0, 0, 1, hovered), false);
+});
+
+test('hit-region geometry uses tight circular pet silhouette so transparent padding and square corners click through', () => {
+  const petRect = { left: 29, top: 29, width: 104, height: 104 };
+  const petEllipse = computePetEllipseHitRegion(petRect);
+  assert.ok(petEllipse && petEllipse.kind === 'ellipse');
+  const regions = [petEllipse];
+
+  // Center of Ordis is interactive
+  assert.equal(isPointInOrdisHitRegions(81, 81, regions), true);
+  // Outer transparent window margin clicks through
+  assert.equal(isPointInOrdisHitRegions(10, 81, regions), false);
+  assert.equal(isPointInOrdisHitRegions(155, 81, regions), false);
+  // Square corners of the pet bounding box click through
+  assert.equal(isPointInOrdisHitRegions(31, 31, regions), false);
+  assert.equal(isPointInOrdisHitRegions(131, 131, regions), false);
+  // captureAll overrides transparent click-through during drag/snip
+  assert.equal(isPointInOrdisHitRegions(10, 10, regions, true), true);
+
+  // Hover chip rect + narrow horizontal bridge keep mouse glide smooth while leaving vertical margin click-through
+  const chipRect = { left: 145, top: 64, width: 180, height: 34 };
+  const chipRegion = computePaddedHitRect(chipRect, 3);
+  const bridgeRegion = computeHoverBridgeHitRect(petRect, chipRect);
+  assert.ok(chipRegion && bridgeRegion);
+  const hoverRegions = [petEllipse, chipRegion, bridgeRegion];
+  assert.equal(isPointInOrdisHitRegions(200, 80, hoverRegions), true);
+  assert.equal(isPointInOrdisHitRegions(139, 80, hoverRegions), true);
+  assert.equal(isPointInOrdisHitRegions(200, 12, hoverRegions), false);
+
+  assert.equal(
+    ordisHitRegionsSignature(hoverRegions, false, 1.25),
+    ordisHitRegionsSignature(hoverRegions, false, 1.25),
+  );
+  assert.notEqual(
+    ordisHitRegionsSignature(hoverRegions, false, 1.25),
+    ordisHitRegionsSignature(hoverRegions, true, 1.25),
+  );
+});
+
+test('computeOrdisFloatWindowFrame expands asymmetrically for showTodoPeek while locking pet anchor', () => {
+  const single: ScreenMonitorWorkArea[] = [
+    { x: 0, y: 0, width: 1920, height: 1040, scaleFactor: 1, primary: true },
+  ];
+  const petX = 1780;
+  const petY = 820;
+
+  const peek = computeOrdisFloatWindowFrame({
+    petX,
+    petY,
+    monitors: single,
+    showHoverChip: false,
+    showTodoPeek: true,
+    hasBubble: false,
+    hasReaction: false,
+    hasMenu: false,
+    dragging: false,
+  });
+
+  assert.equal(peek.windowX + peek.petLocalX, petX);
+  assert.equal(peek.windowY + peek.petLocalY, petY);
+  assert.ok(peek.windowLogicalW >= 68 + 296, `expected peek width clearance >= 364, got ${peek.windowLogicalW}`);
+  assert.ok(peek.windowLogicalH >= 68 + 176, `expected peek height clearance >= 244, got ${peek.windowLogicalH}`);
 });

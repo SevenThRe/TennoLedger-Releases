@@ -6,11 +6,12 @@ Enforces:
    react-dom, @tauri-apps/*, or call window., document., localStorage.
 2. Production Rust proxy discipline: no .no_proxy() in desktop/src-tauri/src/
    outside #[cfg(test)] blocks.
-3. No silent lint/type suppression: no @ts-ignore, @ts-nocheck, #[allow(clippy::all)],
-   or bare # noqa without explicit rule codes.
+3. No silent lint/type suppression: no @ts-ignore, @ts-nocheck, @ts-expect-error,
+   #[allow(clippy::all)], or bare # noqa without explicit rule codes.
 4. No raw credential leakage in serialized diagnostics: structs deriving Serialize
-   across desktop/src-tauri/src/*.rs must not expose nonce, token, password, or
-   secret fields (outside the explicit DPAPI-only allowlist or #[serde(skip)]).
+   across desktop/src-tauri/src/*.rs must not expose nonce, token, password, secret,
+   api_key, bearer, cookie, or jwt fields (outside the explicit DPAPI-only allowlist
+   or #[serde(skip)]).
 5. Skill hygiene: every .agents/skills/*/SKILL.md must have valid YAML frontmatter
    (name: and description:) and stay under 24,000 bytes.
 6. Rust i18n error contract: no hardcoded CJK characters inside error-returning
@@ -49,11 +50,20 @@ RE_FORBIDDEN_MODEL_IMPORT = re.compile(
 )
 RE_FORBIDDEN_MODEL_BROWSER = re.compile(r"""\b(?:window\.|document\.|localStorage\.)""")
 
-RE_TS_SUPPRESS = re.compile(r"""@ts-(?:ignore|nocheck)""")
+RE_TS_SUPPRESS = re.compile(r"""@ts-(?:ignore|nocheck|expect-error)""")
 RE_CLIPPY_ALL_SUPPRESS = re.compile(r"""#\[allow\(clippy::all\)\]""")
 RE_BARE_NOQA = re.compile(r"""#\s*noqa(?!\s*:\s*[A-Za-z0-9]+)""")
 
-FORBIDDEN_CREDENTIAL_FIELDS = {"nonce", "token", "password", "secret"}
+FORBIDDEN_CREDENTIAL_FIELDS = {
+    "nonce",
+    "token",
+    "password",
+    "secret",
+    "api_key",
+    "bearer",
+    "cookie",
+    "jwt",
+}
 RE_CJK_CHAR = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
 RE_RUST_CFG_ATTR = re.compile(r"#\[cfg\(([^]]*)\)\]")
 RE_RUST_ERR_CALL = re.compile(r"\b(?:Err|map_err|ok_or|ok_or_else)\s*\(|\bbail!\s*\(")
@@ -204,7 +214,7 @@ def check_lint_suppressions(root: pathlib.Path) -> List[Violation]:
                                 line_number=idx,
                                 rule_id="ARCH003_NO_SILENT_LINT_SUPPRESSION",
                                 message=f"Forbidden TypeScript suppression directive: {line.strip()}",
-                                fix="Fix the underlying TypeScript error directly; do not hide type errors behind @ts-ignore or @ts-nocheck.",
+                                fix="Fix the underlying TypeScript error directly; do not hide type errors behind @ts-ignore, @ts-nocheck, or @ts-expect-error.",
                             )
                         )
 
@@ -395,7 +405,7 @@ def check_credential_leakage(root: pathlib.Path) -> List[Violation]:
                             field_name = raw_field.lower()
                             if (p.name, struct_name, raw_field) in ALLOWED_CREDENTIAL_SERIALIZE_FIELDS:
                                 continue
-                            for cred_token in FORBIDDEN_CREDENTIAL_FIELDS:
+                            for cred_token in sorted(FORBIDDEN_CREDENTIAL_FIELDS):
                                 if cred_token in field_name:
                                     violations.append(
                                         Violation(
@@ -406,6 +416,7 @@ def check_credential_leakage(root: pathlib.Path) -> List[Violation]:
                                             fix=f"Remove raw credential field '{raw_field}' from serialized view/diagnostic struct '{struct_name}', or annotate it with #[serde(skip)].",
                                         )
                                     )
+                                    break
                 else:
                     if re.search(r"(?:pub(?:\([^)]*\))?\s+)?([A-Za-z0-9_]+)\s*:", body_part):
                         skip_next_field = False

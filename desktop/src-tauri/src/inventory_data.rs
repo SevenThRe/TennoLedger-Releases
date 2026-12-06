@@ -212,6 +212,7 @@ fn unranked_equipment_counts(value: &Value, catalog: &Catalog) -> BTreeMap<Strin
 }
 const STACKS: &[&str] = &[
     "MiscItems",
+    "FusionTreasures",
     "RawUpgrades",
     "Recipes",
     "Consumables",
@@ -417,34 +418,126 @@ fn parse_simaris_daily_task(info: &Value) -> Option<crate::collection::SimarisDa
     })
 }
 
+fn oid_or_str(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .or_else(|| value.get("$oid").and_then(Value::as_str))
+        .or_else(|| value.get("oid").and_then(Value::as_str))
+        .or_else(|| value.get("OID").and_then(Value::as_str))
+}
+
+fn extract_activity_id(value: &Value, max_len: usize) -> Option<String> {
+    if value.get("$date").is_some() {
+        return None;
+    }
+    if let Some(s) = oid_or_str(value) {
+        return safe_tag(s, max_len);
+    }
+    for key in [
+        "SortieId",
+        "sortieId",
+        "LiteSortieId",
+        "liteSortieId",
+        "_id",
+        "Id",
+        "id",
+        "Tag",
+        "tag",
+    ] {
+        if let Some(s) = value.get(key).and_then(oid_or_str) {
+            if let Some(clean) = safe_tag(s, max_len) {
+                return Some(clean);
+            }
+        }
+    }
+    None
+}
+
+fn oid_timestamp_iso(id: &str) -> Option<String> {
+    if id.len() != 24 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let seconds = i64::from_str_radix(&id[..8], 16).ok()?;
+    if !(1_356_998_400..=4_102_444_800).contains(&seconds) {
+        return None;
+    }
+    chrono::DateTime::from_timestamp(seconds, 0).map(|dt| dt.to_rfc3339())
+}
+
+fn collect_recent_activity_ids(value: &Value, keys: &[&str], cap: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for key in keys {
+        let Some(arr) = value.get(*key).and_then(Value::as_array) else {
+            continue;
+        };
+        let start = arr.len().saturating_sub(cap);
+        for item in &arr[start..] {
+            if let Some(tag) = extract_activity_id(item, 128) {
+                if !out.contains(&tag) {
+                    if out.len() >= cap {
+                        out.remove(0);
+                    }
+                    out.push(tag);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn parse_sortie_reward_entry(value: &Value, keys: &[&str]) -> (Option<String>, Option<String>) {
+    for key in keys {
+        let Some(raw) = value.get(*key) else {
+            continue;
+        };
+        if raw.is_null() {
+            continue;
+        }
+        let target = raw
+            .as_array()
+            .and_then(|arr| arr.last())
+            .unwrap_or(raw);
+        let reward_id = extract_activity_id(target, 128);
+        let explicit_at = target
+            .get("Date")
+            .or_else(|| target.get("date"))
+            .or_else(|| target.get("Timestamp"))
+            .or_else(|| target.get("timestamp"))
+            .and_then(mongo_date_iso)
+            .or_else(|| mongo_date_iso(target))
+            .or_else(|| mongo_date_iso(raw));
+        let reward_at = explicit_at.or_else(|| reward_id.as_deref().and_then(oid_timestamp_iso));
+        if reward_id.is_some() || reward_at.is_some() {
+            return (reward_id, reward_at);
+        }
+    }
+    (None, None)
+}
+
 fn parse_activity(value: &Value, captured_at: &str) -> Option<crate::collection::ActivityProgressSnapshot> {
     let daily_focus_remaining = value
         .get("DailyFocus")
         .and_then(numeric)
         .filter(|n| *n <= 10_000_000);
 
-    let mut completed_sorties = Vec::new();
-    if let Some(arr) = value.get("CompletedSorties").and_then(Value::as_array) {
-        for item in arr.iter().take(64) {
-            if let Some(tag) = item.as_str().and_then(|s| safe_tag(s, 128)) {
-                completed_sorties.push(tag);
-            }
-        }
-    }
+    let completed_sorties = collect_recent_activity_ids(value, &["CompletedSorties"], 128);
+    let (last_sortie_reward_id, last_sortie_reward_at) =
+        parse_sortie_reward_entry(value, &["LastSortieReward"]);
 
-    let last_sortie_reward_at = value
-        .get("LastSortieReward")
-        .and_then(|v| {
-            v.as_array()
-                .and_then(|arr| arr.last())
-                .and_then(|row| row.get("SortieId").or_else(|| row.get("Date")).or_else(|| row.get("date")))
-                .and_then(mongo_date_iso)
-                .or_else(|| mongo_date_iso(v))
-        });
+    let completed_lite_sorties = collect_recent_activity_ids(
+        value,
+        &["CompletedLiteSorties", "LiteSortiesCompleted", "CompletedArchonHunts"],
+        128,
+    );
+    let (last_lite_sortie_reward_id, last_lite_sortie_reward_at) = parse_sortie_reward_entry(
+        value,
+        &["LastLiteSortieReward", "LiteSortieReward", "LastArchonHuntReward"],
+    );
 
     let mut periodic_completions = Vec::new();
     if let Some(arr) = value.get("PeriodicMissionCompletions").and_then(Value::as_array) {
-        for entry in arr.iter().take(256) {
+        let start = arr.len().saturating_sub(256);
+        for entry in &arr[start..] {
             let Some(tag) = entry.get("tag").and_then(Value::as_str).and_then(|s| safe_tag(s, 128)) else {
                 continue;
             };
@@ -533,9 +626,11 @@ fn parse_activity(value: &Value, captured_at: &str) -> Option<crate::collection:
         .unwrap_or((None, None, None));
 
     let mut completed_season_challenges = Vec::new();
+    let mut completed_season_challenge_ids = Vec::new();
     if let Some(arr) = value.get("SeasonChallengeHistory").and_then(Value::as_array) {
         let mut seen = std::collections::BTreeSet::new();
-        for entry in arr.iter().take(512) {
+        let mut seen_ids = std::collections::BTreeSet::new();
+        for entry in arr.iter().rev().take(512) {
             if let Some(ch) = entry
                 .get("challenge")
                 .and_then(Value::as_str)
@@ -543,6 +638,16 @@ fn parse_activity(value: &Value, captured_at: &str) -> Option<crate::collection:
             {
                 if seen.insert(ch.clone()) {
                     completed_season_challenges.push(ch);
+                }
+            }
+            if let Some(id) = entry
+                .get("id")
+                .or_else(|| entry.get("_id"))
+                .and_then(oid_or_str)
+                .and_then(|s| safe_tag(s, 64))
+            {
+                if seen_ids.insert(id.clone()) {
+                    completed_season_challenge_ids.push(id);
                 }
             }
         }
@@ -577,7 +682,7 @@ fn parse_activity(value: &Value, captured_at: &str) -> Option<crate::collection:
             .get("PeriodicMissionCompletions")
             .and_then(Value::as_array)
             .is_some_and(|arr| {
-                arr.iter().take(256).any(|entry| {
+                arr.iter().rev().take(256).any(|entry| {
                     entry
                         .get("tag")
                         .and_then(Value::as_str)
@@ -656,7 +761,11 @@ fn parse_activity(value: &Value, captured_at: &str) -> Option<crate::collection:
         captured_at: captured_at.to_owned(),
         daily_focus_remaining,
         completed_sorties,
+        last_sortie_reward_id,
         last_sortie_reward_at,
+        completed_lite_sorties,
+        last_lite_sortie_reward_id,
+        last_lite_sortie_reward_at,
         periodic_completions,
         entrati_vault_count,
         entrati_vault_reset_at,
@@ -666,6 +775,7 @@ fn parse_activity(value: &Value, captured_at: &str) -> Option<crate::collection:
         calendar_completed_day,
         calendar_completed_challenge_day,
         completed_season_challenges,
+        completed_season_challenge_ids,
         simaris_daily_available,
         recent_vendor_purchases,
         quests_known,
@@ -822,7 +932,10 @@ pub fn from_value(
                     .get("ItemCount")
                     .and_then(numeric)
                     .or_else(|| {
-                        if *field == "FlavourItems" || *field == "WeaponSkins" {
+                        if *field == "FusionTreasures"
+                            || *field == "FlavourItems"
+                            || *field == "WeaponSkins"
+                        {
                             Some(1)
                         } else {
                             None
@@ -848,6 +961,15 @@ pub fn from_value(
                     && entry["SkillTree"].as_str().is_some_and(|s| !s.trim().is_empty())
                 {
                     out.incarnon.as_mut().unwrap().insert(id.to_owned());
+                }
+            }
+        }
+    }
+    if let Some(ships) = value.get("Ships").and_then(Value::as_array) {
+        for entry in ships {
+            if let Some(id) = entry.get("ItemType").and_then(Value::as_str) {
+                if id.starts_with("/Lotus/") && id.len() <= 512 {
+                    add(&mut out.counts, id, 1)?;
                 }
             }
         }
@@ -1577,6 +1699,7 @@ mod progenitor_bonus_tests {
     #[test]
     fn parses_sanitized_activity_progress_and_kahl_standing() {
         let raw = json!({
+            "AccountId": "secret-private-account",
             "LastInventorySync": {"$oid": "6b0c57f1ce6770e8fa0f6aa7"},
             "MiscItems": [],
             "XPInfo": [],
@@ -1620,8 +1743,44 @@ mod progenitor_bonus_tests {
         assert_eq!(act.endless_xp.len(), 1);
         assert_eq!(act.endless_xp[0].completed_tiers, 2);
         assert_eq!(act.completed_season_challenges, vec!["SeasonDailySwatter"]);
+        assert_eq!(act.completed_season_challenge_ids, vec!["5f0000000000000000000099"]);
         let serialized = serde_json::to_string(&snap).unwrap();
-        assert!(!serialized.contains("5f0000000000000000000099"));
+        assert!(!serialized.contains("secret-private-account"));
+    }
+
+    #[test]
+    fn reads_season_challenge_history_from_recent_tail_and_extracts_ids() {
+        let mut history = Vec::new();
+        for idx in 0..600 {
+            history.push(json!({
+                "challenge": format!("SeasonOldAct{idx}"),
+                "id": format!("61000000000000000000{:04}", idx)
+            }));
+        }
+        history.push(json!({
+            "challenge": "/Lotus/Types/Challenges/Seasons/Weekly/SeasonWeeklyCompleteNightmareMissions",
+            "_id": {"$oid": "693c1f000000000000001234"}
+        }));
+        let raw = json!({
+            "LastInventorySync": {"$oid": "6b0c57f1ce6770e8fa0f6aa7"},
+            "MiscItems": [],
+            "XPInfo": [],
+            "Suits": [],
+            "LongGuns": [],
+            "Pistols": [],
+            "Melee": [],
+            "SeasonChallengeHistory": history
+        });
+        let catalog = crate::collection::Catalog { items: vec![] };
+        let snap = from_value(&raw, &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
+        let act = snap.activity.as_ref().unwrap();
+        assert!(act
+            .completed_season_challenges
+            .contains(&"/Lotus/Types/Challenges/Seasons/Weekly/SeasonWeeklyCompleteNightmareMissions".to_owned()));
+        assert!(act
+            .completed_season_challenge_ids
+            .contains(&"693c1f000000000000001234".to_owned()));
+        assert!(!act.completed_season_challenges.iter().any(|c| c == "SeasonOldAct0"));
     }
 
     #[test]
@@ -1770,5 +1929,137 @@ mod progenitor_bonus_tests {
         ]);
         let out = from_value(&via_hard_daily, &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
         assert_eq!(out.activity.as_ref().unwrap().steel_path_unlocked, Some(true));
+    }
+
+    #[test]
+    fn extracts_narmer_standing_tokens_and_fusion_treasures_into_counts() {
+        let cat = crate::collection::catalog().unwrap();
+        let mut v = json!({
+            "LastInventorySync": {"$oid": "650000000000000000000000"},
+            "XPInfo": [],
+            "PlayerLevel": 25,
+            "RegularCredits": 500000
+        });
+        for key in EQUIPMENT.iter().chain(STACKS.iter()) {
+            v[*key] = json!([]);
+        }
+        v["MiscItems"] = json!([
+            {"ItemType": "/Lotus/Types/Items/MiscItems/NarmerBountyResource", "ItemCount": 48},
+            {"ItemType": "/Lotus/Types/Gameplay/Zariman/Resources/ZarimanDogTagRare", "ItemCount": 19},
+            {"ItemType": "/Lotus/Types/Gameplay/1999Wf/Resources/HexDogTagAmir", "ItemCount": 7}
+        ]);
+        v["FusionTreasures"] = json!([
+            {"ItemType": "/Lotus/Types/Items/FusionTreasures/OroFusexOrnamentA", "ItemCount": 142},
+            {"ItemType": "/Lotus/Types/Items/FusionTreasures/OroFusexOrnamentB", "ItemCount": 36},
+            {"ItemType": "/Lotus/Types/Items/FusionTreasures/OroFusexF", "ItemCount": 3},
+            {"ItemType": "/Lotus/Types/Items/FusionTreasures/OroFusexF", "Sockets": 7}
+        ]);
+        v["Ships"] = json!([
+            {"$oid": "5f0000000000000000000001"},
+            {"ItemType": "/Lotus/Types/Items/Ships/ZarimanShip"}
+        ]);
+
+        let out = from_value(&v, &cat, None, "warframe-api-helper", "2026-12-05T12:00:00Z").unwrap();
+        assert!(out.complete);
+        assert!(out.inventory_available());
+        assert_eq!(out.counts["/Lotus/Types/Items/MiscItems/NarmerBountyResource"], 48);
+        assert_eq!(out.counts["/Lotus/Types/Gameplay/Zariman/Resources/ZarimanDogTagRare"], 19);
+        assert_eq!(out.counts["/Lotus/Types/Gameplay/1999Wf/Resources/HexDogTagAmir"], 7);
+        assert_eq!(out.counts["/Lotus/Types/Items/FusionTreasures/OroFusexOrnamentA"], 142);
+        assert_eq!(out.counts["/Lotus/Types/Items/FusionTreasures/OroFusexOrnamentB"], 36);
+        assert_eq!(out.counts["/Lotus/Types/Items/FusionTreasures/OroFusexF"], 4);
+        assert_eq!(out.counts["/Lotus/Types/Items/Ships/ZarimanShip"], 1);
+
+        v.as_object_mut().unwrap().remove("FusionTreasures");
+        let sparse = from_value(&v, &cat, None, "warframe-api-helper", "2026-12-05T12:00:00Z").unwrap();
+        assert!(sparse.complete);
+        assert!(sparse.inventory_available());
+        assert_eq!(sparse.missing_owned_groups, vec!["FusionTreasures"]);
+    }
+
+    #[test]
+    fn parses_sortie_and_lite_sortie_oids_rewards_and_tail_history() {
+        let catalog = crate::collection::Catalog { items: vec![] };
+        let mut completed_sorties: Vec<Value> = (0..130)
+            .map(|i| json!({"$oid": format!("67000000000000000000{:04x}", i)}))
+            .collect();
+        completed_sorties.push(json!("6b0d9a8000000000000000aa"));
+        completed_sorties.push(json!({"SortieId": {"$oid": "6b0d9a8000000000000000bb"}}));
+
+        let raw = json!({
+            "LastInventorySync": {"$oid": "6b0c57f1ce6770e8fa0f6aa7"},
+            "MiscItems": [],
+            "XPInfo": [],
+            "Suits": [],
+            "LongGuns": [],
+            "Pistols": [],
+            "Melee": [],
+            "CompletedSorties": completed_sorties,
+            "LastSortieReward": [
+                {
+                    "SortieId": {"$oid": "6b0d9a8000000000000000bb"},
+                    "Reward": "/Lotus/Types/Items/MiscItems/AnasaAyatanSculpture",
+                    "Seed": 918273
+                }
+            ],
+            "CompletedLiteSorties": [
+                "6b0b00000000000000000011",
+                {"$oid": "6b0c57f10000000000000022"}
+            ],
+            "LastLiteSortieReward": [
+                {
+                    "SortieId": {"$oid": "6b0c57f10000000000000022"},
+                    "Reward": "/Lotus/Types/Gameplay/NarmerSorties/ArchonCrystalAmar",
+                    "Seed": 445566
+                }
+            ]
+        });
+
+        let snap = from_value(&raw, &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
+        let act = snap.activity.as_ref().expect("activity snapshot parsed");
+        assert_eq!(act.completed_sorties.len(), 128);
+        assert!(act.completed_sorties.contains(&"6b0d9a8000000000000000aa".to_owned()));
+        assert!(act.completed_sorties.contains(&"6b0d9a8000000000000000bb".to_owned()));
+        assert!(!act.completed_sorties.contains(&"670000000000000000000000".to_owned()));
+        assert_eq!(act.last_sortie_reward_id.as_deref(), Some("6b0d9a8000000000000000bb"));
+        assert_eq!(act.last_sortie_reward_at.as_deref(), Some("2026-11-30T15:47:12+00:00"));
+
+        assert_eq!(
+            act.completed_lite_sorties,
+            vec![
+                "6b0b00000000000000000011".to_owned(),
+                "6b0c57f10000000000000022".to_owned()
+            ]
+        );
+        assert_eq!(
+            act.last_lite_sortie_reward_id.as_deref(),
+            Some("6b0c57f10000000000000022")
+        );
+        assert_eq!(
+            act.last_lite_sortie_reward_at.as_deref(),
+            Some("2026-11-29T16:50:57+00:00")
+        );
+
+        let serialized = serde_json::to_string(&snap).unwrap();
+        assert!(!serialized.contains("918273"));
+        assert!(!serialized.contains("445566"));
+
+        let explicit_date = json!({
+            "LastInventorySync": {"$oid": "6b0c57f1ce6770e8fa0f6aa7"},
+            "MiscItems": [],
+            "XPInfo": [],
+            "Suits": [],
+            "LongGuns": [],
+            "Pistols": [],
+            "Melee": [],
+            "LastSortieReward": [{"SortieId": "sortie-custom", "Date": {"$date": {"$numberLong": "1796144400000"}}}],
+            "LiteSortieReward": {"LiteSortieId": "archon-custom", "date": {"$date": {"$numberLong": "1796144400000"}}}
+        });
+        let snap2 = from_value(&explicit_date, &catalog, None, "test", "2026-12-02T09:00:00Z").unwrap();
+        let act2 = snap2.activity.as_ref().unwrap();
+        assert_eq!(act2.last_sortie_reward_id.as_deref(), Some("sortie-custom"));
+        assert_eq!(act2.last_sortie_reward_at.as_deref(), Some("2026-12-01T17:00:00+00:00"));
+        assert_eq!(act2.last_lite_sortie_reward_id.as_deref(), Some("archon-custom"));
+        assert_eq!(act2.last_lite_sortie_reward_at.as_deref(), Some("2026-12-01T17:00:00+00:00"));
     }
 }

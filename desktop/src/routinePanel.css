@@ -21,6 +21,25 @@ html[data-custom-theme=true] .routinePage svg {
   color: inherit;
 }
 
+.routineAssetIcon {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.routineAssetIcon.is-xs {
+  width: 12px;
+  height: 12px;
+}
+
+.routineAssetIcon.is-md {
+  width: 17px;
+  height: 17px;
+}
+
 html[data-custom-theme=true] .routinePage .routineTaskCard.is-todo {
   border-left-color: var(--routine-accent);
 }

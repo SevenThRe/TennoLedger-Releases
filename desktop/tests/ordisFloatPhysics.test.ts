@@ -285,7 +285,11 @@ test('computeOrdisFloatWindowFrame expands to centered work-area frame for hasRe
 
 test('ordisCompanion.css and OrdisCompanion include docked hit-bridge, hover gap bridge, and paused docked bobbing', () => {
   const css = readFileSync(new URL('../src/ordisCompanion.css', import.meta.url), 'utf8');
-  const tsx = readFileSync(new URL('../src/OrdisCompanion.tsx', import.meta.url), 'utf8');
+  const tsx = [
+    readFileSync(new URL('../src/OrdisCompanion.tsx', import.meta.url), 'utf8'),
+    readFileSync(new URL('../src/ordis/useOrdisFloatSync.ts', import.meta.url), 'utf8'),
+    readFileSync(new URL('../src/ordis/useOrdisPointerPhysics.ts', import.meta.url), 'utf8'),
+  ].join('\n');
 
   assert.match(css, /\.ordisDockHitBridge\s*\{[\s\S]*?pointer-events:\s*auto;/);
   assert.match(css, /\.ordisPetRoot\.is-docked-left\s+\.ordisDockHitBridge\s*\{[\s\S]*?left:\s*-36%;/);

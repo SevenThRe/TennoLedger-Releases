@@ -13,6 +13,7 @@ import {
   type CustomOrdisToolUpsertInput,
   type OrdisStandingWatcherUpsertInput,
   type SemanticUiActRequest,
+  type SemanticUiActResult,
   type StandingWatcherEventKind,
   type ToolVerificationCase,
 } from './contractsModel.ts';
@@ -24,6 +25,7 @@ import {
   captureSemanticUiSnapshot,
   executeSemanticUiAction,
   requestMainWindowSemanticUiFromFloat,
+  type SemanticUiRpcClientOptions,
 } from './semanticUiRuntime.ts';
 import {
   MIN_STANDING_WATCHER_COOLDOWN_MS,
@@ -52,51 +54,168 @@ import {
 let latestLiveAssistantContext: AssistantContext | null = null;
 let latestLiveAssistantHooks: AssistantToolHooks | undefined;
 
+export const DEFAULT_MARKET_RPC_TIMEOUT_MS = 8_000;
+
+function createBridgeAbortError(): Error {
+  const err = new Error('Sandbox RPC aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function isBridgeAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
+
+function raceWithTimeoutAndAbort<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+  label = 'market RPC',
+): Promise<T> {
+  if (signal?.aborted) {
+    return Promise.reject(createBridgeAbortError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(createBridgeAbortError());
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const err = new Error(`${label} exceeded ${timeoutMs}ms timeout`);
+      err.name = 'SandboxTimeoutError';
+      reject(err);
+    }, Math.max(1, Math.ceil(timeoutMs)));
+    signal?.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      val => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(val);
+      },
+      err => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      },
+    );
+  });
+}
+
 export function buildBatchMarketQuotesAdapter(
   liveCtx: AssistantContext,
   hooks?: AssistantToolHooks,
-): (slugs: string[]) => Promise<Record<string, unknown>> {
-  return async (slugs: string[]) => {
-    const out: Record<string, unknown> = {};
-    const unique = [...new Set(slugs.map(s => s.trim()).filter(Boolean))].slice(0, 15);
-    for (const slug of unique) {
-      let localPrice: number | null = null;
+  options?: { abortSignal?: AbortSignal; rpcTimeoutMs?: number },
+): (slugs: string[], callSignal?: AbortSignal) => Promise<Record<string, unknown>> {
+  const rpcTimeoutMs =
+    typeof options?.rpcTimeoutMs === 'number' &&
+    Number.isFinite(options.rpcTimeoutMs) &&
+    options.rpcTimeoutMs > 0
+      ? options.rpcTimeoutMs
+      : DEFAULT_MARKET_RPC_TIMEOUT_MS;
+
+  return async (slugs: string[], callSignal?: AbortSignal) => {
+    const linkedCtrl = new AbortController();
+    const onLinkedAbort = () => linkedCtrl.abort();
+    if (options?.abortSignal?.aborted || callSignal?.aborted) {
+      throw createBridgeAbortError();
+    }
+    options?.abortSignal?.addEventListener('abort', onLinkedAbort, { once: true });
+    callSignal?.addEventListener('abort', onLinkedAbort, { once: true });
+    const effectiveSignal = linkedCtrl.signal;
+
+    try {
+      const out: Record<string, unknown> = {};
+      const unique = [...new Set(slugs.map(s => s.trim()).filter(Boolean))].slice(0, 15);
+      if (unique.length === 0) return out;
+
+      const localPriceBySlug = new Map<string, number>();
       for (const [itemId, mappedSlug] of Object.entries(liveCtx.tradableSlugs ?? {})) {
-        if (mappedSlug === slug) {
-          const p = liveCtx.marketPrices?.[itemId];
-          if (typeof p === 'number' && Number.isFinite(p)) {
-            localPrice = p;
-            break;
-          }
+        if (!mappedSlug || localPriceBySlug.has(mappedSlug)) continue;
+        const p = liveCtx.marketPrices?.[itemId];
+        if (typeof p === 'number' && Number.isFinite(p)) {
+          localPriceBySlug.set(mappedSlug, p);
         }
       }
-      if (hooks?.market?.getSession && hooks?.market?.getBook) {
+
+      let marketSession: Awaited<ReturnType<NonNullable<NonNullable<AssistantToolHooks['market']>['getSession']>>> | null = null;
+      const canFetchLive = Boolean(hooks?.market?.getSession && hooks?.market?.getBook);
+      if (canFetchLive) {
         try {
-          const session = await hooks.market.getSession();
-          const orders = await hooks.market.getBook(session, slug);
-          const summary = summarizeMarketBook(orders);
+          marketSession = await raceWithTimeoutAndAbort(
+            hooks!.market!.getSession!(),
+            rpcTimeoutMs,
+            effectiveSignal,
+            'market.getSession',
+          );
+        } catch (err) {
+          if (effectiveSignal.aborted || isBridgeAbortError(err)) {
+            throw createBridgeAbortError();
+          }
+          marketSession = null;
+        }
+      }
+
+      const concurrency = Math.min(3, unique.length);
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < unique.length) {
+          if (effectiveSignal.aborted) {
+            throw createBridgeAbortError();
+          }
+          const slug = unique[cursor++];
+          const localPrice = localPriceBySlug.get(slug) ?? null;
+          if (marketSession && hooks?.market?.getBook) {
+            try {
+              const orders = await raceWithTimeoutAndAbort(
+                hooks.market.getBook(marketSession, slug),
+                rpcTimeoutMs,
+                effectiveSignal,
+                `market.getBook(${slug})`,
+              );
+              const summary = summarizeMarketBook(orders);
+              out[slug] = {
+                slug,
+                referencePrice: localPrice,
+                lowestIngameSell: summary.lowestIngameSell,
+                highestIngameBuy: summary.highestIngameBuy,
+                spread: summary.spread,
+                totalIngameSellers: summary.totalIngameSellers,
+                totalIngameBuyers: summary.totalIngameBuyers,
+                topSellers: summary.topIngameSells.slice(0, 5),
+                topBuyers: summary.topIngameBuys.slice(0, 5),
+              };
+              continue;
+            } catch (err) {
+              if (effectiveSignal.aborted || isBridgeAbortError(err)) {
+                throw createBridgeAbortError();
+              }
+            }
+          }
           out[slug] = {
             slug,
             referencePrice: localPrice,
-            lowestIngameSell: summary.lowestIngameSell,
-            highestIngameBuy: summary.highestIngameBuy,
-            spread: summary.spread,
-            totalIngameSellers: summary.totalIngameSellers,
-            totalIngameBuyers: summary.totalIngameBuyers,
-            topSellers: summary.topIngameSells.slice(0, 5),
-            topBuyers: summary.topIngameBuys.slice(0, 5),
           };
-          continue;
-        } catch {
-          // Fall back to cached local reference price below.
         }
-      }
-      out[slug] = {
-        slug,
-        referencePrice: localPrice,
       };
+
+      await Promise.all(Array.from({ length: concurrency }, () => worker()));
+      return out;
+    } finally {
+      options?.abortSignal?.removeEventListener('abort', onLinkedAbort);
+      callSignal?.removeEventListener('abort', onLinkedAbort);
     }
-    return out;
   };
 }
 
@@ -104,7 +223,7 @@ export function createTurnSandboxExecutor(
   baseCtx: AssistantContext,
   hooks?: AssistantToolHooks,
 ): SandboxExecutorFn {
-  return async ({ code, args, environment }) => {
+  return async ({ code, args, environment, abortSignal }) => {
     const targetCtx =
       environment === 'empty_account_resilience'
         ? createEmptyResilienceContext(baseCtx)
@@ -113,11 +232,12 @@ export function createTurnSandboxExecutor(
       code,
       args,
       ctx: targetCtx,
+      abortSignal,
       batchMarketQuotes:
         environment === 'empty_account_resilience'
           ? async slugs =>
               Object.fromEntries(slugs.slice(0, 15).map(s => [s, { slug: s, referencePrice: null }]))
-          : buildBatchMarketQuotesAdapter(targetCtx, hooks),
+          : buildBatchMarketQuotesAdapter(targetCtx, hooks, { abortSignal }),
     });
   };
 }
@@ -157,11 +277,15 @@ export async function augmentRegistryWithVerifiedCustomTools(params: {
 function isRunningInsideFloatWindow(explicitSurface?: 'drawer' | 'floating'): boolean {
   if (typeof window !== 'undefined') {
     try {
-      const params = new URLSearchParams(window.location.search);
+      const search = window.location?.search ?? '';
+      const pathname = window.location?.pathname ?? '';
+      const hash = window.location?.hash ?? '';
+      const params = new URLSearchParams(search);
       if (
         params.get('ordisFloat') === '1' ||
         params.get('window') === 'ordis-float' ||
-        window.location.pathname.includes('float')
+        pathname.includes('float') ||
+        hash.includes('ordis-float')
       ) {
         return true;
       }
@@ -169,7 +293,47 @@ function isRunningInsideFloatWindow(explicitSurface?: 'drawer' | 'floating'): bo
       return false;
     }
   }
+  if (typeof document !== 'undefined') {
+    try {
+      if (document.documentElement?.dataset?.ordisFloat === 'true') {
+        return true;
+      }
+    } catch {
+      // Ignore non-standard document mocks.
+    }
+  }
   return explicitSurface === 'floating' && typeof document === 'undefined';
+}
+
+function buildMainWindowUiUnavailableResult(
+  err: unknown,
+  en: boolean,
+): {
+  fullResult: AssistantToolRunRecord['result'];
+  modelPayloadSource: Record<string, unknown>;
+} {
+  const detail = err instanceof Error ? err.message : String(err ?? '');
+  const summaryEn = detail
+    ? `main_window_ui_unavailable: Main window Semantic UI bridge failed: ${detail}`
+    : 'main_window_ui_unavailable: Main window Semantic UI is unavailable from the floating companion.';
+  const summaryZh = detail
+    ? `main_window_ui_unavailable: 主窗口语义 UI 当前不可用，浮窗已安全中止操作：${detail}`
+    : 'main_window_ui_unavailable: 主窗口语义 UI 当前不可用，浮窗已安全中止操作。';
+  return {
+    fullResult: {
+      ok: false,
+      tool: 'semantic_ui',
+      error: en ? summaryEn : summaryZh,
+    },
+    modelPayloadSource: {
+      ok: false,
+      code: 'main_window_ui_unavailable',
+      blockedReason: 'main_window_ui_unavailable',
+      summaryEn,
+      summaryZh,
+      error: en ? summaryEn : summaryZh,
+    },
+  };
 }
 
 async function queryInterruptibilitySafe(): Promise<
@@ -267,6 +431,8 @@ export function createAgentNativeToolHandlers(params: {
   activePage?: string;
   activeSubView?: string;
   sandboxExecutor: SandboxExecutorFn;
+  semanticUiRpcOptions?: SemanticUiRpcClientOptions;
+  requestMainWindowSemanticUi?: typeof requestMainWindowSemanticUiFromFloat;
 }) {
   const {
     liveCtx,
@@ -278,19 +444,25 @@ export function createAgentNativeToolHandlers(params: {
     activePage,
     activeSubView,
     sandboxExecutor,
+    semanticUiRpcOptions,
+    requestMainWindowSemanticUi = requestMainWindowSemanticUiFromFloat,
   } = params;
 
   const executeSandbox = async (req: {
     code: string;
     args?: Record<string, unknown>;
     timeoutCpuMs?: number;
+    abortSignal?: AbortSignal;
   }) => {
     return executeAgentSandbox({
       code: req.code,
       args: req.args,
       ctx: liveCtx,
       timeoutCpuMs: req.timeoutCpuMs,
-      batchMarketQuotes: buildBatchMarketQuotesAdapter(liveCtx, hooks),
+      abortSignal: req.abortSignal,
+      batchMarketQuotes: buildBatchMarketQuotesAdapter(liveCtx, hooks, {
+        abortSignal: req.abortSignal,
+      }),
     });
   };
 
@@ -441,7 +613,7 @@ export function createAgentNativeToolHandlers(params: {
           inputSchema: raw.inputSchema ?? { type: 'object', properties: {} },
           sandboxCode: candidate.sandboxCode,
           verificationCases: cases,
-          taintedByExternalData: false,
+          taintedByExternalData: req.taintedByExternalData,
           sdkVersion: ORDIS_AGENT_NATIVE_SDK_VERSION,
         },
         sandboxExecutor,
@@ -640,28 +812,37 @@ export function createAgentNativeToolHandlers(params: {
     const inFloat = isRunningInsideFloatWindow(surface);
 
     if (action === 'inspect') {
-      const snapshot = inFloat
-        ? await requestMainWindowSemanticUiFromFloat({ kind: 'snapshot', maxControls: 100 }).catch(
-            () =>
-              captureSemanticUiSnapshot({
-                activePage,
-                activeSubView,
-                accountScope,
-                maxControls: 100,
-              }),
-          )
-        : captureSemanticUiSnapshot({
-            activePage,
-            activeSubView,
-            accountScope,
-            maxControls: 100,
-          });
+      if (inFloat) {
+        try {
+          const snapshot = await requestMainWindowSemanticUi(
+            { kind: 'snapshot', maxControls: 100 },
+            semanticUiRpcOptions,
+          );
+          return {
+            fullResult: {
+              ok: true,
+              tool: 'semantic_ui',
+              data: snapshot as unknown as Record<string, unknown>,
+            },
+            modelPayloadSource: snapshot,
+          };
+        } catch (err) {
+          return buildMainWindowUiUnavailableResult(err, en);
+        }
+      }
+      const snapshot = captureSemanticUiSnapshot({
+        activePage,
+        activeSubView,
+        accountScope,
+        maxControls: 100,
+      });
       return {
         fullResult: {
           ok: true,
           tool: 'semantic_ui',
           data: snapshot as unknown as Record<string, unknown>,
         },
+        modelPayloadSource: snapshot,
       };
     }
 
@@ -679,30 +860,29 @@ export function createAgentNativeToolHandlers(params: {
       ...(accountScope ? { expectedAccountScope: accountScope } : {}),
     };
 
-    const interruptibility = await queryInterruptibilitySafe();
-    const actRes = inFloat
-      ? await requestMainWindowSemanticUiFromFloat({ kind: 'act', request: actReq }).catch(() =>
-          executeSemanticUiAction(actReq, {
-            accountScope,
-            interruptibility,
-            navigate: route => {
-              void hooks?.navigateApp?.({
-                page: route.page as AssistantAppPage,
-                ...(route.view ? { view: route.view } : {}),
-              });
-            },
-          }),
-        )
-      : await executeSemanticUiAction(actReq, {
-          accountScope,
-          interruptibility,
-          navigate: route => {
-            void hooks?.navigateApp?.({
-              page: route.page as AssistantAppPage,
-              ...(route.view ? { view: route.view } : {}),
-            });
-          },
-        });
+    let actRes: SemanticUiActResult;
+    if (inFloat) {
+      try {
+        actRes = await requestMainWindowSemanticUi(
+          { kind: 'act', request: actReq },
+          semanticUiRpcOptions,
+        );
+      } catch (err) {
+        return buildMainWindowUiUnavailableResult(err, en);
+      }
+    } else {
+      const interruptibility = await queryInterruptibilitySafe();
+      actRes = await executeSemanticUiAction(actReq, {
+        accountScope,
+        interruptibility,
+        navigate: route => {
+          void hooks?.navigateApp?.({
+            page: route.page as AssistantAppPage,
+            ...(route.view ? { view: route.view } : {}),
+          });
+        },
+      });
+    }
 
     if (!actRes.ok) {
       return {

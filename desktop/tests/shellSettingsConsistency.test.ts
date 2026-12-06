@@ -179,6 +179,7 @@ test('Settings, OverlaySettings, MenuScaleSettings, and AccountProfiles use Them
    useMotion:()=>({tier:'full',reduced:false,userReduced:false,systemReduced:false}),
    modalBackdropProps:()=>({}),
    modalPanelProps:()=>({}),
+   panelSwitchMotionProps:()=>({}),
    TabPill:({className}:{className?:string})=>React.createElement('span',{className,'aria-hidden':'true'}),
   },
  });
@@ -306,6 +307,7 @@ test('ChangelogModal renders offline localized dialog with Escape support and He
    useMotion:()=>({tier:'full',reduced:false,userReduced:false,systemReduced:false}),
    modalBackdropProps:()=>({}),
    modalPanelProps:()=>({}),
+   panelSwitchMotionProps:()=>({}),
   },
  });
  const ChangelogModal=changelogMod.default;
@@ -352,6 +354,7 @@ test('ChangelogModal renders offline localized dialog with Escape support and He
    useMotion:()=>({tier:'full',reduced:false,userReduced:false,systemReduced:false}),
    modalBackdropProps:()=>({}),
    modalPanelProps:()=>({}),
+   panelSwitchMotionProps:()=>({}),
    MotionNumber:({value,prefix='',suffix=''}:{value:number;prefix?:string;suffix?:string})=>React.createElement('span',null,`${prefix}${value}${suffix}`),
    TabPill:({className}:{className?:string})=>React.createElement('span',{className,'aria-hidden':'true'}),
   },

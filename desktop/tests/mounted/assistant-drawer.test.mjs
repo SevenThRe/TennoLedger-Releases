@@ -141,7 +141,8 @@ createRoot(document.getElementById('root')).render(<App />);`,
                   export const loadSessionBranches = () => ({});
                   export const saveSessionBranches = () => {};
                   export const snapshotBranchBeforeFork = () => ({});
-                  export const selectBranchAtFork = () => ({ branches: {}, messages: [] });
+                  export const selectBranchAtFork = () => ({ map: {}, messages: [] });
+                  export const pruneSessionBranchesFrom = map => map;
                   export const commitActiveBranchTail = () => ({});
                 `,
               };
@@ -1066,4 +1067,139 @@ function makeSamplePlanCard() {
   console.log('PASS M2B: Thumbs feedback, closed-loop action receipts + follow-up, mid-turn queue & steering');
 }
 
-console.log('PASS 5 mounted AssistantDrawer/Card regression suites');
+// ---------------------------------------------------------------------------
+// Scenario 6: Waiting stream hides passive daily/todo task blocks & post-reply renders quick-reply followUps
+// ---------------------------------------------------------------------------
+{
+  const { dom, w } = setupDom();
+  let resolveTurn1;
+  const submittedPrompts = [];
+
+  w.mockLoadStaticData = async () => ({ catalog: [], relics: [] });
+  w.mockListSessions = async () => [];
+  w.mockSaveTurn = async () => {};
+  w.mockExecutePlan = async () => ({ receipts: [] });
+  w.mockRunStream = async params => {
+    const latestPrompt = [...params.messages].reverse().find(m => m.role === 'user')?.content ?? '';
+    submittedPrompts.push(latestPrompt);
+
+    if (submittedPrompts.length === 1) {
+      // Simulate passive daily_priority and read-only todo_action(list) arriving mid-stream while waiting
+      params.onCardsUpdate?.([
+        {
+          kind: 'daily_priority',
+          id: 'priority:cetus-night',
+          priorityKind: 'cycle',
+          urgency: 'medium',
+          title: 'Cetus Night active (1h 50m)',
+          detail: 'Good window for Eidolon hunts.',
+        },
+        {
+          kind: 'todo_action',
+          id: 'todo:list:2:2',
+          action: 'list',
+          saved: false,
+          title: '2/2 Ready',
+          detail: 'Daily Focus Cap · Ready anytime',
+          readyNowCount: 2,
+          totalCount: 2,
+        },
+      ]);
+      return await new Promise(resolve => {
+        resolveTurn1 = () =>
+          resolve({
+            text: 'Top Corrupted Mods right now are **Blind Rage** (25p) and **Transient Fortitude** (22p).',
+            reasoning: '',
+            toolRuns: [],
+            cards: [],
+            followUps: [
+              {
+                id: 'ai-fu-0',
+                label: 'Check which of these I own',
+                prompt: 'Check which high-value Corrupted Mods I already own in my inventory',
+              },
+              {
+                id: 'ai-fu-1',
+                label: 'Fastest vault farm setup',
+                prompt: 'What is the fastest solo setup to farm Orokin Vault Corrupted Mods?',
+              },
+            ],
+            telemetry: {
+              profileId: 'deepseek',
+              modelId: 'deepseek-chat',
+              finishReason: 'stop',
+              totalDurationMs: 40,
+              steps: [],
+            },
+            finishReason: 'stop',
+            hitStepLimit: false,
+          });
+      });
+    }
+
+    return {
+      text: 'You own 2 spare copies of Blind Rage.',
+      reasoning: '',
+      toolRuns: [],
+      cards: [],
+      followUps: [],
+      telemetry: {
+        profileId: 'deepseek',
+        modelId: 'deepseek-chat',
+        finishReason: 'stop',
+        totalDurationMs: 20,
+        steps: [],
+      },
+      finishReason: 'stop',
+      hitStepLimit: false,
+    };
+  };
+
+  w.eval(drawerBuilt.outputFiles[0].text);
+  await tick(60);
+
+  const textarea = w.document.querySelector('textarea');
+  assert.ok(textarea, 'Composer textarea should mount');
+  Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype, 'value').set.call(
+    textarea,
+    'Which Corrupted Mod sells for the most Platinum?',
+  );
+  textarea.dispatchEvent(new w.Event('input', { bubbles: true }));
+  await tick(20);
+  textarea.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  await tick(80);
+
+  // While waiting for Ordis's reply: NO daily_priority or todo_action task blocks may be rendered!
+  const waitingText = w.document.body.textContent ?? '';
+  assert.ok(
+    !waitingText.includes('Cetus Night active'),
+    'Waiting UI must NOT render passive daily_priority cards',
+  );
+  assert.ok(
+    !waitingText.includes('2/2 Ready'),
+    'Waiting UI must NOT render passive todo_action(list) cards',
+  );
+  assert.equal(
+    w.document.querySelectorAll('.cmdFollowUpChip').length,
+    0,
+    'Quick-reply chips must NOT render while Ordis is still answering',
+  );
+
+  // Finish Turn 1 -> contextual quick-reply chips appear and clicking one sends the follow-up!
+  resolveTurn1();
+  await tick(80);
+
+  const chips = Array.from(w.document.querySelectorAll('.cmdFollowUpChip'));
+  assert.equal(chips.length, 2, 'Completed reply must render contextual quick-reply chips');
+  assert.ok(chips[0].textContent?.includes('Check which of these I own'));
+  chips[0].click();
+  await tick(80);
+
+  assert.equal(submittedPrompts.length, 2, 'Clicking a quick-reply chip must submit its follow-up prompt');
+  assert.ok(submittedPrompts[1].includes('Corrupted Mods I already own'));
+
+  dom.window.close();
+  console.log('PASS Scenario 6: Waiting hides passive task cards & post-reply renders clickable contextual follow-up chips');
+}
+
+console.log('PASS 6 mounted AssistantDrawer/Card regression suites');

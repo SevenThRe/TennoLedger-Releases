@@ -105,7 +105,15 @@ pub struct ActivityProgressSnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub completed_sorties: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sortie_reward_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_sortie_reward_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed_lite_sorties: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_lite_sortie_reward_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_lite_sortie_reward_at: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub periodic_completions: Vec<PeriodicCompletion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -124,6 +132,8 @@ pub struct ActivityProgressSnapshot {
     pub calendar_completed_challenge_day: Option<i32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub completed_season_challenges: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub completed_season_challenge_ids: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub simaris_daily_available: Option<SimarisDailyTask>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -272,6 +282,7 @@ pub const OPTIONAL_PROGRESSION_OWNED_GROUPS: &[&str] = &[
     "SpecialItems",
     "OperatorAmps",
     "CrewShipHarnesses",
+    "FusionTreasures",
     "LevelKeys",
     "FlavourItems",
     "WeaponSkins",
@@ -341,11 +352,28 @@ fn validate_with_max_ranks(
             || standing.daily_remaining.iter().any(|(k,n)| !k.starts_with("DailyAffiliation") || k.len()>64 || *n>1_000_000) { return Err(crate::i18n_error::code("COLLECTION_SYNDICATE_INVALID")); }
     }
     if let Some(activity) = &s.activity {
+        let bad_tag = |t: &str, max_len: usize| {
+            t.trim().is_empty() || t.len() > max_len || t.chars().any(char::is_control)
+        };
         if chrono::DateTime::parse_from_rfc3339(&activity.captured_at).is_err()
+            || activity.completed_sorties.len() > 128
+            || activity.completed_sorties.iter().any(|t| bad_tag(t, 128))
+            || activity.completed_lite_sorties.len() > 128
+            || activity.completed_lite_sorties.iter().any(|t| bad_tag(t, 128))
+            || activity.last_sortie_reward_id.as_deref().is_some_and(|t| bad_tag(t, 128))
+            || activity.last_lite_sortie_reward_id.as_deref().is_some_and(|t| bad_tag(t, 128))
+            || activity
+                .last_sortie_reward_at
+                .as_deref()
+                .is_some_and(|dt| chrono::DateTime::parse_from_rfc3339(dt).is_err())
+            || activity
+                .last_lite_sortie_reward_at
+                .as_deref()
+                .is_some_and(|dt| chrono::DateTime::parse_from_rfc3339(dt).is_err())
             || activity.completed_quests.len() > 512
-            || activity.completed_quests.iter().any(|q| {
-                q.trim().is_empty() || q.len() > 256 || q.chars().any(char::is_control)
-            })
+            || activity.completed_quests.iter().any(|q| bad_tag(q, 256))
+            || activity.completed_season_challenge_ids.len() > 512
+            || activity.completed_season_challenge_ids.iter().any(|id| bad_tag(id, 64))
         {
             return Err(crate::i18n_error::code("COLLECTION_MASTERY_INVALID"));
         }
@@ -822,6 +850,21 @@ mod tests {
         assert!(validate(&s, &c()).is_err());
 
         s.activity.as_mut().unwrap().completed_quests = (0..513).map(|i| format!("/Lotus/Quest/{i}")).collect();
+        assert!(validate(&s, &c()).is_err());
+
+        s.activity = Some(ActivityProgressSnapshot {
+            captured_at: "2026-10-23T00:00:00Z".into(),
+            completed_sorties: vec!["6b0d9a8000000000000000bb".into()],
+            last_sortie_reward_id: Some("6b0d9a8000000000000000bb".into()),
+            last_sortie_reward_at: Some("2026-10-23T00:00:00Z".into()),
+            completed_lite_sorties: vec!["6b0c57f10000000000000022".into()],
+            last_lite_sortie_reward_id: Some("6b0c57f10000000000000022".into()),
+            last_lite_sortie_reward_at: Some("2026-10-23T00:00:00Z".into()),
+            ..Default::default()
+        });
+        assert!(validate(&s, &c()).is_ok());
+
+        s.activity.as_mut().unwrap().last_lite_sortie_reward_at = Some("not-a-timestamp".into());
         assert!(validate(&s, &c()).is_err());
     }
 }

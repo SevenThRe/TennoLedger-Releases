@@ -63,6 +63,7 @@ import {
   type FarmInventoryInput,
   type FarmSourceKind,
 } from './farmRoutesModel.ts';
+import { itemName } from './itemNames.ts';
 import {
   inventorySetState,
   type InventorySet,
@@ -1346,8 +1347,7 @@ function displayItemName(
   lang: WikiLanguage,
 ): string {
   if (!item) return fallbackId.split('/').at(-1) ?? fallbackId;
-  if (lang === 'en') return item.name;
-  return cleanZh(item.zh) ?? item.name;
+  return itemName(item, lang === 'en');
 }
 
 function getOfficialWiki(
@@ -1807,7 +1807,7 @@ export function planFarming(ctx: AssistantContext, input: PlanFarmingInput = {})
       missingCount: hasRecipe ? nonCreditMissing.length : g.toCraft > 0 ? 1 : 0,
       unknown: hasRecipe ? g.unknown : !knownDirectTarget,
     };
-    const zh = cleanZh(catItem?.zh ?? farmItem?.zh);
+    const zh = cleanZh(catItem?.zh) ?? cleanZh(farmItem?.zh);
     if (zh) summary.zh = zh;
     return summary;
   });
@@ -1834,7 +1834,7 @@ export function planFarming(ctx: AssistantContext, input: PlanFarmingInput = {})
       missing: req.missing,
       usedByNames,
     };
-    const zh = cleanZh(catItem?.zh ?? farmItem?.zh);
+    const zh = cleanZh(catItem?.zh) ?? cleanZh(farmItem?.zh);
     if (zh) material.zh = zh;
     allMissingMaterials.push(material);
   }
@@ -1866,7 +1866,7 @@ export function planFarming(ctx: AssistantContext, input: PlanFarmingInput = {})
       name: catItem?.name ?? farmItem?.name ?? id.split('/').at(-1) ?? id,
       missing,
     };
-    const zh = cleanZh(catItem?.zh ?? farmItem?.zh);
+    const zh = cleanZh(catItem?.zh) ?? cleanZh(farmItem?.zh);
     if (zh) entry.zh = zh;
     uncoveredMap.set(id, entry);
   };
@@ -2486,7 +2486,7 @@ export function getDailySnapshot(
   if (unownedFavorites.length > 0) {
     const names = unownedFavorites
       .slice(0, 3)
-      .map(f => (en ? f.name : f.zh ?? f.name))
+      .map(f => itemName(f, en))
       .join('、');
     suggestedPriorities.push({
       kind: 'favorites',
@@ -2539,7 +2539,7 @@ export function getDailySnapshot(
       deficit: routineRec.cryotic.deficit,
       insufficient: routineRec.cryotic.insufficient,
       topItems: routineRec.cryotic.topItems.slice(0, 3).map(item => ({
-        name: en ? item.name : (item.zh || item.name),
+        name: itemName(item, en),
         cryotic: item.cryotic,
       })),
     },
@@ -3772,7 +3772,7 @@ export function analyzeInventoryValue(
     if (minPrice > 0 && (unitPrice === null || unitPrice < minPrice)) continue;
 
     setValuationRows.push({ quantity: state.ready, price: unitPrice });
-    const zh = cleanZh(rawSet.zh ?? parent?.zh);
+    const zh = cleanZh(rawSet.zh) ?? cleanZh(parent?.zh);
     allReadySets.push({
       setId: rawSet.id,
       slug,
@@ -4104,8 +4104,7 @@ export function navigateApp(
       const slug = lookupMarketSlug(ctx, item.id, matchingSet?.slug);
       if (slug) {
         const isSetFallback = !lookupMarketSlug(ctx, item.id) && Boolean(matchingSet?.slug);
-        const zh = cleanZh(item.zh);
-        const localized = lang === 'en' ? item.name : zh ?? item.name;
+        const localized = itemName(item, lang === 'en');
         marketTarget = {
           id: item.id,
           slug,
@@ -4631,9 +4630,9 @@ function resolveRivenWeaponSlug(
   );
   if (catMatch) {
     const byId = weapons.find(w => w.id && w.id === catMatch.id && w.slug);
-    if (byId?.slug) return { slug: byId.slug, name: catMatch.zh || catMatch.name };
+    if (byId?.slug) return { slug: byId.slug, name: itemName(catMatch, false) };
     const byName = weapons.find(w => w.name.toLowerCase() === catMatch.name.toLowerCase() && w.slug);
-    if (byName?.slug) return { slug: byName.slug, name: catMatch.zh || catMatch.name };
+    if (byName?.slug) return { slug: byName.slug, name: itemName(catMatch, false) };
   }
 
   const fuzzyWeapon = weapons.find(w => w.slug && searchText(input, w.name, w.slug));

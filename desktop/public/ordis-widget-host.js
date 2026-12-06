@@ -3,6 +3,7 @@
 
   var DEFAULT_CHANNEL = 'tenno-widget-v1';
   var META_NAME = 'tenno-widget-init';
+  var TOKEN_ATTR = 'data-tenno-bridge-token';
   var doc = g.document;
   var parentWin = g.parent;
 
@@ -21,8 +22,25 @@
   }
 
   var initCfg = readMetaConfig() || {};
+
+  function readBridgeToken() {
+    if (doc && doc.body && typeof doc.body.getAttribute === 'function') {
+      var fromBody = doc.body.getAttribute(TOKEN_ATTR);
+      if (typeof fromBody === 'string' && fromBody.trim()) {
+        return fromBody.trim();
+      }
+    }
+    if (typeof initCfg.bridgeToken === 'string' && initCfg.bridgeToken) {
+      return initCfg.bridgeToken;
+    }
+    if (typeof initCfg.instanceNonce === 'string' && initCfg.instanceNonce) {
+      return initCfg.instanceNonce;
+    }
+    return '';
+  }
+
   var CHANNEL = typeof initCfg.channel === 'string' && initCfg.channel ? initCfg.channel : DEFAULT_CHANNEL;
-  var NONCE = typeof initCfg.instanceNonce === 'string' ? initCfg.instanceNonce : '';
+  var BRIDGE_TOKEN = readBridgeToken();
   var INITIAL_DATA = Object.prototype.hasOwnProperty.call(initCfg, 'initialData') ? initCfg.initialData : null;
   var LANG = initCfg.lang === 'en' ? 'en' : 'zh';
   var MIN_H = typeof initCfg.minHeight === 'number' && Number.isFinite(initCfg.minHeight) ? initCfg.minHeight : 120;
@@ -38,11 +56,12 @@
   }
 
   function postToHost(type, payload) {
-    if (!NONCE || !parentWin || typeof parentWin.postMessage !== 'function') return;
+    if (!BRIDGE_TOKEN || !parentWin || typeof parentWin.postMessage !== 'function') return;
     parentWin.postMessage(
       {
         channel: CHANNEL,
-        instanceNonce: NONCE,
+        bridgeToken: BRIDGE_TOKEN,
+        instanceNonce: BRIDGE_TOKEN,
         type: type,
         payload: payload,
       },
@@ -51,7 +70,7 @@
   }
 
   function postReadyOnce() {
-    if (readyPosted || !NONCE) return;
+    if (readyPosted || !BRIDGE_TOKEN) return;
     readyPosted = true;
     postToHost('ready', { lang: LANG });
   }
@@ -586,6 +605,9 @@
 
   function attachAutoResize() {
     if (!doc) return;
+    if (!BRIDGE_TOKEN) {
+      BRIDGE_TOKEN = readBridgeToken();
+    }
     if (typeof g.ResizeObserver === 'function') {
       var observer = new g.ResizeObserver(function () {
         reportHeight();
@@ -597,12 +619,18 @@
     reportHeight();
   }
 
-  if (!NONCE && typeof g.addEventListener === 'function') {
+  if (!BRIDGE_TOKEN && typeof g.addEventListener === 'function') {
     var onInitMessage = function (ev) {
-      if (NONCE || !ev || ev.source !== parentWin || !ev.data || typeof ev.data !== 'object') return;
+      if (BRIDGE_TOKEN || !ev || ev.source !== parentWin || !ev.data || typeof ev.data !== 'object') return;
       if (ev.data.channel !== CHANNEL || ev.data.type !== 'init') return;
-      if (typeof ev.data.instanceNonce !== 'string' || !ev.data.instanceNonce) return;
-      NONCE = ev.data.instanceNonce;
+      var incomingToken =
+        typeof ev.data.bridgeToken === 'string' && ev.data.bridgeToken
+          ? ev.data.bridgeToken
+          : typeof ev.data.instanceNonce === 'string' && ev.data.instanceNonce
+            ? ev.data.instanceNonce
+            : '';
+      if (!incomingToken) return;
+      BRIDGE_TOKEN = incomingToken;
       if (Object.prototype.hasOwnProperty.call(ev.data, 'initialData')) {
         INITIAL_DATA = ev.data.initialData;
       }

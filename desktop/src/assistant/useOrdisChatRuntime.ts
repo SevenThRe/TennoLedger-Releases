@@ -5,6 +5,8 @@
  * zero-token local habit profiling, automatic post-turn memory consolidation,
  * stateful emotion injection, model context-window budgeting, and turn emotion progression.
  */
+import { emit } from '@tauri-apps/api/event';
+import { native } from '../api.ts';
 import {
   isOrdisAiReady,
   type AssistantConfig,
@@ -59,6 +61,7 @@ import type { OrbiterShipLogBrief } from './memoryReflectionModel.ts';
 import {
   getLastAutoSleepReflectionAt,
   getLastShipLog,
+  getMemoryScopeEpoch,
   getOrdisAutoLearnEnabled,
   listOrdisEpisodes,
   listOrdisMemories,
@@ -74,6 +77,7 @@ import {
   searchOrdisEpisodes,
   searchOrdisMemoriesHybrid,
   setLastAutoSleepReflectionAt,
+  type MemoryWriteGuardOptions,
   type OrdisEmbeddingRuntimeConfig,
   type OrdisSleepReflectionResult,
 } from './memoryRuntime.ts';
@@ -85,13 +89,24 @@ import type {
   OrdisAmbientEvent,
   OrdisGlitchIntensity,
 } from './promptModel.ts';
+import { prepareOrdisStyleContext } from './styleRuntime.ts';
 import {
   defaultOrdisEmotionState,
   formatEmotionBlockForPrompt,
   inferUserTurnSentiment,
   type OrdisEmotionState,
 } from '../ordisEmotionModel.ts';
+import {
+  NATIVE_ORDIS_DIRECTOR_EVENT,
+  ORDIS_DIRECTOR_EVENT,
+} from '../ordisDirectorModel.ts';
 import type { OrdisMood } from '../ordisModel.ts';
+import type { OrdisVoicePrefs } from '../ordisVoiceModel.ts';
+import {
+  createOrdisSpeechStreamer,
+  speakFastReflexAck,
+  type OrdisSpeechStreamer,
+} from '../ordisVoiceRuntime.ts';
 import type { TodoItem } from '../todoModel.ts';
 import type { Ledger } from '../api.ts';
 import type { WorldStatus } from '../worldModel.ts';
@@ -104,6 +119,286 @@ const DEFAULT_EPISODE_PROMPT_BUDGET = 260;
 const COMBINED_MEMORY_PROMPT_CAP = 1520;
 const AUTO_SLEEP_REFLECTION_INTERVAL_MS = 6 * 3_600_000;
 const AUTO_SLEEP_REFLECTION_MIN_EPISODES = 4;
+const inFlightSleepReflectionScopes = new Set<string>();
+
+export type OrdisTurnStreamSnapshot = {
+  text: string;
+  reasoning: string;
+  tools: AssistantToolActivity[];
+  cards: AssistantResultCard[];
+};
+
+export function applyDraftCardPatches(
+  cards: readonly AssistantResultCard[],
+  patches: ReadonlyMap<string, Partial<AssistantResultCard>>,
+): AssistantResultCard[] {
+  if (patches.size === 0) return [...cards];
+  return cards.map(card => {
+    const patch = patches.get(card.id);
+    return patch ? ({ ...card, ...patch } as AssistantResultCard) : card;
+  });
+}
+
+export function recordTurnToolActivity(
+  turnToolLog: AssistantToolActivity[],
+  activity: AssistantToolActivity,
+): AssistantToolActivity[] {
+  if (activity.status === 'running') {
+    turnToolLog.push({ ...activity });
+    return turnToolLog;
+  }
+  const incomingCallId = (activity as { toolCallId?: string }).toolCallId;
+  let matchIndex = -1;
+  if (incomingCallId) {
+    for (let i = turnToolLog.length - 1; i >= 0; i -= 1) {
+      const itemCallId = (turnToolLog[i] as { toolCallId?: string }).toolCallId;
+      if (itemCallId === incomingCallId && turnToolLog[i].status === 'running') {
+        matchIndex = i;
+        break;
+      }
+    }
+  }
+  if (matchIndex < 0) {
+    for (let i = turnToolLog.length - 1; i >= 0; i -= 1) {
+      if (turnToolLog[i].tool === activity.tool && turnToolLog[i].status === 'running') {
+        matchIndex = i;
+        break;
+      }
+    }
+  }
+  if (matchIndex >= 0) {
+    turnToolLog[matchIndex] = { ...activity };
+  } else {
+    turnToolLog.push({ ...activity });
+  }
+  return turnToolLog;
+}
+
+export function emitAudioSegmentDirectorCue(seg: {
+  index: number;
+  glitch?: boolean;
+  mood?: OrdisMood;
+}): void {
+  const cue = seg.glitch
+    ? {
+        id: `audio-glitch-${Date.now()}-${seg.index}`,
+        source: 'glitch_span' as const,
+        steps: [{ mood: 'glitch' as const, action: 'idle_glitch' as const, durationMs: 1100 }],
+      }
+    : seg.mood && seg.mood !== 'idle' && seg.mood !== 'docked'
+      ? {
+          id: `audio-mood-${Date.now()}-${seg.index}`,
+          source: 'inline_tag' as const,
+          steps: [{ mood: seg.mood, durationMs: 1400 }],
+        }
+      : null;
+  if (!cue) return;
+  try {
+    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(ORDIS_DIRECTOR_EVENT, { detail: cue }));
+    }
+  } catch {
+    // ignore non-browser env
+  }
+  if (native) {
+    void emit(NATIVE_ORDIS_DIRECTOR_EVENT, cue).catch(() => {});
+  }
+}
+
+export function createOrdisTurnStreamOrchestrator(options: {
+  lang: 'en' | 'zh';
+  abortSignal: AbortSignal;
+  isCurrent: () => boolean;
+  getVoicePrefs: () => OrdisVoicePrefs;
+  getDraftCardPatches: () => ReadonlyMap<string, Partial<AssistantResultCard>>;
+  voiceInitiated?: boolean;
+  flushIntervalMs?: number;
+  fastReflexDelayMs?: number;
+  transformStreamingCards?: (cards: readonly AssistantResultCard[]) => AssistantResultCard[];
+  onFlush: (snapshot: OrdisTurnStreamSnapshot) => void;
+  onToolActivityChange?: (
+    activity: AssistantToolActivity,
+    tools: AssistantToolActivity[],
+  ) => void;
+  onToolsReset?: () => void;
+  onCardsChanged?: (cards: AssistantResultCard[], bufferedText: string) => void;
+  onSpeechStart?: (streamer: OrdisSpeechStreamer) => void;
+  onSpeechClear?: () => void;
+}) {
+  const flushIntervalMs = options.flushIntervalMs ?? 50;
+  const fastReflexDelayMs = options.fastReflexDelayMs ?? 950;
+  let bufferedText = '';
+  let bufferedReasoning = '';
+  const turnToolLog: AssistantToolActivity[] = [];
+  let liveCards: AssistantResultCard[] = [];
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  let fastReflexTimer: ReturnType<typeof setTimeout> | null = null;
+  let fastReflexFired = false;
+  let receivedFirstText = false;
+  const speechState: { streamer: OrdisSpeechStreamer | null; started: boolean } = {
+    streamer: null,
+    started: false,
+  };
+
+  const clearFlushTimer = () => {
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+  };
+
+  const clearFastReflexTimer = () => {
+    if (fastReflexTimer !== null) {
+      clearTimeout(fastReflexTimer);
+      fastReflexTimer = null;
+    }
+  };
+
+  const getPatchedCards = (cards: readonly AssistantResultCard[] = liveCards) =>
+    applyDraftCardPatches(cards, options.getDraftCardPatches());
+
+  const getSnapshot = (): OrdisTurnStreamSnapshot => ({
+    text: bufferedText,
+    reasoning: bufferedReasoning,
+    tools: [...turnToolLog],
+    cards: getPatchedCards(),
+  });
+
+  const flushNow = () => {
+    clearFlushTimer();
+    if (!options.isCurrent()) return;
+    options.onFlush(getSnapshot());
+  };
+
+  const scheduleFlush = () => {
+    if (flushTimer !== null) return;
+    flushTimer = setTimeout(flushNow, flushIntervalMs);
+  };
+
+  const cancelSpeech = () => {
+    clearFastReflexTimer();
+    if (speechState.streamer) {
+      speechState.streamer.cancel();
+      speechState.streamer = null;
+    }
+    options.onSpeechClear?.();
+  };
+
+  const onAbort = () => {
+    cancelSpeech();
+  };
+  options.abortSignal.addEventListener('abort', onAbort, { once: true });
+
+  const callbacks = {
+    onTextDelta: (_delta: string, fullText: string) => {
+      receivedFirstText = true;
+      clearFastReflexTimer();
+      bufferedText = fullText;
+      scheduleFlush();
+    },
+    onRawTextDelta: (rawDelta: string, _rawFullText: string, detectedMood: OrdisMood) => {
+      receivedFirstText = true;
+      clearFastReflexTimer();
+      if (!rawDelta || options.abortSignal.aborted || !options.isCurrent()) return;
+      const vpLive = options.getVoicePrefs();
+      if (!vpLive.ttsEnabled || !vpLive.ttsAutoReadReplies) return;
+      if (!speechState.streamer) {
+        speechState.streamer = createOrdisSpeechStreamer({
+          prefs: vpLive,
+          lang: options.lang,
+          mood: detectedMood,
+          onSegmentPlayStart: emitAudioSegmentDirectorCue,
+        });
+        speechState.started = true;
+        options.onSpeechStart?.(speechState.streamer);
+      } else {
+        speechState.streamer.setMood?.(detectedMood);
+      }
+      speechState.streamer.push(rawDelta);
+    },
+    onReasoningDelta: (_delta: string, fullReasoning: string) => {
+      bufferedReasoning = fullReasoning;
+      scheduleFlush();
+    },
+    onToolActivity: (activity: AssistantToolActivity) => {
+      if (options.abortSignal.aborted || !options.isCurrent()) return;
+      recordTurnToolActivity(turnToolLog, activity);
+      if (
+        activity.status === 'running' &&
+        options.voiceInitiated &&
+        !receivedFirstText &&
+        !fastReflexFired &&
+        fastReflexTimer === null &&
+        options.getVoicePrefs().ttsEnabled &&
+        options.getVoicePrefs().fastReflexEnabled !== false
+      ) {
+        fastReflexTimer = setTimeout(() => {
+          fastReflexTimer = null;
+          if (
+            !receivedFirstText &&
+            !fastReflexFired &&
+            !options.abortSignal.aborted &&
+            options.isCurrent()
+          ) {
+            fastReflexFired = true;
+            void speakFastReflexAck(options.getVoicePrefs(), options.lang);
+          }
+        }, fastReflexDelayMs);
+      }
+      if (options.onToolActivityChange) {
+        options.onToolActivityChange(activity, [...turnToolLog]);
+      } else {
+        flushNow();
+      }
+    },
+    onToolsReset: () => {
+      if (options.abortSignal.aborted || !options.isCurrent()) return;
+      turnToolLog.length = 0;
+      if (options.onToolsReset) {
+        options.onToolsReset();
+      } else {
+        flushNow();
+      }
+    },
+    onCardsUpdate: (nextCards: AssistantResultCard[]) => {
+      if (options.abortSignal.aborted || !options.isCurrent()) return;
+      liveCards = options.transformStreamingCards
+        ? options.transformStreamingCards(nextCards)
+        : [...nextCards];
+      if (options.onCardsChanged) {
+        options.onCardsChanged(getPatchedCards(), bufferedText);
+      } else {
+        flushNow();
+      }
+    },
+  };
+
+  return {
+    callbacks,
+    getSnapshot,
+    applyFinalCardPatches: (cards: readonly AssistantResultCard[]) =>
+      applyDraftCardPatches(cards, options.getDraftCardPatches()),
+    getSpeechState: () => ({
+      started: speechState.started,
+      streamer: speechState.streamer,
+    }),
+    takeActiveStreamer: (): { streamer: OrdisSpeechStreamer | null; started: boolean } => {
+      const active = speechState.streamer;
+      speechState.streamer = null;
+      return { streamer: active, started: speechState.started };
+    },
+    clearTimers: () => {
+      clearFlushTimer();
+      clearFastReflexTimer();
+    },
+    cancelSpeech,
+    dispose: () => {
+      clearFlushTimer();
+      clearFastReflexTimer();
+      options.abortSignal.removeEventListener('abort', onAbort);
+    },
+  };
+}
 
 export function buildAmbientBalancesFromCollection(
   collection: LiveCollectionWithUpgrades | null | undefined,
@@ -471,9 +766,14 @@ export async function maybeRunAutomaticSleepReflection(params: {
     inlineApiKey?: string;
   };
   nowMs?: number;
+  abortSignal?: AbortSignal;
+  scopeEpoch?: number;
 }): Promise<OrdisSleepReflectionResult | null> {
-  const { accountScope, lang, llm } = params;
+  const { accountScope, lang, llm, abortSignal } = params;
   const nowMs = params.nowMs ?? Date.now();
+  if (abortSignal?.aborted) {
+    return null;
+  }
   if (!llm || !isOrdisAiReady(llm.config, llm.hasSavedKey, llm.inlineApiKey ?? '')) {
     return null;
   }
@@ -484,50 +784,72 @@ export async function maybeRunAutomaticSleepReflection(params: {
   if (lastAt > 0 && nowMs - lastAt < AUTO_SLEEP_REFLECTION_INTERVAL_MS) {
     return null;
   }
-  const episodes = await listOrdisEpisodes({
-    accountScope,
-    limit: AUTO_SLEEP_REFLECTION_MIN_EPISODES + 2,
-  }).catch(() => [] as OrdisEpisodeEntry[]);
-  if (episodes.length < AUTO_SLEEP_REFLECTION_MIN_EPISODES) {
+  const scopeKey = (accountScope ?? '').trim() || 'default';
+  if (inFlightSleepReflectionScopes.has(scopeKey)) {
     return null;
   }
 
-  setLastAutoSleepReflectionAt(accountScope, nowMs);
-  const habitProfile = buildLocalHabitProfile(
-    {
-      recentQueries: listOrdisRecentQueries(accountScope),
-      workflowActions: listOrdisWorkflowActions(accountScope),
-    },
-    lang,
-  );
-  const embeddingConfig =
-    llm.config.embeddingMode === 'api_hybrid' ? llm : undefined;
+  inFlightSleepReflectionScopes.add(scopeKey);
+  try {
+    const episodes = await listOrdisEpisodes({
+      accountScope,
+      limit: AUTO_SLEEP_REFLECTION_MIN_EPISODES + 2,
+    }).catch(() => [] as OrdisEpisodeEntry[]);
+    if (abortSignal?.aborted || episodes.length < AUTO_SLEEP_REFLECTION_MIN_EPISODES) {
+      return null;
+    }
 
-  return runOrdisSleepTimeReflection({
-    accountScope,
-    lang,
-    habitProfile,
-    embeddingConfig,
-    nowMs,
-    llmReflector: async promptInput => {
-      let rawText = '';
-      await runBackgroundMemoryConsolidationLlm({
-        config: llm.config,
-        profileId: llm.profileId,
-        hasSavedKey: llm.hasSavedKey,
-        inlineApiKey: llm.inlineApiKey,
-        existingEntries: [],
-        userText: '',
-        assistantText: '',
-        lang,
-        customPrompt: promptInput,
-        onRawText: text => {
-          rawText = text;
-        },
-      }).catch(() => []);
-      return rawText;
-    },
-  }).catch(() => null);
+    const habitProfile = buildLocalHabitProfile(
+      {
+        recentQueries: listOrdisRecentQueries(accountScope),
+        workflowActions: listOrdisWorkflowActions(accountScope),
+      },
+      lang,
+    );
+    const embeddingConfig =
+      llm.config.embeddingMode === 'api_hybrid' ? llm : undefined;
+
+    const guard: MemoryWriteGuardOptions = {
+      ...(abortSignal ? { abortSignal } : {}),
+      ...(params.scopeEpoch !== undefined ? { scopeEpoch: params.scopeEpoch } : {}),
+      ...(accountScope !== undefined ? { expectedAccountScope: accountScope } : {}),
+    };
+
+    const result = await runOrdisSleepTimeReflection({
+      accountScope,
+      lang,
+      habitProfile,
+      embeddingConfig,
+      nowMs,
+      ...guard,
+      llmReflector: async promptInput => {
+        if (abortSignal?.aborted) return '';
+        let rawText = '';
+        await runBackgroundMemoryConsolidationLlm({
+          config: llm.config,
+          profileId: llm.profileId,
+          hasSavedKey: llm.hasSavedKey,
+          inlineApiKey: llm.inlineApiKey,
+          existingEntries: [],
+          userText: '',
+          assistantText: '',
+          lang,
+          customPrompt: promptInput,
+          onRawText: text => {
+            rawText = text;
+          },
+        }).catch(() => []);
+        return rawText;
+      },
+    }).catch(() => null);
+
+    if (result && !result.aborted && !abortSignal?.aborted) {
+      setLastAutoSleepReflectionAt(accountScope, nowMs);
+    }
+    return result && !result.aborted ? result : null;
+  } finally {
+    inFlightSleepReflectionScopes.delete(scopeKey);
+  }
 }
 
 export function consolidateCompletedOrdisTurn(params: {
@@ -536,6 +858,8 @@ export function consolidateCompletedOrdisTurn(params: {
   assistantText: string;
   lang: WikiLanguage;
   aborted?: boolean;
+  abortSignal?: AbortSignal;
+  scopeEpoch?: number;
   llmConsolidation?: {
     config: AssistantConfig;
     profileId?: string;
@@ -543,26 +867,36 @@ export function consolidateCompletedOrdisTurn(params: {
     inlineApiKey?: string;
   };
 }): void {
-  if (params.aborted) return;
+  if (params.aborted || params.abortSignal?.aborted) return;
   if (!getOrdisAutoLearnEnabled(params.accountScope)) return;
-  recordOrdisRecentQuery(params.accountScope, params.userText);
+  const effectiveScopeEpoch = params.scopeEpoch ?? getMemoryScopeEpoch();
+  if (effectiveScopeEpoch === getMemoryScopeEpoch()) {
+    recordOrdisRecentQuery(params.accountScope, params.userText);
+  }
   const llm = params.llmConsolidation;
   const shouldRunLlm = shouldRunBackgroundSemanticConsolidation(llm, params.userText);
   const episodicEnabled = llm?.config.episodicMemoryEnabled !== false;
   const embeddingConfig =
     llm && llm.config.embeddingMode === 'api_hybrid' ? llm : undefined;
 
+  const guard: MemoryWriteGuardOptions = {
+    ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
+    scopeEpoch: effectiveScopeEpoch,
+    ...(params.accountScope !== undefined ? { expectedAccountScope: params.accountScope } : {}),
+  };
+
   void (async () => {
-    // 1. Always run deterministic regex consolidation immediately (zero-latency fallback).
-    await runPostTurnMemoryConsolidation({
+    if (params.abortSignal?.aborted) return;
+    const det = await runPostTurnMemoryConsolidation({
       accountScope: params.accountScope,
       userText: params.userText,
       assistantText: params.assistantText,
       lang: params.lang,
       embeddingConfig,
-    }).catch(() => {});
+      ...guard,
+    }).catch(() => ({ applied: [], prunedIds: [], aborted: false }));
+    if (det.aborted || params.abortSignal?.aborted) return;
 
-    // 2. Record significant user turns into episodic log when enabled (secrets filtered).
     const cleanUser = normalizeMemoryContent(params.userText);
     const cleanAssistant = normalizeMemoryContent(params.assistantText);
     if (
@@ -588,40 +922,39 @@ export function consolidateCompletedOrdisTurn(params: {
       }).catch(() => false);
     }
 
-    // 3. Opt-out LLM semantic consolidation when key is available & semanticMemoryEnabled !== false.
+    if (params.abortSignal?.aborted) return;
     if (shouldRunLlm && llm) {
-      const existing = await listOrdisMemories({
+      await runPostTurnMemoryConsolidation({
         accountScope: params.accountScope,
-        limit: 60,
-        includeExpired: false,
-      }).catch(() => [] as OrdisMemoryEntry[]);
-      const llmOps = await runBackgroundMemoryConsolidationLlm({
-        config: llm.config,
-        profileId: llm.profileId,
-        hasSavedKey: llm.hasSavedKey,
-        inlineApiKey: llm.inlineApiKey,
-        existingEntries: existing,
-        userText: params.userText,
-        assistantText: params.assistantText,
+        userText: '',
+        assistantText: '',
         lang: params.lang,
-      }).catch(() => []);
-      if (Array.isArray(llmOps) && llmOps.length > 0) {
-        await runPostTurnMemoryConsolidation({
-          accountScope: params.accountScope,
-          userText: '',
-          assistantText: '',
-          lang: params.lang,
-          extraOps: llmOps,
-          embeddingConfig,
-        }).catch(() => {});
-      }
+        embeddingConfig,
+        ...guard,
+        proposeExtraOps: async existing => {
+          if (params.abortSignal?.aborted) return [];
+          const llmOps = await runBackgroundMemoryConsolidationLlm({
+            config: llm.config,
+            profileId: llm.profileId,
+            hasSavedKey: llm.hasSavedKey,
+            inlineApiKey: llm.inlineApiKey,
+            existingEntries: existing.slice(0, 60),
+            userText: params.userText,
+            assistantText: params.assistantText,
+            lang: params.lang,
+          }).catch(() => []);
+          return Array.isArray(llmOps) ? llmOps : [];
+        },
+      }).catch(() => {});
     }
 
-    if (llm) {
+    if (llm && !params.abortSignal?.aborted) {
       await maybeRunAutomaticSleepReflection({
         accountScope: params.accountScope,
         lang: params.lang,
         llm,
+        abortSignal: params.abortSignal,
+        scopeEpoch: effectiveScopeEpoch,
       }).catch(() => null);
     }
   })();
@@ -661,6 +994,7 @@ export async function executeUnifiedOrdisTurn(params: {
   onRawTextDelta?: (rawDelta: string, rawFullText: string, detectedMood: OrdisMood) => void;
   onReasoningDelta?: (delta: string, fullReasoning: string) => void;
   onToolActivity?: (activity: AssistantToolActivity) => void;
+  onToolsReset?: () => void;
   onCardsUpdate?: (cards: AssistantResultCard[]) => void;
 }): Promise<{
   response: AssistantTurnResult;
@@ -673,6 +1007,7 @@ export async function executeUnifiedOrdisTurn(params: {
   habitProfile: LocalHabitProfile;
 }> {
   const en = params.lang === 'en';
+  const turnScopeEpoch = getMemoryScopeEpoch();
   const recentHistoryQueries = [
     ...(params.recentQueries ?? []),
     ...params.history
@@ -688,7 +1023,8 @@ export async function executeUnifiedOrdisTurn(params: {
     surface: params.surface,
   });
 
-  const [staticLoaded, promptMind] = await Promise.all([
+  const turnSentiment = inferUserTurnSentiment(params.newUserPrompt);
+  const [staticLoaded, promptMind, styleMind] = await Promise.all([
     params.staticData
       ? Promise.resolve(params.staticData)
       : loadAssistantStaticData(),
@@ -714,6 +1050,16 @@ export async function executeUnifiedOrdisTurn(params: {
               inlineApiKey: params.inlineApiKey,
             }
           : undefined,
+    }),
+    prepareOrdisStyleContext({
+      accountScope: params.accountScope,
+      personaOrProfileId: params.persona,
+      lang: params.lang,
+      query: params.newUserPrompt,
+      sentimentHint: turnSentiment,
+      ambient: params.ambient,
+      surface: params.surface,
+      elasticTier: elastic.tier,
     }),
   ]);
 
@@ -776,11 +1122,13 @@ export async function executeUnifiedOrdisTurn(params: {
     inlineApiKey: params.inlineApiKey,
     lang: params.lang,
     persona: params.persona,
+    styleProfile: styleMind.styleProfile,
     surface: params.surface,
     glitchIntensity: promptMind.glitchIntensity,
     ambient: params.ambient,
     memoryBlock: promptMind.memoryBlock || undefined,
     emotionBlock: promptMind.emotionBlock || undefined,
+    styleBlock: styleMind.styleBlock || undefined,
     contextLength: params.contextLength,
     messages: turnMessages,
     ctx,
@@ -790,23 +1138,29 @@ export async function executeUnifiedOrdisTurn(params: {
     onRawTextDelta: params.onRawTextDelta,
     onReasoningDelta: params.onReasoningDelta,
     onToolActivity: params.onToolActivity,
+    onToolsReset: params.onToolsReset,
     onCardsUpdate: params.onCardsUpdate,
   });
 
-  if (!params.abortSignal?.aborted && response.toolRuns?.length > 0) {
+  if (
+    !params.abortSignal?.aborted &&
+    response.toolRuns?.length > 0 &&
+    getMemoryScopeEpoch() === turnScopeEpoch
+  ) {
     const derivedWorkflows = deriveWorkflowActionsFromToolRuns(response.toolRuns);
     if (derivedWorkflows.length > 0) {
       recordOrdisWorkflowActions(params.accountScope, derivedWorkflows);
     }
   }
 
-  // Non-blocking post-turn automatic memory consolidation (strictly scoped & skipped if aborted)
   consolidateCompletedOrdisTurn({
     accountScope: params.accountScope,
     userText: params.newUserPrompt,
     assistantText: response.text ?? '',
     lang: params.lang,
     aborted: Boolean(params.abortSignal?.aborted),
+    abortSignal: params.abortSignal,
+    scopeEpoch: turnScopeEpoch,
     llmConsolidation: {
       config: params.config,
       profileId: params.profileId,
@@ -816,10 +1170,18 @@ export async function executeUnifiedOrdisTurn(params: {
   });
 
   const sentimentHint = inferUserTurnSentiment(params.newUserPrompt);
-  const nextEmotion = await recordOrdisEmotionEvent(params.accountScope, {
-    type: 'chat_turn',
-    sentimentHint,
-  }).catch(() => promptMind.emotionState);
+  const nextEmotion = await recordOrdisEmotionEvent(
+    params.accountScope,
+    {
+      type: 'chat_turn',
+      sentimentHint,
+    },
+    {
+      ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
+      scopeEpoch: turnScopeEpoch,
+      ...(params.accountScope !== undefined ? { expectedAccountScope: params.accountScope } : {}),
+    },
+  ).catch(() => promptMind.emotionState);
 
   return {
     response,

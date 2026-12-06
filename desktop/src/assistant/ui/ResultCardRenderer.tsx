@@ -1,21 +1,10 @@
 import {
   ArrowUpRight,
-  Award,
   Check,
-  Coins,
   Copy,
   ExternalLink,
-  Flame,
-  ListChecks,
-  MapPin,
-  Package,
   PictureInPicture2,
   Plus,
-  Scale,
-  Sparkles,
-  Star,
-  Store,
-  Zap,
 } from 'lucide-react';
 import { memo, useId, useState } from 'react';
 import type { AssistantResultCard, RivenRollEvaluation } from '../../assistantConfigModel';
@@ -31,7 +20,12 @@ import MissingPurchaseCard from './MissingPurchaseCard';
 import ToolForgeVerificationCard from './ToolForgeVerificationCard';
 import WebSearchCard from './WebSearchCard';
 import WidgetSandboxCard from './WidgetSandboxCard';
-import { APP_OPEN_ITEM_DETAIL_EVENT } from '../appCapabilitiesModel';
+import {
+  APP_OPEN_ITEM_DETAIL_EVENT,
+  buildAppActionProposalPlan,
+} from '../appCapabilitiesModel';
+import { createAppCapabilitiesHooks } from '../appHooksRuntime';
+import { executeSemanticUiAction } from '../agentNative/semanticUiRuntime';
 import {
   reverifyCustomTool,
   reverifyStandingWatcher,
@@ -39,7 +33,12 @@ import {
   verifyAndSaveCustomTool,
   verifyAndSaveStandingWatcher,
 } from '../agentNative/toolForgeRuntime';
-import type { StandingWatcherEventKind, ToolVerificationCase } from '../agentNative/contractsModel';
+import { resolveDirectStagedAction } from '../agentNative/widgetSandboxModel';
+import type {
+  StagedUiOrAppAction,
+  StandingWatcherEventKind,
+  ToolVerificationCase,
+} from '../agentNative/contractsModel';
 
 export type ResultCardRendererProps = {
   card: AssistantResultCard;
@@ -53,6 +52,7 @@ export type ResultCardRendererProps = {
   onFocusTodo: (todoId?: string, readyOnly?: boolean) => void;
   onOpenHud: () => void;
   onAddFavorites?: (itemIds: string[]) => Promise<void> | void;
+  onExecuteStagedAction?: (action: StagedUiOrAppAction) => Promise<boolean | void> | boolean | void;
   onQuickPrompt?: (prompt: string) => void;
   onAskFollowUp?: (prompt: string) => void;
   onCardStateChange?: (cardId: string, patch: Partial<AssistantResultCard>) => void;
@@ -155,6 +155,7 @@ function ResultCardRenderer({
   onFocusTodo,
   onOpenHud,
   onAddFavorites,
+  onExecuteStagedAction,
   onQuickPrompt,
   onAskFollowUp,
   onCardStateChange,
@@ -182,7 +183,7 @@ function ResultCardRenderer({
         <div className="cmdBentoRow">
           <div className="cmdBentoMain">
             <div className="cmdBentoTitleLine">
-              <ListChecks size={14} className={isReady ? 'cmdMintIcon' : 'cmdAccentIcon'} />
+              <img className="cmdAssetIcon" src="/reference/ui/tick.png" alt="" />
               <strong>{card.title}</strong>
               {badge && (
                 <span className={`cmdPillMicro ${isReady ? 'is-mint' : 'is-slate'}`}>{badge}</span>
@@ -252,7 +253,7 @@ function ResultCardRenderer({
         <div className="cmdBentoStack">
           <div className="cmdBentoRow">
             <div className="cmdBentoTitleLine">
-              {card.favorite && <Star size={13} className="cmdAccentIcon" />}
+              {card.favorite && <img className="cmdAssetIcon is-xs" src="/reference/ui/star2.png" alt="" />}
               <strong>{displayName}</strong>
             </div>
             <div className="cmdPillRow">
@@ -292,7 +293,7 @@ function ResultCardRenderer({
                       .catch(() => {});
                   }}
                 >
-                  <Star size={12} />
+                  <img className="cmdAssetIcon is-xs" src="/reference/ui/star2.png" alt="" />
                   <span>{L('收藏', 'Favorite')}</span>
                 </button>
               )}
@@ -328,7 +329,7 @@ function ResultCardRenderer({
                   className="cmdGhostCardBtn is-accent"
                   onClick={() => onOpenTrade(card.tradeTarget!)}
                 >
-                  <Store size={12} />
+                  <img className="cmdAssetIcon is-xs" src="/reference/ui/wfMarketIcon.png" alt="" />
                   <span>{L('交易', 'Trade')}</span>
                 </button>
               )}
@@ -355,7 +356,7 @@ function ResultCardRenderer({
         <div className="cmdBentoStack">
           <div className="cmdBentoRow">
             <div className="cmdBentoTitleLine">
-              <MapPin size={13} className={card.suggested ? 'cmdMintIcon' : 'cmdMutedIcon'} />
+              <img className="cmdAssetIcon is-xs" src="/reference/ui/galaxy.png" alt="" />
               <strong>{card.location}</strong>
               {card.rotation && <span className="cmdPillMicro is-slate">{card.rotation}</span>}
             </div>
@@ -427,7 +428,7 @@ function ResultCardRenderer({
         <div className="cmdBentoStack">
           <div className="cmdBentoRow">
             <div className="cmdBentoTitleLine">
-              <Flame size={13} className="cmdAccentIcon" />
+              <img className="cmdAssetIcon is-xs" src="/reference/ui/fissure.webp" alt="" />
               <strong>{card.name}</strong>
               {card.vaulted === true && (
                 <span className="cmdPillMicro is-muted">{L('入库', 'Vaulted')}</span>
@@ -489,7 +490,7 @@ function ResultCardRenderer({
         <div className="cmdBentoStack">
           <div className="cmdBentoRow">
             <div className="cmdBentoTitleLine">
-              <Award size={14} className="cmdAccentIcon" />
+              <img className="cmdAssetIcon" src="/reference/ui/mastered_laurel.png" alt="" />
               <strong className="cmdTabular">
                 {card.masteryRank !== null
                   ? `MR ${card.masteryRank}`
@@ -533,7 +534,7 @@ function ResultCardRenderer({
         <div className="cmdBentoStack">
           <div className="cmdBentoRow">
             <div className="cmdBentoTitleLine">
-              <Coins size={14} className="cmdAccentIcon" />
+              <img className="cmdAssetIcon" src="/reference/ui/platinum.png" alt="" />
               <strong>{L('库存估值快照', 'Inventory Valuation')}</strong>
             </div>
             <div className="cmdPillRow">
@@ -569,7 +570,7 @@ function ResultCardRenderer({
         <div className="cmdBentoRow">
           <div className="cmdBentoMain">
             <div className="cmdBentoTitleLine">
-              <Zap size={13} className={card.urgency === 'high' ? 'cmdAccentIcon' : 'cmdMintIcon'} />
+              <img className="cmdAssetIcon is-xs" src="/reference/ui/Sortie_b.webp" alt="" />
               <strong>{card.title}</strong>
             </div>
             {card.detail && <p className="cmdBentoSub">{card.detail}</p>}
@@ -604,7 +605,7 @@ function ResultCardRenderer({
         <div className="cmdBentoStack">
           <div className="cmdBentoRow">
             <div className="cmdBentoTitleLine">
-              <Store size={13} className="cmdAccentIcon" />
+              <img className="cmdAssetIcon is-xs" src="/reference/ui/wfMarketIcon.png" alt="" />
               <strong>{displayName}</strong>
               {card.rank !== undefined && (
                 <span className="cmdPillMicro is-muted cmdTabular">R{card.rank}</span>
@@ -638,7 +639,7 @@ function ResultCardRenderer({
                     )
                   }
                 >
-                  <Coins size={12} />
+                  <img className="cmdAssetIcon is-xs" src="/reference/ui/platinum.png" alt="" />
                   <span>{L('草拟卖单', 'Draft Sell')}</span>
                 </button>
               )}
@@ -656,7 +657,7 @@ function ResultCardRenderer({
                   className="cmdGhostCardBtn is-accent"
                   onClick={() => onOpenTrade(card.tradeTarget!)}
                 >
-                  <Store size={12} />
+                  <img className="cmdAssetIcon is-xs" src="/reference/ui/wfMarketIcon.png" alt="" />
                   <span>{L('打开盘口', 'Open Book')}</span>
                 </button>
               )}
@@ -722,7 +723,7 @@ function ResultCardRenderer({
         <div className="cmdBentoStack">
           <div className="cmdBentoRow">
             <div className="cmdBentoTitleLine">
-              <Sparkles size={14} className="cmdAccentIcon" />
+              <img className="cmdAssetIcon" src="/reference/ui/prime.png" alt="" />
               <strong>{L('阿耶 → Prime 重生收益测算', 'Aya → Prime Resurgence Plan')}</strong>
               <span className="cmdBentoSub cmdTabular">
                 {L(`剩余 ${card.rotationCountdown}`, `Ends ${card.rotationCountdown}`)}
@@ -757,9 +758,9 @@ function ResultCardRenderer({
           <div className="cmdBentoMain">
             <div className="cmdBentoTitleLine">
               {card.actionKind === 'favorites' ? (
-                <Star size={13} className="cmdAccentIcon" />
+                <img className="cmdAssetIcon is-xs" src="/reference/ui/star2.png" alt="" />
               ) : (
-                <Package size={13} className="cmdMintIcon" />
+                <img className="cmdAssetIcon is-xs" src="/reference/ui/misc.png" alt="" />
               )}
               <strong>{card.title}</strong>
             </div>
@@ -772,7 +773,7 @@ function ResultCardRenderer({
                 className="cmdGhostCardBtn is-accent"
                 onClick={() => onOpenTrade(card.tradeTarget!)}
               >
-                <Store size={12} />
+                <img className="cmdAssetIcon is-xs" src="/reference/ui/wfMarketIcon.png" alt="" />
                 <span>{L('交易', 'Trade')}</span>
               </button>
             )}
@@ -857,7 +858,7 @@ function ResultCardRenderer({
         <div className="cmdBentoStack">
           <div className="cmdBentoRow">
             <div className="cmdBentoTitleLine">
-              <Scale size={14} className="cmdGoldIcon" />
+              <img className="cmdAssetIcon" src="/reference/ui/rivenIcon2.png" alt="" />
               <strong>
                 {cmp.weapon} · {L('紫卡两洗对比评分', 'Riven Roll A/B Comparison')}
               </strong>
@@ -910,8 +911,100 @@ function ResultCardRenderer({
             );
           }
         }}
-        onStageAction={action => {
-          promptHandler?.(
+        onStageAction={async action => {
+          if (onExecuteStagedAction) {
+            const handled = await onExecuteStagedAction(action);
+            if (handled !== false) return;
+          }
+          const direct = resolveDirectStagedAction(action);
+          if (direct.kind === 'navigate') {
+            onQuickNavigate({
+              page: direct.page as AssistantNavigateTarget['page'],
+              ...(direct.view ? { view: direct.view } : {}),
+            });
+            return;
+          }
+          if (direct.kind === 'open_item') {
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent(APP_OPEN_ITEM_DETAIL_EVENT, {
+                  detail: {
+                    ...(direct.itemId ? { itemId: direct.itemId } : {}),
+                    query: direct.query,
+                  },
+                }),
+              );
+            }
+            return;
+          }
+          if (direct.kind === 'add_favorites' && onAddFavorites) {
+            await onAddFavorites(direct.itemIds);
+            return;
+          }
+          if (direct.kind === 'focus_todo') {
+            onFocusTodo(direct.todoId, direct.readyOnly);
+            return;
+          }
+          if (direct.kind === 'open_hud') {
+            onOpenHud();
+            return;
+          }
+          if (direct.kind === 'semantic_ui') {
+            const actRes = await executeSemanticUiAction(direct.request, {
+              accountScope,
+              navigate: route =>
+                onQuickNavigate({
+                  page: route.page as AssistantNavigateTarget['page'],
+                  ...(route.view ? { view: route.view } : {}),
+                }),
+            });
+            if (!actRes.ok) {
+              throw new Error(en ? actRes.summaryEn : actRes.summaryZh);
+            }
+            return;
+          }
+          if (direct.kind === 'app_proposal') {
+            const built = buildAppActionProposalPlan({
+              accountScope,
+              en,
+              operations: [
+                {
+                  kind: direct.opKind,
+                  ...(direct.targetId ? { targetId: direct.targetId } : {}),
+                  label: en ? action.labelEn : action.labelZh,
+                  payload: direct.payload,
+                },
+              ],
+            });
+            if (!built.ok || built.plan.operations.length === 0) {
+              throw new Error(
+                !built.ok
+                  ? built.error
+                  : en
+                    ? `Unsupported staged action "${action.actionId}".`
+                    : `不支持的暂存动作「${action.actionId}」。`,
+              );
+            }
+            const capHooks = createAppCapabilitiesHooks({ accountScope });
+            if (!capHooks.executeAppProposalOp) {
+              throw new Error(
+                en ? 'Direct action executor is unavailable.' : '当前上下文无法直接执行该操作。',
+              );
+            }
+            const receipt = await capHooks.executeAppProposalOp(built.plan.operations[0]);
+            if (!receipt.ok) {
+              throw new Error(en ? receipt.messageEn : receipt.messageZh);
+            }
+            return;
+          }
+          if (!promptHandler) {
+            throw new Error(
+              en
+                ? `No direct action handler registered for "${action.actionId}".`
+                : `未注册动作「${action.actionId}」的直接执行器。`,
+            );
+          }
+          promptHandler(
             en
               ? `Execute or propose staged action "${action.labelEn}" (${action.actionId})`
               : `请执行或发起确认暂存动作「${action.labelZh}」（${action.actionId}）`,

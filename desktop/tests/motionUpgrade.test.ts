@@ -206,3 +206,39 @@ test('pure motionModel helpers resolve price delta direction, flash class, and b
   assert.equal(resolveBackdropBlurPx('reduced', 18), 0);
   assert.equal(resolveBackdropBlurPx('full', -4), 0);
 });
+
+test('custom themes keep underline and TabPill tabs transparent and workspace panels wire unified motion', () => {
+  const themeCss = readSrc('theme.css');
+  assert.doesNotMatch(
+    themeCss,
+    /:is\([^)]*\.settingsTabs[^)]*\)\s+button\{background-color:var\(--color-tab\)/,
+    'theme.css must not paint solid --color-tab blocks behind underline .settingsTabs buttons',
+  );
+  assert.match(
+    themeCss,
+    /html\[data-custom-theme=true\]\s+:is\(\.settingsTabs,\.worldTabs\)\s+button\{background-color:transparent;/,
+  );
+  assert.match(
+    themeCss,
+    /html\[data-custom-theme=true\]\s+:is\(\.resourceViews,\.shardNavigation,\.rivenTabs,\.ordisSettingsSubNav\)\s+button\{background-color:transparent;/,
+  );
+
+  const settingsTsx = readSrc('Settings.tsx');
+  assert.match(settingsTsx, /panelSwitchMotionProps\(reduced\)/);
+
+  const ordisReactionSettings = readSrc('OrdisReactionSettings.tsx');
+  assert.match(ordisReactionSettings, /<TabPill\s+layoutId="ordis-settings-subtab-pill"/);
+  assert.match(ordisReactionSettings, /panelSwitchMotionProps\(reduced\)/);
+
+  const styleBook = readSrc('OrdisStyleBookPanel.tsx');
+  assert.match(styleBook, /<TabPill\s+layoutId="ordis-style-source-pill"/);
+
+  const resources = readSrc('Resources.tsx');
+  assert.match(resources, /<TabPill\s+layoutId="resource-view-pill"/);
+  assert.match(resources, /<TabPill\s+layoutId="resource-ownership-pill"/);
+  assert.match(resources, /panelSwitchMotionProps\(reduced\)/);
+
+  const worldPanel = readSrc('WorldPanel.tsx');
+  assert.match(worldPanel, /<TabPill\s+layoutId="world-panel-tab-line"/);
+  assert.match(worldPanel, /panelSwitchMotionProps\(reduced\)/);
+});

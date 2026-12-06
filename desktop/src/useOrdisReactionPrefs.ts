@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { emit, listen } from '@tauri-apps/api/event';
 import { native } from './api';
 import {
@@ -40,11 +40,44 @@ export function writeOrdisReactionPrefs(prefs: OrdisReactionPreferences): OrdisR
   return normalized;
 }
 
+export function sameOrdisReactionPrefs(
+  a: OrdisReactionPreferences,
+  b: OrdisReactionPreferences,
+): boolean {
+  return serializeOrdisReactionPreferences(a) === serializeOrdisReactionPreferences(b);
+}
+
+export function sameOrdisQuipPack(a: OrdisQuipPack | null, b: OrdisQuipPack | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return serializeOrdisQuipPack(a) === serializeOrdisQuipPack(b);
+}
+
+export function sameOrdisLiveReaction(
+  a: OrdisReactionEvent | null,
+  b: OrdisReactionEvent | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 export function useOrdisReactionPrefs() {
   const [prefs, setPrefs] = useState<OrdisReactionPreferences>(readOrdisReactionPrefs);
+  const serializedRef = useRef<string>(serializeOrdisReactionPreferences(prefs));
+
+  const applyPrefs = useCallback((next: OrdisReactionPreferences) => {
+    const normalized = normalizeOrdisReactionPreferences(next);
+    const nextSerialized = serializeOrdisReactionPreferences(normalized);
+    if (nextSerialized === serializedRef.current) return;
+    serializedRef.current = nextSerialized;
+    setPrefs(prev =>
+      serializeOrdisReactionPreferences(prev) === nextSerialized ? prev : normalized,
+    );
+  }, []);
 
   useEffect(() => {
-    const reload = () => setPrefs(readOrdisReactionPrefs());
+    const reload = () => applyPrefs(readOrdisReactionPrefs());
     const onStorage = (e: StorageEvent) => {
       if (e.key === ORDIS_REACTION_PREFS_KEY || e.key === null) reload();
     };
@@ -55,7 +88,7 @@ export function useOrdisReactionPrefs() {
       ? listen<{ prefs?: Partial<OrdisReactionPreferences> }>('ordis-reaction-prefs-updated', event => {
           if (disposed) return;
           if (event.payload?.prefs) {
-            setPrefs(normalizeOrdisReactionPreferences(event.payload.prefs));
+            applyPrefs(normalizeOrdisReactionPreferences(event.payload.prefs));
           } else {
             reload();
           }
@@ -67,17 +100,20 @@ export function useOrdisReactionPrefs() {
       window.removeEventListener('storage', onStorage);
       void offNative?.then(fn => fn()).catch(() => {});
     };
-  }, []);
+  }, [applyPrefs]);
 
-  const update = useCallback((patch: Partial<OrdisReactionPreferences>) => {
-    const next = writeOrdisReactionPrefs({ ...readOrdisReactionPrefs(), ...patch });
-    setPrefs(next);
-  }, []);
+  const update = useCallback(
+    (patch: Partial<OrdisReactionPreferences>) => {
+      const next = writeOrdisReactionPrefs({ ...readOrdisReactionPrefs(), ...patch });
+      applyPrefs(next);
+    },
+    [applyPrefs],
+  );
 
   const reset = useCallback(() => {
     const next = writeOrdisReactionPrefs(defaultOrdisReactionPreferences());
-    setPrefs(next);
-  }, []);
+    applyPrefs(next);
+  }, [applyPrefs]);
 
   return { prefs, update, reset };
 }
@@ -123,9 +159,17 @@ export function writeOrdisQuipPack(pack: OrdisQuipPack | null): OrdisQuipPack | 
 
 export function useOrdisQuipPack() {
   const [pack, setPack] = useState<OrdisQuipPack | null>(readOrdisQuipPack);
+  const serializedRef = useRef<string>(pack ? serializeOrdisQuipPack(pack) : '');
+
+  const applyPack = useCallback((next: OrdisQuipPack | null) => {
+    const nextSerialized = next ? serializeOrdisQuipPack(next) : '';
+    if (nextSerialized === serializedRef.current) return;
+    serializedRef.current = nextSerialized;
+    setPack(prev => ((prev ? serializeOrdisQuipPack(prev) : '') === nextSerialized ? prev : next));
+  }, []);
 
   useEffect(() => {
-    const reload = () => setPack(readOrdisQuipPack());
+    const reload = () => applyPack(readOrdisQuipPack());
     const onStorage = (e: StorageEvent) => {
       if (e.key === ORDIS_QUIP_PACK_KEY || e.key === null) reload();
     };
@@ -136,10 +180,10 @@ export function useOrdisQuipPack() {
       ? listen<{ pack?: OrdisQuipPack | null; cleared?: boolean }>('ordis-quip-pack-updated', event => {
           if (disposed) return;
           if (event.payload?.cleared) {
-            setPack(null);
+            applyPack(null);
           } else if (event.payload?.pack) {
             const normalized = parseOrdisQuipPack(serializeOrdisQuipPack(event.payload.pack));
-            setPack(normalized);
+            applyPack(normalized);
           } else {
             reload();
           }
@@ -151,18 +195,21 @@ export function useOrdisQuipPack() {
       window.removeEventListener('storage', onStorage);
       void offNative?.then(fn => fn()).catch(() => {});
     };
-  }, []);
+  }, [applyPack]);
 
-  const savePack = useCallback((next: OrdisQuipPack) => {
-    const persisted = writeOrdisQuipPack(next);
-    setPack(persisted);
-    return persisted;
-  }, []);
+  const savePack = useCallback(
+    (next: OrdisQuipPack) => {
+      const persisted = writeOrdisQuipPack(next);
+      applyPack(persisted);
+      return persisted;
+    },
+    [applyPack],
+  );
 
   const clearPack = useCallback(() => {
     writeOrdisQuipPack(null);
-    setPack(null);
-  }, []);
+    applyPack(null);
+  }, [applyPack]);
 
   return { pack, savePack, clearPack };
 }
@@ -184,11 +231,19 @@ export function broadcastOrdisLiveReaction(reaction: OrdisReactionEvent | null):
 
 export function useOrdisLiveReaction(): OrdisReactionEvent | null {
   const [reaction, setReaction] = useState<OrdisReactionEvent | null>(() => currentLiveReaction);
+  const serializedRef = useRef<string>(reaction ? JSON.stringify(reaction) : '');
+
+  const applyReaction = useCallback((next: OrdisReactionEvent | null) => {
+    const nextSerialized = next ? JSON.stringify(next) : '';
+    if (nextSerialized === serializedRef.current) return;
+    serializedRef.current = nextSerialized;
+    setReaction(prev => (sameOrdisLiveReaction(prev, next) ? prev : next));
+  }, []);
 
   useEffect(() => {
     const onLive = (e: Event) => {
       const detail = (e as CustomEvent<{ reaction: OrdisReactionEvent | null }>).detail;
-      setReaction(detail?.reaction ?? null);
+      applyReaction(detail?.reaction ?? null);
     };
     window.addEventListener(ORDIS_LIVE_REACTION_EVENT, onLive);
     let disposed = false;
@@ -197,7 +252,7 @@ export function useOrdisLiveReaction(): OrdisReactionEvent | null {
           if (disposed) return;
           const next = event.payload?.reaction ?? null;
           currentLiveReaction = next;
-          setReaction(next);
+          applyReaction(next);
         })
       : null;
     return () => {
@@ -205,7 +260,7 @@ export function useOrdisLiveReaction(): OrdisReactionEvent | null {
       window.removeEventListener(ORDIS_LIVE_REACTION_EVENT, onLive);
       void offNative?.then(fn => fn()).catch(() => {});
     };
-  }, []);
+  }, [applyReaction]);
 
   return reaction;
 }

@@ -21,6 +21,12 @@ import {
   type WidgetSandboxSpec,
 } from './contractsModel.ts';
 import {
+  createEmptyResilienceContext,
+  createSameSourceSandboxApi,
+  DEFAULT_SANDBOX_CPU_TIMEOUT_MS,
+  type SandboxWidgetInput,
+} from './sandboxModel.ts';
+import {
   MIN_STANDING_WATCHER_COOLDOWN_MS,
   createCustomToolId,
   createEmptySandboxTrace,
@@ -937,6 +943,37 @@ export async function reverifyStandingWatcher(params: {
   };
 }
 
+export async function runStartupSdkCheckOnce(params: {
+  checkedKeys: Set<string>;
+  accountScope?: string | null;
+  currentSdkVersion?: string;
+  sandboxExecutor?: SandboxExecutorFn;
+  adapter?: ToolForgeRuntimeAdapter;
+  reverifyImpl?: typeof reverifyAllToolsOnSdkCheck;
+}): Promise<boolean> {
+  const scope = normalizeScope(params.accountScope);
+  const sdkVersion = params.currentSdkVersion ?? ORDIS_AGENT_NATIVE_SDK_VERSION;
+  const checkKey = `${scope}::${sdkVersion}`;
+  if (params.checkedKeys.has(checkKey)) {
+    return false;
+  }
+  params.checkedKeys.add(checkKey);
+  const runReverify = params.reverifyImpl ?? reverifyAllToolsOnSdkCheck;
+  try {
+    await runReverify({
+      accountScope: params.accountScope,
+      currentSdkVersion: sdkVersion,
+      onlyOnSdkMismatch: true,
+      ...(params.sandboxExecutor ? { sandboxExecutor: params.sandboxExecutor } : {}),
+      ...(params.adapter ? { adapter: params.adapter } : {}),
+    });
+    return true;
+  } catch {
+    params.checkedKeys.delete(checkKey);
+    return false;
+  }
+}
+
 export async function reverifyAllToolsOnSdkCheck(params?: {
   accountScope?: string | null;
   currentSdkVersion?: string;
@@ -1690,8 +1727,80 @@ const LIGHTWEIGHT_VM_BOOTSTRAP = `(function() {
       },
     });
   }
-  return { toVm, createDatasetHost, createHelpersHost, wrapHostFn };
+  function wrapObject(obj) {
+    if (obj === null || obj === undefined || typeof obj !== "object") return obj;
+    const out = {};
+    for (const k of Object.keys(obj)) {
+      if (FORBIDDEN[k] === 1) continue;
+      const v = obj[k];
+      if (typeof v === "function") {
+        Object.defineProperty(out, k, {
+          value: wrapHostFn(v),
+          enumerable: true,
+          writable: false,
+          configurable: false,
+        });
+      } else if (v && typeof v === "object") {
+        Object.defineProperty(out, k, {
+          value: wrapObject(v),
+          enumerable: true,
+          writable: false,
+          configurable: false,
+        });
+      } else {
+        Object.defineProperty(out, k, {
+          value: v,
+          enumerable: true,
+          writable: false,
+          configurable: false,
+        });
+      }
+    }
+    return Object.freeze(out);
+  }
+  return { toVm, createDatasetHost, createHelpersHost, wrapHostFn, wrapObject };
 })()`;
+
+const LIGHTWEIGHT_SHADOWED_GLOBALS = [
+  'fetch',
+  'XMLHttpRequest',
+  'WebSocket',
+  'EventSource',
+  'importScripts',
+  'Worker',
+  'SharedWorker',
+  'Blob',
+  'URL',
+  'webkitURL',
+  'navigator',
+  'BroadcastChannel',
+  'MessageChannel',
+  'setTimeout',
+  'setInterval',
+  'clearTimeout',
+  'clearInterval',
+  'caches',
+  'indexedDB',
+  'performance',
+  'Atomics',
+  'SharedArrayBuffer',
+  'globalThis',
+  'self',
+  'window',
+  'document',
+  'parent',
+  'top',
+  'frames',
+  'location',
+  'origin',
+  'postMessage',
+  'close',
+  'Function',
+  'WebAssembly',
+  'localStorage',
+  'sessionStorage',
+  'process',
+] as const;
 
 function extractUserErrorLine(stack: string | undefined, wrapperHeaderLines: number): number | undefined {
   if (!stack) return undefined;
@@ -1718,6 +1827,17 @@ export function createLightweightSandboxExecutor(
   return async params => {
     const startedAt = Date.now();
     const trace = createEmptySandboxTrace(params.code);
+
+    if (params.abortSignal?.aborted) {
+      return {
+        ok: false,
+        error: {
+          name: 'AbortError',
+          message: 'Sandbox execution aborted',
+        },
+        trace,
+      };
+    }
 
     const staticViolations = scanForbiddenSandboxConstructs(params.code);
     if (staticViolations.length > 0) {
@@ -1756,13 +1876,29 @@ export function createLightweightSandboxExecutor(
       };
     }
 
+    const timeoutCpuMs =
+      typeof options?.timeoutCpuMs === 'number' &&
+      Number.isFinite(options.timeoutCpuMs) &&
+      options.timeoutCpuMs > 0
+        ? options.timeoutCpuMs
+        : DEFAULT_SANDBOX_CPU_TIMEOUT_MS;
+
+    const baseCtx: AssistantContext = params.assistantCtx
+      ? params.environment === 'empty_account_resilience'
+        ? createEmptyResilienceContext(params.assistantCtx)
+        : params.assistantCtx
+      : { catalog: [] };
+    const canonicalBinding = createSameSourceSandboxApi(baseCtx);
+
+    const hasLiveOverride = Boolean(options?.liveDatasets);
+    const liveOverrides = options?.liveDatasets ?? {};
     const baseLive: Record<SandboxDatasetName, unknown> = {
       ...DEFAULT_EMPTY_DATASETS,
       collection: { items: [], credits: 0, platinum: 0 },
       ledger: { trades: [], generalDataPoints: [] },
       worldStatus: { fissures: [], cycles: {}, voidTrader: null },
       todos: [],
-      ...(options?.liveDatasets ?? {}),
+      ...liveOverrides,
     };
 
     const activeDatasets: Record<SandboxDatasetName, unknown> =
@@ -1779,8 +1915,15 @@ export function createLightweightSandboxExecutor(
     const readSet = new Set<SandboxDatasetName>();
     const readDataset = (prop: string): unknown => {
       if ((SANDBOX_DATASET_NAMES as readonly string[]).includes(prop)) {
-        readSet.add(prop as SandboxDatasetName);
-        return activeDatasets[prop as SandboxDatasetName];
+        const dsName = prop as SandboxDatasetName;
+        readSet.add(dsName);
+        if (
+          params.assistantCtx &&
+          (!hasLiveOverride || !Object.prototype.hasOwnProperty.call(liveOverrides, dsName))
+        ) {
+          return canonicalBinding.tenno.datasets[dsName]();
+        }
+        return activeDatasets[dsName];
       }
       return undefined;
     };
@@ -1796,30 +1939,74 @@ export function createLightweightSandboxExecutor(
     };
 
     const sandboxConsoleLog = (...items: unknown[]) => {
-      trace.logs.push({ level: 'log', message: items.map(x => String(x)).join(' ') });
+      canonicalBinding.appendLog('log', items);
     };
     const sandboxConsoleWarn = (...items: unknown[]) => {
-      trace.logs.push({ level: 'warn', message: items.map(x => String(x)).join(' ') });
+      canonicalBinding.appendLog('warn', items);
     };
     const sandboxConsoleError = (...items: unknown[]) => {
-      trace.logs.push({ level: 'error', message: items.map(x => String(x)).join(' ') });
+      canonicalBinding.appendLog('error', items);
     };
 
-    const emitWidget = (spec: WidgetSandboxSpec) => {
-      trace.emittedWidgets.push(spec);
-    };
-    const stageAction = (action: StagedUiOrAppAction) => {
-      trace.stagedActions.push(action);
-    };
+    const emitWidget = (spec: SandboxWidgetInput | WidgetSandboxSpec): WidgetSandboxSpec =>
+      canonicalBinding.tenno.ui.renderWidget(spec);
+    const stageAction = (action: StagedUiOrAppAction): StagedUiOrAppAction =>
+      canonicalBinding.tenno.actions.stage(action);
 
-    const referencedDatasets = SANDBOX_DATASET_NAMES.filter(ds =>
-      new RegExp(`\\b${ds}\\b`).test(params.code),
+    const canonicalDatasetFns = Object.fromEntries(
+      SANDBOX_DATASET_NAMES.map(dsName => [dsName, () => readDataset(dsName)]),
     );
+
+    const tennoSdk = {
+      sdkVersion: canonicalBinding.tenno.sdkVersion,
+      datasets: canonicalDatasetFns,
+      accountSummary: () => {
+        readSet.add('collection');
+        return canonicalBinding.tenno.accountSummary();
+      },
+      resolveItem: (queryOrId: string) => canonicalBinding.tenno.resolveItem(queryOrId),
+      searchCatalog: (query: string, limit?: number) =>
+        canonicalBinding.tenno.searchCatalog(query, limit),
+      domain: canonicalBinding.tenno.domain,
+      market: canonicalBinding.tenno.market,
+      ui: {
+        renderWidget: emitWidget,
+      },
+      actions: {
+        stage: stageAction,
+      },
+    };
+
+    const referencedDatasets = SANDBOX_DATASET_NAMES.filter(ds => {
+      if (!new RegExp(`\\b${ds}\\b`).test(params.code)) return false;
+      if (new RegExp(`\\b(?:const|let|var|function)\\s+${ds}\\b`).test(params.code)) return false;
+      if (new RegExp(`\\btenno\\s*\\.\\s*datasets\\s*\\.\\s*${ds}\\b`).test(params.code)) {
+        return false;
+      }
+      return true;
+    });
     const datasetBindings = referencedDatasets
       .map(ds => `const ${ds} = __datasets.${ds};`)
       .join(' ');
+    const shadowedParams = LIGHTWEIGHT_SHADOWED_GLOBALS.join(', ');
     const headerLines = 4;
-    const wrappedScript = `(async function(args, __datasets, helpers, console, emitWidget, stageAction, environment) {\n"use strict";\nconst datasets = __datasets;\n${datasetBindings}\n${params.code}\n})`;
+    const wrappedScript = `(async function(tenno, args, __datasets, helpers, console, emitWidget, stageAction, environment, ${shadowedParams}) {\n"use strict";\nconst datasets = __datasets;\n${datasetBindings}\n${params.code}\n})`;
+
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+    let onAbort: (() => void) | null = null;
+
+    const finalizeTrace = (elapsedMs: number) => {
+      const snap = canonicalBinding.getTraceSnapshot({
+        executedCode: params.code,
+        cpuDurationMs: elapsedMs,
+        totalDurationMs: elapsedMs,
+      });
+      const mergedDatasets = new Set<SandboxDatasetName>([...snap.datasetsRead, ...readSet]);
+      const mergedHelpers = new Set<string>([...snap.domainHelpersUsed, ...helpersUsed]);
+      snap.datasetsRead = [...mergedDatasets];
+      snap.domainHelpersUsed = [...mergedHelpers];
+      return snap;
+    };
 
     try {
       const vmContext = vmMod.createContext(Object.create(null), {
@@ -1834,44 +2021,84 @@ export function createLightweightSandboxExecutor(
           getter: (prop: string) => ((...fnArgs: unknown[]) => unknown) | undefined,
         ) => unknown;
         wrapHostFn: (fn: (...fnArgs: unknown[]) => unknown) => unknown;
+        wrapObject: (obj: unknown) => unknown;
       };
       const vmConsole = Object.freeze({
         log: bootstrap.wrapHostFn(sandboxConsoleLog),
         warn: bootstrap.wrapHostFn(sandboxConsoleWarn),
         error: bootstrap.wrapHostFn(sandboxConsoleError),
       });
+      const vmTenno = bootstrap.wrapObject(tennoSdk);
+      const vmArgs = Object.freeze(bootstrap.toVm(params.args, 0));
+      const vmDatasets = bootstrap.createDatasetHost(readDataset);
+      const vmHelpers = bootstrap.createHelpersHost(getHelper);
+      const vmEmitWidget = bootstrap.wrapHostFn(emitWidget as (...fnArgs: unknown[]) => unknown);
+      const vmStageAction = bootstrap.wrapHostFn(stageAction as (...fnArgs: unknown[]) => unknown);
+      const shadowedUndefined = new Array<undefined>(LIGHTWEIGHT_SHADOWED_GLOBALS.length).fill(
+        undefined,
+      );
+
+      const syncTimeout = Math.max(50, Math.ceil(timeoutCpuMs));
       const script = new vmMod.Script(wrappedScript, {
         filename: '<sandbox>',
         lineOffset: -headerLines,
       });
-      const fn = script.runInContext(vmContext, { timeout: 2000 }) as (
+      const fn = script.runInContext(vmContext, { timeout: syncTimeout }) as (
         ...callArgs: unknown[]
       ) => Promise<unknown>;
-      const rawValue = await fn(
-        Object.freeze(bootstrap.toVm(params.args, 0)),
-        bootstrap.createDatasetHost(readDataset),
-        bootstrap.createHelpersHost(getHelper),
-        vmConsole,
-        bootstrap.wrapHostFn(emitWidget as (...fnArgs: unknown[]) => unknown),
-        bootstrap.wrapHostFn(stageAction as (...fnArgs: unknown[]) => unknown),
-        params.environment,
-      );
+
+      const vmContextRec = vmContext as Record<string, unknown>;
+      vmContextRec.__ordisInvoke = () => {
+        delete vmContextRec.__ordisInvoke;
+        return fn(
+          vmTenno,
+          vmArgs,
+          vmDatasets,
+          vmHelpers,
+          vmConsole,
+          vmEmitWidget,
+          vmStageAction,
+          params.environment,
+          ...shadowedUndefined,
+        );
+      };
+
+      let invokedPromise: Promise<unknown>;
+      try {
+        invokedPromise = Promise.resolve(
+          new vmMod.Script('__ordisInvoke()', {
+            filename: '<sandbox-entry>',
+          }).runInContext(vmContext, { timeout: syncTimeout }),
+        );
+      } finally {
+        delete vmContextRec.__ordisInvoke;
+      }
+
+      const deadlinePromise = new Promise<never>((_resolve, reject) => {
+        timeoutTimer = setTimeout(() => {
+          const err = new Error(`Sandbox CPU execution exceeded ${timeoutCpuMs}ms budget`);
+          err.name = 'SandboxTimeoutError';
+          reject(err);
+        }, Math.max(1, Math.ceil(timeoutCpuMs)));
+        if (params.abortSignal) {
+          onAbort = () => {
+            const err = new Error('Sandbox execution aborted');
+            err.name = 'AbortError';
+            reject(err);
+          };
+          params.abortSignal.addEventListener('abort', onAbort, { once: true });
+        }
+      });
+
+      const rawValue = await Promise.race([invokedPromise, deadlinePromise]);
       const elapsed = Math.max(1, Date.now() - startedAt);
-      trace.cpuDurationMs = elapsed;
-      trace.totalDurationMs = elapsed;
-      trace.datasetsRead = [...readSet];
-      trace.domainHelpersUsed = [...helpersUsed];
       return {
         ok: true,
         value: sanitizeLightweightOutput(rawValue),
-        trace,
+        trace: finalizeTrace(elapsed),
       };
     } catch (err) {
       const elapsed = Math.max(1, Date.now() - startedAt);
-      trace.cpuDurationMs = elapsed;
-      trace.totalDurationMs = elapsed;
-      trace.datasetsRead = [...readSet];
-      trace.domainHelpersUsed = [...helpersUsed];
       const errObj =
         err && typeof err === 'object'
           ? (err as { name?: unknown; message?: unknown; stack?: unknown })
@@ -1886,8 +2113,16 @@ export function createLightweightSandboxExecutor(
           ...(typeof line === 'number' ? { line } : {}),
           ...(stack ? { stack } : {}),
         },
-        trace,
+        trace: finalizeTrace(elapsed),
       };
+    } finally {
+      if (timeoutTimer !== null) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      if (onAbort && params.abortSignal) {
+        params.abortSignal.removeEventListener('abort', onAbort);
+      }
     }
   };
 }

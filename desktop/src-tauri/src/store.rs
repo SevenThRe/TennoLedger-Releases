@@ -15,52 +15,98 @@ fn bak_path_for(path: &std::path::Path) -> std::path::PathBuf {
     std::path::PathBuf::from(os)
 }
 
-fn verify_sqlite_integrity(db: &Connection) -> Result<(), String> {
-    let result: String = db
-        .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
-        .map_err(|e| e.to_string())?;
-    if result.eq_ignore_ascii_case("ok") {
-        Ok(())
-    } else {
-        Err(format!("sqlite integrity_check failed: {result}"))
+const DEFAULT_BUSY_TIMEOUT_MS: u64 = 5000;
+
+enum IntegrityFailure {
+    Corrupt(String),
+    TransientLock(String),
+    Other(String),
+}
+
+impl IntegrityFailure {
+    fn into_string(self) -> String {
+        match self {
+            Self::Corrupt(msg) | Self::TransientLock(msg) | Self::Other(msg) => msg,
+        }
     }
 }
 
+fn classify_sqlite_error(err: rusqlite::Error) -> IntegrityFailure {
+    match &err {
+        rusqlite::Error::SqliteFailure(e, _)
+            if matches!(
+                e.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            ) =>
+        {
+            IntegrityFailure::TransientLock(err.to_string())
+        }
+        rusqlite::Error::SqliteFailure(e, _)
+            if matches!(
+                e.code,
+                rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+            ) =>
+        {
+            IntegrityFailure::Corrupt(err.to_string())
+        }
+        _ => IntegrityFailure::Other(err.to_string()),
+    }
+}
+
+fn verify_sqlite_integrity(db: &Connection) -> Result<(), IntegrityFailure> {
+    let result: String = db
+        .query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))
+        .map_err(classify_sqlite_error)?;
+    if result.eq_ignore_ascii_case("ok") {
+        Ok(())
+    } else {
+        Err(IntegrityFailure::Corrupt(format!(
+            "sqlite integrity_check failed: {result}"
+        )))
+    }
+}
+
+fn open_and_verify(path: &std::path::Path, busy_timeout_ms: u64) -> Result<Connection, IntegrityFailure> {
+    let conn = Connection::open(path).map_err(classify_sqlite_error)?;
+    conn.execute_batch(&format!("PRAGMA busy_timeout={busy_timeout_ms};"))
+        .map_err(classify_sqlite_error)?;
+    verify_sqlite_integrity(&conn)?;
+    Ok(conn)
+}
+
 fn open_with_integrity_fallback(path: &std::path::Path) -> Result<Connection, String> {
+    let ts = chrono::Utc::now().format("%Y%m%dT%H%M%S").to_string();
+    let mut corrupt_os = path.as_os_str().to_os_string();
+    corrupt_os.push(format!(".corrupt.{ts}"));
+    let corrupt_dest = std::path::PathBuf::from(corrupt_os);
+    open_with_integrity_fallback_inner(path, DEFAULT_BUSY_TIMEOUT_MS, &corrupt_dest)
+}
+
+fn open_with_integrity_fallback_inner(
+    path: &std::path::Path,
+    busy_timeout_ms: u64,
+    corrupt_dest: &std::path::Path,
+) -> Result<Connection, String> {
     if path == std::path::Path::new(":memory:") {
         return Connection::open(path).map_err(|e| e.to_string());
     }
-    let attempt = Connection::open(path)
-        .map_err(|e| e.to_string())
-        .and_then(|conn| {
-            verify_sqlite_integrity(&conn)?;
-            Ok(conn)
-        });
-    match attempt {
+    match open_and_verify(path, busy_timeout_ms) {
         Ok(conn) => Ok(conn),
-        Err(primary_err) => {
+        Err(IntegrityFailure::TransientLock(err)) | Err(IntegrityFailure::Other(err)) => Err(err),
+        Err(IntegrityFailure::Corrupt(primary_err)) => {
             let bak = bak_path_for(path);
-            if bak.is_file() {
-                let bak_ok = Connection::open(&bak)
-                    .ok()
-                    .is_some_and(|c| verify_sqlite_integrity(&c).is_ok());
-                if bak_ok {
-                    let ts = chrono::Utc::now().format("%Y%m%dT%H%M%S").to_string();
-                    let mut corrupt_os = path.as_os_str().to_os_string();
-                    corrupt_os.push(format!(".corrupt.{ts}"));
-                    let corrupt_dest = std::path::PathBuf::from(corrupt_os);
-                    let _ = std::fs::rename(path, &corrupt_dest);
-                    let mut wal_os = path.as_os_str().to_os_string();
-                    wal_os.push("-wal");
-                    let _ = std::fs::remove_file(std::path::PathBuf::from(wal_os));
-                    let mut shm_os = path.as_os_str().to_os_string();
-                    shm_os.push("-shm");
-                    let _ = std::fs::remove_file(std::path::PathBuf::from(shm_os));
-                    std::fs::copy(&bak, path).map_err(|e| e.to_string())?;
-                    let conn = Connection::open(path).map_err(|e| e.to_string())?;
-                    verify_sqlite_integrity(&conn)?;
-                    return Ok(conn);
-                }
+            if bak.is_file() && open_and_verify(&bak, busy_timeout_ms).is_ok() {
+                std::fs::rename(path, corrupt_dest)
+                    .map_err(|e| format!("{primary_err}; failed to rename corrupt db: {e}"))?;
+                let mut wal_os = path.as_os_str().to_os_string();
+                wal_os.push("-wal");
+                let _ = std::fs::remove_file(std::path::PathBuf::from(wal_os));
+                let mut shm_os = path.as_os_str().to_os_string();
+                shm_os.push("-shm");
+                let _ = std::fs::remove_file(std::path::PathBuf::from(shm_os));
+                std::fs::copy(&bak, path).map_err(|e| e.to_string())?;
+                return open_and_verify(path, busy_timeout_ms)
+                    .map_err(IntegrityFailure::into_string);
             }
             Err(primary_err)
         }
@@ -730,6 +776,116 @@ mod tests {
             assert_eq!(recovered.indexed_trade_summary(LEGACY).unwrap(), (50, 30, 2));
             assert_eq!(recovered.load().unwrap().general_data_points.len(), 2);
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn busy_lock_returns_error_without_clobbering_wal_or_restoring_bak() {
+        let dir = std::env::temp_dir().join(format!(
+            "myframe-busy-lock-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("myframe.sqlite3");
+
+        {
+            let store = Store::open(&db_path).unwrap();
+            store.save(&ledger(10)).unwrap();
+            store.refresh_bak(&db_path).unwrap();
+            store.save(&ledger(99)).unwrap();
+        }
+
+        let locker = Connection::open(&db_path).unwrap();
+        locker
+            .execute_batch(
+                "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; INSERT INTO settings(key,value) VALUES('lock_probe','1') ON CONFLICT(key) DO UPDATE SET value='1';",
+            )
+            .unwrap();
+        let mut wal_os = db_path.as_os_str().to_os_string();
+        wal_os.push("-wal");
+        let wal_path = std::path::PathBuf::from(wal_os);
+        let wal_existed = wal_path.exists();
+
+        let corrupt_dest = dir.join("myframe.sqlite3.corrupt.should-not-exist");
+        let err = open_with_integrity_fallback_inner(&db_path, 50, &corrupt_dest).unwrap_err();
+        assert!(
+            err.to_lowercase().contains("locked") || err.to_lowercase().contains("busy"),
+            "expected busy/locked error, got: {err}"
+        );
+        assert!(!corrupt_dest.exists());
+        assert_eq!(wal_path.exists(), wal_existed);
+
+        locker.execute_batch("ROLLBACK;").unwrap();
+        drop(locker);
+
+        let reopened = Store::open(&db_path).unwrap();
+        assert_eq!(balance(&reopened), 99);
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn brief_exclusive_lock_succeeds_under_busy_timeout_without_bak_fallback() {
+        let dir = std::env::temp_dir().join(format!(
+            "myframe-busy-wait-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("myframe.sqlite3");
+
+        {
+            let store = Store::open(&db_path).unwrap();
+            store.save(&ledger(10)).unwrap();
+            store.refresh_bak(&db_path).unwrap();
+            store.save(&ledger(77)).unwrap();
+        }
+
+        let locker = Connection::open(&db_path).unwrap();
+        locker
+            .execute_batch(
+                "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; INSERT INTO settings(key,value) VALUES('lock_probe','1') ON CONFLICT(key) DO UPDATE SET value='1';",
+            )
+            .unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let _ = locker.execute_batch("ROLLBACK;");
+            drop(locker);
+        });
+
+        let reopened = Store::open(&db_path).unwrap();
+        holder.join().unwrap();
+        assert_eq!(balance(&reopened), 77);
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_recovery_aborts_if_rename_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "myframe-rename-fail-test-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("myframe.sqlite3");
+
+        {
+            let store = Store::open(&db_path).unwrap();
+            store.save(&ledger(42)).unwrap();
+            store.refresh_bak(&db_path).unwrap();
+        }
+
+        let corrupt_bytes = b"CORRUPT_PAYLOAD_MUST_REMAIN_INTACT";
+        std::fs::write(&db_path, corrupt_bytes).unwrap();
+        let blocking_dir = dir.join("blocking-corrupt-dest");
+        std::fs::create_dir_all(&blocking_dir).unwrap();
+
+        let err = open_with_integrity_fallback_inner(&db_path, 50, &blocking_dir).unwrap_err();
+        assert!(err.contains("failed to rename corrupt db"), "unexpected err: {err}");
+        assert_eq!(std::fs::read(&db_path).unwrap(), corrupt_bytes);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

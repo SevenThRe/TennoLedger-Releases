@@ -71,7 +71,27 @@ pub struct BountySyndicate {
     pub jobs: Vec<BountyJob>,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+fn default_challenge_mode() -> String {
+    "any".to_owned()
+}
+
+fn deserialize_vec_or_default<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<Vec<String>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_challenge_mode<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<String>::deserialize(deserializer)?
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(default_challenge_mode))
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BountySubscription {
     pub id: String,
@@ -84,7 +104,40 @@ pub struct BountySubscription {
     pub item_name_en: Option<String>,
     pub mission_type: Option<String>,
     pub challenge_id: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_vec_or_default")]
+    pub tier_keys: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_vec_or_default")]
+    pub job_types: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_vec_or_default")]
+    pub mission_types: Vec<String>,
+    #[serde(default = "default_challenge_mode", deserialize_with = "deserialize_challenge_mode")]
+    pub challenge_mode: String,
+    #[serde(default, deserialize_with = "deserialize_vec_or_default")]
+    pub challenge_ids: Vec<String>,
     pub created_at: String,
+}
+
+impl Default for BountySubscription {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            enabled: false,
+            syndicate: String::new(),
+            tier_key: String::new(),
+            rarity: String::new(),
+            item_id: None,
+            item_name_zh: None,
+            item_name_en: None,
+            mission_type: None,
+            challenge_id: None,
+            tier_keys: Vec::new(),
+            job_types: Vec::new(),
+            mission_types: Vec::new(),
+            challenge_mode: default_challenge_mode(),
+            challenge_ids: Vec::new(),
+            created_at: String::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -342,6 +395,19 @@ fn parse_open_world_syndicate(
     })
 }
 
+fn resolve_mission_type<'a>(raw_mission: Option<&'a str>, node_id: Option<&str>) -> Option<&'a str> {
+    if let Some(trimmed) = raw_mission
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("Unknown"))
+    {
+        return Some(trimmed);
+    }
+    match node_id {
+        Some("SolNode850") => Some("Capture"),
+        _ => None,
+    }
+}
+
 fn parse_modern_syndicate(
     tag: &str,
     decks: &[&str],
@@ -381,10 +447,11 @@ fn parse_modern_syndicate(
         let node_en = node_meta
             .and_then(|m| m["name"].as_str())
             .map(str::to_owned);
-        let mission_type = node_meta
-            .and_then(|m| m["missionType"].as_str())
-            .filter(|m| !m.is_empty() && *m != "Unknown")
-            .map(str::to_owned);
+        let mission_type = resolve_mission_type(
+            node_meta.and_then(|m| m["missionType"].as_str()),
+            node_id.as_deref(),
+        )
+        .map(str::to_owned);
 
         let challenge_id = cycle_entry
             .and_then(|row| row["challenge"].as_str())
@@ -544,6 +611,7 @@ const VALID_TIERS: &[&str] = &[
 ];
 
 const VALID_RARITIES: &[&str] = &["all", "common", "uncommon", "rare"];
+const VALID_CHALLENGE_MODES: &[&str] = &["", "any", "exclude", "include"];
 
 fn invalid_opt_str(value: Option<&str>, max_len: usize) -> bool {
     value.is_some_and(|s| s.is_empty() || s.len() > max_len || s.chars().any(char::is_control))
@@ -566,7 +634,10 @@ pub fn validate(prefs: &BountyPreferences) -> Result<(), String> {
         if !VALID_SYNDICATES.contains(&sub.syndicate.as_str()) {
             return Err(crate::i18n_error::code("BOUNTY_SUB_HUB_INVALID"));
         }
-        if !VALID_TIERS.contains(&sub.tier_key.as_str()) {
+        if !VALID_TIERS.contains(&sub.tier_key.as_str())
+            || sub.tier_keys.len() > 32
+            || sub.tier_keys.iter().any(|tk| !VALID_TIERS.contains(&tk.as_str()))
+        {
             return Err(crate::i18n_error::code("BOUNTY_SUB_TIER_INVALID"));
         }
         if !VALID_RARITIES.contains(&sub.rarity.as_str()) {
@@ -577,6 +648,13 @@ pub fn validate(prefs: &BountyPreferences) -> Result<(), String> {
             || invalid_opt_str(sub.item_name_en.as_deref(), 256)
             || invalid_opt_str(sub.mission_type.as_deref(), 128)
             || invalid_opt_str(sub.challenge_id.as_deref(), 512)
+            || sub.mission_types.len() > 32
+            || sub.mission_types.iter().any(|mt| invalid_opt_str(Some(mt.trim()), 128))
+            || sub.job_types.len() > 32
+            || sub.job_types.iter().any(|jt| invalid_opt_str(Some(jt.trim()), 512))
+            || !VALID_CHALLENGE_MODES.contains(&sub.challenge_mode.as_str())
+            || sub.challenge_ids.len() > 200
+            || sub.challenge_ids.iter().any(|cid| invalid_opt_str(Some(cid.as_str()), 512))
         {
             return Err(crate::i18n_error::code("BOUNTY_SUB_FILTER_INVALID"));
         }
@@ -597,17 +675,67 @@ pub fn matches_job<'a>(
     if sub.syndicate != "all" && sub.syndicate != job.syndicate {
         return None;
     }
-    if sub.tier_key != "all" && sub.tier_key != job.tier_key {
+    if !sub.tier_keys.is_empty() {
+        if !sub.tier_keys.iter().any(|tk| tk == "all" || tk == &job.tier_key) {
+            return None;
+        }
+    } else if sub.tier_key != "all" && sub.tier_key != job.tier_key {
         return None;
     }
-    if let Some(ref mission) = sub.mission_type {
-        if job.mission_type.as_deref() != Some(mission.as_str()) {
+    if !sub.job_types.is_empty() {
+        let job_jt = job.job_type.trim();
+        if job_jt.is_empty()
+            || !sub
+                .job_types
+                .iter()
+                .map(|jt| jt.trim())
+                .any(|jt| !jt.is_empty() && jt == job_jt)
+        {
             return None;
         }
     }
-    if let Some(ref challenge) = sub.challenge_id {
-        if job.challenge_id.as_deref() != Some(challenge.as_str()) {
+    if !sub.mission_types.is_empty() {
+        let job_mt = resolve_mission_type(job.mission_type.as_deref(), job.node_id.as_deref())?;
+        if !sub
+            .mission_types
+            .iter()
+            .map(|m| m.trim())
+            .any(|m| !m.is_empty() && m.eq_ignore_ascii_case(job_mt))
+        {
             return None;
+        }
+    } else if let Some(mission) = sub
+        .mission_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let job_mt = resolve_mission_type(job.mission_type.as_deref(), job.node_id.as_deref())?;
+        if !job_mt.eq_ignore_ascii_case(mission) {
+            return None;
+        }
+    }
+    let challenge_mode = if sub.challenge_mode.is_empty() {
+        "any"
+    } else {
+        sub.challenge_mode.as_str()
+    };
+    if challenge_mode == "exclude" && !sub.challenge_ids.is_empty() {
+        if let Some(job_cid) = job.challenge_id.as_deref() {
+            if sub.challenge_ids.iter().any(|cid| cid == job_cid) {
+                return None;
+            }
+        }
+    } else if challenge_mode == "include" && !sub.challenge_ids.is_empty() {
+        let job_cid = job.challenge_id.as_deref()?;
+        if !sub.challenge_ids.iter().any(|cid| cid == job_cid) {
+            return None;
+        }
+    } else if challenge_mode == "any" && sub.challenge_ids.is_empty() {
+        if let Some(ref challenge) = sub.challenge_id {
+            if job.challenge_id.as_deref() != Some(challenge.as_str()) {
+                return None;
+            }
         }
     }
     if sub.item_id.is_none() && sub.rarity == "all" {
@@ -638,6 +766,16 @@ fn rarity_zh(rarity: &str) -> &'static str {
         "rare" => "金奖励",
         _ => "奖励",
     }
+}
+
+fn is_cetus_aya_fast_job(job: &BountyJob) -> bool {
+    job.syndicate == "CetusSyndicate"
+        && (job.tier_key == "tier5" || job.tier_key == "steelPath")
+        && matches!(
+            job.job_type.as_str(),
+            "/Lotus/Types/Gameplay/Eidolon/Jobs/RescueBountyResc"
+                | "/Lotus/Types/Gameplay/Eidolon/Jobs/ReclamationBountyCache"
+        )
 }
 
 pub fn due_notices(
@@ -675,9 +813,11 @@ pub fn due_notices(
                     } else {
                         String::new()
                     };
-                    format!("命中【{}】{}{}", rarity_zh(&first.rarity), first.zh, count_suffix)
+                    format!("当前【{}】{}{}", rarity_zh(&first.rarity), first.zh, count_suffix)
+                } else if is_cetus_aya_fast_job(job) {
+                    format!("当前追踪任务：{} · 阿耶速刷推荐", job.title_zh)
                 } else {
-                    format!("命中追踪任务：{}", job.title_zh)
+                    format!("当前追踪任务：{}", job.title_zh)
                 };
 
                 let rot_label = job
@@ -790,6 +930,7 @@ mod tests {
         let hex = &parsed[5];
         assert_eq!(hex.jobs.len(), 7);
         assert_eq!(hex.jobs[0].ally_en.as_deref(), Some("Arthur"));
+        assert_eq!(hex.jobs[3].mission_type.as_deref(), Some("Capture"));
         assert_eq!(hex.jobs[6].tier_key, "lich");
     }
 
@@ -821,6 +962,7 @@ mod tests {
             mission_type: None,
             challenge_id: None,
             created_at: iso(now),
+            ..Default::default()
         };
         let prefs = BountyPreferences {
             enabled: true,
@@ -873,6 +1015,7 @@ mod tests {
                 mission_type: None,
                 challenge_id: None,
                 created_at: iso(1792742956),
+                ..Default::default()
             }],
         };
         assert!(validate(&valid).is_ok());
@@ -888,5 +1031,256 @@ mod tests {
         let mut bad_date = valid.clone();
         bad_date.subscriptions[0].created_at = "not-a-date".into();
         assert!(validate(&bad_date).is_err());
+
+        let mut bad_tier_keys = valid.clone();
+        bad_tier_keys.subscriptions[0].tier_keys = vec!["tier4".into(), "tier99".into()];
+        assert!(validate(&bad_tier_keys).is_err());
+
+        let mut bad_ch_mode = valid.clone();
+        bad_ch_mode.subscriptions[0].challenge_mode = "banish".into();
+        assert!(validate(&bad_ch_mode).is_err());
+
+        let mut bad_mission_types = valid.clone();
+        bad_mission_types.subscriptions[0].mission_types = vec!["   ".into()];
+        assert!(validate(&bad_mission_types).is_err());
+    }
+
+    #[test]
+    fn matches_multi_tier_multi_mission_challenge_modes_and_legacy_json() {
+        let raw: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/world-api.json")).unwrap();
+        let now = raw["Time"].as_i64().unwrap();
+        let nodes = super::super::nodes();
+        let mut cycle = sample_bounty_cycle((now + 3600) * 1000);
+        cycle["bounties"]["ZarimanSyndicate"][3] = json!({
+            "node": "SolNode231",
+            "challenge": "/Lotus/Types/Challenges/Zariman/ZarimanFindMelicaCacheChallenge"
+        });
+        cycle["bounties"]["ZarimanSyndicate"][4] = json!({
+            "node": "SolNode231",
+            "challenge": "/Lotus/Types/Challenges/Zariman/ZarimanExterminateFastCompleteChallenge"
+        });
+        let parsed = parse(&raw, Some(&cycle), &nodes, now);
+        let zariman = parsed.iter().find(|s| s.tag == "ZarimanSyndicate").unwrap();
+        let cetus = parsed.iter().find(|s| s.tag == "CetusSyndicate").unwrap();
+
+        let z_tier1 = &zariman.jobs[0];
+        let z_tier4_melica = &zariman.jobs[3];
+        let z_tier5_fast = &zariman.jobs[4];
+        let cetus_tier4 = cetus.jobs.iter().find(|j| j.tier_key == "tier4").unwrap();
+
+        let gameplay_sub = BountySubscription {
+            id: "z-fast-exterm".into(),
+            enabled: true,
+            syndicate: "ZarimanSyndicate".into(),
+            tier_key: "all".into(),
+            rarity: "all".into(),
+            tier_keys: vec!["tier4".into(), "tier5".into()],
+            mission_types: vec!["extermination ".into()],
+            challenge_mode: "exclude".into(),
+            challenge_ids: vec![
+                "/Lotus/Types/Challenges/Zariman/ZarimanFindMelicaCacheChallenge".into(),
+                "/Lotus/Types/Challenges/Zariman/ZarimanKillAsOperatorEasyChallenge".into(),
+                "/Lotus/Types/Challenges/Zariman/ZarimanKillAsOperatorHardChallenge".into(),
+            ],
+            created_at: iso(now - 600),
+            ..Default::default()
+        };
+        assert!(validate(&BountyPreferences {
+            subscriptions: vec![gameplay_sub.clone()],
+            ..Default::default()
+        })
+        .is_ok());
+
+        // Tier 1 Extermination is excluded by tier_keys = [tier4, tier5].
+        assert!(matches_job(&gameplay_sub, z_tier1).is_none());
+        // Tier 4 Extermination with Melica challenge is excluded by challenge_ids blacklist.
+        assert!(matches_job(&gameplay_sub, z_tier4_melica).is_none());
+        // Tier 5 Extermination with fast-complete challenge matches.
+        assert!(matches_job(&gameplay_sub, z_tier5_fast).is_some());
+
+        // Null challenge_id on open-world jobs is NOT excluded by challenge_mode = "exclude".
+        let cetus_excl_sub = BountySubscription {
+            syndicate: "CetusSyndicate".into(),
+            mission_types: vec![],
+            ..gameplay_sub.clone()
+        };
+        assert!(matches_job(&cetus_excl_sub, cetus_tier4).is_some());
+
+        // Whitelist challenge_mode = "include" requires job.challenge_id to be in challenge_ids.
+        let include_sub = BountySubscription {
+            challenge_mode: "include".into(),
+            challenge_ids: vec![
+                "/Lotus/Types/Challenges/Zariman/ZarimanFindMelicaCacheChallenge".into(),
+            ],
+            ..gameplay_sub.clone()
+        };
+        assert!(matches_job(&include_sub, z_tier4_melica).is_some());
+        assert!(matches_job(&include_sub, z_tier5_fast).is_none());
+        assert!(matches_job(
+            &BountySubscription {
+                syndicate: "CetusSyndicate".into(),
+                mission_types: vec![],
+                ..include_sub
+            },
+            cetus_tier4
+        )
+        .is_none());
+
+        // Legacy stored JSON without new fields deserializes and evaluates cleanly.
+        let legacy_json = json!({
+            "id": "legacy-1",
+            "enabled": true,
+            "syndicate": "ZarimanSyndicate",
+            "tierKey": "tier5",
+            "rarity": "all",
+            "itemId": null,
+            "itemNameZh": null,
+            "itemNameEn": null,
+            "missionType": "Extermination",
+            "challengeId": "/Lotus/Types/Challenges/Zariman/ZarimanExterminateFastCompleteChallenge",
+            "createdAt": iso(now - 600)
+        });
+        let legacy_sub: BountySubscription = serde_json::from_value(legacy_json).unwrap();
+        assert_eq!(legacy_sub.challenge_mode, "any");
+        assert!(legacy_sub.tier_keys.is_empty());
+        assert!(matches_job(&legacy_sub, z_tier5_fast).is_some());
+        assert!(matches_job(&legacy_sub, z_tier4_melica).is_none());
+
+        let mut hex_cached_job = z_tier4_melica.clone();
+        hex_cached_job.syndicate = "HexSyndicate".into();
+        hex_cached_job.tier_key = "tier4".into();
+        hex_cached_job.node_id = Some("SolNode850".into());
+        hex_cached_job.mission_type = None;
+        hex_cached_job.challenge_id = Some("/Lotus/Types/Challenges/Vania/VaniaSafeCracker".into());
+        let hex_capture_sub = BountySubscription {
+            id: "hex-capture".into(),
+            enabled: true,
+            syndicate: "HexSyndicate".into(),
+            tier_key: "tier4".into(),
+            rarity: "all".into(),
+            mission_types: vec!["Capture".into()],
+            created_at: iso(now - 600),
+            ..Default::default()
+        };
+        assert!(matches_job(&hex_capture_sub, &hex_cached_job).is_some());
+
+        let due = due_notices(
+            std::slice::from_ref(zariman),
+            &BountyPreferences {
+                enabled: true,
+                sound_enabled: true,
+                show_in_events: true,
+                subscriptions: vec![gameplay_sub],
+            },
+            now,
+        );
+        assert_eq!(due.len(), 1);
+        assert!(due[0].1.body.contains("当前追踪任务"));
+    }
+
+    #[test]
+    fn matches_cetus_job_types_validates_and_marks_aya_fast_notices() {
+        let mut raw: Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/world-api.json")).unwrap();
+        let now = raw["Time"].as_i64().unwrap();
+        let nodes = super::super::nodes();
+
+        for sm in raw["SyndicateMissions"].as_array_mut().unwrap() {
+            if sm["Tag"] == "CetusSyndicate" {
+                sm["Activation"] = json!({"$date": {"$numberLong": ((now + 100) * 1000).to_string()}});
+                sm["Expiry"] = json!({"$date": {"$numberLong": ((now + 9100) * 1000).to_string()}});
+                sm["Jobs"][3]["jobType"] =
+                    json!("/Lotus/Types/Gameplay/Eidolon/Jobs/ReclamationBountyCache");
+                sm["Jobs"][4]["jobType"] =
+                    json!("/Lotus/Types/Gameplay/Eidolon/Jobs/RescueBountyResc");
+                sm["Jobs"][5]["jobType"] =
+                    json!("/Lotus/Types/Gameplay/Eidolon/Jobs/ReclamationBountyCache");
+            }
+        }
+
+        let parsed = parse(&raw, None, &nodes, now + 100);
+        let cetus = parsed.iter().find(|s| s.tag == "CetusSyndicate").unwrap();
+        let tier4_cache = cetus.jobs.iter().find(|j| j.tier_key == "tier4").unwrap();
+        let tier5_rescue = cetus.jobs.iter().find(|j| j.tier_key == "tier5").unwrap();
+        let sp_cache = cetus.jobs.iter().find(|j| j.tier_key == "steelPath").unwrap();
+
+        let aya_sub = BountySubscription {
+            id: "cetus-aya-fast".into(),
+            enabled: true,
+            syndicate: "CetusSyndicate".into(),
+            tier_key: "all".into(),
+            rarity: "all".into(),
+            tier_keys: vec!["tier5".into(), "steelPath".into()],
+            job_types: vec![
+                " /Lotus/Types/Gameplay/Eidolon/Jobs/RescueBountyResc ".into(),
+                "/Lotus/Types/Gameplay/Eidolon/Jobs/ReclamationBountyCache".into(),
+            ],
+            created_at: iso(now),
+            ..Default::default()
+        };
+        assert!(validate(&BountyPreferences {
+            subscriptions: vec![aya_sub.clone()],
+            ..Default::default()
+        })
+        .is_ok());
+
+        assert!(matches_job(&aya_sub, tier4_cache).is_none());
+        assert!(matches_job(&aya_sub, tier5_rescue).is_some());
+        assert!(matches_job(&aya_sub, sp_cache).is_some());
+
+        let mut other_tier5 = tier5_rescue.clone();
+        other_tier5.job_type = "/Lotus/Types/Gameplay/Eidolon/Jobs/AssassinateBountyAss".into();
+        assert!(matches_job(&aya_sub, &other_tier5).is_none());
+
+        let mut bad_empty = aya_sub.clone();
+        bad_empty.job_types = vec!["   ".into()];
+        assert!(validate(&BountyPreferences {
+            subscriptions: vec![bad_empty],
+            ..Default::default()
+        })
+        .is_err());
+
+        let mut bad_too_many = aya_sub.clone();
+        bad_too_many.job_types = (0..33)
+            .map(|i| format!("/Lotus/Types/Gameplay/Eidolon/Jobs/Job{i}"))
+            .collect();
+        assert!(validate(&BountyPreferences {
+            subscriptions: vec![bad_too_many],
+            ..Default::default()
+        })
+        .is_err());
+
+        let legacy_json = json!({
+            "id": "legacy-cetus-1",
+            "enabled": true,
+            "syndicate": "CetusSyndicate",
+            "tierKey": "tier5",
+            "rarity": "all",
+            "itemId": null,
+            "itemNameZh": null,
+            "itemNameEn": null,
+            "missionType": null,
+            "challengeId": null,
+            "createdAt": iso(now)
+        });
+        let legacy_sub: BountySubscription = serde_json::from_value(legacy_json).unwrap();
+        assert!(legacy_sub.job_types.is_empty());
+        assert!(matches_job(&legacy_sub, tier5_rescue).is_some());
+
+        let due = due_notices(
+            std::slice::from_ref(cetus),
+            &BountyPreferences {
+                enabled: true,
+                sound_enabled: true,
+                show_in_events: true,
+                subscriptions: vec![aya_sub],
+            },
+            now + 100,
+        );
+        assert_eq!(due.len(), 2);
+        assert!(due.iter().all(|(_, n, emit)| {
+            *emit && n.body.contains("当前追踪任务") && n.body.contains("阿耶速刷推荐")
+        }));
     }
 }

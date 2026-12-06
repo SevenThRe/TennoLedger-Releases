@@ -592,6 +592,15 @@ export function buildDeterministicRollingSummary(params: {
   return keptReversed.reverse().join('\n');
 }
 
+const RETRY_CONTINUATION_PROMPT_RE =
+  /^(?:再试一次|重试|再试|再查一次|再查|继续|接着|再来一次|重新生成|刚才那个|上面那个|继续刚才|retry|try\s+again|again|continue|go\s+on|same\s+question|one\s+more\s+time)(?:[\s!！。.~～?？]|.{0,12}$)/i;
+
+function isRetryOrContinuationPrompt(prompt: string): boolean {
+  const clean = prompt.trim();
+  if (!clean || clean.length > 36) return false;
+  return RETRY_CONTINUATION_PROMPT_RE.test(clean);
+}
+
 export function buildModelMessagesForTurn(params: {
   history: readonly SessionModelInputMessage[];
   newUserPrompt: string;
@@ -624,16 +633,36 @@ export function buildModelMessagesForTurn(params: {
       ? summaryUptoSeq
       : 0;
 
-  const cleanHistory = history.filter(
-    m =>
+  const keepImmediatelyPrecedingFailedUser = isRetryOrContinuationPrompt(newUserPrompt);
+  const droppedFailedUserIndices = new Set<number>();
+  const keptRetryUserIndices = new Set<number>();
+  for (let i = 0; i < history.length - 1; i++) {
+    if (history[i].role === 'user' && history[i + 1].role === 'assistant' && history[i + 1].error) {
+      const isImmediatelyPreceding = i + 1 === history.length - 1;
+      if (isImmediatelyPreceding && keepImmediatelyPrecedingFailedUser) {
+        keptRetryUserIndices.add(i);
+      } else {
+        droppedFailedUserIndices.add(i);
+      }
+    }
+  }
+
+  const cleanHistory: Array<{ msg: SessionModelInputMessage; followedByError: boolean }> = [];
+  for (let i = 0; i < history.length; i++) {
+    if (droppedFailedUserIndices.has(i)) continue;
+    const m = history[i];
+    if (
       !m.error &&
       m.content.trim().length > 0 &&
-      (effectiveSummaryUptoSeq === 0 || typeof m.seq !== 'number' || m.seq > effectiveSummaryUptoSeq),
-  );
+      (effectiveSummaryUptoSeq === 0 || typeof m.seq !== 'number' || m.seq > effectiveSummaryUptoSeq)
+    ) {
+      cleanHistory.push({ msg: m, followedByError: keptRetryUserIndices.has(i) });
+    }
+  }
   const assistantIndicesWithMemory = new Set<number>();
   let memorySlotsLeft = 4;
   for (let i = cleanHistory.length - 1; i >= 0 && memorySlotsLeft > 0; i--) {
-    if (cleanHistory[i].role === 'assistant' && cleanHistory[i].memory) {
+    if (cleanHistory[i].msg.role === 'assistant' && cleanHistory[i].msg.memory) {
       assistantIndicesWithMemory.add(i);
       memorySlotsLeft -= 1;
     }
@@ -646,17 +675,21 @@ export function buildModelMessagesForTurn(params: {
     usedTokens += estimateTokens(summaryBlock) + 12;
   }
 
-  const selectedReversed: AssembledModelMessage[] = [];
+  const selectedReversed: Array<AssembledModelMessage & { followedByError?: boolean }> = [];
   let droppedCount = 0;
   let droppedEndExclusive = 0;
 
   for (let i = cleanHistory.length - 1; i >= 0; i--) {
-    const msg = cleanHistory[i];
+    const { msg, followedByError } = cleanHistory[i];
     const memorySuffix =
       assistantIndicesWithMemory.has(i) && msg.memory
         ? formatWorkingMemoryBlock(msg.memory)
         : '';
-    const fullContent = `${msg.content.trim()}${memorySuffix}`;
+    const trimmedContent = msg.content.trim();
+    const fullContent =
+      msg.role === 'user' && followedByError
+        ? `[Earlier failed turn — do not re-run tools or answer unless the latest request explicitly continues it]\n${trimmedContent}`
+        : `${trimmedContent}${memorySuffix}`;
     const cost = estimateTokens(fullContent) + 12;
 
     if (usedTokens + cost > budget && selectedReversed.length >= 2) {
@@ -665,11 +698,11 @@ export function buildModelMessagesForTurn(params: {
       break;
     }
     usedTokens += cost;
-    selectedReversed.push({ role: msg.role, content: fullContent });
+    selectedReversed.push({ role: msg.role, content: fullContent, followedByError });
   }
 
   const droppedMessages: SessionModelInputMessage[] =
-    droppedEndExclusive > 0 ? cleanHistory.slice(0, droppedEndExclusive) : [];
+    droppedEndExclusive > 0 ? cleanHistory.slice(0, droppedEndExclusive).map(e => e.msg) : [];
 
   // Strict endpoints (Anthropic, deepseek-reasoner) require conversations to start with a user turn.
   // Drop leading assistant messages BEFORE coalescing so every dropped message is recorded accurately.
@@ -682,33 +715,39 @@ export function buildModelMessagesForTurn(params: {
       droppedCount += 1;
       if (
         droppedEndExclusive < cleanHistory.length &&
-        cleanHistory[droppedEndExclusive]?.role === 'assistant'
+        cleanHistory[droppedEndExclusive]?.msg.role === 'assistant'
       ) {
-        droppedMessages.push(cleanHistory[droppedEndExclusive]);
+        droppedMessages.push(cleanHistory[droppedEndExclusive].msg);
         droppedEndExclusive += 1;
       }
     }
   }
 
-  const rawAssembled: AssembledModelMessage[] = [];
+  const rawAssembled: Array<AssembledModelMessage & { followedByError?: boolean; isCurrentPrompt?: boolean }> = [];
   if (summaryBlock) {
     rawAssembled.push({ role: 'user', content: summaryBlock });
   }
   for (let i = selectedReversed.length - 1; i >= 0; i--) {
     rawAssembled.push(selectedReversed[i]);
   }
-  rawAssembled.push(promptMsg);
+  rawAssembled.push({ ...promptMsg, isCurrentPrompt: true });
 
   // Coalesce consecutive same-role messages so strict endpoints (e.g. deepseek-reasoner)
   // never receive back-to-back user turns after errored assistant replies or rolling summaries.
   const assembled: AssembledModelMessage[] = [];
+  let prevWasFailedUser = false;
   for (const msg of rawAssembled) {
     const prev = assembled[assembled.length - 1];
     if (prev && prev.role === msg.role) {
-      prev.content = `${prev.content}\n\n${msg.content}`;
+      const nextChunk =
+        msg.isCurrentPrompt && prevWasFailedUser
+          ? `[Current Operator Request]\n${msg.content}`
+          : msg.content;
+      prev.content = `${prev.content}\n\n${nextChunk}`;
     } else {
       assembled.push({ role: msg.role, content: msg.content });
     }
+    prevWasFailedUser = Boolean(msg.followedByError);
   }
 
   return {

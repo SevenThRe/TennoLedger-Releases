@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DAFEIYU_WAKE_PHRASES,
+  DAKLO_WAKE_PHRASES,
   ORDIS_STT_PRESETS,
   ORDIS_VOICE_TTS_KEY_PROFILE,
   DEFAULT_ORDIS_WAKE_PHRASES,
@@ -22,7 +24,11 @@ import {
   matchesOrdisWakePhrase,
   parseOrdisVoicePrefs,
   prepareTextForOrdisSpeech,
+  resolveCompanionVoiceDspPreset,
+  resolveCompanionWakePhrases,
+  resolveOrdisMoodProsody,
   serializeOrdisVoicePrefs,
+  splitGlitchSpeechSegments,
   splitStreamingSentences,
 } from '../src/ordisVoiceModel.ts';
 import { buildProfileKeySentinel } from '../src/assistantConfigModel.ts';
@@ -600,4 +606,64 @@ test('detectParalinguisticCue distinguishes sigh, laugh, and energetic projectio
     { rms: 0.05, zcr: 0.04, durationMs: 150 },
   ];
   assert.equal(detectParalinguisticCue(calmSpeech), null);
+});
+
+test('voice DSP presets, mood prosody, markup, and wake phrases differentiate daklo and cephalon while keeping sentinel unchanged', () => {
+  const sentinelDsp = resolveCompanionVoiceDspPreset();
+  const explicitSentinelDsp = resolveCompanionVoiceDspPreset('sentinel');
+  const dakloDsp = resolveCompanionVoiceDspPreset('daklo');
+  const cephalonDsp = resolveCompanionVoiceDspPreset('cephalon');
+
+  assert.deepEqual(sentinelDsp, explicitSentinelDsp);
+  assert.equal(sentinelDsp.highpassHz, 235);
+  assert.equal(sentinelDsp.presenceQ, 1.45);
+  assert.ok(dakloDsp.highpassHz < sentinelDsp.highpassHz && sentinelDsp.highpassHz < cephalonDsp.highpassHz);
+  assert.ok(dakloDsp.presenceQ < sentinelDsp.presenceQ && sentinelDsp.presenceQ < cephalonDsp.presenceQ);
+  assert.ok(dakloDsp.wetGain < sentinelDsp.wetGain && sentinelDsp.wetGain < cephalonDsp.wetGain);
+  assert.ok(dakloDsp.pitchScale < sentinelDsp.pitchScale && sentinelDsp.pitchScale < cephalonDsp.pitchScale);
+
+  // Mood prosody keeps default sentinel identical and differentiates daklo vs cephalon
+  assert.deepEqual(resolveOrdisMoodProsody('idle'), resolveOrdisMoodProsody('idle', 'sentinel'));
+  assert.deepEqual(resolveOrdisMoodProsody('glitch'), resolveOrdisMoodProsody('glitch', 'sentinel'));
+
+  const idleSentinel = resolveOrdisMoodProsody('idle', 'sentinel');
+  const idleDaklo = resolveOrdisMoodProsody('idle', 'daklo');
+  const idleCephalon = resolveOrdisMoodProsody('idle', 'cephalon');
+  assert.ok(idleDaklo.pitch < idleSentinel.pitch && idleSentinel.pitch < idleCephalon.pitch);
+  assert.ok(idleDaklo.speed < idleSentinel.speed && idleSentinel.speed < idleCephalon.speed);
+  assert.ok(idleDaklo.cephalonWet < idleSentinel.cephalonWet && idleSentinel.cephalonWet < idleCephalon.cephalonWet);
+
+  const glitchDaklo = resolveOrdisMoodProsody('glitch', 'daklo');
+  const glitchCephalon = resolveOrdisMoodProsody('glitch', 'cephalon');
+  assert.equal(glitchDaklo.preset, 'cloned_enhance');
+  assert.equal(glitchCephalon.preset, 'raw_sculpt');
+  assert.ok(glitchDaklo.glitchIntensity < glitchCephalon.glitchIntensity);
+
+  const markupDaklo = convertOrdisTagsToVoiceMarkup('保持冷静！', 'glitch', 'daklo');
+  const markupCephalon = convertOrdisTagsToVoiceMarkup('全功率扫描！', 'glitch', 'cephalon');
+  assert.equal(markupDaklo.prosody.preset, 'cloned_enhance');
+  assert.ok(markupCephalon.prosody.glitchIntensity > markupDaklo.prosody.glitchIntensity);
+  assert.equal(splitGlitchSpeechSegments('正常。[em:glitch]警告！', 'idle', 'cephalon').length, 2);
+
+  assert.equal(resolveCompanionWakePhrases('sentinel'), DEFAULT_ORDIS_WAKE_PHRASES);
+  assert.equal(resolveCompanionWakePhrases('daklo'), DAKLO_WAKE_PHRASES);
+  const dakloWake = matchesOrdisWakePhrase('达克洛，查一下今天的仲裁', resolveCompanionWakePhrases('daklo'));
+  assert.equal(dakloWake.matched, true);
+  assert.equal(dakloWake.strippedPrompt, '查一下今天的仲裁');
+  const enDakloWake = matchesOrdisWakePhrase('Hey Daklo, check Baro', resolveCompanionWakePhrases('daklo'));
+  assert.equal(enDakloWake.matched, true);
+  assert.equal(enDakloWake.strippedPrompt, 'check Baro');
+
+  const dafeiyuDsp = resolveCompanionVoiceDspPreset('dafeiyu');
+  assert.ok(dafeiyuDsp.pitchScale > cephalonDsp.pitchScale);
+  assert.ok(dafeiyuDsp.wetGain < dakloDsp.wetGain);
+  const idleDaFeiYu = resolveOrdisMoodProsody('idle', 'dafeiyu');
+  const glitchDaFeiYu = resolveOrdisMoodProsody('glitch', 'dafeiyu');
+  assert.ok(idleDaFeiYu.pitch > idleSentinel.pitch);
+  assert.ok(idleDaFeiYu.cephalonWet < idleDaklo.cephalonWet);
+  assert.ok(glitchDaFeiYu.glitchIntensity < glitchDaklo.glitchIntensity);
+  assert.equal(resolveCompanionWakePhrases('dafeiyu'), DAFEIYU_WAKE_PHRASES);
+  const dafeiyuWake = matchesOrdisWakePhrase('大肥鱼，看看今天的遗物', resolveCompanionWakePhrases('dafeiyu'));
+  assert.equal(dafeiyuWake.matched, true);
+  assert.equal(dafeiyuWake.strippedPrompt, '看看今天的遗物');
 });

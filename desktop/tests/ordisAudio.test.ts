@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import {
   ORDIS_SOUND_PREF_EVENT,
   ORDIS_SOUND_PREF_KEY,
+  getOrdisAudioProfile,
   getOrdisSfxDuckFactor,
   parseOrdisSoundEnabled,
   playOrdisSound,
   readOrdisSoundEnabled,
+  setOrdisAudioProfile,
   setOrdisSfxDucking,
   writeOrdisSoundEnabled,
   type OrdisSoundAlertAccent,
@@ -494,6 +496,22 @@ test('all OrdisSoundKind patterns respect <= 0.18 peak ceiling and distinct musi
         `${kind} should schedule at least one audio source`,
       );
     }
+
+    // 7. Steel Essence & Aya gain addition chimes stay within <= 0.18 ceiling with distinct timbres
+    ctx.resetRecordedNodes();
+    assert.equal(await playOrdisSound('steel_essence_gain'), true);
+    assertVoiceGainSafety(0.18);
+    assert.equal(ctx.bufferSources.length, 1);
+    const steelFreqs = ctx.oscillators.map(osc => osc.frequency.calls[0]?.value ?? 0);
+    assert.ok(steelFreqs.includes(587.33) && steelFreqs.includes(1174.66));
+
+    ctx.resetRecordedNodes();
+    assert.equal(await playOrdisSound('aya_gain'), true);
+    assertVoiceGainSafety(0.18);
+    assert.equal(ctx.bufferSources.length, 0);
+    const ayaFreqs = ctx.oscillators.map(osc => osc.frequency.calls[0]?.value ?? 0);
+    assert.ok(ayaFreqs.includes(783.99) && ayaFreqs.includes(1567.98));
+    assert.notDeepEqual(steelFreqs, ayaFreqs);
   });
 });
 
@@ -531,5 +549,153 @@ test('setOrdisSfxDucking smoothly attenuates and restores the shared SFX master 
     assert.equal(getOrdisSfxDuckFactor(), 1);
     assert.equal(masterGain.calls.at(-1)?.op, 'linear');
     assert.equal(masterGain.calls.at(-1)?.value, 1);
+  });
+});
+
+test('relic_crack, scanner_sweep, and shawzin_jam obey mute, <= 0.18 gain ceiling, 5-beat Shawzin frame timing, and per-pet pitch scaling', async () => {
+  await withTestGlobals(async () => {
+    const { Ctor, instances } = createMockAudioContextClass('running');
+    (globalThis as Record<string, unknown>).AudioContext = Ctor;
+
+    const newKinds: readonly OrdisSoundKind[] = ['relic_crack', 'scanner_sweep', 'shawzin_jam'];
+
+    writeOrdisSoundEnabled(false);
+    for (const kind of newKinds) {
+      assert.equal(await playOrdisSound(kind, 'default', 'daklo'), false);
+    }
+    assert.equal(instances.length, 0);
+
+    writeOrdisSoundEnabled(true);
+    for (const kind of newKinds) {
+      if (instances[0]) instances[0].resetRecordedNodes();
+      assert.equal(await playOrdisSound(kind), true, `${kind} should play when enabled`);
+      const ctx = instances[0];
+      const voiceGains = ctx.gains.slice(1);
+      assert.ok(voiceGains.length > 0);
+      for (const g of voiceGains) {
+        for (const call of g.gain.calls) {
+          assert.ok(call.value <= 0.18 + 1e-6, `${kind} gain ${call.value} exceeded 0.18`);
+          assert.ok(call.value > 0);
+        }
+      }
+    }
+
+    // Verify 5 Shawzin plucks land on base + [0.2, 0.6, 1.0, 1.4, 1.8]s (frames 12, 36, 60, 84, 108 at 60fps)
+    const ctx = instances[0];
+    ctx.resetRecordedNodes();
+    assert.equal(await playOrdisSound('shawzin_jam', 'default', 'sentinel'), true);
+    const base = ctx.currentTime + 0.015;
+    const triangleStarts = ctx.oscillators
+      .filter(osc => osc.type === 'triangle' && osc.startedAt !== null)
+      .map(osc => Number(((osc.startedAt ?? 0) - base).toFixed(2)));
+    assert.deepEqual(triangleStarts, [0.2, 0.6, 1.0, 1.4, 1.8]);
+    const sentinelFirstFreq = ctx.oscillators[0].frequency.calls[0]?.value ?? 0;
+
+    // Verify appearance pitch timbre multiplier: daklo (0.86x) < sentinel (1.0x) < cephalon (1.12x)
+    ctx.resetRecordedNodes();
+    assert.equal(await playOrdisSound('shawzin_jam', 'default', 'daklo'), true);
+    const dakloFirstFreq = ctx.oscillators[0].frequency.calls[0]?.value ?? 0;
+
+    ctx.resetRecordedNodes();
+    assert.equal(await playOrdisSound('shawzin_jam', 'default', 'cephalon'), true);
+    const cephalonFirstFreq = ctx.oscillators[0].frequency.calls[0]?.value ?? 0;
+
+    assert.ok(dakloFirstFreq < sentinelFirstFreq, `expected Daklo freq ${dakloFirstFreq} < Sentinel ${sentinelFirstFreq}`);
+    assert.ok(cephalonFirstFreq > sentinelFirstFreq, `expected Cephalon freq ${cephalonFirstFreq} > Sentinel ${sentinelFirstFreq}`);
+  });
+});
+
+test('audioProfile setter and per-pet synthesis differentiate daklo, cephalon, and sentinel within 0.18 gain ceiling', async () => {
+  await withTestGlobals(async () => {
+    const { Ctor, instances } = createMockAudioContextClass('running');
+    (globalThis as Record<string, unknown>).AudioContext = Ctor;
+    writeOrdisSoundEnabled(true);
+
+    try {
+      assert.equal(getOrdisAudioProfile(), 'sentinel');
+
+      // Filtered cue: void_portal_out compares filter cutoff & Q across profiles
+      assert.equal(await playOrdisSound('void_portal_out', 'default', 'sentinel'), true);
+      const ctx = instances[0];
+      const sentinelLp = ctx.filters.find(f => f.type === 'lowpass')!;
+      const sentinelLpFreq = sentinelLp.frequency.calls[0].value;
+      const sentinelLpQ = sentinelLp.Q.calls[0].value;
+
+      ctx.resetRecordedNodes();
+      assert.equal(await playOrdisSound('void_portal_out', 'default', 'daklo'), true);
+      const dakloLp = ctx.filters.find(f => f.type === 'lowpass')!;
+      const dakloLpFreq = dakloLp.frequency.calls[0].value;
+      const dakloLpQ = dakloLp.Q.calls[0].value;
+
+      ctx.resetRecordedNodes();
+      assert.equal(await playOrdisSound('void_portal_out', 'default', 'cephalon'), true);
+      const cephLp = ctx.filters.find(f => f.type === 'lowpass')!;
+      const cephLpFreq = cephLp.frequency.calls[0].value;
+      const cephLpQ = cephLp.Q.calls[0].value;
+
+      assert.ok(dakloLpFreq < sentinelLpFreq && sentinelLpFreq < cephLpFreq);
+      assert.ok(dakloLpQ < sentinelLpQ && sentinelLpQ < cephLpQ);
+
+      // Default profile setter applies when appearance arg is omitted
+      setOrdisAudioProfile('daklo');
+      assert.equal(getOrdisAudioProfile(), 'daklo');
+      ctx.resetRecordedNodes();
+      assert.equal(await playOrdisSound('alert', 'arbitration'), true);
+      assert.equal(ctx.oscillators.some(o => o.type === 'square'), false);
+      assert.ok(ctx.oscillators.some(o => o.type === 'triangle'));
+
+      setOrdisAudioProfile('cephalon');
+      assert.equal(getOrdisAudioProfile(), 'cephalon');
+      ctx.resetRecordedNodes();
+      assert.equal(await playOrdisSound('glitch_micro'), true);
+      assert.equal(ctx.oscillators[0].type, 'square');
+      const microBand = ctx.filters.find(f => f.type === 'bandpass');
+      assert.ok(microBand && microBand.Q.calls[0].value >= 6);
+
+      // Peak gain safety holds across all four profiles on melodic and signature cues
+      for (const profile of ['sentinel', 'daklo', 'cephalon', 'dafeiyu'] as const) {
+        setOrdisAudioProfile(profile);
+        for (const kind of [
+          'scan_complete',
+          'alert',
+          'relic_crack',
+          'aya_gain',
+          'idle_glitch',
+          'prop_juggle',
+          'prop_dunk',
+          'shawzin_jam',
+        ] as const) {
+          ctx.resetRecordedNodes();
+          assert.equal(await playOrdisSound(kind, 'fissure'), true);
+          for (const g of ctx.gains.slice(1)) {
+            for (const call of g.gain.calls) {
+              assert.ok(call.value <= 0.18 + 1e-6, `${profile}/${kind} exceeded gain cap`);
+              assert.ok(call.value > 0);
+            }
+          }
+        }
+      }
+
+      // DaFeiYu-specific synthesis: 1.24x higher pitch on shawzin_jam, metallic iron-pot idle_glitch, bubble glitch_micro
+      ctx.resetRecordedNodes();
+      assert.equal(await playOrdisSound('shawzin_jam', 'default', 'cephalon'), true);
+      const cephShawzinFreq = ctx.oscillators[0].frequency.calls[0]?.value ?? 0;
+
+      ctx.resetRecordedNodes();
+      assert.equal(await playOrdisSound('shawzin_jam', 'default', 'dafeiyu'), true);
+      const dafeiyuShawzinFreq = ctx.oscillators[0].frequency.calls[0]?.value ?? 0;
+      assert.ok(dafeiyuShawzinFreq > cephShawzinFreq);
+
+      ctx.resetRecordedNodes();
+      assert.equal(await playOrdisSound('idle_glitch', 'default', 'dafeiyu'), true);
+      assert.ok(ctx.oscillators.some(o => o.type === 'triangle'));
+      assert.ok(ctx.oscillators.some(o => o.type === 'sine'));
+
+      ctx.resetRecordedNodes();
+      assert.equal(await playOrdisSound('glitch_micro', 'default', 'dafeiyu'), true);
+      assert.equal(ctx.oscillators[0].type, 'sine');
+    } finally {
+      setOrdisAudioProfile('sentinel');
+    }
   });
 });

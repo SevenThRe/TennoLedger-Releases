@@ -6,7 +6,7 @@ import {invoke} from '@tauri-apps/api/core';
 import {listen} from '@tauri-apps/api/event';
 import {native} from './api';
 import {useAccounts} from './AccountProvider';
-import {appToastStore,dismissAppToast,pauseAppToast,resumeAppToast,type AppToastTone} from './appToast';
+import {appToastStore,dismissAppToast,isWindowForeground,markAppToastHistoryItemRead,markAppToastHistoryItemsRead,pauseAppToast,resumeAppToast,type AppToastTone} from './appToast';
 import {useEscapeHandler} from './escapeStack';
 import {useCopyFeedback} from './useCopyFeedback';
 import {MOTION_DURATIONS,MOTION_SPRINGS} from './motionModel';
@@ -200,12 +200,12 @@ function WorldToastHost({isOrdisFloatHost}:{isOrdisFloatHost:boolean}){
   toastTimerRef.current=toastTimerRef.current.paused?resumeNoticeTimer(toastTimerRef.current,now):startNoticeTimer(toastTimerRef.current,now);
   const id=toast.id;
   const remainingMs=toastTimerRef.current.remainingMs;
-  const timer=setTimeout(()=>worldToastChannel.dismissById(id),remainingMs);
+  const timer=setTimeout(()=>{if(isWindowForeground())markAppToastHistoryItemRead(`world:${id}`);worldToastChannel.dismissById(id);},remainingMs);
   return()=>{clearTimeout(timer);};
  },[toast?.id,toast?.kind,visible,focused,toastPaused]);
 
- const dismissCurrent=()=>{if(!toast)return;traceWorldNotice(isOrdisFloatHost,'dismissed',toast.id);worldToastChannel.dismissHead();};
- const dismissAll=()=>{if(!toast)return;traceWorldNotice(isOrdisFloatHost,'dismissed-all',toast.id);worldToastChannel.dismissAll();if(native)void invoke('overlay_dismiss_notifications').catch(()=>{});};
+ const dismissCurrent=()=>{if(!toast)return;traceWorldNotice(isOrdisFloatHost,'dismissed',toast.id);markAppToastHistoryItemRead(`world:${toast.id}`);worldToastChannel.dismissHead();};
+ const dismissAll=()=>{if(!toast)return;traceWorldNotice(isOrdisFloatHost,'dismissed-all',toast.id);markAppToastHistoryItemsRead(queue.map(n=>`world:${n.id}`));worldToastChannel.dismissAll();if(native)void invoke('overlay_dismiss_notifications').catch(()=>{});};
  useEscapeHandler(toastFocused&&!!toast,()=>{dismissCurrent();return true;});
  const openNoticeTarget=(kind:string)=>{
   if(typeof window!=='undefined'){
@@ -246,6 +246,7 @@ export default function WorldProvider({children}:{children:ReactNode}){
    void playNotificationChime(notice.kind==='bounty'?'bounty':'world');
   }
   if(!isOrdisFloatHost){
+   const displayedByOrdis=ordisTakeoverRef.current||notice.systemState==='ordis-takeover';
    appToastStore.recordHistory({
     id:`world:${notice.id}`,
     tone:notice.deliveryError?'warning':'info',
@@ -254,6 +255,7 @@ export default function WorldProvider({children}:{children:ReactNode}){
     source:'world',
     meta:notice.kind,
     createdAt:Date.parse(notice.createdAt)||Date.now(),
+    read:displayedByOrdis,
    });
   }
   if(!isOrdisFloatHost&&!ordisTakeoverRef.current){

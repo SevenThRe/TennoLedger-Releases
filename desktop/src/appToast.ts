@@ -14,6 +14,14 @@ export type AppToastInput = {
   dedupeKey?: string;
   action?: AppToastAction;
   silentHistory?: boolean;
+  persistHistory?: boolean;
+};
+
+export type AppToastDismissReason = 'user' | 'timeout' | 'evict';
+
+export type AppToastDismissOptions = {
+  reason?: AppToastDismissReason;
+  markRead?: boolean;
 };
 
 export type AppToastItem = {
@@ -45,6 +53,7 @@ export type AppToastHistoryItem = {
   read: boolean;
   source: AppToastHistorySource;
   meta?: string;
+  retained?: boolean;
 };
 
 export const DEFAULT_APP_TOAST_DURATION_MS: Record<AppToastTone, number> = {
@@ -54,19 +63,35 @@ export const DEFAULT_APP_TOAST_DURATION_MS: Record<AppToastTone, number> = {
   error: 6500,
 };
 
+export function isWindowForeground(): boolean {
+  if (typeof document === 'undefined') return false;
+  if (document.hidden) return false;
+  if (typeof document.hasFocus === 'function') return document.hasFocus();
+  return true;
+}
+
+export function shouldRecordAppToastHistory(
+  input: Pick<AppToastInput, 'tone' | 'silentHistory' | 'persistHistory'>,
+): boolean {
+  if (input.silentHistory) return false;
+  if (input.persistHistory === true) return true;
+  return input.tone === 'warning' || input.tone === 'error';
+}
+
 type TimerHandle = ReturnType<typeof setTimeout>;
 
 export type AppToastStoreOptions = {
   maxItems?: number;
   maxHistory?: number;
   now?: () => number;
+  isForeground?: () => boolean;
   setTimer?: (fn: () => void, ms: number) => TimerHandle;
   clearTimer?: (handle: TimerHandle) => void;
 };
 
 export type AppToastStore = {
   show: (input: AppToastInput) => AppToastItem;
-  dismiss: (id: string) => void;
+  dismiss: (id: string, options?: AppToastDismissOptions) => void;
   pause: (id: string) => void;
   resume: (id: string) => void;
   clear: () => void;
@@ -81,8 +106,12 @@ export type AppToastStore = {
     source?: AppToastHistorySource;
     meta?: string;
     createdAt?: number;
+    read?: boolean;
+    retained?: boolean;
   }) => void;
   markHistoryRead: () => void;
+  markHistoryItemRead: (id: string) => void;
+  markHistoryItemsRead: (ids: readonly string[]) => void;
   removeHistoryItem: (id: string) => void;
   clearHistory: () => void;
   subscribe: (listener: () => void) => () => void;
@@ -92,6 +121,7 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
   const maxItems = Math.max(1, options.maxItems ?? 5);
   const maxHistory = Math.max(5, options.maxHistory ?? 40);
   const now = options.now ?? (() => Date.now());
+  const isForeground = options.isForeground ?? isWindowForeground;
   const setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle));
 
@@ -116,12 +146,12 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
   const armTimer = (id: string, delayMs: number) => {
     stopTimer(id);
     if (!Number.isFinite(delayMs) || delayMs <= 0) {
-      dismiss(id);
+      dismiss(id, { reason: 'timeout' });
       return;
     }
     const handle = setTimer(() => {
       timers.delete(id);
-      dismiss(id);
+      dismiss(id, { reason: 'timeout' });
     }, delayMs);
     timers.set(id, handle);
   };
@@ -134,6 +164,8 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
     source?: AppToastHistorySource;
     meta?: string;
     createdAt?: number;
+    read?: boolean;
+    retained?: boolean;
     incrementTargetId?: string;
   }) => {
     const ts = entry.createdAt ?? now();
@@ -150,15 +182,22 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
           message: entry.message,
           count: target.count + 1,
           updatedAt: ts,
-          read: false,
+          read: entry.read ?? false,
+          retained: target.retained || entry.retained ? true : undefined,
         };
         history = [updated, ...history.slice(0, idx), ...history.slice(idx + 1)].slice(0, maxHistory);
         return;
       }
     }
 
-    if (entry.id && history.some((h) => h.id === entry.id)) {
-      return;
+    if (entry.id) {
+      const existingIdx = history.findIndex((h) => h.id === entry.id);
+      if (existingIdx >= 0) {
+        if (entry.read && !history[existingIdx].read) {
+          history = history.map((h, idx) => (idx === existingIdx ? { ...h, read: true } : h));
+        }
+        return;
+      }
     }
 
     const record: AppToastHistoryItem = {
@@ -169,19 +208,53 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
       count: 1,
       createdAt: ts,
       updatedAt: ts,
-      read: false,
+      read: entry.read ?? false,
       source,
       meta: entry.meta,
+      retained: entry.retained ? true : undefined,
     };
     history = [record, ...history].slice(0, maxHistory);
   };
 
-  const dismiss = (id: string) => {
-    stopTimer(id);
-    const next = items.filter((item) => item.id !== id);
-    if (next.length === items.length) return;
-    items = next;
+  const markHistoryItemsRead = (ids: readonly string[]) => {
+    if (!ids.length) return;
+    const idSet = new Set(ids);
+    if (!history.some((h) => !h.read && idSet.has(h.id))) return;
+    history = history.map((h) => (!h.read && idSet.has(h.id) ? { ...h, read: true } : h));
     emit();
+  };
+
+  const markHistoryItemRead = (id: string) => {
+    markHistoryItemsRead([id]);
+  };
+
+  const dismiss = (id: string, dismissOptions: AppToastDismissOptions = {}) => {
+    stopTimer(id);
+    const reason = dismissOptions.reason ?? 'user';
+    const shouldMarkRead =
+      typeof dismissOptions.markRead === 'boolean'
+        ? dismissOptions.markRead
+        : reason === 'user'
+          ? true
+          : reason === 'timeout'
+            ? isForeground()
+            : false;
+
+    const next = items.filter((item) => item.id !== id);
+    const removedActive = next.length !== items.length;
+    if (removedActive) {
+      items = next;
+    }
+
+    let markedHistoryRead = false;
+    if (shouldMarkRead && history.some((h) => h.id === id && !h.read)) {
+      history = history.map((h) => (h.id === id && !h.read ? { ...h, read: true } : h));
+      markedHistoryRead = true;
+    }
+
+    if (removedActive || markedHistoryRead) {
+      emit();
+    }
   };
 
   const show = (input: AppToastInput): AppToastItem => {
@@ -192,6 +265,7 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
       typeof input.durationMs === 'number' && Number.isFinite(input.durationMs)
         ? Math.max(0, input.durationMs)
         : DEFAULT_APP_TOAST_DURATION_MS[input.tone];
+    const recordToHistory = shouldRecordAppToastHistory(input);
 
     const existingIndex = items.findIndex((existing) =>
       input.dedupeKey
@@ -217,12 +291,14 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
         action: input.action ?? existing.action,
       };
       items = items.map((item, idx) => (idx === existingIndex ? updated : item));
-      if (!input.silentHistory) {
+      if (recordToHistory) {
         pushHistory({
+          id: existing.id,
           tone: input.tone,
           title,
           message,
           createdAt,
+          retained: input.persistHistory === true,
           incrementTargetId: existing.id,
         });
       }
@@ -257,13 +333,14 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
       if (evicted) stopTimer(evicted.id);
     }
     items = next;
-    if (!input.silentHistory) {
+    if (recordToHistory) {
       pushHistory({
         id: item.id,
         tone: item.tone,
         title: item.title,
         message: item.message,
         createdAt,
+        retained: input.persistHistory === true,
       });
     }
     emit();
@@ -301,7 +378,7 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
       return;
     }
     if (current.remainingMs <= 0) {
-      dismiss(id);
+      dismiss(id, { reason: 'timeout' });
       return;
     }
     const resumedAt = now();
@@ -329,10 +406,9 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
   const getUnreadCount = (): number => history.reduce((sum, h) => sum + (h.read ? 0 : 1), 0);
 
   const recordHistory: AppToastStore['recordHistory'] = (entry) => {
-    const prevLen = history.length;
-    const prevHead = history[0];
+    const prevHistory = history;
     pushHistory(entry);
-    if (history.length !== prevLen || history[0] !== prevHead) {
+    if (history !== prevHistory) {
       emit();
     }
   };
@@ -374,6 +450,8 @@ export function createAppToastStore(options: AppToastStoreOptions = {}): AppToas
     getUnreadCount,
     recordHistory,
     markHistoryRead,
+    markHistoryItemRead,
+    markHistoryItemsRead,
     removeHistoryItem,
     clearHistory,
     subscribe,
@@ -386,11 +464,13 @@ export function showAppToast(input: AppToastInput): AppToastItem {
   return appToastStore.show(input);
 }
 
+type ToastHelperOptions = Pick<AppToastInput, 'dedupeKey' | 'action' | 'silentHistory' | 'persistHistory'>;
+
 export function showSuccessToast(
   message: string,
   title?: string,
   durationMs?: number,
-  options?: Pick<AppToastInput, 'dedupeKey' | 'action' | 'silentHistory'>,
+  options?: ToastHelperOptions,
 ): AppToastItem {
   return appToastStore.show({ tone: 'success', message, title, durationMs, ...options });
 }
@@ -399,7 +479,7 @@ export function showInfoToast(
   message: string,
   title?: string,
   durationMs?: number,
-  options?: Pick<AppToastInput, 'dedupeKey' | 'action' | 'silentHistory'>,
+  options?: ToastHelperOptions,
 ): AppToastItem {
   return appToastStore.show({ tone: 'info', message, title, durationMs, ...options });
 }
@@ -408,7 +488,7 @@ export function showWarningToast(
   message: string,
   title?: string,
   durationMs?: number,
-  options?: Pick<AppToastInput, 'dedupeKey' | 'action' | 'silentHistory'>,
+  options?: ToastHelperOptions,
 ): AppToastItem {
   return appToastStore.show({ tone: 'warning', message, title, durationMs, ...options });
 }
@@ -417,13 +497,13 @@ export function showErrorToast(
   message: string,
   title?: string,
   durationMs?: number,
-  options?: Pick<AppToastInput, 'dedupeKey' | 'action' | 'silentHistory'>,
+  options?: ToastHelperOptions,
 ): AppToastItem {
   return appToastStore.show({ tone: 'error', message, title, durationMs, ...options });
 }
 
-export function dismissAppToast(id: string): void {
-  appToastStore.dismiss(id);
+export function dismissAppToast(id: string, options?: AppToastDismissOptions): void {
+  appToastStore.dismiss(id, options);
 }
 
 export function pauseAppToast(id: string): void {
@@ -440,6 +520,14 @@ export function clearAppToasts(): void {
 
 export function markAppToastHistoryRead(): void {
   appToastStore.markHistoryRead();
+}
+
+export function markAppToastHistoryItemRead(id: string): void {
+  appToastStore.markHistoryItemRead(id);
+}
+
+export function markAppToastHistoryItemsRead(ids: readonly string[]): void {
+  appToastStore.markHistoryItemsRead(ids);
 }
 
 export function clearAppToastHistory(): void {

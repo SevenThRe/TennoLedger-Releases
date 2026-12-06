@@ -20,6 +20,7 @@ mod stats_share;
 mod game_events;
 mod overlays;
 mod ordis_float;
+mod ordis_subtitle_observer;
 mod trade_receipts;
 mod riven_services;
 mod backup;
@@ -59,6 +60,7 @@ mod inventory_data;
 mod riven_inventory;
 mod account_mastery;
 mod assistant_proxy;
+mod assistant_log;
 mod semantic_embed;
 mod assistant_sessions;
 mod ordis_tool_store;
@@ -75,6 +77,46 @@ pub(crate) fn active_account_scope(app: &tauri::AppHandle) -> Option<String> {
     let state = app.try_state::<AppState>()?;
     let db = state.0.lock().ok()?;
     db.active_scope().ok()
+}
+#[tauri::command]
+async fn inventory_sync_safety_get(
+    app: tauri::AppHandle,
+) -> Result<helper_inventory::InventorySyncSafety, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let db = state
+            .0
+            .lock()
+            .map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?;
+        let safety = helper_inventory::read_safety(&db.db)?;
+        helper_inventory::sync_cached_safety(safety);
+        Ok(safety)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn inventory_sync_safety_set(
+    safety: helper_inventory::InventorySyncSafety,
+    app: tauri::AppHandle,
+) -> Result<helper_inventory::InventorySyncSafety, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        {
+            let state = app.state::<AppState>();
+            let db = state
+                .0
+                .lock()
+                .map_err(|_| i18n_error::code("DB_LOCK_FAILED"))?;
+            helper_inventory::write_safety(&db.db, safety)?;
+        }
+        let _ = app.emit("inventory-sync-safety-updated", safety);
+        if let Some(collector) = app.try_state::<collector::Collector>() {
+            collector.apply_safety_policy(&app, safety);
+        }
+        Ok(safety)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn world_status(app: tauri::AppHandle) -> Result<world::Status, String> {
@@ -291,7 +333,11 @@ async fn import_data(input: String, expected_scope:Option<String>, app:tauri::Ap
             let b=backup::decode(&input)?;
             collector.mutate_account_storage(&app,expected_scope.as_deref(),|db|db.restore_backup(&b))?;
             if let Ok(dir)=app.path().app_data_dir(){
-                backup::restore_unified_extras(&b,&dir)?;
+                let assistant_store = app.try_state::<assistant_sessions::AssistantSessionStore>();
+                backup::restore_unified_extras_with_store(&b, &dir, assistant_store.as_deref())?;
+                if b.assistant_sessions_snapshot_b64.is_some() {
+                    let _ = app.emit(assistant_sessions::ASSISTANT_SESSIONS_UPDATED_EVENT, ());
+                }
             }
             let _=app.emit("collection-updated",());let _=app.emit("ledger-updated",());return Ok(b.data);
         }
@@ -738,12 +784,14 @@ fn main() {
                 match event {
                     tauri::WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();
+                        ordis_float::clear_float_hwnd();
                         let _ = window.hide();
                         let _ = window
                             .app_handle()
                             .emit("ordis-float-state", serde_json::json!({ "hidden": true }));
                     }
                     tauri::WindowEvent::Destroyed => {
+                        ordis_float::clear_float_hwnd();
                         let _ = window
                             .app_handle()
                             .emit("ordis-float-state", serde_json::json!({ "hidden": true }));
@@ -757,6 +805,7 @@ fn main() {
             std::fs::create_dir_all(&dir)?;
             menu_scale::ensure_initialized(app.handle());
             diagnostics::initialize(&dir);
+            assistant_log::initialize(&dir);
             let prices=price_engine::PriceEngine::open(&dir.join("market-prices.sqlite3")).map_err(std::io::Error::other)?;
             let price_notify_app=app.handle().clone();
             prices.set_notifier(move || { let _ = price_notify_app.emit("market-prices-updated", ()); });
@@ -764,6 +813,7 @@ fn main() {
             semantic_embed::init_model_storage(&dir);
             let assistant_sessions = assistant_sessions::AssistantSessionStore::open_in_dir(&dir).map_err(std::io::Error::other)?;
             app.manage(assistant_sessions);
+            app.manage(ordis_subtitle_observer::SubtitleObserverState::default());
             let ordis_tools = ordis_tool_store::OrdisToolStore::open_in_dir(&dir).map_err(std::io::Error::other)?;
             app.manage(ordis_tools);
             let db_path = dir.join("myframe.sqlite3");
@@ -955,8 +1005,8 @@ fn main() {
             audio_session::audio_session_vc_active,
             audio_session::audio_session_output_level,
             audio_session::audio_session_beat_pulse,
-            helper_inventory::inventory_sync_safety_get,
-            helper_inventory::inventory_sync_safety_set,
+            inventory_sync_safety_get,
+            inventory_sync_safety_set,
             stats_share::stats_share,
             stats_share::stats_share_save_token,
             stats_share::stats_share_has_token,
@@ -997,6 +1047,9 @@ fn main() {
             assistant_proxy::assistant_http_request,
             assistant_proxy::assistant_http_stream,
             assistant_proxy::assistant_http_cancel,
+            assistant_log::assistant_log_append,
+            assistant_log::assistant_log_tail,
+            assistant_log::assistant_log_info,
             assistant_sessions::assistant_session_list,
             assistant_sessions::assistant_session_load,
             assistant_sessions::assistant_session_upsert_turn,
@@ -1027,6 +1080,19 @@ fn main() {
             assistant_sessions::assistant_goal_upsert,
             assistant_sessions::assistant_goal_update_status,
             assistant_sessions::assistant_goal_delete,
+            assistant_sessions::style_store::ordis_style_profile_get,
+            assistant_sessions::style_store::ordis_style_profile_upsert,
+            assistant_sessions::style_store::ordis_style_seed_quotes,
+            assistant_sessions::style_store::ordis_style_upsert_quote,
+            assistant_sessions::style_store::ordis_style_search_quotes,
+            assistant_sessions::style_store::ordis_style_list_quotes,
+            assistant_sessions::style_store::ordis_style_update_quote,
+            assistant_sessions::style_store::ordis_style_delete_quote,
+            assistant_sessions::style_store::ordis_style_reflection_save,
+            assistant_sessions::style_store::ordis_style_reflection_list,
+            ordis_subtitle_observer::ordis_style_observer_get_status,
+            ordis_subtitle_observer::ordis_style_observer_configure,
+            ordis_subtitle_observer::ordis_style_observer_probe_now,
             ordis_tool_store::ordis_custom_tool_list,
             ordis_tool_store::ordis_custom_tool_upsert,
             ordis_tool_store::ordis_custom_tool_delete,
@@ -1048,6 +1114,7 @@ fn main() {
             ordis_float::ordis_float_hide,
             ordis_float::ordis_float_geometry,
             ordis_float::ordis_float_set_bounds,
+            ordis_float::ordis_float_set_hit_regions,
             ordis_float::ordis_float_cursor_pos,
             ordis_float::ordis_float_focus,
             ordis_float::ordis_float_set_shortcut,
@@ -1069,11 +1136,12 @@ fn main() {
             mcp_bridge::mcp_server_sync_manifest,
             mcp_bridge::mcp_server_deliver_tool_result,
             mcp_bridge::mcp_client_discover_tools,
-            mcp_bridge::mcp_client_call_tool
+            mcp_bridge::mcp_client_call_tool,
+            mcp_bridge::mcp_client_cancel
         ])
         .build(context)
         .expect("MyFrame desktop startup failed")
-        .run(|app,event|{if matches!(event,tauri::RunEvent::ExitRequested{..}|tauri::RunEvent::Exit){audio_session::restore_on_exit();ordis_voice_sidecar::shutdown();ordis_voice_sidecar::shutdown_sapi_worker();mcp_bridge::shutdown();todo_hud::shutdown();ordis_float::shutdown();market::stop_background_session_service();market_presence::shutdown();app.state::<Arc<overlays::Service>>().stop();app.state::<game_events::Watcher>().stop();app.state::<collector::Collector>().stop();app.state::<Arc<world::WorldService>>().stop();world_notify::cleanup(app);}});
+        .run(|app,event|{if matches!(event,tauri::RunEvent::ExitRequested{..}|tauri::RunEvent::Exit){audio_session::restore_on_exit();ordis_voice_sidecar::shutdown();ordis_voice_sidecar::shutdown_sapi_worker();mcp_bridge::shutdown();todo_hud::shutdown();ordis_float::shutdown();market::stop_background_session_service();market_presence::shutdown();if let Some(prices)=app.try_state::<Arc<price_engine::PriceEngine>>(){prices.stop();}if let Some(observer)=app.try_state::<ordis_subtitle_observer::SubtitleObserverState>(){observer.stop();}app.state::<Arc<overlays::Service>>().stop();app.state::<game_events::Watcher>().stop();app.state::<collector::Collector>().stop();app.state::<Arc<world::WorldService>>().stop();world_notify::cleanup(app);}});
 }
 
 #[cfg(test)]

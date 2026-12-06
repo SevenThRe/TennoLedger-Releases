@@ -191,6 +191,7 @@ pub struct ToolFlagPatch {
     pub last_verify_status: Option<String>,
     pub last_verify_report_json: Option<String>,
     pub last_verified_at_ms: Option<i64>,
+    pub sdk_version: Option<String>,
 }
 
 fn current_unix_ms() -> i64 {
@@ -366,6 +367,54 @@ fn map_watcher_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<OrdisStandingWat
     })
 }
 
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, String> {
+    let sql = format!("PRAGMA table_info(\"{table}\")");
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_TOOL_DB_INIT_FAILED", e))?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| crate::i18n_error::with_detail("ORDIS_TOOL_DB_INIT_FAILED", e))?;
+    for row in rows {
+        if row.map_err(|e| crate::i18n_error::with_detail("ORDIS_TOOL_DB_INIT_FAILED", e))? == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn ensure_tool_store_columns(conn: &Connection) -> Result<(), String> {
+    let migrations: &[(&str, &str, &str)] = &[
+        (
+            "ordis_custom_tools",
+            "sdk_version",
+            "ALTER TABLE ordis_custom_tools ADD COLUMN sdk_version TEXT NOT NULL DEFAULT '1.0'",
+        ),
+        (
+            "ordis_standing_watchers",
+            "sdk_version",
+            "ALTER TABLE ordis_standing_watchers ADD COLUMN sdk_version TEXT NOT NULL DEFAULT '1.0'",
+        ),
+        (
+            "ordis_standing_watchers",
+            "last_verify_status",
+            "ALTER TABLE ordis_standing_watchers ADD COLUMN last_verify_status TEXT NOT NULL DEFAULT 'unverified'",
+        ),
+        (
+            "ordis_standing_watchers",
+            "last_triggered_at_ms",
+            "ALTER TABLE ordis_standing_watchers ADD COLUMN last_triggered_at_ms INTEGER NOT NULL DEFAULT 0",
+        ),
+    ];
+    for &(table, column, ddl) in migrations {
+        if !table_has_column(conn, table, column)? {
+            conn.execute_batch(ddl)
+                .map_err(|e| crate::i18n_error::with_detail("ORDIS_TOOL_DB_INIT_FAILED", e))?;
+        }
+    }
+    Ok(())
+}
+
 impl OrdisToolStore {
     pub fn open_in_dir(dir: &Path) -> Result<Self, String> {
         std::fs::create_dir_all(dir)
@@ -436,6 +485,7 @@ impl OrdisToolStore {
                  ON ordis_standing_watchers(account_scope, enabled DESC, updated_at_ms DESC);",
         )
         .map_err(|e| crate::i18n_error::with_detail("ORDIS_TOOL_DB_INIT_FAILED", e))?;
+        ensure_tool_store_columns(&conn)?;
 
         Ok(Self {
             db: Arc::new(Mutex::new(conn)),
@@ -714,6 +764,10 @@ impl OrdisToolStore {
             Some(raw) => Some(normalize_verify_status(raw)?),
             None => None,
         };
+        let normalized_sdk_version = match patch.sdk_version.as_deref() {
+            Some(raw) => Some(normalize_sdk_version(raw)?),
+            None => None,
+        };
         if let Some(ref report) = patch.last_verify_report_json {
             check_max_bytes(report, MAX_PAYLOAD_BYTES, "lastVerifyReportJson")?;
         }
@@ -750,6 +804,7 @@ impl OrdisToolStore {
         let next_enabled = patch.enabled.unwrap_or(current.enabled);
         let next_pinned = patch.pinned_to_palette.unwrap_or(current.pinned_to_palette);
         let next_status = normalized_status.unwrap_or(current.last_verify_status);
+        let next_sdk_version = normalized_sdk_version.unwrap_or(current.sdk_version);
         let next_report = patch
             .last_verify_report_json
             .unwrap_or(current.last_verify_report_json);
@@ -768,7 +823,8 @@ impl OrdisToolStore {
                  last_verify_status = ?5,
                  last_verify_report_json = ?6,
                  last_verified_at_ms = ?7,
-                 updated_at_ms = ?8
+                 sdk_version = ?8,
+                 updated_at_ms = ?9
              WHERE account_scope = ?1 AND id = ?2",
             params![
                 &safe_scope,
@@ -778,6 +834,7 @@ impl OrdisToolStore {
                 &next_status,
                 &next_report,
                 next_verified_at,
+                &next_sdk_version,
                 next_updated_at,
             ],
         )
@@ -1065,6 +1122,7 @@ impl OrdisToolStore {
         Ok(changed > 0)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record_watcher_eval(
         &self,
         scope: Option<&str>,
@@ -1072,6 +1130,8 @@ impl OrdisToolStore {
         evaluated_at_ms: i64,
         triggered: bool,
         trigger_summary: Option<&str>,
+        triggered_at_ms: Option<i64>,
+        last_verify_status: Option<&str>,
     ) -> Result<Option<OrdisStandingWatcherRecord>, String> {
         let safe_key =
             validate_identifier(id_or_name, MAX_ID_LEN, "ORDIS_WATCHER_IDENTIFIER_INVALID")?;
@@ -1079,6 +1139,10 @@ impl OrdisToolStore {
         if let Some(summary) = trigger_summary {
             check_max_bytes(summary, MAX_SUMMARY_BYTES, "triggerSummary")?;
         }
+        let normalized_verify_status = match last_verify_status {
+            Some(raw) => Some(normalize_verify_status(raw)?),
+            None => None,
+        };
 
         let mut conn = self
             .db
@@ -1116,26 +1180,34 @@ impl OrdisToolStore {
         };
         let next_eval_ms = safe_eval_ms.max(current.last_evaluated_at_ms);
         let next_triggered_ms = if triggered {
-            safe_eval_ms.max(current.last_triggered_at_ms)
+            let effective_triggered = triggered_at_ms
+                .filter(|&ms| ms > 0)
+                .unwrap_or(safe_eval_ms);
+            effective_triggered.max(current.last_triggered_at_ms)
         } else {
             current.last_triggered_at_ms
         };
+        let next_verify_status = normalized_verify_status.unwrap_or(current.last_verify_status);
         let next_summary = match trigger_summary {
             Some(s) if triggered || !s.trim().is_empty() => s.trim().to_string(),
             _ => current.last_trigger_summary,
         };
-        let next_updated_at = safe_eval_ms.max(current.updated_at_ms);
+        let next_updated_at = safe_eval_ms
+            .max(next_triggered_ms)
+            .max(current.updated_at_ms);
 
         tx.execute(
             "UPDATE ordis_standing_watchers
-             SET last_evaluated_at_ms = ?3,
-                 last_triggered_at_ms = ?4,
-                 last_trigger_summary = ?5,
-                 updated_at_ms = ?6
+             SET last_verify_status = ?3,
+                 last_evaluated_at_ms = ?4,
+                 last_triggered_at_ms = ?5,
+                 last_trigger_summary = ?6,
+                 updated_at_ms = ?7
              WHERE account_scope = ?1 AND id = ?2",
             params![
                 &safe_scope,
                 &current.id,
+                &next_verify_status,
                 next_eval_ms,
                 next_triggered_ms,
                 &next_summary,
@@ -1232,6 +1304,7 @@ pub async fn ordis_custom_tool_set_flags(
     last_verify_status: Option<String>,
     last_verify_report_json: Option<String>,
     last_verified_at_ms: Option<i64>,
+    sdk_version: Option<String>,
 ) -> Result<Option<OrdisCustomToolRecord>, String> {
     let store_handle = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1246,6 +1319,7 @@ pub async fn ordis_custom_tool_set_flags(
                 last_verify_status,
                 last_verify_report_json,
                 last_verified_at_ms,
+                sdk_version,
             },
         )?;
         if updated.is_some() {
@@ -1313,6 +1387,7 @@ pub async fn ordis_standing_watcher_delete(
     .map_err(|_| crate::i18n_error::code("ORDIS_TOOL_TASK_FAILED"))?
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn ordis_standing_watcher_record_eval(
     app: tauri::AppHandle,
@@ -1322,6 +1397,8 @@ pub async fn ordis_standing_watcher_record_eval(
     evaluated_at_ms: i64,
     triggered: bool,
     trigger_summary: Option<String>,
+    triggered_at_ms: Option<i64>,
+    last_verify_status: Option<String>,
 ) -> Result<Option<OrdisStandingWatcherRecord>, String> {
     let store_handle = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -1333,6 +1410,8 @@ pub async fn ordis_standing_watcher_record_eval(
             evaluated_at_ms,
             triggered,
             trigger_summary.as_deref(),
+            triggered_at_ms,
+            last_verify_status.as_deref(),
         )?;
         if updated.is_some() {
             let _ = app.emit(ORDIS_STANDING_WATCHERS_UPDATED_EVENT, ());
@@ -1478,7 +1557,15 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(store
-            .record_watcher_eval(Some(&scope_b), "cascade_watch", 1_700_000_020_000, true, Some("hit"))
+            .record_watcher_eval(
+                Some(&scope_b),
+                "cascade_watch",
+                1_700_000_020_000,
+                true,
+                Some("hit"),
+                None,
+                None,
+            )
             .unwrap()
             .is_none());
         assert!(!store.delete_tool(Some(&scope_b), "shared_name").unwrap());
@@ -1599,6 +1686,7 @@ mod tests {
                     last_verify_status: Some("needs_repair".into()),
                     last_verify_report_json: Some("{\"passed\":false,\"staticViolations\":[\"syntax\"]}".into()),
                     last_verified_at_ms: Some(1_700_000_050_000),
+                    sdk_version: None,
                 },
             )
             .unwrap()
@@ -1642,6 +1730,8 @@ mod tests {
                 1_700_000_100_000,
                 false,
                 None,
+                None,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -1656,6 +1746,8 @@ mod tests {
                 1_700_000_200_000,
                 true,
                 Some("Steel Path Void Cascade active on Zariman"),
+                None,
+                None,
             )
             .unwrap()
             .unwrap();
@@ -1672,6 +1764,8 @@ mod tests {
                 "cascade_watch",
                 1_700_000_300_000,
                 false,
+                None,
+                None,
                 None,
             )
             .unwrap()
@@ -1751,5 +1845,140 @@ mod tests {
             .upsert_watcher(Some("acc-cap"), &sample_watcher("w-reupsert", "watcher_0"))
             .unwrap();
         assert_eq!(watcher_at_cap.id, "w-0");
+    }
+
+    #[test]
+    fn set_tool_flags_persists_sdk_version_and_record_watcher_eval_persists_triggered_at_and_verify_status() {
+        let dir = std::env::temp_dir().join(format!(
+            "tennoledger-tool-store-rfc-ai5-{}-{}",
+            std::process::id(),
+            current_unix_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("tools.sqlite3");
+
+        {
+            let store = OrdisToolStore::open(&db_path).unwrap();
+            let tool = store
+                .upsert_tool(Some("acc-sdk"), &sample_tool("tool-sdk-1", "sdk_check_tool"))
+                .unwrap();
+            assert_eq!(tool.sdk_version, "1.0");
+
+            // Patch sdk_version along with verify metadata.
+            let patched = store
+                .set_tool_flags(
+                    Some("acc-sdk"),
+                    "tool-sdk-1",
+                    ToolFlagPatch {
+                        last_verify_status: Some("verified".into()),
+                        last_verified_at_ms: Some(1_700_000_123_000),
+                        sdk_version: Some("2.1".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(patched.sdk_version, "2.1");
+
+            // Omitting sdk_version in a later patch preserves the persisted value.
+            let preserved = store
+                .set_tool_flags(
+                    Some("acc-sdk"),
+                    "tool-sdk-1",
+                    ToolFlagPatch {
+                        pinned_to_palette: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(preserved.sdk_version, "2.1");
+            assert!(preserved.pinned_to_palette);
+
+            // Invalid sdk_version is rejected.
+            assert_eq!(
+                store
+                    .set_tool_flags(
+                        Some("acc-sdk"),
+                        "tool-sdk-1",
+                        ToolFlagPatch {
+                            sdk_version: Some("bad\nversion".into()),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap_err(),
+                crate::i18n_error::code("ORDIS_TOOL_SDK_VERSION_INVALID")
+            );
+
+            // Standing watcher persists explicit triggered_at_ms and last_verify_status.
+            let watcher = store
+                .upsert_watcher(Some("acc-sdk"), &sample_watcher("w-sdk-1", "sdk_watch"))
+                .unwrap();
+            assert_eq!(watcher.last_verify_status, "verified");
+
+            let eval1 = store
+                .record_watcher_eval(
+                    Some("acc-sdk"),
+                    "w-sdk-1",
+                    1_700_000_500_000,
+                    true,
+                    Some("Triggered on event"),
+                    Some(1_700_000_495_000),
+                    Some("needs_repair"),
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(eval1.last_evaluated_at_ms, 1_700_000_500_000);
+            assert_eq!(eval1.last_triggered_at_ms, 1_700_000_495_000);
+            assert_eq!(eval1.last_verify_status, "needs_repair");
+
+            // Omitting optional fields preserves prior last_verify_status and last_triggered_at_ms.
+            let eval2 = store
+                .record_watcher_eval(
+                    Some("acc-sdk"),
+                    "w-sdk-1",
+                    1_700_000_600_000,
+                    false,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(eval2.last_evaluated_at_ms, 1_700_000_600_000);
+            assert_eq!(eval2.last_triggered_at_ms, 1_700_000_495_000);
+            assert_eq!(eval2.last_verify_status, "needs_repair");
+
+            // Invalid verify status is rejected.
+            assert_eq!(
+                store
+                    .record_watcher_eval(
+                        Some("acc-sdk"),
+                        "w-sdk-1",
+                        1_700_000_700_000,
+                        false,
+                        None,
+                        None,
+                        Some("invalid_state"),
+                    )
+                    .unwrap_err(),
+                crate::i18n_error::code("ORDIS_TOOL_VERIFY_STATUS_INVALID")
+            );
+        }
+
+        // Reopen from disk to prove SQLite persistence round-trip.
+        let reopened = OrdisToolStore::open(&db_path).unwrap();
+        let tools = reopened.list_tools(Some("acc-sdk")).unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].sdk_version, "2.1");
+        assert!(tools[0].pinned_to_palette);
+
+        let watchers = reopened.list_watchers(Some("acc-sdk")).unwrap();
+        assert_eq!(watchers.len(), 1);
+        assert_eq!(watchers[0].last_triggered_at_ms, 1_700_000_495_000);
+        assert_eq!(watchers[0].last_verify_status, "needs_repair");
+
+        drop(reopened);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

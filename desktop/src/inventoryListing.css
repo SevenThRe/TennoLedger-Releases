@@ -1,2 +1,1843 @@
-.inventoryBatchTrigger{padding:6px 12px;border:1px solid var(--ui-line-strong,#555);border-radius:6px;background:var(--color-tab-active,#5923cb);color:var(--color-text,#fff)}
-.inventoryBatchShade{position:fixed;inset:0;z-index:250;background:#000a;display:flex;align-items:center;justify-content:center;padding:20px}.inventoryBatch{width:1250px;max-width:100%;max-height:94vh;display:flex;flex-direction:column;background:var(--color-bg-2,#191f31);color:var(--color-text,#eee);border:1px solid #555c70;border-radius:12px}.inventoryBatch>header,.inventoryBatch>footer{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px;position:static;background:transparent;height:auto;border-bottom:1px solid #5555}.inventoryBatch h2{margin:0 0 6px}.inventoryBatchBody{padding:16px;overflow:auto;min-height:0}.inventoryBatchConfig{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px;border:1px solid #5557;border-radius:8px;margin-bottom:12px}.inventoryBatchConfig label{display:flex;align-items:center;gap:8px;justify-content:space-between}.inventoryBatch input:not([type=checkbox]){width:90px}.inventoryBatch select,.inventoryBatch input:not([type=checkbox]),.inventoryBatch button{background:var(--color-bg-1,#101522);color:inherit;border:1px solid #555b;border-radius:5px;padding:6px}.inventoryBatch button:disabled{opacity:.45}.inventoryBatchTable{overflow:auto;margin:14px 0;max-height:45vh}.inventoryBatch table{width:100%;border-collapse:collapse;font-size:12px}.inventoryBatch td,.inventoryBatch th{padding:8px;border-bottom:1px solid #5555;text-align:left;vertical-align:top}.inventoryBatch th{position:sticky;top:0;background:var(--color-bg-1,#101522);z-index:1}.inventoryBatch td input:not([type=checkbox]){width:65px}.inventoryBatch td small{display:block}.inventoryBatchBody>label{display:block;margin:10px 0}.inventoryBatchWarning{color:#f0c17d}.inventoryBatchBody>div[role=alert]{padding:12px;border:1px solid #c90;margin:10px 0}.inventoryBatch details p{overflow-wrap:anywhere;max-width:250px}.inventoryBatch footer{border-top:1px solid #5555;border-bottom:0}
+.inventoryBatchTrigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 48%, var(--ui-line-strong, rgba(255, 255, 255, 0.22)));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 84%, var(--color-bg-2, #171e30));
+  color: var(--color-text-bg, #fff);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--motion-t1-fast, 110ms) ease, border-color var(--motion-t1-fast, 110ms) ease, transform var(--motion-t1-fast, 110ms) ease;
+}
+
+.inventoryBatchTrigger:hover:not(:disabled) {
+  background: var(--color-tab-hover, #6948c4);
+  border-color: var(--color-tab-lighter, #b6a3e7);
+}
+
+.inventoryBatchTrigger:active:not(:disabled) {
+  transform: scale(var(--motion-press-scale, 0.975));
+}
+
+.inventoryBatchTrigger:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.inventoryBatchTrigger:focus-visible {
+  outline: 2px solid var(--color-tab-lighter, #b6a3e7);
+  outline-offset: 2px;
+}
+
+.inventoryBatchShade {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal, 500);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  box-sizing: border-box;
+  background: rgba(5, 9, 18, 0.72);
+  backdrop-filter: blur(8px);
+}
+
+:root[data-motion-tier='reduced'] .inventoryBatchShade {
+  backdrop-filter: none;
+  background: rgba(5, 9, 18, 0.8);
+}
+
+.inventoryBatch {
+  position: relative;
+  width: min(1140px, 100%);
+  max-height: min(880px, calc(100vh - 40px));
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--color-text, #fff) 13%, var(--ui-line-strong, rgba(255, 255, 255, 0.16)));
+  background:
+    radial-gradient(ellipse 68% 36% at 14% 0%, color-mix(in srgb, var(--color-tab-active, #5923cb) 13%, transparent), transparent 72%),
+    var(--color-bg-1, #0f1524);
+  color: var(--color-text, #eef2ff);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--color-text, #fff) 7%, transparent),
+    0 28px 80px rgba(0, 0, 0, 0.58),
+    0 4px 18px rgba(0, 0, 0, 0.32);
+  font-size: 13px;
+  line-height: 1.45;
+  outline: 0;
+}
+
+.inventoryBatch *,
+.inventoryBatch *::before,
+.inventoryBatch *::after {
+  box-sizing: border-box;
+}
+
+.inventoryBatch svg {
+  flex: none;
+}
+
+.inventoryBatch button {
+  font: inherit;
+  color: inherit;
+  margin: 0;
+  cursor: pointer;
+  transition: background-color var(--motion-t1-fast, 110ms) ease, border-color var(--motion-t1-fast, 110ms) ease, color var(--motion-t1-fast, 110ms) ease, opacity var(--motion-t1-fast, 110ms) ease, transform var(--motion-t1-fast, 110ms) ease;
+}
+
+.inventoryBatch button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.inventoryBatch button:focus-visible,
+.inventoryBatch input:focus-visible,
+.inventoryBatch summary:focus-visible {
+  outline: 2px solid var(--color-tab-lighter, #b6a3e7);
+  outline-offset: 2px;
+}
+
+/* Warframe & Market Icon System */
+.ibWmIcon {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  flex: none;
+}
+
+.ibHeaderWmIcon {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+.ibChipWmIcon {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  opacity: 0.88;
+}
+
+.ibMetaWmIcon {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  flex: none;
+}
+
+.ibSubmitWmIcon {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  flex: none;
+}
+
+.ibCardImgIcon {
+  width: 17px;
+  height: 17px;
+  object-fit: contain;
+}
+
+.ibCardImgIcon.is-sm {
+  width: 15px;
+  height: 15px;
+}
+
+.ibUiIcon {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+  flex: none;
+  opacity: 0.9;
+}
+
+.ibUiIcon.is-sm {
+  width: 14px;
+  height: 14px;
+}
+
+.ibUiIcon.is-xs {
+  width: 13px;
+  height: 13px;
+}
+
+.ibNoteIcon {
+  width: 13px;
+  height: 13px;
+  margin-top: 2px;
+  object-fit: contain;
+  flex: none;
+}
+
+.ibWarnImg {
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  object-fit: contain;
+  flex: none;
+}
+
+.ibCaret {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-right: 1.6px solid currentColor;
+  border-bottom: 1.6px solid currentColor;
+  transform: rotate(45deg) translateY(-1px);
+  transition: transform var(--motion-t1-fast, 110ms) ease;
+}
+
+.ibCaret.is-up {
+  transform: rotate(-135deg) translateY(-1px);
+}
+
+.ibSpinnerRing {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 28%, transparent);
+  border-top-color: var(--color-tab-lighter, #a68df2);
+  animation: ibSpin 0.85s linear infinite;
+}
+
+.ibSpinnerRing.is-light {
+  border-color: rgba(255, 255, 255, 0.28);
+  border-top-color: #fff;
+}
+
+:root[data-motion-tier='reduced'] .ibSpinnerRing {
+  animation: none;
+}
+
+.ibStopSquare {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: currentColor;
+  flex: none;
+}
+
+/* Header */
+.inventoryBatch > .ibHeader {
+  position: static;
+  height: auto;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  background: color-mix(in srgb, var(--color-bg-2, #171e30) 86%, transparent);
+  border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
+}
+
+.ibHeaderMain {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-width: 0;
+}
+
+.ibHeaderIcon {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  flex: none;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 34%, var(--ui-line, rgba(255, 255, 255, 0.12)));
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 22%, var(--color-bg-1, #0f1524));
+  color: var(--color-tab-lighter, #c4b5fd);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-text, #fff) 8%, transparent);
+}
+
+.ibHeaderTitleGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ibHeaderTitleRow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.inventoryBatch .ibHeaderTitleRow h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 22px;
+  letter-spacing: -0.015em;
+  color: var(--color-text, #fff);
+}
+
+.ibStepBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 34%, var(--ui-line, rgba(255, 255, 255, 0.12)));
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 16%, var(--color-bg-1, #0f1524));
+  color: var(--color-tab-lighter, #c4b5fd);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.ibIdentityBar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.ibIdentityChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
+  background: color-mix(in srgb, var(--color-bg-1, #0f1524) 76%, transparent);
+  font-size: 11.5px;
+  color: var(--color-navigation-hover, #aeb9ce);
+  white-space: nowrap;
+}
+
+.ibIdentityChip strong {
+  font-weight: 600;
+  color: var(--color-text, #fff);
+}
+
+.ibIdentityKey {
+  color: var(--color-navigation, #8693ab);
+}
+
+.ibStatusDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.ibIdentityChip.is-connected .ibStatusDot {
+  background: #4ade80;
+  box-shadow: 0 0 8px rgba(74, 222, 128, 0.55);
+}
+
+.ibIdentityChip.is-warn .ibStatusDot {
+  background: #f59e0b;
+}
+
+.ibPlatformTag {
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--color-text, #fff) 8%, transparent);
+  color: var(--color-navigation-hover, #c5d0e4);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.inventoryBatch .ibCloseBtn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-navigation-hover, #b2bdd4);
+}
+
+.inventoryBatch .ibCloseBtn:hover:not(:disabled) {
+  background: var(--color-card-hover, #252e45);
+  border-color: var(--ui-line, rgba(255, 255, 255, 0.1));
+  color: var(--color-text, #fff);
+}
+
+/* Body */
+.inventoryBatchBody {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  padding: 18px 20px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+@supports selector(::-webkit-scrollbar) {
+  .inventoryBatchBody::-webkit-scrollbar,
+  .inventoryBatchTable::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  .inventoryBatchBody::-webkit-scrollbar-track,
+  .inventoryBatchTable::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .inventoryBatchBody::-webkit-scrollbar-thumb,
+  .inventoryBatchTable::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--color-navigation, #8a97b3) 34%, transparent);
+    border-radius: 999px;
+  }
+
+  .inventoryBatchBody::-webkit-scrollbar-thumb:hover,
+  .inventoryBatchTable::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in srgb, var(--color-navigation, #8a97b3) 56%, transparent);
+  }
+}
+
+.ibSrOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Section Heading */
+.ibSectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.ibSectionTitle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ibSectionTitle h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-text, #fff);
+  letter-spacing: 0.01em;
+}
+
+.ibSummaryChips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ibSummaryChips span {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.08));
+  background: color-mix(in srgb, var(--color-bg-2, #171e30) 80%, transparent);
+  color: var(--color-navigation-hover, #aeb9ce);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ibSectionActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.inventoryBatch .ibGhostBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-navigation-hover, #aeb9ce);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.inventoryBatch .ibGhostBtn:hover:not(:disabled) {
+  background: var(--color-card-hover, #252e45);
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.2));
+  color: var(--color-text, #fff);
+}
+
+/* Config Fieldset */
+.inventoryBatchConfig {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  transition: opacity var(--motion-t1-fast, 120ms) ease;
+}
+
+.inventoryBatchConfig:disabled {
+  opacity: 0.62;
+}
+
+.inventoryBatchConfig.is-collapsed {
+  display: none;
+}
+
+/* Scope & Preset Utility Bar */
+.ibTopBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
+  background: var(--color-bg-2, #171e30);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-text, #fff) 4%, transparent);
+}
+
+.ibScopeField {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ibScopeField .themeSelectTrigger {
+  min-width: 190px;
+  height: 34px;
+  padding: 0 10px 0 12px;
+  border-radius: 8px;
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.14));
+  background: var(--color-bg-1, #0f1524);
+  font-size: 13px;
+}
+
+.ibPresetGroup {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-left: auto;
+  min-width: 0;
+}
+
+.ibPresetLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-navigation-hover, #aeb9ce);
+  white-space: nowrap;
+}
+
+.ibPresetControls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ibPresetSavePair {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  padding: 2px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-line-strong, rgba(255, 255, 255, 0.14));
+  background: var(--color-bg-1, #0f1524);
+  transition: border-color var(--motion-t1-fast, 110ms) ease, box-shadow var(--motion-t1-fast, 110ms) ease;
+}
+
+.ibPresetSavePair:focus-within {
+  border-color: var(--color-tab-lighter, #a68df2);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-tab-lighter, #a68df2) 16%, transparent);
+}
+
+.inventoryBatch .ibTextInput {
+  width: 118px;
+  height: 100%;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text, #fff);
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+}
+
+.inventoryBatch .ibTextInput:focus-visible {
+  outline: none;
+}
+
+.inventoryBatch .ibTextInput::placeholder {
+  color: var(--color-navigation, #7e8aa4);
+}
+
+.inventoryBatch .ibSubtleBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  border-radius: 6px;
+  background: var(--color-card, #1e263b);
+  color: var(--color-text, #eef2ff);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.inventoryBatch .ibSubtleBtn:hover:not(:disabled) {
+  background: var(--color-card-hover, #28324d);
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+}
+
+.inventoryBatch .ibSubtleBtn.is-saved {
+  background: color-mix(in srgb, var(--color-buy, #1c4d46) 72%, var(--color-bg-1, #0f1524));
+  border-color: color-mix(in srgb, var(--color-buy-active, #16a34a) 62%, var(--ui-line-strong, rgba(255, 255, 255, 0.2)));
+  color: #bbf7d0;
+}
+
+.ibPresetControls .themeSelectTrigger {
+  min-width: 142px;
+  height: 34px;
+  padding: 0 10px 0 11px;
+  border-radius: 8px;
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.14));
+  background: var(--color-bg-1, #0f1524);
+  font-size: 12.5px;
+}
+
+/* 3-Card Bento Grid */
+.ibCardGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  align-items: stretch;
+}
+
+.ibCard {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  min-width: 0;
+  padding: 15px 16px;
+  border-radius: 12px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
+  background: var(--color-bg-2, #171e30);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-text, #fff) 4%, transparent);
+  transition: border-color var(--motion-t1-fast, 120ms) ease;
+}
+
+.ibCard:hover,
+.ibCard:focus-within {
+  border-color: color-mix(in srgb, var(--color-tab-lighter, #a68df2) 32%, var(--ui-line-strong, rgba(255, 255, 255, 0.18)));
+}
+
+.ibCardHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.07));
+}
+
+.ibCardIcon {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 8px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
+  background: var(--color-bg-1, #0f1524);
+}
+
+.ibCardIcon.is-protect {
+  color: #6ee7b7;
+  background: color-mix(in srgb, #10b981 14%, var(--color-bg-1, #0f1524));
+  border-color: color-mix(in srgb, #10b981 30%, transparent);
+}
+
+.ibCardIcon.is-pricing {
+  color: var(--color-tab-lighter, #c4b5fd);
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 20%, var(--color-bg-1, #0f1524));
+  border-color: color-mix(in srgb, var(--color-tab-lighter, #a68df2) 32%, transparent);
+}
+
+.ibCardIcon.is-guard {
+  color: #fcd34d;
+  background: color-mix(in srgb, #f59e0b 14%, var(--color-bg-1, #0f1524));
+  border-color: color-mix(in srgb, #f59e0b 30%, transparent);
+}
+
+.ibCardHead h4 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--color-text, #fff);
+}
+
+.ibCardHead p {
+  margin: 2px 0 0;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--color-navigation, #8c98b0);
+}
+
+/* Switch Rows */
+.ibSwitchList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ibSwitchRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 -8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--color-text, #e8edf8);
+  cursor: pointer;
+  transition: background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.ibSwitchRow:hover {
+  background: color-mix(in srgb, var(--color-card-hover, #252e45) 55%, transparent);
+}
+
+.ibSwitchRow > span {
+  min-width: 0;
+}
+
+.inventoryBatch input[type='checkbox'][role='switch'] {
+  appearance: none;
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  min-width: 34px;
+  margin: 0;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--color-navigation, #8a97b3) 55%, transparent);
+  background: var(--color-bg-1, #0f1524);
+  cursor: pointer;
+  transition: background-color var(--motion-t1-fast, 110ms) ease, border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.inventoryBatch input[type='checkbox'][role='switch']::before {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 3px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--color-navigation-hover, #cbd5e1);
+  transform: translateY(-50%);
+  transition: transform var(--motion-t1-fast, 110ms) var(--ease-out-expo, ease), background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.inventoryBatch input[type='checkbox'][role='switch']:checked {
+  background: var(--color-tab-active, #5923cb);
+  border-color: var(--color-tab-lighter, #a68df2);
+}
+
+.inventoryBatch input[type='checkbox'][role='switch']:checked::before {
+  background: var(--color-text-bg, #fff);
+  transform: translate(14px, -50%);
+}
+
+.inventoryBatch input[type='checkbox'][role='switch']:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Fields & Numeric Inputs */
+.ibField {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ibFieldLabel {
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--color-navigation-hover, #aeb9ce);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ibField .themeSelectTrigger {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px 0 11px;
+  border-radius: 8px;
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.14));
+  background: var(--color-bg-1, #0f1524);
+  font-size: 12.5px;
+}
+
+.ibField .themeSelectTrigger:hover:not(:disabled),
+.ibTopBar .themeSelectTrigger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--color-tab-lighter, #a68df2) 55%, var(--ui-line-strong, rgba(255, 255, 255, 0.2)));
+  background: color-mix(in srgb, var(--color-card, #1d2538) 55%, var(--color-bg-1, #0f1524));
+}
+
+.ibOffsetRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 108px;
+  gap: 8px;
+  align-items: center;
+}
+
+.ibPairGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ibNumBox {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-line-strong, rgba(255, 255, 255, 0.14));
+  background: var(--color-bg-1, #0f1524);
+  transition: border-color var(--motion-t1-fast, 110ms) ease, box-shadow var(--motion-t1-fast, 110ms) ease;
+}
+
+.ibNumBox:hover {
+  border-color: color-mix(in srgb, var(--color-text, #fff) 24%, var(--ui-line-strong, rgba(255, 255, 255, 0.14)));
+}
+
+.ibNumBox:focus-within {
+  border-color: var(--color-tab-lighter, #a68df2);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-tab-lighter, #a68df2) 16%, transparent);
+}
+
+.ibNumBox input[type='number'] {
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text, #fff);
+  font: inherit;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.ibNumBox input[type='number']:focus-visible {
+  outline: none;
+}
+
+.ibUnit {
+  flex: none;
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-navigation, #7f8ca6);
+  user-select: none;
+}
+
+.ibInlineNote {
+  margin-top: auto;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.07));
+  background: color-mix(in srgb, var(--color-bg-1, #0f1524) 72%, transparent);
+  color: var(--color-navigation-hover, #a4b1c9);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.ibInlineNote svg {
+  margin-top: 2px;
+  color: #6ee7b7;
+}
+
+.ibInlineNote.is-subtle {
+  color: var(--color-navigation, #8c98b0);
+}
+
+/* Preview Launch Bar */
+.ibPreviewBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 26%, var(--ui-line, rgba(255, 255, 255, 0.1)));
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--color-tab-active, #5923cb) 12%, var(--color-bg-2, #171e30)), var(--color-bg-2, #171e30) 58%);
+}
+
+.ibPreviewBarInfo {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.ibMetaLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-navigation-hover, #b8c3d8);
+}
+
+.ibMetaDot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--color-tab-lighter, #a68df2);
+}
+
+.ibProgressWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ibProgressText {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--color-text, #fff);
+}
+
+.ibProgressCount {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 12px;
+  color: var(--color-tab-lighter, #c4b5fd);
+}
+
+.ibProgressTrack {
+  position: relative;
+  height: 4px;
+  width: 100%;
+  max-width: 340px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-text, #fff) 10%, transparent);
+  overflow: hidden;
+}
+
+.ibProgressFill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--color-tab-lighter, #a68df2);
+  transform-origin: left center;
+  transition: transform var(--motion-t1-base, 140ms) var(--ease-out-expo, ease);
+}
+
+.inventoryBatch .ibPreviewBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 16px;
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #b6a3e7) 58%, transparent);
+  border-radius: 9px;
+  background: var(--color-tab-active, #5923cb);
+  color: var(--color-text-bg, #fff);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--color-tab-active, #5923cb) 34%, transparent);
+}
+
+.inventoryBatch .ibPreviewBtn:hover:not(:disabled) {
+  background: var(--color-tab-hover, #6a44cf);
+  border-color: var(--color-tab-lighter, #c4b5fd);
+}
+
+.inventoryBatch .ibPreviewBtn:active:not(:disabled) {
+  transform: scale(var(--motion-press-scale, 0.975));
+}
+
+@keyframes ibSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ibSpin {
+  animation: ibSpin 0.85s linear infinite;
+}
+
+:root[data-motion-tier='reduced'] .ibSpin {
+  animation: none;
+}
+
+/* Alerts & Journal */
+.ibAlertCard {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.ibAlertCard.is-warn {
+  border-color: rgba(245, 158, 11, 0.42);
+  border-left: 3px solid #f59e0b;
+  background: color-mix(in srgb, #f59e0b 10%, var(--color-bg-2, #171e30));
+  color: #fde68a;
+}
+
+.ibAlertCard.is-error {
+  border-color: rgba(248, 113, 113, 0.42);
+  border-left: 3px solid #f87171;
+  background: color-mix(in srgb, #ef4444 11%, var(--color-bg-2, #171e30));
+  color: #fecaca;
+}
+
+.ibAlertHead {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.ibAlertHead svg {
+  margin-top: 2px;
+}
+
+.ibAlertActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.inventoryBatch .ibPrimaryBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--color-tab-lighter, #a68df2);
+  border-radius: 7px;
+  background: var(--color-tab-active, #5923cb);
+  color: var(--color-text-bg, #fff);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.inventoryBatch .ibPrimaryBtn:hover:not(:disabled) {
+  background: var(--color-tab-hover, #6a44cf);
+}
+
+.ibJournalOrders summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--color-text, #fff);
+}
+
+.ibJournalList {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow: auto;
+}
+
+.ibJournalList p {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--color-navigation-hover, #cbd5e1);
+}
+
+.ibJournalList code {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--color-bg-1, #0f1524);
+  font-size: 11px;
+}
+
+/* Preview Stage & Data Table */
+.ibPreviewStage {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ibTableBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.ibFilterTabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
+  background: var(--color-bg-2, #171e30);
+}
+
+.inventoryBatch .ibFilterTabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-navigation-hover, #aeb9ce);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.inventoryBatch .ibFilterTabs button:hover {
+  background: color-mix(in srgb, var(--color-card-hover, #252e45) 60%, transparent);
+  color: var(--color-text, #fff);
+}
+
+.inventoryBatch .ibFilterTabs button[aria-selected='true'] {
+  background: var(--color-card-active, #2d3654);
+  border-color: color-mix(in srgb, var(--color-tab-lighter, #a68df2) 48%, var(--ui-line-strong, rgba(255, 255, 255, 0.16)));
+  color: var(--color-text, #fff);
+}
+
+.ibFilterTabs button small {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--color-bg-1, #0f1524);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-navigation-hover, #b2bdd4);
+}
+
+.ibFilterTabs button.is-warn small {
+  color: #fcd34d;
+}
+
+.ibTableMeta {
+  font-size: 12px;
+  color: var(--color-navigation, #8c98b0);
+  font-variant-numeric: tabular-nums;
+}
+
+.inventoryBatchTable {
+  overflow: auto;
+  max-height: 42vh;
+  border-radius: 12px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
+  background: var(--color-bg-2, #171e30);
+}
+
+.inventoryBatchTable table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.inventoryBatchTable th,
+.inventoryBatchTable td {
+  padding: 10px 11px;
+  border-bottom: 1px solid var(--ui-line, rgba(255, 255, 255, 0.07));
+  text-align: left;
+  vertical-align: middle;
+  white-space: normal;
+}
+
+.inventoryBatchTable th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 9px 11px;
+  background: color-mix(in srgb, var(--color-bg-1, #0f1524) 94%, var(--color-bg-2, #171e30));
+  color: var(--color-navigation, #8c98b0);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--ui-line-strong, rgba(255, 255, 255, 0.14));
+}
+
+.inventoryBatchTable .col-check {
+  width: 44px;
+  text-align: center;
+}
+
+.inventoryBatchTable .col-num {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.inventoryBatchTable .col-num.is-muted {
+  color: var(--color-navigation, #8c98b0);
+}
+
+.inventoryBatchTable .col-input {
+  width: 88px;
+  text-align: right;
+}
+
+.inventoryBatchTable tbody tr {
+  transition: background-color var(--motion-t1-fast, 100ms) ease;
+}
+
+.inventoryBatchTable tbody tr:hover {
+  background: color-mix(in srgb, var(--color-card-hover, #252e45) 48%, transparent);
+}
+
+.inventoryBatchTable tbody tr.is-skipped {
+  opacity: 0.64;
+}
+
+.inventoryBatchTable tbody tr.is-skipped:hover {
+  opacity: 0.88;
+}
+
+.inventoryBatchTable tbody tr.has-warn {
+  background: color-mix(in srgb, #f59e0b 6%, transparent);
+}
+
+.inventoryBatchTable tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+/* Custom Checkbox */
+.inventoryBatch input[type='checkbox'].ibCheckbox {
+  appearance: none;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  min-width: 16px;
+  margin: 0;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--color-navigation, #8a97b3) 60%, transparent);
+  background: var(--color-bg-1, #0f1524);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background-color var(--motion-t1-fast, 110ms) ease, border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.inventoryBatch input[type='checkbox'].ibCheckbox:checked {
+  background: var(--color-tab-active, #5923cb);
+  border-color: var(--color-tab-lighter, #a68df2);
+}
+
+.inventoryBatch input[type='checkbox'].ibCheckbox:checked::after {
+  content: '';
+  width: 4px;
+  height: 8px;
+  border: solid var(--color-text-bg, #fff);
+  border-width: 0 2px 2px 0;
+  transform: rotate(42deg) translate(-0.5px, -1px);
+}
+
+.inventoryBatch input[type='checkbox'].ibCheckbox:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.ibItemRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 210px;
+}
+
+.ibItemThumb {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  background: radial-gradient(circle at 50% 40%, color-mix(in srgb, var(--color-card, #222c44) 70%, transparent), var(--color-bg-1, #0f1524));
+  overflow: hidden;
+}
+
+.ibItemThumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.45));
+}
+
+.ibItemCell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ibEmptyTable {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 34px 20px;
+  text-align: center;
+}
+
+.ibEmptyTable strong {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--color-text, #eef2ff);
+}
+
+.ibEmptyTable p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-navigation, #8c98b0);
+}
+
+.ibItemTitle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ibItemTitle strong {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text, #fff);
+}
+
+.ibKindTag {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.ibKindTag.is-set {
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 24%, var(--color-bg-1, #0f1524));
+  color: var(--color-tab-lighter, #c4b5fd);
+}
+
+.ibKindTag.is-part {
+  background: color-mix(in srgb, var(--color-text, #fff) 8%, transparent);
+  color: var(--color-navigation-hover, #b2bdd4);
+}
+
+.ibPartsDisclosure summary {
+  font-size: 11px;
+  color: var(--color-navigation, #8c98b0);
+  cursor: pointer;
+  user-select: none;
+}
+
+.ibPartsDisclosure summary:hover {
+  color: var(--color-text, #fff);
+}
+
+.ibPartsList {
+  margin-top: 5px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.08));
+  background: var(--color-bg-1, #0f1524);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-width: 260px;
+}
+
+.ibPartsList p {
+  margin: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  color: var(--color-navigation-hover, #b8c3d8);
+  overflow-wrap: anywhere;
+}
+
+.ibPartsList b {
+  flex: none;
+  color: var(--color-text, #fff);
+  font-weight: 600;
+}
+
+.ibCellInput {
+  width: 72px;
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid var(--ui-line-strong, rgba(255, 255, 255, 0.14));
+  background: var(--color-bg-1, #0f1524);
+  color: var(--color-text, #fff);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  transition: border-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.ibCellInput:focus {
+  border-color: var(--color-tab-lighter, #a68df2);
+}
+
+.ibCellInput:disabled {
+  opacity: 0.42;
+}
+
+.ibRefPrice {
+  font-weight: 500;
+  color: var(--color-text, #eef2ff);
+}
+
+.ibQuoteTime {
+  display: block;
+  margin-top: 2px;
+  font-size: 10.5px;
+  color: var(--color-navigation, #8491aa);
+}
+
+.ibActionCell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 170px;
+}
+
+.ibActionPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.ibActionPill.is-create {
+  background: color-mix(in srgb, #10b981 16%, var(--color-bg-1, #0f1524));
+  border: 1px solid color-mix(in srgb, #10b981 36%, transparent);
+  color: #6ee7b7;
+}
+
+.ibActionPill.is-update {
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 20%, var(--color-bg-1, #0f1524));
+  border: 1px solid color-mix(in srgb, var(--color-tab-lighter, #a68df2) 38%, transparent);
+  color: var(--color-tab-lighter, #d2c5ff);
+}
+
+.ibSkipReason {
+  font-size: 11.5px;
+  color: var(--color-navigation, #8c98b0);
+}
+
+.inventoryBatchWarning {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  color: #fcd34d;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.ibResultBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ibResultBadge.is-success {
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+}
+
+.ibResultBadge.is-sending,
+.ibResultBadge.is-pending {
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 22%, transparent);
+  color: var(--color-tab-lighter, #c4b5fd);
+}
+
+.ibResultBadge.is-failed,
+.ibResultBadge.is-uncertain {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+}
+
+.ibResultBadge.is-cancelled {
+  background: color-mix(in srgb, var(--color-text, #fff) 8%, transparent);
+  color: var(--color-navigation-hover, #9ca8be);
+}
+
+/* Pre-flight Confirmation Cards */
+.ibConfirmPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ibConfirmCard {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.1));
+  background: var(--color-bg-2, #171e30);
+  color: var(--color-text, #eef2ff);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color var(--motion-t1-fast, 110ms) ease, background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.ibConfirmCard:hover {
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+  background: color-mix(in srgb, var(--color-card, #1f273c) 70%, var(--color-bg-2, #171e30));
+}
+
+.ibConfirmCard.is-checked {
+  border-color: color-mix(in srgb, var(--color-tab-lighter, #a68df2) 55%, var(--ui-line-strong, rgba(255, 255, 255, 0.18)));
+  background: color-mix(in srgb, var(--color-tab-active, #5923cb) 14%, var(--color-bg-2, #171e30));
+}
+
+.ibConfirmCard.is-warn {
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.ibConfirmCard.is-warn.is-checked {
+  border-color: rgba(245, 158, 11, 0.65);
+  background: color-mix(in srgb, #f59e0b 12%, var(--color-bg-2, #171e30));
+}
+
+/* Footer */
+.inventoryBatch > .ibFooter {
+  position: static;
+  height: auto;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  padding: 14px 20px;
+  background: color-mix(in srgb, var(--color-bg-2, #171e30) 92%, transparent);
+  border-top: 1px solid var(--ui-line, rgba(255, 255, 255, 0.09));
+}
+
+.ibFooterSummary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ibFooterStat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ibFooterStat.is-plat {
+  align-items: center;
+}
+
+.ibPlatIcon {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+}
+
+.ibFooterStatValue {
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--color-text, #fff);
+}
+
+.ibFooterStatLabel {
+  font-size: 12px;
+  color: var(--color-navigation-hover, #aeb9ce);
+}
+
+.ibFooterDot {
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--color-navigation, #6f7c96);
+}
+
+.ibFooterNote {
+  font-size: 11.5px;
+  color: var(--color-navigation, #8693ab);
+}
+
+.ibFooterActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin-left: auto;
+}
+
+.inventoryBatch .ibCancelBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 9px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.12));
+  background: transparent;
+  color: var(--color-navigation-hover, #bcc7dc);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.inventoryBatch .ibCancelBtn:hover:not(:disabled) {
+  background: var(--color-card-hover, #252e45);
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.22));
+  color: var(--color-text, #fff);
+}
+
+.inventoryBatch .ibSubmitBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 18px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--color-buy-active, #16a34a) 62%, var(--color-tab-lighter, #a68df2));
+  background: color-mix(in srgb, var(--color-buy, #1c4d46) 86%, var(--color-buy-active, #16a34a));
+  color: var(--color-text-bg, #fff);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.inventoryBatch .ibSubmitBtn:hover:not(:disabled) {
+  background: var(--color-buy-hover, #1f6b5a);
+}
+
+.inventoryBatch .ibSubmitBtn:active:not(:disabled) {
+  transform: scale(var(--motion-press-scale, 0.975));
+}
+
+.inventoryBatch .ibSubmitBtn:disabled {
+  background: var(--color-card, #1d2538);
+  border-color: var(--ui-line, rgba(255, 255, 255, 0.1));
+  color: var(--color-navigation, #8c98b0);
+  opacity: 0.6;
+}
+
+.inventoryBatch .ibStopBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 9px;
+  border: 1px solid color-mix(in srgb, var(--color-sell-active, #dc2626) 65%, transparent);
+  background: var(--color-sell, #5c2432);
+  color: var(--color-text-bg, #fff);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.inventoryBatch .ibStopBtn:hover {
+  background: var(--color-sell-hover, #752d3f);
+}
+
+/* Custom Theme Compatibility */
+html[data-custom-theme='true'] .inventoryBatch {
+  border-color: var(--theme-border, var(--ui-line-strong));
+  color: var(--color-text);
+}
+
+html[data-custom-theme='true'] .inventoryBatch svg,
+html[data-custom-theme='true'] .inventoryBatchTrigger svg {
+  color: inherit;
+}
+
+html[data-custom-theme='true'] .inventoryBatch .ibTextInput,
+html[data-custom-theme='true'] .inventoryBatch .ibNumBox input[type='number'] {
+  background-color: transparent;
+  color: var(--color-text);
+  border-color: transparent;
+}
+
+html[data-custom-theme='true'] .inventoryBatch input[type='checkbox'][role='switch'] {
+  background-color: var(--color-bg-1);
+  border-color: var(--ui-line-strong);
+}
+
+html[data-custom-theme='true'] .inventoryBatch input[type='checkbox'][role='switch']:checked {
+  background-color: var(--color-tab-active);
+  border-color: var(--color-tab-lighter);
+}
+
+html[data-custom-theme='true'] .inventoryBatch input[type='checkbox'].ibCheckbox {
+  background-color: var(--color-bg-1);
+  border-color: var(--ui-line-strong);
+}
+
+html[data-custom-theme='true'] .inventoryBatch input[type='checkbox'].ibCheckbox:checked {
+  background-color: var(--color-tab-active);
+  border-color: var(--color-tab-lighter);
+}
+
+html[data-custom-theme='true'] .inventoryBatch .ibCellInput {
+  background-color: var(--color-bg-1);
+  color: var(--color-text);
+  border-color: var(--theme-border, var(--ui-line-strong));
+}
+
+/* Responsive */
+@media (max-width: 980px) {
+  .ibCardGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .ibPresetGroup {
+    margin-left: 0;
+  }
+}
+
+@media (max-width: 680px) {
+  .inventoryBatchShade {
+    padding: 10px;
+  }
+
+  .inventoryBatch > .ibHeader,
+  .inventoryBatchBody,
+  .inventoryBatch > .ibFooter {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .ibCardGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ibScopeField {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .ibScopeField .themeSelectTrigger {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .ibPreviewBtn {
+    width: 100%;
+  }
+
+  .ibFooterActions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}

@@ -25,7 +25,7 @@ import ThemeSelect from './ThemeSelect';
 import {useEscapeHandler} from './escapeStack';
 import {showErrorToast,showSuccessToast} from './appToast';
 import {AnimatePresence,m} from 'motion/react';
-import {modalBackdropProps,modalPanelProps,TabPill,useMotion} from './MotionProvider';
+import {modalBackdropProps,modalPanelProps,panelSwitchMotionProps,TabPill,useMotion} from './MotionProvider';
 import './settings.css';
 
 type SettingsSearchItem={
@@ -125,7 +125,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
  const [zoom,setZoom]=useZoom(),[appearance,setAppearance]=useAppearance(),[craftProgressStyle,setCraftProgressStyle]=useFoundryCraftProgress(),[mastery,setMastery]=useMasteryPreferences();
  const {reduced}=useMotion();
  const collector=useCollector();
- const arbitration=useArbitrationRuns();
+ const arbitration=useArbitrationRuns(undefined,{enabled:tab==='general'});
  useEscapeHandler(true,()=>{
   if(searchQuery.trim()){
    setSearchQuery('');
@@ -184,7 +184,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
  };
  async function run(action:()=>unknown|Promise<unknown>){setError('');setNotice('');setWorking(true);try{await action();}catch(e){const text=String(e);showErrorToast(text);}finally{setWorking(false);}}
  const row=(label:string,control:ReactNode,hint?:string)=><div className="settingRow"><div><span>{label}</span>{hint&&<small>{hint}</small>}</div>{control}</div>;
- const toggle=(label:string,checked:boolean,onChange:()=>unknown,disabled=false,hint?:string,badge?:ReactNode)=><label className="settingRow"><div>{badge?<span className="settingRowHeading"><span>{label}</span>{badge}</span>:<span>{label}</span>}{hint&&<small>{hint}</small>}</div><input type="checkbox" role="switch" checked={checked} disabled={disabled||working} onChange={()=>void run(onChange)}/></label>;
+ const toggle=(label:string,checked:boolean,onChange:()=>unknown,disabled=false,hint?:string,badge?:ReactNode,denylist=false)=><label className="settingRow" data-ordis-denylist={denylist?'true':undefined}><div>{badge?<span className="settingRowHeading"><span>{label}</span>{badge}</span>:<span>{label}</span>}{hint&&<small>{hint}</small>}</div><input type="checkbox" role="switch" data-ordis-denylist={denylist?'true':undefined} checked={checked} disabled={disabled||working} onChange={()=>void run(onChange)}/></label>;
  const group=(title:string,body:ReactNode,sectionId?:string)=><section className="settingGroup" data-setting-section={sectionId}><h2>{title}</h2>{body}</section>;
  return createPortal(<m.div className="settingsBackdrop" style={bounds} {...modalBackdropProps(reduced)} onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><m.section ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="settings-title" className="settingsPage" {...modalPanelProps(reduced)}><div className="settingsDialogHeader"><h2 id="settings-title">{L('设置','Settings')}</h2><div className="settingsHeaderSearch"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><input type="search" value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} placeholder={L('搜索所有设置项…','Search all settings…')} aria-label={L('搜索设置','Search settings')}/>{searchQuery&&<button type="button" className="settingsSearchClear" aria-label={L('清空搜索','Clear search')} onClick={()=>setSearchQuery('')}>×</button>}</div><button autoFocus aria-label={L('关闭设置','Close settings')} onClick={onClose}><img src="/reference/ui/close.png" alt=""/></button></div>
   <div className="settingsTabs" role="tablist" aria-label={L('设置分类','Settings categories')}>{(['general','overlays','notifications','ordis','themes','premium'] as const).map(id=><button key={id} id={'settings-tab-'+id} type="button" role="tab" className="motionTabBtn" tabIndex={tab===id?0:-1} onKeyDown={e=>{const ids=['general','overlays','notifications','ordis','themes','premium'];const index=ids.indexOf(id);const next=e.key==='ArrowRight'?ids[(index+1)%ids.length]:e.key==='ArrowLeft'?ids[(index+ids.length-1)%ids.length]:e.key==='Home'?ids[0]:e.key==='End'?ids.at(-1):null;if(next){e.preventDefault();setTab(next);setSearchQuery('');document.getElementById('settings-tab-'+next)?.focus();}}} aria-selected={tab===id} aria-controls={'settings-panel-'+id} onClick={()=>{setTab(id);setSearchQuery('');setError('');setNotice('');}}><span className="motionTabLabel">{tabLabels[id]}</span>{tab===id&&<TabPill layoutId="settings-tab-line" className="motionTabUnderline"/>}</button>)}</div>
@@ -205,7 +205,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
     )}
    </div>
   ):(
-  <m.div ref={bodyRef} key={tab} className="settingsBody" role="tabpanel" id={'settings-panel-'+tab} aria-labelledby={'settings-tab-'+tab} initial={{opacity:0}} animate={{opacity:1}} transition={{duration:reduced?0.08:0.14,ease:'easeOut'}}>
+  <m.div ref={bodyRef} key={tab} className="settingsBody" role="tabpanel" id={'settings-panel-'+tab} aria-labelledby={'settings-tab-'+tab} {...panelSwitchMotionProps(reduced)}>
   {tab==='general'&&<>
    {group(L('应用与启动','App & startup'),<>
    {row(L('了解天诺手账','Get to know TennoLedger'),<button onClick={()=>{onClose();replayWelcome();}}>{L('重播欢迎引导','Replay welcome tour')}</button>)}
@@ -231,7 +231,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
    {group(L('语言','Language'),row(L('界面语言','Interface language'),<ThemeSelect label={L('界面语言','Interface language')} value={currentLanguagePreference()} disabled={working} options={[['auto',L('跟随 Warframe','Follow Warframe')],...languages.map(l=>[l.id,l.name] as const)]} onChange={v=>void run(()=>onLanguageChange(v))}/>),'language')}
   </>}
   {tab==='overlays'&&<OverlaySettings/>}
-  {tab==='notifications'&&<NotificationPreferences/>}
+  {tab==='notifications'&&<div data-ordis-denylist="true"><NotificationPreferences/></div>}
   {tab==='ordis'&&<OrdisReactionSettings initialSubTab={ordisSubTab} subTabSeq={ordisSubTabSeq}/>}
   {tab==='themes'&&<ThemeSettings/>}
   {tab==='premium'&&<>
@@ -239,12 +239,12 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
     {toggle(L('自动同步游戏数据','Automatically sync game data'),collector.status.enabled,async()=>{collector.setStatus(await invoke('collector_set_enabled',{enabled:!collector.status.enabled}));},!native||collector.status.code==='preview',L('游玩 Warframe 时自动同步库存、铸造厂队列与段位进度。','Automatically sync inventory, Foundry queue, and Mastery progress while playing Warframe.'))}
     {row(L('账户同步','Account sync'),<button disabled={!native||working||!collector.status.enabled||collector.status.scanCode==='helper-fetching'} onClick={()=>void run(async()=>{if(!await invoke<boolean>('collector_request_refresh'))throw Error(L('请先开启自动同步','Enable automatic sync first'));showSuccessToast(L('已请求同步','Sync requested'));})}>{L('立即同步','Sync now')}</button>)}
     {toggle(L('记录资产统计','Record asset statistics'),appPreferences.recordStats,()=>setAppPreferences({...appPreferences,recordStats:!appPreferences.recordStats}))}
-    {toggle(L('纯日志 + OCR 安全模式（禁止内存读取）','Pure EE.log + OCR safe mode (no memory read)'),syncSafety.inventorySafeMode,()=>void run(()=>updateSyncSafety({inventorySafeMode:!syncSafety.inventorySafeMode,allowMemoryScanFallback:!syncSafety.inventorySafeMode?false:syncSafety.allowMemoryScanFallback})),!native,L('仅通过官方日志文件与屏幕 OCR 识别，完全禁用对 Warframe 进程内存的读取。','Uses only game logs and screen OCR; completely disables reading Warframe process memory.'))}
-    {toggle(L('允许会话失效时回退只读内存扫描','Allow read-only memory-scan fallback'),syncSafety.allowMemoryScanFallback,()=>void run(()=>updateSyncSafety({allowMemoryScanFallback:!syncSafety.allowMemoryScanFallback})),!native||syncSafety.inventorySafeMode,L('默认关闭。仅当外部采集助手失败且你明确同意时，才以只读方式扫描会话令牌。','Off by default. Only scans session tokens read-only when the helper fails and you explicitly opt in.'))}
+    {toggle(L('纯日志 + OCR 安全模式（禁止内存读取）','Pure EE.log + OCR safe mode (no memory read)'),syncSafety.inventorySafeMode,()=>void run(()=>updateSyncSafety({inventorySafeMode:!syncSafety.inventorySafeMode,allowMemoryScanFallback:!syncSafety.inventorySafeMode?false:syncSafety.allowMemoryScanFallback})),!native,L('仅通过官方日志文件与屏幕 OCR 识别，完全禁用对 Warframe 进程内存的读取。','Uses only game logs and screen OCR; completely disables reading Warframe process memory.'),undefined,true)}
+    {toggle(L('允许会话失效时回退只读内存扫描','Allow read-only memory-scan fallback'),syncSafety.allowMemoryScanFallback,()=>void run(()=>updateSyncSafety({allowMemoryScanFallback:!syncSafety.allowMemoryScanFallback})),!native||syncSafety.inventorySafeMode,L('默认关闭。仅当外部采集助手失败且你明确同意时，才以只读方式扫描会话令牌。','Off by default. Only scans session tokens read-only when the helper fails and you explicitly opt in.'),undefined,true)}
    </>,'auto-sync')}
-   <div data-setting-section="account-profiles"><AccountProfiles/></div>
+   <div data-setting-section="account-profiles" data-ordis-denylist="true"><AccountProfiles/></div>
    {group(L('数据导出','Data export'),<div className="settingsPremiumFeature"><div><strong>{L('导出所有数据','Export all my data')}</strong><p className="settingsHint">{L('保存一份已记录的数据到桌面','Save a copy of your recorded data to your desktop')}</p></div><button disabled={!onExport||exportBusy} onClick={()=>void run(async()=>{const result=await onExport?.();if(result!==false&&result!==undefined){const text=L('数据导出已完成','Data export completed');showSuccessToast(text);}})}>{L('导出到桌面','Export to desktop')}</button></div>,'data-export-import')}
-   <details className="settingsMaintenance"><summary>{L('高级导入、分享与世界奖励数据源','Advanced import, sharing & world reward sources')}</summary><div className="settingsDataTools"><Suspense fallback={null}>{children}</Suspense></div><div data-setting-section="stats-sharing"><StatsSharing/></div><div data-setting-section="world-rewards"><WorldRewardPreferences/></div></details>
+   <details className="settingsMaintenance"><summary>{L('高级导入、分享与世界奖励数据源','Advanced import, sharing & world reward sources')}</summary><div className="settingsDataTools" data-ordis-denylist="true"><Suspense fallback={null}>{children}</Suspense></div><div data-setting-section="stats-sharing" data-ordis-denylist="true"><StatsSharing/></div><div data-setting-section="world-rewards"><WorldRewardPreferences/></div></details>
   </>}
   </m.div>
   )}

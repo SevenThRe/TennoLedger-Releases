@@ -438,14 +438,34 @@ export async function discoverExternalMcpServerTools(
   return { server: updatedServer, discovery };
 }
 
+function createMcpAbortError(): Error {
+  return Object.assign(new Error('Request aborted'), { name: 'AbortError' });
+}
+
+function isMcpAbortError(err: unknown): boolean {
+  return err instanceof Error && err.name === 'AbortError';
+}
+
+function generateMcpRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `mcp-${crypto.randomUUID()}`;
+  }
+  return `mcp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export async function callExternalMcpTool(params: {
   serverUrl: string;
   toolName: string;
   arguments?: Record<string, unknown>;
   bearerProfileId?: string;
+  requestId?: string;
+  abortSignal?: AbortSignal;
   invokeImpl?: McpInvokeFn;
   forceNative?: boolean;
 }): Promise<ExternalMcpCallResult> {
+  if (params.abortSignal?.aborted) {
+    throw createMcpAbortError();
+  }
   const urlCheck = validateMcpServerUrl(params.serverUrl);
   if (!urlCheck.ok) {
     throw new Error('ERR::MCP_CLIENT_URL_INVALID');
@@ -457,11 +477,45 @@ export async function callExternalMcpTool(params: {
   if (!invokeFn) {
     throw new Error('ERR::MCP_CLIENT_REQUEST_FAILED');
   }
-  return await invokeFn<ExternalMcpCallResult>('mcp_client_call_tool', {
+  const requestId = params.requestId?.trim() || generateMcpRequestId();
+  const callPromise = invokeFn<ExternalMcpCallResult>('mcp_client_call_tool', {
+    requestId,
     serverUrl: urlCheck.normalizedUrl,
     toolName: params.toolName,
     arguments: params.arguments ?? {},
     ...(params.bearerProfileId ? { bearerProfileId: params.bearerProfileId } : {}),
+  });
+  const signal = params.abortSignal;
+  if (!signal) {
+    return await callPromise;
+  }
+  return await new Promise<ExternalMcpCallResult>((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      signal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      void invokeFn('mcp_client_cancel', { requestId }).catch(() => {});
+      reject(createMcpAbortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    callPromise.then(
+      res => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(res);
+      },
+      err => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      },
+    );
   });
 }
 
@@ -562,7 +616,7 @@ export function buildRegistryWithExternalMcpTools(
         inputSchema: buildZodSchemaFromMcpInputSchema(tool.inputSchema),
         formatCallSummary: (_args, en) =>
           en ? `External MCP (${server.name}): ${tool.name}` : `外部 MCP（${server.name}）：${tool.name}`,
-        execute: async (_ctx, rawArgs) => {
+        execute: async (ctx, rawArgs) => {
           const toolArgs =
             rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
               ? (rawArgs as Record<string, unknown>)
@@ -573,6 +627,7 @@ export function buildRegistryWithExternalMcpTools(
               toolName: tool.name,
               arguments: toolArgs,
               bearerProfileId: server.bearerProfileId,
+              abortSignal: ctx.abortSignal,
               invokeImpl: options?.invokeImpl,
               forceNative: options?.forceNative,
             });
@@ -613,6 +668,9 @@ export function buildRegistryWithExternalMcpTools(
               },
             };
           } catch (err) {
+            if (ctx.abortSignal?.aborted || isMcpAbortError(err) || ctx.runtime?.isAbortError?.(err)) {
+              throw err;
+            }
             const errMsg = err instanceof Error ? err.message : String(err);
             const wrappedErr = wrapExternalMcpToolOutput(server.name, tool.name, errMsg);
             return {

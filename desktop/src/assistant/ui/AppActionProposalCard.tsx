@@ -1,12 +1,3 @@
-import {
-  AlertTriangle,
-  Check,
-  CheckCircle2,
-  Loader2,
-  MessageSquare,
-  ShieldAlert,
-  XCircle,
-} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { AssistantAppActionProposalCard } from '../../assistantConfigModel';
 import {
@@ -177,7 +168,7 @@ export default function AppActionProposalCard({
       <div className="cmdBentoStack">
         <div className="cmdBentoRow">
           <div className="cmdBentoTitleLine">
-            <ShieldAlert size={14} className="cmdGoldIcon" />
+            <img className="cmdAssetIcon" src="/reference/ui/warning.png" alt="" />
             <strong>{plan.title}</strong>
           </div>
           <span className="cmdPillMicro is-gold">
@@ -238,9 +229,9 @@ export default function AppActionProposalCard({
                   {showAntiSpoofTarget && verifiedPreviews[op.opId] && (
                     <p className="cmdBentoSub">
                       {verifiedPreviews[op.opId].found ? (
-                        <CheckCircle2 size={11} className="cmdMintIcon" />
+                        <img className="cmdAssetIcon is-xs" src="/reference/ui/tick.png" alt="" />
                       ) : (
-                        <AlertTriangle size={11} className="cmdCrimsonIcon" />
+                        <img className="cmdAssetIcon is-xs" src="/reference/ui/warning.png" alt="" />
                       )}{' '}
                       <span>
                         {verifiedPreviews[op.opId].found
@@ -256,15 +247,15 @@ export default function AppActionProposalCard({
                   )}
                   {op.warnings.length > 0 && (
                     <p className="cmdBentoSub">
-                      <AlertTriangle size={11} className="cmdGoldIcon" /> {op.warnings.join(' · ')}
+                      <img className="cmdAssetIcon is-xs" src="/reference/ui/warning.png" alt="" /> {op.warnings.join(' · ')}
                     </p>
                   )}
                   {receipt && (
                     <p className="cmdBentoSub">
                       {receipt.status === 'succeeded' ? (
-                        <CheckCircle2 size={11} className="cmdMintIcon" />
+                        <img className="cmdAssetIcon is-xs" src="/reference/ui/tick.png" alt="" />
                       ) : (
-                        <XCircle size={11} className="cmdCrimsonIcon" />
+                        <img className="cmdAssetIcon is-xs" src="/reference/ui/close.png" alt="" />
                       )}{' '}
                       {en ? receipt.messageEn : receipt.messageZh}
                     </p>
@@ -283,7 +274,11 @@ export default function AppActionProposalCard({
               disabled={executing || selectedOps.length === 0}
               onClick={() => void handleConfirm()}
             >
-              {executing ? <Loader2 size={12} className="cmdSpin" /> : <Check size={12} />}
+              {executing ? (
+                <img className="cmdAssetIcon is-xs cmdSpin" src="/reference/ui/repeat.png" alt="" />
+              ) : (
+                <img className="cmdAssetIcon is-xs" src="/reference/ui/tick.png" alt="" />
+              )}
               <span>{L('确认并执行', 'Confirm & Execute')}</span>
             </button>
             <button
@@ -303,7 +298,7 @@ export default function AppActionProposalCard({
               className="cmdGhostCardBtn"
               onClick={() => onAskFollowUp(buildFollowUpPrompt())}
             >
-              <MessageSquare size={12} />
+              <img className="cmdAssetIcon is-xs" src="/reference/ui/notification.png" alt="" />
               <span>{L('让 Ordis 跟进结果', 'Ask Ordis to follow up')}</span>
             </button>
           </div>

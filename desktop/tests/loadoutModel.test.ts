@@ -7,6 +7,7 @@ import {
   isModCompatibleWithEquipment,
   normalizePolarity,
   resolveBuildLoadout,
+  sanitizeModEffectText,
   type LoadoutCatalogItem,
   type ModPolarity,
 } from '../src/assistant/loadoutModel.ts';
@@ -451,4 +452,187 @@ test('resolveBuildLoadout computes exact Arcane fallback rank, null unowned rank
   assert.equal(mixed.summary.missingTradableCount, 1);
   assert.equal(mixed.summary.totalEndoNeeded, modSlot.endoNeeded);
   assert.equal(mixed.summary.totalCreditsNeeded, modSlot.creditsNeeded);
+});
+
+test('isModCompatibleWithEquipment blocks Focus upgrades, Railjack mods, dummy set headers, and null-compat mods', () => {
+  const affinitySpike: LoadoutCatalogItem = {
+    id: '/Lotus/Upgrades/Focus/Tactic/Residual/MeleeXpFocusUpgrade',
+    name: 'Affinity Spike',
+    category: 'Mod',
+    mod: { rarity: 'Uncommon', polarity: 'naramon', baseDrain: 4, fusionLimit: 3 },
+  };
+  const dummySetMod: LoadoutCatalogItem = {
+    id: '/Lotus/Upgrades/Mods/Sets/Augur/AugurSetMod',
+    name: 'Augursetmod',
+    category: 'Mod',
+    mod: {},
+  };
+  const railjackMod: LoadoutCatalogItem = {
+    id: '/Lotus/Upgrades/Mods/Railjack/Tactical/CrewShipBattleCraftingAbilityCard',
+    name: 'Battle Forge',
+    category: 'Mod',
+    mod: { rarity: 'Uncommon', polarity: 'universal', baseDrain: 4, fusionLimit: 5 },
+  };
+  const veiledRivenPlaceholder: LoadoutCatalogItem = {
+    id: '/Lotus/Upgrades/Mods/Randomized/LotusArchgunRandomModRare',
+    name: 'Archgun Riven Mod',
+    category: 'Mod',
+    mod: { rarity: 'Common', polarity: 'universal', baseDrain: 0, fusionLimit: 0 },
+  };
+  const emptyCompatMod: LoadoutCatalogItem = {
+    id: '/Lotus/Weapons/CrewShip/CrewShipInnateDamageRandomMod',
+    name: 'Unfused Artifact',
+    category: 'Mod',
+    mod: { rarity: 'Common', polarity: 'universal', baseDrain: 0, fusionLimit: 0 },
+  };
+
+  for (const bad of [
+    affinitySpike,
+    dummySetMod,
+    railjackMod,
+    veiledRivenPlaceholder,
+    emptyCompatMod,
+  ]) {
+    assert.equal(isModCompatibleWithEquipment(bad, WARFRAME, 'main'), false, bad.name);
+    assert.equal(isModCompatibleWithEquipment(bad, WARFRAME, 'exilus'), false, bad.name);
+    assert.equal(isModCompatibleWithEquipment(bad, MELEE, 'main'), false, bad.name);
+  }
+});
+
+test('resolveBuildLoadout wires real equipment base stats and Arcane descriptions from itemDetails', () => {
+  const bratonPrime: LoadoutCatalogItem = {
+    id: '/Lotus/Weapons/Tenno/Rifle/BratonPrime',
+    name: 'Braton Prime',
+    zh: '布莱顿 Prime',
+    category: 'Primary',
+  };
+  const pointStrike: LoadoutCatalogItem = {
+    id: '/Lotus/Upgrades/Mods/Rifle/WeaponCritChanceMod',
+    name: 'Point Strike',
+    zh: '致命一击',
+    category: 'Mod',
+    mod: { rarity: 'Common', polarity: 'madurai', baseDrain: 4, fusionLimit: 5, compatName: 'Rifle' },
+  };
+  const arcaneEnergize: LoadoutCatalogItem = {
+    id: '/Lotus/Upgrades/CosmeticEnhancers/Utility/ArcaneEnergize',
+    name: 'Arcane Energize',
+    zh: '充沛赋能',
+    category: 'Arcane',
+    arcane: { maximumRank: 5, category: 'Warframe Arcane' },
+  };
+  const vitality: LoadoutCatalogItem = {
+    id: '/Lotus/Upgrades/Mods/Warframe/Vitality',
+    name: 'Vitality',
+    zh: '生命力',
+    category: 'Mod',
+    mod: { rarity: 'Common', polarity: 'vazarin', baseDrain: 2, fusionLimit: 10, compatName: 'WARFRAME' },
+  };
+
+  const wfRes = resolveBuildLoadout({
+    draft: {
+      title: 'Saryn Stats',
+      equipmentId: WARFRAME.id,
+      hasCatalystOrReactor: true,
+      slots: [
+        { slotIndex: 0, slotKind: 'main', slotPolarity: 'none', itemId: vitality.id, targetRank: 10 },
+        { slotIndex: 1, slotKind: 'arcane', slotPolarity: 'none', itemId: arcaneEnergize.id, targetRank: 5 },
+      ],
+    },
+    catalog: [WARFRAME, vitality, arcaneEnergize],
+    itemDetails: {
+      [WARFRAME.id]: {
+        stats: { health: 455, shield: 365, armor: 185, power: 100, sprintSpeed: 1.2 },
+      },
+      [arcaneEnergize.id]: {
+        description: 'On Energy Pickup: 60% chance to replenish Energy.',
+      },
+    },
+  });
+
+  assert.equal(wfRes.slots[1].effectPreview, 'On Energy Pickup: 60% chance to replenish Energy.');
+  assert.ok(wfRes.statSummary && wfRes.statSummary.kind === 'warframe');
+  assert.equal(wfRes.statSummary.baseStatsKnown, true);
+  assert.equal(wfRes.statSummary.baseHealth, 455);
+  assert.equal(wfRes.statSummary.moddedHealth, 910);
+  assert.equal(wfRes.statSummary.baseShield, 365);
+  assert.equal(wfRes.statSummary.baseArmor, 185);
+  assert.equal(wfRes.statSummary.baseEnergy, 100);
+  assert.equal(wfRes.statSummary.baseSprintSpeed, 1.2);
+  assert.ok(wfRes.statSummary.estimatedEhp && wfRes.statSummary.estimatedEhp.totalEhp > 1000);
+
+  const gunRes = resolveBuildLoadout({
+    draft: {
+      title: 'Braton Stats',
+      equipmentId: bratonPrime.id,
+      hasCatalystOrReactor: true,
+      slots: [
+        { slotIndex: 0, slotKind: 'main', slotPolarity: 'none', itemId: pointStrike.id, targetRank: 5 },
+      ],
+    },
+    catalog: [bratonPrime, pointStrike],
+    itemDetails: {
+      [bratonPrime.id]: {
+        stats: {
+          criticalChance: 0.12,
+          criticalMultiplier: 2,
+          procChance: 0.26,
+          fireRate: 9.58,
+          magazineSize: 75,
+          reloadTime: 2.15,
+          totalDamage: 35,
+        },
+      },
+    },
+  });
+
+  assert.ok(gunRes.statSummary && gunRes.statSummary.kind === 'weapon');
+  assert.equal(gunRes.statSummary.baseStatsKnown, true);
+  assert.equal(gunRes.statSummary.baseCritChancePct, 12);
+  assert.equal(gunRes.statSummary.critChancePct, 30);
+  assert.equal(gunRes.statSummary.baseTotalDamage, 35);
+  assert.equal(gunRes.statSummary.baseMagazineSize, 75);
+  assert.equal(gunRes.statSummary.baseReloadTime, 2.15);
+});
+
+test('sanitizeModEffectText strips Warframe DT tags and literal newlines, and Corrosive Projection does not reduce self armor', () => {
+  assert.equal(
+    sanitizeModEffectText(
+      '+55% Ability Duration\\nAbilities that inflict a <DT_POISON_COLOR>Toxin Status Effect also apply <DT_CORROSIVE_COLOR>Corrosive.',
+    ),
+    '+55% Ability Duration · Abilities that inflict a Toxin Status Effect also apply Corrosive.',
+  );
+
+  const corrosiveProjection: LoadoutCatalogItem = {
+    id: '/Lotus/Upgrades/Mods/Aura/EnemyArmorReductionAuraMod',
+    name: 'Corrosive Projection',
+    zh: '腐蚀投射',
+    category: 'Mod',
+    mod: {
+      rarity: 'Uncommon',
+      polarity: 'naramon',
+      baseDrain: -2,
+      fusionLimit: 5,
+      compatName: 'AURA',
+      levelStats: [{ stats: ['Enemies lose -18% Armor'] }],
+    },
+  };
+
+  const res = resolveBuildLoadout({
+    draft: {
+      title: 'Ash Aura Check',
+      equipmentId: WARFRAME.id,
+      hasCatalystOrReactor: true,
+      slots: [
+        { slotIndex: 0, slotKind: 'aura', slotPolarity: 'naramon', itemId: corrosiveProjection.id, targetRank: 5 },
+      ],
+    },
+    catalog: [WARFRAME, corrosiveProjection],
+    itemDetails: {
+      [WARFRAME.id]: { stats: { health: 455, shield: 270, armor: 105, power: 100, sprintSpeed: 1.15 } },
+    },
+  });
+
+  assert.ok(res.statSummary && res.statSummary.kind === 'warframe');
+  assert.equal(res.statSummary.baseArmor, 105);
+  assert.equal(res.statSummary.moddedArmor, 105);
 });

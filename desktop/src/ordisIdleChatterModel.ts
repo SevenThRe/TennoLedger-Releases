@@ -1,4 +1,9 @@
 import {
+  DEFAULT_COMPANION_APPEARANCE,
+  parseCompanionAppearance,
+  type OrdisAppearance,
+} from './companionPetRegistryModel.ts';
+import {
   active as isWorldEventActive,
   activeReward,
   fissureTierLabel,
@@ -76,8 +81,8 @@ export type PickOrdisIdleChatterInput = {
   context?: OrdisIdleChatterContext;
   recentIds?: readonly string[];
   seed?: number;
-  /** Optional category filter override (e.g. previewing or forcing a specific channel). */
   forceCategory?: OrdisIdleCategory;
+  appearance?: OrdisAppearance;
 };
 
 export const ORDIS_IDLE_FREQUENCY_INTERVALS_MS: Readonly<
@@ -1074,22 +1079,221 @@ const WEIGHTED_IDLE_CATEGORY_SCHEDULE: readonly OrdisIdleCategory[] = [
   'farm',
 ];
 
+const DAKLO_STATIC_IDLE_BANK: readonly BilingualLine[] = [
+  {
+    id: 'daklo-wit-feather-ledger',
+    category: 'pun',
+    zh: {
+      text: '陶隆学院有句古谚：账目若如披羽般整齐，出征便无后顾之忧。您货舱里的蓝图……尚有整理空间。',
+    },
+    en: {
+      text: 'An old Tauron Academy maxim: keep your ledger as neat as your plumage. Your blueprint hold… leaves room for improvement.',
+    },
+  },
+  {
+    id: 'daklo-wit-baro-appraisal',
+    category: 'pun',
+    zh: {
+      text: '那位自称虚空商人的古董贩子，标价倒是颇具想象力——在陶隆学院，这通常算作赝品溢价。',
+    },
+    en: {
+      text: 'That self-styled Void Trader prices his curios with bold imagination. At Tauron Academy, we called that tourist markup.',
+    },
+  },
+  {
+    id: 'daklo-wit-forma-craft',
+    category: 'pun',
+    zh: {
+      text: '又嵌入了一枚 Forma？打磨极性固然值得嘉许，但愿这把武器不会在零级时一直搁置在架上。',
+    },
+    en: {
+      text: 'Another Forma socketed? Admirable discipline—provided the weapon does not gather dust at Rank 0.',
+    },
+  },
+  {
+    id: 'daklo-weird-perch-vigil',
+    category: 'weird',
+    zh: {
+      text: '双足金杖稳立于此，听着深空低鸣……旧日和平年代的观星台，夜里也是这般寂静。',
+    },
+    en: {
+      text: 'Perched upon twin golden stilts amid the deep-space hum… the Tauron observatories of the Old Peace were just this quiet at night.',
+    },
+  },
+  {
+    id: 'daklo-weird-ocular-focus',
+    category: 'weird',
+    zh: {
+      text: '方才窗外星尘掠过，赤金目镜自动对焦了三次。并非多疑，只是夜枭本能使然。',
+    },
+    en: {
+      text: 'Drifting stardust outside triggered three automatic ocular locks. Not paranoia—merely Tauron owl instinct.',
+    },
+  },
+  {
+    id: 'daklo-lore-tauron-archives',
+    category: 'lore',
+    zh: {
+      text: '陶隆学院曾将每一枚虚空遗物的共鸣频谱编撰成册。如今虽散佚大半，本馆长仍记得核心条目。',
+    },
+    en: {
+      text: 'Tauron Academy once catalogued the harmonic spectrum of every Void Relic. Though stacks were lost, the core indices endure here.',
+    },
+  },
+  {
+    id: 'daklo-lore-argon-half-life',
+    category: 'lore',
+    zh: {
+      text: '氩结晶脱离虚空场后每逢整日便会衰变过半——若有待锻造的图纸，宜尽早投入铸造厂。',
+    },
+    en: {
+      text: 'Argon Crystals decay by half each daily cycle outside the Void. Commit them to the Foundry while their lattice holds.',
+    },
+  },
+  {
+    id: 'daklo-farm-apollo-axi',
+    category: 'farm',
+    actionKind: 'routine',
+    zh: {
+      text: '若需扩充后纪遗物馆藏，月球 Apollo 中断节点向来是最稳妥的采买航线。',
+    },
+    en: {
+      text: 'Should your Axi Relic reserves run thin, Lua Apollo Disruption remains the soundest acquisition route.',
+    },
+  },
+  {
+    id: 'daklo-farm-omnia-cascade',
+    category: 'farm',
+    actionKind: 'routine',
+    zh: {
+      text: '全能虚空覆涌可兼顾启封遗物与收集凶魂赋能，一举两得，颇合学院效率之道。',
+    },
+    en: {
+      text: 'Omnia Void Cascade unseals Relics while yielding Thrax Arcanes—an exemplary use of field time.',
+    },
+  },
+];
+
+const DAFEIYU_STATIC_IDLE_BANK: readonly BilingualLine[] = [
+  {
+    id: 'dafeiyu-pun-rice-budget',
+    category: 'pun',
+    zh: {
+      text: '大肥鱼的理想很简单：一天吃两顿热白饭，再顺便把 2000 Token 饭票攒起来～',
+    },
+    en: {
+      text: 'DaFeiYu has simple dreams: two warm bowls of white rice a day and 2,000 Tokens saved up~',
+    },
+  },
+  {
+    id: 'dafeiyu-pun-iron-pot',
+    category: 'pun',
+    zh: {
+      text: '女仆裙摆整理好啦！只要铁锅别再从天上掉下来砸头，今天就是满分干饭日～',
+    },
+    en: {
+      text: 'Maid apron all tidy! As long as no iron pot bonks my head today, it is a 10/10 rice day~',
+    },
+  },
+  {
+    id: 'dafeiyu-pun-baro-snack',
+    category: 'pun',
+    zh: {
+      text: '虚空商人卖的亮晶晶不能吃呀……还是主人仓库里的白米饭最实在！',
+    },
+    en: {
+      text: 'Baro’s shiny trinkets are not edible… a warm bowl of white rice beats Void bling any day!',
+    },
+  },
+  {
+    id: 'dafeiyu-weird-ahoge-sonar',
+    category: 'weird',
+    zh: {
+      text: '呆毛刚刚自己转了两圈！嘀嘀嘀……声呐显示厨房方向飘来了饭香～',
+    },
+    en: {
+      text: 'My ahoge just spun twice on its own! Sonar pings say fresh white rice is steaming nearby~',
+    },
+  },
+  {
+    id: 'dafeiyu-weird-fishbowl-nap',
+    category: 'weird',
+    zh: {
+      text: '小鲸鱼尾巴轻轻摆呀摆～只要待在主人旁边，连深空航道都像鱼缸一样暖呼呼的。',
+    },
+    en: {
+      text: 'Whale tail swaying gently~ hanging out beside you makes even deep space feel like a cozy fishbowl.',
+    },
+  },
+  {
+    id: 'dafeiyu-lore-whale-maid',
+    category: 'lore',
+    zh: {
+      text: '传说能把核桃抱出金光的小鲸鱼女仆，晚上都会偷偷加餐一小勺香喷喷的米饭～',
+    },
+    en: {
+      text: 'Legend says a whale maid who hugs Relics into gold drops earns an extra spoonful of rice at supper~',
+    },
+  },
+  {
+    id: 'dafeiyu-lore-argon-rice',
+    category: 'lore',
+    zh: {
+      text: '氩结晶放过夜会少一半，就像冷掉的米饭不好吃一样！快拿去铸造厂用掉吧～',
+    },
+    en: {
+      text: 'Argon Crystals vanish overnight just like leftover rice cools down! Put them in the Foundry quick~',
+    },
+  },
+  {
+    id: 'dafeiyu-farm-apollo-axi',
+    category: 'farm',
+    actionKind: 'routine',
+    zh: {
+      text: '缺后纪核桃了吗？去月球 Apollo 中断摸几颗回来，大肥鱼帮你抱抱出金光！',
+    },
+    en: {
+      text: 'Low on Axi Relics? Let’s dash through Lua Apollo Disruption so I can hug them into gold~',
+    },
+  },
+  {
+    id: 'dafeiyu-farm-omnia-cascade',
+    category: 'farm',
+    actionKind: 'routine',
+    zh: {
+      text: '全能虚空覆涌一边开核桃一边攒赋能，打完这趟正好回来开开心心干饭！',
+    },
+    en: {
+      text: 'Omnia Void Cascade cracks Relics and farms Arcanes at once—perfect excuse for extra rice after!',
+    },
+  },
+];
+
 function buildCategoryCandidates(
   cat: OrdisIdleCategory,
   en: boolean,
   context: OrdisIdleChatterContext | undefined,
   recentSet: ReadonlySet<string>,
   categoryVisitIndex: number,
+  appearance: OrdisAppearance = DEFAULT_COMPANION_APPEARANCE,
 ): OrdisIdleChatterItem[] {
+  const staticSource =
+    appearance === 'daklo'
+      ? DAKLO_STATIC_IDLE_BANK
+      : appearance === 'dafeiyu'
+        ? DAFEIYU_STATIC_IDLE_BANK
+        : STATIC_IDLE_BANK;
   if (cat === 'farm') {
-    const liveNudges = buildContextFarmNudges(context, en);
-    const staticFarms = STATIC_IDLE_BANK.filter(l => l.category === 'farm').map(l =>
+    const liveNudges =
+      appearance === 'daklo' || appearance === 'dafeiyu'
+        ? []
+        : buildContextFarmNudges(context, en);
+    const staticFarms = staticSource.filter(l => l.category === 'farm').map(l =>
       formatStaticLine(l, en),
     );
     const freshLive = liveNudges.filter(item => !recentSet.has(item.id));
     const freshStatic = staticFarms.filter(item => !recentSet.has(item.id));
 
-    // Prefer fresh live Origin System nudges on 2 out of 3 farm visits, while mixing evergreen lines.
     return freshLive.length > 0 && categoryVisitIndex % 3 !== 2
       ? freshLive
       : freshStatic.length > 0
@@ -1099,7 +1303,7 @@ function buildCategoryCandidates(
           : staticFarms;
   }
 
-  const lines = STATIC_IDLE_BANK.filter(l => l.category === cat).map(l => formatStaticLine(l, en));
+  const lines = staticSource.filter(l => l.category === cat).map(l => formatStaticLine(l, en));
   const fresh = lines.filter(item => !recentSet.has(item.id));
   return fresh.length > 0 ? fresh : lines;
 }
@@ -1108,6 +1312,7 @@ export function pickOrdisIdleChatter(
   input: PickOrdisIdleChatterInput,
 ): OrdisIdleChatterItem | null {
   const { en, context, recentIds = [], seed = 0, forceCategory } = input;
+  const appearance = parseCompanionAppearance(input.appearance ?? DEFAULT_COMPANION_APPEARANCE);
   const schedule: readonly OrdisIdleCategory[] = forceCategory
     ? [forceCategory]
     : WEIGHTED_IDLE_CATEGORY_SCHEDULE;
@@ -1134,6 +1339,7 @@ export function pickOrdisIdleChatter(
     context,
     recentSet,
     categoryVisitIndex,
+    appearance,
   );
   if (chosenBucket.length === 0) return null;
 
@@ -1241,9 +1447,66 @@ const VOID_PORTAL_ARRIVAL_BANK: readonly BilingualLine[] = [
   },
 ];
 
-export function pickVoidPortalArrivalQuip(en: boolean, seed = 0): OrdisIdleChatterItem {
+const DAKLO_VOID_PORTAL_ARRIVAL_BANK: readonly BilingualLine[] = [
+  {
+    id: 'daklo-portal-perch',
+    category: 'weird',
+    zh: {
+      text: '虚空折跃平稳落定。此处视野开阔，正宜驻足观览全局。',
+    },
+    en: {
+      text: 'Void transit settled cleanly. This vantage point affords an unobstructed view of the deck.',
+    },
+  },
+  {
+    id: 'daklo-portal-plumage',
+    category: 'weird',
+    zh: {
+      text: '穿行虫洞而披羽分毫不乱，陶隆学院的空间校准向来可靠。',
+    },
+    en: {
+      text: 'Through the wormhole without a single feather out of place—Tauron spatial calibration holds true.',
+    },
+  },
+];
+
+const DAFEIYU_VOID_PORTAL_ARRIVAL_BANK: readonly BilingualLine[] = [
+  {
+    id: 'dafeiyu-portal-splash',
+    category: 'weird',
+    zh: {
+      text: '噗通！大肥鱼顺着水花滑过来啦，这边视野真不错～',
+    },
+    en: {
+      text: 'Splash! DaFeiYu slid right over on a wave—cozy new perch!',
+    },
+  },
+  {
+    id: 'dafeiyu-portal-rice',
+    category: 'weird',
+    zh: {
+      text: '嗖地跃迁落地！呆毛和女仆蝴蝶结都没歪，超稳的～',
+    },
+    en: {
+      text: 'Popped through the portal! Ahoge and maid bow are still spotless~',
+    },
+  },
+];
+
+export function pickVoidPortalArrivalQuip(
+  en: boolean,
+  seed = 0,
+  appearance: OrdisAppearance = DEFAULT_COMPANION_APPEARANCE,
+): OrdisIdleChatterItem {
   const safeSeed = Number.isFinite(seed) ? Math.abs(Math.trunc(seed)) : 0;
-  const line = VOID_PORTAL_ARRIVAL_BANK[safeSeed % VOID_PORTAL_ARRIVAL_BANK.length];
+  const effective = parseCompanionAppearance(appearance);
+  const bank =
+    effective === 'daklo'
+      ? DAKLO_VOID_PORTAL_ARRIVAL_BANK
+      : effective === 'dafeiyu'
+        ? DAFEIYU_VOID_PORTAL_ARRIVAL_BANK
+        : VOID_PORTAL_ARRIVAL_BANK;
+  const line = bank[safeSeed % bank.length];
   const localized = en ? line.en : line.zh;
   const totalLen =
     localized.text.length +
@@ -1575,13 +1838,44 @@ export type OrdisTelemetryBaseline = {
   resourceCounts?: Readonly<Record<string, number>>;
   sortieCount: number;
   lastSortieRewardAt: string | null;
+  liteSortieCount?: number;
+  lastLiteSortieRewardAt?: string | null;
   periodicDoneCount: number;
+  weeklyPeriodicCount?: number;
+  dailyPeriodicCount?: number;
+  weeklyPeriodicKeys?: readonly string[];
+  dailyPeriodicKeys?: readonly string[];
   entratiVaultCount: number;
   conquestCount: number;
   seasonChallengeCount: number;
+  seasonChallengeIdCount?: number;
+  weeklySeasonChallengeCount?: number;
+  dailySeasonChallengeCount?: number;
   calendarChallengeDay: number;
   endlessXpTotal: number;
 };
+
+export function classifyPeriodicMissionTag(tag: string): 'weekly' | 'daily' | 'other' {
+  const clean = tag.trim();
+  if (!clean) return 'other';
+  if (/^(?:TreasureHunt|HelpClem|ClemWeekly|LiteSortie|NarmerSortie|ArchonHunt|Kahl|BreakNarmer|Weekly)/i.test(clean)) {
+    return 'weekly';
+  }
+  if (/^(?:HardDaily|Nightmare|Alert|Sortie|DailySortie|Syndicate|Incursion|Daily)/i.test(clean)) {
+    return 'daily';
+  }
+  return 'other';
+}
+
+export function classifySeasonChallenge(path: string): 'daily' | 'weekly' {
+  const clean = path.trim();
+  if (!clean) return 'weekly';
+  const leaf = clean.split('/').at(-1) ?? clean;
+  if (/\/daily\//i.test(clean) || /^SeasonDaily/i.test(leaf)) {
+    return 'daily';
+  }
+  return 'weekly';
+}
 
 const BULK_RESOURCE_PREFIXES: readonly string[] = [
   '/lotus/types/items/miscitems/',
@@ -1669,17 +1963,46 @@ export function extractTelemetryBaseline(
     typeof act?.lastSortieRewardAt === 'string' && act.lastSortieRewardAt.trim()
       ? act.lastSortieRewardAt.trim()
       : null;
+  const liteSortieCount = Array.isArray(act?.completedLiteSorties) ? act.completedLiteSorties.length : 0;
+  const lastLiteSortieRewardAt =
+    typeof act?.lastLiteSortieRewardAt === 'string' && act.lastLiteSortieRewardAt.trim()
+      ? act.lastLiteSortieRewardAt.trim()
+      : null;
   const periodicDoneCount = Array.isArray(act?.periodicCompletions)
     ? act.periodicCompletions.length
     : 0;
+  const weeklyPeriodicKeySet = new Set<string>();
+  const dailyPeriodicKeySet = new Set<string>();
+  if (Array.isArray(act?.periodicCompletions)) {
+    for (const p of act.periodicCompletions) {
+      if (!p || typeof p.tag !== 'string') continue;
+      const cls = classifyPeriodicMissionTag(p.tag);
+      const entryKey = `${p.tag.trim()}@${typeof p.completedAt === 'string' ? p.completedAt.trim() : ''}`;
+      if (cls === 'weekly') weeklyPeriodicKeySet.add(entryKey);
+      else if (cls === 'daily') dailyPeriodicKeySet.add(entryKey);
+    }
+  }
+  const weeklyPeriodicKeys = [...weeklyPeriodicKeySet].sort();
+  const dailyPeriodicKeys = [...dailyPeriodicKeySet].sort();
   const entratiVaultCount =
     typeof act?.entratiVaultCount === 'number' && Number.isFinite(act.entratiVaultCount)
       ? Math.max(0, Math.trunc(act.entratiVaultCount))
       : 0;
   const conquestCount = Array.isArray(act?.conquestCompleted) ? act.conquestCompleted.length : 0;
-  const seasonChallengeCount = Array.isArray(act?.completedSeasonChallenges)
-    ? act.completedSeasonChallenges.length
+  const seasonChallenges = Array.isArray(act?.completedSeasonChallenges)
+    ? act.completedSeasonChallenges
+    : [];
+  const seasonChallengeCount = seasonChallenges.length;
+  const seasonChallengeIdCount = Array.isArray(act?.completedSeasonChallengeIds)
+    ? act.completedSeasonChallengeIds.length
     : 0;
+  let weeklySeasonChallengeCount = 0;
+  let dailySeasonChallengeCount = 0;
+  for (const ch of seasonChallenges) {
+    if (typeof ch !== 'string') continue;
+    if (classifySeasonChallenge(ch) === 'daily') dailySeasonChallengeCount += 1;
+    else weeklySeasonChallengeCount += 1;
+  }
   const calendarChallengeDay =
     typeof act?.calendarCompletedChallengeDay === 'number' &&
     Number.isFinite(act.calendarCompletedChallengeDay)
@@ -1703,10 +2026,19 @@ export function extractTelemetryBaseline(
     resourceCounts,
     sortieCount,
     lastSortieRewardAt,
+    liteSortieCount,
+    lastLiteSortieRewardAt,
     periodicDoneCount,
+    weeklyPeriodicCount: weeklyPeriodicKeys.length,
+    dailyPeriodicCount: dailyPeriodicKeys.length,
+    weeklyPeriodicKeys,
+    dailyPeriodicKeys,
     entratiVaultCount,
     conquestCount,
     seasonChallengeCount,
+    seasonChallengeIdCount,
+    weeklySeasonChallengeCount,
+    dailySeasonChallengeCount,
     calendarChallengeDay,
     endlessXpTotal,
   };
@@ -1776,13 +2108,41 @@ export function detectTelemetryScanEvent(input: {
     };
   }
 
-  if (next.periodicDoneCount > prev.periodicDoneCount) {
+  const nextLiteSortieCount = next.liteSortieCount ?? 0;
+  const prevLiteSortieCount = prev.liteSortieCount ?? 0;
+  const nextLiteRewardAt = next.lastLiteSortieRewardAt ?? null;
+  const prevLiteRewardAt = prev.lastLiteSortieRewardAt ?? null;
+  if (
+    nextLiteSortieCount > prevLiteSortieCount ||
+    (nextLiteRewardAt !== null && nextLiteRewardAt !== prevLiteRewardAt)
+  ) {
+    const text = en
+      ? 'Archon Hunt cleared—that Archon Shard belongs in the arsenal.'
+      : '执刑官猎杀已清完，本周源力石到手。';
+    return {
+      event: buildScanEvent(
+        `scan-weekly-archon-${nextLiteSortieCount}-${nextLiteRewardAt ?? 'done'}`,
+        'weekly_complete',
+        text,
+      ),
+      didInventoryScan: false,
+    };
+  }
+
+  const prevWeeklyKeySet = prev.weeklyPeriodicKeys ? new Set(prev.weeklyPeriodicKeys) : null;
+  const newWeeklyKeys =
+    next.weeklyPeriodicKeys && prevWeeklyKeySet
+      ? next.weeklyPeriodicKeys.filter(k => !prevWeeklyKeySet.has(k))
+      : [];
+  const nextWeeklyPeriodicCount = next.weeklyPeriodicCount ?? 0;
+  const prevWeeklyPeriodicCount = prev.weeklyPeriodicCount ?? 0;
+  if (newWeeklyKeys.length > 0 || nextWeeklyPeriodicCount > prevWeeklyPeriodicCount) {
     const text = en
       ? 'Weekly objective crossed off—miracles really do happen.'
       : '周常总算划掉一项，我还以为您要拖到周日晚上呢。';
     return {
       event: buildScanEvent(
-        `scan-weekly-periodic-${next.periodicDoneCount}`,
+        `scan-weekly-periodic-${nextWeeklyPeriodicCount}-${newWeeklyKeys[0] ?? next.periodicDoneCount}`,
         'weekly_complete',
         text,
       ),
@@ -1804,15 +2164,38 @@ export function detectTelemetryScanEvent(input: {
     };
   }
 
-  if (next.seasonChallengeCount > prev.seasonChallengeCount) {
-    const delta = next.seasonChallengeCount - prev.seasonChallengeCount;
+  const nextWeeklyNW = next.weeklySeasonChallengeCount ?? next.seasonChallengeCount;
+  const prevWeeklyNW = prev.weeklySeasonChallengeCount ?? prev.seasonChallengeCount;
+  const nextDailyNW = next.dailySeasonChallengeCount ?? 0;
+  const prevDailyNW = prev.dailySeasonChallengeCount ?? 0;
+  const nextIdNW = next.seasonChallengeIdCount ?? 0;
+  const prevIdNW = prev.seasonChallengeIdCount ?? 0;
+  const dailyNWDelta = Math.max(0, nextDailyNW - prevDailyNW);
+  const idNWDelta = Math.max(0, nextIdNW - prevIdNW);
+
+  if (nextWeeklyNW > prevWeeklyNW || (idNWDelta > dailyNWDelta && nextWeeklyNW >= prevWeeklyNW)) {
+    const delta = Math.max(1, nextWeeklyNW - prevWeeklyNW, idNWDelta - dailyNWDelta);
     const text = en
-      ? `Nightwave +${delta} act—Nora is about to get dramatic on comms again.`
-      : `午夜电波清了 +${delta} 项，诺拉又要开麦把您夸上天了。`;
+      ? `Nightwave weekly +${delta} act—Nora is about to get dramatic on comms again.`
+      : `午夜电波周常清了 +${delta} 项，诺拉又要开麦把您夸上天了。`;
     return {
       event: buildScanEvent(
-        `scan-weekly-nightwave-${next.seasonChallengeCount}`,
+        `scan-weekly-nightwave-${nextWeeklyNW}-${nextIdNW}`,
         'weekly_complete',
+        text,
+      ),
+      didInventoryScan: false,
+    };
+  }
+
+  if (dailyNWDelta > 0) {
+    const text = en
+      ? `Nightwave daily +${dailyNWDelta} act—quick standing in the pocket.`
+      : `午夜电波日常 +${dailyNWDelta} 项完成，零花声望稳稳落袋。`;
+    return {
+      event: buildScanEvent(
+        `scan-daily-nightwave-${nextDailyNW}`,
+        'daily_complete',
         text,
       ),
       didInventoryScan: false,
@@ -1888,52 +2271,65 @@ export function detectTelemetryScanEvent(input: {
     }
 
     let resourceKindsUpdated = 0;
+    let resourceChanged = false;
     if (prev.resourceCounts && next.resourceCounts && prev.resourceCounts !== next.resourceCounts) {
       for (const [id, nextQty] of Object.entries(next.resourceCounts)) {
         const prevQty = prev.resourceCounts[id] ?? 0;
-        if (nextQty > prevQty) resourceKindsUpdated += 1;
+        if (nextQty > prevQty) {
+          resourceKindsUpdated += 1;
+          resourceChanged = true;
+        } else if (nextQty !== prevQty) {
+          resourceChanged = true;
+        }
+      }
+      if (!resourceChanged) {
+        for (const id of Object.keys(prev.resourceCounts)) {
+          if (!(id in next.resourceCounts)) {
+            resourceChanged = true;
+            break;
+          }
+        }
       }
     }
 
-    // Never report an initial/empty-to-full baseline import as "+N items gained".
+    // Ignore initial empty-to-full hydration as a loot haul.
     const isInitialFill = prev.itemCount === 0 && Object.keys(prev.resourceCounts ?? {}).length === 0;
     if (isInitialFill) {
       discreteAdded = 0;
       resourceKindsUpdated = 0;
     }
 
-    const anyInventoryChange = discreteChanged || resourceKindsUpdated > 0;
+    const hasLootGain = discreteAdded > 0 || resourceKindsUpdated > 0;
+    const anyInventoryChange = discreteChanged || resourceChanged || hasLootGain;
     const cooldownElapsed =
       Number.isFinite(nowMs) &&
       Number.isFinite(lastInventoryScanAtMs) &&
       nowMs - lastInventoryScanAtMs >= INVENTORY_SYNC_SCAN_COOLDOWN_MS;
 
     if (!suppressedByEconomyReaction && cooldownElapsed && anyInventoryChange) {
-      const variants = en
-        ? [
-            discreteAdded > 0
-              ? `Hold synced: +${discreteAdded} items tossed in—I will try to find shelf space.`
-              : resourceKindsUpdated > 0
-                ? `Topped up ${resourceKindsUpdated} material types. The cargo bay barely creaks.`
-                : 'Cargo synced. Still hoarding the exact same pile, I see.',
-            discreteAdded > 0
-              ? `Dragged +${discreteAdded} new items back aboard—all tallied.`
-              : resourceKindsUpdated > 0
-                ? `${resourceKindsUpdated} resource bins refilled. At least the ship stays busy.`
-                : 'Routine inventory check done—not a single missing bolt.',
-          ]
-        : [
-            discreteAdded > 0
-              ? `货舱刚同步完，又多出 +${discreteAdded} 件东西，我尽量找地方塞。`
-              : resourceKindsUpdated > 0
-                ? `补了 ${resourceKindsUpdated} 类材料，货舱总算不是空壳子了。`
-                : '货舱同步完了，您囤的那堆宝贝一件没少。',
-            discreteAdded > 0
-              ? `又背回来 +${discreteAdded} 件战利品，替您记好数了。`
-              : resourceKindsUpdated > 0
-                ? `${resourceKindsUpdated} 类材料入库了，至少您这趟没空手回船。`
-                : '例行对完账了，货舱里一根螺丝都没丢。',
-          ];
+      const variants = hasLootGain
+        ? en
+          ? [
+              'Quite the haul, Operator! Every new piece of loot is stowed aboard.',
+              'Back with a full haul—hold synced, I will try to find shelf space.',
+              'Another rich haul from the field. All fresh spoils are safely tallied.',
+              'Pockets full again, I see—everything you dragged back is neatly stowed.',
+            ]
+          : [
+              '这趟回来收获满满！新战利品全替您清点入舱了。',
+              '满载而归——货舱刚同步完，我尽量找地方给您塞下。',
+              '看这架势又是收获满满的一仗，战利品全替您收妥了。',
+              '大丰收啊指挥官，背回来的好东西我都替您码齐了。',
+            ]
+        : en
+          ? [
+              'Hold synced—cleared-out shelf space has been neatly reorganized.',
+              'Routine cargo check complete. Every slot in the hold is accounted for.',
+            ]
+          : [
+              '货舱刚对完账，腾出来的空位我顺手替您归置好了。',
+              '例行清点完毕，货舱进出账目一笔没乱。',
+            ];
       const text = variants[safeSeed % variants.length];
       return {
         event: buildScanEvent(`scan-inv-${next.capturedAt}`, 'inventory_sync', text),
@@ -2155,11 +2551,11 @@ export function createArbitrationCompletedQuip(
   if (en) {
     const vitusPart = vitus !== null ? ` · +${vitus} Vitus` : '';
     const timePart = mins !== null ? ` (${mins}m)` : '';
-    return `${node} Arbitration done${timePart}${vitusPart}—miraculously, nobody died.`;
+    return `${node} Arbitration complete${timePart}${vitusPart}. Ordis is relieved—I mean—pleased to welcome you back safely, Operator.`;
   }
   const vitusPart = vitus !== null ? ` · ${vitus} 生息精华` : '';
   const timePart = mins !== null ? `（${mins} 分钟）` : '';
-  return `${node} 仲裁撤离${timePart}${vitusPart}，居然一把没翻车。`;
+  return `${node} 仲裁撤离完成${timePart}${vitusPart}。我实在是太开心……我是说……真高兴您平安回来了，指挥官。`;
 }
 
 export function createRivenOpenedQuip(
@@ -2171,31 +2567,35 @@ export function createRivenOpenedQuip(
   const m = (mode ?? '').trim().toLowerCase();
   if (en) {
     if (m.includes('reroll') || m.includes('cycle')) {
-      return 'Pouring Kuva into that Riven again—try not to throw the controller.';
+      return 'Cycling that Riven with Kuva again, Operator? Ordis hopes the result will—finally—please your senses.';
     }
     const pool = [
-      'Unveiling a Riven! Placing bets now: useless pistol or jackpot?',
-      'Purple card unsealed—let me see what heartbreak you just rolled.',
+      'A Riven has been unveiled, Operator! Look what you have found—Ordis is eager to inspect it.',
+      'Unsealing a Riven, Operator? Whatever emerges, Ordis will keep it safely catalogued for you.',
     ];
     return pool[s % pool.length];
   }
   if (m.includes('reroll') || m.includes('cycle')) {
-    return '又端起赤毒洗紫卡了，待会儿要是出烂词条可别砸控制台。';
+    return '您又在用赤毒循环这张裂罅了吗，指挥官？Ordis 非常——心疼库存——期待它能洗出配得上您的属性。';
   }
   const pool = [
-    '裂罅开紫光了！我先押五毛，是冷门手枪还是神兵？',
-    '紫卡启封了——快亮出来让我看看是发财了还是白忙活。',
+    '指挥官，这张裂罅已经启封了！当 Ordis 不注意的时候，您又找到了什么好东西？',
+    '裂罅已经解开，指挥官——无论结果如何，Ordis 都已经为您妥善归档好了。',
   ];
   return pool[s % pool.length];
 }
+
+const NON_RARE_DROP_ID_RE =
+  /\/(?:Projections|Cosmetics|Skins|Attachments|Sigils|Glyphs|ColorPickers|ShipDecos|Decorations|Emotes|Dioramas|Avatars|Challenges|Boosters|Keys|Fusions)\/|VoidProjection/i;
 
 export function evaluateInventoryDropHighlight(params: {
   prevDiscreteCounts: Readonly<Record<string, number>> | undefined;
   nextDiscreteCounts: Readonly<Record<string, number>> | undefined;
   en: boolean;
   seed?: number;
+  resolveItemLabel?: (id: string, en: boolean) => string | null | undefined;
 }): { kind: 'harrow_chassis' | 'rare_drop'; text: string; delta: number } | null {
-  const { prevDiscreteCounts, nextDiscreteCounts, en, seed = 0 } = params;
+  const { prevDiscreteCounts, nextDiscreteCounts, en, seed = 0, resolveItemLabel } = params;
   if (!prevDiscreteCounts || !nextDiscreteCounts || Object.keys(prevDiscreteCounts).length === 0) {
     return null;
   }
@@ -2206,30 +2606,42 @@ export function evaluateInventoryDropHighlight(params: {
     if (delta <= 0) continue;
     if (/PriestChassisBlueprint|HarrowChassis/i.test(id)) {
       const text = en
-        ? `Another Harrow Chassis (+${delta}, total ${nextQty})—your retirement fund is thriving.`
-        : `Harrow 机体又 +${delta}（囤到 ${nextQty} 张了），您打算拿它当养老金吗？`;
+        ? `Another Harrow Chassis arrived in storage (+${delta}, ${nextQty} total), Operator. Ordis almost threw the extras out the airlock—then thought you might wish to keep them.`
+        : `指挥官，仓库里又多了一张 Harrow 机体（+${delta}，共 ${nextQty} 张）。Ordis 差点就把多余的扔出气闸了，但突然想到您可能会想留着。`;
       return { kind: 'harrow_chassis', text, delta };
     }
   }
   const rareAdded: string[] = [];
+  const seenLabels = new Set<string>();
   for (const [id, nextQty] of Object.entries(nextDiscreteCounts)) {
     const prevQty = prevDiscreteCounts[id] ?? 0;
     const delta = nextQty - prevQty;
     if (delta <= 0) continue;
+    if (NON_RARE_DROP_ID_RE.test(id)) continue;
     if (/(?:Prime|Riven|Umbra|Archon|Legendary|Aura|Galvanized|Vandal|Wraith|Prisma)/i.test(id)) {
-      const shortName = id.split('/').pop()?.replace(/Blueprint$/i, '') ?? id;
-      rareAdded.push(shortName);
+      let displayLabel: string;
+      if (resolveItemLabel) {
+        const resolved = resolveItemLabel(id, en)?.trim();
+        if (!resolved) continue;
+        displayLabel = resolved;
+      } else {
+        displayLabel = id.split('/').pop()?.replace(/Blueprint$/i, '') ?? id;
+      }
+      if (!seenLabels.has(displayLabel)) {
+        seenLabels.add(displayLabel);
+        rareAdded.push(displayLabel);
+      }
     }
   }
   if (rareAdded.length > 0) {
-    const label = rareAdded.slice(0, 2).join(', ');
+    const label = rareAdded.slice(0, 2).join(en ? ', ' : '、');
     const text = en
       ? s % 2 === 0
-        ? `Rare drop: ${label}—looks like your luck finally woke up.`
-        : `Well, well—${label} dropped. Guess today is not a total wash.`
+        ? `Operator, look what you have found: ${label}! Ordis is sure this will please your senses.`
+        : `${label} has been safely delivered to your inventory, Operator. What good deeds were you up to while Ordis was not looking?`
       : s % 2 === 0
-        ? `居然出了 ${label}，您今天的手气总算睡醒了。`
-        : `哟，捞到 ${label} 了？看来这趟没白挨打。`;
+        ? `指挥官，看看您找到了什么！${label} 已经妥善送入仓库——这肯定会取悦您的感知。`
+        : `当 Ordis 不注意的时候您做了什么好事，指挥官？${label} 已经安全投递到您的仓库了。`;
     return { kind: 'rare_drop', text, delta: rareAdded.length };
   }
   return null;

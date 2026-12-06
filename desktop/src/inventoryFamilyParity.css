@@ -93,6 +93,11 @@
 .inventoryCard .inventoryFavoriteMark img,.inventoryNumbers button>img{width:18px;height:18px;object-fit:contain}
 .inventoryCard:not(.hasDetails):not(:has(.inventoryName[tabindex="0"])):hover{background:var(--color-card)}
 .inventoryCard .inventoryName[tabindex="-1"]{cursor:default}
+.inventoryArcaneCard{cursor:pointer}
+.inventoryArcaneCard .inventoryArcaneName{display:block;width:100%;max-width:100%;padding:0;margin:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.cardCopyName{cursor:pointer;border-radius:4px;transition:color var(--motion-t1-fast,110ms) ease}
+.cardCopyName:hover,.cardCopyName:focus-visible{color:var(--color-tab-lighter,#c8b6ff);text-decoration:underline;text-decoration-color:color-mix(in srgb,currentColor 55%,transparent);text-underline-offset:3px}
+.cardCopyName.is-copied,.cardCopyName.is-copied:hover{color:var(--mint,#75d6bd);text-decoration:none}
 .windowContent .resourceInventory.resourceWorkspace{box-sizing:border-box;position:relative;padding:14px;border:1px solid var(--ui-line);border-radius:14px;background:var(--color-bg-2);gap:12px}
 /* appearance.js migrates these three tabs to the existing sidebar flyout. */
 .windowContent .resourceInventory.resourceWorkspace>nav.resourceViews{display:none}

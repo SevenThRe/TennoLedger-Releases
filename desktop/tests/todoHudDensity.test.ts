@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TodayQuickAction, TodayRecommendation } from '../src/routineModel.ts';
+import * as todoHudDisplayModel from '../src/todoHudDisplayModel.ts';
 import type { TodoItem } from '../src/todoModel.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -71,6 +72,7 @@ function loadTsx(
     require: (name: string) => {
       if (name === 'react') return React;
       if (name === 'react/jsx-runtime') return jsx;
+      if (name === 'react-dom') return { createPortal: (node: React.ReactNode) => node };
       if (name === 'lucide-react') return iconStub;
       if (name.endsWith('.css')) return {};
       if (Object.hasOwn(mocks, name)) return mocks[name];
@@ -226,6 +228,7 @@ test('TodoHud computeHudHeight scales dynamically with visible routine picks and
     './AccountProvider': { useAccounts: () => ({ scope: 'default' }) },
     './api': { native: false },
     './arbitrationWindowModel': { restoreMiniPosition: () => null },
+    './todoHudDisplayModel': todoHudDisplayModel,
     './todoRuntime': { hideTodoHud: async () => {}, subscribeTodoHudState: () => () => {} },
     './useRoutineAdvisor': { useRoutineAdvisor: () => ({ recommendation: makeRecommendation() }) },
     './useTodos': {
@@ -288,6 +291,7 @@ test('TodoHud renders at most 3 compact pick rows without headline wall, preserv
         './AccountProvider': { useAccounts: () => ({ scope: 'default' }) },
         './api': { native: false },
         './arbitrationWindowModel': { restoreMiniPosition: () => null },
+        './todoHudDisplayModel': todoHudDisplayModel,
         './todoRuntime': { hideTodoHud: async () => {}, subscribeTodoHudState: () => () => {} },
         './useRoutineAdvisor': { useRoutineAdvisor: () => ({ recommendation: rec }) },
         './useTodos': {
@@ -326,9 +330,14 @@ test('TodoHud renders at most 3 compact pick rows without headline wall, preserv
   const rowMatches = html.match(/class="todoHudRoutineRow(?:\s|")/g) ?? [];
   assert.equal(rowMatches.length, 3, 'HUD must render at most 3 routine rows');
   assert.equal(html.includes(fullRec.headlineZh), false, 'HUD must not render dense headlineZh paragraph');
-  assert.ok(html.includes('裂缝'));
-  assert.ok(html.includes('日常'));
-  assert.ok(html.includes('周常'));
+  assert.doesNotMatch(html, /class="todoHudRoutineTag\b/);
+  assert.ok(html.includes('/reference/ui/fissure-tier-axi.png'));
+  assert.ok(html.includes('/reference/ui/SteelEssence.webp'));
+  assert.ok(html.includes('/reference/ui/Sortie_b.webp'));
+  assert.ok(html.includes('/reference/ui/archonShards.svg'));
+  assert.ok(html.includes('todoHudPip'));
+  assert.ok(html.includes('0/5'));
+  assert.ok(html.includes('永冻 -105.3k'));
   assert.ok(html.includes('还有 2 项 · 打开日常页 →'));
   assert.equal(html.includes('集团每日声望'), false, '4th pick must be hidden behind overflow link');
   assert.equal((html.match(/todoHudRoutineAddBtn is-added/g) ?? []).length, 2, 'dedup by routineKey and title');

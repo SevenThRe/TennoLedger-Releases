@@ -16,7 +16,15 @@ import {
   isLoopbackBaseUrl,
   validateAssistantBaseUrl,
 } from './assistantConfigModel.ts';
-import { listSavedAssistantKeyProfiles } from './assistantRuntime.ts';
+import { listSavedAssistantKeyProfiles } from './assistantKeyProfiles.ts';
+import {
+  getLocalVoiceTelemetry,
+  publishLocalVoiceTelemetry,
+  subscribeLocalVoiceLevel,
+  type LocalVoiceTelemetry,
+} from './ordisVoiceTelemetry.ts';
+
+export { getLocalVoiceTelemetry, subscribeLocalVoiceLevel, type LocalVoiceTelemetry };
 import { setNotificationDucking } from './notificationSound.ts';
 import { setOrdisSfxDucking } from './ordisAudio.ts';
 import type { OrdisMood } from './ordisModel.ts';
@@ -105,12 +113,6 @@ type WindowWithSpeech = Window & {
   webkitAudioContext?: typeof AudioContext;
 };
 
-export type LocalVoiceTelemetry = {
-  speaking: boolean;
-  voiceLevel: number;
-  glitchVoice: boolean;
-};
-
 export type OrdisVoiceSidecarStatus = {
   running: boolean;
   healthy: boolean;
@@ -161,11 +163,6 @@ let activeWasapiDucked = false;
 let cachedSidecarToken = '';
 let recentTtsUtterances: RecentTtsUtterance[] = [];
 
-let currentTelemetry: LocalVoiceTelemetry = {
-  speaking: false,
-  voiceLevel: 0,
-  glitchVoice: false,
-};
 let lastEmittedSpeaking = false;
 let lastEmittedGlitch = false;
 let lastEmittedLevel = 0;
@@ -173,8 +170,6 @@ let lastNativeLevelEmitMs = 0;
 
 const CROSS_WINDOW_LEVEL_INTERVAL_MS = 62;
 const CROSS_WINDOW_LEVEL_MIN_DELTA = 0.04;
-
-const voiceLevelListeners = new Set<(telemetry: LocalVoiceTelemetry) => void>();
 
 const voiceInstanceId = `v-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 let stopAllListenerInstalled = false;
@@ -251,38 +246,6 @@ export function getOrdisTtsCacheStats(): { size: number; hits: number; misses: n
   };
 }
 
-export function getLocalVoiceTelemetry(): LocalVoiceTelemetry {
-  return currentTelemetry;
-}
-
-/**
- * Subscribe to 60fps local RMS `voiceLevel` (0..1) and `glitchVoice` updates with ZERO Tauri IPC overhead.
- */
-export function subscribeLocalVoiceLevel(
-  listener: (telemetry: LocalVoiceTelemetry) => void,
-): () => void {
-  voiceLevelListeners.add(listener);
-  try {
-    listener(currentTelemetry);
-  } catch {
-    // ignore listener error
-  }
-  return () => {
-    voiceLevelListeners.delete(listener);
-  };
-}
-
-function notifyLocalVoiceListeners(next: LocalVoiceTelemetry): void {
-  currentTelemetry = next;
-  for (const listener of voiceLevelListeners) {
-    try {
-      listener(next);
-    } catch {
-      // isolate subscriber errors
-    }
-  }
-}
-
 export function shouldEmitCrossWindowVoiceLevel(params: {
   speaking: boolean;
   glitchVoice: boolean;
@@ -306,10 +269,10 @@ export function shouldEmitCrossWindowVoiceLevel(params: {
 function publishSpeakingTransition(speaking: boolean, glitchVoice = false, voiceLevel?: number): void {
   const nextGlitch = speaking ? Boolean(glitchVoice) : false;
   const resolvedLevel = speaking
-    ? Math.max(0.12, typeof voiceLevel === 'number' && Number.isFinite(voiceLevel) ? voiceLevel : currentTelemetry.voiceLevel)
+    ? Math.max(0.12, typeof voiceLevel === 'number' && Number.isFinite(voiceLevel) ? voiceLevel : getLocalVoiceTelemetry().voiceLevel)
     : 0;
 
-  notifyLocalVoiceListeners({
+  publishLocalVoiceTelemetry({
     speaking,
     voiceLevel: resolvedLevel,
     glitchVoice: nextGlitch,
@@ -1844,7 +1807,7 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
       }
       analyser.getByteTimeDomainData(sampleBuf);
       const level = computePcmRmsAmplitude(sampleBuf);
-      notifyLocalVoiceListeners({
+      publishLocalVoiceTelemetry({
         speaking: true,
         voiceLevel: level,
         glitchVoice: currentGlitchFlag,
@@ -2380,7 +2343,7 @@ export async function speakFastReflexAck(
   lang: 'zh' | 'en' = 'zh',
 ): Promise<void> {
   if (!prefs.ttsEnabled || prefs.fastReflexEnabled === false) return;
-  if (currentTelemetry.speaking || isSpeechPlaybackBusy()) return;
+  if (getLocalVoiceTelemetry().speaking || isSpeechPlaybackBusy()) return;
   const phrase = lang === 'en' ? FAST_REFLEX_ACK_EN : FAST_REFLEX_ACK_ZH;
   try {
     await speakOrdisText(phrase, prefs, lang, { mood: 'curious', bargeIn: false });
@@ -2524,10 +2487,11 @@ export function startOrdisWakeWordListener(options: {
         const checkNow = Date.now();
         if (checkNow - lastTriggerAtMs < 1500) return;
 
-        const activeSpeaking = currentTelemetry.speaking || isSpeechPlaybackBusy();
+        const telemetry = getLocalVoiceTelemetry();
+        const activeSpeaking = telemetry.speaking || isSpeechPlaybackBusy();
         const outputPeak = Math.max(
           Number.isFinite(nativeOutputPeak) ? nativeOutputPeak : 0,
-          currentTelemetry.speaking ? currentTelemetry.voiceLevel : 0,
+          telemetry.speaking ? telemetry.voiceLevel : 0,
         );
         const echoCheck = isLikelyOrdisSelfEcho({
           transcript: trimmed,

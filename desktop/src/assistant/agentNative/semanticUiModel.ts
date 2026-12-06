@@ -50,11 +50,11 @@ export function isDenylistedUiTarget(meta: SemanticUiTargetMeta | null | undefin
   if (!meta) return false;
 
   if (meta.dataOrdisDenylist === true) return true;
-  if (
-    typeof meta.dataOrdisDenylist === 'string' &&
-    meta.dataOrdisDenylist.trim().toLowerCase() === 'true'
-  ) {
-    return true;
+  if (typeof meta.dataOrdisDenylist === 'string') {
+    const normalizedFlag = meta.dataOrdisDenylist.trim().toLowerCase();
+    if (normalizedFlag !== '' && normalizedFlag !== 'false' && normalizedFlag !== '0') {
+      return true;
+    }
   }
 
   const inputType = (meta.inputType ?? '').trim().toLowerCase();
@@ -82,7 +82,9 @@ export function isDenylistedUiTarget(meta: SemanticUiTargetMeta | null | undefin
 }
 
 export type UiActPreconditionInput = {
-  request: Pick<SemanticUiActRequest, 'expectedStateRev' | 'expectedAccountScope'>;
+  request: Pick<SemanticUiActRequest, 'expectedStateRev' | 'expectedAccountScope'> & {
+    action?: SemanticUiActRequest['action'];
+  };
   liveStateRev: number;
   liveAccountScope: string;
 };
@@ -93,11 +95,17 @@ export type UiActPreconditionResult =
       ok: false;
       blockedReason: Extract<
         SemanticUiBlockedReason,
-        'account_scope_mismatch' | 'state_rev_conflict'
+        'account_scope_mismatch' | 'state_rev_conflict' | 'missing_expected_state_rev'
       >;
       summaryZh: string;
       summaryEn: string;
     };
+
+export function requiresExpectedStateRevForUiAction(
+  action: SemanticUiActRequest['action'] | undefined,
+): boolean {
+  return action !== 'navigate';
+}
 
 export function validateUiActPreconditions(
   input: UiActPreconditionInput,
@@ -120,18 +128,32 @@ export function validateUiActPreconditions(
     }
   }
 
-  if (
+  const hasExpectedStateRev =
     typeof request.expectedStateRev === 'number' &&
-    Number.isFinite(request.expectedStateRev)
-  ) {
-    if (request.expectedStateRev !== liveStateRev) {
+    Number.isInteger(request.expectedStateRev) &&
+    request.expectedStateRev >= 0;
+
+  if (!hasExpectedStateRev) {
+    if (requiresExpectedStateRevForUiAction(request.action)) {
       return {
         ok: false,
-        blockedReason: 'state_rev_conflict',
-        summaryZh: `界面状态已更新至版本 ${liveStateRev}，已中止基于旧版本 ${request.expectedStateRev} 的操作。`,
-        summaryEn: `UI state changed to rev ${liveStateRev} while expecting rev ${request.expectedStateRev}; aborted stale action.`,
+        blockedReason: 'missing_expected_state_rev',
+        summaryZh:
+          '缺少 expectedStateRev，执行控件变更前必须先调用 semantic_ui(action:"inspect") 读取当前状态版本。',
+        summaryEn:
+          'Missing expectedStateRev; inspect the live semantic UI snapshot first before mutating controls.',
       };
     }
+    return { ok: true };
+  }
+
+  if (request.expectedStateRev !== liveStateRev) {
+    return {
+      ok: false,
+      blockedReason: 'state_rev_conflict',
+      summaryZh: `界面状态已更新至版本 ${liveStateRev}，已中止基于旧版本 ${request.expectedStateRev} 的操作。`,
+      summaryEn: `UI state changed to rev ${liveStateRev} while expecting rev ${request.expectedStateRev}; aborted stale action.`,
+    };
   }
 
   return { ok: true };

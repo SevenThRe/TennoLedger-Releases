@@ -11,6 +11,7 @@
 .app aside.navigationV3 button.navItem .navActivePill{inset:0;width:auto;height:auto;border-radius:9px;background:linear-gradient(105deg,var(--color-tab),var(--color-tab-active));border:1px solid var(--ui-line-strong);box-shadow:0 4px 16px #00000029}
 .app aside.navigationV3 .navIcon{position:relative;z-index:1;display:block;width:19px;height:19px;min-width:19px;flex:0 0 19px;margin:0;opacity:.7;color:var(--color-icons-bg);transition:opacity var(--motion-t1-fast,110ms) ease}
 .navMask{background:var(--color-icons-bg);mask-repeat:no-repeat;mask-position:center;-webkit-mask-repeat:no-repeat;-webkit-mask-position:center}
+.navImgIcon{object-fit:contain;opacity:.86}
 .app aside.navigationV3 button.navItem:is(.active,:hover) .navIcon{opacity:1}
 .app aside.navigationV3 .navigationLabel{display:flex;flex-direction:column;gap:2px;min-width:0;color:inherit;line-height:16px;white-space:nowrap}
 .app aside.navigationV3 .navigationLabel small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--ui-font-caption,12px);font-weight:400;line-height:var(--ui-line-caption,16px);color:var(--color-navigation-hover)}

@@ -3,13 +3,8 @@
  * optional fast-model speech synthesis (fail-closed to deterministic fallback), and episode logging.
  */
 import { invoke } from '@tauri-apps/api/core';
-import { generateText } from 'ai';
+import type { generateText } from 'ai';
 import { native } from './api.ts';
-import {
-  createAssistantFetch,
-  createLanguageModel,
-  resolveApiKeyForRequest,
-} from './assistantClient.ts';
 import {
   validateAssistantConfig,
   type AssistantConfig,
@@ -137,27 +132,31 @@ export async function generateProactiveOrdisLine(params: {
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const resolvedKey = resolveApiKeyForRequest(
+    const [clientMod, aiMod] = await Promise.all([
+      import('./assistantClient.ts'),
+      params.generateTextImpl ? Promise.resolve(null) : import('ai'),
+    ]);
+    const resolvedKey = clientMod.resolveApiKeyForRequest(
       effectiveConfig,
       Boolean(params.hasSavedKey),
       params.inlineApiKey ?? '',
       params.profileId ?? effectiveConfig.presetId,
     );
-    const customFetch = createAssistantFetch({
+    const customFetch = clientMod.createAssistantFetch({
       timeoutMs,
       stream: false,
       proxyMode: effectiveConfig.proxyMode,
       proxyUrl: effectiveConfig.proxyUrl,
       allowPrivateNetwork: Boolean(effectiveConfig.allowPrivateNetwork),
     });
-    const model = createLanguageModel(effectiveConfig, resolvedKey, customFetch);
+    const model = await clientMod.createLanguageModel(effectiveConfig, resolvedKey, customFetch);
     const { system, prompt } = buildProactiveThoughtPrompt(
       params.candidate,
       memories,
       params.emotionState,
       params.lang,
     );
-    const runner = params.generateTextImpl ?? generateText;
+    const runner = params.generateTextImpl ?? aiMod!.generateText;
     const result = await runner({
       model,
       system,

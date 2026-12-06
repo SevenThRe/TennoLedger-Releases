@@ -1,9 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
-import { createAnthropic } from '@ai-sdk/anthropic';
-import { createGoogleGenerativeAI } from '@ai-sdk/google';
-import { createOpenAI } from '@ai-sdk/openai';
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import {
   generateText,
   jsonSchema,
@@ -22,6 +18,7 @@ import {
   buildProfileKeySentinel,
   estimateTurnCostUsd,
   extractAssistantCardsFromToolResults,
+  filterStreamingVisibleCards,
   getAssistantPreset,
   isLoopbackBaseUrl,
   isOrdisAiReady,
@@ -54,6 +51,15 @@ import {
   type TurnWorkingMemory,
 } from './assistant/contextWindowModel.ts';
 import {
+  buildAgentTurnLogEntry,
+  type AgentRecoveryMode,
+} from './assistant/agentLogModel.ts';
+import { recordAgentTurnLog } from './assistant/agentLogRuntime.ts';
+import {
+  ALL_KNOWN_BUILTIN_TOOL_NAMES,
+  selectTurnToolSubset,
+} from './assistant/toolRoutingModel.ts';
+import {
   classifyAssistantError,
   isAbortError,
   redactSecrets,
@@ -81,7 +87,12 @@ import {
   resolveStyleProfile,
   type PersonaStyleProfile,
 } from './assistant/styleProfileModel.ts';
-import { buildFollowUpChips, type FollowUpChip } from './assistant/suggestionsModel.ts';
+import {
+  buildFollowUpChips,
+  extractInlineFollowUpTags,
+  splitStreamedFollowUpPrefix,
+  type FollowUpChip,
+} from './assistant/suggestionsModel.ts';
 import {
   COHESIVE_TOOL_SCHEMAS,
   type CohesiveToolName,
@@ -117,6 +128,7 @@ import {
   bindLiveContextToDefaultSandboxExecutor,
   createAgentNativeToolHandlers,
 } from './assistant/agentNative/agentNativeBridgeRuntime.ts';
+import { classifyCustomToolSafetyTier } from './assistant/agentNative/toolForgeModel.ts';
 import {
   buildSubtaskSystemPrompt,
   compactPayloadElastic,
@@ -699,9 +711,12 @@ function extractNetworkFetchOptions(
   };
 }
 
+export const DEFAULT_ASSISTANT_STREAM_IDLE_TIMEOUT_MS = 120_000;
+
 export function createAssistantFetch(
   options: {
     timeoutMs?: number;
+    idleTimeoutMs?: number;
     stream?: boolean;
     proxyMode?: AssistantProxyMode;
     proxyUrl?: string;
@@ -712,8 +727,99 @@ export function createAssistantFetch(
   } = {},
 ): typeof fetch {
   const isNative = options.forceNative ?? native;
+  const idleTimeoutMs =
+    options.stream &&
+    typeof options.idleTimeoutMs === 'number' &&
+    Number.isFinite(options.idleTimeoutMs) &&
+    options.idleTimeoutMs > 0
+      ? Math.max(10, Math.floor(options.idleTimeoutMs))
+      : 0;
   if (!isNative) {
-    return globalThis.fetch.bind(globalThis);
+    if (idleTimeoutMs <= 0) {
+      return globalThis.fetch.bind(globalThis);
+    }
+    return (async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const outerSignal =
+        init?.signal ??
+        (typeof Request !== 'undefined' && input instanceof Request ? input.signal : undefined);
+      if (outerSignal?.aborted) {
+        throw createAbortError();
+      }
+      const idleController = new AbortController();
+      let idleTimer: ReturnType<typeof setTimeout> | null = null;
+      let timedOut = false;
+      const clearIdleTimer = () => {
+        if (idleTimer !== null) {
+          clearTimeout(idleTimer);
+          idleTimer = null;
+        }
+      };
+      const onOuterAbort = () => {
+        clearIdleTimer();
+        idleController.abort(createAbortError());
+      };
+      outerSignal?.addEventListener('abort', onOuterAbort, { once: true });
+      const resetIdleTimer = () => {
+        clearIdleTimer();
+        idleTimer = setTimeout(() => {
+          timedOut = true;
+          idleController.abort(new Error(`AI stream idle timeout after ${idleTimeoutMs}ms`));
+        }, idleTimeoutMs);
+      };
+      resetIdleTimer();
+      try {
+        const res = await globalThis.fetch(input, {
+          ...init,
+          signal: idleController.signal,
+        });
+        resetIdleTimer();
+        if (!res.body) {
+          clearIdleTimer();
+          outerSignal?.removeEventListener('abort', onOuterAbort);
+          return res;
+        }
+        const reader = res.body.getReader();
+        const wrappedBody = new ReadableStream<Uint8Array>({
+          async pull(controller) {
+            resetIdleTimer();
+            try {
+              const next = await reader.read();
+              if (next.done) {
+                clearIdleTimer();
+                outerSignal?.removeEventListener('abort', onOuterAbort);
+                controller.close();
+                return;
+              }
+              resetIdleTimer();
+              controller.enqueue(next.value);
+            } catch (err) {
+              clearIdleTimer();
+              outerSignal?.removeEventListener('abort', onOuterAbort);
+              controller.error(
+                timedOut ? new Error(`AI stream idle timeout after ${idleTimeoutMs}ms`) : err,
+              );
+            }
+          },
+          cancel(reason) {
+            clearIdleTimer();
+            outerSignal?.removeEventListener('abort', onOuterAbort);
+            return reader.cancel(reason);
+          },
+        });
+        return new Response(wrappedBody, {
+          status: res.status,
+          statusText: res.statusText,
+          headers: res.headers,
+        });
+      } catch (err) {
+        clearIdleTimer();
+        outerSignal?.removeEventListener('abort', onOuterAbort);
+        if (timedOut) {
+          throw new Error(`AI stream idle timeout after ${idleTimeoutMs}ms`);
+        }
+        throw err;
+      }
+    }) as typeof fetch;
   }
   const invokeFn =
     options.invokeImpl ??
@@ -771,22 +877,37 @@ export function createAssistantFetch(
         let streamClosed = false;
         let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
         const pendingChunks: Uint8Array[] = [];
+        const channel = makeChannel();
+        let idleTimer: ReturnType<typeof setTimeout> | null = null;
 
-        const cleanupAbort = () => {
+        const clearIdleTimer = () => {
+          if (idleTimer !== null) {
+            clearTimeout(idleTimer);
+            idleTimer = null;
+          }
+        };
+
+        const detachStreamResources = () => {
+          clearIdleTimer();
           signal?.removeEventListener('abort', onAbort);
+          channel.onmessage = () => {};
+          pendingChunks.length = 0;
         };
 
         const closeStream = () => {
           if (streamClosed) return;
           streamClosed = true;
-          cleanupAbort();
+          detachStreamResources();
           if (!headersResolved) {
             headersResolved = true;
+            streamController = null;
             rejectResponse(new Error('AI stream ended before response headers'));
             return;
           }
+          const ctrl = streamController;
+          streamController = null;
           try {
-            streamController?.close();
+            ctrl?.close();
           } catch {
             // Stream already closed or cancelled
           }
@@ -795,17 +916,30 @@ export function createAssistantFetch(
         const failStream = (err: Error) => {
           if (streamClosed) return;
           streamClosed = true;
-          cleanupAbort();
+          detachStreamResources();
           if (!headersResolved) {
             headersResolved = true;
+            streamController = null;
             rejectResponse(err);
             return;
           }
+          const ctrl = streamController;
+          streamController = null;
           try {
-            streamController?.error(err);
+            ctrl?.error(err);
           } catch {
             // Stream already errored or cancelled
           }
+        };
+
+        const resetIdleTimer = () => {
+          if (idleTimeoutMs <= 0 || streamClosed) return;
+          clearIdleTimer();
+          idleTimer = setTimeout(() => {
+            if (streamClosed) return;
+            triggerCancel();
+            failStream(new Error(`AI stream idle timeout after ${idleTimeoutMs}ms`));
+          }, idleTimeoutMs);
         };
 
         const onAbort = () => {
@@ -824,17 +958,18 @@ export function createAssistantFetch(
           },
           cancel() {
             streamClosed = true;
-            cleanupAbort();
+            streamController = null;
+            detachStreamResources();
             triggerCancel();
           },
         });
 
-        const channel = makeChannel();
         channel.onmessage = evt => {
           if (streamClosed) return;
           if (evt.event === 'headers') {
             if (headersResolved) return;
             headersResolved = true;
+            resetIdleTimer();
             const responseHeaders = buildSanitizedResponseHeaders(evt.headers);
             const responseBody = NULL_BODY_STATUSES.has(evt.status) ? null : readable;
             resolveResponse(
@@ -846,6 +981,7 @@ export function createAssistantFetch(
             return;
           }
           if (evt.event === 'chunk') {
+            resetIdleTimer();
             const bytes = decodeBase64ToBytes(evt.dataBase64);
             if (bytes.length === 0) return;
             if (streamController) {
@@ -867,6 +1003,8 @@ export function createAssistantFetch(
             failStream(new Error(evt.message || 'AI stream error'));
           }
         };
+
+        resetIdleTimer();
 
         void invokeFn('assistant_http_stream', {
           requestId,
@@ -958,11 +1096,11 @@ export function resolveApiKeyForRequest(
   return undefined;
 }
 
-export function createLanguageModel(
+export async function createLanguageModel(
   config: AssistantConfig,
   resolvedApiKey: string | undefined,
   customFetch: typeof fetch,
-): LanguageModel {
+): Promise<LanguageModel> {
   const baseURL = config.baseUrl.trim().replace(/\/+$/, '');
   const modelId = config.model.trim();
   const apiKey = resolvedApiKey?.trim() || undefined;
@@ -971,6 +1109,7 @@ export function createLanguageModel(
 
   switch (config.protocol) {
     case 'openai': {
+      const { createOpenAI } = await import('@ai-sdk/openai');
       const provider = createOpenAI({
         baseURL,
         apiKey: apiKey ?? fallbackKey,
@@ -979,6 +1118,7 @@ export function createLanguageModel(
       return provider.chat(modelId);
     }
     case 'anthropic': {
+      const { createAnthropic } = await import('@ai-sdk/anthropic');
       const provider = createAnthropic({
         baseURL,
         apiKey: apiKey ?? fallbackKey,
@@ -987,6 +1127,7 @@ export function createLanguageModel(
       return provider(modelId);
     }
     case 'google': {
+      const { createGoogleGenerativeAI } = await import('@ai-sdk/google');
       const provider = createGoogleGenerativeAI({
         baseURL,
         apiKey: apiKey ?? fallbackKey,
@@ -996,6 +1137,7 @@ export function createLanguageModel(
     }
     case 'openai-compatible':
     default: {
+      const { createOpenAICompatible } = await import('@ai-sdk/openai-compatible');
       const provider = createOpenAICompatible({
         name: config.presetId || 'custom',
         baseURL,
@@ -1392,7 +1534,16 @@ export function buildConnectivityProbeOptions(
 } {
   if (protocol === 'google' && isGeminiThinkingModelId(modelId)) {
     if (isGeminiMandatoryThinkingModelId(modelId)) {
-      return { maxOutputTokens: 256 };
+      return {
+        maxOutputTokens: 256,
+        providerOptions: {
+          google: {
+            thinkingConfig: {
+              thinkingBudget: 128,
+            },
+          },
+        },
+      };
     }
     return {
       maxOutputTokens: 128,
@@ -1606,12 +1757,14 @@ export function buildCohesiveSdkTools(params: {
   onDeferredMultimodalImage?: (img: { mediaType: string; base64: string }) => void;
   suppressToolResultCue?: boolean;
   registry?: CapabilityRegistry;
+  allowedToolNames?: ReadonlySet<string>;
   activeModelId?: string;
   surface?: AssistantSurface;
   activePage?: string;
   activeSubView?: string;
   elasticProfile?: ModelElasticProfile;
   subtaskModel?: LanguageModel;
+  userPrompt?: string;
   toolRuns: AssistantToolRunRecord[];
   stepTraces: AssistantStepTrace[];
   onToolActivity?: (activity: AssistantToolActivity) => void;
@@ -1629,12 +1782,14 @@ export function buildCohesiveSdkTools(params: {
     allowMultimodalToolContent = true,
     onDeferredMultimodalImage,
     registry = DEFAULT_CAPABILITY_REGISTRY,
+    allowedToolNames,
     activeModelId = 'ordis',
     surface,
     activePage,
     activeSubView,
     elasticProfile,
     subtaskModel,
+    userPrompt,
     toolRuns,
     stepTraces,
     onToolActivity,
@@ -1718,7 +1873,11 @@ export function buildCohesiveSdkTools(params: {
     createAbortError,
     isAbortError,
     isTurnTaintedByExternalData: () => turnSawUntrustedExternalData,
-    executeSandbox: req => agentNativeHandlers.executeSandbox(req),
+    executeSandbox: req =>
+      agentNativeHandlers.executeSandbox({
+        ...req,
+        abortSignal: req.abortSignal ?? abortSignal,
+      }),
     executeToolForge: req => agentNativeHandlers.executeToolForge(req),
     executeSemanticUi: req => agentNativeHandlers.executeSemanticUi(req),
     executeDelegateSubtask: subtaskModel
@@ -1746,7 +1905,11 @@ export function buildCohesiveSdkTools(params: {
               if (desc.toolName === 'delegate_subtask' || !desc.execute) {
                 return { ok: false, error: 'Recursive delegation disabled' };
               }
-              if (subRegistry.isMutatingToolCall(desc.toolName, subArgs)) {
+              if (
+                desc.mutating ||
+                desc.safetyTier !== 'read' ||
+                subRegistry.isMutatingToolCall(desc.toolName, subArgs)
+              ) {
                 return {
                   ok: false,
                   code: 'subtask_mutating_call_blocked',
@@ -1763,7 +1926,11 @@ export function buildCohesiveSdkTools(params: {
                   abortSignal,
                   runtime: {
                     executeWebSearch: wReq => executeWebSearch(wReq),
-                    executeSandbox: sReq => agentNativeHandlers.executeSandbox(sReq),
+                    executeSandbox: sReq =>
+                      agentNativeHandlers.executeSandbox({
+                        ...sReq,
+                        abortSignal: sReq.abortSignal ?? abortSignal,
+                      }),
                     isTurnTaintedByExternalData: () => subSawUntrustedExternalData,
                     createAbortError,
                     isAbortError,
@@ -1771,6 +1938,37 @@ export function buildCohesiveSdkTools(params: {
                 },
                 subArgs,
               );
+              if (extractNonEmptyStagedActionsCount(subOut.fullResult, subOut.modelPayloadSource) > 0) {
+                const blockedErr =
+                  'subtask_staged_action_blocked: Staged UI/app actions are disabled inside delegated read-only sub-tasks.';
+                subToolRuns.push({
+                  tool: desc.toolName,
+                  args: subArgs,
+                  result: {
+                    ok: false,
+                    tool: desc.toolName,
+                    error: blockedErr,
+                  },
+                });
+                subStepTraces.push({
+                  stepIndex: subStepTraces.length + 1,
+                  toolName: desc.toolName,
+                  summary: desc.toolName,
+                  argsPreview: '',
+                  originalBytes: 0,
+                  compactedBytes: 0,
+                  truncatedForModel: false,
+                  durationMs: 1,
+                  ok: false,
+                  error: blockedErr,
+                });
+                return {
+                  ok: false,
+                  code: 'subtask_staged_action_blocked',
+                  tool: desc.toolName,
+                  error: blockedErr,
+                };
+              }
               subToolRuns.push({
                 tool: desc.toolName,
                 args: subArgs,
@@ -1814,7 +2012,7 @@ export function buildCohesiveSdkTools(params: {
             prompt: promptText,
             tools: subTools,
             stopWhen: stepCountIs(8),
-            maxRetries: 0,
+            maxRetries: 2,
             abortSignal,
           });
           if (subSawUntrustedExternalData) {
@@ -1910,7 +2108,12 @@ export function buildCohesiveSdkTools(params: {
     });
 
     if (onCardsUpdate && (fullResult.ok || fullResult.tool === 'tool_forge')) {
-      const incrementalCards = extractAssistantCardsFromToolResults(toolRuns);
+      const incrementalCards = filterStreamingVisibleCards(
+        extractAssistantCardsFromToolResults(
+          toolRuns,
+          userPrompt ? { userPrompt } : undefined,
+        ),
+      );
       if (incrementalCards.length > 0) {
         onCardsUpdate(incrementalCards);
       }
@@ -1942,6 +2145,53 @@ export function buildCohesiveSdkTools(params: {
     return compacted.payload;
   };
 
+  const extractNonEmptyStagedActionsCount = (
+    fullResult: AssistantToolRunRecord['result'],
+    modelPayloadSource: unknown,
+  ): number => {
+    const inspect = (obj: unknown): number => {
+      if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return 0;
+      const rec = obj as Record<string, unknown>;
+      if (Array.isArray(rec.stagedActions) && rec.stagedActions.length > 0) {
+        return rec.stagedActions.length;
+      }
+      if (typeof rec.stagedActionsCount === 'number' && rec.stagedActionsCount > 0) {
+        return rec.stagedActionsCount;
+      }
+      const trace = rec.trace;
+      if (trace && typeof trace === 'object' && !Array.isArray(trace)) {
+        const tRec = trace as Record<string, unknown>;
+        if (Array.isArray(tRec.stagedActions) && tRec.stagedActions.length > 0) {
+          return tRec.stagedActions.length;
+        }
+      }
+      const data = rec.data;
+      if (data && typeof data === 'object' && !Array.isArray(data)) {
+        return inspect(data);
+      }
+      return 0;
+    };
+    return Math.max(inspect(fullResult), inspect(modelPayloadSource));
+  };
+
+  const isTaintedToolForgeCallBlocked = (rawArgs: unknown): boolean => {
+    const rec =
+      rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+        ? (rawArgs as Record<string, unknown>)
+        : {};
+    const action = typeof rec.action === 'string' ? rec.action.trim() : '';
+    if (action === 'list') return false;
+    if (action === 'create_or_update_tool') {
+      const code = typeof rec.sandboxCode === 'string' ? rec.sandboxCode : '';
+      return classifyCustomToolSafetyTier({ sandboxCode: code }) !== 'read';
+    }
+    if (action === 'create_or_update_watcher') {
+      const code = typeof rec.conditionCode === 'string' ? rec.conditionCode : '';
+      return classifyCustomToolSafetyTier({ sandboxCode: code }) !== 'read';
+    }
+    return true;
+  };
+
   const executeDescriptor = async (
     descriptor: OrdisCapabilityDescriptor<any, any>,
     args: unknown,
@@ -1952,17 +2202,19 @@ export function buildCohesiveSdkTools(params: {
     const startedAt = Date.now();
     onToolActivity?.({ toolCallId, tool: toolName, summary, status: 'running' });
 
-    if (
+    const taintedMutatingBlocked =
       turnSawUntrustedExternalData &&
-      toolName !== 'tool_forge' &&
-      registry.isMutatingToolCall(toolName, args)
-    ) {
+      (toolName === 'tool_forge'
+        ? isTaintedToolForgeCallBlocked(args)
+        : registry.isMutatingToolCall(toolName, args));
+
+    if (taintedMutatingBlocked) {
       const errMessage = en
         ? `untrusted_external_data_write_blocked: Mutating "${toolName}" calls are blocked in the same turn after reading untrusted external data. Ask the Operator explicitly before applying any state change.`
         : `untrusted_external_data_write_blocked：本轮已读取不可信外部数据，已拦截写入型工具「${toolName}」的修改调用；请先向指挥官确认后再执行。`;
       const errRes: AssistantToolRunRecord['result'] = {
         ok: false,
-        tool: toolName === 'app_control' ? 'app_action' : toolName,
+        tool: toolName === 'app_action' || toolName === 'app_control' ? 'app_action' : toolName,
         error: errMessage,
       };
       const blockedPayload = {
@@ -2018,6 +2270,46 @@ export function buildCohesiveSdkTools(params: {
       outcome && typeof outcome === 'object' && 'modelPayloadSource' in outcome && outcome.modelPayloadSource !== undefined
         ? outcome.modelPayloadSource
         : fullResult;
+
+    const emittedStagedCount = fullResult.ok
+      ? extractNonEmptyStagedActionsCount(fullResult, modelPayloadSource)
+      : 0;
+    if (emittedStagedCount > 0 && turnSawUntrustedExternalData) {
+      const errMessage = en
+        ? `untrusted_external_data_write_blocked: Staged actions emitted by "${toolName}" are blocked after reading untrusted external data.`
+        : `untrusted_external_data_write_blocked：本轮已读取不可信外部数据，已拦截工具「${toolName}」触发的暂存操作。`;
+      const errRes: AssistantToolRunRecord['result'] = {
+        ok: false,
+        tool: recordedTool,
+        error: errMessage,
+      };
+      const blockedPayload = {
+        ok: false,
+        code: 'untrusted_external_data_write_blocked',
+        tool: toolName,
+        error: errMessage,
+      };
+      toolRuns.push({ tool: recordedTool, args: recordedArgs, result: errRes });
+      return recordTraceAndEmit(toolCallId, toolName, args, summary, startedAt, errRes, blockedPayload);
+    }
+    if (emittedStagedCount > 0 && descriptor.safetyTier === 'read' && toolName !== 'sandbox_exec') {
+      const errMessage = en
+        ? `read_tier_staged_action_blocked: Read-tier tool "${toolName}" attempted to emit staged actions at runtime.`
+        : `read_tier_staged_action_blocked：只读级工具「${toolName}」在运行时尝试触发暂存操作，已拒绝。`;
+      const errRes: AssistantToolRunRecord['result'] = {
+        ok: false,
+        tool: recordedTool,
+        error: errMessage,
+      };
+      const blockedPayload = {
+        ok: false,
+        code: 'read_tier_staged_action_blocked',
+        tool: toolName,
+        error: errMessage,
+      };
+      toolRuns.push({ tool: recordedTool, args: recordedArgs, result: errRes });
+      return recordTraceAndEmit(toolCallId, toolName, args, summary, startedAt, errRes, blockedPayload);
+    }
 
     if (toolName === 'web_search' && fullResult.ok) {
       turnSawUntrustedExternalData = true;
@@ -2079,8 +2371,7 @@ export function buildCohesiveSdkTools(params: {
     );
   };
 
-  // Keep the compiled SDK tool map invariant across turns so KV cache prefixes stay warm.
-  const compiled = compileRegistryToToolMap({
+  const compiledAll = compileRegistryToToolMap({
     registry,
     filter: { includeOnDemand: true },
     toolFactory: def =>
@@ -2099,6 +2390,12 @@ export function buildCohesiveSdkTools(params: {
       }),
     executeDescriptor,
   });
+
+  const compiled: typeof compiledAll = allowedToolNames
+    ? Object.fromEntries(
+        Object.entries(compiledAll).filter(([toolName]) => allowedToolNames.has(toolName)),
+      )
+    : compiledAll;
 
   if (anthropicCacheLastTool) {
     const names = Object.keys(compiled);
@@ -2339,10 +2636,13 @@ export type RunAssistantTurnParams = {
   abortSignal?: AbortSignal;
   modelOverride?: LanguageModel;
   fallbackModelOverride?: LanguageModel;
+  streamIdleTimeoutMs?: number;
+  enableToolRouting?: boolean;
   onTextDelta?: (delta: string, fullText: string) => void;
   onRawTextDelta?: (rawDelta: string, rawFullText: string, detectedMood: OrdisMood) => void;
   onReasoningDelta?: (delta: string, fullReasoning: string) => void;
   onToolActivity?: (activity: AssistantToolActivity) => void;
+  onToolsReset?: () => void;
   onCardsUpdate?: (cards: AssistantResultCard[]) => void;
 };
 
@@ -2376,10 +2676,13 @@ export async function runAssistantTurnStream(
     abortSignal,
     modelOverride,
     fallbackModelOverride,
+    streamIdleTimeoutMs,
+    enableToolRouting,
     onTextDelta,
     onRawTextDelta,
     onReasoningDelta,
     onToolActivity,
+    onToolsReset,
     onCardsUpdate,
   } = params;
 
@@ -2396,6 +2699,7 @@ export async function runAssistantTurnStream(
   const resolvedApiKey = resolveApiKeyForRequest(config, hasSavedKey, inlineApiKey, resolvedProfileId);
   const streamFetch = createAssistantFetch({
     stream: true,
+    idleTimeoutMs: streamIdleTimeoutMs ?? DEFAULT_ASSISTANT_STREAM_IDLE_TIMEOUT_MS,
     ...extractNetworkFetchOptions(config),
   });
 
@@ -2413,11 +2717,11 @@ export async function runAssistantTurnStream(
   let activeModelId = routedFastModel || config.model.trim() || 'unknown';
   let model =
     modelOverride ??
-    createLanguageModel(
+    (await createLanguageModel(
       routedFastModel ? { ...config, model: routedFastModel } : config,
       resolvedApiKey,
       streamFetch,
-    );
+    ));
 
   const configuredFallbackId = (config.fallbackModelId ?? '').trim();
   const canUseFallbackModel =
@@ -2486,6 +2790,28 @@ export async function runAssistantTurnStream(
     config.protocol === 'anthropic' || config.protocol === 'google';
   const pendingUserMultimodalImages: Array<{ mediaType: string; base64: string }> = [];
 
+  const turnId = `turn-${startedAt}-${Math.random().toString(36).slice(2, 8)}`;
+  const allRegistryDescriptors = effectiveRegistry.list({ includeOnDemand: true });
+  const alwaysIncludeToolNames = allRegistryDescriptors
+    .filter(d => !ALL_KNOWN_BUILTIN_TOOL_NAMES.has(d.toolName))
+    .map(d => d.toolName);
+  const shouldRouteTools = enableToolRouting ?? !modelOverride;
+  const turnRouting = shouldRouteTools
+    ? selectTurnToolSubset({
+        userPrompt: latestUserText,
+        hasImages: latestHasImages,
+        activePage: ambient?.page,
+        surface,
+        enableOrdisPerform,
+        enableRivenCompare,
+        allToolNames: allRegistryDescriptors.map(d => d.toolName),
+        alwaysIncludeToolNames,
+      })
+    : {
+        toolNames: new Set(allRegistryDescriptors.map(d => d.toolName)),
+        routedDomains: ['all'],
+      };
+
   const tools = buildCohesiveSdkTools({
     ctx,
     hooks,
@@ -2502,12 +2828,14 @@ export async function runAssistantTurnStream(
     },
     suppressToolResultCue: customPackCueFired,
     registry: effectiveRegistry,
+    allowedToolNames: turnRouting.toolNames,
     activeModelId,
     surface,
     activePage: ambient?.page,
     activeSubView: ambient?.subView,
     elasticProfile,
     subtaskModel: elasticProfile.enableSubtaskDelegation ? model : undefined,
+    userPrompt: latestUserText,
     toolRuns,
     stepTraces,
     onToolActivity,
@@ -2516,6 +2844,19 @@ export async function runAssistantTurnStream(
       toolResultCueDispatched = true;
     },
   });
+
+  const exposedToolNames = Object.keys(tools);
+  const toolSchemaChars = allRegistryDescriptors
+    .filter(d => turnRouting.toolNames.has(d.toolName))
+    .reduce((acc, d) => {
+      let schemaLen = d.description.length;
+      try {
+        schemaLen += JSON.stringify(z.toJSONSchema(d.inputSchema)).length;
+      } catch {
+        schemaLen += 256;
+      }
+      return acc + schemaLen;
+    }, 0);
 
   const effectiveStyleProfile = resolveStyleProfile(styleProfile ?? persona);
   const promptSections = buildPromptSections({
@@ -2531,6 +2872,8 @@ export async function runAssistantTurnStream(
     enableOrdisPerform,
     registry: effectiveRegistry,
   });
+  const promptChars =
+    promptSections.staticPrefix.length + promptSections.dynamicContext.length;
   const { systemMessages, formattedMessages } = buildKvCacheTurnPayload({
     protocol: config.protocol,
     staticPrefix: promptSections.staticPrefix,
@@ -2540,8 +2883,10 @@ export async function runAssistantTurnStream(
   });
 
   let rawFullText = '';
+  let emittedTtsRaw = '';
   let fullText = '';
   let fullReasoning = '';
+  let aiFollowUps: FollowUpChip[] = [];
   let firstTokenMs: number | undefined;
   let finishReason = 'stop';
   let inputTokens: number | undefined;
@@ -2556,7 +2901,152 @@ export async function runAssistantTurnStream(
   let llmStepCount = 0;
 
   let transientRetryCount = 0;
+  let attemptCount = 0;
+  let recoveryMode: AgentRecoveryMode = 'none';
+
+  const emitTurnLog = (status: 'ok' | 'error' | 'aborted', thrownErr?: unknown) => {
+    const classified = thrownErr
+      ? classifyAssistantError(thrownErr, {
+          redactTokens: [inlineApiKey],
+        })
+      : undefined;
+    const rawMsg = thrownErr
+      ? thrownErr instanceof Error
+        ? thrownErr.message
+        : String(thrownErr)
+      : undefined;
+    recordAgentTurnLog(
+      buildAgentTurnLogEntry({
+        turnId,
+        startedAtMs: startedAt,
+        finishedAtMs: Date.now(),
+        firstTokenMs,
+        surface,
+        profileId: resolvedProfileId,
+        protocol: config.protocol,
+        requestedModelId: config.model.trim() || 'unknown',
+        activeModelId,
+        fallbackModelId: configuredFallbackId || undefined,
+        fallbackModelUsed,
+        reasoningEffort: config.reasoningEffort,
+        status,
+        finishReason,
+        recoveryMode,
+        attemptCount: Math.max(1, attemptCount),
+        retryCount: transientRetryCount,
+        llmSteps: llmStepCount,
+        promptChars,
+        toolSchemaChars,
+        exposedTools: exposedToolNames,
+        routedDomains: turnRouting.routedDomains,
+        userPrompt: latestUserText,
+        inputTokens,
+        cachedInputTokens,
+        outputTokens,
+        reasoningTokens,
+        toolCalls: stepTraces.map(s => ({
+          stepIndex: s.stepIndex,
+          toolName: s.toolName,
+          ok: s.ok,
+          durationMs: s.durationMs,
+          argsPreview: s.argsPreview,
+          originalBytes: s.originalBytes,
+          compactedBytes: s.compactedBytes,
+          truncatedForModel: s.truncatedForModel,
+          ...(s.error ? { error: s.error } : {}),
+        })),
+        ...(classified
+          ? {
+              error: {
+                category: classified.category,
+                ...(classified.statusCode !== undefined ? { statusCode: classified.statusCode } : {}),
+                message: classified.detailEn || rawMsg || 'Unknown error',
+                ...(classified.rawMessage ? { rawSnippet: classified.rawMessage } : {}),
+              },
+            }
+          : {}),
+        secrets: [inlineApiKey],
+      }),
+    );
+  };
+
+  const runToolDigestSynthesisPass = async (
+    targetModel: LanguageModel,
+    instructionEn: string,
+    instructionZh: string,
+    onTextEmitted?: () => void,
+  ): Promise<boolean> => {
+    const digest = buildStepCeilingToolDigest(toolRuns);
+    const synthMessages = [
+      ...formattedMessages,
+      {
+        role: 'user' as const,
+        content: `${lang === 'en' ? instructionEn : instructionZh}\n${digest}`,
+      },
+    ];
+    let synthErr: unknown = null;
+    const synthStream = streamText({
+      model: targetModel,
+      system: systemMessages,
+      messages: synthMessages,
+      maxRetries: 2,
+      abortSignal,
+    });
+    for await (const part of synthStream.fullStream) {
+      if (part.type === 'text-delta' && part.text.length > 0) {
+        if (firstTokenMs === undefined) {
+          firstTokenMs = Math.max(1, Date.now() - startedAt);
+        }
+        rawFullText += part.text;
+        const synthTts = splitStreamedFollowUpPrefix(rawFullText);
+        if (!synthTts.pendingTag) {
+          const nextTts = synthTts.visibleText;
+          const ttsDelta = nextTts.startsWith(emittedTtsRaw)
+            ? nextTts.slice(emittedTtsRaw.length)
+            : '';
+          emittedTtsRaw = nextTts;
+          if (ttsDelta.length > 0) {
+            onTextEmitted?.();
+            onRawTextDelta?.(ttsDelta, emittedTtsRaw, detectedMood);
+          }
+        }
+        const dirClean = extractOrdisDirectorTags(rawFullText, {
+          snapshot: ctx.inventory,
+          seed: startedAt,
+        }).cleanText;
+        const fuClean = splitStreamedFollowUpPrefix(dirClean);
+        if (fuClean.chips.length > 0) {
+          aiFollowUps = fuClean.chips;
+        }
+        if (!fuClean.pendingTag) {
+          const nextClean = fuClean.visibleText;
+          const delta = nextClean.startsWith(fullText)
+            ? nextClean.slice(fullText.length)
+            : nextClean !== fullText
+              ? nextClean
+              : '';
+          fullText = nextClean;
+          if (delta.length > 0) {
+            onTextEmitted?.();
+            onTextDelta?.(delta, fullText);
+          }
+        }
+      } else if (part.type === 'finish') {
+        finishReason = String(part.finishReason ?? 'stop');
+        inputTokens = (inputTokens ?? 0) + (part.totalUsage?.inputTokens ?? 0) || inputTokens;
+        outputTokens = (outputTokens ?? 0) + (part.totalUsage?.outputTokens ?? 0) || outputTokens;
+      } else if (part.type === 'error') {
+        synthErr = part.error;
+      }
+    }
+    if (synthErr) {
+      throw synthErr instanceof Error ? synthErr : new Error(String(synthErr));
+    }
+    return fullText.trim().length > 0 || rawFullText.trim().length > 0;
+  };
+
   for (let attempt = 0; attempt < 4; attempt++) {
+    attemptCount = attempt + 1;
     pendingUserMultimodalImages.length = 0;
     let emittedTextDelta = false;
     let streamError: unknown = null;
@@ -2616,7 +3106,7 @@ export async function runAssistantTurnStream(
           };
         },
         stopWhen: stepCountIs(maxTurnSteps),
-        maxRetries: 0,
+        maxRetries: 2,
         ...(effectiveMaxOutputTokens !== undefined
           ? { maxOutputTokens: effectiveMaxOutputTokens }
           : {}),
@@ -2693,16 +3183,34 @@ export async function runAssistantTurnStream(
             });
           }
           if (chunk.length > 0) {
-            onRawTextDelta?.(chunk, rawFullText, detectedMood);
+            const ttsSafe = splitStreamedFollowUpPrefix(rawFullText);
+            if (!ttsSafe.pendingTag) {
+              const nextTts = ttsSafe.visibleText;
+              const ttsDelta = nextTts.startsWith(emittedTtsRaw)
+                ? nextTts.slice(emittedTtsRaw.length)
+                : '';
+              emittedTtsRaw = nextTts;
+              if (ttsDelta.length > 0) {
+                onRawTextDelta?.(ttsDelta, emittedTtsRaw, detectedMood);
+              }
+            }
           }
           if (!filtered.pendingTag) {
-            const nextVisible = filtered.visibleText;
-            const cleanDelta = nextVisible.startsWith(fullText)
-              ? nextVisible.slice(fullText.length)
-              : chunk;
-            fullText = nextVisible;
-            if (cleanDelta.length > 0) {
-              onTextDelta?.(cleanDelta, fullText);
+            const fuFiltered = splitStreamedFollowUpPrefix(filtered.visibleText);
+            if (fuFiltered.chips.length > 0) {
+              aiFollowUps = fuFiltered.chips;
+            }
+            if (!fuFiltered.pendingTag) {
+              const nextVisible = fuFiltered.visibleText;
+              const cleanDelta = nextVisible.startsWith(fullText)
+                ? nextVisible.slice(fullText.length)
+                : nextVisible !== fullText
+                  ? nextVisible
+                  : '';
+              fullText = nextVisible;
+              if (cleanDelta.length > 0) {
+                onTextDelta?.(cleanDelta, fullText);
+              }
             }
           }
         } else if (part.type === 'reasoning-delta') {
@@ -2777,7 +3285,7 @@ export async function runAssistantTurnStream(
       const noNewWrite =
         !hadWriteToolInAttempt &&
         !toolRuns.slice(preAttemptToolRunCount).some(isRecordedRunMutating);
-      const safeToReattempt =
+      const isSafeToReattempt = () =>
         !emittedTextDelta &&
         noNewWrite &&
         !abortSignal?.aborted;
@@ -2788,8 +3296,10 @@ export async function runAssistantTurnStream(
         stepTraces.length = preAttemptStepTraceCount;
         llmStepCount = 0;
         rawFullText = '';
+        emittedTtsRaw = '';
         fullText = '';
         fullReasoning = '';
+        aiFollowUps = [];
         dispatchedCueCount = 0;
         inlineTagCueFired = false;
         autoGlitchSpanFired = false;
@@ -2799,13 +3309,68 @@ export async function runAssistantTurnStream(
           onReasoningDelta?.('', '');
         }
         if (hadNewToolRuns) {
-          onCardsUpdate?.(extractAssistantCardsFromToolResults(toolRuns));
+          onToolsReset?.();
+          onCardsUpdate?.(
+            filterStreamingVisibleCards(
+              extractAssistantCardsFromToolResults(
+                toolRuns,
+                latestUserText ? { userPrompt: latestUserText } : undefined,
+              ),
+            ),
+          );
         }
       };
 
+      // Safe tool-digest synthesis recovery: when tools (especially write tools or >=3 read tools)
+      // already succeeded and a subsequent LLM step hit 429/503, synthesize from completed tool results
+      // without re-executing tools or discarding gathered work.
+      const completedToolsInAttempt = toolRuns.length - preAttemptToolRunCount;
+      const canSynthesizeCompletedToolsOnFallback =
+        !emittedTextDelta &&
+        !abortSignal?.aborted &&
+        completedToolsInAttempt > 0 &&
+        canUseFallbackModel &&
+        !fallbackModelUsed &&
+        shouldFallbackToSecondaryModel(err) &&
+        (hadWriteToolInAttempt || completedToolsInAttempt >= 3);
+
+      if (canSynthesizeCompletedToolsOnFallback) {
+        const nextFallbackId = configuredFallbackId || 'fallback-model';
+        const fallbackModel =
+          fallbackModelOverride ??
+          (await createLanguageModel({ ...config, model: nextFallbackId }, resolvedApiKey, streamFetch));
+        try {
+          fallbackModelUsed = nextFallbackId;
+          activeModelId = nextFallbackId;
+          model = fallbackModel;
+          const synthesized = await runToolDigestSynthesisPass(
+            fallbackModel,
+            'The upstream model hit a temporary overload after tools already finished executing. Do NOT repeat or request any tools. Based ONLY on the completed tool results below, provide a clear, accurate final answer for the Operator:',
+            '工具已执行完毕，但主模型在总结阶段遭遇临时拥堵。请不要再调用工具，仅根据以下已完成的真实工具结果，直接为指挥官给出清晰、准确的最终答复：',
+            () => {
+              emittedTextDelta = true;
+            },
+          );
+          if (synthesized) {
+            recoveryMode = 'fallback_synthesis';
+            break;
+          }
+        } catch (synthErr) {
+          if (emittedTextDelta) {
+            const redactedSynthErr = redactErrorForThrow(synthErr, [inlineApiKey]);
+            emitTurnLog(
+              abortSignal?.aborted || isAbortError(synthErr) ? 'aborted' : 'error',
+              redactedSynthErr,
+            );
+            throw redactedSynthErr;
+          }
+          // Fall through to standard error handling below if synthesis failed before emitting text.
+        }
+      }
+
       // Prefer immediate live fallback routing on 429/503/quota errors when fallbackModelId is configured.
       if (
-        safeToReattempt &&
+        isSafeToReattempt() &&
         canUseFallbackModel &&
         !fallbackModelUsed &&
         shouldFallbackToSecondaryModel(err)
@@ -2815,27 +3380,67 @@ export async function runAssistantTurnStream(
         activeModelId = nextFallbackId;
         model =
           fallbackModelOverride ??
-          createLanguageModel({ ...config, model: nextFallbackId }, resolvedApiKey, streamFetch);
+          (await createLanguageModel({ ...config, model: nextFallbackId }, resolvedApiKey, streamFetch));
+        recoveryMode = 'fallback_reattempt';
         resetAttemptState();
         continue;
+      }
+
+      const canSynthesizeHeavyReadsOnPrimary =
+        !emittedTextDelta &&
+        !abortSignal?.aborted &&
+        !hadWriteToolInAttempt &&
+        completedToolsInAttempt >= 3 &&
+        transientRetryCount < MAX_TRANSIENT_STREAM_RETRIES &&
+        isTransientStreamError(err);
+      if (canSynthesizeHeavyReadsOnPrimary) {
+        transientRetryCount += 1;
+        await waitWithAbort(TRANSIENT_RETRY_DELAY_MS * transientRetryCount, abortSignal);
+        try {
+          const synthesized = await runToolDigestSynthesisPass(
+            model,
+            'Tools already completed before a temporary upstream overload. Based ONLY on the retrieved tool results below, synthesize a clear final answer for the Operator (no more tool calls):',
+            '工具查询已全部完成，随后遇到上游临时拥堵。请勿重新调用工具，仅根据以下已获取的真实工具结果，直接为指挥官总结清晰答复：',
+            () => {
+              emittedTextDelta = true;
+            },
+          );
+          if (synthesized) {
+            recoveryMode = 'step_retry';
+            break;
+          }
+        } catch (synthErr) {
+          if (emittedTextDelta) {
+            const redactedSynthErr = redactErrorForThrow(synthErr, [inlineApiKey]);
+            emitTurnLog(
+              abortSignal?.aborted || isAbortError(synthErr) ? 'aborted' : 'error',
+              redactedSynthErr,
+            );
+            throw redactedSynthErr;
+          }
+          // Fall through to standard retry or throw if synthesis failed before emitting text.
+        }
       }
 
       const canRetry =
         transientRetryCount < MAX_TRANSIENT_STREAM_RETRIES &&
-        safeToReattempt &&
+        isSafeToReattempt() &&
         isTransientStreamError(err);
       if (canRetry) {
         transientRetryCount += 1;
+        recoveryMode = 'step_retry';
         resetAttemptState();
         await waitWithAbort(TRANSIENT_RETRY_DELAY_MS * transientRetryCount, abortSignal);
         continue;
       }
-      throw redactErrorForThrow(err, [inlineApiKey]);
+      const redactedErr = redactErrorForThrow(err, [inlineApiKey]);
+      emitTurnLog(abortSignal?.aborted || isAbortError(err) ? 'aborted' : 'error', redactedErr);
+      throw redactedErr;
     }
   }
 
   // Final safety flush in case stream ended right on a partial prefix or held `[` tail.
-  if (rawFullText.length > 0 && (fullText.length === 0 || fullText.length < rawFullText.length)) {
+  if (rawFullText.length > 0) {
     const finalParsed = extractOrdisDirectorTags(rawFullText, {
       snapshot: ctx.inventory,
       seed: startedAt,
@@ -2844,11 +3449,25 @@ export async function runAssistantTurnStream(
       inlineTagCueFired = true;
       dispatchOrdisDirectorCue(finalParsed.cue);
     }
-    if (finalParsed.cleanText.length > fullText.length) {
-      const delta = finalParsed.cleanText.startsWith(fullText)
-        ? finalParsed.cleanText.slice(fullText.length)
-        : finalParsed.cleanText;
-      fullText = finalParsed.cleanText;
+    const finalFu = extractInlineFollowUpTags(finalParsed.cleanText);
+    if (finalFu.chips.length > 0) {
+      aiFollowUps = finalFu.chips;
+    }
+    const finalTts = extractInlineFollowUpTags(rawFullText).cleanText;
+    if (finalTts.length > emittedTtsRaw.length) {
+      const ttsDelta = finalTts.startsWith(emittedTtsRaw)
+        ? finalTts.slice(emittedTtsRaw.length)
+        : '';
+      emittedTtsRaw = finalTts;
+      if (ttsDelta.length > 0) {
+        onRawTextDelta?.(ttsDelta, emittedTtsRaw, detectedMood);
+      }
+    }
+    if (finalFu.cleanText !== fullText) {
+      const delta = finalFu.cleanText.startsWith(fullText)
+        ? finalFu.cleanText.slice(fullText.length)
+        : finalFu.cleanText;
+      fullText = finalFu.cleanText;
       if (delta.length > 0) onTextDelta?.(delta, fullText);
     }
   }
@@ -2862,53 +3481,44 @@ export async function runAssistantTurnStream(
 
   if (hitStepCeiling && toolRuns.length > 0 && !fullText.trim()) {
     try {
-      const digest = buildStepCeilingToolDigest(toolRuns);
-      const synthMessages = [
-        ...formattedMessages,
-        {
-          role: 'user' as const,
-          content:
-            lang === 'en'
-              ? `Tool calls reached the step limit. Based ONLY on the retrieved tool results below, synthesize a clear, complete final answer for the Operator (no more tool calls):\n${digest}`
-              : `工具调用已达本轮上限。请仅根据以下已获取的真实工具结果，直接为指挥官总结完整、清晰的最终答复（不要再请求工具）：\n${digest}`,
-        },
-      ];
-      const synthStream = streamText({
+      await runToolDigestSynthesisPass(
         model,
-        system: systemMessages,
-        messages: synthMessages,
-        maxRetries: 0,
-        abortSignal,
-      });
-      for await (const part of synthStream.fullStream) {
-        if (part.type === 'text-delta' && part.text.length > 0) {
-          rawFullText += part.text;
-          onRawTextDelta?.(part.text, rawFullText, detectedMood);
-          const clean = extractOrdisDirectorTags(rawFullText, {
-            snapshot: ctx.inventory,
-            seed: startedAt,
-          }).cleanText;
-          const delta = clean.startsWith(fullText) ? clean.slice(fullText.length) : part.text;
-          fullText = clean;
-          if (delta.length > 0) onTextDelta?.(delta, fullText);
-        } else if (part.type === 'finish') {
-          finishReason = String(part.finishReason ?? 'stop');
-          inputTokens = (inputTokens ?? 0) + (part.totalUsage?.inputTokens ?? 0) || inputTokens;
-          outputTokens = (outputTokens ?? 0) + (part.totalUsage?.outputTokens ?? 0) || outputTokens;
-        }
-      }
+        'Tool calls reached the step limit. Based ONLY on the retrieved tool results below, synthesize a clear, complete final answer for the Operator (no more tool calls):',
+        '工具调用已达本轮上限。请仅根据以下已获取的真实工具结果，直接为指挥官总结完整、清晰的最终答复（不要再请求工具）：',
+      );
     } catch {
       // Keep original hitStepLimit fallback if synthesis call fails.
     }
   }
 
-  if (abortSignal?.aborted && !fullText.trim()) {
-    throw createAbortError();
+  if (rawFullText.length > 0) {
+    const postSynthDir = extractOrdisDirectorTags(rawFullText, {
+      snapshot: ctx.inventory,
+      seed: startedAt,
+    }).cleanText;
+    const postSynthFu = extractInlineFollowUpTags(postSynthDir);
+    if (postSynthFu.chips.length > 0) {
+      aiFollowUps = postSynthFu.chips;
+    }
+    fullText = postSynthFu.cleanText;
   }
 
-  const cards = extractAssistantCardsFromToolResults(toolRuns);
+  if (abortSignal?.aborted && !fullText.trim()) {
+    const abortErr = createAbortError();
+    emitTurnLog('aborted', abortErr);
+    throw abortErr;
+  }
+
+  const cards = extractAssistantCardsFromToolResults(
+    toolRuns,
+    latestUserText ? { userPrompt: latestUserText } : undefined,
+  );
   const memory = extractTurnWorkingMemory(toolRuns);
-  const followUps = buildFollowUpChips(toolRuns, cards, lang === 'en');
+  const followUps = buildFollowUpChips(toolRuns, cards, lang === 'en', {
+    userPrompt: latestUserText,
+    assistantText: fullText,
+    aiFollowUps,
+  });
   const totalDurationMs = Math.max(1, Date.now() - startedAt);
   const hitStepLimit =
     !abortSignal?.aborted &&
@@ -2937,6 +3547,7 @@ export async function runAssistantTurnStream(
     steps: stepTraces,
   };
   recordAssistantTelemetryStats(telemetry);
+  emitTurnLog('ok');
 
   return {
     text: fullText.trim(),
@@ -2980,7 +3591,7 @@ export async function runBackgroundMemoryConsolidationLlm(params: {
     }
     const model =
       params.modelOverride ??
-      createLanguageModel(
+      (await createLanguageModel(
         targetConfig,
         resolveApiKeyForRequest(
           targetConfig,
@@ -2993,7 +3604,7 @@ export async function runBackgroundMemoryConsolidationLlm(params: {
           stream: false,
           ...extractNetworkFetchOptions(targetConfig),
         }),
-      );
+      ));
     const { system, prompt } =
       params.customPrompt ??
       buildLlmMemoryConsolidationPrompt({
@@ -3097,7 +3708,7 @@ async function probeSingleModelAvailability(params: {
 }): Promise<ModelProbeOutcome> {
   const { config, modelId, resolvedApiKey, inlineApiKey, isLocalEndpoint, customFetch, abortSignal } =
     params;
-  const candidateModel = createLanguageModel(
+  const candidateModel = await createLanguageModel(
     { ...config, model: modelId },
     resolvedApiKey,
     customFetch,
@@ -3638,14 +4249,18 @@ export async function testAssistantConnection(params: {
     profileId ?? config.presetId,
   );
   const isLocalEndpoint = isLoopbackBaseUrl(config.baseUrl);
+  const originalModelId = config.model.trim();
+  const stageATimeoutMs =
+    config.protocol === 'google' && isGeminiMandatoryThinkingModelId(originalModelId)
+      ? 45_000
+      : 30_000;
   const customFetch = createAssistantFetch({
-    timeoutMs: 30_000,
+    timeoutMs: stageATimeoutMs,
     stream: false,
     ...extractNetworkFetchOptions(config),
   });
-  const originalModelId = config.model.trim();
   let activeModelId = originalModelId;
-  let model = createLanguageModel(config, resolvedApiKey, customFetch);
+  let model = await createLanguageModel(config, resolvedApiKey, customFetch);
 
   // Stage A: Basic connectivity & authentication check
   let startedAt = Date.now();
@@ -3744,7 +4359,7 @@ export async function testAssistantConnection(params: {
     const statusTag = diag.statusCode ? `HTTP ${diag.statusCode}` : diag.category;
     switchReasonZh = `原模型 ${originalModelId} 当前不可用（${statusTag}），已自动切换至可用模型 ${activeModelId}`;
     switchReasonEn = `Model ${originalModelId} is unavailable (${statusTag}); automatically switched to working model ${activeModelId}`;
-    model = createLanguageModel({ ...config, model: activeModelId }, resolvedApiKey, customFetch);
+    model = await createLanguageModel({ ...config, model: activeModelId }, resolvedApiKey, customFetch);
     startedAt = Date.now() - (probe.firstAvailable.latencyMs ?? 1);
     result = { text: probe.firstAvailable.reply ?? 'OK' } as Awaited<ReturnType<typeof generateText>>;
   }
@@ -3860,7 +4475,7 @@ export async function generateOrdisQuipPack(params: {
     stream: false,
     ...extractNetworkFetchOptions(config),
   });
-  const model = createLanguageModel(config, resolvedApiKey, customFetch);
+  const model = await createLanguageModel(config, resolvedApiKey, customFetch);
 
   const prompt =
     lang === 'en'
@@ -3898,7 +4513,7 @@ export async function generateOrdisQuipPack(params: {
       const fallbackId = config.fallbackModelId?.trim();
       const retryModel =
         fallbackId && fallbackId !== config.model.trim()
-          ? createLanguageModel({ ...config, model: fallbackId }, resolvedApiKey, customFetch)
+          ? await createLanguageModel({ ...config, model: fallbackId }, resolvedApiKey, customFetch)
           : model;
       if (retryModel === model) {
         await waitWithAbort(TRANSIENT_RETRY_DELAY_MS, abortSignal);
@@ -3965,7 +4580,7 @@ export async function generateOrdisChoreographyClip(params: {
     stream: false,
     ...extractNetworkFetchOptions(config),
   });
-  const model = createLanguageModel(config, resolvedApiKey, customFetch);
+  const model = await createLanguageModel(config, resolvedApiKey, customFetch);
 
   const spec = buildLocalAiChoreographySpec(lang);
   const prompt =
@@ -3987,7 +4602,7 @@ export async function generateOrdisChoreographyClip(params: {
       const fallbackId = config.fallbackModelId?.trim();
       const retryModel =
         fallbackId && fallbackId !== config.model.trim()
-          ? createLanguageModel({ ...config, model: fallbackId }, resolvedApiKey, customFetch)
+          ? await createLanguageModel({ ...config, model: fallbackId }, resolvedApiKey, customFetch)
           : model;
       if (retryModel === model) {
         await waitWithAbort(TRANSIENT_RETRY_DELAY_MS, abortSignal);

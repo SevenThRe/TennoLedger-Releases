@@ -44,7 +44,7 @@ const WIKI_HOSTS: Readonly<Record<WikiProvider, string>> = {
 
 const WIKI_SEARCH_BASES: Readonly<Record<WikiProvider, string>> = {
  english: 'https://wiki.warframe.com/w/Special:Search',
- huiji: 'https://warframe.huijiwiki.com/wiki/Special:Search',
+ huiji: 'https://warframe.huijiwiki.com/index.php',
 };
 
 const WIKI_LABELS: Readonly<Record<WikiProvider, { labelZh: string; labelEn: string }>> = {
@@ -77,6 +77,7 @@ const COMPONENT_EN_SUFFIX_RE = /\s+(?:Blueprint|Chassis|Neuroptics|Systems|Barre
 const BLUEPRINT_ZH_SUFFIX_RE = /\s*(?:蓝图|总图)$/;
 const BLUEPRINT_EN_SUFFIX_RE = /\s+Blueprint$/i;
 const HUIJI_MIDDLE_DOT_RE = /\s*[·・•]\s*/g;
+const HUIJI_CJK_SPACE_RE = /(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g;
 
 function normalizeOverrideKey(name: string): string {
  return name.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -167,8 +168,10 @@ export function isComponentOrBlueprint(input: { name: string; zh?: string; categ
 export function normalizeHuijiQuery(name: string, zh = ''): string {
  const rawZh = zh.trim();
  if (rawZh && !rawZh.includes('\uFFFD')) {
-  const noDots = rawZh.replace(HUIJI_MIDDLE_DOT_RE, '').trim();
-  return stripSuffixIfNonEmpty(noDots || rawZh, BLUEPRINT_ZH_SUFFIX_RE);
+  const withoutBlueprint = stripSuffixIfNonEmpty(rawZh, BLUEPRINT_ZH_SUFFIX_RE);
+  const noDots = withoutBlueprint.replace(HUIJI_MIDDLE_DOT_RE, '').trim();
+  const compact = (noDots || withoutBlueprint).replace(HUIJI_CJK_SPACE_RE, '').trim();
+  return compact || withoutBlueprint;
  }
  const rawEn = name.trim();
  return stripSuffixIfNonEmpty(rawEn, BLUEPRINT_EN_SUFFIX_RE);
@@ -220,7 +223,10 @@ function lookupHuijiOverride(
 }
 
 function buildSearchUrl(provider: WikiProvider, query: string): string {
- return `${WIKI_SEARCH_BASES[provider]}?search=${encodeURIComponent(query)}`;
+ if (provider === 'huiji') {
+  return `${WIKI_SEARCH_BASES.huiji}?title=%E7%89%B9%E6%AE%8A:%E6%90%9C%E7%B4%A2&profile=default&search=${encodeURIComponent(query)}&fulltext=1`;
+ }
+ return `${WIKI_SEARCH_BASES.english}?search=${encodeURIComponent(query)}`;
 }
 
 function makeResolved(

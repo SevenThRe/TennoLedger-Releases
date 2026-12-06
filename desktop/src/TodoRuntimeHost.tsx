@@ -133,7 +133,7 @@ export default function TodoRuntimeHost({
 
       void emitTodoNotice(notice).catch(() => {});
       if (!native) {
-        showInfoToast(notice.body, notice.title, 6500);
+        showInfoToast(notice.body, notice.title, 6500, { persistHistory: true });
       }
     }
 

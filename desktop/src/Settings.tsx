@@ -16,12 +16,15 @@ import {Suspense,useEffect,useLayoutEffect,useMemo,useRef,useState,type ReactNod
 import {useTranslation} from 'react-i18next';
 import {invoke} from '@tauri-apps/api/core';
 import {native} from './api';
-import {useZoom,useAppearance,useFoundryCraftProgress} from './useUiPreferences';
+import {useZoom,useFoundryCraftProgress} from './useUiPreferences';
+import {useMotionPreferences} from './useMotionPreferences';
+import type {MotionAuthorityMode} from './motionModel';
 import type {FoundryCraftProgressStyle} from './settingsModel';
 import {useMasteryPreferences} from './masteryPreferences';
 import {useCollector} from './Collector';
 import AccountProfiles from './AccountProfiles';
 import ThemeSelect from './ThemeSelect';
+import SearchInput from './SearchInput';
 import {useEscapeHandler} from './escapeStack';
 import {showErrorToast,showSuccessToast} from './appToast';
 import {AnimatePresence,m} from 'motion/react';
@@ -44,7 +47,7 @@ const SETTINGS_SEARCH_INDEX:readonly SettingsSearchItem[]=[
  {id:'arb-auto-live',tab:'general',zh:'仲裁开始时自动打开实时窗口',en:'Open live Arbitration window when a run starts',keywords:['arbitration','live','zhongcai']},
  {id:'stats-tab',tab:'general',zh:'显示资产总览页面',en:'Show Stats page',keywords:['stats','overview','zichan']},
  {id:'zoom',tab:'general',zh:'界面缩放（70% - 150%）',en:'Interface scale / zoom (70% - 150%)',keywords:['zoom','scale','dpi','suofang']},
- {id:'reduced-motion',tab:'general',zh:'减少动效模式',en:'Reduce motion',keywords:['motion','animation','dongxiao','reduced']},
+ {id:'reduced-motion',tab:'general',zh:'动效管理模式（跟随主题 / 全局自定义 / 减少动效）',en:'Motion mode (Follow theme / Custom lock / Reduce motion)',keywords:['motion','animation','dongxiao','reduced','speed','custom']},
  {id:'full-inventory',tab:'general',zh:'铸造厂、库存和遗物默认显示全部物品',en:'Show all items by default in Foundry, Inventory and Relics',keywords:['foundry','inventory','relic','limit','quanbu']},
  {id:'craft-progress',tab:'general',zh:'铸造厂正在制造项目显示进度与样式',en:'Show build progress on crafting Foundry cards',keywords:['foundry','craft','progress','jindu']},
  {id:'mastery-prefs',tab:'general',zh:'精通助手（隐藏创始人 / Forma / 预段位条）',en:'Mastery preferences (Founders / Forma / projected rank)',keywords:['mastery','forma','founders','jingtong']},
@@ -62,7 +65,8 @@ const SETTINGS_SEARCH_INDEX:readonly SettingsSearchItem[]=[
  {id:'ordis-voice',tab:'ordis',ordisSubTab:'advanced',zh:'Ordis 语音播报（TTS）与语音输入（STT）',en:'Ordis voice TTS & speech-to-text STT',keywords:['voice','tts','stt','whisper','mic','yuyin']},
  {id:'ordis-memory',tab:'ordis',ordisSubTab:'advanced',zh:'Ordis 长期记忆、多语言语义包与追踪目标',en:'Ordis long-term memory, multilingual pack & goals',keywords:['memory','goal','multilingual','embedding','jiyi']},
  {id:'ordis-mcp',tab:'ordis',ordisSubTab:'advanced',zh:'Ordis 动作编排与双向 MCP 服务',en:'Ordis choreography & bidirectional MCP servers',keywords:['mcp','choreography','tool']},
- {id:'themes-catalog',tab:'themes',zh:'社区主题预设、22 色槽自定义与对比度检测',en:'Community themes, 22-slot colors & WCAG contrast check',keywords:['theme','color','light','dark','wcag','contrast','zhuti']},
+ {id:'themes-catalog',tab:'themes',zh:'主题预设库、实时预览、深浅现代桌面预设与 22 色槽',en:'Theme presets, live preview, modern dark/light palettes & 22-slot colors',keywords:['theme','color','light','dark','discord','linear','nord','wcag','contrast','preview','preset','zhuti','yulan']},
+ {id:'theme-motion',tab:'themes',zh:'主题动效行为（奥罗金/灵动/极速/轻量、倍率、微浮与数字滚动）',en:'Theme motion behavior (Orokin/Fluid/Snappy/Reduced, speed, hover lift & rolling digits)',keywords:['motion','animation','spring','speed','lift','rolling','dongxiao','preview']},
  {id:'auto-sync',tab:'premium',zh:'自动同步游戏数据、安全模式与立即同步',en:'Automatically sync game data, safe mode & Sync now',keywords:['sync','collector','auto','game','safe','memory','tongbu','anquan']},
  {id:'account-profiles',tab:'premium',zh:'游戏账户档案切换与管理',en:'Account profiles & scope management',keywords:['account','profile','zhanghu']},
  {id:'data-export-import',tab:'premium',zh:'导出所有数据 / 备份 / 导入库存与紫卡 / 语言包',en:'Export backup / Import inventory, rivens & language packs',keywords:['export','import','backup','csv','json','beifen']},
@@ -122,8 +126,9 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
  };
  useEffect(()=>{const next=parseInitialTab(initialTab);setTab(next.main);setOrdisSubTab(next.sub);},[initialTab]);
  const [appPreferences,setAppPreferences,preferenceError,preferenceReady]=useAppPreferences();
- const [zoom,setZoom]=useZoom(),[appearance,setAppearance]=useAppearance(),[craftProgressStyle,setCraftProgressStyle]=useFoundryCraftProgress(),[mastery,setMastery]=useMasteryPreferences();
- const {reduced}=useMotion();
+ const [zoom,setZoom]=useZoom(),{preferences:motionPreferences,setMode:setMotionMode}=useMotionPreferences(),[craftProgressStyle,setCraftProgressStyle]=useFoundryCraftProgress(),[mastery,setMastery]=useMasteryPreferences();
+ const motion=useMotion();
+ const {reduced}=motion;
  const collector=useCollector();
  const arbitration=useArbitrationRuns(undefined,{enabled:tab==='general'});
  useEscapeHandler(true,()=>{
@@ -186,7 +191,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
  const row=(label:string,control:ReactNode,hint?:string)=><div className="settingRow"><div><span>{label}</span>{hint&&<small>{hint}</small>}</div>{control}</div>;
  const toggle=(label:string,checked:boolean,onChange:()=>unknown,disabled=false,hint?:string,badge?:ReactNode,denylist=false)=><label className="settingRow" data-ordis-denylist={denylist?'true':undefined}><div>{badge?<span className="settingRowHeading"><span>{label}</span>{badge}</span>:<span>{label}</span>}{hint&&<small>{hint}</small>}</div><input type="checkbox" role="switch" data-ordis-denylist={denylist?'true':undefined} checked={checked} disabled={disabled||working} onChange={()=>void run(onChange)}/></label>;
  const group=(title:string,body:ReactNode,sectionId?:string)=><section className="settingGroup" data-setting-section={sectionId}><h2>{title}</h2>{body}</section>;
- return createPortal(<m.div className="settingsBackdrop" style={bounds} {...modalBackdropProps(reduced)} onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><m.section ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="settings-title" className="settingsPage" {...modalPanelProps(reduced)}><div className="settingsDialogHeader"><h2 id="settings-title">{L('设置','Settings')}</h2><div className="settingsHeaderSearch"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg><input type="search" value={searchQuery} onChange={e=>setSearchQuery(e.target.value)} placeholder={L('搜索所有设置项…','Search all settings…')} aria-label={L('搜索设置','Search settings')}/>{searchQuery&&<button type="button" className="settingsSearchClear" aria-label={L('清空搜索','Clear search')} onClick={()=>setSearchQuery('')}>×</button>}</div><button autoFocus aria-label={L('关闭设置','Close settings')} onClick={onClose}><img src="/reference/ui/close.png" alt=""/></button></div>
+ return createPortal(<m.div className="settingsBackdrop" style={bounds} {...modalBackdropProps(motion)} onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><m.section ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="settings-title" className="settingsPage" {...modalPanelProps(motion)}><div className="settingsDialogHeader"><h2 id="settings-title">{L('设置','Settings')}</h2><SearchInput className="settingsHeaderSearch" debounceMs={0} value={searchQuery} onChange={setSearchQuery} placeholder={L('搜索所有设置项…','Search all settings…')} ariaLabel={L('搜索设置','Search settings')} clearLabel={L('清空搜索','Clear search')}/><button autoFocus aria-label={L('关闭设置','Close settings')} onClick={onClose}><img src="/reference/ui/close.png" alt=""/></button></div>
   <div className="settingsTabs" role="tablist" aria-label={L('设置分类','Settings categories')}>{(['general','overlays','notifications','ordis','themes','premium'] as const).map(id=><button key={id} id={'settings-tab-'+id} type="button" role="tab" className="motionTabBtn" tabIndex={tab===id?0:-1} onKeyDown={e=>{const ids=['general','overlays','notifications','ordis','themes','premium'];const index=ids.indexOf(id);const next=e.key==='ArrowRight'?ids[(index+1)%ids.length]:e.key==='ArrowLeft'?ids[(index+ids.length-1)%ids.length]:e.key==='Home'?ids[0]:e.key==='End'?ids.at(-1):null;if(next){e.preventDefault();setTab(next);setSearchQuery('');document.getElementById('settings-tab-'+next)?.focus();}}} aria-selected={tab===id} aria-controls={'settings-panel-'+id} onClick={()=>{setTab(id);setSearchQuery('');setError('');setNotice('');}}><span className="motionTabLabel">{tabLabels[id]}</span>{tab===id&&<TabPill layoutId="settings-tab-line" className="motionTabUnderline"/>}</button>)}</div>
   {error&&<p className="settingsError" role="alert">{error}</p>}{notice&&<p className="settingsNotice" role="status">{notice}</p>}
   {searchQuery.trim()?(
@@ -205,7 +210,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
     )}
    </div>
   ):(
-  <m.div ref={bodyRef} key={tab} className="settingsBody" role="tabpanel" id={'settings-panel-'+tab} aria-labelledby={'settings-tab-'+tab} {...panelSwitchMotionProps(reduced)}>
+  <m.div ref={bodyRef} key={tab} className="settingsBody" role="tabpanel" id={'settings-panel-'+tab} aria-labelledby={'settings-tab-'+tab} {...panelSwitchMotionProps(motion)}>
   {tab==='general'&&<>
    {group(L('应用与启动','App & startup'),<>
    {row(L('了解天诺手账','Get to know TennoLedger'),<button onClick={()=>{onClose();replayWelcome();}}>{L('重播欢迎引导','Replay welcome tour')}</button>)}
@@ -217,7 +222,22 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
    </>,'welcome')}
    {group(L('显示与动效','Display & motion'),<>
     {row(L('界面缩放','Interface scale'),<ThemeSelect label={L('界面缩放','Interface scale')} value={String(zoom)} options={Array.from({length:9},(_,i)=>70+i*10).map(n=>[String(n),`${n}%`] as const)} onChange={v=>void run(()=>setZoom(Number(v)))}/>)}
-    {toggle(L('减少动效','Reduce motion'),appearance.reducedMotion,()=>setAppearance({...appearance,reducedMotion:!appearance.reducedMotion}),false,L('关闭页面滑动、数字滚动、列表交错与光效等表现型动效；保留悬停变色、开关切换与轻量淡入等基础反馈。','Disables expressive transitions, rolling digits, staggers, and glow effects while keeping crisp hover, switch, and fade feedback.'),<span className={'motionTierPreview'+(reduced?' is-reduced':'')} data-tier={reduced?'reduced':'full'} aria-live="polite"><span className="motionTierPreviewTrack" aria-hidden="true"><span className="motionTierPreviewDot"/></span><AnimatePresence mode="wait" initial={false}><m.span key={reduced?'reduced':'full'} className="motionTierPreviewLabel" initial={reduced?{opacity:0}:{opacity:0,y:4}} animate={{opacity:1,y:0}} exit={reduced?{opacity:0}:{opacity:0,y:-4}} transition={reduced?{duration:0.09,ease:'easeOut'}:{duration:0.16,ease:[0.16,1,0.3,1]}}>{reduced?L('轻量淡入','Subtle fades'):L('全动效','Full motion')}</m.span></AnimatePresence></span>)}
+    <div className="settingRow" data-setting-section="reduced-motion">
+     <div>
+      <span className="settingRowHeading">
+       <span>{L('动效管理模式','Motion mode')}</span>
+       <span className={'motionTierPreview'+(reduced?' is-reduced':'')} data-tier={reduced?'reduced':'full'} aria-live="polite">
+        <span className="motionTierPreviewTrack" aria-hidden="true"><span className="motionTierPreviewDot"/></span>
+        <AnimatePresence mode="wait" initial={false}>
+         <m.span key={reduced?'reduced':motion.profile} className="motionTierPreviewLabel" initial={reduced?{opacity:0}:{opacity:0,y:4}} animate={{opacity:1,y:0}} exit={reduced?{opacity:0}:{opacity:0,y:-4}} transition={reduced?{duration:0.09,ease:'easeOut'}:{duration:0.16,ease:[0.16,1,0.3,1]}}>{reduced?L('轻量淡入','Subtle fades'):`${motion.config.speed.toFixed(2)}× · ${motion.profile}`}</m.span>
+        </AnimatePresence>
+       </span>
+      </span>
+      <small>{L('按主题自动切换动效、锁定全局自定义配置，或启用「减少动效」仅保留基础微反馈。','Follow each theme’s motion profile, lock a custom setup globally, or enable Reduce motion for Tier 1 subtle fades only.')}</small>
+     </div>
+     <ThemeSelect label={L('动效管理模式','Motion mode')} value={motionPreferences.mode} options={[['follow-theme',L('跟随主题预设','Follow theme')],['custom',L('全局锁定自定义','Custom lock')],['reduced',L('减少动效（轻量淡入）','Reduce motion')]]} onChange={v=>void run(()=>setMotionMode(v as MotionAuthorityMode))}/>
+    </div>
+    {row(L('主题动效工作室','Theme motion studio'),<button type="button" onClick={()=>{setTab('themes');requestAnimationFrame(()=>{requestAnimationFrame(()=>{revealAndScrollSettingSection(bodyRef.current,'theme-motion');});});}}>{L('精调动效与预览','Customize motion')}</button>,L('独立管理弹簧风格、节奏倍率、卡片微浮、数字滚动、毛玻璃光晕与图表动效，支持实时试播。','Tune spring profiles, speed scale, hover lift, rolling digits, ambient blur & chart animations with live preview.'))}
    </>,'zoom')}
    {group(L('库存与精通','Inventory & mastery'),<>
     {toggle(L('铸造厂、库存和遗物默认显示全部物品','Show all items by default in the Foundry, Inventory and Relic tabs'),appPreferences.fullInventoryExperienceEnabled,()=>setAppPreferences({...appPreferences,fullInventoryExperienceEnabled:!appPreferences.fullInventoryExperienceEnabled}),!preferenceReady)}
@@ -237,7 +257,7 @@ export default function Settings({languages,onLanguageChange,onNavigate,onClose,
   {tab==='premium'&&<>
    {group(L('数据采集与同步','Data collection & sync'),<>
     {toggle(L('自动同步游戏数据','Automatically sync game data'),collector.status.enabled,async()=>{collector.setStatus(await invoke('collector_set_enabled',{enabled:!collector.status.enabled}));},!native||collector.status.code==='preview',L('游玩 Warframe 时自动同步库存、铸造厂队列与段位进度。','Automatically sync inventory, Foundry queue, and Mastery progress while playing Warframe.'))}
-    {row(L('账户同步','Account sync'),<button disabled={!native||working||!collector.status.enabled||collector.status.scanCode==='helper-fetching'} onClick={()=>void run(async()=>{if(!await invoke<boolean>('collector_request_refresh'))throw Error(L('请先开启自动同步','Enable automatic sync first'));showSuccessToast(L('已请求同步','Sync requested'));})}>{L('立即同步','Sync now')}</button>)}
+    {row(L('账户同步','Account sync'),<button className="motionOrokinSheen" disabled={!native||working||!collector.status.enabled||collector.status.scanCode==='helper-fetching'} onClick={()=>void run(async()=>{if(!await invoke<boolean>('collector_request_refresh'))throw Error(L('请先开启自动同步','Enable automatic sync first'));showSuccessToast(L('已请求同步','Sync requested'));})}>{L('立即同步','Sync now')}</button>)}
     {toggle(L('记录资产统计','Record asset statistics'),appPreferences.recordStats,()=>setAppPreferences({...appPreferences,recordStats:!appPreferences.recordStats}))}
     {toggle(L('纯日志 + OCR 安全模式（禁止内存读取）','Pure EE.log + OCR safe mode (no memory read)'),syncSafety.inventorySafeMode,()=>void run(()=>updateSyncSafety({inventorySafeMode:!syncSafety.inventorySafeMode,allowMemoryScanFallback:!syncSafety.inventorySafeMode?false:syncSafety.allowMemoryScanFallback})),!native,L('仅通过官方日志文件与屏幕 OCR 识别，完全禁用对 Warframe 进程内存的读取。','Uses only game logs and screen OCR; completely disables reading Warframe process memory.'),undefined,true)}
     {toggle(L('允许会话失效时回退只读内存扫描','Allow read-only memory-scan fallback'),syncSafety.allowMemoryScanFallback,()=>void run(()=>updateSyncSafety({allowMemoryScanFallback:!syncSafety.allowMemoryScanFallback})),!native||syncSafety.inventorySafeMode,L('默认关闭。仅当外部采集助手失败且你明确同意时，才以只读方式扫描会话令牌。','Off by default. Only scans session tokens read-only when the helper fails and you explicitly opt in.'),undefined,true)}

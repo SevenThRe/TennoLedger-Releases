@@ -18,8 +18,8 @@
 .settingsSectionHeader{display:flex;align-items:center;justify-content:space-between;gap:12px;padding-bottom:7px}.settingsSectionHeader h2{padding-bottom:1px!important}.settingsPage .settingsLogout{display:inline-flex;align-items:center;justify-content:center;gap:7px;width:auto;height:34px;padding:0 10px;font-size:13px}.settingsLogout svg{width:16px;height:16px}
 .settingsPage .settingsHint{margin:0;padding:0 2px 4px;color:var(--color-navigation-hover,#ccccce);font-size:12px;line-height:18px}.settingsPage .settingTemplate{display:flex;flex-direction:column;align-items:stretch;gap:8px}.settingTemplate>input,.settingTemplate>textarea{width:100%;height:36px;padding:7px 10px!important;margin:0}.settingsWebhook{display:flex;gap:8px}.settingsWebhook input{flex:1}.settingsPage .settingsMaintenance{font-size:13px;flex:none}.settingsMaintenance>summary{padding:4px 2px;cursor:pointer;color:var(--color-navigation-hover,#ccccce)}.settingsMaintenance[open]>.settingGroup{margin-top:12px}
 .settingsActions,.settingInline,.settingsTransfers,.settingsBackupActions,.settingsLanguageTools{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.settingsPage .settingsActions{padding:8px 0}.settingsPage .settingsActions button,.settingsPage .settingsActions .settingsFile,.settingsPage .themeMeta>button{height:34px;padding:0 10px;margin:0;border:1px solid var(--ui-line,#ffffff14);border-radius:7px}
-.settingsError,.settingsNotice{margin:8px 20px 0;padding:8px 12px;font-size:13px;overflow-wrap:anywhere}.settingsError{color:#ffb8bb}.settingsNotice{color:#a6ead3}.settingsDataTools{font-size:12px}.settingsDataTools button{margin:0}.settingsDataTools .settingsTransfers,.settingsDataTools .settingsBackupActions{padding:12px 0}.settingsFile{display:inline-flex;align-items:center;gap:8px;cursor:pointer}.settingsFile input[type=file]{position:absolute;width:1px;height:1px;opacity:0}.settingsFile:focus-within{outline:2px solid var(--color-tab-hover,#5e44af);outline-offset:3px}.settingsFile:has(input:disabled){opacity:.45;cursor:default}.settingsLanguageTools{margin-top:12px}.settingsBackup>summary{cursor:pointer}.settingsAccountHint{font-size:12px;color:var(--color-navigation-hover,#ccccce)}
-.settingsPage .themeSettings{display:flex;flex-direction:column;gap:12px}.settingsPage .themePresets{background:var(--color-bg-2,#171e30);border-radius:21px;padding:7px;display:flex;gap:8px;flex-wrap:wrap;max-height:155px;overflow:auto;margin:0}.settingsPage .themePresets>button{box-sizing:border-box;display:grid;grid-template-columns:55px 1fr;grid-template-rows:1fr;width:200px;height:48px;padding:0;border:0;border-radius:20px;background:var(--color-bg-1,#101623);overflow:hidden;gap:0;color:inherit;text-align:center}.settingsPage .themePresets>button>span:last-child{display:flex;flex-direction:column;align-self:stretch;justify-content:center;gap:2px;background:var(--color-bg-3,#20283e);font-size:14px;font-weight:400}.settingsPage .themePresets>button:hover>span:last-child{background:var(--color-card-hover,#272f47)}.settingsPage .themePresets small{font-size:11px;color:var(--color-navigation-hover,#ccccce)}.settingsPage .themePresets img{width:55px;height:35px;object-fit:contain;align-self:center}.settingsPage .themePresets .themePreview{width:28px;height:28px;justify-self:center;align-self:center;border-width:3px}.themePresetLogo{background:var(--color-icons,#fff);mask:url('/tenno-ledger.svg') center/55% no-repeat;align-self:center;width:55px;height:35px}.settingsPage .themeColors{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0;padding-top:8px}.settingsPage .themeColors label{display:flex;align-items:center;justify-content:flex-start;gap:8px;font-size:13px}.settingsPage .themeColors input{width:24px;height:24px;padding:0;flex:none;border:0;background:none}.settingsPage .themeMeta{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;padding-top:12px;margin:4px 0 0;border-top:1px solid var(--ui-line,#ffffff14)}.settingsPage .themeMeta label{display:flex;flex-direction:column;align-items:stretch;flex:1 1 140px;min-width:0;gap:5px;font-size:13px}.settingsPage .themeMeta input{height:34px;width:100%}.shareFields{display:flex;gap:16px;flex-wrap:wrap;padding:14px 0}.shareFields label{display:flex;gap:6px;align-items:center}.shareCreated{padding:14px;border-radius:8px}.shareCreated input{width:100%;margin:10px 0}.shareList article{display:flex;justify-content:space-between;gap:16px;padding:12px 0;border-top:1px solid var(--ui-line,#ffffff14)}.shareList article>div{display:flex;flex-direction:column;gap:6px}.shareList small,.shareList time{font-size:12px;color:var(--color-navigation-hover,#ccccce)}
+.settingsError,.settingsNotice{margin:8px 20px 0;padding:8px 12px;font-size:13px;overflow-wrap:anywhere}.settingsError{color:var(--ui-danger,#ffb8bb)}.settingsNotice{color:var(--ui-success,#6ee7b7)}.settingsDataTools{font-size:12px}.settingsDataTools button{margin:0}.settingsDataTools .settingsTransfers,.settingsDataTools .settingsBackupActions{padding:12px 0}.settingsFile{display:inline-flex;align-items:center;gap:8px;cursor:pointer}.settingsFile input[type=file]{position:absolute;width:1px;height:1px;opacity:0}.settingsFile:focus-within{outline:2px solid var(--color-tab-hover,#5e44af);outline-offset:3px}.settingsFile:has(input:disabled){opacity:.45;cursor:default}.settingsLanguageTools{margin-top:12px}.settingsBackup>summary{cursor:pointer}.settingsAccountHint{font-size:12px;color:var(--color-navigation-hover,#ccccce)}
+.settingsPage .themeSettings{display:flex;flex-direction:column;gap:14px}.shareFields{display:flex;gap:16px;flex-wrap:wrap;padding:14px 0}.shareFields label{display:flex;gap:6px;align-items:center}.shareCreated{padding:14px;border-radius:8px}.shareCreated input{width:100%;margin:10px 0}.shareList article{display:flex;justify-content:space-between;gap:16px;padding:12px 0;border-top:1px solid var(--ui-line,#ffffff14)}.shareList article>div{display:flex;flex-direction:column;gap:6px}.shareList small,.shareList time{font-size:12px;color:var(--color-navigation-hover,#ccccce)}
 /* Tiered reduced-motion rules are managed centrally in motion.css */
 @media(max-width:650px){.settingsBackdrop{padding:10px}.settingsPage .settingsTabs{gap:12px;margin-right:12px;margin-left:12px}.settingsPage .settingsBody{margin:12px}.settingsPage .themeColors{grid-template-columns:repeat(2,minmax(0,1fr))}.settingsPage .settingRow>select{max-width:180px}.settingsPage .settingsTabs button{font-size:13px}}
 
@@ -41,15 +41,15 @@
 .settingsPage button.ordisSettingsSubTab[aria-selected=true]{color:var(--color-text,#fff);font-weight:600;background:transparent;border-color:transparent}
 .ordisSettingsSubTabPill{background:color-mix(in srgb,var(--color-tab,#432289) 42%,var(--color-bg-1,#101623));border:1px solid color-mix(in srgb,var(--color-tab-lighter,#a68df2) 52%,var(--ui-line-strong,#ffffff24));box-shadow:0 2px 10px color-mix(in srgb,var(--color-bg-1,#101623) 45%,transparent)}
 .settingsPage button.ordisSettingsResetBtn{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;white-space:nowrap;height:30px;padding:0 10px;margin:0;border:1px solid var(--ui-line-strong,#ffffff24);border-radius:7px;background:var(--color-bg-1,#101623);color:var(--color-navigation-hover,#ccccce);font-size:12px;font-weight:500;line-height:1;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
-.settingsPage button.ordisSettingsResetBtn:hover:not(:disabled){background:var(--color-card-hover,#272f47);color:var(--color-text,#fff);border-color:rgba(56,217,255,.4)}
+.settingsPage button.ordisSettingsResetBtn:hover:not(:disabled){background:var(--color-card-hover,#272f47);color:var(--color-text,#fff);border-color:var(--ui-accent-border)}
 .ordisSizeControl{display:flex;flex-direction:column;align-items:flex-end;gap:6px;min-width:262px;flex:none}
 .ordisSizeSliderWrap{display:flex;align-items:center;gap:8px;width:100%}
-.ordisSizeSliderWrap input[type=range]{flex:1;accent-color:var(--color-tab-lighter,#38d9ff)}
+.ordisSizeSliderWrap input[type=range]{flex:1;accent-color:var(--ui-accent)}
 .ordisSizeValue{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;min-width:54px;white-space:nowrap;text-align:right;color:var(--color-text,#fff)}
 .ordisSizePresetRow{display:flex;gap:5px;flex-wrap:nowrap;justify-content:flex-end}
 .settingsPage button.ordisSizePresetBtn{display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;height:25px;padding:0 8px;margin:0;border-radius:6px;border:1px solid var(--ui-line-strong,#ffffff24);background:var(--color-bg-1,#101623);color:var(--color-navigation-hover,#ccccce);font-size:11.5px;transition:border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
 .settingsPage button.ordisSizePresetBtn:hover{background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
-.settingsPage button.ordisSizePresetBtn.is-active{border-color:color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 68%,var(--ui-line-strong,#ffffff24));background:color-mix(in srgb,var(--color-tab,#432289) 34%,var(--color-bg-1,#101623));color:var(--color-text,#fff);font-weight:600}
+.settingsPage button.ordisSizePresetBtn.is-active{border-color:color-mix(in srgb,var(--ui-accent) 68%,var(--ui-line-strong,#ffffff24));background:color-mix(in srgb,var(--color-tab,#432289) 34%,var(--color-bg-1,#101623));color:var(--color-text,#fff);font-weight:600}
 .ordisAppearanceSection{display:flex;flex-direction:column;gap:8px;padding:10px 2px 4px;margin-top:2px;border-top:1px solid var(--ui-line,#ffffff14)}
 .ordisAppearanceHeading{display:flex;flex-direction:column;gap:2px}
 .ordisAppearanceHeading>span{font-size:14.5px;font-weight:500;line-height:20px;color:var(--color-text,#fff)}
@@ -57,12 +57,12 @@
 .ordisAppearanceGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
 .settingsPage button.ordisAppearanceCard{display:flex;align-items:center;gap:10px;width:100%;height:100%;margin:0;padding:10px;border:1px solid var(--ui-line,#ffffff14);border-radius:10px;background:color-mix(in srgb,var(--color-bg-1,#101623) 82%,transparent);color:var(--color-text,#fff);text-align:left;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,transform var(--motion-t1-base,150ms) var(--ease-out-expo,ease)}
 .settingsPage button.ordisAppearanceCard:hover{background:color-mix(in srgb,var(--color-card-hover,#272f47) 78%,var(--color-bg-1,#101623));border-color:var(--ui-line-strong,#ffffff24);transform:translateY(var(--motion-t2-lift,-2px))}
-.settingsPage button.ordisAppearanceCard.is-active{border-color:color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 72%,var(--ui-line-strong,#ffffff24));background:color-mix(in srgb,var(--color-tab,#432289) 24%,var(--color-bg-1,#101623));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 32%,transparent)}
+.settingsPage button.ordisAppearanceCard.is-active{border-color:color-mix(in srgb,var(--ui-accent) 72%,var(--ui-line-strong,#ffffff24));background:color-mix(in srgb,var(--color-tab,#432289) 24%,var(--color-bg-1,#101623));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ui-accent) 32%,transparent)}
 .settingsPage button.ordisAppearanceCard:focus-visible{outline:2px solid var(--color-tab-hover,#5e44af);outline-offset:2px}
 html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard{background:color-mix(in srgb,var(--color-bg-1,#101623) 82%,transparent);border-color:var(--ui-line,#ffffff14);color:var(--color-text,#fff)}
-html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-active{border-color:color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 72%,var(--ui-line-strong,#ffffff24));background:color-mix(in srgb,var(--color-tab,#432289) 24%,var(--color-bg-1,#101623))}
-.ordisAppearancePreview{display:inline-flex;align-items:center;justify-content:center;width:50px;height:50px;flex:none;border-radius:10px;background:radial-gradient(circle,rgba(56,217,255,.12),rgba(8,14,26,.55) 75%);border:1px solid var(--ui-line,#ffffff14)}
-.ordisAppearanceCard.is-active .ordisAppearancePreview{border-color:color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 48%,transparent)}
+html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-active{border-color:color-mix(in srgb,var(--ui-accent) 72%,var(--ui-line-strong,#ffffff24));background:color-mix(in srgb,var(--color-tab,#432289) 24%,var(--color-bg-1,#101623))}
+.ordisAppearancePreview{display:inline-flex;align-items:center;justify-content:center;width:50px;height:50px;flex:none;border-radius:10px;background:radial-gradient(circle,color-mix(in srgb,var(--ui-accent) 16%,transparent),color-mix(in srgb,var(--color-bg-1,#101623) 70%,transparent) 75%);border:1px solid var(--ui-line,#ffffff14)}
+.ordisAppearanceCard.is-active .ordisAppearancePreview{border-color:color-mix(in srgb,var(--ui-accent) 48%,transparent)}
 .ordisAppearanceMeta{display:flex;flex-direction:column;gap:3px;min-width:0}
 .ordisAppearanceTitle{font-size:13.5px;font-weight:600;line-height:18px;color:var(--color-text,#fff)}
 .ordisAppearanceCaption{font-size:11.5px;line-height:16px;color:var(--color-navigation-hover,#ccccce)}
@@ -86,34 +86,34 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .settingsPage button.ordisAiPackClearBtn:hover:not(:disabled){background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
 @keyframes ordisPackSpin{to{transform:rotate(360deg)}}
 .ordisSpin{animation:ordisPackSpin .9s linear infinite}
-.ordisAiPackFeedback{margin-top:0;color:#78c9ad!important}
-.ordisAiPackError{margin-top:0;color:#ffb8bb!important}
+.ordisAiPackFeedback{margin-top:0;color:var(--ui-success,#6ee7b7)!important}
+.ordisAiPackError{margin-top:0;color:var(--ui-danger,#ffb8bb)!important}
 @media(max-width:680px){.ordisAppearanceGrid{grid-template-columns:1fr}}
 @media(max-width:650px){.ordisThresholdGrid{grid-template-columns:1fr}}
 
 /* Unified Ordis AI Provider, Persona Preview & Web Search inside Global Settings */
 .ordisAiSettingsGroup{gap:10px!important}
-.ordisLinkStatusBar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 11px;border-radius:9px;background:color-mix(in srgb,var(--color-bg-1,#101623) 82%,transparent);border:1px solid var(--ui-line,#ffffff14);border-left:3px solid #38d9ff}
-.ordisLinkStatusBar.is-ready{border-left-color:#6ee7b7}
-.ordisLinkStatusBar.is-warn{border-left-color:#e6c27a}
+.ordisLinkStatusBar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:8px 11px;border-radius:9px;background:color-mix(in srgb,var(--color-bg-1,#101623) 82%,transparent);border:1px solid var(--ui-line,#ffffff14);border-left:3px solid var(--ui-accent)}
+.ordisLinkStatusBar.is-ready{border-left-color:var(--ui-success,#6ee7b7)}
+.ordisLinkStatusBar.is-warn{border-left-color:var(--ui-warning,#f2d594)}
 .ordisLinkStatusMain{display:inline-flex;align-items:center;gap:7px;min-width:0;font-size:13px}
 .ordisLinkDot{width:7px;height:7px;border-radius:50%;flex:none}
-.ordisLinkDot.is-ready{background:#6ee7b7;box-shadow:0 0 8px rgba(110,231,183,.55)}
-.ordisLinkDot.is-warn{background:#e6c27a}
+.ordisLinkDot.is-ready{background:var(--ui-success,#6ee7b7);box-shadow:0 0 8px color-mix(in srgb,var(--ui-success,#6ee7b7) 50%,transparent)}
+.ordisLinkDot.is-warn{background:var(--ui-warning,#f2d594)}
 .ordisLinkProvider{font-weight:600;color:var(--color-text,#fff)}
 .ordisLinkSep{color:var(--color-navigation,#8a8c95)}
-.ordisLinkModel{font-family:'JetBrains Mono','Cascadia Code',Consolas,monospace;font-size:12px;color:#8beeff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
+.ordisLinkModel{font-family:'JetBrains Mono','Cascadia Code',Consolas,monospace;font-size:12px;color:var(--ui-accent);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:260px}
 .ordisLinkStatusBadges{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
 .ordisStatusBadge{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:500;line-height:16px;background:color-mix(in srgb,var(--color-bg-1,#101623) 76%,transparent);border:1px solid var(--ui-line,#ffffff18);color:var(--color-navigation-hover,#ccccce)}
-.ordisStatusBadge.is-mint{background:rgba(110,231,183,.12);border:1px solid rgba(110,231,183,.34);color:#6ee7b7}
-.ordisStatusBadge.is-cyan{background:rgba(56,217,255,.12);border:1px solid rgba(56,217,255,.36);color:#8beeff}
-.ordisStatusBadge.is-gold{background:rgba(230,194,122,.12);border:1px solid rgba(230,194,122,.36);color:#f2d594}
-.ordisStatusBadge.is-crimson{background:rgba(239,138,138,.12);border:1px solid rgba(239,138,138,.36);color:#ef8a8a}
-.ordisStatusBadge.is-muted{background:rgba(255,255,255,.04);border:1px solid var(--ui-line,#ffffff14);color:var(--color-navigation,#8a8c95)}
+.ordisStatusBadge.is-mint{background:color-mix(in srgb,var(--ui-success,#6ee7b7) 14%,transparent);border:1px solid color-mix(in srgb,var(--ui-success,#6ee7b7) 40%,transparent);color:var(--ui-success,#6ee7b7)}
+.ordisStatusBadge.is-cyan{background:var(--ui-accent-soft);border:1px solid var(--ui-accent-border);color:var(--ui-accent)}
+.ordisStatusBadge.is-gold{background:color-mix(in srgb,var(--ui-warning,#f2d594) 14%,transparent);border:1px solid color-mix(in srgb,var(--ui-warning,#f2d594) 42%,transparent);color:var(--ui-warning,#f2d594)}
+.ordisStatusBadge.is-crimson{background:color-mix(in srgb,var(--ui-danger,#ffb8bb) 14%,transparent);border:1px solid color-mix(in srgb,var(--ui-danger,#ffb8bb) 42%,transparent);color:var(--ui-danger,#ffb8bb)}
+.ordisStatusBadge.is-muted{background:var(--ui-surface-subtle,rgba(255,255,255,.04));border:1px solid var(--ui-line,#ffffff14);color:var(--color-navigation,#8a8c95)}
 .ordisInlineNotice{margin:0;padding:6px 10px;border-radius:7px;font-size:12px;line-height:17px}
-.ordisInlineNotice.is-ok{background:rgba(110,231,183,.1);border:1px solid rgba(110,231,183,.28);color:#6ee7b7}
-.ordisInlineNotice.is-error{background:rgba(239,138,138,.1);border:1px solid rgba(239,138,138,.32);color:#ffb8bb}
-.ordisInlineNotice.is-neutral{background:rgba(255,255,255,.04);border:1px solid var(--ui-line,#ffffff14);color:var(--color-navigation-hover,#ccccce)}
+.ordisInlineNotice.is-ok{background:color-mix(in srgb,var(--ui-success,#6ee7b7) 12%,transparent);border:1px solid color-mix(in srgb,var(--ui-success,#6ee7b7) 36%,transparent);color:var(--ui-success,#6ee7b7)}
+.ordisInlineNotice.is-error{background:color-mix(in srgb,var(--ui-danger,#ffb8bb) 12%,transparent);border:1px solid color-mix(in srgb,var(--ui-danger,#ffb8bb) 38%,transparent);color:var(--ui-danger,#ffb8bb)}
+.ordisInlineNotice.is-neutral{background:var(--ui-surface-subtle,rgba(255,255,255,.04));border:1px solid var(--ui-line,#ffffff14);color:var(--color-navigation-hover,#ccccce)}
 .ordisAiFieldBlock{display:flex;flex-direction:column;gap:6px;min-width:0}
 .ordisAiFieldHead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .ordisAiFieldLabel{font-size:12.5px;font-weight:500;color:var(--color-text,#fff)}
@@ -121,17 +121,17 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .ordisAiFieldNote{display:block;font-size:11.5px;line-height:17px;color:var(--color-navigation-hover,#ccccce)}
 .ordisProviderGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:6px}
 .settingsPage button.ordisProviderChip{display:inline-flex;align-items:center;justify-content:center;gap:5px;height:30px;padding:0 8px;margin:0;border-radius:8px;border:1px solid var(--ui-line,#ffffff14);background:color-mix(in srgb,var(--color-bg-1,#101623) 82%,transparent);color:var(--color-navigation-hover,#ccccce);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;transition:border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
-.settingsPage button.ordisProviderChip:hover{border-color:rgba(56,217,255,.42);color:var(--color-text,#fff);background:color-mix(in srgb,var(--color-card-hover,#272f47) 75%,var(--color-bg-1,#101623))}
-.settingsPage button.ordisProviderChip.is-active{border-color:rgba(56,217,255,.62);background:rgba(56,217,255,.13);color:#dff8ff;font-weight:600;box-shadow:inset 0 0 0 1px rgba(56,217,255,.22)}
+.settingsPage button.ordisProviderChip:hover{border-color:var(--ui-accent-border);color:var(--color-text,#fff);background:color-mix(in srgb,var(--color-card-hover,#272f47) 75%,var(--color-bg-1,#101623))}
+.settingsPage button.ordisProviderChip.is-active{border-color:var(--ui-accent);background:var(--ui-accent-soft);color:var(--color-text);font-weight:600;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ui-accent) 28%,transparent)}
 .ordisKeyDot{width:6px;height:6px;border-radius:50%;flex:none}
-.ordisKeyDot.is-mint{background:#6ee7b7;box-shadow:0 0 6px rgba(110,231,183,.7)}
-.ordisKeyDot.is-cyan{background:#38d9ff;box-shadow:0 0 6px rgba(56,217,255,.75)}
+.ordisKeyDot.is-mint{background:var(--ui-success,#6ee7b7);box-shadow:0 0 6px color-mix(in srgb,var(--ui-success,#6ee7b7) 55%,transparent)}
+.ordisKeyDot.is-cyan{background:var(--ui-accent);box-shadow:0 0 6px color-mix(in srgb,var(--ui-accent) 65%,transparent)}
 .ordisAiRow2{display:grid;grid-template-columns:180px minmax(0,1fr);gap:10px}
 .ordisFieldGrid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .ordisSubCard{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border-radius:9px;background:color-mix(in srgb,var(--color-bg-1,#101623) 78%,transparent);border:1px solid var(--ui-line,#ffffff18)}
 .ordisListItemCard{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:8px;background:color-mix(in srgb,var(--color-bg-1,#101623) 76%,transparent);border:1px solid var(--ui-line,#ffffff18);flex-wrap:wrap}
-.ordisListItemCard.is-accent{border-color:rgba(56,217,255,.34)}
-.ordisPromptBanner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:10px;border:1px solid rgba(230,194,122,.36);background:color-mix(in srgb,rgba(230,194,122,.1) 60%,var(--color-bg-2,#171e30))}
+.ordisListItemCard.is-accent{border-color:var(--ui-accent-border)}
+.ordisPromptBanner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;border-radius:10px;border:1px solid color-mix(in srgb,var(--ui-warning,#f2d594) 42%,transparent);background:color-mix(in srgb,var(--ui-warning,#f2d594) 10%,var(--color-bg-2,#171e30))}
 .ordisTextInput{height:33px;width:100%;font-size:13px!important}
 .ordisAiInlineRow{display:flex;align-items:center;gap:7px;min-width:0}
 .ordisAiInlineRow>input,.ordisModelInputWrap{flex:1;min-width:0}
@@ -142,41 +142,41 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .settingsPage button.ordisModelDropBtn:hover{background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
 .ordisRot180{transform:rotate(180deg)}
 .settingsPage button.ordisAiActionBtn{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:none;height:32px;padding:0 11px;margin:0;border-radius:7px;border:1px solid var(--ui-line-strong,#ffffff24);background:var(--color-bg-1,#101623);color:var(--color-text,#fff);font-size:12px;font-weight:500;white-space:nowrap;transition:border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
-.settingsPage button.ordisAiActionBtn:hover:not(:disabled){background:var(--color-card-hover,#272f47);border-color:rgba(56,217,255,.45)}
-.settingsPage button.ordisAiActionBtn.is-cyan{border-color:rgba(56,217,255,.42);background:rgba(56,217,255,.12);color:#9ef1ff}
-.settingsPage button.ordisAiActionBtn.is-cyan:hover:not(:disabled){background:rgba(56,217,255,.22);border-color:rgba(56,217,255,.68);color:#fff}
-.settingsPage button.ordisAiActionBtn.is-crimson{border-color:rgba(239,138,138,.36);background:transparent;color:#ef8a8a}
+.settingsPage button.ordisAiActionBtn:hover:not(:disabled){background:var(--color-card-hover,#272f47);border-color:var(--ui-accent-border)}
+.settingsPage button.ordisAiActionBtn.is-cyan{border-color:var(--ui-accent-border);background:var(--ui-accent-soft);color:var(--ui-accent)}
+.settingsPage button.ordisAiActionBtn.is-cyan:hover:not(:disabled){background:color-mix(in srgb,var(--color-tab-active,#5923cb) 30%,transparent);border-color:var(--ui-accent);color:var(--color-text)}
+.settingsPage button.ordisAiActionBtn.is-crimson{border-color:color-mix(in srgb,var(--ui-danger,#ffb8bb) 45%,transparent);background:transparent;color:var(--ui-danger,#ffb8bb)}
 .settingsPage button.ordisAiActionBtn.is-crimson:hover:not(:disabled){background:rgba(239,138,138,.12)}
-.settingsPage button.ordisAiActionBtn.is-mint{border-color:rgba(110,231,183,.38);background:rgba(110,231,183,.12);color:#6ee7b7}
-.settingsPage button.ordisAiActionBtn.is-mint:hover:not(:disabled){background:rgba(110,231,183,.2);color:#fff}
-.ordisModelPopover{border-radius:9px;border:1px solid rgba(56,217,255,.28);background:var(--color-bg-1,#101623);overflow:hidden;display:flex;flex-direction:column}
+.settingsPage button.ordisAiActionBtn.is-mint{border-color:color-mix(in srgb,var(--ui-success,#6ee7b7) 45%,transparent);background:color-mix(in srgb,var(--ui-success,#6ee7b7) 14%,transparent);color:var(--ui-success,#6ee7b7)}
+.settingsPage button.ordisAiActionBtn.is-mint:hover:not(:disabled){background:color-mix(in srgb,var(--ui-success,#6ee7b7) 20%,transparent);color:var(--color-text)}
+.ordisModelPopover{border-radius:9px;border:1px solid var(--ui-accent-border);background:var(--color-bg-1,#101623);overflow:hidden;display:flex;flex-direction:column}
 .ordisModelSearchBar{display:flex;align-items:center;gap:6px;padding:6px 9px;border-bottom:1px solid var(--ui-line,#ffffff14);color:var(--color-navigation,#8a8c95)}
 .settingsPage input.ordisModelSearchInput{flex:1;min-width:0;min-height:22px;border:0!important;background:transparent!important;padding:0!important;font-size:12.5px!important;outline:none}
 .settingsPage button.ordisMiniIconBtn{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;margin:0;border:0;border-radius:5px;background:transparent;color:inherit}
 .ordisModelOptions{max-height:190px;overflow-y:auto;padding:4px;display:flex;flex-direction:column;gap:2px}
 .settingsPage button.ordisModelOption{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 8px;margin:0;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--color-text,#fff);text-align:left}
 .settingsPage button.ordisModelOption:hover{background:var(--color-card-hover,#272f47)}
-.settingsPage button.ordisModelOption.is-selected{background:rgba(56,217,255,.12);border-color:rgba(56,217,255,.38)}
+.settingsPage button.ordisModelOption.is-selected{background:var(--ui-accent-soft);border-color:var(--ui-accent-border)}
 .ordisModelOptionMain{display:flex;flex-direction:column;gap:1px;min-width:0}
 .ordisModelOptionId{font-family:'JetBrains Mono','Cascadia Code',Consolas,monospace;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ordisModelOptionLabel{font-size:11px;color:var(--color-navigation,#8a8c95);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ordisModelOptionMeta{display:inline-flex;align-items:center;gap:5px;flex:none}
 .ordisMicroTag{padding:1px 5px;border-radius:4px;background:var(--color-bg-2,#171e30);border:1px solid var(--ui-line,#ffffff14);color:var(--color-navigation-hover,#ccccce);font-size:10px}
-.ordisCyanIcon{color:#38d9ff;flex:none}
+.ordisCyanIcon{color:var(--ui-accent);flex:none}
 .ordisModelEmpty{padding:12px 8px;text-align:center;font-size:12px;color:var(--color-navigation,#8a8c95)}
 
 /* Persona Choice + Live Preview Card */
 .ordisPersonaChoiceRow{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .settingsPage button.ordisPersonaChoiceCard{display:flex;flex-direction:column;align-items:flex-start;gap:3px;padding:9px 11px;margin:0;border-radius:9px;border:1px solid var(--ui-line,#ffffff14);background:color-mix(in srgb,var(--color-bg-1,#101623) 80%,transparent);color:var(--color-text,#fff);text-align:left;transition:border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease,transform var(--motion-t1-base,150ms) var(--ease-out-expo,ease)}
-.settingsPage button.ordisPersonaChoiceCard:hover{border-color:color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 52%,var(--ui-line-strong,#ffffff24));background:color-mix(in srgb,var(--color-card-hover,#272f47) 72%,var(--color-bg-1,#101623));transform:translateY(var(--motion-t2-lift,-2px))}
-.settingsPage button.ordisPersonaChoiceCard.is-active{border-color:color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 68%,var(--ui-line-strong,#ffffff24));background:color-mix(in srgb,var(--color-tab,#432289) 24%,var(--color-bg-1,#101623));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--color-tab-lighter,#38d9ff) 24%,transparent)}
+.settingsPage button.ordisPersonaChoiceCard:hover{border-color:color-mix(in srgb,var(--ui-accent) 52%,var(--ui-line-strong,#ffffff24));background:color-mix(in srgb,var(--color-card-hover,#272f47) 72%,var(--color-bg-1,#101623));transform:translateY(var(--motion-t2-lift,-2px))}
+.settingsPage button.ordisPersonaChoiceCard.is-active{border-color:color-mix(in srgb,var(--ui-accent) 68%,var(--ui-line-strong,#ffffff24));background:color-mix(in srgb,var(--color-tab,#432289) 24%,var(--color-bg-1,#101623));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--ui-accent) 24%,transparent)}
 .ordisPersonaChoiceCard strong{font-size:13px;font-weight:600}
 .ordisPersonaChoiceCard small{font-size:11.5px;line-height:16px;color:var(--color-navigation-hover,#ccccce)}
-.ordisPersonaPreviewCard{display:flex;align-items:flex-start;gap:11px;padding:10px 12px;border-radius:10px;border:1px solid rgba(56,217,255,.24);background:linear-gradient(135deg,rgba(56,217,255,.07),color-mix(in srgb,var(--color-bg-1,#101623) 88%,transparent) 58%)}
-.ordisPersonaPreviewAvatar{flex:none;width:46px;height:46px;border-radius:10px;border:1px solid rgba(56,217,255,.32);background:radial-gradient(circle,rgba(56,217,255,.14),rgba(6,12,24,.72) 78%);display:inline-flex;align-items:center;justify-content:center}
+.ordisPersonaPreviewCard{display:flex;align-items:flex-start;gap:11px;padding:10px 12px;border-radius:10px;border:1px solid var(--ui-accent-border);background:linear-gradient(135deg,color-mix(in srgb,var(--ui-accent) 10%,transparent),color-mix(in srgb,var(--color-bg-1,#101623) 88%,transparent) 58%)}
+.ordisPersonaPreviewAvatar{flex:none;width:46px;height:46px;border-radius:10px;border:1px solid var(--ui-accent-border);background:radial-gradient(circle,color-mix(in srgb,var(--ui-accent) 18%,transparent),color-mix(in srgb,var(--color-bg-1,#101623) 76%,transparent) 78%);display:inline-flex;align-items:center;justify-content:center}
 .ordisPersonaPreviewBody{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
 .ordisPersonaPreviewMeta{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.ordisPersonaPreviewTag{font-size:10px;font-weight:600;letter-spacing:.08em;color:#8beeff;text-transform:uppercase}
+.ordisPersonaPreviewTag{font-size:10px;font-weight:600;letter-spacing:.08em;color:var(--ui-accent);text-transform:uppercase}
 .ordisPersonaPreviewPrompt{font-size:11px;color:var(--color-navigation,#8a8c95)}
 .ordisPersonaPreviewBubble{margin:0;font-size:12.5px;line-height:1.55;color:var(--color-text,#eef2f9)}
 
@@ -196,8 +196,8 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .ordisFoundryCategoryGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:8px}
 .ordisFoundryCategoryGrid.is-disabled,.ordisFoundryWhitelistBox.is-disabled{opacity:.48;pointer-events:none}
 .ordisFoundryCatChip{display:inline-flex;align-items:center;gap:7px;padding:7px 10px;border-radius:8px;border:1px solid var(--ui-line,#ffffff1a);background:color-mix(in srgb,var(--color-bg-1,#121722) 84%,transparent);font-size:12px;cursor:pointer;user-select:none;transition:border-color 140ms ease,background-color 140ms ease}
-.ordisFoundryCatChip.is-checked{border-color:color-mix(in srgb,var(--color-tab-active,#38bdf8) 58%,transparent);background:color-mix(in srgb,var(--color-tab-active,#38bdf8) 12%,transparent)}
-.ordisFoundryCatChip input{margin:0;accent-color:var(--color-tab-active,#38bdf8)}
+.ordisFoundryCatChip.is-checked{border-color:color-mix(in srgb,var(--color-tab-active,#5923cb) 58%,transparent);background:color-mix(in srgb,var(--color-tab-active,#5923cb) 12%,transparent)}
+.ordisFoundryCatChip input{margin:0;accent-color:var(--ui-accent)}
 .ordisFoundryWhitelistBox{margin-top:10px;padding-top:10px;border-top:1px solid var(--ui-line,#ffffff14);display:flex;flex-direction:column;gap:8px}
 .ordisFoundryWhitelistHead{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12.5px}
 .ordisFoundryWhitelistHead small{font-size:11.5px;color:var(--color-navigation,#8a8c95)}
@@ -205,9 +205,9 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .ordisFoundrySearchInput{width:100%;padding:7px 10px;border-radius:8px;border:1px solid var(--ui-line-strong,#ffffff24);background:color-mix(in srgb,var(--color-bg-1,#101520) 90%,transparent);color:var(--color-text,#eef2f9);font-size:12.5px}
 .ordisFoundrySearchList{display:flex;flex-direction:column;border-radius:8px;border:1px solid var(--ui-line-strong,#ffffff24);background:var(--color-bg-1,#101520);overflow:hidden}
 .ordisFoundrySearchOption{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;padding:6px 10px;border:0;background:transparent;color:var(--color-text,#eef2f9);font-size:12px;text-align:left;cursor:pointer}
-.ordisFoundrySearchOption:hover{background:color-mix(in srgb,var(--color-tab-active,#38bdf8) 14%,transparent)}
+.ordisFoundrySearchOption:hover{background:color-mix(in srgb,var(--color-tab-active,#5923cb) 14%,transparent)}
 .ordisFoundryWhitelistChips{display:flex;flex-wrap:wrap;gap:6px}
-.ordisFoundryWhitelistTag{display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:999px;border:1px solid color-mix(in srgb,var(--color-tab-active,#38bdf8) 45%,transparent);background:color-mix(in srgb,var(--color-tab-active,#38bdf8) 12%,transparent);font-size:11.5px}
+.ordisFoundryWhitelistTag{display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:999px;border:1px solid color-mix(in srgb,var(--color-tab-active,#38bdf8) 45%,transparent);background:color-mix(in srgb,var(--color-tab-active,#5923cb) 12%,transparent);font-size:11.5px}
 .ordisFoundryWhitelistTag button{display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;background:transparent;color:inherit;cursor:pointer;opacity:.75}
 .ordisFoundryWhitelistTag button:hover{opacity:1}
 /* Ordis Choreography Workshop & Voice Interaction Settings */
@@ -223,28 +223,28 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .ordisChoreoCardMain{min-width:0;flex:1;display:flex;flex-direction:column;gap:4px}
 .ordisChoreoCardHead{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12.5px}
 .ordisChoreoBadge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10.5px;border:1px solid var(--ui-line-strong,#ffffff24);color:var(--color-navigation,#9fb0c8)}
-.ordisChoreoBadge.is-custom{border-color:color-mix(in srgb,var(--color-tab-active,#38bdf8) 55%,transparent);color:#8beeff;background:color-mix(in srgb,var(--color-tab-active,#38bdf8) 12%,transparent)}
+.ordisChoreoBadge.is-custom{border-color:color-mix(in srgb,var(--color-tab-active,#5923cb) 55%,transparent);color:var(--ui-accent);background:color-mix(in srgb,var(--color-tab-active,#5923cb) 12%,transparent)}
 .ordisChoreoDesc{font-size:11.5px;color:var(--color-navigation,#8a8c95)}
 .ordisChoreoTriggers{display:flex;flex-wrap:wrap;gap:5px;margin-top:2px}
-.ordisChoreoTriggerChip{font-size:10.5px;padding:1px 6px;border-radius:6px;background:rgba(255,255,255,.06);color:var(--color-text,#dbe7f6)}
+.ordisChoreoTriggerChip{font-size:10.5px;padding:1px 6px;border-radius:6px;background:var(--ui-surface-subtle,rgba(255,255,255,.06));color:var(--color-text,#dbe7f6)}
 .ordisChoreoCardActions{display:inline-flex;align-items:center;gap:6px;flex-shrink:0}
-.ordisSettingsResetBtn.is-danger:hover{border-color:rgba(248,113,113,.55);color:#fca5a5}
+.ordisSettingsResetBtn.is-danger:hover{border-color:color-mix(in srgb,var(--ui-danger,#ffb8bb) 55%,transparent);color:var(--ui-danger,#ffb8bb)}
 .ordisVoiceSubPanel{margin-top:8px;padding:10px 12px;border-radius:10px;border:1px solid var(--ui-line,#ffffff16);background:color-mix(in srgb,var(--color-bg-1,#101520) 76%,transparent);display:flex;flex-direction:column;gap:10px}
 .ordisVoiceField{display:flex;flex-direction:column;gap:4px;min-width:0}
 .ordisVoiceField>label{font-size:11.5px;color:var(--color-navigation,#9fb0c8)}
 .ordisVoiceApiGrid{display:flex;flex-direction:column;gap:8px}
 .ordisVoicePresetRow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .settingsPage button.ordisVoicePresetChip{display:inline-flex;align-items:center;height:26px;padding:0 9px;margin:0;border-radius:999px;border:1px solid var(--ui-line,#ffffff18);background:color-mix(in srgb,var(--color-bg-1,#101623) 82%,transparent);color:var(--color-navigation-hover,#ccccce);font-size:11.5px;line-height:1;white-space:nowrap;transition:border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease,color var(--motion-t1-fast,110ms) ease}
-.settingsPage button.ordisVoicePresetChip:hover{border-color:rgba(56,217,255,.45);color:var(--color-text,#fff);background:color-mix(in srgb,var(--color-card-hover,#272f47) 75%,var(--color-bg-1,#101623))}
-.settingsPage button.ordisVoicePresetChip.is-active{border-color:rgba(56,217,255,.62);background:rgba(56,217,255,.14);color:#dff8ff;font-weight:500}
-.ordisVoiceWarnNote{margin:0;padding:7px 10px;border-radius:8px;border:1px solid rgba(230,194,122,.32);background:rgba(230,194,122,.09);color:#f2d594;font-size:11.5px;line-height:1.5}
+.settingsPage button.ordisVoicePresetChip:hover{border-color:var(--ui-accent-border);color:var(--color-text,#fff);background:color-mix(in srgb,var(--color-card-hover,#272f47) 75%,var(--color-bg-1,#101623))}
+.settingsPage button.ordisVoicePresetChip.is-active{border-color:var(--ui-accent);background:var(--ui-accent-soft);color:var(--color-text);font-weight:500}
+.ordisVoiceWarnNote{margin:0;padding:7px 10px;border-radius:8px;border:1px solid color-mix(in srgb,var(--ui-warning,#f2d594) 40%,transparent);background:color-mix(in srgb,var(--ui-warning,#f2d594) 12%,transparent);color:var(--ui-warning,#f2d594);font-size:11.5px;line-height:1.5}
 .ordisVoiceKeyRow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .ordisVoiceKeyRow .ordisFoundrySearchInput{flex:1;min-width:180px}
 .ordisVoiceSliders{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .ordisVoiceSliderItem{display:flex;flex-direction:column;gap:4px;font-size:12px}
 .ordisVoiceSliderItem span{display:flex;justify-content:space-between;color:var(--color-navigation,#9fb0c8)}
 .ordisVoiceSliderItem b{color:var(--color-text,#eef2f9);font-weight:600}
-.ordisVoiceSliderItem input[type="range"]{width:100%;accent-color:var(--color-tab-active,#38bdf8)}
+.ordisVoiceSliderItem input[type="range"]{width:100%;accent-color:var(--ui-accent)}
 .ordisVoiceDownloads{margin-top:12px;padding:9px 11px;border-radius:10px;border:1px dashed var(--ui-line-strong,#ffffff24);background:color-mix(in srgb,var(--color-bg-1,#101520) 64%,transparent)}
 .ordisVoiceEngineCard{display:flex;flex-direction:column;gap:5px;padding:9px 11px;border-radius:9px;border:1px solid var(--ui-line,#ffffff16);background:color-mix(in srgb,var(--color-bg-0,#0b0f17) 75%,transparent)}
 .ordisVoiceEngineHead{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
@@ -253,11 +253,8 @@ html[data-custom-theme='true'] .settingsPage button.ordisAppearanceCard.is-activ
 .ordisVoiceEngineHint{font-size:11px;color:var(--color-navigation,#8a8c95);line-height:1.45}
 @media(max-width:650px){.ordisAiRow2,.ordisFieldGrid2,.ordisPersonaChoiceRow,.ordisFoundryCategoryGrid,.ordisVoiceSliders{grid-template-columns:1fr}.ordisSettingsSubNav{grid-template-columns:repeat(2,minmax(0,1fr))}.ordisChoreoAiRow{flex-direction:column;align-items:stretch}}
 /* Settings cross-tab search */
-.settingsHeaderSearch{position:relative;display:flex;align-items:center;gap:6px;flex:0 1 280px;margin-left:auto;margin-right:10px;padding:0 10px;height:32px;border-radius:8px;border:1px solid var(--ui-line-strong,#ffffff24);background:var(--color-bg-2,#171e30);color:var(--color-navigation-hover,#ccccce)}
-.settingsHeaderSearch>input{flex:1;min-width:0;min-height:0!important;height:28px;border:0!important;background:transparent!important;padding:0!important;color:var(--color-text,#fff)!important;font-size:13px!important;outline:none}
-.settingsHeaderSearch:focus-within{border-color:var(--color-tab-lighter,#b59dff)}
-.settingsPage button.settingsSearchClear{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;margin:0;border:0;border-radius:5px;background:transparent;color:inherit}
-.settingsPage button.settingsSearchClear:hover{background:var(--color-card-hover,#272f47);color:var(--color-text,#fff)}
+.settingsHeaderSearch{--search-height:32px;--search-bg:var(--color-bg-2,#171e30);flex:0 1 280px;margin-left:auto;margin-right:10px}
+.settingsPage .settingsHeaderSearch>input{min-height:0!important;border:0!important;background:transparent!important;padding:0!important;box-shadow:none!important}
 .settingsSearchList{display:flex;flex-direction:column;gap:6px}
 .settingsPage button.settingsSearchResultItem{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;margin:0;padding:11px 14px;border-radius:9px;border:1px solid var(--ui-line,#ffffff14);background:var(--color-bg-2,#171e30);color:var(--color-text,#fff);text-align:left;font-size:13.5px}
 .settingsPage button.settingsSearchResultItem:hover{background:var(--color-card-hover,#272f47);border-color:var(--ui-line-strong,#ffffff24)}

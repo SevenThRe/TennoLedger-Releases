@@ -1,4 +1,6 @@
 import {createPortal} from 'react-dom';
+import {m} from 'motion/react';
+import {modalBackdropProps,modalPanelProps,useMotion} from './MotionProvider';
 import {useEffect,useMemo,useRef,useState} from 'react';
 import type {DetailItem} from './ItemDetails';
 import {isInventoryAvailable,type DemandCatalog,type DemandSnapshot} from './resourceDemand';
@@ -43,7 +45,7 @@ export default function ResourceSources({item:initialItem,items,catalog,snapshot
  const hasScopeTabs=rawHasScopeTabs&&hasBlueprintUse;
  const remainingCount=remainingPlan?.inventoryKnown?(remainingPlan.requirements[item.id]?.usedBy.length??0):0;
  const favoriteCount=favoritePlan?.inventoryKnown?(favoritePlan.requirements[item.id]?.usedBy.length??0):0;
- const L=(zh:string,eng:string)=>en?eng:zh,name=craftingNames(items,en),location=useDropLocation(en);
+ const L=(zh:string,eng:string)=>en?eng:zh,name=craftingNames(items,en),location=useDropLocation(en),motion=useMotion();
  const [data,setData]=useState<{relics:Relic[];sources:Sources}|null>(null),[error,setError]=useState(''),[retry,setRetry]=useState(0),[search,setSearch]=useState(''),[limit,setLimit]=useState(40),[opened,setOpened]=useState<Relic|null>(null);
  const close=useRef<HTMLButtonElement>(null),dialogRef=useRef<HTMLElement>(null),scroll=useRef<HTMLDivElement>(null),end=useRef<HTMLDivElement>(null);
  useEscapeHandler(!opened,onClose);
@@ -74,7 +76,7 @@ export default function ResourceSources({item:initialItem,items,catalog,snapshot
  const officialWiki=useOfficialWiki(item.category!=='resource'?item.id:undefined,item.detail?.wiki);
  const parentOfficialWiki=useOfficialWiki(rawWikiParent?.id,rawWikiParent?.officialWiki);
  const wikiParent=rawWikiParent?{...rawWikiParent,officialWiki:parentOfficialWiki}:undefined;
- return createPortal(<div className="resourceSourceShade" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><section ref={dialogRef} tabIndex={-1} onKeyDown={e=>{if(e.key==='Tab'&&!dialogRef.current)e.preventDefault();}} className="resourceSourceDialog" role="dialog" aria-modal="true" aria-label={L('来源与详情','Sources & details')}>
+ return createPortal(<m.div className="resourceSourceShade" {...modalBackdropProps(motion)} onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><m.section ref={dialogRef} tabIndex={-1} onKeyDown={e=>{if(e.key==='Tab'&&!dialogRef.current)e.preventDefault();}} className="resourceSourceDialog" role="dialog" aria-modal="true" aria-label={L('来源与详情','Sources & details')} {...modalPanelProps(motion)}>
   <header><Artwork item={item}/><h3>{name(item.id)}</h3><button ref={close} aria-label={L('关闭来源详情','Close source details')} onClick={onClose}>×</button></header>
   <div className="resourceSourceBody" ref={scroll}>
    {history.length>1&&<button className="resourceBack" onClick={()=>setHistory(h=>h.slice(0,-1))}>{L('返回 ','Back to ')+name(history.at(-2)!.id)}</button>}
@@ -131,5 +133,6 @@ export default function ResourceSources({item:initialItem,items,catalog,snapshot
    {!data&&!error&&<p role="status">{L('正在读取来源…','Loading sources…')}</p>}{error&&<p role="alert">{L('部分来源未能读取，保留已知来源','Some sources could not be loaded; known sources are shown')} <button onClick={()=>setRetry(n=>n+1)}>{L('重试','Retry')}</button></p>}
    {data&&<>{rows.length>0&&<SearchInput className="resourceSourceSearch" ariaLabel={L('搜索来源','Search sources')} clearLabel={L('清空来源搜索','Clear source search')} placeholder={L('搜索任务、敌人或遗物','Search missions, enemies, or relics')} value={search} onChange={setSearch}/>}<div className="resourceSourceRows">{filtered.slice(0,limit).map((row,index)=>row.relic?<button className={(row.owned??0)>0?'owned':''} key={row.relic.id} onClick={()=>setOpened(row.relic!)}><img src={relicImage(row.relic.era,'Intact')} alt=""/><span><strong>{row.location}</strong><small>{row.owned==null?L('库存未知','Ownership unavailable'):`${count(row.owned)} ${L('已拥有','owned')}`} · {row.relic.vaulted===null?L('入库状态未知','Vault status unknown'):row.relic.vaulted?L('已入库','Vaulted'):L('未入库','Available')}</small>{row.reward&&<small>{rewardText(row.reward)}</small>}</span><span>›</span></button>:<div key={`${row.location}-${index}`}><span className="resourceDropIdentity"><strong>{location(row.location)}</strong>{row.reward&&<small>{rewardText(row.reward)}</small>}{row.rotation&&!row.location.includes(`Rotation ${row.rotation}`)&&<small>{L('轮次','Rotation')} {row.rotation}</small>}</span><span>{row.chance==null?'—':`${+row.chance.toFixed(2)}%`}</span></div>)}{!filtered.length&&<p>{rows.length?L('没有匹配的来源','No sources match your search'):description?L('此资源不通过常规掉落表产出，请参考上方说明或 Wiki 查看赏金、声望商人及模式获取途径','Not obtained from standard drop tables; see the description above or Wiki for bounties, vendors, or mode rewards'):L('未列出掉落来源','No drop sources listed')}</p>}<div ref={end}/></div></>}
   </div>
- </section>{opened&&<RelicOverview relic={opened} variants={data?.relics??[]} counts={snapshot?.counts??{}} complete={inventoryKnown} snapshot={snapshot} en={en} onClose={()=>setOpened(null)}/>}</div>,document.querySelector('.resourceWorkspace')??document.body);
+ </m.section>{opened&&<RelicOverview relic={opened} variants={data?.relics??[]} counts={snapshot?.counts??{}} complete={inventoryKnown} snapshot={snapshot} en={en} onClose={()=>setOpened(null)}/>}
+ </m.div>,document.querySelector('.resourceWorkspace')??document.body);
 }

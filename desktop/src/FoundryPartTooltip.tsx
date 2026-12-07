@@ -191,7 +191,7 @@ export default function FoundryPartTooltip({
  onViewDetails,
 }:FoundryPartTooltipProps){
  const L=(zh:string,english:string)=>en?english:zh;
- const {reduced}=useMotion();
+ const motion = useMotion(); const {reduced} = motion;
  const translateLocation=useDropLocation(en);
  const cardRef=useRef<HTMLDivElement>(null);
  const [position,setPosition]=useState<{left:number;top:number;placement:'top'|'bottom'}>({left:8,top:8,placement:'top'});
@@ -359,7 +359,7 @@ export default function FoundryPartTooltip({
       aria-label={target.partName}
       data-placement={position.placement}
       style={{left:position.left,top:position.top}}
-      {...popoverMotionProps(reduced,position.placement)}
+      {...popoverMotionProps(motion,position.placement)}
       onMouseEnter={onKeepOpen}
       onMouseLeave={onScheduleClose}
       onFocus={onKeepOpen}

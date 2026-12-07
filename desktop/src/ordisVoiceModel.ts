@@ -51,20 +51,66 @@ export function computeFloatRmsLevel(samples: Float32Array): number {
 
 export const ORDIS_VOICE_STT_KEY_PROFILE = 'voice_stt';
 export const ORDIS_VOICE_TTS_KEY_PROFILE = 'voice_tts';
+export const ORDIS_VOICE_GOOGLE_KEY_PROFILE = 'google';
 
-export type OrdisSttProvider = 'browser' | 'whisper_api';
+export const GEMINI_API_DEFAULT_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta';
+export const GEMINI_TTS_DEFAULT_MODEL = 'gemini-3.8-flash-tts';
+export const GEMINI_TTS_DEFAULT_VOICE = 'Kore';
+export const GEMINI_STT_DEFAULT_MODEL = 'gemini-3.5-transcribe';
+
+export type GeminiVoiceOption = {
+  id: string;
+  labelZh: string;
+  labelEn: string;
+};
+
+export const GEMINI_TTS_MODELS: readonly GeminiVoiceOption[] = [
+  {
+    id: 'gemini-3.8-flash-tts',
+    labelZh: 'gemini-3.8-flash-tts（推荐 · 高表现力中枢语调）',
+    labelEn: 'gemini-3.8-flash-tts (Recommended · Expressive)',
+  },
+  {
+    id: 'gemini-3.8-flash-lite-tts',
+    labelZh: 'gemini-3.8-flash-lite-tts（极速 · 低成本高频播报）',
+    labelEn: 'gemini-3.8-flash-lite-tts (Fast · Low-Cost)',
+  },
+];
+
+export const GEMINI_TTS_PREBUILT_VOICES: readonly GeminiVoiceOption[] = [
+  { id: 'Kore', labelZh: 'Kore · 沉稳干练（推荐）', labelEn: 'Kore · Firm (Recommended)' },
+  { id: 'Charon', labelZh: 'Charon · 清晰播报', labelEn: 'Charon · Informative' },
+  { id: 'Puck', labelZh: 'Puck · 轻快活泼', labelEn: 'Puck · Upbeat' },
+  { id: 'Fenrir', labelZh: 'Fenrir · 激昂亢奋', labelEn: 'Fenrir · Excitable' },
+  { id: 'Orus', labelZh: 'Orus · 果断硬朗', labelEn: 'Orus · Firm' },
+  { id: 'Zephyr', labelZh: 'Zephyr · 明亮清脆', labelEn: 'Zephyr · Bright' },
+  { id: 'Iapetus', labelZh: 'Iapetus · 清晰冷静', labelEn: 'Iapetus · Clear' },
+  { id: 'Aoede', labelZh: 'Aoede · 轻松自然', labelEn: 'Aoede · Breezy' },
+  { id: 'Algenib', labelZh: 'Algenib · 低沉沙哑', labelEn: 'Algenib · Gravelly' },
+  { id: 'Sulafat', labelZh: 'Sulafat · 温暖柔和', labelEn: 'Sulafat · Warm' },
+];
+
+export type OrdisSttProvider = 'browser' | 'whisper_api' | 'gemini_transcribe';
 export type OrdisTtsProvider =
   | 'ordis_voice_local'
   | 'windows_sapi'
   | 'sherpa_onnx_local'
+  | 'gemini_tts'
   | 'openai_tts'
   | 'fish_speech_local';
 export type OrdisSttLang = 'auto' | 'zh-CN' | 'en-US';
+
+const VALID_STT_PROVIDERS: ReadonlySet<string> = new Set<OrdisSttProvider>([
+  'browser',
+  'whisper_api',
+  'gemini_transcribe',
+]);
 
 const VALID_TTS_PROVIDERS: ReadonlySet<string> = new Set<OrdisTtsProvider>([
   'ordis_voice_local',
   'windows_sapi',
   'sherpa_onnx_local',
+  'gemini_tts',
   'openai_tts',
   'fish_speech_local',
 ]);
@@ -138,7 +184,13 @@ export type OrdisVoicePrefs = {
 };
 
 export type OrdisOptionalVoiceEngineGuide = {
-  id: 'ordis_voice' | 'sherpa_onnx' | 'fish_speech' | 'whisper_cpp' | 'siliconflow_cloud';
+  id:
+    | 'gemini_voice'
+    | 'ordis_voice'
+    | 'sherpa_onnx'
+    | 'fish_speech'
+    | 'whisper_cpp'
+    | 'siliconflow_cloud';
   kind: 'tts' | 'stt' | 'both';
   titleZh: string;
   titleEn: string;
@@ -152,6 +204,19 @@ export type OrdisOptionalVoiceEngineGuide = {
 };
 
 export const ORDIS_VOICE_OPTIONAL_ENGINES: readonly OrdisOptionalVoiceEngineGuide[] = [
+  {
+    id: 'gemini_voice',
+    kind: 'both',
+    titleZh: 'Google Gemini 原生语音（3.8 Flash TTS + 3.5 Transcribe）',
+    titleEn: 'Google Gemini Native Voice (3.8 Flash TTS + 3.5 Transcribe)',
+    sizeBadge: '0 MB',
+    summaryZh: '通过 Gemini Interactions API 直接合成高表现力中枢语音（自动映射情绪与故障态）与中英混说智能语音转写，可自动复用已保存的 Google Gemini 密钥。',
+    summaryEn: 'Uses Gemini Interactions API for expressive mood/glitch-styled WAV TTS and smart bilingual Warframe transcription; automatically reuses your saved Google Gemini key.',
+    downloadUrl: 'https://aistudio.google.com/docs/speech-generation',
+    defaultBaseUrl: GEMINI_API_DEFAULT_BASE_URL,
+    launchHintZh: '将 STT 设为「Gemini 3.5 智能转写」或将 TTS 设为「Google Gemini 3.8 表现力语音」，无需下载本地模型即可直接体验。',
+    launchHintEn: 'Select "Gemini 3.5 Transcribe" for STT or "Google Gemini 3.8 Expressive TTS" for TTS to use immediately with zero local downloads.',
+  },
   {
     id: 'ordis_voice',
     kind: 'tts',
@@ -254,6 +319,30 @@ export function defaultOrdisVoicePrefs(): OrdisVoicePrefs {
   };
 }
 
+export function buildSttProviderSwitchPatch(
+  nextProvider: OrdisSttProvider,
+): Pick<OrdisVoicePrefs, 'sttProvider' | 'sttBaseUrl' | 'sttModel'> {
+  if (nextProvider === 'gemini_transcribe') {
+    return {
+      sttProvider: 'gemini_transcribe',
+      sttBaseUrl: GEMINI_API_DEFAULT_BASE_URL,
+      sttModel: GEMINI_STT_DEFAULT_MODEL,
+    };
+  }
+  if (nextProvider === 'whisper_api') {
+    return {
+      sttProvider: 'whisper_api',
+      sttBaseUrl: 'http://127.0.0.1:8000/v1',
+      sttModel: 'whisper-1',
+    };
+  }
+  return {
+    sttProvider: 'browser',
+    sttBaseUrl: 'http://127.0.0.1:8000/v1',
+    sttModel: 'whisper-1',
+  };
+}
+
 export function buildTtsProviderSwitchPatch(
   nextProvider: OrdisTtsProvider,
 ): Pick<OrdisVoicePrefs, 'ttsProvider' | 'ttsBaseUrl' | 'ttsModel' | 'ttsVoice'> {
@@ -279,6 +368,14 @@ export function buildTtsProviderSwitchPatch(
       ttsBaseUrl: 'http://127.0.0.1:8790/v1',
       ttsModel: 'vits-melo-tts-zh_en',
       ttsVoice: '0',
+    };
+  }
+  if (nextProvider === 'gemini_tts') {
+    return {
+      ttsProvider: 'gemini_tts',
+      ttsBaseUrl: GEMINI_API_DEFAULT_BASE_URL,
+      ttsModel: GEMINI_TTS_DEFAULT_MODEL,
+      ttsVoice: GEMINI_TTS_DEFAULT_VOICE,
     };
   }
   if (nextProvider === 'openai_tts') {
@@ -319,23 +416,30 @@ export function parseOrdisVoicePrefs(raw: string | null | undefined): OrdisVoice
         ? 'http://127.0.0.1:8789'
         : ttsProvider === 'sherpa_onnx_local'
           ? 'http://127.0.0.1:8790/v1'
-          : ttsProvider === 'windows_sapi'
-            ? ''
-            : 'http://127.0.0.1:8080';
+          : ttsProvider === 'gemini_tts'
+            ? GEMINI_API_DEFAULT_BASE_URL
+            : ttsProvider === 'windows_sapi'
+              ? ''
+              : 'http://127.0.0.1:8080';
+    const sttProvider: OrdisSttProvider =
+      typeof rec.sttProvider === 'string' && VALID_STT_PROVIDERS.has(rec.sttProvider)
+        ? (rec.sttProvider as OrdisSttProvider)
+        : base.sttProvider;
+    const defaultSttBase =
+      sttProvider === 'gemini_transcribe' ? GEMINI_API_DEFAULT_BASE_URL : base.sttBaseUrl;
+    const defaultSttModel =
+      sttProvider === 'gemini_transcribe' ? GEMINI_STT_DEFAULT_MODEL : base.sttModel;
     return {
       sttEnabled: typeof rec.sttEnabled === 'boolean' ? rec.sttEnabled : base.sttEnabled,
-      sttProvider:
-        rec.sttProvider === 'browser' || rec.sttProvider === 'whisper_api'
-          ? rec.sttProvider
-          : base.sttProvider,
+      sttProvider,
       sttBaseUrl:
         typeof rec.sttBaseUrl === 'string' && rec.sttBaseUrl.trim()
           ? rec.sttBaseUrl.trim().slice(0, 300)
-          : base.sttBaseUrl,
+          : defaultSttBase,
       sttModel:
         typeof rec.sttModel === 'string' && rec.sttModel.trim()
           ? rec.sttModel.trim().slice(0, 120)
-          : base.sttModel,
+          : defaultSttModel,
       sttLang:
         rec.sttLang === 'auto' || rec.sttLang === 'zh-CN' || rec.sttLang === 'en-US'
           ? rec.sttLang
@@ -1009,6 +1113,62 @@ const WARFRAME_STT_HOTWORDS_ZH =
 const WARFRAME_STT_HOTWORDS_EN =
   'Warframe, Ordis, Tenno, Operator, Prime, Relic, Lith, Meso, Neo, Axi, Requiem, Riven, Arcane, Kuva, Tenet, Incarnon, Steel Path, Arbitration, Void Fissure, Ducats, Platinum, Endo, Forma, Orokin, Grineer, Corpus, Infested, Sentient, Zariman, 1999, Hollvania, Technocyte Coda.';
 
+export const WARFRAME_STT_CUSTOM_VOCABULARY: readonly string[] = [
+  'Warframe',
+  '星际战甲',
+  'Ordis',
+  '奥迪斯',
+  'Tenno',
+  '指挥官',
+  'Prime',
+  '遗物',
+  'Relic',
+  'Lith',
+  'Meso',
+  'Neo',
+  'Axi',
+  'Requiem',
+  '裂罅',
+  'Riven',
+  '紫卡',
+  '赋能',
+  'Arcane',
+  '赤毒',
+  'Kuva',
+  '信条',
+  'Tenet',
+  '灵化',
+  'Incarnon',
+  '钢铁之路',
+  'Steel Path',
+  '仲裁',
+  'Arbitration',
+  '虚空裂缝',
+  'Void Fissure',
+  '杜卡德',
+  'Ducats',
+  '白金',
+  'Platinum',
+  '内融核心',
+  'Endo',
+  'Forma',
+  '极化',
+  'Orokin',
+  'Grineer',
+  'Corpus',
+  'Infested',
+  'Sentient',
+  '扎里曼',
+  'Zariman',
+  'Höllvania',
+  'Coda',
+  '阿耶',
+  'Aya',
+  'Baro',
+  '源力石',
+  'Archon Shard',
+];
+
 /**
  * Builds a concise Warframe domain glossary prompt for Whisper / SenseVoice STT hotword biasing.
  */
@@ -1198,6 +1358,83 @@ export function createLruCache<K, V>(maxEntries = 48): SimpleLruCache<K, V> {
   };
 }
 
+export function isOfficialGoogleGeminiHost(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl.trim()).hostname.replace(/\.+$/, '').toLowerCase();
+    return (
+      host === 'generativelanguage.googleapis.com' ||
+      host.endsWith('.generativelanguage.googleapis.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function resolveGeminiVoiceKeyProfile(
+  baseUrl: string,
+  savedProfiles: readonly string[],
+  dedicatedProfile: typeof ORDIS_VOICE_TTS_KEY_PROFILE | typeof ORDIS_VOICE_STT_KEY_PROFILE,
+): string | null {
+  if (savedProfiles.includes(dedicatedProfile)) {
+    return dedicatedProfile;
+  }
+  if (
+    savedProfiles.includes(ORDIS_VOICE_GOOGLE_KEY_PROFILE) &&
+    isOfficialGoogleGeminiHost(baseUrl)
+  ) {
+    return ORDIS_VOICE_GOOGLE_KEY_PROFILE;
+  }
+  return null;
+}
+
+export function buildGeminiInteractionsUrl(baseUrl: string): string {
+  const clean = (baseUrl.trim() || GEMINI_API_DEFAULT_BASE_URL).replace(/\/+$/, '');
+  if (/\/interactions$/i.test(clean)) return clean;
+  if (/\/v1(?:beta)?$/i.test(clean)) return `${clean}/interactions`;
+  return `${clean}/v1beta/interactions`;
+}
+
+export function buildGeminiModelsProbeUrl(baseUrl: string): string {
+  const clean = (baseUrl.trim() || GEMINI_API_DEFAULT_BASE_URL)
+    .replace(/\/+$/, '')
+    .replace(/\/interactions$/i, '');
+  if (/\/models$/i.test(clean)) return clean;
+  if (/\/v1(?:beta)?$/i.test(clean)) return `${clean}/models`;
+  return `${clean}/v1beta/models`;
+}
+
+export function resolveGeminiSpeechStyle(
+  mood: OrdisMood = 'idle',
+  glitchVoice = false,
+  rate = 1,
+): string {
+  const paceHint =
+    rate >= 1.25
+      ? ', brisk pace'
+      : rate <= 0.85
+        ? ', measured unhurried pace'
+        : '';
+  if (glitchVoice || mood === 'glitch') {
+    return `erratic, sharp, clipped high-energy AI burst with sudden vocal intensity${paceHint}`;
+  }
+  if (mood === 'ready') {
+    return `crisp, focused and eager tactical spacecraft AI${paceHint}`;
+  }
+  if (mood === 'smug') {
+    return `playful, proud and slightly witty spacecraft AI companion${paceHint}`;
+  }
+  if (mood === 'comfort') {
+    return `gentle, warm, reassuring and calm AI companion${paceHint}`;
+  }
+  if (mood === 'happy') {
+    return `warm, upbeat and enthusiastic spacecraft AI companion${paceHint}`;
+  }
+  if (mood === 'curious' || mood === 'thinking') {
+    return `attentive, inquisitive and analytical AI assistant${paceHint}`;
+  }
+  return `polite, articulate and helpful spacecraft AI companion${paceHint}`;
+}
+
 export function buildSttEndpointUrl(baseUrl: string): string {
   const clean = baseUrl.trim().replace(/\/+$/, '');
   if (!clean) return 'http://127.0.0.1:8000/v1/audio/transcriptions';
@@ -1206,7 +1443,7 @@ export function buildSttEndpointUrl(baseUrl: string): string {
   return `${clean}/v1/audio/transcriptions`;
 }
 
-export type TtsRequestTransport = 'http_audio' | 'http_ndjson' | 'tauri_sapi';
+export type TtsRequestTransport = 'http_audio' | 'http_ndjson' | 'http_gemini_json' | 'tauri_sapi';
 
 export function buildTtsRequestSpec(
   prefs: OrdisVoicePrefs,
@@ -1216,6 +1453,9 @@ export function buildTtsRequestSpec(
     stream?: boolean;
     bearerToken?: string;
     presetOverride?: string;
+    keyProfileId?: string;
+    mood?: OrdisMood;
+    glitchVoice?: boolean;
   },
 ): {
   ok: true;
@@ -1246,6 +1486,76 @@ export function buildTtsRequestSpec(
   if (!urlCheck.ok) {
     return { ok: false, errorZh: urlCheck.messageZh, errorEn: urlCheck.messageEn };
   }
+
+  if (prefs.ttsProvider === 'gemini_tts') {
+    const keyProfileId = options?.keyProfileId ?? (hasSavedKey ? ORDIS_VOICE_TTS_KEY_PROFILE : '');
+    const loopback = isLoopbackBaseUrl(cleanBase);
+    if (!loopback && !keyProfileId && !options?.bearerToken) {
+      return {
+        ok: false,
+        errorZh: isOfficialGoogleGeminiHost(cleanBase)
+          ? 'Gemini 语音合成需要先在 AI 设置中保存 Google Gemini 密钥，或在下方保存专用语音密钥。'
+          : '自定义 Gemini 语音代理地址需要先在下方保存专用语音 API 密钥。',
+        errorEn: isOfficialGoogleGeminiHost(cleanBase)
+          ? 'Gemini TTS requires either a saved Google Gemini key in AI settings or a dedicated Voice API key below.'
+          : 'Custom Gemini TTS relay endpoints require a dedicated saved Voice API key below.',
+      };
+    }
+
+    const geminiHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (options?.bearerToken && options.bearerToken.trim()) {
+      geminiHeaders['x-goog-api-key'] = options.bearerToken.trim();
+    } else if (keyProfileId) {
+      geminiHeaders['x-goog-api-key'] = buildProfileKeySentinel(keyProfileId);
+    }
+
+    const model = prefs.ttsModel.trim() || GEMINI_TTS_DEFAULT_MODEL;
+    const voice = prefs.ttsVoice.trim() || GEMINI_TTS_DEFAULT_VOICE;
+    const style = resolveGeminiSpeechStyle(
+      options?.mood ?? 'idle',
+      Boolean(options?.glitchVoice),
+      prefs.ttsRate,
+    );
+
+    const payload = {
+      model,
+      input: [
+        {
+          type: 'user_input',
+          content: [
+            {
+              type: 'text',
+              text,
+              annotations: [
+                {
+                  type: 'speech_metadata',
+                  style,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      response_format: {
+        type: 'audio',
+        mime_type: 'audio/wav',
+      },
+      generation_config: {
+        speech_config: [{ voice }],
+      },
+    };
+
+    return {
+      ok: true,
+      transport: 'http_gemini_json',
+      url: buildGeminiInteractionsUrl(cleanBase),
+      headers: geminiHeaders,
+      body: JSON.stringify(payload),
+    };
+  }
+
   const loopback = isLoopbackBaseUrl(cleanBase);
   if (!loopback && !hasSavedKey && !options?.bearerToken) {
     return {
@@ -1333,6 +1643,143 @@ export function buildTtsRequestSpec(
     speed: clamp(prefs.ttsRate, 0.5, 2.0),
   };
   return { ok: true, transport: 'http_audio', url, headers, body: JSON.stringify(payload) };
+}
+
+export function buildGeminiTranscribeRequestSpec(
+  prefs: OrdisVoicePrefs,
+  audioWavBase64: string,
+  options: {
+    keyProfileId?: string | null;
+    apiKeyOverride?: string;
+    customVocabulary?: readonly string[];
+  },
+): {
+  ok: true;
+  url: string;
+  headers: Record<string, string>;
+  body: string;
+} | {
+  ok: false;
+  errorZh: string;
+  errorEn: string;
+} {
+  const cleanBase = (prefs.sttBaseUrl.trim() || GEMINI_API_DEFAULT_BASE_URL).replace(/\/+$/, '');
+  const urlCheck = validateAssistantBaseUrl(cleanBase);
+  if (!urlCheck.ok) {
+    return { ok: false, errorZh: urlCheck.messageZh, errorEn: urlCheck.messageEn };
+  }
+  const keyProfileId = options.keyProfileId?.trim() || '';
+  const apiKeyOverride = options.apiKeyOverride?.trim() || '';
+  if (!isLoopbackBaseUrl(cleanBase) && !keyProfileId && !apiKeyOverride) {
+    return {
+      ok: false,
+      errorZh: isOfficialGoogleGeminiHost(cleanBase)
+        ? 'Gemini 语音识别需要先在 AI 设置中保存 Google Gemini 密钥，或在「设置 → Ordis 语音交互」保存专用语音识别密钥。'
+        : '自定义 Gemini 转写代理地址需要先在「设置 → Ordis 语音交互」保存专用语音识别密钥。',
+      errorEn: isOfficialGoogleGeminiHost(cleanBase)
+        ? 'Gemini Transcribe requires either a saved Google Gemini key in AI settings or a dedicated STT API key in Settings -> Ordis.'
+        : 'Custom Gemini Transcribe relay endpoints require a dedicated saved STT API key in Settings -> Ordis.',
+    };
+  }
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (apiKeyOverride) {
+    headers['x-goog-api-key'] = apiKeyOverride;
+  } else if (keyProfileId) {
+    headers['x-goog-api-key'] = buildProfileKeySentinel(keyProfileId);
+  }
+
+  const languageCodes: string[] =
+    prefs.sttLang === 'zh-CN'
+      ? ['cmn-Hans-CN']
+      : prefs.sttLang === 'en-US'
+        ? ['en-US']
+        : [];
+  const customVocabulary = options.customVocabulary ?? WARFRAME_STT_CUSTOM_VOCABULARY;
+
+  const payload = {
+    model: prefs.sttModel.trim() || GEMINI_STT_DEFAULT_MODEL,
+    input: [
+      {
+        type: 'audio',
+        data: audioWavBase64,
+        mime_type: 'audio/wav',
+      },
+    ],
+    generation_config: {
+      transcription_config: {
+        mode: 'smart',
+        language_codes: languageCodes,
+        custom_vocabulary: [...customVocabulary],
+      },
+    },
+  };
+
+  return {
+    ok: true,
+    url: buildGeminiInteractionsUrl(cleanBase),
+    headers,
+    body: JSON.stringify(payload),
+  };
+}
+
+export function extractGeminiInteractionAudioBase64(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const rec = payload as Record<string, unknown>;
+  if (rec.output_audio && typeof rec.output_audio === 'object') {
+    const direct = (rec.output_audio as Record<string, unknown>).data;
+    if (typeof direct === 'string' && direct.trim()) {
+      return direct.trim();
+    }
+  }
+  const steps = Array.isArray(rec.steps) ? rec.steps : [];
+  let lastAudio: string | null = null;
+  for (const step of steps) {
+    if (!step || typeof step !== 'object') continue;
+    const stepRec = step as Record<string, unknown>;
+    if (stepRec.type !== 'model_output') continue;
+    const content = Array.isArray(stepRec.content) ? stepRec.content : [];
+    for (const part of content) {
+      if (!part || typeof part !== 'object') continue;
+      const partRec = part as Record<string, unknown>;
+      if (partRec.type === 'audio' && typeof partRec.data === 'string' && partRec.data.trim()) {
+        lastAudio = partRec.data.trim();
+      }
+    }
+  }
+  return lastAudio;
+}
+
+export function extractGeminiInteractionText(payload: unknown): string {
+  if (!payload || typeof payload !== 'object') return '';
+  const rec = payload as Record<string, unknown>;
+  if (typeof rec.output_text === 'string' && rec.output_text.trim()) {
+    return rec.output_text.trim();
+  }
+  const steps = Array.isArray(rec.steps) ? rec.steps : [];
+  const textParts: string[] = [];
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i];
+    if (!step || typeof step !== 'object') continue;
+    const stepRec = step as Record<string, unknown>;
+    if (stepRec.type !== 'model_output') continue;
+    const content = Array.isArray(stepRec.content) ? stepRec.content : [];
+    const stepTexts: string[] = [];
+    for (const part of content) {
+      if (!part || typeof part !== 'object') continue;
+      const partRec = part as Record<string, unknown>;
+      if (partRec.type === 'text' && typeof partRec.text === 'string' && partRec.text.trim()) {
+        stepTexts.push(partRec.text.trim());
+      }
+    }
+    if (stepTexts.length > 0) {
+      textParts.push(stepTexts.join(' '));
+      break;
+    }
+  }
+  return textParts.join('\n').trim();
 }
 
 /**

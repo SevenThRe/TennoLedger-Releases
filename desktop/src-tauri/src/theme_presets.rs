@@ -6,8 +6,20 @@ use tauri::Manager;
 const MAX_FILES:usize=50;
 const MAX_BYTES:u64=65536;
 const SLOTS:&[&str]=&["color-bg-1","color-bg-2","color-bg-3","color-card","color-card-hover","color-card-active","color-tab","color-tab-hover","color-tab-active","color-buy","color-buy-hover","color-buy-active","color-sell","color-sell-hover","color-sell-active","color-navigation","color-navigation-hover","color-navigation-active","color-text","color-text-bg","color-icons","color-icons-bg"];
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]#[serde(rename_all="camelCase")]
+pub struct ThemeMotionPreset{
+ pub profile:String,
+ #[serde(default="default_motion_speed")]pub speed:f64,
+ #[serde(default="default_true")]pub hover_lift:bool,
+ #[serde(default="default_true")]pub rolling_numbers:bool,
+ #[serde(default="default_true")]pub page_transitions:bool,
+ #[serde(default="default_true")]pub ambient_effects:bool,
+ #[serde(default="default_true")]pub chart_animations:bool,
+}
+fn default_motion_speed()->f64{1.0}
+fn default_true()->bool{true}
 #[derive(Clone,Debug,Serialize,Deserialize)]#[serde(rename_all="camelCase")]
-pub struct ThemePreset{pub name:String,pub author:String,#[serde(default)]pub icon_base64:String,pub color_data:String,#[serde(default)]pub creation_date:Option<String>}
+pub struct ThemePreset{pub name:String,pub author:String,#[serde(default)]pub icon_base64:String,pub color_data:String,#[serde(default)]pub creation_date:Option<String>,#[serde(default,skip_serializing_if="Option::is_none")]pub motion:Option<ThemeMotionPreset>}
 #[derive(Clone,Debug,Serialize)]#[serde(rename_all="camelCase")]pub struct ThemeFile{pub file_name:String,pub content:String}
 #[derive(Debug,Serialize)]#[serde(rename_all="camelCase")]pub struct ThemeError{pub file_name:String,pub error:String}
 #[derive(Debug,Serialize)]#[serde(rename_all="camelCase")]pub struct ThemeLibrary{pub files:Vec<ThemeFile>,pub errors:Vec<ThemeError>}
@@ -31,7 +43,13 @@ fn validated(mut preset:ThemePreset)->Result<ThemePreset,String>{
  if preset.color_data.len()>16384{return Err(crate::i18n_error::code("THEME_COLORS_TOO_LARGE"));}let mut seen=std::collections::BTreeSet::new();let mut colors=vec![];
  for line in preset.color_data.lines().map(str::trim).filter(|s|!s.is_empty()){let(key,value)=line.split_once(':').ok_or_else(|| crate::i18n_error::code("THEME_COLORS_INVALID"))?;let key=key.trim().strip_prefix("--").ok_or_else(|| crate::i18n_error::code("THEME_COLORS_INVALID"))?;if !SLOTS.contains(&key)||!seen.insert(key.to_owned()){return Err(crate::i18n_error::code("THEME_COLORS_INVALID"));}let value=value.trim().strip_suffix(';').unwrap_or(value.trim()).trim();if !matches!(value.len(),7|9)||!value.starts_with('#')||!value[1..].bytes().all(|b|b.is_ascii_hexdigit()){return Err(crate::i18n_error::code("THEME_COLORS_INVALID"));}colors.push(format!("--{key}: {};",value.to_ascii_lowercase()));}
  if colors.is_empty(){return Err(crate::i18n_error::code("THEME_COLORS_EMPTY"));}preset.color_data=colors.join("\r\n");icon_bytes(&preset.icon_base64)?;
- if let Some(date)=&preset.creation_date{if date.len()>64||chrono::DateTime::parse_from_rfc3339(date).is_err(){return Err(crate::i18n_error::code("THEME_DATE_INVALID"));}}else{preset.creation_date=Some(chrono::Utc::now().to_rfc3339());}Ok(preset)
+ if let Some(date)=&preset.creation_date{if date.len()>64||chrono::DateTime::parse_from_rfc3339(date).is_err(){return Err(crate::i18n_error::code("THEME_DATE_INVALID"));}}else{preset.creation_date=Some(chrono::Utc::now().to_rfc3339());}
+ if let Some(motion)=&mut preset.motion{
+  if !matches!(motion.profile.as_str(),"orokin"|"fluid"|"snappy"|"reduced"){return Err(crate::i18n_error::code("THEME_MOTION_INVALID"));}
+  if !motion.speed.is_finite(){return Err(crate::i18n_error::code("THEME_MOTION_INVALID"));}
+  motion.speed=(motion.speed.clamp(0.6,1.5)*20.0).round()/20.0;
+ }
+ Ok(preset)
 }
 fn safe_name(value:&str)->bool{!value.is_empty()&&value.len()<=240&&value.ends_with(".alecatheme")&&!value.starts_with('.')&&value.chars().all(|c|!c.is_control()&&!"/\\:<>|?*".contains(c))}
 fn read_file(dir:&Path,name:&str)->Result<ThemeFile,String>{
@@ -83,7 +101,24 @@ pub async fn theme_presets_open(app:tauri::AppHandle)->Result<(),String>{
   assert!(validated(alpha_preset).unwrap().color_data.contains("#efd948bd"));
  }
  fn root()->PathBuf{let dir=std::env::temp_dir().join(format!("myframe-theme-test-{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap()));fs::create_dir_all(&dir).unwrap();dir}
- fn preset()->ThemePreset{ThemePreset{name:"Synthetic theme".into(),author:"Fixture".into(),icon_base64:String::new(),color_data:SLOTS.iter().map(|key|format!("--{key}: #123456;")).collect::<Vec<_>>().join("\n"),creation_date:None}}
+ fn preset()->ThemePreset{ThemePreset{name:"Synthetic theme".into(),author:"Fixture".into(),icon_base64:String::new(),color_data:SLOTS.iter().map(|key|format!("--{key}: #123456;")).collect::<Vec<_>>().join("\n"),creation_date:None,motion:None}}
+ #[test]fn motion_preset_roundtrips_and_rejects_invalid_profile(){
+  let base=root();
+  let mut p=preset();
+  p.motion=Some(ThemeMotionPreset{profile:"fluid".into(),speed:1.24,hover_lift:true,rolling_numbers:false,page_transitions:true,ambient_effects:false,chart_animations:true});
+  let saved=save_at(&base,p).unwrap();
+  let reloaded:ThemePreset=serde_json::from_str(&saved.content).unwrap();
+  let m=reloaded.motion.expect("motion should persist across save/reload");
+  assert_eq!(m.profile,"fluid");
+  assert_eq!(m.speed,1.25);
+  assert!(!m.rolling_numbers);
+  assert!(!m.ambient_effects);
+  assert!(m.chart_animations);
+  let mut bad=preset();
+  bad.motion=Some(ThemeMotionPreset{profile:"hyperdrive".into(),speed:1.0,hover_lift:true,rolling_numbers:true,page_transitions:true,ambient_effects:true,chart_animations:true});
+  assert!(save_at(&base,bad).is_err());
+  fs::remove_dir_all(base).unwrap();
+ }
  #[test]fn own_directory_stable_hash_roundtrip_replace_and_remove(){let base=root();let a=save_at(&base,preset()).unwrap();assert_eq!(a.file_name.len(),75);assert!(base.join("themes").join(&a.file_name).is_file());assert_eq!(list_at(&base).unwrap().files.len(),1);let mut edited=preset();edited.color_data="--color-buy: #abcdef;".into();let b=save_at(&base,edited).unwrap();assert_eq!(a.file_name,b.file_name);assert_eq!(list_at(&base).unwrap().files.len(),1);assert!(b.content.contains("#abcdef"));delete_at(&base,&b.file_name).unwrap();assert!(list_at(&base).unwrap().files.is_empty());fs::remove_dir_all(base).unwrap();}
  #[test]fn hand_placed_files_are_read_and_invalid_files_reported_without_raw_content(){let base=root();let dir=directory(&base).unwrap();let mut value=serde_json::to_value(preset()).unwrap();value["secret"]=serde_json::json!("DO_NOT_RETURN");fs::write(dir.join("manual.alecatheme"),value.to_string()).unwrap();fs::write(dir.join("broken.alecatheme"),"PRIVATE_INPUT_BAD_JSON").unwrap();let list=list_at(&base).unwrap();assert_eq!(list.files.len(),1);assert_eq!(list.errors.len(),1);assert!(!list.files[0].content.contains("DO_NOT_RETURN"));assert!(!list.errors[0].error.contains("PRIVATE_INPUT"));for name in ["../outside.alecatheme","C:\\outside.alecatheme",".hidden.alecatheme","x.json"]{assert!(read_file(&dir,name).is_err());assert!(delete_at(&base,name).is_err());}fs::remove_dir_all(base).unwrap();}
  #[test]fn bounds_and_css_rejection_preserve_prior_theme(){let base=root();let a=save_at(&base,preset()).unwrap();for color in ["--color-buy: url(https://example.com);","--unknown: #abcdef;","--color-buy: #abcdef;\n--color-buy: #123456;"]{let mut p=preset();p.color_data=color.into();assert!(save_at(&base,p).is_err());}let mut p=preset();p.icon_base64="x".repeat(22001);assert!(save_at(&base,p).is_err());assert_eq!(list_at(&base).unwrap().files.len(),1);assert_eq!(read_file(&directory(&base).unwrap(),&a.file_name).unwrap().file_name,a.file_name);let dir=directory(&base).unwrap();fs::write(dir.join("huge.alecatheme"),vec![b' ';MAX_BYTES as usize+1]).unwrap();assert_eq!(list_at(&base).unwrap().errors.len(),1);fs::remove_dir_all(base).unwrap();}

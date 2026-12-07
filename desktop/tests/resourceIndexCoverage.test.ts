@@ -636,6 +636,22 @@ test('zero-recipe standing/endgame resources never leak into missing filter and 
   );
 
   const ResourceSourcesMod = loadTsx('../src/ResourceSources.tsx', {
+    'motion/react': {
+      m: new Proxy(
+        {},
+        {
+          get:
+            (_t, tag: string) =>
+            ({ children, initial: _i, animate: _a, exit: _e, transition: _tr, ...rest }: Record<string, unknown>) =>
+              React.createElement(tag, rest, children as React.ReactNode),
+        },
+      ),
+    },
+    './MotionProvider': {
+      useMotion: () => ({ tier: 'full', reduced: false }),
+      modalBackdropProps: () => ({}),
+      modalPanelProps: () => ({}),
+    },
     './resourceDemand': { isInventoryAvailable },
     './resourceSourceModel': { resourceSources: (drops: unknown[]) => drops },
     './pendingCrafts': {

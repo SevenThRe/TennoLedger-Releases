@@ -145,7 +145,7 @@ export default function FarmRoutes({
  preferencesKey?:string;
 }){
  const L=(zh:string,english:string)=>en?english:zh;
- const {reduced}=useMotion();
+ const motion = useMotion(); const {reduced} = motion;
  const locationName=useDropLocation(en);
  const [initial]=useState(()=>loadPreferences(preferencesKey));
  const [includeFavorites,setIncludeFavorites]=useState(initial.value.includeFavorites);
@@ -648,7 +648,7 @@ export default function FarmRoutes({
       key="farm-routes-picker-modal"
       className="farmPickerShade"
       onMouseDown={e=>{if(e.target===e.currentTarget)setPickerOpen(false);}}
-      {...modalBackdropProps(reduced)}
+      {...modalBackdropProps(motion)}
      >
       <m.section
        ref={pickerDialogRef}
@@ -657,7 +657,7 @@ export default function FarmRoutes({
        role="dialog"
        aria-modal="true"
        aria-label={L('添加刷取目标','Add farm target')}
-       {...modalPanelProps(reduced)}
+       {...modalPanelProps(motion)}
       >
        <header className="farmPickerHeader">
         <div className="farmPickerTitle">

@@ -278,7 +278,7 @@ export default function OrdisReactionSettings({
   const [ordisAppearance, setOrdisAppearance] = useOrdisAppearance();
   const [ordisSoundEnabled, setOrdisSoundEnabled] = useOrdisSoundEnabled();
   const [subTab, setSubTab] = useState<OrdisSettingsSubTab>(initialSubTab);
-  const { reduced } = useMotion();
+  const motion = useMotion(); const { reduced } = motion;
 
   useEffect(() => {
     setSubTab(initialSubTab);
@@ -700,7 +700,7 @@ export default function OrdisReactionSettings({
         key={subTab}
         className="ordisSettingsSubPanel"
         role="tabpanel"
-        {...panelSwitchMotionProps(reduced)}
+        {...panelSwitchMotionProps(motion)}
       >
       {subTab === 'companion' && (
         <>

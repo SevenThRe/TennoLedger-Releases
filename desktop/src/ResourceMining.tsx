@@ -1,5 +1,7 @@
 import {useEffect,useMemo,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
+import {AnimatePresence,m} from 'motion/react';
+import {modalBackdropProps,modalPanelProps,useMotion} from './MotionProvider';
 import type {DetailItem} from './ItemDetails';
 import type {DemandCatalog} from './resourceDemand';
 import type {LiveCollection} from './useCollectionSnapshot';
@@ -113,6 +115,7 @@ export default function ResourceMining({catalog,items,snapshot,en,busy,canFavori
  const {scope:accountScope}=useAccounts();
  const storageKey=accountStorageKey('tennoledger.resources.mining.v1',accountScope);
  const L=(zh:string,eng:string)=>en?eng:zh;
+ const motion=useMotion();
  const [masteryPrefs]=useMasteryPreferences();
 
  const [prefs,setPrefs]=useState<MiningPrefs>(DEFAULT_PREFS);
@@ -622,15 +625,18 @@ export default function ResourceMining({catalog,items,snapshot,en,busy,canFavori
     )}
    </div>
 
-   {openedMineral&&portalTarget&&createPortal(
-    <div className="miningDetailShade" onClick={e=>{if(e.target===e.currentTarget)closeModal();}}>
-     <div
+   {portalTarget&&createPortal(
+    <AnimatePresence>
+    {openedMineral&&(
+    <m.div key="mining-detail-modal" className="miningDetailShade" {...modalBackdropProps(motion)} onClick={e=>{if(e.target===e.currentTarget)closeModal();}}>
+     <m.div
       ref={modalDialogRef}
       tabIndex={-1}
       className="miningDetailDialog"
       role="dialog"
       aria-modal="true"
       aria-labelledby="mining-detail-title"
+      {...modalPanelProps(motion)}
      >
       <header className="miningDrillHeader">
        <Artwork item={openedItem}/>
@@ -829,8 +835,10 @@ export default function ResourceMining({catalog,items,snapshot,en,busy,canFavori
         )}
        </div>
       </div>
-     </div>
-    </div>,
+     </m.div>
+    </m.div>
+    )}
+    </AnimatePresence>,
     portalTarget
    )}
   </div>

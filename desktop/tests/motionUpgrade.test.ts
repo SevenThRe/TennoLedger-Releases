@@ -146,7 +146,7 @@ test('G1.2 & G1.3: OrdisFloatWindow background pause, RivenHistory ECharts, Anim
   assert.match(floatWin, /visibilitychange/);
 
   const rivenHistory = readSrc('RivenHistory.tsx');
-  assert.match(rivenHistory, /chartAnimationConfig\(reduced\)/);
+  assert.match(rivenHistory, /chartAnimationConfig\((reduced|motion)\)/);
   assert.doesNotMatch(rivenHistory, /animation\s*:\s*false/);
 
   const animatedComponents = [
@@ -224,11 +224,11 @@ test('custom themes keep underline and TabPill tabs transparent and workspace pa
   );
 
   const settingsTsx = readSrc('Settings.tsx');
-  assert.match(settingsTsx, /panelSwitchMotionProps\(reduced\)/);
+  assert.match(settingsTsx, /panelSwitchMotionProps\((reduced|motion)\)/);
 
   const ordisReactionSettings = readSrc('OrdisReactionSettings.tsx');
   assert.match(ordisReactionSettings, /<TabPill\s+layoutId="ordis-settings-subtab-pill"/);
-  assert.match(ordisReactionSettings, /panelSwitchMotionProps\(reduced\)/);
+  assert.match(ordisReactionSettings, /panelSwitchMotionProps\((reduced|motion)\)/);
 
   const styleBook = readSrc('OrdisStyleBookPanel.tsx');
   assert.match(styleBook, /<TabPill\s+layoutId="ordis-style-source-pill"/);
@@ -236,9 +236,9 @@ test('custom themes keep underline and TabPill tabs transparent and workspace pa
   const resources = readSrc('Resources.tsx');
   assert.match(resources, /<TabPill\s+layoutId="resource-view-pill"/);
   assert.match(resources, /<TabPill\s+layoutId="resource-ownership-pill"/);
-  assert.match(resources, /panelSwitchMotionProps\(reduced\)/);
+  assert.match(resources, /panelSwitchMotionProps\((reduced|motion)\)/);
 
   const worldPanel = readSrc('WorldPanel.tsx');
   assert.match(worldPanel, /<TabPill\s+layoutId="world-panel-tab-line"/);
-  assert.match(worldPanel, /panelSwitchMotionProps\(reduced\)/);
+  assert.match(worldPanel, /panelSwitchMotionProps\((reduced|motion)\)/);
 });

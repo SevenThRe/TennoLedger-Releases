@@ -1165,7 +1165,7 @@ html[data-custom-theme='true'] .todoHudRoot input.todoHudQuickInput {
 /* Portal Tooltip */
 .todoHudPortalTooltip {
   position: fixed;
-  z-index: 9999;
+  z-index: var(--z-tooltip, 1500);
   max-width: 248px;
   padding: 5px 8px;
   border-radius: 7px;

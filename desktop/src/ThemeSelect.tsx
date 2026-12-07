@@ -104,13 +104,13 @@ function isTypeaheadKey(event:ReactKeyboardEvent,hasBuffer:boolean):boolean{
 }
 
 /** Theme-owned popup: avoids OS select colours and clipping by scroll panels. */
-export default function ThemeSelect({label,value,options,onChange,disabled=false}:{label:string;value:string;options:readonly (readonly string[])[];onChange:(value:string)=>void;disabled?:boolean}){
+export default function ThemeSelect({label,value,options,onChange,disabled=false,className}:{label:string;value:string;options:readonly (readonly string[])[];onChange:(value:string)=>void;disabled?:boolean;className?:string}){
  const id=useId(),trigger=useRef<HTMLButtonElement>(null),menu=useRef<HTMLDivElement>(null);
  const pendingFocusIndex=useRef<number|null>(null);
  const typeaheadRef=useRef<TypeaheadBuffer|null>(null);
  if(!typeaheadRef.current)typeaheadRef.current=createTypeaheadBuffer();
  const [open,setOpen]=useState(false),[position,setPosition]=useState({left:0,top:0,minWidth:120,maxWidth:320,maxHeight:320,up:false});
- const {reduced}=useMotion();
+ const motion = useMotion(); const {reduced} = motion;
 
  const focusOption=(index:number)=>{
   const buttons=Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('button')??[]);
@@ -209,7 +209,7 @@ export default function ThemeSelect({label,value,options,onChange,disabled=false
   };
  },[open,disabled]);
 
- return <><button ref={trigger} type="button" className="themeSelectTrigger" disabled={disabled} aria-label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open?id:undefined} onClick={()=>{if(!disabled){if(open)close(false);else setOpen(true);}}} onKeyDown={e=>{
+ return <><button ref={trigger} type="button" className={className?`themeSelectTrigger ${className}`:'themeSelectTrigger'} disabled={disabled} aria-label={label} aria-haspopup="menu" aria-expanded={open} aria-controls={open?id:undefined} onClick={()=>{if(!disabled){if(open)close(false);else setOpen(true);}}} onKeyDown={e=>{
   if(disabled)return;
   if(e.key==='ArrowDown'||e.key==='ArrowUp'){
    e.preventDefault();
@@ -222,7 +222,7 @@ export default function ThemeSelect({label,value,options,onChange,disabled=false
    if(!open)setOpen(true);
    else if(match>=0)focusOption(match);
   }
- }}><span>{options.find(o=>o[0]===value)?.[1]??value}</span><ChevronDownIcon/></button>{typeof document!=='undefined'&&createPortal(<AnimatePresence>{open&&!disabled&&<m.div key={id} ref={menu} id={id} className="themeSelectMenu" role="menu" aria-label={label} style={{left:position.left,top:position.top,minWidth:position.minWidth,maxWidth:position.maxWidth,maxHeight:position.maxHeight}} {...popoverMotionProps(reduced,position.up?'top':'bottom')} onKeyDown={e=>{
+ }}><span>{options.find(o=>o[0]===value)?.[1]??value}</span><ChevronDownIcon/></button>{typeof document!=='undefined'&&createPortal(<AnimatePresence>{open&&!disabled&&<m.div key={id} ref={menu} id={id} className="themeSelectMenu" role="menu" aria-label={label} style={{left:position.left,top:position.top,minWidth:position.minWidth,maxWidth:position.maxWidth,maxHeight:position.maxHeight}} {...popoverMotionProps(motion,position.up?'top':'bottom')} onKeyDown={e=>{
   const buttons=Array.from(menu.current?.querySelectorAll<HTMLButtonElement>('button')??[]),index=buttons.indexOf(document.activeElement as HTMLButtonElement);
   if(e.key==='Tab'){
    e.preventDefault();

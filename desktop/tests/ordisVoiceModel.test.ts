@@ -3,13 +3,24 @@ import assert from 'node:assert/strict';
 import {
   DAFEIYU_WAKE_PHRASES,
   DAKLO_WAKE_PHRASES,
+  GEMINI_API_DEFAULT_BASE_URL,
+  GEMINI_STT_DEFAULT_MODEL,
+  GEMINI_TTS_DEFAULT_MODEL,
+  GEMINI_TTS_DEFAULT_VOICE,
   ORDIS_STT_PRESETS,
+  ORDIS_VOICE_GOOGLE_KEY_PROFILE,
+  ORDIS_VOICE_STT_KEY_PROFILE,
   ORDIS_VOICE_TTS_KEY_PROFILE,
   DEFAULT_ORDIS_WAKE_PHRASES,
+  WARFRAME_STT_CUSTOM_VOCABULARY,
   analyzeVoiceFrameFeatures,
   appendRecentTtsUtterance,
+  buildGeminiInteractionsUrl,
+  buildGeminiModelsProbeUrl,
+  buildGeminiTranscribeRequestSpec,
   buildMultipartFormData,
   buildSttEndpointUrl,
+  buildSttProviderSwitchPatch,
   buildTtsProviderSwitchPatch,
   buildTtsRequestSpec,
   buildWarframeSttPrompt,
@@ -19,13 +30,18 @@ import {
   defaultOrdisVoicePrefs,
   detectParalinguisticCue,
   encodePcm16Wav,
+  extractGeminiInteractionAudioBase64,
+  extractGeminiInteractionText,
   isLikelyOrdisSelfEcho,
+  isOfficialGoogleGeminiHost,
   markRecentTtsUtteranceEnded,
   matchesOrdisWakePhrase,
   parseOrdisVoicePrefs,
   prepareTextForOrdisSpeech,
   resolveCompanionVoiceDspPreset,
   resolveCompanionWakePhrases,
+  resolveGeminiSpeechStyle,
+  resolveGeminiVoiceKeyProfile,
   resolveOrdisMoodProsody,
   serializeOrdisVoicePrefs,
   splitGlitchSpeechSegments,
@@ -666,4 +682,194 @@ test('voice DSP presets, mood prosody, markup, and wake phrases differentiate da
   const dafeiyuWake = matchesOrdisWakePhrase('大肥鱼，看看今天的遗物', resolveCompanionWakePhrases('dafeiyu'));
   assert.equal(dafeiyuWake.matched, true);
   assert.equal(dafeiyuWake.strippedPrompt, '看看今天的遗物');
+});
+
+test('Gemini 3.8 TTS and Gemini 3.5 Transcribe specs, key reuse, and response extractors work cleanly', () => {
+  const base = defaultOrdisVoicePrefs();
+  const geminiTts = { ...base, ...buildTtsProviderSwitchPatch('gemini_tts') };
+  assert.equal(geminiTts.ttsProvider, 'gemini_tts');
+  assert.equal(geminiTts.ttsBaseUrl, GEMINI_API_DEFAULT_BASE_URL);
+  assert.equal(geminiTts.ttsModel, GEMINI_TTS_DEFAULT_MODEL);
+  assert.equal(geminiTts.ttsVoice, GEMINI_TTS_DEFAULT_VOICE);
+
+  const geminiStt = { ...base, ...buildSttProviderSwitchPatch('gemini_transcribe') };
+  assert.equal(geminiStt.sttProvider, 'gemini_transcribe');
+  assert.equal(geminiStt.sttBaseUrl, GEMINI_API_DEFAULT_BASE_URL);
+  assert.equal(geminiStt.sttModel, GEMINI_STT_DEFAULT_MODEL);
+
+  const rt = parseOrdisVoicePrefs(
+    serializeOrdisVoicePrefs({
+      ...geminiTts,
+      ...buildSttProviderSwitchPatch('gemini_transcribe'),
+      ttsEnabled: true,
+    }),
+  );
+  assert.equal(rt.ttsProvider, 'gemini_tts');
+  assert.equal(rt.sttProvider, 'gemini_transcribe');
+  assert.equal(rt.ttsModel, GEMINI_TTS_DEFAULT_MODEL);
+  assert.equal(rt.sttModel, GEMINI_STT_DEFAULT_MODEL);
+
+  // Key profile reuse: dedicated key wins, google key reused only on official host
+  assert.equal(isOfficialGoogleGeminiHost(GEMINI_API_DEFAULT_BASE_URL), true);
+  assert.equal(isOfficialGoogleGeminiHost('https://proxy.example.com/v1beta'), false);
+  assert.equal(
+    resolveGeminiVoiceKeyProfile(
+      GEMINI_API_DEFAULT_BASE_URL,
+      [ORDIS_VOICE_GOOGLE_KEY_PROFILE],
+      ORDIS_VOICE_TTS_KEY_PROFILE,
+    ),
+    ORDIS_VOICE_GOOGLE_KEY_PROFILE,
+  );
+  assert.equal(
+    resolveGeminiVoiceKeyProfile(
+      GEMINI_API_DEFAULT_BASE_URL,
+      [ORDIS_VOICE_GOOGLE_KEY_PROFILE, ORDIS_VOICE_TTS_KEY_PROFILE],
+      ORDIS_VOICE_TTS_KEY_PROFILE,
+    ),
+    ORDIS_VOICE_TTS_KEY_PROFILE,
+  );
+  assert.equal(
+    resolveGeminiVoiceKeyProfile(
+      'https://proxy.example.com/v1beta',
+      [ORDIS_VOICE_GOOGLE_KEY_PROFILE],
+      ORDIS_VOICE_STT_KEY_PROFILE,
+    ),
+    null,
+  );
+
+  // URL normalization
+  assert.equal(
+    buildGeminiInteractionsUrl('https://generativelanguage.googleapis.com/v1beta'),
+    'https://generativelanguage.googleapis.com/v1beta/interactions',
+  );
+  assert.equal(
+    buildGeminiModelsProbeUrl('https://generativelanguage.googleapis.com/v1beta/interactions'),
+    'https://generativelanguage.googleapis.com/v1beta/models',
+  );
+
+  // Gemini TTS missing key fails cleanly
+  const missingTtsKey = buildTtsRequestSpec(geminiTts, '指挥官好', false);
+  assert.equal(missingTtsKey.ok, false);
+
+  // Gemini TTS with reused google key + glitch style
+  const okTts = buildTtsRequestSpec(geminiTts, '准备彻底粉碎一切', true, {
+    keyProfileId: ORDIS_VOICE_GOOGLE_KEY_PROFILE,
+    mood: 'glitch',
+    glitchVoice: true,
+  });
+  assert.equal(okTts.ok, true);
+  if (okTts.ok) {
+    assert.equal(okTts.transport, 'http_gemini_json');
+    assert.equal(okTts.url, 'https://generativelanguage.googleapis.com/v1beta/interactions');
+    assert.equal(
+      okTts.headers['x-goog-api-key'],
+      buildProfileKeySentinel(ORDIS_VOICE_GOOGLE_KEY_PROFILE),
+    );
+    assert.equal(okTts.headers.Authorization, undefined);
+    const body = JSON.parse(okTts.body) as {
+      model: string;
+      input: Array<{ content: Array<{ text: string; annotations: Array<{ type: string; style: string }> }> }>;
+      response_format: { type: string; mime_type: string };
+      generation_config: { speech_config: Array<{ voice: string }> };
+    };
+    assert.equal(body.model, 'gemini-3.8-flash-tts');
+    assert.equal(body.input[0].content[0].text, '准备彻底粉碎一切');
+    assert.equal(body.input[0].content[0].annotations[0].type, 'speech_metadata');
+    assert.equal(
+      body.input[0].content[0].annotations[0].style,
+      resolveGeminiSpeechStyle('glitch', true, geminiTts.ttsRate),
+    );
+    assert.equal(body.response_format.type, 'audio');
+    assert.equal(body.response_format.mime_type, 'audio/wav');
+    assert.equal(body.generation_config.speech_config[0].voice, 'Kore');
+  }
+
+  // Gemini audio extractor handles standard Interactions steps[] and output_audio fallback
+  assert.equal(
+    extractGeminiInteractionAudioBase64({
+      steps: [
+        { type: 'user_input', content: [{ type: 'text', text: 'hi' }] },
+        {
+          type: 'model_output',
+          content: [{ type: 'audio', mime_type: 'audio/wav', data: 'UklGRg==' }],
+        },
+      ],
+    }),
+    'UklGRg==',
+  );
+  assert.equal(
+    extractGeminiInteractionAudioBase64({ output_audio: { data: 'QUJDRA==' } }),
+    'QUJDRA==',
+  );
+
+  // Gemini Transcribe request spec + text extraction
+  const missingSttKey = buildGeminiTranscribeRequestSpec(geminiStt, 'UklGRg==', {
+    keyProfileId: null,
+  });
+  assert.equal(missingSttKey.ok, false);
+
+  const zhStt = buildGeminiTranscribeRequestSpec(
+    { ...geminiStt, sttLang: 'zh-CN' },
+    'UklGRg==',
+    { keyProfileId: ORDIS_VOICE_GOOGLE_KEY_PROFILE },
+  );
+  assert.equal(zhStt.ok, true);
+  if (zhStt.ok) {
+    assert.equal(zhStt.url, 'https://generativelanguage.googleapis.com/v1beta/interactions');
+    assert.equal(
+      zhStt.headers['x-goog-api-key'],
+      buildProfileKeySentinel(ORDIS_VOICE_GOOGLE_KEY_PROFILE),
+    );
+    const body = JSON.parse(zhStt.body) as {
+      model: string;
+      input: Array<{ type: string; data: string; mime_type: string }>;
+      generation_config: {
+        transcription_config: {
+          mode: string;
+          language_codes: string[];
+          custom_vocabulary: string[];
+        };
+      };
+    };
+    assert.equal(body.model, 'gemini-3.5-transcribe');
+    assert.equal(body.input[0].type, 'audio');
+    assert.equal(body.input[0].mime_type, 'audio/wav');
+    assert.equal(body.input[0].data, 'UklGRg==');
+    assert.equal(body.generation_config.transcription_config.mode, 'smart');
+    assert.deepEqual(body.generation_config.transcription_config.language_codes, ['cmn-Hans-CN']);
+    assert.equal(
+      body.generation_config.transcription_config.custom_vocabulary.length,
+      WARFRAME_STT_CUSTOM_VOCABULARY.length,
+    );
+    assert.ok(body.generation_config.transcription_config.custom_vocabulary.includes('裂罅'));
+  }
+
+  const autoStt = buildGeminiTranscribeRequestSpec(
+    { ...geminiStt, sttLang: 'auto' },
+    'UklGRg==',
+    { keyProfileId: ORDIS_VOICE_STT_KEY_PROFILE },
+  );
+  assert.equal(autoStt.ok, true);
+  if (autoStt.ok) {
+    const body = JSON.parse(autoStt.body) as {
+      generation_config: { transcription_config: { language_codes: string[] } };
+    };
+    assert.deepEqual(body.generation_config.transcription_config.language_codes, []);
+  }
+
+  assert.equal(
+    extractGeminiInteractionText({
+      steps: [
+        {
+          type: 'model_output',
+          content: [{ type: 'text', text: '帮我查一下 Wisp Prime 紫卡行情' }],
+        },
+      ],
+    }),
+    '帮我查一下 Wisp Prime 紫卡行情',
+  );
+  assert.equal(
+    extractGeminiInteractionText({ output_text: 'Check Axi relics' }),
+    'Check Axi relics',
+  );
 });

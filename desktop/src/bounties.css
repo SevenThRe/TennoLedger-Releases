@@ -364,8 +364,7 @@
 .bountySubActions{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
 
 .bountyExplorerFilters{display:flex;flex-direction:column;gap:7px;margin-bottom:10px}
-.bountySearchBox{display:flex;align-items:center;gap:8px;padding:3px 9px;min-height:34px;border-radius:8px;border:1px solid var(--ui-line);background:var(--color-bg-2,#191f30)}
-.bountySearchBox input{flex:1;min-width:0;border:0;outline:none;background:transparent;color:var(--color-text);font:inherit;font-size:12px}
+.bountySearchBox{--search-bg:var(--color-bg-2,#191f30);width:100%}
 .bountyFilterRow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
 @media(min-width:1360px){.bountyFilterRow{grid-template-columns:repeat(6,minmax(0,1fr))}}
 .bountyFilterRow .themeSelectTrigger{width:100%;height:32px;padding:0 9px;border-radius:7px;background:var(--color-bg-2,#191f30);border:1px solid var(--ui-line);font-size:12px}
@@ -408,7 +407,7 @@
 .bountyEmpty{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:28px 16px;text-align:center;color:var(--bounty-muted)}
 .bountyEmpty svg{width:24px;height:24px}
 
-.bountyModalBackdrop{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,9,16,.72);backdrop-filter:blur(var(--motion-t2-blur,4px))}
+.bountyModalBackdrop{position:fixed;inset:0;z-index:var(--z-modal,500);display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(6,9,16,.72);backdrop-filter:blur(var(--motion-t2-blur,4px))}
 .bountyModalPanel{display:flex;flex-direction:column;gap:14px;width:min(480px,100%);max-height:calc(100vh - 48px);overflow:auto;padding:16px 18px;border-radius:14px;border:1px solid var(--ui-line-strong,#43506e);background:var(--color-bg-2,#191f30);color:var(--color-text,#eef0fa);box-shadow:0 20px 50px rgba(0,0,0,.55)}
 .bountyModalPanel.compact{width:min(400px,100%)}
 .bountyModalHead{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-bottom:10px;border-bottom:1px solid var(--ui-line,#2e374d)}

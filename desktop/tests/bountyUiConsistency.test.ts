@@ -117,6 +117,10 @@ test('Bounties.tsx obeys UI hygiene, Current copy replacement, and renders SSR c
     __esModule:true,
     default:(props:{label:string;value:string})=>React.createElement('button',{type:'button','aria-label':props.label},props.value),
    },
+   './SearchInput':{
+    __esModule:true,
+    default:(props:{ariaLabel?:string;placeholder?:string;value?:string})=>React.createElement('input',{type:'text','aria-label':props.ariaLabel,placeholder:props.placeholder,defaultValue:props.value}),
+   },
    './useCollectionSnapshot':{useCollectionSnapshot:()=>null},
    './itemNames':itemNames,
    './bountyModel':bountyModel,

@@ -1,6 +1,17 @@
-import { useEffect, useState } from 'react';
-import { useAppearance } from './useUiPreferences';
-import { resolveMotionTier, type MotionTier } from './motionModel';
+import { useEffect, useMemo, useState } from 'react';
+import { useTheme } from './useTheme';
+import { useMotionPreferences } from './useMotionPreferences';
+import {
+  resolveMotionFromPreferences,
+  type MotionAuthorityMode,
+  type MotionDurationSet,
+  type MotionPreferences,
+  type MotionProfileId,
+  type MotionResolutionSource,
+  type MotionSpringSet,
+  type MotionTier,
+  type ThemeMotionConfig,
+} from './motionModel';
 
 function readSystemReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -12,12 +23,21 @@ function readSystemReducedMotion(): boolean {
 export type MotionState = {
   tier: MotionTier;
   reduced: boolean;
+  source: MotionResolutionSource;
+  mode: MotionAuthorityMode;
+  preferences: MotionPreferences;
   userReduced: boolean;
   systemReduced: boolean;
+  profile: MotionProfileId;
+  config: ThemeMotionConfig;
+  springs: MotionSpringSet;
+  durations: MotionDurationSet;
+  cssProperties: Record<string, string>;
 };
 
 export function useMotionTier(): MotionState {
-  const [appearance] = useAppearance();
+  const { preferences } = useMotionPreferences();
+  const [theme] = useTheme();
   const [systemReduced, setSystemReduced] = useState<boolean>(readSystemReducedMotion);
 
   useEffect(() => {
@@ -34,12 +54,22 @@ export function useMotionTier(): MotionState {
     return undefined;
   }, []);
 
-  const userReduced = appearance.reducedMotion;
-  const tier = resolveMotionTier(userReduced, systemReduced);
+  const resolved = useMemo(
+    () => resolveMotionFromPreferences(preferences, theme?.motion, systemReduced),
+    [preferences, theme?.motion, systemReduced],
+  );
   return {
-    tier,
-    reduced: tier === 'reduced',
-    userReduced,
+    tier: resolved.tier,
+    reduced: resolved.reduced,
+    source: resolved.source,
+    mode: resolved.mode,
+    preferences,
+    userReduced: preferences.mode === 'reduced',
     systemReduced,
+    profile: resolved.config.profile,
+    config: resolved.config,
+    springs: resolved.springs,
+    durations: resolved.durations,
+    cssProperties: resolved.cssProperties,
   };
 }

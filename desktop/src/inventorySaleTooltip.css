@@ -1,4 +1,4 @@
-.inventorySaleTooltip{position:fixed;z-index:9500;width:360px;max-width:calc(100vw - 16px);padding:10px 12px;border:1px solid var(--ui-line-strong,rgba(255,255,255,.22));border-radius:10px;background:var(--color-bg-2,#171e30);color:var(--color-text,#fff);box-shadow:0 12px 32px #0009;font-size:12px;line-height:17px;box-sizing:border-box;animation:inventorySaleTooltipEnter 100ms ease-out}
+.inventorySaleTooltip{position:fixed;z-index:var(--z-tooltip,1500);width:360px;max-width:calc(100vw - 16px);padding:10px 12px;border:1px solid var(--ui-line-strong,rgba(255,255,255,.22));border-radius:10px;background:var(--color-bg-2,#171e30);color:var(--color-text,#fff);box-shadow:0 12px 32px #0009;font-size:12px;line-height:17px;box-sizing:border-box;animation:inventorySaleTooltipEnter 100ms ease-out}
 .inventorySaleTooltip.tone-conflict{border-color:rgba(244,162,156,.5)}
 .inventorySaleTooltip.tone-spare{border-color:rgba(156,220,204,.45)}
 

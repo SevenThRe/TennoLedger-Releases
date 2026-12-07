@@ -9,6 +9,7 @@
   --ease-out-expo: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
   --ease-in-out-sine: cubic-bezier(0.37, 0, 0.63, 1);
+  --motion-speed: 1;
 
   /* Tier 1 — Functional micro-feedback */
   --motion-t1-fast: 110ms;
@@ -25,10 +26,14 @@
   --motion-t2-lift: -2px;
   --motion-t2-scale-from: 0.97;
   --motion-t2-blur: 14px;
+  --motion-blur-sm: 4px;
+  --motion-blur-md: 8px;
+  --motion-blur-lg: 14px;
 }
 
 :root[data-motion-tier='reduced'],
 :root[data-reduced-motion='true'] {
+  --motion-speed: 0.8;
   --motion-t1-fast: 80ms;
   --motion-t1-base: 100ms;
   --motion-t1-fade: 90ms;
@@ -42,11 +47,15 @@
   --motion-t2-lift: 0px;
   --motion-t2-scale-from: 1;
   --motion-t2-blur: 0px;
+  --motion-blur-sm: 0px;
+  --motion-blur-md: 0px;
+  --motion-blur-lg: 0px;
   scroll-behavior: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion-tier='full']) {
+    --motion-speed: 0.8;
     --motion-t1-fast: 80ms;
     --motion-t1-base: 100ms;
     --motion-t1-fade: 90ms;
@@ -60,6 +69,9 @@
     --motion-t2-lift: 0px;
     --motion-t2-scale-from: 1;
     --motion-t2-blur: 0px;
+    --motion-blur-sm: 0px;
+    --motion-blur-md: 0px;
+    --motion-blur-lg: 0px;
     scroll-behavior: auto;
   }
 }
@@ -211,7 +223,7 @@
 }
 
 .motionStarPop {
-  animation: motionStarPop 280ms var(--ease-out-expo);
+  animation: motionStarPop calc(280ms * var(--motion-speed, 1)) var(--ease-out-expo);
 }
 
 /* Single-shot highlight pulse (M-06 Todo / M-10 TradeFinish — composited ::after ring) */
@@ -241,7 +253,7 @@
   border-radius: inherit;
   border: 2px solid color-mix(in srgb, var(--color-tab-lighter) 65%, transparent);
   pointer-events: none;
-  animation: motionFocusPulse 620ms var(--ease-out-expo) 1 forwards;
+  animation: motionFocusPulse calc(620ms * var(--motion-speed, 1)) var(--ease-out-expo) 1 forwards;
 }
 
 /* Copy confirmation micro-flash (M-10, composited ::after opacity flash) */
@@ -265,7 +277,7 @@
   border-radius: inherit;
   pointer-events: none;
   background: color-mix(in srgb, var(--color-buy-active) 24%, transparent);
-  animation: motionCopyFlash 320ms ease-out 1 forwards;
+  animation: motionCopyFlash calc(320ms * var(--motion-speed, 1)) ease-out 1 forwards;
 }
 
 /* Live market price uptick / downtick flash utilities (G1.3, composited opacity overlay) */
@@ -290,7 +302,7 @@
   inset: -1px -4px;
   border-radius: 5px;
   pointer-events: none;
-  animation: motionPriceTickFlash 480ms var(--ease-out-expo) 1 forwards;
+  animation: motionPriceTickFlash calc(480ms * var(--motion-speed, 1)) var(--ease-out-expo) 1 forwards;
 }
 
 .motionPriceUp::after {
@@ -384,7 +396,7 @@
     transparent 85%
   );
   will-change: transform;
-  animation: motionSkeletonSweep 1.35s ease-in-out infinite;
+  animation: motionSkeletonSweep calc(1350ms * var(--motion-speed, 1)) ease-in-out infinite;
 }
 
 /* Warframe Orokin milestone gleam (#4, Tier 2, theme-token driven) */
@@ -415,7 +427,7 @@
     color-mix(in srgb, var(--color-text) 72%, var(--color-tab-lighter)) 52%,
     transparent 100%
   );
-  animation: motionRankGleam 950ms var(--ease-out-expo) 1 forwards;
+  animation: motionRankGleam calc(950ms * var(--motion-speed, 1)) var(--ease-out-expo) 1 forwards;
 }
 
 /* Single-shot success ripple (#4: trade completion / set complete — composited ::after ring) */
@@ -445,7 +457,7 @@
   border-radius: inherit;
   border: 2px solid color-mix(in srgb, var(--color-buy-active) 76%, var(--color-text));
   pointer-events: none;
-  animation: motionSuccessRipple 680ms var(--ease-out-expo) 1 forwards;
+  animation: motionSuccessRipple calc(680ms * var(--motion-speed, 1)) var(--ease-out-expo) 1 forwards;
 }
 
 /* Subtle sync completion heartbeat (#4: PlayerCard / Collector — composited ::after ring) */
@@ -475,7 +487,7 @@
   border-radius: inherit;
   border: 2px solid color-mix(in srgb, var(--color-buy-active) 62%, var(--color-tab-lighter));
   pointer-events: none;
-  animation: motionSyncPulse 780ms var(--ease-out-expo) 1 forwards;
+  animation: motionSyncPulse calc(780ms * var(--motion-speed, 1)) var(--ease-out-expo) 1 forwards;
 }
 
 /* Scroll-aware toolbar elevation (#3) */
@@ -505,6 +517,65 @@
 .motionCopyBtn.is-copied {
   color: color-mix(in srgb, var(--color-buy-active) 76%, var(--color-text)) !important;
   border-color: color-mix(in srgb, var(--color-buy-active) 52%, var(--ui-line-strong)) !important;
+  animation: motionActionPop var(--motion-t2-enter, 220ms) var(--ease-out-expo, ease) 1;
+}
+
+/* Tactile single-shot confirmation micro-bounce (Tier 2, compositor transform) */
+@keyframes motionActionPop {
+  0% {
+    transform: scale(0.95);
+  }
+  55% {
+    transform: scale(1.035);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.motionActionPop {
+  animation: motionActionPop var(--motion-t2-enter, 220ms) var(--ease-out-expo, ease) 1;
+}
+
+/* Orokin diagonal micro-sheen on hover for primary CTAs (Tier 2, theme-token driven) */
+@keyframes motionOrokinSheenSweep {
+  0% {
+    transform: translate3d(-140%, 0, 0) skewX(-20deg);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translate3d(240%, 0, 0) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+.motionOrokinSheen {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.motionOrokinSheen::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 46%;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--color-tab-lighter) 42%, transparent) 50%,
+    transparent 100%
+  );
+  transform: translate3d(-140%, 0, 0) skewX(-20deg);
+}
+
+.motionOrokinSheen:not(:disabled):hover::before {
+  animation: motionOrokinSheenSweep calc(520ms * var(--motion-speed, 1)) var(--ease-out-expo, ease) 1 forwards;
 }
 
 /* Three-Tier Reduced Motion: unify [data-motion-tier='reduced'], [data-reduced-motion='true'], AND OS media query */
@@ -554,6 +625,15 @@
   transform: none;
 }
 
+:root[data-motion-tier='reduced'] .motionCopyBtn.is-copied,
+:root[data-reduced-motion='true'] .motionCopyBtn.is-copied,
+:root[data-motion-tier='reduced'] .motionActionPop,
+:root[data-reduced-motion='true'] .motionActionPop,
+:root[data-motion-tier='reduced'] .motionOrokinSheen::before,
+:root[data-reduced-motion='true'] .motionOrokinSheen::before {
+  animation: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root:not([data-motion-tier='full']) .motionStarPop,
   :root:not([data-motion-tier='full']) .motionFocusPulse::after,
@@ -587,6 +667,12 @@
   :root:not([data-motion-tier='full']) .motionCopyBtn:active:not(:disabled) {
     transform: none;
   }
+
+  :root:not([data-motion-tier='full']) .motionCopyBtn.is-copied,
+  :root:not([data-motion-tier='full']) .motionActionPop,
+  :root:not([data-motion-tier='full']) .motionOrokinSheen::before {
+    animation: none;
+  }
 }
 
 /* Structured skeleton layout helpers */
@@ -606,6 +692,60 @@
   height: 44px;
   border-radius: 9px;
   margin: 0 0 10px;
+}
+
+/* Capped GPU-composited card/list stagger reveal (<= 180ms total spread, Tier 2) */
+@keyframes motionStaggerReveal {
+  from {
+    opacity: 0;
+    transform: translate3d(0, var(--motion-t2-distance, 8px), 0) scale(var(--motion-t2-scale-from, 0.98));
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.motionStaggerItem {
+  animation: motionStaggerReveal var(--motion-t2-enter, 220ms) var(--ease-out-expo, ease) both;
+  animation-delay: calc(min(var(--stagger-i, 0), 7) * 22ms * var(--motion-speed, 1));
+}
+
+:root[data-motion-tier='reduced'] .motionStaggerItem,
+:root[data-reduced-motion='true'] .motionStaggerItem,
+:root[data-motion-page-transitions='false'] .motionStaggerItem {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root:not([data-motion-tier='full']) .motionStaggerItem {
+    animation: none;
+  }
+}
+
+:root[data-motion-hover-lift='false'] {
+  --motion-t2-lift: 0px;
+}
+
+:root[data-motion-ambient='false'] {
+  --motion-t2-blur: 0px;
+  --motion-blur-sm: 0px;
+  --motion-blur-md: 0px;
+  --motion-blur-lg: 0px;
+  --motion-t2-sweep: 0ms;
+}
+
+:root[data-motion-ambient='false'] .motionTabUnderline {
+  box-shadow: none;
+}
+
+:root[data-motion-ambient='false'] .motionRankGleam::after,
+:root[data-motion-ambient='false'] .motionSuccessRipple::after,
+:root[data-motion-ambient='false'] .motionSyncPulse::after,
+:root[data-motion-ambient='false'] .motionFocusPulse::after,
+:root[data-motion-ambient='false'] .motionOrokinSheen::before {
+  animation: none;
+  display: none;
 }
 
 /* Pause decorative infinite CSS loops when TennoLedger is unfocused/backgrounded to protect game frame pacing */

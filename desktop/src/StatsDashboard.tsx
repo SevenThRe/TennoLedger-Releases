@@ -66,7 +66,7 @@ export default function StatsDashboard({points,trades,exchanges=[]}:{points:read
 
 function StatsChart({series,field,mode,range,label}:{series:[number,number|null][];field:StatsField;mode:'balance'|'change';range:DateRange;label:string}){
  const root=useRef<HTMLDivElement>(null),chartRef=useRef<echarts.ECharts|null>(null),balance=balanceFields.includes(field as typeof balanceFields[number]);
- const {reduced}=useMotion();
+ const motion=useMotion();
  useEffect(()=>{
   const el=root.current;
   if(!el)return;
@@ -85,7 +85,7 @@ function StatsChart({series,field,mode,range,label}:{series:[number,number|null]
   if(!el||!chart||chart.isDisposed())return;
   const accent=getComputedStyle(el).getPropertyValue('--color-tab-lighter').trim()||'#aa87ec';
   const opt:echarts.EChartsOption={
-   ...chartAnimationConfig(reduced),
+   ...chartAnimationConfig(motion),
    tooltip:{trigger:'axis',confine:true},
    grid:{left:55,right:20,top:25,bottom:42},
    xAxis:{type:'time',min:range.start,max:range.end+dayMs-1,axisLabel:{color:'#b3bdd1'},splitLine:{show:false}},
@@ -93,7 +93,7 @@ function StatsChart({series,field,mode,range,label}:{series:[number,number|null]
    series:[{name:label,type:balance&&mode==='balance'?'line':'bar',connectNulls:false,showSymbol:true,symbolSize:5,data:series,itemStyle:{color:accent},lineStyle:{width:2},areaStyle:balance&&mode==='balance'?{color:accent,opacity:0.14}:undefined}],
   };
   chart.setOption(opt,{notMerge:true});
- },[series,field,mode,range,label,balance,reduced]);
+ },[series,field,mode,range,label,balance,motion.reduced,motion.config.chartAnimations,motion.config.speed]);
  return <div className="statsChartHost"><div ref={root} className="statsSingleChart" role="img" aria-label={label}/>{!series.some(([,n])=>n!==null)&&<p className="statsChartEmpty">—</p>}</div>;
 }
 
@@ -111,10 +111,10 @@ function ActivityDetails({range,days,en}:{range:DateRange;days:ActivityDay[];en:
 
 function StatsDialog({children,label,onClose,expanded=false}:{children:ReactNode;label:string;onClose:()=>void;expanded?:boolean}){
  const ref=useRef<HTMLDivElement>(null);
- const {reduced}=useMotion();
+ const motion=useMotion();
  useEscapeHandler(true,()=>{if(ref.current?.inert)return false;onClose();});
  useEffect(()=>{const previous=document.activeElement as HTMLElement|null,background=Array.from(document.body.children).filter((el):el is HTMLElement=>el instanceof HTMLElement&&el!==ref.current).map(el=>({el,inert:el.inert}));background.forEach(({el})=>{el.inert=true;});ref.current?.querySelector<HTMLButtonElement>('button')?.focus();const key=(event:KeyboardEvent)=>{if(ref.current?.inert)return;if(event.key==='Tab'){const list=Array.from(ref.current?.querySelectorAll<HTMLElement>('button:not(:disabled),select,input,[tabindex="0"]')??[]).filter(el=>el.getClientRects().length>0),first=list[0],last=list.at(-1);if(event.shiftKey&&(document.activeElement===first||!ref.current?.contains(document.activeElement))){event.preventDefault();last?.focus();}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus();}}};window.addEventListener('keydown',key,true);return()=>{window.removeEventListener('keydown',key,true);background.forEach(({el,inert})=>{el.inert=inert;});if(previous?.isConnected)previous.focus();};},[]);
- return createPortal(<m.div className="statsDialogShade" ref={ref} {...modalBackdropProps(reduced)} onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><m.div role="dialog" tabIndex={-1} aria-modal="true" aria-label={label} className={'statsDialog statsV3'+(expanded?' expanded':'')} {...modalPanelProps(reduced)}><button className="statsDialogClose" aria-label="Close / 关闭" onClick={onClose}><img src="/reference/ui/close.png" alt=""/></button>{children}</m.div></m.div>,document.body);
+ return createPortal(<m.div className="statsDialogShade" ref={ref} {...modalBackdropProps(motion)} onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}><m.div role="dialog" tabIndex={-1} aria-modal="true" aria-label={label} className={'statsDialog statsV3'+(expanded?' expanded':'')} {...modalPanelProps(motion)}><button className="statsDialogClose" aria-label="Close / 关闭" onClick={onClose}><img src="/reference/ui/close.png" alt=""/></button>{children}</m.div></m.div>,document.body);
 }
 
 function StatsExport(){const {scope}=useAccounts(),{i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh;const [busy,setBusy]=useState(false),[message,setMessage]=useState('');async function save(kind:'stats-csv'|'trades-csv'){setBusy(true);setMessage('');try{const file=await invoke<string|null>('export_data',{kind,expectedScope:scope});if(file){setMessage(file);showSuccessToast(L('已导出：','Exported: ')+file);}}catch(e){const err=String(e);setMessage(err);showErrorToast(err);}finally{setBusy(false);}}return <section className="settingGroup"><h2>{L('数据导出','Data export')}</h2><div className="statsExportActions"><button disabled={!native||busy} onClick={()=>void save('stats-csv')}>{L('导出统计 CSV','Export stats CSV')}</button><button disabled={!native||busy} onClick={()=>void save('trades-csv')}>{L('导出交易 CSV','Export trades CSV')}</button></div>{message&&<p role="status">{message}</p>}</section>;}

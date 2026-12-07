@@ -1242,7 +1242,13 @@ export default function OrdisCompanion({
                     void handleToggleHud();
                   }}
                 >
-                  {todoSummary.triggeredNowCount > 99 ? '99+' : todoSummary.triggeredNowCount}
+                  <span className="ordisReadyBadgeGem" aria-hidden="true" />
+                  <span>
+                    {todoSummary.triggeredNowCount > 99
+                      ? '99+'
+                      : todoSummary.triggeredNowCount}{' '}
+                    {L('项进行中', 'live')}
+                  </span>
                 </button>
               )}
             </div>

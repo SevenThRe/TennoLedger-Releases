@@ -1,7 +1,9 @@
-/* Semantic z-index hierarchy: confirm always sits strictly above all modals and command palette. */
-:root{--z-base:0;--z-sticky:20;--z-rail:40;--z-popover:320;--z-drawer:420;--z-modal:500;--z-modal-nested:560;--z-palette:1200;--z-confirm:1400;--z-toast:1500}
+/* Semantic z-index hierarchy and unified UI/UX radius & elevation tokens. */
+:root{--z-base:0;--z-sticky:20;--z-rail:40;--z-popover:320;--z-drawer:420;--z-modal:500;--z-modal-nested:560;--z-floating:660;--z-palette:1200;--z-confirm:1400;--z-tooltip:1500;--z-dropdown:1600;--z-toast:1700;--ui-radius-sm:6px;--ui-radius-md:10px;--ui-radius-lg:14px;--ui-radius-control:8px;--ui-control-h:34px;--ui-control-h-sm:28px;--ui-focus-ring:var(--color-tab-lighter,#b59dff);--ui-accent:var(--color-tab-lighter,#b59dff);--ui-accent-soft:color-mix(in srgb,var(--color-tab-active,#5923cb) 22%,transparent);--ui-accent-border:color-mix(in srgb,var(--color-tab-lighter,#b59dff) 52%,var(--ui-line-strong,rgba(255,255,255,.24)));--ui-success:#6ee7b7;--ui-warning:#f2d594;--ui-danger:#ffb8bb;--ui-surface-subtle:rgba(255,255,255,.04);--ui-shadow-md:0 12px 28px rgba(0,0,0,.42);--ui-shadow-lg:0 24px 64px rgba(0,0,0,.56)}
 html[data-custom-theme=true]{--ui-line:color-mix(in srgb,var(--color-text) 14%,transparent);--ui-line-strong:color-mix(in srgb,var(--color-text) 25%,transparent)}
-html[data-custom-theme=true][data-theme-scheme=light]{color-scheme:light}
+html[data-custom-theme=true][data-theme-scheme=light]{color-scheme:light;--ui-line:rgba(15,23,42,.14);--ui-line-strong:rgba(15,23,42,.26)}
+html[data-theme-scheme=light] .settingsDialogHeader img{filter:invert(1) opacity(.78)}
+html[data-custom-theme=true][data-theme-scheme=light] :is(input:not([type=checkbox]):not([type=range]):not([type=color]),select,textarea){background-color:var(--color-card);color:var(--color-text);border-color:var(--ui-line-strong)}
 .themePresets,.themeColors,.themeMeta{display:flex;gap:12px;flex-wrap:wrap;margin:12px 0}.themeColors{display:grid;grid-template-columns:repeat(4,minmax(110px,1fr))}.themeColors label{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px}.themeColors input{width:42px;height:30px;padding:2px;flex:none}.themeMeta label{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.themePresets>button,.themeSavedPreset>button:first-child{display:flex;align-items:center;gap:8px}.themePreview{display:block;width:28px;height:28px;border:4px solid;border-radius:5px;flex:none}.themeSavedPreset{display:flex;gap:3px}.themeSavedPreset img{width:28px;height:28px;object-fit:contain}.themeSavedPreset small{display:block;font-size:10px}.themeSettings button[aria-pressed=true]{background:var(--color-tab-active,#5923cb);color:var(--color-text-bg,#fff)}
 .themeSectionHead{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-bottom:6px}
 .themeSectionHead>h2{padding-bottom:0!important}
@@ -10,12 +12,13 @@ html[data-custom-theme=true][data-theme-scheme=light]{color-scheme:light}
 .themeContrastBadge.is-warn{background:color-mix(in srgb,var(--color-sell,#512939) 55%,transparent);color:var(--color-text);border-color:color-mix(in srgb,var(--color-sell-active,#af2d2d) 65%,var(--ui-line-strong))}
 .themeContrastWarning{margin:0 0 8px;padding:7px 10px;border-radius:8px;border:1px solid color-mix(in srgb,var(--color-sell-active,#af2d2d) 55%,var(--ui-line-strong));background:color-mix(in srgb,var(--color-sell,#512939) 35%,transparent);color:var(--color-text);font-size:12px;line-height:1.45}
 /* Original 22 slots use exact names so Aleca clipboard/theme files round-trip. */
-html[data-custom-theme=true] :is(body,.windowShell,.windowTitlebar,.windowContent .app,.windowContent .app aside.navigationV3,.foundryFilterPanel){background-color:var(--color-bg-1);color:var(--color-text)}
+html[data-custom-theme=true]:not([data-overlay=true]):not([data-todo-hud=true]):not([data-ordis-float=true]) :is(body,.windowShell,.windowTitlebar,.windowContent .app,.windowContent .app aside.navigationV3,.foundryFilterPanel){background-color:var(--color-bg-1);color:var(--color-text)}
+html[data-custom-theme=true][data-overlay=true] body{background-color:transparent}
 html[data-custom-theme=true] .foundryFilterPanel{border-color:var(--theme-border)}
 html[data-custom-theme=true] .foundryFilterGroupOptions button.chosen,html[data-custom-theme=true] .foundryFilterClose,html[data-custom-theme=true] .foundryFilterTrigger:is(.active,.open){background-color:var(--color-card-active);border-color:var(--color-tab-lighter);color:var(--color-text)}
 html[data-custom-theme=true] .foundryToolbarActions .catalogSearch>input{background-color:transparent;color:var(--color-text);border-color:transparent}
 html[data-custom-theme=true] :is(.windowContent main,.gameOverlay,.settingsPage,.settingGroup,.worldPanel,.eventSidebar,.bountyWorkspace,.collectionWorldMain,.statsDashboard,.statsContent,.marketBoard,.marketSide,.marketQuickTrade,.rivenWorkspace,.relicPlanner,.resourceInventory,.plannerPage,.inventoryChangesModal,.shardDetails,.themeSettings,.collectionTradeSidebar,.unifiedWorldRail){background-color:var(--color-bg-2);color:var(--color-text);border-color:var(--theme-border)}
-html[data-custom-theme=true] :is(input,select,textarea,.playerCard,.worldRailContent,.worldRewardFilters,.statsDateRange,.marketPostBar,.tradeQuoteTools){background-color:var(--color-bg-3);color:var(--color-text-bg);border-color:var(--theme-border)}
+html[data-custom-theme=true] :is(input:not([type=checkbox]):not([type=range]):not([type=color]),select,textarea,.playerCard,.worldRailContent,.worldRewardFilters,.statsDateRange,.marketPostBar,.tradeQuoteTools){background-color:var(--color-bg-3);color:var(--color-text-bg);border-color:var(--theme-border)}
 html[data-custom-theme=true] :is(.itemCard:not(.mastered),.inventoryCard:not(.mastered),.inventoryObject:not(.mastered),.shardFrames>button,.shardCollection>button,.worldCycle,.sharedCycle,.sharedDuviri,.worldRewardCard,.railForecastSlot,.bountyHero,.bountyHubCard,.bountyNarmerBar,.bountyHubBtn,.bountyTierItem,.bountyDetailPane,.bountyLootTile,.bountyCard,.bountyExplorerPanel,.bountyTrackedPanel,.bountyAccordion,.bountyExplorerRow,.bountySubCard,.routineHero,.routinePrefsPanel,.routineFissureCard,.routineTaskCard,.marketOrderCard,.statsMetric,.statsCalendarMonth,.shardRecipes article,.inventoryChangesRows article,.overlayRewards article,.overlayTradeSides>section,.overlayRivens>article){background-color:var(--color-card);color:var(--color-text);border-color:var(--theme-border)}
 html[data-custom-theme=true] :is(.itemCard:not(.mastered),.inventoryCard:not(.mastered),.inventoryObject:not(.mastered),.shardFrames>button,.shardCollection>button,.worldCycle,.sharedCycle,.worldRewardCard,.routineFissureCard,.routineTaskCard,.marketOrderCard,.statsMetric):hover{background-color:var(--color-card-hover)}
 html[data-custom-theme=true] :is(.itemCard:not(.mastered),.inventoryCard:not(.mastered),.inventoryObject:not(.mastered),.shardFrames>button,.shardCollection>button,.worldCycle,.sharedCycle,.worldRewardCard,.marketOrderCard,.statsMetric):active{background-color:var(--color-card-active)}
@@ -42,36 +45,128 @@ html[data-custom-theme=true] .craftingTreeDialog :is(.craftingLegend,.craftingNo
 html[data-custom-theme=true] .craftingHideCompleted input[type=checkbox]:checked{background-color:var(--color-tab);border-color:var(--color-tab-lighter);color:var(--color-text)}
 html[data-custom-theme=true] :is(.navigationV3 button.active,button[aria-selected=true],button[aria-pressed=true],.buyPill,.sellPill) :is(svg,.navIcon){color:var(--color-icons-bg)}
 html[data-custom-theme=true] .app aside.navigationV3 button:not(.active) .navIcon{color:inherit}
+html[data-custom-theme=true] .app aside.navigationV3 button:not(.active):not([aria-current=page]) .navMask{background:var(--color-icons)}
+html[data-theme-scheme=light] .app aside.navigationV3 button:not(.active):not([aria-current=page]) img.navImgIcon[src*="Sortie_b"]{filter:invert(1) opacity(.78)}
 html[data-custom-theme=true] :is(.muted,.settingsHint,.settingRow small,.shardStock small,.shardEffects small){color:var(--theme-muted)}
-/* Themes uses the reference three-column rows, separate name/author bands,
-   compact square color chips and a leading overlay switch. Keep these scoped
-   above settings.css so generic settings controls cannot reshape the catalog. */
-.settingsPage .themeSettings{gap:12px}
+/* Theme & Motion Studio layout, interactive preview stage, preset cards, and grouped 22-slot editor */
+.settingsPage .themeSettings{display:flex;flex-direction:column;gap:14px}
 .settingsPage .themeSettings .settingGroup>h2{font-size:14px;line-height:20px;padding:1px 2px 7px}
-.settingsPage .themeSettings .themePresets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:7px;margin:0;max-height:155px;overflow:auto;border-radius:21px;background:var(--color-bg-2)}
-.settingsPage .themeSettings .themePresets>button{display:grid;grid-template-columns:55px minmax(0,1fr);grid-template-rows:27px 21px;width:100%;min-width:0;height:48px;margin:0;padding:0;gap:0;align-items:stretch;overflow:hidden;border:0;border-radius:20px;background:var(--color-bg-1);color:var(--color-text);font-weight:400;text-align:center;cursor:pointer;box-shadow:none}
-.settingsPage .themeSettings .themePresets .themePresetImage{display:flex;align-items:center;justify-content:center;grid-row:1/3;width:55px;min-width:55px;height:48px;background:var(--color-bg-1)}
-.settingsPage .themeSettings .themePresetImage>img{width:30px;height:30px;object-fit:contain}
-.settingsPage .themeSettings .themePresets .themePresetName{box-sizing:border-box;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:4px 8px 0;font-size:16px;line-height:22px;font-weight:400;background:var(--color-bg-3)}
-.settingsPage .themeSettings .themePresets .themePresetAuthor{box-sizing:border-box;display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:1px 8px 0;font-size:14px;line-height:18px;font-weight:300;color:var(--color-text);background:var(--color-card-active)}
-.settingsPage .themeSettings .themePresets>button:hover .themePresetName{background:var(--color-card-hover)}
-.settingsPage .themeSettings .themePresets>button:focus-visible{outline:2px solid var(--color-navigation-hover);outline-offset:-2px}
-.settingsPage .themeSettings .themePresets>button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--color-navigation-hover)}
-.settingsPage .themeSettings .themeOverlayToggle{justify-content:flex-start;gap:10px;min-height:40px}
-.settingsPage .themeSettings .themeColors{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding-top:8px;margin:0}
-.settingsPage .themeSettings .themeColors label{justify-content:flex-start;min-width:0;gap:10px;font-size:14px;line-height:26px;font-weight:400}
-.settingsPage .themeSettings .themeColors input[type=color]{appearance:none;box-sizing:border-box;width:26px;height:26px;min-width:26px;padding:2px;margin:0;border:3px solid var(--ui-line-strong,#ffffff24);border-radius:3px;background:transparent;cursor:pointer}
+
+/* Interactive Live Preview Stage */
+.themePreviewStage{display:flex;flex-direction:column;gap:10px;padding:12px;border-radius:var(--ui-radius-lg,14px);border:1px solid var(--preview-line-strong,var(--ui-line-strong));background:var(--color-bg-1);color:var(--color-text);position:relative;overflow:hidden}
+.themePreviewHeader{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.themePreviewTitle{display:inline-flex;align-items:center;gap:8px;font-size:13px;font-weight:600;color:var(--color-text)}
+.themePreviewTitle img{width:18px;height:18px;object-fit:contain}
+.themePreviewBadgeRow{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.themePreviewPill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:500;background:var(--color-bg-2);color:var(--color-navigation-hover);border:1px solid var(--preview-line,var(--ui-line))}
+.themePreviewCanvas{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:10px;padding:10px;border-radius:var(--ui-radius-md,10px);background:var(--color-bg-2);border:1px solid var(--preview-line,var(--ui-line))}
+.themePreviewNav{display:flex;align-items:center;gap:4px;padding:4px;border-radius:var(--ui-radius-sm,6px);background:var(--color-bg-1);border:1px solid var(--preview-line,var(--ui-line))}
+.settingsPage .themePreviewNav button{position:relative;flex:1;height:28px;padding:0 8px;margin:0;border:0;border-radius:5px;background:transparent;color:var(--color-navigation);font-size:12px;font-weight:500;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:5px;transition:color var(--motion-t1-fast,110ms) ease}
+.settingsPage .themePreviewNav button:hover{color:var(--color-navigation-hover)}
+.settingsPage .themePreviewNav button[aria-selected=true]{color:var(--color-navigation-active);font-weight:600;background:transparent}
+.themePreviewNavPill{position:absolute;inset:0;border-radius:5px;background:var(--color-tab-active);z-index:0;pointer-events:none}
+.themePreviewNavLabel{position:relative;z-index:1}
+.themePreviewLeft{display:flex;flex-direction:column;gap:8px;min-width:0}
+.themePreviewCard{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:var(--ui-radius-md,10px);background:var(--color-card);border:1px solid var(--preview-line,var(--ui-line));transition:transform var(--motion-t1-base,150ms) var(--ease-out-expo,ease),background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease}
+.themePreviewCard:hover{background:var(--color-card-hover);border-color:var(--color-tab-lighter);transform:translateY(var(--motion-t2-lift,-2px))}
+.themePreviewCardHead{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.themePreviewItem{display:inline-flex;align-items:center;gap:7px;min-width:0}
+.themePreviewItem img{width:22px;height:22px;object-fit:contain;flex:none}
+.themePreviewItem strong{font-size:13px;font-weight:600;color:var(--color-text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.themePreviewItem small{display:block;font-size:11px;color:var(--color-navigation-hover)}
+.themePreviewPrice{display:inline-flex;align-items:center;gap:4px;font-size:15px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--color-text)}
+.themePreviewPrice img{width:15px;height:15px;object-fit:contain}
+.themePreviewTradeRow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.settingsPage .themePreviewTradeRow button{height:26px;padding:0 10px;margin:0;border-radius:6px;border:1px solid transparent;font-size:11.5px;font-weight:600;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,transform var(--motion-t1-fast,110ms) ease}
+.settingsPage .themePreviewBuyBtn{background:var(--color-buy);color:var(--color-text-bg)}
+.settingsPage .themePreviewBuyBtn:hover{background:var(--color-buy-hover)}
+.settingsPage .themePreviewBuyBtn:active{background:var(--color-buy-active)}
+.settingsPage .themePreviewSellBtn{background:var(--color-sell);color:var(--color-text-bg)}
+.settingsPage .themePreviewSellBtn:hover{background:var(--color-sell-hover)}
+.settingsPage .themePreviewSellBtn:active{background:var(--color-sell-active)}
+.themePreviewRight{display:flex;flex-direction:column;justify-content:space-between;gap:8px;min-width:0}
+.themePreviewMetricBox{display:flex;flex-direction:column;gap:6px;padding:9px 10px;border-radius:var(--ui-radius-md,10px);background:var(--color-bg-1);border:1px solid var(--preview-line,var(--ui-line))}
+.themePreviewMetricRow{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--color-navigation-hover)}
+.themePreviewMetricRow strong{font-size:15px;font-variant-numeric:tabular-nums;color:var(--color-text)}
+.themePreviewBarTrack{height:6px;border-radius:999px;background:var(--color-bg-3);overflow:hidden}
+.themePreviewBarFill{height:100%;border-radius:999px;background:linear-gradient(90deg,var(--color-tab-active),var(--color-tab-lighter));transform-origin:left center;transition:transform var(--motion-t2-panel,280ms) var(--ease-out-expo,ease)}
+.themePreviewMiniChart{display:grid;grid-template-columns:repeat(5,1fr);align-items:end;gap:4px;height:28px;padding:4px 6px;border-radius:6px;background:var(--color-bg-2);border:1px solid var(--preview-line,var(--ui-line))}
+.themePreviewMiniChartBar{display:block;height:100%;border-radius:3px 3px 1px 1px;background:linear-gradient(180deg,var(--color-tab-lighter),var(--color-tab-active));transform-origin:bottom center;transition:transform var(--motion-t2-panel,280ms) var(--ease-out-expo,ease)}
+.themePreviewControls{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.settingsPage .themePreviewActionBtn{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 9px;margin:0;border-radius:6px;border:1px solid var(--preview-line-strong,var(--ui-line-strong));background:var(--color-card);color:var(--color-text);font-size:11.5px;cursor:pointer;transition:background-color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease}
+.settingsPage .themePreviewActionBtn:hover{background:var(--color-card-hover);border-color:var(--color-tab-lighter)}
+.themePreviewSpringToast{display:flex;flex-direction:column;gap:6px;padding:7px 9px;border-radius:8px;background:color-mix(in srgb,var(--color-tab-active) 16%,var(--color-bg-1));border:1px solid color-mix(in srgb,var(--color-tab-lighter) 45%,var(--preview-line,var(--ui-line)));font-size:11.5px;color:var(--color-text)}
+.themePreviewStaggerRow{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.themePreviewStaggerChip{padding:2px 8px;border-radius:999px;font-size:11px;background:var(--color-card);border:1px solid var(--preview-line-strong,var(--ui-line-strong));color:var(--color-text)}
+
+/* Preset Filter Bar & Rich Preset Gallery */
+.themePresetFilters{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:2px 0 8px}
+.settingsPage .themePresetFilters button{position:relative;height:28px;padding:0 10px;margin:0;border-radius:999px;border:1px solid var(--ui-line);background:var(--color-bg-1);color:var(--color-navigation-hover);font-size:12px;cursor:pointer;transition:color var(--motion-t1-fast,110ms) ease,border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease}
+.settingsPage .themePresetFilters button:hover{color:var(--color-text);border-color:var(--ui-line-strong)}
+.settingsPage .themePresetFilters button[aria-pressed=true]{background:var(--color-tab-active);border-color:var(--color-tab-lighter);color:var(--color-text-bg);font-weight:600}
+.themePresetGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;max-height:270px;overflow:auto;padding:2px 4px 4px 2px;scrollbar-width:thin}
+.settingsPage button.themePresetCard{display:flex;flex-direction:column;gap:6px;width:100%;min-width:0;margin:0;padding:8px 9px;border-radius:var(--ui-radius-md,10px);border:1px solid var(--ui-line);background:var(--color-bg-1);color:var(--color-text);text-align:left;cursor:pointer;transition:transform var(--motion-t1-base,150ms) var(--ease-out-expo,ease),border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease}
+.settingsPage button.themePresetCard:hover{background:var(--color-card-hover);border-color:var(--ui-line-strong);transform:translateY(var(--motion-t2-lift,-2px))}
+.settingsPage button.themePresetCard[aria-pressed=true]{border-color:var(--color-tab-lighter);background:color-mix(in srgb,var(--color-tab-active) 20%,var(--color-bg-1));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--color-tab-lighter) 45%,transparent);color:var(--color-text)}
+.settingsPage button.themePresetCard:focus-visible{outline:2px solid var(--ui-focus-ring);outline-offset:1px}
+.themePresetCardTop{display:flex;align-items:center;gap:7px;min-width:0}
+.themePresetAvatar{width:26px;height:26px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;flex:none;border:1px solid var(--ui-line);overflow:hidden}
+.themePresetAvatar img{width:18px;height:18px;object-fit:contain}
+.themePresetCardTitles{display:flex;flex-direction:column;min-width:0;flex:1}
+.themePresetCardName{font-size:13px;font-weight:600;line-height:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.themePresetCardAuthor{font-size:11px;line-height:15px;color:var(--color-navigation-hover);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.themeSwatchStrip{display:grid;grid-template-columns:repeat(5,1fr);height:8px;border-radius:999px;overflow:hidden;border:1px solid var(--ui-line)}
+.themePresetCardMeta{display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:10.5px;color:var(--color-navigation-hover)}
+.themePresetTag{padding:1px 6px;border-radius:999px;background:var(--color-bg-2);border:1px solid var(--ui-line);white-space:nowrap}
+
+/* Motion Behavior Customization inside Theme Studio */
+.themeMotionModeBar{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:4px 0 8px}
+.settingsPage button.themeMotionModeBtn{display:flex;flex-direction:column;gap:3px;padding:9px 10px;margin:0;border-radius:var(--ui-radius-md,10px);border:1px solid var(--ui-line);background:var(--color-bg-1);color:var(--color-text);text-align:left;cursor:pointer;transition:border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease,transform var(--motion-t1-base,150ms) var(--ease-out-expo,ease)}
+.settingsPage button.themeMotionModeBtn:hover{background:var(--color-card-hover);border-color:var(--ui-line-strong)}
+.settingsPage button.themeMotionModeBtn[aria-pressed=true]{border-color:var(--color-tab-lighter);background:color-mix(in srgb,var(--color-tab-active) 24%,var(--color-bg-1));color:var(--color-text);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--color-tab-lighter) 45%,transparent)}
+.themeMotionModeBtn strong{font-size:13px;font-weight:600;line-height:18px}
+.themeMotionModeBtn small{font-size:11px;line-height:15px;color:var(--color-navigation-hover)}
+.themeMotionGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:6px 0 10px}
+.settingsPage button.themeMotionCard{display:flex;flex-direction:column;gap:4px;padding:9px 10px;margin:0;border-radius:var(--ui-radius-md,10px);border:1px solid var(--ui-line);background:var(--color-bg-1);color:var(--color-text);text-align:left;cursor:pointer;transition:transform var(--motion-t1-base,150ms) var(--ease-out-expo,ease),border-color var(--motion-t1-fast,110ms) ease,background-color var(--motion-t1-fast,110ms) ease}
+.settingsPage button.themeMotionCard:hover{background:var(--color-card-hover);border-color:var(--ui-line-strong);transform:translateY(var(--motion-t2-lift,-2px))}
+.settingsPage button.themeMotionCard[aria-pressed=true]{border-color:var(--color-tab-lighter);background:color-mix(in srgb,var(--color-tab-active) 22%,var(--color-bg-1));color:var(--color-text);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--color-tab-lighter) 45%,transparent)}
+.themeMotionCard strong{font-size:13px;font-weight:600;line-height:18px}
+.themeMotionCard small{font-size:11px;line-height:15px;color:var(--color-navigation-hover)}
+.themeMotionSpeedRow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 2px;border-top:1px solid var(--ui-line)}
+.themeMotionSpeedRow>div:first-child{display:flex;flex-direction:column;gap:2px;min-width:0}
+.themeMotionSpeedRow>div:first-child small{font-size:11.5px;line-height:16px;color:var(--color-navigation-hover)}
+.themeMotionSpeedControl{display:inline-flex;align-items:center;gap:10px;min-width:210px}
+.themeMotionSpeedControl input[type=range]{flex:1;accent-color:var(--color-tab-lighter)}
+.themeMotionSpeedValue{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;font-variant-numeric:tabular-nums;min-width:44px;text-align:right;color:var(--color-text)}
+.themeMotionToggleGrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding-top:8px;border-top:1px solid var(--ui-line)}
+.themeMotionToggleCard{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:8px;background:var(--color-bg-1);border:1px solid var(--ui-line);cursor:pointer;font-size:12.5px}
+.themeMotionToggleCard>div{display:flex;flex-direction:column;gap:2px;min-width:0}
+.themeMotionToggleCard small{font-size:11px;color:var(--color-navigation-hover)}
+.themeMotionReducedBanner{margin:6px 0;padding:7px 10px;border-radius:8px;border:1px solid color-mix(in srgb,var(--color-tab-lighter) 45%,var(--ui-line));background:color-mix(in srgb,var(--color-tab-active) 16%,var(--color-bg-1));font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+
+/* Grouped 22-Slot Color Editor */
+.settingsPage .themeSettings .themeOverlayToggle{justify-content:flex-start;gap:10px;min-height:38px}
+.themeSlotGroups{display:flex;flex-direction:column;gap:10px;margin-top:8px}
+.themeSlotGroup{padding:9px 10px;border-radius:var(--ui-radius-md,10px);background:var(--color-bg-1);border:1px solid var(--ui-line)}
+.themeSlotGroupTitle{font-size:12px;font-weight:600;color:var(--color-navigation-hover);margin:0 0 8px}
+.settingsPage .themeSettings .themeColors{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:0;padding:0}
+.settingsPage .themeSettings .themeColors label{display:flex;align-items:center;justify-content:flex-start;min-width:0;gap:8px;font-size:12.5px;line-height:20px;font-weight:400;padding:4px 6px;border-radius:6px;background:var(--color-bg-2);border:1px solid var(--ui-line)}
+.settingsPage .themeSettings .themeColors input[type=color]{appearance:none;box-sizing:border-box;width:22px;height:22px;min-width:22px;padding:1px;margin:0;border:2px solid var(--ui-line-strong);border-radius:4px;background:transparent;cursor:pointer}
 .settingsPage .themeSettings .themeColors input::-webkit-color-swatch-wrapper{padding:0}
-.settingsPage .themeSettings .themeColors input::-webkit-color-swatch{border:0;border-radius:0}
-.settingsPage .themeSettings .themeColors input::-moz-color-swatch{border:0;border-radius:0}
-.settingsPage .themeSettings .themeColors input:focus-visible{outline:2px solid var(--color-navigation-hover);outline-offset:2px}
-.settingsPage .themeSettings .themeShareActions{display:flex;flex-wrap:wrap;gap:8px;align-items:flex-end}
-.settingsPage .themeSettings .themeShareActions>button{margin:0;min-height:34px;flex:none}
+.settingsPage .themeSettings .themeColors input::-webkit-color-swatch{border:0;border-radius:2px}
+.settingsPage .themeSettings .themeColors input::-moz-color-swatch{border:0;border-radius:2px}
+.settingsPage .themeSettings .themeColors input:focus-visible{outline:2px solid var(--ui-focus-ring);outline-offset:2px}
+.themeSlotHex{margin-left:auto;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:10.5px;color:var(--color-navigation-hover)}
+
+/* Sharing & Library */
+.settingsPage .themeSettings .themeShareActions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.settingsPage .themeSettings .themeShareActions>button{margin:0;min-height:32px;flex:none}
 .settingsPage .themeSettings .themeShareActions>button:last-child{margin-left:auto}
-.settingsPage .themeSettings .themeMeta{display:flex;align-items:flex-end;gap:8px;margin:12px 0 0;padding-top:12px}
-.settingsPage .themeSettings .themeMeta label{font-size:13px;line-height:18px}
-.settingsPage .themeSettings .themeMeta>button{margin:0;min-height:34px;flex:none}
-.settingsPage .themeSettings .settingsMaintenance .themePresets{margin-top:12px;grid-template-columns:repeat(2,minmax(0,1fr))}
-.settingsPage .themeSettings .settingsMaintenance .themePresets>button{display:flex;align-items:center;justify-content:center;gap:8px}
-@media(max-width:650px){.settingsPage .themeSettings .themePresets{grid-template-columns:repeat(2,minmax(0,1fr))}.settingsPage .themeSettings .themeColors{grid-template-columns:repeat(2,minmax(0,1fr))}.settingsPage .themeSettings .themeShareActions>button:last-child{margin-left:0}}
-@media(max-width:420px){.settingsPage .themeSettings .themePresets{grid-template-columns:minmax(0,1fr)}.settingsPage .themeSettings .themeColors label{font-size:12px;gap:6px}.settingsPage .themeSettings .themeMeta>button{width:100%}}
+.settingsPage .themeSettings .themeMeta{display:flex;flex-wrap:wrap;align-items:flex-end;gap:8px;margin:10px 0 0;padding-top:10px;border-top:1px solid var(--ui-line)}
+.settingsPage .themeSettings .themeMeta label{display:flex;flex-direction:column;align-items:stretch;flex:1 1 150px;min-width:0;gap:4px;font-size:12.5px;line-height:17px}
+.settingsPage .themeSettings .themeMeta input{height:32px;width:100%}
+.settingsPage .themeSettings .themeMeta>button{margin:0;min-height:32px;flex:none}
+.themeSavedList{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.settingsPage .themeSavedChip{display:inline-flex;align-items:center;gap:6px;height:28px;padding:0 10px;margin:0;border-radius:999px;border:1px solid var(--ui-line);background:var(--color-bg-1);color:var(--color-text);font-size:12px}
+@media(max-width:650px){.themePreviewCanvas{grid-template-columns:1fr}.themePresetGrid{grid-template-columns:repeat(2,minmax(0,1fr))}.themeMotionModeBar{grid-template-columns:1fr}.themeMotionGrid{grid-template-columns:repeat(2,minmax(0,1fr))}.themeMotionToggleGrid{grid-template-columns:1fr}.settingsPage .themeSettings .themeColors{grid-template-columns:repeat(2,minmax(0,1fr))}.settingsPage .themeSettings .themeShareActions>button:last-child{margin-left:0}}
+@media(max-width:420px){.themePresetGrid{grid-template-columns:1fr}.settingsPage .themeSettings .themeColors{grid-template-columns:1fr}.settingsPage .themeSettings .themeMeta>button{width:100%}}

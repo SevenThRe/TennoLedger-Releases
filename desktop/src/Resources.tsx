@@ -41,7 +41,7 @@ export function computeResourceGridColumns(containerWidth:number):number{
 
 export default function Resources({shardFocus,requestedView,onViewChange}:{shardFocus?:ShardFocus;requestedView?:ResourceNavigation;onViewChange?:(view:ResourceNavigation['view'])=>void}){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en'),L=(zh:string,eng:string)=>en?eng:zh;
- const {reduced}=useMotion();
+ const motion = useMotion(); const {reduced} = motion;
  const snapshot=useCollectionSnapshot();
  const {preferences,update,storageError}=useResourcePreferences();
  const {view,inventoryFilter,inventoryOrder:order}=preferences;
@@ -120,7 +120,7 @@ export default function Resources({shardFocus,requestedView,onViewChange}:{shard
  return <section className="resourceInventory resourceWorkspace" aria-label={L('资源库存','Resource inventory')}>
   <nav className="resourceViews" aria-label={L('资源页面','Resource pages')}>{[['inventory','/reference/ui/misc.png',L('资源库存','Resource inventory')],['plan','/reference/ui/build.png',L('制造助手','Crafting helper')],['mining','/reference/ui/treasure.png',L('采矿规划','Mining planner')],['shards','/reference/shards/red_mythic.webp',L('源力石','Archon shards')]].map(([key,icon,label])=><button key={key} className="motionTabBtn" aria-pressed={view===key} onClick={()=>setView(key as 'inventory'|'plan'|'mining'|'shards')}>{view===key&&<TabPill layoutId="resource-view-pill" className="motionTabPill resourceViewPill"/>}<img className="resourceSectionImg" src={icon} alt=""/><span className="motionTabLabel">{label}</span></button>)}</nav>
   {storageError&&<p role="alert">{L('页面偏好无法读取或保存，当前设置仍可使用','Page preferences could not be read or saved; current settings remain usable')}</p>}
-  <m.div key={view} className="resourceViewBody" {...panelSwitchMotionProps(reduced)}>
+  <m.div key={view} className="resourceViewBody" {...panelSwitchMotionProps(motion)}>
   {view!=='shards'&&<h2>{view==='inventory'?L('资源库存','Resource inventory'):view==='mining'?L('采矿规划','Mining planner'):L('制造助手','Crafting helper')}</h2>}
   {view==='inventory'&&<>
   <div className="resourceToolbar"><div className="resourceOwnership" role="group" aria-label={L('资源筛选','Resource filter')}>{([['all',L('全部','All'),undefined],['owned',L('已拥有','Owned'),undefined],['missing',L('有缺口','Missing'),L('仅显示全毕业仍有缺口的资源','Only show resources still missing for all unlocks')]] as const).map(([key,label,title])=><button key={key} className="motionTabBtn" aria-pressed={inventoryFilter===key} title={title} onClick={()=>setInventoryFilter(key)}>{inventoryFilter===key&&<TabPill layoutId="resource-ownership-pill" className="motionTabPill resourceOwnershipPill"/>}<span className="motionTabLabel">{label}</span></button>)}</div><SearchInput ariaLabel={L('搜索资源','Search resources')} clearLabel={L('清空搜索','Clear search')} placeholder={L('搜索资源名称','Search resources by name')} value={search} onChange={setSearch}/><ThemeSelect label={L('资源排序','Resource ordering')} value={order} onChange={value=>setOrder(value as ResourceInventoryOrder)} options={[['name',L('名称','Name')],['quantity',L('拥有数量','Owned quantity')],['shortage',L('缺口最大','Largest shortage')],['needed',L('毕业总需','Total needed')]]}/></div>

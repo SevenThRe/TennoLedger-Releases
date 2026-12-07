@@ -65,7 +65,7 @@ function incarnonSummaryBadge(p:CircuitIncarnonProgress,en:boolean):{label:strin
 }
 
 function CircuitHoverTooltip({entry,hasSnapshot,en}:{entry:HoverEntry|null;hasSnapshot:boolean;en:boolean}){
- const {reduced}=useMotion();
+ const motion = useMotion(); const {reduced} = motion;
  const tipRef=useRef<HTMLDivElement>(null);
  const [pos,setPos]=useState<{left:number;top:number;placement:'top'|'bottom'}>({left:8,top:8,placement:'top'});
 
@@ -103,7 +103,7 @@ function CircuitHoverTooltip({entry,hasSnapshot,en}:{entry:HoverEntry|null;hasSn
       role="tooltip"
       data-placement={pos.placement}
       style={{left:pos.left,top:pos.top}}
-      {...popoverMotionProps(reduced,pos.placement)}
+      {...popoverMotionProps(motion,pos.placement)}
      >
       <div className="circuitTooltipHead">
        <div className="circuitTooltipArt">

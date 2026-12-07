@@ -645,7 +645,7 @@ html[data-custom-theme='true'] .cmdSheet input.cmdModelSearchInput {
 .cmdSheet button.cmdStarterCard:hover {
   border-color: var(--cmd-accent-border);
   background: var(--cmd-surface-hover);
-  transform: translateY(-1px);
+  transform: translateY(var(--motion-t2-lift, -1px));
 }
 
 .cmdStarterIcon {
@@ -1293,7 +1293,7 @@ html[data-custom-theme='true'] .cmdSheet input.cmdModelSearchInput {
 
 .cmdSheet button.cmdSendBtn:hover:not(:disabled) {
   background: var(--cmd-accent-hover);
-  transform: translateY(-1px);
+  transform: translateY(var(--motion-t2-lift, -1px));
 }
 
 .cmdSheet button.cmdSendBtn:disabled {
@@ -1315,7 +1315,7 @@ html[data-custom-theme='true'] .cmdSheet input.cmdModelSearchInput {
   inset: 0;
   z-index: 30;
   background: rgba(6, 9, 16, 0.74);
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(var(--motion-blur-md, 8px));
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2308,7 +2308,7 @@ html[data-custom-theme='true'] .cmdSheet .cmdMarketInlineField.is-qty input[type
 
 .cmdSheet button.cmdMarketPrimaryBtn:hover:not(:disabled) {
   background: var(--cmd-accent-hover);
-  transform: translateY(-1px);
+  transform: translateY(var(--motion-t2-lift, -1px));
 }
 
 .cmdSheet button.cmdMarketPrimaryBtn:disabled {

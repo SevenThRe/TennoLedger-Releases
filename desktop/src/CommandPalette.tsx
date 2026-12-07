@@ -132,7 +132,7 @@ export default function CommandPalette({
   const { i18n } = useTranslation();
   const en = i18n.language.startsWith('en');
   const L = (zh: string, english: string) => (en ? english : zh);
-  const { reduced } = useMotion();
+  const motion = useMotion(); const { reduced } = motion;
   const todoStore = useTodos();
 
   const [query, setQuery] = useState('');
@@ -409,7 +409,7 @@ export default function CommandPalette({
         <m.div
           key="cmd-palette-shade"
           className="cmdPaletteShade"
-          {...modalBackdropProps(reduced)}
+          {...modalBackdropProps(motion)}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) onClose();
           }}
@@ -420,7 +420,7 @@ export default function CommandPalette({
             aria-modal="true"
             aria-label={L('快捷命令面板', 'Quick Command Palette')}
             className="cmdPaletteDialog"
-            {...modalPanelProps(reduced)}
+            {...modalPanelProps(motion)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (!results.length) return;

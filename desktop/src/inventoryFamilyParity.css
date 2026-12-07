@@ -87,6 +87,9 @@
 .referenceRelicDialog .relicLocationsList>div{font-size:12px;padding:7px;border:1px solid var(--ui-line);background:var(--color-bg-2);margin-bottom:5px}
 .referenceRelicDialog .relicLocationsList>p{font-size:12px;line-height:19px;padding:8px 0;text-align:left}
 .referenceRelicDialog .relicLocations>input{width:100%}
+.referenceRelicDialog .relicLocations>.searchInput{width:100%;height:34px;padding:0 10px;background:var(--color-bg-2);border:1px solid var(--ui-line);border-radius:7px;color:var(--color-text)}
+.referenceRelicDialog .relicLocations>.searchInput:focus-within{border-color:var(--color-tab-lighter)}
+.referenceRelicDialog .relicLocations>.searchInput>input{width:0;min-width:0;flex:1 1 0;height:100%;padding:0;border:0;background:transparent;font-size:12.5px;color:var(--color-text)}
 .inventoryCard .inventoryVaultBadge{display:inline-flex;gap:3px;align-items:center;font-size:11px;color:var(--color-navigation-hover)}
 .inventoryVaultBadge img{width:13px;height:13px;object-fit:contain}
 .inventoryCard .inventoryModRarity{font-size:11px;color:var(--color-navigation-hover)}

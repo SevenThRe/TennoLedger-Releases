@@ -83,7 +83,7 @@ export default function ShortcutsModal({
   const { i18n } = useTranslation();
   const en = i18n.language.startsWith('en');
   const L = (zh: string, english: string) => (en ? english : zh);
-  const { reduced } = useMotion();
+  const motion = useMotion(); const { reduced } = motion;
   const dialogRef = useRef<HTMLElement>(null);
 
   useEscapeHandler(open, onClose);
@@ -97,7 +97,7 @@ export default function ShortcutsModal({
         <m.div
           key="shortcuts-modal-shade"
           className="shortcutsModalShade"
-          {...modalBackdropProps(reduced)}
+          {...modalBackdropProps(motion)}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) onClose();
           }}
@@ -109,7 +109,7 @@ export default function ShortcutsModal({
             aria-modal="true"
             aria-labelledby="shortcuts-modal-title"
             tabIndex={-1}
-            {...modalPanelProps(reduced)}
+            {...modalPanelProps(motion)}
           >
             <header className="shortcutsModalHeader">
               <div className="shortcutsModalTitle">

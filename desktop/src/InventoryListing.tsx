@@ -82,7 +82,7 @@ function validateOptionsMessage(o:ListingOptions,en:boolean):string{
 }
 
 export default function InventoryListing({items,filteredIds,en}:{items:ListingCatalogItem[];filteredIds?:string[];en:boolean}){
- const L=(zh:string,english:string)=>en?english:zh,session=useMarketSession(),accounts=useAccounts(),{reduced}=useMotion(),cachedPrices=useContext(InventoryPriceContext);
+ const L=(zh:string,english:string)=>en?english:zh,session=useMarketSession(),accounts=useAccounts(); const motion = useMotion(), { reduced } = motion,cachedPrices=useContext(InventoryPriceContext);
  const [open,setOpen]=useState(false),[options,setOptions]=useState<ListingOptions>({...defaultListingOptions}),[protect,setProtect]=useState(true),[scopeMode,setScopeMode]=useState('all'),[inputs,setInputs]=useState<ListingInputs|null>(null),[quotes,setQuotes]=useState<Record<string,ListingQuote>>({}),[previewAt,setPreviewAt]=useState(0),[actionableIds,setActionableIds]=useState<Set<string>>(()=>new Set()),[activeOrder,setActiveOrder]=useState<string[]>([]),[selection,setSelection]=useState<Set<string>|undefined>(),[overrides,setOverrides]=useState<Record<string,{quantity:number;price:number}>>({}),[drafts,setDrafts]=useState<Record<string,RowDraft>>({}),[postedByCandidate,setPostedByCandidate]=useState<Record<string,{quantity:number;price:number;parts:{id:string;quantity:number}[]}>>({}),[busy,setBusy]=useState(false),[running,setRunning]=useState(false),[progress,setProgress]=useState(''),[progressRatio,setProgressRatio]=useState(0),[error,setError]=useState(''),[notice,setNotice]=useState(''),[ack,setAck]=useState(false),[accountAck,setAccountAck]=useState(false),[results,setResults]=useState<ListingResult[]>([]),[journal,setJournal]=useState(''),[checkedOrders,setCheckedOrders]=useState<ListingOrder[]|null>(null),[presetName,setPresetName]=useState('Default'),[presets,setPresets]=useState<Record<string,{options:ListingOptions;protect:boolean}>>({}),[presetSaved,setPresetSaved]=useState(false),[rulesCollapsed,setRulesCollapsed]=useState(false),[rowFilter,setRowFilter]=useState<PreviewFilter>('active'),[nowTick,setNowTick]=useState(()=>Date.now());
  const latch=useRef(false),runner=useRef<InventoryListingRunner|null>(null),generation=useRef(0),alive=useRef(true),context=useRef({session,scope:accounts.scope}),dialogRef=useRef<HTMLElement|null>(null),tableRef=useRef<HTMLDivElement|null>(null),presetSavedTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
  context.current={session,scope:accounts.scope};
@@ -366,7 +366,7 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
       key="inventory-batch-modal"
       className="inventoryBatchShade"
       onClick={e=>{if(e.target===e.currentTarget)close();}}
-      {...modalBackdropProps(reduced)}
+      {...modalBackdropProps(motion)}
      >
       <m.section
        ref={dialogRef}
@@ -375,7 +375,7 @@ export default function InventoryListing({items,filteredIds,en}:{items:ListingCa
        role="dialog"
        aria-modal="true"
        aria-label={L('批量上架库存','Bulk inventory listing')}
-       {...modalPanelProps(reduced)}
+       {...modalPanelProps(motion)}
       >
        <header className="ibHeader">
         <div className="ibHeaderMain">

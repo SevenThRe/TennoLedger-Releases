@@ -54,7 +54,7 @@ html,body,#root{height:100%;overflow:hidden}.windowShell{height:100%;position:re
 .windowTitlebar .windowTools button:focus-visible{outline:2px solid var(--color-tab-lighter)}
 
 .windowLiveTitle{font-size:14px;color:var(--color-navigation-hover);flex:none}.windowTitlebar:has(.windowLiveTitle) .windowDrag{min-width:0}
-.windowCloseConfirm{position:fixed;inset:0;z-index:var(--z-confirm,1400);background:rgba(6,10,19,.74);backdrop-filter:blur(3px);display:grid;place-items:center;padding:16px}
+.windowCloseConfirm{position:fixed;inset:0;z-index:var(--z-confirm,1400);background:rgba(6,10,19,.74);backdrop-filter:blur(var(--motion-blur-sm,3px));display:grid;place-items:center;padding:16px}
 .windowShell>.windowCloseConfirm>section,.windowCloseConfirm>section{width:min(400px,100%);display:flex;flex-direction:column;gap:14px;padding:20px 22px;background:var(--color-bg-2,#1a2235);border:1px solid var(--ui-line-strong,#44516c);border-radius:12px;color:var(--color-text,#eef2ff);box-shadow:0 20px 60px rgba(0,0,0,.55);text-align:left}
 .windowCloseConfirm .windowCloseHeader{display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:12px;width:100%;margin:0;padding:0;height:auto}
 .windowCloseConfirm .windowCloseHeader h2{margin:0;font-size:17px;font-weight:600;line-height:1.3;text-align:left;flex:1}

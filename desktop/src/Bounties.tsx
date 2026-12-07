@@ -24,6 +24,7 @@ import {
  TrashIcon,
 } from './arbitrationIcons';
 import ThemeSelect from './ThemeSelect';
+import SearchInput from './SearchInput';
 import {useCollectionSnapshot} from './useCollectionSnapshot';
 import {
  BOUNTY_CHALLENGE_ICON_PATH,
@@ -478,7 +479,7 @@ export default function Bounties({
  const {i18n}=useTranslation();
  const en=i18n.language.startsWith('en');
  const L=(zh:string,eng:string)=>en?eng:zh;
- const {reduced}=useMotion();
+ const motion = useMotion(); const {reduced} = motion;
  const b=useBounties();
  const bountyPrices=useBountyPriceRows();
  const snapshot=useCollectionSnapshot();
@@ -1180,7 +1181,7 @@ export default function Bounties({
 
    <AnimatePresence>
     {controlsOpen&&(
-     <m.div key="bounty-control-drawer" className="bountyControlDrawer" {...popoverMotionProps(reduced,'bottom')}>
+     <m.div key="bounty-control-drawer" className="bountyControlDrawer" {...popoverMotionProps(motion,'bottom')}>
       <label title={L('开启轮换提醒','Enable rotation alerts')}>
        <span>{L('提醒','Alerts')}</span>
        <input
@@ -2169,21 +2170,14 @@ export default function Bounties({
        </div>
 
        <div className="bountyExplorerFilters">
-        <div className="bountySearchBox">
-         <MagnifyingGlassIcon/>
-         <input
-          type="search"
-          aria-label={L('搜索赏金奖励','Search bounty rewards')}
-          placeholder={L('搜索奖励或拼音','Search')}
-          value={filterQuery}
-          onChange={e=>{setFilterQuery(e.target.value);setShowAllExplorer(false);}}
-         />
-         {filterQuery&&(
-          <button type="button" className="bountyIconBtn" aria-label={L('清空搜索','Clear search')} onClick={()=>setFilterQuery('')}>
-           <Cross2Icon/>
-          </button>
-         )}
-        </div>
+        <SearchInput
+         className="bountySearchBox"
+         ariaLabel={L('搜索赏金奖励','Search bounty rewards')}
+         clearLabel={L('清空搜索','Clear search')}
+         placeholder={L('搜索奖励或拼音','Search')}
+         value={filterQuery}
+         onChange={value=>{setFilterQuery(value);setShowAllExplorer(false);}}
+        />
 
         <div className="bountyFilterRow">
          <ThemeSelect
@@ -2342,7 +2336,7 @@ export default function Bounties({
         key="bounty-rule-modal"
         className="bountyModalBackdrop"
         style={BOUNTY_MODAL_THEME_VARS}
-        {...modalBackdropProps(reduced)}
+        {...modalBackdropProps(motion)}
         onMouseDown={e=>{if(e.target===e.currentTarget)setRuleModalOpen(false);}}
        >
       <m.div
@@ -2351,7 +2345,7 @@ export default function Bounties({
        aria-modal="true"
        aria-labelledby="bounty-rule-modal-title"
        className="bountyModalPanel"
-       {...modalPanelProps(reduced)}
+       {...modalPanelProps(motion)}
       >
        <header className="bountyModalHead">
         <h3 id="bounty-rule-modal-title">
@@ -2575,7 +2569,7 @@ export default function Bounties({
         key="bounty-import-modal"
         className="bountyModalBackdrop"
         style={BOUNTY_MODAL_THEME_VARS}
-        {...modalBackdropProps(reduced)}
+        {...modalBackdropProps(motion)}
         onMouseDown={e=>{if(e.target===e.currentTarget)setImportModalOpen(false);}}
        >
       <m.div
@@ -2584,7 +2578,7 @@ export default function Bounties({
        aria-modal="true"
        aria-labelledby="bounty-import-modal-title"
        className="bountyModalPanel compact"
-       {...modalPanelProps(reduced)}
+       {...modalPanelProps(motion)}
       >
        <header className="bountyModalHead">
         <h3 id="bounty-import-modal-title">{L('导入订阅口令','Import share code')}</h3>

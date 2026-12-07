@@ -139,7 +139,7 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
   const { i18n } = useTranslation();
   const en = i18n.language.startsWith('en');
   const L = (zh: string, english: string) => (en ? english : zh);
-  const { reduced } = useMotion();
+  const motion = useMotion(); const { reduced } = motion;
   const { scope } = useAccounts();
   const nodes = useWorldNodes();
   const [ordisAppearance] = useOrdisAppearance();
@@ -684,7 +684,7 @@ export default function RoutinePanel({ onNavigate }: RoutinePanelProps) {
             key="routine-prefs"
             className="routinePrefsPanel"
             aria-label={L('今日推荐与裂缝偏好设置', 'Recommendation & Fissure Preferences')}
-            {...popoverMotionProps(reduced, 'bottom')}
+            {...popoverMotionProps(motion, 'bottom')}
           >
             <div className="routinePrefsHeader">
               <div>

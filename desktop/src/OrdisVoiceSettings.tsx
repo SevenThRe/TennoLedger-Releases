@@ -26,11 +26,20 @@ import { showErrorToast, showSuccessToast } from './appToast';
 import { localizeBackendError } from './backendErrorModel';
 import ThemeSelect from './ThemeSelect';
 import {
+  GEMINI_API_DEFAULT_BASE_URL,
+  GEMINI_STT_DEFAULT_MODEL,
+  GEMINI_TTS_DEFAULT_MODEL,
+  GEMINI_TTS_DEFAULT_VOICE,
+  GEMINI_TTS_MODELS,
+  GEMINI_TTS_PREBUILT_VOICES,
   ORDIS_STT_PRESETS,
+  ORDIS_VOICE_GOOGLE_KEY_PROFILE,
   ORDIS_VOICE_OPTIONAL_ENGINES,
   ORDIS_VOICE_STT_KEY_PROFILE,
   ORDIS_VOICE_TTS_KEY_PROFILE,
+  buildSttProviderSwitchPatch,
   buildTtsProviderSwitchPatch,
+  isOfficialGoogleGeminiHost,
   type OrdisSttLang,
   type OrdisSttProvider,
   type OrdisTtsProvider,
@@ -241,6 +250,17 @@ export default function OrdisVoiceSettings() {
 
   const hasSttKey = savedProfiles.includes(ORDIS_VOICE_STT_KEY_PROFILE);
   const hasTtsKey = savedProfiles.includes(ORDIS_VOICE_TTS_KEY_PROFILE);
+  const hasGoogleKey = savedProfiles.includes(ORDIS_VOICE_GOOGLE_KEY_PROFILE);
+  const sttReusesGoogleKey =
+    prefs.sttProvider === 'gemini_transcribe' &&
+    !hasSttKey &&
+    hasGoogleKey &&
+    isOfficialGoogleGeminiHost(prefs.sttBaseUrl || GEMINI_API_DEFAULT_BASE_URL);
+  const ttsReusesGoogleKey =
+    prefs.ttsProvider === 'gemini_tts' &&
+    !hasTtsKey &&
+    hasGoogleKey &&
+    isOfficialGoogleGeminiHost(prefs.ttsBaseUrl || GEMINI_API_DEFAULT_BASE_URL);
 
   const handleSaveKey = async (which: 'stt' | 'tts') => {
     const profileId = which === 'stt' ? ORDIS_VOICE_STT_KEY_PROFILE : ORDIS_VOICE_TTS_KEY_PROFILE;
@@ -285,16 +305,20 @@ export default function OrdisVoiceSettings() {
     try {
       const kind =
         which === 'stt'
-          ? 'whisper'
+          ? prefs.sttProvider === 'gemini_transcribe'
+            ? 'gemini_transcribe'
+            : 'whisper'
           : prefs.ttsProvider === 'ordis_voice_local'
             ? 'ordis_voice'
             : prefs.ttsProvider === 'windows_sapi'
               ? 'windows_sapi'
               : prefs.ttsProvider === 'sherpa_onnx_local'
                 ? 'sherpa_onnx'
-                : prefs.ttsProvider === 'fish_speech_local'
-                  ? 'fish_speech'
-                  : 'openai_tts';
+                : prefs.ttsProvider === 'gemini_tts'
+                  ? 'gemini_tts'
+                  : prefs.ttsProvider === 'fish_speech_local'
+                    ? 'fish_speech'
+                    : 'openai_tts';
       const res = await probeLocalVoiceService(
         which === 'stt' ? prefs.sttBaseUrl : prefs.ttsBaseUrl,
         kind,
@@ -468,6 +492,13 @@ export default function OrdisVoiceSettings() {
                 value={prefs.sttProvider}
                 options={[
                   [
+                    'gemini_transcribe',
+                    L(
+                      'Google Gemini 3.5 Transcribe（智能转写 · 中英混说 + 专有名词）',
+                      'Google Gemini 3.5 Transcribe (Smart ASR · Bilingual + Warframe Vocab)',
+                    ),
+                  ],
+                  [
                     'whisper_api',
                     L(
                       'Whisper 兼容 API（推荐 · 本地 / 硅基流动 / OpenAI / Groq）',
@@ -482,7 +513,7 @@ export default function OrdisVoiceSettings() {
                     ),
                   ],
                 ]}
-                onChange={v => update({ sttProvider: v as OrdisSttProvider })}
+                onChange={v => update(buildSttProviderSwitchPatch(v as OrdisSttProvider))}
               />
             </div>
 
@@ -607,7 +638,7 @@ export default function OrdisVoiceSettings() {
             />
           </label>
 
-          {prefs.sttProvider === 'whisper_api' && (
+          {(prefs.sttProvider === 'whisper_api' || prefs.sttProvider === 'gemini_transcribe') && (
             <>
               <label className="settingRow">
                 <div>
@@ -646,36 +677,46 @@ export default function OrdisVoiceSettings() {
               )}
 
               <div className="ordisVoiceApiGrid">
-                <div
-                  className="ordisVoicePresetRow"
-                  role="group"
-                  aria-label={L('STT 快捷预设', 'STT Quick Presets')}
-                >
-                  {ORDIS_STT_PRESETS.map(preset => {
-                    const active =
-                      prefs.sttBaseUrl.trim().replace(/\/+$/, '') === preset.baseUrl.replace(/\/+$/, '') &&
-                      prefs.sttModel.trim() === preset.model;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        className={`ordisVoicePresetChip${active ? ' is-active' : ''}`}
-                        onClick={() => update({ sttBaseUrl: preset.baseUrl, sttModel: preset.model })}
-                      >
-                        {en ? preset.labelEn : preset.labelZh}
-                      </button>
-                    );
-                  })}
-                </div>
+                {prefs.sttProvider === 'whisper_api' && (
+                  <div
+                    className="ordisVoicePresetRow"
+                    role="group"
+                    aria-label={L('STT 快捷预设', 'STT Quick Presets')}
+                  >
+                    {ORDIS_STT_PRESETS.map(preset => {
+                      const active =
+                        prefs.sttBaseUrl.trim().replace(/\/+$/, '') === preset.baseUrl.replace(/\/+$/, '') &&
+                        prefs.sttModel.trim() === preset.model;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className={`ordisVoicePresetChip${active ? ' is-active' : ''}`}
+                          onClick={() => update({ sttBaseUrl: preset.baseUrl, sttModel: preset.model })}
+                        >
+                          {en ? preset.labelEn : preset.labelZh}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
                 <div className="ordisFieldGrid2">
                   <div className="ordisVoiceField">
-                    <label>{L('Whisper 接口地址', 'Whisper Base URL')}</label>
+                    <label>
+                      {prefs.sttProvider === 'gemini_transcribe'
+                        ? L('Gemini API 地址', 'Gemini API Base URL')
+                        : L('Whisper 接口地址', 'Whisper Base URL')}
+                    </label>
                     <input
                       type="text"
                       className="ordisFoundrySearchInput"
                       value={prefs.sttBaseUrl}
                       onChange={e => update({ sttBaseUrl: e.target.value })}
-                      placeholder="http://127.0.0.1:8000/v1"
+                      placeholder={
+                        prefs.sttProvider === 'gemini_transcribe'
+                          ? GEMINI_API_DEFAULT_BASE_URL
+                          : 'http://127.0.0.1:8000/v1'
+                      }
                     />
                   </div>
                   <div className="ordisVoiceField">
@@ -685,10 +726,27 @@ export default function OrdisVoiceSettings() {
                       className="ordisFoundrySearchInput"
                       value={prefs.sttModel}
                       onChange={e => update({ sttModel: e.target.value })}
-                      placeholder="whisper-1"
+                      placeholder={
+                        prefs.sttProvider === 'gemini_transcribe'
+                          ? GEMINI_STT_DEFAULT_MODEL
+                          : 'whisper-1'
+                      }
                     />
                   </div>
                 </div>
+                {prefs.sttProvider === 'gemini_transcribe' && (
+                  <p className="ordisVoiceWarnNote" role="note">
+                    {sttReusesGoogleKey
+                      ? L(
+                          '已自动复用 AI 服务商中保存的 Google Gemini API 密钥（也可在下方单独覆盖专用语音识别密钥）；启用 Smart 智能模式并内置 50+ Warframe 双语词表。',
+                          'Automatically reusing your saved Google Gemini API key from AI Provider settings (optional dedicated STT key override below). Uses Smart mode with 50+ Warframe bilingual terms.',
+                        )
+                      : L(
+                          '通过 Gemini Interactions API（gemini-3.5-transcribe）支持中英混说与 50+ Warframe 专有名词词表；已配置 Google Gemini 对话密钥时可直接复用，或在此保存专用密钥。',
+                          'Uses Gemini Interactions API (gemini-3.5-transcribe) with Smart bilingual formatting and 50+ Warframe vocabulary terms; reuses your Google Gemini key or accepts a dedicated key below.',
+                        )}
+                  </p>
+                )}
                 <div className="ordisVoiceKeyRow">
                   <input
                     type="password"
@@ -697,8 +755,12 @@ export default function OrdisVoiceSettings() {
                     onChange={e => setSttKeyDraft(e.target.value)}
                     placeholder={
                       hasSttKey
-                        ? L('已保存 STT 密钥（留空保持不变）', 'STT key saved (leave blank to keep)')
-                        : L('本地 Whisper 可留空；云端硅基流动 / OpenAI / Groq 填入 API Key', 'Optional for local Whisper; required for cloud API')
+                        ? L('已保存专用 STT 密钥（留空保持不变）', 'Dedicated STT key saved (leave blank to keep)')
+                        : sttReusesGoogleKey
+                          ? L('已复用 Google Gemini 密钥（可留空，或填入专用密钥覆盖）', 'Reusing Google Gemini key (optional override)')
+                          : prefs.sttProvider === 'gemini_transcribe'
+                            ? L('填入 Gemini API Key（或先在上方 AI 服务商保存 Google 密钥）', 'Enter Gemini API Key (or save Google key in AI Provider settings)')
+                            : L('本地 Whisper 可留空；云端硅基流动 / OpenAI / Groq 填入 API Key', 'Optional for local Whisper; required for cloud API')
                     }
                   />
                   <button
@@ -796,6 +858,13 @@ export default function OrdisVoiceSettings() {
                     L('本地 Fish Speech 服务（按需下载）', 'Local Fish Speech Server (Optional Download)'),
                   ],
                   [
+                    'gemini_tts',
+                    L(
+                      'Google Gemini 3.8 表现力语音（0 MB · 情绪/故障语调演绎）',
+                      'Google Gemini 3.8 Expressive TTS (0 MB · Mood & Glitch Acting)',
+                    ),
+                  ],
+                  [
                     'openai_tts',
                     L('OpenAI / 硅基流动兼容 TTS API（0 MB 本地占用）', 'OpenAI / SiliconFlow Compatible TTS API (0 MB)'),
                   ],
@@ -809,9 +878,11 @@ export default function OrdisVoiceSettings() {
                 <label>
                   {prefs.ttsProvider === 'ordis_voice_local'
                     ? L('中枢 DSP 预设（Preset）', 'Cephalon DSP Preset')
-                    : prefs.ttsProvider === 'fish_speech_local'
-                      ? L('参考音色 ID（reference_id，可选）', 'Reference Voice ID (optional)')
-                      : L('音色 Voice ID', 'Voice ID')}
+                    : prefs.ttsProvider === 'gemini_tts'
+                      ? L('Gemini 预置音色（支持自定义 voice_ ID）', 'Gemini Studio Voice')
+                      : prefs.ttsProvider === 'fish_speech_local'
+                        ? L('参考音色 ID（reference_id，可选）', 'Reference Voice ID (optional)')
+                        : L('音色 Voice ID', 'Voice ID')}
                 </label>
                 {prefs.ttsProvider === 'ordis_voice_local' ? (
                   <ThemeSelect
@@ -823,6 +894,21 @@ export default function OrdisVoiceSettings() {
                       ['bypass', L('bypass（原始直出）', 'bypass (Dry / No DSP)')],
                     ]}
                     onChange={v => update({ ttsModel: v })}
+                  />
+                ) : prefs.ttsProvider === 'gemini_tts' ? (
+                  <ThemeSelect
+                    label={L('Gemini 预置音色', 'Gemini Studio Voice')}
+                    value={prefs.ttsVoice || GEMINI_TTS_DEFAULT_VOICE}
+                    options={[
+                      ...GEMINI_TTS_PREBUILT_VOICES.map(
+                        v => [v.id, en ? v.labelEn : v.labelZh] as [string, string],
+                      ),
+                      ...(prefs.ttsVoice &&
+                      !GEMINI_TTS_PREBUILT_VOICES.some(v => v.id === prefs.ttsVoice)
+                        ? [[prefs.ttsVoice, prefs.ttsVoice] as [string, string]]
+                        : []),
+                    ]}
+                    onChange={v => update({ ttsVoice: v })}
                   />
                 ) : (
                   <input
@@ -1009,11 +1095,37 @@ export default function OrdisVoiceSettings() {
             </p>
           )}
 
+          {prefs.ttsProvider === 'gemini_tts' && (
+            <p className="ordisVoiceWarnNote" role="note">
+              {ttsReusesGoogleKey
+                ? L(
+                    '已自动复用 AI 服务商中保存的 Google Gemini API 密钥（也可在下方保存专用语音密钥覆盖）。播报时自动将 Ordis 情绪与 <glitch> 故障段映射为 Gemini 3.8 speech_metadata 演技指令并输出原生 WAV，无缝叠加中枢滤波与 60fps 口型同步。',
+                    'Automatically reusing your saved Google Gemini API key from AI Provider settings (optional override below). Maps Ordis mood and <glitch> bursts to Gemini 3.8 speech_metadata style cues with native WAV output, Cephalon DSP, and 60fps lip-sync.',
+                  )
+                : L(
+                    '使用 Gemini 3.8 Interactions API 原生 WAV 合成，自动将 Ordis 情绪与 <glitch> 故障语段映射为 speech_metadata 语音风格指令。已保存 Google Gemini 对话密钥时可直接复用，或在此填写专用密钥。',
+                    'Synthesizes native WAV via Gemini 3.8 Interactions API, mapping Ordis moods and <glitch> bursts to speech_metadata style instructions. Reuses your saved Google Gemini key or accepts a dedicated key below.',
+                  )}
+            </p>
+          )}
+
           {showTtsNetworkFields && (
             <div className="ordisVoiceApiGrid">
-              <div className={prefs.ttsProvider === 'openai_tts' || prefs.ttsProvider === 'sherpa_onnx_local' ? 'ordisFieldGrid2' : 'ordisVoiceField'}>
+              <div
+                className={
+                  prefs.ttsProvider === 'openai_tts' ||
+                  prefs.ttsProvider === 'sherpa_onnx_local' ||
+                  prefs.ttsProvider === 'gemini_tts'
+                    ? 'ordisFieldGrid2'
+                    : 'ordisVoiceField'
+                }
+              >
                 <div className="ordisVoiceField">
-                  <label>{L('TTS 接口地址', 'TTS Base URL')}</label>
+                  <label>
+                    {prefs.ttsProvider === 'gemini_tts'
+                      ? L('Gemini API 地址', 'Gemini API Base URL')
+                      : L('TTS 接口地址', 'TTS Base URL')}
+                  </label>
                   <input
                     type="text"
                     className="ordisFoundrySearchInput"
@@ -1024,13 +1136,32 @@ export default function OrdisVoiceSettings() {
                         ? 'http://127.0.0.1:8789'
                         : prefs.ttsProvider === 'sherpa_onnx_local'
                           ? 'http://127.0.0.1:8790/v1'
-                          : prefs.ttsProvider === 'fish_speech_local'
-                            ? 'http://127.0.0.1:8080'
-                            : 'https://api.siliconflow.cn/v1'
+                          : prefs.ttsProvider === 'gemini_tts'
+                            ? GEMINI_API_DEFAULT_BASE_URL
+                            : prefs.ttsProvider === 'fish_speech_local'
+                              ? 'http://127.0.0.1:8080'
+                              : 'https://api.siliconflow.cn/v1'
                     }
                   />
                 </div>
-                {(prefs.ttsProvider === 'openai_tts' || prefs.ttsProvider === 'sherpa_onnx_local') && (
+                {prefs.ttsProvider === 'gemini_tts' ? (
+                  <div className="ordisVoiceField">
+                    <label>{L('Gemini TTS 模型', 'Gemini TTS Model')}</label>
+                    <ThemeSelect
+                      label={L('Gemini TTS 模型', 'Gemini TTS Model')}
+                      value={prefs.ttsModel || GEMINI_TTS_DEFAULT_MODEL}
+                      options={[
+                        ...GEMINI_TTS_MODELS.map(
+                          m => [m.id, en ? m.labelEn : m.labelZh] as [string, string],
+                        ),
+                        ...(prefs.ttsModel && !GEMINI_TTS_MODELS.some(m => m.id === prefs.ttsModel)
+                          ? [[prefs.ttsModel, prefs.ttsModel] as [string, string]]
+                          : []),
+                      ]}
+                      onChange={v => update({ ttsModel: v })}
+                    />
+                  </div>
+                ) : (prefs.ttsProvider === 'openai_tts' || prefs.ttsProvider === 'sherpa_onnx_local') && (
                   <div className="ordisVoiceField">
                     <label>{L('TTS 模型', 'TTS Model')}</label>
                     <input
@@ -1056,8 +1187,12 @@ export default function OrdisVoiceSettings() {
                   onChange={e => setTtsKeyDraft(e.target.value)}
                   placeholder={
                     hasTtsKey
-                      ? L('已保存 TTS 密钥（留空保持不变）', 'TTS key saved (leave blank to keep)')
-                      : L('本地服务可留空；云端 TTS 填入 API Key', 'Optional for local servers; required for cloud TTS')
+                      ? L('已保存专用 TTS 密钥（留空保持不变）', 'Dedicated TTS key saved (leave blank to keep)')
+                      : ttsReusesGoogleKey
+                        ? L('已复用 Google Gemini 密钥（可留空，或填入专用密钥覆盖）', 'Reusing Google Gemini key (optional override)')
+                        : prefs.ttsProvider === 'gemini_tts'
+                          ? L('填入 Gemini API Key（或先在上方 AI 服务商保存 Google 密钥）', 'Enter Gemini API Key (or save Google key in AI Provider settings)')
+                          : L('本地服务可留空；云端 TTS 填入 API Key', 'Optional for local servers; required for cloud TTS')
                   }
                 />
                 <button

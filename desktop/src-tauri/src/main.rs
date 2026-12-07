@@ -582,7 +582,7 @@ fn open_market_account_link(url:String)->Result<(),String>{
 }
 #[tauri::command]
 fn open_voice_engine_link(url:String)->Result<(),String>{
-    if !["https://github.com/fishaudio/fish-speech/releases","https://github.com/ggml-org/whisper.cpp/releases","https://docs.siliconflow.cn/cn/api-reference/audio/create-speech"].contains(&url.as_str()){return Err("Unsupported voice engine URL".into());}
+    if !["https://aistudio.google.com/docs/speech-generation","https://github.com/fishaudio/fish-speech/releases","https://github.com/ggml-org/whisper.cpp/releases","https://docs.siliconflow.cn/cn/api-reference/audio/create-speech"].contains(&url.as_str()){return Err("Unsupported voice engine URL".into());}
     open_browser_url(&reqwest::Url::parse(&url).map_err(|e|e.to_string())?)
 }
 

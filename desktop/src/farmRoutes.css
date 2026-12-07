@@ -1053,7 +1053,7 @@ aside.farmRoutesPanel {
   justify-content: center;
   padding: 20px;
   background: rgba(5, 9, 18, 0.72);
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(var(--motion-blur-md, 8px));
   box-sizing: border-box;
 }
 

@@ -1,7 +1,7 @@
 .changelogModalShade {
   position: fixed;
   inset: 48px 0 0;
-  z-index: 560;
+  z-index: var(--z-modal-nested, 560);
   display: flex;
   align-items: center;
   justify-content: center;

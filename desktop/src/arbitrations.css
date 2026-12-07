@@ -83,7 +83,7 @@
 .arbHeroNoteChip>span,.arbSlotNotePreview>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .arbSlotNotePreview{max-width:260px}
 .arbHeroNoteChip:hover,.arbSlotNotePreview:hover{border-color:color-mix(in srgb,var(--arb-warm) 55%,var(--ui-line));background:color-mix(in srgb,var(--arb-warm) 14%,var(--color-bg-1))}
-.arbNodeNoteOverlay{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(8,11,18,.68);backdrop-filter:blur(3px)}
+.arbNodeNoteOverlay{position:fixed;inset:0;z-index:var(--z-modal,500);display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(8,11,18,.68);backdrop-filter:blur(var(--motion-blur-sm,3px))}
 .arbNodeNoteModal{display:flex;flex-direction:column;gap:12px;width:min(520px,100%);padding:16px 18px;border:1px solid var(--ui-line-strong,var(--ui-line));border-radius:12px;background:var(--color-bg-2);color:var(--color-text);box-shadow:0 20px 48px rgba(0,0,0,.45)}
 .arbNodeNoteModal>header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .arbNodeNoteModal>header h3{margin:0;font-size:16px;font-weight:600;line-height:22px}
@@ -98,3 +98,6 @@
 .arbNodeNoteModal>footer>div{display:flex;align-items:center;gap:8px}
 .arbNodeNoteModal .arbButton.primary{background:var(--color-tab-active,#5923cb);border-color:transparent;color:#fff}
 .arbNodeNoteModal .arbButton.primary:hover:not(:disabled){filter:brightness(1.08)}
+.arbNodePicker>.searchInput{width:100%;height:34px;padding:0 10px;border:1px solid var(--ui-line,#3c455b);background:var(--color-bg-1,#101522);color:var(--color-text,#fff);border-radius:7px}
+.arbNodePicker>.searchInput:focus-within{border-color:var(--color-tab-lighter,#b09af1)}
+.arbNodePicker>.searchInput>input{width:0;min-width:0;flex:1 1 0;height:100%;padding:0;border:0;background:transparent;font-size:12.5px;color:inherit}

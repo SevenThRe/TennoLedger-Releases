@@ -81,7 +81,7 @@ export function OrdisStyleBookPanel({
   onVisionConsentGranted,
 }: Props) {
   const en = lang === 'en';
-  const { reduced } = useMotion();
+  const motion = useMotion(); const { reduced } = motion;
   const L = useCallback((zhText: string, enText: string) => (en ? enText : zhText), [en]);
   const styleProfileId = normalizeStyleProfileId(persona);
   const baseProfile: PersonaStyleProfile =
@@ -373,7 +373,7 @@ export function OrdisStyleBookPanel({
                 key="banter-row"
                 className="settingRow"
                 style={{ margin: 0 }}
-                {...panelSwitchMotionProps(reduced)}
+                {...panelSwitchMotionProps(motion)}
               >
                 <div>
                   <span>{L('轨道舱非战斗实时接梗彩蛋', 'Orbiter non-combat live banter')}</span>
@@ -440,7 +440,7 @@ export function OrdisStyleBookPanel({
             key="style-feedback"
             className="ordisStyleBookNotice"
             role="status"
-            {...panelSwitchMotionProps(reduced)}
+            {...panelSwitchMotionProps(motion)}
           >
             {feedback}
           </m.div>
@@ -452,7 +452,7 @@ export function OrdisStyleBookPanel({
           <m.div
             key="style-drift"
             className="ordisStyleBookDrift"
-            {...panelSwitchMotionProps(reduced)}
+            {...panelSwitchMotionProps(motion)}
           >
             <div>
               {L(
@@ -474,7 +474,7 @@ export function OrdisStyleBookPanel({
           <m.div
             key="style-book-body"
             className="ordisStyleBookBody"
-            {...panelSwitchMotionProps(reduced)}
+            {...panelSwitchMotionProps(motion)}
           >
             <div className="ordisStyleSourceTabs" role="group" aria-label={L('语录来源筛选', 'Quote source filter')}>
               {(
@@ -534,7 +534,7 @@ export function OrdisStyleBookPanel({
             <m.div
               key={sourceFilter}
               className="ordisStyleQuoteList"
-              {...panelSwitchMotionProps(reduced)}
+              {...panelSwitchMotionProps(motion)}
             >
               {filteredQuotes.length === 0 ? (
                 <small className="ordisAiFieldHint" style={{ padding: '8px 4px' }}>

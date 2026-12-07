@@ -558,7 +558,7 @@ function TodoCardView({
   onUpdate,
 }: TodoCardProps) {
   const L = (zh: string, english: string) => (en ? english : zh);
-  const { reduced } = useMotion();
+  const motion = useMotion(); const { reduced } = motion;
   const { todo, eval: ev } = entry;
   const [editing, setEditing] = useState(false);
 
@@ -1012,7 +1012,7 @@ export default function TodoPanel({
   highlightTodoId,
 }: TodoPanelProps) {
   const L = (zh: string, english: string) => (en ? english : zh);
-  const { reduced } = useMotion();
+  const motion = useMotion(); const { reduced } = motion;
   const [internalFilter, setInternalFilter] = useState<TodoFilter>('all');
   const activeFilter = controlledFilter ?? internalFilter;
   const setFilter = (next: TodoFilter) => {
@@ -1319,7 +1319,7 @@ export default function TodoPanel({
             <m.div
               key="todo-routine-content"
               className="todoRoutineContent"
-              {...popoverMotionProps(reduced, 'bottom')}
+              {...popoverMotionProps(motion, 'bottom')}
             >
               {(recommendation.cryotic.insufficient || onNavigate || visibleRoutineActions.length > 0) && (
                 <div className="todoRoutineHeaderRow">

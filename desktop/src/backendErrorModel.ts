@@ -658,6 +658,7 @@ export const BACKEND_ERROR_CATALOG: Readonly<Record<string, BackendErrorTemplate
   THEME_COLORS_INVALID: { zh: "主题颜色格式或字段无效（须为六位或八位十六进制颜色）", en: "Invalid theme color syntax or slot (must be 6- or 8-digit hex)" },
   THEME_COLORS_TOO_LARGE: { zh: "主题颜色文本过大", en: "Theme color definitions exceed size limit" },
   THEME_DATE_INVALID: { zh: "主题日期无效", en: "Invalid theme creation date" },
+  THEME_MOTION_INVALID: { zh: "主题动效配置无效", en: "Invalid theme motion configuration" },
   THEME_DELETE_FAILED: { zh: "主题删除失败", en: "Failed to delete theme file" },
   THEME_DIR_CREATE_FAILED: { zh: "无法创建主题目录", en: "Failed to create theme directory" },
   THEME_DIR_INVALID: { zh: "主题目录不可用或超出应用范围", en: "Theme directory is unavailable or outside app data" },

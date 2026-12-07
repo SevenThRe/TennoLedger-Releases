@@ -97,7 +97,7 @@ export default function NotificationCenter({
   const { i18n } = useTranslation();
   const en = i18n.language.startsWith('en');
   const L = (zh: string, english: string) => (en ? english : zh);
-  const { reduced } = useMotion();
+  const motion = useMotion(); const { reduced } = motion;
   const world = useWorld();
 
   const [internalOpen, setInternalOpen] = useState(false);
@@ -361,7 +361,7 @@ export default function NotificationCenter({
                 aria-label={L('通知历史', 'Notification history')}
                 className="notifCenterPanel"
                 tabIndex={-1}
-                {...popoverMotionProps(reduced, 'bottom')}
+                {...popoverMotionProps(motion, 'bottom')}
               >
                 <header className="notifCenterHeader">
                   <h3>

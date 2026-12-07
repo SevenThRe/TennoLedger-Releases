@@ -2,8 +2,9 @@ import {useEffect,useState,useRef} from 'react';
 import {listen,emit} from '@tauri-apps/api/event';
 import {invoke} from '@tauri-apps/api/core';
 import {native} from './api';
-import {themeKey,readTheme,parseTheme,themeProperties,themeSlots,themeLibraryKey,readThemeLibrary,addThemePreset,parseThemeText,serializeAlecaTheme,type Theme} from './themeModel';
-const propertyNames=['background','panel','raised','border','text','muted','accent','accentText'].map(k=>'--theme-'+k.replace(/[A-Z]/g,v=>'-'+v.toLowerCase())).concat(themeSlots.map(slot=>'--'+slot));
+import {themeKey,readTheme,parseTheme,themeProperties,themeDerivedProperties,isLightTheme,themeSlots,themeLibraryKey,readThemeLibrary,addThemePreset,parseThemeText,serializeAlecaTheme,type Theme} from './themeModel';
+const derivedPropertyNames=['--color-tab-lighter','--ui-focus-ring','--ui-accent','--ui-accent-soft','--ui-accent-border','--ui-success','--ui-warning','--ui-danger','--ui-surface-subtle','--ui-shadow-md','--ui-shadow-lg','--ui-line','--ui-line-strong'];
+const propertyNames=['background','panel','raised','border','text','muted','accent','accentText'].map(k=>'--theme-'+k.replace(/[A-Z]/g,v=>'-'+v.toLowerCase())).concat(themeSlots.map(slot=>'--'+slot)).concat(derivedPropertyNames);
 export function useTheme(){const [theme,setTheme]=useState<Theme|null>(()=>{try{return readTheme(localStorage.getItem(themeKey));}catch{return null;}}),[error,setError]=useState('');
  useEffect(()=>{const reload=()=>{try{setTheme(readTheme(localStorage.getItem(themeKey)));}catch(e){setError(String(e));}};const storage=(e:StorageEvent)=>{if(e.key===themeKey||e.key===null)reload();};window.addEventListener(themeKey,reload);window.addEventListener('storage',storage);let live=true;const off=native?listen<Theme|null>('theme-updated',event=>{if(live){try{setTheme(event.payload===null?null:parseTheme(event.payload));}catch{setError('收到的主题无效');}}}):null;return()=>{live=false;window.removeEventListener(themeKey,reload);window.removeEventListener('storage',storage);void off?.then(f=>f()).catch(()=>{});};},[]);
  return [theme,(next:Theme|null)=>{try{const canonical=next?parseTheme(next):null;if(canonical)localStorage.setItem(themeKey,JSON.stringify(canonical));else localStorage.removeItem(themeKey);setTheme(canonical);setError('');window.dispatchEvent(new Event(themeKey));if(native)void emit('theme-updated',canonical).catch(()=>setError('主题已保存，覆盖层同步暂不可用'));}catch(e){setError(String(e));throw e;}},error] as const;
@@ -15,7 +16,7 @@ export function ThemeRuntime({overlay=false}:{overlay?:boolean}){
  const swapTimerRef=useRef<ReturnType<typeof setTimeout>|null>(null);
  useEffect(()=>{
   const root=document.documentElement;
-  const properties=themeProperties(theme,overlay);
+  const properties={...themeProperties(theme,overlay),...themeDerivedProperties(theme,overlay)};
   const changed=mountedRef.current&&prevThemeRef.current!==theme;
   const shouldSwap=changed&&root.dataset.motionTier!=='reduced'&&root.dataset.reducedMotion!=='true';
   mountedRef.current=true;
@@ -26,7 +27,9 @@ export function ThemeRuntime({overlay=false}:{overlay?:boolean}){
   }
   if(shouldSwap)root.classList.add('motionThemeSwap');
   else root.classList.remove('motionThemeSwap');
+  const effectiveTheme=theme&&(!overlay||theme.applyToOverlays)?theme:null;
   root.dataset.customTheme=String(Object.keys(properties).length>0);
+  root.dataset.themeScheme=isLightTheme(effectiveTheme)?'light':'dark';
   for(const name of propertyNames){
    if(properties[name])root.style.setProperty(name,properties[name]);
    else root.style.removeProperty(name);

@@ -124,7 +124,7 @@ main.rivenWorkspace{padding:14px 16px;height:100vh;overflow:hidden;display:flex;
 /* M-12 motion: tabs, restrained card hover + Perfect sheen, staggered stat bars */
 .rivenPage .rivenTabs button.motionTabBtn.active{background:transparent}
 .rivenPage .rivenInventoryCard{transition:transform 180ms var(--ease-out-expo),border-color var(--motion-t1-base) ease,background-color var(--motion-t1-base) ease}
-.rivenPage .rivenInventoryCard:hover{transform:translateY(-3px) scale(1.015);z-index:2;border-color:color-mix(in srgb,var(--color-tab-lighter,#c9a3f1) 72%,var(--ui-line-strong,#ffffff38));background:var(--color-card-hover,#252032)}
+.rivenPage .rivenInventoryCard:hover{transform:translateY(var(--motion-t2-lift,-2px));z-index:2;border-color:color-mix(in srgb,var(--color-tab-lighter,#c9a3f1) 72%,var(--ui-line-strong,#ffffff38));background:var(--color-card-hover,#252032)}
 .rivenPage .rivenInventoryCard.rivenCardPerfect::after{content:'';position:absolute;inset:0;pointer-events:none;background:linear-gradient(115deg,transparent 25%,color-mix(in srgb,var(--color-tab-lighter,#e5c36b) 18%,rgba(229,195,107,0.22)) 50%,transparent 75%);opacity:0;transform:translateX(-120%);transition:transform 520ms var(--ease-out-expo),opacity 220ms ease}
 .rivenPage .rivenInventoryCard.rivenCardPerfect:hover::after{opacity:1;transform:translateX(120%)}
 @keyframes rivenStatBarReveal{from{transform:scaleX(0)}to{transform:scaleX(1)}}

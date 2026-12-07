@@ -1,17 +1,19 @@
 import {useRef} from 'react';
 import {createPortal} from 'react-dom';
+import {m} from 'motion/react';
+import {modalBackdropProps,modalPanelProps,useMotion} from './MotionProvider';
 import {useEscapeHandler} from './escapeStack';
 import {useFocusTrap} from './useFocusTrap';
 import './localGuide.css';
 
 export type GuideTopic='guide'|'faq'|'data';
 export default function LocalGuide({topic,en,onClose,onNavigate,onDiagnostics}:{topic:GuideTopic;en:boolean;onClose:()=>void;onNavigate:(page:string)=>void;onDiagnostics:()=>void}){
- const L=(zh:string,english:string)=>en?english:zh,root=useRef<HTMLElement>(null);
+ const L=(zh:string,english:string)=>en?english:zh,root=useRef<HTMLElement>(null),motion=useMotion();
  useEscapeHandler(true,onClose);
  useFocusTrap(true,root,{autoFocus:true,restoreFocus:true});
  const title=topic==='guide'?L('TennoLedger 使用指南','TennoLedger user guide'):topic==='faq'?L('TennoLedger 常见问题','TennoLedger FAQ'):L('TennoLedger 数据接入指南','TennoLedger data guide');
  const go=(page:string)=>{onClose();onNavigate(page);};
- return createPortal(<div className="localGuideShade" onMouseDown={event=>{if(event.target===event.currentTarget)onClose();}}><section ref={root} tabIndex={-1} className="localGuide" role="dialog" aria-modal="true" aria-labelledby="localGuideTitle">
+ return createPortal(<m.div className="localGuideShade" {...modalBackdropProps(motion)} onMouseDown={event=>{if(event.target===event.currentTarget)onClose();}}><m.section ref={root} tabIndex={-1} className="localGuide" role="dialog" aria-modal="true" aria-labelledby="localGuideTitle" {...modalPanelProps(motion)}>
  <header><h2 id="localGuideTitle">{title}</h2><button aria-label={L('关闭指南','Close guide')} onClick={onClose}>×</button></header>
  <div className="localGuideBody">
  {topic==='guide'?<>
@@ -28,5 +30,5 @@ export default function LocalGuide({topic,en,onClose,onNavigate,onDiagnostics}:{
  <section><h3>{L('市场与记录','Market and history')}</h3><p>{L('游戏账户与 warframe.market 账户分别连接。市场价格需要联网；个人订单需要市场登录。历史统计从实际采集和记录的数据开始，不会自动补出未记录的历史。','Game and warframe.market accounts connect separately. Market prices require network access; personal orders require market sign-in. Historical statistics start with data actually collected and recorded, and do not reconstruct missing history.')}</p></section>
  </>}
  </div><footer><span>{L('TennoLedger 内置指南 · 可离线阅读','TennoLedger built-in guide · available offline')}</span><button onClick={onClose}>{L('关闭','Close')}</button></footer>
- </section></div>,document.body);
+ </m.section></m.div>,document.body);
 }

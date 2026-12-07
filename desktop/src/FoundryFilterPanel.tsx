@@ -1,4 +1,4 @@
-import {type RefObject} from 'react';
+import {type CSSProperties,type RefObject} from 'react';
 import {AnimatePresence,m} from 'motion/react';
 import {useEscapeHandler} from './escapeStack';
 import {MOTION_DURATIONS,MOTION_EASE} from './motionModel';
@@ -87,7 +87,7 @@ export default function FoundryFilterPanel({
  allowedKeys,
 }:FoundryFilterPanelProps){
  const L=(zh:string,english:string)=>en?english:zh;
- const {reduced}=useMotion();
+ const {reduced,durations}=useMotion();
  const activeCount=countActiveFilters(filters);
  const definitions=allowedKeys
   ?FOUNDRY_FILTER_DEFINITIONS.filter(def=>allowedKeys.includes(def.key))
@@ -97,7 +97,7 @@ export default function FoundryFilterPanel({
 
  const panelTransition=reduced
   ?{duration:MOTION_DURATIONS.t1Fade,ease:'easeOut' as const}
-  :{duration:0.16,ease:MOTION_EASE.outExpo};
+  :{duration:durations.t2Enter||0.18,ease:MOTION_EASE.outExpo};
 
  return (
   <AnimatePresence initial={false}>
@@ -107,9 +107,9 @@ export default function FoundryFilterPanel({
      id={panelId}
      className="foundryFilterPanel"
      aria-label={L('筛选铸造厂','Filter foundry')}
-     initial={reduced?{opacity:0}:{opacity:0,y:-6}}
-     animate={{opacity:1,y:0}}
-     exit={reduced?{opacity:0}:{opacity:0,y:-4}}
+     initial={reduced?{opacity:0}:{opacity:0,y:-6,clipPath:'inset(0 0 100% 0 round 10px)'}}
+     animate={reduced?{opacity:1}:{opacity:1,y:0,clipPath:'inset(0 0 0% 0 round 10px)'}}
+     exit={reduced?{opacity:0}:{opacity:0,y:-4,clipPath:'inset(0 0 100% 0 round 10px)'}}
      transition={panelTransition}
     >
      <div className="foundryFilterHeader">
@@ -138,12 +138,12 @@ export default function FoundryFilterPanel({
       </div>
      </div>
      <div className="foundryFilterGroups">
-      {definitions.map(def=>{
+      {definitions.map((def,idx)=>{
        const groupLabel=L(def.zh,def.en);
        const yesLabel=en?(def.yesEn??'Yes'):(def.yesZh??'是');
        const noLabel=en?(def.noEn??'No'):(def.noZh??'否');
        return (
-        <fieldset key={def.key} className="foundryFilterGroup">
+        <fieldset key={def.key} className="foundryFilterGroup motionStaggerItem" style={{'--stagger-i':idx} as CSSProperties}>
          <legend>
           <span className="foundryFilterGroupHeading">
            <span className={`foundryFilterSymbol foundryFilterSymbol-${def.key}`} aria-hidden="true"/>

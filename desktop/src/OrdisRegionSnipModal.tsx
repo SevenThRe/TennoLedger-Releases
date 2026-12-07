@@ -9,6 +9,7 @@ import {
 import { createPortal } from 'react-dom';
 import type { AssistantImageAttachment } from './assistantClient.ts';
 import { useEscapeHandler } from './escapeStack.ts';
+import { useFocusTrap } from './useFocusTrap.ts';
 import { modalBackdropProps, modalPanelProps, useMotion } from './MotionProvider.tsx';
 
 export type OrdisRegionSnipModalProps = {
@@ -135,9 +136,10 @@ export function OrdisRegionSnipModal({
   onCancel,
   onConfirmCrop,
 }: OrdisRegionSnipModalProps) {
-  const { reduced } = useMotion();
+  const motion = useMotion();
   const L = (zh: string, english: string) => (en ? english : zh);
 
+  const dialogRef = useRef<HTMLElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const dragOriginRef = useRef<CropPoint | null>(null);
   const [imgMetrics, setImgMetrics] = useState<CropBounds>({ width: 0, height: 0 });
@@ -147,6 +149,7 @@ export function OrdisRegionSnipModal({
 
   const activeOpen = open && Boolean(sourceImage);
   useEscapeHandler(activeOpen, onCancel);
+  useFocusTrap(activeOpen, dialogRef, { autoFocus: true, restoreFocus: true });
 
   const refreshMetrics = useCallback(() => {
     const img = imgRef.current;
@@ -302,14 +305,14 @@ export function OrdisRegionSnipModal({
       {activeOpen && sourceImage && (
         <m.div
           key="ordis-region-snip-backdrop"
-          {...modalBackdropProps(reduced)}
+          {...modalBackdropProps(motion)}
           onMouseDown={e => {
             if (e.target === e.currentTarget && !encoding) onCancel();
           }}
           style={{
             position: 'fixed',
             inset: 0,
-            zIndex: 10020,
+            zIndex: 'var(--z-confirm, 1400)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -318,10 +321,12 @@ export function OrdisRegionSnipModal({
           }}
         >
           <m.section
+            ref={dialogRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-label={L('截取识别区域', 'Snip Region for Ordis Vision')}
-            {...modalPanelProps(reduced)}
+            {...modalPanelProps(motion)}
             style={{
               width: 'min(960px, 94vw)',
               maxHeight: '90vh',
@@ -330,9 +335,9 @@ export function OrdisRegionSnipModal({
               gap: 12,
               padding: 16,
               borderRadius: 14,
-              background: 'var(--ui-surface, #0b1220)',
-              border: '1px solid rgba(56, 189, 248, 0.35)',
-              boxShadow: '0 24px 64px rgba(0, 0, 0, 0.65)',
+              background: 'var(--color-bg-2, #0b1220)',
+              border: '1px solid var(--ui-accent-border, rgba(181, 157, 255, 0.42))',
+              boxShadow: 'var(--ui-shadow-lg, 0 24px 64px rgba(0, 0, 0, 0.65))',
               color: 'var(--color-text, #e2e8f0)',
             }}
           >

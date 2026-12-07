@@ -47,7 +47,7 @@
   padding: 20px;
   box-sizing: border-box;
   background: rgba(5, 9, 18, 0.72);
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(var(--motion-blur-md, 8px));
 }
 
 :root[data-motion-tier='reduced'] .inventoryBatchShade {

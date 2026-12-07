@@ -403,6 +403,7 @@ pub fn write_bytes(path:&std::path::Path,input:&[u8])->Result<(),String>{
             icon_base64: String::new(),
             color_data: "--color-bg-1: #112233;".into(),
             creation_date: None,
+            motion: None,
         };
         crate::theme_presets::save_at(&src_dir, preset).unwrap();
         {

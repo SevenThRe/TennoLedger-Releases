@@ -164,10 +164,12 @@ test('Settings, OverlaySettings, MenuScaleSettings, and AccountProfiles use Them
   'react-i18next':{useTranslation:()=>({i18n:{language:'en'}})},
   '@tauri-apps/api/core':{invoke:async()=>true},
   './api':{native:false},
-  './useUiPreferences':{useZoom:()=>[100,()=>{}],useAppearance:()=>[{accent:'violet',reducedMotion:false},()=>{}],useFoundryCraftProgress:()=>['bar',()=>{}]},
+  './useUiPreferences':{useZoom:()=>[100,()=>{}],useFoundryCraftProgress:()=>['bar',()=>{}]},
+  './useMotionPreferences':{useMotionPreferences:()=>({preferences:{mode:'follow-theme',custom:{profile:'orokin',speed:1,hoverLift:true,rollingNumbers:true,pageTransitions:true,ambientEffects:true,chartAnimations:true},respectSystemReducedMotion:true},setPreferences:()=>{},setMode:()=>{},setCustomMotion:()=>{}})},
   './masteryPreferences':{useMasteryPreferences:()=>[{hideFounders:false,includeForma:false},()=>{}]},
   './Collector':{useCollector:()=>({status:{enabled:false,code:'idle',scanCode:'idle'},setStatus:()=>{}})},
   './AccountProfiles':{__esModule:true,default:()=>null},
+  './SearchInput':{__esModule:true,default:()=>null},
   './ThemeSelect':createThemeSelectMock(settingsSelects),
   './escapeStack':{useEscapeHandler:()=>{}},
   './appToast':{showErrorToast:()=>{},showSuccessToast:()=>{}},
@@ -176,7 +178,7 @@ test('Settings, OverlaySettings, MenuScaleSettings, and AccountProfiles use Them
    m:new Proxy({},{get:(_t,tag:string)=>({children,initial:_i,animate:_a,exit:_e,transition:_tr,layoutId:_l,...rest}:Record<string,unknown>)=>React.createElement(tag,rest,children as React.ReactNode)}),
   },
   './MotionProvider':{
-   useMotion:()=>({tier:'full',reduced:false,userReduced:false,systemReduced:false}),
+   useMotion:()=>({tier:'full',reduced:false,source:'theme',mode:'follow-theme',profile:'orokin',config:{profile:'orokin',speed:1,hoverLift:true,rollingNumbers:true,pageTransitions:true,ambientEffects:true,chartAnimations:true},userReduced:false,systemReduced:false}),
    modalBackdropProps:()=>({}),
    modalPanelProps:()=>({}),
    panelSwitchMotionProps:()=>({}),
@@ -196,7 +198,7 @@ test('Settings, OverlaySettings, MenuScaleSettings, and AccountProfiles use Them
   ),
  );
  assert.equal(settingsHtml.includes('<select'),false);
- assert.equal(settingsSelects.length,4);
+ assert.equal(settingsSelects.length,5);
  assert.equal(settingsSelects[0].label,'When closing window');
  assert.equal(settingsSelects[0].value,'ask');
  assert.deepEqual(Array.from(settingsSelects[0].options,o=>o[0]),['ask','minimize','close']);
@@ -204,13 +206,16 @@ test('Settings, OverlaySettings, MenuScaleSettings, and AccountProfiles use Them
  assert.equal(updatedCloseAction,'minimize');
  assert.equal(settingsSelects[1].label,'Interface scale');
  assert.equal(settingsSelects[1].value,'100');
- assert.equal(settingsSelects[2].label,'Build progress display style');
- assert.equal(settingsSelects[2].value,'bar');
- assert.deepEqual(Array.from(settingsSelects[2].options,o=>o[0]),['bar','card_fill']);
- assert.equal(settingsSelects[3].label,'Interface language');
- assert.equal(settingsSelects[3].value,'auto');
- assert.deepEqual(Array.from(settingsSelects[3].options,o=>o[0]),['auto','zh-CN','en']);
- settingsSelects[3].onChange('zh-CN');
+ assert.equal(settingsSelects[2].label,'Motion mode');
+ assert.equal(settingsSelects[2].value,'follow-theme');
+ assert.deepEqual(Array.from(settingsSelects[2].options,o=>o[0]),['follow-theme','custom','reduced']);
+ assert.equal(settingsSelects[3].label,'Build progress display style');
+ assert.equal(settingsSelects[3].value,'bar');
+ assert.deepEqual(Array.from(settingsSelects[3].options,o=>o[0]),['bar','card_fill']);
+ assert.equal(settingsSelects[4].label,'Interface language');
+ assert.equal(settingsSelects[4].value,'auto');
+ assert.deepEqual(Array.from(settingsSelects[4].options,o=>o[0]),['auto','zh-CN','en']);
+ settingsSelects[4].onChange('zh-CN');
  assert.equal(changedLanguage,'zh-CN');
  assert.match(settingsHtml,/Reduce motion/);
  assert.match(settingsHtml,/id="settings-tab-ordis"/);

@@ -4,7 +4,7 @@ import {marketPrices,startMarketPrices} from './useMarketPrices';
 import {installClientDiagnostics,reportClientFault} from './clientDiagnostics';
 import {MarketAutoRuntime} from './MarketPresence';
 import {useAppPreferences} from './useAppPreferences';
-import {useAppearance} from './useUiPreferences';
+import {useMotionPreferences} from './useMotionPreferences';
 import {showInfoToast,showSuccessToast,showWarningToast,showErrorToast} from './appToast';
 import type {DetailItem} from './ItemDetails';
 import type {PaletteRouteTarget} from './commandPaletteModel';
@@ -93,6 +93,7 @@ import './strictParity.css';
 import Collection from './Collection';
 import './collector.css';
 import './tradingParity.css';
+import './theme.css';
 
 class OrdisWorkspaceBoundary extends React.Component<{en:boolean;children:React.ReactNode},{error:Error|null}>{
  constructor(props:{en:boolean;children:React.ReactNode}){super(props);this.state={error:null};}
@@ -242,8 +243,9 @@ function App(){
  useEffect(startMarketPrices,[]);
  const perfMonitorEnabled=useSyncExternalStore(subscribePerfMonitor,isPerfMonitorEnabled,isPerfMonitorEnabled);
  const [appPreferences]=useAppPreferences();
- const [appearance,setAppearance]=useAppearance();
- const {reduced}=useMotion();
+ const {preferences:motionPreferences,setMode:setMotionMode}=useMotionPreferences();
+ const motion=useMotion();
+ const {reduced,config:motionConfig,durations:motionDurations}=motion;
  const {scope:accountScope}=useAccounts();
  const [paletteOpen,setPaletteOpen]=useState(false);
  const [paletteMounted,setPaletteMounted]=useState(false);
@@ -442,10 +444,10 @@ function App(){
  },[applyRouteTarget]);
 
  const handleToggleReducedMotion=useCallback(()=>{
-  const next=!appearance.reducedMotion;
-  setAppearance({...appearance,reducedMotion:next});
-  showInfoToast(i18n.language.startsWith('en')?(next?'Reduce Motion enabled (subtle fades only)':'Full motion restored'):(next?'已开启「减少动效」（保留轻量淡入反馈）':'已恢复全动效模式'));
- },[appearance,setAppearance]);
+  const nextReduced=motionPreferences.mode!=='reduced';
+  setMotionMode(nextReduced?'reduced':'follow-theme');
+  showInfoToast(i18n.language.startsWith('en')?(nextReduced?'Reduce Motion enabled (subtle fades only)':'Theme motion restored'):(nextReduced?'已开启「减少动效」（保留轻量淡入反馈）':'已恢复跟随主题动效'));
+ },[motionPreferences.mode,setMotionMode]);
 
  const handleSyncGame=useCallback(()=>{
   if(!native){showWarningToast(i18n.language.startsWith('en')?'Sync is available in the desktop app':'请在桌面端触发游戏同步');return;}
@@ -569,7 +571,7 @@ function App(){
 
    if(!event.shiftKey&&event.key==='/'){
     const searchInput=mainRef.current?.querySelector<HTMLInputElement>(
-     'input[type="search"]:not(:disabled), .catalogSearch input:not(:disabled), .relicSearch input:not(:disabled), .rivenInventorySearch input:not(:disabled), .marketOrderSearch input:not(:disabled), .arbSearch input:not(:disabled)',
+     '.searchInput input:not(:disabled), input[type="search"]:not(:disabled), .catalogSearch input:not(:disabled), .relicSearch input:not(:disabled), .rivenInventorySearch input:not(:disabled), .marketOrderSearch input:not(:disabled), .arbSearch input:not(:disabled)',
     );
     if(searchInput){
      event.preventDefault();
@@ -652,7 +654,8 @@ function App(){
  async function changeLanguage(id:string){await changeUiLanguage(id);}
  async function onLanguage(file?:File){if(!file)return;try{if(file.size>1024*1024)throw new Error(L('语言包不能超过 1 MiB','1 MiB limit exceeded'));const p=parseLanguagePack(JSON.parse(await file.text()));if(languages.some(x=>x.id.toLowerCase()===p.id.toLowerCase()))throw Error(L('该语言已存在','Language already exists'));const packs=readLanguagePacks(localStorage.getItem(packsKey));localStorage.setItem(packsKey,JSON.stringify([...packs,p]));i18n.addResourceBundle(p.id,'translation',p.messages);setLanguages([...languages,{id:p.id,name:p.name}]);await changeLanguage(p.id);showSuccessToast(p.name,L('语言包已导入','Language added'));}catch(e){showErrorToast(String(e));}}
  const pageSuspenseFallback=<div className="motionSkeleton motionSkeletonBanner" role="status" aria-busy="true"/>;
- const pageNode=page!=='ordis'&&<m.div key={['foundry','mastery','inventory'].includes(page)?'collection-shell':page} className="motionPageFrame" initial={reduced?false:{opacity:0,y:6}} animate={{opacity:1,y:0}} transition={reduced?{duration:0}:{duration:MOTION_DURATIONS.t2Page,ease:MOTION_EASE.outExpo}}>{page==='world'&&<header><h1>{t(page)}</h1></header>}
+ const pageTransitionOff=reduced||!motionConfig.pageTransitions;
+ const pageNode=page!=='ordis'&&<m.div key={['foundry','mastery','inventory'].includes(page)?'collection-shell':page} className="motionPageFrame" initial={pageTransitionOff?false:{opacity:0,y:6}} animate={{opacity:1,y:0}} transition={pageTransitionOff?{duration:0}:{duration:motionDurations.t2Page||MOTION_DURATIONS.t2Page,ease:MOTION_EASE.outExpo}}>{page==='world'&&<header><h1>{t(page)}</h1></header>}
  <AppErrorBoundary scope={`page:${page}`} variant="page" en={en} resetKey={`${page}:${accountScope}`} onReturnBack={page!=='foundry'?()=>setPage('foundry'):undefined}>
  {['foundry','mastery','inventory'].includes(page)&&<CollectionWorldLayout foundry={page==='foundry'}><div className="collectionWorldMain"><header className="pageSectionHeading"><h1>{t(page)}</h1></header><Collection page={page} onOpenShards={openShards}/></div><WorldRailSidebar onNavigate={target=>{if(target==='arbitrations')setArbitrationView('schedule');setPage(target);}}/></CollectionWorldLayout>}
  <React.Suspense fallback={pageSuspenseFallback}>
@@ -671,7 +674,7 @@ function App(){
  {(assistantMounted||page==='ordis')&&<div className="ordisPageHost" hidden={page!=='ordis'}><OrdisWorkspaceBoundary en={en}><AppErrorBoundary scope="ordis-workspace" variant="page" en={en} resetKey={accountScope} onReturnBack={lastContentPage&&lastContentPage!=='ordis'?()=>setPage(lastContentPage):undefined}><React.Suspense fallback={<OrdisLoadingShell en={en}/>}><AssistantDrawer open={page==='ordis'} activePage={(lastContentPage||'foundry') as AssistantAppPage} activeSubView={lastContentPage==='analytics'?analyticsView:lastContentPage==='market'?marketView:lastContentPage==='resources'?resourceView:lastContentPage==='planner'?plannerView:lastContentPage==='rivens'?rivenView:lastContentPage==='bounties'?bountyView:lastContentPage==='arbitrations'?arbitrationView:undefined} focusedItem={assistantFocusedItem} queuedPrompt={assistantQueuedPrompt} requestedSession={assistantRequestedSession} returnPageLabel={lastContentPage&&lastContentPage!=='ordis'?(en?navigationLabels[lastContentPage]?.en:navigationLabels[lastContentPage]?.zh):undefined} onReturnBack={lastContentPage&&lastContentPage!=='ordis'?()=>setPage(lastContentPage):undefined} onOpenSettings={()=>openSettingsAt('ordis:ai')} onConsumeQueuedPrompt={()=>setAssistantQueuedPrompt(null)} onConsumeRequestedSession={()=>setAssistantRequestedSession(null)} onClose={()=>setPage(lastContentPage||'foundry')} onNavigate={handleAssistantNavigate} onActivityChange={setAssistantActivity}/></React.Suspense></AppErrorBoundary></OrdisWorkspaceBoundary></div>}
  {perfMonitorEnabled?<React.Profiler id={`page:${page}`} onRender={onPerfProfilerRender}>{pageNode}</React.Profiler>:pageNode}
  <div hidden={page!=='analytics'}><React.Suspense fallback={null}><TradeInbox key={accountScope}/></React.Suspense></div>
- {paletteMounted&&<React.Suspense fallback={null}><CommandPalette open={paletteOpen} statsTabEnabled={appPreferences.statsTabEnabled} reducedMotionEnabled={appearance.reducedMotion} onClose={()=>setPaletteOpen(false)} onNavigate={handlePaletteNavigate} onOpenItem={(item,catalog)=>setPaletteDetail({item,catalog})} onAskItem={handleAskPaletteItem} onToggleAssistant={toggleAssistant} onToggleReducedMotion={handleToggleReducedMotion} onSyncGame={handleSyncGame} onOpenNotifications={handleOpenNotifications} onOpenArbLive={handleOpenArbLive} onOpenShortcuts={()=>setShortcutsOpen(true)} onToggleNavRail={handleToggleNavRail} onToggleWorldRail={handleToggleWorldRail} accountScope={accountScope} onOpenOrdisPrompt={prompt=>openOrdisWorkspace(prompt,true)}/></React.Suspense>}
+ {paletteMounted&&<React.Suspense fallback={null}><CommandPalette open={paletteOpen} statsTabEnabled={appPreferences.statsTabEnabled} reducedMotionEnabled={motion.reduced} onClose={()=>setPaletteOpen(false)} onNavigate={handlePaletteNavigate} onOpenItem={(item,catalog)=>setPaletteDetail({item,catalog})} onAskItem={handleAskPaletteItem} onToggleAssistant={toggleAssistant} onToggleReducedMotion={handleToggleReducedMotion} onSyncGame={handleSyncGame} onOpenNotifications={handleOpenNotifications} onOpenArbLive={handleOpenArbLive} onOpenShortcuts={()=>setShortcutsOpen(true)} onToggleNavRail={handleToggleNavRail} onToggleWorldRail={handleToggleWorldRail} accountScope={accountScope} onOpenOrdisPrompt={prompt=>openOrdisWorkspace(prompt,true)}/></React.Suspense>}
  <ShortcutsModal open={shortcutsOpen} onClose={()=>setShortcutsOpen(false)}/>
  <React.Suspense fallback={null}><AnimatePresence>{paletteDetail&&<ItemDetails key={'palette-detail:'+paletteDetail.item.id} item={paletteDetail.item} items={paletteDetail.catalog} en={en} counts={collection?.counts??{}} complete={Boolean(collection?.complete)} favorites={collection?.favorites??[]} snapshot={collection} canFavorite={!paletteFavBusy&&Boolean(collection)&&native} onFavorite={id=>void handlePaletteFavorite(id)} onOpenRelated={id=>{const related=paletteDetail.catalog.get(id);if(related)setPaletteDetail({item:related,catalog:paletteDetail.catalog});}} onClose={()=>setPaletteDetail(null)}/>}</AnimatePresence></React.Suspense>
  {settingsMounted&&<React.Suspense fallback={null}><AnimatePresence>{settingsOpen&&<Settings key="settings-modal" initialTab={settingsTab} onExport={onExport} exportBusy={busy} onClose={()=>setSettingsOpen(false)} languages={languages} onLanguageChange={changeLanguage} onNavigate={setPage}><div className="settingsDataTools"><ArbitrationDataTools key={accountScope}/><RelicCapture/><details className="settingsBackup" open><summary>{L('统计与交易','Statistics & trades')}</summary><div className="settingsBackupActions"><button disabled={busy} onClick={()=>void onExport()}>{t('export')}</button><button disabled={!native||busy} onClick={()=>void exportCsv('stats-csv')}>{L('统计 CSV','Statistics CSV')}</button><button disabled={!native||busy} onClick={()=>void exportCsv('trades-csv')}>{L('交易 CSV','Trades CSV')}</button><label className={'settingsImport settingsFile '+(busy?'disabled':'')}>{t('import')}<input type="file" accept=".json" disabled={busy} onChange={e=>{void onImport(e.target.files?.[0]);e.target.value='';}}/></label></div></details><div className="settingsTransfers"><label className="primary settingsFile">{L('导入紫卡','Import rivens')}<input type="file" accept=".json" disabled={busy||!native} onChange={e=>{void onImportRivens(e.target.files?.[0]);e.target.value='';}}/></label><button disabled={!native||busy} onClick={()=>void invoke<string|null>('export_data',{kind:'inventory',expectedScope:accountScope}).then(path=>{if(path)showSuccessToast(path,L('库存已导出','Inventory exported'));}).catch(e=>showErrorToast(String(e)))}>{L('导出库存','Export inventory')}</button><label className="primary settingsFile">{L('导入库存快照','Import inventory snapshot')}<input type="file" accept=".json" disabled={busy||!native} onChange={async e=>{const f=e.target.files?.[0];e.target.value='';if(!f)return;setBusy(true);try{if(f.size>20*1024*1024)throw Error(L('文件过大','File exceeds 20 MiB limit'));await invoke('import_collection',{expectedScope:accountScope,input:await f.text()});window.dispatchEvent(new Event('myframe-collection-updated'));showSuccessToast(L('库存已导入','Inventory imported'));}catch(err){showErrorToast(String(err));}finally{setBusy(false);}}}/></label></div><p>{t('replace')}</p><p>{t('itemNote')}</p><label className="primary settingsFile">{t('addLanguage')}<input type="file" accept=".json" onChange={e=>{void onLanguage(e.target.files?.[0]);e.target.value='';}}/></label><button onClick={()=>download({generalDataPoints:[],trades:[{id:'example-1',ts:'2026-10-23T00:00:00Z',itemId:'example-item',name:'示例物品 / Example item',side:'sale',quantity:1,platinum:20,partner:'',category:'other'}]},'myframe-trade-example.json')}>{t('sample')}</button></div></Settings>}</AnimatePresence></React.Suspense>}

@@ -54,7 +54,7 @@ export default function SessionHistoryPopover({
   onSearch?: (query: string) => void;
 }) {
   const L = (zh: string, english: string) => (en ? english : zh);
-  const { reduced } = useMotion();
+  const motion = useMotion(); const { reduced } = motion;
   const [filter, setFilter] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
@@ -110,7 +110,7 @@ export default function SessionHistoryPopover({
           className={isSidebar ? 'cmdSessionSidebar' : 'cmdSessionPopover'}
           role={isSidebar ? 'complementary' : 'dialog'}
           aria-label={L('历史会话', 'Session History')}
-          {...popoverMotionProps(reduced, isSidebar ? 'right' : 'bottom')}
+          {...popoverMotionProps(motion, isSidebar ? 'right' : 'bottom')}
         >
       <div className="cmdSessionPopHead">
         <div className="cmdSessionPopTitle">

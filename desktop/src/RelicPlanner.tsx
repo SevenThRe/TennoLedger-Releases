@@ -53,7 +53,7 @@ function readSavedRelicFilters():SavedRelicFilters{
 export default function RelicPlanner(){
  const {i18n}=useTranslation(),en=i18n.language.startsWith('en');
  const savedRelic=useMemo(readSavedRelicFilters,[]);
- const {reduced}=useMotion();
+ const motion = useMotion(); const {reduced} = motion;
  const gridRef=useRef<HTMLDivElement|null>(null);
  const [scrolled,setScrolled]=useState(false);
  const sharedPrices=useMarketPrices();
@@ -182,7 +182,7 @@ export default function RelicPlanner(){
  </div>
  <div className="relicToolbarActions">
  <SearchInput className="relicSearch" ariaLabel={L('搜索遗物或奖励','Search relics or rewards')} clearLabel={L('清空遗物搜索','Clear relic search')} placeholder={L('搜索遗物 / 奖励','Search relics / rewards')} value={q} onChange={setQ}/>
- <div className="relicFilterPopover"><button type="button" className={'relicFilterToggle'+(hasFilters?' active':'')+(filtersOpen?' open':'')} aria-label={L('遗物筛选','Relic filters')} aria-expanded={filtersOpen} aria-controls="relic-filter-panel" onClick={()=>setFiltersOpen(v=>!v)}><img src="/reference/ui/filter.png" alt=""/><span>{L('筛选','Filters')}</span>{filterCount>0&&<b>{filterCount}</b>}</button><AnimatePresence>{filtersOpen&&<m.div key="relic-filter-panel-wrap" className="relicFilterPopoverAnchor" {...popoverMotionProps(reduced,'bottom')}><RelicPlannerFilterPanel en={en} activeCount={filterCount} onReset={clearFilters} onClose={closeFilters} value={{vault,rewards:rewardFilter,parents:parentFilter,tenCopies,refinement:level,favorite:favoriteMode}} onChange={(key,value)=>{({vault:setVault,rewards:setRewardFilter,parents:setParentFilter,tenCopies:setTenCopies,refinement:setLevel,favorite:setFavoriteMode})[key](value);}}/></m.div>}</AnimatePresence></div>
+ <div className="relicFilterPopover"><button type="button" className={'relicFilterToggle'+(hasFilters?' active':'')+(filtersOpen?' open':'')} aria-label={L('遗物筛选','Relic filters')} aria-expanded={filtersOpen} aria-controls="relic-filter-panel" onClick={()=>setFiltersOpen(v=>!v)}><img src="/reference/ui/filter.png" alt=""/><span>{L('筛选','Filters')}</span>{filterCount>0&&<b>{filterCount}</b>}</button><AnimatePresence>{filtersOpen&&<m.div key="relic-filter-panel-wrap" className="relicFilterPopoverAnchor" {...popoverMotionProps(motion,'bottom')}><RelicPlannerFilterPanel en={en} activeCount={filterCount} onReset={clearFilters} onClose={closeFilters} value={{vault,rewards:rewardFilter,parents:parentFilter,tenCopies,refinement:level,favorite:favoriteMode}} onChange={(key,value)=>{({vault:setVault,rewards:setRewardFilter,parents:setParentFilter,tenCopies:setTenCopies,refinement:setLevel,favorite:setFavoriteMode})[key](value);}}/></m.div>}</AnimatePresence></div>
  <button className="relicSortDirection" aria-label={L(descending?'降序，点击升序':'升序，点击降序',descending?'Descending, switch to ascending':'Ascending, switch to descending')} title={L(descending?'降序':'升序',descending?'Descending':'Ascending')} onClick={()=>setDescending(v=>!v)}><img src={'/reference/ui/'+(descending?'ordering.png':'orderingReverse.png')} alt=""/></button><ThemeSelect label={L('排序','Sort')} value={sort} options={sortOptions} onChange={setSort}/>
 
  </div>

@@ -21,6 +21,57 @@ export type ChangelogRelease={
 
 export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
  {
+  version:'0.1.23',
+  subtitle:{
+   zh:'可管理动效主题系统与 11 套现代桌面主题、全站 UI/UX 统一治理、Ordis Gemini 语音引擎与 MOD 详情重构',
+   en:'Manageable motion theme studio & 11 modern desktop themes, UI/UX unification, Ordis Gemini voice engine & redesigned MOD details',
+  },
+  sections:[
+   {
+    id:'theme-motion-studio',
+    title:{zh:'可管理动效主题系统与现代桌面预设',en:'Manageable Motion Studio & Modern Desktop Themes'},
+    items:[
+     {
+      zh:'推出全新「动效工作室」与三模式动效治理（跟随主题 / 全局自定义锁定 / 全局减少动效）：拆分为悬停浮起、数字滚动、页面转场、环境模糊与图表动画 5 条独立开关，支持 0.60x–1.50x 速率微调、系统减弱动效覆盖开关、悬浮实时预览台，并跨窗口同步且随本地 `.alecatheme` 预设无损保存。',
+      en:'Introduced the Motion Studio with 3-mode governance (Follow Theme / Custom Lock / Reduced), 5 independent channels (hover lift, rolling numbers, page/modal transitions, ambient blur, chart animations), 0.60x–1.50x speed scaling, OS reduced-motion toggle, live hover preview stage, cross-window sync, and lossless Rust `.alecatheme` persistence.',
+     },
+     {
+      zh:'重构内置主题为 11 套克制的现代桌面软件风格（8 深色：Aleca 原版、Discord 炭灰、Linear 线性石墨、GitHub 午夜蓝、Nord 北欧岩灰、Catppuccin 摩卡、Everforest 玉石森绿、OLED 纯黑高对比；3 浅色：羊皮纸浅色、GitHub 日间浅色、Discord 浅灰），全部通过 WCAG AA 对比度校验并配套专属动效曲线。',
+      en:'Curated 11 WCAG AA modern desktop themes (8 dark: Aleca Default, Discord Ash, Linear Graphite, GitHub Midnight, Nord Slate, Catppuccin Mocha, Everforest Jade, OLED Obsidian HC; 3 light: Warm Paper, GitHub Daylight, Discord Light), each paired with a tailored motion profile.',
+     },
+     {
+      zh:'修复自定义主题样式表懒加载导致冷启动与子窗口不生效的底层问题（同时保留透明游戏浮层保护），并修复导入浅色 `.alecatheme` 主题时边框与次级文本硬编码深色的显示缺陷。',
+      en:'Fixed eager cold-start loading of custom theme stylesheets across main and overlay windows (preserving transparent overlay backgrounds) and derived light-compatible border/muted tokens when importing light `.alecatheme` files.',
+     },
+    ],
+   },
+   {
+    id:'uiux-unification',
+    title:{zh:'全站 UI/UX 一致性治理',en:'App-Wide UI/UX Consistency Overhaul'},
+    items:[
+     {
+      zh:'清零遗留原生下拉框、设置页硬编码青色、极端 z-index 层级冲突，以及绕过动效开关的硬编码模糊与悬停位移规则；统一 42+ 弹窗/抽屉的响应式动效、Esc 关闭与焦点管理，并提升区域截图弹窗层级避免被桌宠遮挡。',
+      en:'Eliminated remaining native select dropdowns, hardcoded cyan styles in Settings, extreme z-index literals, and un-tokenized blur/hover-lift rules; unified reactive motion, Escape handling, and focus management across 42+ modals/popovers and raised the region-snip overlay above companion widgets.',
+     },
+    ],
+   },
+   {
+    id:'ordis-gemini-voice-and-mod-details',
+    title:{zh:'Ordis Gemini 语音引擎与 MOD 详情重构',en:'Ordis Gemini Voice Engine & Redesigned MOD Details'},
+    items:[
+     {
+      zh:'Ordis 语音设置新增 Google Gemini TTS（`gemini-3.8-flash-tts` / `gemini-3.8-flash-lite-tts` 与多预置声线）及 `gemini-3.5-transcribe` 语音识别支持，可直接复用已配置的 Google API Key。',
+      en:'Added Google Gemini TTS (`gemini-3.8-flash-tts` / `gemini-3.8-flash-lite-tts` with prebuilt voices) and `gemini-3.5-transcribe` STT support in Ordis Voice Settings, reusing existing Google API keys.',
+     },
+     {
+      zh:'重构 MOD 规划器详情弹窗：支持按等级滑动预览属性、实时展示升级内融核心与星币消耗、完整中文化分类/稀有度/掉落来源，并接入 WM 行情与问 Ordis 快捷入口；赏金页面统一为共享搜索框组件。',
+      en:'Redesigned the MOD Planner detail modal with per-rank effect preview, live Endo/Credits upgrade costs, localized categories/rarities/drop locations, and quick Warframe.Market / Ask Ordis actions; unified Bounties onto the shared SearchInput component.',
+     },
+    ],
+   },
+  ],
+ },
+ {
   version:'0.1.22',
   subtitle:{
    zh:'批量上架与市场自动在线重构、遗物/交易价格统一取整与纪元 OCR 修复、多角色 Rive 伴侣及 Ordis 助手升级',
@@ -482,7 +533,7 @@ export const CHANGELOG_RELEASES:readonly ChangelogRelease[]=[
 
 export default function ChangelogModal({en,version,onClose}:{en:boolean;version?:string;onClose:()=>void}){
  const L=(zh:string,english:string)=>en?english:zh;
- const {reduced}=useMotion();
+ const motion = useMotion(); const {reduced} = motion;
  const root=useRef<HTMLElement>(null);
  useEscapeHandler(true,onClose);
  useEffect(()=>{
@@ -505,12 +556,12 @@ export default function ChangelogModal({en,version,onClose}:{en:boolean;version?
  },[]);
  const activeVersion=version?.trim()||CHANGELOG_RELEASES[0]?.version||'0.1.15';
  return createPortal(
-  <m.div className="changelogModalShade" {...modalBackdropProps(reduced)} onMouseDown={event=>{if(event.target===event.currentTarget)onClose();}}>
+  <m.div className="changelogModalShade" {...modalBackdropProps(motion)} onMouseDown={event=>{if(event.target===event.currentTarget)onClose();}}>
    <m.section
     ref={root}
     tabIndex={-1}
     className="changelogModal"
-    {...modalPanelProps(reduced)}
+    {...modalPanelProps(motion)}
     role="dialog"
     aria-modal="true"
     aria-labelledby="changelogModalTitle"

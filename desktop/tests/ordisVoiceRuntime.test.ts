@@ -16,6 +16,7 @@ import {
   getOrdisVoicePackStatus,
   getRecentOrdisTtsUtterances,
   normalizeVoicePackStatusPayload,
+  probeLocalVoiceService,
   removeOrdisVoicePack,
   speakOrdisText,
   startOrdisVoiceCapture,
@@ -737,4 +738,79 @@ test('offline voice pack Tauri wrappers return clean non-native fallbacks', asyn
   assert.equal(staged.engineKind, 'silero_vad_onnx');
   assert.equal(staged.totalBytes, 1_820_000);
   assert.equal(staged.error, 'ERR::ORDIS_VOICE_PACK_DOWNLOAD_FAILED::{"detail":"HTTP 502"}');
+});
+
+test('speakOrdisText synthesizes Gemini 3.8 TTS Interactions JSON WAV and probes Gemini endpoints', async () => {
+  const tinyWavB64 = Buffer.from(makeTinyWavBytes()).toString('base64');
+
+  await withMockBrowserVoiceEnv(async ({ fetchCalls, setFetchHandler }) => {
+    setFetchHandler(async url => {
+      if (url.endsWith('/models')) {
+        return new Response(JSON.stringify({ models: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      const payload = {
+        id: 'int_test_1',
+        steps: [
+          {
+            type: 'model_output',
+            content: [{ type: 'audio', mime_type: 'audio/wav', data: tinyWavB64 }],
+          },
+        ],
+      };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+
+    const prefs = {
+      ...defaultOrdisVoicePrefs(),
+      ttsEnabled: true,
+      ...buildTtsProviderSwitchPatch('gemini_tts'),
+      ttsBaseUrl: 'http://127.0.0.1:8788/v1beta',
+    };
+
+    const played: Array<{ text: string; glitch: boolean; mood: string }> = [];
+    await speakOrdisText(
+      '指挥官好，【准备彻底粉碎一切】随时待命！',
+      prefs,
+      'zh',
+      {
+        onSegmentPlayStart: seg => {
+          played.push({ text: seg.text, glitch: seg.glitch, mood: seg.mood });
+        },
+      },
+    );
+
+    assert.equal(played.length, 3);
+    assert.equal(played[0].glitch, false);
+    assert.equal(played[1].glitch, true);
+    assert.equal(played[2].glitch, false);
+    assert.equal(fetchCalls.length, 3);
+    assert.equal(fetchCalls[0].url, 'http://127.0.0.1:8788/v1beta/interactions');
+
+    const normalBody = JSON.parse(fetchCalls[0].body) as {
+      model: string;
+      input: Array<{ content: Array<{ annotations: Array<{ style: string }> }> }>;
+    };
+    const glitchBody = JSON.parse(fetchCalls[1].body) as {
+      input: Array<{ content: Array<{ annotations: Array<{ style: string }> }> }>;
+    };
+    assert.equal(normalBody.model, 'gemini-3.8-flash-tts');
+    assert.notEqual(
+      normalBody.input[0].content[0].annotations[0].style,
+      glitchBody.input[0].content[0].annotations[0].style,
+    );
+
+    const probe = await probeLocalVoiceService(
+      'http://127.0.0.1:8788/v1beta',
+      'gemini_tts',
+      'en',
+    );
+    assert.equal(probe.ok, true);
+    assert.equal(fetchCalls[3].url, 'http://127.0.0.1:8788/v1beta/models');
+  });
 });

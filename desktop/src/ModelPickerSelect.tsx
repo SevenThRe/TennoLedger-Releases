@@ -60,7 +60,7 @@ export default function ModelPickerSelect({
   const popoverRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  const { reduced } = useMotion();
+  const motion = useMotion(); const { reduced } = motion;
 
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -272,7 +272,7 @@ export default function ModelPickerSelect({
             width: coords.width,
             maxHeight: coords.maxHeight,
           }}
-          {...popoverMotionProps(reduced, coords.up ? 'top' : 'bottom')}
+          {...popoverMotionProps(motion, coords.up ? 'top' : 'bottom')}
         >
           <div className="mpSearchHeader">
             <div className="mpSearchBox">

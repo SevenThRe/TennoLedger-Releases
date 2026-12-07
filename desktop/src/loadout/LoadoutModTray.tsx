@@ -18,6 +18,7 @@ import type {
 import PolarityIcon, { POLARITY_LABELS } from '../assistant/ui/PolarityIcon.tsx';
 import type { PlannerMod } from '../modPlannerModel.ts';
 import { TabPill } from '../MotionProvider.tsx';
+import ThemeSelect from '../ThemeSelect.tsx';
 import type { Riven } from '../rivenModel.ts';
 import { searchText } from '../searchText.ts';
 import type { LoadoutDragData } from './LoadoutModCard.tsx';
@@ -528,18 +529,19 @@ export default function LoadoutModTray({
             {L(`共 ${trayResult.totalMatched} 项`, `${trayResult.totalMatched} items`)}
           </span>
           {tab !== 'riven' && (
-            <select
+            <ThemeSelect
               className="mlbTraySort"
-              aria-label={L('卡片排序', 'Sort cards')}
+              label={L('卡片排序', 'Sort cards')}
               value={sort}
-              onChange={e => setSort(e.target.value as LoadoutTraySort)}
-            >
-              <option value="owned">{L('已拥有优先', 'Owned First')}</option>
-              <option value="drain_asc">{L('消耗升序', 'Drain ↑')}</option>
-              <option value="drain_desc">{L('消耗降序', 'Drain ↓')}</option>
-              <option value="rarity">{L('稀有度优先', 'Rarity')}</option>
-              <option value="name">{L('名称排序', 'Name A-Z')}</option>
-            </select>
+              options={[
+                ['owned', L('已拥有优先', 'Owned First')],
+                ['drain_asc', L('消耗升序', 'Drain ↑')],
+                ['drain_desc', L('消耗降序', 'Drain ↓')],
+                ['rarity', L('稀有度优先', 'Rarity')],
+                ['name', L('名称排序', 'Name A-Z')],
+              ]}
+              onChange={v => setSort(v as LoadoutTraySort)}
+            />
           )}
         </div>
       </div>

@@ -1,17 +1,40 @@
 .searchInput {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
+  height: var(--search-height, var(--ui-control-h, 34px));
+  padding: 0 10px;
+  border: 1px solid var(--ui-line, rgba(255, 255, 255, 0.14));
+  border-radius: var(--search-radius, var(--ui-radius-control, 8px));
+  background: var(--search-bg, var(--color-bg-1, #101623));
+  color: var(--color-text, #ffffff);
   box-sizing: border-box;
+  transition:
+    border-color var(--motion-t1-fast, 110ms) ease,
+    box-shadow var(--motion-t1-fast, 110ms) ease,
+    background-color var(--motion-t1-fast, 110ms) ease;
+}
+
+.searchInput:hover:not(:has(input:disabled)) {
+  border-color: var(--ui-line-strong, rgba(255, 255, 255, 0.24));
+}
+
+.searchInput:focus-within {
+  border-color: var(--ui-focus-ring, var(--color-tab-lighter, #b59dff));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-focus-ring, var(--color-tab-lighter, #b59dff)) 18%, transparent);
+}
+
+html[data-theme-scheme='light'] .searchInput {
+  background: var(--search-bg, var(--color-card, #ffffff));
 }
 
 .searchInput > svg.marketIcon {
-  width: 16px;
-  height: 16px;
+  width: 15px;
+  height: 15px;
   flex: none;
-  color: currentColor;
-  opacity: 0.72;
+  color: var(--color-navigation-hover, currentColor);
+  opacity: 0.78;
   pointer-events: none;
 }
 
@@ -19,13 +42,19 @@
   flex: 1 1 0;
   min-width: 0;
   width: 0;
+  height: 100%;
   background: transparent;
   border: 0;
   outline: none;
   color: inherit;
   font: inherit;
+  font-size: 13px;
   padding: 0;
   margin: 0;
+}
+
+.searchInput > input::placeholder {
+  color: var(--color-navigation, #8a8c95);
 }
 
 .searchInput > .searchInputClear {
@@ -38,18 +67,21 @@
   padding: 0;
   margin: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: 5px;
   background: transparent;
   color: inherit;
   opacity: 0.72;
   transform: scale(1);
   cursor: pointer;
-  transition: opacity var(--motion-t1-fast, 110ms) ease, transform var(--motion-t1-fast, 110ms) var(--ease-out-expo, ease), background-color var(--motion-t1-fast, 110ms) ease;
+  transition:
+    opacity var(--motion-t1-fast, 110ms) ease,
+    transform var(--motion-t1-fast, 110ms) var(--ease-out-expo, ease),
+    background-color var(--motion-t1-fast, 110ms) ease;
 }
 
 .searchInput > .searchInputClear:hover:not(:disabled) {
   opacity: 1;
-  background: rgba(255, 255, 255, 0.08);
+  background: color-mix(in srgb, var(--color-text, #ffffff) 12%, transparent);
 }
 
 .searchInput > .searchInputClear:disabled {

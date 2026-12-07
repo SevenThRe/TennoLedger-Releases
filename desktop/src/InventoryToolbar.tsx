@@ -10,7 +10,7 @@ import {ChevronDownIcon,HamburgerMenuIcon} from '@radix-ui/react-icons';
 import './inventoryToolbar.css';
 export default function InventoryToolbar({en,category,onCategory,search,onSearch,filters,onFilters,order,onOrder,descending,onReverse,view,onView,platinum,ducats,safeOnly,quick,arcaneProgress=false,error,priceUnknown=0,excludedIlliquid=0,priceTimestamp,priceError,modEquippedKnown=true,marketConnected=true}:{en:boolean;category:string;onCategory:(category:string)=>void;search:string;onSearch:(text:string)=>void;filters:InventoryFilters;onFilters:(filters:InventoryFilters)=>void;order:string;onOrder:(order:string)=>void;descending:boolean;onReverse:()=>void;view:string;onView:(view:'cards'|'compact')=>void;platinum:number|null;ducats:number|null;safeOnly:boolean;quick?:ReactNode;arcaneProgress?:boolean;error?:string;priceUnknown?:number;excludedIlliquid?:number;priceTimestamp?:string;priceError?:string;modEquippedKnown?:boolean;marketConnected?:boolean}){
  const L=(zh:string,english:string)=>en?english:zh,[open,setOpen]=useState(false),[more,setMore]=useState(false),[wide,setWide]=useState(false),root=useRef<HTMLDivElement>(null),moreMenuRef=useRef<HTMLDivElement>(null);
- const {reduced}=useMotion();
+ const motion = useMotion(); const {reduced} = motion;
  const groups=availableInventoryGroups(category,arcaneProgress),active=groups.filter(group=>!!filters[group.key]);
  const orderFilterNeedsLogin=!marketConnected&&!!filters.orderPlaced;
  useEffect(()=>{
@@ -48,7 +48,7 @@ export default function InventoryToolbar({en,category,onCategory,search,onSearch
     {visibleCategories.map(row=>button(row,true))}
     {!wide&&<div className="inventoryMore" ref={moreMenuRef}>
      <button type="button" aria-haspopup="menu" aria-expanded={more} onClick={()=>setMore(!more)}><span>{L('更多','More')}</span><ChevronDownIcon className="inventoryMoreChevron" aria-hidden="true"/></button>
-     <AnimatePresence>{more&&<m.div key="inventory-more-menu" role="menu" {...popoverMotionProps(reduced,'bottom')}>{hiddenCategories.map(row=>button(row,false))}</m.div>}</AnimatePresence>
+     <AnimatePresence>{more&&<m.div key="inventory-more-menu" role="menu" {...popoverMotionProps(motion,'bottom')}>{hiddenCategories.map(row=>button(row,false))}</m.div>}</AnimatePresence>
     </div>}
    </div>
    <div className="inventoryToolbarActions">
@@ -66,7 +66,7 @@ export default function InventoryToolbar({en,category,onCategory,search,onSearch
    </div>
   </div>
   <AnimatePresence initial={false}>
-   {open&&groups.length>0&&<m.div key="inventory-filter-panel" id="inventory-filter-panel" className="inventoryFilterPanelV3" role="region" aria-label={L('筛选库存','Filter inventory')} initial={reduced?{opacity:0}:{opacity:0,y:-6}} animate={{opacity:1,y:0}} exit={reduced?{opacity:0}:{opacity:0,y:-4}} transition={panelTransition}>
+   {open&&groups.length>0&&<m.div key="inventory-filter-panel" id="inventory-filter-panel" className="inventoryFilterPanelV3" role="region" aria-label={L('筛选库存','Filter inventory')} initial={reduced?{opacity:0}:{opacity:0,y:-6,clipPath:'inset(0 0 100% 0 round 10px)'}} animate={reduced?{opacity:1}:{opacity:1,y:0,clipPath:'inset(0 0 0% 0 round 10px)'}} exit={reduced?{opacity:0}:{opacity:0,y:-4,clipPath:'inset(0 0 100% 0 round 10px)'}} transition={panelTransition}>
     <div className="inventoryFilterHeader">
      <strong>{L('筛选库存','Filter inventory')}{active.length>0&&<span>{active.length}</span>}</strong>
      <div className="inventoryFilterHeaderActions">
@@ -75,7 +75,7 @@ export default function InventoryToolbar({en,category,onCategory,search,onSearch
      </div>
     </div>
     <div className="inventoryFilterBody">
-     {groups.map(group=><fieldset key={group.key} className="inventoryFilterGroup">
+     {groups.map((group,idx)=><fieldset key={group.key} className="inventoryFilterGroup motionStaggerItem" style={{'--stagger-i':idx} as import('react').CSSProperties}>
       <legend><span className="inventoryFilterGroupHeading"><span className={'inventoryFilterSymbol inventoryFilterSymbol-'+group.key} aria-hidden="true"/><span>{L(group.zh,group.en)}</span></span></legend>
       {group.key==='equipped'&&!modEquippedKnown&&<small className="inventoryFilterFieldHint">{L('当前快照未包含装备状态','Equipment status unavailable in current snapshot')}</small>}
       {group.key==='orderPlaced'&&orderFilterNeedsLogin&&<small className="inventoryFilterFieldHint warning" role="status">{L('请登录 warframe.market 以核实挂单状态','Sign in to warframe.market to filter by listed orders')}</small>}

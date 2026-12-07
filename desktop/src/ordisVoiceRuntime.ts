@@ -38,6 +38,8 @@ import {
   ORDIS_VOICE_TTS_KEY_PROFILE,
   analyzeVoiceFrameFeatures,
   appendRecentTtsUtterance,
+  buildGeminiModelsProbeUrl,
+  buildGeminiTranscribeRequestSpec,
   buildMultipartFormData,
   buildSttEndpointUrl,
   buildTtsRequestSpec,
@@ -47,9 +49,12 @@ import {
   createLruCache,
   detectParalinguisticCue,
   encodePcm16Wav,
+  extractGeminiInteractionAudioBase64,
+  extractGeminiInteractionText,
   findWakePhraseInTranscript,
   isLikelyOrdisSelfEcho,
   markRecentTtsUtteranceEnded,
+  resolveGeminiVoiceKeyProfile,
   resolveOrdisMoodProsody,
   resolveSttRecognitionLang,
   splitGlitchSpeechSegments,
@@ -1326,15 +1331,22 @@ function buildTtsCacheKey(
   prefs: OrdisVoicePrefs,
   textPayload: string,
   presetOverride?: string,
+  styleContext?: { mood?: OrdisMood; glitchVoice?: boolean },
 ): string {
   return [
     prefs.ttsProvider,
     prefs.ttsBaseUrl.trim(),
     presetOverride || prefs.ttsModel.trim(),
     prefs.ttsVoice.trim(),
-    prefs.ttsProvider === 'openai_tts' || prefs.ttsProvider === 'windows_sapi' || prefs.ttsProvider === 'sherpa_onnx_local'
+    prefs.ttsProvider === 'openai_tts' ||
+    prefs.ttsProvider === 'windows_sapi' ||
+    prefs.ttsProvider === 'sherpa_onnx_local' ||
+    prefs.ttsProvider === 'gemini_tts'
       ? prefs.ttsRate.toFixed(2)
       : '1.00',
+    prefs.ttsProvider === 'gemini_tts'
+      ? `${styleContext?.mood ?? 'idle'}:${styleContext?.glitchVoice ? 'g' : 'n'}`
+      : '',
     textPayload,
   ].join('|');
 }
@@ -1385,13 +1397,25 @@ async function synthesizePlainTextAudio(params: {
   prefs: OrdisVoicePrefs;
   lang: 'zh' | 'en';
   hasSavedKey: boolean;
+  keyProfileId?: string | null;
   sidecarToken: string;
   seq: number;
 }): Promise<SynthesizedAudioSegment | null> {
-  const { textPayload, glitchVoice, mood, prosody, prefs, lang, hasSavedKey, sidecarToken, seq } = params;
+  const {
+    textPayload,
+    glitchVoice,
+    mood,
+    prosody,
+    prefs,
+    lang,
+    hasSavedKey,
+    keyProfileId,
+    sidecarToken,
+    seq,
+  } = params;
   if (!textPayload || seq !== activeSpeakSeq) return null;
 
-  const cacheKey = buildTtsCacheKey(prefs, textPayload);
+  const cacheKey = buildTtsCacheKey(prefs, textPayload, undefined, { mood, glitchVoice });
   const cached = ttsAudioCache.get(cacheKey);
   if (cached && cached.kind === 'single') {
     return {
@@ -1407,6 +1431,9 @@ async function synthesizePlainTextAudio(params: {
   const spec = buildTtsRequestSpec(prefs, textPayload, hasSavedKey, {
     stream: false,
     bearerToken: sidecarToken || undefined,
+    keyProfileId: keyProfileId || undefined,
+    mood,
+    glitchVoice,
   });
   if (!spec.ok) {
     throw new Error(lang === 'en' ? spec.errorEn : spec.errorZh);
@@ -1433,6 +1460,58 @@ async function synthesizePlainTextAudio(params: {
     seq,
   });
   if (seq !== activeSpeakSeq) return null;
+
+  if (spec.transport === 'http_gemini_json') {
+    const bodyText = new TextDecoder().decode(res.bytes).trim();
+    if (res.status < 200 || res.status >= 300) {
+      const detail = bodyText.slice(0, 300);
+      throw new Error(
+        lang === 'en'
+          ? `Gemini TTS returned HTTP ${res.status}${detail ? `: ${detail}` : ''}`
+          : `Gemini 语音合成返回 HTTP ${res.status}${detail ? `：${detail}` : ''}`,
+      );
+    }
+    let parsed: unknown = null;
+    try {
+      parsed = JSON.parse(bodyText);
+    } catch {
+      throw new Error(
+        lang === 'en'
+          ? 'Gemini TTS returned invalid JSON response.'
+          : 'Gemini 语音合成返回了无效的 JSON 响应。',
+      );
+    }
+    const audioB64 = extractGeminiInteractionAudioBase64(parsed);
+    if (!audioB64) {
+      throw new Error(
+        lang === 'en'
+          ? 'Gemini TTS response did not include audio output.'
+          : 'Gemini 语音合成响应中未包含音频数据。',
+      );
+    }
+    const wavBytes = decodeBase64ToBytes(audioB64);
+    if (wavBytes.byteLength < 64) {
+      throw new Error(
+        lang === 'en'
+          ? 'Gemini TTS returned an empty audio payload.'
+          : 'Gemini 语音合成返回了空的音频数据。',
+      );
+    }
+    ttsAudioCache.set(cacheKey, {
+      kind: 'single',
+      bytes: wavBytes,
+      glitchVoice,
+    });
+    return {
+      bytes: wavBytes,
+      text: textPayload,
+      glitchVoice,
+      mood,
+      prosody,
+      skipLocalCephalonFilter: false,
+    };
+  }
+
   if (res.status < 200 || res.status >= 300 || res.bytes.byteLength < 64) {
     const errText = new TextDecoder().decode(res.bytes.slice(0, 300)).trim();
     throw new Error(
@@ -1462,11 +1541,12 @@ async function synthesizeSentenceChunk(params: {
   lang: 'zh' | 'en';
   mood?: OrdisMood;
   hasSavedKey: boolean;
+  keyProfileId?: string | null;
   sidecarToken: string;
   seq: number;
   onStreamFrame?: (frame: NdjsonAudioFrame, prosody: OrdisVoiceProsody, fallbackText: string, mood: OrdisMood) => void;
 }): Promise<SynthesizedSentenceItem | null> {
-  const { sentence, prefs, lang, mood, hasSavedKey, sidecarToken, seq } = params;
+  const { sentence, prefs, lang, mood, hasSavedKey, keyProfileId, sidecarToken, seq } = params;
   if (seq !== activeSpeakSeq) return null;
 
   const converted = convertOrdisTagsToVoiceMarkup(sentence, mood);
@@ -1490,6 +1570,7 @@ async function synthesizeSentenceChunk(params: {
           prefs,
           lang,
           hasSavedKey,
+          keyProfileId,
           sidecarToken,
           seq,
         });
@@ -1509,6 +1590,7 @@ async function synthesizeSentenceChunk(params: {
       prefs,
       lang,
       hasSavedKey,
+      keyProfileId,
       sidecarToken,
       seq,
     });
@@ -1705,7 +1787,12 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
   let cancelled = false;
   let doneSettled = false;
   let mutedByVc = false;
-  let prepPromise: Promise<{ hasSavedKey: boolean; sidecarToken: string; muted: boolean }> | null = null;
+  let prepPromise: Promise<{
+    hasSavedKey: boolean;
+    keyProfileId: string | null;
+    sidecarToken: string;
+    muted: boolean;
+  }> | null = null;
   let firstError: Error | null = null;
   let segmentPlayIndex = 0;
 
@@ -1830,7 +1917,7 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
         const muted = await shouldMuteForActiveVoiceChat(prefs);
         if (muted) {
           mutedByVc = true;
-          return { hasSavedKey: false, sidecarToken: '', muted: true };
+          return { hasSavedKey: false, keyProfileId: null, sidecarToken: '', muted: true };
         }
         const [savedProfiles, sidecarToken] = await Promise.all([
           listSavedAssistantKeyProfiles().catch(() => [] as string[]),
@@ -1842,8 +1929,19 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
             await applyAudioDucking(false);
           }
         }
+        const keyProfileId =
+          prefs.ttsProvider === 'gemini_tts'
+            ? resolveGeminiVoiceKeyProfile(
+                prefs.ttsBaseUrl,
+                savedProfiles,
+                ORDIS_VOICE_TTS_KEY_PROFILE,
+              )
+            : savedProfiles.includes(ORDIS_VOICE_TTS_KEY_PROFILE)
+              ? ORDIS_VOICE_TTS_KEY_PROFILE
+              : null;
         return {
-          hasSavedKey: savedProfiles.includes(ORDIS_VOICE_TTS_KEY_PROFILE),
+          hasSavedKey: Boolean(keyProfileId),
+          keyProfileId,
           sidecarToken,
           muted: false,
         };
@@ -1929,7 +2027,8 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
 
     const applyPlaybackRate =
       prefs.ttsProvider === 'fish_speech_local' ||
-      prefs.ttsProvider === 'ordis_voice_local';
+      prefs.ttsProvider === 'ordis_voice_local' ||
+      prefs.ttsProvider === 'gemini_tts';
     const rateScale = applyPlaybackRate
       ? prefs.ttsRate * (task.prosody?.speed ?? 1)
       : (task.prosody?.speed ?? 1);
@@ -2149,6 +2248,7 @@ function createActiveSpeechStreamer(options: OrdisSpeechStreamerOptions): OrdisS
             lang,
             mood: activeMood,
             hasSavedKey: prep.hasSavedKey,
+            keyProfileId: prep.keyProfileId,
             sidecarToken: prep.sidecarToken,
             seq,
             onStreamFrame: liveStreamPlayback
@@ -2914,6 +3014,87 @@ export function startOrdisVoiceCapture(
       offset += chunk.length;
     }
     const wavBytes = encodePcm16Wav(merged, sampleRate, 16000);
+    const savedProfiles = await listSavedAssistantKeyProfiles().catch(() => [] as string[]);
+    if (aborted) {
+      endOnce();
+      return;
+    }
+
+    if (prefs.sttProvider === 'gemini_transcribe') {
+      const keyProfileId = resolveGeminiVoiceKeyProfile(
+        prefs.sttBaseUrl,
+        savedProfiles,
+        ORDIS_VOICE_STT_KEY_PROFILE,
+      );
+      const geminiSpec = buildGeminiTranscribeRequestSpec(prefs, encodeBytesToBase64(wavBytes), {
+        keyProfileId,
+      });
+      if (!geminiSpec.ok) {
+        if (!aborted) {
+          callbacks.onError(uiLang === 'en' ? geminiSpec.errorEn : geminiSpec.errorZh);
+        }
+        endOnce();
+        return;
+      }
+
+      try {
+        let status = 200;
+        let bodyText = '';
+        if (native) {
+          const resp = await invoke<AssistantHttpResponse>('assistant_http_request', {
+            request: {
+              url: geminiSpec.url,
+              method: 'POST',
+              headers: geminiSpec.headers,
+              body: geminiSpec.body,
+              timeoutMs: 45_000,
+            },
+          });
+          status = resp.status;
+          bodyText = resp.body;
+        } else {
+          const resp = await fetch(geminiSpec.url, {
+            method: 'POST',
+            headers: geminiSpec.headers,
+            body: geminiSpec.body,
+          });
+          status = resp.status;
+          bodyText = await resp.text();
+        }
+
+        if (aborted) return;
+        if (status < 200 || status >= 300) {
+          callbacks.onError(
+            uiLang === 'en'
+              ? `Gemini Transcribe failed (HTTP ${status}): ${bodyText.slice(0, 140)}`
+              : `Gemini 语音识别失败（HTTP ${status}）：${bodyText.slice(0, 140)}`,
+          );
+          return;
+        }
+
+        let transcript = '';
+        try {
+          transcript = extractGeminiInteractionText(JSON.parse(bodyText));
+        } catch {
+          transcript = bodyText.trim();
+        }
+        if (!transcript) {
+          callbacks.onError(
+            uiLang === 'en' ? 'No speech recognized.' : '未识别到有效语音内容。',
+          );
+        } else {
+          callbacks.onResult(transcript, { paralinguisticCue: lastDetectedParalinguisticCue });
+        }
+      } catch (err) {
+        if (!aborted) {
+          callbacks.onError(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        endOnce();
+      }
+      return;
+    }
+
     const sttUrl = buildSttEndpointUrl(prefs.sttBaseUrl);
     const urlCheck = validateAssistantBaseUrl(sttUrl);
     if (!urlCheck.ok) {
@@ -2924,11 +3105,6 @@ export function startOrdisVoiceCapture(
       return;
     }
 
-    const savedProfiles = await listSavedAssistantKeyProfiles().catch(() => [] as string[]);
-    if (aborted) {
-      endOnce();
-      return;
-    }
     const hasSavedKey = savedProfiles.includes(ORDIS_VOICE_STT_KEY_PROFILE);
     if (!isLoopbackBaseUrl(sttUrl) && !hasSavedKey) {
       callbacks.onError(
@@ -3191,7 +3367,15 @@ export function startOrdisVoiceCapture(
 
 export async function probeLocalVoiceService(
   baseUrl: string,
-  kind: 'ordis_voice' | 'sherpa_onnx' | 'windows_sapi' | 'fish_speech' | 'whisper' | 'openai_tts',
+  kind:
+    | 'ordis_voice'
+    | 'sherpa_onnx'
+    | 'windows_sapi'
+    | 'fish_speech'
+    | 'whisper'
+    | 'openai_tts'
+    | 'gemini_tts'
+    | 'gemini_transcribe',
   lang: 'zh' | 'en' = 'zh',
 ): Promise<{ ok: boolean; message: string }> {
   if (kind === 'windows_sapi') {
@@ -3218,11 +3402,13 @@ export async function probeLocalVoiceService(
   if (!urlCheck.ok) {
     return { ok: false, message: lang === 'en' ? urlCheck.messageEn : urlCheck.messageZh };
   }
+  const isGeminiKind = kind === 'gemini_tts' || kind === 'gemini_transcribe';
   const stripped = clean.replace(/\/audio\/(?:transcriptions|speech)$/i, '');
   const fishRootUrl = clean.replace(/\/v1(?:\/tts)?$/i, '') + '/';
   const ordisRoot = clean.replace(/\/api\/synthesize(?:\/stream)?$/i, '');
-  const probeUrl =
-    kind === 'ordis_voice'
+  const probeUrl = isGeminiKind
+    ? buildGeminiModelsProbeUrl(clean)
+    : kind === 'ordis_voice'
       ? `${ordisRoot}/health`
       : kind === 'fish_speech'
         ? clean.replace(/\/v1(?:\/tts)?$/i, '') + '/v1/health'
@@ -3232,9 +3418,16 @@ export async function probeLocalVoiceService(
 
   const savedProfiles = await listSavedAssistantKeyProfiles().catch(() => [] as string[]);
   const profileId =
-    kind === 'whisper' ? ORDIS_VOICE_STT_KEY_PROFILE : ORDIS_VOICE_TTS_KEY_PROFILE;
+    kind === 'whisper' || kind === 'gemini_transcribe'
+      ? ORDIS_VOICE_STT_KEY_PROFILE
+      : ORDIS_VOICE_TTS_KEY_PROFILE;
   const headers: Record<string, string> = {};
-  if (kind === 'ordis_voice' && cachedSidecarToken) {
+  if (isGeminiKind) {
+    const resolvedProfile = resolveGeminiVoiceKeyProfile(clean, savedProfiles, profileId);
+    if (resolvedProfile) {
+      headers['x-goog-api-key'] = buildProfileKeySentinel(resolvedProfile);
+    }
+  } else if (kind === 'ordis_voice' && cachedSidecarToken) {
     headers.Authorization = `Bearer ${cachedSidecarToken}`;
   } else if (savedProfiles.includes(profileId)) {
     headers.Authorization = `Bearer ${buildProfileKeySentinel(profileId)}`;
